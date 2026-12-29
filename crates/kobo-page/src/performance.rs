@@ -517,35 +517,53 @@ fn server_timing(line: &str) -> Vec<Served> {
     let mut all = Vec::new();
     for one in parts(line, ',') {
         let mut parts = parts(one, ';').into_iter();
-        let name = parts.next().unwrap_or("").trim();
+        let name = word(parts.next().unwrap_or(""));
         if name.is_empty() {
             continue;
         }
         let (mut took, mut about) = (None, None);
         for p in parts {
-            let (key, value) = p.split_once('=').unwrap_or((p, ""));
-            let value = value.trim();
+            // What stands between a name and `=` belongs to nothing.
+            let key = word(p).to_ascii_lowercase();
+            let is_wanted = matches!(&*key, "dur" | "desc");
+            let rest = p.trim_start().get(key.len()..).unwrap_or("");
+            let value = rest.trim_start().strip_prefix('=').unwrap_or("");
+            let value = value.trim_start();
             let value = match value.strip_prefix('"') {
-                Some(v) => {
-                    let mut out = String::new();
-                    let mut signs = v.chars();
-                    while let Some(c) = signs.next().filter(|&c| c != '"') {
-                        out.extend(if c == '\\' { signs.next() } else { Some(c) });
-                    }
-                    out
-                }
-                None => value.split_whitespace().next().unwrap_or("").into(),
+                _ if !is_wanted => continue,
+                Some(v) => quoted(v).unwrap_or_default(),
+                None => word(value).into(),
             };
-            match &*key.trim().to_ascii_lowercase() {
-                "dur" if took.is_none() => took = Some(value.parse().unwrap_or(0.0)),
-                "desc" if about.is_none() => about = Some(value),
-                _ => {}
+            if key == "desc" {
+                about.get_or_insert(value);
+            } else {
+                let value = value.parse().ok().filter(|v: &f64| v.is_finite());
+                took.get_or_insert(value.unwrap_or(0.0));
             }
         }
         let (took, about) = (took.unwrap_or(0.0), about.unwrap_or_default());
         all.push(Served(name.into(), took, about));
     }
     all
+}
+/// The word that something begins with, of the signs that a header allows in
+/// one.
+fn word(s: &str) -> &str {
+    let s = s.trim_start();
+    let is_in = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    &s[..s.find(|c| !is_in(c)).unwrap_or(s.len())]
+}
+/// What stands up to the closing quote. Without one it is nothing.
+fn quoted(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut signs = s.chars();
+    loop {
+        match signs.next()? {
+            '"' => return Some(out),
+            '\\' => out.push(signs.next()?),
+            c => out.push(c),
+        }
+    }
 }
 /// What stands between signs of a kind that are not in quotes.
 fn parts(line: &str, at: char) -> Vec<&str> {
@@ -1383,4 +1401,35 @@ pub fn install(vm: &mut Vm) {
     shifts::install(vm);
     long::install(vm);
     visit::begins(vm, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(line: &str) -> Vec<(String, f64, String)> {
+        let all = server_timing(line).into_iter();
+        all.map(|s| (s.0, s.1, s.2)).collect()
+    }
+    fn one(name: &str, took: f64, about: &str) -> (String, f64, String) {
+        (name.into(), took, about.into())
+    }
+    #[test]
+    fn a_server_tells_how_long_its_work_took() {
+        assert_eq!(
+            read("db ; dur=\"12.5\" ; desc=\"a, b; \\\"c\\\"\", cache;DESC=hit it;dur=2"),
+            [one("db", 12.5, "a, b; \"c\""), one("cache", 2.0, "hit")]
+        );
+        assert!(read(" , = ;, [").is_empty());
+    }
+    #[test]
+    fn what_is_no_word_and_not_well_quoted_says_nothing() {
+        for value in ["\\", "\\\"", "\"open", "\"open\\", "\"\"\\\\", ""] {
+            assert_eq!(read(&format!("m;desc={value}")), [one("m", 0.0, "")]);
+        }
+        assert_eq!(read("m;dur=foo;dur=2"), [one("m", 0.0, "")]);
+        assert_eq!(read("m;dur=inf"), [one("m", 0.0, "")]);
+        assert_eq!(read("m;dur other=2;desc=x"), [one("m", 0.0, "x")]);
+        assert_eq!(read("m;other dur=2"), [one("m", 0.0, "")]);
+    }
 }
