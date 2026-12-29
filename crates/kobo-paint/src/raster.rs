@@ -1385,9 +1385,17 @@ impl<const N: usize> Job<'_, N> {
             return ink;
         }
         let (mut low, mut high, mut sum) = (255, 0, 0);
+        // Matching luminance alone cannot tell two hues apart. Preserve
+        // text and rules painted in the exact color of their background.
+        let mut matches = N > 1 && ink.alpha == 255;
         for i in 0..12 {
             let x = area.left + (area.width() as i32 - 1) * (i % 4) / 3;
             let y = area.top + (area.height() as i32 - 1) * (i / 4) / 2;
+            if matches {
+                let at = sheet.at(x, y);
+                matches = sheet.color[at] == ink.color
+                    && sheet.alpha.as_ref().is_none_or(|a| a[at] == 255);
+            }
             let v = i32::from(sheet.light_at(x, y));
             (low, high, sum) = (low.min(v), high.max(v), sum + v);
         }
@@ -1402,7 +1410,7 @@ impl<const N: usize> Job<'_, N> {
         let seen = (own * part + behind * (255 - part)) / 255;
         let off = seen - behind;
         let same = off == 0 && ink.alpha == 255 && (N == 1 || is_grey(ink.color));
-        if off.abs() >= least || same {
+        if off.abs() >= least || same || matches {
             // What has the very color of the ground is meant not to be seen.
             return ink;
         }

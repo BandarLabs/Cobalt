@@ -211,6 +211,32 @@ impl Boxes {
         let all = self.rects(p, n);
         Some(joined(&all))
     }
+    /// In the same fragmented flow the target is laid out before slicing.
+    /// Outside it the anchor covers the union of its physical fragments.
+    pub(super) fn anchor_border(&self, p: &Page, n: NodeId, holder: Id) -> Option<Rect> {
+        let (d, id) = self.find(p, n)?;
+        if let Some(owner) = d.flow.column_owner(id) {
+            if holder == PAGE || d.flow.column_owner(holder) != Some(owner) {
+                let way = self.way(p, d, p.dom.node(n).doc, id, false);
+                let axis = d.flow.look(id).mode.block();
+                let size = d.flow.place(id).size;
+                let parts: Vec<_> = d
+                    .flow
+                    .column_pieces(id)
+                    .into_iter()
+                    .map(|[dx, dy, extent]| {
+                        let mut piece = [dx, dy, size[0], size[1]];
+                        piece[2 + axis] = extent;
+                        way.rect(piece.map(f64::from))
+                    })
+                    .collect();
+                if !parts.is_empty() {
+                    return Some(joined(&parts));
+                }
+            }
+        }
+        self.border(p, n)
+    }
     pub fn has_box(&self, n: NodeId) -> bool {
         self.rec(n).is_some_and(|r| r.id.is_some())
     }

@@ -707,7 +707,7 @@ impl Work<'_> {
                     Some(name) => self.b.anchor(p, one, names.get(name)?)?,
                     None => source?,
                 };
-                let r = self.b.border(p, a)?;
+                let r = self.b.anchor_border(p, a, holder)?;
                 Some([r.x - around.x, r.y - around.y, r.width, r.height])
             };
             let a = Around {
@@ -795,6 +795,18 @@ mod tests {
         let left = "[...document.querySelectorAll('div.m')].map(e => e.offsetLeft).join()";
         assert_eq!(asked(html, left), "30,90");
     }
+    #[test]
+    fn an_external_anchor_target_uses_all_column_fragments() {
+        let html = "<!DOCTYPE html><style>
+            body {margin:0; position:relative}
+            .columns {columns:2; width:180px; height:40px; column-gap:20px; column-fill:auto}
+            .anchor {anchor-name:--a; width:20px; height:40px}
+            .m {position:absolute; position-anchor:--a; inset:anchor(inside)}
+            </style><div class=columns><div style='height:20px'></div><div class=anchor></div></div>
+            <div class=m></div>";
+        assert_eq!(asked(html, WHERE), "0,0,120,40");
+    }
+
     #[test]
     fn a_menu_stands_by_the_button_it_belongs_to() {
         let at = |css: &str| asked(&format!("{PAGE}<div class=m style='{css}'>"), WHERE);

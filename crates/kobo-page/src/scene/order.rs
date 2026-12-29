@@ -38,9 +38,18 @@ pub enum Work {
     /// What lies between the page and an element that was opened over it.
     Behind(NodeId),
     /// The end of a layer, with where its clips begin.
-    End(usize, Option<Stick>),
+    End(usize, Option<Stick>, usize),
     /// Back to what moves with the page.
     Return(Vec<u32>, usize),
+}
+
+/// The layer is painted using its first fragment's matrix. In other
+/// columns the same affine map is centered on a different border box.
+pub(super) struct ColumnTransform {
+    id: Id,
+    border: Rect,
+    matrix: [f32; 6],
+    transform: Rc<skin::Moves>,
 }
 
 /// How a box takes part in the order.
@@ -136,12 +145,13 @@ impl Painter<'_, '_> {
                 let c = self.clip_of(id);
                 self.go_to(c);
                 let skin = self.skin(id);
-                for f in self.frames(id) {
+                for f in self.painted_frames(id) {
                     boxes::outline(self.out(), &skin, &f);
                 }
             }
             Work::Behind(n) => self.behind(n),
-            Work::End(floor, stick) => {
+            Work::End(floor, stick, transforms) => {
+                self.column_transforms.truncate(transforms);
                 self.stick = stick;
                 while self.open.len() > self.floor {
                     self.open.pop();
@@ -279,7 +289,24 @@ impl Painter<'_, '_> {
         }
         if let Some(l) = layer {
             self.push(Item::layer(l));
-            self.work.push(Work::End(self.floor, self.stick));
+            self.work.push(Work::End(
+                self.floor,
+                self.stick,
+                self.column_transforms.len(),
+            ));
+            if let Some(matrix) = moved.matrix.filter(|_| moved.lean.is_none()) {
+                if let Some(transform) = skin.effects.as_ref().and_then(|e| e.transform.as_ref()) {
+                    if self.d.column_ancestor_piece(id, id, 0).is_some() {
+                        let border = self.frame(id).border;
+                        self.column_transforms.push(ColumnTransform {
+                            id,
+                            border,
+                            matrix,
+                            transform: transform.clone(),
+                        });
+                    }
+                }
+            }
             self.stick = stick.or(self.stick);
             self.floor = self.open.len();
         }
@@ -487,6 +514,44 @@ impl Painter<'_, '_> {
 
     // ---- One box ----
 
+    /// Adjust each fragment in layer coordinates, keeping the stacking
+    /// context (including its opacity and blending) intact. This moves
+    /// backgrounds, borders, outlines and their hit regions together.
+    fn painted_frames(&mut self, id: Id) -> Vec<Frame> {
+        let mut frames = self.frames(id);
+        if self.column_transforms.is_empty() {
+            return frames;
+        }
+        for (index, frame) in frames.iter_mut().enumerate() {
+            let mut offset = [0.0; 2];
+            for layer in &self.column_transforms {
+                let Some([x, y, extent]) = self.d.column_ancestor_piece(layer.id, id, index) else {
+                    continue;
+                };
+                let mut r = layer.border;
+                r.at[0] += x;
+                r.at[1] += y;
+                r.size[self.d.look(layer.id).mode.block()] = extent;
+                let [a, b, c, d, e, f] = layer.matrix;
+                let det = a * d - b * c;
+                let Some(m) = layer.transform.matrix(r.at, r.size) else {
+                    continue;
+                };
+                if det.abs() < 1e-8 || m[..4] != layer.matrix[..4] {
+                    continue;
+                }
+                // For M(x) = A*x + t, applying M to x + A^-1*(t' - t)
+                // paints the fragment at A*x + t'. Compose from outside in.
+                let dx = offset[0] + m[4] - e;
+                let dy = offset[1] + m[5] - f;
+                offset = [(d * dx - c * dy) / det, (a * dy - b * dx) / det];
+            }
+            frame.border.at[0] += offset[0];
+            frame.border.at[1] += offset[1];
+        }
+        frames
+    }
+
     fn back(&mut self, id: Id) {
         let skin = self.skin(id);
         let look = self.d.look(id);
@@ -497,9 +562,16 @@ impl Painter<'_, '_> {
             self.row(id, &skin);
             return;
         }
-        let frames = match look.display {
-            Display::Table | Display::InlineTable => vec![self.grid_frame(id)],
-            _ => self.frames(id),
+        // Captions lie outside the table's border. Otherwise the grid's
+        // background and border are sliced just like any other block's.
+        let frames = if look.display.is_table()
+            && self.d.kids(id).iter().any(|&k| {
+                let child = self.d.look(k);
+                child.display == Display::Caption && !child.is_out()
+            }) {
+            vec![self.grid_frame(id)]
+        } else {
+            self.painted_frames(id)
         };
         let skin_is_seen = skin.visible;
         if skin.visible {
@@ -672,8 +744,34 @@ impl Painter<'_, '_> {
                     self.d.between_rows(id)
                 };
                 let colors = read::rule_colors(&text, gaps.len(), fallback);
+                let pieces = if i == 0 && (look.columns.is_some() || look.display.is_flex()) {
+                    self.d.column_pieces(id)
+                } else {
+                    Vec::new()
+                };
                 for (&[x, y, length], color) in gaps.iter().zip(colors) {
-                    draw(self, [content.at[0] + x, content.at[1] + y], length, color);
+                    if pieces.is_empty() {
+                        draw(self, [content.at[0] + x, content.at[1] + y], length, color);
+                        continue;
+                    }
+                    // The rule belongs to its row of inner columns. Map
+                    // only the portion inside each outer continuation.
+                    let mut start = 0.0;
+                    let block = mode.block();
+                    let offset = [x, y][block];
+                    for &[dx, dy, extent] in &pieces {
+                        let mut at = [content.at[0] + x + dx, content.at[1] + y + dy];
+                        let low = offset.max(start);
+                        let high = (offset + length).min(start + extent);
+                        if high > low {
+                            at[block] += low - start - offset;
+                            draw(self, at, high - low, color);
+                        }
+                        start += extent;
+                        if start >= offset + length {
+                            break;
+                        }
+                    }
                 }
             }
         }

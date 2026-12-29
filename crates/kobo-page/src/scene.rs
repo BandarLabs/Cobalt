@@ -75,6 +75,7 @@ pub struct Painter<'a, 'v> {
     /// How what is painted now goes along with the screen.
     stick: Option<Stick>,
     work: Vec<order::Work>,
+    column_transforms: Vec<order::ColumnTransform>,
     size: [f32; 2],
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
@@ -143,6 +144,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             floor: 0,
             stick: None,
             work: Vec::new(),
+            column_transforms: Vec::new(),
             size,
             canvas: None,
             texts: text::Texts::default(),

@@ -253,6 +253,8 @@ struct Rare {
     /// Forced breaks at the first and last flex line or grid row in block order.
     track_breaks: [bool; 2],
     column_slice: Option<columns::Slice>,
+    /// Height, space used, and gap of an enclosing column.
+    outer_columns: Option<[f32; 3]>,
 }
 impl Node {
     fn done(&self) -> Option<Done> {
@@ -279,6 +281,7 @@ impl Node {
         if let Some(r) = &mut self.rare {
             r.asked = Vec::new();
             r.column_slice = None;
+            r.outer_columns = None;
         }
     }
 }

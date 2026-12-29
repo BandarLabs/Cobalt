@@ -673,6 +673,9 @@ impl Flow {
                 lift: 0.0,
                 loose: false,
             };
+            if look.columns.is_some() {
+                self.set_outer_columns(id, run, y);
+            }
             let got = self.by_itself(id, ask);
             Out {
                 block: got.size[b],
