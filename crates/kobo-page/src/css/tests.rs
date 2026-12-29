@@ -1171,3 +1171,16 @@ fn features_of_a_font_are_told_in_the_shortest_way_in_a_rule_for_it() {
     let said = "[...document.fonts][0].featureSettings";
     all_say(page, &[(said, "\"smcp\" 0, \"liga\"")]);
 }
+
+#[test]
+fn a_path_is_told_from_where_it_begins_to_count_and_has_to_be_one() {
+    all_say(
+        "<svg><path id=t style='d:path(\"m 10 5  h 40 z l 1 2\")'></path></svg>",
+        &[
+            ("cs.d", "path(\"M 10 5 H 50 Z L 11 7\")"),
+            ("t.style.d", "path(\"m 10 5 h 40 Z l 1 2\")"),
+            ("CSS.supports('d','path(\"5 5\")')", "false"),
+            ("t.style.d='none';cs.d", "none"),
+        ],
+    );
+}

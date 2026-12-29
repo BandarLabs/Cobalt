@@ -388,6 +388,13 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             };
         }
         "math-depth" => return b.depth.to_string(),
+        "d" if t != "none" => {
+            let inner = t.split_once('"').and_then(|t| t.1.rsplit_once('"'));
+            let steps = inner.map(|t| crate::svg::shape::steps(t.0).0);
+            // All points are told from where the path begins to count.
+            let all = crate::svg::shape::absolute(&steps.unwrap_or_default());
+            return format!("path(\"{}\")", crate::svg::shape::joined(&all));
+        }
         "display" => return display(vm, k, t),
         "position" if !matches!(t, "absolute" | "fixed") && k.1 == 0 => {
             // What lies over the page is not in line with anything in it.

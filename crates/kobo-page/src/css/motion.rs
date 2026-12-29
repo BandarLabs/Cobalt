@@ -1159,6 +1159,7 @@ fn moves(p: &Name) -> bool {
         "line-height",
         "fill",
         "stroke",
+        "d",
         "stroke-dashoffset",
         "stroke-dasharray",
         "z-index",
