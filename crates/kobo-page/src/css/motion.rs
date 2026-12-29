@@ -455,6 +455,8 @@ pub(super) struct Motions {
     /// Animations that a script has put an end to while a style names them.
     pub off: Vec<(Key, Rc<str>)>,
     before: Vec<Before>,
+    /// What came into a document since anybody looked, as far as it is few.
+    fresh: Vec<NodeId>,
     pub coming: HashMap<u32, Coming>,
     next: u32,
     /// The tree these were looked for in.
@@ -488,6 +490,7 @@ impl Part for Motions {
         self.ends.retain(|k, _| !gone(k.2));
         self.transitions.retain(|k, _| !gone(k.0 .0));
         self.before.retain(|b| !gone(b.of));
+        self.fresh.retain(|n| !gone(*n));
         self.coming.retain(|_, c| !gone(c.target.0));
     }
 }
@@ -522,6 +525,9 @@ pub(super) fn motions(vm: &mut Vm) -> &mut Motions {
 /// case somebody begins to right after.
 const FEW: usize = 32;
 const MANY: usize = 256;
+/// So many pieces that came into the page are told from what was there. After
+/// more than that the next change of one may take its time.
+const FRESH: usize = 32;
 /// How many elements below a changed one are looked at.
 const WITHIN: usize = 400;
 /// And how many beside it.
@@ -596,6 +602,16 @@ pub fn is_waiting(p: &Page) -> bool {
 }
 /// Keeps what an element had, as a change says it.
 pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
+    match c {
+        Change::Connected(top) => {
+            let m = motions(vm);
+            if m.fresh.len() < FRESH {
+                m.fresh.push(*top);
+            }
+        }
+        Change::Disconnected(top, _) | Change::Moved(top, _) => leave_with(vm, *top),
+        _ => {}
+    }
     let Change::Attribute {
         target,
         name,
@@ -640,6 +656,37 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
     });
     Ok(())
 }
+/// Nothing goes on moving that was taken out of the page, not even if it comes
+/// back somewhere else at once.
+fn leave_with(vm: &mut Vm, top: NodeId) {
+    let Some(m) = page(vm).part_ref::<Motions>() else {
+        return;
+    };
+    let mut changes: Vec<(Key, Name)> = m.transitions.keys().cloned().collect();
+    let mut moved: Vec<Key> = m.animations.keys().copied().collect();
+    if changes.is_empty() && moved.is_empty() {
+        return;
+    }
+    let dom = &page(vm).dom;
+    let is_in = |k: &Key| k.0 == top || dom.contains(top, k.0);
+    changes.retain(|(k, _)| is_in(k));
+    moved.retain(is_in);
+    changes.sort_unstable();
+    moved.sort_unstable();
+    for k in changes {
+        if let Some(u) = motions(vm).transitions.remove(&k) {
+            call_off(vm, k.0, u, "transitioncancel");
+        }
+    }
+    for k in moved {
+        let m = motions(vm);
+        m.found_with.remove(&k);
+        for u in m.animations.remove(&k).unwrap_or_default() {
+            let was_on = u.timers.iter().any(|id| page(vm).tasks.is_set(*id));
+            followed::dropped(vm, k, u, was_on);
+        }
+    }
+}
 /// Keeps whether a box was ticked before it is another way.
 pub fn ticked(p: &mut Page, n: NodeId, was: bool) {
     let is_there = p.dom.node(n).connected;
@@ -674,6 +721,7 @@ pub fn look(vm: &mut Vm) {
         }
     }
     let m = motions(vm);
+    let fresh = std::mem::take(&mut m.fresh);
     if m.before.is_empty() {
         return;
     }
@@ -684,7 +732,7 @@ pub fn look(vm: &mut Vm) {
         return;
     }
     m.is_looking = true;
-    begin(vm, before);
+    begin(vm, before, &fresh);
     motions(vm).is_looking = false;
     leave_behind(vm);
 }
@@ -732,7 +780,7 @@ struct Moving {
     of: Vec<Way>,
     now: Values,
 }
-fn begin(vm: &mut Vm, before: Vec<Before>) {
+fn begin(vm: &mut Vm, before: Vec<Before>, fresh: &[NodeId]) {
     let mut all: Vec<NodeId> = Vec::new();
     for b in &before {
         let dom = &page(vm).dom;
@@ -757,6 +805,11 @@ fn begin(vm: &mut Vm, before: Vec<Before>) {
     }
     let mut met = std::collections::HashSet::new();
     all.retain(|n| met.insert(*n));
+    // What nobody has seen before does not change.
+    if !fresh.is_empty() {
+        let dom = &page(vm).dom;
+        all.retain(|n| !fresh.iter().any(|f| f == n || dom.contains(*f, *n)));
+    }
     let mut found = Vec::new();
     for n in all {
         if cascade::takes_time(vm, n) {
@@ -1037,7 +1090,8 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
             }
         }
     }
-    if !page(vm).dom.node(n).connected {
+    // What has left the page is only told that it moves no longer.
+    if !page(vm).dom.node(n).connected && !c.kind.ends_with("cancel") {
         return Ok(());
     }
     let pseudo = cascade::pseudo_name(vm, c.target.1);
@@ -1083,6 +1137,9 @@ pub fn in_frame(vm: &mut Vm) {
     };
     let is_other = m.heard[0].is_some() && m.seen != p.dom.version;
     if m.before.is_empty() && !is_other {
+        if !m.fresh.is_empty() {
+            motions(vm).fresh.clear();
+        }
         return;
     }
     // All of this is about styles, which may take long and can wait.
@@ -1628,7 +1685,7 @@ mod tests {
              <script>var log = [];
              const kind = a => a.constructor.name + ':' +
                  (a.animationName || a.transitionProperty);
-             d.className = 'on';
+             getComputedStyle(b).height; d.className = 'on';
              var all = document.getAnimations();
              log.push(all.map(kind).join(' '), a.getAnimations().length);
              var [t, c] = all;
@@ -1646,6 +1703,37 @@ mod tests {
             "CSSTransition:height CSSAnimation:come CSSAnimation:go CSSAnimation:go|2\
              |1px-9px|ease-in|true|00-11|10|::before|true|running|over|2"
         );
+    }
+    #[test]
+    fn what_leaves_the_page_moves_no_longer_and_what_is_new_does_not_yet() {
+        let mut p = page(
+            "<style>@keyframes a { to { left: 9px } }</style><div id=t></div><div id=u></div>",
+        );
+        let say = |p: &mut LivePage, code: &str| p.eval(code).unwrap_or_else(|e| format!("{e:?}"));
+        say(
+            &mut p,
+            "var w = u, all = []; for (const k of ['animationcancel', 'transitioncancel', 'transitionrun'])
+                 document.addEventListener(k, e => all.push(k), true);
+             for (const e of [t, u]) for (const k of ['animationcancel', 'transitioncancel'])
+                 e.addEventListener(k, () => e.isConnected || all.push(k));
+             t.style.animation = 'a 100s';
+             u.style.transition = 'opacity 100s'; getComputedStyle(u).opacity;
+             u.style.opacity = 0; getComputedStyle(u).opacity",
+        );
+        p.run(Duration::from_millis(100));
+        assert_eq!(say(&mut p, "all.join()"), "transitionrun");
+        say(
+            &mut p,
+            "all = []; t.remove(); u.remove(); all.push('later')",
+        );
+        p.run(Duration::from_millis(100));
+        let left = say(&mut p, "all.join()");
+        assert_eq!(left, "later,animationcancel,transitioncancel");
+        let new = say(
+            &mut p,
+            "document.body.append(w); w.style.opacity = .5; getComputedStyle(w).opacity",
+        );
+        assert_eq!(new, "0.5");
     }
     #[test]
     fn a_transition_keeps_its_way_and_ends_with_its_name() {
