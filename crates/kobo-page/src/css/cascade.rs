@@ -844,6 +844,11 @@ pub enum Raw {
     Given(Rc<str>, Rc<str>),
 }
 fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
+    if k.1 != 0 {
+        if let Some(raw) = raw_of_part(vm, k, p) {
+            return raw;
+        }
+    }
     let d = done(vm, k);
     let group = d.group.clone();
     let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
@@ -886,6 +891,103 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
         group.said.borrow_mut().push((p, raw.clone()));
     }
     raw
+}
+/// What goes without saying for a part that is no box of its own, whatever
+/// sheets say of it: most of what can be said would make no sense there.
+fn raw_of_part(vm: &mut Vm, k: Key, p: u16) -> Option<Raw> {
+    let long = props::long(p);
+    if !takes(vm, k.1, p) {
+        return Some(match long.inherited() {
+            true => Raw::Inherit,
+            false => Raw::Initial,
+        });
+    }
+    let usual = match long.name {
+        "unicode-bidi" => "isolate",
+        "font-variant-numeric" => "tabular-nums",
+        "text-transform" => "none",
+        "text-indent" => "0px",
+        _ => return None,
+    };
+    if !pseudo_name(vm, k.1).is_some_and(|w| &*w.name == "marker") {
+        return None;
+    }
+    let is_said = done(vm, k).group.names().has(p);
+    (!is_said).then(|| Raw::Given(usual.into(), "".into()))
+}
+/// Whether a sheet can say this of a pseudo-element, by its number.
+pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
+    let Some(part) = pseudo_name(vm, which) else {
+        return true;
+    };
+    let name = props::long(p).name;
+    let begins = |all: &[&str]| all.iter().any(|b| name.starts_with(b));
+    let is_text = || {
+        begins(&["font-", "animation-", "text-decoration-", "text-emphasis-"])
+            || matches!(
+                name,
+                "color"
+                    | "line-height"
+                    | "letter-spacing"
+                    | "word-spacing"
+                    | "text-shadow"
+                    | "text-transform"
+            )
+    };
+    let is_line = || {
+        begins(&["background-"])
+            || matches!(
+                name,
+                "opacity"
+                    | "text-justify"
+                    | "text-underline-position"
+                    | "text-underline-offset"
+                    | "ruby-position"
+                    | "vertical-align"
+                    | "baseline-shift"
+                    | "baseline-source"
+                    | "alignment-baseline"
+                    | "dominant-baseline"
+                    | "zoom"
+                    | "-webkit-text-fill-color"
+                    | "-webkit-text-stroke-color"
+                    | "-webkit-text-stroke-width"
+            )
+    };
+    match &*part.name {
+        "first-line" => is_text() || is_line(),
+        "first-letter" => {
+            is_text()
+                || is_line()
+                || begins(&[
+                    "border-",
+                    "corner-",
+                    "margin-",
+                    "padding-",
+                    "initial-letter",
+                ])
+                || matches!(name, "float" | "box-shadow")
+        }
+        "marker" => {
+            is_text()
+                || begins(&["transition-", "white-space", "text-wrap"])
+                || matches!(
+                    name,
+                    "content"
+                        | "quotes"
+                        | "cursor"
+                        | "direction"
+                        | "unicode-bidi"
+                        | "text-combine-upright"
+                        | "hyphens"
+                        | "line-break"
+                        | "overflow-wrap"
+                        | "word-break"
+                        | "tab-size"
+                )
+        }
+        _ => true,
+    }
 }
 fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> Raw {
     let missing = if props::long(p).inherited() {

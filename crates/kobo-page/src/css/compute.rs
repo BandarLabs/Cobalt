@@ -794,6 +794,11 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
             Some("first-line") => return "inline".into(),
             Some("first-letter") if floats(vm) => return "block".into(),
             Some("first-letter") => return "inline".into(),
+            Some("marker") => {
+                let place = cascade::named(vm, (k.0, 0), "list-style-position");
+                let is_inside = &*place == "inside";
+                return if is_inside { "inline" } else { "block" }.into();
+            }
             _ => {}
         }
     }

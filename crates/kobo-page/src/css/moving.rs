@@ -210,6 +210,9 @@ pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     if name.starts_with("animation") || name.starts_with("transition") {
         return None;
     }
+    if matches!(p, Name::Long(i) if k.1 != 0 && !cascade::takes(vm, k.1, *i)) {
+        return None;
+    }
     let mut all = of_sheets(vm, k, p);
     all.extend(crate::animation::effects_on(vm, k));
     if all.is_empty() {
