@@ -104,6 +104,9 @@ const WEIGHED: usize = 4;
 /// longer than a turn of the page one thing it does may take in all.
 const CHANCES: u32 = 3;
 const PATIENCE: u32 = 4;
+/// How long a shared worker goes on that wants to outlive those who have it, so
+/// that the next page of its site finds it as the last one has left it.
+const LINGERS: Duration = Duration::from_secs(30);
 /// How many files are fetched because a script names them.
 const FILES: usize = 64;
 
@@ -199,6 +202,10 @@ struct Worker {
     owner: RealmId,
     /// Others who have connected to it, for one that is shared.
     more: Vec<RealmId>,
+    /// It is to outlive those who have it, and until when it does once all of
+    /// them have gone.
+    lingers: bool,
+    until: Option<Instant>,
     /// Whose worker it is, which is not what it is itself when its script is in
     /// its address.
     site: Origin,
@@ -258,6 +265,8 @@ impl Worker {
             kind,
             owner,
             more: Vec::new(),
+            lingers: false,
+            until: None,
             site,
             origin,
             place: String::new(),
@@ -580,6 +589,13 @@ fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
     } else {
         read_options(vm, options)?
     };
+    let lingers = match shared && !named {
+        true => match conv::member(vm, options, "extendedLifetime")? {
+            Some(v) => vm.truthy(v),
+            None => false,
+        },
+        false => false,
+    };
     let Some(url) = crate::url_class::found(vm, &address) else {
         return crate::url_class::refuse(vm);
     };
@@ -588,6 +604,7 @@ fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
         url,
         module,
         credentials,
+        lingers,
     };
     if shared {
         return make_shared(vm, c, plan);
@@ -604,6 +621,7 @@ struct Plan {
     url: String,
     module: bool,
     credentials: usize,
+    lingers: bool,
 }
 fn make_shared(vm: &mut Vm, c: &Call, plan: Plan) -> Res<Value> {
     let [port, other] = messaging::new_pair(vm);
@@ -618,7 +636,10 @@ fn make_shared(vm: &mut Vm, c: &Call, plan: Plan) -> Res<Value> {
         shared && same && w.place == place && w.is_alive() && !w.closing
     });
     let id = match there {
-        Some(w) if (w.module, w.credentials) != (plan.module, plan.credentials) => {
+        Some(w)
+            if (w.module, w.credentials, w.lingers)
+                != (plan.module, plan.credentials, plan.lingers) =>
+        {
             let line = format!(
                 "The shared worker {} runs already, and in another way.",
                 plan.url
@@ -635,7 +656,11 @@ fn make_shared(vm: &mut Vm, c: &Call, plan: Plan) -> Res<Value> {
             if let Kind::Shared(all) = &mut w.kind {
                 all.push((o, r));
             }
-            w.more.push(r);
+            match w.until.take() {
+                // Nobody had it any more.
+                Some(_) => w.owner = r,
+                None => w.more.push(r),
+            }
             w.id
         }
         None => {
@@ -704,6 +729,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         url,
         module,
         credentials,
+        lingers,
     } = plan;
     let room = has_room(vm);
     let secure = crate::window::is_secure(vm);
@@ -740,6 +766,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         credentials,
         secure,
         place,
+        lingers,
         ..Worker::new(id, kind, owner, site, origin)
     });
     let wrong = match (room, elsewhere) {
@@ -830,6 +857,9 @@ pub fn owner_gone(p: &mut Page, r: RealmId) {
     if known(p).is_none() {
         return;
     }
+    // One that outlives those who have it needs somebody to act for meanwhile.
+    let until = p.tasks.now() + LINGERS;
+    let keeper = (r != MAIN).then(|| (p.origin_of(MAIN).cloned(), crate::blob::place_of(p, MAIN)));
     let all = workers(p);
     for w in &mut all.all {
         w.more.retain(|&o| o != r);
@@ -839,11 +869,27 @@ pub fn owner_gone(p: &mut Page, r: RealmId) {
         // One that is shared goes on for the others who have it.
         if w.owner == r && !w.more.is_empty() {
             w.owner = w.more.remove(0);
+        } else if w.owner == r && w.lingers && w.is_alive() {
+            let is_near =
+                |k: &(Option<Origin>, String)| k.0.as_ref() == Some(&w.site) && k.1 == w.place;
+            if keeper.as_ref().is_some_and(is_near) {
+                (w.owner, w.until) = (MAIN, Some(until));
+            }
         }
     }
     let of = all.all.iter().filter(|w| w.owner == r);
     let of: Vec<u32> = of.map(|w| w.id).collect();
     for id in of {
+        end(p, id);
+        remove(p, id);
+    }
+}
+/// Ends those that have outlived all who had them for long enough.
+fn end_late(p: &mut Page, now: Instant) {
+    let all = workers(p).all.iter();
+    let late = all.filter(|w| w.until.is_some_and(|t| t <= now));
+    let late: Vec<u32> = late.map(|w| w.id).collect();
+    for id in late {
         end(p, id);
         remove(p, id);
     }
@@ -1302,6 +1348,7 @@ pub fn next(p: &mut Page) -> Option<u32> {
     }
     end_lost(p);
     let now = p.tasks.now();
+    end_late(p, now);
     let all = known(p)?;
     let due = all.all.iter().filter(|w| is_due(p, w, now)).map(|w| w.id);
     // They come round in the order they were made in.
@@ -1322,14 +1369,18 @@ pub fn next_hungry(p: &mut Page) -> Option<u32> {
 /// When a worker has something to do that is not due yet.
 pub fn next_timer(p: &Page) -> Option<Instant> {
     let all = known(p)?.all.iter();
-    all.filter_map(|w| match w.layers.last() {
-        Some(Layer {
-            wait: Wait::Request(a),
-            ..
-        }) => a.until,
-        Some(_) => None,
-        None => p.tasks.next_of(w.realm?),
+    all.flat_map(|w| {
+        let own = match w.layers.last() {
+            Some(Layer {
+                wait: Wait::Request(a),
+                ..
+            }) => a.until,
+            Some(_) => None,
+            None => w.realm.and_then(|r| p.tasks.next_of(r)),
+        };
+        [own, w.until]
     })
+    .flatten()
     .min()
 }
 

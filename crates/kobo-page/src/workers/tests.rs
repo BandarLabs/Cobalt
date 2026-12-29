@@ -830,3 +830,25 @@ fn a_port_that_is_closed_tells_nobody_of_it() {
         console.log('onclose' in c.port1)";
     assert_eq!(run(page, &[]), ["false"]);
 }
+
+#[test]
+fn a_shared_worker_that_wants_to_outlives_the_window_that_has_it() {
+    let page = "
+        const connect = (of, options) => new Promise(done => {
+            const w = new of.SharedWorker('/s.js', options);
+            w.port.onmessage = e => done(e.data);
+        });
+        (async () => {
+            for (const extendedLifetime of [true, false]) {
+                const f = document.body.appendChild(document.createElement('iframe'));
+                const options = { name: String(extendedLifetime), extendedLifetime };
+                await connect(f.contentWindow, options);
+                f.remove();
+                await new Promise(done => setTimeout(done, 100));
+                console.log(await connect(window, options));
+            }
+        })()";
+    let worker = "let n = 0; onconnect = e => e.ports[0].postMessage(++n)";
+    let page = format!("addEventListener('load', () => {{ {page} }})");
+    assert_eq!(run(&page, &[("s.js", worker)]), ["2", "1"]);
+}
