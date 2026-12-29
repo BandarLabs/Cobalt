@@ -780,6 +780,9 @@ pub struct Style {
     pub ignores_contents: [bool; 2],
     /// How large what is in it is taken to be then.
     pub instead: [f32; 2],
+    /// Nothing is said of that, and it is a field which even then is as large
+    /// as an empty one.
+    pub keeps_natural: [bool; 2],
     /// What is in it is not laid out at all.
     pub skips_contents: bool,
     /// What is in it is laid out, but nobody sees it.
@@ -1016,6 +1019,7 @@ impl Default for Style {
             tracks: None,
             ignores_contents: [false; 2],
             instead: [0.0; 2],
+            keeps_natural: [false; 2],
             skips_contents: false,
             unseen: false,
             keeps_line: false,

@@ -691,6 +691,8 @@ fn make(
     let mut display = false;
     let mut contains = false;
     let mut skips = false;
+    // Whether a size is told for when what is in it does not count.
+    let mut told = [false; 2];
     let mut no_anchor = false;
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
@@ -812,6 +814,7 @@ fn make(
                 let own = own.and_then(|t| t.parse().ok()).unwrap_or(0.0);
                 let i = usize::from(name.ends_with("height"));
                 s.instead[i] = own;
+                told[i] = &*t != "none";
                 d.remembers[i] = k.1 == 0 && t.starts_with("auto");
             }
             "overflow-x" | "overflow-y" => {
@@ -1387,6 +1390,10 @@ fn make(
     }
     if !sizable {
         s.ignores_contents = [false; 2];
+    }
+    if s.ignores_contents != [false; 2] && k.1 == 0 {
+        let is_choice = page(c.vm).dom.is_html(k.0, &local_name!("select"));
+        s.keeps_natural = told.map(|t| is_choice && !t);
     }
     if contained && s.display == Display::Block {
         s.display = Display::FlowRoot;

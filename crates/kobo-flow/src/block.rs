@@ -1674,7 +1674,9 @@ impl Flow {
         for i in 0..2 {
             // One that is not to go by its contents has no size of its own.
             if look.ignores_contents[i] {
-                natural.size[i] = Some(look.instead[i]);
+                if !look.keeps_natural[i] {
+                    natural.size[i] = Some(look.instead[i]);
+                }
                 natural.ratio = None;
             }
         }

@@ -171,6 +171,9 @@ fn with_level_lines(
             let mut rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
             let is_list = rows > 1 || several;
             let mut shown = &options[..options.len().min(500)];
+            if d.look.ignores_contents != [false; 2] {
+                shown = &[];
+            }
             let chosen;
             if d.fits && is_list {
                 rows = options.len().clamp(1, 10_000) as u32;
