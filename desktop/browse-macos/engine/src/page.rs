@@ -1088,7 +1088,7 @@ impl View {
             .num(pixels.0)
             .num(pixels.1)
             .num(self.scale);
-        say(&m.with(pixels.2));
+        mouth::frame(&m, pixels.2);
     }
     fn pixels(&mut self, scene: &Scene, top: f32, high: u32, fixed: bool) -> (u32, u32, Vec<u8>) {
         let dots = |css: u32| (css as f32 * self.scale).round() as u32;
@@ -1140,7 +1140,7 @@ impl View {
         self.photos.forget();
         self.marks.clear();
         let (w, h, data) = self.pixels(&scene, top, high, true);
-        say(&Msg::new(b'E', 0).with(number).num(w).num(h).with(data));
+        mouth::frame(&Msg::new(b'E', 0).with(number).num(w).num(h), data);
     }
     fn tell_numbers(&mut self, number: &[u8]) {
         let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF);

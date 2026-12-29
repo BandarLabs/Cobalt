@@ -917,7 +917,7 @@ impl View {
             } else {
                 "part with holes"
             };
-            say(&m.with(form).with(data));
+            super::mouth::frame(&m.with(form), data);
         }
         swap(plate, was);
         (have.old, have.lacks) = (false, lacks);
@@ -971,7 +971,7 @@ impl View {
             for v in made.at {
                 m = m.num(v);
             }
-            say(&m.with(made.form).with(made.data));
+            super::mouth::frame(&m.with(made.form), made.data);
         }
         true
     }

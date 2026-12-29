@@ -60,7 +60,14 @@ impl Msg {
             .collect()
     }
     pub fn send(&self, out: &mut impl Write) -> io::Result<()> {
-        let size: usize = 5 + self.fields.iter().map(|f| f.len() + 4).sum::<usize>();
+        self.prefix(out, None)?;
+        out.flush()
+    }
+    /// Write the fields and, for a detached final field, only its length.
+    /// The caller owns the rest and must write it before the next message.
+    pub fn prefix(&self, out: &mut impl Write, tail: Option<usize>) -> io::Result<()> {
+        let size: usize =
+            5 + self.fields.iter().map(|f| f.len() + 4).sum::<usize>() + tail.map_or(0, |n| n + 4);
         let mut head = Vec::with_capacity(9);
         head.extend((size as u32).to_be_bytes());
         head.push(self.kind);
@@ -70,7 +77,10 @@ impl Msg {
             out.write_all(&(f.len() as u32).to_be_bytes())?;
             out.write_all(f)?;
         }
-        out.flush()
+        if let Some(n) = tail {
+            out.write_all(&(n as u32).to_be_bytes())?;
+        }
+        Ok(())
     }
     pub fn read(from: &mut impl Read) -> io::Result<Msg> {
         let bad = || io::Error::from(io::ErrorKind::InvalidData);
