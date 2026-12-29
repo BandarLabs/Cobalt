@@ -2568,6 +2568,13 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
     fresh(vm);
     let mut hits: Vec<Hit> = {
         let group = group(vm, k);
+        if let (Name::Long(p), None) = (p, &said) {
+            // Where nothing moves this has been found out before.
+            if !group.hits.iter().any(|h| h.moved) {
+                let said = raw(vm, k, *p);
+                return come_to(vm, k, *p, said);
+            }
+        }
         group.hits.iter().filter(|h| !h.moved).cloned().collect()
     };
     let p = match p {
@@ -2629,16 +2636,16 @@ pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> (Rc<str>, bool) {
     }
     let by_letters = name.ends_with("-color") && {
         fresh(vm);
-        let names = same_side(vm, k, p);
         let group = group(vm, k);
-        let mut all = match is_seen && group.hits.iter().any(|h| h.moved) {
+        let said = match is_seen && group.hits.iter().any(|h| h.moved) {
             true => {
                 let still = group.hits.iter().filter(|h| !h.moved);
-                found(&still.cloned().collect::<Vec<_>>(), &names)
+                let still: Vec<Hit> = still.cloned().collect();
+                let names = same_side(vm, k, p);
+                raw_of(vm, k, p, &names, &mut found(&still, &names))
             }
-            false => found(&group.hits, &names),
+            false => raw(vm, k, p),
         };
-        let said = raw_of(vm, k, p, &names, &mut all);
         matches!(said, Raw::Given(t, _) if t.eq_ignore_ascii_case("currentcolor"))
     };
     match is_seen {
