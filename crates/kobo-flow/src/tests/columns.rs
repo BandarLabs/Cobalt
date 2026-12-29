@@ -756,7 +756,9 @@ fn the_last_enclosed_margin_ends_at_the_break() {
     );
     f.lay_out();
     assert_eq!(f.origin(next), [100., 0.]);
-    assert_eq!(f.column_pieces(wrapper), [[0., 0., 100.]]);
+    // It ends with the column, so there is nothing to divide.
+    assert_eq!(f.place(wrapper).size[1], 100.);
+    assert!(f.column_pieces(wrapper).is_empty());
 }
 
 #[test]

@@ -281,7 +281,10 @@ impl Flow {
         let still = {
             let p = &self.node(id).place;
             let inside = p.still_in;
-            let at = if fixed && from == PAGE {
+            // Laid out by columns, it is there already.
+            let is_moved = self.node(id).rare.as_ref();
+            let is_moved = is_moved.is_some_and(|r| r.stood_slice.is_some());
+            let at = if fixed && from == PAGE && !is_moved {
                 self.fixed_static_point(inside, p.still)
             } else {
                 p.still

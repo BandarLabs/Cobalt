@@ -7,6 +7,7 @@ mod flexes;
 mod formulas;
 mod grids;
 mod margins;
+mod pages;
 mod resized;
 mod scripts;
 mod steps;

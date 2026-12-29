@@ -289,7 +289,13 @@ impl Flow {
             }
             let still = self.node(id).place.still;
             let at = around.from + axes.offset(still, 0.0);
-            let page = s.pages.moved(id).unwrap_or_else(|| s.pages.page_of(at));
+            let natural = s.pages.page_of(at);
+            let page = match s.pages.moved(id) {
+                // One that is divided as well has no room at the end of a column.
+                Some(page) if self.column_owner(holder) == Some(s.owner) => page.max(natural),
+                Some(page) => page,
+                None => natural,
+            };
             let page = page.min(around.last);
             let [x, y] = s.moved(around, page);
             let slice = s.slice(at, page, around.last);

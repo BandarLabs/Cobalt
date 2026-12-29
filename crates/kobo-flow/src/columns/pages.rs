@@ -580,7 +580,7 @@ impl Flow {
         false
     }
     /// Whether nothing but boxes out of the flow is in a box.
-    fn is_bare(&self, id: Id) -> bool {
+    pub(super) fn is_bare(&self, id: Id) -> bool {
         let is_out = |&k: &Id| {
             let is_blank = self.is_inline(k) && self.is_blank(k);
             self.node(k).look.is_out() || is_blank
@@ -687,8 +687,10 @@ impl Flow {
         let Some(p) = self.pages.as_deref_mut() else {
             return;
         };
-        let natural = p.page_of(p.spot.at + y);
-        let page = natural.max(p.spot.page).min(p.spot.last);
+        let at = p.spot.at + y;
+        let natural = p.page_of(at);
+        // It stays at the end of a column that is full.
+        let page = p.ends_in(at).max(p.spot.page).min(p.spot.last);
         match page == natural {
             true => p.moved.remove(&id),
             false => p.moved.insert(id, page),
