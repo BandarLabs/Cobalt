@@ -137,6 +137,19 @@ pub fn flat_ancestors(p: &Page, n: NodeId) -> impl Iterator<Item = NodeId> + '_ 
     std::iter::successors(Some(n), move |&n| flat_parent(p, n))
 }
 
+/// The same as far as each is shown in the next: what a host has no slot for is
+/// shown in nothing, though it is still found in the tree of the page.
+pub fn with_way_up(p: &Page, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let mut is_over = false;
+    flat_ancestors(p, n).take_while(move |&a| {
+        let is_apart = p.dom.assigned_slot(a).is_none()
+            && p.dom
+                .parent(a)
+                .and_then(|up| p.dom.element(up))
+                .is_some_and(|e| e.shadow.is_some());
+        !std::mem::replace(&mut is_over, is_apart)
+    })
+}
 /// `tabindex`, when it is a number.
 pub fn tab_index(p: &Page, n: NodeId) -> Option<i32> {
     let t = p.dom.attr(n, &local_name!("tabindex"))?;
@@ -628,7 +641,7 @@ pub fn removed(vm: &mut Vm, top: NodeId, parent: NodeId) {
 pub fn fix_up(vm: &mut Vm) -> Res<()> {
     let p = page(vm);
     if let Some(at) = focused(p) {
-        if !is_focusable(p, at) {
+        if !is_focusable(p, at) || !is_styled_to_show(vm, at) {
             return set(vm, None, false);
         }
     }

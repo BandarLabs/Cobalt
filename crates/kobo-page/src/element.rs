@@ -922,7 +922,9 @@ fn move_before(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (n, child) = (conv::node(vm, n)?, conv::node_or_null(vm, child)?);
     let r = page(vm).dom.check_move(n, parent, child);
     check(vm, r)?;
+    let kept = crate::css::motion::before_move(vm, n);
     page(vm).dom.move_before(n, parent, child);
+    crate::css::motion::after_move(vm, kept);
     crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
 }
