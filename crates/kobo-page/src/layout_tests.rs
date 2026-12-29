@@ -350,6 +350,11 @@ fn a_column_ends_where_a_page_says_so() {
         <div id=d>x</div>";
     let ask = "[a, b, c].map(e => e.offsetLeft + ' ' + e.offsetTop).join() + d.offsetTop";
     assert_eq!(told(html, ask), "0 0,100 0,200 040");
+    // In another column there is only as much room as that has.
+    let html = "<div style='columns:2;width:300px;height:50px'><div style='columns:2;
+        column-fill:auto'><p style='height:20px;margin:0'></p>
+        <p id=a style='height:20px;margin:0'></p></div></div>";
+    assert_eq!(told(html, "a.offsetTop"), "0");
 }
 
 #[test]

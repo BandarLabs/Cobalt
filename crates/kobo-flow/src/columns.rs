@@ -103,8 +103,9 @@ impl Flow {
         let tallest = rows.iter().map(|r| r[1] - r[0]).fold(0.0, f32::max);
         let (mut low, mut high) = (height.max(tallest), total);
         let n = n.max(split(total).len());
-        if fills && run.base.is_none() {
-            // One after the other, and there is no end to the first.
+        if fills && run.base.is_none() && !self.is_in_columns(run.owner) {
+            // One after the other, and there is no end to the first. In other
+            // columns it ends with the one that it stands in.
             low = high;
         }
         for _ in 0..24 {
@@ -229,6 +230,11 @@ impl Flow {
         run.y = top + high;
         run.strut = Default::default();
         run.mixed = true;
+    }
+    /// Whether a box stands in the columns of another one.
+    fn is_in_columns(&self, id: Id) -> bool {
+        let up = |id: &Id| Some(self.node(*id).parent).filter(|u| *u != crate::PAGE);
+        std::iter::successors(up(&id), up).any(|u| self.node(u).look.columns.is_some())
     }
     /// How far up and down a piece of text goes: as far as its line does.
     fn around(&self, id: Id, block: usize) -> impl Fn(&Fragment) -> [f32; 2] {
