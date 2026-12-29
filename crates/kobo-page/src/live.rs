@@ -1167,7 +1167,10 @@ impl LivePage {
     pub fn scrolled_to(&mut self, x: f64, y: f64) {
         self.later(move |p| {
             _ = p.turn(|vm| {
+                let from = crate::ui::scrolled(page(vm));
                 crate::ui::scrolled_by_program(vm, x, y);
+                let pane = crate::boxes::scroll::Pane::Window(page(vm).main_doc());
+                crate::boxes::scroll::went(page(vm), pane, (x - from.0, y - from.1));
                 Ok(())
             });
         });

@@ -5,7 +5,7 @@ use super::value::{number, single};
 
 /// A text with each function that `is_one` picks put differently, from its name
 /// and what is between its brackets.
-fn functions(
+pub fn functions(
     text: &str,
     is_one: impl Fn(&str) -> bool,
     mut f: impl FnMut(&str, &str) -> String,

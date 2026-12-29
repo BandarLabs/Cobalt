@@ -234,6 +234,8 @@ pub struct Dress {
     pub remembers: [bool; 2],
     /// What is in it is left out, unless a script asks where it is.
     pub skips: bool,
+    /// The place in the page is not kept by where this is.
+    pub no_anchor: bool,
     pub visible: bool,
     /// The pointer finds it.
     pub touched: bool,
@@ -402,7 +404,8 @@ pub fn dress(
                 }),
         ),
     );
-    if let Some(d) = w.made.get(&key) {
+    let is_own = rules.is_personal();
+    if let Some(d) = w.made.get(&key).filter(|_| !is_own) {
         note(page(vm), k, &d.1);
         // The same looks, whoever they were made for.
         return match old {
@@ -415,6 +418,9 @@ pub fn dress(
         d = o.clone();
     }
     note(page(vm), k, &d);
+    if is_own {
+        return d;
+    }
     if w.made.len() > 4000 {
         w.made.clear();
     }
@@ -575,6 +581,7 @@ fn make(
         items: false,
         remembers: [false; 2],
         skips: false,
+        no_anchor: false,
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
         faint: false,
@@ -643,6 +650,7 @@ fn make(
     let mut display = false;
     let mut contains = false;
     let mut skips = false;
+    let mut no_anchor = false;
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
     let mut clamp = None;
@@ -734,10 +742,11 @@ fn make(
             }
             "container-type" => {
                 let t = c.text(name);
-                match &*t {
-                    "size" => s.ignores_contents = [true; 2],
-                    "inline-size" => s.ignores_contents[usize::from(m.vertical)] = true,
-                    _ => {}
+                let has = |w: &str| t.split(' ').any(|x| x == w);
+                if has("size") {
+                    s.ignores_contents = [true; 2];
+                } else if has("inline-size") {
+                    s.ignores_contents[usize::from(m.vertical)] = true;
                 }
                 if &*t != "normal" {
                     display = true;
@@ -745,6 +754,7 @@ fn make(
                 contains = true;
             }
             "container-name" => contains = true,
+            "overflow-anchor" => no_anchor = &*c.text(name) == "none",
             "content-visibility" => {
                 let t = c.text(name);
                 s.skips_contents = &*t == "hidden";
@@ -1197,15 +1207,16 @@ fn make(
     if contains && k.1 == 0 {
         let names = c.text("container-name");
         let t = c.text("container-type");
-        let has = |w: &str| t.split(' ').any(|x| x == w);
-        let (all, along) = (has("size"), has("inline-size"));
-        if &*names != "none" || all || along {
-            d.container = Some(Rc::new(Kind {
-                names: if &*names == "none" { "".into() } else { names },
-                sized: [all || along && !m.vertical, all || along && m.vertical],
-                vertical: m.vertical,
-            }));
-        }
+        let shown = c.text("display");
+        // These have no width of their own to ask for.
+        let is_part = shown.starts_with("table") && &*shown != "table-caption"
+            || matches!(
+                &*shown,
+                "inline" | "inline-table" | "contents" | "ruby" | "none"
+            );
+        let is_replaced = !matches!(trade, Trade::Plain | Trade::Pseudo | Trade::LineEnd);
+        let is_free = !is_part || &*shown == "inline" && is_replaced;
+        d.container = Kind::of(&names, &t, &m, is_free).map(Rc::new);
     }
     // What it is in may make a block of it.
     let is_item = up.is_some_and(|u| u.items);
@@ -1254,6 +1265,7 @@ fn make(
         Display::Caption => (true, true),
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
+    d.no_anchor = no_anchor;
     d.skips = s.skips_contents && skippable && k.1 == 0;
     s.unseen = d.skips && super::unseen::is_asked(page(c.vm), k.0);
     s.skips_contents &= skippable && !s.unseen;

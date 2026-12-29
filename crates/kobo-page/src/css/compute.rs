@@ -149,6 +149,7 @@ pub fn font_weight(t: &str, outer: f64) -> f64 {
                 letters: Default::default(),
                 root_letters: Default::default(),
                 around: [0.0; 2],
+                vertical: false,
             },
         ))
         .map_or(400.0, |n| n.0.clamp(1.0, 1000.0)),
@@ -197,6 +198,101 @@ fn sibling(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
     cascade::value(vm, k, props::id(name))
 }
 
+/// Whether a property says how thick a line is that has a style as well.
+pub fn is_line_width(name: &str) -> bool {
+    name.ends_with("-width")
+        && name != "border-image-width"
+        && (name.starts_with("border-") || name.starts_with("outline-"))
+}
+/// How thick the lines in gaps are, one after the other. They are as thick as
+/// they are said to be without a style too.
+fn rule_widths(p: u16, t: &str, b: &Base) -> String {
+    let t = rewrite(t, |c| match c.next()? {
+        Token::Ident(w) if &**w != "auto" => {
+            Some(line_width(&w.to_ascii_lowercase(), b.zoom, &b.env))
+        }
+        _ => None,
+    });
+    whole_lines(&in_range(p, resolve_math(&t, &b.env)))
+}
+/// Lines as thick as they can be drawn, with none that is less than one.
+fn whole_lines(t: &str) -> String {
+    rewrite(t, |c| match c.next()? {
+        Token::Dimension(n, _) if n.value > 0.0 => {
+            Some(v::dimension(n.value.floor().max(1.0), "px"))
+        }
+        _ => None,
+    })
+}
+/// How thick a line is, whether or not it is drawn. The words are no lengths
+/// that `zoom` has been at yet.
+pub fn line_width(t: &str, zoom: f64, env: &Env) -> String {
+    let word = match t {
+        "thin" => 1.0,
+        "medium" => 3.0,
+        "thick" => 5.0,
+        t => return resolve_math(t, env),
+    };
+    number(word * zoom) + "px"
+}
+/// Arithmetic may come to a number that the property does not take. It is
+/// brought to the nearest that it does.
+fn in_range(p: u16, t: String) -> String {
+    let read = |t: &str| super::decl::parse(props::Prop::Long(p), t);
+    let fits = |t: &str| read(t).is_some();
+    if let Some(all) = read(&t) {
+        return match &all[..] {
+            // Whole numbers are only so large.
+            [(_, one)] if !t.contains(|c: char| !(c.is_ascii_digit() || c == '-')) => {
+                one.shown().into()
+            }
+            _ => t,
+        };
+    }
+    let near = |low: f64, whole: bool| {
+        super::grammar::rewrite(&t, |cur| {
+            let (n, u) = match cur.peek()? {
+                Token::Number(n) => (n.value, ""),
+                Token::Percent(n) => (n.value, "%"),
+                Token::Dimension(n, u) => (n.value, v::unit(u)?.0),
+                // What is still to be worked out is left alone.
+                Token::Function(f) if v::is_math(f) => {
+                    let from = cur.at;
+                    let all = cur.toks;
+                    cur.at = v::close_of(all, from) + 1;
+                    let to = all.get(cur.at - 1).map_or(t.len(), |t| t.to);
+                    cur.at = cur.at.min(all.len());
+                    return Some(t[all[from].from..to].into());
+                }
+                _ => return None,
+            };
+            cur.at += 1;
+            let n = if whole { (n + 0.5).floor() } else { n };
+            Some(v::dimension(n.max(low), u))
+        })
+    };
+    let tries = [
+        (f64::NEG_INFINITY, true),
+        (0.0, false),
+        (1.0, false),
+        (0.0, true),
+        (1.0, true),
+    ];
+    let mut tries = tries.into_iter().map(|(low, whole)| near(low, whole));
+    tries.find(|t| fits(t)).unwrap_or(t)
+}
+
+/// A value that lies between others, or beyond them, brought to the nearest
+/// that the property takes and written in its shortest form.
+pub fn within(p: u16, t: &str) -> String {
+    let t = in_range(p, t.to_string());
+    let read = super::decl::parse(props::Prop::Long(p), &t);
+    match read.as_deref() {
+        Some([(_, one)]) => one.shown().to_string(),
+        _ => t,
+    }
+}
+
 /// What a given value comes to on an element.
 pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> String {
     let long = props::long(p);
@@ -216,6 +312,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     match name {
         "font-size" => return number(b.env.em) + "px",
         "color" => return b.color.write(),
+        "caret-color" if t == "auto" => return b.color.write(),
         "font-weight" => return number(b.weight),
         "line-height" => {
             return match v::single(&resolve_math(t, &b.env)) {
@@ -326,7 +423,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "scale" if t != "none" => {
             let t = resolve_math(t, &b.env);
             let one = |w: &String| match v::single(w) {
-                Some((n, u)) if u == "%" => number(n / 100.0),
+                // What has no end is the largest number as it is written, and
+                // not a share of it.
+                Some((n, u)) if u == "%" && n.abs() < LARGEST * 0.99 => number(n / 100.0),
+                Some((n, u)) if u == "%" => number(n),
                 _ => w.clone(),
             };
             let all: Vec<String> = super::decl::words(&t).iter().map(one).collect();
@@ -335,53 +435,37 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "rotate" if t != "none" => return super::shorter::turn(&resolve_math(t, &b.env)),
         _ => {}
     }
-    if name.ends_with("-width")
-        && name != "border-image-width"
-        && (name.starts_with("border-")
-            || name.starts_with("outline-")
-            || name.starts_with("column-rule"))
-    {
-        let style = format!("{}style", &name[..name.len() - "width".len()]);
-        let style = sibling(vm, k, &style);
-        if matches!(&*style, "none" | "hidden") && name.starts_with("border-") {
+    if name.ends_with("-rule-width") {
+        return rule_widths(p, t, b);
+    }
+    if is_line_width(name) {
+        if !name.starts_with("outline") && !is_drawn(vm, k, name) {
             return "0px".into();
         }
-        // These are no lengths that `zoom` has been at yet.
-        let word = match t {
-            "thin" => 1.0,
-            "medium" => 3.0,
-            "thick" => 5.0,
-            t => {
-                let wide = resolve_math(t, &b.env);
-                // Only what was worked out can be less than nothing.
-                return match wide.starts_with('-') {
-                    true => "0px".into(),
-                    false => wide,
-                };
-            }
-        };
-        return number(word * b.zoom) + "px";
+        return in_range(p, line_width(t, b.zoom, &b.env));
     }
-    let given = t;
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
-        resolve_math(t, &b.env)
+        let worked_out = resolve_math(t, &b.env);
+        match t.contains('(') && t != worked_out {
+            true => in_range(p, worked_out),
+            false => worked_out,
+        }
     } else {
         t.to_string()
-    };
-    // Only what was worked out can be less than a property may be.
-    let is_low = t.contains('-') && given.contains('(') && !t.contains("calc(");
-    let t = match is_low && never_below_nothing(name) {
-        true => rewrite(&t, |c| match c.next()? {
-            Token::Dimension(n, unit) if n.value < 0.0 => Some(format!("0{unit}")),
-            Token::Percent(n) if n.value < 0.0 => Some("0%".into()),
-            _ => None,
-        }),
-        false => t,
     };
     let t = if long.colored() {
         colors(&t, &around)
     } else {
         t
+    };
+    let t = match name {
+        "box-shadow" | "text-shadow" if t != "none" => shadows(&t, name, &around),
+        "filter" | "backdrop-filter" if t.contains("drop-shadow(") => super::shorter::functions(
+            &t,
+            |n| n == "drop-shadow",
+            |n, all| format!("{n}({})", shadows(all, "filter", &around)),
+        ),
+        _ => t,
     };
     let t = addresses(&t, from);
     if matches!(name, "clip-path" | "offset-path" | "shape-outside") {
@@ -393,6 +477,31 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => super::shorter::pictures(&t, true),
     };
     match name {
+        // Tags go by their names, and the last of those that are alike counts.
+        "font-feature-settings" | "font-variation-settings" if t != "normal" => {
+            let tag = |s: &str| s.get(..6).unwrap_or(s).to_string();
+            let mut all: Vec<(String, &str)> = Vec::new();
+            for one in super::decl::commas(&t).into_iter().rev() {
+                let one = one.trim();
+                all.push((tag(one), one));
+            }
+            all.sort_by(|a, b| a.0.cmp(&b.0));
+            all.dedup_by(|b, a| a.0 == b.0);
+            let all: Vec<&str> = all.iter().map(|a| a.1).collect();
+            all.join(", ")
+        }
+        "font-size-adjust" if t.ends_with("from-font") => {
+            let of = match &t[..t.len() - 9] {
+                "cap-height " => "1cap",
+                "ch-width " => "1ch",
+                "ic-width " | "ic-height " => "1ic",
+                _ => "1ex",
+            };
+            let one = v::single(&resolve_math(of, &b.env)).map_or(b.env.em, |n| n.0);
+            let share = (one / b.env.em.max(f64::MIN_POSITIVE) * 1e4).round() / 1e4;
+            t.replace("from-font", &number(share))
+        }
+        "letter-spacing" if t == "0px" => "normal".into(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }
@@ -413,7 +522,16 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         | "transform-origin"
         | "-webkit-mask-position-x"
         | "-webkit-mask-position-y"
-        | "mask-position" => places(&t, name),
+        | "mask-position" => {
+            let t = places(&t, name);
+            match t.strip_suffix(" 0px") {
+                // How near it is is only said when it is not where the page is.
+                Some(flat) if name == "transform-origin" && super::decl::words(&t).len() == 3 => {
+                    flat.into()
+                }
+                _ => t,
+            }
+        }
         // Lines and shapes of drawings say plain numbers for pixels.
         "stroke-dashoffset" => as_length(&t, false),
         "stroke-width" | "r" | "rx" | "ry" | "perspective" => as_length(&t, true),
@@ -433,11 +551,32 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => t,
     }
 }
-/// Whether all lengths in a property are the sizes of something.
-fn never_below_nothing(name: &str) -> bool {
-    let g = props::grammar_of(name).unwrap_or_default();
-    let sizes = ["<lp+>", "<length+>", "<size>", "<max-size>", "<track-size>"];
-    sizes.iter().any(|s| g.contains(s)) && !["<lp>", "<length>"].iter().any(|s| g.contains(s))
+/// Shadows with the color and the lengths that they may leave out.
+fn shadows(t: &str, name: &str, around: &Around) -> String {
+    let least = if name == "box-shadow" { 4 } else { 3 };
+    let one = |part: &str| {
+        let is_length = |w: &String| {
+            let f = w.split_once('(');
+            v::single(w).is_some() || f.is_some_and(|f| v::is_math(f.0))
+        };
+        let (mut lengths, rest): (Vec<_>, Vec<_>) =
+            super::decl::words(part).into_iter().partition(is_length);
+        while lengths.len() < least {
+            lengths.push("0px".into());
+        }
+        let (inset, color): (Vec<_>, Vec<_>) = rest.into_iter().partition(|w| w == "inset");
+        let color = color.into_iter().next();
+        let color = color.unwrap_or_else(|| around.current.write());
+        let all = std::iter::once(color).chain(lengths).chain(inset);
+        all.collect::<Vec<_>>().join(" ")
+    };
+    let all: Vec<String> = super::decl::commas(t).into_iter().map(one).collect();
+    all.join(", ")
+}
+/// Whether there is a line, by the name of its width.
+fn is_drawn(vm: &mut Vm, k: Key, width: &str) -> bool {
+    let style = width.replace("-width", "-style");
+    !matches!(&*sibling(vm, k, &style), "none" | "hidden")
 }
 /// A plain number as pixels. `is_size` is for what cannot be below nothing.
 fn as_length(t: &str, is_size: bool) -> String {
@@ -714,6 +853,19 @@ pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
                 return outer;
             }
             (number(b.env.lh) + "px").into()
+        }
+        // A line that is not drawn has no width, but tells what it was given.
+        name if name.starts_with("border-") && is_line_width(name) => {
+            if !is_drawn(vm, k, name) {
+                return "0px".into();
+            }
+            let (t, at) = cascade::given_at(vm, k, p);
+            let b = cascade::base(vm, at);
+            let t = match b.zoom == 1.0 {
+                true => t,
+                false => zoomed(&t, b.zoom).into(),
+            };
+            in_range(p, line_width(&t, b.zoom, &b.env)).into()
         }
         _ => outer,
     }

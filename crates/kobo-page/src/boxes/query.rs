@@ -442,6 +442,18 @@ impl Boxes {
             at => self.scroll_of(d, at),
         })
     }
+    /// The edges a sticky box is held at because what is around it is scrolled.
+    pub(super) fn held_at(&self, p: &Page, n: NodeId) -> [bool; 4] {
+        let Some((d, id)) = self.find(p, n) else {
+            return [false; 4];
+        };
+        if d.flow.look(id).position != kobo_flow::style::Position::Sticky {
+            return [false; 4];
+        }
+        let doc = p.dom.node(n).doc;
+        let [x, y] = self.stick(p, d, doc, id);
+        [y > 0.0, x < 0.0, y < 0.0, x > 0.0]
+    }
     /// The rectangles of a box, before they are taken to the window: one for
     /// each line it is on.
     fn parts(d: &Doc, id: Id) -> (Id, bool, Vec<[f64; 4]>) {

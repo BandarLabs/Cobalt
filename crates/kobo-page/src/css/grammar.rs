@@ -100,6 +100,23 @@ const NAMED: &[(&str, &str)] = &[
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
     ("line-width", "<length+> | thin | medium | thick"),
+    // The lines in gaps, one after the other. Only one part of the list may be
+    // said again until there is one for each gap.
+    ("rule-color", "<color> | repeat( <integer1> , <color># )"),
+    ("rule-style", "<line-style> | repeat( <integer1> , <line-style># )"),
+    ("rule-width", "<line-width> | repeat( <integer1> , <line-width># )"),
+    (
+        "rule-colors",
+        "[ <rule-color># , ]? repeat( auto , <color># ) [ , <rule-color># ]? | <rule-color>#",
+    ),
+    (
+        "rule-styles",
+        "[ <rule-style># , ]? repeat( auto , <line-style># ) [ , <rule-style># ]? | <rule-style>#",
+    ),
+    (
+        "rule-widths",
+        "[ <rule-width># , ]? repeat( auto , <line-width># ) [ , <rule-width># ]? | <rule-width>#",
+    ),
     (
         "shape",
         "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <path-data> )",
@@ -134,8 +151,8 @@ const NAMED: &[(&str, &str)] = &[
         "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <number> , <number> , <number> , <number> ) | steps( <integer1> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percent>{0,2} ]# )",
     ),
     ("shadow", "<color>? && [ <length>{2} <length+>? <length>? ]"),
-    ("box-shadow", "<color>? && [ <length>{2} <length+>? <length>? ] && inset?"),
-    ("text-shadow", "<color>? && <length>{2,3}"),
+    ("box-shadow", "<color>? && [ <length>{2} [ <length+> <length>? ]? ] && inset?"),
+    ("text-shadow", "<color>? && [ <length>{2} <length+>? ]"),
     (
         "transform",
         "matrix( <number>#{6} ) | matrix3d( <number>#{16} ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np>#{1,2} ) | scaleX( <np> ) | scaleY( <np> ) | scaleZ( <np> ) | scale3d( <np>#{3} ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewX( <angle0> ) | skewY( <angle0> ) | perspective( none | <length+> )",
@@ -683,6 +700,24 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             _ if k == "ap" => numeric(cur, &[Angle, Percent], None, false),
             _ => numeric(cur, &[Angle], None, false),
         },
+        "style-name" => match &*cur.word()? {
+            "none" => None,
+            _ => kind("ident", cur),
+        },
+        "slant" => {
+            if let Token::Dimension(n, u) = cur.peek()? {
+                let turn =
+                    super::value::unit(u).map_or(0.0, |u| n.value * super::value::canonical(u.0).1);
+                if turn.abs() > 90.0 {
+                    return None;
+                }
+            }
+            kind("angle0", cur)
+        }
+        "language-tag" => match cur.peek()? {
+            Token::Str(s) if s.is_ascii() && (1..=4).contains(&s.len()) => kind("string", cur),
+            _ => None,
+        },
         "time" => numeric(cur, &[Time], None, false),
         "time+" => numeric(cur, &[Time], zero, false),
         "resolution" => numeric(cur, &[Resolution], zero, false),
@@ -706,10 +741,14 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             _ => None,
         },
         "url" => url(cur),
-        "ident" | "grid-name" | "name" => match cur.next()? {
+        "ident" | "grid-name" | "name" | "container-name" => match cur.next()? {
             Token::Ident(s) if !is_wide(s) && !s.eq_ignore_ascii_case("default") => {
                 if k == "grid-name" && ["auto", "span"].iter().any(|w| s.eq_ignore_ascii_case(w))
-                    || k == "name" && s.eq_ignore_ascii_case("none")
+                    || k.ends_with("name") && k != "grid-name" && s.eq_ignore_ascii_case("none")
+                    || k == "container-name"
+                        && ["and", "or", "not"]
+                            .iter()
+                            .any(|w| s.eq_ignore_ascii_case(w))
                 {
                     return None;
                 }
@@ -1104,6 +1143,8 @@ pub fn plain(toks: &[Tok]) -> String {
 }
 fn write_token(out: &mut String, t: &Token) {
     match t {
+        // The part of a color goes back to the name that a page gave it.
+        Token::Ident(s) if s.starts_with(value::PART) => out.push_str(&s[1..]),
         Token::Ident(s) => write_ident(out, s),
         Token::Function(s) => {
             write_ident(out, s);
@@ -1323,6 +1364,7 @@ mod tests {
             letters: Default::default(),
             root_letters: Default::default(),
             around: [600.0, 800.0],
+            vertical: false,
         };
         assert_eq!(
             resolve_math("a(2em)  /  calc(1vw + 1px) 50%", &env),
