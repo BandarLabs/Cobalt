@@ -147,12 +147,19 @@ pub fn contact_reporting(device: &std::fs::File) -> ContactReporting {
     .unwrap_or_default()
 }
 
+/// The contact being assembled before its `SYN_MT_REPORT`.
+#[derive(Clone, Copy, Debug, Default)]
+struct PendingContact {
+    x: Option<i32>,
+    y: Option<i32>,
+    /// On the Aura Edition 2 v2 the last coordinates can accompany a lift.
+    lift: bool,
+}
+
 /// What one frame said, gathered until its `SYN_REPORT`.
 #[derive(Clone, Copy, Debug, Default)]
 struct Frame {
-    /// The contact being assembled before its `SYN_MT_REPORT`.
-    pending_x: Option<i32>,
-    pending_y: Option<i32>,
+    pending: PendingContact,
     /// The first complete contact in the frame, which is the one followed.
     first: Option<(i32, i32)>,
     second: Option<(i32, i32)>,
@@ -185,11 +192,10 @@ impl Frame {
     }
 
     fn close_contact(&mut self) {
-        if let (Some(x), Some(y)) = (self.pending_x, self.pending_y) {
+        let contact = std::mem::take(&mut self.pending);
+        if let (Some(x), Some(y), false) = (contact.x, contact.y, contact.lift) {
             self.add((x, y));
         }
-        self.pending_x = None;
-        self.pending_y = None;
     }
 }
 
@@ -344,13 +350,34 @@ impl TouchDecoder {
                     self.unknown_slot_activity = true;
                 }
             }
-            (input::EV_ABS, input::ABS_MT_POSITION_X) => {
+            // Only this board can end a contact with zero area. Other
+            // panels report zero even on a live press. Discard the final
+            // coordinates so they cannot start another tap or pinch.
+            (input::EV_ABS, input::ABS_MT_TOUCH_MAJOR)
+                if event.value == 0
+                    && pose.profile().serial_prefix == "N236"
+                    && pose.profile().device_code == 379 =>
+            {
+                self.frame.pending.lift = true;
+                if let Some(index) = self.current_slot {
+                    let slot = &mut self.slots[index];
+                    if slot.has(SLOT_REPORTED) {
+                        self.update_tracking(index, -1);
+                    } else {
+                        *slot = SlotState::default();
+                        if self.primary_slot == Some(index) {
+                            self.primary_slot = None;
+                        }
+                    }
+                }
+            }
+            (input::EV_ABS, input::ABS_MT_POSITION_X) if !self.frame.pending.lift => {
                 if let Some(slot) = self.current_slot {
                     self.slots[slot].raw_x = event.value;
                     self.slots[slot].flags |= SLOT_X_FRESH | SLOT_CHANGED;
                 }
             }
-            (input::EV_ABS, input::ABS_MT_POSITION_Y) => {
+            (input::EV_ABS, input::ABS_MT_POSITION_Y) if !self.frame.pending.lift => {
                 if let Some(slot) = self.current_slot {
                     self.slots[slot].raw_y = event.value;
                     self.slots[slot].flags |= SLOT_Y_FRESH | SLOT_CHANGED;
@@ -402,8 +429,8 @@ impl TouchDecoder {
             (input::EV_ABS, code) if (input::ABS_MT_SLOT..=0x3d).contains(&code) => {
                 self.frame.multitouch_data = true;
                 match code {
-                    input::ABS_MT_POSITION_X => self.frame.pending_x = Some(event.value),
-                    input::ABS_MT_POSITION_Y => self.frame.pending_y = Some(event.value),
+                    input::ABS_MT_POSITION_X => self.frame.pending.x = Some(event.value),
+                    input::ABS_MT_POSITION_Y => self.frame.pending.y = Some(event.value),
                     _ => {}
                 }
             }
@@ -710,6 +737,45 @@ mod tests {
                 decoder.push(InputEvent32 { kind, code, value }, &CLARA_BW_POSE)
             })
             .collect()
+    }
+
+    #[test]
+    fn aura_edition_2_v2_lifts_end_both_calibration_taps() {
+        let aura = kobo_profile::DeviceProfile {
+            serial_prefix: "N236",
+            device_code: 379,
+            ..CLARA_BW_391
+        };
+        let pose = PanelPose::reference(&aura);
+        let mut decoder = TouchDecoder::default().with_pinches();
+        let mut sample = |area, x| {
+            [
+                (input::EV_ABS, input::ABS_MT_TRACKING_ID, 0),
+                (input::EV_ABS, input::ABS_MT_TOUCH_MAJOR, area),
+                (input::EV_ABS, input::ABS_MT_POSITION_X, x),
+                (input::EV_ABS, input::ABS_MT_POSITION_Y, 400),
+                SEPARATOR,
+                REPORT,
+            ]
+            .into_iter()
+            .filter_map(|(kind, code, value)| {
+                decoder.push(InputEvent32 { kind, code, value }, &pose)
+            })
+            .collect::<Vec<_>>()
+        };
+        for x in [100, 800] {
+            assert_eq!(sample(1, x), [down(x, 400)]);
+            assert_eq!(sample(0, x), [up(x, 400)]);
+            assert!(sample(0, x).is_empty());
+        }
+        assert!(decoder.is_quiescent());
+    }
+
+    #[test]
+    fn zero_area_does_not_release_a_clara_touch() {
+        let mut decoder = TouchDecoder::default();
+        assert_eq!(feed(&mut decoder, CAPTURED_PRESS), [down(374, 267)]);
+        assert!(!decoder.is_quiescent());
     }
 
     fn contacts(decoder: &mut TouchDecoder, xs: &[i32]) -> Vec<TouchEvent> {

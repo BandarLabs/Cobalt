@@ -900,6 +900,7 @@ pub mod input {
     pub const ABS_X: u16 = 0x00;
     pub const ABS_Y: u16 = 0x01;
     pub const ABS_MT_SLOT: u16 = 0x2f;
+    pub const ABS_MT_TOUCH_MAJOR: u16 = 0x30;
     pub const ABS_MT_TRACKING_ID: u16 = 0x39;
     pub const ABS_MT_POSITION_X: u16 = 0x35;
     pub const ABS_MT_POSITION_Y: u16 = 0x36;
