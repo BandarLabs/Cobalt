@@ -25,6 +25,13 @@ impl Zoom {
         self.level != 0
     }
 
+    pub fn current(&self) -> Part {
+        Part {
+            edges: self.visible,
+            ..self.base
+        }
+    }
+
     pub fn base(&self) -> Part {
         self.base
     }
@@ -50,7 +57,7 @@ impl Zoom {
             return None;
         }
         self.visible = edges;
-        Some(Part { edges, ..self.base })
+        Some(self.current())
     }
 
     pub fn step(
@@ -96,10 +103,7 @@ impl Zoom {
         let (top, bottom) = axis(1, y, height)?;
         self.level = level;
         self.visible = [left, top, right, bottom];
-        Some(Part {
-            edges: self.visible,
-            ..self.base
-        })
+        Some(self.current())
     }
 }
 

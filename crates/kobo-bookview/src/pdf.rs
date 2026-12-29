@@ -382,6 +382,16 @@ impl Pdf {
         let (_, request) = self.pending.filter(|(task, _)| *task == id)?;
         self.pending = None;
         let wanted = request.target == self.place;
+        if wanted
+            && self.zoom.active()
+            && request
+                .render
+                .is_some_and(|(part, _)| part != self.zoom.current())
+        {
+            // The fingers have moved on. Even a failure belongs to the
+            // superseded crop, so render only the latest section now.
+            return Some(self.render(c, self.place, Some(self.zoom.current())));
+        }
         if let TaskOutcome::Completed(data) = outcome {
             if let Some(image) = Raster::read(data, request.target.page) {
                 if let Some((part, key)) = request.render {
@@ -433,6 +443,12 @@ impl Pdf {
                 .and_then(|delta| self.zoom.pan(delta, pic.source))
         };
         let Some(part) = part else { return };
+        // Cancelled tasks keep their slots until the worker replies. Keep
+        // one render running and coalesce motion in the cached preview.
+        if self.zoom.active() && self.pending.is_some_and(|(_, r)| r.target == self.place) {
+            self.preview(c, part);
+            return;
+        }
         self.cancel_pending(c);
         if !self.render(c, self.place, Some(part)) {
             self.preview(c, part);
@@ -654,10 +670,17 @@ mod tests {
 
     #[test]
     fn a_picture_pinch_preserves_taps_and_tracks_the_point_in_both_orientations() {
-        let mut c = Context::default();
-        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 0);
         for orientation in [Orientation::Portrait, Orientation::Landscape] {
-            pdf.held(&mut c, Some(orientation));
+            let mut c = Context::default();
+            let mut place = Place::restore((2, 0));
+            place.landscape = orientation == Orientation::Landscape;
+            let mut pdf = Pdf::resume(
+                &mut c,
+                "doc.pdf".into(),
+                "Book".into(),
+                false,
+                place.saved(),
+            );
             pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
             let saved = pdf.displayed_place();
             let metrics = c.metrics().oriented(orientation);
@@ -677,14 +700,21 @@ mod tests {
             let spread = layout.hit_pinch(x, 268, true).unwrap();
             assert_eq!(spread.picture_pinch(), Some((804, 268, true)));
             let pinch = layout.hit_pinch(x, 268, false).unwrap();
-            let prefetch = pdf.pending.unwrap().0;
             pdf.act(&mut c, pinch);
-            assert_eq!(pdf.pending.unwrap().0, prefetch);
+            assert!(pdf.pending.is_none());
             pdf.act(&mut c, spread);
             let first = pdf.pending.unwrap().0;
-            pdf.act(&mut c, spread);
-            assert_eq!(pdf.woke(&mut c, first, &page()), None);
-            assert_eq!(pdf.woke(&mut c, prefetch, &page()), None);
+            for _ in 0..5 {
+                pdf.act(&mut c, spread);
+            }
+            for _ in 0..4 {
+                pdf.act(&mut c, pinch);
+            }
+            assert_eq!(pdf.pending.unwrap().0, first);
+            assert_eq!(
+                pdf.woke(&mut c, first, &TaskOutcome::Cancelled),
+                Some(false)
+            );
             assert!(c.take_commands().iter().any(|cmd| matches!(
                 cmd,
                 kobo_sdk::Command::Spawn {
@@ -703,7 +733,8 @@ mod tests {
             assert_eq!(pdf.woke(&mut c, stale, &page()), None);
             assert!(!pdf.zoom.active());
             assert_eq!(pdf.displayed_place(), saved);
-            assert_eq!(pdf.pending.unwrap().1.target.page, 1);
+            assert!(pdf.pending.is_none());
+            assert!(pdf.error.is_none());
         }
     }
 
@@ -720,8 +751,8 @@ mod tests {
         let drag = layout.hit_pan((800, 268), (268, 800)).unwrap();
         assert_eq!(drag.picture_pan(), Some((-532, 532)));
         pdf.act(&mut c, drag);
-        let (id, request) = pdf.pending.unwrap();
-        assert_eq!(request.render.unwrap().0.edges, [2929, 0, 10000, 7071]);
+        let id = pdf.pending.unwrap().0;
+        assert_eq!(pdf.zoom.current().edges, [2929, 0, 10000, 7071]);
         pdf.act(&mut c, drag);
         assert_eq!(pdf.pending.unwrap().0, id);
         pdf.act(&mut c, action_id("pdf-menu"));

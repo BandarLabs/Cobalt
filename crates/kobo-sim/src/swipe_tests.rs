@@ -107,12 +107,14 @@ fn a_picture_can_follow_a_spread_before_lift_and_pan_instead_of_turning() {
             id: NodeId(1),
             handle: kobo_ui::PictureHandle(1),
             source: (1072, 1448),
-            max_height_tenths_mm: 300,
+            max_height_tenths_mm: 3000,
             framed: false,
             bleed: true,
             links: Vec::new(),
         }],
     )
+    .with_reading(true)
+    .with_auto_hidden_top_bar(true)
     .with_page_turns(PREVIOUS, NEXT);
     let mut state = showing(page.clone().with_picture_pinch(false));
     let mut steps = Vec::new();
