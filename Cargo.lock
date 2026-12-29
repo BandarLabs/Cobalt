@@ -1678,6 +1678,7 @@ dependencies = [
  "kobo-html",
  "miniz_oxide 0.9.1",
  "pulldown-cmark",
+ "unicode-normalization",
 ]
 
 [[package]]

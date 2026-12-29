@@ -354,9 +354,20 @@ fn entry_sizes(mut extra: &[u8], mut fields: [usize; 3]) -> Result<[usize; 3], F
 /// disagrees with the archive about it. Both are wrong strictly, and both are
 /// the difference between a book opening and not.
 fn normalise(name: &str) -> String {
-    name.replace('\\', "/")
+    canonical_path(name.replace('\\', "/"))
         .trim_start_matches("./")
         .to_ascii_lowercase()
+}
+
+/// A manifest URL and a member name can spell the same accented
+/// character with different sequences of Unicode code points.
+pub(crate) fn canonical_path(path: String) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    if path.is_ascii() {
+        path
+    } else {
+        path.nfc().collect()
+    }
 }
 
 /// Finds the end-of-directory record, searching back from the end.

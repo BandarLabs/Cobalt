@@ -220,10 +220,6 @@ pub(crate) fn parse_styled(
             rest = skip_nested(rest, &name);
             continue;
         }
-        if !closing && OPAQUE.contains(&name.as_str()) {
-            rest = skip_element(rest, &name);
-            continue;
-        }
         if !closing && name == "div" && class_of(inside).contains("ltx_lstlisting") {
             let after = skip_nested(rest, &name);
             if let Some(code) = listing_text(&rest[..rest.len() - after.len()]) {
@@ -1040,6 +1036,15 @@ impl State {
                 return Some(rest);
             }
             return Some(skip_nested(rest, name));
+        }
+        if !closing && OPAQUE.contains(&name) {
+            // An empty XHTML script has no closing tag to skip to. In
+            // ordinary HTML the slash does not close a script element.
+            return Some(if epub && tag.trim_end().ends_with('/') {
+                rest
+            } else {
+                skip_element(rest, name)
+            });
         }
         // Preserve the reading once, even when fallback parentheses are present.
         if name == "rt" {

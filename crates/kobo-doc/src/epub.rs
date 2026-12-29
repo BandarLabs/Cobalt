@@ -1562,6 +1562,11 @@ struct Package {
     cover_page: Option<String>,
 }
 
+// OPF identifiers and their references have XML token whitespace rules.
+fn package_id(value: &str) -> String {
+    decode_entities(value).trim().to_owned()
+}
+
 impl Package {
     fn add_reference(&mut self, tag: &str) {
         let Some(href) = attribute(tag, "href").map(decode_entities) else {
@@ -1578,7 +1583,7 @@ impl Package {
     }
 
     fn add_item(&mut self, inside: &str) {
-        let id = attribute(inside, "id").map(decode_entities);
+        let id = attribute(inside, "id").map(package_id);
         let href = attribute(inside, "href").map(decode_entities);
         if let (Some(id), Some(href)) = (id, href) {
             // `properties` is a space-separated list, so `nav` has to
@@ -1598,7 +1603,7 @@ impl Package {
                 id,
                 Item {
                     href,
-                    fallback: attribute(inside, "fallback").map(decode_entities),
+                    fallback: attribute(inside, "fallback").map(package_id),
                     media_type: attribute(inside, "media-type")
                         .unwrap_or_default()
                         .to_ascii_lowercase(),
@@ -1719,10 +1724,10 @@ fn read_package(xml: &str) -> Package {
                     Some("ltr") => Some(false),
                     _ => None,
                 };
-                package.ncx = attribute(inside, "toc").map(decode_entities);
+                package.ncx = attribute(inside, "toc").map(package_id);
             }
             (false, "itemref") => {
-                if let Some(id) = attribute(inside, "idref").map(decode_entities) {
+                if let Some(id) = attribute(inside, "idref").map(package_id) {
                     let linear = attribute(inside, "linear")
                         .is_none_or(|value| !value.eq_ignore_ascii_case("no"));
                     if let Some(fixed) =
@@ -1790,7 +1795,9 @@ impl Titles {
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn is_readable(media_type: &str, href: &str) -> bool {
     if !media_type.is_empty() {
-        return media_type.contains("xhtml") || media_type.contains("text/html");
+        return media_type.contains("xhtml")
+            || media_type.contains("text/html")
+            || media_type == "application/x-dtbook+xml";
     }
     let path = href.split(['#', '?']).next().unwrap_or(href);
     let lower = path.to_ascii_lowercase();
@@ -1864,7 +1871,7 @@ fn resolve(base: &str, href: &str) -> String {
             other => parts.push(other),
         }
     }
-    parts.join("/")
+    zip::canonical_path(parts.join("/"))
 }
 
 /// Undoes percent escapes, leaving anything that is not one alone.
@@ -2565,6 +2572,40 @@ mod tests {
   <spine>{spine}</spine>
 </package>"#
         )
+    }
+
+    #[test]
+    fn epub_ids_and_paths_resolve_across_xml_whitespace_and_unicode_spellings() {
+        let package = opf(
+            r#"<itemref idref=" chapter "/>"#,
+            r#"<item id="chapter " href="cafe%CC%81.xhtml"/><item id="n" properties="nav" href="nav.xhtml"/>"#,
+        );
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/café.xhtml", br#"<html><head><script src="empty.js"/></head><body><p>Welcome</p><h2 id="c">Coffee</h2></body></html>"#),
+            ("OEBPS/nav.xhtml", r#"<nav epub:type="toc"><a href="café.xhtml#c">At the table</a></nav>"#.as_bytes()),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.blocks[0].text(), Some("Welcome"));
+        assert_eq!(doc.contents[0].title, "At the table");
+        assert_eq!(doc.contents[0].block, 1);
+    }
+
+    #[test]
+    fn legacy_dtbook_spine_items_keep_their_headings_and_paragraphs() {
+        let package = opf(
+            r#"<itemref idref="legacy"/>"#,
+            r#"<item id="legacy" media-type="application/x-dtbook+xml" href="chapter.xml"/>"#,
+        );
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/chapter.xml", b"<dtbook><book><bodymatter><level1><h1>North</h1><p>The coast.</p></level1></bodymatter></book></dtbook>"),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.blocks[0].text(), Some("North"));
+        assert_eq!(doc.blocks[1].text(), Some("The coast."));
     }
 
     #[test]

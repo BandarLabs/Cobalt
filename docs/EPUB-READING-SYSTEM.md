@@ -106,3 +106,24 @@ Start with a nested contents list, a print page list, a nonlinear note, two
 files with conflicting styles, a multilingual title, an embedded font family
 with italic and bold, a fallback chain, and a fixed-layout spread with a blank
 verso. Compare positions before and after a font change and after reopening.
+
+
+## EPUBCheck import fixtures
+
+[EPUBCheck](https://github.com/w3c/epubcheck) checks publications. Its test
+cases also exercise the importer, but opening a case says nothing about
+whether its markup is valid or its appearance matches the publisher's intent.
+For reader behavior, use the [W3C reading system tests](https://w3c.github.io/epub-tests/).
+
+The host run used [revision 6000e8e](https://github.com/w3c/epubcheck/tree/6000e8e2e9d2625af371bad953993772f0dd8860/src/test/resources)
+outside the source tree. We packaged the 169 folders ending in `-valid`
+with a root `mimetype` file, writing it first and uncompressed. Of these,
+163 opened. Five media-only cases and an iframe-only chapter had no
+readable content in the static reader. The 24 prebuilt archives include
+deliberately invalid files. We tested those separately for import or clean
+rejection. No upstream fixture or asset is distributed with Cobalt.
+
+The regression tests use original examples of padded package identifiers,
+canonically equivalent Unicode paths, empty XHTML script elements and basic
+EPUB 2 DTBook headings and paragraphs. These checks do not imply support
+for executing scripts or the full DAISY vocabulary.

@@ -11,6 +11,7 @@ base64 = "0.22.1"
 kobo-html = { path = "../kobo-html" }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 pulldown-cmark = { version = "0.13.4", default-features = false }
+unicode-normalization = "0.1"
 
 [features]
 # Draws displayed formulae properly instead of describing them in words.
