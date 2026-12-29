@@ -4,6 +4,7 @@
 use super::snap::{self, Going};
 use super::Boxes;
 use crate::conv;
+use crate::css::containers::{Measure, Scrolling};
 use crate::event::{fire, Target, BUBBLES, QUIET};
 use crate::layout;
 use crate::page::{page, Page};
@@ -136,10 +137,16 @@ pub fn go_as(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> bool {
     if to == position(p, pane) {
         return false;
     }
-    match snap::go(vm, pane, to, how) {
+    let from = position(p, pane);
+    let has_moved = match snap::go(vm, pane, to, how) {
         Some(moved) => moved,
         None => put(vm, pane, to),
+    };
+    if matches!(how, Going::By) && has_moved {
+        let to = position(page(vm), pane);
+        went(page(vm), pane, (to.0 - from.0, to.1 - from.1));
     }
+    has_moved
 }
 /// The nearest place to one that a pane can be scrolled to.
 pub(super) fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f64)> {
@@ -184,6 +191,63 @@ pub(super) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
     }
     p.tasks.draw();
     true
+}
+/// Writes down which way something was scrolled.
+pub fn went(p: &mut Page, pane: Pane, (x, y): (f64, f64)) {
+    let n = match pane {
+        Pane::Window(doc) => p.dom.document_element(doc),
+        Pane::Element(n) => Some(n),
+    };
+    let Some(n) = n.filter(|_| crate::css::containers::matter(p)) else {
+        return;
+    };
+    let sides = p.part::<Boxes>().went.entry(n).or_default();
+    if x != 0.0 {
+        (sides[1], sides[3]) = (x > 0.0, x < 0.0);
+    }
+    if y != 0.0 {
+        (sides[0], sides[2]) = (y < 0.0, y > 0.0);
+    }
+}
+impl Boxes {
+    /// How large containers are and how they stand to what is scrolled.
+    pub(super) fn measures(&mut self, p: &Page) -> Vec<(NodeId, Option<Measure>)> {
+        let all = crate::css::containers::sized(p).into_iter();
+        all.map(|(n, scrolls)| {
+            let size = self.content_size(p, n);
+            let state = |b: &mut Boxes| match scrolls {
+                true => b.scrolling(p, n),
+                false => Scrolling::default(),
+            };
+            (n, size.map(|s| (s, state(self))))
+        })
+        .collect()
+    }
+    fn scrolling(&mut self, p: &Page, n: NodeId) -> Scrolling {
+        let pane = match p.dom.document_element(p.dom.node(n).doc) == Some(n) {
+            true => Pane::Window(p.dom.node(n).doc),
+            false => Pane::Element(n),
+        };
+        let mut out = Scrolling {
+            stuck: self.held_at(p, n),
+            went: self.went.get(&n).copied().unwrap_or_default(),
+            ..Scrolling::default()
+        };
+        if let Some([x, y]) = self.room(p, pane) {
+            let at = match pane {
+                Pane::Window(doc) => self.window_scroll(p, doc),
+                Pane::Element(n) => self.scrolls.get(&n).copied().unwrap_or_default(),
+            };
+            let more = |to: f64, from: f64| to - from >= 1.0;
+            out.more = [
+                more(at.1, y.0),
+                more(x.1, at.0),
+                more(y.1, at.1),
+                more(at.0, x.0),
+            ];
+        }
+        out
+    }
 }
 /// What a script gets for having something scrolled: a promise that is kept
 /// right away, since nothing glides on this screen.

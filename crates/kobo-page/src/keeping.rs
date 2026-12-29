@@ -88,6 +88,16 @@ pub fn after(vm: &mut Vm) {
     let Some(now) = now.and_then(|b| b.border(p, n)).map(|r| r.y) else {
         return;
     };
+    // What the page does not want to go by leaves all where it is.
+    let all: Vec<NodeId> = [n].into_iter().chain(p.dom.ancestors(n)).collect();
+    let is_out = |vm: &mut Vm, n| &*crate::css::value(vm, n, "overflow-anchor") == "none";
+    if all
+        .into_iter()
+        .any(|n| page(vm).dom.is_element(n) && is_out(vm, n))
+    {
+        return;
+    }
+    let p = page(vm);
     let (x, y) = crate::ui::scrolled(p);
     let to = (y + now - down).max(0.0);
     if (to - y).abs() >= 1.0 {
@@ -127,7 +137,7 @@ fn at_the_top(p: &Page) -> Option<(NodeId, f64)> {
         row.reverse();
         while let Some(n) = row.pop() {
             looks = looks.checked_sub(1)?;
-            let Some(look) = b.dress(n).map(|d| &d.look) else {
+            let Some(look) = b.dress(n).filter(|d| !d.no_anchor).map(|d| &d.look) else {
                 continue;
             };
             if !b.has_box(n) {
@@ -188,6 +198,28 @@ mod tests {
         <main><p id=a style='margin:0;height:400px'></p><p id=b style='margin:0;height:400px'></p>
         <p id=c style='margin:0;height:4000px'></p></main>";
 
+    #[test]
+    fn what_a_page_does_not_want_to_go_by_does_not_keep_the_place() {
+        let mut p = laid_out(PAGE);
+        p.eval("document.querySelector('main').style.overflowAnchor = 'none'")
+            .unwrap();
+        p.scrolled_to(0.0, 450.0);
+        _ = p.lay_out();
+        p.eval("document.getElementById('top').style.height = '350px'")
+            .unwrap();
+        _ = p.lay_out();
+        assert_eq!(p.moved_to(), None);
+    }
+    #[test]
+    fn a_box_keeps_the_place_though_what_is_in_it_may_not() {
+        let mut p = laid_out(&PAGE.replace("<p id=b", "<p style='overflow-anchor:none' id=b"));
+        p.scrolled_to(0.0, 550.0);
+        _ = p.lay_out();
+        p.eval("document.getElementById('top').style.height = '350px'")
+            .unwrap();
+        _ = p.lay_out();
+        assert_eq!(p.moved_to(), Some(800.0));
+    }
     #[test]
     fn what_is_read_stays_in_its_place_as_something_above_it_grows() {
         let mut p = laid_out(PAGE);

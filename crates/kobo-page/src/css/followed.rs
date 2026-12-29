@@ -14,7 +14,7 @@ use super::props;
 use super::rules::What;
 use super::style::camel;
 use crate::animation::{self, Frame, Model, OfSheet};
-use crate::page::page;
+use crate::page::{moment, page};
 use kobo_dom::NodeId;
 use kobo_js::Vm;
 
@@ -37,7 +37,7 @@ pub fn meet(vm: &mut Vm, root: NodeId, below: bool) {
     }
     look(vm);
     follow(vm, true);
-    let now = page(vm).time();
+    let now = moment(vm);
     let is_new = |u: &Under| u.object.is_none() && !is_over(u, now);
     let m = motions(vm);
     let mut animations: Vec<(Key, usize)> = Vec::new();
@@ -46,7 +46,7 @@ pub fn meet(vm: &mut Vm, root: NodeId, below: bool) {
         animations.extend(new.map(|(i, _)| (*k, i)));
     }
     let transitions = m.transitions.iter().filter(|(_, u)| is_new(u));
-    let mut transitions: Vec<(Key, u16)> = transitions.map(|(k, _)| *k).collect();
+    let mut transitions: Vec<(Key, Name)> = transitions.map(|(k, _)| k.clone()).collect();
     let is_in = |vm: &mut Vm, n: NodeId| {
         let dom = &page(vm).dom;
         n == root || below && dom.ancestors(n).any(|a| a == root)
@@ -69,7 +69,7 @@ fn meet_animation(vm: &mut Vm, k: Key, i: usize) {
         return;
     };
     let frames = frames_of(vm, k, &a.name, i);
-    let now = page(vm).time();
+    let now = moment(vm);
     let u = &motions(vm).animations[&k][i];
     let of = OfSheet {
         key: k,
@@ -82,8 +82,8 @@ fn meet_animation(vm: &mut Vm, k: Key, i: usize) {
     let o = animation::of_sheet(vm, of, model(&a), &frames, [start, now], a.is_paused);
     motions(vm).animations.get_mut(&k).expect("just seen")[i].object = Some(o);
 }
-fn meet_transition(vm: &mut Vm, k: (Key, u16)) {
-    let now = page(vm).time();
+fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
+    let now = moment(vm);
     let u = &motions(vm).transitions[&k];
     let (Some(a), Some(between)) = (u.by.clone(), u.between.clone()) else {
         return;
@@ -96,14 +96,17 @@ fn meet_transition(vm: &mut Vm, k: (Key, u16)) {
         place: u.batch,
     };
     let start = u.start(&a, now);
-    let name = camel(&u.name);
+    let name = match k.1 {
+        Name::Long(_) => camel(&u.name),
+        Name::Custom(_) => u.name.to_string(),
+    };
     let frames = [0.0, 1.0].map(|at| Frame {
         at,
         easing: "linear".into(),
         says: vec![(name.clone(), between[at as usize].to_string())],
     });
     let mut model = model(&a);
-    model.easing = easing_of(vm, k);
+    model.easing = easing_of(vm, k.0, &k.1);
     let o = animation::of_sheet(vm, of, model, &frames, [start, now], false);
     motions(vm)
         .transitions
@@ -113,16 +116,19 @@ fn meet_transition(vm: &mut Vm, k: (Key, u16)) {
 }
 /// How a transition of this property goes along, by the last name in the list
 /// that speaks of it.
-fn easing_of(vm: &mut Vm, (k, p): (Key, u16)) -> String {
+pub(super) fn easing_of(vm: &mut Vm, k: Key, p: &Name) -> String {
     let names = cascade::named(vm, k, "transition-property");
     let ways = cascade::named(vm, k, "transition-timing-function");
     let ways = list(&ways);
     let is_it = |name: &&str| {
         *name == "all"
             || match props::find(name) {
-                Some(props::Prop::Long(q)) => props::physical(q, false, false, false) == p,
-                Some(props::Prop::Short(s)) => props::longs_of(s).contains(&p),
-                None => false,
+                Some(props::Prop::Long(q)) => Name::Long(super::style::physical_of(vm, k, q)) == *p,
+                Some(props::Prop::Short(s)) => {
+                    let mut longs = props::longs_of(s).iter();
+                    longs.any(|q| Name::Long(super::style::physical_of(vm, k, *q)) == *p)
+                }
+                None => **name == *p.text(),
             }
     };
     let at = list(&names).iter().rposition(is_it).unwrap_or(0);
@@ -202,7 +208,7 @@ fn frames_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Frame> {
 /// has taken into its own hands stays as that says.
 pub(super) fn retimed(vm: &mut Vm, u: &Under) {
     if let (Some(o), Some(a), false) = (u.object, &u.by, u.is_steered) {
-        let now = page(vm).time();
+        let now = moment(vm);
         let start = u.start(a, now);
         animation::retimed(vm, o, model(a), [start, now], a.is_paused);
     }
@@ -217,10 +223,10 @@ pub(super) fn is_off(vm: &mut Vm, k: Key, name: &str) -> bool {
 /// times or not at all.
 pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     let k = of.key;
-    let p = of.is_transition.then(|| props::id(&of.name));
+    let p = of.is_transition.then(|| Name::of(&of.name));
     let m = motions(vm);
-    let found = match p {
-        Some(p) => m.transitions.remove(&(k, p)),
+    let found = match &p {
+        Some(p) => m.transitions.remove(&(k, p.clone())),
         None => m.animations.get_mut(&k).and_then(|all| {
             let i = all.iter().position(|u| u.name == of.name)?;
             let old = &mut all[i];

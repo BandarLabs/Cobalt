@@ -39,10 +39,11 @@ macro_rules! slots {
     };
 }
 slots! {
-    child_nodes, media_error, children, class_list, rel_list, style, dataset, attributes, options, elements,
+    child_nodes, media_error, children, class_list, part_list, rel_list, style, dataset, attributes, options, elements,
     implementation, style_sheets, sheet, scripts, images, forms, links, anchors, embeds, all,
     validity, signal, search_params, headers, body, files, labels, tokens, rows, cells, bodies,
     t_bodies, applets, areas, track, tracks, drawing, context, slot_a, slot_b, slot_c, slot_d,
+    style_map, computed_map,
 }
 
 pub struct Listener {
@@ -144,6 +145,8 @@ pub struct Page {
     pub(crate) realm: RealmId,
     /// Microtasks are being run, or have to wait for something.
     pub no_checkpoint: bool,
+    /// See [`moment`].
+    moment: Option<f64>,
     /// What is still to be done in the turn that is running, and the turn that
     /// was put aside.
     pub rest: crate::rest::Rest,
@@ -306,6 +309,7 @@ impl Page {
             windows: Vec::new(),
             realm: 0,
             no_checkpoint: false,
+            moment: None,
             rest: Default::default(),
             aside: None,
             rejecting: Vec::new(),
@@ -725,4 +729,21 @@ impl Host for Page {
     fn make_room(&mut self) -> bool {
         crate::workers::make_room(self)
     }
+}
+
+/// The time that movements go by. It stands still for as long as a script runs,
+/// so that all it begins and looks at in one go is at the same place.
+pub fn moment(vm: &mut Vm) -> f64 {
+    let is_running = vm.is_running();
+    let p = page(vm);
+    if !is_running && !p.no_checkpoint {
+        p.moment = None;
+        return p.time();
+    }
+    let now = p.time();
+    *p.moment.get_or_insert(now)
+}
+/// A script has come to its end.
+pub fn moment_is_over(vm: &mut Vm) {
+    page(vm).moment = None;
 }

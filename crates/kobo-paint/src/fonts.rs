@@ -452,7 +452,8 @@ impl FontBook {
     pub fn rules_for(&self, font: &Font, text: &str) -> Vec<usize> {
         let shelf = self.shelf.borrow();
         let mut out = Vec::new();
-        for name in matching::names(&font.family) {
+        let own = matching::families(&font.family).filter(|f| !f.1);
+        for (name, _) in own {
             for n in shelf.nearest(&name, &Request::of(font)) {
                 let letters = &shelf.rules[n].letters;
                 let is_for = |c: char| letters.is_empty() || holds(letters, c.into());
@@ -882,8 +883,11 @@ impl Shelf {
             }
             Some(room)
         };
-        for name in matching::names(&font.family) {
-            let rules = self.nearest(&name, &wanted);
+        for (name, is_kind) in matching::families(&font.family) {
+            let rules = match is_kind {
+                true => Vec::new(),
+                false => self.nearest(&name, &wanted),
+            };
             if rules.is_empty() && matches!(&*name, "math" | "ui-math") {
                 self.of_formulas(&mut candidates, &wanted, details);
                 continue;

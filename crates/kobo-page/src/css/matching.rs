@@ -7,11 +7,11 @@
 use super::cascade::{self, styles, Names, Styles};
 use super::containers::{self, Containers};
 use super::decl;
-use super::index::{self, Bloom, Candidate, Index, Tree, Turn};
+use super::index::{self, Bloom, Candidate, Function, Index, Scope, Tree, Turn};
 use super::lays;
 use super::motion;
 use super::objects::SharedBlock;
-use super::rules::{Rule, What};
+use super::rules::Rule;
 use super::sheets;
 use super::speaks::{self, kind_name, names_of, Felt, Name};
 use super::style::inline_block;
@@ -19,7 +19,7 @@ use crate::boxes::Over;
 use crate::global::Way;
 use crate::page::{page, Page};
 use crate::ui::{Touched, WithTouched};
-use kobo_dom::select::{Matcher, Memory, Part as Piece, FIXED};
+use kobo_dom::select::{Matcher, Memory, Part as Piece, SelectorList, FIXED};
 use kobo_dom::tree::Touch;
 use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
 use kobo_js::shape::{QuickHasher, QuickMap, QuickSet};
@@ -81,6 +81,7 @@ impl Hit {
             more(lays::is_moving(b), LAYS);
             more(motion::names_one(b), MOVES);
             more(motion::takes_time(b), SLOW);
+            more(cascade::is_personal(b), OWN);
             all
         };
         match &self.source {
@@ -140,6 +141,9 @@ pub const LAYS: u8 = 8;
 const MOVES: u8 = 16;
 /// It lets changes take time.
 pub const SLOW: u8 = 32;
+/// What it comes to hangs on more than what is further out: on attributes of
+/// the element, or on its place among others.
+pub const OWN: u8 = 64;
 
 /// The rules for an element or one of its pseudo-elements.
 #[derive(Default)]
@@ -654,9 +658,53 @@ pub fn frames(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Rule>> {
         let host = host_of(vm, tree);
         next = host.map(|h| page(vm).dom.root(h));
     }
+    let of = |vm: &mut Vm, tree: NodeId| {
+        let runs = rules_of(vm, tree);
+        index::ruling(&runs, |r| r.frames.get(name))
+    };
+    if let Some(f) = trees.into_iter().find_map(|tree| of(vm, tree)) {
+        return Some(f);
+    }
+    // A tree that shows it in a slot may say how it moves, and then has the
+    // keyframes too.
+    let mut at = n;
+    for depth in 1..32 {
+        at = page(vm).dom.assigned_slot(at)?;
+        let tree = page(vm).dom.root(at);
+        let host = host_of(vm, tree);
+        let mut said = Found::default();
+        for ix in rules_of(vm, tree)
+            .iter()
+            .filter(|ix| !ix.slotted.is_empty())
+        {
+            collect(vm, ix, n, host, -depth, true, &mut said);
+        }
+        let moves = |d: &decl::Decl| &*d.name.text() == "animation-name";
+        let mut hits = said.all.iter().chain(&said.late);
+        if hits.any(|h| h.1.source.with(|b| b.list.iter().any(moves))) {
+            return of(vm, tree);
+        }
+    }
+    None
+}
+/// The function of a name for an element: that of its own tree or else of one
+/// around it. The one in the layer that counts most does, and there the last.
+pub fn function(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Function>> {
+    let mut next = Some(page(vm).dom.root(n));
+    let mut trees: Vec<NodeId> = Vec::new();
+    while let Some(tree) = next {
+        trees.push(tree);
+        next = host_of(vm, tree).map(|h| page(vm).dom.root(h));
+    }
+    // What is said of a host from within has its functions there.
+    trees.extend(page(vm).dom.element(n).and_then(|e| e.shadow));
     trees.into_iter().find_map(|tree| {
         let runs = rules_of(vm, tree);
-        runs.iter().rev().find_map(|r| r.frames.get(name).cloned())
+        let all = runs.iter().flat_map(|ix| {
+            let all = ix.functions.get(name).into_iter().flatten();
+            all.map(|f| (ix.rank(f.layer), f))
+        });
+        all.max_by_key(|f| f.0).map(|f| f.1.clone())
     })
 }
 fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Found) {
@@ -682,8 +730,19 @@ fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Foun
         }
         at = slot;
     }
-    // Trees further out reach in by the names of parts.
+    // Trees further out reach in by the names of parts, and `:host::part()`
+    // does from within.
     if page(vm).dom.has_attr(n, &local_name!("part")) {
+        let own = page(vm).dom.root(n);
+        if host.is_some() {
+            let from = [out.all.len(), out.late.len()];
+            for ix in rules_of(vm, own).iter().filter(|ix| !ix.parts.is_empty()) {
+                collect(vm, ix, n, host, 1, true, out);
+            }
+            let hits = out.all[from[0]..].iter_mut();
+            hits.chain(&mut out.late[from[1]..])
+                .for_each(|h| h.1.depth = 0);
+        }
         let mut inside = host;
         for depth in 1..32 {
             let Some(h) = inside else { break };
@@ -835,62 +894,88 @@ fn collect(
 /// Whether a rule in `@scope` is for an element, and how far away the root of
 /// the scope is.
 fn in_scopes(m: &mut Matcher, e: &index::Entry, n: NodeId) -> Option<u32> {
-    let s = e.selector();
-    let last = e.scopes.as_ref()?.last()?;
-    let What::Scope { start, end, .. } = &last.what else {
-        return None;
-    };
+    let scopes = e.scopes.as_ref()?;
     // Where an answer may be another one for each `:scope`, none is kept.
     let memory = m.memory;
     if !e.is_steady {
         m.memory = None;
     }
-    let mut steps = 0;
-    let mut at = Some(n);
-    let mut found = None;
-    while let Some(a) = at {
-        m.scope = None;
-        let is_root = match start {
-            Some(l) => m.matches(l, a),
-            // Without a start, the scope is where the sheet's element is.
-            None => {
-                let sheet = last.home();
-                let owner = sheet.and_then(|s| s.owner.get());
-                let of = owner.and_then(|o| m.dom.parent_element(o));
-                let of = of.filter(|p| !m.dom.is_html(*p, &local_name!("head")));
-                match of {
-                    Some(p) => p == a,
-                    None => m.dom.parent_element(a).is_none(),
-                }
-            }
-        };
-        if is_root {
-            m.scope = Some(a);
-            let mut cut = false;
-            if let Some(l) = end {
-                let mut b = Some(n);
-                while let Some(x) = b {
-                    if m.matches(l, x) {
-                        cut = true;
-                        break;
-                    }
-                    if x == a {
-                        break;
-                    }
-                    b = m.dom.parent_element(x);
-                }
-            }
-            if !cut && m.matches_one(s, n) {
-                found = Some(steps);
-                break;
-            }
-        }
-        steps += 1;
-        at = m.dom.parent_element(a);
-    }
+    let found = root_for(m, e, scopes, n);
     m.scope = None;
     m.memory = memory;
     found
+}
+fn root_for(m: &mut Matcher, e: &index::Entry, scopes: &[Rc<Scope>], n: NodeId) -> Option<u32> {
+    let up = |m: &Matcher, a: NodeId| match m.host {
+        Some(h) if h == a => None,
+        _ => m.dom.parent_element(a).or_else(|| {
+            let shadow = m.dom.parent(a).and_then(|p| m.dom.shadow(p))?;
+            Some(shadow.host).filter(|h| m.host == Some(*h))
+        }),
+    };
+    let (last, outer) = scopes.split_last()?;
+    let fits = |m: &mut Matcher, way: &[NodeId], i: usize| {
+        m.scope = Some(way[i]);
+        let is_cut = |l: &Rc<SelectorList>| way[..=i].iter().any(|x| m.matches(l, *x));
+        (i > 0 || !e.is_below)
+            && !last.end.as_ref().is_some_and(is_cut)
+            && m.matches_one(e.selector(), n)
+    };
+    let mut way = vec![n];
+    if outer.is_empty() {
+        // Most are near, so what is further out is only looked at when it has
+        // to be.
+        let mut i = 0;
+        loop {
+            m.scope = None;
+            if begins(m, last, way[i]) && fits(m, &way, i) {
+                return Some(i as u32);
+            }
+            way.push(up(m, way[i])?);
+            i += 1;
+        }
+    }
+    while let Some(a) = up(m, way[way.len() - 1]) {
+        way.push(a);
+    }
+    // Of each scope the places where it begins, which are within the one
+    // around it.
+    m.scope = None;
+    let mut roots: Vec<usize> = (0..way.len())
+        .filter(|i| begins(m, &outer[0], way[*i]))
+        .collect();
+    for (around, one) in scopes.iter().zip(&scopes[1..]) {
+        let mut is_root = vec![false; way.len()];
+        for r in roots {
+            m.scope = Some(way[r]);
+            for i in (0..=r).rev() {
+                if around.end.as_ref().is_some_and(|l| m.matches(l, way[i])) {
+                    break;
+                }
+                is_root[i] = is_root[i] || begins(m, one, way[i]);
+            }
+        }
+        roots = (0..way.len()).filter(|i| is_root[*i]).collect();
+    }
+    let found = roots.into_iter().find(|i| fits(m, &way, *i));
+    found.map(|i| i as u32)
+}
+/// Whether a scope begins at an element.
+fn begins(m: &Matcher, s: &Scope, n: NodeId) -> bool {
+    if let Some(l) = &s.start {
+        return m.matches(l, n);
+    }
+    // Without a start, the scope is where the sheet's element is.
+    let owner = s.rule.home().and_then(|s| s.owner.get());
+    let of = owner.and_then(|o| m.dom.parent(o));
+    if let Some(host) = of.and_then(|p| m.dom.shadow(p)).map(|s| s.host) {
+        return n == host;
+    }
+    match of.filter(|p| m.dom.is_element(*p) && !m.dom.is_html(*p, &local_name!("head"))) {
+        Some(p) => p == n,
+        None if m.host.is_some() => m.host == Some(n),
+        None => m.dom.parent_element(n).is_none(),
+    }
 }
 impl Styles {
     pub(super) fn kept_of(&mut self, connected: bool) -> &mut QuickMap<NodeId, Kept> {
@@ -1267,7 +1352,10 @@ impl<'a> Catch<'a> {
             s.trees.insert(root, t);
             hear_of_containers(vm, &shared);
         }
-        if cascade::renew_known(vm) {
+        let has = |ix: &Rc<Index>| !ix.functions.is_empty();
+        let makes = |t: &(NodeId, Turn)| t.1.gone.iter().chain(&t.1.come).any(has);
+        let is_other = turns.iter().any(makes);
+        if cascade::renew_known(vm) || is_other {
             let s = styles(vm);
             s.kept.values_mut().for_each(|k| k.done.clear());
             s.turned = None;
@@ -1566,6 +1654,9 @@ impl<'a> Catch<'a> {
             let wanted = |a| a == About::Place || (beside && a == About::Has);
             self.questions_of(k, wanted);
         }
+        if styles(self.vm).personal {
+            kids.iter().for_each(|&k| self.personal(k));
+        }
         let mut names = Vec::new();
         if runs.iter().any(|r| !r.speaks.next.is_empty()) {
             for &n in nexts.iter().flatten() {
@@ -1605,6 +1696,19 @@ impl<'a> Catch<'a> {
             }
         }
     }
+    /// Forgets the values of an element that may hang on its attributes or its
+    /// place.
+    fn personal(&mut self, n: NodeId) {
+        let s = styles(self.vm);
+        if !s.personal {
+            return;
+        }
+        let has = |k: &Kept| k.groups.iter().any(|g| g.1.marks() & OWN != 0);
+        if s.kept.get(&n).is_some_and(has) {
+            s.turn(n);
+            self.undo(n);
+        }
+    }
     /// The insides of an element have changed, so every `:has()` further out
     /// may.
     fn climb(&mut self, runs: &[Rc<Index>], from: NodeId) {
@@ -1638,6 +1742,10 @@ impl<'a> Catch<'a> {
         (old, new): (Option<&Text>, Option<&Text>),
         wanted: &mut Wanted,
     ) {
+        if super::containers::ask_attributes(self.page()) {
+            self.undo(n);
+        }
+        self.personal(n);
         let mut quiet = false;
         match &**name {
             "class" => quiet = true,
@@ -1652,6 +1760,14 @@ impl<'a> Catch<'a> {
             "lang" => wanted.language = true,
             "headingoffset" | "headingreset" => wanted.level = true,
             "slot" => self.slotted(runs, n),
+            "exportparts" => {
+                // What its parts are called further out.
+                quiet = true;
+                let dom = &self.page().dom;
+                let mut all = below(dom, n, &QuickSet::default());
+                all.retain(|b| dom.has_attr(*b, &local_name!("part")));
+                all.into_iter().for_each(|b| self.suspect(b));
+            }
             x => {
                 quiet = x.starts_with("data-") || x.starts_with("aria-");
                 if !quiet {
@@ -2105,8 +2221,8 @@ mod tests {
         @media (min-width:1px){.c{margin-bottom:1px}}
         @keyframes slide{from{padding-top:2px}to{padding-bottom:var(--v,8px);--w:3px;font-size:14px}}
         @keyframes tint{to{color:rgb(11,0,0)!important;letter-spacing:4px}100%{letter-spacing:5px}}
-        .d.a,.k+.c{animation:slide 1s forwards} .b.a{animation:1s tint var(--f,both),2s 2 slide alternate}
-        .a .b::before{animation:slide 1ms both} .c>*{border-top:var(--w,0px) solid}
+        .d.a,.k+.c{animation:slide 9000000s forwards} .b.a{animation:9000000s tint var(--f,both),9000000s 2 slide alternate}
+        .a .b::before{animation:slide 9000000s both} .c>*{border-top:var(--w,0px) solid}
         .a:focus-within{margin-right:1px} input:focus+*{margin-right:2px} :focus-visible~.b{margin-right:3px}
         div:has(:focus) .c{padding-right:4px} .k:focus{height:21px} div:active,label:hover{color:red}
         @layer one{.c{color:rgb(4,0,0)}} @layer two{.b{color:rgb(5,0,0)}}";
@@ -2174,7 +2290,7 @@ mod tests {
             case 24: inner[pick(inner.length)].classList.toggle(names[pick(2)]); return 'in the frame';
             case 27: if (pick(4) == 0) { document.activeElement.blur(); return 'blur' }
                 if (e.localName != 'input') e.tabIndex = 0; e.focus(); return 'focus';
-            case 26: e.style.cssText = ['animation:slide .1s both', '--f:none', 'padding-bottom:1px!important'][pick(3)];
+            case 26: e.style.cssText = ['animation:slide 9000000s both', '--f:none', 'padding-bottom:1px!important'][pick(3)];
                 return 'animation';
             case 25: root.style.width = ['', '300px'][pick(2)]; return 'width' } }
         var host = document.createElement('div');
@@ -2327,7 +2443,7 @@ mod tests {
             assert_eq!(p.eval(ask).as_deref(), Ok("rgb(0, 0, 0)0"));
             p.eval(
                 "var s = document.createElement('style'); s.textContent = \
-                 ':root{--i:rgb(1,2,3)} .k{animation:b 1s infinite} body{color:var(--i)}' + \
+                 ':root{--i:rgb(1,2,3)} .k{animation:b 9000000s infinite} body{color:var(--i)}' + \
                  '@keyframes b{0%,55%{opacity:1}to{opacity:.1}}'; document.head.append(s)",
             )
             .expect("it is added");

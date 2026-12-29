@@ -552,3 +552,20 @@ fn the_rest_of_a_name_that_was_cut_is_parted_like_any_word() {
     let high = "document.querySelector('p').offsetHeight / 20";
     assert_eq!(parted(html, high).0, "4");
 }
+
+#[test]
+fn whoever_waits_for_fonts_waits_for_those_of_text_put_there_just_before() {
+    let (mut p, site) = open(
+        "<style>@font-face { font-family: Mine; src: url(a.woff2) }</style><p id=t></p>
+         <script>var log = []; document.fonts.ready.then(s => log.push('none'))</script>",
+    );
+    assert_eq!(value(&mut p, "log.join()"), "none");
+    let ask = "(t.style.font = '20px Mine', t.textContent = '\\u07d2',
+        document.fonts.ready.then(s => log.push([...s][0].status)), 1)";
+    value(&mut p, ask);
+    settle(&mut p);
+    assert_eq!(value(&mut p, "log.join()"), "none");
+    assert_eq!(site.answer(), "a.woff2");
+    settle(&mut p);
+    assert_eq!(value(&mut p, "log.join()"), "none,loaded");
+}

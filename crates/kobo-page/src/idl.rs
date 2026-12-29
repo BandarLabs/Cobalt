@@ -172,6 +172,20 @@ pub fn install(vm: &mut Vm, i: &'static Interface) -> Obj {
     proto
 }
 
+/// An object of functions that is no class, such as `CSS`. It is filled when
+/// something first looks at it, as prototypes are.
+pub fn namespace(vm: &mut Vm, i: &'static Interface) -> Obj {
+    let o = vm.new_unfilled(vm.intr.object_proto);
+    vm.root(o.into());
+    let wait = Unfilled {
+        interface: i,
+        ctor: Obj::NONE,
+        more: Vec::new(),
+    };
+    page(vm).unfilled.insert(o, wait);
+    o
+}
+
 /// What a prototype gets when something first looks at it. There are hundreds
 /// of them with thousands of functions, and most pages use a few.
 pub struct Unfilled {
@@ -196,7 +210,9 @@ pub fn fill(vm: &mut Vm, proto: Obj) {
     let place = std::ptr::from_ref(i) as usize;
     let from = page(vm).natives_of.get(&place).copied();
     let start = vm.natives_again(from, |vm| {
-        vm.put_new(proto, Atom::CONSTRUCTOR, wait.ctor.into(), attr::HIDDEN);
+        if wait.ctor != Obj::NONE {
+            vm.put_new(proto, Atom::CONSTRUCTOR, wait.ctor.into(), attr::HIDDEN);
+        }
         for &(name, n) in i.consts {
             vm.def_value(proto, name, Value::from_u32(n), attr::E);
         }
