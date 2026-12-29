@@ -234,6 +234,8 @@ pub struct Dress {
     pub remembers: [bool; 2],
     /// What is in it is left out, unless a script asks where it is.
     pub skips: bool,
+    /// The place in the page is not kept by where this is.
+    pub no_anchor: bool,
     pub visible: bool,
     /// The pointer finds it.
     pub touched: bool,
@@ -579,6 +581,7 @@ fn make(
         items: false,
         remembers: [false; 2],
         skips: false,
+        no_anchor: false,
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
         faint: false,
@@ -647,6 +650,7 @@ fn make(
     let mut display = false;
     let mut contains = false;
     let mut skips = false;
+    let mut no_anchor = false;
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
     let mut clamp = None;
@@ -750,6 +754,7 @@ fn make(
                 contains = true;
             }
             "container-name" => contains = true,
+            "overflow-anchor" => no_anchor = &*c.text(name) == "none",
             "content-visibility" => {
                 let t = c.text(name);
                 s.skips_contents = &*t == "hidden";
@@ -1260,6 +1265,7 @@ fn make(
         Display::Caption => (true, true),
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
+    d.no_anchor = no_anchor;
     d.skips = s.skips_contents && skippable && k.1 == 0;
     s.unseen = d.skips && super::unseen::is_asked(page(c.vm), k.0);
     s.skips_contents &= skippable && !s.unseen;

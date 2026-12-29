@@ -52,6 +52,7 @@ const MOVING: &[&str] = &[
     "container-type",
     "content",
     "content-visibility",
+    "overflow-anchor",
     "direction",
     "display",
     "field-sizing",
