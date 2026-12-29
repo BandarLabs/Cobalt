@@ -372,3 +372,19 @@ stream transfer test and all eleven pinned Memory window files, including
 unsupported cases. It saves separate logs, failure lists, TSVs and a
 `qualification.json` with the revision, engine hashes and per-file outcomes.
 These results stay outside the comparison dashboard.
+
+### Track pixel losses between builds
+
+For two complete paired runs that use the same Chrome frame archive, use
+the first candidate as the second control. Then run
+
+```sh
+python tools/browser-benchmark/pixel_changes.py target/first/after target/second/after \
+  --out target/second/pixels.tsv
+```
+
+This verifies that the repeated control reproduces both pixel counts and
+its reference verdict. A restored test has at most as many differing test
+pixels as the original control. It can still fail its reference or differ
+from Chrome. Partial improvements, newly worse cases and missing scores
+remain separate. The output includes all cases, including Chrome failures.

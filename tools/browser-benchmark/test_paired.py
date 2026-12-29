@@ -75,3 +75,27 @@ class VisualRetests(unittest.TestCase):
         self.assertEqual(recheck.classify(old, dict(new, browse='TIMEOUT')), 'INCOMPLETE')
         for field in ('control', 'chrome', 'control_pixels', 'control_reference_pixels'):
             self.assertEqual(recheck.classify(old, dict(new, **{field: 'changed'})), 'CHECK_INPUTS')
+
+
+class PixelChanges(unittest.TestCase):
+    def test_pixels_are_independent_of_reference_verdict(self):
+        from pixel_changes import movement
+        self.assertEqual(movement('5', '8', '5'), 'RESTORED')
+        self.assertEqual(movement('5', '8', '0'), 'RESTORED')
+        self.assertEqual(movement('5', '8', '6'), 'PARTIAL')
+        self.assertEqual(movement('5', '8', '8'), 'STILL_WORSE')
+        self.assertEqual(movement('5', '8', '9'), 'FURTHER_LOSS')
+        self.assertEqual(movement('5', '2', '3'), 'NEW_LOSS')
+        self.assertEqual(movement('0', '', '0'), 'UNSCORED')
+
+    def test_reject_changed_control_even_when_both_pass(self):
+        import pixel_changes
+        from unittest.mock import patch
+        meta = dict(chrome='v', channel='stable', driver='d', archive='a', viewport=[800, 600],
+                    count=1, cases='c', renderer='previous', control='previous')
+        row = dict(id='0', test='a', browse='PASS', chrome='PASS', control='PASS',
+                   control_pixels='20', different_pixels='10', reference_pixels='10',
+                   control_reference_pixels='10')
+        with patch.object(pixel_changes, 'load', return_value=(meta, [row])):
+            with self.assertRaisesRegex(ValueError, 'Control changed'):
+                list(pixel_changes.compare('a', 'b'))
