@@ -307,6 +307,24 @@ impl Flow {
     fn ways(look: &Look) -> [usize; 2] {
         [look.mode.line(), look.mode.block()]
     }
+    /// For the columns and the rows of the grid around another one: which of its
+    /// own go the same way along the page, and whether it counts those from the
+    /// other end. The same holds the other way round.
+    fn facing(own: &Look, around: &Look) -> [(usize, bool); 2] {
+        let (back, up) = (Self::turned(own), Self::turned(around));
+        let first = own.mode.line();
+        Self::ways(around).map(|axis| (usize::from(first != axis), back[axis] != up[axis]))
+    }
+    /// The same as `follows`, but for the columns and the rows of the grid that
+    /// a box is in.
+    fn follows_around(&self, id: Id) -> [bool; 2] {
+        let own = self.follows(id);
+        let n = self.node(id);
+        match self.nodes.get(n.parent as usize) {
+            Some(up) if own != [false; 2] => Self::facing(&n.look, &up.look).map(|(k, _)| own[k]),
+            _ => [false; 2],
+        }
+    }
     /// The directions in which a box takes its tracks from the grid it is in.
     fn follows(&self, id: Id) -> [bool; 2] {
         let n = self.node(id);
@@ -315,15 +333,13 @@ impl Flow {
             (Some(t), Some(up))
                 if n.look.display.is_grid()
                     && up.display.is_grid()
-                    && up.mode.vertical == n.look.mode.vertical
+                    && !n.look.is_out()
                     && !matches!(n.kind, Kind::Replaced(_)) =>
             {
                 let mut follows = [t.columns.follows, t.rows.follows];
                 // There are no tracks along the lanes, neither here nor there.
-                for stack in [Self::stacks(up), Self::stacks(&n.look)]
-                    .into_iter()
-                    .flatten()
-                {
+                let there = Self::stacks(up).map(|s| Self::facing(&n.look, up)[s].0);
+                for stack in [there, Self::stacks(&n.look)].into_iter().flatten() {
                     follows[stack] = false;
                 }
                 follows
@@ -389,9 +405,13 @@ impl Flow {
             return;
         }
         let e = self.edges(id, None);
-        let ways = Self::ways(&f.look);
-        let new = std::array::from_fn(|i| {
-            follows[i].then(|| {
+        let own = self.node(id).look.clone();
+        let ways = Self::ways(&own);
+        let facing = Self::facing(&own, &f.look);
+        let new = std::array::from_fn(|k| {
+            follows[k].then(|| {
+                // Its columns may be the rows here, and its first the last one.
+                let (i, is_back) = facing[k];
                 let span = spans[i];
                 let lead = f.plan.lead[i];
                 let name = |l: usize| {
@@ -399,8 +419,12 @@ impl Flow {
                     f.plan.names[i].get(l).cloned()
                 };
                 let names = (span.at..=span.end()).map(|l| name(l).unwrap_or_default());
+                let mut names: Vec<_> = names.collect();
+                if is_back {
+                    names.reverse();
+                }
                 let mut given = Given {
-                    names: names.collect(),
+                    names,
                     sizes: Vec::new(),
                     short: Vec::new(),
                     count: span.len,
@@ -410,22 +434,31 @@ impl Flow {
                         None => f.shims[i].clone(),
                     },
                 };
+                if is_back {
+                    // What was counted from one end is counted from the other.
+                    given.shims.iter_mut().for_each(|s| s.1 .0 = !s.1 .0);
+                }
                 if let Some(sizes) = f.sizes[i].get(span.range()) {
                     let look = &self.node(id).look;
-                    let side = self.ends(&f.look, &e, ways[i]);
+                    let side = self.ends(look, &e, ways[k]);
                     let track_area = sizes.iter().sum::<f32>()
                         + f.gap[i] * sizes.len().saturating_sub(1) as f32
                         - f.short(i, span);
                     let content = (track_area - side[0] - side[1]).max(0.0);
                     let own = self
-                        .len(look.gap[1 - i], Some(content))
-                        .filter(|_| !look.gap[1 - i].is_auto());
+                        .len(look.gap[1 - k], Some(content))
+                        .filter(|_| !look.gap[1 - k].is_auto());
                     let half = own.map_or(0.0, |own| (f.gap[i] + f.more[i] - own) / 2.0);
-                    let side = self.ends(&f.look, &e, ways[i]);
                     given.sizes = sizes.to_vec();
+                    if is_back {
+                        given.sizes.reverse();
+                    }
                     let last = span.len - 1;
                     for (n, s) in given.sizes.iter_mut().enumerate() {
-                        let at = span.at + n;
+                        let at = match is_back {
+                            true => span.end() - 1 - n,
+                            false => span.at + n,
+                        };
                         *s -= f.short(i, Span { at, len: 1 });
                         *s += if n > 0 { half } else { -side[0] };
                         *s += if n < last { half } else { -side[1] };
@@ -529,7 +562,7 @@ impl Flow {
                 both: None,
                 floor: None,
             };
-            if !self.follows(id)[i] {
+            if !self.follows_around(id)[i] {
                 out.push(load);
                 continue;
             }
@@ -554,22 +587,50 @@ impl Flow {
             }
             out.push(load);
             let given = self.given(id);
-            let room = is_told.filter(|_| i == 1);
-            let room = room.map(|a| (a - e.inner_along(ways[0])).max(0.0));
+            // Its rows may be the columns here. How much room it has the other way
+            // is known where that has been sized before.
+            let (k, is_back) = Self::facing(&self.node(id).look, &f.look)[i];
+            let room = match (i, k) {
+                (1, _) => is_told,
+                (_, 1) => self
+                    .area(f, 1, spans[1])
+                    .or_else(|| self.guess(f, spans[1])),
+                _ => None,
+            };
+            let beside = ways[1 - i];
+            let edge = e.inner_along(beside) + e.margin_along(beside);
+            let room = room.map(|a| (a - edge).max(0.0));
+            let mut rooms = [(None, 0.0); 2];
+            rooms[1 - k].0 = room;
             let inner = self.deeper(4, |flow| {
-                let mut sub = flow.frame(id, [(room, 0.0), (None, 0.0)], &given);
-                if i == 1 && sub.sizes[0].is_empty() {
+                let mut sub = flow.frame(id, rooms, &given);
+                if k == 1 && sub.sizes[0].is_empty() {
                     let goal = room.map_or(Goal::Open, Goal::Is);
                     sub.sizes[0] = flow.size_tracks(&sub, 0, goal, [0.0, f32::INFINITY], &mut []);
                 }
-                let half = match flow.node(id).look.gap[1 - i].is_auto() {
+                let half = match flow.node(id).look.gap[1 - k].is_auto() {
                     true => 0.0,
-                    false => (sub.gap[i] - f.gap[i]) / 2.0,
+                    false => (sub.gap[k] - f.gap[i]) / 2.0,
                 };
-                (flow.loads(&sub, i), half)
+                (flow.loads(&sub, k), half)
             });
             let (inner, half) = inner;
             for mut l in inner {
+                if is_back {
+                    l.span.at = spans[i].len.saturating_sub(l.span.end());
+                    l.edge.swap(0, 1);
+                }
+                if k != i {
+                    // What was known of its other side is said in other words.
+                    let is_down = self.node(l.id).look.mode.line() != ways[0];
+                    let beside = match k {
+                        1 => Some(l.area).filter(|a| a.is_finite()),
+                        _ => l.turned,
+                    };
+                    l.tall = None;
+                    l.turned = beside.filter(|_| i == 0 && is_down);
+                    l.area = beside.filter(|_| i == 1).unwrap_or(f32::INFINITY);
+                }
                 let first = l.span.at == 0;
                 let last = l.span.end() == spans[i].len;
                 l.edge[0] += if first { before } else { half };
@@ -632,7 +693,7 @@ impl Flow {
     /// The least and the most an item takes with its margins.
     fn both(&mut self, l: &mut Load, axis: usize, is_rows: bool) -> [f32; 2] {
         if let Some(x) = l.fixed {
-            return [x, x];
+            return [x + l.more(); 2];
         }
         if let Some(b) = l.both {
             return b;
@@ -684,6 +745,14 @@ impl Flow {
         matches!(self.node(id).kind, Kind::Replaced(n) if n.is_field)
     }
     fn item_ask(&mut self, id: Id, area: [Option<f32>; 2], axis: usize) -> Ask {
+        // The grid it is an item of may have its columns where the one that asks
+        // has its rows.
+        let up = self.nodes.get(self.node(id).parent as usize);
+        let turns = up.is_some_and(|n| Self::ways(&n.look)[1] != axis);
+        let (area, axis) = match turns {
+            true => ([area[1], area[0]], 1 - axis),
+            false => (area, axis),
+        };
         let along = 1 - axis;
         let look = self.node(id).look.clone();
         let mut whole = [None; 2];
@@ -704,7 +773,7 @@ impl Flow {
         let own = look.stands_at();
         let sides = [0, 1].map(|i| AlignItems::of(own[i], sides[i]));
         let is_shown = matches!(self.node(id).kind, Kind::Replaced(_));
-        let follows = self.follows(id);
+        let follows = self.follows_around(id);
         // What has a shape is stretched one way only, unless its style insists.
         let has_shape = look.ratio.is_some() && !is_shown;
         let shaped = match sides {
@@ -754,7 +823,7 @@ impl Flow {
     /// The least an item can do with, by its style rather than its contents.
     fn floor(&mut self, l: &mut Load, axis: usize, is_rows: bool, slots: &[Slot]) -> f32 {
         if let Some(x) = l.fixed {
-            return x;
+            return x + l.more();
         }
         if let Some(x) = l.floor {
             return x;
@@ -953,7 +1022,7 @@ impl Flow {
         let mut lines: Vec<(usize, bool, f32)> = Vec::new();
         for l in loads.iter_mut() {
             l.shim = None;
-            let Some(last) = self.is_on_line(l.id, i) else {
+            let Some(last) = self.is_on_line(l.id, Self::ways(&f.look)[i]) else {
                 continue;
             };
             if self.hangs_on(f, l, i) {
@@ -978,11 +1047,12 @@ impl Flow {
             *by = most.map_or(0.0, |x| x.2 - *by);
         }
     }
-    /// Whether an item stands on a line together with others, along columns or
-    /// rows, and whether that is its last one.
-    fn is_on_line(&self, id: Id, i: usize) -> Option<bool> {
+    /// Whether an item stands on a line together with others along a side of the
+    /// page, and whether that is its last one.
+    fn is_on_line(&self, id: Id, axis: usize) -> Option<bool> {
         let n = self.node(id);
         let up = self.nodes.get(n.parent as usize)?;
+        let i = usize::from(up.look.mode.line() != axis);
         if Self::stacks(&up.look) == Some(i) {
             return None;
         }
@@ -996,12 +1066,12 @@ impl Flow {
             AlignItems::LastBaseline => true,
             _ => return None,
         };
-        let sides = match Self::ways(&up.look)[i] {
+        let sides = match axis {
             0 => [1, 3],
             _ => [0, 2],
         };
         let floats = sides.iter().any(|&s| n.look.margin[s].is_auto());
-        (!floats && !self.follows(id)[i]).then_some(is_last)
+        (!floats && !self.follows_around(id)[i]).then_some(is_last)
     }
     /// Whether the size of an item hangs on that of tracks which go by what is
     /// in them. Such a one stands on no line, or each would wait for the other.
@@ -1371,7 +1441,7 @@ impl Flow {
             let kid = self.node(k).look.clone();
             let own = kid.stands_at();
             let safe = kid.tracks.as_ref().map_or([false; 2], |t| t.safe.own);
-            let follows = self.follows(k);
+            let follows = self.follows_around(k);
             for i in 0..2 {
                 let axis = ways[i];
                 let (mut a, mut b) = if axis == 0 { (3, 1) } else { (0, 2) };
@@ -1618,10 +1688,11 @@ impl Flow {
             let of = |k: &Id| g.shims.iter().find(|s| s.0 == *k).map(|s| s.1);
             return f.plan.items.iter().map(|(k, _)| of(k)).collect();
         }
-        let is_one = |k: &Id| self.is_on_line(*k, i).is_some();
+        let axis = Self::ways(&f.look)[i];
+        let is_one = |k: &Id| self.is_on_line(*k, axis).is_some();
         let has = |flow: &Flow, k: Id| {
             // Whether any is in a grid within is only looked for in few of them.
-            is_one(&k) || flow.follows(k)[i]
+            is_one(&k) || flow.follows_around(k)[i]
         };
         if !f.plan.items.iter().any(|&(k, _)| has(self, k)) {
             return vec![None; f.plan.items.len()];

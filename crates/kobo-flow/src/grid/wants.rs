@@ -115,16 +115,20 @@ impl Flow {
             let (at, len) = spots.map_or((None, 1), |s| span_of(s, names));
             let at = at.and_then(|a| usize::try_from(a).ok());
             let len = len.clamp(1, LONGEST);
-            if self.follows(id)[i] {
+            if self.follows_around(id)[i] {
                 let e = self.edges(id, None);
                 let [before, after] = self.ends(look, &e, ways[i]);
                 let by = [before + after; 2];
                 out.push(Wanted { at, len, by });
                 let kids = self.track_items(id);
+                let (k, is_back) = Self::facing(&own, look)[i];
                 let names = vec![Vec::new(); len + 1];
-                let within = self.deeper(4, |flow| flow.asks_of_lanes(&own, &kids, &names, i));
+                let within = self.deeper(4, |flow| flow.asks_of_lanes(&own, &kids, &names, k));
                 for mut w in within {
                     w.len = w.len.min(len);
+                    if is_back {
+                        w.at = w.at.and_then(|a| len.checked_sub(a + w.len));
+                    }
                     let is_whole = w.len == len;
                     let mut edge = 0.0;
                     if is_whole || w.at == Some(0) {
