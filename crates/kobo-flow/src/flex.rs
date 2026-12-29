@@ -647,7 +647,19 @@ impl Flow {
             // What the basis makes of the size that it goes by.
             base = self.resized(id, Which::Basis, main, base, whole[main], &e);
         }
-        let (mut least, most) = self.bounds(id, main, whole[main], &e);
+        let (mut least, mut most) = self.bounds(id, main, whole[main], &e);
+        if main != look.mode.line() && !is_shown {
+            // How far lines go down hangs on the width that they have here.
+            if is_by_contents(look.max[main]) {
+                let high = measure(self)[1];
+                most = self.resized(id, Which::Most, main, high, whole[main], &e);
+            }
+            if is_by_contents(look.min[main]) {
+                let high = measure(self)[1];
+                least = self.resized(id, Which::Least, main, high, whole[main], &e);
+            }
+            most = most.max(least);
+        }
         if look.min[main].is_auto() && !scrolls {
             let size = self.named_own(id, main, whole[main], &e);
             let own = match by_shape {
