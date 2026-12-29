@@ -1025,6 +1025,39 @@ fn words_written_leftward_go_on_across_the_boxes_of_a_line() {
 }
 
 #[test]
+fn after_a_forced_end_of_a_line_the_next_letters_say_where_it_begins() {
+    let mut style = sized(100.0, 50.0);
+    style.bidi = Bidi::Plaintext;
+    let mut p = Page::new(style);
+    let one = p.text(p.root, "a");
+    p.put(p.root, Kind::Break, along());
+    let two = p.text(p.root, "\u{5d0}\u{5d1}");
+    assert_eq!(p.lines(one), [[0.0, 0.0, 10.0, 10.0]]);
+    assert_eq!(p.lines(two), [[80.0, 10.0, 20.0, 10.0]]);
+}
+
+#[test]
+fn letters_that_stand_side_by_side_have_the_room_of_one_with_the_spaces_beside_them() {
+    use crate::style::{FontDetails, Turned};
+    let mut style = along();
+    style.mode.vertical = true;
+    style.font = Rc::new(Font {
+        details: Some(Rc::new(FontDetails {
+            turned: Turned::Together,
+            ..FontDetails::default()
+        })),
+        ..(*style.font).clone()
+    });
+    let mut root = block();
+    root.mode.vertical = true;
+    let mut p = Page::new(root);
+    let span = p.add(p.root, along());
+    let text = p.put(span, Kind::Text("  12 ".into()), style);
+    let high = p.lines(text)[0][3];
+    assert_eq!(high, 10.0);
+}
+
+#[test]
 fn in_a_paragraph_that_goes_leftward_other_words_and_numbers_go_rightward() {
     let mut style = sized(300.0, 50.0);
     style.mode.reversed = true;

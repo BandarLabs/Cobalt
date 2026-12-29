@@ -380,13 +380,19 @@ impl Painter<'_, '_> {
         }
         if turned == Turned::Together {
             let text = text.trim();
-            let width = self.fonts.width(font, text);
+            // They stand as near as they can.
+            let font = Font {
+                letter: 0.0,
+                word: 0.0,
+                ..(**font).clone()
+            };
+            let width = self.fonts.width(&font, text);
             // More than have room in one place are drawn narrower.
             let by = (font.size / width.max(1.0)).min(1.0);
             let base = y + (font.size + m.ascent - m.descent) / 2.0;
             let font = Rc::new(Font {
                 size: font.size * by,
-                ..(**font).clone()
+                ..font
             });
             let at = [x.max(to.middle - width * by / 2.0), base];
             standing.push(self.fonts.runs_along(&font, text, at, color, None));

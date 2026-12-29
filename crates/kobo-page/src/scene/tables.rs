@@ -1,8 +1,9 @@
 //! The edges of tables whose cells share them.
 //!
 //! Every edge between two cells is wished for by both of them, by their rows
-//! and by the table, and one wins. All wishes are put on a net of lines through
-//! the corners of all cells, so that cells over several rows need no care.
+//! and columns and by the table, and one wins. All wishes are put on a net of
+//! lines through the corners of all cells, so that cells over several rows need
+//! no care.
 
 use super::boxes::{plain, Frame};
 use super::read::{is_clear, px};
@@ -18,7 +19,8 @@ struct Edge {
     width: f32,
     style: LineStyle,
     color: Color,
-    /// Cells come before rows and those before the table.
+    /// Cells come before rows, those before columns and those before the
+    /// table.
     rank: u8,
 }
 /// More places where lines may meet than any table that is read has.
@@ -139,10 +141,15 @@ impl Painter<'_, '_> {
             match d {
                 Display::Cell => cells.push((i, r)),
                 Display::Row => {
-                    rows.push((i, r, 3));
+                    rows.push((i, r, 5));
                     work.extend(self.d.kids(i));
                 }
                 d if d.is_group() => {
+                    rows.push((i, r, 4));
+                    work.extend(self.d.kids(i));
+                }
+                Display::Column => rows.push((i, r, 3)),
+                Display::ColumnGroup => {
                     rows.push((i, r, 2));
                     work.extend(self.d.kids(i));
                 }
@@ -197,7 +204,7 @@ impl Painter<'_, '_> {
         cells.sort_by(|a, b| first(&a.1, &b.1));
         rows.sort_by(|a, b| first(&a.1, &b.1));
         for (id, r) in &cells {
-            if let Some(s) = self.sides(*id, 4) {
+            if let Some(s) = self.sides(*id, 6) {
                 wish(*r, s);
             }
         }

@@ -100,6 +100,8 @@ pub struct Mode {
     /// Letters go from the bottom up.
     pub upward: bool,
     pub right_to_left: bool,
+    /// Letters of all scripts stand where lines go down.
+    pub upright: bool,
 }
 
 /// What the values of an element, or of a pseudo-element, come to, as far as
@@ -705,7 +707,13 @@ pub fn measure_by(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
     p.part::<Styles>().fonts = fonts;
     forget_values(p);
 }
-fn font_units(vm: &mut Vm, family: &str, weight: f64, size: f64) -> (Letters, f64) {
+fn font_units(
+    vm: &mut Vm,
+    family: &str,
+    weight: f64,
+    size: f64,
+    is_standing: bool,
+) -> (Letters, f64) {
     let Some(fonts) = styles(vm).fonts.as_ref() else {
         return (Letters::default(), size * USUAL);
     };
@@ -719,10 +727,13 @@ fn font_units(vm: &mut Vm, family: &str, weight: f64, size: f64) -> (Letters, f6
         let [ex, ch, cap] = values.map(|x| (f64::from(x) * 1e6).round() / 1e6);
         Letters { ex, ch, cap }
     });
-    (
-        letters.unwrap_or_default(),
-        f64::from(fonts.metrics(&font).line),
-    )
+    let mut letters = letters.unwrap_or_default();
+    let m = fonts.metrics(&font);
+    if is_standing && size > 0.0 {
+        // A zero that stands on a line takes as much of it as it is high.
+        letters.ch = f64::from(m.ascent + m.descent) / size;
+    }
+    (letters, f64::from(m.line))
 }
 /// The same, for when letters have another size.
 pub fn forget_values(p: &mut Page) {
@@ -1365,6 +1376,7 @@ impl Here<'_> {
                             | "zoom"
                             | "direction"
                             | "writing-mode"
+                            | "text-orientation"
                     );
                 match early {
                     true => outer_env(self.vm, self.k).1,
@@ -2452,12 +2464,18 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
     // A normal line has the same pixel-rounded metrics as the line box.
     // Reuse the parent's measurement when neither face nor size changed.
     let mut normal = outer.lh;
+    let upright = match given("text-orientation") {
+        Some(t) => t.as_deref() == Some("upright"),
+        None => up.is_some_and(|b| b.mode.upright),
+    };
+    let is_standing = outer.vertical && upright;
     if up.is_none_or(|b| {
         b.family != family
+            || (b.mode.vertical && b.mode.upright) != is_standing
             || b.weight != weight
             || (lines == LineHeight::Normal && (b.lines != lines || b.env.em != env.em))
     }) {
-        (env.letters, normal) = font_units(vm, &family, weight, env.em);
+        (env.letters, normal) = font_units(vm, &family, weight, env.em, is_standing);
     }
     env.lh = match lines {
         LineHeight::Normal => normal,
@@ -2508,6 +2526,9 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
     }
     if let Some(d) = word(vm, "direction") {
         mode.right_to_left = &*d == "rtl";
+    }
+    if let Some(t) = word(vm, "text-orientation") {
+        mode.upright = &*t == "upright";
     }
     outer.vertical = mode.vertical;
     let (env, lines, font) = own_font(vm, k, up.as_deref(), &outer);

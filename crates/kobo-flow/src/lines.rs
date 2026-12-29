@@ -223,7 +223,15 @@ impl Flow {
         };
         let rest = t.get(n.taken as usize..).unwrap_or_default();
         let most = self.held.pieces_left();
-        let mut all = text::split(&*self.fonts, &n.look, rest, most);
+        let is_apart = self
+            .nodes
+            .get(n.parent as usize)
+            .is_some_and(|up| up.look.display == Display::Inline);
+        let one = text::as_one(&*self.fonts, &n.look, rest, is_apart).filter(|_| most > 0);
+        let mut all = match one {
+            Some(p) => vec![p],
+            None => text::split(&*self.fonts, &n.look, rest, most),
+        };
         let mut end = all.last().map_or(0, |p| p.to);
         if all.len() >= most && (end as usize) < rest.len() {
             // It ends here from now on, with a mark that says so.
@@ -1282,7 +1290,7 @@ impl Flow {
         let is_turned = line
             .levels
             .as_ref()
-            .is_some_and(|l| l.is_leftward() != run.mode.reversed);
+            .is_some_and(|l| l.is_leftward(line) != run.mode.reversed);
         let align = match align {
             TextAlign::Start if is_turned => TextAlign::End,
             TextAlign::End if is_turned => TextAlign::Start,

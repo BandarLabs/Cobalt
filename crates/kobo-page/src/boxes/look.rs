@@ -1476,12 +1476,13 @@ fn make(
 fn turned(c: &mut Maker, font: &mut Font, vertical: bool) {
     let way = if !vertical {
         Turned::Mixed
-    } else if &*c.text("text-combine-upright") == "all" {
-        Turned::Together
     } else {
+        // Where all is on its side, nothing stands, and so nothing together.
         match (&*c.text("writing-mode"), &*c.text("text-orientation")) {
             ("sideways-lr", _) => Turned::Upward,
-            ("sideways-rl", _) | (_, "sideways" | "sideways-right") => Turned::Sideways,
+            ("sideways-rl", _) => Turned::Sideways,
+            _ if &*c.text("text-combine-upright") == "all" => Turned::Together,
+            (_, "sideways" | "sideways-right") => Turned::Sideways,
             (_, "upright") => Turned::Upright,
             _ => Turned::Mixed,
         }
