@@ -62,7 +62,7 @@ pub fn zoom(t: &str) -> f64 {
 }
 /// A value with all lengths in it so many times as large, but for those that
 /// hang on the font, which is as large already.
-fn zoomed(t: &str, by: f64) -> String {
+pub(super) fn zoomed(t: &str, by: f64) -> String {
     rewrite(t, |c| match c.next()? {
         Token::Dimension(n, u) => match v::unit(u)? {
             ("em" | "ex" | "ch" | "cap" | "ic" | "lh", _) => None,
@@ -70,6 +70,48 @@ fn zoomed(t: &str, by: f64) -> String {
             _ => None,
         },
         _ => None,
+    })
+}
+/// The same for what a transformation does. Those that are told as a matrix
+/// have lengths in them that do not look like any.
+pub fn zoomed_moves(t: &str, by: f64) -> String {
+    let t = zoomed(t, by);
+    if by == 1.0 || !t.contains("matrix") {
+        return t;
+    }
+    rewrite(&t, |c| {
+        let name = match c.next()? {
+            Token::Function(f) => f.to_ascii_lowercase(),
+            _ => return None,
+        };
+        let many = match &*name {
+            "matrix" => 6,
+            "matrix3d" => 16,
+            _ => return None,
+        };
+        c.at -= 1;
+        let mut inner = c.enter()?;
+        let mut all = Vec::with_capacity(many);
+        while !inner.done() {
+            match inner.next()? {
+                Token::Number(n) => all.push(n.value),
+                Token::Comma => {}
+                _ => return None,
+            }
+        }
+        if all.len() != many {
+            return None;
+        }
+        let (moves, shares) = match many {
+            6 => (4..6, None),
+            _ => (12..15, Some([3, 7, 11])),
+        };
+        all[moves].iter_mut().for_each(|x| *x *= by);
+        for i in shares.into_iter().flatten() {
+            all[i] /= by;
+        }
+        let all: Vec<String> = all.into_iter().map(number).collect();
+        Some(format!("{name}({})", all.join(", ")))
     })
 }
 /// What a script is told of a value: as if nothing were zoomed.
@@ -407,7 +449,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     let t = match b.zoom == 1.0 {
         true => t,
         false => {
-            larger = zoomed(t, b.zoom);
+            larger = match name {
+                "transform" => zoomed_moves(t, b.zoom),
+                _ => zoomed(t, b.zoom),
+            };
             &larger
         }
     };
@@ -526,8 +571,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         }
         "zoom" => {
             let t = resolve_math(t, &b.env);
+            // Nothing at all has always meant that all stays as it is.
             return number(match v::single(&t) {
-                Some((n, u)) => n.max(0.0) / if u == "%" { 100.0 } else { 1.0 },
+                Some((n, _)) if n <= 0.0 => 1.0,
+                Some((n, u)) => n / if u == "%" { 100.0 } else { 1.0 },
                 None => 1.0,
             });
         }
@@ -1008,7 +1055,11 @@ pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> R
     // Lengths as if there were no zoom are what is taken over.
     let (own, around) = (cascade::zoom(vm, k), cascade::zoom(vm, up));
     if own != around {
-        outer = zoomed(&outer, own / around).into();
+        outer = match props::long(p).name {
+            "transform" => zoomed_moves(&outer, own / around),
+            _ => zoomed(&outer, own / around),
+        }
+        .into();
     }
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),

@@ -2359,6 +2359,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
     // The size is worked out as if there were no zoom.
     let mut plain = *outer;
     plain.em /= around;
+    plain.lh /= around;
     let outer = &plain;
     let mut env = *outer;
     let family = match given("font-family") {
@@ -2426,13 +2427,19 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         env.rem = env.em / zoom;
     }
     // Lines are as high as the font asks for unless it is said.
-    let mut length = outer.lh * own;
+    env.lh = outer.lh * zoom;
+    let mut length = env.lh;
     let lines = match given("line-height") {
         Some(Some(t)) => {
+            // What hangs on the font has been enlarged with it.
+            let t = match zoom == 1.0 {
+                true => t,
+                false => compute::zoomed(&t, zoom).into(),
+            };
             if let Some(n) = compute::lines(&t, &env) {
                 LineHeight::Number(n)
             } else if let Some(n) = compute::line_height(&t, &env) {
-                length = n * if t.contains("px") { zoom } else { 1.0 };
+                length = n;
                 LineHeight::Length
             } else {
                 LineHeight::Normal
@@ -2451,7 +2458,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
     };
     // A normal line has the same pixel-rounded metrics as the line box.
     // Reuse the parent's measurement when neither face nor size changed.
-    let mut normal = outer.lh;
+    let mut normal = env.lh;
     if up.is_none_or(|b| {
         b.family != family
             || b.weight != weight
@@ -2699,10 +2706,11 @@ fn by_outer_font(vm: &mut Vm, k: Key, p: u16, t: Rc<str>, own: &Env) -> Rc<str> 
     let name = props::long(p).name;
     let env = match name {
         "line-height" if t.contains("lh") => {
-            let outer = outer_env(vm, k).1;
+            let (up, outer) = outer_env(vm, k);
             let is_root = above(vm, k).is_none();
             Env {
-                lh: outer.lh,
+                // It is enlarged with all other lengths after this.
+                lh: outer.lh / up.map_or(1.0, |b| b.zoom),
                 rlh: if is_root { outer.rlh } else { own.rlh },
                 ..*own
             }
@@ -2928,7 +2936,9 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
         "font-size" => {
             // As in [`own_font`].
             let mut plain = outer;
-            plain.em /= up.map_or(1.0, |b| b.zoom);
+            let around = up.map_or(1.0, |b| b.zoom);
+            plain.em /= around;
+            plain.lh /= around;
             let size = compute::font_size(&t, &plain) * b.zoom;
             (super::value::number(size) + "px").into()
         }
@@ -2944,7 +2954,10 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
             };
             compute::colors(&t, &around).into()
         }
-        "transform" => super::grammar::resolve_math(&t, &b.env).into(),
+        "transform" => {
+            let t = compute::zoomed_moves(&t, b.zoom);
+            super::grammar::resolve_math(&t, &b.env).into()
+        }
         "display" | "math-depth" => t,
         _ => {
             let t = by_outer_font(vm, k, p, t, &b.env);
@@ -3100,6 +3113,39 @@ mod tests {
         assert_eq!(&*value(&mut p.vm, a, "border-top-width"), "6px");
         let told = p.eval("getComputedStyle(document.querySelector('b')).borderTopWidth");
         assert_eq!(told.expect("it is told"), "3px");
+    }
+    #[test]
+    fn a_transformation_moves_things_further_where_all_is_larger() {
+        let mut p = read(
+            "<b id=a style='zoom:2;transform:matrix(1,0,0,1,15,30)'>x</b>
+             <p style='transform:matrix(1,0,0,1,10,20)'>
+             <b id=b style='zoom:2;transform:inherit'>x</b></p>",
+        );
+        for (id, told) in [
+            ("a", "matrix(1, 0, 0, 1, 30, 60)"),
+            ("b", "matrix(1, 0, 0, 1, 20, 40)"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, "transform"), told);
+        }
+        let told = p.eval("getComputedStyle(document.querySelector('#a')).transform");
+        assert_eq!(told.expect("it is told"), "matrix(1, 0, 0, 1, 15, 30)");
+    }
+    #[test]
+    fn lines_told_in_those_around_them_are_enlarged_once() {
+        let mut p = read(
+            "<div style='line-height:20px;zoom:2'><b id=a style='line-height:2lh'>x</b></div>
+             <div style='line-height:20px'><b id=b style='line-height:2lh;zoom:2'>x</b></div>
+             <div style='line-height:20px;zoom:2'><b id=c style='font-size:1lh'>x</b></div>",
+        );
+        for (id, name, told) in [
+            ("a", "line-height", "80px"),
+            ("b", "line-height", "80px"),
+            ("c", "font-size", "40px"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, name), told, "{id}");
+        }
     }
     #[test]
     fn a_length_from_further_out_grows_with_a_zoom_though_nothing_else_was_asked() {

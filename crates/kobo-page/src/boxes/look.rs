@@ -543,6 +543,15 @@ pub(super) fn word(t: &str) -> Option<Len> {
 /// No length counts for more than this, so that sums of them keep their meaning.
 pub(super) const FAR: f64 = 33_554_432.0;
 
+/// The lengths that an element has from the one around it, but for those of
+/// its font.
+const ENLARGED: [&str; 5] = [
+    "letter-spacing",
+    "word-spacing",
+    "text-indent",
+    "border-spacing",
+    "tab-size",
+];
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 fn parting(s: &mut Style) -> &mut Parting {
@@ -676,6 +685,10 @@ fn make(
         .iter()
         .map(|&p| props::physical(p, m.vertical, m.block_from_far, far))
         .collect();
+    if names.contains(&props::id("zoom")) {
+        // Lengths from outside are others here though nobody speaks of them.
+        all.extend(ENLARGED.iter().map(|n| props::id(n)));
+    }
     all.sort_unstable();
     all.dedup();
 

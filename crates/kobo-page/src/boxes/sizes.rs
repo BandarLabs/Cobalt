@@ -337,18 +337,23 @@ fn input(
 ) -> (Kind, Inside) {
     let (look, bare) = (&d.look, d.bare);
     let font = &look.font;
+    // Those that are not measured by letters.
+    let zoom = cascade::base(vm, (n, 0)).zoom as f32;
     let p = page(vm);
     let ty = forms::input_type(&p.dom, n);
     let kind = match ty {
         // A box like any other, in which pages draw a tick of their own.
         Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
-        Type::Checkbox | Type::Radio => fixed(13.0, 13.0),
-        Type::Range => field(129.0, 16.0),
-        Type::Color => field(42.0, 21.0),
+        Type::Checkbox | Type::Radio => fixed(13.0 * zoom, 13.0 * zoom),
+        Type::Range => field(129.0 * zoom, 16.0 * zoom),
+        Type::Color => field(42.0 * zoom, 21.0 * zoom),
         Type::Image => picture(vm, n),
         Type::File => {
             let b = file_button(vm, fonts, n, font, line);
-            field(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
+            field(
+                253.0 * zoom,
+                line.max(b.around[0] + b.size[1] + b.around[2]),
+            )
         }
         Type::Date | Type::Month | Type::Week => field(14.6 * letter, line),
         Type::Time => field(11.9 * letter, line),
