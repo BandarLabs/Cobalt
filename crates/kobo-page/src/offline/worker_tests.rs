@@ -688,3 +688,21 @@ fn a_worker_is_told_of_the_cookies_it_has_asked_for() {
     );
     assert_eq!(heard(&mut p, script), want);
 }
+
+#[test]
+fn a_script_that_is_there_is_only_asked_for_if_it_is_another_one() {
+    let head = "200\ncontent-type: text/javascript\netag: \"one\"";
+    let w = World::new(&[("https://example.com/w.js", head, "onmessage = () => {}")]);
+    let mut p = w.open(SITE);
+    let script = "const r = await navigator.serviceWorker.register('/w.js');
+        await navigator.serviceWorker.ready; say('' + r.waiting)";
+    assert_eq!(heard(&mut p, script), "null");
+    let old = said(&w, "https://example.com/w.js", "if-none-match");
+    assert_eq!(old, None);
+    w.files.borrow_mut()[0] = ("https://example.com/w.js", "304", "");
+    let script = "const r = await navigator.serviceWorker.getRegistration();
+        await r.update(); say(r.installing, r.waiting, r.active.state)";
+    assert_eq!(heard(&mut p, script), "  activated");
+    let now = said(&w, "https://example.com/w.js", "if-none-match");
+    assert_eq!(now.as_deref(), Some("\"one\""));
+}

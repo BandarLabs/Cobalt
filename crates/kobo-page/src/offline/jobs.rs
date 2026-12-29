@@ -282,6 +282,18 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
     if !is_kept {
         let header = ("Cache-Control".to_string(), "max-age=0".to_string());
         request.headers.push(header);
+        // Its server need not send again what is here already.
+        if let Some(old) = file.is_none().then(|| known_script(vm, id)).flatten() {
+            let names = [
+                ("etag", "If-None-Match"),
+                ("last-modified", "If-Modified-Since"),
+            ];
+            for (theirs, ours) in names {
+                if let Some(v) = old.head.header(theirs) {
+                    request.headers.push((ours.into(), v.into()));
+                }
+            }
+        }
     }
     let p = page(vm);
     let request = crate::asker::sign_as(&key, request);
@@ -294,6 +306,20 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
         body: Vec::new(),
     };
     registry(p).coming.insert(wire, coming);
+}
+/// The script that the newest worker of a queue's registration has, if a new one
+/// would come from the same address.
+fn known_script(vm: &mut Vm, id: u32) -> Option<Rc<Script>> {
+    let q = queue(page(vm), id)?;
+    let (key, scope) = (q.key.clone(), q.scope.clone());
+    let (url, module) = (q.under.url.clone(), q.under.module);
+    let all = registry(page(vm));
+    let newest = all.at(&key, &scope)?.newest()?;
+    let v = all.see(newest)?;
+    if v.url != url || v.module != module {
+        return None;
+    }
+    registry::script(vm, newest)
 }
 fn fetch(vm: &mut Vm, id: u32, (url, module, via): (String, bool, Via)) {
     if let Some(q) = queue(page(vm), id) {
@@ -391,6 +417,12 @@ fn own_came(vm: &mut Vm, id: u32, got: Got) {
     let (key, scope) = (q.key.clone(), q.scope.clone());
     let (url, module) = (q.under.url.clone(), q.under.module);
     let is_update = q.jobs.front().is_some_and(|j| j.kind == Kind::Update);
+    let is_same = got.as_ref().is_ok_and(|g| g.0.status == 304);
+    let known = is_same.then(|| known_script(vm, id)).flatten();
+    let got = match known {
+        Some(old) => Ok((old.head.clone(), old.body.clone())),
+        None => got,
+    };
     let got = match check(&url, &scope, got, is_update) {
         Ok(got) => got,
         Err((name, why)) => return fail(vm, id, name, &why),
