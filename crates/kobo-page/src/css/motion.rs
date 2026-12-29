@@ -654,7 +654,7 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
                 m.fresh.push(*top);
             }
         }
-        Change::Disconnected(top, _) | Change::Moved(top, _) => leave_with(vm, *top),
+        Change::Disconnected(top, _) => leave_with(vm, *top),
         _ => {}
     }
     let Change::Attribute {
