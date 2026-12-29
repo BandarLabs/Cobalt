@@ -299,6 +299,20 @@ mod tests {
     }
 
     #[test]
+    fn a_list_has_its_members_in_order() {
+        let all = list(r#" "a", word;x=1 ,("b" "c\"");q , ?0"#).expect("a list");
+        let of = |i: usize| -> Vec<&Bare> { all[i].items().iter().map(|x| &x.bare).collect() };
+        let text = |s: &str| Bare::Text(s.into());
+        assert_eq!(all.len(), 4);
+        assert_eq!(of(0), [&text("a")]);
+        assert_eq!(of(1), [&Bare::Word("word".into())]);
+        assert_eq!(of(2), [&text("b"), &text("c\"")]);
+        assert!(matches!(all[2], Member::Many(..)));
+        assert_eq!(of(3), [&Bare::Truth(false)]);
+        assert_eq!(list(""), Some(Vec::new()));
+    }
+
+    #[test]
     fn one_wrong_sign_makes_the_whole_say_nothing() {
         for text in [
             "a=",
@@ -314,6 +328,9 @@ mod tests {
         assert_eq!(dictionary(""), Some(Vec::new()));
         assert_eq!(item("a b"), None);
         assert_eq!(item(" a;b=\"c\" ").unwrap().bare.word(), Some("a"));
+        for text in ["\"a\" \"b\"", "(\"a\"", "-", "\"\u{e9}\"", "?2"] {
+            assert_eq!(list(text), None, "{text}");
+        }
         assert_eq!(list("a, (b c), 1.5").unwrap().len(), 3);
         assert_eq!(list("a, "), None);
     }

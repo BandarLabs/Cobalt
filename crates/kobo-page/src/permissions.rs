@@ -15,11 +15,13 @@ use crate::idl::{
 use crate::kept::the_one;
 use crate::location::this_navigator;
 use crate::page::{page, Page};
+use crate::shell::{shell, Leave};
 use crate::streams;
 use kobo_js::{Call, Res, Value, Vm};
 
-/// All names that are known, with whether it is allowed. Text goes to the
-/// clipboard after a tap.
+/// All names that are known, with whether it is allowed. For the clipboard that
+/// is the usual answer, and the program has the last word on it: see
+/// [`by_program`].
 const KNOWN: &[(&str, &str)] = &[
     ("accelerometer", "denied"),
     ("ambient-light-sensor", "denied"),
@@ -86,15 +88,39 @@ fn query(vm: &mut Vm, c: &Call) -> Res<Value> {
         let why = format!("'{name}' is not the name of a permission.");
         return Err(vm.type_error(&why));
     };
+    let said = by_program(vm, found.0).unwrap_or(found.1);
     let p = page(vm);
     let doc = p.document;
-    let is_kept = |p: &mut Page| match (found.1, doc) {
-        ("granted", Some(doc)) => !crate::allow::has(p, doc, found.0),
+    let is_kept = |p: &mut Page| match (said, doc) {
+        ("granted" | "prompt", Some(doc)) => !crate::allow::has(p, doc, found.0),
         _ => false,
     };
-    let state = if is_kept(p) { "denied" } else { found.1 };
+    let state = if is_kept(p) { "denied" } else { said };
     let s = new_object(vm, &PERMISSION_STATUS, Status(found.0, state));
     Ok(streams::resolved(vm, s.into()).into())
+}
+/// What the program around the page says of the clipboard. A page that has to
+/// wait for a touch before it can read is told to ask, as it is with a touch
+/// that a person says yes to that.
+fn by_program(vm: &mut Vm, name: &str) -> Option<&'static str> {
+    match name {
+        "clipboard-read" => {
+            let r = vm.realm();
+            if crate::asker::is_stranger(page(vm), r) {
+                return Some("denied");
+            }
+            Some(match shell(vm).may_read_clipboard() {
+                Leave::Never => "denied",
+                Leave::AfterTouch => "prompt",
+                Leave::Always => "granted",
+            })
+        }
+        "clipboard-write" => Some(match shell(vm).may_write_clipboard() {
+            Leave::Never => "denied",
+            Leave::AfterTouch | Leave::Always => "granted",
+        }),
+        _ => None,
+    }
 }
 
 // ---- Storage ----

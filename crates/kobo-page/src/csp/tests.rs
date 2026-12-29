@@ -68,6 +68,27 @@ fn only_scripts_with_the_word_of_the_day_run_when_a_page_has_one() {
 }
 
 #[test]
+fn rules_for_fetching_ahead_can_be_let_in_where_no_script_is() {
+    for (policy, rules) in [
+        ("'self'", false),
+        ("'unsafe-inline'", true),
+        ("'self' 'inline-speculation-rules'", true),
+    ] {
+        let mut p = page_with(&format!("script-src {policy}"), "<p id=p>x</p>");
+        let mut may = (false, false);
+        p.act(|vm| {
+            let doc = crate::page::page(vm).doc();
+            let n = crate::page::page(vm).dom.by_id(doc, &"p".into());
+            let n = n.expect("a paragraph");
+            may.0 = super::may_add_rules(vm, n, "{}", Some(1));
+            may.1 = super::may_run_at(vm, n, "{}", 1);
+            Ok(())
+        });
+        assert_eq!(may, (rules, policy == "'unsafe-inline'"), "{policy}");
+    }
+}
+
+#[test]
 fn a_script_is_known_by_its_digest() {
     // The digest of `told.push('known')`.
     let sum = crate::fetch::sha::sha256(b"told.push('known')");

@@ -317,6 +317,11 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         ..Navigation::get(url)
     };
     crate::safe::lead(page(vm), from, None, &mut nav.url);
+    // The page that all of this began with is the one that leads there, and is
+    // named to where it leads, whichever window it borrows the function from.
+    let first = crate::rest::entry(vm).filter(|&r| vm.has_realm(r));
+    let by = first.filter(|&r| crate::windows::may_look(page(vm), from, r));
+    let by = by.unwrap_or(from);
     let own_window = matches!(goal, Goal::Other);
     let p = page(vm);
     let alone = features.is_alone()
@@ -333,7 +338,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
     let apart = alone && page(vm).options.shows_windows;
     if matches!(goal, Goal::Other) && page(vm).options.popups && !apart {
         let to = Some(nav).filter(|_| !empty);
-        let n = popup::open(vm, from, to, &target, &features, alone);
+        let n = popup::open(vm, (from, by), to, &target, &features, alone);
         let window = n.filter(|_| !alone).and_then(|n| frame::window_of(vm, n));
         return Ok(window.unwrap_or(Value::NULL));
     }
@@ -353,7 +358,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
             if !alone && named {
                 popup::used_by(vm, n, from);
             }
-            frame::sent(vm, n, nav, from);
+            frame::sent(vm, n, nav, by);
         }
         // Where another window opens, if at all, is not for this page to know.
         Goal::Other => {

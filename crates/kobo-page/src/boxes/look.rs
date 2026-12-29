@@ -266,6 +266,8 @@ pub struct Dress {
     pub anchor_name: Rc<str>,
     /// Names that nothing outside of it can go by.
     pub anchor_scope: Rc<str>,
+    /// It says in what order the things in it are gone through.
+    pub reads: bool,
     /// A control without the looks it has by itself.
     pub bare: bool,
     /// A control as large as what is in it, by `field-sizing`.
@@ -299,6 +301,15 @@ pub enum Case {
     Hidden,
 }
 impl Case {
+    /// By what `text-transform` says.
+    pub fn named(t: &str) -> Case {
+        match t {
+            "uppercase" => Case::Upper,
+            "lowercase" => Case::Lower,
+            "capitalize" => Case::Words,
+            _ => Case::AsIs,
+        }
+    }
     /// The text as it is shown. Places in it have to stay those of the text of
     /// the page, so a letter that would become longer is left as it is.
     pub fn of(self, t: &str) -> std::borrow::Cow<'_, str> {
@@ -635,6 +646,7 @@ fn make(
         anchored: false,
         anchor_name: "".into(),
         anchor_scope: "".into(),
+        reads: false,
         bare: false,
         fits: false,
         env: base.env,
@@ -1084,6 +1096,8 @@ fn make(
             "opacity" => d.faint |= c.number(name) < 1.0,
             "mix-blend-mode" => d.faint |= &*c.text(name) != "normal",
             "isolation" => d.faint |= &*c.text(name) == "isolate",
+            // What passes on its own is painted as one.
+            "view-transition-name" => d.faint |= &*c.text(name) != "none",
             "backface-visibility" | "perspective-origin" => is_shaped = true,
             "transform-style" => {
                 is_shaped = true;
@@ -1125,6 +1139,7 @@ fn make(
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
             "anchor-scope" => d.anchor_scope = c.text(name),
+            "reading-flow" => d.reads = &*c.text(name) != "normal",
             "field-sizing" => d.fits = &*c.text(name) == "content",
             "appearance" => d.bare = &*c.text(name) == "none",
             "position-area" | "position-anchor" | "position-try-fallbacks" => {

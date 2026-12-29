@@ -1071,7 +1071,8 @@ pub enum News<'a> {
 /// Is told what happens, with the value given at the start.
 pub type Tell = fn(&mut Vm, Value, News) -> Res<()>;
 
-/// Tells nobody.
+/// Tells nobody. Whoever starts a load with this gives `undefined` as the
+/// value: that is how one is known that nobody waits for.
 pub fn nobody(_: &mut Vm, _: Value, _: News) -> Res<()> {
     Ok(())
 }
@@ -1234,22 +1235,34 @@ pub fn window_gone(p: &mut Page, realm: RealmId) {
     if realm == crate::windows::MAIN || p.part_ref::<Loads>().is_none() {
         return;
     }
+    hand_over(p, realm, |_| true);
     let loads = p.part::<Loads>();
+    loads.running.retain(|_, r| r.realm != realm);
+    let running = &loads.running;
+    loads.on_wire.retain(|_, id| running.contains_key(id));
+}
+/// A window may be put aside with all that it has, to be shown again. What it
+/// has sent without waiting for an answer does not hold it back from that, and
+/// is seen through by the page too.
+pub fn window_rests(p: &mut Page, realm: RealmId) {
+    if realm != crate::windows::MAIN && p.part_ref::<Loads>().is_some() {
+        hand_over(p, realm, |r| r.owner.is_undefined());
+    }
+}
+/// Has the page see to what a window has sent and what is to arrive in any
+/// case.
+fn hand_over(p: &mut Page, realm: RealmId, is_meant: impl Fn(&Running) -> bool) {
     let mut kept = Vec::new();
-    loads.running.retain(|_, r| {
-        if r.realm != realm {
-            return true;
+    for r in p.part::<Loads>().running.values_mut() {
+        if r.realm != realm || !r.load.ask.keepalive || !is_meant(r) {
+            continue;
         }
-        let goes_on = r.load.ask.keepalive && r.wire.is_some();
-        if let (true, Some(wire)) = (goes_on, r.wire) {
+        if let Some(wire) = r.wire {
             (r.tell, r.owner) = (nobody, Value::UNDEFINED);
             (r.realm, r.load.outlives) = (crate::windows::MAIN, true);
             kept.push(wire);
         }
-        goes_on
-    });
-    let running = &loads.running;
-    loads.on_wire.retain(|_, id| running.contains_key(id));
+    }
     for wire in kept {
         p.wire.borrow_mut().of_page(wire);
     }

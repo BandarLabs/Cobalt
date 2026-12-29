@@ -2,6 +2,7 @@
 
 pub mod areas;
 pub mod asking;
+pub mod based;
 pub mod between;
 pub mod cascade;
 pub mod color;
@@ -36,6 +37,7 @@ pub mod style;
 mod tests;
 pub mod typed;
 pub mod value;
+pub mod views;
 pub mod watch;
 pub mod whence;
 

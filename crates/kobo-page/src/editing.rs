@@ -34,6 +34,8 @@ pub enum Edit {
     },
     /// Takes the marked text away; it went to the clipboard.
     Cut,
+    /// Takes the marked text away; it was carried to another place.
+    Taken,
     /// Puts something from the clipboard in: its text, and the HTML of it when
     /// it was copied from this page.
     Paste(Text, Option<Text>),
@@ -49,6 +51,7 @@ impl Edit {
             Edit::Paragraph => "insertParagraph",
             Edit::Line => "insertLineBreak",
             Edit::Cut => "deleteByCut",
+            Edit::Taken => "deleteByDrag",
             Edit::Paste(..) => "insertFromPaste",
             Edit::Fallen(_) => "insertFromDrop",
             Edit::Delete { back, unit } => match (back, if marked { Char } else { *unit }) {

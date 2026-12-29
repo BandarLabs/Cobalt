@@ -240,10 +240,10 @@ fn tell(
     url: &str,
     what: [Option<&Text>; 3],
 ) {
-    let others: Vec<_> = crate::frame::windows(page(vm))
-        .into_iter()
-        .filter(|&r| Some(r) != but)
-        .collect();
+    // A page that is only kept hears of nothing until it is shown again.
+    let p = page(vm);
+    let mut others = crate::frame::windows(p);
+    others.retain(|&r| Some(r) != but && crate::frame::is_live(p, r));
     for r in others {
         let p = page(vm);
         let own = p.origin_of(r).map(|o| o.text().to_string());

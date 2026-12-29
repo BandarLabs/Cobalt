@@ -204,8 +204,9 @@ impl Page {
         }
         self.make_safe(r, &mut request);
         if let Some(doc) = self.doc_of(r) {
-            // What a site is told of its own page goes by no rule.
-            if request.dest != "report" {
+            // What a site is told of its own page goes by no rule, and neither
+            // do the rules for fetching ahead that its server has named.
+            if !matches!(request.dest, "report" | "speculationrules") {
                 let ways = Ways::of(self, doc, what_for(request.dest));
                 request.ways = std::mem::take(&mut request.ways).and(ways);
             }
@@ -262,6 +263,17 @@ impl Page {
             request.told = crate::windows::spoken_of(self, doc);
         }
         request.say_from(&to);
+    }
+    /// Signs a request for a page that the reader may go to from the window
+    /// `from`. It is what [`Page::sign_step`] would make of it then.
+    pub fn sign_ahead(&self, from: RealmId, mut request: Request) -> Signed {
+        request.step = Step::Page;
+        request.mode = Mode::Navigate;
+        request.dest = "document";
+        request.front = String::new();
+        request.from = origin(self, from);
+        request.introduce();
+        Signed::new(request)
     }
     /// Signs a request for the page in a frame, or in a window of its own,
     /// where the window `from` sends it.

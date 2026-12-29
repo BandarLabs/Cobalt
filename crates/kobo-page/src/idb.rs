@@ -1374,6 +1374,10 @@ pub fn forget_site(vm: &mut Vm, origin: &str) {
 
 // ---- The end of a window ----
 
+/// Whether some window has a database open.
+pub fn is_open(p: &Page) -> bool {
+    p.part_ref::<Idb>().is_some_and(|i| !i.all.is_empty())
+}
 /// A window or worker is gone, and with it what it was doing.
 pub fn window_gone(p: &mut Page, r: RealmId) {
     if p.part_ref::<Idb>().is_none_or(|i| i.all.is_empty()) {

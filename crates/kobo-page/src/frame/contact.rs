@@ -206,6 +206,11 @@ pub(super) fn page_comes(
         return false;
     }
     let is_cut = w.contact.is_cut_by(&next, f.first);
+    let before = super::kept::Before {
+        contact: w.contact.clone(),
+        group: w.group,
+        was_opened: f.opener.is_some(),
+    };
     let would_be = w.contact.would_be_cut_by(&next, f.first);
     if (is_cut || would_be) && has_others(p, n) {
         let way = Way {
@@ -213,12 +218,11 @@ pub(super) fn page_comes(
             asked: asked.to_string(),
             referrer: reporting::bare(referrer),
         };
-        let before = w.contact.clone();
         if is_cut {
-            tell_both(vm, &before, &next, &way, true);
+            tell_both(vm, &before.contact, &next, &way, true);
         }
         if would_be {
-            tell_both(vm, &before, &next, &way, false);
+            tell_both(vm, &before.contact, &next, &way, false);
         }
     }
     let group = is_cut.then(|| super::new_group(vm));
@@ -238,6 +242,7 @@ pub(super) fn page_comes(
     }
     if let Some(w) = &mut f.popup {
         w.contact = next;
+        w.before = Some(before);
     }
     true
 }

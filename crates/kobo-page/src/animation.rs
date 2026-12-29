@@ -9,23 +9,28 @@ use crate::css::cascade::Key;
 use crate::css::decl::{block_of, Block, Decl, Holds, Name};
 use crate::css::easing::Easing;
 use crate::css::matching::Source;
-use crate::css::moving::{self, Joins, Step, Times};
+use crate::css::moving::{self, Joins, Rank, Step, Times};
 use crate::css::objects::SharedBlock;
 use crate::event::EVENT_TARGET;
 use crate::handler;
 use crate::idl::{construct, illegal_this, new_object, op, ro, rw, Interface, INTERFACE};
 use crate::page::{page, Page, Part};
 use crate::timelines::{self, Edge, Place};
-use kobo_dom::NodeId;
+use kobo_dom::{ns, NodeId};
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use playing::Waits;
+use replaced::Replaced;
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod frames;
 pub mod playing;
+mod replaced;
+
+pub use replaced::in_frame;
 
 pub struct Effect {
     target: Value,
@@ -52,6 +57,8 @@ pub struct Effect {
     steps: Rc<Vec<Step>>,
     /// What a keyframe is to what is under it unless it says so itself.
     joins: Joins,
+    /// Each round goes on from where the one before it has ended.
+    piles_up: bool,
     /// The keyframes are those of a style sheet.
     is_styled: bool,
     /// Which of delay, duration, iterations, fill and direction a script has
@@ -220,6 +227,11 @@ pub struct Animation {
     /// What its timeline said when it was over or canceled, for the event that
     /// tells of it.
     told_at: Option<Option<f64>>,
+    /// Whoever waits for its end has been told, though a script may make
+    /// nothing of that yet.
+    is_told: bool,
+    /// Others that came after it have the say in all that it moves.
+    replaced: Replaced,
 }
 impl HostData for Animation {
     fn as_any(&self) -> &dyn Any {
@@ -250,13 +262,18 @@ struct Running {
     /// long as that does, whether or not a script still knows of them.
     held: Vec<(Obj, Obj)>,
     made: u64,
-    timeline: Value,
+    /// That of each document that has been asked for.
+    timelines: Vec<(NodeId, Value)>,
     /// What the elements look like by them.
     shown: HashMap<NodeId, SharedBlock>,
     /// While a frame looks at those that go by scrolling: which are over.
     over: Option<Vec<Value>>,
     /// It is a style that has one go on in another way, and not a script.
     by_style: bool,
+    /// Some may have the say now in all that others move, and how the page was
+    /// when somebody last looked for that.
+    may_replace: bool,
+    looked_at: u64,
 }
 impl Part for Running {
     fn as_any(&self) -> &dyn Any {
@@ -266,7 +283,7 @@ impl Part for Running {
         self
     }
     fn trace(&self, m: &mut Marker) {
-        m.value(self.timeline);
+        self.timelines.iter().for_each(|t| m.value(t.1));
         self.over.iter().flatten().for_each(|&v| m.value(v));
     }
     fn trace_more(&self, m: &mut Marker) -> bool {
@@ -281,6 +298,7 @@ impl Part for Running {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.shown.retain(|n, _| !gone(*n));
+        self.timelines.retain(|t| !gone(t.0));
     }
     fn swept(&mut self, m: &Marker) {
         self.all.retain(|&a| m.has_object(a));
@@ -340,7 +358,7 @@ static KEYFRAME_EFFECT: Interface = Interface {
                     conv::element(vm, v)?;
                 }
                 effect(vm, c.this)?.target = v;
-                show(vm);
+                changed(vm);
                 Ok(Value::UNDEFINED)
             },
         ),
@@ -365,6 +383,25 @@ static KEYFRAME_EFFECT: Interface = Interface {
             },
         ),
         rw(
+            "iterationComposite",
+            |vm, c| {
+                let piles_up = effect(vm, c.this)?.piles_up;
+                Ok(vm.new_str(rounds_name(piles_up)))
+            },
+            |vm, c| {
+                effect(vm, c.this)?;
+                let v = c.arg(vm, 0);
+                let t = vm.to_text(v)?.to_string();
+                for piles_up in [false, true] {
+                    if t == rounds_name(piles_up) {
+                        effect(vm, c.this)?.piles_up = piles_up;
+                        show(vm);
+                    }
+                }
+                Ok(Value::UNDEFINED)
+            },
+        ),
+        rw(
             "pseudoElement",
             |vm, c| {
                 let beside = effect(vm, c.this)?.beside.clone();
@@ -375,7 +412,7 @@ static KEYFRAME_EFFECT: Interface = Interface {
                 let v = c.arg(vm, 0);
                 let beside = part_named(vm, v)?;
                 effect(vm, c.this)?.beside = beside;
-                show(vm);
+                changed(vm);
                 Ok(Value::UNDEFINED)
             },
         ),
@@ -385,6 +422,9 @@ static KEYFRAME_EFFECT: Interface = Interface {
             let e = effect(vm, c.this)?;
             let (frames, steps, by) = (e.frames, e.steps.clone(), e.by);
             let styled = by.as_object().filter(|_| e.is_styled);
+            // It is of a style no more once it is given to another animation.
+            let is_of_style = |a: &Animation| a.sheet.is_some();
+            let styled = styled.filter(|_| vm.host_data::<Animation>(by).is_some_and(is_of_style));
             // Those that name a place come last, in the order of where that is.
             let mut out: Vec<(Option<f64>, Value)> = Vec::new();
             for (i, v) in vm.list_from(frames)?.into_iter().enumerate() {
@@ -422,18 +462,24 @@ static KEYFRAME_EFFECT: Interface = Interface {
         op("setKeyframes", 1, |vm, c| {
             effect(vm, c.this)?;
             let v = c.arg(vm, 0);
-            let frames = read_frames(vm, v)?;
+            let frames = frames::read(vm, v)?;
             vm.root(frames);
             let joins = effect(vm, c.this)?.joins;
             let steps = steps_of(vm, frames, joins)?;
             let e = effect(vm, c.this)?;
             (e.frames, e.steps, e.is_styled) = (frames, steps, false);
-            show(vm);
+            changed(vm);
             Ok(Value::UNDEFINED)
         }),
     ],
     ..INTERFACE
 };
+fn rounds_name(piles_up: bool) -> &'static str {
+    match piles_up {
+        true => "accumulate",
+        false => "replace",
+    }
+}
 /// How an animation of a style goes on from keyframes that do not say it.
 fn usual_easing(vm: &mut Vm, o: Obj) -> String {
     let of = vm.host_data::<Animation>(o.into());
@@ -696,12 +742,13 @@ static ANIMATION: Interface = Interface {
             Ok(vm.new_str(state))
         }),
         ro("replaceState", |vm, c| {
-            this(vm, c.this)?;
-            Ok(vm.new_str("active"))
+            let state = this(vm, c.this)?.replaced.name();
+            Ok(vm.new_str(state))
         }),
         ro("overallProgress", |vm, c| {
-            this(vm, c.this)?;
+            let effect = this(vm, c.this)?.effect;
             let (time, end) = (playing::current(vm, c.this), playing::end_of(vm, c.this));
+            let time = time.filter(|_| !effect.is_nullish());
             let part = time.map(|t| match end {
                 0.0 if t < 0.0 => 0.0,
                 0.0 => 1.0,
@@ -753,7 +800,11 @@ static ANIMATION: Interface = Interface {
             done(playing::change_rate(vm, c.this, rate))
         }),
         op("persist", 0, |vm, c| {
-            this(vm, c.this).map(|_| Value::UNDEFINED)
+            let was = std::mem::replace(&mut this(vm, c.this)?.replaced, Replaced::Never);
+            match was {
+                Replaced::Gone => done(playing::settle(vm, c.this)),
+                _ => Ok(Value::UNDEFINED),
+            }
         }),
         op("commitStyles", 0, commit),
     ],
@@ -856,8 +907,8 @@ pub fn install(vm: &mut Vm) {
     let proto = crate::idl::install(vm, &crate::element::ELEMENT);
     crate::idl::members(vm, proto, &[], &methods);
     let more = [ro("timeline", |vm, c| {
-        conv::this_document(vm, c)?;
-        Ok(timeline(vm))
+        let doc = conv::this_document(vm, c)?;
+        Ok(timeline_in(vm, doc))
     })];
     let proto = crate::idl::install(vm, &crate::document::DOCUMENT);
     crate::idl::members(vm, proto, &more, &methods[1..]);
@@ -865,13 +916,21 @@ pub fn install(vm: &mut Vm) {
     crate::idl::members(vm, proto, &[], &methods[1..]);
 }
 
+/// The timeline of the running window's document.
 fn timeline(vm: &mut Vm) -> Value {
-    let old = page(vm).part::<Running>().timeline;
-    if old.is_object() {
-        return old;
+    match page(vm).document {
+        Some(doc) => timeline_in(vm, doc),
+        None => timelines::clock(vm),
     }
-    let made = timelines::clock(vm);
-    page(vm).part::<Running>().timeline = made;
+}
+/// The timeline of a document, always the same one.
+fn timeline_in(vm: &mut Vm, doc: NodeId) -> Value {
+    let known = &page(vm).part::<Running>().timelines;
+    if let Some(t) = known.iter().find(|t| t.0 == doc) {
+        return t.1;
+    }
+    let made = crate::windows::in_realm_of(vm, doc, timelines::clock);
+    page(vm).part::<Running>().timelines.push((doc, made));
     made
 }
 fn this(vm: &mut Vm, v: Value) -> Res<&mut Animation> {
@@ -887,167 +946,6 @@ fn effect(vm: &mut Vm, v: Value) -> Res<&mut Effect> {
     Ok(vm.host_data_mut::<Effect>(v).expect("just looked"))
 }
 
-/// One keyframe as a script gives it: its place, how it goes on, how it joins
-/// what is under it, and the properties with their values.
-#[derive(Default)]
-struct Given {
-    at: Option<f64>,
-    /// A place on a timeline that it names in place of a number.
-    place: Option<Place>,
-    easing: Option<String>,
-    joins: Option<Value>,
-    says: Vec<(kobo_js::atom::Atom, Value)>,
-}
-/// The keyframes as a list of objects that have all there is to say of each.
-/// They may be given as an object that has a list of values for each property.
-fn read_frames(vm: &mut Vm, v: Value) -> Res<Value> {
-    let Some(o) = v.as_object() else {
-        if v.is_nullish() {
-            return Ok(vm.new_array(Vec::new()).into());
-        }
-        return Err(vm.type_error("Keyframes are objects."));
-    };
-    let many = vm.get(o, kobo_js::atom::sym::ITERATOR)?;
-    let mut all: Vec<Given> = Vec::new();
-    // Where each is. Those that a script leaves out are spread evenly.
-    let mut places: Vec<f64> = Vec::new();
-    if vm.is_callable(many) {
-        for v in conv::sequence(vm, v)? {
-            let mut one = Given::default();
-            if let Some(o) = v.as_object() {
-                for key in vm.own_keys(o)? {
-                    let v = vm.get(o, key)?;
-                    vm.root(v);
-                    read_one(vm, &mut one, key, v)?;
-                }
-            } else if !v.is_nullish() {
-                return Err(vm.type_error("Keyframes are objects."));
-            }
-            all.push(one);
-        }
-    } else {
-        let (mut offsets, mut ways, mut joins) = (Vec::new(), Vec::new(), Vec::new());
-        for key in vm.own_keys(o)? {
-            let v = vm.get(o, key)?;
-            vm.root(v);
-            // A place on a timeline is an object too, and one alone.
-            let is_place = |vm: &mut Vm| -> Res<bool> {
-                let is_said = crate::css::typed::said(vm, v).is_some();
-                Ok(is_said || conv::member(vm, v, "rangeName")?.is_some())
-            };
-            let list = match v.is_object() && !is_place(vm)? {
-                true => conv::sequence(vm, v)?,
-                false => vec![v],
-            };
-            for v in &list {
-                vm.root(*v);
-            }
-            match &*vm.heap.atoms.text(key).to_string() {
-                "offset" => offsets = list,
-                "easing" => ways = list,
-                "composite" => joins = list,
-                name if crate::css::style::sheet_name(name).is_none() => {}
-                _ => {
-                    let last = (list.len() - usize::from(!list.is_empty())) as f64;
-                    for (i, v) in list.into_iter().enumerate() {
-                        let at = if last == 0.0 { 1.0 } else { i as f64 / last };
-                        let place = places.iter().position(|p| *p >= at);
-                        let place = place.unwrap_or(places.len());
-                        if places.get(place) != Some(&at) {
-                            places.insert(place, at);
-                            all.insert(place, Given::default());
-                        }
-                        all[place].says.push((key, v));
-                    }
-                }
-            }
-        }
-        let names = ["offset", "easing", "composite"].map(|n| vm.intern(n));
-        // Nobody asks for places without a keyframe, but they are to be some.
-        for v in offsets.iter().skip(all.len()) {
-            read_one(vm, &mut Given::default(), names[0], *v)?;
-        }
-        for (i, one) in all.iter_mut().enumerate() {
-            let easing = ways.get(i % ways.len().max(1)).copied();
-            let joins = joins.get(i % joins.len().max(1)).copied();
-            for (key, v) in names.iter().zip([offsets.get(i).copied(), easing, joins]) {
-                if let Some(v) = v {
-                    read_one(vm, one, *key, v)?;
-                }
-            }
-        }
-    }
-    let mut furthest = 0.0;
-    for at in all.iter().filter_map(|g| g.at) {
-        if !(furthest..=1.0).contains(&at) {
-            return Err(vm.type_error("Keyframes are not in the order of their places."));
-        }
-        furthest = at;
-    }
-    let plain = all.iter().filter(|g| g.place.is_none());
-    let mut places = spread(&plain.map(|g| g.at).collect::<Vec<_>>()).into_iter();
-    let mut out: Vec<Value> = Vec::with_capacity(all.len());
-    for one in all {
-        let (said, at) = match &one.place {
-            Some(p) => (told(vm, p)?, Value::NULL),
-            None => (
-                one.at.map_or(Value::NULL, Value::num),
-                places.next().map_or(Value::NULL, Value::num),
-            ),
-        };
-        let easing = vm.new_str(one.easing.as_deref().unwrap_or("linear"));
-        vm.root(easing);
-        let usual = vm.new_str("auto");
-        vm.root(usual);
-        let first = [
-            ("offset", said),
-            ("computedOffset", at),
-            ("easing", easing),
-            ("composite", one.joins.unwrap_or(usual)),
-        ];
-        let o = conv::dict(vm, &first);
-        vm.root(o.into());
-        for (key, v) in one.says {
-            vm.create_data_or_throw(o, key, v)?;
-        }
-        out.push(o.into());
-    }
-    Ok(vm.new_array(out).into())
-}
-fn read_one(vm: &mut Vm, one: &mut Given, key: kobo_js::atom::Atom, v: Value) -> Res<()> {
-    let name = vm.heap.atoms.text(key).to_string();
-    match &*name {
-        "offset" if v.is_nullish() => {}
-        "offset" if v.as_num().is_some() => one.at = Some(conv::double(vm, v)?),
-        "offset" => match offset_named(vm, v)? {
-            Some(p) if p.on.is_some() => one.place = Some(p),
-            Some(p) => one.at = crate::css::typed::share(&p.far, false).map(|n| n / 100.0),
-            None => {}
-        },
-        "easing" => one.easing = Some(easing_named(vm, v)?),
-        "composite" => {
-            let t = vm.to_text(v)?.to_string();
-            if t != "auto" {
-                joins_named(vm, v)?;
-            }
-            let t = vm.new_str(&t);
-            vm.root(t);
-            one.joins = Some(t);
-        }
-        "computedOffset" => {}
-        name => {
-            // Others may have names of their own in it.
-            if v.is_nullish() || crate::css::style::sheet_name(name).is_none() {
-                return Ok(());
-            }
-            let t = vm.to_text(v)?.to_string();
-            let t = vm.new_str(&t);
-            vm.root(t);
-            one.says.push((key, t));
-        }
-    }
-    Ok(())
-}
 fn told(vm: &mut Vm, p: &Place) -> Res<Value> {
     let v = timelines::told(vm, p)?;
     Ok(vm.root(v))
@@ -1094,9 +992,12 @@ fn spread(given: &[Option<f64>]) -> Vec<f64> {
 }
 fn easing_named(vm: &mut Vm, v: Value) -> Res<String> {
     let t = vm.to_text(v)?.to_string();
+    easing_read(vm, &t)
+}
+fn easing_read(vm: &mut Vm, t: &str) -> Res<String> {
     let read = crate::css::decl::parse(
         crate::css::props::Prop::Long(crate::css::props::id("transition-timing-function")),
-        &t,
+        t,
     );
     match read.as_deref() {
         Some([(_, v)]) if Easing::read(v.shown()).is_some() => Ok(v.shown().to_string()),
@@ -1111,12 +1012,16 @@ fn joins_named(vm: &mut Vm, v: Value) -> Res<Joins> {
     }
 }
 fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<Effect> {
-    let frames = read_frames(vm, frames)?;
+    let frames = frames::read(vm, frames)?;
     vm.root(frames);
-    let mut joins = Joins::Replace;
+    let (mut joins, mut piles_up) = (Joins::Replace, false);
     if options.is_object() {
         if let Some(v) = conv::member(vm, options, "composite")? {
             joins = joins_named(vm, v)?;
+        }
+        if let Some(v) = conv::member(vm, options, "iterationComposite")? {
+            let words = [false, true].map(rounds_name);
+            piles_up = one_of(vm, v, &words)? == words[1];
         }
     }
     let steps = steps_of(vm, frames, joins)?;
@@ -1138,6 +1043,7 @@ fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<
         beside: None,
         steps,
         joins,
+        piles_up,
         is_styled: false,
         given: [false; 5],
     };
@@ -1272,6 +1178,8 @@ fn new_animation(vm: &mut Vm, effect: Value, timeline: Value) -> Animation {
         finished,
         timer: None,
         told_at: None,
+        is_told: false,
+        replaced: Replaced::No,
     }
 }
 /// `pseudoElement` of the options, in its usual spelling.
@@ -1299,7 +1207,11 @@ fn part_named(vm: &mut Vm, v: Value) -> Res<Option<Rc<str>>> {
     }
 }
 fn animate(vm: &mut Vm, c: &Call) -> Res<Value> {
-    conv::this_element(vm, c)?;
+    let n = conv::this_element(vm, c)?;
+    // What is made for an element is of the window that the element is in.
+    crate::windows::in_realm_of(vm, n, |vm| animate_in(vm, c))
+}
+fn animate_in(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (frames, options) = (c.arg(vm, 0), c.arg(vm, 1));
     let beside = part_asked_for(vm, options)?;
     let mut data = new_effect(vm, c.this, frames, options)?;
@@ -1335,7 +1247,7 @@ fn animate(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 // ---- What is seen ----
 
-/// What the keyframes say about styles. They are as [`read_frames`] leaves
+/// What the keyframes say about styles. They are as [`frames::read`] leaves
 /// them.
 fn steps_of(vm: &mut Vm, frames: Value, joins: Joins) -> Res<Rc<Vec<Step>>> {
     let mut out: Vec<Step> = Vec::new();
@@ -1343,7 +1255,7 @@ fn steps_of(vm: &mut Vm, frames: Value, joins: Joins) -> Res<Rc<Vec<Step>>> {
         let Some(o) = frame.as_object() else {
             continue;
         };
-        let (mut text, mut at, mut place) = (String::new(), 0.0, None);
+        let (mut says, mut at, mut place) = (Vec::new(), 0.0, None);
         let (mut easing, mut own) = (Easing::LINEAR, joins);
         for key in vm.own_keys(o)? {
             let name = vm.heap.atoms.text(key).to_string();
@@ -1364,17 +1276,15 @@ fn steps_of(vm: &mut Vm, frames: Value, joins: Joins) -> Res<Rc<Vec<Step>>> {
                 }
                 "offset" => {}
                 _ => {
-                    let Some(name) = crate::css::style::sheet_name(&name) else {
+                    let Some(name) = steps_name(&name) else {
                         continue;
                     };
                     let v = vm.to_text(v)?.to_string();
-                    // One value may not begin another declaration.
-                    if !v.contains([';', '{', '}']) {
-                        text.push_str(&format!("{name}:{v};"));
-                    }
+                    says.push((name, v));
                 }
             }
         }
+        let text = frames::in_order(says);
         out.push(Step {
             at,
             place,
@@ -1385,19 +1295,32 @@ fn steps_of(vm: &mut Vm, frames: Value, joins: Joins) -> Res<Rc<Vec<Step>>> {
     }
     Ok(Rc::new(out))
 }
+/// The name in style sheets for one in a keyframe. Keyframes of style sheets may
+/// say more than those of scripts, which leave out the rest by themselves.
+fn steps_name(name: &str) -> Option<String> {
+    frames::moved_name(name).or_else(|| crate::css::style::sheet_name(name))
+}
 /// The effects that scripts have made for an element, at this moment, those
 /// that came first having the least to say.
 pub fn effects_on(vm: &mut Vm, k: Key) -> Vec<moving::Effect> {
     if !is_any(page(vm)) {
         return Vec::new();
     }
+    effects_until(vm, k, None)
+}
+/// Those of them up to one, which has its say even where nobody sees it any
+/// more.
+pub fn effects_until(vm: &mut Vm, k: Key, last: Option<Obj>) -> Vec<moving::Effect> {
     let part = crate::css::cascade::pseudo_name(vm, k.1).map(|p| p.to_string());
     let mut out = Vec::new();
-    for o in page(vm).part::<Running>().all.clone() {
+    let mut all = page(vm).part::<Running>().all.clone();
+    let most = last.and_then(|o| vm.host_data::<Animation>(o.into()).map(|a| a.order));
+    all.extend(last.filter(|o| !all.contains(o)));
+    for o in all {
         let Some(a) = vm.host_data::<Animation>(o.into()) else {
             continue;
         };
-        if a.sheet.as_ref().is_some_and(|s| s.is_on) {
+        if a.sheet.as_ref().is_some_and(|s| s.is_on) || most.is_some_and(|m| a.order > m) {
             continue;
         }
         let (order, e) = (a.order, a.effect);
@@ -1408,21 +1331,43 @@ pub fn effects_on(vm: &mut Vm, k: Key) -> Vec<moving::Effect> {
         if e.beside.as_deref() != part.as_deref() || conv::as_node(vm, target) != Some(k.0) {
             continue;
         }
-        let Some(progress) = eased(vm, o) else {
+        let Some((progress, is_before)) = eased(vm, o) else {
             continue;
         };
-        let steps = placed(vm, Some(o), steps);
-        out.push((order, moving::Effect { steps, progress }));
+        let effect = moving::Effect {
+            steps: placed(vm, Some(o), steps),
+            progress,
+            is_before,
+            rounds: rounds(vm, o),
+            usual: None,
+        };
+        out.push((order, effect));
     }
     out.sort_by_key(|x| x.0);
     out.into_iter().map(|x| x.1).collect()
 }
-/// How far an animation is between its keyframes, as its easing has it.
-pub fn eased(vm: &mut Vm, o: Obj) -> Option<f64> {
+/// How far an animation is between its keyframes, as its easing has it, and
+/// whether a step that it is at has not been taken yet.
+pub fn eased(vm: &mut Vm, o: Obj) -> Option<(f64, bool)> {
     let (progress, is_before) = playing::progress(vm, o.into())?;
     let e = vm.host_data::<Animation>(o.into())?.effect;
     let easing = Easing::read(&vm.host_data::<Effect>(e)?.easing);
-    Some(easing.map_or(progress, |e| e.at(progress, is_before)))
+    let at = easing.map_or(progress, |e| e.at(progress, is_before));
+    Some((at, is_before))
+}
+/// How many rounds came before the one an animation is in, where each goes on
+/// from the last.
+pub fn rounds(vm: &mut Vm, o: Obj) -> u32 {
+    let e = vm.host_data::<Animation>(o.into()).map(|a| a.effect);
+    let e = e.and_then(|e| vm.host_data::<Effect>(e));
+    if !e.is_some_and(|e| e.piles_up) {
+        return 0;
+    }
+    let Some((times, Some(time), goes_back)) = playing::so_far(vm, o.into()) else {
+        return 0;
+    };
+    // The cast keeps to what there is room for.
+    times.round(time, goes_back).map_or(0, |n| n as u32)
 }
 /// The keyframes that a script has given an animation of a style in place of
 /// those of the style.
@@ -1456,6 +1401,29 @@ fn place_between(vm: &mut Vm, o: Obj, p: &Place) -> Option<f64> {
     let n = conv::as_node(vm, target);
     timelines::place_between(vm, timeline, &range, p, n)
 }
+/// Whether one is under way or held, so that whoever waits for its end has to
+/// go on waiting.
+pub fn is_going(vm: &mut Vm, o: Obj) -> bool {
+    matches!(playing::state(vm, o.into()), "running" | "paused")
+}
+/// The same for any that scripts have made for a pseudo-element whose name
+/// begins like this.
+pub fn is_moving_part(vm: &mut Vm, n: NodeId, begins: &str) -> bool {
+    if !is_any(page(vm)) {
+        return false;
+    }
+    let all = page(vm).part::<Running>().all.clone();
+    all.into_iter().any(|o| {
+        let a = vm.host_data::<Animation>(o.into());
+        let a = a.filter(|a| !a.sheet.as_ref().is_some_and(|s| s.is_on));
+        let e = a.and_then(|a| vm.host_data::<Effect>(a.effect));
+        let is_part = |e: &Effect| {
+            let beside = e.beside.as_deref();
+            beside.is_some_and(|b| b.starts_with(begins)) && conv::as_node(vm, e.target) == Some(n)
+        };
+        e.is_some_and(is_part) && is_going(vm, o)
+    })
+}
 /// Whether scripts have made any animation that is not over.
 pub fn is_any(p: &Page) -> bool {
     p.part_ref::<Running>().is_some_and(|r| !r.all.is_empty())
@@ -1467,6 +1435,16 @@ pub fn time_of(vm: &mut Vm, o: Obj) -> Option<f64> {
 /// What an element looks like by the animations scripts have given it.
 pub fn shown(p: &Page, n: NodeId) -> Option<SharedBlock> {
     p.part_ref::<Running>()?.shown.get(&n).cloned()
+}
+/// A script has an effect move something else. Another one may have the say in
+/// all of that now.
+fn changed(vm: &mut Vm) {
+    show(vm);
+    let known = page(vm).part::<Running>();
+    if known.all.len() > 1 {
+        known.may_replace = true;
+        page(vm).tasks.draw();
+    }
 }
 /// Finds out what is to be seen of the animations now.
 fn show(vm: &mut Vm) {
@@ -1598,7 +1576,9 @@ fn all_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     let below =
         !is_element || options.is_object() && conv::member_bool(vm, options, "subtree", false)?;
     // What moves may hang on how large a container is.
-    if crate::css::cascade::hangs_on_boxes(vm, n) {
+    if crate::css::cascade::hangs_on_boxes(vm, n)
+        || is_element && crate::css::cascade::hangs_on_a_frame(vm, n)
+    {
         crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
     }
     let doc = page(vm).dom.node(n).doc;
@@ -1712,9 +1692,11 @@ pub fn of_sheet(
         beside: part.map(|p| p.to_string().into()),
         steps,
         joins: Joins::Replace,
+        piles_up: false,
     };
     let e = new_object(vm, &KEYFRAME_EFFECT, data).into();
-    let clock = timeline(vm);
+    let doc = page(vm).dom.node(of.key.0).doc;
+    let clock = timeline_in(vm, doc);
     let mut data = new_animation(vm, e, clock);
     vm.root(data.id);
     let kind = match of.is_transition {
@@ -1797,7 +1779,13 @@ pub fn goes_by(vm: &mut Vm, o: Obj, timeline: Value) {
     }
 }
 pub fn goes_by_clock(vm: &mut Vm, o: Obj) {
-    let clock = timeline(vm);
+    let e = vm.host_data::<Animation>(o.into()).map(|a| a.effect);
+    let target = e.and_then(|e| vm.host_data::<Effect>(e)).map(|e| e.target);
+    let n = target.and_then(|t| conv::as_node(vm, t));
+    let clock = match n.map(|n| page(vm).dom.node(n).doc) {
+        Some(doc) => timeline_in(vm, doc),
+        None => timeline(vm),
+    };
     goes_by(vm, o, clock);
 }
 /// The animations that go by scrolling.
@@ -1872,29 +1860,65 @@ pub fn let_go(vm: &mut Vm, o: Obj) {
     is_done(vm, o);
     _ = playing::cancel(vm, o.into());
 }
-/// Writes how it ends into the `style` attribute.
+/// Writes what it comes to now into the `style` attribute, with what is under
+/// it but without what is above.
 fn commit(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let e = this(vm, c.this)?.effect;
+    fresh(vm, c.this)?;
+    let a = this(vm, c.this)?;
+    let (e, of) = (a.effect, a.sheet.as_ref().filter(|s| s.is_on));
+    let rank = of.map_or(Rank::OfScript, |s| match s.is_transition {
+        true => Rank::Transition,
+        false => Rank::OfSheet,
+    });
     let Some(e) = vm.host_data::<Effect>(e) else {
         return Ok(Value::UNDEFINED);
     };
-    let (target, frames) = (e.target, e.frames);
-    let last = vm.list_from(frames)?.last().and_then(|f| f.as_object());
-    let (Some(target), Some(last)) = (target.as_object(), last) else {
+    let (target, is_beside) = (e.target, e.beside.is_some());
+    let Some(n) = conv::as_node(vm, target) else {
         return Ok(Value::UNDEFINED);
     };
-    let style = vm.intern("style");
-    let Some(style) = vm.get(target, style)?.as_object() else {
+    let name = page(vm).dom.element(n).map(|e| e.name.ns.clone());
+    let has_style = name.is_some_and(|ns| ns == ns!(html) || ns == ns!(svg) || ns == ns!(mathml));
+    if is_beside || !has_style {
+        return Err(crate::error::dom_error(
+            vm,
+            "NoModificationAllowedError",
+            "What is moved has no style of its own.",
+        ));
+    }
+    if !crate::css::cascade::is_shown(vm, n) {
+        return Err(crate::error::dom_error(
+            vm,
+            "InvalidStateError",
+            "What is moved is not in the page as it is shown.",
+        ));
+    }
+    let (Some(o), Some((k, names))) = (c.this.as_object(), about(vm, c.this)) else {
         return Ok(Value::UNDEFINED);
     };
-    for key in vm.own_keys(last)? {
-        // The style ignores what is not a property of it.
-        let v = vm.get(last, key)?;
-        if vm.has(style, key)? {
-            vm.set(style, key, v)?;
+    if eased(vm, o).is_none() {
+        return Ok(Value::UNDEFINED);
+    }
+    let mut all = Vec::with_capacity(names.len());
+    for p in names {
+        let v = moving::up_to(vm, k, &p, o, rank);
+        all.push((p, v));
+    }
+    crate::css::style::say(vm, n, &all)?;
+    Ok(Value::UNDEFINED)
+}
+/// What an animation moves, with the names of the properties as they are for
+/// the way the text of that runs.
+fn about(vm: &mut Vm, v: Value) -> Option<(Key, Vec<Name>)> {
+    let (k, mut names) = is_about(vm, v.as_object()?)?;
+    for name in &mut names {
+        if let Name::Long(l) = name {
+            *l = crate::css::style::physical_of(vm, k, *l);
         }
     }
-    Ok(Value::UNDEFINED)
+    names.sort_unstable();
+    names.dedup();
+    Some((k, names))
 }
 
 #[cfg(test)]
@@ -2008,5 +2032,71 @@ mod tests {
              seen.join()";
         let seen = "0,0.5,0,::before,0.5,TypeError,SyntaxError";
         assert_eq!(p.eval(code).as_deref(), Ok(seen));
+    }
+    #[test]
+    fn an_animation_goes_when_others_have_the_say_in_all_that_it_moves() {
+        let mut p = page();
+        let code = "var log = [], go = {duration: 20, fill: 'forwards'};
+             const one = (frames, name) => { const a = x.animate(frames, go);
+                 a.onremove = e => log.push(name + e.type + e.currentTime); return a; };
+             var a = one({opacity: 0.5}, 'a'), b = one({opacity: 0.6, width: '9px'}, 'b'),
+                 c = one({opacity: 0.7}, 'c'), d = one({width: '5px'}, 'd');
+             b.persist(); a.finished.then(() => log.push(a.replaceState));";
+        p.eval(code).unwrap();
+        p.run(Duration::from_secs(2));
+        let code = "log.push(b.replaceState, c.replaceState, x.getAnimations().length,
+                 getComputedStyle(x).opacity); a.commitStyles(); log.push(x.style.opacity);
+             log.join()";
+        assert_eq!(
+            p.eval(code).as_deref(),
+            Ok("removed,aremove20,persisted,active,3,0.7,0.5")
+        );
+    }
+    #[test]
+    fn rounds_go_on_from_each_other_where_a_script_wants_that() {
+        let mut p = page();
+        let code = "const a = x.animate({marginLeft: ['0px', '10px']}, {duration: 100,
+                 iterations: 10, iterationComposite: 'accumulate'});
+             a.pause(); a.currentTime = 250; const s = getComputedStyle(x), out = [s.marginLeft];
+             a.effect.iterationComposite = 'replace'; out.push(s.marginLeft);
+             a.effect.iterationComposite = 'more'; out.push(a.effect.iterationComposite);
+             out.join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("25px,5px,replace"));
+    }
+    #[test]
+    fn a_style_keeps_what_an_animation_has_come_to() {
+        let mut p = page();
+        let code = "x.style.cssText = 'font-size: 10px; margin-left: 1px';
+             const a = x.animate({transform: ['none', 'translate(2em)'], marginLeft: ['0px', '2em'],
+                 opacity: [0, 1]}, 100);
+             a.pause(); a.currentTime = 50; a.commitStyles(); a.cancel();
+             const out = [x.style.transform, x.style.marginLeft, x.style.opacity];
+             for (const f of [() => { x.remove(); x.animate({opacity: 0}, 9).commitStyles(); },
+                 () => x.animate({opacity: 0}, {pseudoElement: '::before'}).commitStyles()])
+                 try { f(); } catch (e) { out.push(e.name); }
+             out.join('|')";
+        let kept = "translate(10px)|10px|0.5|InvalidStateError|NoModificationAllowedError";
+        assert_eq!(p.eval(code).as_deref(), Ok(kept));
+    }
+    #[test]
+    fn only_what_can_be_moved_is_asked_of_keyframes() {
+        let mut p = page();
+        let code = "const asked = [], names = ['width', 'opacity', 'direction', 'float', 'easing',
+                 'cssFloat', 'composite', 'offset', 'more'];
+             const o = {}; for (const n of names) Object.defineProperty(o, n, {enumerable: true,
+                 get() { asked.push(n); return n == 'easing' ? 'ease' : undefined; }});
+             const f = new KeyframeEffect(null, [o, {width: 'none', height: '1.0px',
+                 margin: 'var(--a)', easing: 'steps( 2 )'}]).getKeyframes();
+             const out = [asked.join(), f[0].easing, 'width' in f[1], f[1].height, f[1].margin,
+                 f[1].easing];
+             for (const wrong of [{easing: ''}, {easing: ['ease', 'none'], width: '1px'}])
+                 try { new KeyframeEffect(null, wrong); } catch (e) { out.push(e.name); }
+             out.join('|')";
+        assert_eq!(
+            p.eval(code).as_deref(),
+            Ok(
+                "composite,easing,offset,cssFloat,opacity,width|ease|false|1px|var(--a)|steps(2)                |TypeError|TypeError"
+            )
+        );
     }
 }

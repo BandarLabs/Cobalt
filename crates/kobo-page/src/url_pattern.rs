@@ -50,8 +50,8 @@ struct Pattern {
 crate::idl::plain_data!(Pattern);
 
 /// A pattern in the hands of somebody other than a script, who has it for
-/// longer than the script has its object.
-#[cfg(feature = "offline")]
+/// longer than the script has its object. It is ready to be held against
+/// addresses.
 pub struct Shape(Pattern);
 #[cfg(feature = "offline")]
 impl Shape {
@@ -143,10 +143,12 @@ fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// search says that nothing was found.
 type Checked<T> = Result<T, String>;
 
+#[derive(Clone)]
 struct Init {
     parts: Parts,
     base: Option<String>,
 }
+#[derive(Clone)]
 enum Input {
     Text(String),
     Init(Init),
@@ -268,6 +270,41 @@ fn search(vm: &mut Vm, program: &Program, s: &str) -> Res<Option<Vec<Option<Stri
     };
     let cut = |p: &Option<(usize, usize)>| p.map(|(a, b)| String::from_utf16_lossy(&units[a..b]));
     Ok(Some(places.iter().map(cut).collect()))
+}
+
+// ---- Patterns in the rules of a page ----
+
+/// A pattern as a page has written it down, which may still need a base
+/// address to mean something.
+pub struct Written(Input);
+/// Takes a text, or an object with the parts of an address.
+pub fn written(vm: &mut Vm, v: Value) -> Res<Written> {
+    input(vm, v).map(Written)
+}
+/// `None` when it is no pattern.
+pub fn shape(vm: &mut Vm, written: &Written, base: &str) -> Res<Option<Shape>> {
+    let init = match written.0.clone() {
+        Input::Init(init) => init,
+        Input::Text(s) => match take_apart(vm, &s)? {
+            Ok(parts) => Init { parts, base: None },
+            Err(_) => return Ok(None),
+        },
+    };
+    let init = Init {
+        base: init.base.or_else(|| Some(base.into())),
+        ..init
+    };
+    Ok(read(vm, init, false).ok().map(Shape))
+}
+/// Whether an address has this shape.
+pub fn has(vm: &mut Vm, shape: &Shape, url: &Url) -> Res<bool> {
+    let parts = of_url(url).map(Option::unwrap_or_default);
+    for (part, s) in shape.0.all.iter().zip(&parts) {
+        if search(vm, &part.program, s)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // ---- Looking for a match ----

@@ -349,6 +349,10 @@ fn start(vm: &mut Vm, wish: Wish, n: Option<NodeId>) {
     request.policy = wish.policy;
     let request = page(vm).sign(request);
     if wish.how == How::Prefetch {
+        if wish.across.is_none() && crate::speculation::has(vm, &wish.url) {
+            // It lies here already, and whoever goes there is given that.
+            return later(vm, n, true);
+        }
         let id = page(vm).wire.borrow_mut().start(request);
         page(vm).wire.borrow_mut().stands_apart(id);
         part(vm).later.insert(id);
@@ -381,6 +385,15 @@ fn hold(vm: &mut Vm, more: bool) {
         crate::reader::hold_load(vm, more);
     }
 }
+/// Asks for something that nobody needs so far, be it that a link names it or
+/// the rules of [`crate::speculation`]. Its server is told so.
+pub fn ahead(url: &str) -> Request {
+    let mut request = Request::get(url);
+    request.rank = Rank::Later;
+    let why = ("Sec-Purpose".into(), "prefetch".into());
+    request.headers.push(why);
+    request
+}
 /// The very request that whatever uses the file is going to make. `None` when
 /// the page's own rules are against it.
 fn request(vm: &mut Vm, wish: &Wish, n: Option<NodeId>) -> Option<Request> {
@@ -398,11 +411,7 @@ fn request(vm: &mut Vm, wish: &Wish, n: Option<NodeId>) -> Option<Request> {
         return None;
     }
     if wish.how == How::Prefetch {
-        let mut request = Request::get(&wish.url);
-        request.rank = Rank::Later;
-        request
-            .headers
-            .push(("Sec-Purpose".into(), "prefetch".into()));
+        let mut request = ahead(&wish.url);
         if let Some(how) = across {
             request.across(how);
         }

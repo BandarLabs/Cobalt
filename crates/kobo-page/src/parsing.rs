@@ -247,6 +247,36 @@ fn parse_html(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(v)
 }
 
+/// Markup that somebody else may have written, without all that could run a
+/// script where it is put in.
+pub(crate) fn without_scripts(vm: &mut Vm, html: &str) -> Res<String> {
+    let rules = Rules::harmless(vm)?;
+    let mut now = html.to_string();
+    // What is written out may be read in another way than it was the first
+    // time, and there are people who make use of that.
+    for _ in 0..5 {
+        let doc = page(vm).dom.make_document(blank_html("about:blank"));
+        wrap(vm, doc);
+        read_html_by(vm, doc, &now, Some(rules.clone()));
+        crate::changes::settle(vm)?;
+        let dom = &page(vm).dom;
+        let options = kobo_dom::write::Options::default();
+        let mut next = String::new();
+        if let Some(root) = dom.document_element(doc) {
+            // The head and the body.
+            for n in dom.children(root) {
+                let part = kobo_dom::write::inner_html(dom, n, &options);
+                next.push_str(&part.to_str());
+            }
+        }
+        if next == now {
+            return Ok(next);
+        }
+        now = next;
+    }
+    Ok(String::new())
+}
+
 fn serialize_to_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);

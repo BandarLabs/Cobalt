@@ -109,6 +109,9 @@ enum Source {
     DynamicUrl,
     /// The server wants to hear what each script was, by a digest of this kind.
     Tell(&'static str),
+    /// Rules for what is fetched ahead may stand in the page. They can do less
+    /// than a script, so a page may let them in and no script.
+    Rules,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
@@ -298,6 +301,7 @@ fn source(word: &str) -> Option<Source> {
             "report-sha256" => Source::Tell("sha256"),
             "report-sha384" => Source::Tell("sha384"),
             "report-sha512" => Source::Tell("sha512"),
+            "inline-speculation-rules" => Source::Rules,
             _ if small.starts_with("url-") => Source::HashOfUrl(digest(quoted.get(4..)?)?),
             _ if small.starts_with("eval-") => Source::HashOfEval(digest(quoted.get(5..)?)?),
             _ if small.starts_with("nonce-") => Source::Nonce(quoted[6..].into()),
@@ -1415,25 +1419,41 @@ pub fn may_bring_worker(
 /// element, or for [`What::Handler`], [`What::StyleHere`] and [`What::Address`]
 /// one from an attribute or an address, which stands there as a whole.
 pub fn may_run(vm: &mut Vm, n: Option<NodeId>, what: What, text: &str) -> bool {
-    may_do(vm, n, what, text, (false, None))
+    may_do(vm, n, what, text, (By::Page, None))
 }
 /// The same for a script that the parser has read, with the line of the page
 /// that it begins in.
 pub fn may_run_at(vm: &mut Vm, n: NodeId, text: &str, line: u32) -> bool {
-    may_do(vm, Some(n), What::Script, text, (false, Some(line)))
+    may_do(vm, Some(n), What::Script, text, (By::Page, Some(line)))
 }
 /// The same for a script element that another script has put into the page.
 /// Where trusted scripts may bring others, that is as good as a file.
 pub fn may_run_added(vm: &mut Vm, n: NodeId, text: &str) -> bool {
-    may_do(vm, Some(n), What::Script, text, (true, None))
+    may_do(vm, Some(n), What::Script, text, (By::Script, None))
+}
+/// The same for a script element that holds rules for what is fetched ahead,
+/// see [`crate::speculation`], whoever has put it there. Its line is known when
+/// that was the parser.
+pub fn may_add_rules(vm: &mut Vm, n: NodeId, text: &str, line: Option<u32>) -> bool {
+    let by = By::Rules(line.is_none());
+    may_do(vm, Some(n), What::Script, text, (by, line))
+}
+/// How a text has come into the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    Page,
+    Script,
+    /// It is no script but rules, and says whether a script has added them.
+    Rules(bool),
 }
 fn may_do(
     vm: &mut Vm,
     n: Option<NodeId>,
     what: What,
     text: &str,
-    (added, line): (bool, Option<u32>),
+    (by, line): (By, Option<u32>),
 ) -> bool {
+    let added = matches!(by, By::Script | By::Rules(true));
     let doc = n.map(|n| page(vm).dom.node(n).doc).or(page(vm).document);
     let Some((doc, all)) = doc.and_then(|d| Some((d, of(vm, d)?))) else {
         return true;
@@ -1459,6 +1479,7 @@ fn may_do(
             .any(|s| matches!(s, Source::Nonce(_) | Source::Hash(_) | Source::Dynamic));
         let hashes = is_element || has(list, &Source::Hashes);
         has(list, &Source::Inline) && !picks
+            || matches!(by, By::Rules(_)) && has(list, &Source::Rules)
             || added && has(list, &Source::Dynamic)
             || nonce_counts(list, &nonce)
             || hashes

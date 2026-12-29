@@ -1,5 +1,10 @@
 //! Shadow trees, and what is shown in their slots.
 
+pub mod sheets;
+pub mod targets;
+#[cfg(test)]
+mod tests;
+
 use crate::conv::{self, this_element, this_node};
 use crate::document::SHADOW_ROOT;
 use crate::element::ELEMENT;
@@ -38,8 +43,11 @@ static ROOT_ATTRS: &[Attr] = &[
     ro("slotAssignment", root_get).with(3),
     ro("clonable", root_get).with(4),
     ro("host", root_get).with(5),
+    rw("referenceTarget", reference_target, set_reference_target),
     crate::handler::on("onslotchange"),
 ];
+/// There is one selection for the page and all the trees in it.
+static ROOT_METHODS: &[Method] = &[op("getSelection", 0, crate::selection::of_root)];
 static SLOT_ATTRS: &[Attr] = &[rw("name", slot_name, set_slot_name)];
 static SLOT_METHODS: &[Method] = &[
     op("assignedNodes", 0, assigned).with(0),
@@ -60,8 +68,35 @@ static TEMPLATE_ATTRS: &[Attr] = &[
     rw("shadowRootDelegatesFocus", template_flag, set_template_flag).with(4),
     rw("shadowRootSerializable", template_flag, set_template_flag).with(5),
     rw("shadowRootClonable", template_flag, set_template_flag).with(6),
+    rw(
+        "shadowRootAdoptedStyleSheets",
+        template_text,
+        set_template_text,
+    )
+    .with(7),
+    rw(
+        "shadowRootReferenceTarget",
+        |vm, c| {
+            let n = this_template(vm, c)?;
+            let t = page(vm).dom.attr(n, &REFERENCE_TARGET.into()).cloned();
+            Ok(conv::value_or_null(vm, t.as_ref()))
+        },
+        |vm, c| {
+            let n = this_template(vm, c)?;
+            let v = c.arg(vm, 0);
+            match conv::text_or_null(vm, v)? {
+                Some(t) => page(vm).dom.set_attr(n, REFERENCE_TARGET.into(), t),
+                None => {
+                    page(vm).dom.remove_attr(n, &REFERENCE_TARGET.into());
+                }
+            }
+            crate::changes::settle(vm)?;
+            Ok(Value::UNDEFINED)
+        },
+    ),
 ];
-const TEMPLATE_NAMES: [&str; 7] = [
+const REFERENCE_TARGET: &str = "shadowrootreferencetarget";
+const TEMPLATE_NAMES: [&str; 8] = [
     "for",
     "shadowrootmode",
     "shadowrootslotassignment",
@@ -69,6 +104,7 @@ const TEMPLATE_NAMES: [&str; 7] = [
     "shadowrootdelegatesfocus",
     "shadowrootserializable",
     "shadowrootclonable",
+    "shadowrootadoptedstylesheets",
 ];
 
 pub fn install(vm: &mut Vm) {
@@ -79,7 +115,7 @@ pub fn install(vm: &mut Vm) {
     let element = crate::idl::install(vm, &ELEMENT);
     crate::idl::more_members(vm, element, ELEMENT_ATTRS, ELEMENT_METHODS);
     let root = crate::idl::install(vm, &SHADOW_ROOT);
-    crate::idl::more_members(vm, root, ROOT_ATTRS, &[]);
+    crate::idl::more_members(vm, root, ROOT_ATTRS, ROOT_METHODS);
     let slot = crate::idl::install(vm, &crate::html::SLOT);
     crate::idl::more_members(vm, slot, SLOT_ATTRS, SLOT_METHODS);
 }
@@ -106,6 +142,10 @@ fn attach(vm: &mut Vm, c: &Call) -> Res<Value> {
         "open" => true,
         "closed" => false,
         _ => return Err(vm.type_error("The mode is neither 'open' nor 'closed'.")),
+    };
+    let reference_target = match conv::member(vm, init, "referenceTarget")? {
+        Some(v) => conv::text_or_null(vm, v)?,
+        None => None,
     };
     let serializable = conv::member_bool(vm, init, "serializable", false)?;
     let slots = match conv::member(vm, init, "slotAssignment")? {
@@ -158,6 +198,8 @@ fn attach(vm: &mut Vm, c: &Call) -> Res<Value> {
         available_to_internals: internals,
         registry: registry.unwrap_or(of_doc),
         keep_no_registry: false,
+        reference_target,
+        sheets: None,
     });
     let doc = dom.node(host).doc;
     crate::custom::associate(page(vm), registry.unwrap_or(of_doc), doc);
@@ -197,6 +239,22 @@ fn root_get(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
     };
     Ok(vm.new_str(word))
+}
+
+fn reference_target(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_root(vm, c)?;
+    let s = page(vm).dom.shadow(n).expect("checked");
+    let id = s.reference_target.clone();
+    Ok(conv::value_or_null(vm, id.as_ref()))
+}
+fn set_reference_target(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_root(vm, c)?;
+    let v = c.arg(vm, 0);
+    let id = conv::text_or_null(vm, v)?;
+    page(vm).dom.set_reference_target(n, id);
+    crate::internals::look_at_all(vm);
+    crate::changes::settle(vm)?;
+    Ok(Value::UNDEFINED)
 }
 
 // ---- Templates ----
@@ -379,8 +437,14 @@ pub fn changed(vm: &mut Vm, changes: &[Change]) {
         let Some(shadow) = dom.shadow(root) else {
             continue;
         };
-        if shadow.slots == SlotAssignment::Manual {
-            continue;
+        match shadow.slots {
+            SlotAssignment::Manual => continue,
+            // No script can listen to the slots of a control.
+            SlotAssignment::Picker => {
+                crate::boxes::slotted(page(vm), root);
+                continue;
+            }
+            SlotAssignment::Named => {}
         }
         let (new, host) = (dom.slot_map(root), shadow.host);
         let mut names: Vec<(&Text, NodeId)> = Vec::new();

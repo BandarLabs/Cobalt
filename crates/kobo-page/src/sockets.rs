@@ -463,6 +463,11 @@ fn over(vm: &mut Vm, o: Obj, clean: bool, code: u16, reason: &str) -> Res<()> {
     dispatch(vm, Target::Obj(o), e).map(|_| ())
 }
 
+/// Whether a window has a connection that is not closed.
+pub fn has(p: &Page, r: RealmId) -> bool {
+    p.part_ref::<Sockets>()
+        .is_some_and(|s| s.all.iter().any(|s| s.2 == r))
+}
 /// A window or worker is gone, and its connections with it.
 pub fn window_gone(p: &mut Page, r: RealmId) {
     if p.part_ref::<Sockets>().is_none_or(|s| s.all.is_empty()) {

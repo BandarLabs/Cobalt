@@ -101,6 +101,8 @@ pub enum For {
     Import(Obj, Phase),
     /// A worker's: it runs this and nothing before it.
     Worker,
+    /// That of a shadow tree for a style sheet, by the number of its place.
+    Sheet(u32),
     /// That of a scope which makes sound, by the number of its job.
     #[cfg(feature = "sound")]
     Worklet(u32),
@@ -135,6 +137,8 @@ pub struct Modules {
     last: u32,
     /// What linking a module threw, so that it is the same every time.
     unlinked: HashMap<ModuleId, Value>,
+    /// The style sheets that modules of that kind are.
+    sheets: HashMap<ModuleId, Value>,
     pub import_map: ImportMap,
     /// What the files under way should be, for those where somebody said so.
     sums: HashMap<Key, String>,
@@ -161,6 +165,7 @@ impl Part for Modules {
             }
         }
         self.unlinked.values().for_each(|v| m.value(*v));
+        self.sheets.values().for_each(|v| m.value(*v));
         let mut promises: Vec<For> = self.graphs.iter().map(|g| g.whose).collect();
         for (_, w, f) in &self.done {
             if let Some(Err(v)) = f {
@@ -565,13 +570,40 @@ fn made(vm: &mut Vm, text: String, url: &str, kind: Type, how: How) -> Res<Modul
         }
         Type::Json => vm.parse_json(&text)?,
         Type::Text => vm.new_str(&text),
-        Type::Css => sheet(vm, &text, url)?,
+        Type::Css => new_sheet(vm, &text, url)?,
     };
-    Ok(vm.value_module(url, v))
+    let m = vm.value_module(url, v);
+    if kind == Type::Css {
+        modules(vm).sheets.insert(m, v);
+    }
+    Ok(m)
+}
+/// The style sheet at an address, when it is there or need not be fetched as
+/// the address is all there is to it.
+pub fn sheet_at(vm: &mut Vm, url: &str) -> Res<Option<Value>> {
+    let key = (url.to_string(), Type::Css);
+    let is_new = !modules(vm).map.contains_key(&key);
+    if is_new && url.starts_with("data:") && may_import(vm, (url, None), Type::Css, false) {
+        let read = crate::url::Url::parse(url, None);
+        if let Some((mime, body)) = read.and_then(|u| crate::fetch::data::read(&u)) {
+            let head = Head {
+                status: 200,
+                reason: "OK".into(),
+                url: url.into(),
+                headers: vec![("Content-Type".into(), mime.write())],
+            };
+            arrived(vm, key.clone(), Ok((head, body)))?;
+        }
+    }
+    let all = modules(vm);
+    Ok(match all.map.get(&key) {
+        Some(Entry::Ready(m)) => all.sheets.get(m).copied(),
+        _ => None,
+    })
 }
 /// A style sheet made the way a script would make one, whose addresses go by
 /// that of its file.
-fn sheet(vm: &mut Vm, text: &str, url: &str) -> Res<Value> {
+pub fn new_sheet(vm: &mut Vm, text: &str, url: &str) -> Res<Value> {
     let name = vm.intern("CSSStyleSheet");
     let ctor = vm.get(vm.global, name)?;
     let Some(c) = ctor.as_object() else {
@@ -629,6 +661,13 @@ fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
                 For::Script(job) => crate::script::module_ready(vm, job, found),
                 _ => crate::workers::module_ready(vm, found),
             }
+        }
+        For::Sheet(job) => {
+            let sheet = match found {
+                Some(Ok(m)) => modules(vm).sheets.get(&m).copied(),
+                _ => None,
+            };
+            crate::shadow::sheets::came(vm, job, sheet);
         }
         For::Import(..) => {
             modules(vm).done.push((id, whose, found));

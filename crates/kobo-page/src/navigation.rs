@@ -23,15 +23,15 @@ use crate::fetch::form_data::{self, Entries};
 use crate::handler::on;
 use crate::idl::{illegal_this, new_object, op, ro, Attr, Interface, INTERFACE};
 use crate::location::{self, SharedPlace};
-use crate::page::{page, Part};
+use crate::page::{page, Page, Part};
 use crate::streams::{self, caught, mark_handled, rejected, resolved};
 use crate::url::Url;
 use crate::windows::{for_owner, MAIN};
 use kobo_dom::NodeId;
 use kobo_js::data::{HostData, Kind as KindOf};
-use kobo_js::{Call, Marker, Obj, Res, Throw, Value, Vm};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Throw, Value, Vm};
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -68,7 +68,7 @@ pub struct Entry {
     id: String,
     url: String,
     /// The number of its document.
-    by: u32,
+    by: Cell<u32>,
     state: RefCell<Kept>,
 }
 impl Entry {
@@ -82,7 +82,7 @@ impl Entry {
                 false => crate::misc::random_uuid(),
             },
             url: url.into(),
-            by,
+            by: Cell::new(by),
             state: RefCell::new(self.state.borrow().clone().filter(|_| is_same)),
         })
     }
@@ -91,9 +91,13 @@ impl Entry {
             key: key.unwrap_or_else(crate::misc::random_uuid),
             id: crate::misc::random_uuid(),
             url: url.into(),
-            by,
+            by: Cell::new(by),
             state: RefCell::default(),
         })
+    }
+    /// Its document was read once more and has another number now.
+    pub fn is_in(&self, by: u32) {
+        self.by.set(by);
     }
     pub fn key(&self) -> &str {
         &self.key
@@ -309,6 +313,10 @@ fn own(vm: &mut Vm) -> Option<Obj> {
 }
 pub fn is_used(vm: &mut Vm) -> bool {
     own(vm).is_some()
+}
+/// The same for a window that may not be the running one.
+pub fn is_used_in(p: &Page, r: RealmId) -> bool {
+    p.part_of::<Nav>(r).is_some_and(|n| n.object.is_some())
 }
 /// Remembers what is known of a link or form that is about to lead somewhere.
 pub fn note(
@@ -652,6 +660,18 @@ fn tell_changed(vm: &mut Vm, kind: Kind, from: Option<Rc<Entry>>) -> Res<()> {
     let word = vm.new_str(kind.word());
     vm.root(word);
     tell_change(vm, object, word, from)?;
+    tell_lost(vm)?;
+    let Some(g) = event.and_then(|e| going_for(vm, e)) else {
+        return Ok(());
+    };
+    let (event, after) = (g.event, std::mem::take(&mut g.after));
+    run(vm, event, after, &[])
+}
+/// Tells the places that nobody can go to any more.
+pub fn tell_lost(vm: &mut Vm) -> Res<()> {
+    if current(vm).is_none() {
+        return Ok(());
+    }
     let all = places(vm).map(|p| p.0).unwrap_or_default();
     let gone = |e: &Rc<Entry>| !all.iter().any(|x| x.id == e.id);
     let entries = &mut nav(vm).entries;
@@ -663,11 +683,7 @@ fn tell_changed(vm: &mut Vm, kind: Kind, from: Option<Rc<Entry>>) -> Res<()> {
     for o in left {
         event::fire(vm, Target::Obj(o), "dispose", QUIET)?;
     }
-    let Some(g) = event.and_then(|e| going_for(vm, e)) else {
-        return Ok(());
-    };
-    let (event, after) = (g.event, std::mem::take(&mut g.after));
-    run(vm, event, after, &[])
+    Ok(())
 }
 fn tell_change(vm: &mut Vm, object: Obj, kind: Value, from: Obj) -> Res<()> {
     let e = event::trusted(
@@ -958,7 +974,7 @@ pub static NAVIGATION: Interface = Interface {
         ),
         ro(
             "activation",
-            of_window!(|vm, _| Ok(nav(vm).activation.map_or(Value::NULL, Value::from))),
+            of_window!(|vm, _| Ok(activation(vm).map_or(Value::NULL, Value::from))),
         ),
         ro(
             "canGoBack",
@@ -1164,8 +1180,18 @@ fn traverse(vm: &mut Vm, c: &Call) -> Res<Value> {
         p.key.clone_from(&e.key);
         let both = (p.committed, p.finished);
         nav(vm).coming.push(p);
+        // One that is asked for while the page hears of another move comes after
+        // everybody has heard how that one went.
+        let waits = nav(vm).going.is_some();
         let key = vm.new_str(&e.key);
-        crate::task::queue(vm, step, key);
+        let mut run: fn(&mut Vm, Value) -> Res<()> = step;
+        if waits {
+            run = |vm, key| {
+                crate::task::queue(vm, step, key);
+                Ok(())
+            };
+        }
+        crate::task::queue(vm, run, key);
         Ok(both)
     })
 }
@@ -1224,7 +1250,7 @@ pub static NAVIGATION_HISTORY_ENTRY: Interface = Interface {
         ro("sameDocument", |vm, c| {
             let e = entry_in(vm, c)?;
             as_its_window(vm, c, |vm| {
-                let same = is_shown(vm) && location::number(vm) == e.by;
+                let same = is_shown(vm) && location::number(vm) == e.by.get();
                 Ok(Value::bool(same))
             })
         }),
@@ -1244,11 +1270,18 @@ fn entry_word(vm: &mut Vm, c: &Call) -> Res<Value> {
         let is_shown = is_shown(vm);
         Ok(match which {
             _ if !is_shown => vm.new_str(""),
+            0 if is_secret(vm, &e) => Value::NULL,
             0 => vm.new_str(&e.url),
             1 => vm.new_str(&e.key),
             _ => vm.new_str(&e.id),
         })
     })
+}
+/// Whether the document at a place does not want its address to be told, which
+/// goes for the pages that follow it in the window as well.
+fn is_secret(vm: &mut Vm, e: &Entry) -> bool {
+    let by = e.by.get();
+    location::number(vm) != by && location::is_secret(vm, by)
 }
 fn destination_word(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(d) = vm.host_data::<Destination>(c.this) else {
@@ -1261,7 +1294,13 @@ fn destination_word(vm: &mut Vm, c: &Call) -> Res<Value> {
         _ => "",
     };
     let s = s.to_string();
-    Ok(vm.new_str(&s))
+    let which = c.data;
+    as_its_window(vm, c, |vm| {
+        // Where it leads is still known when the window has gone, but it is no
+        // place in any history then.
+        let is_known = which == 0 || is_shown(vm);
+        Ok(vm.new_str(if is_known { &s } else { "" }))
+    })
 }
 pub static NAVIGATION_DESTINATION: Interface = Interface {
     name: "NavigationDestination",
@@ -1513,18 +1552,64 @@ fn the_one(vm: &mut Vm, _: &Call) -> Res<Value> {
     let o = new_object(vm, &NAVIGATION, Navigation);
     nav(vm).object = Some(o);
     page(vm).part::<Causes>().used = true;
-    if let Some(e) = current(vm) {
-        let entry = shown(vm, &e);
-        let (from, kind) = location::came_from(vm);
-        let a = Activation {
-            from: from.map(|e| shown(vm, &e)),
-            entry,
-            kind,
-        };
-        let a = new_object(vm, &NAVIGATION_ACTIVATION, a);
-        nav(vm).activation = Some(a);
-    }
+    activation(vm);
     Ok(o.into())
+}
+/// `navigation.activation` of the running window. The empty page that a frame
+/// begins with has none, though the window may go on to serve another page.
+fn activation(vm: &mut Vm) -> Option<Obj> {
+    if let Some(a) = nav(vm).activation {
+        return Some(a);
+    }
+    let now = current(vm)?;
+    let (from, to, kind) = location::came_from(vm);
+    let entry = shown(vm, &to.unwrap_or(now));
+    let from = from.map(|e| shown(vm, &e));
+    let a = new_object(vm, &NAVIGATION_ACTIVATION, Activation { from, entry, kind });
+    nav(vm).activation = Some(a);
+    Some(a)
+}
+/// The running window shows its page again, which was kept when another one
+/// came. It has come from somewhere else this time, and what has been gone to
+/// since may have taken the place of what it knew.
+pub fn came_back(vm: &mut Vm) -> Res<()> {
+    if own(vm).is_none() {
+        return Ok(());
+    }
+    let is_inside = page(vm).realm != MAIN && {
+        let p = page(vm);
+        crate::frame::frame_at(p, p.realm).is_some_and(|n| crate::frame::is_inside(p, n))
+    };
+    if !is_inside {
+        nav(vm).activation = None;
+        activation(vm);
+    }
+    tell_lost(vm)
+}
+/// What the running window hears of the page that is about to take its place:
+/// how it comes and which place in the history it gets.
+pub fn next_page(vm: &mut Vm, kind: Kind, url: &str) -> Option<Obj> {
+    let now = current(vm)?;
+    let entry = match kind {
+        Kind::Reload => now.clone(),
+        Kind::Traverse => location::entry_of(&location::goal_of(vm)?),
+        Kind::Replace => Entry::new(Some(now.key.clone()), url, 0),
+        Kind::Push => Entry::new(None, url, 0),
+    };
+    let from = shown(vm, &now);
+    vm.root(from.into());
+    let entry = match kind {
+        // It is no place of this window yet, and never one that it can go to.
+        Kind::Push | Kind::Replace => new_object(vm, &NAVIGATION_HISTORY_ENTRY, Shown(entry)),
+        _ => shown(vm, &entry),
+    };
+    vm.root(entry.into());
+    let a = Activation {
+        from: Some(from),
+        entry,
+        kind,
+    };
+    Some(new_object(vm, &NAVIGATION_ACTIVATION, a))
 }
 pub fn install(vm: &mut Vm) {
     for i in [

@@ -1028,6 +1028,14 @@ impl Wire {
         self.planned.retain(|a| !a.asks_the_same(&request));
         self.start_new(request)
     }
+    /// Hands out once more what has come of a request, before anything else
+    /// that does. It is for the page's own window from now on.
+    pub fn again(&mut self, id: u64, got: Vec<Arrival>) {
+        self.whose.insert(id, 0);
+        for x in got.into_iter().rev() {
+            self.early.push_front((id, x));
+        }
+    }
     /// See [`Net::hurry`].
     pub fn hurry(&mut self, id: u64, rank: Rank) {
         self.net.hurry(id, rank);

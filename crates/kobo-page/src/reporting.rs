@@ -664,6 +664,16 @@ fn send(vm: &mut Vm, doc: NodeId, to: Option<&str>, report: &Rc<Report>) {
         }
     });
 }
+/// The window that is running is left, and nothing that waits in it is done any
+/// more. What it still has to report goes out now.
+pub fn send_all(vm: &mut Vm) {
+    if page(vm)
+        .part_ref::<Reports>()
+        .is_some_and(|r| !r.unsent.is_empty())
+    {
+        _ = post_all(vm);
+    }
+}
 fn post_all(vm: &mut Vm) -> Res<()> {
     let agent = page(vm).options.user_agent.clone();
     let mut left = std::mem::take(&mut page(vm).part::<Reports>().unsent);
@@ -703,7 +713,7 @@ fn post(vm: &mut Vm, to: &str, kind: &str, text: String, mode: load::Mode) {
     ask.initiator = SENDER;
     ask.headers.push(("Content-Type".into(), kind.into()));
     ask.body = Some(Arc::new(text.into_bytes()));
-    load::start(vm, ask, |_, _, _| Ok(()), Value::NULL);
+    load::start(vm, ask, load::nobody, Value::UNDEFINED);
 }
 /// Sends what a policy refused to the addresses that the policy itself names,
 /// in the older way that has one letter for each.

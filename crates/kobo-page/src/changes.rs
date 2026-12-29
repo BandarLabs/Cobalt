@@ -19,6 +19,7 @@ static WATCHERS: &[Watcher] = &[
     crate::ui::changed,
     crate::boxes::changed,
     crate::css::motion::changed,
+    crate::speculation::changed,
 ];
 
 fn own(vm: &mut Vm, change: &Change) -> Res<()> {
@@ -56,8 +57,12 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             done
         }
         Change::Filled(script) => crate::script::prepare(vm, *script),
-        Change::Disconnected(top, _) => crate::html::disconnected(vm, *top),
-        Change::Moved(top, _) => {
+        Change::Disconnected(top, old) => {
+            crate::selected::left(vm, *top, *old);
+            crate::html::disconnected(vm, *top)
+        }
+        Change::Moved(top, old) => {
+            crate::selected::moved(vm, *top, *old);
             crate::forms::taken(page(vm), *top);
             crate::css::sheets::moved(vm, *top);
             Ok(())
@@ -110,6 +115,10 @@ fn connected(
             p.held.push(n);
             late.push(n);
         } else if p.dom.node(n).connected {
+            if crate::selected::waits(&p.dom, n) {
+                p.held.push(n);
+                late.push(n);
+            }
             done = done.and(crate::html::connected(vm, n));
         }
     }
@@ -160,6 +169,9 @@ pub fn settle(vm: &mut Vm) -> Res<()> {
         crate::forms::associate(p, pairs);
     }
     let mut all = Ok(());
+    if !page(vm).dom.unstyled.is_empty() {
+        all = crate::shadow::sheets::give(vm);
+    }
     while !page(vm).dom.changes.is_empty() {
         let changes = std::mem::take(&mut page(vm).dom.changes);
         let keep = page(vm).held.len();
@@ -195,18 +207,28 @@ pub fn settle(vm: &mut Vm) -> Res<()> {
             });
             out = out.and(done);
         }
-        for n in late {
-            if page(vm).dom.node(n).connected {
-                let run = |vm: &mut Vm| crate::html::connected(vm, n);
+        let mut new = crate::selected::Newcomers::new(page(vm), &late);
+        for (i, n) in late.into_iter().enumerate() {
+            let dom = &page(vm).dom;
+            if dom.node(n).connected {
+                let shows = crate::selected::waits(dom, n);
+                let run = |vm: &mut Vm| match shows {
+                    true => new.turn(vm, i, n),
+                    false => crate::html::connected(vm, n),
+                };
                 out = out.and(crate::windows::in_realm_of(vm, n, run));
             }
         }
+        out = out.and(new.end(vm));
         if !waiting.is_empty() {
             out = out.and(crate::custom::react(vm, waiting));
         }
         page(vm).held.truncate(keep);
         crate::selection::look(vm);
         all = all.and(out);
+        if !page(vm).dom.unstyled.is_empty() {
+            all = all.and(crate::shadow::sheets::give(vm));
+        }
     }
     all
 }

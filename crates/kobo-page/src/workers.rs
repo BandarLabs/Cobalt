@@ -444,6 +444,12 @@ fn known(p: &Page) -> Option<&Workers> {
 
 // ---- What others ask ----
 
+/// Whether a window has a worker that goes on.
+pub fn has_owner(p: &Page, r: RealmId) -> bool {
+    let mut all = known(p).into_iter().flat_map(|w| &w.all);
+    all.any(|w| w.is_alive() && (w.owner == r || w.more.contains(&r)))
+}
+
 /// What a realm knows about being a worker's.
 #[derive(Default)]
 struct Scope {

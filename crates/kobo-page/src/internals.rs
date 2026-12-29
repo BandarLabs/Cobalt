@@ -298,7 +298,7 @@ fn state_set(vm: &mut Vm, n: NodeId) -> Res<Obj> {
     all(vm).objects.insert((n, PLAIN), (o, owner));
     Ok(o)
 }
-fn on_set(vm: &mut Vm, set: Obj, name: &str, args: &[Value]) -> Res<Value> {
+pub(crate) fn on_set(vm: &mut Vm, set: Obj, name: &str, args: &[Value]) -> Res<Value> {
     let key = vm.intern(name);
     let f = page(vm).part::<SetFunctions>().0.get(name).copied();
     let f = match f {
@@ -418,7 +418,9 @@ pub fn is_valid(p: &Page, n: NodeId) -> bool {
 }
 fn form(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = control(vm, c)?;
-    let f = crate::html::form_owner(page(vm), n);
+    let p = page(vm);
+    let f = crate::html::form_owner(p, n);
+    let f = f.map(|f| crate::shadow::targets::seen_from(&p.dom, n, f));
     Ok(wrap_or_null(vm, f))
 }
 fn form_value_of(vm: &mut Vm, v: Value) -> Res<FormValue> {
@@ -590,6 +592,13 @@ fn look_again(vm: &mut Vm, n: NodeId) {
         custom::tell_of_form(vm, n, FormNews::Disabled(disabled));
     }
 }
+/// Looks at all of them again, as what other elements are named by has changed.
+pub fn look_at_all(vm: &mut Vm) {
+    let known = page(vm).part_ref::<Internals>();
+    for n in known.map(|i| i.in_forms.clone()).unwrap_or_default() {
+        look_again(vm, n);
+    }
+}
 /// Looks whether changes to the tree matter to elements in forms.
 pub fn follow(vm: &mut Vm, change: &Change) {
     let p = page(vm);
@@ -695,6 +704,70 @@ fn set_aria_text(vm: &mut Vm, c: &Call) -> Res<Value> {
         None => inner(vm, n).aria.remove(&c.data),
     };
     Ok(Value::UNDEFINED)
+}
+/// The names of what [`ARIA`] has as text, in the order of its numbers.
+const SPOKEN: [&str; 44] = [
+    "role",
+    "aria-atomic",
+    "aria-autocomplete",
+    "aria-braillelabel",
+    "aria-brailleroledescription",
+    "aria-busy",
+    "aria-checked",
+    "aria-colcount",
+    "aria-colindex",
+    "aria-colindextext",
+    "aria-colspan",
+    "aria-current",
+    "aria-description",
+    "aria-disabled",
+    "aria-expanded",
+    "aria-haspopup",
+    "aria-hidden",
+    "aria-invalid",
+    "aria-keyshortcuts",
+    "aria-label",
+    "aria-level",
+    "aria-live",
+    "aria-modal",
+    "aria-multiline",
+    "aria-multiselectable",
+    "aria-orientation",
+    "aria-placeholder",
+    "aria-posinset",
+    "aria-pressed",
+    "aria-readonly",
+    "aria-relevant",
+    "aria-required",
+    "aria-roledescription",
+    "aria-rowcount",
+    "aria-rowindex",
+    "aria-rowindextext",
+    "aria-rowspan",
+    "aria-selected",
+    "aria-setsize",
+    "aria-sort",
+    "aria-valuemax",
+    "aria-valuemin",
+    "aria-valuenow",
+    "aria-valuetext",
+];
+/// What a custom element says of itself where it has no such attribute.
+pub fn says<'p>(p: &'p Page, n: NodeId, attribute: &str) -> Option<&'p Text> {
+    let known = p.part_ref::<Internals>()?.of.get(&n)?;
+    let i = SPOKEN.iter().position(|s| *s == attribute)?;
+    match known.aria.get(&(i as u32)) {
+        Some(Aria::Text(t)) => Some(t),
+        _ => None,
+    }
+}
+/// The elements that it has as those it is labelled by.
+pub fn labelled_by(p: &Page, n: NodeId) -> Option<Vec<NodeId>> {
+    let known = p.part_ref::<Internals>()?.of.get(&n)?;
+    match known.aria.get(&106) {
+        Some(Aria::Elements(all, _)) => Some(all.clone()),
+        _ => None,
+    }
 }
 /// The elements named, as far as they may be known to the element: those in
 /// its own tree and in the trees around it.

@@ -6,7 +6,8 @@ use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
 use kobo_page::cookies::{Jar, SameSite};
 use kobo_page::page::{page, Part};
-use kobo_page::shell::{set_shell, Change, Kept, Memory, Shell};
+use kobo_page::pan;
+use kobo_page::shell::{set_shell, Change, Kept, Leave, Memory, Shell};
 use kobo_page::typing;
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
@@ -14,9 +15,9 @@ use std::sync::{Arc, Mutex};
 /// Served in the place of `/resources/testdriver-vendor.js`.
 pub const SCRIPT: &str = include_str!("driver.js");
 
-/// The cookies of a test, which its requests and its scripts share, and what it
-/// keeps in databases.
-struct Around(Arc<Mutex<Jar>>, Memory);
+/// The cookies of a test, which its requests and its scripts share, what it
+/// keeps in databases, and what it says of reading and writing the clipboard.
+struct Around(Arc<Mutex<Jar>>, Memory, Arc<Mutex<[Leave; 2]>>);
 impl Shell for Around {
     fn databases(&mut self, origin: &str) -> Vec<(Text, Vec<u8>)> {
         self.1.databases(origin)
@@ -45,6 +46,16 @@ impl Shell for Around {
     fn may_fill(&mut self) -> bool {
         true
     }
+    fn may_read_clipboard(&mut self) -> Leave {
+        self.2.lock().expect("no thread panics")[0]
+    }
+    fn may_write_clipboard(&mut self) -> Leave {
+        self.2.lock().expect("no thread panics")[1]
+    }
+    // What a test says of the mouse is how far it went.
+    fn may_lock(&mut self, _unadjusted: bool) -> bool {
+        true
+    }
 }
 /// The same, for the driver itself.
 struct Cookies(Arc<Mutex<Jar>>);
@@ -54,6 +65,17 @@ impl Default for Cookies {
     }
 }
 impl Part for Cookies {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+/// What a person would have said to a page that asks for the clipboard.
+#[derive(Default)]
+struct Leaves(Arc<Mutex<[Leave; 2]>>);
+impl Part for Leaves {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -97,9 +119,16 @@ fn all_cookies(vm: &mut Vm) -> Value {
 }
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
     page(vm).part::<Cookies>().0 = jar.clone();
-    set_shell(vm, Box::new(Around(jar, Memory::default())));
+    let leaves = page(vm).part::<Leaves>().0.clone();
+    set_shell(vm, Box::new(Around(jar, Memory::default(), leaves)));
 }
 
+/// Lets the scripts of the running window act as a person would. The driver takes
+/// it away again when it comes.
+pub fn join(vm: &mut Vm) {
+    let global = vm.global;
+    vm.def_fn(global, "__act", 1, act);
+}
 /// `__act(what, ...)`: does something once the script is done, as a person can
 /// only act between scripts. Gives a promise.
 pub fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -115,7 +144,14 @@ pub fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
             let Some(promise) = job[0].as_object() else {
                 return Ok(());
             };
-            match perform(vm, &job[1..]) {
+            // A person sees the whole window, whichever page in it is meant. A
+            // report is of the page that asks for one.
+            let what = job.get(1).copied().unwrap_or(Value::UNDEFINED);
+            let done = match &*vm.to_text(what)? {
+                "report" => perform(vm, &job[1..]),
+                _ => vm.in_realm(kobo_page::windows::MAIN, |vm| perform(vm, &job[1..])),
+            };
+            match done {
                 Ok(v) => vm.resolve_promise(promise, v),
                 Err(t) if t.is_stopped() => return Err(t),
                 Err(t) => vm.reject_promise(promise, t.value()),
@@ -144,7 +180,10 @@ fn hit(vm: &mut Vm, named: Option<NodeId>, at: (f64, f64)) -> Option<NodeId> {
     let own = kobo_page::layout::element(page(vm), named?);
     let p = page(vm);
     let is_all = named.is_some_and(|n| p.dom.document_element(p.dom.node(n).doc) == named);
-    if !is_all && own.is_none_or(|b| b.border.width * b.border.height == 0.0) {
+    // A host stands for what is in its tree, which can be anywhere.
+    let e = named.and_then(|n| p.dom.element(n));
+    let is_host = e.is_some_and(|e| e.shadow.is_some());
+    if !is_all && !is_host && own.is_none_or(|b| b.border.width * b.border.height == 0.0) {
         return named;
     }
     kobo_page::geometry::hit(vm, named, at).or(named)
@@ -172,19 +211,19 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let named = conv::as_node(vm, arg(2));
             let at = place(vm, named, at);
             let under = hit(vm, named, at);
-            ui::pointer_move(vm, id, under, at)?;
+            pan::pointer_move(vm, id, under, at)?;
         }
         "down" | "up" => {
             let (id, button) = (vm.to_int32(arg(1))?, vm.to_int32(arg(2))?);
             if what == "down" {
-                ui::pointer_down(vm, id, button)?;
+                pan::pointer_down(vm, id, button)?;
             } else {
-                ui::pointer_up(vm, id, button)?;
+                pan::pointer_up(vm, id, button)?;
             }
         }
         "cancel" => {
             let id = vm.to_int32(arg(1))?;
-            ui::pointer_cancel(vm, id)?;
+            pan::pointer_cancel(vm, id)?;
         }
         "drop" => {
             let id = vm.to_int32(arg(1))?;
@@ -242,6 +281,20 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
         }
         "cookies" => {
             return Ok(all_cookies(vm));
+        }
+        "permission" => {
+            let which = match &*vm.to_text(arg(1))? {
+                "clipboard-read" => 0,
+                "clipboard-write" => 1,
+                _ => return Err(vm.type_error("Nobody is asked for this permission.")),
+            };
+            let leave = match &*vm.to_text(arg(2))? {
+                "granted" => Leave::Always,
+                "denied" => Leave::Never,
+                _ => Leave::AfterTouch,
+            };
+            let leaves = page(vm).part::<Leaves>().0.clone();
+            leaves.lock().expect("no thread panics")[which] = leave;
         }
         "wheel" => {
             let n = conv::element(vm, arg(1))?;

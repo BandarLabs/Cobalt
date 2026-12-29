@@ -157,6 +157,17 @@ fn line(t: &Text, at: usize) -> (usize, usize) {
     }
     (start, end)
 }
+/// The stretch of what is in a field that is marked at once around a place.
+pub fn around(p: &mut Page, n: NodeId, at: usize, unit: Unit) -> (usize, usize) {
+    let t = seen(p, n).text;
+    let at = at.min(t.len());
+    match unit {
+        Unit::Char => (at, at),
+        Unit::Word => editing::word_at(&t, at),
+        Unit::Line if is_area(p, n) => line(&t, at),
+        Unit::Line => (0, t.len()),
+    }
+}
 fn beside(t: &Text, at: usize, back: bool, unit: Unit) -> usize {
     match (unit, back) {
         (Unit::Char, true) => char_before(t, at),
@@ -318,7 +329,7 @@ pub fn edit(vm: &mut Vm, n: NodeId, e: &Edit, by_script: bool) -> Res<bool> {
         Edit::Text(t) | Edit::Paste(t, _) | Edit::Fallen(t) => fitting(p, n, &s, t),
         Edit::Paragraph | Edit::Line if is_area(p, n) => fitting(p, n, &s, &"\n".into()),
         Edit::Paragraph | Edit::Line => return Ok(false),
-        Edit::Cut => Text::new(),
+        Edit::Cut | Edit::Taken => Text::new(),
         Edit::Delete { back, unit } => {
             if start == end {
                 let mut to = beside(&s.text, start, *back, *unit);
@@ -349,10 +360,13 @@ pub fn commit(vm: &mut Vm, n: NodeId) -> Res<()> {
     let Some((_, before)) = p.part::<Fields>().before.take_if(|b| b.0 == n) else {
         return Ok(());
     };
-    if value_of(p, n) == before {
+    // Somebody was here, even if they left it as it was.
+    let is_same = value_of(p, n) == before;
+    control(p, n).touched = true;
+    p.states += 1;
+    if is_same {
         return Ok(());
     }
-    control(page(vm), n).touched = true;
     fire(vm, Target::Node(n), "change", BUBBLES).map(|_| ())
 }
 

@@ -91,7 +91,11 @@ fn now(vm: &mut Vm, n: NodeId) -> Option<Moment> {
         return None;
     }
     let (a, b) = (way_to(dom, n, a), way_to(dom, n, b));
-    let copy = dom.clone_node(n, None, true);
+    // The copy is kept where nothing comes to life, or the page would hear of
+    // elements of its own that are never seen.
+    let doc = dom.node(n).doc;
+    let aside = dom.template_owner(doc);
+    let copy = dom.clone_node(n, Some(aside), true);
     let what = What::Element(copy, a, b);
     Some(Moment { of: n, what })
 }
@@ -157,6 +161,8 @@ pub fn go(vm: &mut Vm, n: NodeId, redo: bool, by_script: bool) -> Res<bool> {
             What::Field(text, start, end) => field::restore(vm, n, &text, start, end),
             What::Element(copy, a, b) => {
                 let dom = &mut page(vm).dom;
+                let doc = dom.node(n).doc;
+                dom.adopt(copy, doc);
                 while let Some(c) = dom.child_at(n, 0) {
                     dom.remove(c);
                 }

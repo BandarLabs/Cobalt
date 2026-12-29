@@ -467,6 +467,9 @@ pub fn make(vm: &mut Vm, doc: NodeId, origin: Origin, scripting: bool) -> RealmI
             d.has_window = scripting;
         }
         crate::live::install(vm);
+        if let Some(add) = page(vm).each_window {
+            add(vm);
+        }
         let registry = crate::custom::of_window(vm);
         page(vm).dom.set_registry(doc, registry);
     });
