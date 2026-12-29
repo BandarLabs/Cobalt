@@ -4,7 +4,7 @@
   "short_label": "Gutenbird",
   "summary": "Download free books from Project Gutenberg and other libraries, and read them offline.",
   "version": "1.0.47",
-  "minimum_cobalt_version": "0.3.93",
+  "minimum_cobalt_version": "0.3.94",
   "glyph": "book-download",
   "capabilities": [
     "network",
