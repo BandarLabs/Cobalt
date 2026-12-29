@@ -353,7 +353,8 @@ pub struct Skin {
     pub stencil: Option<Stencil>,
 }
 /// Elements of a drawing in the page, by their names, that say which parts of
-/// a box are seen: a `mask` and a `clipPath`.
+/// a box are seen: a `mask` and a `clipPath`. One in another file has the whole
+/// address.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stencil {
     pub mask: Option<Rc<str>>,
@@ -496,7 +497,8 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         });
     }
     if is(P::ClipPath) {
-        if let Some(name) = named_here(&get(vm, k, P::ClipPath)) {
+        let t = get(vm, k, P::ClipPath);
+        if let Some(name) = named_here(&t).or_else(|| named_there(&t)) {
             d.stencil.get_or_insert_with(Stencil::default).clip = Some(name.into());
         }
     }
@@ -576,6 +578,11 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
 fn named_here(t: &str) -> Option<&str> {
     let name = t.strip_prefix("url(\"#")?;
     Some(&name[..name.find('"')?])
+}
+/// The address in `url("file#name")`.
+fn named_there(t: &str) -> Option<&str> {
+    let address = t.strip_prefix("url(\"")?.split('"').next()?;
+    address.contains('#').then_some(address)
 }
 /// The values for all sides from those for one to four.
 fn sides<T: Clone>(all: &[T]) -> Option<[T; 4]> {

@@ -35,19 +35,17 @@ pub(super) fn of(vm: &mut Vm, n: NodeId, t: &str) -> Option<Filters> {
     let mut c = Cur::new(&toks);
     while !c.done() {
         if let Some(Token::Url(u)) = c.peek() {
-            let name = u.split_once('#').map(|x| x.1.to_string());
+            let address = u.to_string();
             c.next();
-            drawn(vm, n, name, &mut out, &mut steps, &mut all);
+            drawn(vm, n, &address, &mut out, &mut steps, &mut all);
             continue;
         }
         let Some(name) = c.function() else { break };
         let Some(mut inner) = c.enter() else { break };
         if name == "url" {
-            let name = match inner.next() {
-                Some(Token::Str(u)) => u.split_once('#').map(|x| x.1.to_string()),
-                _ => None,
-            };
-            drawn(vm, n, name, &mut out, &mut steps, &mut all);
+            if let Some(Token::Str(u)) = inner.next() {
+                drawn(vm, n, u, &mut out, &mut steps, &mut all);
+            }
             continue;
         }
         let amount = match inner.next() {
@@ -156,13 +154,20 @@ fn turned(degrees: f32) -> [f32; 20] {
 fn drawn(
     vm: &mut Vm,
     n: NodeId,
-    name: Option<String>,
+    address: &str,
     out: &mut Filters,
     steps: &mut Vec<TintStep>,
     all: &mut Vec<Tint>,
 ) {
+    let found = match super::others::split(vm, n, address) {
+        Some((file, name)) => super::others::document(vm, &file).map(|doc| (doc, name)),
+        None => {
+            let name = address.split_once('#').map(|x| x.1.to_string());
+            name.map(|name| (page(vm).dom.root(n), name))
+        }
+    };
     let dom = &page(vm).dom;
-    let found = name.and_then(|name| dom.by_id(dom.root(n), &name.as_str().into()));
+    let found = found.and_then(|(tree, name)| dom.by_id(tree, &name.as_str().into()));
     let Some(f) = found.filter(|f| dom.local(*f).is_some_and(|l| &**l == "filter")) else {
         return;
     };
