@@ -411,6 +411,27 @@ fn words_reach_the_store_at_the_end_of_each_word_and_not_on_every_key() {
 }
 
 #[test]
+fn a_completed_sentence_survives_restart_without_a_space_or_timer() {
+    let mut r = Reader::new();
+    r.tap(NEW_BOOK);
+    for sentence in [
+        "At last the sun came up.",
+        "Already?",
+        "Yes!",
+        "Later…",
+        "終。",
+        "真的？",
+        "好！",
+    ] {
+        r.keys(sentence);
+        r.restart();
+        let writing = r.runner.app().writing.as_ref().expect("chapter reopened");
+        assert_eq!(writing.words.paragraphs().last().unwrap(), sentence);
+        r.keys("\n");
+    }
+}
+
+#[test]
 fn a_reader_that_dies_mid_sentence_opens_on_the_same_page_with_every_finished_word() {
     let mut reader = Reader::new();
     reader.keys("The harbour was awake.\nNobody looked u");

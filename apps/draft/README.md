@@ -56,8 +56,8 @@ Chapter 1 straight away. On the Drafts screen, choose **New → New book** or
 - A draft is named by its first words, so there is nothing to name or save.
   **Rename** in a draft's menu on the list gives it a name of your own,
   which stays when the first line changes.
-- Draft saves at word boundaries, on leaving the page and when the cover
-  closes. While typing, a two-second timer also saves unfinished words.
+- Draft saves when you type a space or end a sentence, leave the page,
+  or close the cover. A two-second timer also saves unfinished words.
   If a save stops after the text reaches storage, Draft picks up any new
   pieces and repairs the draft list when you reopen the draft.
   Sudden power loss can still cost keystrokes that have not reached storage.

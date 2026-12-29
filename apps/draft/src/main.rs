@@ -1149,7 +1149,10 @@ impl Draft {
                 changed => edit = changed,
             }
         }
-        let word_ended = typed.chars().last().is_some_and(char::is_whitespace);
+        // A sentence can end without a following space or time for the next checkpoint.
+        let word_ended = typed.chars().last().is_some_and(|c| {
+            c.is_whitespace() || matches!(c, '.' | '!' | '?' | '…' | '。' | '！' | '？')
+        });
         self.edited(context, edit, word_ended);
     }
 
