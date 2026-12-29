@@ -647,7 +647,7 @@ impl Errand {
             return Led::Failed(REFUSED);
         }
         if let (true, true, Some(to)) = (moved, self.request.follow, to) {
-            return self.step(got.status, &to);
+            return self.step(&head, &to);
         }
         *body = got.body.len();
         let answer = Answer {
@@ -673,7 +673,7 @@ impl Errand {
 
     /// Goes where the server has sent it, if Browse and the page's own rules
     /// let it.
-    fn step(mut self, status: u16, to: &str) -> Led {
+    fn step(mut self, answer: &Head, to: &str) -> Led {
         self.steps += 1;
         let next = Url::parse(to, Some(&self.url)).filter(|_| self.steps <= STEPS);
         let Some(mut next) = next else {
@@ -699,7 +699,7 @@ impl Errand {
         if let Some(head) = self.request.is_stopped_at(&next) {
             return Led::Stopped(head);
         }
-        self.request.is_sent_on(status, &self.url, &next);
+        self.request.is_sent_on(answer, &self.url, &next);
         let last = self.url.href();
         self.why = self.why.through(&last, &self.request.method);
         self.url = next;
