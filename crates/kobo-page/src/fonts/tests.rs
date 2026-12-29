@@ -569,3 +569,27 @@ fn whoever_waits_for_fonts_waits_for_those_of_text_put_there_just_before() {
     settle(&mut p);
     assert_eq!(value(&mut p, "log.join()"), "none,loaded");
 }
+#[test]
+fn a_font_that_a_worker_has_loaded_is_there_as_soon_as_it_is_added() {
+    let (mut p, site) = open(
+        "<script>var said = '';
+         const s = `(async () => {
+             const c = new OffscreenCanvas(9, 9).getContext('2d');
+             c.font = '20px Own';
+             const wide = () => c.measureText('\\u07d2\\u07de\\u07cf').width;
+             const before = wide();
+             const f = new FontFace('Own', 'url(https://a.org/f/a.woff2)');
+             await f.load();
+             const loaded = wide() === before;
+             fonts.add(f);
+             postMessage([loaded, wide() !== before].join());
+         })()`;
+         const w = new Worker(URL.createObjectURL(new Blob([s])));
+         w.onmessage = e => said = e.data;
+         w.onerror = e => said = e.message;</script>",
+    );
+    assert_eq!(site.answer(), "a.woff2");
+    settle(&mut p);
+    assert_eq!(value(&mut p, "said"), "true,true");
+    assert_eq!(site.answer(), "", "it is not fetched again");
+}
