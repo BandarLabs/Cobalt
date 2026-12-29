@@ -1016,13 +1016,15 @@ impl Flow {
             true => self.shaped(id, axis, None, e),
             false => None,
         };
-        let find = |flow: &mut Flow, l: Len| match l {
+        let find = |flow: &mut Flow, l: Len, is_most: bool| match l {
             l if shape.is_some() && block::is_by_contents(l) => shape,
-            // A picture is no narrower for a share of what is not known.
-            Len::MinContent if !matches!(flow.node(id).kind, Kind::Replaced(_)) => {
-                Some(flow.wide(id, axis)[0])
+            // A picture that is a share of what is not known may be as small as
+            // nothing, but that does not hold it to nothing.
+            Len::MinContent if is_most && matches!(flow.node(id).kind, Kind::Replaced(_)) => {
+                Some(flow.wide(id, axis)[1])
             }
-            Len::MinContent | Len::MaxContent => Some(flow.wide(id, axis)[1]),
+            Len::MinContent => Some(flow.wide(id, axis)[0]),
+            Len::MaxContent => Some(flow.wide(id, axis)[1]),
             Len::FitContent => {
                 let [least, most] = flow.wide(id, axis);
                 let room = whole.map(|w| w - e.margin_along(axis));
@@ -1031,7 +1033,7 @@ impl Flow {
             l => flow.named(id, l, axis, whole, e),
         };
         let one = |flow: &mut Flow, l: Len, which: Which, none: f32| {
-            let x = find(flow, l).unwrap_or(none);
+            let x = find(flow, l, matches!(which, Which::Most)).unwrap_or(none);
             flow.resized(id, which, axis, x, whole, e)
         };
         let least = one(self, look.min[axis], Which::Least, 0.0);
