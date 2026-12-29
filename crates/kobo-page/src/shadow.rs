@@ -2,6 +2,8 @@
 
 pub mod sheets;
 pub mod targets;
+#[cfg(test)]
+mod tests;
 
 use crate::conv::{self, this_element, this_node};
 use crate::document::SHADOW_ROOT;

@@ -320,6 +320,8 @@ const LONG: &[Long] = longs! {
     "print-color-adjust" "i" "economy" "economy | exact";
     "quotes" "i" "auto" "auto | none | match-parent | [ <string> <string> ]+";
     "r" "" "0px" "<lp+>";
+    "reading-flow" "" "normal" "normal | source-order | flex-visual | flex-flow | grid-rows | grid-columns | grid-order | grid-lanes-order | grid-lanes-track";
+    "reading-order" "" "0" "<integer>";
     "resize" "" "none" "none | both | horizontal | vertical | block | inline";
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";

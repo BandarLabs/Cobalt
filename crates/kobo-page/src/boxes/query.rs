@@ -729,6 +729,19 @@ impl Boxes {
             false => Some(out.join(" ")),
         }
     }
+    /// Where an item begins and ends in the grid or flexible box around it, along
+    /// its lines and across them, and the tracks that it begins in.
+    pub fn item_in(
+        &self,
+        p: &Page,
+        n: NodeId,
+        holder: NodeId,
+    ) -> Option<([[f32; 2]; 2], [usize; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let (_, around) = self.find(p, holder)?;
+        let span = d.flow.span_in(id, around)?;
+        Some((span, d.flow.track_at(around, [span[0][0], span[1][0]])))
+    }
     /// What an element cuts off, and the element whose box it is laid out in.
     pub fn around(&self, p: &Page, n: NodeId) -> Option<(Option<Clip>, Option<NodeId>)> {
         let (d, id) = self.find(p, n)?;

@@ -1,7 +1,9 @@
 //! Which element the keyboard talks to, and how that moves.
 
+pub mod reading;
 pub mod windows;
 
+use self::reading::Flows;
 use crate::conv::{self, this_element, this_node};
 use crate::event::{dispatch, trusted, How, Target, FOCUS_EVENT};
 use crate::idl::{op, ro, rw, Attr, Method};
@@ -740,7 +742,7 @@ fn is_group_stop(p: &mut Page, n: NodeId) -> bool {
 /// slot are each gone through as a whole at the place of their owner. What
 /// Tab never reaches is left out, except `from` and the trees it is in, so
 /// that there is a way on from it.
-pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
+pub fn tab_order(p: &mut Page, from: Option<NodeId>, flows: &Flows) -> Vec<NodeId> {
     let around: HashSet<NodeId> = from
         .into_iter()
         .flat_map(|n| flat_ancestors(p, n))
@@ -775,7 +777,11 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
         };
         // (tabindex, element, whether it owns a scope)
         let mut found: Vec<(i32, NodeId, bool)> = Vec::new();
-        let mut open: Vec<NodeId> = roots_of(p, owner);
+        let flow = flows.get(&owner);
+        let mut open: Vec<NodeId> = match flow {
+            Some(list) => list.clone(),
+            None => roots_of(p, owner),
+        };
         open.reverse();
         while let Some(n) = open.pop() {
             let Some(e) = p.dom.element(n) else { continue };
@@ -792,6 +798,12 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
                 continue;
             }
             let i = own.unwrap_or_else(|| not_by_key(p, n));
+            // Each item of a box with an order of its own is gone through as a
+            // whole, and so is such a box.
+            if flow.is_some() || flows.contains_key(&n) {
+                found.push((i, n, true));
+                continue;
+            }
             if (i >= 0 || from == Some(n)) && is_focusable(p, n) {
                 found.push((i, n, false));
             }
@@ -809,7 +821,9 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>) -> Vec<NodeId> {
             }
             turns.insert(n, turn);
         }
-        found.sort_by_key(|f| turns[&f.1]);
+        if flow.is_none() {
+            found.sort_by_key(|f| turns[&f.1]);
+        }
         for (i, n, scope) in found.into_iter().rev() {
             if let Some(&over) = opened.get(&n) {
                 work.push(Work::Scope(over));
@@ -866,7 +880,10 @@ pub fn tab(vm: &mut Vm, back: bool) -> Res<bool> {
     let mut from = p.part::<Focus>().at.or(p.part::<Focus>().from);
     let mut r = p.realm;
     loop {
-        let next = vm.in_realm(r, |vm| tab_stop(page(vm), from, back));
+        let next = vm.in_realm(r, |vm| {
+            let flows = reading::flows(vm);
+            tab_stop(page(vm), from, back, &flows)
+        });
         let p = page(vm);
         if let Some(n) = next {
             if is_frame(p, n) {
@@ -913,9 +930,9 @@ pub fn go_on_from(p: &mut Page, n: NodeId) {
     p.part::<Focus>().from = Some(n);
 }
 /// Where Tab leads from an element, or from the start or end of the page.
-fn tab_stop(p: &mut Page, from: Option<NodeId>, back: bool) -> Option<NodeId> {
+fn tab_stop(p: &mut Page, from: Option<NodeId>, back: bool, flows: &Flows) -> Option<NodeId> {
     let from = from.filter(|&n| p.dom.node(n).connected);
-    let order = tab_order(p, from);
+    let order = tab_order(p, from, flows);
     let here = from.and_then(|f| order.iter().position(|&n| n == f));
     match (here, from) {
         (Some(i), _) if back => i.checked_sub(1).map(|i| order[i]),

@@ -146,6 +146,9 @@ pub struct Boxes {
     named: QuickSet<(NodeId, u8)>,
     /// Those that keep the names of others to what is in them.
     scoped: QuickSet<NodeId>,
+    /// Those that say in what order the things in them are gone through. Some
+    /// may have said so only once.
+    pub(crate) reading: QuickSet<NodeId>,
     placed: QuickMap<(NodeId, u8), anchors::Placed>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
@@ -204,6 +207,7 @@ impl Part for Boxes {
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(n.0));
         self.scoped.retain(|n| !gone(*n));
+        self.reading.retain(|n| !gone(*n));
         self.placed.retain(|n, _| !gone(n.0));
         self.scrolls.retain(|n, _| !gone(*n));
         self.unscrolled.retain(|n, _| !gone(*n));
@@ -1430,6 +1434,9 @@ impl Work<'_> {
         }
         if !matches!(&*dress.anchor_scope, "" | "none") {
             self.b.scoped.insert(n);
+        }
+        if dress.reads {
+            self.b.reading.insert(n);
         }
         if !open {
             if was_open {

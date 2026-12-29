@@ -1163,6 +1163,7 @@ fn moves(p: &Name) -> bool {
         "stroke-dasharray",
         "z-index",
         "order",
+        "reading-order",
         "perspective",
         "text-indent",
         "vertical-align",

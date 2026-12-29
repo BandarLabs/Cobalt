@@ -144,6 +144,7 @@ const MOVING: &[&str] = &[
     "position-try-fallbacks",
     "position-try-order",
     "quotes",
+    "reading-flow",
     "right",
     "rotate",
     "row-gap",

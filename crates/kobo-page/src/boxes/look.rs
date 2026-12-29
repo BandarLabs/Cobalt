@@ -266,6 +266,8 @@ pub struct Dress {
     pub anchor_name: Rc<str>,
     /// Names that nothing outside of it can go by.
     pub anchor_scope: Rc<str>,
+    /// It says in what order the things in it are gone through.
+    pub reads: bool,
     /// A control without the looks it has by itself.
     pub bare: bool,
     /// A control as large as what is in it, by `field-sizing`.
@@ -635,6 +637,7 @@ fn make(
         anchored: false,
         anchor_name: "".into(),
         anchor_scope: "".into(),
+        reads: false,
         bare: false,
         fits: false,
         env: base.env,
@@ -1125,6 +1128,7 @@ fn make(
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
             "anchor-scope" => d.anchor_scope = c.text(name),
+            "reading-flow" => d.reads = &*c.text(name) != "normal",
             "field-sizing" => d.fits = &*c.text(name) == "content",
             "appearance" => d.bare = &*c.text(name) == "none",
             "position-area" | "position-anchor" | "position-try-fallbacks" => {
