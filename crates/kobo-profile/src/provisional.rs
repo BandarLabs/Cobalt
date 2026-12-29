@@ -36,6 +36,23 @@ fn aura_v2(prefix: &str, product_id: Option<u16>) -> Option<(&'static str, u16)>
     }
 }
 
+/// The first and second Aura boards share a model number. Require both
+/// the revision digit and the matching product before installation or takeover.
+///
+/// # Errors
+/// Returns a refusal if either identifier points to an Aura v2 but the
+/// other is absent or disagrees, or the serial identifies an older board.
+pub fn check_aura_revision(serial: &str, product_id: Option<u16>) -> Result<(), &'static str> {
+    let prefix = serial.get(..4).unwrap_or_default();
+    if !matches!(prefix, "N236" | "N867") && !matches!(product_id, Some(378 | 379)) {
+        return Ok(());
+    }
+    if serial.as_bytes().get(6) == Some(&b'2') && aura_v2(prefix, product_id).is_some() {
+        return Ok(());
+    }
+    Err("Could not verify the Aura revision. Only v2 can run Cobalt. The seventh serial character must be 2 and the product ID must match the model.")
+}
+
 /// Names the reader in setup and selects the recovery notice on the device.
 /// An incomplete version file cannot qualify an Aura for a v2 profile.
 #[must_use]
@@ -519,6 +536,25 @@ mod tests {
         let mut snapshot = unmeasured_snapshot();
         snapshot.compatible = vec!["kobo,something-new".to_owned()];
         assert!(profile_from_probe(&snapshot, TouchTransform::Direct).is_err());
+    }
+
+    #[test]
+    fn aura_trials_require_agreement_between_model_serial_and_product() {
+        for (prefix, product, other) in [("N236", 379, 378), ("N867", 378, 379)] {
+            let serial = format!("{prefix}002123456");
+            assert!(super::check_aura_revision(&serial, Some(product)).is_ok());
+            for id in [None, Some(other), Some(999)] {
+                assert!(super::check_aura_revision(&serial, id).is_err());
+            }
+            for suffix in ["", "000123456", "009123456"] {
+                assert!(
+                    super::check_aura_revision(&format!("{prefix}{suffix}"), Some(product))
+                        .is_err()
+                );
+            }
+        }
+        assert!(super::check_aura_revision("N999002", Some(378)).is_err());
+        assert!(super::check_aura_revision("N782000", Some(377)).is_ok());
     }
 
     #[test]

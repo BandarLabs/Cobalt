@@ -358,19 +358,44 @@ for (const [prefix, product, model] of [
   });
 }
 
-for (const prefix of ["N236", "N867"]) {
-  test(`an incomplete ${prefix} identity warns without claiming a v2`, async () => {
-    const drive = reader({}, `${prefix}412345678`, "4.38.23852");
-    const ui = page(drive, { devices: () => new Response("offline", { status: 503 }) });
-    await ui.click("#pick");
-    const note = ui.node("#pick-note").innerHTML;
-    assert.match(note, /Could not verify the Aura revision/);
-    assert.match(note, /Only v2 can run Cobalt/);
-    assert.doesNotMatch(note, /Experimental support|provisional/);
-    assert.match(note, /10 seconds/);
-    assert.match(note, /untested-ok/);
+for (const [prefix, product, other] of [["N236", 379, 378], ["N867", 378, 379]]) {
+  test(`the ${prefix} trial requires matching serial and product evidence`, async () => {
+    for (const drive of [
+      reader({}, `${prefix}412345678`, "4.38.23852"),
+      trialReader(prefix, other),
+      trialReader(prefix, 999),
+      trialReader(prefix + "410", product),
+      trialReader(prefix + "419", product),
+      reader({ ".kobo": { version: `${prefix},4.1.15,4.38.23852,${product}` } })
+    ]) {
+      const ui = page(drive);
+      await ui.click("#pick");
+      const note = ui.node("#pick-note").innerHTML;
+      assert.match(note, /Could not verify the Aura revision/);
+      assert.doesNotMatch(note, /untested-ok|Experimental support/);
+      assert.equal(ui.evaluate("drive"), null);
+      assert.equal(ui.node("#fetch").disabled, true);
+      assert.equal(ui.node("#write").disabled, true);
+    }
   });
 }
+
+test("a different Aura revision after confirmation cannot receive the archive", async () => {
+  const drive = trialReader("N236", 379);
+  const ui = page(drive);
+  await ui.click("#pick");
+  ui.consent.checked = true;
+  ui.consent.handlers.change();
+  await ui.click("#fetch");
+  assert.equal(ui.node("#write").disabled, false);
+  const system = await drive.getDirectoryHandle(".kobo");
+  const version = await system.getFileHandle("version");
+  version.bytes = new TextEncoder().encode("N236410123456,4.1.15,4.38.23852,379");
+  await ui.click("#write");
+  assert.equal(ui.evaluate("drive"), null);
+  assert.equal(system.has("KoboRoot.tgz"), false);
+  assert.equal(drive.has(".adds"), false);
+});
 
 test("a zero-filled product ID does not identify an Aura revision", async () => {
   const ui = page(trialReader("N867", "000"));

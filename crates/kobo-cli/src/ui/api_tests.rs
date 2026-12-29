@@ -157,7 +157,7 @@ fn usb_state_and_install_plan_warn_about_trial_readers_but_removal_stays_availab
         ("N236", 379, "Kobo Aura Edition 2 v2"),
         ("N867", 378, "Kobo Aura H2O Edition 2 v2"),
     ] {
-        let line = format!("{prefix}000000000,4.1.15,4.38.23852,4.1.15,4.1.15,00000000-0000-0000-0000-000000000{code}");
+        let line = format!("{prefix}002000000,4.1.15,4.38.23852,4.1.15,4.1.15,00000000-0000-0000-0000-000000000{code}");
         let volume = desk.plug(prefix, &line, None);
         let state = page.get("/api/state").json();
         let reader = state["readers"]
@@ -186,12 +186,15 @@ fn the_mac_installer_does_not_promise_support_for_an_unknown_aura_revision() {
     let reader = &state["readers"][0];
     assert_eq!(reader["model"], "Kobo Aura Edition 2 (revision unknown)");
     let asked = query_value(&volume.to_string_lossy());
-    let plan = page.get(&format!("/api/plan?volume={asked}")).json();
-    assert_eq!(plan["untested"], reader["untested"]);
-    let warning = plan["untested"].as_str().unwrap();
-    assert!(warning.contains("Only v2 can run Cobalt"));
-    assert!(warning.contains("10 seconds"));
-    assert!(!warning.contains("Experimental support"));
+    assert_eq!(reader["supported"], false);
+    assert!(reader["refusal"]
+        .as_str()
+        .unwrap()
+        .contains("Aura revision"));
+    let plan = page.get(&format!("/api/plan?volume={asked}"));
+    assert_eq!(plan.status, 409);
+    let undo = page.get(&format!("/api/plan?volume={asked}&undo=1")).json();
+    assert_eq!(undo["undo"], true);
 }
 
 #[test]

@@ -28,7 +28,7 @@ pub use observation::{
     MAX_REFRESH_OBSERVATIONS,
 };
 
-use crate::probe::{probe_device, ProbeError};
+use crate::probe::{probe_device, probe_for_session, ProbeError};
 use crate::refresh::{Backend, Rect, RefreshPlan};
 use crate::surface::{self, RegionSnapshot, SurfaceError, SurfaceGeometry};
 use kobo_abi::{hwtcon, mxcfb};
@@ -426,7 +426,7 @@ impl DisplaySession {
         if unlock != Some(OWNER_UNLOCK_PHRASE) {
             return Err(DisplayError::UnlockMissing);
         }
-        let snapshot = probe_device().map_err(DisplayError::Probe)?;
+        let snapshot = probe_for_session().map_err(DisplayError::Probe)?;
         let (profile, standing) = resolve_profile(&snapshot, touch_transform)?;
         let policy = match standing {
             Standing::Measured => WritePolicy::ReadyOnly,

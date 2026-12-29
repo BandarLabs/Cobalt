@@ -39,6 +39,20 @@ impl Error for ProbeError {
 /// touch device remains part of the snapshot so the doctor can report unknown
 /// hardware read-only.
 pub fn probe_device() -> Result<DeviceSnapshot, ProbeError> {
+    probe(false)
+}
+
+/// Keep a read-only doctor report available even when installation and
+/// display takeover must refuse conflicting revision information.
+///
+/// # Errors
+/// As for [`probe_device`], plus an unverifiable Aura revision.
+#[cfg(feature = "device-write")]
+pub fn probe_for_session() -> Result<DeviceSnapshot, ProbeError> {
+    probe(true)
+}
+
+fn probe(for_session: bool) -> Result<DeviceSnapshot, ProbeError> {
     let compatible = device_tree_compatible();
     let model = read_nul_string(&[
         "/sys/firmware/devicetree/base/model",
@@ -56,7 +70,7 @@ pub fn probe_device() -> Result<DeviceSnapshot, ProbeError> {
         model,
         framebuffer: Some(framebuffer),
         touch,
-        identity: probe_identity(),
+        identity: probe_identity(for_session)?,
     })
 }
 
@@ -73,10 +87,28 @@ fn device_tree_compatible() -> Vec<String> {
 /// Reads the non-identifying parts of the Kobo version file and the kernel
 /// release. Missing files yield empty fields rather than an error, so the
 /// read-only doctor still works on an unknown device.
-fn probe_identity() -> kobo_profile::IdentitySnapshot {
+fn probe_identity(for_session: bool) -> Result<kobo_profile::IdentitySnapshot, ProbeError> {
     let version = fs::read_to_string("/mnt/onboard/.kobo/version").ok();
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
-    kobo_profile::IdentitySnapshot::parse(version.as_deref(), kernel.as_deref())
+    let identity = kobo_profile::IdentitySnapshot::parse(version.as_deref(), kernel.as_deref());
+    if for_session {
+        let serial = version
+            .as_deref()
+            .unwrap_or_default()
+            .split(',')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        kobo_profile::provisional::check_aura_revision(serial, identity.device_code).map_err(
+            |reason| {
+                ProbeError::new(
+                    "check reader revision",
+                    io::Error::new(io::ErrorKind::InvalidData, reason),
+                )
+            },
+        )?;
+    }
+    Ok(identity)
 }
 
 fn probe_framebuffer(path: &Path) -> Result<FramebufferSnapshot, ProbeError> {

@@ -227,7 +227,11 @@ async function readReaderIdentity(handle) {
     const tail = uuid.slice(uuid.lastIndexOf("-") + 1);
     // The device treats a missing or zero-filled product ID as unknown.
     const productId = /^\d+$/.test(tail) && Number(tail) > 0 ? Number(tail) : null;
-    return { model: serial.slice(0, 4), firmware: (fields[2] || "").trim(), productId };
+    const model = serial.slice(0, 4);
+    const expected = model === "N236" ? 379 : model === "N867" ? 378 : null;
+    const aura = expected !== null || productId === 378 || productId === 379;
+    const invalidAura = aura && (serial[6] !== "2" || expected !== productId);
+    return { model, firmware: (fields[2] || "").trim(), productId, invalidAura };
   } catch {
     return null;
   }
@@ -306,10 +310,6 @@ async function readTestedDevices() {
 function trialWarning({ model, productId }) {
   const recovery = "If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. " +
     "Release it, then turn your Kobo back on to return to the Kobo menu.";
-  if (productId === null && (model === "N236" || model === "N867")) {
-    return '<span class="note"><strong>Could not verify the Aura revision.</strong> ' +
-      'Only v2 can run Cobalt. Check your reader’s revision before installing. ' + recovery + '</span>';
-  }
   let name;
   let start = "Tap both dots to calibrate touch.";
   if (model === "N782") {
@@ -395,6 +395,13 @@ async function chooseDrive() {
   if (unsupported) {
     const model = reading.productId === 374 || reading.productId === 375 ? "first-revision Aura" : "Kobo";
     pickNote.innerHTML = `<span class="bad">This ${model} uses ${unsupported} that Cobalt cannot drive. Nothing was written.</span>`;
+    disarm();
+    return;
+  }
+
+  if (reading.invalidAura) {
+    pickNote.innerHTML = '<span class="bad">Could not verify the Aura revision. Only v2 can run Cobalt. ' +
+      'The seventh serial character must be 2 and the product ID must match the model. Nothing was written.</span>';
     disarm();
     return;
   }
@@ -733,6 +740,7 @@ async function writeToReader() {
   // one. The channel recorded is the one the archive was downloaded for, so
   // the two cannot disagree either.
   const reader = drive;
+  const selected = identity;
   const bytes = archive;
   const described = manifest;
   const channel = archiveChannel;
@@ -745,6 +753,12 @@ async function writeToReader() {
   let created = false;
   let verified = false;
   try {
+    const current = await readReaderIdentity(reader);
+    if (!current || current.invalidAura || current.model !== selected.model ||
+        current.productId !== selected.productId || current.firmware !== selected.firmware) {
+      disarm();
+      throw new Error("The reader identity changed. Choose the reader again. Nothing was written.");
+    }
     writeNote.textContent = "Writing the release…";
     const system = await reader.getDirectoryHandle(SLOT_FOLDER, { create: true });
 

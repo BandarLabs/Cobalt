@@ -105,11 +105,16 @@ impl Mounted {
     /// The retail name for readers on a supervised trial. A model prefix
     /// alone cannot distinguish either Aura revision or the two Formas.
     pub(crate) fn trial_model(&self) -> Option<&'static str> {
-        kobo_profile::provisional::trial_model(self.model_code(), self.product_id)
+        let product = if self.unknown_aura_revision() {
+            None
+        } else {
+            self.product_id
+        };
+        kobo_profile::provisional::trial_model(self.model_code(), product)
     }
 
     fn unknown_aura_revision(&self) -> bool {
-        matches!(self.model_code(), "N236" | "N867") && self.product_id.is_none()
+        kobo_profile::provisional::check_aura_revision(&self.serial, self.product_id).is_err()
     }
 
     /// A one-line description of what was found.
@@ -202,16 +207,12 @@ impl Identified {
             .trial_model()
             .filter(|_| self.standing != kobo_profile::Standing::Measured)
         {
-            let warning = if reader.unknown_aura_revision() {
-                "Could not verify the Aura revision. Only v2 can run Cobalt. Check your reader’s revision before installing.".to_owned()
+            let start = if reader.product_id == Some(377) {
+                "Start in portrait with the page buttons on the right. Tap both dots if asked."
             } else {
-                let start = if reader.product_id == Some(377) {
-                    "Start in portrait with the page buttons on the right. Tap both dots if asked."
-                } else {
-                    "Tap both dots to calibrate touch."
-                };
-                format!("Experimental support for {model}. The screen or touch controls may stop responding. {start}")
+                "Tap both dots to calibrate touch."
             };
+            let warning = format!("Experimental support for {model}. The screen or touch controls may stop responding. {start}");
             return Some(format!(
                 "{warning} If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. \
                  Release it, then turn your Kobo back on to return to the Kobo menu."
@@ -273,6 +274,7 @@ pub fn install_profile(reader: &Mounted) -> Result<Identified, String> {
     {
         return Err(family.reason().to_owned());
     }
+    kobo_profile::provisional::check_aura_revision(&reader.serial, reader.product_id)?;
     if !kobo_profile::launchable_generation(&reader.firmware) {
         return Err(format!(
             "firmware {} cannot start Cobalt. The Kobo menu requires NickelMenu, which is unavailable on {}.x firmware. Nothing was installed.",
@@ -2309,7 +2311,7 @@ mod tests {
     fn setup_distinguishes_formas_and_warns_only_eligible_aura_revisions() {
         let mounted = |prefix: &str, product_id| Mounted {
             volume: PathBuf::from("/Volumes/KOBOeReader"),
-            serial: format!("{prefix}000000000"),
+            serial: format!("{prefix}002000000"),
             firmware: "4.38.23852".into(),
             product_id: Some(product_id),
         };
@@ -2342,20 +2344,32 @@ mod tests {
             })
             .is_err());
         }
-        for prefix in ["N782", "N236", "N867"] {
-            let reader = Mounted {
-                product_id: None,
-                ..mounted(prefix, 0)
-            };
-            let found = install_profile(&reader).unwrap();
-            assert!(found.profile.is_none());
-            let warning = found.untested(&reader).unwrap();
-            assert!(warning.contains("10 seconds"));
-            if prefix != "N782" {
-                assert!(found.describe(&reader).ends_with("(revision unknown)"));
-                assert!(!found.found(&reader).contains("provisional"));
-                assert!(!warning.contains("Experimental support"));
-                assert!(warning.contains("Only v2 can run Cobalt"));
+        let forma = Mounted {
+            product_id: None,
+            ..mounted("N782", 0)
+        };
+        let found = install_profile(&forma).unwrap();
+        assert!(found.profile.is_none());
+        assert!(found.untested(&forma).unwrap().contains("10 seconds"));
+        for (prefix, code) in [("N236", 379), ("N867", 378)] {
+            for reader in [
+                Mounted {
+                    product_id: None,
+                    ..mounted(prefix, code)
+                },
+                Mounted {
+                    serial: format!("{prefix}000123456"),
+                    ..mounted(prefix, code)
+                },
+            ] {
+                assert!(install_profile(&reader)
+                    .unwrap_err()
+                    .contains("Aura revision"));
+                assert!(super::undo_profile(&reader).profile.is_none());
+                assert!(reader
+                    .trial_model()
+                    .unwrap()
+                    .ends_with("(revision unknown)"));
             }
         }
         for reader in [mounted("N236", 375), mounted("N867", 374)] {

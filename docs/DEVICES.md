@@ -71,9 +71,10 @@ cycles. Stop on another timeout or unexpected restart.
 
 ### Aura Edition 2 and Aura H2O Edition 2 trials
 
-Check the product ID at the end of `.kobo/version`. The model number alone
-cannot distinguish the two revisions. Only the second revisions qualify.
-If setup cannot read the product ID, verify that you have a v2 before installing.
+Both models remain experimental. Setup requires the seventh character of
+the serial number to be `2` and the product ID at the end of `.kobo/version`
+to match the v2 board below. A `0` means v1. Missing or conflicting details
+block installation. USB removal remains available.
 
 | Reader | Model | v2 product ID | Density | Unsupported v1 ID |
 |---|---|---|---|---|
