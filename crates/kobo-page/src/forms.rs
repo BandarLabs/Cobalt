@@ -2314,7 +2314,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
             }
         }
         Type::Button => {
-            let said = p.dom.has_attr(n, &local_name!("type"));
+            let said = p.dom.attr(n, &local_name!("type"));
+            let said = said.is_some_and(|t| t.eq_ignore_case("button"));
             if !input && !said && owner(p, n).is_some() {
                 // It might have been meant to send the form, so it does nothing.
                 return Ok(());
@@ -2324,7 +2325,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
         _ if ty.is_temporal() => return open_picker(vm, n),
         _ => return Ok(()),
     }
-    crate::popover::press(vm, n)
+    let on = crate::event::data(vm, e).target_node();
+    crate::popover::press(vm, n, on)
 }
 /// A tap on a control that is filled in by choosing brings up what there is to
 /// choose from, once for each time that the reader touched the page.

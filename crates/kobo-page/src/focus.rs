@@ -334,6 +334,8 @@ pub fn is_focusable(p: &Page, n: NodeId) -> bool {
         && !p.dom.is_html(n, &local_name!("slot"))
         // This is what a control looks like, and pressing it presses that.
         && !p.dom.is_first_button(n)
+        // Nobody sees an option of its own unless the page draws it.
+        && (!p.dom.is_html(n, &local_name!("option")) || crate::picker::is_reached(p, n))
         && (tab_index(p, n).is_some()
             || takes_focus(p, n)
             || editing_host(p, n) == Some(n)

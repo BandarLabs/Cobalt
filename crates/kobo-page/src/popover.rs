@@ -194,6 +194,12 @@ fn no(vm: &mut Vm, throws: bool, name: &'static str, why: &str) -> Res<bool> {
     Ok(false)
 }
 
+/// How the source of an event looks from where that is sent to. It stays so,
+/// even when a listener takes the source out of its shadow tree.
+fn seen_from(vm: &mut Vm, source: Option<NodeId>, n: NodeId) -> Option<NodeId> {
+    let dom = &page(vm).dom;
+    source.and_then(|s| crate::event::retarget(dom, Target::Node(s), Some(n)).node())
+}
 /// Says that something is about to open or close. False when a listener
 /// objects.
 pub fn before_toggle(vm: &mut Vm, n: NodeId, open: bool, source: Option<NodeId>) -> Res<bool> {
@@ -201,6 +207,7 @@ pub fn before_toggle(vm: &mut Vm, n: NodeId, open: bool, source: Option<NodeId>)
         cancelable: open,
         ..QUIET
     };
+    let source = seen_from(vm, source, n);
     let e = toggle_event(vm, "beforetoggle", how, !open, open, source);
     dispatch(vm, Target::Node(n), e)
 }
@@ -249,6 +256,7 @@ pub fn tell_toggled(vm: &mut Vm, n: NodeId, dialog: bool, open: bool, source: Op
     let (turn, was) = t.get(&(n, dialog)).copied().unwrap_or((0, !open));
     t.insert((n, dialog), (turn + 1, was));
     let target = wrap(vm, n);
+    let source = seen_from(vm, source, n);
     let source = wrap_or_null(vm, source);
     let job = vm.new_array(vec![
         target,
@@ -693,8 +701,9 @@ fn forms_input_button(dom: &Dom, n: NodeId) -> bool {
         Type::Submit | Type::Image | Type::Reset | Type::Button
     )
 }
-/// What a button does to the element it names, when it names one.
-pub fn press(vm: &mut Vm, button: NodeId) -> Res<()> {
+/// What a button does to the element it names, when it names one. `on` is what
+/// was clicked, the button or something in it.
+pub fn press(vm: &mut Vm, button: NodeId, on: Option<NodeId>) -> Res<()> {
     if let Some(target) = element(vm, button, &local_name!("commandfor")) {
         if page(vm).dom.is_html(button, &local_name!("button")) {
             return run_command(vm, button, target);
@@ -704,6 +713,11 @@ pub fn press(vm: &mut Vm, button: NodeId) -> Res<()> {
         return Ok(());
     };
     let p = page(vm);
+    // What stands in the button but opens over the page is not the button.
+    let around = |n: NodeId, a: NodeId| crate::focus::flat_ancestors(p, n).any(|x| x == a);
+    if t != button && around(t, button) && on.is_some_and(|n| around(n, t)) {
+        return Ok(());
+    }
     let action = POPOVER_ACTION.say(p.dom.attr(button, &local_name!("popovertargetaction")));
     let open = is_open(p, t);
     match action {
@@ -737,7 +751,8 @@ fn run_command(vm: &mut Vm, button: NodeId, target: NodeId) -> Res<()> {
     {
         return Ok(());
     }
-    let source = wrap(vm, button);
+    let source = seen_from(vm, Some(button), target);
+    let source = wrap_or_null(vm, source);
     let how = How {
         cancelable: true,
         composed: true,
