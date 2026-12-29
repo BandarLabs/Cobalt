@@ -755,6 +755,11 @@ impl Boxes {
     pub fn is_veiled(&self, d: &super::Doc, id: kobo_flow::Id) -> bool {
         !self.veiled.is_empty() && d.of(id).is_some_and(|one| self.veiled.contains(&one))
     }
+    /// The same for an element, by itself or with one that it is in.
+    pub fn is_in_veiled(&self, p: &Page, n: NodeId) -> bool {
+        let mut all = std::iter::once(n).chain(crate::focus::flat_ancestors(p, n));
+        !self.veiled.is_empty() && all.any(|a| self.veiled.contains(&(a, 0)))
+    }
     /// Whether anything of a box can be seen by one that is placed by it. What
     /// is cut off only together with that one, further out, is still seen.
     fn is_in_sight(&self, p: &Page, a: One, one: One) -> bool {

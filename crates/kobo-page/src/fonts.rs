@@ -734,6 +734,11 @@ fn is_watched(vm: &mut Vm) -> bool {
 pub fn look(vm: &mut Vm) {
     if is_watched(vm) {
         task::queue(vm, quiet, Value::NULL);
+    } else if !is_worker(vm) && !known(vm).of_sheets.is_empty() {
+        // Boxes ask for the fonts of their text, and drawings have none for
+        // theirs. Whoever measures one once the page has loaded expects it to
+        // be in its own font.
+        crate::svg::ask_fonts(vm);
     }
 }
 fn tell_all(vm: &mut Vm, kind: &str, faces: Vec<Value>) -> Res<()> {

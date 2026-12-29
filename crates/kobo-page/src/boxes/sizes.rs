@@ -135,7 +135,11 @@ fn with_level_lines(
         }
         "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         "audio" => fixed(300.0, 54.0),
-        "iframe" => fixed(300.0, 150.0),
+        "iframe" => {
+            let axis = d.fits_frame.map(|fit| fit.axis(d.look.mode.vertical));
+            let [w, h] = crate::frame::sizing::natural(p, n, axis);
+            fixed(w as f32, h as f32)
+        }
         "embed" | "object" => {
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
             let shown = crate::frame::shown_in(p, n);

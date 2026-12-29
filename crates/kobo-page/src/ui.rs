@@ -1373,9 +1373,7 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
     }
     for doc in &views {
         if let Some(r) = crate::frame::showing(page(vm), *doc) {
-            vm.in_realm(r, |vm| {
-                fire(vm, Target::Obj(vm.global), "resize", crate::event::QUIET).map(|_| ())
-            })?;
+            vm.in_realm(r, crate::geometry::tell_resized)?;
         }
     }
     if !views.is_empty() {

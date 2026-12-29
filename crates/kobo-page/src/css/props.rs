@@ -166,6 +166,7 @@ const LONG: &[Long] = longs! {
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "empty-cells" "i" "show" "show | hide";
     "field-sizing" "" "fixed" "fixed | content";
+    "frame-sizing" "" "auto" "auto | content-width | content-height | content-block-size | content-inline-size";
     "fill" "ic" "rgb(0, 0, 0)" "<paint>";
     "fill-opacity" "i" "1" "<opacity>";
     "fill-rule" "i" "nonzero" "nonzero | evenodd";

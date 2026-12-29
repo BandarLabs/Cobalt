@@ -230,18 +230,20 @@ pub fn install(vm: &mut Vm) {
                 let url = i.map(|i| real(i.shown().map_or(&*i.url, |s| s.0)).to_string());
                 Ok(vm.new_str(&url.unwrap_or_default()))
             }),
-            ro("x", |vm, c| {
-                this_is(vm, c, &IMAGE)?;
-                Ok(Value::ZERO)
-            }),
-            ro("y", |vm, c| {
-                this_is(vm, c, &IMAGE)?;
-                Ok(Value::ZERO)
-            }),
+            ro("x", place).with(0),
+            ro("y", place).with(1),
         ],
         &[op("decode", 0, decode)],
     );
     crate::global::factory(vm, "Image", 0, make, &IMAGE);
+}
+/// Where a picture stands on its page, as if nothing were turned or scrolled.
+fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
+    crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
+    let n = this_is(vm, c, &IMAGE)?;
+    let found = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.between(p, n, None)));
+    let at = found.flatten().unwrap_or_default();
+    Ok(Value::num(at[c.data as usize].round()))
 }
 /// `new Image(width, height)`
 fn make(vm: &mut Vm, c: &Call) -> Res<Value> {

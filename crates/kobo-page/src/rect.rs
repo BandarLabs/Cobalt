@@ -43,12 +43,22 @@ impl Rect {
         Rect {
             x: self.x - by[3],
             y: self.y - by[0],
-            width: self.width + by[1] + by[3],
-            height: self.height + by[0] + by[2],
+            // Shares that take away all of it may come to a little more than
+            // that.
+            width: dusted(self.width + by[1] + by[3]),
+            height: dusted(self.height + by[0] + by[2]),
         }
     }
 }
 
+/// A length that is less than nothing by no more than what is lost in sums.
+fn dusted(x: f64) -> f64 {
+    if (-0.01..0.0).contains(&x) {
+        0.0
+    } else {
+        x
+    }
+}
 /// The rectangle, which of the two it is, and the attribute of a drawing that
 /// it stands for, which changes along.
 struct RectObject(Rect, &'static Interface, Value);

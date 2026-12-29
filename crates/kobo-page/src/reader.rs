@@ -532,6 +532,8 @@ fn tell_content(vm: &mut Vm, _: Value) -> Res<()> {
         #[cfg(feature = "offline")]
         crate::offline::clients::page_is_read(vm);
         crate::fonts::look(vm);
+        let doc = page(vm).doc();
+        crate::frame::sizing::ready(vm, doc);
         crate::location::show_first(vm)
     })
 }
@@ -580,6 +582,8 @@ fn show_page(vm: &mut Vm, _: Value) -> Res<()> {
     note(vm, Moment::LoadEnd);
     crate::refresh::loaded(vm);
     crate::fonts::look(vm);
+    let doc = page(vm).doc();
+    crate::frame::sizing::ready(vm, doc);
     let e = crate::event::trusted(
         vm,
         &crate::event::PAGE_TRANSITION_EVENT,

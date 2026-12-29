@@ -11,12 +11,14 @@ pub mod counters;
 pub mod emphasis;
 mod formulas;
 pub use formulas::{is_in as is_in_formula, leaning};
+pub mod fitting;
 pub mod glide;
 pub mod grid;
 mod initials;
 pub mod lists;
 pub mod look;
 pub mod numerals;
+pub mod quads;
 pub mod query;
 mod quotes;
 mod ready;
@@ -248,6 +250,10 @@ struct Views {
     of: QuickMap<NodeId, [f64; 2]>,
     /// Those that have another one since their windows were told.
     new: Vec<NodeId>,
+    /// Those in frames that had no box yet when they were looked at.
+    unseen: QuickSet<NodeId>,
+    /// Those that were laid out in a window that is not theirs, to measure them.
+    borrowed: QuickSet<NodeId>,
     /// A script in one of them waits for another size.
     is_watched: bool,
 }
@@ -261,6 +267,8 @@ impl Part for Views {
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|n, _| !gone(*n));
         self.new.retain(|n| !gone(*n));
+        self.unseen.retain(|n| !gone(*n));
+        self.borrowed.retain(|n| !gone(*n));
     }
 }
 pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
@@ -768,6 +776,7 @@ pub fn refresh(vm: &mut Vm) {
     w.lay_out();
     w.place_containers();
     w.ask_again(now);
+    w.fit_frames(now);
     if w.cut {
         let mut b = w.b;
         b.half_done = true;
@@ -1929,6 +1938,9 @@ impl Work<'_> {
                 };
                 let old = view_of(p, doc);
                 let Some(view) = view else {
+                    if old.is_none() {
+                        page(self.vm).part::<Views>().unseen.insert(doc);
+                    }
                     if self.b.docs.contains_key(&doc) {
                         // Those without a box of their own know of others.
                         if let Some(r) = page(self.vm).dom.document_element(doc) {
@@ -1940,12 +1952,20 @@ impl Work<'_> {
                 };
                 let is_new = !self.b.docs.contains_key(&doc);
                 let waits = self.b.anew.as_mut().is_some_and(|d| d.insert(doc));
-                if old != Some(view) {
+                let v = page(self.vm).part::<Views>();
+                let is_borrowed = !v.borrowed.is_empty() && v.borrowed.remove(&doc);
+                if old != Some(view) || is_borrowed {
+                    let is_told = old != Some(view);
                     let p = page(self.vm);
                     let v = p.part::<Views>();
                     v.of.insert(doc, view);
+                    let was_unseen = v.unseen.remove(&doc);
                     // A window of its own hears of it from whoever sizes it.
-                    if old.is_some() && own.is_none() && !v.new.contains(&doc) {
+                    if is_told
+                        && (old.is_some() || was_unseen)
+                        && own.is_none()
+                        && !v.new.contains(&doc)
+                    {
                         v.new.push(doc);
                         p.tasks.draw();
                     }

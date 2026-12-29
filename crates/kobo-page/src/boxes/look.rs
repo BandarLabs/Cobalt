@@ -281,6 +281,8 @@ pub struct Dress {
     /// It is kept apart in some way, so that a page does not take over what
     /// its outermost elements say.
     pub contained: bool,
+    /// Which way a frame is as large as its page, by `frame-sizing`.
+    pub fits_frame: Option<crate::frame::sizing::Fit>,
     pub(super) env: Env,
     lines_fixed: bool,
     pub(super) customs: Rc<Customs>,
@@ -661,6 +663,7 @@ fn make(
         fits: false,
         counts_alone: false,
         contained: false,
+        fits_frame: None,
         env: base.env,
         lines_fixed: up.is_some_and(|u| u.lines_fixed),
         customs: match (own_customs, up) {
@@ -1164,6 +1167,7 @@ fn make(
             "anchor-name" => d.anchor_name = c.text(name),
             "anchor-scope" => d.anchor_scope = c.text(name),
             "field-sizing" => d.fits = &*c.text(name) == "content",
+            "frame-sizing" => d.fits_frame = crate::frame::sizing::Fit::read(&c.text(name)),
             "appearance" => d.bare = &*c.text(name) == "none",
             "position-area"
             | "position-anchor"

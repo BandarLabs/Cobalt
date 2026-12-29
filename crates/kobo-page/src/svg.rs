@@ -1142,6 +1142,11 @@ fn seen(vm: &mut Vm, svg: NodeId) -> M {
 /// Where a part of a drawing is in what is seen, if the drawing has a box and
 /// the part is drawn.
 pub fn box_in_view(vm: &mut Vm, n: NodeId) -> Option<Rect> {
+    let (m, r) = place_in_view(vm, n)?;
+    Some(around(&m, r))
+}
+/// The same before it is moved, and what moves it.
+pub fn place_in_view(vm: &mut Vm, n: NodeId) -> Option<(M, Rect)> {
     let p = page(vm);
     if p.dom.element(n).is_none_or(|e| e.name.ns != ns!(svg)) {
         return None;
@@ -1153,7 +1158,31 @@ pub fn box_in_view(vm: &mut Vm, n: NodeId) -> Option<Rect> {
         return None;
     }
     let r = shape::bounds(vm, n)?;
-    Some(around(&to_screen(vm, n, true), r))
+    Some((to_screen(vm, n, true), r))
+}
+/// Where a part of a text in a drawing is seen.
+pub fn text_in_view(vm: &mut Vm, n: NodeId, from: u32, to: u32) -> Option<Rect> {
+    let up = page(vm).dom.parent(n)?;
+    let (m, _) = place_in_view(vm, up)?;
+    let mut all = None;
+    text::cells_between(vm, n, from, to).around(&m, &mut all);
+    all.map(|[l, t, r, b]: [f64; 4]| Rect::new(l, t, r - l, b - t))
+}
+/// How wide and how high a part of a drawing that has no box is, before
+/// anything moves it. `None` for one that is not drawn.
+pub fn size_alone(vm: &mut Vm, n: NodeId) -> Option<(f64, f64)> {
+    let p = page(vm);
+    let is_part = p.dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
+    if !is_part || !p.dom.node(n).connected || !shape::is_drawn(vm, n) {
+        return None;
+    }
+    let dom = &page(vm).dom;
+    if is(dom, n, "svg") && outer(dom, n).is_none() {
+        // One that stands in a part of the page within another drawing.
+        return Some(shape::size_of(vm, n));
+    }
+    let r = shape::bounds(vm, n)?;
+    Some((r.width, r.height))
 }
 /// The box around a rectangle that was moved by a matrix.
 fn around(m: &M, r: Rect) -> Rect {

@@ -77,6 +77,70 @@ pub(super) fn matters(p: &Page, n: NodeId) -> bool {
 }
 /// How far from the window a box still counts as near, in heights of that.
 const NEAR: f64 = 0.5;
+/// Whether an element is near what is in view of its document. One in a frame
+/// is only near if the frame is.
+fn is_near(p: &Page, n: NodeId) -> bool {
+    let mut at = n;
+    // No page has frames in one another as deep as this.
+    for _ in 0..100 {
+        let Some(b) = crate::layout::element(p, at) else {
+            return false;
+        };
+        let doc = p.dom.node(at).doc;
+        let [width, height] = super::view_of(p, doc).unwrap_or_else(|| {
+            let view = crate::layout::viewport(p);
+            [view.width, view.height]
+        });
+        let r = b.border;
+        let reaches = |from: f64, size: f64, view: f64| {
+            from < view + NEAR * view && from + size >= -NEAR * view
+        };
+        if !(reaches(r.x, r.width, width) && reaches(r.y, r.height, height)) {
+            return false;
+        }
+        match crate::frame::around(p, doc) {
+            Some(f) => at = f,
+            None => return true,
+        }
+    }
+    false
+}
+/// Whether an element is in one that need not be drawn while it is far from
+/// what is in view, and that is. Where all of the page is laid out nothing is
+/// left out for that, but pages ask this to put off work of their own.
+pub fn is_far_off(vm: &mut Vm, n: NodeId) -> bool {
+    crate::layout::refresh_for_script(vm);
+    let p = page(vm);
+    if p.options.glides {
+        return is_any(p) && is_left_out(p, n);
+    }
+    let ups: Vec<NodeId> = crate::focus::flat_ancestors(p, n)
+        .filter(|&a| a != n && p.dom.is_element(a))
+        .collect();
+    let mut kept = None;
+    for a in ups {
+        if crate::css::value(vm, a, "content-visibility") != "auto" || is_near(page(vm), a) {
+            continue;
+        }
+        if !kept.get_or_insert_with(|| keepers(page(vm))).contains(&a) {
+            return true;
+        }
+    }
+    false
+}
+/// All that have something in them that has the focus or lies on top of the
+/// page.
+fn keepers(p: &Page) -> QuickSet<NodeId> {
+    let mut kept: QuickSet<NodeId> = QuickSet::default();
+    let mut tops = crate::popover::top_layer(p);
+    tops.extend(crate::focus::now(p));
+    for top in tops {
+        for n in std::iter::once(top).chain(crate::focus::flat_ancestors(p, top)) {
+            kept.insert(n);
+        }
+    }
+    kept
+}
 /// How often one frame looks again, as boxes that come to be there move others.
 const TURNS: usize = 3;
 /// More than these are not gone through one by one to see what is marked.
@@ -163,14 +227,7 @@ pub(super) fn settle(vm: &mut Vm) {
     }
     let marked = crate::selection::ordered(vm).filter(|(from, to)| from != to);
     let p = page(vm);
-    let mut kept: QuickSet<NodeId> = QuickSet::default();
-    let mut tops = crate::popover::top_layer(p);
-    tops.extend(crate::focus::now(p));
-    for top in tops {
-        for n in std::iter::once(top).chain(crate::focus::flat_ancestors(p, top)) {
-            kept.insert(n);
-        }
-    }
+    let kept = keepers(p);
     let mut all = std::mem::take(&mut p.part::<Autos>().0);
     let mut turned = Vec::new();
     let marked = marked.filter(|_| all.len() <= MARKED);
@@ -204,7 +261,7 @@ pub fn look_near(vm: &mut Vm) {
                 return true;
             }
             let was = a.matters();
-            a.near = crate::image::is_near(p, n, NEAR);
+            a.near = is_near(p, n);
             a.judged = true;
             if a.matters() != was {
                 turned.push(n);
@@ -286,6 +343,19 @@ mod tests {
             document.getElementById('in').focus({preventScroll: true});
             all.push(b.offsetHeight); all.join()";
         assert_eq!(say(&mut p, script), "20,70,20");
+    }
+    #[test]
+    fn a_page_is_told_the_same_of_what_is_far_off_however_it_is_shown() {
+        let script = "window.far = n => document.getElementById(n).checkVisibility(
+                {contentVisibilityAuto: true});
+            [far('in'), far('b'), a.firstElementChild.checkVisibility(
+                {contentVisibilityAuto: true})].join()";
+        for glides in [true, false] {
+            let mut p = page_of(FAR, glides);
+            assert_eq!(say(&mut p, script), "false,true,true", "{glides}");
+            let focus = "document.getElementById('in').focus({preventScroll: true}); far('in')";
+            assert_eq!(say(&mut p, focus), "true", "{glides}");
+        }
     }
     #[test]
     fn whoever_turns_whole_pages_has_all_of_them() {

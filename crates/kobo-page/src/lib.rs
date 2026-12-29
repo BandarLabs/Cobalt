@@ -12,6 +12,7 @@ pub mod abort;
 mod across;
 pub mod ahead;
 pub mod aloud;
+pub mod areas;
 pub mod ask;
 #[cfg(test)]
 mod asked_tests;
@@ -113,6 +114,7 @@ pub mod parsing;
 mod passing;
 pub mod performance;
 mod permissions;
+pub mod quads;
 pub mod range;
 pub mod reader;
 pub mod rect;
@@ -144,12 +146,15 @@ pub mod traversal;
 mod trusted;
 pub mod typing;
 pub mod ui;
+pub mod uncovered;
 pub mod undo;
 pub mod url;
 pub mod url_class;
 mod url_pattern;
 #[cfg(test)]
 mod use_tests;
+#[cfg(test)]
+mod view_tests;
 pub mod viewport;
 #[cfg(feature = "wasm-memory")]
 mod wasm_memory;

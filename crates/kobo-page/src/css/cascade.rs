@@ -876,6 +876,11 @@ pub fn zoom(vm: &mut Vm, k: Key) -> f64 {
         false => 1.0,
     }
 }
+/// Whether any styles were ever about `zoom`, for whoever has something to do
+/// for each element that only an enlarged one needs.
+pub fn is_any_zoomed() -> bool {
+    was_named(&[props::id("zoom")])
+}
 /// Whether a sheet or the `style` attribute of the page says something about
 /// one of these, which attributes such as `width` do not count as. What it has
 /// taken back with `revert` and its like is as if it had never been said.
