@@ -523,7 +523,7 @@ impl Painter<'_, '_> {
                 work.push(Block::Edges(t));
             }
         }
-        if look.display == Display::ListItem {
+        if self.d.is_item(i) {
             out.lines.push(Work::Mark(i));
         }
         if self.has_content(i) {

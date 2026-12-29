@@ -1530,16 +1530,20 @@ impl Work<'_> {
             self.b.rec_mut(n).make(i, id);
         }
         let list = &outer.list;
-        let is_item = outer.look.display == Display::ListItem;
+        let is_item = outer.item && outer.shows == Shows::Box;
         let sign = (is_item && which & 8 != 0).then(|| self.sign(n, outer));
-        let marks = is_item && list.inside;
+        let marks = is_item && lists::is_inside(outer);
         let text = match sign.as_ref().map(|s| &s.says) {
             _ if !marks => None,
             Some(lists::Says::Text(t)) => Some(t.clone()),
             Some(lists::Says::Nothing) => None,
             _ => lists::mark(self.vm, n, &list.kind),
         };
-        let look = sign.as_ref().map_or(&outer.text, |s| &s.dress.text).clone();
+        let dress = match &sign {
+            Some(s) => Some(s.dress.clone()),
+            None if text.is_some() => Some(lists::dress(self.vm, None, outer)),
+            None => None,
+        };
         let had = self.b.rec(n).and_then(|r| r.made()[2]);
         let Some(d) = self.doc_of(n) else { return };
         match sign {
@@ -1550,18 +1554,24 @@ impl Work<'_> {
             self.b.counted.remove(&(n, 2));
         }
         let Some(d) = self.doc_of(n) else { return };
-        let id = match (text, had) {
+        let id = match (text.zip(dress), had) {
             (None, None) => None,
             (None, Some(id)) => {
                 d.remove(id);
                 None
             }
-            (Some(t), Some(id)) => {
-                d.flow.set_kind(id, Kind::Text(t.into()));
-                d.flow.set_look(id, look);
+            (Some((t, dress)), had) => {
+                let look = dress.look.clone();
+                let id = match had {
+                    Some(id) => {
+                        d.flow.set_look(id, look);
+                        id
+                    }
+                    None => d.add(Kind::Box, look, (n, 3)),
+                };
+                self.own_text(n, id, &t, &dress);
                 Some(id)
             }
-            (Some(t), None) => Some(d.add(Kind::Text(t.into()), look, (n, 3))),
         };
         self.b.rec_mut(n).make(2, id);
     }
@@ -1584,6 +1594,7 @@ impl Work<'_> {
             );
             self.b.docs.insert(doc, d);
         }
+        dress = lists::dress(self.vm, Some((n, which)), &dress);
         self.b.counted.remove(&(n, 2));
         let says = match &*dress.content {
             "" | "normal" => lists::Says::Usual,

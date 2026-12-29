@@ -192,7 +192,8 @@ impl<'a> Shown<'a> {
                 Source::Before(_) => "before",
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
-                Source::Text(_) | Source::Marker(_) | Source::Own(_) => continue,
+                Source::Marker(_) => "marker",
+                Source::Text(_) | Source::Own(_) => continue,
             };
             let which = kobo_dom::select::PseudoElement {
                 name: which.into(),
@@ -259,6 +260,18 @@ impl<'a> Shown<'a> {
     pub fn scrolled(self, n: NodeId) -> [f32; 2] {
         self.boxes.scrolled_by(n)
     }
+    /// Whether a box is an item of a list, with a mark beside it perhaps.
+    pub fn is_item(self, id: Id) -> bool {
+        use kobo_flow::style::Display::*;
+        match self.d.flow.look(id).display {
+            ListItem => true,
+            InlineBlock | FlowRoot => match self.source(id) {
+                Some(Source::Element(n)) => self.boxes.dress(n).is_some_and(|d| d.item),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
     /// The mark beside an item of a list, if there is one.
     pub fn mark(self, vm: &mut Vm, id: Id) -> Option<Mark> {
         let n = match self.source(id)? {
@@ -267,7 +280,7 @@ impl<'a> Shown<'a> {
         };
         let dress = self.boxes.dress(n)?;
         let look = self.d.flow.look(id);
-        if look.display != kobo_flow::style::Display::ListItem || dress.list.inside {
+        if !dress.item || boxes::lists::is_inside(dress) {
             return None;
         }
         let own = self.d.signs.get(&n);
@@ -289,17 +302,33 @@ impl<'a> Shown<'a> {
         };
         let place = self.d.flow.place(id);
         let [x, y] = self.d.flow.origin(id);
-        let base = self
-            .first_line(id)
-            .unwrap_or_else(|| y + place.border[0] + place.padding[0] + self.metrics(id).ascent);
-        let x = match look.mode.reversed {
-            true => x + place.size[0],
-            false => x,
+        let (vertical, reversed) = (look.mode.vertical, look.mode.reversed);
+        // Lines that go down stand beside each other.
+        let ([along, across], long) = match vertical {
+            true => ([y, x], place.size[1]),
+            false => ([x, y], place.size[0]),
+        };
+        let base = self.first_line(id).unwrap_or_else(|| {
+            let m = self.metrics(id);
+            match vertical {
+                true => across + place.border[3] + place.padding[3] + (m.ascent + m.descent) / 2.0,
+                false => across + place.border[0] + place.padding[0] + m.ascent,
+            }
+        });
+        let along = match reversed {
+            true => along + long,
+            false => along,
         };
         Some(Mark {
             kind,
-            text,
-            at: [x, base],
+            text: match own {
+                Some(s) => s.dress.case.of(&text).into_owned(),
+                None => text,
+            },
+            at: match vertical {
+                true => [base, along],
+                false => [along, base],
+            },
             look: own.map_or(&dress.text, |s| &s.dress.text).clone(),
         })
     }

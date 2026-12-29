@@ -256,6 +256,8 @@ pub struct Dress {
     pub case: Case,
     /// Styles in it may ask how large it is.
     pub container: Option<Rc<Kind>>,
+    /// It is an item of a list, however it is laid out otherwise.
+    pub item: bool,
     /// The page has a say in how the items of lists are counted here.
     pub counts: bool,
     /// What a pseudo-element says.
@@ -632,6 +634,7 @@ fn make(
         ),
         case: up.map_or(Case::AsIs, |u| u.case),
         container: None,
+        item: false,
         counts: false,
         content: "".into(),
         snap: None,
@@ -1454,11 +1457,11 @@ fn make(
     }
     // An item without a mark is a block like others: with nothing in it, it
     // takes no room.
-    if s.display == Display::ListItem
-        && &*d.list.kind == "none"
-        && &*c.text("list-style-image") == "none"
-    {
-        s.display = Display::Block;
+    if d.item && &*d.list.kind == "none" && &*c.text("list-style-image") == "none" {
+        d.item = false;
+        if s.display == Display::ListItem {
+            s.display = Display::Block;
+        }
     }
     s.tracks = tracks.map(|t| shared(c.kept, t));
     let same = up.filter(|u| *u.look.font == font);
@@ -1553,10 +1556,15 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
                 (false, false) => Display::InlineFlex,
             }
         }
-        t if t.contains("list-item") => match t.contains("inline") {
-            true => Display::Inline,
-            false => Display::ListItem,
-        },
+        t if t.contains("list-item") => {
+            d.item = true;
+            match (t.contains("inline"), t.contains("flow-root")) {
+                (true, true) => Display::InlineBlock,
+                (true, false) => Display::Inline,
+                (false, true) => Display::FlowRoot,
+                (false, false) => Display::ListItem,
+            }
+        }
         _ => Display::Inline,
     };
     // Cells and what else belongs to a table are cut off like blocks only.

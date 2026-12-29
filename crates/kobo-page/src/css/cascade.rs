@@ -579,9 +579,13 @@ pub fn moving(vm: &mut Vm, k: Key) -> Moving {
     let all = groups(vm, k.0);
     let mut made = 0;
     for (which, g) in all.iter() {
-        if *which != k.1 && g.marks() & LAYS != 0 {
+        if *which != k.1 && !g.hits.is_empty() {
             let name = pseudo_name(vm, *which);
-            made |= lays::made_by(name.as_ref());
+            let by = lays::made_by(name.as_ref());
+            // The first letter is set apart for its color alone too.
+            if g.marks() & LAYS != 0 || by == lays::LETTER {
+                made |= by;
+            }
         }
     }
     Moving {

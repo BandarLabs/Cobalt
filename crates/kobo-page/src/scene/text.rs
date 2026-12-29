@@ -8,7 +8,6 @@ use super::Painter;
 use crate::css::cascade;
 use crate::css::value::{tokens, Cur};
 use crate::flow::Source;
-use kobo_dom::NodeId;
 use kobo_flow::style::{Font, Overflow, Turned};
 use kobo_flow::{Fonts, Id, Kind, PAGE};
 use kobo_js::shape::QuickMap;
@@ -163,8 +162,8 @@ impl Painter<'_, '_> {
         }
         let corner = self.line_corner(id);
         let d = self.d;
-        let color = match d.source(id) {
-            Some(Source::Marker(n)) => self.mark_color(n, skin.color),
+        let color = match d.source(owner) {
+            Some(Source::Initial(_)) => self.initial_color(owner, skin.color),
             _ => skin.color,
         };
         let inks = self.inks(owner);
@@ -214,7 +213,7 @@ impl Painter<'_, '_> {
                 self.keep_whole(rect);
             }
             self.text_target(id, rect);
-            if let Some(Source::Marker(_)) = d.source(id) {
+            if let Some(Source::Marker(_)) = d.source(owner) {
                 if matches!(&*text, "\u{25b8} " | "\u{25be} ") {
                     let base = [at[0], corner[1] + f.base];
                     self.triangle(base, font.size, &*text == "\u{25be} ", color);
@@ -1099,12 +1098,20 @@ impl Painter<'_, '_> {
         let at = self.at(id);
         let base = [m.at[0] - x + at[0], m.at[1] - y + at[1]];
         let font = &m.look.font;
-        let color = match self.element(id) {
-            Some(n) => self.mark_color(n, skin.color),
-            None => skin.color,
+        let own = self
+            .element(id)
+            .and_then(|n| cascade::styled_part(self.vm, n, "marker"));
+        let (color, fill) = match own {
+            Some(k) => {
+                let color = self.color_of(k, P::Color).unwrap_or(skin.color);
+                (color, self.own_ink(k, P::TextFillColor))
+            }
+            None => (skin.color, self.inks(id).fill),
         };
+        let color = fill.unwrap_or(color);
         let back = m.look.mode.reversed;
-        if !m.kind.is_empty() && self.mark_picture(id, base, back) {
+        let vertical = m.look.mode.vertical;
+        if !vertical && !m.kind.is_empty() && self.mark_picture(id, base, back) {
             return;
         }
         let ascent = self.fonts.metrics(font).ascent;
@@ -1118,7 +1125,33 @@ impl Painter<'_, '_> {
                 true => base[0] + 9.0,
                 false => base[0] - size - 9.0,
             };
+            // On a line that goes down it has its middle on that of the letters.
+            let [left, top] = match (vertical, back) {
+                (false, _) => [left, top],
+                (true, false) => [base[0] - size / 2.0, base[1] - size - 9.0],
+                (true, true) => [base[0] - size / 2.0, base[1] + 9.0],
+            };
             self.bullet(&m.kind, [left, top], size, color);
+            return;
+        }
+        if vertical {
+            let long = match font.turned() {
+                Turned::Together => font.size,
+                _ => self.fonts.width(font, &m.text),
+            };
+            let start = if back { base[1] } else { base[1] - long };
+            let to = Downward {
+                middle: base[0],
+                at: [base[0] - font.size, start],
+                size: [font.size, long],
+                way: Some(back),
+            };
+            let (mut lines, mut standing) = (Vec::new(), Vec::new());
+            self.downward(font, &m.text, to, color, &None, &mut lines, &mut standing);
+            self.write_lines(lines, &m.look, None, (color, &[], &[], None));
+            for runs in standing {
+                self.text_items(runs);
+            }
             return;
         }
         let width = self.fonts.width(font, &m.text);
@@ -1128,14 +1161,19 @@ impl Painter<'_, '_> {
         };
         self.runs(font, (&m.text, Some(back)), [x, base[1]], color, &[]);
     }
-    /// The color of the mark of an item, which may have one of its own.
-    fn mark_color(&mut self, n: NodeId, usual: Color) -> Color {
-        self.part_color(n, "marker").unwrap_or(usual)
-    }
-    /// The color that a rule about a part of an element gives it.
-    fn part_color(&mut self, n: NodeId, part: &str) -> Option<Color> {
-        let k = cascade::styled_part(self.vm, n, part)?;
-        self.color_of(k, P::Color)
+    /// A first letter without a color of its own has that of the box it is in,
+    /// which may be another one than the block.
+    fn initial_color(&mut self, letter: Id, usual: Color) -> Color {
+        let own = self.d.key(self.vm, letter);
+        if own.is_none_or(|k| self.color_of(k, P::Color).is_some()) {
+            return usual;
+        }
+        let up = self.d.parent(letter);
+        if up == PAGE {
+            return usual;
+        }
+        let around = self.styled(up);
+        self.skin(around).color
     }
     fn color_of(&mut self, k: cascade::Key, p: P) -> Option<Color> {
         if !cascade::names(self.vm, k).has(skin::id(p)) {

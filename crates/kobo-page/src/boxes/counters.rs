@@ -13,7 +13,6 @@ use crate::css::value::{tokens, Cur};
 use crate::page::page;
 use kobo_dom::token::Token;
 use kobo_dom::NodeId;
-use kobo_flow::style::Display;
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::collections::HashMap;
@@ -443,11 +442,10 @@ impl Work<'_> {
         let text = written(self.vm, n, &dress.content, c, &quotes);
         let text = super::bounded(&page(self.vm).dom, text);
         let id = self.b.rec(n).and_then(|r| r.made()[2]);
-        let Some(d) = self.doc_of(n) else { return };
         if let Some(id) = id {
-            d.flow
-                .set_kind(id, kobo_flow::Kind::Text(text.as_str().into()));
+            self.own_text(n, id, &text, dress);
         }
+        let Some(d) = self.doc_of(n) else { return };
         if let Some(s) = d.signs.get_mut(&n) {
             s.says = lists::Says::Text(text);
         }
@@ -459,7 +457,7 @@ impl Work<'_> {
             return;
         };
         let kind = &dress.list.kind;
-        if dress.look.display != Display::ListItem || !lists::has_numbers(kind) {
+        if !dress.item || !lists::has_numbers(kind) {
             return;
         }
         let Some(i) = c.values(ITEMS).last().map(|v| v.value) else {
@@ -474,7 +472,9 @@ impl Work<'_> {
         let is_usual = |s: &lists::Sign| matches!(s.says, lists::Says::Usual);
         if let (Some(id), Some(t)) = (inside, text) {
             if d.signs.get(&n).is_none_or(is_usual) {
-                d.flow.set_kind(id, kobo_flow::Kind::Text(t.into()));
+                let own = d.signs.get(&n).map(|s| s.dress.clone());
+                let dress = own.unwrap_or_else(|| lists::dress(self.vm, None, &dress));
+                self.own_text(n, id, &t, &dress);
             }
         }
     }

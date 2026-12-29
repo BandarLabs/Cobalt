@@ -1,11 +1,12 @@
 //! What stands before the items of a list.
 
-use super::look::{Dress, Shows};
+use super::look::{Case, Dress, Shows};
 use super::numerals::{usual_name, Numerals};
+use crate::css::{cascade, props};
 use crate::page::{page, Part};
 use kobo_dom::token::Token;
 use kobo_dom::{local_name, Dom, LocalName, NodeId};
-use kobo_flow::style::Display;
+use kobo_flow::style::{Bidi, Display, Look};
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
@@ -175,13 +176,36 @@ pub fn mark(vm: &mut Vm, n: NodeId, kind: &str) -> Option<String> {
         }
     })
 }
+/// Whether the mark of an item stands in its first line. One that is itself
+/// only a part of a line has no place beside it.
+pub fn is_inside(dress: &Dress) -> bool {
+    dress.list.inside || dress.look.display == Display::Inline
+}
+/// The looks of a mark, where `dress` is what the rules for it come to, or that
+/// of the item if there are none. It keeps to itself in the text of the item.
+pub fn dress(vm: &mut Vm, own: Option<cascade::Key>, dress: &Dress) -> Rc<Dress> {
+    let names = own.map(|k| cascade::names(vm, k));
+    let has = |name: &str| names.is_some_and(|n| n.has(props::id(name)));
+    let mut new = dress.clone();
+    if !has("text-transform") {
+        new.case = Case::AsIs;
+    }
+    let mut look = new.text.style.clone();
+    look.display = Display::Inline;
+    look.bidi = match has("unicode-bidi") {
+        true => dress.look.bidi,
+        false => Bidi::Isolate,
+    };
+    new.look = Look::new(look);
+    Rc::new(new)
+}
 /// Whether the numbers of a list cannot be told by where its items stand.
 pub fn is_odd(vm: &mut Vm, n: NodeId, dress: &Dress) -> bool {
     if dress.counts {
         return true;
     }
     // Items that do not show have no number, and others may be items too.
-    let is_item = dress.shows == Shows::Box && dress.look.display == Display::ListItem;
+    let is_item = dress.shows == Shows::Box && dress.item;
     let dom = &page(vm).dom;
     has_numbers(&dress.list.kind)
         && is_item != dom.is_html(n, &local_name!("li"))
