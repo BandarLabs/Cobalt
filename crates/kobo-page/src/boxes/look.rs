@@ -705,7 +705,7 @@ fn make(
     let mut no_anchor = false;
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
-    let mut clamp = None;
+    let mut clamps = false;
     let mut on_line = false;
     let mut folds = false;
     let mut lines = grew;
@@ -938,7 +938,7 @@ fn make(
                     (both || &*trim == "trim-end").then_some(under),
                 ];
             }
-            "line-clamp" => clamp = c.text(name).parse().ok().filter(|n| *n > 0),
+            "max-lines" | "block-ellipsis" | "continue" => clamps = true,
             "text-indent" => {
                 let t = c.text(name);
                 s.indent = c.read(t.split(' ').next().unwrap_or(""));
@@ -1328,8 +1328,6 @@ fn make(
             let t = cascade::given(c.vm, c.k, id);
             s.was_inline = t.contains("inline") || t.starts_with("ruby");
         }
-        // Only the old way to put boxes below each other ends after so many
-        // lines.
         if is_old_box(c.vm, c.k) {
             if s.display.is_flex() {
                 let down = matches!(&*c.text("-webkit-box-orient"), "vertical" | "block-axis");
@@ -1340,9 +1338,10 @@ fn make(
                     (true, false) => FlexDirection::Column,
                     (true, true) => FlexDirection::ColumnReverse,
                 };
-            } else {
-                s.clamp = clamp;
             }
+        }
+        if clamps {
+            s.clamp = clamped(&mut c, s.display);
         }
         // Among those what may grow may also get as small as there is room.
         let grows = is_item && tracks.as_ref().is_some_and(|t| t.grow > 0.0);
@@ -1570,7 +1569,7 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
         // ends after so many lines, if it is to.
         "-webkit-box" | "-webkit-inline-box" => {
             let down = matches!(&*c.text("-webkit-box-orient"), "vertical" | "block-axis");
-            let ends = down && &*c.text("line-clamp") != "none";
+            let ends = down && &*c.text("continue") != "normal";
             match (ends, t == "-webkit-box") {
                 (true, true) => Display::FlowRoot,
                 (true, false) => Display::InlineBlock,
@@ -1588,6 +1587,51 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
     if matches!(s.display, Display::ColumnGroup | Display::Column) {
         s.overflow = [Overflow::Visible; 2];
     }
+}
+/// Where a block that shows only a part of what is in it ends. The old words for
+/// it count only among the old ones for boxes below each other.
+fn clamped(c: &mut Maker, display: Display) -> Option<Rc<Clamp>> {
+    let how = c.text("continue");
+    let is_old = &*how == "-webkit-legacy";
+    let holds_lines = matches!(
+        display,
+        Display::Block | Display::FlowRoot | Display::InlineBlock | Display::ListItem
+    );
+    if &*how == "normal" || !holds_lines || (is_old && !is_old_box(c.vm, c.k)) {
+        return None;
+    }
+    let most = c.text("max-lines");
+    let mark: Option<String> = match &*c.text("block-ellipsis") {
+        "ellipsis" => Some("\u{2026}".into()),
+        "no-ellipsis" => None,
+        t => tokens(t).iter().find_map(|t| match &t.t {
+            Token::Str(s) => Some(s.to_string()),
+            _ => None,
+        }),
+    };
+    // It is on one line, whatever is in it.
+    let is_break = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let mark = mark.map(|m| {
+        let mut out = String::new();
+        for c in m.chars() {
+            match is_break(c) {
+                true if out.ends_with(' ') => {}
+                true => out.push(' '),
+                false => out.push(c),
+            }
+        }
+        Rc::from(out)
+    });
+    Some(Rc::new(Clamp {
+        lines: most
+            .split(' ')
+            .find_map(|n| n.parse().ok())
+            .filter(|n| *n > 0),
+        fits: most.contains("auto"),
+        mark,
+        cuts: is_old || &*c.text("text-overflow") != "clip",
+        is_old,
+    }))
 }
 fn ratio(t: &str) -> Option<(f32, bool)> {
     let first = t.contains("auto");

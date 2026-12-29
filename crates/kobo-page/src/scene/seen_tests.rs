@@ -1100,3 +1100,19 @@ fn a_field_says_that_there_is_more_than_it_shows() {
         assert_ne!(of("text-overflow:ellipsis"), of(""), "{field}");
     }
 }
+#[test]
+fn a_block_shows_so_many_lines_and_nothing_of_what_comes_after_them() {
+    let of = |how: &str| {
+        Seen::of(&format!(
+            "<div style='{how};font:20px/20px Arial;color:#fff'>a<br>b<br>c
+             <p style='margin:0;height:40px;background:#000'>d</div>"
+        ))
+    };
+    let all = of("");
+    assert_eq!(all.grey(150, 80), 0);
+    let two = of("line-clamp:2");
+    assert_eq!(two.grey(150, 80), 255);
+    // The old words for it only count in an old box.
+    let none = of("-webkit-line-clamp:2");
+    assert_eq!(none.grey(150, 80), 0);
+}

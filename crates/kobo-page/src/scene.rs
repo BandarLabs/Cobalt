@@ -285,7 +285,10 @@ impl<'a, 'v> Painter<'a, 'v> {
     }
     /// Where the pieces of what runs along lines are measured from.
     pub fn line_corner(&mut self, id: Id) -> [f32; 2] {
-        let holder = self.d.place(id).holder;
+        self.corner_of_lines(self.d.place(id).holder)
+    }
+    /// The same for what is on the lines of a block.
+    pub fn corner_of_lines(&mut self, holder: Id) -> [f32; 2] {
         let at = self.at(holder);
         match self.element(holder) {
             Some(n) => {

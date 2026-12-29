@@ -11,7 +11,7 @@ use super::Painter;
 use crate::css::cascade;
 use kobo_dom::token::{all as tokens, Token};
 use kobo_flow::style::{Float, Font, Overflow};
-use kobo_flow::{clusters, text, End, Fonts, Fragment, Id, Kind, PAGE};
+use kobo_flow::{clusters, text, Fonts, Fragment, Id, Kind, PAGE};
 use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_paint::fonts::FontBook;
 use kobo_paint::scene::Color;
@@ -213,7 +213,12 @@ impl Painter<'_, '_> {
                 ends[i].is_some() && all.any(|p| self.has_ink(p))
             };
             let over = [sees(0), sees(1)];
-            if over == [false; 2] || line.iter().any(|p| self.is_ended(p)) {
+            // The layout has put a mark on it already, as the last line there is.
+            let is_ended = self
+                .d
+                .end_mark(holder)
+                .is_some_and(|m| m.at[1] - base < near);
+            if over == [false; 2] || is_ended {
                 continue;
             }
             line.sort_by(|a, b| a.sides[0].total_cmp(&b.sides[0]));
@@ -298,10 +303,6 @@ impl Painter<'_, '_> {
             Some(f) => !self.d.text(p.id, f).trim().is_empty(),
             None => true,
         }
-    }
-    /// The layout has put dots on it already, as the last line there is.
-    fn is_ended(&self, p: &Piece) -> bool {
-        self.fragment(p).is_some_and(|f| f.end == End::Dots)
     }
     /// Takes away what is on a line beyond a place towards its left or its
     /// right end. Tells where the rest ends.

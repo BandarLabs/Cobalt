@@ -1048,7 +1048,7 @@ impl Boxes {
                 }
             }
             for &k in d.flow.shown_kids(id).iter().rev() {
-                if !matches!(d.flow.kind(k), Kind::Text(_)) {
+                if !matches!(d.flow.kind(k), Kind::Text(_)) && !d.flow.is_hidden(k) {
                     let mut around = around;
                     around.space = around.space.filter(|_| keeps_space);
                     work.push((k, inner.clone(), holds.clone(), least, around));

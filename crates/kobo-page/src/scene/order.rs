@@ -33,6 +33,8 @@ pub enum Work {
     /// and controls.
     Front(Id),
     Mark(Id),
+    /// What stands at the end of its last line, where there is more.
+    Rest(Id),
     /// The edges that the cells of a table share.
     Edges(Id),
     Outline(Id),
@@ -163,6 +165,11 @@ impl Painter<'_, '_> {
                 };
                 self.go_to(c);
                 self.mark(id);
+            }
+            Work::Rest(id) => {
+                let c = self.clip_in(id);
+                self.go_to(c);
+                self.end_mark(id);
             }
             Work::Outline(id) => {
                 let c = self.clip_of(id);
@@ -452,7 +459,7 @@ impl Painter<'_, '_> {
         let mut out = Vec::new();
         let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
         while let Some(i) = work.pop() {
-            if matches!(self.d.kind(i), Kind::Text(_)) {
+            if matches!(self.d.kind(i), Kind::Text(_)) || self.d.is_hidden(i) {
                 continue;
             }
             let r = self.rank(i);
@@ -474,6 +481,9 @@ impl Painter<'_, '_> {
                 continue;
             };
             if i != id {
+                if self.d.is_hidden(i) {
+                    continue;
+                }
                 if matches!(self.d.kind(i), Kind::Text(_)) {
                     out.lines.push(Work::Front(i));
                     continue;
@@ -527,6 +537,9 @@ impl Painter<'_, '_> {
         }
         if look.display == Display::ListItem {
             out.lines.push(Work::Mark(i));
+        }
+        if self.d.end_mark(i).is_some() {
+            out.lines.push(Work::Rest(i));
         }
         if self.has_content(i) {
             out.lines.push(Work::Front(i));

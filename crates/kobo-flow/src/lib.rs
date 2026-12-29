@@ -10,6 +10,7 @@
 
 mod absolute;
 mod block;
+mod clamp;
 pub mod clusters;
 mod columns;
 mod ends;
@@ -35,6 +36,7 @@ mod words;
 mod tests;
 
 pub use absolute::Stand;
+pub use clamp::Mark as EndMark;
 pub use grid::Lines;
 pub use style::{Len, Look, Style};
 pub use syllables::Hyphens;
@@ -114,8 +116,6 @@ pub enum End {
     None,
     /// The line ends within a word.
     Hyphen,
-    /// There is more that is not shown.
-    Dots,
 }
 
 /// Where a box has come to be.
@@ -139,6 +139,8 @@ pub struct Place {
     /// Where a box placed by hand would be if it were not.
     still: [f32; 2],
     still_in: Id,
+    /// It comes after the last line that the box around it shows.
+    hidden: bool,
 }
 impl Place {
     /// Most have one piece only, and a list makes room for four.
@@ -164,6 +166,7 @@ impl Default for Place {
             sunk: 0.0,
             still: [0.0; 2],
             still_in: PAGE,
+            hidden: false,
         }
     }
 }
@@ -262,6 +265,8 @@ struct Rare {
     column_slice: Option<columns::Slice>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
+    /// What stands at the end of its last line, where more is not shown.
+    end_mark: Option<clamp::Mark>,
 }
 impl Node {
     fn done(&self) -> Option<Done> {
@@ -1368,7 +1373,6 @@ impl Flow {
         match f.end {
             End::None => shown,
             End::Hyphen => (shown.into_owned() + n.look.hyphen()).into(),
-            End::Dots => (shown.into_owned() + "\u{2026}").into(),
         }
     }
     /// The same for the page as a whole.
@@ -1387,8 +1391,11 @@ impl Flow {
             if std::mem::replace(&mut seen[i as usize], true) {
                 continue;
             }
-            order.push(i);
             let n = self.node(i);
+            if n.place.hidden {
+                continue;
+            }
+            order.push(i);
             match &n.boxes {
                 None => work.extend(n.kids.iter()),
                 Some(b) => {

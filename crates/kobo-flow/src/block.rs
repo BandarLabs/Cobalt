@@ -211,6 +211,7 @@ impl Flow {
             || s.is_out()
             || s.overflow.iter().any(|o| o.scrolls())
             || s.columns.is_some()
+            || s.clamp.is_some()
             || s.column_span_all
             || s.ignores_contents != [false; 2]
             || s.skips_contents
@@ -1055,8 +1056,10 @@ impl Flow {
         n.done = None;
         // There is no room for its title before that is laid out.
         n.place.sunk = 0.0;
+        n.place.hidden = false;
         if let Some(r) = &mut n.rare {
             r.lined = 0.0;
+            r.end_mark = None;
         }
         let mut up = self.node(id).place.holder;
         while up != crate::PAGE {
@@ -1353,9 +1356,14 @@ impl Flow {
         let (first, last, placed) = (run.first, run.last, run.placed);
         let mut lined = run.lined;
         content = content.max(floats.bottom().unwrap_or(0.0));
-        if let Some(n) = look.clamp.filter(|_| !mode.vertical) {
-            content = self.clamp(id, &kids, n, line).unwrap_or(content);
-            lined = lined.min(content);
+        let mut clamped = None;
+        if let Some(how) = look.clamp.as_ref().filter(|_| clamp::is_clamped(&look)) {
+            let high = clamp::room(base, most, inner.across());
+            clamped = self.clamp(id, &kids, how, high);
+            if let Some(c) = &clamped {
+                content = c.content;
+                lined = lined.min(content);
+            }
         }
         let [up, cut] = self.trims(&look, [first, last], content);
         content = (content - up - cut).max(0.0);
@@ -1400,6 +1408,10 @@ impl Flow {
         whole[l] = line_size;
         whole[b] = size;
         self.node_mut(id).place.size = whole;
+        if let Some((c, how)) = clamped.zip(look.clamp.as_ref()) {
+            let down = self.node(id).place.sunk + inner.before + lift;
+            self.end_clamped(id, c, how, down);
+        }
         let base = |y: Option<f32>| y.map(|y| y + inner.before + lift);
         Got {
             size: whole,

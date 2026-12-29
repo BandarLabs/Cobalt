@@ -877,7 +877,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "block math" if !is_math(vm) => "block",
         "-webkit-box" | "-webkit-inline-box"
             if &*given_word(vm, k, "-webkit-box-orient") == "vertical"
-                && &*given_word(vm, k, "line-clamp") != "none" =>
+                && &*given_word(vm, k, "continue") != "normal" =>
         {
             match t {
                 "-webkit-box" => "flow-root",

@@ -1,11 +1,11 @@
 //! Where lines end beyond what fits: lines that are about as long as each
-//! other, and text of which only the first lines are shown.
+//! other.
 
 use crate::block::Run;
 use crate::lines::Item;
 use crate::style::Ends;
 use crate::text::Kind as PieceKind;
-use crate::{text, End, Flow, Id, Kind, Mode, DEEPEST};
+use crate::{Flow, Id, Kind};
 
 /// How much shorter lines are kept than there is room.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -203,129 +203,4 @@ impl Flow {
         }
         Even::Each(out)
     }
-
-    /// Ends the text of a block after so many lines. Tells how high they are,
-    /// if there are more.
-    pub(crate) fn clamp(&mut self, id: Id, kids: &[Id], most: u16, line: f32) -> Option<f32> {
-        let mut c = Clamp {
-            depth: 0,
-            left: most,
-            bottom: f32::NEG_INFINITY,
-            on: Vec::new(),
-            after: Vec::new(),
-        };
-        self.count_lines(&mut c, id, kids, 0.0, line);
-        if c.after.is_empty() {
-            return None;
-        }
-        for &(id, from) in c.after.iter().rev() {
-            self.cut_off(id, from);
-        }
-        let fonts = self.fonts.clone();
-        for &(id, at, right) in c.on.iter().rev() {
-            let n = self.node(id);
-            let Kind::Text(t) = &n.kind else { continue };
-            let font = n.look.font.clone();
-            let f = n.place.fragments[at];
-            let all = t.get(f.from as usize..f.to as usize).unwrap_or("");
-            let shown = all.trim_end();
-            let dots = fonts.width(&font, "\u{2026}");
-            let room = right - f.at[0] - dots;
-            let mut to = shown.len();
-            let mut width = text::width(&*fonts, &font, shown);
-            if width > room {
-                let first = shown.chars().next().map_or(0, char::len_utf8);
-                (to, width) = text::cut(&*fonts, &font, shown, room);
-                if to <= first && width > room && at > 0 {
-                    self.cut_off(id, at);
-                    continue;
-                }
-            }
-            self.cut_off(id, at + 1);
-            let f = &mut self.node_mut(id).place.fragments[at];
-            f.to = f.from + to as u32;
-            f.size[0] = width + dots;
-            f.end = End::Dots;
-            break;
-        }
-        Some(c.bottom)
-    }
-    /// Only so many pieces of a text are shown. It and what it is in are laid
-    /// out anew the next time, as more of it may be seen then.
-    fn cut_off(&mut self, id: Id, at: usize) {
-        self.node_mut(id).place.fragments.truncate(at);
-        for up in std::iter::once(id)
-            .chain(self.above(id))
-            .collect::<Vec<_>>()
-        {
-            self.node_mut(up).done = None;
-        }
-    }
-    fn count_lines(&self, c: &mut Clamp, owner: Id, kids: &[Id], top: f32, right: f32) {
-        // What is deeper has no place at all.
-        if c.depth > DEEPEST {
-            return;
-        }
-        c.depth += 1;
-        self.count_in(c, owner, kids, top, right);
-        c.depth -= 1;
-    }
-    fn count_in(&self, c: &mut Clamp, owner: Id, kids: &[Id], top: f32, right: f32) {
-        let down = text::around(&*self.fonts, &self.node(owner).look, self.dot).1;
-        for &k in kids {
-            let n = self.node(k);
-            if n.look.is_out() || n.look.floats() {
-                continue;
-            }
-            let within = n.boxes.as_deref().unwrap_or(&n.kids);
-            if self.is_in_lines(k) {
-                if !matches!(n.kind, Kind::Text(_)) {
-                    self.count_lines(c, owner, within, top, right);
-                    continue;
-                }
-                for (i, f) in n.place.fragments.iter().enumerate() {
-                    // Letters that are lower than others are on their line.
-                    if top + f.base > c.bottom {
-                        if c.left == 0 {
-                            c.after.push((k, i));
-                            break;
-                        }
-                        c.left -= 1;
-                        c.bottom = top + f.base + down;
-                        c.on.clear();
-                    }
-                    c.on.push((k, i, right));
-                }
-            } else if !n.look.display.is_inline() {
-                let p = &n.place;
-                let mode = Mode::default();
-                let inner = p.size[0] - p.border[1] - p.padding[1];
-                // Lines in another formatting context do not use up the
-                // outer block's line budget. Its height is already included
-                // in the position of the next line that does count.
-                if n.look.mode.vertical == mode.vertical
-                    && matches!(
-                        n.look.display,
-                        crate::style::Display::Block | crate::style::Display::ListItem
-                    )
-                    && crate::block::shows_all(n.look.overflow)
-                    && n.look.columns.is_none()
-                    && !n.look.apart
-                {
-                    self.count_lines(c, k, within, top + p.at[1], inner);
-                }
-            }
-        }
-    }
-}
-struct Clamp {
-    /// How deep the one is whose lines are counted.
-    depth: u32,
-    /// Lines that are still to come, and how far down the last one went.
-    left: u16,
-    bottom: f32,
-    /// The pieces of text on the last line, with how far that line goes.
-    on: Vec<(Id, usize, f32)>,
-    /// From which piece on a text is not shown.
-    after: Vec<(Id, usize)>,
 }

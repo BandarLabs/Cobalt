@@ -973,6 +973,21 @@ impl Painter<'_, '_> {
         self.texts.cuts.insert(holder, c.clone());
         c
     }
+    /// The mark at the end of the last line that a block shows. It looks like the
+    /// text of the block itself.
+    pub(super) fn end_mark(&mut self, id: Id) {
+        let skin = self.skin(id);
+        let Some(m) = self.d.end_mark(id).filter(|_| skin.visible) else {
+            return;
+        };
+        let look = self.d.look(id).clone();
+        let corner = self.corner_of_lines(id);
+        let first = self.first_line(id).filter(|l| m.at[1] <= l.base + 0.5);
+        let color = first.and_then(|l| l.color).unwrap_or(skin.color);
+        let at = [corner[0] + m.at[0], corner[1] + m.at[1]];
+        let way = Some(look.mode.reversed);
+        self.runs(&look.font, (&m.text, way), at, color, &[]);
+    }
     // ---- Lists ----
 
     pub(super) fn mark(&mut self, id: Id) {

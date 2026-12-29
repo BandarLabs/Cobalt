@@ -946,6 +946,10 @@ fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
         ),
         ("textDecorationThickness", "calc(200% - 0px)", "200%"),
         ("caretColor", "auto", "rgb(0, 0, 255)"),
+        ("lineClamp", "ellipsis auto 3", "3 auto"),
+        ("lineClamp", "no-ellipsis 4", "4 no-ellipsis"),
+        ("lineClamp", "none", "none"),
+        ("webkitLineClamp", "2", "2"),
         ("outlineWidth", "2.5px", "2px"),
         ("fontSizeAdjust", "cap-height calc(-0.5)", "cap-height 0"),
         (

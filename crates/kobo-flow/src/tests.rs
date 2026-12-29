@@ -2,6 +2,7 @@ use super::*;
 use crate::style::*;
 
 mod changes;
+mod clamps;
 mod columns;
 mod flexes;
 mod formulas;

@@ -314,7 +314,12 @@ fn beyond(d: &Doc, edge: f32) -> Vec<Out> {
             continue;
         }
         around.push(id);
-        work.extend(d.flow.shown_kids(id).iter().map(|&k| (k, deep + 1)));
+        let shown = d
+            .flow
+            .shown_kids(id)
+            .iter()
+            .filter(|k| !d.flow.is_hidden(**k));
+        work.extend(shown.map(|&k| (k, deep + 1)));
     }
     out
 }

@@ -268,6 +268,15 @@ impl<'a> Shown<'a> {
     pub fn scrolled(self, n: NodeId) -> [f32; 2] {
         self.boxes.scrolled_by(n)
     }
+    /// What stands at the end of the last line in a block that does not show
+    /// all of them.
+    pub fn end_mark(self, id: Id) -> Option<&'a kobo_flow::EndMark> {
+        self.d.flow.end_mark(id)
+    }
+    /// Whether a box comes after the last line that is shown.
+    pub fn is_hidden(self, id: Id) -> bool {
+        self.d.flow.is_hidden(id)
+    }
     /// The mark beside an item of a list, if there is one.
     pub fn mark(self, vm: &mut Vm, id: Id) -> Option<Mark> {
         let n = match self.source(id)? {

@@ -186,7 +186,7 @@ fn whole(name: &str) -> bool {
             | "orphans"
             | "widows"
             | "column-count"
-            | "line-clamp"
+            | "max-lines"
             | "math-depth"
             | "hyphenate-limit-chars"
             | "grid-row-start"

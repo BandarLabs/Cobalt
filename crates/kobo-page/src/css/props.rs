@@ -64,6 +64,7 @@ const LONG: &[Long] = longs! {
     "background-size" "" "auto" "[ cover | contain | [ <lp+> | auto ]{1,2} ]#";
     "baseline-shift" "" "0px" "<lp> | sub | super | top | center | bottom";
     "baseline-source" "" "auto" "auto | first | last";
+    "block-ellipsis" "" "no-ellipsis" "no-ellipsis | ellipsis | <string>";
     "block-size" "" "auto" "<size>";
     "border-block-end-color" "c" "currentcolor" "<color>";
     "border-block-end-style" "" "none" "<line-style>";
@@ -144,6 +145,7 @@ const LONG: &[Long] = longs! {
     "contain-intrinsic-width" "" "none" "auto? [ none | <length+> ]";
     "container-name" "" "none" "none | <container-name>+";
     "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state || anchored ]";
+    "continue" "" "normal" "normal | discard | collapse | -webkit-legacy";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
     "corner-bottom-left-shape" "" "round" "<corner-shape>";
@@ -235,7 +237,6 @@ const LONG: &[Long] = longs! {
     "letter-spacing" "i" "normal" "normal | <lp>";
     "lighting-color" "c" "rgb(255, 255, 255)" "<color>";
     "line-break" "i" "auto" "auto | loose | normal | strict | anywhere";
-    "line-clamp" "" "none" "none | <integer1>";
     "line-height" "i" "normal" "normal | <lnp+>";
     "list-style-image" "ic" "none" "none | <image>";
     "list-style-position" "i" "outside" "inside | outside";
@@ -267,6 +268,7 @@ const LONG: &[Long] = longs! {
     "max-block-size" "" "none" "<max-size>";
     "max-height" "" "none" "<max-size>";
     "max-inline-size" "" "none" "<max-size>";
+    "max-lines" "" "auto" "<integer1> || auto";
     "max-width" "" "none" "<max-size>";
     "min-block-size" "" "0px" "<size>";
     "min-height" "" "auto" "<size>";
@@ -552,6 +554,9 @@ pub enum How {
     ListStyle,
     Place(&'static str),
     WhiteSpace,
+    /// How many lines are shown, and what stands at the end of them. True for the
+    /// old property that only knows the number.
+    Clamp(bool),
     All,
 }
 pub struct Short {
@@ -648,6 +653,8 @@ const SHORT: &[Short] = shorts! {
     "inset" Sides, "top" "right" "bottom" "left";
     "inset-block" Pair, "inset-block-start" "inset-block-end";
     "inset-inline" Pair, "inset-inline-start" "inset-inline-end";
+    "line-clamp" Clamp(false), "max-lines" "block-ellipsis" "continue";
+    "-webkit-line-clamp" Clamp(true), "max-lines" "block-ellipsis" "continue";
     "list-style" ListStyle, "list-style-position" "list-style-image" "list-style-type";
     "margin" Sides, "margin-top" "margin-right" "margin-bottom" "margin-left";
     "margin-block" Pair, "margin-block-start" "margin-block-end";
@@ -698,7 +705,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("-webkit-column-break-before", "break-before"),
     ("-webkit-column-break-inside", "break-inside"),
     ("font-width", "font-stretch"),
-    ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-align-content", "align-content"),
     ("-webkit-align-items", "align-items"),
     ("-webkit-align-self", "align-self"),
