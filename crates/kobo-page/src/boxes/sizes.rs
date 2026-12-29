@@ -2,6 +2,7 @@
 //! frames and controls, and how large they are by themselves.
 
 use super::look::Dress;
+use super::looked_at;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::{page, Page};
@@ -127,11 +128,12 @@ fn with_level_lines(
         },
         "canvas" => {
             let size = crate::canvas::pixels::size(p, n).map(|x| x as f32);
-            Kind::Replaced(Natural {
+            let whole = Natural {
                 size: size.map(Some),
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
                 is_field: false,
-            })
+            };
+            Kind::Replaced(looked_at::sized(vm, n, whole))
         }
         "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         "audio" => fixed(300.0, 54.0),
@@ -369,18 +371,23 @@ fn input(
 ) -> (Kind, Inside) {
     let (look, bare) = (&d.look, d.bare);
     let font = &look.font;
+    // Those that are not measured by letters.
+    let zoom = cascade::base(vm, (n, 0)).zoom as f32;
     let p = page(vm);
     let ty = forms::input_type(&p.dom, n);
     let kind = match ty {
         // A box like any other, in which pages draw a tick of their own.
         Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
-        Type::Checkbox | Type::Radio => fixed(13.0, 13.0),
-        Type::Range => field(129.0, 16.0),
-        Type::Color => field(42.0, 21.0),
+        Type::Checkbox | Type::Radio => fixed(13.0 * zoom, 13.0 * zoom),
+        Type::Range => field(129.0 * zoom, 16.0 * zoom),
+        Type::Color => field(42.0 * zoom, 21.0 * zoom),
         Type::Image => picture(vm, n),
         Type::File => {
             let b = file_button(vm, fonts, n, font, line);
-            field(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
+            field(
+                253.0 * zoom,
+                line.max(b.around[0] + b.size[1] + b.around[2]),
+            )
         }
         Type::Date | Type::Month | Type::Week => field(14.6 * letter, line),
         Type::Time => field(11.9 * letter, line),
@@ -450,11 +457,12 @@ fn poster(vm: &mut Vm, n: NodeId, wait: &mut QuickSet<NodeId>) -> Option<Kind> {
     let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
     let (size, ratio) = For(vm, n).art(&address)?.natural();
-    Some(Kind::Replaced(Natural {
+    let whole = Natural {
         size,
         ratio,
         is_field: false,
-    }))
+    };
+    Some(Kind::Replaced(looked_at::sized(vm, n, whole)))
 }
 fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     let p = page(vm);
@@ -462,11 +470,12 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
         Some((size, shaped)) => {
             let told = crate::image::told_sides(p, n);
             let [w, h] = size.map(|x| x as f32);
-            Kind::Replaced(Natural {
+            let whole = Natural {
                 size: [told[0].then_some(w), told[1].then_some(h)],
                 ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
                 is_field: false,
-            })
+            };
+            Kind::Replaced(looked_at::sized(vm, n, whole))
         }
         None => Kind::Replaced(Natural {
             size: [Some(0.0), Some(0.0)],

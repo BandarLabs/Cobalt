@@ -175,6 +175,39 @@ impl Edge {
         (0..4).for_each(|n| self.corner(n, 0.0, 1.0, &mut out));
         out
     }
+    /// The points of a short way along the edge that begins at `part` of a
+    /// corner and goes on clockwise, or that ends there if not `on`.
+    pub fn past(&self, n: usize, part: f32, on: bool, far: f32) -> Vec<[f32; 2]> {
+        let mut out = Vec::new();
+        let r = self.radii[n];
+        if r[0] > 0.0 {
+            let by = far / r[0].max(r[1]);
+            let (from, to) = match on {
+                true => (part, (part + by).min(1.0)),
+                false => ((part - by).max(0.0), part),
+            };
+            self.corner(n, from, to, &mut out);
+            return out;
+        }
+        self.corner(n, 0.0, 1.0, &mut out);
+        let Some(&[x, y]) = out.first() else {
+            return out;
+        };
+        let [top, right, bottom, left] = self.sides;
+        // Along the side that begins here, or back along the one that ends.
+        let way = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        let [dx, dy]: [f32; 2] = match on {
+            true => way[n],
+            false => way[(n + 3) % 4].map(|v| -v),
+        };
+        let (across, down) = (
+            far.min((right - left).max(0.0)),
+            far.min((bottom - top).max(0.0)),
+        );
+        let there = [x + dx * across, y + dy * down];
+        out.insert(usize::from(on), there);
+        out
+    }
     /// The points of one side from the middle of one corner to that of the
     /// next, where `parts` says for each corner where its middle is.
     pub fn side(&self, n: usize, parts: &[f32; 4]) -> Vec<[f32; 2]> {

@@ -475,8 +475,12 @@ pub fn is_in_clip_of_box(
     let Some(by) = named_by(vm, n, clip) else {
         return true;
     };
-    let r = crate::rect::Rect::new(0.0, 0.0, spot.size[0], spot.size[1]);
-    is_in_path(vm, by, &crate::css::matrix::ONE, spot.at, Some(r), 0)
+    // What is in a clip path tells its lengths as if nothing were enlarged.
+    let zoom = cascade::base(vm, (n, 0)).zoom;
+    let [w, h] = spot.size.map(|x| x / zoom);
+    let r = crate::rect::Rect::new(0.0, 0.0, w, h);
+    let at = (spot.at.0 / zoom, spot.at.1 / zoom);
+    is_in_path(vm, by, &crate::css::matrix::ONE, at, Some(r), 0)
 }
 /// Whether a place is in a clip path, for what has these bounds.
 fn is_in_path(
@@ -493,15 +497,17 @@ fn is_in_path(
     }
     let mut m = *m;
     let of_box = dom.attr(by, &LocalName::from("clipPathUnits"));
-    if of_box.is_some_and(|u| &*u.to_str() == "objectBoundingBox") {
+    let of_box = of_box.is_some_and(|u| &*u.to_str() == "objectBoundingBox");
+    // It is moved in the units of what it cuts, not in shares of the box.
+    if let Some(own) = moved_by(vm, by) {
+        m = times(&m, &own);
+    }
+    if of_box {
         let Some(r) = bounds else {
             return false;
         };
         let own = [r.width, 0.0, 0.0, r.height, r.x, r.y];
         m = times(&m, &crate::matrix::plane(own));
-    }
-    if let Some(own) = moved_by(vm, by) {
-        m = times(&m, &own);
     }
     if !is_in_clip(vm, by, &m, at, deep + 1) {
         return false;

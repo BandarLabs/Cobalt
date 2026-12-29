@@ -272,7 +272,7 @@ fn whole_part(round: &Round) -> Area {
 fn sides(shape: &Shape, widths: &[f32; 4], space: &Space) -> [[Area; 4]; 2] {
     let round = Round::new(shape, space);
     let a = round.area;
-    let w: [i32; 4] = std::array::from_fn(|i| thick(widths[i], space.scale[1 - i % 2]));
+    let w = thick(&shape.rect, widths, space);
     // Corners where two sides meet share their pixels, and round ones go
     // further in.
     let most = |k: usize| round.radii.iter().map(|r| r[k].ceil() as i32 + 1).max();

@@ -270,7 +270,7 @@ impl Boxes {
     /// The part of how a box is turned that stays on the page, about its corner.
     fn flat(&self, d: &Doc, id: Id) -> Option<[f64; 6]> {
         let turn = self.worn(d, id)?.turn.as_ref()?;
-        let t = turn.matrix(wide(d.flow.place(id).size), || around(d, id));
+        let t = turn.of(d.flow.place(id), || around(d, id));
         Some([t[0], t[1], t[4], t[5], t[12], t[13]])
     }
     pub(super) fn turned(&self, d: &Doc, id: Id) -> Option<[f32; 6]> {
@@ -382,7 +382,7 @@ impl Boxes {
             if d.flow.look(at).holds {
                 let turn = self.worn(d, at).and_then(|x| x.turn.as_ref());
                 if let Some(t) = turn {
-                    let t = t.matrix(wide(place.size), || around(d, at));
+                    let t = t.of(place, || around(d, at));
                     if deep.is_some() || !crate::css::matrix::is_flat(&t) {
                         let own = deep.unwrap_or_else(|| m.in_space());
                         deep = Some(times(&times(&t, &moved(by)), &own));
@@ -627,7 +627,9 @@ impl Boxes {
                 return (way, piece.map(f64::from));
             };
             let [w, h] = wide([piece[2], piece[3]]);
-            let t = turn.matrix([w, h], || around(d, id));
+            let mut of = place.clone();
+            of.size = [piece[2], piece[3]];
+            let t = turn.of(&of, || around(d, id));
             let [x, y] = wide([place.at[0] + dx, place.at[1] + dy]);
             let own = Way::HERE
                 .then([t[0], t[1], t[4], t[5], t[12], t[13]])

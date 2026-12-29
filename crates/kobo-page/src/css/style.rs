@@ -726,6 +726,15 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
             let whole = |t: &str, i: usize| super::compute::share(t, &env, room[i]);
             return super::matrix::of(&crate::boxes::look::with_shares(v, &whole));
         }
+        // Parts of a drawing turn about its corner if no style says otherwise.
+        let of_drawing = page(vm)
+            .dom
+            .element(k.0)
+            .is_some_and(|e| e.name.ns == kobo_dom::ns!(svg) && &*e.name.local != "svg");
+        let is_said = cascade::names(vm, k).has(props::id(name));
+        if of_drawing && name == "transform-origin" && !is_said {
+            return Some("0px 0px".into());
+        }
         let mut all = super::decl::words(v);
         for (w, whole) in all.iter_mut().zip(room) {
             *w = number(super::compute::share(w, &env, whole)?) + "px";
@@ -816,8 +825,9 @@ fn used_inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<Strin
 /// The room that shares in a transform are of: that within the border of a
 /// box, and for a part of a drawing the box around it or the drawing.
 fn room_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
-    if let Some(size) = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n))) {
-        return size;
+    let own = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n)));
+    if let Some(Some(size)) = own {
+        return Some(size);
     }
     crate::svg::shape::moving_room(vm, n)
 }

@@ -1201,6 +1201,7 @@ fn moves(p: &Name) -> bool {
         "filter",
         "backdrop-filter",
         "clip-path",
+        "shape-outside",
         "visibility",
         "flex-grow",
         "flex-shrink",

@@ -23,7 +23,7 @@ const ROUND: [&str; 4] = [
     "border-bottom-left-radius",
 ];
 
-const BENT: [&str; 4] = [
+pub(super) const BENT: [&str; 4] = [
     "corner-top-left-shape",
     "corner-top-right-shape",
     "corner-bottom-right-shape",
