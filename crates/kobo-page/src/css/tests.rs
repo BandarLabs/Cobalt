@@ -1151,3 +1151,23 @@ fn an_animation_is_held_between_what_functions_of_the_page_say() {
         p { animation: k 10s linear -4s paused }</style><p id=t>x</p>";
     all_say(page, &[("cs.width", "40px")]);
 }
+#[test]
+fn what_is_counted_is_not_asked_for_with_a_fraction() {
+    let of = |q: &str| format!("matchMedia('({q}), not all and ({q})').matches");
+    all_say(
+        "<p id=t>x",
+        &[
+            (&of("color: 1"), "true"),
+            (&of("color: 1.0"), "false"),
+            (&of("min-monochrome: 1.0"), "false"),
+            (&of("width: 1.5px"), "true"),
+            ("matchMedia('(scan)').matches", "false"),
+        ],
+    );
+}
+#[test]
+fn features_of_a_font_are_told_in_the_shortest_way_in_a_rule_for_it() {
+    let page = "<style>@font-face { font-family: a; src: url(a); font-feature-settings: 'smcp' off, 'liga' 1 }</style><p id=t>x";
+    let said = "[...document.fonts][0].featureSettings";
+    all_say(page, &[(said, "\"smcp\" 0, \"liga\"")]);
+}

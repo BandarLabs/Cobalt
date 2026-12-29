@@ -401,7 +401,10 @@ fn feature(cur: &mut Cur) -> Option<Cond> {
             s.to_ascii_lowercase()
         })
     };
-    let done = |left, name, right| Some(Cond::Feature(Feature { name, left, right }));
+    let done = |left, name: String, right| {
+        let is_sound = !is_broken(&name, &start.toks[start.at..]);
+        is_sound.then_some(Cond::Feature(Feature { name, left, right }))
+    };
     if let Some(n) = name(&mut c) {
         if c.done() {
             return done(None, n, None);
@@ -460,6 +463,23 @@ fn compare(c: &mut Cur) -> Option<Cmp> {
         });
     }
     Some(strict)
+}
+/// What is counted, and so is never asked for with a fraction, not even with
+/// one of nothing.
+const COUNTED: [&str; 6] = [
+    "color",
+    "color-index",
+    "monochrome",
+    "grid",
+    "horizontal-viewport-segments",
+    "vertical-viewport-segments",
+];
+fn is_broken(name: &str, toks: &[Tok]) -> bool {
+    let plain = name.strip_prefix("min-").or(name.strip_prefix("max-"));
+    let has = |f: fn(&Token) -> bool| toks.iter().any(|t| f(&t.t));
+    COUNTED.contains(&plain.unwrap_or(name))
+        && has(|t| matches!(t, Token::Number(n) if !n.int))
+        && !has(|t| matches!(t, Token::Function(_)))
 }
 /// A number, a length, a word or a ratio.
 fn operand(c: &mut Cur) -> Option<String> {
@@ -571,7 +591,8 @@ impl Screen {
         Some(match name {
             "orientation" if self.height >= self.width => "portrait",
             "orientation" => "landscape",
-            "scan" => "progressive",
+            // Only a television has lines that are drawn by turns or not.
+            "scan" => "none",
             "update" if self.desk => "fast",
             // Paper that shows ink: it changes, but slowly.
             "update" => "slow",
@@ -647,17 +668,13 @@ fn read(name: &str, text: &str, env: &Env) -> Option<f64> {
     };
     // Zero is a length without its unit, too.
     let good = u == want || (n == 0.0 && u.is_empty() && want == "px");
-    let whole = !matches!(
-        name,
-        "color" | "color-index" | "monochrome" | "grid" | "horizontal-viewport-segments"
-    );
     if name == "grid" && n != 0.0 && n != 1.0 {
         return None;
     }
     if name == "resolution" && n < 0.0 && !text.starts_with("calc(") {
         return None;
     }
-    (good && (whole || !text.contains('.') || text.starts_with("calc("))).then_some(n)
+    good.then_some(n)
 }
 fn plain_number(text: &str, env: &Env) -> Option<(f64, String)> {
     let toks = value::tokens(text);

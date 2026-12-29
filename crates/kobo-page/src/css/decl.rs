@@ -296,21 +296,7 @@ fn tidy(i: u16, text: String) -> String {
         }
         "font-style" if text == "oblique 0deg" => "normal".into(),
         "font-style" if text == "oblique 14deg" => "oblique".into(),
-        "font-feature-settings" => {
-            let one = |l: &str| {
-                let l = l.trim();
-                let l = l.strip_suffix(" on").or(l.strip_suffix(" 1")).unwrap_or(l);
-                match l.strip_suffix(" off") {
-                    Some(l) => format!("{l} 0"),
-                    None => l.to_string(),
-                }
-            };
-            commas(&text)
-                .into_iter()
-                .map(one)
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
+        "font-feature-settings" => switches(&text),
         "font-size-adjust" => match text.strip_prefix("ex-height ") {
             Some(t) => t.into(),
             None => text,
@@ -2163,6 +2149,19 @@ impl Holds {
         }
     }
 }
+/// Features of a font in the shortest way: one that is on needs no number.
+fn switches(text: &str) -> String {
+    let one = |l: &str| {
+        let l = l.trim();
+        let l = l.strip_suffix(" on").or(l.strip_suffix(" 1")).unwrap_or(l);
+        match l.strip_suffix(" off") {
+            Some(l) => format!("{l} 0"),
+            None => l.to_string(),
+        }
+    };
+    let all: Vec<String> = commas(text).into_iter().map(one).collect();
+    all.join(", ")
+}
 /// Reads the value of a descriptor from its text and the tokens of it.
 fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
     if g == "<urange>#" {
@@ -2201,6 +2200,7 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
     // A sheet of paper stands upright if nothing is said.
     let text = match text.strip_suffix(" portrait") {
         Some(t) => t.into(),
+        None if g.contains("<feature-tag>") => switches(&text),
         None => text,
     };
     // Numbers that only make sense in their order.
