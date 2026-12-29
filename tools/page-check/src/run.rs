@@ -205,6 +205,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         zone_data: crate::zones::data,
         frames: kobo_page::live::Frames::All,
         popups: true,
+        most_windows: 200,
         kept_pages: 4,
         speculation: true,
         ..Options::default()

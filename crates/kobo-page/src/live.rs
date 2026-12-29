@@ -86,6 +86,9 @@ pub struct Options {
     /// and that the page's scripts can use. Otherwise the program is asked to
     /// go there and scripts get nothing.
     pub popups: bool,
+    /// More windows than this, frames among them, do not get scripts of their
+    /// own, and scripts can open no further ones: each takes about a megabyte.
+    pub most_windows: usize,
     /// The program shows such a window over the page, as large as that is. Only
     /// what the reader does opens one then, and one that has nothing to do with
     /// the page is still asked for as another page.
@@ -184,6 +187,7 @@ impl Default for Options {
             small_screen: false,
             frames: Frames::default(),
             popups: false,
+            most_windows: 40,
             shows_windows: false,
             keeps_scripts: false,
             early: false,

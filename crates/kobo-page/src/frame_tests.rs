@@ -1040,3 +1040,79 @@ fn a_page_is_told_once_that_it_is_about_to_be_seen() {
     settle(&mut p);
     assert_eq!(ask(&mut p, "a.contentWindow.n.join()"), "reveal,frame");
 }
+
+#[test]
+fn a_link_to_another_place_on_its_page_leads_there_before_the_click_is_over() {
+    const LINK: &str = "<a id=l href=#there>to</a><p id=there>there";
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", LINK);
+    let script = "a.contentDocument.getElementById('l').click(); a.contentWindow.location.hash";
+    assert_eq!(ask(&mut p, script), "#there");
+}
+
+#[test]
+fn a_frame_from_elsewhere_cannot_send_away_the_one_that_it_is_in() {
+    const TRIES: &str = "<script>
+        if (origin == 'https://ads.example') {
+            try { parent.location = '/mine'; said = 'sent' } catch (e) { said = e.name }
+            top.postMessage(said, '*');
+        }</script>";
+    let body = "<script>got = []; onmessage = e => got.push(e.data)</script><iframe id=a></iframe>";
+    let (mut p, _) = shown_with(with_windows(0), body, TRIES);
+    let script = "d = a.contentDocument; f = d.createElement('iframe');
+        f.src = 'https://ads.example/'; d.body.append(f); ''";
+    ask(&mut p, script);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "got.join()"), "SecurityError");
+}
+
+#[test]
+fn a_page_of_another_origin_is_not_told_where_it_is_sent() {
+    for (address, is) in [("/near", "1"), ("https://ads.example/", "0")] {
+        const COUNTS: &str =
+            "<script>navigation.onnavigate = () => top.postMessage('n', '*')</script>";
+        let body = format!(
+            "<script>n = 0; onmessage = () => n++</script><iframe id=a src={address}></iframe>"
+        );
+        let (mut p, _) = shown_with(with_windows(0), &body, COUNTS);
+        ask(
+            &mut p,
+            "a.contentWindow.location.href = a.src + '?more'; ''",
+        );
+        settle(&mut p);
+        assert_eq!(ask(&mut p, "n"), is, "{address}");
+    }
+}
+
+#[test]
+fn a_page_knows_whether_it_was_loaded_again() {
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
+    let script = "a.contentWindow.performance.getEntriesByType('navigation')[0].type";
+    assert_eq!(ask(&mut p, script), "navigate");
+    ask(&mut p, "a.contentWindow.location.reload(); ''");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, script), "reload");
+}
+
+#[test]
+fn a_page_opens_no_more_windows_than_there_is_room_for() {
+    let options = Options {
+        most_windows: 3,
+        ..with_windows(0)
+    };
+    let (mut p, _) = shown_with(options, "", "");
+    let script = "Array.from({length: 6}, () => open('about:blank')).filter(w => w).length";
+    assert_eq!(ask(&mut p, script), "3");
+}
+
+#[test]
+fn a_window_opens_for_any_words_that_do_not_mean_it_is_to_be_alone() {
+    let (mut p, _) = shown_with(with_windows(0), "", "");
+    for (words, is) in [
+        ("noopener=0", "true"),
+        ("-noopener", "true"),
+        ("noopener=1", "false"),
+    ] {
+        let script = format!("!!open('about:blank', '', '{words}')");
+        assert_eq!(ask(&mut p, &script), is, "{words}");
+    }
+}

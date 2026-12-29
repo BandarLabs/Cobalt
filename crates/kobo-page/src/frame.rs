@@ -37,9 +37,6 @@ use std::rc::Rc;
 
 /// A page inside the page may be so large, in bytes.
 const LARGEST: usize = 2 << 20;
-/// More frames than this with scripts of their own would leave the page no
-/// memory for itself.
-const MOST_WINDOWS: usize = 40;
 /// Frames that are taken out by one that is told of being taken out, and so on:
 /// from here on nobody is told any more.
 const DEEPEST_GOODBYE: u32 = 4;
@@ -231,6 +228,8 @@ struct Frames {
     of: HashMap<NodeId, Frame>,
     coming: HashMap<u64, Coming>,
     planned: Vec<Plan>,
+    /// The form that the page itself is about to send, and where to.
+    sends: Option<(NodeId, Navigation)>,
     plans: u32,
     /// Origins like no other that were given out.
     opaque: u32,
@@ -296,7 +295,8 @@ impl Part for Frames {
         });
         let openers = openers.flatten();
         let kept = self.kept.iter().map(|k| k.doc);
-        let rest = read.chain(openers).chain(kept);
+        let sends = self.sends.iter().map(|s| s.0);
+        let rest = read.chain(openers).chain(kept).chain(sends);
         frames.chain(planned).chain(rest).collect()
     }
 }
@@ -899,10 +899,23 @@ pub fn may_send(p: &mut Page, from: RealmId, to: Option<NodeId>) -> bool {
         return rules.top || rules.top_if_touched && now;
     };
     let around = |n: &NodeId| up(p, *n);
-    // Those that it opened itself are its own to send.
-    rules.others
-        || popup::of(p, to).is_some_and(|w| w.maker == Some(own))
+    // Those that it opened itself are its own to send, and what is in it.
+    if popup::of(p, to).is_some_and(|w| w.maker == Some(own))
         || std::iter::successors(Some(to), around).any(|n| n == own)
+    {
+        return true;
+    }
+    if !rules.others {
+        return false;
+    }
+    // A frame belongs to the page that it is in. One from elsewhere that could
+    // send it away might put a page of its own into the midst of that.
+    let mine = p.origin_of(from);
+    let is_mine = |n: NodeId| origin_of_frame(p, n) == mine || origin_at(p, n) == mine;
+    let holder = popup::top_of(p, Some(to)).and_then(|n| popup::of(p, n));
+    popup::of(p, to).is_some()
+        || holder.is_some_and(|w| w.maker == Some(own))
+        || std::iter::successors(Some(to), around).any(is_mine)
 }
 /// Whether the sandbox of a window lets it open another.
 pub fn may_open(p: &Page, from: RealmId) -> bool {
@@ -1043,8 +1056,12 @@ fn load(vm: &mut Vm, n: NodeId, first: bool) -> Res<()> {
         release(vm, n);
         return Ok(());
     }
+    // Nobody goes back to a page that is left before all of it is there.
+    let window = frame(page(vm), n).and_then(|f| f.realm);
+    let is_whole = window.is_none_or(|r| vm.in_realm(r, |vm| page(vm).settled));
     let to = Navigation {
         policy: crate::fetch::policy::of_element(page(vm), n),
+        replace: !is_whole,
         ..Navigation::get(url)
     };
     come(vm, n, Wanted::To(to))
@@ -1206,7 +1223,7 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let shown = windows(page(vm)).len();
     let f = frame(page(vm), n)?;
     let (old_doc, is_first) = (f.doc, f.first);
-    let scripting = rules.scripts && shown <= MOST_WINDOWS;
+    let scripting = rules.scripts && shown <= page(vm).options.most_windows;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
     let url = page_url_of(page(vm), doc).unwrap_or_default();
     reveal::leaves(vm, n, &origin, &url);
@@ -1502,9 +1519,8 @@ fn go_by(vm: &mut Vm, n: NodeId, mut to: Navigation, from: Option<RealmId>, by: 
     if let Some(from) = from {
         crate::safe::lead(page(vm), from, by, &mut to.url);
     }
-    let origin = |r| page(vm).origin_of(r).map(|o| o.text().to_string());
-    if let Some(from) = from.and_then(origin) {
-        if !may_go(vm, n, &mut to, by, &from) {
+    if let Some(from) = from {
+        if !may_go(vm, n, &mut to, by, from) {
             return;
         }
     }
@@ -1514,8 +1530,9 @@ fn go_by(vm: &mut Vm, n: NodeId, mut to: Navigation, from: Option<RealmId>, by: 
 }
 /// Whether the scripts of a frame let it go to another page. What leads to
 /// another place on the same one they are asked about when it gets there.
-/// Nor are they when another origin sends it somewhere.
-fn may_go(vm: &mut Vm, n: NodeId, to: &mut Navigation, by: Option<NodeId>, from: &str) -> bool {
+/// Nor are they when another origin sends it somewhere, whoever's page the
+/// frame is in: they would learn from it what that one does.
+fn may_go(vm: &mut Vm, n: NodeId, to: &mut Navigation, by: Option<NodeId>, from: RealmId) -> bool {
     let p = page(vm);
     let Some(f) = frame(p, n).filter(|f| !f.leaving && !f.asks && !f.first) else {
         return true;
@@ -1531,7 +1548,7 @@ fn may_go(vm: &mut Vm, n: NodeId, to: &mut Navigation, by: Option<NodeId>, from:
     if url.scheme == "javascript" || to.method == "GET" && same(&url) {
         return true;
     }
-    if origin_at(p, n).is_none_or(|o| o.text() != from) {
+    if p.origin_of(from).is_none_or(|o| !f.origin.may_look(o)) {
         return true;
     }
     let asked = vm.in_realm(r, |vm| {
@@ -2478,7 +2495,7 @@ fn knows(p: &Page, own: Option<NodeId>, other: Option<NodeId>) -> bool {
     let mine = origin(own);
     let mut at = other;
     // Openers may lead in a circle.
-    for _ in 0..=MOST_WINDOWS {
+    for _ in 0..=p.options.most_windows {
         if popup::top_of(p, own) == at {
             return true;
         }
@@ -2539,6 +2556,17 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
     }
     let planned = &mut frames(vm).planned;
     planned.retain(|p| p.from != from || !by_itself && Some(p.into) != into);
+    let is_form = page(vm).dom.is_html(from, &local_name!("form"));
+    let is_web = to.url.starts_with("http:") || to.url.starts_with("https:");
+    if let Some(n) = into.filter(|_| to.download.is_none() && !is_form && is_web) {
+        // A link leads there at once, and a script that has clicked it finds
+        // the new address. Only a form waits for the script that sends it.
+        let r = in_realm_of(vm, from, |vm| vm.realm());
+        if may_send(page(vm), r, Some(n)) {
+            go_by(vm, n, to, Some(r), Some(from));
+        }
+        return Ok(());
+    }
     if let Some(n) = into.filter(|_| to.download.is_none()) {
         let f = frames(vm);
         f.plans += 1;
@@ -2579,7 +2607,14 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
         };
         let is_silent = !to.referrer || policy == "no-referrer";
         let alone = alone || contact::is_alone(page(vm), r);
-        let n = popup::open(vm, r, Some(to), &target, &popup::Features::read(""), alone);
+        let n = popup::open(
+            vm,
+            (r, r),
+            Some(to),
+            &target,
+            &popup::Features::read(""),
+            alone,
+        );
         // An empty window has no request that would say it, and the page that
         // did not want to be named may be gone by the time somebody asks.
         let f = n.and_then(|n| frames(vm).of.get_mut(&n));
@@ -2589,6 +2624,17 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
         return Ok(());
     }
     let Some(own) = own else {
+        // Scripts that ask where the page goes hear of a form only after what
+        // sent it. Without any, the reader need not wait for that.
+        if is_form && crate::navigation::is_used_in(page(vm), MAIN) {
+            frames(vm).sends = Some((from, to));
+            let run = |vm: &mut Vm, _: Value| match frames(vm).sends.take() {
+                Some((form, to)) => crate::location::follow(vm, to, Some(form)),
+                None => Ok(()),
+            };
+            vm.in_realm(MAIN, |vm| crate::task::queue(vm, run, Value::UNDEFINED));
+            return Ok(());
+        }
         return crate::location::follow(vm, to, Some(from));
     };
     let p = page(vm);

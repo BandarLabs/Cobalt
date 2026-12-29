@@ -11,7 +11,7 @@
 
 use super::{ask_to_leave, begin_empty, ensure, frame, frame_at, frames, go, leave_all};
 use super::{may_open, remove, window_of};
-use super::{Frame, NodeId, Rules, MOST_WINDOWS};
+use super::{Frame, NodeId, Rules};
 use crate::ask::Navigation;
 use crate::event::{fire, Target, QUIET};
 use crate::focus::integer;
@@ -227,17 +227,18 @@ pub fn close_front(vm: &mut Vm) -> bool {
 
 /// Opens a window from the one of a realm. It goes to the address in `to`, or
 /// stays empty when there is none. Nothing opens when a sandbox forbids it or
-/// the program wants no other windows.
+/// the program wants no other windows. `by` is the window whose script sends it
+/// there, which need not be the one that it is opened from.
 pub fn open(
     vm: &mut Vm,
-    from: RealmId,
+    (from, by): (RealmId, RealmId),
     to: Option<Navigation>,
     name: &Text,
     features: &Features,
     alone: bool,
 ) -> Option<NodeId> {
     let p = page(vm);
-    if !p.options.popups || !may_open(p, from) || super::windows(p).len() > MOST_WINDOWS {
+    if !p.options.popups || !may_open(p, from) || super::windows(p).len() > p.options.most_windows {
         return None;
     }
     let shown = p.options.shows_windows;
@@ -305,7 +306,7 @@ pub fn open(
     window_of(vm, n)?;
     crate::focus::windows::opened(vm, n);
     if let Some(to) = to {
-        go(vm, n, to, Some(from));
+        go(vm, n, to, Some(by));
     }
     Some(n)
 }

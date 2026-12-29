@@ -1518,6 +1518,10 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     if !crate::legacy::is_seen(p, p.dom.node(n).doc) {
         return Ok(());
     }
+    // An area is part of the map that it is in, and nothing by itself.
+    if p.dom.is_html(n, &AREA) && !p.dom.node(n).connected {
+        return Ok(());
+    }
     let Some(mut address) = link_address(p, n) else {
         return Ok(());
     };

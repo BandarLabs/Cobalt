@@ -707,7 +707,15 @@ pub static PERFORMANCE_NAVIGATION_TIMING: Interface = Interface {
         ro("domComplete", moment).with(3),
         ro("loadEventStart", moment).with(4),
         ro("loadEventEnd", moment).with(5),
-        ro("type", |vm, _| Ok(vm.new_str("navigate"))),
+        ro("type", |vm, _| {
+            use crate::navigation::Kind;
+            let kind = match crate::location::came_from(vm).2 {
+                Kind::Reload => "reload",
+                Kind::Traverse => "back_forward",
+                Kind::Push | Kind::Replace => "navigate",
+            };
+            Ok(vm.new_str(kind))
+        }),
         ro("redirectCount", zero),
     ],
     methods: &[op("toJSON", 0, entry_json)],
