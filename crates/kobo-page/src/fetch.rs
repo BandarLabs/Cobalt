@@ -51,7 +51,7 @@ host_data!(Job, |s, m| {
     s.stream.iter().for_each(|&o| m.object(o));
 });
 
-fn fetch(vm: &mut Vm, c: &Call) -> Res<Value> {
+pub fn fetch(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::promised(vm, |vm| {
         need(vm, c, 1)?;
         let (input, init) = (c.arg(vm, 0), c.arg(vm, 1));
