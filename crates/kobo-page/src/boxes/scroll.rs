@@ -489,8 +489,8 @@ fn bring_in(vm: &mut Vm, r: Rect, pane: Pane, [x, y]: [Rest; 2], around: [f64; 4
     })
 }
 /// Scrolls what is under a wheel, or what is around that once it cannot go
-/// any further.
-pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
+/// any further and does not keep the rest to itself.
+pub fn by_wheel(vm: &mut Vm, n: NodeId, mut by: (f64, f64)) {
     layout::refresh_for_script(vm);
     let mut at = crate::ui::turning(vm, None).or(Some(n));
     while let Some(e) = at {
@@ -503,11 +503,32 @@ pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
         if go_by(vm, pane, by) {
             return;
         }
+        let keeps = keeps_rest(vm, e, pane);
+        by.0 = if keeps[0] { 0.0 } else { by.0 };
+        by.1 = if keeps[1] { 0.0 } else { by.1 };
+        if by == (0.0, 0.0) {
+            return;
+        }
         let p = page(vm);
         at = crate::focus::flat_parent(p, e)
             .filter(|&u| p.dom.is_element(u))
             .or_else(|| crate::frame::around(p, doc));
     }
+}
+/// Whether `overscroll-behavior` has what is around a pane stay where it is
+/// once the pane is at its end, across and down. It counts only in the
+/// directions that the pane is made to scroll in.
+fn keeps_rest(vm: &mut Vm, e: NodeId, pane: Pane) -> [bool; 2] {
+    let scrolls = match pane {
+        Pane::Window(_) => [true; 2],
+        Pane::Element(_) => {
+            let own = page(vm).part_ref::<Boxes>().and_then(|b| b.dress(e));
+            own.map_or([false; 2], |d| d.look.overflow.map(Overflow::scrolls))
+        }
+    };
+    let names = ["overscroll-behavior-x", "overscroll-behavior-y"];
+    let mut says = |i: usize| scrolls[i] && crate::css::value(vm, e, names[i]) != "auto";
+    [says(0), says(1)]
 }
 /// Going large all of the page is, as far as anybody knows.
 pub fn page_size(p: &mut Page) -> (f64, f64) {
