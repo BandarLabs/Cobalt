@@ -870,7 +870,10 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
 /// A longhand as the rules of an element have it, before anything is worked out
 /// from it.
 pub fn plain(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
-    match raw(vm, k, p) {
+    // Known for all with these rules, there is no need of a place for values.
+    let group = group(vm, k);
+    let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
+    match said.map_or_else(|| raw(vm, k, p), |s| s.1) {
         Raw::Given(t, _) => Some(t),
         _ => None,
     }
