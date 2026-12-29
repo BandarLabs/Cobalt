@@ -242,6 +242,10 @@ impl Sink {
             Some(t) if !t.is_empty() => t.clone(),
             _ => return false,
         };
+        if dom.has_attr(template, &local_name!("src")) {
+            dom.fetched.push(template);
+            return false;
+        }
         // What stands right in the body of the page may be for the head too.
         let scope = dom.parent(parent).filter(|&up| {
             let is_whole = match &self.into {
@@ -1365,6 +1369,7 @@ pub(crate) fn parse_anything(
     let registry = how.registry.unwrap_or_else(|| dom.registry_at(context));
     let owner = dom.node(context).doc;
     let before = dom.changes.len();
+    let fetched = dom.fetched.len();
     let doc = stand_in(dom, owner, registry, how.shadows);
     let mut sink = HtmlParser::sink(doc, how, Some(dom.registry_at(owner)));
     let gathered = filter.is_some().then(|| dom.make_fragment(doc));
@@ -1397,6 +1402,8 @@ pub(crate) fn parse_anything(
     tokenizer.end();
     drop(tokenizer.sink.sink.tree());
     std::mem::swap(&mut *tokenizer.sink.sink.dom.borrow_mut(), dom);
+    // Only what is read into the page itself fetches markup.
+    dom.fetched.truncate(fetched);
 
     let fragment = dom.make_fragment(owner);
     // It only stood in for the owner, so moving there means nothing.

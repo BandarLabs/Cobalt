@@ -114,6 +114,7 @@ mod passing;
 pub mod performance;
 mod permissions;
 pub mod observable;
+mod patches;
 pub mod range;
 pub mod reader;
 pub mod rect;

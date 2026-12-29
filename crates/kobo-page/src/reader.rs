@@ -399,6 +399,13 @@ fn read(vm: &mut Vm, doc: NodeId) -> Res<()> {
     if let Some(r) = reader(vm, doc) {
         r.parser = Some(parser);
     }
+    if !page(vm).dom.fetched.is_empty() {
+        let around = crate::patches::Around {
+            rules: None,
+            run: true,
+        };
+        crate::patches::begin(vm, &around);
+    }
     if let Step::Custom(n) = step {
         if readers(vm).is_silent {
             return Ok(());

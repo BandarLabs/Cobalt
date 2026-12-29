@@ -7,6 +7,7 @@
 
 use crate::error::dom_error;
 use crate::page::{page, Part};
+use crate::patches::Around;
 use crate::sanitizer::Rules;
 use crate::streams::{caught, host_data, readable, rejected, resolved, writable};
 use kobo_dom::parse::{HtmlParser, Reading, Step};
@@ -24,8 +25,8 @@ struct Entry {
     stream: Option<Obj>,
     /// Away while it reads.
     parser: Option<HtmlParser>,
-    /// Whether scripts in the text run.
-    run: bool,
+    /// What goes into the page, and whether scripts in the text run.
+    around: Around,
     /// Text that came while a script had to be waited for.
     waiting: VecDeque<String>,
     /// The promise of `close()`, once that was called.
@@ -112,13 +113,38 @@ pub fn open(
     rules: Option<Rules>,
     (scripting, run): (bool, bool),
 ) -> Res<Obj> {
+    let around = Around { rules, run };
+    let state = begin(vm, context, place, (scripting, around));
+    vm.root(state.into());
+    let sink = writable::Sink::Native {
+        state: state.into(),
+        write,
+        close,
+        abort,
+    };
+    let stream = writable::create(vm, sink, readable::Start::None, 1.0, Value::UNDEFINED)?;
+    let id = id_of(vm, state.into());
+    if let Some(e) = entry(vm, id) {
+        e.stream = Some(stream);
+    }
+    Ok(stream)
+}
+/// The same without a stream that a script could write to. Gives what the text
+/// is handed to, with [`feed`], and lives only as long as somebody holds it.
+pub fn begin(
+    vm: &mut Vm,
+    context: NodeId,
+    place: Place,
+    (scripting, around): (bool, Around),
+) -> Obj {
     let how = Reading {
         registry: None,
         scripting,
         shadows: true,
-        inert: !run,
+        inert: !around.run,
     };
-    let filter = rules.map(|r| Box::new(r) as Box<dyn Filter>);
+    let filter = around.rules.clone();
+    let filter = filter.map(|r| Box::new(r) as Box<dyn Filter>);
     let parser = HtmlParser::into(&mut page(vm).dom, context, place, how, filter);
     let all = page(vm).part::<Streaming>();
     all.last += 1;
@@ -131,24 +157,34 @@ pub fn open(
         state,
         stream: None,
         parser: Some(parser),
-        run,
+        around,
         waiting: VecDeque::new(),
         closing: None,
         busy: false,
         blocked: false,
         stopped: false,
     });
-    let sink = writable::Sink::Native {
-        state: state.into(),
-        write,
-        close,
-        abort,
-    };
-    let stream = writable::create(vm, sink, readable::Start::None, 1.0, Value::UNDEFINED)?;
-    if let Some(e) = entry(vm, id) {
-        e.stream = Some(stream);
+    state
+}
+/// Reads more text. False when there is no place for it any more.
+pub fn feed(vm: &mut Vm, state: Value, text: String) -> Res<bool> {
+    let id = id_of(vm, state);
+    if is_lost(vm, id, false) {
+        return end(vm, id).map(|()| false);
     }
-    Ok(stream)
+    let Some(e) = entry(vm, id) else {
+        return Ok(false);
+    };
+    e.waiting.push_back(text);
+    read(vm, id)?;
+    if is_lost(vm, id, true) {
+        return end(vm, id).map(|()| false);
+    }
+    Ok(true)
+}
+/// Reads nothing more. What is there stays.
+pub fn stop(vm: &mut Vm, state: Obj) -> Res<()> {
+    abort(vm, state.into(), Value::UNDEFINED).map(|_| ())
 }
 fn id_of(vm: &mut Vm, state: Value) -> u32 {
     vm.host_data::<Handle>(state).map_or(0, |h| h.0)
@@ -181,7 +217,8 @@ fn write(vm: &mut Vm, state: Value, chunk: Value) -> Res<Obj> {
     }
     Ok(resolved(vm, Value::UNDEFINED))
 }
-fn close(vm: &mut Vm, state: Value, _: Value) -> Res<Obj> {
+/// The text is over. The promise is kept once all of it has been read.
+pub fn close(vm: &mut Vm, state: Value, _: Value) -> Res<Obj> {
     let id = id_of(vm, state);
     let p = vm.new_promise();
     vm.root(p.into());
@@ -327,7 +364,7 @@ fn step(vm: &mut Vm, id: u32) -> Res<bool> {
     let Some(mut parser) = e.parser.take() else {
         return Ok(false);
     };
-    let run = e.run;
+    let run = e.around.run;
     if !parser.has_text() {
         match e.waiting.pop_front() {
             Some(t) => parser.push(&t),
@@ -341,6 +378,12 @@ fn step(vm: &mut Vm, id: u32) -> Res<bool> {
     let line = parser.line() as u32;
     if let Some(e) = entry(vm, id) {
         e.parser = Some(parser);
+    }
+    if !page(vm).dom.fetched.is_empty() {
+        let around = entry(vm, id).map(|e| e.around.clone());
+        if let Some(around) = around {
+            crate::patches::begin(vm, &around);
+        }
     }
     if let Step::Custom(n) = step {
         let doc = page(vm).dom.node(n).doc;
