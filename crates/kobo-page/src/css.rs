@@ -39,6 +39,7 @@ pub mod typed;
 pub mod value;
 pub mod views;
 pub mod watch;
+pub mod will;
 
 use crate::conv;
 use crate::error::dom_error;

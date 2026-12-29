@@ -284,3 +284,49 @@ fn align_last_baseline_uses_the_final_line() {
     assert_eq!(p.at(kids[1])[3], 20.0);
     assert_eq!(p.at(kids[0])[1], 10.0);
 }
+
+#[test]
+fn a_limit_that_is_all_the_room_across_is_as_large_as_the_line() {
+    let mut look = flex(Tracks {
+        wrap: FlexWrap::Wrap,
+        ..Tracks::default()
+    });
+    look.size[1] = Len::Px(50.0);
+    let mut low = sized(10.0, 0.0);
+    low.min[1] = Len::Stretch;
+    let mut high = sized(10.0, 200.0);
+    high.max[1] = Len::Stretch;
+    let (mut p, _, k) = page(look, &[low, high, sized(10.0, 60.0)]);
+    assert_eq!(p.at(k[0]), [0.0, 0.0, 10.0, 60.0]);
+    assert_eq!(p.at(k[1]), [10.0, 0.0, 10.0, 60.0]);
+}
+
+#[test]
+fn an_item_of_a_column_is_as_high_at_least_as_its_text_is_at_that_width() {
+    let look = flex(Tracks {
+        direction: FlexDirection::Column,
+        ..Tracks::default()
+    });
+    let mut low = block();
+    low.size[1] = Len::ZERO;
+    low.min[1] = Len::FitContent;
+    let (mut p, _, k) = page(look, &[low]);
+    p.text(k[0], "aaaaaa bbbbbb");
+    assert_eq!(p.at(k[0]), [0.0, 0.0, 100.0, 20.0]);
+}
+
+#[test]
+fn lines_that_are_to_be_alike_share_the_items_evenly() {
+    let row = |balances: bool| {
+        let look = flex(Tracks {
+            wrap: FlexWrap::Wrap,
+            balances,
+            ..Tracks::default()
+        });
+        let items = [30.0; 4].map(|w| sized(w, 10.0));
+        let (mut p, _, k) = page(look, &items);
+        all(&mut p, &k).iter().map(|a| a[1]).collect::<Vec<_>>()
+    };
+    assert_eq!(row(false), [0.0, 0.0, 0.0, 10.0]);
+    assert_eq!(row(true), [0.0, 0.0, 10.0, 10.0]);
+}

@@ -117,6 +117,11 @@ impl<'a> Shown<'a> {
     pub fn column_pieces(self, id: Id) -> Vec<[f32; 3]> {
         self.d.flow.column_pieces(id)
     }
+    /// The head and the foot of a table that are there again in other columns,
+    /// each with how far from its own place that is.
+    pub fn column_repeats(self, table: Id) -> &'a [(Id, [f32; 2])] {
+        self.d.flow.column_repeats(table)
+    }
     pub(crate) fn column_ancestor_piece(
         self,
         ancestor: Id,
@@ -125,20 +130,14 @@ impl<'a> Shown<'a> {
     ) -> Option<[f32; 3]> {
         self.d.flow.column_ancestor_piece(ancestor, child, index)
     }
-    /// The lines between the columns of a text, from its contents on.
-    pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
-        self.d.flow.between_columns(id)
-    }
-    /// The gaps in a grid or a flexible box that lines are drawn in.
-    pub fn gaps(self, id: Id) -> &'a [kobo_flow::gaps::Gap] {
-        self.d.flow.gaps(id)
+    /// The gaps that lines are drawn in, for each piece of a box, and how far
+    /// that is moved.
+    pub fn gaps_in_pieces(self, id: Id) -> Vec<(Vec<kobo_flow::gaps::Gap>, [f32; 2])> {
+        self.d.flow.gaps_in_pieces(id)
     }
     /// What an `offset-path` does to a box, about its corner.
     pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
         self.boxes.along(self.d, id)
-    }
-    pub fn between_rows(self, id: Id) -> &'a [[f32; 3]] {
-        self.d.flow.between_rows(id)
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
@@ -147,6 +146,10 @@ impl<'a> Shown<'a> {
     /// How far it is moved to stay there, where things are scrolled so far.
     pub fn stuck(self, id: Id, scrolled: impl Fn(Id) -> (f64, f64)) -> [f64; 2] {
         self.boxes.stuck(self.d, id, scrolled)
+    }
+    /// The sticky boxes along lines that one is in.
+    pub fn sticky_around(self, id: Id) -> impl Iterator<Item = Id> + 'a {
+        crate::boxes::stick::in_lines_around(&self.d.flow, id)
     }
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)
@@ -201,7 +204,16 @@ impl<'a> Shown<'a> {
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
                 Source::Part(_, i) => boxes::EXTRAS[usize::from(i).saturating_sub(2).min(4)],
-                Source::Text(_) | Source::Marker(_) | Source::Own(_) => continue,
+                Source::Text(n) => {
+                    // An element without a box of its own still has a say in how
+                    // the text in it looks.
+                    let around = cascade::above(vm, (n, 0));
+                    if let Some(k) = around.filter(|k| !self.has_box(k.0, at)) {
+                        return Some(k);
+                    }
+                    continue;
+                }
+                Source::Marker(_) | Source::Own(_) => continue,
             };
             let which = kobo_dom::select::PseudoElement {
                 name: which.into(),
@@ -211,6 +223,16 @@ impl<'a> Shown<'a> {
             return Some((n, cascade::pseudo(vm, &Rc::new(which))));
         }
         None
+    }
+    /// Whether the first box of an element or of a part of one around a text
+    /// is of this element.
+    fn has_box(self, n: NodeId, text: Id) -> bool {
+        let mut up = self.d.flow.above(text).filter_map(|i| self.source(i));
+        match up.next() {
+            Some(Source::Element(m)) => m == n,
+            // Parts of elements have styles of their own.
+            _ => true,
+        }
     }
     /// What the layout knows of its style: font, alignment, how it is placed.
     pub fn look(self, id: Id) -> &'a Rc<Look> {
@@ -227,6 +249,10 @@ impl<'a> Shown<'a> {
     pub fn metrics(self, id: Id) -> kobo_flow::Metrics {
         self.d.flow.metrics(id)
     }
+    /// How far its letters stand below those around it.
+    pub fn lowered(self, id: Id) -> f32 {
+        self.d.flow.lowered(id)
+    }
     /// Its sizes and edges, and the box it is measured from.
     pub fn place(self, id: Id) -> &'a Place {
         self.d.flow.place(id)
@@ -241,6 +267,10 @@ impl<'a> Shown<'a> {
         let [x, y] = self.d.flow.origin(id);
         let [w, h] = self.d.flow.place(id).size;
         [x, y, w, h]
+    }
+    /// Whether it is the title that stands on the border of the box around it.
+    pub fn is_title(self, id: Id) -> bool {
+        self.d.flow.stands_on_border(id)
     }
     /// The pieces of a text, or of a box that runs along lines, one for each
     /// line or more. The first of a box has its edge at the start and the last
@@ -270,16 +300,16 @@ impl<'a> Shown<'a> {
     }
     /// The mark beside an item of a list, if there is one.
     pub fn mark(self, vm: &mut Vm, id: Id) -> Option<Mark> {
-        let n = match self.source(id)? {
-            Source::Element(n) => n,
+        // What styles put before or after an element can be an item as well.
+        let (n, dress, own) = match self.source(id)? {
+            Source::Element(n) => (n, self.boxes.dress(n)?, self.d.signs.get(&n)),
+            Source::Before(n) | Source::After(n) => (n, &**self.d.made.get(&id)?, None),
             _ => return None,
         };
-        let dress = self.boxes.dress(n)?;
         let look = self.d.flow.look(id);
         if look.display != kobo_flow::style::Display::ListItem || dress.list.inside {
             return None;
         }
-        let own = self.d.signs.get(&n);
         let (text, kind) = match own.map(|s| &s.says) {
             Some(boxes::lists::Says::Nothing) => return None,
             Some(boxes::lists::Says::Text(t)) => (t.clone(), "".into()),
@@ -1032,6 +1062,26 @@ pub(crate) mod tests {
         // Margins stay within what keeps to itself.
         assert_eq!(size(""), "520x20");
         assert_eq!(size("content-visibility: auto"), "520x38");
+    }
+
+    #[test]
+    fn a_size_from_before_is_forgotten_once_nobody_asks_for_it() {
+        let mut p = page_of(
+            "<!DOCTYPE html><div id=d style='float: left; contain-intrinsic-size: auto 5px'>
+             <p style='width: 30px; height: 20px; margin: 0'></p></div><script>
+             const size = () => d.offsetWidth + 'x' + d.offsetHeight</script>",
+        );
+        p.run(std::time::Duration::from_millis(50));
+        let hidden = "d.style.contentVisibility = 'hidden'; size()";
+        assert_eq!(p.eval(hidden).unwrap(), "30x20");
+        // Along the lines it is as long as it was, whichever way they go.
+        let turned = "d.style.writingMode = 'vertical-rl'; size()";
+        assert_eq!(p.eval(turned).unwrap(), "20x30");
+        p.eval("d.style.writingMode = ''").unwrap();
+        let plain = "d.style.containIntrinsicSize = '5px'; size()";
+        assert_eq!(p.eval(plain).unwrap(), "5x5");
+        let again = "d.style.containIntrinsicSize = 'auto 5px'; size()";
+        assert_eq!(p.eval(again).unwrap(), "5x5");
     }
 
     #[test]

@@ -637,9 +637,9 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
         .map(|s| (s.0, s.1.as_ref().map(|s| &*s.0.easing)))
         .collect();
     let (from, to, part) = leg(&places, (e.progress, e.is_before), e.usual.as_ref());
-    // What is told as nothing may be a word, which a page can want mixed.
-    let is_least = matches!(p, Name::Long(p) if props::long(*p).name.starts_with("min-"));
-    let keeps_words = is_least && mixes_words(vm, k);
+    // What is told as nothing may be a word, which a page can want mixed
+    // and otherwise is nothing that lies on the way to a length.
+    let keeps_words = matches!(p, Name::Long(p) if props::long(*p).name.starts_with("min-"));
     let last = all.last().and_then(|s| s.1.as_ref());
     let piled = last.filter(|_| e.rounds > 0).and_then(|(s, val)| {
         let last = cascade::as_if(vm, k, p, Some((val.clone(), s.says.clone())));
@@ -755,7 +755,7 @@ fn finished(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>) -> Rc<str> {
             Some((n, _)) => super::value::number(n.clamp(1.0, 1000.0)).into(),
             None => v.clone(),
         },
-        "display" | "color" | "math-depth" | "line-height" => v.clone(),
+        "display" | "overlay" | "color" | "math-depth" | "line-height" => v.clone(),
         // It cannot be less than nothing, and nothing means the usual size.
         "zoom" => match super::value::single(v) {
             Some((n, _)) if n <= 0.0 => "1".into(),

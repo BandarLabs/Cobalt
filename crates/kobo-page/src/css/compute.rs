@@ -180,23 +180,24 @@ pub fn font_weight(t: &str, outer: f64) -> f64 {
             w if w < 750.0 => 400.0,
             _ => 700.0,
         },
-        _ => v::single(&resolve_math(
-            t,
-            &Env {
-                em: 0.0,
-                rem: 0.0,
-                lh: 0.0,
-                rlh: 0.0,
-                width: 0.0,
-                height: 0.0,
-                letters: Default::default(),
-                root_letters: Default::default(),
-                around: [0.0; 2],
-                vertical: false,
-            },
-        ))
-        .map_or(400.0, |n| n.0.clamp(1.0, 1000.0)),
+        _ => plain_number(t).map_or(400.0, |n| n.clamp(1.0, 1000.0)),
     }
+}
+/// What a number comes to that has nothing to do with any length.
+pub fn plain_number(t: &str) -> Option<f64> {
+    let env = Env {
+        em: 0.0,
+        rem: 0.0,
+        lh: 0.0,
+        rlh: 0.0,
+        width: 0.0,
+        height: 0.0,
+        letters: Default::default(),
+        root_letters: Default::default(),
+        around: [0.0; 2],
+        vertical: false,
+    };
+    v::single(&resolve_math(t, &env)).map(|n| n.0)
 }
 /// A text with all colors in it as numbers.
 pub fn colors(t: &str, around: &Around) -> String {
@@ -304,6 +305,20 @@ pub(super) fn addresses(t: &str, base: &str) -> String {
     })
 }
 
+/// What `justify-items` comes to where only `legacy` is said of it: what the
+/// element around it says, if that is for all in it as `<center>` is.
+fn outer_legacy(vm: &mut Vm, k: Key) -> String {
+    let mut up = above(vm, k);
+    while let Some(u) = up {
+        let t = given_word(vm, u, "justify-items");
+        match &*t {
+            "legacy" => up = above(vm, u),
+            t if t.starts_with("legacy ") => return t.into(),
+            _ => break,
+        }
+    }
+    "normal".into()
+}
 fn sibling(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
     cascade::value(vm, k, props::id(name))
 }
@@ -324,6 +339,18 @@ fn rule_widths(p: u16, t: &str, b: &Base) -> String {
         _ => None,
     });
     whole_lines(&in_range(p, resolve_math(&t, &b.env)))
+}
+/// How far letters lean, no more than half way round, and not at all when they
+/// stand upright.
+fn slanted(by: &str) -> String {
+    let (n, unit) = v::single(by).unwrap_or((14.0, "deg".into()));
+    let one = v::unit(&unit).map_or(1.0, |u| v::canonical(u.0).1);
+    // What is written has six places, of which turning it leaves four.
+    let turn = (n * one * 1e4).round() / 1e4;
+    match turn == 0.0 || turn.is_nan() {
+        true => "normal".into(),
+        false => format!("oblique {}deg", number(turn.clamp(-90.0, 90.0))),
+    }
 }
 /// Lines as thick as they can be drawn, with none that is less than one.
 fn whole_lines(t: &str) -> String {
@@ -481,6 +508,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 return "absolute".into();
             }
         }
+        // Only what opens something over the page can say this, and no style.
+        "overlay" => {
+            let is_over = k.1 == 0 && crate::popover::is_raised(page(vm), k.0);
+            return if is_over { "auto" } else { "none" }.into();
+        }
         "float" if t != "none" => {
             if matches!(&*sibling(vm, k, "position"), "absolute" | "fixed") {
                 return "none".into();
@@ -515,12 +547,31 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             let Some(u) = up else {
                 return "start".into();
             };
+            // The head of a column is in the middle, unless something around it
+            // says where text goes. That is what this word is there for the
+            // styles that every page has.
+            if k.1 == 0 && page(vm).dom.is_html(k.0, &kobo_dom::local_name!("th")) {
+                let around = sibling(vm, u, "text-align");
+                return match &*around {
+                    "start" => "center".into(),
+                    a => a.into(),
+                };
+            }
             let direction = sibling(vm, u, "direction");
             return match (&*sibling(vm, u, "text-align"), &*direction) {
                 ("start", "rtl") | ("end", "ltr") => "right".into(),
                 ("start" | "end", _) => "left".into(),
                 (a, _) => a.into(),
             };
+        }
+        "justify-items" if t == "legacy" => return outer_legacy(vm, k),
+        // The newer words for the same two sides, which say that these are not
+        // only for flexible boxes.
+        "align-content" | "align-items" | "align-self" | "justify-content" | "justify-items"
+        | "justify-self"
+            if t.contains("flex-") =>
+        {
+            return t.replace("flex-", "flow-");
         }
         "word-spacing" if t == "normal" => return "0px".into(),
         _ if name.starts_with("corner-") => {
@@ -558,10 +609,21 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 up = up.and_then(|u| above(vm, u));
                 display = up.map(|u| given_word(vm, u, "display"));
             }
-            let keeps = display.is_some_and(|d| has_items(&d));
+            let is_item = !matches!(&*sibling(vm, k, "position"), "absolute" | "fixed")
+                && !matches!(&*sibling(vm, k, "display"), "contents" | "none");
+            let keeps = is_item && display.is_some_and(|d| has_items(&d));
             let keeps =
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
+        }
+        // What may be left out while nobody sees it keeps the size it had.
+        "contain-intrinsic-width"
+        | "contain-intrinsic-height"
+        | "contain-intrinsic-block-size"
+        | "contain-intrinsic-inline-size"
+            if !t.starts_with("auto") && &*sibling(vm, k, "content-visibility") == "auto" =>
+        {
+            return format!("auto {}", in_range(p, resolve_math(t, &b.env)));
         }
         // The short words for them all.
         "contain" => {
@@ -676,6 +738,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             t.replace("from-font", &number(share))
         }
         "letter-spacing" if t == "0px" => "normal".into(),
+        "font-style" => match t.strip_prefix("oblique ") {
+            Some(by) => slanted(by),
+            None => t,
+        },
         "position-area" => super::areas::computed(&t),
         "font-size-adjust" => match t.rsplit_once(' ') {
             Some((of, n)) if n.starts_with('-') => format!("{of} 0"),
@@ -693,11 +759,22 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 _ => usual.into(),
             }
         }
-        "text-decoration-thickness" | "text-underline-offset" => {
+        "text-decoration-thickness" | "text-underline-offset" | "flex-basis" => {
             let share = t
                 .strip_prefix("calc(")
                 .and_then(|t| t.strip_suffix("% + 0px)"));
             share.map_or(t.clone(), |n| format!("{n}%"))
+        }
+        "text-decoration-inset" if t.contains("% + 0px)") => {
+            let one = |t: &String| {
+                let share = t
+                    .strip_prefix("calc(")
+                    .and_then(|t| t.strip_suffix("% + 0px)"));
+                share.map_or(t.clone(), |n| format!("{n}%"))
+            };
+            let mut all: Vec<String> = super::decl::words(&t).iter().map(one).collect();
+            all.dedup();
+            all.join(" ")
         }
         "animation-timing-function" | "transition-timing-function" if t.contains('(') => {
             let one = |t: &str| super::easing::Easing::written(t).unwrap_or(t.into());
@@ -708,6 +785,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }
+        // The two may be told either way round.
+        "grid-lanes-direction" => match t.strip_suffix(" track-reverse fill-reverse") {
+            Some(way) => format!("{way} fill-reverse track-reverse"),
+            None => t,
+        },
         "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
         "offset-anchor" | "offset-position" => places(&t, name),
         "offset-rotate" => match t.strip_prefix("reverse") {
@@ -1026,7 +1108,12 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         break;
     }
     if !block {
-        return t.into();
+        // Lines that go another way cannot be a part of the one around them.
+        return match up {
+            Some(u) if t == "inline" && has_other_lines(vm, k, u) => "inline-block",
+            _ => t,
+        }
+        .into();
     }
     match t {
         "inline"
@@ -1053,6 +1140,19 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "math" => "block math".into(),
         t => t.into(),
     }
+}
+/// Whether an element says of itself that its lines go another way than those
+/// of the one around it.
+fn has_other_lines(vm: &mut Vm, k: Key, up: Key) -> bool {
+    if cascade::is_taken_over(vm, k, props::id("writing-mode")) {
+        return false;
+    }
+    let e = page(vm).dom.element(k.0);
+    if e.is_some_and(|e| e.name.ns == ns!(svg)) {
+        return false;
+    }
+    let way = |b: Rc<Base>| (b.mode.vertical, b.mode.block_from_far, b.mode.upward);
+    way(cascade::base(vm, k)) != way(cascade::base(vm, up))
 }
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
@@ -1089,6 +1189,10 @@ pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> R
     }
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),
+        "overlay" => {
+            let b = cascade::base(vm, k);
+            value(vm, k, p, "none", "", &b).into()
+        }
         "font-size" | "color" | "font-weight" => outer,
         "line-height" => {
             // A number is taken over as such, and only then becomes a length.

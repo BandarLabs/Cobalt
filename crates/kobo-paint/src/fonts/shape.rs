@@ -4,7 +4,8 @@ use super::matching::holds;
 use super::matching::Span;
 use super::{bundled, formula, letters, signs, Bytes, Shelf, Style, WORDS};
 use kobo_flow::clusters::{self, is_emoji, is_half_flag};
-use kobo_flow::text::draw_near;
+use kobo_flow::style::Pictured;
+use kobo_flow::text::{draw_near, last_letter, stand_apart, APART};
 use rustybuzz::script::COMMON;
 use rustybuzz::ttf_parser::{GlyphId, Tag};
 use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
@@ -175,7 +176,7 @@ fn is_wide_space(c: char) -> bool {
 }
 /// Letters that only say how others are to be set.
 fn is_unseen(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
 }
 /// Letters that do not choose a face, as they belong to the one before.
@@ -236,6 +237,24 @@ fn is_leftward_script(s: Script) -> bool {
     use rustybuzz::script::{ADLAM, ARABIC, HEBREW, MANDAIC, NKO, SAMARITAN, SYRIAC, THAANA};
     [
         HEBREW, ARABIC, SYRIAC, THAANA, NKO, SAMARITAN, MANDAIC, ADLAM,
+    ]
+    .contains(&s)
+}
+/// Scripts whose letters are written in one stroke, which no room parts.
+fn is_joined(s: Script) -> bool {
+    use rustybuzz::script::{
+        ADLAM, ARABIC, HANIFI_ROHINGYA, MANDAIC, MANICHAEAN, MONGOLIAN, NKO, PHAGS_PA, SYRIAC,
+    };
+    [
+        ADLAM,
+        ARABIC,
+        HANIFI_ROHINGYA,
+        MANDAIC,
+        MANICHAEAN,
+        MONGOLIAN,
+        NKO,
+        PHAGS_PA,
+        SYRIAC,
     ]
     .contains(&s)
 }
@@ -488,7 +507,7 @@ impl Shelf {
     /// is made of.
     fn choose_for(&mut self, style: &Style, sign: &str) -> Choice {
         let c = sign.chars().next().unwrap_or(' ');
-        if is_picture(sign) {
+        if self.is_picture(style, sign) {
             if let Some((candidate, hidden)) = self.choose_picture(style, c.into()) {
                 return Choice {
                     candidate,
@@ -522,6 +541,25 @@ impl Shelf {
             self.choose(style, c, |l| holds(l, c.into()) || holds(l, base.into())),
             Kind::Marked,
         )
+    }
+    /// Whether a sign is a picture in a style. What the text says of it itself
+    /// counts more.
+    fn is_picture(&mut self, style: &Style, sign: &str) -> bool {
+        let mut chars = sign.chars();
+        let is_alone = chars.next().is_some() && chars.next().is_none();
+        match style.pictured {
+            Pictured::Never if is_alone => false,
+            Pictured::Always if is_alone && !is_picture(sign) => {
+                let c = sign.chars().next().unwrap_or(' ');
+                if !matches!(c, '\u{a9}' | '\u{ae}') && (c < '\u{2000}' || c.is_alphanumeric()) {
+                    return false;
+                }
+                let file = style.candidates[style.pictures].file;
+                self.wake(file);
+                holds(&self.files[file].letters, c.into())
+            }
+            _ => is_picture(sign),
+        }
     }
     /// The face for a picture: one that the page brought for it, or ours.
     fn choose_picture(&mut self, style: &Style, c: u32) -> Option<(usize, bool)> {
@@ -561,6 +599,10 @@ impl Shelf {
         let c = u32::from(letter);
         let (mut hidden, mut waits) = (false, false);
         let mut there = None;
+        // A sign without a meaning of its own is one of a face that the page
+        // brought, if any has it. That one also shows that it is missing.
+        let is_private = matches!(c, 0xe000..=0xf8ff | 0xf_0000..=0x10_fffd);
+        let mut of_page = None;
         for (n, x) in style.candidates.iter().enumerate() {
             if x.only.as_deref().is_some_and(|o| !holds(o, c)) {
                 continue;
@@ -576,6 +618,9 @@ impl Shelf {
                 continue;
             }
             there = there.or(Some(n));
+            if is_private && matches!(self.files[x.file].bytes, Bytes::Web(_)) {
+                of_page = of_page.or(Some(n));
+            }
             if n >= style.after_signs && signs::number(letter).is_some() {
                 break;
             }
@@ -594,8 +639,7 @@ impl Shelf {
         }
         // A sign that only one face knows, and that one is missing, says
         // nothing to a reader, so there is no box for it.
-        let is_private = (0xe000..=0xf8ff).contains(&c);
-        (there.unwrap_or(0), hidden, !is_private)
+        (of_page.or(there).unwrap_or(0), hidden, !is_private)
     }
 
     /// How wide the box is for a letter of a script that nothing is known of:
@@ -646,6 +690,14 @@ impl Shelf {
             let mut parts: Vec<Part> = Vec::with_capacity(items.len());
             let mut x = 0.0;
             for i in &items {
+                if style.apart.is_any() && !leftward && i.from > 0 {
+                    let (before, after) = text.split_at(i.from);
+                    if let (Some(a), Some(b)) = (last_letter(before), after.chars().next()) {
+                        if stand_apart(style.apart, a, b) {
+                            x += APART;
+                        }
+                    }
+                }
                 if i.missing {
                     let usual = self.box_width(&style, i.candidate);
                     let mut glyphs = Vec::new();
@@ -848,15 +900,24 @@ fn shape(
         out.push(Mark {
             id: info.glyph_id as u16,
             at: [x + before + p.x_offset as f32 * em, -p.y_offset as f32 * em],
-            ends: u8::from(is_last && !first.is_some_and(follows)),
+            ends: u8::from(is_last && !first.is_some_and(follows) && !is_joined(item.script)),
             blank: first.is_some_and(|c| is_space(c) || is_unseen(c)) || info.glyph_id == 0,
         });
         if !is_lost {
             x += advance;
             let second = text[info.cluster as usize..].chars().nth(1);
             if let (Some(a), Some(b)) = (first, second.filter(|_| !leftward)) {
-                if draw_near(a, b) {
+                if !style.keeps_halves && draw_near(a, b) {
                     x -= p.x_advance as f32 * em / 2.0;
+                }
+            }
+            if style.apart.is_any() && !leftward && is_last {
+                let after = next.and_then(|n| text.get(n as usize..)?.chars().next());
+                let before = next.and_then(|n| last_letter(text.get(..n as usize)?));
+                if let (Some(a), Some(b)) = (before, after) {
+                    if stand_apart(style.apart, a, b) {
+                        x += APART;
+                    }
                 }
             }
         }

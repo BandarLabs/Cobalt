@@ -103,6 +103,10 @@ const KINDS: [&str; 11] = [
     "ui-monospace",
     "ui-rounded",
 ];
+/// Whether a name without quotes would be one of a kind.
+pub fn is_kind(name: &str) -> bool {
+    KINDS.contains(&name)
+}
 /// The names in a list of families, without quotes.
 pub fn names(list: &str) -> impl Iterator<Item = String> + '_ {
     families(list).map(|f| f.0)

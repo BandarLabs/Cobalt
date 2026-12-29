@@ -62,10 +62,15 @@ pub fn spans(p: &Page, n: NodeId) -> [u16; 2] {
         return [1, 1];
     }
     match &*e.name.local {
-        "td" | "th" => [
-            count(p, n, "colspan", 1, 1000) as u16,
-            count(p, n, "rowspan", 1, 1000) as u16,
-        ],
+        "td" | "th" => {
+            let rows = p.dom.attr(n, &LocalName::from("rowspan"));
+            let rows = match rows.and_then(crate::number::integer) {
+                // To the end of its group.
+                Some(0.0) => 0,
+                _ => count(p, n, "rowspan", 1, 65_534) as u16,
+            };
+            [count(p, n, "colspan", 1, 1000) as u16, rows]
+        }
         "col" | "colgroup" => [count(p, n, "span", 1, 1000) as u16, 1],
         _ => [1, 1],
     }
@@ -195,6 +200,9 @@ fn with_level_lines(
             let mut rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
             let is_list = rows > 1 || several;
             let mut shown = &options[..options.len().min(500)];
+            if d.look.ignores_contents != [false; 2] {
+                shown = &[];
+            }
             let chosen;
             if is_list {
                 crate::listed::measured(page(vm), n, close + 2.0);
@@ -213,16 +221,17 @@ fn with_level_lines(
             let p = page(vm);
             let widest = shown.iter().map(|&o| {
                 let t = crate::choice::label_of(&p.dom, o).to_str().to_string();
-                text::width(fonts, &style.font, &d.case.of(&t))
+                text::width(fonts, &style.font, &d.cased(&t, false))
             });
             let mut widest = widest.fold(0.0, f32::max).ceil();
-            if listed.iter().any(|r| r.within) {
+            let is_empty = d.look.ignores_contents != [false; 2];
+            if !is_empty && listed.iter().any(|r| r.within) {
                 // Those in groups stand further in, and the groups have names.
                 for r in listed.iter().take(500) {
                     let t = crate::listed::text(&page(vm).dom, r);
                     let more = if r.within { crate::listed::INDENT } else { 0.0 };
-                    widest =
-                        widest.max((text::width(fonts, &style.font, &d.case.of(&t)) + more).ceil());
+                    widest = widest
+                        .max((text::width(fonts, &style.font, &d.cased(&t, false)) + more).ceil());
                 }
             }
             match is_list {
@@ -425,7 +434,7 @@ fn input(
             let usual = text::metrics(fonts, look).line;
             let width = match d.fits {
                 true => {
-                    let t = d.case.of(&written_in(p, n)).into_owned();
+                    let t = d.cased(&written_in(p, n), false).into_owned();
                     // With the room for the place where something is typed.
                     text::width(fonts, font, &t).ceil() + 1.0
                 }
@@ -674,6 +683,36 @@ mod tests {
         assert_eq!(is("width", "fit-content, size - 90px"), "0");
         assert_eq!(is("width", "50%, size - 10px"), "40");
         assert_eq!(is("width", "20px, size * 2"), "40");
+    }
+    #[test]
+    fn sizes_on_their_way_are_told_as_the_layout_would_have_them() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>#a { width: 100px } i { display: block; width: 30px;
+            height: 20px }</style><div id=a><div id=b><i></i></div></div><script>
+            const is = (name, from, to, at) => {
+                const m = b.animate({ [name]: [from, to] }, 100);
+                m.pause(); m.currentTime = at;
+                const s = getComputedStyle(b)[name]; m.cancel(); return s }</script>",
+        );
+        p.end();
+        // There is nothing between a word and a length.
+        for (at, size) in [(30, "0px"), (60, "20px")] {
+            let script = format!("is('minHeight', 'auto', '20px', {at})");
+            assert_eq!(p.eval(&script).expect("runs"), size);
+        }
+        // A share of a height that nobody named is no height.
+        let script = "is('height', '10px', '50%', 50)";
+        assert_eq!(p.eval(script).expect("runs"), "20px");
+        p.eval("a.style.height = '60px'").expect("runs");
+        assert_eq!(p.eval(script).expect("runs"), "20px");
+        p.eval("a.style.height = '100px'").expect("runs");
+        assert_eq!(p.eval(script).expect("runs"), "30px");
     }
     #[test]
     fn what_comes_of_a_size_counts_where_shapes_and_boxes_around_it_go_by_that() {

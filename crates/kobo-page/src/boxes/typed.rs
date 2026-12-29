@@ -47,25 +47,26 @@ impl Boxes {
         }
         let font = &*look.font;
         let (x, y, wide) = (x as f32, y as f32, wide as f32);
+        let share = share_before(look.align, look.mode.reversed);
         if field::is_area(p, n) {
             let down = self.scrolls.get(&n).map_or(0.0, |s| s.1 as f32);
             let lines = wrapped(fonts, font, shown, wide);
             let line = line_height(fonts, look).max(1.0);
             let i = ((y + down) / line).max(0.0) as usize;
             let &(from, to) = lines.get(i).or(lines.last())?;
-            return Some(from + nearest(fonts, font, &shown[from..to], x));
+            let line = &shown[from..to];
+            let long = fonts.width(font, line);
+            let x = x - (wide - long).max(0.0) * share;
+            let along = match look.mode.reversed {
+                true => long - x,
+                false => x,
+            };
+            return Some(from + nearest(fonts, font, line, along));
         }
         // A line stands where it is drawn, see the scene of a field.
         let whole = fonts.width(font, shown);
         let slack = wide - 1.0;
         let far = tip.map(|t| fonts.width(font, t));
-        let share = match look.align {
-            TextAlign::Center => 0.5,
-            TextAlign::Right => 1.0,
-            TextAlign::End if !look.mode.reversed => 1.0,
-            _ if look.mode.reversed => 1.0,
-            _ => 0.0,
-        };
         let scrolled = self.scrolled_by(n)[0];
         let from = match super::query::typed::moved_by(scrolled, far, wide) {
             shift if shift > 0.0 => -shift,
@@ -76,6 +77,18 @@ impl Boxes {
             false => x - from,
         };
         Some(nearest(fonts, font, shown, along))
+    }
+}
+
+/// How much of the room that a line of a field leaves free is before it, which
+/// the style of the field tells.
+pub fn share_before(align: TextAlign, reversed: bool) -> f32 {
+    match align {
+        TextAlign::Center => 0.5,
+        TextAlign::Right => 1.0,
+        TextAlign::Left => 0.0,
+        TextAlign::End => f32::from(u8::from(!reversed)),
+        _ => f32::from(u8::from(reversed)),
     }
 }
 
@@ -230,6 +243,12 @@ mod tests {
             &[(190.0, 5.0), (190.0, 25.0), (190.0, 45.0), (190.0, 90.0)],
         );
         assert_eq!(ends, [Some(3), Some(7), Some(8), Some(13)]);
+    }
+    #[test]
+    fn a_place_in_a_long_text_is_found_where_its_lines_are_moved_to() {
+        let mut p = page_of("<textarea rows=5 style='text-align: right'>ii\niiii</textarea>");
+        let all = letters(&mut p, &[(100.0, 5.0), (199.5, 5.0), (100.0, 25.0)]);
+        assert_eq!(all, [Some(0), Some(2), Some(3)]);
     }
     #[test]
     fn what_a_password_hides_is_counted_as_it_is_and_not_as_it_looks() {

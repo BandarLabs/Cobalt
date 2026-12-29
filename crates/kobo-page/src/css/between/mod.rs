@@ -7,6 +7,7 @@
 
 mod path;
 mod shapes;
+mod tracks;
 mod turns;
 
 use super::color::{self, Color, Rgba};
@@ -54,7 +55,9 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let halves = |a: &str, b: &str| zip(a, b, op, whole(name));
     match name {
-        "visibility" | "content-visibility" | "display" => return shown(name, a, b, op),
+        "visibility" | "content-visibility" | "display" | "overlay" => {
+            return shown(name, a, b, op)
+        }
         "transform" => return turns::functions(a, b, op),
         "rotate" => return turns::rotate(a, b, op),
         "scale" => return scale(a, b, op),
@@ -73,6 +76,7 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
         _ if name.starts_with("corner-") => return corner(a, b, op),
         "box-shadow" | "text-shadow" => return shadows(a, b, op),
         "aspect-ratio" => return ratio(a, b, op),
+        "grid-template-columns" | "grid-template-rows" => return tracks::both(a, b, op),
         "font-style" => {
             let slant = |t: &str| match t {
                 "normal" => "oblique 0deg".to_string(),
@@ -193,6 +197,7 @@ fn whole(name: &str) -> bool {
             | "orphans"
             | "widows"
             | "column-count"
+            | "flex-line-count"
             | "line-clamp"
             | "math-depth"
             | "hyphenate-limit-chars"
@@ -207,7 +212,7 @@ fn shown(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
     let Op::Mix(t) = op else { return None };
     let is_there = |v: &str| match name {
         "visibility" => v == "visible",
-        "display" => v != "none",
+        "display" | "overlay" => v != "none",
         _ => v != "hidden",
     };
     let there = match (is_there(a), is_there(b)) {
@@ -261,9 +266,10 @@ fn ratio(a: &str, b: &str, op: Op) -> Option<String> {
         (r > 0.0 && r.is_finite()).then_some((is_auto, r))
     };
     let (a, b) = (read(a)?, read(b)?);
-    if a.0 != b.0 || !matches!(op, Op::Mix(_)) {
+    if a.0 != b.0 {
         return None;
     }
+    // Two shapes come to one that is as many times wider as both together.
     let r = op.numbers(a.1.ln(), b.1.ln()).exp();
     let auto = if a.0 { "auto " } else { "" };
     Some(format!("{auto}{} / 1", number(r)))
@@ -714,6 +720,8 @@ mod tests {
         );
         assert_eq!(mix("visibility", "hidden", "visible", 0.1), "visible");
         assert_eq!(mix("aspect-ratio", "4 / 1", "1 / 1", 0.5), "2 / 1");
+        let sum = both("aspect-ratio", "2 / 1", "3 / 1", Op::Add);
+        assert_eq!(sum.as_deref(), Some("6 / 1"));
         let to = "path(\"M 0 0 L 300 10\")";
         assert_eq!(
             mix("d", "path(\"M 0 0 L 100 10\")", to, 0.5),

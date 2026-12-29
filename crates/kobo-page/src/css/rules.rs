@@ -380,7 +380,7 @@ pub const SOURCE: &str = "local( <family> ) | [ <url> [ format( <string> | colle
 pub const FONT_FACE: &[(&str, &str)] = &[
     ("font-family", "<family>"),
     ("src", SOURCE),
-    ("font-style", "auto | normal | italic | oblique <angle0>{0,2}"),
+    ("font-style", "auto | normal | italic | oblique <slant>{0,2}"),
     ("font-weight", "auto | [ normal | bold | <weight> ]{1,2}"),
     ("font-stretch", "auto | [ normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+> ]{1,2}"),
     ("font-width", "auto | [ normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+> ]{1,2}"),

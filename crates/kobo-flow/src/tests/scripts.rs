@@ -36,6 +36,37 @@ fn lines_end_between_words_of_languages_without_spaces() {
 }
 
 #[test]
+fn words_that_may_be_parted_anywhere_keep_their_signs() {
+    let all = |t: &str| parts(&t.replace('|', ""), Breaks::All);
+    for text in ["a|a\u{2010}|a", "あ|い）|あ|（い", "በ፡|በ፡|በ"] {
+        assert_eq!(all(text), text);
+    }
+    assert_eq!(parts("a)", Breaks::Anywhere), "a|)");
+}
+#[test]
+fn phrases_of_japanese_end_after_the_endings_of_words() {
+    let style = Style {
+        breaks: Breaks::Phrases,
+        parting: Some(Rc::new(Parting {
+            language: "ja".into(),
+            ..Parting::default()
+        })),
+        ..along()
+    };
+    let count = |t: &str| {
+        let all = text::split(&Square, &style, t, usize::MAX);
+        all.iter().filter(|p| p.splits).count()
+    };
+    assert_eq!(count("東京へ行きましょう。"), 1);
+    assert_eq!(count("東京へ\u{a0}行きましょう。"), 0);
+}
+#[test]
+fn javanese_ends_after_any_syllable() {
+    let text = "\u{a9b1}|\u{a9a7}\u{a9bc}|\u{a9a4}\u{a9c0}\u{a9b2}";
+    assert_eq!(parts(&text.replace('|', ""), Breaks::Usual), text);
+}
+
+#[test]
 fn korean_ends_at_any_syllable_or_only_at_spaces() {
     let text = "모든인간은 자유 abc한글";
     assert_eq!(parts(text, Breaks::Usual), "모|든|인|간|은 자|유 abc|한|글");

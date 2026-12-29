@@ -15,6 +15,7 @@ use crate::css::props;
 use crate::css::rules::What;
 use crate::css::sized::OPENS;
 use crate::css::value::{single, tokens, Env};
+use crate::css::will::Will;
 use crate::fonts::read::{mark_of, marked};
 use crate::page::{page, Page};
 use kobo_dom::select::States;
@@ -111,7 +112,8 @@ impl Trade {
             (Trade::Button, _) if is_part => Display::InlineBlock,
             (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
             // With a title it can only be a block around that.
-            (Trade::Fieldset, Display::InlineTable) => Display::InlineBlock,
+            (Trade::Fieldset, Display::Inline | Display::InlineTable) => Display::InlineBlock,
+            (Trade::Fieldset, Display::ListItem) => Display::FlowRoot,
             (Trade::Fieldset, d) if is_part || d.is_table() => Display::FlowRoot,
             _ => display,
         }
@@ -251,6 +253,10 @@ pub struct Dress {
     items: bool,
     /// Its width and its height are kept for when what is in it is left out.
     pub remembers: [bool; 2],
+    /// That is also so while nobody can see it.
+    pub is_lazy: bool,
+    /// Its size does not go by what is in it.
+    pub is_sized: bool,
     /// What is in it is left out, unless a script asks where it is.
     pub skips: bool,
     /// The place in the page is not kept by where this is.
@@ -267,6 +273,11 @@ pub struct Dress {
     pub overflow: [Overflow; 2],
     pub list: ListStyle,
     pub case: Case,
+    /// Small kana are shown as large as the others.
+    pub kana: bool,
+    /// The room between letters and between words as shares of the font, which
+    /// is added to what is said of them in pixels.
+    spacings: [f32; 2],
     /// Styles in it may ask how large it is.
     pub container: Option<Rc<Kind>>,
     /// What a pseudo-element says.
@@ -316,48 +327,16 @@ pub enum Case {
     Hidden,
 }
 impl Case {
-    /// By what `text-transform` says.
-    pub fn named(t: &str) -> Case {
-        match t {
-            "uppercase" => Case::Upper,
-            "lowercase" => Case::Lower,
-            "capitalize" => Case::Words,
-            _ => Case::AsIs,
-        }
-    }
-    /// The text as it is shown. Places in it have to stay those of the text of
-    /// the page, so a letter that would become longer is left as it is.
-    pub fn of(self, t: &str) -> std::borrow::Cow<'_, str> {
-        if matches!(self, Case::AsIs | Case::Name) {
-            return t.into();
-        }
-        if self == Case::Hidden {
-            // The sign for each letter is as long as that is.
-            let sign = |c: char| match (c.is_whitespace(), c.len_utf8()) {
-                (true, _) => c.to_string(),
-                (_, 2) => "\u{b7}".into(),
-                (_, 3) => "\u{2022}".into(),
-                (_, n) => "*".repeat(n),
-            };
-            return t.chars().map(sign).collect::<String>().into();
-        }
-        let mut out = String::with_capacity(t.len());
-        let mut inside = false;
-        for c in t.chars() {
-            let from = out.len();
-            match self {
-                Case::Lower => out.extend(c.to_lowercase()),
-                Case::Upper => out.extend(c.to_uppercase()),
-                _ if inside => out.push(c),
-                _ => out.extend(c.to_uppercase()),
-            }
-            inside = c.is_alphanumeric() || (inside && matches!(c, '\'' | '\u{2019}'));
-            if out.len() - from != c.len_utf8() {
-                out.truncate(from);
-                out.push(c);
-            }
-        }
-        out.into()
+    pub fn read(t: &str) -> Case {
+        let mut words = t.split(' ');
+        let said = words.find_map(|w| match w {
+            "uppercase" => Some(Case::Upper),
+            "lowercase" => Some(Case::Lower),
+            "capitalize" => Some(Case::Words),
+            "math-auto" => Some(Case::Name),
+            _ => None,
+        });
+        said.unwrap_or_default()
     }
 }
 #[derive(Clone, PartialEq, Debug)]
@@ -367,6 +346,19 @@ pub struct ListStyle {
 }
 
 impl Dress {
+    /// A text in it as it is shown. Places in it stay those of the text of the
+    /// page. `inside` tells that it goes on within a word.
+    pub fn cased<'a>(&self, t: &'a str, inside: bool) -> std::borrow::Cow<'a, str> {
+        let tag = self.look.parting.as_ref().map_or("", |p| &*p.language);
+        let change = crate::cased::Change {
+            case: self.case,
+            kana: self.kana,
+            tongue: crate::cased::Tongue::of(tag),
+            inside,
+            keeps: true,
+        };
+        change.of(t)
+    }
     pub fn same_customs(&self, o: &Dress) -> bool {
         Rc::ptr_eq(&self.customs, &o.customs) || self.customs == o.customs
     }
@@ -502,8 +494,15 @@ impl Maker<'_> {
             return *l;
         }
         let env = self.env;
-        if compute::share(t, &env, 100.0).is_none() {
+        let of = |whole: f64| compute::share(t, &env, whole);
+        let Some(all) = of(100.0) else {
             return Len::Auto;
+        };
+        // A sum that comes to a plain share is one, which counts for more in
+        // tables than one that nobody can look into.
+        let is_plain = |whole: f64| of(whole).is_some_and(|x| x == all * whole / 100.0);
+        if t.contains('%') && is_plain(0.0) && is_plain(50.0) && is_plain(20_000.0) {
+            return Len::Part((all / 100.0).clamp(-FAR, FAR) as f32);
         }
         let text = t.to_string();
         let sum = move |whole: f32| {
@@ -532,12 +531,26 @@ impl Maker<'_> {
         let t = self.text(name);
         compute::pixels(&t).unwrap_or(0.0).clamp(-FAR, FAR) as f32
     }
+    /// So many pixels, and a share of what the property is measured by.
+    fn px_and_share(&mut self, name: &str) -> (f32, f32) {
+        let t = self.text(name);
+        if !t.contains('%') {
+            return (self.px(name), 0.0);
+        }
+        let of = |whole| compute::share(&t, &self.env, whole).unwrap_or(0.0);
+        let px = of(0.0);
+        let share = (of(100.0) - px) / 100.0;
+        (px.clamp(-FAR, FAR) as f32, share.clamp(-FAR, FAR) as f32)
+    }
     fn number(&mut self, name: &str) -> f32 {
         let t = self.text(name);
-        t.parse::<f32>()
+        // One without end is as large as they come.
+        let bare = t.strip_prefix("calc(").and_then(|t| t.strip_suffix(')'));
+        bare.unwrap_or(&t)
+            .parse::<f32>()
             .ok()
-            .filter(|x| x.is_finite())
-            .unwrap_or(0.0)
+            .filter(|x| !x.is_nan())
+            .map_or(0.0, |x| x.clamp(f32::MIN, f32::MAX))
     }
 }
 
@@ -610,13 +623,11 @@ fn language(vm: &mut Vm, k: Key) -> Option<(&'static str, Rc<str>)> {
 }
 /// Keeps what others have to know of an element with these looks.
 fn note(p: &mut Page, k: Key, d: &Dress) {
-    if d.remembers != [false; 2] {
-        super::remembered::watch(p, k.0);
-    }
     if let Some(address) = &d.awaits {
         super::beside::wait(p, k.0, address);
     }
     if k.1 == 0 {
+        super::remembered::note(p, k.0, d);
         super::unseen::note(p, k.0, d.skips);
     }
 }
@@ -651,6 +662,8 @@ fn make(
         shows: Shows::Box,
         items: false,
         remembers: [false; 2],
+        is_lazy: false,
+        is_sized: false,
         skips: false,
         no_anchor: false,
         visible: up.is_none_or(|u| u.visible),
@@ -668,6 +681,8 @@ fn make(
             |u| u.list.clone(),
         ),
         case: up.map_or(Case::AsIs, |u| u.case),
+        kana: up.is_some_and(|u| u.kana),
+        spacings: up.map_or([0.0; 2], |u| u.spacings),
         container: None,
         content: "".into(),
         snap: None,
@@ -720,10 +735,16 @@ fn make(
         }
     }
     let grew = up.is_none_or(|u| u.env.em != base.env.em);
+    // Room that is a share of the letters goes by those of each element.
+    if d.spacings != [0.0; 2] {
+        font.letter -= d.spacings[0] * font.size;
+        font.word -= d.spacings[1] * font.size;
+    }
     font.size = base.env.em as f32;
     font.weight = base.weight as f32;
     let mut turns = false;
     let mut is_shaped = false;
+    let mut will = Will::default();
     // It may hold what is placed by hand because of how it stands in space.
     let mut leans = false;
     let mut emphasized = false;
@@ -731,7 +752,11 @@ fn make(
     let mut display = false;
     let mut contains = false;
     let mut skips = false;
+    // Whether a size is told for when what is in it does not count.
+    let mut told = [false; 2];
     let mut no_anchor = false;
+    // Nothing in it has to do with how things around it are laid out.
+    let mut alone = false;
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
     let mut clamp = None;
@@ -820,6 +845,7 @@ fn make(
                 }
                 if has("strict") || has("content") || has("layout") || has("paint") {
                     (s.holds, s.holds_fixed) = (true, true);
+                    alone = true;
                     s.apart = !has("paint") || has("layout");
                     cuts |= has("strict") || has("content") || has("paint");
                     display = true;
@@ -835,18 +861,26 @@ fn make(
                 }
                 if &*t != "normal" {
                     display = true;
+                    alone = true;
                 }
                 contains = true;
             }
             "container-name" => contains = true,
+            "margin-trim" => {
+                let t = c.text(name);
+                let whole = &*t == "block";
+                s.trims = [whole || &*t == "block-start", whole || &*t == "block-end"];
+            }
             "overflow-anchor" => no_anchor = &*c.text(name) == "none",
             "content-visibility" => {
                 let t = c.text(name);
                 s.skips_contents = &*t == "hidden";
                 skips = s.skips_contents;
+                d.is_lazy = &*t == "auto" && k.1 == 0;
                 if &*t != "visible" {
                     (s.holds, s.holds_fixed, s.apart) = (true, true, true);
                     (display, cuts) = (true, true);
+                    alone = true;
                 }
             }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
@@ -855,6 +889,7 @@ fn make(
                 let own = own.and_then(|t| t.parse().ok()).unwrap_or(0.0);
                 let i = usize::from(name.ends_with("height"));
                 s.instead[i] = own;
+                told[i] = &*t != "none";
                 d.remembers[i] = k.1 == 0 && t.starts_with("auto");
             }
             "overflow-x" | "overflow-y" => {
@@ -872,8 +907,8 @@ fn make(
             }
             "font-style" => font.italic = &*c.text(name) != "normal",
             _ if crate::fonts::read::MORE.contains(&name) => more = true,
-            "letter-spacing" => font.letter = c.px(name),
-            "word-spacing" => font.word = c.px(name),
+            "letter-spacing" => (font.letter, d.spacings[0]) = c.px_and_share(name),
+            "word-spacing" => (font.word, d.spacings[1]) = c.px_and_share(name),
             "line-height" => lines = true,
             "text-align" => {
                 let t = c.text(name);
@@ -973,7 +1008,17 @@ fn make(
             "line-clamp" => clamp = c.text(name).parse().ok().filter(|n| *n > 0),
             "text-indent" => {
                 let t = c.text(name);
-                s.indent = c.read(t.split(' ').next().unwrap_or(""));
+                // The words may come before the length and after it.
+                let mut said = t.trim();
+                let mut told = [false; 2];
+                for n in [0, 1, 0] {
+                    let word = ["hanging", "each-line"][n];
+                    if let Some(rest) = said.strip_suffix(word).or(said.strip_prefix(word)) {
+                        (said, told[n]) = (rest.trim(), true);
+                    }
+                }
+                [s.indent_hangs, s.indent_each] = told;
+                s.indent = c.read(said);
             }
             "white-space-collapse" => {
                 let t = c.text(name);
@@ -981,6 +1026,27 @@ fn make(
                 s.space.break_spaces = &*t == "break-spaces";
                 s.space.keep_breaks =
                     matches!(&*t, "preserve" | "preserve-breaks" | "break-spaces");
+            }
+            "ruby-align" => {
+                s.ruby_align = match &*c.text(name) {
+                    "start" => TextAlign::Start,
+                    "center" => TextAlign::Center,
+                    "space-between" => TextAlign::Between,
+                    _ => TextAlign::Around,
+                }
+            }
+            "ruby-position" => s.ruby_under = c.text(name).contains("under"),
+            "text-autospace" => {
+                let apart = apart(&c.text(name));
+                if font.apart() != apart {
+                    with_details(&mut font, |d| d.apart = apart);
+                }
+            }
+            "text-spacing-trim" => {
+                let keeps = &*c.text(name) == "space-all";
+                if font.keeps_halves() != keeps {
+                    with_details(&mut font, |d| d.keeps_halves = keeps);
+                }
             }
             "ruby-overhang" => {
                 use kobo_flow::style::RubyOverhang;
@@ -1006,6 +1072,7 @@ fn make(
                 s.breaks = match &*t {
                     "break-all" => Breaks::All,
                     "keep-all" => Breaks::Keep,
+                    "auto-phrase" => Breaks::Phrases,
                     _ => Breaks::Usual,
                 };
                 if &*t == "break-word" {
@@ -1013,7 +1080,7 @@ fn make(
                 }
             }
             "line-break" => match &*c.text(name) {
-                "anywhere" => s.breaks = Breaks::All,
+                "anywhere" => s.breaks = Breaks::Anywhere,
                 "strict" => s.strict = Strict::Yes,
                 "loose" => s.strict = Strict::No,
                 _ => s.strict = Strict::Usual,
@@ -1022,9 +1089,10 @@ fn make(
                 let t = c.text(name);
                 s.cut_words = (matches!(&*t, "break-word" | "anywhere"), &*t == "anywhere");
             }
-            "vertical-align" | "alignment-baseline" | "baseline-shift" => {
+            "alignment-baseline" | "baseline-shift" => {
                 let t = c.text(name);
-                if name != "vertical-align" && matches!(&*t, "baseline" | "0px") {
+                // Only one of the two is mostly said, and it is the one that counts.
+                if matches!(&*t, "baseline" | "0px") {
                     continue;
                 }
                 s.vertical_align = match &*t {
@@ -1102,8 +1170,10 @@ fn make(
                 let value = c.text(name);
                 s.column_breaks[usize::from(name == "break-after")] =
                     matches!(&*value, "column" | "always" | "all");
-                if name == "break-before" {
-                    s.avoid_column_before = matches!(&*value, "avoid" | "avoid-column");
+                let avoids = matches!(&*value, "avoid" | "avoid-column");
+                match name {
+                    "break-before" => s.avoid_column_before = avoids,
+                    _ => s.avoid_column_after = avoids,
                 }
             }
             "break-inside" => s.unbroken = c.text(name).starts_with("avoid"),
@@ -1125,13 +1195,9 @@ fn make(
                 }
             }
             "text-transform" if d.case != Case::Hidden => {
-                d.case = match &*c.text(name) {
-                    "uppercase" => Case::Upper,
-                    "lowercase" => Case::Lower,
-                    "capitalize" => Case::Words,
-                    "math-auto" => Case::Name,
-                    _ => Case::AsIs,
-                }
+                let t = c.text(name);
+                d.case = Case::read(&t);
+                d.kana = t.contains("full-size-kana");
             }
             "visibility" => {
                 let t = c.text(name);
@@ -1159,20 +1225,7 @@ fn make(
                 is_shaped = true;
                 leans |= &*c.text(name) != "none";
             }
-            "will-change" => {
-                let t = c.text(name);
-                let one = |x: &str| {
-                    matches!(
-                        x.trim(),
-                        "transform" | "translate" | "rotate" | "scale" | "perspective"
-                    )
-                };
-                leans |= t.split(',').any(one);
-                if t.split(',').any(|x| x.trim() == "filter") {
-                    (s.holds, s.holds_fixed) = (true, true);
-                }
-                s.holds |= t.split(',').any(|x| x.trim() == "position");
-            }
+            "will-change" => will = Will::of(&c.text(name)),
             "transform" | "translate" | "rotate" | "scale" | "transform-origin"
             | "transform-box" | "offset-path" => turns = true,
             "list-style-type" => d.list.kind = c.text(name),
@@ -1196,23 +1249,33 @@ fn make(
                 };
             }
             "flex-wrap" => {
-                tracks!().wrap = match &*c.text(name) {
-                    "wrap" => FlexWrap::Wrap,
-                    "wrap-reverse" => FlexWrap::WrapReverse,
+                let t = c.text(name);
+                let g = tracks!();
+                g.balances = t.ends_with("balance");
+                g.wrap = match &*t {
+                    "wrap" | "balance" => FlexWrap::Wrap,
+                    "wrap-reverse" | "wrap-reverse balance" => FlexWrap::WrapReverse,
                     _ => FlexWrap::NoWrap,
                 };
+            }
+            "flex-line-count" => {
+                tracks!().line_count = c.text(name).parse().unwrap_or(1).max(1);
             }
             // Pages name both the old and the new way, and mean the one that
             // the box is laid out in.
             "-webkit-box-flex" if !is_in_old_box(c.vm, c.k) => {}
             "-webkit-box-align" | "-webkit-box-pack" if !is_old_box(c.vm, c.k) => {}
+            // The old way has no word for one item alone.
+            "align-self" if is_in_old_box(c.vm, c.k) => {}
             "flex-grow" | "-webkit-box-flex" => tracks!().grow = c.number(name).max(0.0),
             "flex-shrink" => tracks!().shrink = c.number(name).max(0.0),
             "flex-basis" => {
                 let t = c.text(name);
                 let is_content = &*t == "content" || t.starts_with("calc-size(content,");
                 let (l, by) = c.size(name);
-                tracks!().basis = if is_content { Len::MaxContent } else { l };
+                let g = tracks!();
+                g.basis = if is_content { Len::MaxContent } else { l };
+                g.by_content = is_content;
                 s.resizes(Which::Basis, 0, by);
             }
             "order" => tracks!().order = c.text(name).parse().unwrap_or(0),
@@ -1294,6 +1357,8 @@ fn make(
                 } else if let Some(i) = side(name, "border-") {
                     let wide = c.px(&format!("border-{}-width", SIDES[i]));
                     s.border[i] = whole_dots(wide, page(c.vm).options.scale as f32);
+                    s.hushed[i] = s.border[i] == 0.0
+                        && &*c.text(&format!("border-{}-style", SIDES[i])) == "hidden";
                 }
             }
         }
@@ -1307,6 +1372,10 @@ fn make(
     }
     if m.vertical || font.turned() != Turned::Mixed {
         turned(&mut c, &mut font, m.vertical);
+    }
+    if font.apart().letters && font.turned() == Turned::Upright {
+        // Letters that stand are like those of Chinese themselves.
+        with_details(&mut font, |d| d.apart.letters = false);
     }
     if emphasized {
         let style = c.text("text-emphasis-style");
@@ -1358,7 +1427,13 @@ fn make(
         // Only the old way to put boxes below each other ends after so many
         // lines.
         if is_old_box(c.vm, c.k) {
-            if s.display.is_flex() {
+            if trade == Trade::Fieldset && s.display.is_flex() {
+                // The one with a title never was such a box.
+                s.display = match s.display {
+                    Display::InlineFlex => Display::InlineBlock,
+                    _ => Display::FlowRoot,
+                };
+            } else if s.display.is_flex() {
                 let down = matches!(&*c.text("-webkit-box-orient"), "vertical" | "block-axis");
                 let back = &*c.text("-webkit-box-direction") == "reverse";
                 tracks!().direction = match (down, back) {
@@ -1367,15 +1442,29 @@ fn make(
                     (true, false) => FlexDirection::Column,
                     (true, true) => FlexDirection::ColumnReverse,
                 };
+                // It has one line only, whatever the new way says of others,
+                // and both ends of that turn with its direction.
+                let g = tracks!();
+                g.wrap = FlexWrap::NoWrap;
+                g.justify_content = match g.justify_content {
+                    Some(AlignContent::Start) => Some(AlignContent::FlexStart),
+                    Some(AlignContent::End) => Some(AlignContent::FlexEnd),
+                    other => other,
+                };
             } else {
                 s.clamp = clamp;
             }
         }
-        // Among those what may grow may also get as small as there is room.
-        let grows = is_item && tracks.as_ref().is_some_and(|t| t.grow > 0.0);
-        if grows && is_in_old_box(c.vm, c.k) {
-            for m in s.min.iter_mut().filter(|m| m.is_auto()) {
-                *m = Len::Px(0.0);
+        // Among those what may grow may also get as small as there is room, and
+        // nothing else gets any smaller.
+        if is_item && is_in_old_box(c.vm, c.k) {
+            match tracks.as_ref().is_some_and(|t| t.grow > 0.0) {
+                true => {
+                    for m in s.min.iter_mut().filter(|m| m.is_auto()) {
+                        *m = Len::Px(0.0);
+                    }
+                }
+                false => tracks!().shrink = 0.0,
             }
         }
     }
@@ -1400,6 +1489,16 @@ fn make(
             tracks!().align_content = None;
         }
     }
+    if will != Will::default() {
+        // A piece of text in a line is never turned.
+        let turns = will.turns && (s.display != Display::Inline || trade.is_one_thing());
+        s.holds |= will.holds || turns;
+        s.holds_fixed |= will.holds_fixed || turns;
+        d.faint |= will.apart || turns;
+        if will.level {
+            d.level = d.level.or(Some(0));
+        }
+    }
     let contained = s.holds_fixed
         && s.holds
         && names
@@ -1419,7 +1518,10 @@ fn make(
     s.skips_contents &= skippable && !s.unseen;
     if skips {
         s.ignores_contents = [true; 2];
-        let last = super::remembered::size(page(c.vm), k.0);
+    }
+    d.is_sized = s.ignores_contents != [false; 2];
+    if skips || (d.is_lazy && d.is_sized && super::remembered::is_away(page(c.vm), k.0)) {
+        let last = super::remembered::size(page(c.vm), k.0, s.mode.vertical);
         for i in (0..2).filter(|i| d.remembers[*i]) {
             s.instead[i] = last[i].unwrap_or(s.instead[i]);
         }
@@ -1427,23 +1529,46 @@ fn make(
     if !sizable {
         s.ignores_contents = [false; 2];
     }
+    if s.ignores_contents != [false; 2] && k.1 == 0 {
+        let is_choice = page(c.vm).dom.is_html(k.0, &local_name!("select"));
+        s.keeps_natural = told.map(|t| is_choice && !t);
+    }
     if contained && s.display == Display::Block {
         s.display = Display::FlowRoot;
     }
-    // Lanes are columns, unless a page has tracks for rows and none for columns.
+    if alone && s.display.is_grid() {
+        // Such a one has no tracks from the grid around it.
+        let g = tracks!();
+        for t in [&mut g.columns, &mut g.rows] {
+            if t.follows {
+                *t = Default::default();
+            }
+        }
+    }
+    // Lanes are columns, unless a page says otherwise or has tracks for rows and
+    // none for columns.
     let has_lanes = s.display.is_grid() && c.text("display").ends_with("lanes");
     if has_lanes {
         let is_none = |t: &str| matches!(t, "none" | "");
+        let way = c.text("grid-lanes-direction");
+        let packs = &*c.text("grid-lanes-pack") == "dense";
         let g = tracks!();
         g.lanes = Some(Lanes {
-            rows: is_none(&c.text("grid-template-columns"))
-                && !is_none(&c.text("grid-template-rows")),
+            rows: match &*way {
+                "normal" | "" => {
+                    is_none(&c.text("grid-template-columns"))
+                        && !is_none(&c.text("grid-template-rows"))
+                }
+                t => t.starts_with("row"),
+            },
+            tracks_back: way.contains("track-reverse"),
+            fills_back: way.contains("fill-reverse"),
             slack: match &*c.text("fit-tolerance") {
                 "normal" => Some(Len::Px(font.size)),
                 "infinite" => None,
                 t => Some(c.read(t)),
             },
-            dense: g.dense,
+            dense: g.dense || packs,
         });
     }
     d.items = s.display.is_flex()
@@ -1539,20 +1664,36 @@ fn make(
 fn turned(c: &mut Maker, font: &mut Font, vertical: bool) {
     let way = if !vertical {
         Turned::Mixed
-    } else if &*c.text("text-combine-upright") == "all" {
-        Turned::Together
     } else {
+        // Where all is on its side, nothing stands, and so nothing together.
         match (&*c.text("writing-mode"), &*c.text("text-orientation")) {
             ("sideways-lr", _) => Turned::Upward,
-            ("sideways-rl", _) | (_, "sideways" | "sideways-right") => Turned::Sideways,
+            ("sideways-rl", _) => Turned::Sideways,
+            _ if &*c.text("text-combine-upright") == "all" => Turned::Together,
+            (_, "sideways" | "sideways-right") => Turned::Sideways,
             (_, "upright") => Turned::Upright,
             _ => Turned::Mixed,
         }
     };
     if font.turned() != way {
-        let mut details = font.details.as_deref().cloned().unwrap_or_default();
-        details.turned = way;
-        font.details = (details != FontDetails::default()).then(|| Rc::new(details));
+        with_details(font, |d| d.turned = way);
+    }
+}
+/// Changes what few fonts are asked for.
+fn with_details(font: &mut Font, change: impl FnOnce(&mut FontDetails)) {
+    let mut details = font.details.as_deref().cloned().unwrap_or_default();
+    change(&mut details);
+    font.details = (details != FontDetails::default()).then(|| Rc::new(details));
+}
+/// What gets room beside letters of Chinese and Japanese.
+fn apart(t: &str) -> Apart {
+    let has = |word: &str| t.split(' ').any(|w| w == word);
+    // Only a page that speaks of it has it: what is usual by the standard is
+    // not what pages are made for.
+    let both = has("auto") || has("normal");
+    Apart {
+        letters: both || has("ideograph-alpha"),
+        numbers: both || has("ideograph-numeric"),
     }
 }
 fn side(name: &str, start: &str) -> Option<usize> {
@@ -1611,8 +1752,17 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
         }
         t if t.contains("list-item") => match t.contains("inline") {
             true => Display::Inline,
-            false => Display::ListItem,
+            false => {
+                s.closed = t.contains("flow-root");
+                Display::ListItem
+            }
         },
+        // It never goes into the block after it, and stands before that as one.
+        "run-in" | "run-in ruby" => Display::Block,
+        "run-in flow-root" | "run-in math" => Display::FlowRoot,
+        "run-in table" => Display::Table,
+        "run-in flex" => Display::Flex,
+        "run-in grid" | "run-in grid-lanes" => Display::Grid,
         _ => Display::Inline,
     };
     // Cells and what else belongs to a table are cut off like blocks only.
@@ -1649,6 +1799,8 @@ fn read_safe<T>(t: &str, read: fn(&str) -> Option<T>) -> (Option<T>, bool) {
 fn align_self(t: &str) -> Option<AlignItems> {
     match t.rsplit(' ').next() {
         Some("normal") => Some(AlignItems::Normal),
+        // Without an anchor it stands in the middle of the room it has.
+        Some("anchor-center") => Some(AlignItems::Center),
         _ => align_items(t),
     }
 }
@@ -1663,8 +1815,8 @@ pub(super) fn align_items(t: &str) -> Option<AlignItems> {
         "self-end" => AlignItems::SelfEnd,
         "left" => AlignItems::Left,
         "right" => AlignItems::Right,
-        "flex-start" => AlignItems::FlexStart,
-        "flex-end" => AlignItems::FlexEnd,
+        "flow-start" | "flex-start" => AlignItems::FlexStart,
+        "flow-end" | "flex-end" => AlignItems::FlexEnd,
         "center" => AlignItems::Center,
         "baseline" if t.starts_with("last") => AlignItems::LastBaseline,
         "baseline" => AlignItems::Baseline,
@@ -1679,8 +1831,8 @@ fn align_content(t: &str) -> Option<AlignContent> {
         "end" => AlignContent::End,
         "left" => AlignContent::Left,
         "right" => AlignContent::Right,
-        "flex-start" => AlignContent::FlexStart,
-        "flex-end" => AlignContent::FlexEnd,
+        "flow-start" | "flex-start" => AlignContent::FlexStart,
+        "flow-end" | "flex-end" => AlignContent::FlexEnd,
         "center" => AlignContent::Center,
         "stretch" => AlignContent::Stretch,
         "space-between" | "justify" => AlignContent::SpaceBetween,

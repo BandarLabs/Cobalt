@@ -312,7 +312,9 @@ fn nearest<T>(dom: &Dom, n: NodeId, own: impl Fn(NodeId) -> Option<T>) -> Option
 fn translate(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = html_this(vm, c)?;
     let dom = &page(vm).dom;
-    let yes = nearest(dom, n, |n| {
+    // It is not asked of the host of what is in a shadow tree.
+    let mut way = std::iter::successors(Some(n), |&n| dom.parent_element(n));
+    let yes = way.find_map(|n| {
         let t = html_attr(dom, n, &local_name!("translate"))?;
         if t.is_empty() || t.eq_ignore_case("yes") {
             Some(true)

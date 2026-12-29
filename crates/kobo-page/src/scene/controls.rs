@@ -6,7 +6,6 @@ use super::pictures::Of;
 use super::read::Shadow;
 use super::skin::{id as number_of, Area, Skin, P};
 use super::Painter;
-use crate::boxes::look::Case;
 use crate::boxes::sizes::file_button;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
@@ -392,7 +391,9 @@ impl Painter<'_, '_> {
                 ..Layer::default()
             }));
         }
-        let way = Some(self.d.look(id).mode.reversed);
+        let look = self.d.look(id);
+        // Each line may go its own way.
+        let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(look.mode.reversed);
         let mut runs = self.fonts.runs_along(font, text, [x, y], color, way);
         if let Some(l) = self.lights.typed.take() {
             let at = rect(x, y - base, 0.0, line);
@@ -413,13 +414,8 @@ impl Painter<'_, '_> {
         };
         let value = forms::value_of(p, n).to_str().to_string();
         let room = f.area(Area::Content);
-        let align = match self.d.look(id).align {
-            kobo_flow::style::TextAlign::Center => 0.5,
-            kobo_flow::style::TextAlign::Right => 1.0,
-            kobo_flow::style::TextAlign::End if !self.d.look(id).mode.reversed => 1.0,
-            _ if self.d.look(id).mode.reversed => 1.0,
-            _ => 0.0,
-        };
+        let look = self.d.look(id);
+        let align = crate::boxes::typed::share_before(look.align, look.mode.reversed);
         let color = match off {
             true if self.is_plain(n, Kind::Field) => Color([84, 84, 84, 255]),
             _ => skin.color,
@@ -580,6 +576,11 @@ impl Painter<'_, '_> {
         let on = is_hint && &*cascade::named(self.vm, (n, 0), "text-wrap-mode") == "nowrap";
         let width = if on { f32::MAX } else { room.size[0] };
         let lines = self.wrapped(&font, text, width);
+        let look = self.d.look(id);
+        let is_back = look.mode.reversed;
+        // Each line may go its own way.
+        let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(is_back);
+        let share = crate::boxes::typed::share_before(look.align, is_back);
         let lit = self.lights.typed.take();
         let mut y = room.at[1] - down;
         let mut at = None;
@@ -587,17 +588,25 @@ impl Painter<'_, '_> {
             if y > inner.at[1] + inner.size[1] {
                 break;
             }
+            let start = match share > 0.0 {
+                true => {
+                    let free = room.size[0] - self.fonts.width(&font, &text[*from..*to]);
+                    room.at[0] + free.max(0.0) * share
+                }
+                false => room.at[0],
+            };
             if let Some(c) = caret.filter(|c| c.len() >= *from && c.len() <= *to) {
-                let x = room.at[0] + self.fonts.width(&font, &c[*from..]);
+                let x = start + self.fonts.width(&font, &c[*from..]);
                 at = Some([x, y]);
             }
             if y + line > inner.at[1] {
-                let mut runs =
-                    self.fonts
-                        .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
+                let text = &text[*from..*to];
+                let mut runs = self
+                    .fonts
+                    .runs_along(&font, text, [start, y + base], color, way);
                 if let Some(l) = &lit {
-                    let (part, at) = (&text[*from..*to], rect(room.at[0], y, 0.0, line));
-                    runs = self.shine_typed(l, &font, part, *from, at, color, runs);
+                    let at = rect(start, y, 0.0, line);
+                    runs = self.shine_typed(l, &font, text, *from, at, color, runs);
                 }
                 self.text_items(runs);
             }
@@ -629,7 +638,7 @@ impl Painter<'_, '_> {
                 .to_string()
         });
         let k = (n, 0);
-        let case = Case::named(&cascade::named(self.vm, k, "text-transform"));
+        let case = crate::cased::of_control(self.vm, n);
         let bare = is_bare(self.vm, k);
         let mut room = f.area(Area::Content);
         let color = skin.color;
@@ -670,7 +679,7 @@ impl Painter<'_, '_> {
         let m = self.d.metrics(id);
         let line = m.ascent.round() + m.descent.round() + 2.0;
         let rows = crate::listed::rows(&p.dom, n, line);
-        let case = Case::named(&cascade::named(self.vm, (n, 0), "text-transform"));
+        let case = crate::cased::of_control(self.vm, n);
         let room = f.area(Area::Padding);
         self.push(Item::layer(Layer {
             clip: Some(plain(room)),

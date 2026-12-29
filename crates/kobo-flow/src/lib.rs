@@ -10,6 +10,7 @@
 
 mod absolute;
 mod around;
+mod balance;
 mod block;
 pub mod clusters;
 mod columns;
@@ -22,6 +23,7 @@ pub mod held;
 mod lines;
 mod order;
 mod places;
+mod ruby;
 mod store;
 pub mod style;
 pub mod sums;
@@ -29,6 +31,7 @@ mod syllables;
 mod table;
 pub mod text;
 mod tracks;
+mod trims;
 mod wide;
 mod words;
 
@@ -107,6 +110,9 @@ pub struct Fragment {
     pub leftward: bool,
     /// What it shows after its text.
     pub end: End,
+    /// How much of its end is white space beyond the end of the line, which
+    /// nobody has to scroll to.
+    pub hangs: f32,
 }
 /// What a piece of text shows that is not in the text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -135,13 +141,23 @@ pub struct Place {
     pub fragments: Vec<Fragment>,
     /// How far from where it would be it has been moved, by `relative`.
     pub moved: [f32; 2],
-    /// The room that a title on the upper border takes beyond it.
+    /// The room that a title on the border before what is in it takes beyond
+    /// that, see [`Place::frame`].
     sunk: f32,
     /// Where a box placed by hand would be if it were not.
     still: [f32; 2],
     still_in: Id,
 }
 impl Place {
+    /// Its borders with the room that a title on one of them takes, for a box
+    /// whose lines go like that.
+    fn frame(&self, mode: style::Mode) -> [f32; 4] {
+        let mut all = self.border;
+        if self.sunk != 0.0 {
+            all[mode.side_before()] += self.sunk;
+        }
+        all
+    }
     /// Most have one piece only, and a list makes room for four.
     fn add(&mut self, f: Fragment) {
         if self.fragments.is_empty() {
@@ -221,7 +237,7 @@ struct Node {
     /// The same as the kind of layout wants them, with those made here.
     boxes: Option<Rc<[Id]>>,
     /// Whether nothing in it takes any room down the page, and which way that is.
-    hollow: Option<([bool; 2], bool)>,
+    hollow: Option<([bool; 2], block::Hollow)>,
     /// Along lines: there is a block somewhere within.
     parted: bool,
     wide: [Option<[f32; 2]>; 2],
@@ -261,6 +277,14 @@ struct Rare {
     /// Forced breaks at the first and last flex line or grid row in block order.
     track_breaks: [bool; 2],
     column_slice: Option<columns::Slice>,
+    /// How much of the height of a table its captions take.
+    pub(crate) titles: f32,
+    /// Its rows of columns, if lines are drawn in the gaps of these.
+    column_rows: Option<Box<columns::rules::Rows>>,
+    /// The columns from where a box out of the flow would stand in it on.
+    stood_slice: Option<columns::Slice>,
+    /// The rows or lanes its items stand in, for as long as the page has columns.
+    seats: Option<Rc<columns::Seats>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
 }
@@ -336,6 +360,9 @@ pub struct Flow {
     /// Skip flex edge walks until the first forced break appears. A
     /// removed break may leave this hint set but cannot change layout.
     has_forced_breaks: bool,
+    /// Some box has columns, so flexible boxes and grids keep which row each
+    /// of their items stands in. Pages without columns never do.
+    has_columns: bool,
     nodes: store::Store<Node>,
     free: Vec<Id>,
     root: Option<Id>,
@@ -345,12 +372,18 @@ pub struct Flow {
     given: HashMap<Id, [Option<Rc<places::Given>>; 2]>,
     /// Boxes that were put somewhere by whoever holds the page.
     stands: HashMap<Id, Stand>,
+    /// How large the places of boxes placed by hand make them, where shares of
+    /// that have a say in how wide what is in them is.
+    told: HashMap<Id, [Option<f32>; 2]>,
     followed: usize,
     /// The window the page is shown in.
     view: [f32; 2],
     /// Boxes whose lines go the other way than those around them. They have as
     /// much room as the window.
     turned: HashSet<Id>,
+    /// Boxes that ask those in them to do without margins, and which ones do.
+    trims: HashSet<Id>,
+    trimmed: trims::Trimmed,
     fonts: Rc<dyn Fonts>,
     /// Where words can be parted.
     syllables: syllables::Syllables,
@@ -390,6 +423,11 @@ pub struct Flow {
     /// The lines of the paragraph in which that was, for as long as nothing in
     /// the tree changes.
     halfway: Option<Box<lines::Halfway>>,
+    /// What goes over all columns from within a block in one of them, while
+    /// these are laid out.
+    spanning: Option<Box<columns::sets::Spanning>>,
+    /// The columns that are being filled one after the other.
+    pages: Option<Box<columns::pages::Pages>>,
 }
 /// Sees to it that a layout which is broken off again and again ends all the
 /// same: each time has to finish something that stays.
@@ -419,15 +457,19 @@ impl Flow {
     pub fn new(fonts: Rc<dyn Fonts>) -> Flow {
         Flow {
             has_forced_breaks: false,
+            has_columns: false,
             nodes: store::Store::default(),
             free: Vec::new(),
             root: None,
             grids: HashMap::new(),
             given: HashMap::new(),
             stands: HashMap::new(),
+            told: HashMap::new(),
             followed: 0,
             view: [0.0; 2],
             turned: HashSet::new(),
+            trims: HashSet::new(),
+            trimmed: trims::Trimmed::new(),
             fonts,
             syllables: syllables::Syllables::default(),
             math: Vec::new(),
@@ -450,6 +492,8 @@ impl Flow {
             cut: false,
             pace: Pace::default(),
             halfway: None,
+            spanning: None,
+            pages: None,
         }
     }
     /// The text in this counts together with that of the others that have the
@@ -482,8 +526,20 @@ impl Flow {
         let less = held::count(self.node_mut(id).pieces.take());
         self.held.count_pieces(0, less);
     }
-    pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+    /// The first box with columns has all others laid out once more, as what
+    /// they need for it was not kept before.
+    fn note_breaks(&mut self, look: &Look) {
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        if look.columns.is_some() && !self.has_columns {
+            self.has_columns = true;
+            if self.nodes.len() > 0 {
+                self.forget();
+            }
+        }
+    }
+    pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+        self.note_breaks(&look);
+        let trims = look.trims != [false; 2];
         let kind = self.fitting(kind);
         let node = Node {
             look,
@@ -502,7 +558,7 @@ impl Flow {
             place: Place::default(),
             is_free: false,
         };
-        match self.free.pop() {
+        let id = match self.free.pop() {
             Some(i) => {
                 self.nodes[i as usize] = node;
                 i
@@ -511,7 +567,11 @@ impl Flow {
                 self.nodes.push(node);
                 self.nodes.len() as Id - 1
             }
+        };
+        if trims {
+            self.trims.insert(id);
         }
+        id
     }
     /// Takes one box away. Those within stay, for whoever has another place
     /// for them.
@@ -527,6 +587,9 @@ impl Flow {
         self.grids.remove(&id);
         self.given.remove(&id);
         self.stands.remove(&id);
+        self.trims.remove(&id);
+        self.trimmed.remove(&id);
+        self.told.remove(&id);
         self.drop_text(id);
         let n = self.node_mut(id);
         n.is_free = true;
@@ -642,8 +705,15 @@ impl Flow {
             self.touch(id);
         }
         self.stands.remove(&id);
-        self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.note_breaks(&look);
+        if look.trims != [false; 2] {
+            self.trims.insert(id);
+        }
+        let hands_down = !is_same && old.hands_down_another(&look);
         self.node_mut(id).look = look;
+        if hands_down {
+            self.forget_shares_of(id);
+        }
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
         let is_same = match &kind {
@@ -672,8 +742,10 @@ impl Flow {
             self.touch(id);
         }
     }
+    /// Over how many columns and rows a cell goes. No rows stand for all that
+    /// are left in its group.
     pub fn set_spans(&mut self, id: Id, spans: [u16; 2]) {
-        let spans = spans.map(|s| s.clamp(1, 1000));
+        let spans = [spans[0].clamp(1, 1000), spans[1].min(65_534)];
         if self.node(id).spans != spans {
             self.node_mut(id).spans = spans;
             self.touch(id);
@@ -814,8 +886,8 @@ struct Edges {
     auto: [bool; 4],
     padding: [f32; 4],
     border: [f32; 4],
-    /// How much of the upper border is there for a title only.
-    sunk: f32,
+    /// How much of the borders along each axis is there for a title only.
+    sunk: [f32; 2],
 }
 impl Edges {
     /// Borders and padding together.
@@ -865,6 +937,11 @@ impl Flow {
             e.padding[i] = self.len(look.padding[i], whole).unwrap_or(0.0).max(0.0);
             e.border[i] = look.border[i].clamp(0.0, FAR);
         }
+        if let Some(t) = self.trimmed.get(&id) {
+            for i in (0..4).filter(|&i| t[i]) {
+                (e.margin[i], e.auto[i]) = (0.0, false);
+            }
+        }
         match look.display {
             // Neighbors share their borders.
             Display::Cell | Display::Table | Display::InlineTable if look.collapse_borders => {
@@ -875,13 +952,18 @@ impl Flow {
                     e.padding = [0.0; 4];
                 }
             }
-            d if d.is_group() || matches!(d, Display::Row | Display::Column) => {
+            d if d.is_group()
+                || matches!(d, Display::Row | Display::Column | Display::ColumnGroup) =>
+            {
                 return Edges::default();
             }
             _ => {}
         }
-        e.sunk = self.node(id).place.sunk;
-        e.border[0] += e.sunk;
+        let sunk = self.node(id).place.sunk;
+        if sunk != 0.0 {
+            e.sunk[look.mode.block()] = sunk;
+            e.border[look.mode.side_before()] += sunk;
+        }
         if look.display == Display::Cell {
             e.margin = [0.0; 4];
             e.auto = [false; 4];
@@ -914,8 +996,7 @@ impl Flow {
         Some(match self.node(id).look.border_box {
             true => x.max(inner),
             // The title on a border goes into the height that is named.
-            false if axis == 1 => x + inner - e.sunk,
-            false => x + inner,
+            false => x + inner - e.sunk[axis],
         })
     }
     /// The same for its own size, which may be worked out from another one.
@@ -951,8 +1032,7 @@ impl Flow {
         let inner = e.inner_along(axis);
         let edge = match look.border_box {
             true => 0.0,
-            false if axis == 1 => inner - e.sunk,
-            false => inner,
+            false => inner - e.sunk[axis],
         };
         (self.resize(by, size - edge, whole) + edge).max(inner)
     }
@@ -988,14 +1068,17 @@ impl Flow {
                 Some(_) if l != Len::Stretch => return None,
                 Some(x) => x,
                 None => match look.ratio {
-                    Some(r) => block::across_ratio(line, r.0, across, look.border_box, &e),
+                    Some(r) => {
+                        let is_whole = look.border_box && !r.1;
+                        block::across_ratio(line, r.0, across, is_whole, &e)
+                    }
                     None => self.size_of(id, Ask { own: false, ..new }).size[across],
                 },
             },
         };
         let size = self.resized(id, Which::Own, across, natural, whole, &e);
         let limits = self.bounds(id, across, whole, &e);
-        let (least, most) = self.limits_by(id, across, natural, limits, whole, &e);
+        let (least, most) = self.limits_by(id, across, line, natural, limits, whole, &e);
         new.known[across] = Some(size.min(most).max(least));
         new.loose = true;
         Some(new)
@@ -1003,7 +1086,20 @@ impl Flow {
     /// The smallest and the largest size the style lets the border box have.
     fn bounds(&mut self, id: Id, axis: usize, whole: Option<f32>, e: &Edges) -> (f32, f32) {
         let look = self.node(id).look.clone();
-        let find = |flow: &mut Flow, l: Len| match l {
+        let is_named = |l: &Len| block::is_by_contents(*l);
+        let by_name = [look.min[axis], look.max[axis]].iter().any(is_named);
+        // With a shape and its other side those have their size already.
+        let shape = match by_name && axis == look.mode.line() {
+            true => self.shaped(id, axis, None, e),
+            false => None,
+        };
+        let find = |flow: &mut Flow, l: Len, is_most: bool| match l {
+            l if shape.is_some() && block::is_by_contents(l) => shape,
+            // A picture that is a share of what is not known may be as small as
+            // nothing, but that does not hold it to nothing.
+            Len::MinContent if is_most && matches!(flow.node(id).kind, Kind::Replaced(_)) => {
+                Some(flow.wide(id, axis)[1])
+            }
             Len::MinContent => Some(flow.wide(id, axis)[0]),
             Len::MaxContent => Some(flow.wide(id, axis)[1]),
             Len::FitContent => {
@@ -1014,7 +1110,7 @@ impl Flow {
             l => flow.named(id, l, axis, whole, e),
         };
         let one = |flow: &mut Flow, l: Len, which: Which, none: f32| {
-            let x = find(flow, l).unwrap_or(none);
+            let x = find(flow, l, matches!(which, Which::Most)).unwrap_or(none);
             flow.resized(id, which, axis, x, whole, e)
         };
         let least = one(self, look.min[axis], Which::Least, 0.0);
@@ -1171,6 +1267,8 @@ impl Flow {
         self.depth = 0;
         self.through = 0;
         let Some(root) = self.root else { return };
+        self.trim_margins();
+        self.stale = false;
         self.gave_up = false;
         self.most = self.work + 20_000 + 200 * self.nodes.len() as u64;
         self.root_block(root);
@@ -1210,7 +1308,7 @@ impl Flow {
         if self.stands.get(&id) == Some(&stand) && self.node(id).look == look {
             return;
         }
-        self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.note_breaks(&look);
         self.node_mut(id).look = look;
         self.stands.insert(id, stand);
         self.node_mut(id).done = None;
@@ -1258,6 +1356,26 @@ impl Flow {
             Kind::Text(_) | Kind::Break | Kind::MayBreak => true,
             Kind::Replaced(_) | Kind::Anonymous => false,
             Kind::Box => n.look.display == Display::Inline && !n.look.is_out() && !n.look.floats(),
+        }
+    }
+    /// How far the letters of a box within the lines stand below those of what
+    /// it is in, as its style says. Not for one that goes by the height of the
+    /// line or of the letters around it.
+    pub fn lowered(&self, id: Id) -> f32 {
+        let n = self.node(id);
+        let align = n.look.vertical_align;
+        if align == style::VerticalAlign::Baseline || n.parent == PAGE || !self.is_in_lines(id) {
+            return 0.0;
+        }
+        let outer = self.node(n.parent).look.font.size;
+        match align {
+            style::VerticalAlign::Sub => outer / 5.0 + self.dot,
+            style::VerticalAlign::Super => -(outer / 3.0 + self.dot),
+            style::VerticalAlign::Raise(l) => {
+                let whole = text::line_height(&*self.fonts, &n.look);
+                -self.len(l, Some(whole)).unwrap_or(0.0)
+            }
+            _ => 0.0,
         }
     }
     /// The middle of each gap between two columns of a text, where that begins
@@ -1449,6 +1567,12 @@ impl Flow {
                     join(filled.entry(i).or_insert(r), r);
                 }
             }
+            if !block::shows_all(n.look.overflow) {
+                // Tracks can be scrolled to as well, if nothing fills them.
+                if let Some(r) = self.tracks_reach(i) {
+                    join(filled.entry(i).or_insert(r), r);
+                }
+            }
             if let Some(r) = filled.remove(&i) {
                 let r = [
                     r[0] - p.padding[3],
@@ -1472,7 +1596,18 @@ impl Flow {
             };
             if self.is_in_lines(i) {
                 for f in &p.fragments {
-                    let r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
+                    let mut r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
+                    if f.hangs > 0.0 {
+                        let mode = match p.holder {
+                            PAGE => n.look.mode,
+                            h => self.node(h).look.mode,
+                        };
+                        let axis = mode.line();
+                        match mode.reversed {
+                            true => r[axis] = (r[axis] + f.hangs).min(r[axis + 2]),
+                            false => r[axis + 2] = (r[axis + 2] - f.hangs).max(r[axis]),
+                        }
+                    }
                     join(&mut all[to], r);
                     fill(r);
                 }
@@ -1609,11 +1744,9 @@ impl Flow {
             return;
         }
         let inner = {
-            let p = &self.node(owner).place;
-            [
-                p.border[3] + p.padding[3],
-                p.border[0] + p.sunk + p.padding[0],
-            ]
+            let n = self.node(owner);
+            let (p, frame) = (&n.place, n.place.frame(n.look.mode));
+            [frame[3] + p.padding[3], frame[0] + p.padding[0]]
         };
         let (l, b) = (mode.line(), mode.block());
         let flip = |at: &mut [f32; 2], size: [f32; 2], moved: [f32; 2]| {
@@ -1647,6 +1780,9 @@ impl Flow {
                 }
             } else if n.look.is_out() {
                 p.still_in = owner;
+                if let Some(r) = &mut n.rare {
+                    r.stood_slice = None;
+                }
                 flip(&mut p.still, [0.0; 2], [0.0; 2]);
             } else {
                 flip(&mut p.at, p.size, p.moved);
@@ -1669,7 +1805,17 @@ impl Flow {
                 _ => 0.0,
             }
         };
-        let far = !look.mode.vertical && look.mode.reversed;
+        // Which side counts where both are said is up to the way of the block it
+        // is in, and not to its own.
+        let mut up = self.node(id).parent;
+        while up != PAGE && self.is_in_lines(up) {
+            up = self.node(up).parent;
+        }
+        let mode = match self.nodes.get(up as usize) {
+            Some(n) => n.look.mode,
+            None => look.mode,
+        };
+        let far = !mode.vertical && mode.reversed;
         [
             one(left, right, whole[0], far),
             one(top, bottom, whole[1], false),
