@@ -3589,7 +3589,8 @@ impl<'a> Compiler<'a> {
             Node::ArrayPattern(_) | Node::ObjectPattern(_)
         );
         let prepared = if mode == Mode::Assign && !pattern {
-            Some(self.make_ref(inner, true)?)
+            // The default runs between this and the store.
+            Some(self.make_ref_before(inner, true, &[default])?)
         } else {
             None
         };
@@ -5748,6 +5749,22 @@ mod tests {
             ("let x = { b: 2 }, y, z; ({ a: z = x = 5, b: y } = x); return x + ',' + y", "5,2"),
             ("let x, y; ({ a: x, b: y } = x = { a: 1, b: 2 }); return x + ',' + y", "1,2"),
             ("let x = { a: 1, b: 2 }, o = x; return ({ a: x } = x) === o", "true"),
+        ] {
+            assert_eq!(run(&format!("(() => {{ {body} }})()")), wanted, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_default_in_a_pattern_does_not_move_where_the_value_goes() {
+        for (body, wanted) in [
+            (
+                "let x = { b: 1 }, y = x; ({ a: x.b = (x = 5) } = {}); return y.b + ',' + x",
+                "5,5",
+            ),
+            (
+                "let x = [0, 0], k = 0; [x[k] = ++k] = []; return x + ',' + k",
+                "1,0,1",
+            ),
         ] {
             assert_eq!(run(&format!("(() => {{ {body} }})()")), wanted, "{body}");
         }

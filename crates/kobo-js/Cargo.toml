@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 unicode-ident = "1"
+libm = "0.2.16"
 unicode-normalization = "0.1"
 regex-syntax = { version = "0.8", default-features = false, features = ["unicode-bool", "unicode-case", "unicode-gencat", "unicode-script"] }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
