@@ -39,7 +39,7 @@ pub fn in_lines_around(flow: &Flow, id: Id) -> impl Iterator<Item = Id> + '_ {
     let is_held = flow.place(id).holder != PAGE;
     std::iter::successors(up(&id).filter(|_| is_held), up)
         .take(DEEP)
-        .filter(|&i| flow.look(i).position == Position::Sticky)
+        .filter(move |&i| flow.look(i).position == Position::Sticky)
 }
 /// More boxes along lines within each other than any page that is read has.
 const DEEP: usize = 1000;
