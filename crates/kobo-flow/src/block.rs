@@ -5,7 +5,7 @@ use crate::floats::Floats;
 use crate::style::{
     AlignContent, AlignItems, Clear, Display, Edge, Mode, Overflow, Stands, TextAlign, Which,
 };
-use crate::tracks::Way;
+use crate::tracks::{is_share, Way};
 use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
 
 /// For how many boxes a grid counts when it is asked how deep all may go.
@@ -188,6 +188,15 @@ impl Run<'_> {
     }
 }
 
+/// Whether a block takes no room at all across lines.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub(crate) enum Hollow {
+    #[default]
+    No,
+    /// Only where lines are so short that shares of them are nothing.
+    Thin,
+    Yes,
+}
 /// Where margins that touch begin.
 #[derive(Clone, Copy)]
 struct Above<'a> {
@@ -230,7 +239,29 @@ impl Flow {
     }
     /// Whether a block takes no room at all, so that the margins above and
     /// below it touch.
-    pub(crate) fn is_hollow(&mut self, id: Id, around: Mode) -> bool {
+    fn is_hollow(&mut self, id: Id, around: Mode, line: f32) -> bool {
+        match self.hollowness(id, around) {
+            Hollow::Yes => return true,
+            Hollow::No => return false,
+            Hollow::Thin => {}
+        }
+        let e = self.edges(id, Some(line));
+        if around.sides(e.inner()).across() > 0.0 {
+            return false;
+        }
+        let kids = self.flow_boxes(id);
+        let own = self.line_size(id, around, line, None, &e).0;
+        let line = (own - around.sides(e.inner()).along()).max(0.0);
+        self.deeper(1, |flow| {
+            kids.iter().all(|&k| {
+                let look = &flow.node(k).look;
+                let is_beside = look.is_out() || look.floats() || flow.is_inline(k);
+                is_beside || flow.is_hollow(k, around, line)
+            })
+        })
+    }
+    /// The same as far as it can be told without knowing how long lines are.
+    fn hollowness(&mut self, id: Id, around: Mode) -> Hollow {
         let way = [around.vertical, around.from_right];
         if let Some((_, h)) = self.node(id).hollow.filter(|h| h.0 == way) {
             return h;
@@ -239,34 +270,52 @@ impl Flow {
         let axis = around.block();
         let nothing =
             |l: Len| matches!(l, Len::Auto | Len::MinContent | Len::FitContent) || l == Len::ZERO;
-        let hollow = !self.is_closed(id, around)
+        // Shares of a line without any length are nothing as well.
+        let p = around.sides(look.padding);
+        let shares = [p.before, p.after].into_iter().any(is_share);
+        let empty = |l: Len| l == Len::ZERO || is_share(l);
+        let is_open = !self.is_closed(id, around)
             && look.display != Display::ListItem
             && look.ratio.is_none()
             && look.resize.is_none()
             && nothing(look.size[axis])
             && nothing(look.min[axis])
-            && {
-                let b = around.sides(look.border);
-                let p = around.sides(look.padding);
-                b.across() == 0.0 && p.before == Len::ZERO && p.after == Len::ZERO
+            && around.sides(look.border).across() == 0.0
+            && empty(p.before)
+            && empty(p.after);
+        let hollow = if is_open {
+            let kids = self.flow_boxes(id);
+            let within = self.deeper(1, |flow| {
+                let mut least = Hollow::Yes;
+                for &k in kids.iter() {
+                    least = least.min(flow.is_nothing(k, around));
+                    if least == Hollow::No {
+                        break;
+                    }
+                }
+                least
+            });
+            match shares {
+                true => within.min(Hollow::Thin),
+                false => within,
             }
-            && {
-                let kids = self.flow_boxes(id);
-                self.deeper(1, |flow| kids.iter().all(|&k| flow.is_nothing(k, around)))
-            };
+        } else {
+            Hollow::No
+        };
         if !self.cut {
             self.node_mut(id).hollow = Some((way, hollow));
         }
         hollow
     }
-    fn is_nothing(&mut self, id: Id, around: Mode) -> bool {
+    fn is_nothing(&mut self, id: Id, around: Mode) -> Hollow {
         let look = &self.node(id).look;
         if look.is_out() || look.floats() {
-            return true;
+            return Hollow::Yes;
         }
         match self.is_inline(id) {
-            true => self.is_blank(id),
-            false => self.is_hollow(id, around),
+            true if self.is_blank(id) => Hollow::Yes,
+            true => Hollow::No,
+            false => self.hollowness(id, around),
         }
     }
     /// Whether something along lines would make no line by itself.
@@ -365,7 +414,7 @@ impl Flow {
                 if ended {
                     return true;
                 }
-                if !flow.is_hollow(k, around) {
+                if !flow.is_hollow(k, around, at.line) {
                     break;
                 }
                 let e = flow.edges(k, Some(at.line));
@@ -633,7 +682,7 @@ impl Flow {
         let e = self.edges(id, Some(run.line));
         let m = mode.sides(e.margin);
         let look = self.node(id).look.clone();
-        let hollow = self.is_hollow(id, mode);
+        let hollow = self.is_hollow(id, mode, run.line);
         let mut strut = run.strut;
         let mut y = run.y;
         // One that goes below floats which stand where it would have to is

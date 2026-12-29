@@ -221,7 +221,7 @@ struct Node {
     /// The same as the kind of layout wants them, with those made here.
     boxes: Option<Rc<[Id]>>,
     /// Whether nothing in it takes any room down the page, and which way that is.
-    hollow: Option<([bool; 2], bool)>,
+    hollow: Option<([bool; 2], block::Hollow)>,
     /// Along lines: there is a block somewhere within.
     parted: bool,
     wide: [Option<[f32; 2]>; 2],
