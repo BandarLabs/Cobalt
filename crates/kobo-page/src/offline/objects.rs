@@ -605,7 +605,18 @@ pub enum Outcome {
 /// Settles a promise of a window, in a while.
 pub fn settle(vm: &mut Vm, r: RealmId, promise: Obj, what: &Outcome) {
     if !vm.has_realm(r) || !crate::frame::is_live(page(vm), r) {
-        return;
+        // Another window may wait for what this one was promised, which is all
+        // that is left of it. Nobody else is to hear of it.
+        crate::streams::mark_handled(vm, promise);
+        let tell = |vm: &mut Vm, promise: Value| {
+            let e = dom_error(vm, "InvalidStateError", "The window is gone.");
+            vm.root(e.value());
+            if let Some(p) = promise.as_object() {
+                vm.reject_promise(p, e.value());
+            }
+            Ok(())
+        };
+        return task::queue_in(vm, crate::windows::MAIN, tell, promise.into());
     }
     vm.in_realm(r, |vm| {
         let mut job = vec![promise.into()];

@@ -492,3 +492,14 @@ fn a_site_can_have_its_pages_fetched_while_the_worker_gets_going() {
     assert_eq!(said(&w, page, name).as_deref(), Some("true"));
     assert_eq!(said(&w, page, "sec-fetch-dest").as_deref(), Some("iframe"));
 }
+#[test]
+fn whoever_waits_for_a_window_that_has_gone_hears_so() {
+    let w = World::new(&[("https://example.com/w.js", JS, "")]);
+    let mut p = w.open(SITE);
+    let script = "onunhandledrejection = e => say('nobody looks after it');
+        const f = document.createElement('iframe'); document.body.append(f);
+        const w = f.contentWindow.navigator.serviceWorker;
+        const wish = w.register('https://example.com/w.js'); w.getRegistrations();
+        f.remove(); say(await name(() => wish))";
+    assert_eq!(heard(&mut p, script), "InvalidStateError");
+}
