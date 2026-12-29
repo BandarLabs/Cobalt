@@ -1204,3 +1204,15 @@ fn a_box_that_cuts_off_its_contents_leaves_its_title() {
     );
     assert!(seen.ink([0, 0, 100, 24]) > 0);
 }
+#[test]
+fn the_head_of_a_column_goes_where_the_table_says_and_else_to_the_middle() {
+    let head = |table: &str| {
+        let html = format!(
+            "<style>table{{width:200px;border-spacing:0}}th{{padding:0}}</style>
+             <table style='{table}'><tr><th>a</table>"
+        );
+        Seen::of(&html).ink([0, 0, 60, 40])
+    };
+    assert_eq!(head(""), 0);
+    assert!(head("text-align:left") > 0);
+}

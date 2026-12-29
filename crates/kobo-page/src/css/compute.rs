@@ -429,6 +429,16 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             let Some(u) = up else {
                 return "start".into();
             };
+            // The head of a column is in the middle, unless something around it
+            // says where text goes. That is what this word is there for the
+            // styles that every page has.
+            if k.1 == 0 && page(vm).dom.is_html(k.0, &kobo_dom::local_name!("th")) {
+                let around = sibling(vm, u, "text-align");
+                return match &*around {
+                    "start" => "center".into(),
+                    a => a.into(),
+                };
+            }
             let direction = sibling(vm, u, "direction");
             return match (&*sibling(vm, u, "text-align"), &*direction) {
                 ("start", "rtl") | ("end", "ltr") => "right".into(),

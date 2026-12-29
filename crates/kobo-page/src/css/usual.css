@@ -61,7 +61,7 @@ tfoot { display: table-footer-group; vertical-align: middle; border-color: inher
 tr { display: table-row; vertical-align: inherit; border-color: inherit; }
 table > tr { vertical-align: middle; }
 td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
-th { font-weight: bold; text-align: center; }
+th { font-weight: bold; text-align: match-parent; }
 ruby { display: ruby; }
 rt { display: ruby-text; font-size: 50%; line-height: normal; text-indent: 0; }
 button, input, meter, progress, select, textarea, marquee { display: inline-block; }
