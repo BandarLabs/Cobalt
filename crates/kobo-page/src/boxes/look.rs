@@ -1078,7 +1078,7 @@ fn make(
             "anchor-scope" => d.anchor_scope = c.text(name),
             "field-sizing" => d.fits = &*c.text(name) == "content",
             "appearance" => d.bare = &*c.text(name) == "none",
-            "position-area" | "position-try-fallbacks" => {
+            "position-area" | "position-anchor" | "position-try-fallbacks" => {
                 d.anchored |= speaks_of_it(name, &c.text(name));
             }
 

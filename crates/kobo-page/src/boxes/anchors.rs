@@ -52,6 +52,7 @@ pub fn speaks_of_it(name: &str, value: &str) -> bool {
     match name {
         AREA | TRIES => value != "none",
         "align-self" | "justify-self" => value == "anchor-center",
+        ANCHOR => value.starts_with("--") || value == "match-parent",
         _ => value.contains("anchor(") || value.contains("anchor-size("),
     }
 }
@@ -392,7 +393,6 @@ struct Attempt {
 }
 fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
     let ways = a.ways.around;
-    let mut room = [0.0, 0.0, a.whole[0], a.whole[1]];
     let area = says
         .get(AREA)
         .and_then(|t| areas::parts(t, ways, a.ways.own));
@@ -401,7 +401,8 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
     if let (Some(area), Some(by)) = (area, by) {
         for i in 0..2 {
             let (from, to) = (by[i], by[i] + by[i + 2]);
-            let edges = [from.min(0.0), from, to, a.whole[i].max(to)];
+            let (first, last) = (within[i], within[i] + within[i + 2]);
+            let edges = [from.min(first), from, to, last.max(to)];
             let bits = area[i];
             let first = bits.trailing_zeros() as usize;
             let last = 8 - bits.leading_zeros() as usize;
@@ -414,6 +415,11 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
                 _ => AlignItems::Center,
             });
         }
+    let within = match by {
+        Some(_) => a.all,
+        None => [0.0, 0.0, a.whole[0], a.whole[1]],
+    };
+    let mut room = within;
     }
     let says: Says = says
         .iter()
@@ -474,7 +480,11 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
     ];
     Attempt {
         look: Look::new(s),
-        stand: Stand { area, center },
+        stand: Stand {
+            area,
+            within: within.map(|x| x as f32),
+            center,
+        },
         bounds,
         says,
     }
@@ -548,9 +558,24 @@ impl Boxes {
         let Some(own) = self.own_id(a) else {
             return true;
         };
-        let up = std::iter::once(own).chain(d.flow.above(own));
-        let within = up.take_while(|&u| u != around);
-        let out = within.filter(|&u| d.flow.look(u).is_out()).last();
+        if own == around {
+            return false;
+        }
+        let mut out = None;
+        let mut at = own;
+        // What is taken out of the flow is not in all boxes that are around it.
+        while at != around {
+            // Only the last step counts: what is within the others came along.
+            let is_out = d.flow.look(at).is_out();
+            out = is_out.then_some(at);
+            at = match is_out {
+                true => d.flow.holder(at),
+                false => d.flow.above(at).next().unwrap_or(PAGE),
+            };
+            if at == PAGE && around != PAGE {
+                return false;
+            }
+        }
         match out.and_then(|o| d.of(o)) {
             Some(o) => in_order(p, o, one).is_lt(),
             None => true,
@@ -762,6 +787,7 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
     fn tries(&mut self, k: Key, doc: NodeId, dress: &super::Dress, both: Both) -> Vec<Says> {
         let mode = cascade::base(self.vm, k).mode;
         let mut says = Says::new();
+        self.filled.clear();
         let sides = SIDES.iter().chain(&MARGINS).chain(SIZES.iter().flatten());
         for &name in sides.chain(&ALIGN).chain(&[AREA, ANCHOR]) {
             says.insert(name, cascade::named(self.vm, k, name));
@@ -917,6 +943,22 @@ pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
         }
         let Some(d) = self.b.docs.get_mut(&doc) else {
             return;
+        // What is fixed to the window is not scrolled with the page.
+        let is_scrolled = match holder {
+            PAGE => dress.look.position != Position::Fixed,
+            h if d.flow.is_in_lines(h) => false,
+            h => d.flow.look(h).overflow.iter().any(|o| o.scrolls()),
+        };
+        let all = match is_scrolled && area.is_none() {
+            true => {
+                let filled = self.filled.entry((doc, holder));
+                let [l, t, r, b] = filled
+                    .or_insert_with(|| d.flow.room_within(holder))
+                    .map(f64::from);
+                [l, t, r - l, b - t]
+            }
+            false => [0.0, 0.0, around.width, around.height],
+        };
         };
         let from = area.map_or([0.0; 2], |a| [a[0] as f32, a[1] as f32]);
             called.push(one.into());
@@ -1127,3 +1169,164 @@ mod tests {
         assert_eq!(&*s[AREA], "span-right top");
     }
 }
+
+    #[test]
+    fn a_box_turned_on_its_corner_swaps_its_sides_and_its_sizes() {
+        let mut s = Says::new();
+        s.insert("left", "anchor(right)".into());
+        s.insert("top", "anchor(calc(10% + 20%))".into());
+        s.insert("width", "anchor-size(height)".into());
+        s.insert("height", "5px".into());
+        s.insert("justify-self", "right".into());
+        s.insert("align-self", "center".into());
+        turned(&mut s, Both::default());
+        assert_eq!(&*s["top"], "anchor(bottom)");
+        assert_eq!(&*s["height"], "anchor-size(width)");
+        assert_eq!(&*s["width"], "5px");
+        assert_eq!([&*s["justify-self"], &*s["align-self"]], ["center", "end"]);
+        flipped(&mut s, 0, Both::default());
+        assert_eq!(&*s["right"], "anchor(calc(100% - calc(10% + 20%)))");
+    }
+
+    #[test]
+    fn what_hangs_on_another_box_is_only_taken_where_it_means_something() {
+        let takes = |p: &str, v: &str| {
+            let js = format!("CSS.supports('{p}', '{v}')");
+            asked("<!DOCTYPE html>", &js) == "true"
+        };
+        assert!(takes("left", "anchor(right)"));
+        assert!(takes("top", "calc(anchor(--a 20%, 3px) + 1px)"));
+        assert!(takes("width", "anchor-size(10px)"));
+        assert!(takes("margin-left", "anchor-size(--a width)"));
+        assert!(!takes("left", "anchor()"));
+        assert!(!takes("left", "anchor(near)"));
+        assert!(!takes("width", "anchor(right)"));
+        assert!(!takes("border-left-width", "anchor-size(width)"));
+        assert!(!takes("position-try-fallbacks", "flip-x flip-x"));
+        assert!(takes(
+            "position-try",
+            "most-width flip-x, --a flip-y, top left"
+        ));
+    }
+
+    #[test]
+    fn a_box_that_is_too_large_for_its_area_uses_the_room_around_that() {
+        let page = "<!DOCTYPE html><style>
+            #c { position: relative; width: 200px; height: 200px }
+            #a { position: absolute; top: 90px; left: 50px; width: 40px; height: 30px; anchor-name: --a }
+            #m { position: absolute; position-anchor: --a; position-area: bottom; width: 40px }
+            </style><div id=c><div id=a></div><div id=m></div></div>";
+        let at = |h: u32| asked(page, &format!("m.style.height = '{h}px'; m.offsetTop"));
+        assert_eq!([at(50), at(100), at(300)], ["120", "100", "0"]);
+    }
+
+    #[test]
+    fn a_name_is_only_found_among_boxes_in_what_the_box_is_measured_from() {
+        let cb = "<div style='position: relative; width: 300px'>
+            <div style='anchor-name: --a; height: 10px; width: WIDTH'></div>
+            <div class=t style='position: absolute; height: 1px; width: anchor-size(--a width, 7px)'>
+            </div></div>";
+        let page = ["20px", "30px"].map(|w| cb.replace("WIDTH", w)).concat();
+        let page = format!("<!DOCTYPE html>{page}");
+        let wide = "[...document.querySelectorAll('.t')].map(e => e.offsetWidth).join()";
+        assert_eq!(asked(&page, wide), "20,30");
+    }
+
+    #[test]
+    fn a_box_stays_in_the_place_where_it_was_drawn_until_it_does_not_fit_there() {
+        let page = "<!DOCTYPE html><style>
+            #c { position: relative; width: 400px; height: 400px }
+            #a { position: relative; top: 100px; width: 100px; height: 100px; anchor-name: --a }
+            #m { position: absolute; position-anchor: --a; position-area: top;
+                position-try-fallbacks: flip-block; width: 50px; height: 200px;
+                container-type: anchored }
+            @container anchored(fallback: flip-block) { b { --at: below } }
+            </style><div id=c><div id=a></div><div id=m><b id=b></b></div></div>";
+        let mut p = page_of(page);
+        let mut told = Vec::new();
+        for top in ["100px", "150px", "200px"] {
+            let js = format!(
+                "a.style.top = '{top}';
+                    [m.offsetTop, getComputedStyle(b).getPropertyValue('--at')].join('')"
+            );
+            told.push(p.eval(&js).expect("the page answers"));
+            crate::layout::in_frame(&mut p.vm, 0.0).expect("nothing stops it");
+        }
+        assert_eq!(told, ["200below", "200below", "0"]);
+    }
+
+    #[test]
+    fn another_place_does_not_change_what_a_style_says_is_important() {
+        let page = "<!DOCTYPE html><style>
+            #c { position: relative; width: 100px; height: 100px }
+            #m { position: absolute; left: 10px !important; top: 0; width: 150px; height: 20px;
+                position-try-fallbacks: --t }
+            @position-try --t { left: 50px; top: 60px; width: 30px; --x: 1 }
+            </style><div id=c><div id=m></div></div>";
+        let js = "[m.offsetLeft, m.offsetTop, m.offsetWidth, getComputedStyle(m).minWidth,
+            document.styleSheets[0].cssRules[2].style.length].join()";
+        assert_eq!(asked(page, js), "10,60,30,0px,3");
+    }
+
+    #[test]
+    fn names_do_not_leave_the_tree_they_are_given_in() {
+        let page = "<!DOCTYPE html><style>body { margin: 0 } #m { position: absolute;
+                left: anchor(--in left, 3px); top: anchor(--out top, 4px);
+                position-try-fallbacks: none } #o { anchor-name: --out; height: 9px }</style>
+            <div id=h></div><div id=o></div><div id=m></div>";
+        let js = "const r = h.attachShadow({ mode: 'open' });
+            r.innerHTML = `<style>div { anchor-name: --in; margin-left: 30px; height: 40px }
+                p { position: absolute; margin: 0; left: 9999px; position-try-fallbacks: --t }
+                @position-try --t { left: 6px }</style><div></div><p>x</p>`;
+            [m.offsetLeft, m.offsetTop, r.querySelector('p').offsetLeft].join()";
+        assert_eq!(asked(page, js), "3,40,6");
+    }
+
+    #[test]
+    fn a_page_that_goes_to_the_left_can_be_scrolled_there() {
+        let page = "<!DOCTYPE html><html dir=rtl><style>body { margin: 0 }</style>
+            <div style='width: 900px; height: 10px'>";
+        let js = "scrollTo(-100, 0); const a = [scrollX, document.documentElement.scrollWidth];
+            scrollTo(50, 0); a.push(scrollX); scrollTo(-9999, 0); [...a, scrollX].join()";
+        assert_eq!(asked(page, js), "-100,900,0,-400");
+    }
+
+    #[test]
+    fn a_box_beside_another_one_has_all_the_room_that_can_be_scrolled_to() {
+        let page = "<!DOCTYPE html><style>
+            #s { position: relative; overflow: hidden; width: 80px; height: 80px; padding: 10px }
+            #f { width: 180px; height: 180px } #a { anchor-name: --a; width: 50px; height: 50px }
+            #m, #n { position: absolute; inset: 0 } #m { position-anchor: --a }
+            </style><div id=s><div id=f><div id=a></div></div><div id=m></div><div id=n></div></div>";
+        let js = "const at = e => [e.offsetWidth, e.offsetHeight];
+            const all = [at(m), at(n)]; m.style.positionArea = 'bottom right';
+            [...all, m.offsetLeft, m.offsetTop, s.scrollHeight].join()";
+        assert_eq!(asked(page, js), "200,200,100,100,60,60,200");
+    }
+
+    #[test]
+    fn a_box_far_down_a_long_page_stands_below_the_other_one() {
+        let page = "<!DOCTYPE html><style>body { margin: 0 }
+            #a { anchor-name: --a; margin-top: 1500px; height: 20px }
+            #m { position: absolute; position-anchor: --a; position-area: bottom; height: 90px }
+            </style><div id=a></div><div style='height: 300px'></div><div id=m></div>";
+        assert_eq!(asked(page, "m.offsetTop"), "1520");
+    }
+
+    #[test]
+    fn a_box_in_a_line_with_a_border_is_measured_from_within_that() {
+        let page = "<!DOCTYPE html><span style='position: relative; border: 10px solid'><i id=a
+            style='anchor-name: --a; display: inline-block; width: 10px; height: 10px'></i><i id=m
+            style='position: absolute; left: anchor(--a right); top: anchor(--a bottom)'></i></span>";
+        let js = "const r = e => e.getBoundingClientRect();
+            [r(m).left - r(a).right, r(m).top - r(a).bottom].join()";
+        assert_eq!(asked(page, js), "0,0");
+    }
+
+    #[test]
+    fn scripts_read_the_sizes_of_a_box_in_pixels() {
+        let page = "<!DOCTYPE html><div style='position: absolute; width: 20px; anchor-name: --a'>
+            </div><div id=m style='position: absolute; width: calc(anchor-size(--a width) * 2)'></div>";
+        let js = "[m.computedStyleMap().get('width'), getComputedStyle(m).width].join()";
+        assert_eq!(asked(page, js), "40px,40px");
+    }

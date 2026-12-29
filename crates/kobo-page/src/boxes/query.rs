@@ -430,7 +430,10 @@ impl Boxes {
             let (from, within, all) = Boxes::parts(d, id);
             let way = self.way(p, d, doc, from, within);
             let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
-            return joined(&all);
+            let r = joined(&all);
+            let [top, right, bottom, left] = d.flow.place(id).border.map(f64::from);
+            let size = [r.width - left - right, r.height - top - bottom];
+            return Rect::new(r.x + left, r.y + top, size[0].max(0.0), size[1].max(0.0));
         }
         let (r, _) = Boxes::inner(d, id);
         self.way(p, d, doc, id, true).rect(r)

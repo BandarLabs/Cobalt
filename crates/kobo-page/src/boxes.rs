@@ -666,6 +666,8 @@ struct Work<'a> {
     refits: QuickSet<NodeId>,
     /// What does not show what is in it, as far as somebody went up through it.
     closed: QuickSet<NodeId>,
+    /// How far what is in a box reaches that others are placed in.
+    filled: HashMap<(NodeId, Id), [f32; 4]>,
 }
 pub type Over = Rc<dyn Fn() -> bool>;
 /// So many elements are looked at between two such questions, and so many
@@ -738,13 +740,14 @@ pub fn refresh(vm: &mut Vm) {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        filled: HashMap::new(),
     };
     w.catch_up(now);
     w.lay_out();
+    w.place_containers();
     w.ask_again(now);
     if w.cut {
         let mut b = w.b;
-    w.place_containers();
         b.half_done = true;
         b.seen_none();
         *page(vm).part::<Boxes>() = b;
@@ -855,15 +858,15 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) -> bool {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        filled: HashMap::new(),
     };
     w.place_by_others();
     let b = w.b;
-        filled: HashMap::new(),
     *page(vm).part::<Boxes>() = b;
+    containers::is_any(page(vm))
 }
 
 /// The tree, the states and the sheets that boxes are for.
-    containers::is_any(page(vm))
 type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
@@ -906,9 +909,6 @@ impl Work<'_> {
             self.all = false;
             self.catch_up(now);
             self.lay_out();
-        }
-    }
-    fn catch_up(&mut self, now: (u64, u64, (u64, u32, u32))) {
             self.place_containers();
         }
     }
@@ -917,6 +917,9 @@ impl Work<'_> {
     fn place_containers(&mut self) {
         if !self.cut && !self.b.anchored.is_empty() && containers::is_any(page(self.vm)) {
             self.place_by_others();
+        }
+    }
+    fn catch_up(&mut self, now: (u64, u64, (u64, u32, u32))) {
         let before = self.b.seen.replace(now);
         match before {
             None => {
