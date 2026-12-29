@@ -5,6 +5,7 @@
 //! registry, made from what the program kept when it was opened, so what one
 //! page changes the other finds the next time.
 
+use super::cookies::{self, Wishes};
 use super::events::Event;
 use super::jobs::Queue;
 use super::router::{self, Routes};
@@ -83,6 +84,8 @@ pub struct Registration {
     /// What `navigationPreload` was told. Nothing is fetched ahead.
     pub preload: bool,
     pub preload_header: String,
+    /// The cookies its worker is told of.
+    pub cookies: Wishes,
 }
 impl Registration {
     pub fn slot(&mut self, slot: Slot) -> &mut Option<u32> {
@@ -664,6 +667,12 @@ pub fn know(vm: &mut Vm, key: &str) {
             v.routes = routes;
         }
     }
+    let all = registry(page(vm)).all.iter();
+    let asks = all.filter(|r| r.key == key && !r.cookies.all.is_empty());
+    let asks: Vec<u32> = asks.map(|r| r.id).collect();
+    for of in asks {
+        cookies::begin(vm, of);
+    }
 }
 /// One worker of a plan: its number there, its script's address, and whether
 /// that is a module and hears of requests.
@@ -725,16 +734,35 @@ fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<Vec<(u32, Vec<u8>)
             checked,
             preload,
             preload_header,
+            cookies: Wishes::default(),
         });
     }
     // One that was written before there were rules ends here.
     if i.0.is_empty() {
         return Some(Vec::new());
     }
-    i.list(|i| {
+    let ruled = i.list(|i| {
         let id = u32::try_from(i.count()?).ok()?;
         Some((id, i.bytes()?.to_vec()))
-    })
+    })?;
+    // And one from before there were wishes for cookies here.
+    if !i.0.is_empty() {
+        let wishes = i.list(|i| {
+            let scope = string(i)?;
+            let one = |i: &mut In| {
+                let named = i.byte()? != 0;
+                let (name, url) = (string(i)?, string(i)?);
+                Some((named.then_some(name), url))
+            };
+            Some((scope, i.list(one)?))
+        })?;
+        for (scope, wishes) in wishes {
+            if let Some(r) = all.at(key, &scope) {
+                r.cookies.all = wishes;
+            }
+        }
+    }
+    Some(ruled)
 }
 fn plan(all: &Registry, key: &str) -> (Vec<u8>, bool) {
     let mut o = Out::default();
@@ -763,11 +791,25 @@ fn plan(all: &Registry, key: &str) -> (Vec<u8>, bool) {
     let kept = own.iter().flat_map(|r| [r.active, r.waiting]);
     let ruled = kept.flatten().filter_map(|v| all.see(v));
     let ruled: Vec<_> = ruled.filter(|v| !v.routes.is_empty()).collect();
-    if !ruled.is_empty() {
+    let asks = own.iter().filter(|r| !r.cookies.all.is_empty());
+    let asks: Vec<_> = asks.collect();
+    if !ruled.is_empty() || !asks.is_empty() {
         o.count(ruled.len());
         for v in ruled {
             o.count(v.id as usize);
             o.bytes(&router::write(&v.routes));
+        }
+    }
+    if !asks.is_empty() {
+        o.count(asks.len());
+        for r in asks {
+            o.bytes(r.scope.as_bytes());
+            o.count(r.cookies.all.len());
+            for (name, url) in &r.cookies.all {
+                o.byte(u8::from(name.is_some()));
+                o.bytes(name.as_deref().unwrap_or("").as_bytes());
+                o.bytes(url.as_bytes());
+            }
         }
     }
     (o.0, own.is_empty())

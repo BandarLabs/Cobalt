@@ -7,7 +7,7 @@
 //! another one has no more time than was left for what it was doing.
 
 use super::registry::{registry, State};
-use super::{clients, jobs, objects, router, serving};
+use super::{clients, cookies, jobs, objects, router, serving};
 use crate::cloning::Message;
 use crate::conv;
 use crate::error::dom_error;
@@ -87,6 +87,13 @@ pub static FETCH: Interface = Interface {
     })],
     ..INTERFACE
 };
+pub static COOKIES: Interface = Interface {
+    name: "ExtendableCookieChangeEvent",
+    parent: Some(&EXTENDABLE),
+    make: Some((1, event::make_event)),
+    later: Some(add_fields),
+    ..INTERFACE
+};
 fn can_send(vm: &mut Vm, v: Value) -> bool {
     clients::is_one(vm, v) || objects::is_worker(vm, v) || crate::messaging::is_port(vm, v)
 }
@@ -113,6 +120,10 @@ pub static FIELDS: &[(&Interface, &[(&str, Ty)])] = &[
             ("handled", Ty::Promise),
         ],
     ),
+    (
+        &COOKIES,
+        &[("changed", Ty::Cookies), ("deleted", Ty::Cookies)],
+    ),
 ];
 
 /// What a worker is told.
@@ -123,6 +134,7 @@ pub enum What {
     /// The number of a request on the wire, and whether the network is asked at
     /// the same time.
     Fetch(u64, bool),
+    Cookies(cookies::Change),
 }
 /// Who has sent a message.
 pub enum Sender {
@@ -136,6 +148,7 @@ pub enum Sort {
     Activate,
     Message,
     Fetch(u64),
+    Cookies,
 }
 /// How the network does with a request that the worker was told of as well.
 #[derive(Default)]
@@ -237,6 +250,7 @@ pub fn send(vm: &mut Vm, version: u32, what: What) -> bool {
         What::Activate => Sort::Activate,
         What::Message(..) => Sort::Message,
         What::Fetch(id, _) => Sort::Fetch(*id),
+        What::Cookies(_) => Sort::Cookies,
     };
     let until = match sort {
         Sort::Message => left.unwrap_or(now + LONGEST).min(now + LONGEST),
@@ -372,6 +386,12 @@ fn make(vm: &mut Vm, id: u32, what: What) -> Res<Obj> {
                 serving::race(vm, id, wire)?;
             }
             serving::event(vm, wire, handled)?
+        }
+        What::Cookies(change) => {
+            let changed = cookies::list(vm, &change.changed, true)?;
+            let deleted = cookies::list(vm, &change.deleted, false)?;
+            let fields = [("changed", changed), ("deleted", deleted)];
+            event::trusted(vm, &COOKIES, "cookiechange", QUIET, &fields)
         }
     })
 }
@@ -516,7 +536,7 @@ fn over(vm: &mut Vm, id: u32) {
                 };
                 task::queue_in(vm, MAIN, tell, Value::from_u32(version));
             }
-            Sort::Message => {}
+            Sort::Message | Sort::Cookies => {}
             Sort::Fetch(_) if !e.lost => {}
             Sort::Fetch(wire) => {
                 let wire_of = page(vm).wire.clone();

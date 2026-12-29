@@ -16,6 +16,7 @@
 
 pub mod cache;
 pub mod clients;
+pub mod cookies;
 pub mod events;
 pub mod jobs;
 pub mod objects;
@@ -52,6 +53,8 @@ pub static SERVICE_NAMES: &[&str] = &[
     "Client",
     "Clients",
     "CookieStore",
+    "CookieStoreManager",
+    "ExtendableCookieChangeEvent",
     "ExtendableEvent",
     "ExtendableMessageEvent",
     "FetchEvent",
@@ -139,6 +142,7 @@ static ATTRS: &[Attr] = &[
     on("oninstall"),
     on("onactivate"),
     on("onfetch"),
+    on("oncookiechange"),
     on("onmessage"),
     on("onmessageerror"),
 ];
@@ -189,6 +193,7 @@ pub fn install_service(vm: &mut Vm) {
         &events::INSTALL,
         &events::MESSAGE,
         &events::FETCH,
+        &events::COOKIES,
     ];
     for i in own {
         crate::idl::install(vm, i);

@@ -661,3 +661,30 @@ fn a_registration_that_ends_has_no_workers_when_they_hear_of_it() {
         await other.unregister(); say(await last)";
     assert_eq!(heard(&mut p, script), "null");
 }
+
+#[test]
+fn a_worker_is_told_of_the_cookies_it_has_asked_for() {
+    let worker =
+        "const say = m => clients.matchAll().then(all => all.forEach(c => c.postMessage(m)));
+        const names = l => l.map(c => c.name + '=' + c.value).join('+');
+        oncookiechange = e => e.waitUntil(say(e.constructor.name + ' ' + names(e.changed)
+            + '/' + names(e.deleted)));";
+    let (_, mut p) = served(worker, &[]);
+    let script = "const c = navigator.serviceWorker; const { cookies } = await c.ready;
+        const got = []; let full;
+        c.onmessage = e => { got.push(e.data); if (got.length == 3) full(); };
+        const all = new Promise(y => full = y);
+        await cookies.subscribe([{ name: 'a' }, { url: '/in/' }, { name: 'a' }]);
+        say((await cookies.getSubscriptions()).map(s => s.name + ' ' + s.url).join());
+        for (const line of ['other=1', 'a=1; path=/', 'a=1; path=/', 'a=; max-age=0; path=/'])
+            document.cookie = line;
+        await all; say(got.join());
+        await cookies.unsubscribe([{ name: 'a' }]); say((await cookies.getSubscriptions()).length);
+        say(await cookies.subscribe([{ url: 'https://example.org/' }]).catch(e => e.name))";
+    let event = "ExtendableCookieChangeEvent";
+    let want = format!(
+        "a https://example.com/,undefined https://example.com/in/; {event} other=1/,\
+         {event} a=1/,{event} /a=undefined; 1; TypeError"
+    );
+    assert_eq!(heard(&mut p, script), want);
+}

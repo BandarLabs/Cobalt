@@ -6,6 +6,7 @@
 //! since.
 
 use super::clients;
+use super::cookies;
 use super::events::{self, Sender, What};
 use super::jobs::{self, Job, Kind};
 use super::registry::{self, key_of, registry, server_of, Slot, State, Via, SLOTS, VIAS};
@@ -51,6 +52,7 @@ pub struct Home {
     entries: Vec<(u32, Obj)>,
     workers: Vec<(u32, Obj)>,
     preloads: Vec<(u32, Obj)>,
+    managers: Vec<(u32, Obj)>,
     ready: Option<Obj>,
     /// Messages from workers may be heard now.
     pub started: bool,
@@ -69,7 +71,8 @@ impl Part for Home {
     }
     fn trace(&self, m: &mut Marker) {
         let all = self.entries.iter().chain(&self.workers);
-        all.chain(&self.preloads).for_each(|o| m.object(o.1));
+        let all = all.chain(&self.preloads).chain(&self.managers);
+        all.for_each(|o| m.object(o.1));
         self.ready.iter().for_each(|&o| m.object(o));
     }
 }
@@ -269,6 +272,15 @@ fn slot(vm: &mut Vm, c: &Call) -> Res<Value> {
     let at = c.data as usize;
     let id = this_entry(vm, c)?.workers.get(at).copied().flatten();
     Ok(worker_or_null(vm, id))
+}
+fn manager(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let id = this_entry(vm, c)?.id;
+    if let Some(o) = home(vm).managers.iter().find(|p| p.0 == id) {
+        return Ok(o.1.into());
+    }
+    let o = new_object(vm, &cookies::MANAGER, cookies::Manager(id));
+    home(vm).managers.push((id, o));
+    Ok(o.into())
 }
 /// The object of the running window for a registration that there is.
 pub fn registration(vm: &mut Vm, id: u32) -> Option<Obj> {
@@ -543,7 +555,7 @@ fn own_key(vm: &mut Vm) -> Res<String> {
     registry::know(vm, &key);
     Ok(key)
 }
-fn resolve(vm: &mut Vm, address: &str, base: Option<&Url>) -> Option<Url> {
+pub fn resolve(vm: &mut Vm, address: &str, base: Option<&Url>) -> Option<Url> {
     let mut url = match base {
         Some(base) => Url::parse(address, Some(base)),
         None => {
@@ -730,6 +742,12 @@ fn navigator_member() -> Attr {
 pub fn install(vm: &mut Vm) {
     for i in [&SERVICE_WORKER, &REGISTRATION, &CONTAINER, &PRELOAD] {
         crate::idl::install(vm, i);
+    }
+    // Other workers know nothing of cookies.
+    if !crate::workers::is_worker(vm) || crate::workers::is_service(vm) {
+        crate::idl::install(vm, &cookies::MANAGER);
+        let proto = crate::idl::install(vm, &REGISTRATION);
+        members(vm, proto, &[ro("cookies", manager)], &[]);
     }
     let of = crate::location::navigator(vm);
     let nav = crate::idl::install(vm, of);

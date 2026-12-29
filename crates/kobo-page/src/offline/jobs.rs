@@ -229,6 +229,7 @@ fn register(
             checked: 0.0,
             preload: false,
             preload_header: "true".into(),
+            cookies: Default::default(),
         });
         page(vm).charge(500);
     }
