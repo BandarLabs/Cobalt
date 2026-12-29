@@ -1201,6 +1201,12 @@ fn rejected(vm: &mut Vm, promise: Obj, handled: bool) {
         PromiseState::Rejected(v) => v,
         _ => Value::UNDEFINED,
     };
+    // Nobody hears of what a script of another site does, unless that site
+    // lets the page look into it.
+    let by = vm.running_script();
+    if by.is_some_and(|by| page(vm).scripts.muted.contains(&*by)) {
+        return;
+    }
     let p = page(vm);
     let s = &mut p.scripts;
     if !handled {

@@ -239,7 +239,11 @@ fn current(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
         Some(v) if v == RAW => {
             // Even one that turns out to be nothing keeps its turn.
             replace(vm, o, kind, Value::NULL);
-            let of = vm.realm_of(o);
+            // An element may have moved to the page of another window, whose
+            // names its handler sees then.
+            let own = vm.realm_of(o);
+            let now = conv::as_node(vm, o.into()).map(|n| page(vm).realm_of_node(n));
+            let of = now.filter(|&r| r != crate::frame::NO_WINDOW).unwrap_or(own);
             let f = vm.in_realm(of, |vm| compile(vm, o, kind))?;
             replace(vm, o, kind, f);
             Ok(f)

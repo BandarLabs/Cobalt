@@ -1898,6 +1898,15 @@ pub fn stop_going(vm: &mut Vm, doc: NodeId) {
         f.turn += 1;
     }
 }
+/// A script has begun the document of a frame anew. It is not the empty one any
+/// more that every frame has at first, whose window the next page takes over.
+pub fn begun_anew(vm: &mut Vm, doc: NodeId) {
+    if let Some(n) = frame_of(page(vm), doc) {
+        if let Some(f) = frames(vm).of.get_mut(&n).filter(|f| f.doc == doc) {
+            f.first = false;
+        }
+    }
+}
 /// Another page that is on its way into a frame is not wanted any more. False
 /// when there was none.
 pub fn give_up(vm: &mut Vm, n: NodeId) -> bool {

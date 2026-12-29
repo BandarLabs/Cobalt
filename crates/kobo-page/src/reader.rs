@@ -659,6 +659,7 @@ pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
         return Ok(());
     }
     crate::frame::stop_going(vm, doc);
+    crate::frame::begun_anew(vm, doc);
     let mut all = crate::changes::subtree(page(vm), doc);
     while let Some(n) = all.pop() {
         if let Some(s) = page(vm).dom.element(n).and_then(|e| e.shadow) {
