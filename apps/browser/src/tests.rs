@@ -7931,7 +7931,11 @@ fn choosing_a_start_page_changes_home_and_the_address_bar_for_good() {
         let commands = runner.action(action_id(action));
         store.pump(&mut runner, commands);
     }
-    assert_eq!(runner.app().view, View::Settings, "the choice stays in view");
+    assert_eq!(
+        runner.app().view,
+        View::Settings,
+        "the choice stays in view"
+    );
     let again = runner_with(&mut store);
     for app in [runner.app(), again.app()] {
         assert_eq!(

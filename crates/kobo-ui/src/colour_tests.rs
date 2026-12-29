@@ -1003,7 +1003,8 @@ fn every_restart_line_is_wide_enough_for_a_colour_panel_to_show() {
                 // The true thickness of a slanting line, from the two cuts
                 // through it. A leaf at the side is cut short across.
                 if x > 40 {
-                    let (across, down) = (run(x, y, true) as f64, run(x, y, false) as f64);
+                    let long = |n: usize| f64::from(u32::try_from(n).unwrap());
+                    let (across, down) = (long(run(x, y, true)), long(run(x, y, false)));
                     let thick = across * down / across.hypot(down);
                     assert!(thick >= 4.0, "{thick:.1} px at {x},{y} on {width} px");
                 }

@@ -297,7 +297,7 @@ impl Setting<'_> {
         Style::new(Face::Text, Cut::Heavy, cap(size, Face::Text))
     }
 
-    fn body(&self, narrow: bool) -> Style {
+    fn body(narrow: bool) -> Style {
         let size = if narrow {
             FontSize::Note
         } else {
@@ -371,7 +371,7 @@ impl Setting<'_> {
                     title: 5,
                     opening: 9,
                 };
-                self.words(story, room, measure, self.body(narrow), ON_PAPER, false);
+                self.words(story, room, measure, Self::body(narrow), ON_PAPER, false);
             }
             (StoryLook::Beside, Some((art, place))) => {
                 let at = (edge(place.x), edge(place.y));
@@ -387,7 +387,7 @@ impl Setting<'_> {
                     title: 5,
                     opening: 7,
                 };
-                self.words(story, room, measure, self.body(true), ON_PAPER, false);
+                self.words(story, room, measure, Self::body(true), ON_PAPER, false);
             }
             _ if self.alone => {
                 let top = height * 15 / 100;
@@ -403,7 +403,7 @@ impl Setting<'_> {
                     opening: 12,
                 };
                 self.fill((x, y, width, height), ground);
-                self.words(story, room, measure, self.body(false), inks(ground), true);
+                self.words(story, room, measure, Self::body(false), inks(ground), true);
             }
             _ => {
                 let lead = self.margin * 8 / 10;
@@ -423,7 +423,7 @@ impl Setting<'_> {
                     opening: 14,
                 };
                 self.fill((x, y, width, height), ground);
-                self.words(story, room, measure, self.body(narrow), inks(ground), true);
+                self.words(story, room, measure, Self::body(narrow), inks(ground), true);
             }
         }
     }
@@ -437,7 +437,7 @@ impl Setting<'_> {
         measure: Measure,
     ) {
         let small = self.small();
-        let body = self.body(width < self.page * 7 / 10);
+        let body = Self::body(width < self.page * 7 / 10);
         let between = body.cap * 15 / 10;
         let head = if story.site.is_empty() {
             0
@@ -693,6 +693,10 @@ fn lines(
 
 /// The picture with its foot darkened, from nothing at `from` to the full
 /// shade at `until`, eased at both ends so no edge shows where it starts.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "rows of a panel, far below where a float counts wrong"
+)]
 fn shaded(art: Picture, from: i32, until: i32) -> Option<Picture> {
     let (width, height) = (art.width(), art.height());
     let span = (until - from).max(1) as f32;

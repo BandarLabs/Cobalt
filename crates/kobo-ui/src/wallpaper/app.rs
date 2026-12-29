@@ -285,8 +285,8 @@ impl OfferedWallpaper {
             return;
         }
         let unit = page_width(surface.width, surface.height) / 1000.0;
-        let px = |thousandths: i32| {
-            i32::try_from(whole(thousandths as f32 * unit))
+        let px = |thousandths: i16| {
+            i32::try_from(whole(f32::from(thousandths) * unit))
                 .unwrap_or(i32::MAX)
                 .max(1)
         };
@@ -336,19 +336,19 @@ impl OfferedWallpaper {
         let ending = px(110);
         let floor = last - px(60);
         let sizes = [30, 27, 24, 21, 18, 15];
-        let sized = |size: i32| Style::new(Face::Reading, Cut::Regular, px(size));
+        let body_of = |size: i16| Style::new(Face::Reading, Cut::Regular, px(size));
         let step = |style: Style| (style.cap * 21 / 10, style.cap * 12 / 10);
         let (style, rows) = sizes
             .into_iter()
             .map(|size| {
-                let style = sized(size);
+                let style = body_of(size);
                 (style, self.rows(style, room))
             })
             .find(|(style, rows)| {
                 let (line, gap) = step(*style);
                 pen + height(rows, line, gap) + ending <= floor
             })
-            .unwrap_or_else(|| (sized(15), self.rows(sized(15), room)));
+            .unwrap_or_else(|| (body_of(15), self.rows(body_of(15), room)));
         let (line, gap) = step(style);
         for (at, row) in rows.iter().enumerate() {
             let Some((indent, words)) = row else {
