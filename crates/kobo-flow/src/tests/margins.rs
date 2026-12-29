@@ -281,3 +281,88 @@ fn margins_are_trimmed_through_boxes_along_lines_and_up_to_an_edge() {
     assert_eq!(p.at(within)[1], 50.0);
     assert_eq!(p.at(outer)[3], 70.0);
 }
+fn closed(look: Style) -> Style {
+    Style {
+        overflow: [Overflow::Hidden; 2],
+        ..look
+    }
+}
+
+#[test]
+fn a_closed_box_goes_down_until_all_of_its_height_fits_beside_the_floats() {
+    let mut p = Page::new(block());
+    p.add(p.root, float(30.0, 20.0));
+    let mut look = float(60.0, 20.0);
+    look.clear.left = true;
+    p.add(p.root, look);
+    let high = p.add(p.root, closed(sized(50.0, 30.0)));
+    assert_eq!(p.at(high), [0.0, 40.0, 50.0, 30.0]);
+    // One without a width is as narrow as the longer float leaves it.
+    let look = Style {
+        size: [Len::Auto, Len::Px(30.0)],
+        ..block()
+    };
+    p.flow.set_look(high, Look::new(closed(look)));
+    assert_eq!(p.at(high), [60.0, 0.0, 40.0, 30.0]);
+}
+
+#[test]
+fn the_margins_of_a_closed_box_may_lie_under_a_float() {
+    let mut p = Page::new(block());
+    p.add(p.root, float(50.0, 20.0));
+    let mut look = closed(sized(50.0, 20.0));
+    look.margin = [Len::ZERO, Len::Px(5.0), Len::ZERO, Len::Px(20.0)];
+    let beside = p.add(p.root, look);
+    assert_eq!(p.at(beside), [50.0, 0.0, 50.0, 20.0]);
+}
+
+#[test]
+fn a_closed_box_that_goes_below_a_float_leaves_its_margin_behind() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, block());
+    let side = p.add(outer, float(100.0, 20.0));
+    let mut look = closed(sized(100.0, 10.0));
+    look.margin[0] = Len::Px(300.0);
+    let lower = p.add(outer, look);
+    assert_eq!(p.at(side)[1], 0.0);
+    assert_eq!(p.at(lower)[1], 20.0);
+    assert_eq!(p.at(outer), [0.0, 0.0, 100.0, 30.0]);
+}
+
+#[test]
+fn a_float_without_a_width_keeps_nothing_away_from_the_side() {
+    let mut p = Page::new(block());
+    p.add(p.root, float(50.0, 10.0));
+    p.add(p.root, float(0.0, 40.0));
+    p.add(p.root, sized(10.0, 20.0));
+    let lower = p.add(p.root, closed(sized(60.0, 10.0)));
+    assert_eq!(p.at(lower)[..2], [0.0, 20.0]);
+}
+
+#[test]
+fn a_large_margin_of_an_empty_box_below_a_float_leaves_room_for_the_float() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, block());
+    p.add(outer, float(60.0, 10.0));
+    p.add(outer, below(200.0));
+    let next = p.add(p.root, sized(10.0, 10.0));
+    assert_eq!(p.at(outer), [0.0, 0.0, 100.0, 10.0]);
+    assert_eq!(p.at(next)[1], 10.0);
+}
+
+#[test]
+fn margins_touch_through_an_empty_box_with_a_share_of_no_height() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, closed(block()));
+    let gap = |i: usize| {
+        let mut look = block();
+        look.margin[i] = Len::Px(30.0);
+        look
+    };
+    p.add(outer, gap(2));
+    let mut look = block();
+    look.size[1] = Len::Part(0.3);
+    p.add(outer, look);
+    p.add(outer, gap(0));
+    assert_eq!(p.at(outer)[3], 30.0);
+}

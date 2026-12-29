@@ -8,6 +8,8 @@ use crate::style::{
 use crate::tracks::Way;
 use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
 
+/// How often a box is laid out anew to find where it fits beside floats.
+const TRIES: u32 = 12;
 /// For how many boxes a grid counts when it is asked how deep all may go.
 const GRID: u32 = 12;
 
@@ -42,6 +44,15 @@ impl Strut {
             false => self,
         }
     }
+}
+
+/// Floats that stand where the next block does, for as long as nothing says
+/// where that is.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct Near {
+    pub sides: Clear,
+    /// How much of the first line they take.
+    wide: f32,
 }
 
 /// A size that says nothing, or is a share of what nobody knows.
@@ -79,7 +90,7 @@ pub(crate) struct Told {
     lead: bool,
     /// Floats that come before it and stand where it does, for as long as
     /// nothing says where that is.
-    near: Clear,
+    near: Near,
 }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct Out {
@@ -99,7 +110,7 @@ pub(crate) struct Out {
     /// as if there were nothing in it.
     settled: bool,
     /// Floats in it, if it has no height.
-    near: Clear,
+    near: Near,
 }
 
 impl Out {
@@ -126,7 +137,7 @@ pub(crate) struct Run<'a> {
     pub strut: Strut,
     pub lead: bool,
     /// While that is so: the floats that will stand where the first thing does.
-    pub near: Clear,
+    pub near: Near,
     /// The last thing has no height and was moved below floats. Its margins do
     /// not reach out of the box.
     pub cleared: bool,
@@ -239,7 +250,13 @@ impl Flow {
         let axis = around.block();
         let nothing =
             |l: Len| matches!(l, Len::Auto | Len::MinContent | Len::FitContent) || l == Len::ZERO;
+        // A share of a height that nobody knows is as good as none. Whether that
+        // is so may change with the boxes around, so it is asked each time.
+        let is_share = |l: Len| crate::tracks::is_share(l);
+        let by_share = is_share(look.size[axis]) || is_share(look.min[axis]);
+        let nothing = |l: Len| nothing(l) || is_share(l);
         let hollow = !self.is_closed(id, around)
+            && !(by_share && (self.reaching || self.knows_extent(id, axis)))
             && look.display != Display::ListItem
             && look.ratio.is_none()
             && look.resize.is_none()
@@ -254,10 +271,40 @@ impl Flow {
                 let kids = self.flow_boxes(id);
                 self.deeper(1, |flow| kids.iter().all(|&k| flow.is_nothing(k, around)))
             };
-        if !self.cut {
+        if !self.cut && !by_share {
             self.node_mut(id).hollow = Some((way, hollow));
         }
         hollow
+    }
+    /// Whether shares of the size of the box around this one may come to
+    /// something. Boxes whose size others may give them count as known.
+    fn knows_extent(&self, id: Id, axis: usize) -> bool {
+        let mut at = self.node(id).parent;
+        for _ in 0..64 {
+            let Some(n) = self.nodes.get(at as usize) else {
+                return true;
+            };
+            let look = &n.look;
+            let is_anonymous = matches!(n.kind, Kind::Anonymous);
+            let up = self.nodes.get(n.parent as usize).map(|n| n.look.display);
+            let is_given = up.is_none_or(|d| d.is_flex() || d.is_grid());
+            if look.is_out() || look.ratio.is_some() || is_given {
+                return true;
+            }
+            let goes_on = match look.display {
+                Display::Cell | Display::Row => true,
+                Display::HeadGroup | Display::RowGroup | Display::FootGroup => true,
+                _ => is_anonymous && look.display == Display::Block,
+            };
+            match look.size[axis] {
+                Len::Auto if goes_on => {}
+                Len::Auto | Len::MinContent | Len::MaxContent | Len::FitContent => return false,
+                l if crate::tracks::is_share(l) => {}
+                _ => return true,
+            }
+            at = n.parent;
+        }
+        true
     }
     fn is_nothing(&mut self, id: Id, around: Mode) -> bool {
         let look = &self.node(id).look;
@@ -315,7 +362,7 @@ impl Flow {
         id: Id,
         at: &Above,
         strut: &mut Strut,
-        near: &mut Clear,
+        near: &mut Near,
         sheds: bool,
     ) -> bool {
         let (around, line) = (at.mode, at.line);
@@ -339,18 +386,21 @@ impl Flow {
         self.deeper(1, |flow| {
             for &k in kids.iter() {
                 let look = &flow.node(k).look;
-                if look.is_out() || look.floats() {
-                    near.add(look.float);
+                if look.floats() {
+                    flow.add_near(k, near, at.line, around);
+                    continue;
+                }
+                if look.is_out() {
                     continue;
                 }
                 if flow.is_inline(k) && flow.is_blank(k) {
-                    flow.floats_along(k, near);
+                    flow.floats_along(k, near, at.line, around);
                     continue;
                 }
                 // The first block may stand in boxes along lines.
                 let Some(k) = flow.first_block(k) else { break };
                 let clear = flow.node(k).look.clear;
-                if clear.meets(*near) {
+                if clear.meets(near.sides) || flow.is_sent_down(k, near, at.line, around) {
                     return true;
                 }
                 let before = *strut;
@@ -378,12 +428,12 @@ impl Flow {
         })
     }
     /// Adds the floats in something that makes no line.
-    fn floats_along(&self, id: Id, near: &mut Clear) {
+    fn floats_along(&mut self, id: Id, near: &mut Near, line: f32, mode: Mode) {
         let mut work = vec![id];
         while let Some(i) = work.pop() {
             let n = self.node(i);
             match n.look.floats() {
-                true => near.add(n.look.float),
+                true => self.add_near(i, near, line, mode),
                 false if n.look.is_out() => {}
                 false => work.extend(n.kids.iter()),
             }
@@ -627,6 +677,119 @@ impl Flow {
         }
         size.max(e.inner_along(mode.block()))
     }
+    /// The first place no higher than `y` where a box fits beside the floats
+    /// that nothing around it reaches into, if it is so `high`. `along` is how
+    /// long it would be by itself and where it would begin. Gives where it is
+    /// across the lines, how long it is and where it begins.
+    fn find_beside(
+        &mut self,
+        run: &mut Run,
+        id: Id,
+        mut y: f32,
+        high: f32,
+        along: [f32; 2],
+        e: &Edges,
+    ) -> [f32; 3] {
+        let axis = run.mode.line();
+        let m = run.mode.sides(e.margin);
+        let look = self.node(id).look.clone();
+        let is_table = look.display.is_table();
+        let is_auto = look.size[axis].is_auto() && !matches!(self.node(id).kind, Kind::Replaced(_));
+        let [size, start] = along;
+        loop {
+            let (from, to) = run.free(y, high.max(0.01));
+            if from <= 0.0 && to >= run.line {
+                return [y, size, start];
+            }
+            // Its margins may lie under the floats, the box itself may not.
+            let begins = from.max(m.start.max(0.0));
+            let ends = to.min(run.line - m.end.max(0.0));
+            let room = ends - begins;
+            // A word that is too long does not send it down: it reaches out of
+            // the box, or is cut off by it.
+            let (need, most) = match is_auto {
+                true if is_table => {
+                    let more = self.by_shares(id, axis, e);
+                    let [least, most] = self.wide(id, axis).map(|w| w + more);
+                    let (floor, limit) = self.bounds(id, axis, Some(run.line), e);
+                    let least = least.min(limit).max(floor).max(least);
+                    (least, most.min(limit).max(least))
+                }
+                true => (self.bounds(id, axis, Some(run.line), e).0.min(size), size),
+                false => (size, size),
+            };
+            let fits = match is_auto {
+                true => need <= room + 0.01,
+                false => {
+                    let is_free = to >= run.line || begins + size <= to + 0.01;
+                    size <= to - from + 0.01 && is_free
+                }
+            };
+            if let (false, Some(next)) = (fits, run.under_next(y)) {
+                y = next;
+                continue;
+            }
+            let size = match is_auto {
+                true => most.min(room).max(need).max(0.0),
+                false => size,
+            };
+            let mut start = start.max(begins);
+            if start + size > to {
+                start = (to - size).max(from);
+            }
+            return [y, size, start];
+        }
+    }
+    /// Whether a box that nothing reaches into is too long to stand beside the
+    /// floats that come before it on the same height. Then it goes below them,
+    /// and its margins move neither them nor what is around all of them.
+    fn is_sent_down(&mut self, id: Id, near: &Near, line: f32, mode: Mode) -> bool {
+        if near.wide <= 0.0 || !self.is_closed(id, mode) {
+            return false;
+        }
+        let e = self.edges(id, Some(line));
+        let look = self.node(id).look.clone();
+        let axis = mode.line();
+        let need = match look.size[axis] {
+            Len::Auto if look.display.is_table() => {
+                self.wide(id, axis)[0] + self.by_shares(id, axis, &e)
+            }
+            Len::Auto if !matches!(self.node(id).kind, Kind::Replaced(_)) => {
+                self.bounds(id, axis, Some(line), &e).0
+            }
+            _ => self.line_size(id, mode, line, None, &e).0,
+        };
+        need > 0.0 && need + near.wide > line + 0.01
+    }
+    /// How much of a line a float takes with its margins.
+    fn float_along(&mut self, id: Id, line: f32, mode: Mode) -> f32 {
+        let axis = mode.line();
+        let e = self.edges(id, Some(line));
+        let look = self.node(id).look.clone();
+        let m = e.margin_along(axis);
+        let size = match self.named(id, look.size[axis], axis, Some(line), &e) {
+            Some(size) => size,
+            None => {
+                let more = self.by_shares(id, axis, &e);
+                let [least, most] = self.wide(id, axis).map(|w| w + more);
+                most.min(line - m).max(least)
+            }
+        };
+        let (least, most) = self.bounds(id, axis, Some(line), &e);
+        size.min(most).max(least) + m
+    }
+    /// Counts a float among those that stand where the next block does.
+    fn add_near(&mut self, id: Id, near: &mut Near, line: f32, mode: Mode) {
+        near.sides.add(self.node(id).look.float);
+        // Those that go below others do not stand on the first line.
+        if self.node(id).look.clear.is_any() && near.wide > 0.0 {
+            return;
+        }
+        let wide = self.float_along(id, line, mode);
+        if near.wide <= 0.0 || near.wide + wide <= line + 0.01 {
+            near.wide += wide.max(0.0);
+        }
+    }
     /// Puts one block below what is there.
     pub(crate) fn block(&mut self, run: &mut Run, id: Id) {
         let mode = run.mode;
@@ -639,7 +802,9 @@ impl Flow {
         let mut y = run.y;
         // One that goes below floats which stand where it would have to is
         // not moved by its margins.
-        let is_moved = run.lead && look.clear.meets(run.near);
+        let near = run.near;
+        let is_moved = run.lead
+            && (look.clear.meets(near.sides) || self.is_sent_down(id, &near, run.line, mode));
         if is_moved {
             run.lead = false;
         }
@@ -654,7 +819,7 @@ impl Flow {
         let sheds = is_first && self.node(run.owner).look.sheds;
         let soft = look.soft[1];
         if !run.lead && !is_moved {
-            let ended = self.leading(id, &above, &mut strut, &mut Clear::default(), sheds);
+            let ended = self.leading(id, &above, &mut strut, &mut Near::default(), sheds);
             y += strut.sum();
             if hollow && !ended && !(sheds && soft) {
                 strut.add(m.after, soft);
@@ -674,7 +839,7 @@ impl Flow {
                 if below > y || is_moved {
                     strut = Strut::default();
                     if hollow {
-                        self.leading(id, &above, &mut strut, &mut Clear::default(), sheds);
+                        self.leading(id, &above, &mut strut, &mut Near::default(), sheds);
                     }
                     y = below.max(y);
                     run.y = y;
@@ -703,64 +868,54 @@ impl Flow {
         let out = if self.is_closed(id, mode) {
             // It stands beside floats and not around them.
             run.high = run.high.min(y);
-            if run.floats.reaches(run.top + y) {
+            let is_beside = run.floats.reaches(run.top + y);
+            let along = [size, start];
+            if is_beside {
                 run.mixed = true;
-                let is_auto = look.size[l].is_auto()
-                    && !look.display.is_table()
-                    && !matches!(self.node(id).kind, Kind::Replaced(_));
-                loop {
-                    let (from, to) = run.free(y, 0.01);
-                    let room = to - from - m.along().max(0.0);
-                    // A word that is too long does not send it down: it reaches
-                    // out of the box, or is cut off by it.
-                    let need = match is_auto {
-                        true => self.bounds(id, l, Some(run.line), &e).0.min(size),
-                        false => size,
-                    };
-                    let next = run.under_next(y);
-                    if let (true, Some(next)) = (need > room + 0.01, next) {
-                        y = next;
-                        continue;
-                    }
-                    if is_auto && size > room {
-                        size = room.max(need);
-                    }
-                    start = start.max(from + m.start.max(0.0).min(from.max(m.start)));
-                    if from > 0.0 && start < from {
-                        start = from;
-                    }
-                    if start + size > to {
-                        start = (to - size).max(from);
-                    }
-                    break;
-                }
+                [y, size, start] = self.find_beside(run, id, y, 0.0, along, &e);
             }
-            let mut known = [None; 2];
-            known[l] = Some(size);
             let mut whole = [Some(run.line); 2];
             whole[b] = base;
-            known[b] = filled.map(|f| {
+            let known_block = filled.map(|f| {
                 let (least, most) = self.bounds(id, b, run.base, &e);
                 f.min(most).max(least)
             });
             let mut room = [Room::Most; 2];
-            room[l] = Room::Is(size);
             if look.mode.vertical != mode.vertical {
                 self.turned.insert(id);
                 room[b] = self.orthogonal_room(id, b, run.base, &e);
             }
-            let ask = Ask {
-                known,
-                room,
-                whole,
-                own: true,
-                lift: 0.0,
-                loose: false,
+            // How high it is comes out only once it is laid out, and then
+            // another float further down may stand in its way.
+            let mut tries = if is_beside { TRIES } else { 0 };
+            let got = loop {
+                let mut known = [None; 2];
+                known[l] = Some(size);
+                known[b] = known_block;
+                room[l] = Room::Is(size);
+                let ask = Ask {
+                    known,
+                    room,
+                    whole,
+                    own: true,
+                    lift: 0.0,
+                    loose: false,
+                };
+                if look.columns.is_some() {
+                    self.set_outer_columns(id, run, y);
+                }
+                let got = self.by_itself(id, ask);
+                if tries == 0 {
+                    break got;
+                }
+                tries -= 1;
+                let high = got.size[b];
+                let now = self.find_beside(run, id, y, high, along, &e);
+                if now == [y, size, start] {
+                    break got;
+                }
+                [y, size, start] = now;
             };
-            if look.columns.is_some() {
-                self.set_outer_columns(id, run, y);
-            }
-            let got = self.by_itself(id, ask);
             let [first, mut last] = self.lines_from(id, &got, mode);
             // Blocks that scroll have always stood on their lower margin.
             let is_plain = !(display.is_flex() || display.is_grid() || display.is_table());
@@ -775,7 +930,7 @@ impl Flow {
                 mixed: false,
                 high: 0.0,
                 settled: true,
-                near: Clear::default(),
+                near: Near::default(),
             }
         } else {
             let inner = mode.sides(e.inner());
@@ -788,7 +943,7 @@ impl Flow {
                 lead: inner.before == 0.0,
                 near: match run.lead && inner.before == 0.0 {
                     true => run.near,
-                    false => Clear::default(),
+                    false => Near::default(),
                 },
             };
             let left = run.left_of(start, size);
@@ -896,7 +1051,7 @@ impl Flow {
             };
             flow.flow(&mut run, &kids);
             let mark = flow.room_for_mark(id, run.first);
-            if run.y < mark {
+            if mark > 0.0 && run.y < mark {
                 run.y = mark;
                 if run.lead != told.lead {
                     run.strut = Strut::default();
@@ -906,7 +1061,7 @@ impl Flow {
             let (y, strut) = (run.y, run.strut.at_end(&look));
             let (mut first, mut last, mixed) = (run.first, run.last, run.mixed);
             let settled = told.lead && !run.lead;
-            let near = if settled { Clear::default() } else { run.near };
+            let near = if settled { Near::default() } else { run.near };
             let (placed, lined) = (run.placed, run.lined);
             let high = (run.high + inner.before).min(0.0);
             let own = mode.sides(e.margin).after;
@@ -1004,10 +1159,12 @@ impl Flow {
     /// Puts a float as high as it may go, no higher than `y`.
     pub(crate) fn float(&mut self, run: &mut Run, id: Id, y: f32) {
         run.mixed = true;
-        if run.lead {
-            run.near.add(self.node(id).look.float);
-        }
         let mode = run.mode;
+        if run.lead {
+            let mut near = run.near;
+            self.add_near(id, &mut near, run.line, mode);
+            run.near = near;
+        }
         let (l, b) = (mode.line(), mode.block());
         let e = self.edges(id, Some(run.line));
         let m = mode.sides(e.margin);
@@ -1330,7 +1487,7 @@ impl Flow {
             y: 0.0,
             strut: Strut::default(),
             lead: false,
-            near: Clear::default(),
+            near: Near::default(),
             cleared: false,
             first: None,
             last: None,

@@ -158,7 +158,7 @@ struct Stand {
     y: f32,
     strut: Strut,
     lead: bool,
-    near: Clear,
+    near: crate::block::Near,
     cleared: bool,
     first: Option<f32>,
     last: Option<f32>,
