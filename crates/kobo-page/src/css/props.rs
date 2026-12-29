@@ -252,11 +252,11 @@ const LONG: &[Long] = longs! {
     "marker-end" "i" "none" "none | <url>";
     "marker-mid" "i" "none" "none | <url>";
     "marker-start" "i" "none" "none | <url>";
-    "mask-clip" "" "border-box" "[ <geometry-box> | no-clip | text | border | padding | content ]#";
+    "mask-clip" "" "border-box" "[ <box> | fill-box | stroke-box | view-box | no-clip | text | border | padding | content ]#";
     "mask-composite" "" "add" "[ add | subtract | intersect | exclude | source-over | source-out | source-in | xor ]#";
     "mask-image" "c" "none" "[ none | <image> ]#";
     "mask-mode" "" "match-source" "[ alpha | luminance | match-source ]#";
-    "mask-origin" "" "border-box" "[ <geometry-box> | border | padding | content ]#";
+    "mask-origin" "" "border-box" "[ <box> | fill-box | stroke-box | view-box | border | padding | content ]#";
     "mask-position" "" "0% 0%" "<position>#";
     "mask-repeat" "" "repeat" "[ repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2} ]#";
     "mask-size" "" "auto" "[ cover | contain | [ <lp+> | auto ]{1,2} ]#";
@@ -1129,6 +1129,9 @@ fn is_new_break(word: &str) -> bool {
 }
 /// A value as it is said today. `None` where an old name does not know it.
 pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    if name.eq_ignore_ascii_case("mask-composite") && !is_new_way(value) {
+        return None;
+    }
     let Some(always) = always_of(name) else {
         return Some(value);
     };
@@ -1137,6 +1140,15 @@ pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
         v if is_new_break(v) => None,
         _ => Some(value),
     }
+}
+/// Whether the ways to put masks together have their names of today. The others
+/// are only known under the old name of that property.
+fn is_new_way(value: &str) -> bool {
+    let is_old = |w: &str| {
+        let w = w.trim().to_ascii_lowercase();
+        w.starts_with("source-") || w == "xor"
+    };
+    !value.split(',').any(is_old)
 }
 /// The other way round, where an old name has another word for it or none.
 pub fn to_old(name: &str, value: &str) -> Option<&'static str> {

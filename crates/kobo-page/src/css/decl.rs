@@ -1840,7 +1840,10 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     w.push(get("background-attachment").into());
                 }
                 let (origin, clip) = (get(&p("origin")), get(&p("clip")));
-                if said(&p("origin")) || said(&p("clip")) {
+                if clip == "no-clip" && !said(&p("origin")) {
+                    // This is no box, so it says nothing of the other.
+                    w.push(clip.into());
+                } else if said(&p("origin")) || said(&p("clip")) {
                     w.push(origin.into());
                     if clip != origin {
                         w.push(clip.into());
@@ -2872,6 +2875,8 @@ mod tests {
             ("background", "url(\"a\"), rgb(1, 2, 3)"),
             ("font", "italic bold 12px / 1.5 Arial, sans-serif"),
             ("border-radius", "1px 2px / 3px"),
+            ("mask", "no-clip"),
+            ("mask", "content-box no-clip"),
             ("flex", "1 1 0%"),
             ("flex", "0 0 auto"),
             ("grid-area", "1 / 2 / span 3"),
