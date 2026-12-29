@@ -132,7 +132,10 @@ pub fn stencil(vm: &mut Vm, from: NodeId, s: &Stencil, size: [f32; 2]) -> Option
     }
     let [wide, high] = size;
     // What cuts a box tells its lengths as if the box were not enlarged.
-    let zoom = cascade::base(vm, (from, 0)).zoom as f32;
+    let zoom = match page(vm).dom.is_element(from) {
+        true => cascade::base(vm, (from, 0)).zoom as f32,
+        false => 1.0,
+    };
     let [w, h] = size.map(|x| x / zoom);
     let frame = match zoom == 1.0 {
         true => String::new(),
