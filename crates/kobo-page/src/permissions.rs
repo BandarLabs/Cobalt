@@ -140,14 +140,21 @@ fn keeps_things(vm: &mut Vm) -> Res<()> {
 /// A frame of another site sees none of what it keeps as a page.
 fn storage_access(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm| {
-        conv::this_document(vm, c)?;
-        let r = vm.realm();
-        let is_own = !crate::asker::is_stranger(page(vm), r);
+        let doc = conv::this_document(vm, c)?;
+        let p = page(vm);
+        if !p.is_shown(doc) {
+            let why = "The document is not shown in any window.";
+            return Err(dom_error(vm, "InvalidStateError", why));
+        }
+        let r = p.realm_of_doc(doc);
+        let is_own = !crate::asker::is_stranger(p, r);
+        // Whoever is on the way of such a page could take what it is given.
+        let is_own = is_own && crate::window::is_secure(vm);
         match (c.data, is_own) {
             (0, _) => Ok(streams::resolved(vm, Value::bool(is_own)).into()),
             (_, true) => Ok(streams::resolved(vm, Value::UNDEFINED).into()),
             _ => {
-                let why = "A frame of another site has no storage of its own.";
+                let why = "The document may not use what its site keeps.";
                 Err(dom_error(vm, "NotAllowedError", why))
             }
         }
