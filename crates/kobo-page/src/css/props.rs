@@ -278,10 +278,10 @@ const LONG: &[Long] = longs! {
     "overflow-wrap" "i" "normal" "normal | break-word | anywhere";
     "overflow-x" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
     "overflow-y" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
-    "overscroll-behavior-block" "" "auto" "contain | none | auto";
-    "overscroll-behavior-inline" "" "auto" "contain | none | auto";
-    "overscroll-behavior-x" "" "auto" "contain | none | auto";
-    "overscroll-behavior-y" "" "auto" "contain | none | auto";
+    "overscroll-behavior-block" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-inline" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-x" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-y" "" "auto" "contain | none | auto | chain";
     "padding-block-end" "" "0px" "<lp+>";
     "padding-block-start" "" "0px" "<lp+>";
     "padding-bottom" "" "0px" "<lp+>";

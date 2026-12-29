@@ -527,7 +527,8 @@ fn keeps_rest(vm: &mut Vm, e: NodeId, pane: Pane) -> [bool; 2] {
         }
     };
     let names = ["overscroll-behavior-x", "overscroll-behavior-y"];
-    let mut says = |i: usize| scrolls[i] && crate::css::value(vm, e, names[i]) != "auto";
+    let mut says =
+        |i: usize| scrolls[i] && !matches!(&*crate::css::value(vm, e, names[i]), "auto" | "chain");
     [says(0), says(1)]
 }
 /// How large all of the page is, as far as anybody knows.
