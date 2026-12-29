@@ -221,7 +221,7 @@ fn shares_of_a_length_that_nobody_knows_are_of_the_window() {
 }
 #[test]
 fn a_least_height_makes_room_for_lines_that_go_down() {
-    for (least, high) in [(0.0, 20.0), (40.0, 40.0), (400.0, 60.0)] {
+    for (least, high) in [(0.0, 20.0), (40.0, 40.0), (400.0, 50.0)] {
         let mut p = Page::new(block());
         let mut outer = block();
         outer.min[1] = Len::Px(least);
@@ -229,9 +229,9 @@ fn a_least_height_makes_room_for_lines_that_go_down() {
         let outer = p.add(p.root, outer);
         let a = p.add(outer, upright_lines([Len::Auto; 2]));
         p.text(a, "aa aa");
-        // Five letters are fifty high in one line, and two are twenty.
-        let expected = if high < 50.0 { 20.0 } else { 50.0 };
-        assert_eq!(p.at(a)[3].max(20.0), expected, "{least}");
+        // It takes the room there is, which is the least height where that is
+        // more than the largest, and no more than its five letters in one line.
+        assert_eq!(p.at(a)[3], high, "{least}");
     }
 }
 #[test]
