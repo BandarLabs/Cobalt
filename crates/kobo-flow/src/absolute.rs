@@ -19,11 +19,14 @@ impl Flow {
     /// is around it, so that the box it is measured from is done. Tells how many
     /// it went through.
     pub(crate) fn place_out(&mut self, root: Id) -> usize {
-        let mut work = vec![root];
+        // Only siblings have to wait. A chain of wrappers needs no stack
+        // allocation, and wide rows still visit children in tree order.
+        let mut work = Vec::new();
+        let mut next = Some(root);
         // Each box is met once, unless they stand in a circle.
         let all = self.nodes.len();
         let mut left = all;
-        while let Some(id) = work.pop() {
+        while let Some(id) = next.take().or_else(|| work.pop()) {
             if left == 0 {
                 self.gave_up = true;
                 break;
@@ -38,7 +41,10 @@ impl Flow {
             if self.node(id).look.skips_contents {
                 continue;
             }
-            work.extend(self.node(id).kids.iter().rev());
+            if let Some((&first, rest)) = self.node(id).kids.split_first() {
+                next = Some(first);
+                work.extend(rest.iter().rev().copied());
+            }
         }
         all - left
     }

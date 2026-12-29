@@ -185,6 +185,38 @@ impl<const N: usize> Surface<N> {
     /// Paints an area evenly.
     pub fn fill(&mut self, clip: &Clip, area: Area, ink: Ink<N>) {
         let area = area.and(&clip.area).and(&self.area);
+        if ink.alpha == 0 || area.is_empty() {
+            return;
+        }
+        if clip.shapes.is_empty() {
+            // The cut and ink are the same on every row. Keep the same
+            // work charge as lay, even when one span covers all the rows.
+            self.laid = if self.laid.is_empty() {
+                area
+            } else {
+                self.laid.with(&area)
+            };
+            self.work += (area.width() as u64 + 8) * area.height() as u64;
+            let start = self.at(area.left, area.top);
+            let stride = self.area.width();
+            let (rows, count) = if area.width() == stride {
+                (1, area.pixels())
+            } else {
+                (area.height(), area.width())
+            };
+            for row in 0..rows {
+                let from = start + row * stride;
+                let span = from..from + count;
+                let alpha = self.alpha.as_mut().map(|a| &mut a[span.clone()]);
+                put(
+                    &mut self.color[span],
+                    alpha,
+                    Amount::Even(255),
+                    Paint::Even(ink),
+                );
+            }
+            return;
+        }
         for y in area.top..area.bottom {
             let count = area.right - area.left;
             self.lay(
@@ -234,7 +266,11 @@ fn put<const N: usize>(
                         continue;
                     }
                     let v = of(v, ink.alpha);
-                    *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v));
+                    if v == 255 {
+                        *p = ink.color;
+                    } else {
+                        *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v));
+                    }
                 }
                 for (a, &v) in alpha.into_iter().flatten().zip(row) {
                     *a = mix(*a, 255, of(v, ink.alpha));
@@ -275,6 +311,59 @@ fn put<const N: usize>(
             for (i, (a, &t)) in alpha.into_iter().flatten().zip(through).enumerate() {
                 *a = mix(*a, 255, of(t, much(i)));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangles_match_separate_rows() {
+        fn check<const N: usize>(color: [u8; N], transparent: bool) {
+            let bounds = Area::new(-4, -3, 99, 17);
+            let make = || {
+                if transparent {
+                    Surface::clear(bounds)
+                } else {
+                    Surface::filled(bounds, [33; N])
+                }
+            };
+            let (mut actual, mut rows) = (make(), make());
+            for area in [
+                Area::new(0, 0, 0, 2),
+                Area::new(-1, 1, 70, 8),
+                Area::new(-7, -9, 124, 22),
+            ] {
+                for cut in [bounds, Area::new(-2, -5, 97, 7)] {
+                    let clip = Clip {
+                        area: cut,
+                        shapes: Vec::new(),
+                    };
+                    for alpha in [0, 1, 97, 254, 255] {
+                        let ink = Ink { color, alpha };
+                        actual.fill(&clip, area, ink);
+                        for y in area.top..area.bottom {
+                            rows.lay(
+                                &clip,
+                                [area.left, y],
+                                area.right - area.left,
+                                Amount::Even(255),
+                                Paint::Even(ink),
+                            );
+                        }
+                        assert_eq!(actual.color, rows.color);
+                        assert_eq!(actual.alpha, rows.alpha);
+                        assert_eq!((actual.work, actual.laid), (rows.work, rows.laid));
+                    }
+                }
+            }
+        }
+        for transparent in [true, false] {
+            check([86], transparent);
+            check([188, 9, 124], transparent);
+            check([235; 3], transparent);
         }
     }
 }
