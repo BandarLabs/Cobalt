@@ -1557,6 +1557,12 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
             true => Display::Inline,
             false => Display::ListItem,
         },
+        // It never goes into the block after it, and stands before that as one.
+        "run-in" | "run-in ruby" => Display::Block,
+        "run-in flow-root" | "run-in math" => Display::FlowRoot,
+        "run-in table" => Display::Table,
+        "run-in flex" => Display::Flex,
+        "run-in grid" | "run-in grid-lanes" => Display::Grid,
         _ => Display::Inline,
     };
     // Cells and what else belongs to a table are cut off like blocks only.
