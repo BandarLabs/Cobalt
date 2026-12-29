@@ -4,6 +4,7 @@
 //! quicker and leaves nothing to start first. What a handler has to answer is
 //! passed on to a real test server when one is given.
 
+use crate::fresh::Fresh;
 use crate::remote::{self, Call, Line};
 use kobo_page::cookies::Jar;
 use kobo_page::net::{Arrival, Head, Net, Request};
@@ -36,6 +37,7 @@ pub struct Files {
     /// What the server is asked for now.
     open: HashMap<u64, Line>,
     pub jar: Arc<Mutex<Jar>>,
+    kept: Arc<Mutex<Fresh>>,
     into: Sender<(u64, Arrival)>,
     from: Receiver<(u64, Arrival)>,
     /// Answers a test wants to come late, and when each does by the page's
@@ -162,6 +164,7 @@ impl Files {
             ready: VecDeque::new(),
             open: HashMap::new(),
             jar: Arc::default(),
+            kept: Arc::default(),
             into,
             from,
             late: Vec::new(),
@@ -589,6 +592,7 @@ impl Net for Files {
                     id,
                     request,
                     jar: self.jar.clone(),
+                    kept: self.kept.clone(),
                     line,
                     out: self.into.clone(),
                 };

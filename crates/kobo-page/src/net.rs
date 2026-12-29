@@ -11,6 +11,7 @@ pub use served::{leads_on, mismatch, By, Caught, Made, Next, Way};
 use crate::asker::Signed;
 pub use crate::cookies::Step;
 use crate::cookies::{Owner, Why};
+use crate::embedding::Embeds;
 use crate::fetch::data;
 use crate::fetch::load::is_trustworthy;
 use crate::url::Url;
@@ -98,6 +99,8 @@ pub struct Request {
     pub is_made_safe: bool,
     /// It has to fail, because it goes over an open line.
     pub is_refused: bool,
+    /// What the page takes in from other sites.
+    pub embeds: crate::embedding::Embeds,
     /// Where servers may send it on to, by the page's own rules.
     pub ways: crate::csp::Ways,
     /// Whether the last server that sent it on named an open line, which gave
@@ -416,13 +419,25 @@ impl Request {
             return None;
         }
         match self.mode {
-            Mode::NoCors if !self.is_for_somebody && !head.lends_to(&self.from, &came) => {
+            Mode::NoCors
+                if !self.is_for_somebody
+                    && !head.lends_to(&self.from, &came, self.wants_leave()) =>
+            {
                 Some("the other site does not lend it to other pages")
             }
             Mode::Cors if !self.is_own_affair && !self.may_read(head, &came) => {
                 Some("the other site does not let this page read it")
             }
             _ => None,
+        }
+    }
+    /// Whether another site has to say that it lends what the page takes in, so
+    /// that its silence does not do.
+    fn wants_leave(&self) -> bool {
+        match self.embeds {
+            Embeds::Anything => false,
+            Embeds::Lent => true,
+            Embeds::Nameless => self.credentials,
         }
     }
     /// Whether another site lets this page read what it sent.
@@ -549,13 +564,15 @@ impl Head {
     }
     /// Whether a site lets a page that must not look into it have it at all. It
     /// can keep what it has to its own pages, or to those of its neighbours.
-    pub fn lends_to(&self, from: &str, came: &Url) -> bool {
+    /// `wants_leave` when it is not enough that it says nothing.
+    pub fn lends_to(&self, from: &str, came: &Url, wants_leave: bool) -> bool {
         let says = self.header("cross-origin-resource-policy");
         match (says.map(str::trim), Site::between(from, came)) {
             (Some("same-origin"), at) => at == Site::Own,
             // A safe site does not count those as neighbours that are not.
             (Some("same-site"), at) => at != Site::Foreign,
-            _ => true,
+            (Some("cross-origin"), _) => true,
+            (_, at) => !wants_leave || at == Site::Own,
         }
     }
     /// What the body is said to be. A server that says so more than once means
@@ -1615,6 +1632,20 @@ mod tests {
         assert!(!refused(Mode::NoCors, &[]));
         assert!(refused(Mode::NoCors, &[(lends, "same-origin")]));
         assert!(!refused(Mode::NoCors, &[(lends, "cross-origin")]));
+        // A page that takes care wants to be told, unless nobody hears who asks.
+        for (embeds, credentials, is_refused) in [
+            (Embeds::Lent, false, true),
+            (Embeds::Nameless, true, true),
+            (Embeds::Nameless, false, false),
+        ] {
+            let r = Request {
+                embeds,
+                credentials,
+                ..asks(Mode::NoCors, to)
+            };
+            assert_eq!(r.refuses(&answer(to, &[])).is_some(), is_refused);
+            assert!(r.refuses(&answer(to, &[(lends, "cross-origin")])).is_none());
+        }
         let lets = "Access-Control-Allow-Origin";
         assert!(refused(Mode::Cors, &[]));
         assert!(refused(Mode::Cors, &[(lets, "https://c.example")]));

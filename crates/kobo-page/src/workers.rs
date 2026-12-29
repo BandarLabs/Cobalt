@@ -21,6 +21,7 @@ pub use service::{
 
 use crate::budget::TASK;
 use crate::cloning::{write, Message};
+use crate::embedding::Embeds;
 use crate::error::dom_error;
 use crate::event::{trusted, Target, CANCELABLE, ERROR_EVENT, EVENT_TARGET, QUIET};
 use crate::fetch::load::{Answer, Ask, Awaited, Stage};
@@ -1093,11 +1094,22 @@ fn script_came(p: &mut Page, id: u32, got: Got) {
         let why = "there is no script at its address";
         return fail(p, id, why.into());
     }
+    let (owner, next) = (w.owner, Embeds::read(&head.url, &head.headers));
+    let is_made = !head.url.starts_with("http");
+    let alone = matches!(w.kind, Kind::Dedicated(_));
+    let around = p
+        .doc_of(owner)
+        .map_or(Embeds::Anything, |d| crate::csp::embeds(p, d));
+    if alone && !is_made && around != Embeds::Anything && next == Embeds::Anything {
+        let why = "it takes in anything, and the page around it does not";
+        return fail(p, id, why.into());
+    }
+    let Some(w) = workers(p).get(id) else { return };
     w.url = head.url.clone();
     // Where the page or the worker has rules, a file is asked for when the
     // worker names it, and not before anybody has looked whether it may.
     let owner = w.owner;
-    let has_own = head.header(crate::csp::HEADER).is_some();
+    let has_own = head.header(crate::csp::HEADER).is_some() || next != Embeds::Anything;
     let ruled = has_own || p.doc_of(owner).is_some_and(|d| crate::csp::any_for(p, d));
     // Another service worker may be asked for its files than for its maker's.
     #[cfg(feature = "offline")]

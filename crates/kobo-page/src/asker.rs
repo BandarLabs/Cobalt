@@ -4,6 +4,7 @@
 
 use crate::cookies::{Owner, Step};
 use crate::csp::{what_for, Ways};
+use crate::embedding::Embeds;
 use crate::net::{Mode, Request};
 use crate::page::Page;
 use crate::url::Url;
@@ -194,6 +195,13 @@ impl Page {
         if let Some(doc) = self.doc_of(r) {
             let ways = Ways::of(self, doc, what_for(request.dest));
             request.ways = std::mem::take(&mut request.ways).and(ways);
+            request.embeds = crate::csp::embeds(self, doc);
+            // Another site that is not told who asks gives nothing that is only
+            // for the reader.
+            let is_foreign = crate::url::origin(&request.url) != request.from;
+            if request.embeds == Embeds::Nameless && request.mode == Mode::NoCors && is_foreign {
+                (request.credentials, request.includes) = (false, false);
+            }
         }
         self.tell_from(r, &mut request);
         request.introduce();
