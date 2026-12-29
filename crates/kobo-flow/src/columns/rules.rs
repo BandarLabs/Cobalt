@@ -57,7 +57,8 @@ impl Flow {
         let is_back = [mode.reversed, mode.vertical && mode.from_right];
         let axes = [mode.line(), mode.block()];
         let ways = [0, 1].map(|i| Way {
-            start: [sides.start, sides.before][i],
+            // A title on the border may have moved all of it down.
+            start: [sides.start, sides.before + place.sunk][i],
             back: is_back[i].then_some(place.size[axes[i]]),
         });
         all.gaps(axes, ways)

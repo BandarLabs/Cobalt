@@ -993,3 +993,27 @@ fn a_box_as_narrow_as_its_columns_has_room_for_all_and_for_what_goes_over_them()
         assert_eq!(f.place(set).size[0], expected);
     }
 }
+
+#[test]
+fn gaps_between_columns_begin_below_a_title_on_the_border() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let look = Style {
+        has_lines: true,
+        framed: true,
+        ..f.look(root).style.clone()
+    };
+    f.set_look(root, Look::new(look));
+    add(
+        &mut f,
+        root,
+        Style {
+            title: true,
+            ..block(15.0)
+        },
+    );
+    add(&mut f, root, block(80.0));
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(root);
+    let part = pieces[0].0[0].parts[0];
+    assert_eq!([part.from, part.to], [15.0, 55.0]);
+}
