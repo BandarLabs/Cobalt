@@ -687,7 +687,11 @@ fn read(name: &str, text: &str, env: &Env) -> Option<f64> {
             (n >= 0.0 || s.starts_with("calc(")).then_some(n.max(0.0))
         };
         return match slash {
-            Some(i) => Some(num(&toks[..i])? / num(&toks[i + 1..])?),
+            Some(i) => {
+                let ratio = num(&toks[..i])? / num(&toks[i + 1..])?;
+                // Nothing by nothing counts as something without any height.
+                Some(if ratio.is_nan() { f64::INFINITY } else { ratio })
+            }
             None => num(&toks),
         };
     }

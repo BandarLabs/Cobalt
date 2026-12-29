@@ -366,7 +366,8 @@ impl Flow {
     }
     fn wide_lines(&mut self, id: Id, kids: &[Id], axis: usize, mut floats: f32) -> [f32; 2] {
         let owner = self.node(id).look.clone();
-        let indent = self.len(owner.indent, None).unwrap_or(0.0);
+        // Shares are of nothing as long as nobody knows of what.
+        let indent = self.len(owner.indent, Some(0.0)).unwrap_or(0.0);
         let mut most = 0.0f32;
         // What cannot be parted so far, and the line as a whole.
         let mut word = Unparted::new(indent);

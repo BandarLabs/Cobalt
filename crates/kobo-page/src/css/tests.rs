@@ -1221,3 +1221,16 @@ fn a_type_need_not_say_all_there_is_to_say() {
     let want = "3px,,7px,@property --b { syntax: \"<length>\"; inherits: true; }";
     all_say(page, &[(look, want)]);
 }
+#[test]
+fn sizes_that_hang_on_other_things_come_to_what_those_are() {
+    let page = "<style>@property --c { syntax: '<color>'; inherits: true; initial-value: red }
+        body { margin: 0; writing-mode: vertical-rl; text-orientation: upright; font-size: 20px }
+        #t { width: 3ch; color-scheme: dark; --c: canvas; background-color: var(--c) }
+        #f { writing-mode: horizontal-tb; float: left }
+        #i { width: 1px; min-width: calc(50px - 0%) }</style>
+        <p id=t></p><div id=f><div id=i></div></div>";
+    let look = "[cs.width, cs.backgroundColor, cs.getPropertyValue('--c'), f.offsetWidth,
+        matchMedia('(max-aspect-ratio: 0/0)').matches].join('|')";
+    let want = "60px|rgb(18, 18, 18)|rgb(18, 18, 18)|50|true";
+    all_say(page, &[(look, want)]);
+}

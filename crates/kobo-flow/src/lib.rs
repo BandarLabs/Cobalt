@@ -1013,7 +1013,15 @@ impl Flow {
             let x = find(flow, l).unwrap_or(none);
             flow.resized(id, which, axis, x, whole, e)
         };
-        let least = one(self, look.min[axis], Which::Least, 0.0);
+        let least = match whole {
+            // What is said beside a share still counts where that is of
+            // something unknown.
+            None if tracks::is_share(look.min[axis]) => {
+                let least = self.named(id, look.min[axis], axis, Some(0.0), e);
+                self.resized(id, Which::Least, axis, least.unwrap_or(0.0), whole, e)
+            }
+            _ => one(self, look.min[axis], Which::Least, 0.0),
+        };
         let mut least = least.max(e.inner_along(axis));
         if look.keeps_line && axis == look.mode.block() && look.size[axis].is_auto() {
             let line = text::line_height(&*self.fonts, &look);

@@ -258,7 +258,8 @@ impl Numerals {
                 let (mut worth, mut sign) = (0, String::new());
                 while let Some(t) = c.next() {
                     match t {
-                        Token::Number(x) => worth = x.value as i32,
+                        // Only something worked out can come to less than nothing.
+                        Token::Number(x) => worth = (x.value as i32).max(0),
                         t => sign = sign_of(t).unwrap_or(sign),
                     }
                 }

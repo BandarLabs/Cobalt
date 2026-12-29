@@ -946,7 +946,8 @@ fn make(
             "line-clamp" => clamp = c.text(name).parse().ok().filter(|n| *n > 0),
             "text-indent" => {
                 let t = c.text(name);
-                s.indent = c.read(t.split(' ').next().unwrap_or(""));
+                let words = crate::css::decl::words(&t);
+                s.indent = c.read(words.first().map_or("", |w| w));
             }
             "white-space-collapse" => {
                 let t = c.text(name);

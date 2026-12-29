@@ -100,6 +100,8 @@ pub struct Mode {
     /// Letters go from the bottom up.
     pub upward: bool,
     pub right_to_left: bool,
+    /// Letters in vertical lines are not turned, whatever their script.
+    pub upright: bool,
 }
 
 /// What the values of an element, or of a pseudo-element, come to, as far as
@@ -1426,7 +1428,7 @@ impl fill::Source for Here<'_> {
                 let (t, is) = r.read(text)?;
                 let t = with_places(self.vm, self.k, t);
                 let mut t = typed(&t, is, &env);
-                if t.contains("light-dark(") || t.contains("currentcolor") {
+                if !super::color::is_fixed(&t) {
                     if let Some(b) = styles(self.vm).base_of(self.k) {
                         let around = Around {
                             current: b.color,
@@ -2225,8 +2227,8 @@ fn typed(text: &str, is: Is, env: &Env) -> String {
         };
         return t.split(' ').map(whole).collect::<Vec<_>>().join(" ");
     }
-    // These are other ones where another color is around.
-    if t.contains("currentcolor") || t.contains("light-dark(") {
+    // These are other ones where another color is around, or in a dark scheme.
+    if !super::color::is_fixed(&t) {
         return t;
     }
     let around = Around {
@@ -2249,8 +2251,7 @@ pub fn custom_items(vm: &mut Vm, k: Key, name: &str, text: &str) -> Option<(Vec<
 /// The same as a script gets to see it, with all colors as they are here.
 pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
     let v = custom(vm, k, name).unwrap_or_default();
-    let has = |w: &str| v.contains(w);
-    if !(has("currentcolor") || has("light-dark(")) {
+    if super::color::is_fixed(&v) {
         return v.to_string();
     }
     let known = registered(vm, k);
@@ -2544,6 +2545,21 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         }),
         None => up.as_ref().is_some_and(|b| b.dark),
     };
+    let mut env = env;
+    if mode.vertical {
+        if let Some(t) = word(vm, "text-orientation") {
+            mode.upright = &*t == "upright";
+        }
+    }
+    let is_upright = |m: &Mode| m.vertical && m.upright;
+    let was = up.as_ref().is_some_and(|b| is_upright(&b.mode));
+    if is_upright(&mode) {
+        // Letters that stand upright below each other take as much of the line
+        // as the font is high, and a zero is one of them.
+        env.letters.ch = 1.0;
+    } else if was {
+        env.letters = font_units(vm, &font.family, font.weight, env.em).0;
+    }
     let around = Around {
         current: up.as_ref().map_or(BLACK, |b| b.color),
         dark,
