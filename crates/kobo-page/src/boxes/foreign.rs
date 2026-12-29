@@ -185,7 +185,10 @@ impl Work<'_> {
             Some(true) => {}
             _ => return,
         }
-        for n in all {
+        // One that was not shown may be shown now, or the other way round.
+        let is_without = |b: &Boxes, n: &NodeId| b.rec(*n).is_none();
+        let mut differs = has_lost || all.iter().any(|n| is_without(&self.b, n));
+        for &n in &all {
             let dom = &page(self.vm).dom;
             let mut bits = 0;
             let mut at = Some(n);
@@ -200,8 +203,9 @@ impl Work<'_> {
                 self.relist(n);
             }
         }
-        let is_moved = |b: &u8| b & (mark::OWN | mark::DEEP | mark::KIDS) != 0;
-        if has_lost || changed.values().any(is_moved) {
+        differs |= all.iter().any(|n| is_without(&self.b, n));
+        // Those that changed places with others are the same ones.
+        if differs || changed.values().any(|b| b & (mark::DEEP | mark::KIDS) != 0) {
             self.relist(svg);
             self.gather_all();
         }
