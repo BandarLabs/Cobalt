@@ -563,7 +563,10 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         return Ok(());
     }
     let a = |name: &LocalName| p.dom.attr(n, name);
-    let Some(sort) = sort_of(a(&local_name!("type")), a(&local_name!("language"))) else {
+    // Drawings have scripts that were never said to be in a language that way.
+    let is_html = p.dom.is_html(n, &local_name!("script"));
+    let language = a(&local_name!("language")).filter(|_| is_html);
+    let Some(sort) = sort_of(a(&local_name!("type")), language) else {
         return Ok(());
     };
     let is_async = has_async || flags(vm, n) & script_flag::NOT_ASYNC == 0 && parsed.is_none();
