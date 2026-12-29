@@ -12,6 +12,7 @@
 //! what it was refused, by the event that sites listen for. No server is sent a
 //! report. A `sandbox` that a header asks for is made by [`crate::frame`].
 
+use crate::embedding::Embeds;
 use crate::event::{How, Target};
 use crate::page::{page, Page, Part};
 use crate::url::Url;
@@ -362,6 +363,8 @@ struct Policies {
     /// What each document tells others of its address; see
     /// [`crate::fetch::policy`].
     told: HashMap<NodeId, &'static str>,
+    /// What those take in that do not take in anything.
+    embeds: HashMap<NodeId, Embeds>,
     /// The headers of the page itself have been read.
     read: bool,
     /// A text is being made into a script that has been asked about before.
@@ -392,6 +395,7 @@ impl Part for Policies {
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|&n, _| !gone(n));
         self.told.retain(|&n, _| !gone(n));
+        self.embeds.retain(|&n, _| !gone(n));
         self.untold.retain(|r| !gone(r.doc));
         for r in &mut self.untold {
             r.whose = r.whose.filter(|&n| !gone(n));
@@ -428,6 +432,22 @@ pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
     if let Some(told) = crate::fetch::policy::of_answer(&head.headers) {
         policies(p).told.insert(doc, told);
     }
+    let embeds = Embeds::read(url, &head.headers);
+    if embeds != Embeds::Anything {
+        policies(p).embeds.insert(doc, embeds);
+    }
+}
+/// What a document takes in from other sites.
+pub fn embeds(p: &Page, doc: NodeId) -> Embeds {
+    let all = p.part_ref::<Policies>();
+    if let Some(&own) = all.and_then(|all| all.embeds.get(&doc)) {
+        return own;
+    }
+    if doc != p.main_doc() {
+        return Embeds::Anything;
+    }
+    let url = p.dom.document(doc).map_or("", |d| &d.url);
+    Embeds::read(url, &p.options.headers)
 }
 /// Forgets the rules for what a document may bring in.
 pub fn lift(p: &mut Page, doc: NodeId) {
@@ -451,6 +471,10 @@ pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
     }
     if let Some(told) = all.told.get(&from).copied() {
         all.told.insert(doc, told);
+    }
+    let taken = embeds(p, from);
+    if taken != Embeds::Anything {
+        policies(p).embeds.insert(doc, taken);
     }
 }
 /// What a document tells of its address, as [`crate::fetch::policy`] has it.

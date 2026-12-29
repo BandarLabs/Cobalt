@@ -52,6 +52,7 @@ pub mod editing;
 pub mod element;
 #[cfg(test)]
 mod element_tests;
+mod embedding;
 pub mod encoding;
 pub mod error;
 pub mod event;

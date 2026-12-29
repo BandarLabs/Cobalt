@@ -932,3 +932,26 @@ fn a_window_whose_page_keeps_to_itself_is_closed_for_whoever_opened_it() {
         assert_eq!(ask(&mut p, script), there);
     }
 }
+#[test]
+fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
+    const TAKES: (&str, &str) = ("Cross-Origin-Embedder-Policy", "require-corp");
+    const LENT: (&str, &str) = ("Cross-Origin-Resource-Policy", "cross-origin");
+    let cares = [(TAKES.0.to_string(), TAKES.1.to_string())];
+    for (says, near, far) in [
+        (&[][..], "null", 0),
+        (&[TAKES][..], "inside", 0),
+        (&[TAKES, LENT][..], "inside", 1),
+    ] {
+        let options = Options {
+            frames: Frames::All,
+            headers: cares.to_vec(),
+            ..Options::default()
+        };
+        let body = format!("<script>got = []; onmessage = e => got.push(e.origin)</script>{TWO}");
+        let (mut p, _) = shown_saying(options, &body, INNER, says);
+        let script = "String(a.contentDocument && a.contentDocument.body.innerText.trim() || null)";
+        assert_eq!(ask(&mut p, script), near);
+        let script = "got.filter(o => o === 'https://ads.example').length";
+        assert_eq!(ask(&mut p, script), far.to_string());
+    }
+}

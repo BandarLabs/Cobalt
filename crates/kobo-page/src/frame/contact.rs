@@ -6,6 +6,7 @@
 //! closed.
 
 use super::{frame, frames, popup, Page, Rules};
+use crate::embedding::said;
 use crate::net::Head;
 use crate::windows::Origin;
 use kobo_dom::{NodeId, Text};
@@ -35,15 +36,9 @@ impl Contact {
     /// What the server of a page says. Only one that nobody on the way can have
     /// changed counts.
     fn read(url: &str, origin: &Origin, headers: &[(String, String)]) -> Contact {
-        let said = |name: &str| {
-            let mut all = headers.iter().filter(|h| h.0.eq_ignore_ascii_case(name));
-            // Two of them are no answer at all.
-            let first = all.next().filter(|_| all.next().is_none())?;
-            word(&first.1)
-        };
-        let who = match said("cross-origin-opener-policy") {
+        let who = match said(headers, "cross-origin-opener-policy").as_deref() {
             _ if !crate::window::comes_safely(url) => Who::Anybody,
-            Some("same-origin") => match said("cross-origin-embedder-policy") {
+            Some("same-origin") => match said(headers, "cross-origin-embedder-policy").as_deref() {
                 Some("require-corp" | "credentialless") => Who::OwnAlone,
                 _ => Who::Own,
             },
@@ -71,36 +66,6 @@ impl Contact {
         !agree && !(was_opened && next.who == Anybody)
     }
 }
-/// The one word that a structured header consists of, but for its parameters.
-fn word(text: &str) -> Option<&str> {
-    let (word, params) = match text.split_once(';') {
-        Some((word, params)) => (word, Some(params)),
-        None => (text, None),
-    };
-    // Spaces are left out around the whole, but not before what follows a word.
-    let word = match params {
-        Some(_) => word.trim_start_matches(' '),
-        None => word.trim_matches(' '),
-    };
-    let is_name = |t: &str| {
-        let mut all = t.bytes();
-        all.next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b == b'*')
-            && all.all(|b| {
-                b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || matches!(b, b'_' | b'-' | b'.' | b'*')
-            })
-    };
-    // A sign that ends a string within one is too rare to be looked for.
-    let is_param = |p: &str| {
-        let (name, value) = p.split_once('=').unwrap_or((p, "?1"));
-        is_name(name.trim_start_matches(' ')) && !value.is_empty() && !value.contains([' ', ','])
-    };
-    let is_good = params.is_none_or(|p| p.trim_end_matches(' ').split(';').all(is_param));
-    (is_good && !word.is_empty() && !word.contains([' ', ',', '"'])).then_some(word)
-}
-
 /// What the page says that a frame is in, by whatever way.
 fn above(p: &Page, own: Option<NodeId>) -> Contact {
     match popup::top_of(p, own).and_then(|n| popup::of(p, n)) {
@@ -174,30 +139,8 @@ pub(super) fn page_comes(vm: &mut Vm, n: NodeId, url: &str, origin: &Origin, hea
 
 #[cfg(test)]
 mod tests {
-    use super::{word, Contact, Origin, Who};
+    use super::{Contact, Origin, Who};
 
-    #[test]
-    fn only_one_word_with_whole_parameters_says_something() {
-        for text in [
-            "same-origin",
-            " same-origin ",
-            "same-origin; a=b;c",
-            "same-origin;report-to=\"x\"",
-        ] {
-            assert_eq!(word(text), Some("same-origin"), "{text}");
-        }
-        for text in [
-            "",
-            "\"same-origin\"",
-            "same-origin, same-origin",
-            "same-origin;",
-            "same-origin ;a=b",
-            "a b",
-            "same-origin;=x",
-        ] {
-            assert_eq!(word(text), None, "{text}");
-        }
-    }
     #[test]
     fn a_window_is_cut_loose_where_the_two_pages_do_not_agree() {
         let site = |t: &str| Origin::known(format!("https://{t}"));

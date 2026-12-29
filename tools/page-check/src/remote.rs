@@ -2,9 +2,11 @@
 //! they go on. The server is always the one given; the test only sees the names
 //! it uses.
 
+use crate::fresh::{Fresh, Key};
+use crate::jar::Answer;
 use kobo_page::cookies::{Jar, Why};
 use kobo_page::live::Options;
-use kobo_page::net::{Arrival, Head, Request};
+use kobo_page::net::{Arrival, Head, Rank, Request, Step};
 use kobo_page::url::Url;
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -84,6 +86,8 @@ pub struct Call {
     pub id: u64,
     pub request: Request,
     pub jar: Arc<Mutex<Jar>>,
+    /// What has come before and may be used again.
+    pub kept: Arc<Mutex<Fresh>>,
     pub line: Line,
     pub out: Sender<(u64, Arrival)>,
 }
@@ -98,7 +102,32 @@ impl Call {
     fn tell(&self, what: Arrival) {
         let _ = self.out.send((self.id, what));
     }
+    /// Tells what is kept, or asks the server and keeps what it lets one keep.
     fn exchange(&mut self) -> Result<(), String> {
+        let key = Key::of(&self.request.front, &self.request);
+        let Some(key) = key.filter(|_| self.request.step == Step::No) else {
+            return self.ask(None);
+        };
+        let kept = || self.kept.lock().expect("no thread panics");
+        if let Some(a) = kept().find(&key) {
+            self.tell_kept(a);
+            return Ok(());
+        }
+        for (name, mark) in kept().questions(&key) {
+            self.request.headers.push((name.into(), mark));
+        }
+        self.ask(Some(key))
+    }
+    fn tell_kept(&self, a: Answer) {
+        self.tell(Arrival::Head(Head {
+            status: a.status,
+            url: a.url,
+            headers: a.headers,
+            ..Head::default()
+        }));
+        self.tell(Arrival::Data(a.body));
+    }
+    fn ask(&mut self, mut key: Option<Key>) -> Result<(), String> {
         let mut why = self.request.why();
         let mut url = Url::parse(&self.request.url, None).ok_or("not an address")?;
         for _ in 0..20 {
@@ -112,9 +141,20 @@ impl Call {
                 let mut jar = self.jar.lock().expect("no thread panics");
                 jar.answered(&url.href(), &head.headers, &why);
             }
+            if let Some(key) = key.as_ref().filter(|_| head.status == 304) {
+                let said = answer(&head, Vec::new());
+                let mut kept = self.kept.lock().expect("no thread panics");
+                if let Some(same) = kept.is_the_same(key, &said) {
+                    drop(kept);
+                    self.tell_kept(same);
+                    return Ok(());
+                }
+            }
             let to = head.header("location");
             let moved = matches!(head.status, 301 | 302 | 303 | 307 | 308);
             if let (true, true, Some(to)) = (self.request.follow, moved, to) {
+                // Where a server leads on may be somewhere else the next time.
+                key = None;
                 let r = &mut self.request;
                 if let Some(why) = r.refuses(&head) {
                     return Err(why.into());
@@ -135,7 +175,17 @@ impl Call {
             }
             let none = self.request.method == "HEAD" || matches!(head.status, 204 | 304);
             self.tell(Arrival::Head(head.clone()));
-            return if none { Ok(()) } else { self.body(&head, c) };
+            let body = if none {
+                Vec::new()
+            } else {
+                self.body(&head, c)?
+            };
+            if let Some(key) = key {
+                let is_picture = self.request.rank == Rank::Picture;
+                let mut kept = self.kept.lock().expect("no thread panics");
+                kept.keep(key, &answer(&head, body), is_picture, self.request.rank);
+            }
+            return Ok(());
         }
         Err("too many redirects".into())
     }
@@ -209,12 +259,14 @@ impl Call {
         let _ = c.flush();
         Ok(c)
     }
-    fn body(&self, head: &Head, mut c: BufReader<Stream>) -> Result<(), String> {
+    /// Tells the body as it comes, and gives it as a whole.
+    fn body(&self, head: &Head, mut c: BufReader<Stream>) -> Result<Vec<u8>, String> {
         let find = |n| head.header(n).unwrap_or("").to_ascii_lowercase();
-        let mut packed = Vec::new();
+        let (mut packed, mut whole) = (Vec::new(), Vec::new());
         let encoding = find("content-encoding");
         let mut give = |d: Vec<u8>| {
             if encoding.is_empty() || encoding == "identity" {
+                whole.extend_from_slice(&d);
                 self.tell(Arrival::Data(d));
             } else {
                 packed.extend(d);
@@ -251,10 +303,18 @@ impl Call {
             }
         }
         if !packed.is_empty() {
-            let whole = unpack(&encoding, &packed).ok_or("cannot be unpacked")?;
-            self.tell(Arrival::Data(whole));
+            whole = unpack(&encoding, &packed).ok_or("cannot be unpacked")?;
+            self.tell(Arrival::Data(whole.clone()));
         }
-        Ok(())
+        Ok(whole)
+    }
+}
+fn answer(head: &Head, body: Vec<u8>) -> Answer {
+    Answer {
+        status: head.status,
+        url: head.url.clone(),
+        headers: head.headers.clone(),
+        body,
     }
 }
 fn read_head(c: &mut BufReader<Stream>) -> Result<Head, String> {

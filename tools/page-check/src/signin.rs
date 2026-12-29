@@ -152,6 +152,7 @@ impl Net for Wires {
             id,
             request,
             jar: self.jar.clone(),
+            kept: Arc::default(),
             line: Line::default(),
             out: self.into.clone(),
         };
