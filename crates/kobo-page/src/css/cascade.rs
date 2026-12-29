@@ -2652,12 +2652,18 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
     fresh(vm);
     let mut hits: Vec<Hit> = {
         let group = done(vm, k).group.clone();
+        if let (Name::Long(p), None) = (p, &said) {
+            // Where nothing moves this has been found out before.
+            if !group.hits.iter().any(|h| h.moved) {
+                let said = raw(vm, k, *p);
+                return come_to(vm, k, *p, said);
+            }
+        }
         // What else moves here is where it is, see [`say_instead`].
         let is_other =
             |h: &Hit| h.steps == INSTEAD && h.source.with(|b| b.list.iter().all(|d| d.name != *p));
-        let mut all = group.hits.iter();
-        let all = all.by_ref().filter(|h| !h.moved || is_other(h));
-        all.cloned().collect()
+        let all = group.hits.iter();
+        all.filter(|h| !h.moved || is_other(h)).cloned().collect()
     };
     let p = match p {
         Name::Long(p) => *p,
@@ -2773,10 +2779,7 @@ pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> (Rc<str>, bool) {
     }
     let by_letters = name.ends_with("-color") && {
         fresh(vm);
-        let names = same_side(vm, k, p);
-        let mut all = found(&group(vm, k).hits, &names);
-        let said = raw_of(vm, k, p, &names, &mut all);
-        matches!(said, Raw::Given(t, _) if t.eq_ignore_ascii_case("currentcolor"))
+        matches!(raw(vm, k, p), Raw::Given(t, _) if t.eq_ignore_ascii_case("currentcolor"))
     };
     (value(vm, k, p), by_letters)
 }

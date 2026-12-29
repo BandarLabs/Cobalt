@@ -7,8 +7,8 @@
 use crate::page::{page, Page};
 use crate::windows::realm_around;
 use kobo_dom::{Change, NodeId};
+use kobo_js::shape::QuickSet;
 use kobo_js::{Res, Vm};
-use std::collections::HashSet;
 
 /// Called with every change, in order, once the tree is at rest.
 pub type Watcher = fn(&mut Vm, &Change) -> Res<()>;
@@ -86,7 +86,7 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
 fn connected(
     vm: &mut Vm,
     top: NodeId,
-    met: &mut HashSet<NodeId>,
+    met: &mut QuickSet<NodeId>,
     late: &mut Vec<NodeId>,
 ) -> Res<()> {
     if met.contains(&top) {
@@ -168,7 +168,7 @@ pub fn settle(vm: &mut Vm) -> Res<()> {
         crate::shadow::changed(vm, &changes);
         let waiting = crate::custom::follow(vm, &changes);
         let mut out = Ok(());
-        let (mut met, mut late) = (HashSet::new(), Vec::new());
+        let (mut met, mut late) = (QuickSet::default(), Vec::new());
         for c in &changes {
             // The window that has the document follows it up.
             let r = realm_around(page(vm), about(c));

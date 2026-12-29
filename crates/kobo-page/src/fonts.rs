@@ -125,6 +125,11 @@ fn load(vm: &mut Vm, v: Value) -> Res<Value> {
     let f = face(vm, v)?;
     let (loaded, rule) = (f.loaded, f.rule.clone());
     if !std::mem::replace(&mut f.asked, true) && !f.bad {
+        // What a worker loads comes to its own book. In that of the page it
+        // would be out of reach once it is added here, and be fetched again.
+        if is_worker(vm) && page(vm).options.book.is_some() {
+            known(vm).own.get_or_insert_with(Rc::default);
+        }
         if let Some(book) = book(vm) {
             book.load(&rule);
         }

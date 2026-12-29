@@ -33,6 +33,7 @@ use kobo_dom::{local_name, ns, Change, Data, Dom, LocalName, NodeId, SlotAssignm
 use kobo_flow::style::Display;
 use kobo_flow::text::Fonts;
 use kobo_flow::{Flow, Id, Kind, PAGE};
+use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::watch::Watcher;
 use kobo_js::{Res, Vm};
 use look::{Dress, Shows, Trade, Wardrobe};
@@ -50,11 +51,11 @@ pub struct Doc {
     /// made for it.
     owners: Vec<Option<(NodeId, u8)>>,
     /// The elements whose first letter has a look of its own.
-    initials: HashMap<NodeId, initials::Initial>,
+    initials: QuickMap<NodeId, initials::Initial>,
     /// The items of lists whose marks have styles of their own.
-    pub signs: HashMap<NodeId, lists::Sign>,
+    pub signs: QuickMap<NodeId, lists::Sign>,
     /// The styles of the boxes made before and after what is in an element.
-    made: HashMap<Id, Rc<Dress>>,
+    made: QuickMap<Id, Rc<Dress>>,
 }
 /// What there is of a node.
 #[derive(Default)]
@@ -99,11 +100,11 @@ mod mark {
 #[derive(Default)]
 pub struct Boxes {
     fonts: Option<Rc<dyn Fonts>>,
-    docs: HashMap<NodeId, Doc>,
+    docs: QuickMap<NodeId, Doc>,
     /// How much text there is in all of them.
     held: Rc<kobo_flow::held::Held>,
     recs: Vec<Rec>,
-    marks: HashMap<NodeId, u8>,
+    marks: QuickMap<NodeId, u8>,
     /// The nodes in `marks`, in the order in which they changed.
     order: Vec<NodeId>,
     /// Everything has to be looked at again.
@@ -111,40 +112,40 @@ pub struct Boxes {
     /// The tree, the states and the sheets that the boxes are for.
     seen: Option<(u64, u64, (u64, u32, u32))>,
     /// How far elements are scrolled that are not the window.
-    scrolls: HashMap<NodeId, (f64, f64)>,
+    scrolls: QuickMap<NodeId, (f64, f64)>,
     /// Those that come to rest only at certain things, and at what each does.
-    snaps: HashSet<NodeId>,
-    rests: HashMap<NodeId, snap::Rests>,
+    snaps: QuickSet<NodeId>,
+    rests: QuickMap<NodeId, snap::Rests>,
     /// One of them that a wheel moves just now.
     turn: Option<snap::Turn>,
     /// The elements that lie over the page.
     top: Vec<NodeId>,
     /// Texts put before and after elements that hold counters, with their
     /// styles.
-    counted: HashMap<(NodeId, u8), Rc<Dress>>,
+    counted: QuickMap<(NodeId, u8), Rc<Dress>>,
     /// Elements with a picture before or after them, and films that show one
     /// before they run.
-    pictured: HashSet<NodeId>,
+    pictured: QuickSet<NodeId>,
     /// Those that a `scroll` event is still to be sent to.
     scrolled: Vec<NodeId>,
     /// The sides to which elements were last scrolled from where they were, for
     /// styles that ask. The root element stands for the window.
-    went: HashMap<NodeId, [bool; 4]>,
+    went: QuickMap<NodeId, [bool; 4]>,
     /// Elements that are placed by others, those others, and how far things
     /// were scrolled when that was done.
     /// With 1 for the box before what is in the element, and 2 for the one after.
-    anchored: HashSet<(NodeId, u8)>,
-    named: HashSet<NodeId>,
+    anchored: QuickSet<(NodeId, u8)>,
+    named: QuickSet<NodeId>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
     /// documents that had their turn.
-    anew: Option<HashSet<NodeId>>,
+    anew: Option<QuickSet<NodeId>>,
     /// The last time was broken off, so that places are partly those of before.
     half_done: bool,
     /// What was left of looking at the elements when that was broken off.
     walk: Option<Box<Walk>>,
     /// How far the texts with counters in them are written.
-    counts: HashMap<NodeId, counters::Count>,
+    counts: QuickMap<NodeId, counters::Count>,
     /// How often containers were asked for their size since all was last done.
     rounds: u32,
     /// For tests: breaks the work off after so many questions.
@@ -162,7 +163,7 @@ struct Walk {
 }
 /// An element that was looked at, what for, and the boxes it had before.
 type Then = (NodeId, u8, Vec<Id>);
-type Scrolls = ((f64, f64), HashMap<NodeId, (f64, f64)>);
+type Scrolls = ((f64, f64), QuickMap<NodeId, (f64, f64)>);
 impl Part for Boxes {
     fn as_any(&self) -> &dyn Any {
         self
@@ -215,7 +216,7 @@ impl Part for Boxes {
 /// apart since styles are asked for while boxes are being made.
 #[derive(Default)]
 struct Views {
-    of: HashMap<NodeId, [f64; 2]>,
+    of: QuickMap<NodeId, [f64; 2]>,
     /// Those that have another one since their windows were told.
     new: Vec<NodeId>,
     /// A script in one of them waits for another size.
@@ -350,8 +351,8 @@ impl Doc {
             flow: Flow::new(fonts),
             wardrobe: Wardrobe::default(),
             owners: Vec::new(),
-            initials: HashMap::new(),
-            signs: HashMap::new(),
+            initials: QuickMap::default(),
+            signs: QuickMap::default(),
             made: HashMap::default(),
         }
     }
@@ -643,15 +644,15 @@ struct Work<'a> {
     cut: bool,
     /// Boxes that are to be asked once more what is in them, after all that has
     /// changed: a page may change a thousand things in one of them.
-    gathers: HashSet<NodeId>,
+    gathers: QuickSet<NodeId>,
     /// Those without a box of their own from which one of these was found.
-    climbed: HashSet<NodeId>,
+    climbed: QuickSet<NodeId>,
     /// Controls that may have another size because of what is in them. Each is
     /// looked at once, after all that has changed in it: a field may have as
     /// many options as there is room for.
-    refits: HashSet<NodeId>,
+    refits: QuickSet<NodeId>,
     /// What does not show what is in it, as far as somebody went up through it.
-    closed: HashSet<NodeId>,
+    closed: QuickSet<NodeId>,
 }
 pub type Over = Rc<dyn Fn() -> bool>;
 /// So many elements are looked at between two such questions, and so many
@@ -1786,7 +1787,7 @@ impl Work<'_> {
     fn lay_out(&mut self) {
         self.gather_all();
         if self.all {
-            self.b.anew = Some(HashSet::new());
+            self.b.anew = Some(QuickSet::default());
         }
         if self.cut {
             return;
@@ -1812,7 +1813,7 @@ impl Work<'_> {
         while !work.is_empty() && again <= 32 && !self.cut {
             again += 1;
             let mut rest = Vec::new();
-            let ahead: HashSet<NodeId> = work.iter().copied().collect();
+            let ahead: QuickSet<NodeId> = work.iter().copied().collect();
             for doc in std::mem::take(&mut work) {
                 let p = page(self.vm);
                 let Some(f) = crate::frame::frame_of(p, doc) else {

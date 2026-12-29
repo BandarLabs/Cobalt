@@ -4,9 +4,9 @@ use super::look::Dress;
 use super::numerals::Numerals;
 use crate::page::{page, Part};
 use kobo_dom::{local_name, Dom, LocalName, NodeId};
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The numbers of the items of all lists that somebody asked for, since every
@@ -14,7 +14,7 @@ use std::rc::Rc;
 #[derive(Default)]
 struct Numbers {
     version: u64,
-    of: HashMap<NodeId, i32>,
+    of: QuickMap<NodeId, i32>,
 }
 impl Part for Numbers {
     fn as_any(&self) -> &dyn Any {
@@ -34,7 +34,7 @@ pub fn number(vm: &mut Vm, n: NodeId) -> i32 {
     if known.version != version {
         *known = Numbers {
             version,
-            of: HashMap::new(),
+            of: QuickMap::default(),
         };
     }
     if let Some(i) = known.of.get(&n) {

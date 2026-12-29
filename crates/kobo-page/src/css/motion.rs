@@ -872,14 +872,23 @@ fn moving(vm: &mut Vm, n: NodeId) -> Option<Moving> {
     if !cascade::is_shown(vm, n) {
         return None;
     }
+    let of = ways(vm, (n, 0));
+    let now: Values = of
+        .iter()
+        .map(|x| (x.0.clone(), cascade::to_go_by(vm, (n, 0), &x.0)))
+        .collect();
+    (!of.is_empty()).then_some(Moving { n, of, now })
+}
+/// What takes time to change on an element.
+fn ways(vm: &mut Vm, k: Key) -> Vec<Way> {
     let texts: Vec<Rc<str>> = ids(|i| i.transition.clone())
         .into_iter()
-        .map(|p| cascade::value(vm, (n, 0), p))
+        .map(|p| cascade::value(vm, k, p))
         .collect();
     let all: Vec<Vec<&str>> = texts.iter().map(|t| list(t)).collect();
     let mut of: Vec<Way> = Vec::new();
     for (i, name) in all[0].iter().enumerate() {
-        let at = |k: usize| all[k][i % all[k].len()];
+        let at = |n: usize| all[n][i % all[n].len()];
         let (long, delay) = (time(at(1)).max(0.0), time(at(2)));
         let mut one = |p: Name| {
             of.retain(|x| x.0 != p);
@@ -890,30 +899,26 @@ fn moving(vm: &mut Vm, n: NodeId) -> Option<Moving> {
         };
         if *name == "all" {
             // What no rule speaks of does not change by itself.
-            let names = cascade::names(vm, (n, 0));
+            let names = cascade::names(vm, k);
             (0..props::count())
                 .filter(|p| names.has(*p))
-                .for_each(|p| one(Name::Long(super::style::physical_of(vm, (n, 0), p))));
-            for name in cascade::typed_names(vm, (n, 0)) {
+                .for_each(|p| one(Name::Long(super::style::physical_of(vm, k, p))));
+            for name in cascade::typed_names(vm, k) {
                 one(Name::Custom(name));
             }
             continue;
         }
         match props::find(name) {
-            Some(Prop::Long(p)) => one(Name::Long(super::style::physical_of(vm, (n, 0), p))),
+            Some(Prop::Long(p)) => one(Name::Long(super::style::physical_of(vm, k, p))),
             Some(Prop::Short(s)) => {
                 let longs = props::longs_of(s).iter();
-                longs.for_each(|p| one(Name::Long(super::style::physical_of(vm, (n, 0), *p))));
+                longs.for_each(|p| one(Name::Long(super::style::physical_of(vm, k, *p))));
             }
             None if name.starts_with("--") => one(Name::Custom((*name).into())),
             None => {}
         }
     }
-    let now: Values = of
-        .iter()
-        .map(|x| (x.0.clone(), cascade::to_go_by(vm, (n, 0), &x.0)))
-        .collect();
-    (!of.is_empty()).then_some(Moving { n, of, now })
+    of
 }
 /// Whether a longhand may have values between two others. Which it has is only
 /// known when both are.

@@ -81,7 +81,6 @@ names! {
     BackdropFilter "backdrop-filter"
     BackfaceVisibility "backface-visibility"
     Isolation "isolation"
-    LineClamp "line-clamp"
     ListStyleImage "list-style-image"
     ListStylePosition "list-style-position"
     ListStyleType "list-style-type"

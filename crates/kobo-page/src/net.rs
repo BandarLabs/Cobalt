@@ -3,8 +3,14 @@
 //! The process that runs scripts has no network of its own. It asks for a
 //! request to be made and is told, bit by bit, what comes back.
 
+#[cfg(feature = "offline")]
+mod served;
+#[cfg(feature = "offline")]
+pub use served::{leads_on, mismatch, By, Caught, Made, Next, Way};
+
 use crate::asker::Signed;
-use crate::cookies::{Owner, Step, Why};
+pub use crate::cookies::Step;
+use crate::cookies::{Owner, Why};
 use crate::fetch::data;
 use crate::fetch::load::is_trustworthy;
 use crate::url::Url;
@@ -388,6 +394,11 @@ impl Request {
         if self.is_safe && !is_trustworthy(&came) {
             return Some("a safe page takes nothing that comes over an open line");
         }
+        // It was looked at when the worker gave it whether it may be the answer.
+        #[cfg(feature = "offline")]
+        if matches!(head.made(), Some(Made::Open | Made::Declined)) {
+            return None;
+        }
         match self.mode {
             Mode::NoCors if !self.is_for_somebody && !head.lends_to(&self.from, &came) => {
                 Some("the other site does not lend it to other pages")
@@ -504,6 +515,15 @@ impl Head {
             .iter()
             .find(|h| h.0.eq_ignore_ascii_case(name))
             .map(|h| h.1.as_str())
+    }
+    /// Whether it is another site's than this one, so that nobody there is to
+    /// look into it.
+    pub fn is_foreign_to(&self, own: &str) -> bool {
+        #[cfg(feature = "offline")]
+        if let Some(made) = self.made() {
+            return made == Made::Hidden;
+        }
+        !self.url.starts_with("data:") && crate::url::origin(&self.url) != own
     }
     /// Whether a site lets a page that must not look into it have it at all. It
     /// can keep what it has to its own pages, or to those of its neighbours.
@@ -653,6 +673,9 @@ pub struct Wire {
     /// What `blob:` addresses stand for. They work for anything the page
     /// fetches, because the answer is given here.
     pub blobs: HashMap<String, (crate::blob::Bytes, String)>,
+    /// What service workers are asked for.
+    #[cfg(feature = "offline")]
+    served: served::Served,
 }
 impl Wire {
     pub fn new(net: Box<dyn Net>) -> Wire {
@@ -671,11 +694,20 @@ impl Wire {
             holding: None,
             held: Vec::new(),
             blobs: HashMap::new(),
+            #[cfg(feature = "offline")]
+            served: served::Served::default(),
         }
     }
     /// Asks for something the page is about to ask for in the same words. What
     /// comes is kept until it does.
     pub fn start_ahead(&mut self, request: Signed) {
+        // A worker hears of what the page itself asks for.
+        #[cfg(feature = "offline")]
+        let request = match request.into_parts() {
+            (request, None, _) => request,
+            _ => return,
+        };
+        #[cfg(not(feature = "offline"))]
         let request = request.into_request();
         if request.is_refused {
             return;
@@ -714,6 +746,23 @@ impl Wire {
         }
     }
     pub fn start(&mut self, request: Signed) -> u64 {
+        #[cfg(feature = "offline")]
+        let request = match request.into_parts() {
+            (request, None, None) => request,
+            (request, by, way) => {
+                return self.start_with(request, |w, id, r| {
+                    let r = way.as_ref().map_or(r, Way::begin);
+                    if let Some(way) = way {
+                        w.sets_out(id, way);
+                    }
+                    match by {
+                        Some(by) => w.catch(id, r, by),
+                        None => Some(r),
+                    }
+                })
+            }
+        };
+        #[cfg(not(feature = "offline"))]
         let request = request.into_request();
         let same = |a: &Ahead| a.request.asks_the_same(&request);
         if let Some(at) = self.ahead.iter().position(same) {
@@ -760,6 +809,8 @@ impl Wire {
     }
     /// What arrives, unless it is something the page must not have.
     fn looked_at(&mut self, id: u64, what: Arrival) -> Arrival {
+        #[cfg(feature = "offline")]
+        let what = self.with_place(id, what);
         let Arrival::Head(head) = &what else {
             return what;
         };
@@ -773,18 +824,18 @@ impl Wire {
         // Of what comes from where the page may not go it sees the address and
         // nothing else, for it is told of that.
         let came = Url::parse(&head.url, None);
+        #[cfg(feature = "offline")]
+        let came = came.filter(|_| head.whole().is_none());
         let stopped = came.and_then(|u| self.asked.get(&id)?.is_stopped_at(&u));
         if let Some(head) = stopped {
-            self.net.cancel(id);
-            self.early.retain(|x| x.0 != id);
+            self.stop(id);
             self.early.push_front((id, Arrival::Done));
             return Arrival::Head(head);
         }
         let why = self.asked.get(&id).and_then(|r| r.refuses(head));
         match why {
             Some(why) => {
-                self.net.cancel(id);
-                self.early.retain(|x| x.0 != id);
+                self.stop(id);
                 Arrival::Failed(why.into())
             }
             None => what,
@@ -852,7 +903,24 @@ impl Wire {
     pub fn stands_apart(&mut self, id: u64) {
         self.wanted.remove(&id);
     }
+    /// Lets go of what is still to come for a request.
+    fn stop(&mut self, id: u64) {
+        self.early.retain(|x| x.0 != id);
+        #[cfg(feature = "offline")]
+        if self.forget_served(id) {
+            return;
+        }
+        self.net.cancel(id);
+    }
     fn start_new(&mut self, request: Request) -> u64 {
+        self.start_with(request, |_, _, request| Some(request))
+    }
+    /// The same when somebody else may take it instead of the network.
+    fn start_with(
+        &mut self,
+        request: Request,
+        take: impl FnOnce(&mut Wire, u64, Request) -> Option<Request>,
+    ) -> u64 {
         self.last += 1;
         let id = self.last;
         self.note(id, request.rank);
@@ -871,6 +939,9 @@ impl Wire {
             }
             return id;
         }
+        let Some(request) = take(self, id, request) else {
+            return id;
+        };
         if self.holding == Some(self.realm) {
             self.held.push((id, request));
         } else {
@@ -885,6 +956,8 @@ impl Wire {
     /// Sends what was kept back.
     pub fn let_go(&mut self) {
         self.holding = None;
+        #[cfg(feature = "offline")]
+        self.let_go_caught();
         for (id, request) in std::mem::take(&mut self.held) {
             self.net.start(id, request);
         }
@@ -986,18 +1059,23 @@ impl Wire {
         }
     }
     pub fn cancel(&mut self, id: u64) {
+        #[cfg(feature = "offline")]
+        if self.forget_served(id) {
+            self.over(id);
+            self.early.retain(|x| x.0 != id);
+            return;
+        }
         self.over(id);
         let before = self.held.len();
         self.held.retain(|h| h.0 != id);
         if self.held.len() == before {
-            self.net.cancel(id);
+            self.stop(id);
         }
-        self.early.retain(|x| x.0 != id);
     }
     pub fn poll(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
         let mut wait = wait;
         loop {
-            let next = self.early.pop_front().or_else(|| self.net.poll(wait));
+            let next = self.early.pop_front().or_else(|| self.hear(wait));
             let (id, what) = next?;
             let Some(a) = self.ahead.iter_mut().find(|a| a.id == id) else {
                 return Some((id, self.looked_at(id, what)));
@@ -1015,14 +1093,30 @@ impl Wire {
             wait = Duration::ZERO;
         }
     }
+    /// The next thing that comes from the network.
+    fn hear(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
+        #[cfg_attr(not(feature = "offline"), allow(unused_mut))]
+        let mut next = self.net.poll(wait);
+        #[cfg(feature = "offline")]
+        if let Some((_, what)) = &mut next {
+            served::clean(what);
+        }
+        next
+    }
     /// Nothing more comes for a request.
     pub fn over(&mut self, id: u64) {
         self.wanted.remove(&id);
         self.whose.remove(&id);
         self.trips.remove(&id);
         self.asked.remove(&id);
+        #[cfg(feature = "offline")]
+        self.forget_served(id);
     }
     pub fn busy(&self) -> bool {
+        #[cfg(feature = "offline")]
+        if self.is_served() {
+            return true;
+        }
         !self.early.is_empty() || self.net.busy()
     }
     pub fn can_wait(&self) -> bool {
@@ -1053,7 +1147,7 @@ impl Wire {
                 self.cancel(id);
                 return Err("timed out".into());
             }
-            match self.net.poll(end - now) {
+            match self.hear(end - now) {
                 Some((n, a)) if n == id => match a {
                     Arrival::Sent(_) | Arrival::Picture(..) => {}
                     Arrival::Head(h) => match bare.refuses(&h) {

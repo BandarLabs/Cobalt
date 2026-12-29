@@ -318,6 +318,56 @@ fn a_block_that_shows_so_many_lines_ends_after_them_until_it_shows_more() {
     assert_eq!(on_lines(html, opened), "92 40");
 }
 #[test]
+fn a_last_word_that_is_drawn_near_stays_beside_the_one_before_it() {
+    // A space beside this letter is narrower, also where it ends the text.
+    let html = "<div style='display: flex'><p>\n <u>Serie A</u>\n </p></div>";
+    assert_eq!(
+        on_lines(html, "document.querySelector('u').getClientRects().length"),
+        "1"
+    );
+}
+#[test]
+fn old_words_for_a_row_of_boxes_mean_nothing_in_a_new_one() {
+    let html = "<div style='display: -webkit-box; display: flex; -webkit-box-pack: justify;
+        -webkit-box-align: end; height: 50px'><b style='-webkit-box-flex: 1'>a</b><i>b</i></div>
+        <div style='display: -webkit-box; -webkit-box-pack: end; width: 100px'><u>c</u></div>";
+    let source =
+        "[box('b').width < 20, box('i').left < 20, box('b').height, box('u').left > 80].join()";
+    assert_eq!(on_lines(html, source), "true,true,50,true");
+}
+#[test]
+fn an_old_column_of_boxes_puts_them_in_the_middle_and_from_the_end_if_asked() {
+    let html = "<style>div { display: -webkit-box; -webkit-box-orient: vertical; width: 100px }
+        b { display: block; width: 20px }</style>
+        <div style='-webkit-box-align: center'><b>a</b><b>b</b></div>
+        <div style='-webkit-box-direction: reverse'><b>c</b><b>d</b></div>";
+    let source =
+        "[...document.querySelectorAll('b')].map(b => b.offsetLeft + ' ' + b.offsetTop).join()";
+    assert_eq!(on_lines(html, source), "40 0,40 20,0 60,0 40");
+}
+#[test]
+fn only_an_old_box_is_painted_without_the_lines_that_are_too_many() {
+    use kobo_paint::scene::Item;
+    let painted = |display: &str| {
+        let (mut p, _) = open(&format!(
+            "<p style='display: -webkit-box; display: {display}; overflow: hidden; width: 70px;
+            -webkit-box-orient: vertical; -webkit-line-clamp: 1; font: 16px Arial'>aa bb cc dd ee"
+        ));
+        let scene = p.scene().expect("a page");
+        let mut count = 0;
+        for i in &scene.items {
+            match i {
+                Item::Text(run) => count += run.glyphs.len(),
+                Item::Lines(all) => all.each(|_| true, |l| count += l.glyphs.len()),
+                _ => {}
+            }
+        }
+        count
+    };
+    let (all, few) = (painted("block"), painted("-webkit-box"));
+    assert!(all >= 10 && few < all, "{all} {few}");
+}
+#[test]
 fn lines_of_a_title_are_about_as_long_and_a_last_word_does_not_stand_alone() {
     let text = "The quick brown fox jumps over the lazy dog and runs <i>away</i>";
     let html = format!(
@@ -568,4 +618,28 @@ fn whoever_waits_for_fonts_waits_for_those_of_text_put_there_just_before() {
     assert_eq!(site.answer(), "a.woff2");
     settle(&mut p);
     assert_eq!(value(&mut p, "log.join()"), "none,loaded");
+}
+#[test]
+fn a_font_that_a_worker_has_loaded_is_there_as_soon_as_it_is_added() {
+    let (mut p, site) = open(
+        "<script>var said = '';
+         const s = `(async () => {
+             const c = new OffscreenCanvas(9, 9).getContext('2d');
+             c.font = '20px Own';
+             const wide = () => c.measureText('\\u07d2\\u07de\\u07cf').width;
+             const before = wide();
+             const f = new FontFace('Own', 'url(https://a.org/f/a.woff2)');
+             await f.load();
+             const loaded = wide() === before;
+             fonts.add(f);
+             postMessage([loaded, wide() !== before].join());
+         })()`;
+         const w = new Worker(URL.createObjectURL(new Blob([s])));
+         w.onmessage = e => said = e.data;
+         w.onerror = e => said = e.message;</script>",
+    );
+    assert_eq!(site.answer(), "a.woff2");
+    settle(&mut p);
+    assert_eq!(value(&mut p, "said"), "true,true");
+    assert_eq!(site.answer(), "", "it is not fetched again");
 }

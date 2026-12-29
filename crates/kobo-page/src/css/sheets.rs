@@ -832,6 +832,9 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
     }
     if let Whose::Ahead { is_sheet } = l.whose {
         l.group.failed.set(failed);
+        // What a worker of one site says is not for the frames of another.
+        #[cfg(feature = "offline")]
+        let is_sheet = is_sheet && l.head.made().is_none();
         if is_sheet && !failed {
             sheets(vm).ahead.insert(l.url, (l.head, l.body));
         }
@@ -877,7 +880,7 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
 fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let kind = l.head.kind();
     let own = crate::handler::page_origin(vm);
-    let same = l.head.url.starts_with("data:") || crate::url::origin(&l.head.url) == own;
+    let same = !l.head.is_foreign_to(&own);
     let doc = page(vm).dom.node(n).doc;
     let quirks = crate::document::is_old(&page(vm).dom, doc);
     // What names no type at all is as good as nothing, and old pages may be

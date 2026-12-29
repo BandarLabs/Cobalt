@@ -55,38 +55,42 @@ fn fetch(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::promised(vm, |vm| {
         need(vm, c, 1)?;
         let (input, init) = (c.arg(vm, 0), c.arg(vm, 1));
-        let r = request::read(vm, input, init)?;
-        let promise = vm.new_promise();
-        vm.root(promise.into());
-        let signal: Value = r.signal.into();
-        let job = hold(
-            vm,
-            Job {
-                promise,
-                signal,
-                load: 0,
-                upload: r.body.stream,
-                stream: None,
-                integrity: r.integrity.clone(),
-                held: None,
-            },
-        );
-        if let Some(reason) = crate::abort::reason_of(vm, signal)? {
-            aborted(vm, job.into(), reason)?;
-            return Ok(promise.into());
-        }
-        if r.body.some && r.body.data.is_none() {
-            // Bodies of unknown length need a newer protocol than the one
-            // there may be, and nobody here can tell which it is.
-            fail(vm, job, "a stream cannot be sent")?;
-            return Ok(promise.into());
-        }
-        let ask = request::ask(vm, &r);
-        let id = load::start(vm, ask, tell, job.into());
-        of::<Job>(vm, job).load = id;
-        on_abort(vm, signal, Then::Run(aborted, job.into()));
-        Ok(promise.into())
+        get(vm, input, init)
     })
+}
+/// The promise that `fetch` gives for these.
+pub fn get(vm: &mut Vm, input: Value, init: Value) -> Res<Value> {
+    let r = request::read(vm, input, init)?;
+    let promise = vm.new_promise();
+    vm.root(promise.into());
+    let signal: Value = r.signal.into();
+    let job = hold(
+        vm,
+        Job {
+            promise,
+            signal,
+            load: 0,
+            upload: r.body.stream,
+            stream: None,
+            integrity: r.integrity.clone(),
+            held: None,
+        },
+    );
+    if let Some(reason) = crate::abort::reason_of(vm, signal)? {
+        aborted(vm, job.into(), reason)?;
+        return Ok(promise.into());
+    }
+    if r.body.some && r.body.data.is_none() {
+        // Bodies of unknown length need a newer protocol than the one
+        // there may be, and nobody here can tell which it is.
+        fail(vm, job, "a stream cannot be sent")?;
+        return Ok(promise.into());
+    }
+    let ask = request::ask(vm, &r);
+    let id = load::start(vm, ask, tell, job.into());
+    of::<Job>(vm, job).load = id;
+    on_abort(vm, signal, Then::Run(aborted, job.into()));
+    Ok(promise.into())
 }
 fn aborted(vm: &mut Vm, job: Value, reason: Value) -> Res<()> {
     let o = job.as_object().expect("a job");
@@ -143,6 +147,8 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
                 j.held = Some(Box::new((answer, Vec::new())));
                 return Ok(());
             }
+            #[cfg(feature = "offline")]
+            let has_body = has_body || answer.behind.as_ref().is_some_and(|b| b.some);
             let mut body = Body::default();
             if has_body {
                 let source = readable::Source::Native {

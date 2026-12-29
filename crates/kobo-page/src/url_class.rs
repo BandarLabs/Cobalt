@@ -90,6 +90,15 @@ pub static URL: Interface = Interface {
         crate::blob::URL_REVOKE,
     ],
     setup: Some(|vm, _, _, ctor| {
+        // An address made here would be good for as long as a service worker
+        // runs, which nobody can know.
+        #[cfg(feature = "offline")]
+        if crate::workers::is_service(vm) {
+            for m in [crate::blob::URL_CREATE, crate::blob::URL_REVOKE] {
+                let name = vm.intern(m.name);
+                _ = vm.delete(ctor, name);
+            }
+        }
         if crate::workers::is_worker(vm) {
             return;
         }

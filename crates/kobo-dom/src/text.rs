@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Text {
     Latin1(Vec<u8>),
     /// At least one unit is above 255.

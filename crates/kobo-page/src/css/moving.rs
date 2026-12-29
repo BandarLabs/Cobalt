@@ -289,6 +289,7 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
     // A name that comes later has more to say.
     let named = cascade::named(vm, k, "animation-name");
     let named = list(&named);
+    let names = all_names(vm, k, p);
     let mut out = Vec::new();
     for (i, name) in named.iter().enumerate() {
         let name = &*motion::called(name);
@@ -302,7 +303,11 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
         let Some((progress, _)) = times(by).progress(time, false) else {
             continue;
         };
-        let steps = steps_of(vm, k, name, i, p);
+        let mut steps = steps_of(vm, k, name, i);
+        steps.retain(|s| {
+            s.says
+                .with(|b| b.list.iter().any(|d| names.contains(&d.name)))
+        });
         out.push(Effect {
             steps: Rc::new(steps),
             progress,
@@ -348,11 +353,11 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
     about.sort_unstable();
     about.dedup();
     let mut block = super::decl::Block::new(super::decl::Holds::Keyframe);
+    let e = Effect {
+        steps: Rc::new(steps_of(vm, k, &a.name, i)),
+        progress,
+    };
     for p in about {
-        let e = Effect {
-            steps: Rc::new(steps_of(vm, k, &a.name, i, &p)),
-            progress,
-        };
         let names = all_names(vm, k, &p);
         let under = cascade::as_if(vm, k, &p, None);
         let v = come_to(vm, k, &p, &names, &e, &under);
@@ -367,8 +372,8 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
         body: super::rules::Body::ready(block),
     }))
 }
-/// The keyframes of an animation that say something of a property.
-fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize, p: &Name) -> Vec<Step> {
+/// The keyframes of the animation that is the `i`th an element names.
+pub(super) fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Step> {
     let Some(rule) = matching::frames(vm, k.0, name) else {
         return Vec::new();
     };
@@ -382,16 +387,12 @@ fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize, p: &Name) -> Vec<Step> {
     };
     let way = nth(vm, "animation-timing-function");
     let joins = nth(vm, "animation-composition");
-    let names = all_names(vm, k, p);
     let mut out = Vec::new();
     for rule in rules.borrow().iter() {
         let What::Keyframe { keys, body } = &rule.what else {
             continue;
         };
         let body = body.get();
-        if !body.list.iter().any(|d| names.contains(&d.name)) {
-            continue;
-        }
         let own = |name: &str| {
             let p = props::id(name);
             let d = body.list.iter().rfind(|d| d.name == Name::Long(p))?;
@@ -411,6 +412,35 @@ fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize, p: &Name) -> Vec<Step> {
     }
     out.sort_by(|a, b| a.at.total_cmp(&b.at));
     out
+}
+/// Between which two of its keyframes something is that is so far on its way,
+/// and how far it has come from the one to the other. The first of them is at 0
+/// and the last at 1, and `usual` is how it goes on from one that is not said.
+pub(super) fn leg(
+    all: &[(f64, Option<&Easing>)],
+    at: f64,
+    usual: Option<&Easing>,
+) -> (usize, usize, f64) {
+    let last = all.len() - 1;
+    if at < 0.0 && all.get(1).is_some_and(|s| s.0 == 0.0) {
+        return (0, 0, 0.0);
+    }
+    if at >= 1.0 && last > 0 && all[last - 1].0 == 1.0 {
+        return (last, last, 0.0);
+    }
+    let from = match all.iter().rposition(|s| s.0 <= at && s.0 < 1.0) {
+        Some(i) => i,
+        None => all.iter().rposition(|s| s.0 == 0.0).unwrap_or(0),
+    };
+    let to = (from + 1).min(last);
+    let long = all[to].0 - all[from].0;
+    let part = if long > 0.0 {
+        (at - all[from].0) / long
+    } else {
+        1.0
+    };
+    let easing = all[from].1.or(usual.filter(|_| all[from].0 == 0.0));
+    (from, to, easing.map_or(part, |e| e.at(part, false)))
 }
 /// What an effect makes of what is under it.
 fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc<str>) -> Rc<str> {
@@ -433,13 +463,12 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
     if all.last().is_none_or(|s| s.0 < 1.0) {
         all.push((1.0, None));
     }
-    let at = e.progress;
-    let last = all.len() - 1;
-    let from = match all.iter().rposition(|s| s.0 <= at && s.0 < 1.0) {
-        Some(i) => i,
-        None => all.iter().rposition(|s| s.0 == 0.0).unwrap_or(0),
-    };
-    let to = (from + 1).min(last);
+    let places: Vec<_> = all
+        .iter()
+        .map(|s| (s.0, s.1.as_ref().map(|s| &*s.0.easing)))
+        .collect();
+    let usual = e.steps.first().map(|s| &*s.easing);
+    let (from, to, part) = leg(&places, e.progress, usual);
     let mut value = |place: &Place| -> Rc<str> {
         let Some((s, val)) = &place.1 else {
             return under.clone();
@@ -455,33 +484,16 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
             None => own,
         }
     };
-    if at < 0.0 && all.get(1).is_some_and(|s| s.0 == 0.0) {
-        return value(&all[0]);
+    if from == to {
+        return value(&all[from]);
     }
-    if at >= 1.0 && last > 0 && all[last - 1].0 == 1.0 {
-        return value(&all[last]);
-    }
-    let long = all[to].0 - all[from].0;
-    let part = if long > 0.0 {
-        (at - all[from].0) / long
-    } else {
-        1.0
-    };
-    let part = match &all[from].1 {
-        Some((s, _)) => s.easing.at(part, false),
-        // Nothing says how it goes on from what is under it but the effect.
-        None => match e.steps.first() {
-            Some(s) if all[from].0 == 0.0 => s.easing.at(part, false),
-            _ => part,
-        },
-    };
     let (a, b) = (value(&all[from]), value(&all[to]));
     mixed(vm, k, p, &a, &b, part)
 }
-/// What lies between two values of a property. What the type of a custom one
-/// takes says what is alike.
-pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
-    let name = match p {
+/// The longhand whose values are like those of a property. What the type of a
+/// custom one takes says what is alike, and without one nothing is.
+pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
+    Some(match p {
         Name::Long(p) => props::long(*p).name,
         Name::Custom(n) => {
             let syntax = cascade::syntax_of(vm, k, n)?;
@@ -491,7 +503,11 @@ pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -
                 _ => "--",
             }
         }
-    };
+    })
+}
+/// What lies between two values of a property.
+pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
+    let name = kind(vm, k, p)?;
     if name == "outline-color" && [a, b].contains(&"auto") {
         // This is the color of the letters, which is not said.
         let letters = cascade::named(vm, k, "color");
@@ -507,7 +523,7 @@ fn all_names(vm: &mut Vm, k: Key, p: &Name) -> Vec<Name> {
         custom => vec![custom.clone()],
     }
 }
-fn mixed(vm: &mut Vm, k: Key, p: &Name, a: &Rc<str>, b: &Rc<str>, part: f64) -> Rc<str> {
+pub(super) fn mixed(vm: &mut Vm, k: Key, p: &Name, a: &Rc<str>, b: &Rc<str>, part: f64) -> Rc<str> {
     match between(vm, k, p, a, b, Op::Mix(part)) {
         Some(v) => v.into(),
         None if part < 0.5 => a.clone(),

@@ -4,14 +4,14 @@
 
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
-use std::collections::HashMap;
 
 /// The elements that leave out their contents, and whether a script has asked
 /// for something in there.
 #[derive(Default)]
-struct Unseen(HashMap<NodeId, bool>);
+struct Unseen(QuickMap<NodeId, bool>);
 impl Part for Unseen {
     fn as_any(&self) -> &dyn Any {
         self
@@ -23,7 +23,7 @@ impl Part for Unseen {
         self.0.retain(|n, _| !gone(*n));
     }
 }
-fn all(p: &Page) -> Option<&HashMap<NodeId, bool>> {
+fn all(p: &Page) -> Option<&QuickMap<NodeId, bool>> {
     let all = p.part_ref::<Unseen>().map(|u| &u.0);
     all.filter(|a| !a.is_empty())
 }
