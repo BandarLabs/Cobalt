@@ -2797,7 +2797,13 @@ impl Reader {
                     // a second, greyer edge beside the photograph's own, and
                     // round a diagram on white it frames a rectangle of
                     // paper. The air a plate is given says where it stops.
+                    let fixed = matches!(self.document.blocks.get(index_of(piece.block)),
+                        Some(Block::Picture {name, ..}) if name.starts_with(kobo_doc::epub::FIXED_PREFIX));
                     match self.picture_for(piece.block) {
+                        Some(drawn) if fixed && self.memory.full_page => {
+                            self.cover_page(screen, drawn)
+                        }
+                        None if fixed && piece.text.is_empty() => screen.fill(),
                         Some(drawn)
                             if piece.block == 0
                                 && pieces.len() == 1
@@ -2899,8 +2905,13 @@ impl Reader {
         // every Kobo ever made, and a reader holding one already knows that.
         // The middle column is the way to the controls, which is the only
         // thing on this screen a reader cannot otherwise get at.
+        let (left, right) = if self.document.right_to_left == Some(true) {
+            (action::FORWARD, action::BACK)
+        } else {
+            (action::BACK, action::FORWARD)
+        };
         screen = screen
-            .page_turns(action::BACK, action::FORWARD)
+            .page_turns(left, right)
             .reading_menu(action::CONTROLS);
         screen = self.marking_by_hand(screen);
         if self.chrome == Chrome::Hidden {
@@ -4358,7 +4369,21 @@ impl Reader {
     fn prose(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
         let formulae = self.formulae_in(piece);
         let presentation = if piece.kind == Kind::Body {
-            self.typeset(piece.presentation)
+            let mut presentation = self.typeset(piece.presentation);
+            if let Some(rich) = self.document.rich.get(&index_of(piece.block)) {
+                let style = &rich.style;
+                if presentation.alignment == kobo_ui::ParagraphAlignment::Justify
+                    && (style.hyphens != kobo_doc::Hyphens::Auto || style.language.is_some())
+                {
+                    presentation.wrapping = hyphenation_for(style.language.as_deref())
+                        .filter(|_| style.hyphens == kobo_doc::Hyphens::Auto)
+                        .map_or(
+                            kobo_ui::Wrapping::WholeParagraph,
+                            kobo_ui::Wrapping::Hyphenated,
+                        );
+                }
+            }
+            presentation
         } else {
             piece.presentation
         };
@@ -5783,6 +5808,30 @@ fn paginate(
             capped = true;
             break;
         }
+        // Pre-paginated resources occupy exactly one page, even before the
+        // renderer supplies a handle. Blank leaves still have a real locator.
+        if let Block::Picture { name, alt, .. } = block {
+            if name.starts_with(kobo_doc::epub::FIXED_PREFIX) {
+                force_page_break(&mut pages, &mut page, &mut used);
+                if pages.len() >= MAX_PAGES {
+                    capped = true;
+                    break;
+                }
+                pages.push(vec![Piece {
+                    block: index,
+                    kind: Kind::Picture,
+                    text: alt.clone(),
+                    spans: Vec::new(),
+                    formulae: Vec::new(),
+                    presentation: kobo_ui::ParagraphPresentation::PLAIN,
+                    source_offset: None,
+                    row: None,
+                    plate_mm: None,
+                }]);
+                file_has_words = false;
+                continue;
+            }
+        }
         let kind = kind_of(block, rich, highlights.contains(&index));
         // A seam is a new page when the book marks a start there, or when the
         // file before it held only pictures: a cover or a plate is a page,
@@ -6975,6 +7024,7 @@ fn drawn_line_spacing(
 
 fn paragraph_presentation(style: &kobo_doc::BlockStyle) -> kobo_ui::ParagraphPresentation {
     kobo_ui::ParagraphPresentation {
+        right_to_left: style.right_to_left,
         alignment: match style.alignment {
             kobo_doc::TextAlignment::Start => kobo_ui::ParagraphAlignment::Start,
             kobo_doc::TextAlignment::Center => kobo_ui::ParagraphAlignment::Center,
@@ -10579,6 +10629,38 @@ mod tests {
                 screen.validate(&panel())
             );
         }
+    }
+
+    #[test]
+    fn fixed_and_blank_pages_retain_positions_at_large_type() {
+        let panel = panel();
+        let mut book = Document {
+            is_epub: true,
+            right_to_left: Some(true),
+            ..Default::default()
+        };
+        for i in 0..3 {
+            if i != 0 {
+                book.blocks.push(Block::Break);
+            }
+            book.blocks.push(Block::Picture {
+                name: format!("{}{i}", kobo_doc::epub::FIXED_PREFIX),
+                alt: String::new(),
+                illustration: true,
+            });
+        }
+        book.blocks.push(Block::Break);
+        book.blocks
+            .push(Block::Paragraph("Reflowable appendix".into()));
+        let mut reader = Reader::open(book, Memory::default(), &panel);
+        assert_eq!(reader.page_count(), 4);
+        assert!(reader.forward());
+        reader.act(action::LARGER, &panel);
+        assert_eq!(reader.page_number(), 2);
+        assert_eq!(reader.page()[0].block, 2);
+        assert!(reader.screen("Book").validate(&panel).is_empty());
+        assert!(reader.backward());
+        assert_eq!(reader.page_number(), 1);
     }
 
     #[test]

@@ -27,7 +27,7 @@ kobo-ui = { path = "../kobo-ui" }
 # of text they are written as. Optional because the KaTeX faces and the
 # rasteriser behind it are some three megabytes, which only a reader of papers
 # has any use for.
-raster = ["kobo-doc/raster", "dep:resvg", "dep:kobo-svg", "dep:kobo-text", "dep:kobo-html"]
+raster = ["kobo-doc/raster", "kobo-image/epub", "dep:resvg", "dep:kobo-svg", "dep:kobo-text", "dep:kobo-html"]
 
 [lints]
 workspace = true

@@ -56,7 +56,7 @@ pub use figures::shrunk_photo;
 #[cfg(feature = "raster")]
 mod vectors;
 
-use kobo_doc::{Block, Document, FORMULA_PICTURE_EM, FORMULA_PICTURE_PREFIX};
+use kobo_doc::{epub::FIXED_PREFIX, Block, Document, FORMULA_PICTURE_EM, FORMULA_PICTURE_PREFIX};
 use kobo_read::{Memory, Outcome, Reader};
 use kobo_sdk::{
     Context, DisplayMetrics, PictureHandle, Screen, Task, TaskId, TaskOutcome, TilePicture,
@@ -592,7 +592,7 @@ impl BookView {
                 }
                 continue;
             }
-            if self.reserved.len() < MAX_PICTURES {
+            if self.room_for(name) {
                 // Taken rather than copied, so that opening a book of
                 // photographs does not hold every one of them twice.
                 if let Some(bytes) = images.remove(name) {
@@ -1359,14 +1359,16 @@ impl BookView {
         }
         // Plates only, counted against the plate ceiling: this is for bytes
         // that came off the radio, and a formula never does.
-        if name.starts_with(FORMULA_PICTURE_PREFIX) {
+        if name.starts_with(FORMULA_PICTURE_PREFIX) || name.starts_with(FIXED_PREFIX) {
             return false;
         }
         let plates = self
             .reserved
             .keys()
             .chain(self.offered.keys())
-            .filter(|held| !held.starts_with(FORMULA_PICTURE_PREFIX))
+            .filter(|held| {
+                !held.starts_with(FORMULA_PICTURE_PREFIX) && !held.starts_with(FIXED_PREFIX)
+            })
             .count();
         let stored: usize = self
             .sources
@@ -1513,6 +1515,12 @@ impl BookView {
     /// Sharing one ceiling meant a paper's figures and its formulae took
     /// slots from each other in whatever order the document mentioned them.
     fn room_for(&self, name: &str) -> bool {
+        // Fixed pages are supplied at open time only. The parser already
+        // bounds their combined bytes and spine length. Like formulae they
+        // are rendered on demand, so page 65 still needs a reservation.
+        if name.starts_with(FIXED_PREFIX) {
+            return true;
+        }
         let formula = name.starts_with(FORMULA_PICTURE_PREFIX);
         let most = if formula {
             kobo_doc::MAX_FORMULA_PICTURES
@@ -1528,7 +1536,10 @@ impl BookView {
         let held = self
             .reserved
             .keys()
-            .filter(|held| held.starts_with(FORMULA_PICTURE_PREFIX) == formula)
+            .filter(|held| {
+                !held.starts_with(FIXED_PREFIX)
+                    && held.starts_with(FORMULA_PICTURE_PREFIX) == formula
+            })
             .count();
         held < most
     }
@@ -1610,7 +1621,9 @@ impl BookView {
                 // A single paper may carry thousands of tiny formulae.
                 // Decode those within two turns, leaving the rest measured.
                 *distance < usize::MAX
-                    && (*distance <= 4 || !name.starts_with(FORMULA_PICTURE_PREFIX))
+                    && (*distance <= 4
+                        || !(name.starts_with(FORMULA_PICTURE_PREFIX)
+                            || name.starts_with(FIXED_PREFIX)))
             })
             .min_by_key(|(_, distance)| *distance)?;
         if distance == 0 {
@@ -3159,6 +3172,46 @@ mod tests {
         assert_eq!(asked, ["here.png", "beside.png", "last.png", "far.png"]);
         assert_eq!(repainted, ["beside.png", "far.png"]);
         assert!(view.missing_pictures().is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "raster")]
+    fn fixed_pages_keep_their_art_and_text_beyond_the_figure_limit() {
+        let spine = r#"<itemref idref="a"/>"#.repeat(super::MAX_PICTURES + 1);
+        let opf = format!(
+            r#"<package><metadata><meta property="rendition:layout">pre-paginated</meta></metadata>
+            <manifest><item id="a" href="page.xhtml"/><item id="b" href="blank.xhtml"/></manifest>
+            <spine>{spine}<itemref idref="b"/></spine></package>"#
+        );
+        let xml = br#"<html><head><meta name="viewport" content="width=200,height=100"/><style>body > p {left:80px; top:10px; font-size:18px}</style></head>
+            <body><img style="position:absolute; width:50px; height:50px" src="art.png"/>
+            <svg width="200" height="100"><rect x="185" y="5" width="10" height="10"/></svg><p>Hello</p></body></html>"#;
+        let bytes = kobo_doc::zip::stored(&[
+            ("META-INF/container.xml".into(), br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#.to_vec()),
+            ("book.opf".into(), opf.into_bytes()),
+            ("page.xhtml".into(), xml.to_vec()),
+            ("blank.xhtml".into(), b"<html><body/></html>".to_vec()),
+            ("art.png".into(), kobo_image::encode_png_grey(2,2,&[0;4]).unwrap()),
+        ]).unwrap();
+        let doc = kobo_doc::epub::parse(&bytes).unwrap();
+        let mut view = BookView::new();
+        view.open(&mut Context::default(), doc, Memory::default());
+        assert_eq!(
+            view.reader.as_ref().unwrap().page_count(),
+            super::MAX_PICTURES + 2
+        );
+        assert_eq!(view.reserved.len(), super::MAX_PICTURES + 1);
+        let key = format!("{}{}", super::FIXED_PREFIX, super::MAX_PICTURES);
+        let pixels = super::vectors::draw(&view.sources[&key], (200, 100))
+            .unwrap()
+            .into_grey();
+        assert!(pixels[20 * 200 + 20] < 20);
+        assert!(pixels[10 * 200 + 190] < 20);
+        assert!(pixels
+            .chunks_exact(200)
+            .take(40)
+            .any(|row| row[80..160].iter().any(|&g| g < 100)));
+        assert!(pixels[50 * 200..].iter().all(|&g| g == 255));
     }
 
     /// A plate is measured from its header and decoded later.

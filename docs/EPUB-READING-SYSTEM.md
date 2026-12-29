@@ -1,6 +1,7 @@
 # EPUB support in Cobalt
 
-Cobalt reads reflowable books with a native block paginator. It parses the spine,
+Cobalt reads reflowable books with a native block paginator and renders
+supported fixed pages as static illustrations. It parses the spine,
 resolves chapter links, and draws text, pictures and controls on the device.
 The conversion to blocks loses some of the original document structure. That
 limits what a later change to the page design can recover.
@@ -42,22 +43,22 @@ the reader path reviewed has no implementation for that feature.
 | [Nonlinear spine items](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-spine) | **Partial.** Linked auxiliary XHTML opens separately and Back restores the original place. The reader limits auxiliary content to 32 files and 512 KiB. Image plates and arbitrary chains of auxiliary documents need more work. | [load_supplements](../crates/kobo-doc/src/epub.rs), [Reader](../crates/kobo-read/src/lib.rs) |
 | [Resource fallback](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-manifest) | **Partial.** A foreign spine item can lead to a supported XHTML alternative. The walk stops after 32 items, including on cycles. Embedded objects, images and media still need resource-specific fallbacks. | [Package::readable](../crates/kobo-doc/src/epub.rs) |
 | [XML](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-conf-xml) and [container URLs](https://www.w3.org/TR/epub-rs-33/#sec-container-iri) | **Partial.** A forgiving tag scanner and path resolver handle common files. They do not implement namespace-aware XML processing or the full container URL model. Test arbitrary prefixes, escaped fragments, relative paths and duplicate IDs in separate files. | [for_each_element, resolve, fragment_of](../crates/kobo-doc/src/epub.rs) |
-| [Metadata](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-metadata) | **Partial.** The first title is primary even when a later title has a main-title refinement. The reader can use an explicitly refined subtitle. The first creator, language, publisher and modification date have consumers, but whitespace and direction handling are incomplete across fields. | [read_package, Titles, described](../crates/kobo-doc/src/epub.rs) |
-| [Language and direction](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-i18n) and [spine](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-spine) | **Partial.** A package language helps choose hyphenation. The reader lacks an inherited language and direction model per element, including package metadata. Spine progression, vertical text and mixed-script layout need separate coverage. | [BlockStyle](../crates/kobo-doc/src/lib.rs), [hyphenation_for](../crates/kobo-read/src/lines.rs) |
-| [XHTML](https://www.w3.org/TR/epub-rs-33/#sec-xhtml) and [CSS](https://www.w3.org/TR/epub-rs-33/#sec-css) | **Partial.** Each chapter uses its linked and embedded CSS, including bounded local imports. Common descendant selectors, importance, spacing, indents, alignment, small caps and drop caps work. Complex selectors, floats, generated ornaments, ruby, writing modes and fragmentation remain incomplete. | [PublisherStyles](../crates/kobo-doc/src/epub.rs), [StyleSheet](../crates/kobo-doc/src/html.rs) |
+| [Metadata](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-metadata) | **Partial.** The first title stays primary. An explicitly refined subtitle, up to 16 distinct creators, language, publisher and modification date are available. Direction and alternate-script handling remain incomplete across fields. | [read_package, Titles, described](../crates/kobo-doc/src/epub.rs) |
+| [Language and direction](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-i18n) and [spine](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-spine) | **Partial.** Blocks inherit language and direction. CSS can target language and suppress hyphenation. Right-to-left spine progression reverses page turns independently of paragraph direction. Ruby readings appear in parentheses. Vertical text, interlinear placement, inline language changes and full mixed-script layout remain incomplete. | [BlockStyle](../crates/kobo-doc/src/lib.rs), [hyphenation_for](../crates/kobo-read/src/lines.rs) |
+| [XHTML](https://www.w3.org/TR/epub-rs-33/#sec-xhtml) and [CSS](https://www.w3.org/TR/epub-rs-33/#sec-css) | **Partial.** Chapters use linked and embedded CSS with bounded local imports. The cascade handles descendant and child selectors, selected attribute tests, language, specificity and importance. Spacing, indents, line height, alignment, hidden content, small caps and initials are supported within reader limits. Media conditions, complex selectors, generated content, floats and fragmentation remain incomplete. | [PublisherStyles](../crates/kobo-doc/src/epub.rs), [StyleSheet](../crates/kobo-doc/src/html.rs) |
 | [Embedded fonts](https://www.w3.org/TR/epub-rs-33/#sec-css) | **Partial.** The reader registers up to eight supported TrueType/OpenType faces. Blocks can select distinct families, with bold and italic cuts for styled runs. Small caps are synthesized. Arbitrary inline family changes, variable weights, WOFF and WOFF2 need further work. | [load_book_fonts](../crates/kobo-read/src/lib.rs), [text layout](../crates/kobo-ui/src/lib.rs) |
-| [Images](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-conf-cmt) and [SVG](https://www.w3.org/TR/epub-rs-33/#sec-svg) | **Partial.** The raster dependency enables PNG and JPEG. GIF and WebP need coverage. Local SVG pictures have a bounded renderer, but a standalone SVG spine document is skipped by the XHTML filter. SVG layout, text and links need testing independently of image decoding. | [image formats](../crates/kobo-image/Cargo.toml), [vectors](../crates/kobo-bookview/src/vectors.rs), [is_readable](../crates/kobo-doc/src/epub.rs) |
+| [Images](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-conf-cmt) and [SVG](https://www.w3.org/TR/epub-rs-33/#sec-svg) | **Partial.** Books and Gutenbird support PNG, JPEG and static GIF and WebP images. Static SVG spine documents and local SVG illustrations use a bounded renderer. External references, filters, scripting, animation and interactive SVG links are unsupported. | [image formats](../crates/kobo-image/Cargo.toml), [vectors](../crates/kobo-bookview/src/vectors.rs), [is_readable](../crates/kobo-doc/src/epub.rs) |
 | [Presentation MathML](https://www.w3.org/TR/epub-rs-33/#sec-xhtml-mathml) | **Partial.** Formula extraction, typesetting and text fallbacks exist. Full presentation-tree layout is unverified. Test fractions, matrices, stretchy operators and scripts without a TeX alternative. | [math](../crates/kobo-doc/src/html.rs), [formula drawing](../crates/kobo-bookview/src/lib.rs) |
-| [Fixed layout](https://www.w3.org/TR/epub-rs-33/#sec-fixed-layouts) | **Missing.** Pre-paginated books need a page per spine item with the authored viewport. Cobalt reflows text, skips empty files and can join short files. Mixed layouts, spreads, orientation and intentionally blank fixed pages need a separate path. | [parse_spine](../crates/kobo-doc/src/epub.rs), [paginate](../crates/kobo-read/src/lib.rs) |
-| [OCF ZIP](https://www.w3.org/TR/epub-rs-33/#sec-container-zip) | **Partial.** The archive reader supports stored and deflated members, with classic 16-bit counts and 32-bit offsets. ZIP64 v1 is missing. Check split and encrypted ZIP error handling separately from damaged-download recovery. | [Archive::open and read](../crates/kobo-doc/src/zip.rs) |
+| [Fixed layout](https://www.w3.org/TR/epub-rs-33/#sec-fixed-layouts) | **Partial.** Each pre-paginated spine item gets a single page, including empty items. Item overrides can mix reflowable and fixed pages. The static renderer supports viewport sizing, simple positioned text, backgrounds, local PNG and JPEG art and basic inline vectors. Text widths are approximate. Image sources are limited to 2 MiB each and 8 MiB per book, including encoded page artwork. Spreads, orientation locks, arbitrary CSS positioning, text selection and links within the rendered image are unsupported. | [fixed pages](../crates/kobo-doc/src/epub/fixed.rs), [pagination](../crates/kobo-read/src/lib.rs) |
+| [OCF ZIP](https://www.w3.org/TR/epub-rs-33/#sec-container-zip) | **Partial.** Stored and deflated members work in classic ZIP and single-disk ZIP64 v1 archives within the existing entry, memory and platform limits. Encrypted and split archives are unsupported. | [Archive::open and read](../crates/kobo-doc/src/zip.rs) |
 | [Audio](https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-conf-cmt) | **Conditional.** On systems capable of prerecorded audio, check core audio formats in EPUB content. No general embedded audio playback path was identified in this reader. A separate audio app alone does not establish EPUB support. | [HTML conversion](../crates/kobo-doc/src/html.rs), [book view](../crates/kobo-bookview/src/lib.rs) |
 
 ## Recommendations, optional features and product choices
 
 | Feature | Current limit and value |
 | --- | --- |
-| [Print page list and landmarks](https://www.w3.org/TR/epub-rs-33/#sec-nav) | The reader offers separate print page and landmark indexes when the EPUB 3 navigation document supplies usable targets. Print labels stay distinct from changing screen page numbers. Legacy guide and NCX page references need further coverage. |
-| [Structural semantics](https://www.w3.org/TR/epub-rs-33/#sec-structural-semantics) | Opening pages and nested section roles guide title, dedication and chapter layout. Auxiliary notes have a return path. Complex sidebars, intentionally blank pages and mixed layouts still need coverage. |
+| [Print page list and landmarks](https://www.w3.org/TR/epub-rs-33/#sec-nav) | The reader offers separate print page and landmark indexes when the EPUB 3 navigation document supplies usable targets. Print labels stay distinct from changing screen page numbers. The EPUB 2 guide and NCX page list supply fallback destinations when their EPUB 3 counterparts are absent. |
+| [Structural semantics](https://www.w3.org/TR/epub-rs-33/#sec-structural-semantics) | Opening pages and nested section roles guide title, dedication and chapter layout. Auxiliary notes have a return path. Empty reflowable files count as blank leaves when explicitly marked as blank by title, class, ID or semantic role. Other empty reflowable files are skipped. Complex sidebars remain incomplete. |
 | [Richer metadata](https://www.w3.org/TR/epub-rs-33/#sec-pkg-doc-metadata) | All creators are recommended where space permits. Contributor roles, alternate scripts, sort keys, edition, series order, subjects, descriptions, rights and accessibility metadata are candidates for Book details. Displaying every field on the title page is unnecessary. |
 | [Reflow preferences](https://www.w3.org/TR/epub-rs-33/#sec-reflowable-layouts) | Automatic pagination is allowed. Per-document scrolling preferences and other flow choices are absent. |
 | [Font obfuscation](https://www.w3.org/TR/epub-rs-33/#sec-container-fobfus) | Recommended. No standard embedded font restoration step was found. A valid book can therefore fall back to the system font. |
@@ -68,7 +69,7 @@ the reader path reviewed has no implementation for that feature.
 
 ## Checks on a Clara BW
 
-On a development build, Gutenbird opened Project Gutenberg downloads of
+On an earlier development build, Gutenbird opened Project Gutenberg downloads of
 *A Christmas Carol* and *Moby-Dick*. In *Moby-Dick*, holding a word brought
 up selection actions and a saved highlight could be reopened and removed.
 Books opened EPUB, Markdown and plain text sent through Send to Kobo.
@@ -76,6 +77,16 @@ Checks included following contents links and returning, changing text size,
 following a nonlinear note, jumping to a landmark and distinguishing print
 page 7 from screen page 6. A subsequent Books build verified the split-file
 chapter fix with *Moby-Dick*. The manifest fallback test ran on the host.
+
+## Host checks for fixed pages and typography
+
+Eight [W3C test books](https://w3c.github.io/epub-tests/) exercised fixed layout,
+XHTML viewports with and without units, spine overrides, RTL progression,
+GIF, WebP and hyphenation. Host checks covered page counts, visible ink on
+11 fixed pages, equivalent viewport pixels, image decoding and progression
+metadata. Opening the hyphenation sample alone does not verify line breaks.
+A separate regression checks artwork and text on page 65 followed by a blank.
+These checks have not been repeated on the Clara BW.
 
 ## How to verify the gaps
 

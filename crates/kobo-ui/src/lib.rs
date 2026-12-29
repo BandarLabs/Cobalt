@@ -5003,6 +5003,8 @@ impl Wrapping {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParagraphPresentation {
+    /// Explicit paragraph direction. None uses the script of the text.
+    pub right_to_left: Option<bool>,
     pub alignment: ParagraphAlignment,
     pub line_height_percent: u16,
     pub margin_before_em: u16,
@@ -5039,6 +5041,7 @@ impl ParagraphPresentation {
     /// can be written as this plus what it changes, which `Default` cannot
     /// give it.
     pub const PLAIN: Self = Self {
+        right_to_left: None,
         alignment: ParagraphAlignment::Start,
         line_height_percent: 100,
         margin_before_em: 0,
@@ -9557,7 +9560,9 @@ fn layout_node(
             // Keep one logical range for both halves of a hyphenated word.
             // The rectangles remain on their own lines.
             let mut words = text.unicode_word_indices().peekable();
-            let turned = from_right::reads_from_right(text);
+            let turned = presentation
+                .right_to_left
+                .unwrap_or_else(|| from_right::reads_from_right(text));
             for (line_index, &(from, to)) in ranges.iter().take(visible_lines).enumerate() {
                 if layout.nodes.len() >= rich_text_limit {
                     break;

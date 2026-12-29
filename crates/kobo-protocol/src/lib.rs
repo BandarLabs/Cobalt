@@ -7617,9 +7617,20 @@ fn encode_node(
                 0
             };
             let continues = presentation.continues && version >= SWEEP_VERSION;
+            let direction = match presentation.right_to_left {
+                Some(rtl) if version >= BOOK_TYPE_VERSION => {
+                    if rtl {
+                        8
+                    } else {
+                        4
+                    }
+                }
+                _ => 0,
+            };
             let monospaced = presentation.monospaced && version >= BOOK_TYPE_VERSION;
             output.push(
                 alignment
+                    | direction
                     | (wrapping << 4)
                     | (u8::from(continues) << 6)
                     | (u8::from(monospaced) << 7),
@@ -9224,7 +9235,13 @@ fn decode_node(
                 });
             }
             let byte = reader.u8()?;
-            let alignment = match byte & 0x0f {
+            let right_to_left = match byte & 12 {
+                0 => None,
+                4 if version >= BOOK_TYPE_VERSION => Some(false),
+                8 if version >= BOOK_TYPE_VERSION => Some(true),
+                _ => return Err(ProtocolError::InvalidValue("paragraph direction")),
+            };
+            let alignment = match byte & 3 {
                 0 => kobo_ui::ParagraphAlignment::Start,
                 1 => kobo_ui::ParagraphAlignment::Center,
                 2 => kobo_ui::ParagraphAlignment::End,
@@ -9247,6 +9264,7 @@ fn decode_node(
             };
             let presentation = kobo_ui::ParagraphPresentation {
                 alignment,
+                right_to_left,
                 wrapping,
                 continues,
                 monospaced,

@@ -230,6 +230,7 @@ fn publisher_cuts_and_small_capitals_travel_with_the_selected_words() {
     } = &mut book.nodes[0]
     {
         presentation.monospaced = true;
+        presentation.right_to_left = Some(true);
         spans[0].presentation.code = true;
         spans[1].presentation.book_font = Some(FontHandle(12));
         spans[1].presentation.small_caps = true;

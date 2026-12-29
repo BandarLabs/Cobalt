@@ -417,12 +417,26 @@ pub enum TextAlignment {
     Justify,
 }
 
+/// Where the publisher permits a word to break.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hyphens {
+    #[default]
+    Auto,
+    Manual,
+    None,
+}
+
 /// Safe publisher styling that affects one reflowable block.
 // Four independent facts about a block, any of which may be true with any
 // other: where the page breaks round it, and how it is set.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockStyle {
+    /// Closest language tag, falling back to publication metadata.
+    pub language: Option<String>,
+    /// None asks the typesetter to infer direction from the text.
+    pub right_to_left: Option<bool>,
+    pub hyphens: Hyphens,
     pub alignment: TextAlignment,
     pub authored_alignment: bool,
     pub contents_entry: bool,
@@ -452,6 +466,9 @@ impl Default for BlockStyle {
     fn default() -> Self {
         Self {
             alignment: TextAlignment::Start,
+            language: None,
+            right_to_left: None,
+            hyphens: Hyphens::Auto,
             authored_alignment: false,
             contents_entry: false,
             initial_lines: 0,
@@ -530,6 +547,8 @@ impl Block {
 pub struct Document {
     /// Reflowable EPUB pages use book margins and default to justified prose.
     pub is_epub: bool,
+    /// Physical page progression is independent of the language of the text.
+    pub right_to_left: Option<bool>,
     /// Standalone text and Markdown share the reading shelf and book gutters.
     pub is_text_book: bool,
     /// A short, standalone title leaf in the spine. The original blocks and
