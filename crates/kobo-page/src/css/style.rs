@@ -4,6 +4,7 @@ use super::cascade;
 use super::decl::{block_of, put_together, Block, Decl, Holds, Name, Val};
 use super::objects::{css, make, thing, this, SharedBlock, Thing};
 use super::props::{self, Prop as Property};
+use super::sized;
 use super::value::number;
 use crate::conv;
 use crate::error::dom_error;
@@ -527,6 +528,9 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             let v = match super::moving::read(vm, k, &Name::Long(i)) {
                 // The layout has only seen where it ends, but knows best what
                 // a word comes to.
+                Some(v) if hangs_on_contents(name, &v) => {
+                    size_as_if(vm, k, name, &v).unwrap_or(v.to_string())
+                }
                 Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
                     share_of_around(vm, k, name, &v).unwrap_or(v.to_string())
                 }
@@ -596,6 +600,38 @@ fn is_size(name: &str) -> bool {
     ) || name.starts_with("margin-")
         || name.starts_with("padding-")
 }
+/// Whether a size is told as the layout finds it, and by what is in the box.
+fn hangs_on_contents(name: &str, v: &str) -> bool {
+    matches!(name, "width" | "height") && (v.starts_with(sized::OPENS) || sized::is_word(v))
+}
+/// What the layout would make of a size that it has not seen, as the box is
+/// only on its way to another one.
+fn size_as_if(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    if k.1 != 0 || !crate::layout::is_there(page(vm)) || !has_size(vm, k) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let axis = usize::from(name == "height");
+    let b = crate::boxes::resized::as_if(vm, k.0, axis, v)?;
+    Some(size_told(vm, k, name, &b))
+}
+/// Whether its style says how large the box of an element is.
+fn has_size(vm: &mut Vm, k: cascade::Key) -> bool {
+    match &*cascade::named(vm, k, "display") {
+        "none" | "contents" => false,
+        "inline" => is_replaced(vm, k.0),
+        _ => true,
+    }
+}
+fn size_told(vm: &mut Vm, k: cascade::Key, name: &str, b: &crate::layout::ElementBox) -> String {
+    let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
+    let r = if whole { b.border } else { b.content };
+    // Logical names follow the lines.
+    let across = matches!(name, "width" | "inline-size");
+    let across = across != (b.vertical && name.ends_with("-size"));
+    let n = if across { r.width } else { r.height };
+    number(n) + "px"
+}
 /// A size with percentages in pixels, by the box around it.
 fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let is_size = matches!(
@@ -645,8 +681,7 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         let by_clock = &*cascade::named(vm, k, "animation-timeline") == "auto";
         return by_clock.then(|| v.replace("auto", "0s"));
     }
-    let across = matches!(name, "width" | "inline-size");
-    let size = across || matches!(name, "height" | "block-size");
+    let size = matches!(name, "width" | "inline-size" | "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
     let is_auto = v == "auto" && name.starts_with("margin-");
     let open = edge && (is_auto || v.contains('%') || v.contains("calc("));
@@ -711,12 +746,7 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     if &*display == "inline" && !is_replaced(vm, k.0) {
         return None;
     }
-    let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
-    let r = if whole { b.border } else { b.content };
-    // Logical names follow the lines.
-    let across = across != (b.vertical && name.ends_with("-size"));
-    let n = if across { r.width } else { r.height };
-    Some(number(n) + "px")
+    Some(size_told(vm, k, name, &b))
 }
 /// The same for a box that is placed by another one.
 pub(super) fn placed(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {

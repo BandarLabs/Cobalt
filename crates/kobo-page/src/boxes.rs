@@ -19,6 +19,7 @@ pub mod look;
 pub mod numerals;
 pub mod query;
 pub mod remembered;
+pub mod resized;
 pub mod scroll;
 pub mod shapes;
 mod signs;

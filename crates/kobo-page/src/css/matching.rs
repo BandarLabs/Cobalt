@@ -492,6 +492,24 @@ fn hear_of_containers(vm: &mut Vm, runs: &[Rc<Index>]) {
     if runs.iter().any(|r| r.asks) {
         page(vm).part::<Containers>().asks = true;
     }
+    if runs.iter().any(|r| r.has_starting()) {
+        styles(vm).has_starting = true;
+    }
+}
+/// Whether the sheets of this page have been read, which waits for whoever asks
+/// for a style first.
+pub(super) fn has_read(vm: &mut Vm) -> bool {
+    !styles(vm).trees.is_empty()
+}
+/// Whether a sheet of this page says from where elements come into view.
+pub(super) fn has_starting(vm: &mut Vm) -> bool {
+    if !super::rules::has_starting() {
+        return false;
+    }
+    fresh(vm);
+    let doc = page(vm).main_doc();
+    rules_of(vm, doc);
+    styles(vm).has_starting
 }
 fn usual(vm: &mut Vm) -> Rc<Index> {
     if let Some(i) = &styles(vm).usual {
@@ -542,6 +560,40 @@ struct Found {
     /// Those of pseudo-elements that ask a container, which may be the element
     /// itself. So its own rules have to be known before they are asked.
     late: Vec<(u16, Hit)>,
+    /// Only what is said in `@starting-style` is looked for.
+    is_starting: bool,
+}
+/// The rules for an element and its pseudo-elements in the moment before it is
+/// shown. `None` if they are the same as always.
+pub(super) fn starting(vm: &mut Vm, n: NodeId) -> Option<Groups> {
+    let mut out = Found {
+        is_starting: true,
+        ..Found::default()
+    };
+    let root = page(vm).dom.root(n);
+    let host = host_of(vm, root);
+    for ix in rules_of(vm, root).iter().filter(|ix| ix.has_starting()) {
+        collect(vm, ix, n, host, 0, true, &mut out);
+    }
+    if page(vm).dom.shadows {
+        from_other_trees(vm, n, host, &mut out);
+    }
+    for (which, hit) in std::mem::take(&mut out.late) {
+        let Source::Rule(ix, e) = &hit.source else {
+            continue;
+        };
+        let rules = ix.entries[*e as usize].containers.as_deref();
+        if containers::hold(vm, rules.unwrap_or_default(), n, true) {
+            out.all.push((which, hit));
+        }
+    }
+    if out.all.is_empty() {
+        return None;
+    }
+    for (which, g) in groups(vm, n).iter() {
+        out.all.extend(g.hits.iter().map(|h| (*which, h.clone())));
+    }
+    Some(sorted(vm, out.all))
 }
 /// The rules for an element and its pseudo-elements.
 pub fn groups(vm: &mut Vm, n: NodeId) -> Groups {
@@ -789,7 +841,7 @@ fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Foun
     // The tree an element is the host of has less to say than its own.
     let shadow = page(vm).dom.element(n).and_then(|e| e.shadow);
     if let Some(s) = shadow {
-        for ix in rules_of(vm, s).iter().filter(|ix| !ix.host.is_empty()) {
+        for ix in rules_of(vm, s).iter().filter(|ix| ix.is_about(1)) {
             collect(vm, ix, n, Some(n), -1, true, out);
         }
     }
@@ -802,7 +854,7 @@ fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Foun
         let tree = page(vm).dom.root(slot);
         let host = host_of(vm, tree);
         for ix in rules_of(vm, tree).iter() {
-            if !ix.slotted.is_empty() {
+            if ix.is_about(2) {
                 collect(vm, ix, n, host, -depth, true, out);
             }
         }
@@ -814,7 +866,7 @@ fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Foun
         let own = page(vm).dom.root(n);
         if host.is_some() {
             let from = [out.all.len(), out.late.len()];
-            for ix in rules_of(vm, own).iter().filter(|ix| !ix.parts.is_empty()) {
+            for ix in rules_of(vm, own).iter().filter(|ix| ix.is_about(3)) {
                 collect(vm, ix, n, host, 1, true, out);
             }
             let hits = out.all[from[0]..].iter_mut();
@@ -826,7 +878,7 @@ fn from_other_trees(vm: &mut Vm, n: NodeId, host: Option<NodeId>, out: &mut Foun
             let Some(h) = inside else { break };
             let tree = page(vm).dom.root(h);
             inside = host_of(vm, tree);
-            for ix in rules_of(vm, tree).iter().filter(|ix| !ix.parts.is_empty()) {
+            for ix in rules_of(vm, tree).iter().filter(|ix| ix.is_about(3)) {
                 collect(vm, ix, n, inside, depth, true, out);
             }
         }
@@ -939,11 +991,13 @@ fn collect(
     let states = WithTouched(p, &touched);
     let mut m = Matcher::styles(&p.dom, &states, n);
     m.host = host;
-    if p.dom.node(n).connected {
+    // Nobody asks twice for what is so only once.
+    if p.dom.node(n).connected && !out.is_starting {
         m.memory = Some(&s.asks);
     }
     // Whoever says how large a container is needs more than this borrows.
     let mut open: Vec<(usize, u32)> = Vec::new();
+    let is_starting = out.is_starting;
     let mut look = |c: &Candidate, word: Option<&[u8]>| {
         let e = &ix.entries[c.entry as usize];
         let steps = match &e.scopes {
@@ -969,6 +1023,15 @@ fn collect(
         }
     };
     match depth {
+        _ if is_starting => {
+            let which = match depth {
+                0 => 0,
+                -1 if host == Some(n) => 1,
+                ..=-1 => 2,
+                _ => 3,
+            };
+            ix.starting[which].iter().for_each(look);
+        }
         0 => {
             let above = s.above(&p.dom, n);
             let marks = s.marks(&p.dom, n);

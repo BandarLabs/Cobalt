@@ -5,7 +5,9 @@
 //! says which side of the page that is.
 
 use crate::places::{follow_names, told_names, Given, Plan, Span};
-use crate::style::{AlignContent, AlignItems, Ident, Len, Look, Most, Overflow, Track, Tracks};
+use crate::style::{
+    AlignContent, AlignItems, Ident, Len, Look, Most, Overflow, Track, Tracks, Which,
+};
 use crate::tracks::{is_share, Way};
 use crate::{Ask, Edges, Flow, Got, Id, Kind, Room};
 use std::rc::Rc;
@@ -695,6 +697,7 @@ impl Flow {
                 // It has the size of its tracks, whatever its style says.
                 ask.known[axis] = Some(left);
             } else if stretches || look.size[axis] == Len::Stretch {
+                let left = self.resized(id, Which::Own, axis, left, Some(room), &e);
                 let (least, most) = self.bounds(id, axis, Some(room), &e);
                 ask.known[axis] = Some(left.min(most).max(least));
             }
@@ -718,6 +721,7 @@ impl Flow {
         let [contents, _] = self.both(l, axis, is_rows);
         let size = look.size[axis];
         let by_itself = size.is_auto() || is_share(size) || size == Len::Stretch;
+        let by_itself = by_itself && !look.is_resized(Which::Own, axis);
         let x = if !by_itself {
             contents
         } else {
@@ -742,7 +746,12 @@ impl Flow {
                 contents.min(held.map_or(f32::INFINITY, |h| h.max(edges)))
             }
         };
-        let x = x.min(contents);
+        let mut x = x.min(contents);
+        if look.min[axis].is_auto() && look.is_resized(Which::Least, axis) {
+            let e = self.edges(l.id, None);
+            let edge = e.margin_along(axis) + l.more();
+            x = self.resized(l.id, Which::Least, axis, x - edge, None, &e) + edge;
+        }
         l.floor = Some(x);
         x
     }
@@ -1125,6 +1134,9 @@ impl Flow {
         let look = self.node(id).look.clone();
         let ways = Self::ways(&look);
         let [along, across] = ways;
+        if let Some(new) = self.ask_resized(id, &ask) {
+            return self.grid(id, new, keeps);
+        }
         let before = std::mem::take(&mut self.node_mut(id).place.sunk);
         let mut e = self.edges_in(id, ask.whole);
         let mut goal = match ask.room[along] {

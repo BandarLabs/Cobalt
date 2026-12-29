@@ -1,6 +1,6 @@
 //! Boxes placed by hand: `absolute` and `fixed`.
 
-use crate::style::{AlignItems, Position};
+use crate::style::{AlignItems, Position, Which};
 use crate::tracks::{Stance, Way};
 use crate::{block, Ask, Flow, Id, Kind, Len, Room, PAGE};
 use std::collections::HashMap;
@@ -362,8 +362,9 @@ impl Flow {
             if (both && look.size[i].is_auto() && stretches && look.ratio.is_none())
                 || look.size[i] == Len::Stretch
             {
+                let left = self.resized(id, Which::Own, i, left.max(0.0), whole[i], &e);
                 let (least, most) = self.bounds(id, i, whole[i], &e);
-                known[i] = Some(left.max(0.0).min(most).max(least));
+                known[i] = Some(left.min(most).max(least));
             }
         }
         if look.ratio.is_some() && stretches {
@@ -372,6 +373,7 @@ impl Flow {
                 let both = near[i].is_some() && far[i].is_some();
                 if both && known == [None; 2] && look.size == [Len::Auto; 2] {
                     if let Room::Is(r) = room[i] {
+                        let r = self.resized(id, Which::Own, i, r, whole[i], &e);
                         let (least, most) = self.bounds(id, i, whole[i], &e);
                         known[i] = Some(r.min(most).max(least));
                     }
@@ -394,8 +396,12 @@ impl Flow {
             if let (Room::Is(r), true) = (room[i], [least, most].contains(&Len::Stretch)) {
                 let r = r.max(e.inner_along(i));
                 let own = self.bounds(id, i, whole[i], &e);
-                let most = if most == Len::Stretch { r } else { own.1 };
-                let least = if least == Len::Stretch { r } else { own.0 };
+                let one = |l: Len, which: Which, limit: f32| match l == Len::Stretch {
+                    true => self.resized(id, which, i, r, whole[i], &e),
+                    false => limit,
+                };
+                let most = one(most, Which::Most, own.1);
+                let least = one(least, Which::Least, own.0);
                 let size = got.size[i].min(most).max(least);
                 if size != got.size[i] {
                     ask.known[i] = Some(size);

@@ -397,9 +397,19 @@ impl Calc {
             return None;
         }
         let c = function(cur, percent, 0)?;
-        let t = c.kind(percent)?;
+        let kind = c.one_kind(percent)?;
+        Some((c.reduce(percent.is_none()), kind))
+    }
+    /// Reads a sum that stands there without a function around it.
+    pub(super) fn read_sum(cur: &mut Cur, percent: Option<Kind>) -> Option<(Calc, Kind)> {
+        let c = sum(cur, percent, 0)?;
+        let kind = c.one_kind(percent)?;
+        Some((c.reduce(percent.is_none()), kind))
+    }
+    fn one_kind(&self, percent: Option<Kind>) -> Option<Kind> {
+        let t = self.kind(percent)?;
         let mut used = t.iter().enumerate().filter(|x| *x.1 != 0);
-        let kind = match (used.next(), used.next()) {
+        Some(match (used.next(), used.next()) {
             (None, _) => Kind::Number,
             (Some((i, 1)), None) => [
                 Kind::Percent,
@@ -411,8 +421,7 @@ impl Calc {
                 Kind::Flex,
             ][i],
             _ => return None,
-        };
-        Some((c.reduce(percent.is_none()), kind))
+        })
     }
     fn kind(&self, percent: Option<Kind>) -> Option<Type> {
         match self {
@@ -599,21 +608,38 @@ impl Calc {
     /// With every length in pixels.
     #[must_use]
     pub fn resolve(self, env: &Env) -> Calc {
-        fn go(c: Calc, env: &Env) -> Calc {
-            let all = |v: Vec<Calc>| v.into_iter().map(|c| go(c, env)).collect();
-            match c {
-                Calc::Num(n, u) => match env.px(u) {
-                    Some(px) => Calc::Num(n * px, "px"),
-                    None => Calc::Num(n, u),
-                },
-                Calc::Sum(v) => Calc::Sum(all(v)),
-                Calc::Product(v) => Calc::Product(all(v)),
-                Calc::Invert(c) => Calc::Invert(Box::new(go(*c, env))),
-                Calc::Func(n, v) => Calc::Func(n, all(v)),
-                Calc::Word(_) | Calc::Far(_) | Calc::Count(_) => c,
-            }
+        let one = |c: Calc| match c {
+            Calc::Num(n, u) => match env.px(u) {
+                Some(px) => Calc::Num(n * px, "px"),
+                None => Calc::Num(n, u),
+            },
+            c => c,
+        };
+        self.each(&one).simplify()
+    }
+    /// The same with something else for each part that has none within it.
+    pub(super) fn each(self, f: &dyn Fn(Calc) -> Calc) -> Calc {
+        let all = |v: Vec<Calc>| v.into_iter().map(|c| c.each(f)).collect();
+        match self {
+            Calc::Sum(v) => Calc::Sum(all(v)),
+            Calc::Product(v) => Calc::Product(all(v)),
+            Calc::Invert(c) => Calc::Invert(Box::new(c.each(f))),
+            Calc::Func(n, v) => Calc::Func(n, all(v)),
+            c => f(c),
         }
-        go(self, env).simplify()
+    }
+    /// How many such parts are like that.
+    pub(super) fn count(&self, f: &dyn Fn(&Calc) -> bool) -> usize {
+        match self {
+            Calc::Sum(v) | Calc::Product(v) | Calc::Func(_, v) => {
+                v.iter().map(|c| c.count(f)).sum()
+            }
+            Calc::Invert(c) => c.count(f),
+            c => usize::from(f(c)),
+        }
+    }
+    pub fn has(&self, f: &dyn Fn(&Calc) -> bool) -> bool {
+        self.count(f) > 0
     }
 
     /// As it stands in a value: within `calc()` unless it is a function.
@@ -626,7 +652,7 @@ impl Calc {
             _ => format!("calc({})", self.inner(true)),
         }
     }
-    fn inner(&self, top: bool) -> String {
+    pub(super) fn inner(&self, top: bool) -> String {
         match self {
             Calc::Num(n, u) if !n.is_finite() && !u.is_empty() => {
                 format!("({} * 1{u})", number(*n))
@@ -912,7 +938,7 @@ fn tidy(x: f64) -> f64 {
 }
 
 /// Brackets deeper than this are not arithmetic any more.
-const DEEP: usize = 64;
+pub(super) const DEEP: usize = 64;
 
 const FAR_SIZES: [&str; 6] = [
     "width",
@@ -1085,6 +1111,8 @@ fn atom(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
         Token::Number(x) => n(x, ""),
         Token::Percent(x) => n(x, "%"),
         Token::Dimension(x, u) => n(x, unit(u)?.0),
+        // What a sum in `calc-size()` goes by.
+        Token::Ident(s) if **s == *super::sized::SIZE => Some(Calc::Far("size".into())),
         Token::Ident(s) if s.starts_with(PART) => {
             let known = |p: &&&str| s[1..].eq_ignore_ascii_case(p);
             Some(Calc::Count(COLOR_PARTS.iter().find(known)?))

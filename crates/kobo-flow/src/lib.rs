@@ -42,7 +42,7 @@ pub use text::{Average, Fonts, Metrics};
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use style::{Display, Font, Mode};
+use style::{Display, Font, Mode, Which};
 use text::Piece;
 
 /// A box in the tree. Numbers of boxes that are gone are given out again.
@@ -311,6 +311,7 @@ impl Node {
 }
 
 type Math = Rc<dyn Fn(f32) -> f32>;
+type Resizing = Rc<dyn Fn(f32, f32) -> f32>;
 /// How a box is turned, moved or made larger once it has its place, about its
 /// first corner. Only whoever paints it knows.
 pub type Turns<'a> = &'a dyn Fn(Id) -> Option<[f32; 6]>;
@@ -353,6 +354,7 @@ pub struct Flow {
     /// Where words can be parted.
     syllables: syllables::Syllables,
     math: Vec<Math>,
+    resizings: Vec<Resizing>,
     held: held::Share,
     /// How many places boxes have on lines that they only go through.
     through: usize,
@@ -426,6 +428,7 @@ impl Flow {
             fonts,
             syllables: syllables::Syllables::default(),
             math: Vec::new(),
+            resizings: Vec::new(),
             held: held::Share::default(),
             through: 0,
             old: false,
@@ -677,6 +680,22 @@ impl Flow {
         self.math.push(f);
         Len::Math(self.math.len() as u32 - 1)
     }
+    /// What comes of a size that the layout finds, given that and what a
+    /// percentage is of. The number is for [`style::Resize`].
+    pub fn resizing(&mut self, f: Rc<dyn Fn(f32, f32) -> f32>) -> u32 {
+        self.resizings.push(f);
+        self.resizings.len() as u32 - 1
+    }
+    /// How many of both kinds of sums there are, for [`Flow::forget_sums`].
+    pub fn sums(&self) -> [usize; 2] {
+        [self.math.len(), self.resizings.len()]
+    }
+    /// Lets go of the sums that were told since there were so many. No look may
+    /// have one of them any more.
+    pub fn forget_sums(&mut self, [math, resizings]: [usize; 2]) {
+        self.math.truncate(math);
+        self.resizings.truncate(resizings);
+    }
     /// What a length comes to, `None` for one that is not a number.
     pub fn length(&self, l: Len, whole: Option<f32>) -> Option<f32> {
         self.len(l, whole)
@@ -895,10 +914,92 @@ impl Flow {
             false => x + inner,
         })
     }
+    /// The same for its own size, which may be worked out from another one.
+    fn named_own(&self, id: Id, axis: usize, whole: Option<f32>, e: &Edges) -> Option<f32> {
+        let l = self.node(id).look.size[axis];
+        let x = self.named(id, l, axis, whole, e)?;
+        Some(self.resized(id, Which::Own, axis, x, whole, e))
+    }
+    /// What the style makes of a size of the border box that the layout found.
+    /// Shares of what is known have been worked out as a whole before.
+    fn resized(
+        &self,
+        id: Id,
+        which: Which,
+        axis: usize,
+        size: f32,
+        whole: Option<f32>,
+        e: &Edges,
+    ) -> f32 {
+        let look = &self.node(id).look;
+        let Some(by) = look.resized_by(which, axis) else {
+            return size;
+        };
+        let l = match which {
+            Which::Own => look.size[axis],
+            Which::Least => look.min[axis],
+            Which::Most => look.max[axis],
+            Which::Basis => look.tracks.as_ref().map_or(Len::Auto, |t| t.basis),
+        };
+        if whole.is_some() && tracks::is_share(l) {
+            return size;
+        }
+        let inner = e.inner_along(axis);
+        let edge = match look.border_box {
+            true => 0.0,
+            false if axis == 1 => inner - e.sunk,
+            false => inner,
+        };
+        (self.resize(by, size - edge, whole) + edge).max(inner)
+    }
+    fn resize(&self, by: u32, size: f32, whole: Option<f32>) -> f32 {
+        let Some(f) = self.resizings.get(by as usize) else {
+            return size;
+        };
+        let x = f(size.max(0.0), whole.unwrap_or(0.0));
+        if x.is_nan() {
+            return 0.0;
+        }
+        x.clamp(0.0, FAR)
+    }
+    /// What to ask of a box whose size across hangs on what its contents make
+    /// of it, where those go by that size too: how far it goes is found first,
+    /// and then it is laid out as one that others have made that large.
+    fn ask_resized(&mut self, id: Id, ask: &Ask) -> Option<Ask> {
+        let look = self.node(id).look.clone();
+        let (along, across) = (look.mode.line(), look.mode.block());
+        let is_open = ask.own && ask.known[across].is_none();
+        if !is_open || !look.is_resized(Which::Own, across) {
+            return None;
+        }
+        let e = self.edges_in(id, ask.whole);
+        let whole = ask.whole[across];
+        let l = look.size[across];
+        let line = self.first_size(id, ask, along, &e);
+        let mut new = *ask;
+        new.known[along] = Some(line);
+        let natural = match (l, ask.room[across]) {
+            (Len::Stretch, Room::Is(r)) => r,
+            _ => match self.named(id, l, across, whole, &e) {
+                Some(_) if l != Len::Stretch => return None,
+                Some(x) => x,
+                None => match look.ratio {
+                    Some(r) => block::across_ratio(line, r.0, across, look.border_box, &e),
+                    None => self.size_of(id, Ask { own: false, ..new }).size[across],
+                },
+            },
+        };
+        let size = self.resized(id, Which::Own, across, natural, whole, &e);
+        let limits = self.bounds(id, across, whole, &e);
+        let (least, most) = self.limits_by(id, across, natural, limits, whole, &e);
+        new.known[across] = Some(size.min(most).max(least));
+        new.loose = true;
+        Some(new)
+    }
     /// The smallest and the largest size the style lets the border box have.
     fn bounds(&mut self, id: Id, axis: usize, whole: Option<f32>, e: &Edges) -> (f32, f32) {
         let look = self.node(id).look.clone();
-        let one = |flow: &mut Flow, l: Len| match l {
+        let find = |flow: &mut Flow, l: Len| match l {
             Len::MinContent => Some(flow.wide(id, axis)[0]),
             Len::MaxContent => Some(flow.wide(id, axis)[1]),
             Len::FitContent => {
@@ -908,14 +1009,17 @@ impl Flow {
             }
             l => flow.named(id, l, axis, whole, e),
         };
-        let mut least = one(self, look.min[axis])
-            .unwrap_or(0.0)
-            .max(e.inner_along(axis));
+        let one = |flow: &mut Flow, l: Len, which: Which, none: f32| {
+            let x = find(flow, l).unwrap_or(none);
+            flow.resized(id, which, axis, x, whole, e)
+        };
+        let least = one(self, look.min[axis], Which::Least, 0.0);
+        let mut least = least.max(e.inner_along(axis));
         if look.keeps_line && axis == look.mode.block() && look.size[axis].is_auto() {
             let line = text::line_height(&*self.fonts, &look);
             least = least.max(line + e.inner_along(axis));
         }
-        let most = one(self, look.max[axis]).unwrap_or(f32::INFINITY);
+        let most = one(self, look.max[axis], Which::Most, f32::INFINITY);
         (least, most.max(least))
     }
     /// Whether whoever waits for all this wants something else. From then on

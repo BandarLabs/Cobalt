@@ -13,6 +13,7 @@ use crate::css::customs::Customs;
 use crate::css::matrix::{self, M};
 use crate::css::props;
 use crate::css::rules::What;
+use crate::css::sized::OPENS;
 use crate::css::value::{single, tokens, Env};
 use crate::fonts::read::{mark_of, marked};
 use crate::page::{page, Page};
@@ -352,6 +353,7 @@ pub struct Wardrobe {
     made: QuickMap<(usize, u64), (Option<Rc<Dress>>, Rc<Dress>)>,
     /// Sums by their text, since a page writes the same ones again and again.
     sums: HashMap<(String, u64), Len>,
+    resizings: HashMap<Rc<str>, (Len, Option<u32>)>,
     /// The last long lists of tracks. A few words can ask for a thousand of
     /// them, and so can every element of a page.
     tracks: Vec<Rc<Tracks>>,
@@ -440,6 +442,7 @@ pub fn dress(
 struct Maker<'a> {
     vm: &'a mut Vm,
     sums: &'a mut HashMap<(String, u64), Len>,
+    resizings: &'a mut HashMap<Rc<str>, (Len, Option<u32>)>,
     kept: &'a mut Vec<Rc<Tracks>>,
     flow: &'a mut Flow,
     k: Key,
@@ -454,14 +457,8 @@ impl Maker<'_> {
         self.read(&t)
     }
     fn read(&mut self, t: &str) -> Len {
-        match t {
-            "auto" | "none" | "normal" | "content" => return Len::Auto,
-            "0px" => return Len::ZERO,
-            "min-content" | "-webkit-min-content" | "min-intrinsic" => return Len::MinContent,
-            "max-content" | "-webkit-max-content" | "intrinsic" => return Len::MaxContent,
-            "fit-content" | "-webkit-fit-content" => return Len::FitContent,
-            "stretch" | "-webkit-fill-available" => return Len::Stretch,
-            _ => {}
+        if let Some(l) = word(t) {
+            return l;
         }
         match single(t) {
             Some((n, u)) if u == "%" => return Len::Part((n / 100.0).clamp(-FAR, FAR) as f32),
@@ -490,6 +487,20 @@ impl Maker<'_> {
         self.sums.insert(key, l);
         l
     }
+    /// The size of that name in the style: what the layout is to look for, and
+    /// the number of the sum that says what comes of it, if there is one.
+    fn size(&mut self, name: &str) -> (Len, Option<u32>) {
+        let t = self.text(name);
+        if !t.starts_with(OPENS) {
+            return (self.read(&t), None);
+        }
+        if let Some(known) = self.resizings.get(&t) {
+            return *known;
+        }
+        let out = super::resized::read(self.flow, &t).unwrap_or((Len::Auto, None));
+        self.resizings.insert(t, out);
+        out
+    }
     fn px(&mut self, name: &str) -> f32 {
         let t = self.text(name);
         compute::pixels(&t).unwrap_or(0.0).clamp(-FAR, FAR) as f32
@@ -503,8 +514,20 @@ impl Maker<'_> {
     }
 }
 
+pub(super) fn word(t: &str) -> Option<Len> {
+    Some(match t {
+        "auto" | "none" | "normal" | "content" => Len::Auto,
+        "0px" => Len::ZERO,
+        "min-content" | "-webkit-min-content" | "min-intrinsic" => Len::MinContent,
+        "max-content" | "-webkit-max-content" | "intrinsic" => Len::MaxContent,
+        "fit-content" | "-webkit-fit-content" => Len::FitContent,
+        "stretch" | "-webkit-fill-available" => Len::Stretch,
+        _ => return None,
+    })
+}
+
 /// No length counts for more than this, so that sums of them keep their meaning.
-const FAR: f64 = 33_554_432.0;
+pub(super) const FAR: f64 = 33_554_432.0;
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
@@ -624,6 +647,7 @@ fn make(
     let mut c = Maker {
         vm,
         sums: &mut w.sums,
+        resizings: &mut w.resizings,
         kept: &mut w.tracks,
         flow,
         k,
@@ -724,12 +748,12 @@ fn make(
                 }
                 d.snap = Some(Rc::new(now));
             }
-            "width" => s.size[0] = sized(&mut c, &mut d, name),
-            "height" => s.size[1] = sized(&mut c, &mut d, name),
-            "min-width" => s.min[0] = sized(&mut c, &mut d, name),
-            "min-height" => s.min[1] = sized(&mut c, &mut d, name),
-            "max-width" => s.max[0] = sized(&mut c, &mut d, name),
-            "max-height" => s.max[1] = sized(&mut c, &mut d, name),
+            "width" => sized(&mut c, &mut d, &mut s, name, Which::Own, 0),
+            "height" => sized(&mut c, &mut d, &mut s, name, Which::Own, 1),
+            "min-width" => sized(&mut c, &mut d, &mut s, name, Which::Least, 0),
+            "min-height" => sized(&mut c, &mut d, &mut s, name, Which::Least, 1),
+            "max-width" => sized(&mut c, &mut d, &mut s, name, Which::Most, 0),
+            "max-height" => sized(&mut c, &mut d, &mut s, name, Which::Most, 1),
             "box-sizing" => s.border_box = &*c.text(name) == "border-box",
             "aspect-ratio" => {
                 let t = c.text(name);
@@ -1129,10 +1153,11 @@ fn make(
             "flex-grow" | "-webkit-box-flex" => tracks!().grow = c.number(name).max(0.0),
             "flex-shrink" => tracks!().shrink = c.number(name).max(0.0),
             "flex-basis" => {
-                tracks!().basis = match &*c.text(name) {
-                    "content" => Len::MaxContent,
-                    _ => c.len(name),
-                };
+                let t = c.text(name);
+                let is_content = &*t == "content" || t.starts_with("calc-size(content,");
+                let (l, by) = c.size(name);
+                tracks!().basis = if is_content { Len::MaxContent } else { l };
+                s.resizes(Which::Basis, 0, by);
             }
             "order" => tracks!().order = c.text(name).parse().unwrap_or(0),
             "align-items" | "-webkit-box-align" => {
@@ -1542,9 +1567,15 @@ fn ratio(t: &str) -> Option<(f32, bool)> {
     (r.is_finite() && r > 0.0).then_some((r, first))
 }
 /// Reads how large something is, which may be as large as another box.
-fn sized(c: &mut Maker, d: &mut Dress, name: &str) -> Len {
+fn sized(c: &mut Maker, d: &mut Dress, s: &mut Style, name: &str, which: Which, axis: usize) {
     d.anchored |= speaks_of_it(name, &c.text(name));
-    c.len(name)
+    let (l, by) = c.size(name);
+    match which {
+        Which::Least => s.min[axis] = l,
+        Which::Most => s.max[axis] = l,
+        _ => s.size[axis] = l,
+    }
+    s.resizes(which, axis, by);
 }
 /// Where something is to stand, and whether it is to stay where one can scroll
 /// to it if it does not fit.

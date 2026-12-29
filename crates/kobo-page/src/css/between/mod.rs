@@ -24,7 +24,7 @@ pub enum Op {
     Accumulate,
 }
 impl Op {
-    fn weights(self) -> [f64; 2] {
+    pub(super) fn weights(self) -> [f64; 2] {
         match self {
             Op::Mix(t) => [1.0 - t, t],
             _ => [1.0, 1.0],

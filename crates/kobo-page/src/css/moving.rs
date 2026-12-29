@@ -13,6 +13,7 @@ use super::matching::{self, Source};
 use super::motion::{self, list, motions, Animation, Under};
 use super::props;
 use super::rules::{Rule, What};
+use super::sized;
 use crate::page::{moment, page};
 use crate::timelines::Place;
 use kobo_js::Vm;
@@ -187,7 +188,11 @@ pub fn read(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     for (u, names) in all {
         // They may go by each other.
         for _ in 0..names.len().min(2) {
-            let told = |n: &Name| now(vm, u, n).map(|v| (n.clone(), v));
+            let told = |n: &Name| {
+                cascade::has_met_told(vm);
+                let v = now(vm, u, n)?;
+                Some((n.clone(), v, cascade::has_met_told(vm)))
+            };
             let told: Vec<_> = names.iter().filter_map(told).collect();
             cascade::say_instead(vm, u, told);
         }
@@ -287,7 +292,11 @@ pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
 pub fn so_far(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let so_far = in_transition(vm, k, p);
     let name = p.text();
-    if name.starts_with("animation") || name.starts_with("transition") {
+    let is_still = |s| name.starts_with(s);
+    if ["animation", "transition", "interpolate-size"]
+        .into_iter()
+        .any(is_still)
+    {
         return None;
     }
     if matches!(p, Name::Long(i) if k.1 != 0 && !cascade::takes(vm, k.1, *i)) {
@@ -326,7 +335,7 @@ pub struct Effect {
 /// Where the transition of a longhand is, if there is one under way.
 pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let u = motions(vm).transitions.get(&(k, p.clone()))?;
-    let object = u.object;
+    let (object, is_told) = (u.object, u.is_told);
     let way = u.easing.clone()?;
     let (by, [from, to]) = (u.by.clone()?, u.between.clone()?);
     let times = times(&by);
@@ -335,6 +344,9 @@ pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let (part, is_before) = times.progress(time?, false)?;
     let part = Easing::read(&way).map_or(part, |e| e.at(part, is_before));
     let value = mixed(vm, k, p, &from, &to, part);
+    if is_told {
+        cascade::meet_told(vm);
+    }
     Some(finished(vm, k, p, &value))
 }
 pub(super) fn times(a: &Animation) -> Times {
@@ -566,10 +578,19 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
         .collect();
     let usual = e.steps.first().map(|s| &*s.easing);
     let (from, to, part) = leg(&places, e.progress, usual);
+    // What is told as nothing may be a word, which a page can want mixed.
+    let is_least = matches!(p, Name::Long(p) if props::long(*p).name.starts_with("min-"));
+    let keeps_words = is_least && mixes_words(vm, k);
     let mut value = |place: &Place| -> Rc<str> {
         let Some((s, val)) = &place.1 else {
+            if keeps_words && &**under == "0px" {
+                return cascade::to_go_by(vm, k, p).text;
+            }
             return under.clone();
         };
+        if keeps_words && matches!(val.shown(), "auto" | "initial" | "unset") {
+            return "auto".into();
+        }
         let own = cascade::as_if(vm, k, p, Some((val.clone(), s.says.clone())));
         let op = match s.joins {
             Joins::Replace => return own,
@@ -602,9 +623,18 @@ pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
         }
     })
 }
+/// Whether a page wants words for sizes mixed with lengths. What moves in the
+/// element has no say in this.
+fn mixes_words(vm: &mut Vm, k: Key) -> bool {
+    let asks = Name::Long(props::id("interpolate-size"));
+    &*cascade::as_if(vm, k, &asks, None) == "allow-keywords"
+}
 /// What lies between two values of a property.
 pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
     let name = kind(vm, k, p)?;
+    if sized::may_be(name) && sized::is_for(a, b, || mixes_words(vm, k)) {
+        return sized::both(a, b, op);
+    }
     if name == "outline-color" && [a, b].contains(&"auto") {
         // This is the color of the letters, which is not said.
         let letters = cascade::named(vm, k, "color");

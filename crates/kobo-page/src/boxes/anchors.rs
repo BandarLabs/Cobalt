@@ -15,11 +15,12 @@ use crate::css::decl::{self, Holds, Name, Val};
 use crate::css::matching;
 use crate::css::props::{self, Prop};
 use crate::css::rules::What;
+use crate::css::sized::OPENS;
 use crate::css::value::{number, Env};
 use crate::page::{page, Page};
 use crate::rect::Rect;
 use kobo_dom::NodeId;
-use kobo_flow::style::{AlignItems, Len, Look, Mode, Position, Style, Tracks};
+use kobo_flow::style::{AlignItems, Len, Look, Mode, Position, Style, Tracks, Which};
 use kobo_flow::{Stand, PAGE};
 use kobo_js::Vm;
 use std::cmp::Ordering;
@@ -452,8 +453,23 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
     let mut center = [None; 2];
     let mut tracks: Tracks = s.tracks.as_deref().cloned().unwrap_or_default();
     for i in 0..2 {
-        let [size, least, most] = SIZES[i].map(|n| a.length(text(n), room[2 + i]));
-        (s.size[i], s.min[i], s.max[i]) = (size, least, most);
+        for (name, which) in SIZES[i].iter().zip([Which::Own, Which::Least, Which::Most]) {
+            let t = text(name);
+            let l = match t.starts_with(OPENS) {
+                true => match super::resized::alone(t, room[2 + i]) {
+                    Some(x) => Len::Px(x),
+                    // What goes by the contents is in the style already.
+                    None => continue,
+                },
+                false => a.length(t, room[2 + i]),
+            };
+            match which {
+                Which::Least => s.min[i] = l,
+                Which::Most => s.max[i] = l,
+                _ => s.size[i] = l,
+            }
+            s.resizes(which, i, None);
+        }
         let own = text(align_of(i, ways));
         let is_usual = matches!(own, "" | "auto" | "normal");
         let ends = if i == 0 { [3, 1] } else { [0, 2] };

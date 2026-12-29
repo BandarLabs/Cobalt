@@ -18,6 +18,7 @@ use super::matching::{
     customs_in, fresh, groups, rules_of, Asks, Group, Hit, Kept, Owed, Question, Shared,
 };
 use super::matching::{Moves, Source, LAYS, LINES, OWN, SLOW};
+use super::motion::Going;
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::{Is, Registered};
@@ -194,6 +195,10 @@ pub struct Styles {
     pub(super) asked_early: bool,
     /// An element may be a container, which only the layout tells for sure.
     contains: bool,
+    /// See [`has_met_told`].
+    met_told: bool,
+    /// Some sheets say from where elements come into view.
+    pub(super) has_starting: bool,
     /// The elements the person points at or that have the focus.
     pub(super) touched: Option<Rc<Touched>>,
     /// The same as it was when all answers that hang on it alone were given.
@@ -2015,7 +2020,7 @@ fn own_customs(
                     map.look(x)
                 }
             };
-            let mut told = false;
+            let mut told = is_told_instead(hits, &n);
             let done = match all.last().map(|f| &f.val) {
                 _ if round.contains(&n) => Custom::Initial,
                 // Nothing is left once all that counted was reverted.
@@ -2034,7 +2039,7 @@ fn own_customs(
                 .fill(v.shown())
                 {
                     Ok(f) => {
-                        told = f.told;
+                        told |= f.told;
                         // What a function gives may end with white space.
                         let t = f.text.trim_start();
                         read_custom(t, || t.into())
@@ -2109,6 +2114,13 @@ fn own_customs(
         }
     }
     (map.done(), by_font)
+}
+/// Whether this is what [`say_instead`] had to say, with text from an attribute
+/// in it.
+fn is_told_instead(hits: &[Hit], n: &Rc<str>) -> bool {
+    let is_it = |d: &Decl| matches!(&d.name, Name::Custom(x) if x == n);
+    let mut last = hits.iter().rev().take_while(|h| is_instead(h));
+    last.any(|h| h.steps == TOLD && h.source.with(|b| b.list.iter().any(is_it)))
 }
 enum Custom {
     Is(Rc<str>),
@@ -2740,7 +2752,7 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
         }
         // What else moves here is where it is, see [`say_instead`].
         let is_other =
-            |h: &Hit| h.steps == INSTEAD && h.source.with(|b| b.list.iter().all(|d| d.name != *p));
+            |h: &Hit| is_instead(h) && h.source.with(|b| b.list.iter().all(|d| d.name != *p));
         let all = group.hits.iter();
         all.filter(|h| !h.moved || is_other(h)).cloned().collect()
     };
@@ -2759,6 +2771,7 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
             let (known, b) = (registered(vm, k), base(vm, k));
             let none = HashSet::new();
             let (all, _) = own_customs(vm, k, &hits, &known, up, &b.env, None, &none);
+            styles(vm).met_told |= all.is_told(n);
             return all.get(n).unwrap_or_default();
         }
     };
@@ -2783,6 +2796,21 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
 pub(super) struct Aside(Vec<(Key, Rc<Done>)>);
 /// The mark of what is said instead for a moment, in [`Hit::steps`].
 const INSTEAD: u32 = u32::MAX;
+/// The same for a custom property with text from an attribute in it.
+const TOLD: u32 = INSTEAD - 1;
+/// Rules in a scope may have such numbers as well, for how near it begins.
+fn is_instead(h: &Hit) -> bool {
+    h.moved && h.steps >= TOLD
+}
+/// Whether a custom property that somebody asked for on the way to a value, as
+/// it is somewhere between others, had text from an attribute in it. It is
+/// asked once.
+pub(super) fn has_met_told(vm: &mut Vm) -> bool {
+    std::mem::take(&mut styles(vm).met_told)
+}
+pub(super) fn meet_told(vm: &mut Vm) {
+    styles(vm).met_told = true;
+}
 /// Has the values of these elements worked out anew when somebody asks for them,
 /// from the outermost one on. [`put_back`] has to follow.
 pub(super) fn put_aside(vm: &mut Vm, all: &[Key]) -> Aside {
@@ -2796,36 +2824,49 @@ pub(super) fn put_aside(vm: &mut Vm, all: &[Key]) -> Aside {
     }
     Aside(old)
 }
+/// Has an element be under these rules, until [`put_back`].
+pub(super) fn put_under(vm: &mut Vm, k: Key, group: Rc<Group>) -> Aside {
+    let old = Aside(vec![(k, done(vm, k))]);
+    let new = Done {
+        group,
+        ..Done::default()
+    };
+    set_done(vm, k, Rc::new(new));
+    old
+}
 pub(super) fn put_back(vm: &mut Vm, old: Aside) {
     for (k, d) in old.0 {
         set_done(vm, k, d);
     }
 }
 /// An element that was put aside says this too, above all else.
-pub(super) fn say_instead(vm: &mut Vm, k: Key, all: Vec<(Name, Rc<str>)>) {
+/// Each comes with whether text from an attribute is in it.
+pub(super) fn say_instead(vm: &mut Vm, k: Key, all: Vec<(Name, Rc<str>, bool)>) {
     let old = done(vm, k).group.clone();
     let mut group = Group::default();
-    let own = old.hits.iter().filter(|h| h.steps != INSTEAD);
+    let own = old.hits.iter().filter(|h| !is_instead(h));
     group.hits.extend(own.cloned());
-    group.hits.extend(all.into_iter().map(|(name, text)| {
-        let list = vec![Decl {
-            name,
-            val: Val::Text(text),
-            important: true,
-        }];
-        let block = decl::Block {
-            list,
-            ..decl::Block::default()
-        };
-        Hit {
-            source: Source::Inline(Rc::new(RefCell::new(block))),
-            author: true,
-            depth: 0,
-            inline: true,
-            moved: true,
-            steps: INSTEAD,
-        }
-    }));
+    group
+        .hits
+        .extend(all.into_iter().map(|(name, text, is_told)| {
+            let list = vec![Decl {
+                name,
+                val: Val::Text(text),
+                important: true,
+            }];
+            let block = decl::Block {
+                list,
+                ..decl::Block::default()
+            };
+            Hit {
+                source: Source::Inline(Rc::new(RefCell::new(block))),
+                author: true,
+                depth: 0,
+                inline: true,
+                moved: true,
+                steps: if is_told { TOLD } else { INSTEAD },
+            }
+        }));
     let new = Done {
         group: Rc::new(group),
         ..Done::default()
@@ -2841,26 +2882,35 @@ fn set_done(vm: &mut Vm, k: Key, new: Rc<Done>) {
 }
 /// The value of a longhand as a transition goes by it, and whether that is the
 /// color of the letters, whichever it is.
-pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> (Rc<str>, bool) {
+pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> Going {
+    let going = |text, by_letters| Going {
+        text,
+        by_letters,
+        is_told: false,
+    };
     let p = match p {
         Name::Long(p) => *p,
         Name::Custom(n) => {
             let by_letters = custom(vm, k, n).is_some_and(|t| &*t == "currentcolor");
-            return (custom_shown(vm, k, n).into(), by_letters);
+            let text = custom_shown(vm, k, n).into();
+            return Going {
+                is_told: customs(vm, k).is_told(n),
+                ..going(text, by_letters)
+            };
         }
     };
     let name = props::long(p).name;
     if name == "transform" {
-        return (as_if(vm, k, &Name::Long(p), None), false);
+        return going(as_if(vm, k, &Name::Long(p), None), false);
     }
     if name.starts_with("min-") && &*given(vm, k, p) == "auto" {
-        return ("auto".into(), false);
+        return going("auto".into(), false);
     }
     let by_letters = name.ends_with("-color") && {
         fresh(vm);
         matches!(raw(vm, k, p), Raw::Given(t, _) if t.eq_ignore_ascii_case("currentcolor"))
     };
-    (value(vm, k, p), by_letters)
+    going(value(vm, k, p), by_letters)
 }
 fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
     let name = props::long(p).name;

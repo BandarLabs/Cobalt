@@ -596,4 +596,114 @@ mod tests {
         );
         assert_eq!(sizes("v.poster = ''"), ["300 150,300 150"; 2]);
     }
+    #[test]
+    fn a_size_may_be_worked_out_from_what_the_contents_come_to() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>#a { width: 100px } i { display: block; width: 30px;
+            height: 20px }</style><div id=a><div id=b><i></i></div></div><script>
+            const is = (name, t) => { b.style = ''; b.style[name] = t;
+                const s = getComputedStyle(b); return parseFloat(s[name]) }</script>",
+        );
+        p.end();
+        let mut is = |name: &str, t: &str| {
+            let script = format!("is('{name}', 'calc-size({t})')");
+            p.eval(&script).expect("runs")
+        };
+        assert_eq!(is("height", "auto, size * 2 + 1px"), "41");
+        assert_eq!(is("height", "any, 50% + 7px"), "7");
+        assert_eq!(is("height", "50%, size * 3"), "60");
+        assert_eq!(
+            is("height", "calc-size(max-content, size + 5px), size * 2"),
+            "50"
+        );
+        assert_eq!(is("width", "min-content, size + 10%"), "40");
+        assert_eq!(is("width", "fit-content, size - 90px"), "0");
+        assert_eq!(is("width", "50%, size - 10px"), "40");
+        assert_eq!(is("width", "20px, size * 2"), "40");
+    }
+    #[test]
+    fn what_comes_of_a_size_counts_where_shapes_and_boxes_around_it_go_by_that() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read("<!DOCTYPE html><style>b { display: block }</style><body>");
+        p.end();
+        // Each of these comes to 100 pixels across and down.
+        let words = "<i style='display: inline-block; width: 20px'></i>";
+        let around = |room: u32, basis: &str, more: u32| {
+            format!(
+                "<b style='width: {room}px'><b class=t style='width: fit-content; height: 100px'>
+                 <b style='width: calc-size({basis}, size + {more}px)'>{words}{words}</b></b></b>"
+            )
+        };
+        let item = |way: &str, least: &str, own: &str, inner: &str| {
+            let (a, b) = match way {
+                "row" => ("width", "height"),
+                _ => ("height", "width"),
+            };
+            format!(
+                "<b style='display: flex; flex-direction: {way}; {a}: 0px; {b}: 100px'>
+                 <b class=t style='min-{a}: calc-size(auto, size {least}); {a}: {own}'>
+                 <b style='{a}: {inner}'></b></b></b>"
+            )
+        };
+        let mut all = vec![
+            "<b class=t style='aspect-ratio: 1/2; height: 100px;
+             width: calc-size(auto, size + 50px)'></b>"
+                .to_string(),
+            "<b class=t style='aspect-ratio: 2/1; width: 100px;
+             height: calc-size(auto, size + 50px)'></b>"
+                .into(),
+            "<b class=t style='aspect-ratio: 2/1; width: 100px;
+             min-height: calc-size(auto, size - 50px)'><b style='height: 150px'></b></b>"
+                .into(),
+            "<b class=t style='aspect-ratio: 1/2; height: 100px;
+             min-width: calc-size(auto, size - 50px)'><b style='width: 150px'></b></b>"
+                .into(),
+            "<b class=t style='width: fit-content'><b style='aspect-ratio: 1/2; height: 100px;
+             min-width: calc-size(auto, size - 50px)'><b style='width: 150px'></b></b></b>"
+                .into(),
+            // Limits in shares of what is not known yet do not count.
+            "<b class=t style='width: fit-content; height: 100px'><b style='display: grid;
+             box-sizing: border-box; padding: 5px; min-width: 60px;
+             grid-template-columns: repeat(auto-fill, 90px);
+             max-width: calc-size(min-content, size * 1000)'></b></b>"
+                .into(),
+        ];
+        for basis in ["auto", "fit-content"] {
+            all.extend([
+                around(0, basis, 80),
+                around(200, basis, 60),
+                around(100, basis, 70),
+            ]);
+        }
+        for way in ["row", "column"] {
+            all.push(item(way, "+ 20px", "auto", "80px"));
+            all.push(item(way, "+ 40px", "60px", "80px"));
+            all.push(item(way, "+ 40px", "80px", "60px"));
+        }
+        for html in &all {
+            let script = format!(
+                "document.body.innerHTML = {html:?};
+                 var t = document.querySelector('.t'); t.offsetWidth + ' ' + t.offsetHeight"
+            );
+            assert_eq!(p.eval(&script).expect("runs"), "100 100", "{html}");
+        }
+        // How high it may get is not known when lines are parted.
+        let script = "document.body.innerHTML = `<b style='display: flex; width: 100px;
+            flex-flow: column wrap; height: calc-size(auto, min(size, 100px))'>
+            <b style='width: 100px; height: 60px'></b><b style='width: 100px; height: 60px'></b>
+            </b>`; [...document.querySelectorAll('b b')].map(b => b.offsetLeft - b.parentNode.offsetLeft
+            + ' ' + b.offsetHeight).join()";
+        assert_eq!(p.eval(script).expect("runs"), "0 50,0 50");
+    }
 }
