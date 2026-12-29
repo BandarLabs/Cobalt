@@ -162,11 +162,15 @@ fn announce(vm: &mut Vm, form: NodeId, button: Option<NodeId>) -> Res<bool> {
         return Ok(false);
     }
     let submitter = wrap_or_null(vm, button);
+    let how = How {
+        composed: button.is_some(),
+        ..CANCELED
+    };
     let e = trusted(
         vm,
         &crate::event::SUBMIT_EVENT,
         "submit",
-        CANCELED,
+        how,
         &[("submitter", submitter)],
     );
     dispatch(vm, Target::Node(form), e)

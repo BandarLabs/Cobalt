@@ -6,6 +6,7 @@ use super::pictures::Of;
 use super::read::Shadow;
 use super::skin::{id as number_of, Area, Skin, P};
 use super::Painter;
+use crate::boxes::look::Case;
 use crate::boxes::sizes::file_button;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
@@ -562,7 +563,11 @@ impl Painter<'_, '_> {
             clip: Some(plain(inner)),
             ..Layer::default()
         }));
-        let lines = self.wrapped(&font, text, room.size[0]);
+        // What an empty field asks for is written like the text of the page.
+        let is_hint = forms::value_of(page(self.vm), n).is_empty();
+        let on = is_hint && &*cascade::named(self.vm, (n, 0), "text-wrap-mode") == "nowrap";
+        let width = if on { f32::MAX } else { room.size[0] };
+        let lines = self.wrapped(&font, text, width);
         let mut y = room.at[1] - down;
         let mut at = None;
         for (from, to) in &lines {
@@ -645,6 +650,7 @@ impl Painter<'_, '_> {
                 .to_string()
         });
         let k = (n, 0);
+        let case = Case::named(&cascade::named(self.vm, k, "text-transform"));
         let bare = is_bare(self.vm, k);
         let mut room = f.area(Area::Content);
         let color = skin.color;
@@ -676,6 +682,7 @@ impl Painter<'_, '_> {
             room.size[0] = room.size[0].min(end - room.at[0]).max(0.0);
         }
         if let Some(t) = text {
+            let t = case.of(&t);
             self.written(id, &t, room, color, if back { 1.0 } else { 0.0 });
         }
     }
@@ -684,6 +691,7 @@ impl Painter<'_, '_> {
         let m = self.d.metrics(id);
         let line = m.ascent.round() + m.descent.round() + 2.0;
         let rows = crate::listed::rows(&p.dom, n, line);
+        let case = Case::named(&cascade::named(self.vm, (n, 0), "text-transform"));
         let room = f.area(Area::Padding);
         self.push(Item::layer(Layer {
             clip: Some(plain(room)),
@@ -712,7 +720,7 @@ impl Painter<'_, '_> {
             }
             let left = 2.0 + if row.within { INDENT } else { 0.0 };
             let r = rect(r.at[0] + left, r.at[1], r.size[0] - left - 2.0, r.size[1]);
-            self.written(id, &text, r, skin.color, 0.0);
+            self.written(id, &case.of(&text), r, skin.color, 0.0);
         }
         self.push(Item::Pop);
     }
@@ -853,6 +861,31 @@ impl Painter<'_, '_> {
             false => 0.0,
         }
     }
+    /// Where the values stand along a slider that its page suggests for it.
+    fn marks(&mut self, n: NodeId) -> Vec<f32> {
+        let p = page(self.vm);
+        let Some(list) = forms::list_of(&p.dom, n) else {
+            return Vec::new();
+        };
+        let limit = |name: &str, usual: f64| {
+            let a = p.dom.attr(n, &LocalName::from(name));
+            a.and_then(crate::number::valid_real).unwrap_or(usual)
+        };
+        let (least, most) = (limit("min", 0.0), limit("max", 100.0));
+        if most <= least {
+            return Vec::new();
+        }
+        let options = p.dom.descendants(list);
+        let options = options.filter(|&o| p.dom.is_html(o, &local_name!("option")));
+        // More than these run into each other.
+        let values = options.take(500).filter_map(|o| {
+            let v = crate::choice::value_of(&p.dom, o);
+            crate::number::valid_real(&v).filter(|v| (least..=most).contains(v))
+        });
+        values
+            .map(|v| ((v - least) / (most - least)) as f32)
+            .collect()
+    }
     fn range(&mut self, n: NodeId, f: &Frame, off: bool) {
         let part = self.reach(n);
         let r = f.area(Area::Content);
@@ -864,6 +897,10 @@ impl Painter<'_, '_> {
         };
         self.fill(round(track, 4.0), TRACK);
         self.edge(round(track, 4.0), 1.0, TRACK_EDGE);
+        for at in self.marks(n) {
+            let x = (r.at[0] + 8.0 + at * (r.size[0] - 16.0)).round();
+            self.fill(plain(rect(x, track.at[1] + 10.0, 1.0, 5.0)), EDGE);
+        }
         let x = r.at[0] + part * (r.size[0] - 16.0);
         let done = rect(track.at[0], track.at[1], x + 8.0 - r.at[0], 8.0);
         self.fill(round(done, 4.0), full);

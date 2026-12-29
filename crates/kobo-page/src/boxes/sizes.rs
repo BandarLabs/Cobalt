@@ -190,7 +190,7 @@ fn with_level_lines(
             let p = page(vm);
             let widest = shown.iter().map(|&o| {
                 let t = crate::choice::label_of(&p.dom, o).to_str().to_string();
-                text::width(fonts, &style.font, &t)
+                text::width(fonts, &style.font, &d.case.of(&t))
             });
             let mut widest = widest.fold(0.0, f32::max).ceil();
             if listed.iter().any(|r| r.within) {
@@ -198,7 +198,8 @@ fn with_level_lines(
                 for r in listed.iter().take(500) {
                     let t = crate::listed::text(&page(vm).dom, r);
                     let more = if r.within { crate::listed::INDENT } else { 0.0 };
-                    widest = widest.max((text::width(fonts, &style.font, &t) + more).ceil());
+                    widest =
+                        widest.max((text::width(fonts, &style.font, &d.case.of(&t)) + more).ceil());
                 }
             }
             match is_list {

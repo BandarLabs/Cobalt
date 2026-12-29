@@ -299,6 +299,15 @@ pub enum Case {
     Hidden,
 }
 impl Case {
+    /// By what `text-transform` says.
+    pub fn named(t: &str) -> Case {
+        match t {
+            "uppercase" => Case::Upper,
+            "lowercase" => Case::Lower,
+            "capitalize" => Case::Words,
+            _ => Case::AsIs,
+        }
+    }
     /// The text as it is shown. Places in it have to stay those of the text of
     /// the page, so a letter that would become longer is left as it is.
     pub fn of(self, t: &str) -> std::borrow::Cow<'_, str> {

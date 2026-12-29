@@ -1030,7 +1030,9 @@ pub static METHODS: &[Method] = &[
         let mut n = this_element(vm, c)?;
         // A label passes it on to what it is for.
         let p = page(vm);
-        if p.dom.is_html(n, &local_name!("label")) && tab_index(p, n).is_none() {
+        // One that has the focus itself does not, unless nobody can see it.
+        if p.dom.is_html(n, &local_name!("label")) && (tab_index(p, n).is_none() || !is_shown(p, n))
+        {
             n = crate::forms::controlled(&p.dom, n).unwrap_or(n);
         }
         let options = c.arg(vm, 0);

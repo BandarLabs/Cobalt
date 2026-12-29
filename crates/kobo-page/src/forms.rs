@@ -2124,6 +2124,7 @@ fn in_order(words: &[String], hidden: bool) -> bool {
 /// Puts one control back to what the HTML says.
 pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
+    let marked = p.part::<Controls>().all.get(&n).map(|c| (c.start, c.end));
     p.dom.version += 1;
     crate::boxes::refilled(p, n);
     match p.dom.local(n).map(|l| &**l) {
@@ -2157,6 +2158,14 @@ pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
             }
         }
         _ => custom_reset(vm, n)?,
+    }
+    let p = page(vm);
+    let is_text = is_text_area(&p.dom, n) || is_input(&p.dom, n);
+    if let Some((start, end)) = marked.filter(|m| is_text && m.1 > 0) {
+        // The caret stays where it was as far as there is text.
+        let most = value_of(p, n).len() as u32;
+        let c = control(p, n);
+        (c.start, c.end) = (start.min(most), end.min(most));
     }
     Ok(())
 }

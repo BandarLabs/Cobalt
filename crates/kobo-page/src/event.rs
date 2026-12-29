@@ -962,22 +962,26 @@ impl Trees {
     }
 }
 
-/// The button that a `command` event comes from.
-fn command_source(vm: &mut Vm, e: Obj) -> Option<NodeId> {
+/// The button that a `command` or a `submit` comes from.
+fn button_behind(vm: &mut Vm, e: Obj) -> Option<NodeId> {
     let event = data(vm, e);
-    if !std::ptr::eq(event.interface, &COMMAND_EVENT) {
+    let name = if std::ptr::eq(event.interface, &COMMAND_EVENT) {
+        "source"
+    } else if std::ptr::eq(event.interface, &SUBMIT_EVENT) {
+        "submitter"
+    } else {
         return None;
-    }
+    };
     let fields = event.fields.clone();
     let atoms = &vm.heap.atoms;
-    let source = fields.iter().find(|f| atoms.is_named(f.0, "source"))?;
+    let source = fields.iter().find(|f| atoms.is_named(f.0, name))?;
     conv::as_node(vm, source.1)
 }
 fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
     let event = data(vm, e);
     let (related, composed, kind) = (event.related, event.composed, event.kind);
     let load = vm.heap.atoms.is_named(kind, "load");
-    let source = command_source(vm, e);
+    let source = button_behind(vm, e);
     let around = match target {
         Target::Obj(o) => crate::idb::around(vm, o),
         Target::Node(_) => Vec::new(),
@@ -1029,7 +1033,7 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
         let rel = related.map(|r| trees.looks(r));
         let is_inside = trees.roots.len() >= level;
         if !is_inside {
-            // A command does not leave a tree if from outside it would look
+            // Neither of these leaves a tree if from outside it would look
             // like one that an element gives itself.
             let own = source.map(|s| retarget(dom, Target::Node(s), next.node()));
             if Some(next) == rel || Some(next) == own {

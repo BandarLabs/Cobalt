@@ -303,10 +303,27 @@ fn run(vm: &mut Vm, k: &Command, value: &Text) -> Res<bool> {
             }
             return Ok(known);
         }
-        "inserthtml" if crate::field::focused(page(vm)).is_some() => return Ok(false),
+        "inserthtml" if crate::field::focused(page(vm)).is_some() => {
+            match words_of(page(vm), value) {
+                Some(words) => Edit::Text(words),
+                None => return Ok(false),
+            }
+        }
         _ => return shape(vm, k, value),
     };
     crate::typing::edit(vm, &e, true)
+}
+/// What a field takes of a piece of HTML, which is only what is written in it.
+fn words_of(p: &mut crate::page::Page, html: &Text) -> Option<Text> {
+    let n = crate::field::focused(p)?;
+    let around = p.dom.parent(n).filter(|&u| p.dom.is_element(u))?;
+    let how = kobo_dom::parse::Reading {
+        scripting: true,
+        inert: true,
+        ..Default::default()
+    };
+    let f = kobo_dom::parse::parse_fragment(&mut p.dom, around, html, how);
+    Some(p.dom.text_of(f))
 }
 /// The commands that change the shape or look of what is marked.
 fn shape(vm: &mut Vm, k: &Command, value: &Text) -> Res<bool> {
