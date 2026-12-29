@@ -342,10 +342,12 @@ fn kind(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn direction(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
-    let name = match marked(vm).map(|s| s.backward) {
+    let name = match marked(vm).map(|s| (s.ends.get(), s.backward)) {
+        // A caret looks neither way.
+        Some((ends, _)) if ends.0 == ends.1 => "none",
         None => "none",
-        Some(true) => "backward",
-        Some(false) => "forward",
+        Some((_, true)) => "backward",
+        Some((_, false)) => "forward",
     };
     Ok(vm.new_str(name))
 }

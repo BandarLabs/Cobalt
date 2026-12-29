@@ -553,12 +553,39 @@ pub fn shows_own_text(dom: &Dom, n: NodeId) -> bool {
 /// Gives an input or text area a value. The cursor goes to its end when it is
 /// a new one.
 pub fn set_value(p: &mut Page, n: NodeId, t: &Text) {
+    if put_value(p, n, t) {
+        crate::value_range::replaced(p, n);
+    }
+}
+/// The same when the new value is the old one with so much taken out of it at a
+/// place, and something else put there.
+pub fn splice_value(p: &mut Page, n: NodeId, t: &Text, at: u32, removed: u32) {
+    let old = value_of(p, n).len() as u32;
+    if put_value(p, n, t) {
+        // Of what was put in, some may not have been fit for the field.
+        let kept = old.saturating_sub(removed);
+        let added = (value_of(p, n).len() as u32).saturating_sub(kept);
+        crate::value_range::edited(p, n, at, removed, added);
+    }
+}
+/// The same when nobody says what was done to it, as when an edit is undone or a
+/// keyboard hands over all of the text: then it is another in one place only.
+pub fn rewrite_value(p: &mut Page, n: NodeId, t: &Text) {
+    let old = value_of(p, n);
+    if put_value(p, n, t) {
+        let new = value_of(p, n);
+        crate::value_range::compared(p, n, &old, &new);
+    }
+}
+/// Says whether it is another value than before.
+fn put_value(p: &mut Page, n: NodeId, t: &Text) -> bool {
     let old = value_of(p, n);
     let new = sanitized(p, n, t);
+    let is_new = new != old;
     let c = control(p, n);
     c.dirty = true;
     c.by_user = false;
-    if new != old {
+    if is_new {
         c.start = new.len() as u32;
         c.end = c.start;
         c.way = Way::None;
@@ -567,6 +594,7 @@ pub fn set_value(p: &mut Page, n: NodeId, t: &Text) {
     // Lists and selectors may ask about values.
     p.dom.version += 1;
     crate::boxes::refilled(p, n);
+    is_new
 }
 
 pub fn is_checked(p: &Page, n: NodeId) -> bool {
@@ -820,6 +848,9 @@ pub fn attribute_changed(
     match &**name {
         "type" => type_changed(p, n, type_of_word(old), ty),
         "value" => {
+            if state(p, n).is_none_or(|c| !c.dirty) && old != new {
+                crate::value_range::replaced(p, n);
+            }
             if let Some(c) = p.part::<Controls>().all.get_mut(&n) {
                 if !c.dirty {
                     c.value = None;
@@ -857,6 +888,7 @@ fn type_changed(p: &mut Page, n: NodeId, from: Type, to: Type) {
     if from == to {
         return;
     }
+    crate::value_range::let_go(p, n);
     let attr = p.dom.attr(n, &local_name!("value")).cloned();
     let own = state(p, n).and_then(|c| c.value.clone());
     // What it was, before the new type has its say.
@@ -1026,6 +1058,7 @@ pub fn install(vm: &mut Vm) {
             op("select", 0, select_all),
             op("setSelectionRange", 2, set_range),
             op("setRangeText", 1, set_range_text),
+            op("createValueRange", 2, value_range),
             op("showPicker", 0, show_picker),
         ],
     );
@@ -1051,6 +1084,7 @@ pub fn install(vm: &mut Vm) {
             op("select", 0, select_all),
             op("setSelectionRange", 2, set_range),
             op("setRangeText", 1, set_range_text),
+            op("createValueRange", 2, value_range),
         ],
     );
     add(vm, &LABEL, &[ro("control", label_control)], &[]);
@@ -1726,6 +1760,9 @@ fn set_area_default(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// The text that a field begins with has changed. Where some of it went, the
 /// cursor stays within what was left before anything new came.
 pub fn children_changed(p: &mut Page, n: NodeId, added: &[NodeId], removed: &[NodeId]) {
+    if is_text_area(&p.dom, n) && state(p, n).is_none_or(|c| !c.dirty) {
+        crate::value_range::replaced(p, n);
+    }
     let has_cursor = |c: &Control| !c.dirty && (c.start, c.end) != (0, 0);
     if removed.is_empty() || !is_text_area(&p.dom, n) || !state(p, n).is_some_and(has_cursor) {
         return;
@@ -1905,7 +1942,7 @@ fn set_range_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     value.splice(start as usize, (end - start) as usize, &new);
     let new_len = new.len() as u32;
     let new_end = start + new_len;
-    set_value(p, n, &value);
+    splice_value(p, n, &value, start, end - start);
     match &*mode.to_str() {
         "select" => (sel_start, sel_end) = (start, new_end),
         "start" => (sel_start, sel_end) = (start, start),
@@ -1929,6 +1966,19 @@ fn set_range_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     (c.start, c.end, c.way) = (sel_start, sel_end, Way::None);
     selection_moved(vm, n, before, true);
     Ok(Value::UNDEFINED)
+}
+
+fn value_range(vm: &mut Vm, c: &Call) -> Res<Value> {
+    conv::this_element(vm, c)?;
+    crate::idl::need(vm, c, 2)?;
+    match selectable(vm, c)? {
+        Some(n) => crate::value_range::create(vm, c, n),
+        None => Err(dom_error(
+            vm,
+            "NotSupportedError",
+            "Nothing can be marked in this kind of field.",
+        )),
+    }
 }
 
 // ---- output, progress and meter ----
@@ -2118,6 +2168,9 @@ fn in_order(words: &[String], hidden: bool) -> bool {
 /// Puts one control back to what the HTML says.
 pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
+    if state(p, n).is_some_and(|c| c.dirty) {
+        crate::value_range::replaced(p, n);
+    }
     p.dom.version += 1;
     crate::boxes::refilled(p, n);
     match p.dom.local(n).map(|l| &**l) {
@@ -2411,7 +2464,7 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
         crate::field::begin_edit(p, n);
     }
     let entered = how == "insertText";
-    set_value(p, n, value);
+    rewrite_value(p, n, value);
     control(p, n).by_user = true;
     let data = conv::value(vm, value);
     vm.root(data);

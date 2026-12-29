@@ -6,7 +6,7 @@
 
 use crate::page::{page, Page};
 use crate::windows::realm_around;
-use kobo_dom::{Change, NodeId};
+use kobo_dom::{local_name, Change, NodeId};
 use kobo_js::shape::QuickSet;
 use kobo_js::{Res, Vm};
 
@@ -56,7 +56,10 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             done
         }
         Change::Filled(script) => crate::script::prepare(vm, *script),
-        Change::Disconnected(top, _) => crate::html::disconnected(vm, *top),
+        Change::Disconnected(top, _) => {
+            crate::value_range::taken_off(page(vm), *top);
+            crate::html::disconnected(vm, *top)
+        }
         Change::Moved(top, _) => {
             crate::forms::taken(page(vm), *top);
             crate::css::sheets::moved(vm, *top);
@@ -105,7 +108,14 @@ fn connected(
     let mut done = Ok(());
     for &n in &all {
         let p = page(vm);
-        if crate::script::is_script(p, n) || crate::frame::is_frame(&p.dom, n) {
+        // What a `meta` says holds from its place on, so it waits for the
+        // scripts in front of it that have come along.
+        let is_meta = |n: NodeId| p.dom.is_html(n, &local_name!("meta"));
+        let behind = |&m: &NodeId| crate::script::is_script(p, m) || is_meta(m);
+        let waits = crate::script::is_script(p, n)
+            || crate::frame::is_frame(&p.dom, n)
+            || (is_meta(n) && late.last().is_some_and(behind));
+        if waits {
             // An earlier one may take it away and forget it.
             p.held.push(n);
             late.push(n);

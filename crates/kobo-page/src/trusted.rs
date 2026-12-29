@@ -267,12 +267,26 @@ fn usual_policy(vm: &mut Vm, which: usize) -> Option<Value> {
     let p = page(vm).part::<Usual>().0?;
     vm.host_data::<Policy>(p.into())?.1[which]
 }
+/// The window that made the object which something is being given to. What is
+/// thrown comes from there, though the rules are those of the page it is in.
+#[derive(Default)]
+struct Maker(Option<kobo_js::RealmId>);
+impl Part for Maker {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
 /// Tells of what no policy has looked at, and throws if it may not be used.
 fn refuse(vm: &mut Vm, sink: &str, text: &Text) -> Res<()> {
     if crate::csp::refuses_text(vm, sink, text) {
-        return Err(vm.type_error(&format!(
-            "The page allows only what one of its policies has looked at for {sink}."
-        )));
+        let text =
+            format!("The page allows only what one of its policies has looked at for {sink}.");
+        let maker = page(vm).part::<Maker>().0;
+        let maker = maker.filter(|&r| vm.has_realm(r)).unwrap_or(vm.realm());
+        return Err(vm.in_realm(maker, |vm| vm.type_error(&text)));
     }
     Ok(())
 }
@@ -282,7 +296,11 @@ fn as_window_of<T>(vm: &mut Vm, of: Value, run: impl FnOnce(&mut Vm) -> T) -> T 
     if let Some(n) = conv::as_node(vm, of) {
         let r = page(vm).realm_of_node(n);
         if r != crate::frame::NO_WINDOW {
-            return vm.in_realm(r, run);
+            let own = of.as_object().map(|o| vm.realm_of(o));
+            let before = std::mem::replace(&mut page(vm).part::<Maker>().0, own);
+            let out = vm.in_realm(r, run);
+            page(vm).part::<Maker>().0 = before;
+            return out;
         }
     }
     let r = of.as_object().map_or(vm.realm(), |o| vm.realm_of(o));
@@ -379,7 +397,7 @@ fn attribute_kind(
     let is_plain = attr_ns.is_empty();
     let has_handlers = matches!(*ns, ns!(html) | ns!(svg) | ns!(mathml));
     let sink = match (ns, tag, name) {
-        _ if is_plain && has_handlers && crate::handler::is_one(name) => {
+        _ if is_plain && has_handlers && (crate::handler::is_one(name) || is_whole(name)) => {
             return Some((Kind::Script, format!("Element {name}")));
         }
         (&ns!(html), "iframe", "srcdoc") if is_plain => {
@@ -392,6 +410,10 @@ fn attribute_kind(
         _ => return None,
     };
     Some((Kind::Address, sink.into()))
+}
+/// Handlers that only elements and documents have, for what fills the screen.
+fn is_whole(name: &str) -> bool {
+    matches!(name, "onfullscreenchange" | "onfullscreenerror")
 }
 /// What an attribute of an element is to say, by the rules of its page.
 pub fn comply_attribute(

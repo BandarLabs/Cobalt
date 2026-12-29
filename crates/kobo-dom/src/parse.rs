@@ -180,6 +180,8 @@ impl Sink {
     /// Puts something where it goes in a tree that is there already. Without a
     /// place it goes nowhere.
     fn add_to(&self, t: &Target, place: Option<Place>, child: NodeOrText<NodeId>) {
+        // Once something had no place to go to, nothing else goes anywhere.
+        let place = place.filter(|_| !t.has_lost());
         let n = match child {
             NodeOrText::AppendText(s) => {
                 let mut dom = self.dom.borrow_mut();
@@ -242,6 +244,10 @@ impl Sink {
             Some(t) if !t.is_empty() => t.clone(),
             _ => return false,
         };
+        if dom.has_attr(template, &local_name!("src")) {
+            dom.fetched.push(template);
+            return false;
+        }
         // What stands right in the body of the page may be for the head too.
         let scope = dom.parent(parent).filter(|&up| {
             let is_whole = match &self.into {
@@ -463,7 +469,23 @@ impl TreeSink for Sink {
             Some(t) => t.has(&dom, *element),
             None => dom.parent(*element).is_some(),
         };
+        // A script may have put the table right into a template. What goes there
+        // is read into its contents, where nothing stands behind it.
+        let around = dom.parent(*element).and_then(|p| dom.element(p));
+        let contents = around.and_then(|e| e.content);
         drop(dom);
+        if let Some(parent) = contents {
+            return match &self.into {
+                Some(t) => {
+                    let place = Place {
+                        parent,
+                        before: None,
+                    };
+                    self.add_to(t, Some(place), child)
+                }
+                None => self.add(parent, None, child),
+            };
+        }
         if is_there {
             self.append_before_sibling(element, child);
         } else {
@@ -571,6 +593,9 @@ impl TreeSink for Sink {
         }
     }
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
+        if self.into.as_ref().is_some_and(Target::has_lost) {
+            return;
+        }
         let mut dom = self.tree();
         let children: Vec<NodeId> = dom.children(*node).collect();
         for c in children {
@@ -1349,6 +1374,7 @@ pub(crate) fn parse_anything(
     let registry = how.registry.unwrap_or_else(|| dom.registry_at(context));
     let owner = dom.node(context).doc;
     let before = dom.changes.len();
+    let fetched = dom.fetched.len();
     let doc = stand_in(dom, owner, registry, how.shadows);
     let mut sink = HtmlParser::sink(doc, how, Some(dom.registry_at(owner)));
     let gathered = filter.is_some().then(|| dom.make_fragment(doc));
@@ -1381,6 +1407,8 @@ pub(crate) fn parse_anything(
     tokenizer.end();
     drop(tokenizer.sink.sink.tree());
     std::mem::swap(&mut *tokenizer.sink.sink.dom.borrow_mut(), dom);
+    // Only what is read into the page itself fetches markup.
+    dom.fetched.truncate(fetched);
 
     let fragment = dom.make_fragment(owner);
     // It only stood in for the owner, so moving there means nothing.

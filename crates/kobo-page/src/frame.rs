@@ -615,6 +615,7 @@ fn frames_in(p: &Page, doc: NodeId) -> Vec<NodeId> {
 /// Nothing more happens in a window that was left: its requests are let go,
 /// and its timers with them.
 fn stop(vm: &mut Vm, r: RealmId) {
+    vm.in_realm(r, crate::streaming::window_gone);
     let p = page(vm);
     p.tasks.forget(r);
     p.wire.borrow_mut().cancel_all(r);
@@ -1681,9 +1682,14 @@ fn to_part(vm: &mut Vm, n: NodeId, to: &Navigation, url: &str, by: Option<NodeId
     let is_same = page_url_of(p, doc).is_some_and(|here| here == url);
     let is_own = to.from.is_empty() || f.origin.text() == to.from;
     let replace = to.replace || f.first || is_same && is_own;
+    // Nor may another site ask what words are in it.
+    let url = match is_own {
+        true => url,
+        false => crate::location::passage::plain(url),
+    };
     let Some(r) = realm else {
         if let Some(d) = page(vm).dom.document_mut(doc) {
-            d.url = url.into();
+            d.url = crate::location::passage::plain(url).into();
         }
         return;
     };
@@ -1790,6 +1796,9 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     request.rank = Rank::Later;
     request.initiator = "iframe";
     request.by_reader = to.by_reader;
+    if let Some(w) = frames(vm).of.get_mut(&n).and_then(|f| f.popup.as_mut()) {
+        w.led |= to.by_reader;
+    }
     request.method = to.method;
     request.body = to.body;
     if let Some(kind) = to.content_type {
@@ -1973,6 +1982,15 @@ pub fn stop_going(vm: &mut Vm, doc: NodeId) {
     } else if let Some(f) = frames(vm).of.get_mut(&n).filter(|f| f.begins) {
         // Its element may name a script, which is not to run any more either.
         f.turn += 1;
+    }
+}
+/// A script has begun the document of a frame anew. It is not the empty one any
+/// more that every frame has at first, whose window the next page takes over.
+pub fn begun_anew(vm: &mut Vm, doc: NodeId) {
+    if let Some(n) = frame_of(page(vm), doc) {
+        if let Some(f) = frames(vm).of.get_mut(&n).filter(|f| f.doc == doc) {
+            f.first = false;
+        }
     }
 }
 /// Another page that is on its way into a frame is not wanted any more. False
@@ -2168,8 +2186,18 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         return;
     }
     let shown = if html { "text/html" } else { &*kind };
+    let whole = url;
+    let url = crate::location::passage::plain(&whole).to_string();
     let doc = make(vm, n, &url, shown, None);
+    // Finding a passage tells how a page is scrolled, and by that what is in
+    // it. So only somebody who goes there in a window that nobody else knows
+    // is brought to it.
+    if url.len() < whole.len() && popup::leads_to_passages(page(vm), n) {
+        crate::location::passage::take(page(vm), doc, &whole);
+    }
     crate::csp::given(page(vm), doc, &url, head);
+    let policy = head.header("document-policy");
+    crate::location::passage::heed(page(vm), doc, policy);
     let origin = origin_for(vm, n, &url, None, rules);
     if !contact::page_comes(vm, n, &url, &origin, head) {
         enough(vm, id);

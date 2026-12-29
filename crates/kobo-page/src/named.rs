@@ -5,11 +5,12 @@
 //! kinds of node that answer to names are made with a class of their own.
 
 use crate::lists::{atom_of, atom_text, set_class, Query};
-use crate::page::{page, wrap, Page, DOCUMENT_CLASS, FORM_CLASS, NODE, SELECT_CLASS};
+use crate::page::{page, wrap, Page, Part, DOCUMENT_CLASS, FORM_CLASS, NODE, SELECT_CLASS};
 use kobo_dom::{local_name, ns, Data, Dom, NodeId, Text};
 use kobo_js::atom::Atom;
 use kobo_js::shape::attr;
-use kobo_js::{HostClass, Obj, Prop, Res, Vm};
+use kobo_js::{HostClass, Marker, Obj, Prop, Res, Value, Vm};
+use std::any::Any;
 use std::rc::Rc;
 
 /// The class the wrapper of a node is made with.
@@ -194,12 +195,42 @@ fn document_get(vm: &mut Vm, o: Obj, id: u32, key: Atom) -> Res<Option<Prop>> {
             let window = crate::frame::window_named(vm, one, &name);
             window.unwrap_or_else(|| wrap(vm, one))
         }
-        _ => {
-            let pick = move |p: &Page, n| document_named(p, n, &name);
-            crate::lists::collection(vm, Query::Other(doc, Rc::new(pick)))
-        }
+        _ => all_named(vm, doc, name),
     };
     Ok(Some(Prop::data(v, attr::E | attr::C)))
+}
+
+/// The collections that scripts still have of the elements with one name. Asking
+/// again gives the same one, as long as somebody has it.
+#[derive(Default)]
+struct Shared(Vec<(NodeId, Text, Obj)>);
+impl Part for Shared {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, _: &mut Marker) {}
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.0.retain(|x| !gone(x.0));
+    }
+    fn swept(&mut self, m: &Marker) {
+        self.0.retain(|x| m.has_object(x.2));
+    }
+}
+fn all_named(vm: &mut Vm, doc: NodeId, name: Text) -> Value {
+    let known = &page(vm).part::<Shared>().0;
+    if let Some(x) = known.iter().find(|x| x.0 == doc && x.1 == name) {
+        return x.2.into();
+    }
+    let asked = name.clone();
+    let pick = move |p: &Page, n| document_named(p, n, &asked);
+    let v = crate::lists::collection(vm, Query::Other(doc, Rc::new(pick)));
+    if let Some(o) = v.as_object() {
+        page(vm).part::<Shared>().0.push((doc, name, o));
+    }
+    v
 }
 
 /// Whether a class is one of those that stand for nodes.

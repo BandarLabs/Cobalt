@@ -300,6 +300,7 @@ pub struct Loading {
 pub fn install(vm: &mut Vm) {
     crate::event::install(vm);
     crate::abort::install(vm);
+    crate::observable::install(vm);
     crate::scheduler::install(vm);
     crate::idl::install(vm, &crate::error::QUOTA_EXCEEDED);
     crate::idl::install(vm, &crate::task::IDLE_DEADLINE);
@@ -310,6 +311,7 @@ pub fn install(vm: &mut Vm) {
     crate::html::install(vm);
     crate::window::install(vm);
     crate::range::install(vm);
+    crate::value_range::install(vm);
     crate::selection::install(vm);
     crate::traversal::install(vm);
     crate::xpath::install(vm);
@@ -425,6 +427,16 @@ impl LivePage {
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
         let headers = page(&mut vm).options.headers.clone();
+        // Whoever opened this page has asked for the passage as well.
+        let short = crate::location::passage::take(page(&mut vm), doc, url);
+        if short.len() < url.len() {
+            if let Some(d) = page(&mut vm).dom.document_mut(doc) {
+                d.url = short.into();
+            }
+        }
+        let says = |h: &&(String, String)| h.0.eq_ignore_ascii_case("document-policy");
+        let policy = headers.iter().find(says).map(|h| &*h.1);
+        crate::location::passage::heed(page(&mut vm), doc, policy);
         crate::preload::of_headers(&mut vm, doc, url, &headers);
         vm.release(mark);
         LivePage {

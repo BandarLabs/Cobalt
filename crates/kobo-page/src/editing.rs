@@ -787,6 +787,8 @@ pub fn end_of(dom: &Dom, host: NodeId, first: bool) -> Point {
 pub fn select_all(vm: &mut Vm) {
     let host = place(vm).map(|p| p.0);
     let p: &mut Page = page(vm);
+    // One that has the focus needs no caret in it yet.
+    let host = host.or_else(|| focus::focused(p).filter(|&n| editing_host(p, n) == Some(n)));
     let doc = p.doc();
     let Some(n) = host.or_else(|| p.dom.body(doc)) else {
         return;

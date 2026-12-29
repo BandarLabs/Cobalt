@@ -61,7 +61,7 @@ pub static RECT_LIST: Interface = Interface {
     }),
     ..INTERFACE
 };
-fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
+pub(crate) fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
     let mut all = Vec::new();
     for &r in rects {
         let v = crate::rect::object(vm, r);

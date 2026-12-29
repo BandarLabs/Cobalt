@@ -327,7 +327,10 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     // Most of a page is text and elements that do nothing of their own.
     let Some(e) = p.dom.element(n) else {
-        return Ok(());
+        return match crate::css::sheets::is_instruction(&p.dom, n) {
+            true => crate::css::sheets::link(vm, n),
+            false => Ok(()),
+        };
     };
     let asks = |a: &kobo_dom::Attribute| {
         a.name.local == local_name!("nonce") || a.name.local == local_name!("style")
@@ -379,6 +382,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::csp::meta(vm, n);
         crate::fetch::policy::meta(vm, n);
         crate::css::scheme::meta(vm, n);
+        crate::css::sheets::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     if name.ns == ns!(svg) {

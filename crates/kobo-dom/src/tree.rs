@@ -468,6 +468,8 @@ pub struct Dom {
     pub realm: u16,
     /// The instructions that keep a place for something, by its name.
     pub(crate) marks: HashMap<Text, Vec<NodeId>>,
+    /// Templates that a parser has read whose markup is still to be fetched.
+    pub fetched: Vec<NodeId>,
 }
 
 impl Default for Dom {
@@ -545,6 +547,7 @@ impl Dom {
             frame_registries: Vec::new(),
             realm: 0,
             marks: HashMap::new(),
+            fetched: Vec::new(),
         }
     }
     /// A node outside every tree.
