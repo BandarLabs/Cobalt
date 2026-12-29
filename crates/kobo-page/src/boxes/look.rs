@@ -270,9 +270,21 @@ pub struct Dress {
     pub bare: bool,
     /// A control as large as what is in it, by `field-sizing`.
     pub fits: bool,
+    /// Counters and quotation marks in it are not told to what is outside.
+    pub counts_alone: bool,
+    /// It is kept apart in some way, so that a page does not take over what
+    /// its outermost elements say.
+    pub contained: bool,
     pub(super) env: Env,
     lines_fixed: bool,
     pub(super) customs: Rc<Customs>,
+}
+/// How a box is kept apart from the rest of the page.
+#[derive(Clone, Copy, Default)]
+struct Keeps {
+    layout: bool,
+    /// Nothing in it is seen beyond its edge.
+    paint: bool,
 }
 /// How a box stands in space, which few say anything of.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -637,6 +649,8 @@ fn make(
         anchor_scope: "".into(),
         bare: false,
         fits: false,
+        counts_alone: false,
+        contained: false,
         env: base.env,
         lines_fixed: up.is_some_and(|u| u.lines_fixed),
         customs: match (own_customs, up) {
@@ -685,8 +699,7 @@ fn make(
     let mut contains = false;
     let mut skips = false;
     let mut no_anchor = false;
-    // Nothing in it is seen beyond its edge.
-    let mut cuts = false;
+    let mut keeps = Keeps::default();
     let mut clamp = None;
     let mut on_line = false;
     let mut folds = false;
@@ -762,17 +775,17 @@ fn make(
             "contain" => {
                 let t = c.text(name);
                 let has = |w: &str| t.split(' ').any(|x| x == w);
-                let all = has("strict") || has("size");
-                s.ignores_contents = [all || has("inline-size") && !m.vertical, all];
-                if m.vertical {
-                    s.ignores_contents[1] |= has("inline-size");
+                if has("strict") || has("size") {
+                    s.ignores_contents = [true; 2];
+                } else if has("inline-size") {
+                    s.ignores_contents[usize::from(m.vertical)] = true;
                 }
-                if has("strict") || has("content") || has("layout") || has("paint") {
-                    (s.holds, s.holds_fixed) = (true, true);
-                    s.apart = !has("paint") || has("layout");
-                    cuts |= has("strict") || has("content") || has("paint");
-                    display = true;
-                }
+                let both = has("strict") || has("content");
+                keeps.layout |= both || has("layout");
+                keeps.paint |= both || has("paint");
+                d.counts_alone |= both || has("style");
+                d.contained |= &*t != "none";
+                display = true;
             }
             "container-type" => {
                 let t = c.text(name);
@@ -781,6 +794,10 @@ fn make(
                     s.ignores_contents = [true; 2];
                 } else if has("inline-size") {
                     s.ignores_contents[usize::from(m.vertical)] = true;
+                }
+                if s.ignores_contents != [false; 2] {
+                    d.counts_alone = true;
+                    d.contained = true;
                 }
                 if &*t != "normal" {
                     display = true;
@@ -794,8 +811,9 @@ fn make(
                 s.skips_contents = &*t == "hidden";
                 skips = s.skips_contents;
                 if &*t != "visible" {
-                    (s.holds, s.holds_fixed, s.apart) = (true, true, true);
-                    (display, cuts) = (true, true);
+                    (keeps.layout, keeps.paint) = (true, true);
+                    (d.counts_alone, d.contained) = (true, true);
+                    display = true;
                 }
             }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
@@ -1340,15 +1358,25 @@ fn make(
             tracks!().align_content = None;
         }
     }
-    let contained = s.holds_fixed
-        && s.holds
-        && names
-            .iter()
-            .any(|&p| matches!(props::long(p).name, "contain" | "content-visibility"));
+    // Neither a run of text nor most parts of a table or of ruby can be kept
+    // apart from what is around them.
+    let can_part = match s.display {
+        _ if d.shows == Shows::Contents => false,
+        Display::Inline => trade.is_one_thing(),
+        Display::RubyText => false,
+        Display::Cell | Display::Caption => true,
+        o => !o.is_table_part(),
+    };
+    let is_kept = can_part && (keeps.layout || keeps.paint);
+    if is_kept {
+        (s.holds, s.holds_fixed, s.closed) = (true, true, true);
+        s.apart = keeps.layout;
+    }
     // What has no size of its own cannot do without what is in it.
     let (skippable, sizable) = match s.display {
         _ if d.shows == Shows::Contents => (false, false),
         Display::Inline => [trade.is_one_thing(); 2].into(),
+        Display::RubyText => (false, false),
         Display::Cell => (true, skips),
         Display::Caption => (true, true),
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
@@ -1367,7 +1395,7 @@ fn make(
     if !sizable {
         s.ignores_contents = [false; 2];
     }
-    if contained && s.display == Display::Block {
+    if is_kept && s.display == Display::Block {
         s.display = Display::FlowRoot;
     }
     // Lanes are columns, unless a page has tracks for rows and none for columns.
@@ -1398,8 +1426,7 @@ fn make(
         });
     }
     d.overflow = s.overflow;
-    let is_part = s.display.is_table_part() && s.display != Display::Cell;
-    if cuts && s.display != Display::Inline && !is_part {
+    if is_kept && keeps.paint && s.display != Display::Inline {
         s.overflow = s.overflow.map(|o| match o {
             Overflow::Visible => Overflow::Clip,
             o => o,
@@ -1409,7 +1436,8 @@ fn make(
         // The window shows what would be cut off here.
         Trade::Root => s.overflow = [Overflow::Visible; 2],
         Trade::Body | Trade::OldBody
-            if up.is_some_and(|u| u.overflow == [Overflow::Visible; 2]) =>
+            if !d.contained
+                && up.is_some_and(|u| u.overflow == [Overflow::Visible; 2] && !u.contained) =>
         {
             s.overflow = [Overflow::Visible; 2];
         }

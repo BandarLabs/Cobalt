@@ -590,6 +590,14 @@ impl Boxes {
     pub fn dress(&self, n: NodeId) -> Option<&super::Dress> {
         self.rec(n)?.dress.as_deref()
     }
+    /// The body of a page, where that takes over what its styles say. It does
+    /// not if the body, or the outermost element, is kept apart in any way.
+    pub fn giving_body(&self, p: &Page, doc: NodeId) -> Option<NodeId> {
+        let is_kept = |n: NodeId| self.dress(n).is_some_and(|d| d.contained);
+        let body = p.dom.body(doc)?;
+        let root = p.dom.document_element(doc)?;
+        (!is_kept(body) && !is_kept(root)).then_some(body)
+    }
     /// Its padding box, from the corner of its border box, and the size of
     /// its border box.
     fn inner(d: &Doc, id: Id) -> ([f64; 4], [f64; 2]) {

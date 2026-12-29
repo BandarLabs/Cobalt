@@ -87,6 +87,8 @@ impl Painter<'_, '_> {
     fn rank(&mut self, id: Id) -> Rank {
         let look = self.d.look(id);
         let position = look.position;
+        // What is placed by hand in it, even if it is fixed, goes by it.
+        let keeps = look.holds_fixed;
         if position == Position::Static && matches!(self.d.kind(id), Kind::Text(_)) {
             return Rank {
                 lifted: false,
@@ -110,7 +112,8 @@ impl Painter<'_, '_> {
         };
         let placed = position != Position::Static;
         let z = skin.z.filter(|_| placed || is_item);
-        let apart = skin.effects.is_some()
+        let apart = keeps
+            || skin.effects.is_some()
             || skin.isolated
             || !skin.mask.is_empty()
             || skin.stencil.is_some();

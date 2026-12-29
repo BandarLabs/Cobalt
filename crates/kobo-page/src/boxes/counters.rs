@@ -32,6 +32,9 @@ pub(super) struct Counters {
     /// The names that were begun at each depth.
     begun: Vec<Vec<String>>,
     quotes: usize,
+    /// The elements around here that keep to themselves what is counted in
+    /// them: how deep each is, and how many quotations were open before it.
+    walls: Vec<(usize, usize)>,
 }
 impl Counters {
     fn begin(&mut self, name: &str, depth: usize, v: i32) {
@@ -49,15 +52,26 @@ impl Counters {
         }
     }
     fn change(&mut self, name: &str, depth: usize, f: impl Fn(i32) -> i32) {
-        if self.all.get(name).is_none_or(|l| l.is_empty()) {
+        // One that was begun outside of a wall can be read, but not changed.
+        let wall = self.walls.last().map(|w| w.0);
+        let last = self.all.get(name).and_then(|l| l.last());
+        if last.is_none_or(|l| wall.is_some_and(|w| l.0 <= w)) {
             self.begin(name, depth, 0);
         }
         if let Some(l) = self.all.get_mut(name).and_then(|l| l.last_mut()) {
             l.1 = f(l.1);
         }
     }
+    /// What is in an element at this depth does not count for others.
+    fn close_in(&mut self, depth: usize) {
+        self.walls.push((depth, self.quotes));
+    }
     /// All elements at this depth within one other are done.
     fn end(&mut self, depth: usize) {
+        while let Some(&(_, quotes)) = self.walls.last().filter(|w| w.0 + 1 >= depth) {
+            self.quotes = quotes;
+            self.walls.pop();
+        }
         while self.begun.len() > depth {
             for n in self.begun.pop().unwrap_or_default() {
                 if let Some(l) = self.all.get_mut(&n) {
@@ -146,7 +160,11 @@ impl Work<'_> {
                     {
                         continue;
                     }
+                    let is_alone = r.dress.as_ref().is_some_and(|d| d.counts_alone);
                     self.step(&mut c, (n, 0), depth);
+                    if is_alone {
+                        c.close_in(depth);
+                    }
                     if let Some(dress) = all.get(&(n, 2)) {
                         self.say_sign(&mut c, n, dress);
                     }
@@ -372,6 +390,25 @@ mod tests {
         c.end(3);
         c.change("s", 2, |v| v + 1);
         assert_eq!(now(&c), [2]);
+    }
+    #[test]
+    fn what_is_counted_within_a_wall_is_not_told_outside() {
+        let mut c = Counters::default();
+        c.change("s", 1, |v| v + 7);
+        c.quotes = 1;
+        c.close_in(1);
+        c.quotes += 1;
+        let now = |c: &Counters| c.values("s").iter().map(|v| v.1).collect::<Vec<_>>();
+        assert_eq!(now(&c), [7], "it can be read there");
+        c.change("s", 2, |v| v + 1);
+        c.change("s", 2, |v| v + 1);
+        assert_eq!(now(&c), [7, 2]);
+        c.end(3);
+        assert_eq!((now(&c), c.quotes), (vec![7, 2], 2));
+        c.end(2);
+        assert_eq!((now(&c), c.quotes), (vec![7], 1));
+        c.change("s", 1, |v| v + 1);
+        assert_eq!(now(&c), [8]);
     }
     #[test]
     fn a_list_of_counters_has_a_number_for_those_that_have_one() {

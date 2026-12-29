@@ -212,6 +212,7 @@ impl Flow {
             || s.overflow.iter().any(|o| o.scrolls())
             || s.columns.is_some()
             || s.column_span_all
+            || s.closed
             || s.ignores_contents != [false; 2]
             || s.skips_contents
             || s.framed
@@ -1359,8 +1360,10 @@ impl Flow {
         }
         let [up, cut] = self.trims(&look, [first, last], content);
         content = (content - up - cut).max(0.0);
+        let laid = content;
         if look.ignores_contents[b] {
-            content = look.instead[b];
+            // A title on the border counts for nothing either.
+            content = look.instead[b] - e.sunk;
         }
         let mut size = named.unwrap_or_else(|| match ask.own {
             true => {
@@ -1381,7 +1384,7 @@ impl Flow {
             false => (least, most),
         };
         let size = size.min(most).max(least);
-        let free = size - inner.across() - content;
+        let free = size - inner.across() - laid;
         // What does not fit goes out at the end, unless it is said not to care.
         let free = match &look.tracks {
             Some(t) if t.safe.content_unsafe => free,

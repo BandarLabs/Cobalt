@@ -290,7 +290,7 @@ impl Boxes {
             // What only scripts can scroll shows nobody that there is more.
             let says = |n: NodeId| self.dress(n).map(|d| d.overflow);
             let body = match pane {
-                Pane::Window(doc) => p.dom.body(doc),
+                Pane::Window(doc) => self.giving_body(p, doc),
                 Pane::Element(_) => None,
             };
             let own = says(n).filter(|o| body.is_none() || *o != [Overflow::Visible; 2]);
