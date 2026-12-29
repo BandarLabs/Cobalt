@@ -791,7 +791,14 @@ impl Flow {
             Some(b) if *b > 0.0 => Some(tops[n] + b),
             _ => (g.cells.iter().zip(&gots))
                 .filter(|c| c.0.row == n)
-                .map(|(c, (_, tall))| tops[n] + tall - self.edge_below(c.id, mode))
+                .map(|(c, (_, tall))| {
+                    // It goes down to where its row ends.
+                    let high = match c.rows {
+                        1 => tall.max(heights[n]),
+                        _ => *tall,
+                    };
+                    tops[n] + high - self.edge_below(c.id, mode)
+                })
                 .reduce(f32::max),
         };
         Got {
