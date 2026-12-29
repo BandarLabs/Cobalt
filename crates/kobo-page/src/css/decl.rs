@@ -278,7 +278,10 @@ fn tidy(i: u16, text: String) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-        "border-spacing" | "scroll-snap-align" | "border-image-repeat" => same_twice(&text),
+        "border-spacing"
+        | "scroll-snap-align"
+        | "border-image-repeat"
+        | "text-decoration-inset" => same_twice(&text),
         "border-image-outset" | "border-image-width" => sides(&words(&text)),
         "border-image-slice" => {
             let w = words(&text);

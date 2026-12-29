@@ -606,6 +606,17 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 .and_then(|t| t.strip_suffix("% + 0px)"));
             share.map_or(t.clone(), |n| format!("{n}%"))
         }
+        "text-decoration-inset" if t.contains("% + 0px)") => {
+            let one = |t: &String| {
+                let share = t
+                    .strip_prefix("calc(")
+                    .and_then(|t| t.strip_suffix("% + 0px)"));
+                share.map_or(t.clone(), |n| format!("{n}%"))
+            };
+            let mut all: Vec<String> = super::decl::words(&t).iter().map(one).collect();
+            all.dedup();
+            all.join(" ")
+        }
         "animation-timing-function" | "transition-timing-function" if t.contains('(') => {
             let one = |t: &str| super::easing::Easing::written(t).unwrap_or(t.into());
             let all: Vec<String> = super::decl::commas(&t).into_iter().map(one).collect();

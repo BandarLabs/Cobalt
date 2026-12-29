@@ -390,12 +390,13 @@ const LONG: &[Long] = longs! {
     "text-box-trim" "" "none" "none | trim-start | trim-end | trim-both";
     "text-combine-upright" "i" "none" "none | all | [ digits <integer1>? ]";
     "text-decoration-color" "c" "currentcolor" "<color>";
+    "text-decoration-inset" "" "0px" "auto | <lp>{1,2}";
     "text-decoration-line" "" "none" "none | [ underline || overline || line-through || blink ] | spelling-error | grammar-error";
     "text-decoration-skip-ink" "i" "auto" "auto | none | all";
     "text-decoration-style" "" "solid" "solid | double | dotted | dashed | wavy";
     "text-decoration-thickness" "" "auto" "auto | from-font | <lp>";
     "text-emphasis-color" "ic" "currentcolor" "<color>";
-    "text-emphasis-position" "i" "over" "auto | [ [ over | under ] && [ right | left ]? ]";
+    "text-emphasis-position" "i" "auto" "auto | [ [ over | under ] && [ right | left ]? ]";
     "text-emphasis-style" "i" "none" "none | [ [ filled | open ] || [ dot | circle | double-circle | triangle | sesame ] ] | <string>";
     "text-indent" "i" "0px" "<lp> && hanging? && each-line?";
     "text-justify" "i" "auto" "auto | none | inter-word | inter-character | distribute";

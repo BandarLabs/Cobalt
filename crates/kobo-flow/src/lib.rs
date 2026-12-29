@@ -1257,6 +1257,26 @@ impl Flow {
             Kind::Box => n.look.display == Display::Inline && !n.look.is_out() && !n.look.floats(),
         }
     }
+    /// How far the letters of a box within the lines stand below those of what
+    /// it is in, as its style says. Not for one that goes by the height of the
+    /// line or of the letters around it.
+    pub fn lowered(&self, id: Id) -> f32 {
+        let n = self.node(id);
+        let align = n.look.vertical_align;
+        if align == style::VerticalAlign::Baseline || n.parent == PAGE || !self.is_in_lines(id) {
+            return 0.0;
+        }
+        let outer = self.node(n.parent).look.font.size;
+        match align {
+            style::VerticalAlign::Sub => outer / 5.0 + self.dot,
+            style::VerticalAlign::Super => -(outer / 3.0 + self.dot),
+            style::VerticalAlign::Raise(l) => {
+                let whole = text::line_height(&*self.fonts, &n.look);
+                -self.len(l, Some(whole)).unwrap_or(0.0)
+            }
+            _ => 0.0,
+        }
+    }
     /// The middle of each gap between two columns of a text, where that begins
     /// and how long it is, from the corner of the contents.
     pub fn between_columns(&self, id: Id) -> &[[f32; 3]] {

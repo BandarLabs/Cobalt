@@ -780,6 +780,33 @@ fn marks_stand_over_letters_and_make_room_for_themselves() {
     assert!(below.0 == first && below.1 > ink, "{below:?}");
 }
 #[test]
+fn a_line_under_words_may_be_shorter_or_longer_than_they_are() {
+    let of = |css: &str| {
+        let s = Seen::of(&format!(
+            "<style>u{{color:transparent;text-decoration-color:#000;{css}}}</style>
+             <div style='padding-left:20px'><u>mmm<b>mmm</b></u></div>"
+        ));
+        let dark: Vec<usize> = (0..200).filter(|&x| s.ink([x, 0, 1, 40]) > 0).collect();
+        [dark.first().copied(), dark.last().copied()].map(|x| x.map_or(0, |x| x as i32))
+    };
+    let [from, to] = of("");
+    assert_eq!(of("text-decoration-inset:5px 10px"), [from + 5, to - 10]);
+    assert_eq!(of("text-decoration-inset:-5px"), [from - 5, to + 5]);
+    assert_eq!(of("text-decoration-inset:500px"), [0, 0]);
+}
+#[test]
+fn a_line_under_a_paragraph_does_not_follow_what_is_raised_in_it() {
+    let rows = |html: &str| {
+        let s = Seen::of(&format!(
+            "<style>*{{text-decoration-color:#000}}</style>
+             <div style='text-decoration:underline;color:transparent;margin:10px 0'>{html}</div>"
+        ));
+        (0..60).filter(|&y| s.ink([0, y, 300, 1]) > 0).count()
+    };
+    let one = rows("mmm mmm mmm");
+    assert_eq!(rows("mmm <sup>mmm</sup> <sub>mmm</sub>"), one);
+}
+#[test]
 fn room_on_a_line_goes_where_the_page_wants_it() {
     let of = |css: &str| {
         let s = Seen::of(&format!(

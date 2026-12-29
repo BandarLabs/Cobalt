@@ -192,6 +192,7 @@ impl Shine {
                 at: [start, at[1]],
                 size,
             },
+            trims: Vec::new(),
         }
     }
     /// The same for letters that stand below each other.

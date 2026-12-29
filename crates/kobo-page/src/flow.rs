@@ -218,6 +218,10 @@ impl<'a> Shown<'a> {
     pub fn metrics(self, id: Id) -> kobo_flow::Metrics {
         self.d.flow.metrics(id)
     }
+    /// How far its letters stand below those around it.
+    pub fn lowered(self, id: Id) -> f32 {
+        self.d.flow.lowered(id)
+    }
     /// Its sizes and edges, and the box it is measured from.
     pub fn place(self, id: Id) -> &'a Place {
         self.d.flow.place(id)
