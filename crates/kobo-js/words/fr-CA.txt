@@ -1,0 +1,141 @@
+fr||CA|fr
+%locale
+group  
+signs * USD=$ US EUR=€ GBP=£ JPY=¥ CNY=CN¥ AUD=$ AU CAD=$ NZD=$ NZ HKD=$ HK BRL=R$ SGD=$ SG
+compact 3=~k 6=~M 9=~G 12=~T
+compact-long 3=_mille 6=1_million|5_millions 9=1_milliard|5_milliards 12=1_billion|5_billions
+time HH 'h' mm 'min' ss 's'|HH 'h' mm
+time12 h 'h' mm 'min' ss 's' a|h 'h' mm a
+hour12 h 'h' a
+am a.m.
+pm p.m.
+dates y-MM-dd|y-MM|MM-dd|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE d MMMM y|d MMM y|y-MM-dd
+short-months janv.,févr.,mars,avr.,mai,juin,juill.,août,sept.,oct.,nov.,déc.
+%relative
+
+
+0=maintenant;1+ # s|5+# s;-# s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+-1=le trimestre dernier|0=ce trimestre-ci|1=le trimestre prochain;1dans # trimestre|5dans # trimestres;1il y a # trimestre|5il y a # trimestres
+-1=trim. dernier|0=ce trim.|1=trim. prochain;dans # trim.;il y a # trim.
+-1=trim. dernier|0=ce trim.|1=trim.prochain;+# trim.;-# trim.
+
+
+
+%units
+1# acre|5# acres;# ac;#ac
+1# bit|5# bits;# bit;#bit
+1# octet|5# octets;# octet;#o
+1# degré Celsius|5# degrés Celsius;# °C;1# °C|5# °C
+1# centimètre|5# centimètres;# cm;#cm
+1# jour|5# jours;# j;#j
+
+1# degré Fahrenheit|5# degrés Fahrenheit;# °F;#°F
+1# once liquide|5# onces liquides;1# oz liq.|5# oz liq.;#oz liq.
+1# pied|5# pieds;1# pi|5# pi;#pi
+1# gallon|5# gallons;# gal;#gal
+1# gigabit|5# gigabits;# Gb;#Gb
+1# gigaoctet|5# gigaoctets;# Go;#Go
+1# gramme|5# grammes;# g;#g
+1# hectare|5# hectares;# ha;#ha
+1# heure|5# heures;# h;#h
+1# pouce|5# pouces;# po;#po
+1# kilobit|5# kilobits;# kb;#kb
+1# kilooctet|5# kilooctets;# ko;#ko
+1# kilogramme|5# kilogrammes;# kg;#kg
+1# kilomètre|5# kilomètres;# km;#km
+
+1# mégabit|5# mégabits;# Mb;#Mb
+1# mégaoctet|5# mégaoctets;# Mo;#Mo
+1# mètre|5# mètres;# m;#m
+1# microseconde|5# microsecondes;# μs;#μs
+1# mille|5# milles;# mi;#mi
+1# mille scandinave|5# milles scandinaves;# smi;#smi
+1# millilitre|5# millilitres;# ml;#ml
+1# millimètre|5# millimètres;# mm;#mm
+1# milliseconde|5# millisecondes;# ms;#ms
+1# minute|5# minutes;# min;#m
+# mois;# m.;#m
+1# nanoseconde|5# nanosecondes;# ns;#ns
+1# once|5# onces;# oz;#oz
+# pour cent;# %
+
+1# livre|5# livres;# lb;#lb
+1# seconde|5# secondes;# s;#s
+# stone;# st;#st
+1# térabit|5# térabits;# Tb;#Tb
+1# téraoctet|5# téraoctets;# To;#To
+1# semaine|5# semaines;# sem.;#sem
+1# verge|5# verges;1# vg|5# vg;#vg
+1# an|5# ans;1# an|5# ans;#a
+%per
+
+
+
+
+
+
+
+
+
+
+=
+
+
+
+
+
+
+=
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=;=;@/m.
+
+
+
+
+
+@ à la seconde;=;=
+
+
+
+
+
+
+%speeds
+1# kilomètre par heure|5# kilomètres par heure;# km/h;#km/h
+1# litre au kilomètre|5# litres au kilomètre;# l/km;#l/km
+1# mètre par seconde|5# mètres par seconde;# m/s;1# m/s|5#m/s
+1# mille au gallon|5# milles au gallon;# mi/gal;#mi/gal
+1# mille à l’heure|5# milles à l’heure;# mi/h
+%names
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;Nigéria;;;;;;;;;;;;;;;;;;;;;;;;;Vénézuéla;Vietnam;
+;;;;;;;;;;;;;;;;;;;gujarati;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+

@@ -88,6 +88,8 @@ use saved::{Heard, Saved};
 
 /// Where the choice about advertising and tracking is kept.
 const BLOCKS_ADS: &str = "browser-block-ads";
+/// Kept once somebody has read that Browse is still new.
+const KNOWS_NEW: &str = "browser-knows-new";
 /// How a form without files is sent.
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -483,6 +485,8 @@ struct Browser {
     asks_to_clear: bool,
     /// What the page says of something that will not do.
     page_says: Option<String>,
+    /// Says once what Browse is not ready for yet.
+    says_new: bool,
     /// A page that waits for its owner to say who they are.
     who: Option<who::Who>,
     /// Files on their way from the shelf into a page.
@@ -596,6 +600,7 @@ impl Default for Browser {
             guards_page: false,
             asks_to_clear: false,
             page_says: None,
+            says_new: false,
             who: None,
             picking: None,
             rules: rules::Rules::new(),
@@ -2075,6 +2080,15 @@ impl Browser {
                     if let Some(url) = self.home_page.clone() {
                         self.open_by_hand(context, &url);
                     }
+                }
+                return;
+            }
+            if key == KNOWS_NEW {
+                // Without a place to keep the answer nobody is asked, as it
+                // would be asked each time.
+                if value.is_none() {
+                    self.says_new = true;
+                    self.show(context);
                 }
                 return;
             }
@@ -4880,6 +4894,16 @@ impl Browser {
                 screen = screen.text_scale(scale);
             }
         }
+        if self.says_new {
+            return screen.dialog("Browse is still new", "knows-new", |panel| {
+                panel
+                    .text(
+                        "Some sites may look wrong or stop working. \
+                         Use your phone or computer for banking and payments.",
+                    )
+                    .button("knows-new", "OK")
+            });
+        }
         if self.library_state == LibraryState::ConfirmClear {
             return screen.dialog("Clear history?", "keep-history", |panel| panel
                 .text("Remove visited pages and their offline copies. Bookmarks and downloads stay on this reader.")
@@ -5482,6 +5506,7 @@ impl KoboApp for Browser {
         context.store().load("browser-library");
         context.store().load("browser-home");
         context.store().load(BLOCKS_ADS);
+        context.store().load(KNOWS_NEW);
         context.store().load(kobo_browser_core::chromium::KEY);
         if jar::are_on() {
             // The home page waits for them.
@@ -5569,6 +5594,11 @@ impl KoboApp for Browser {
             return;
         }
         if !self.downloads.previewing_pdf && self.downloads.action(context, action) {
+            self.show(context);
+            return;
+        }
+        if std::mem::take(&mut self.says_new) {
+            context.store().save(KNOWS_NEW, b"yes".to_vec());
             self.show(context);
             return;
         }

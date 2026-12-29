@@ -630,6 +630,9 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    if let Some(v) = placed(vm, k, name, v) {
+        return Some(v);
+    }
     if is_inset(name) {
         return used_inset(vm, k, name, v);
     }
@@ -714,6 +717,24 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let across = across != (b.vertical && name.ends_with("-size"));
     let n = if across { r.width } else { r.height };
     Some(number(n) + "px")
+}
+/// The same for a box that is placed by another one.
+pub(super) fn placed(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    use crate::boxes::anchors;
+    if !anchors::is_about(name) || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    let tries = cascade::named(vm, k, "position-try-fallbacks");
+    let area = cascade::named(vm, k, "position-area");
+    let is_plain = (&*tries, &*area) == ("none", "none") && !v.contains("anchor");
+    if is_plain && !(v == "auto" && anchors::is_centered(vm, k)) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let m = cascade::base(vm, k).mode;
+    let far = m.right_to_left != m.upward;
+    let p = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+    anchors::told(vm, k, props::long(p).name)
 }
 fn is_inset(name: &str) -> bool {
     matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset-")

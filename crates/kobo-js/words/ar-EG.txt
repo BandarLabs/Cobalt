@@ -1,0 +1,59 @@
+ar||EG BH IQ JO KW LB OM PS QA SA SD SY YE|ar
+%locale
+decimal ٫
+group ٬
+minus ؜-
+percent #٪؜
+money ‏# ¤
+accounts ‏# ¤
+digits arab
+%units
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+0#٪|2#٪|3#٪|4#٪|5# بالمائة;#٪؜
+
+
+
+
+
+
+
+
+
+%names
+
+;;;;;;;الدنماركية;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+

@@ -189,6 +189,13 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
             Prop::Short(s) => each(p, |_| Val::Pending(s, text.clone())),
         });
     }
+    let hangs = |t: &Tok| match &t.t {
+        Token::Function(f) if value::is_far(f) => !may_hang(p, f.len() > "anchor".len()),
+        _ => false,
+    };
+    if toks.iter().any(hangs) {
+        return None;
+    }
     let set = match p {
         Prop::Long(i) => vec![(i, read_long(i, &toks)?)],
         Prop::Short(s) => {
@@ -210,6 +217,18 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
         v => v,
     };
     Some(set.into_iter().map(|(p, v)| (p, one(v))).collect())
+}
+/// Whether a property may hang on where another box is, or on how large that
+/// is.
+fn may_hang(p: Prop, is_size: bool) -> bool {
+    let name = match p {
+        Prop::Long(i) => props::long(i).name,
+        Prop::Short(i) => props::short(i).name,
+    };
+    let is_side = matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset");
+    let bare = name.trim_start_matches("min-").trim_start_matches("max-");
+    let sizes = ["width", "height", "block-size", "inline-size"];
+    is_side || is_size && (name.starts_with("margin") || sizes.contains(&bare))
 }
 fn read_long(i: u16, toks: &[Tok]) -> Option<Val> {
     let text = whole(props::grammar_of(props::long(i).name)?, toks)?.text();
@@ -1490,6 +1509,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                     format!("{out} / {}", v[4])
                 }
             }
+            "position-try" if v[0] == start(0) => v[1].into(),
+            "position-try" => v.join(" "),
             "animation-range" => {
                 let (starts, ends) = (commas(v[0]), commas(v[1]));
                 if starts.len() != ends.len() {
@@ -2317,6 +2338,12 @@ impl Block {
         }
     }
     /// The name a declaration goes by here, for one that is not a property.
+    /// Whether a custom property of this name may be told here.
+    fn names_well(&self, name: &str) -> bool {
+        self.holds != Holds::Place
+            && name.len() != 2
+            && !name.contains(|c: char| c.is_ascii_whitespace())
+    }
     fn own(&self, name: &str) -> Option<Name> {
         if name.starts_with("--") {
             return Some(Name::Custom(name.into()));
@@ -2358,7 +2385,7 @@ impl Block {
         }
         let name = if self.is_result(name) { RESULT } else { name };
         if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
-            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+            if !self.names_well(name) {
                 return false;
             }
             let Some(v) = custom(src, toks) else {
@@ -2487,7 +2514,7 @@ impl Block {
         }
         let name = if self.is_result(name) { RESULT } else { name };
         if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
-            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+            if !self.names_well(name) {
                 return false;
             }
             let Some(v) = custom(value, &toks) else {

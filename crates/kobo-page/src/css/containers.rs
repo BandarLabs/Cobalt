@@ -6,6 +6,7 @@
 //! Once all is laid out, what was asked of it is asked again, and only where
 //! an answer has become another is what is in it looked at once more.
 
+use super::areas::{self, Ways};
 use super::cascade::{self, Key};
 use super::media::{self, Cond, Extent};
 use super::rules::{Rule, What};
@@ -28,6 +29,8 @@ pub struct Kind {
     pub lacks: [bool; 2],
     /// Whether it can be asked how it is scrolled.
     pub scrolls: bool,
+    /// Whether it can be asked which place it has got beside another box.
+    pub placed: bool,
     pub vertical: bool,
     /// Whether lines go to the left, and whether they follow one another to
     /// the left or up.
@@ -35,7 +38,7 @@ pub struct Kind {
 }
 /// How a container stands to what is scrolled, side by side from the top on
 /// and to the right.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Scrolling {
     /// The edges that it is held at while the rest goes by.
     pub stuck: [bool; 4],
@@ -45,6 +48,26 @@ pub struct Scrolling {
     pub went: [bool; 4],
     /// Whether what is around it has stopped at it, across and down.
     pub snapped: [bool; 2],
+    /// Which place it has got beside another box.
+    pub taken: Taken,
+}
+/// A place out of a list, as that calls it. The first has no name.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Taken {
+    pub name: Rc<str>,
+    pub around: Ways,
+    pub own: Ways,
+}
+impl Taken {
+    fn is(&self, question: Option<&str>) -> bool {
+        match question {
+            None => !self.name.is_empty(),
+            Some("none") => self.name.is_empty(),
+            Some(q) if *q == *self.name => true,
+            Some(q) => areas::parts(&self.name, self.around, self.own)
+                .is_some_and(|p| areas::meets(q, p, self.around, self.own)),
+        }
+    }
 }
 /// What an answer came from, besides the styles.
 type Grounds = ([f64; 2], [f64; 4], [f64; 4]);
@@ -125,7 +148,9 @@ fn one(vm: &mut Vm, r: &Rc<Rule>, i: usize, n: NodeId, within: bool) -> bool {
         return false;
     }
     let scrolls = cond.is_some_and(Cond::asks_scrolling);
-    let anyone = name.is_empty() && !scrolls && cond.is_some_and(|c| c.axes(false) == [false; 2]);
+    let placed = cond.is_some_and(Cond::asks_place);
+    let anyone =
+        name.is_empty() && !scrolls && !placed && cond.is_some_and(|c| c.axes(false) == [false; 2]);
     while let Some(k) = at {
         let c = of(page(vm)).and_then(|c| c.all.get(&k.0));
         let kind = match c {
@@ -138,6 +163,7 @@ fn one(vm: &mut Vm, r: &Rc<Rule>, i: usize, n: NodeId, within: bool) -> bool {
             (name.is_empty() || c.names.split(' ').any(|x| x == name))
                 && (0..2).all(|a| c.sized[a] || c.lacks[a] || !needs[a])
                 && (c.scrolls || !scrolls)
+                && (c.placed || !placed)
         };
         // It is the one to ask even if it has no size to tell.
         if anyone || kind.as_deref().is_some_and(fits) {
@@ -168,7 +194,8 @@ impl Kind {
     pub fn of(names: &str, kind: &str, m: &cascade::Mode, has_box: bool) -> Option<Kind> {
         let has = |w: &str| kind.split(' ').any(|x| x == w);
         let (all, along, scrolls) = (has("size"), has("inline-size"), has("scroll-state"));
-        if names == "none" && !all && !along && !scrolls {
+        let placed = has("anchored");
+        if names == "none" && !all && !along && !scrolls && !placed {
             return None;
         }
         let axes = [all || along && !m.vertical, all || along && m.vertical];
@@ -181,6 +208,7 @@ impl Kind {
             sized,
             lacks,
             scrolls: scrolls && has_box,
+            placed: placed && has_box,
             vertical: m.vertical,
             from_far: [m.right_to_left != m.upward, m.block_from_far],
         })
@@ -212,11 +240,11 @@ fn answer(vm: &mut Vm, r: &Rc<Rule>, i: usize, cond: &Cond, k: Key) -> bool {
     let grounds = (size, of_font, [w, h, env.width, env.height]);
     let of_styles = cond.asks_styles();
     if let Some((_, was, by)) = known.and_then(|c| c.asked.get(&key)) {
-        if *by == grounds && !of_styles && !cond.asks_scrolling() {
+        if *by == grounds && !of_styles && !cond.asks_scrolling() && !cond.asks_place() {
             return *was;
         }
     }
-    let state = known.map(|c| (c.kind.clone(), c.scrolling));
+    let state = known.map(|c| (c.kind.clone(), c.scrolling.clone()));
     let mut leaves = Vec::new();
     cond.leaves(&mut leaves);
     if of_styles && cond.text().contains("attr(") {
@@ -230,6 +258,10 @@ fn answer(vm: &mut Vm, r: &Rc<Rule>, i: usize, cond: &Cond, k: Key) -> bool {
                 Some((kind, now)) => now.says(kind, what, *side),
                 None => false,
             },
+            Cond::Place(which) => {
+                let which = which.as_deref();
+                state.as_ref().is_some_and(|(_, now)| now.taken.is(which))
+            }
             _ => continue,
         };
         said.push((std::ptr::from_ref(c), yes));
@@ -326,6 +358,9 @@ pub fn meet(vm: &mut Vm, n: NodeId, kind: Option<&Rc<Kind>>) -> bool {
     page(vm).part::<Containers>().all.insert(n, new);
     super::matching::became(vm, n);
     true
+}
+pub fn is_any(p: &Page) -> bool {
+    of(p).is_some_and(|c| !c.all.is_empty())
 }
 /// All whose sizes count.
 pub fn sized(p: &Page) -> Vec<(NodeId, bool)> {

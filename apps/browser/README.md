@@ -2,6 +2,9 @@
 
 Read web pages the way you read a book: laid out in pages, turned with a tap.
 
+Browse is still new. Some sites may look wrong or stop working. Use your phone
+or computer for banking and payments.
+
 <table>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="Try the sample pages offline"><br>Try the sample pages offline</td>

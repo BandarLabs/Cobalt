@@ -1511,6 +1511,16 @@ mod tests {
     }
 
     #[test]
+    fn a_function_of_the_page_may_have_the_name_of_the_attribute_that_calls_it() {
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", Options::default(), net);
+        p.read("<script>function onload() { window.told = 1 }</script><body onload='onload()'>x");
+        p.end();
+        p.run(std::time::Duration::from_millis(100));
+        assert_eq!(p.eval("String(window.told)").expect("it runs"), "1");
+    }
+
+    #[test]
     fn an_event_that_is_over_does_not_hold_all_it_went_through() {
         let net = Box::new(crate::net::Offline::new());
         let mut p = LivePage::new("https://a.test/", Options::default(), net);

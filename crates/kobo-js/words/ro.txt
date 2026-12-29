@@ -1,3 +1,34 @@
+ro||RO MD|
+%locale
+decimal ,
+group .
+percent # %
+money # ¤
+accounts # ¤;(# ¤)
+signs * XAF=FCFA XOF=F CFA XPF=CFPF
+compact 3=~K 6=~mil. 9=~mld. 12=~tril.
+compact-long 3=1_mie|3_mii|5_de_mii 6=1_milion|3_milioane|5_de_milioane 9=1_miliard|3_miliarde|5_de_miliarde 12=1_trilion|3_trilioane|5_de_trilioane
+am a.m.
+pm p.m.
+dates dd.MM.y|MM.y|dd.MM|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|dd.MM.y
+weekday E, @^d=E d
+join-long _la_
+months ianuarie,februarie,martie,aprilie,mai,iunie,iulie,august,septembrie,octombrie,noiembrie,decembrie
+short-months ian.,feb.,mar.,apr.,mai,iun.,iul.,aug.,sept.,oct.,nov.,dec.
+narrow-months I,F,M,A,M,I,I,A,S,O,N,D
+days duminică,luni,marți,miercuri,joi,vineri,sâmbătă
+short-days dum.,lun.,mar.,mie.,joi,vin.,sâm.
+narrow-days D,L,M,M,J,V,S
+%lists
+_și_;_și_;,_
+=
+,_;,_;,_
+_sau_;_sau_;,_
+=
+=
+_și_;,_;,_
+,_;,_;,_
+=
 %relative
 0=acum;1peste # secundă|3peste # secunde|5peste # de secunde;1acum # secundă|3acum # secunde|5acum # de secunde
 0=acum;peste # sec.;acum # sec.
@@ -10,28 +41,28 @@
 0=ora aceasta;+# h;-# h
 -2=alaltăieri|-1=ieri|0=azi|1=mâine|2=poimâine;1peste # zi|3peste # zile|5peste # de zile;1acum # zi|3acum # zile|5acum # de zile
 -2=alaltăieri|-1=ieri|0=azi|1=mâine|2=poimâine;1peste # zi|3peste # zile|5peste # de zile;1acum # zi|3acum # zile|5acum # de zile
--2=alaltăieri|-1=ieri|0=azi|1=mâine|2=poimâine;1+# zi|3+# zile|5+# zile;1-# zi|3-# zile|5-# zile
+-2=alaltăieri|-1=ieri|0=azi|1=mâine|2=poimâine;1+# zi|5+# zile;1-# zi|5-# zile
 -1=săptămâna trecută|0=săptămâna aceasta|1=săptămâna viitoare;1peste # săptămână|3peste # săptămâni|5peste # de săptămâni;1acum # săptămână|3acum # săptămâni|5acum # de săptămâni
 -1=săpt. trecută|0=săpt. aceasta|1=săpt. viitoare;peste # săpt.;acum # săpt.
 -1=săpt. trecută|0=săpt. aceasta|1=săpt. viitoare;+# săpt.;-# săpt.
 -1=luna trecută|0=luna aceasta|1=luna viitoare;1peste # lună|3peste # luni|5peste # de luni;1acum # lună|3acum # luni|5acum # de luni
--1=luna trecută|0=luna aceasta|1=luna viitoare;1peste # lună|3peste # luni|5peste # de luni;1acum # lună|3acum # luni|5acum # de luni
--1=luna trecută|0=luna aceasta|1=luna viitoare;1+# lună|3+# luni|5+# luni;1-# lună|3-# luni|5-# luni
+-1=luna trecută|0=luna aceasta|1=luna viitoare;1peste # lună|5peste # luni;1acum # lună|5acum # luni
+-1=luna trecută|0=luna aceasta|1=luna viitoare;1+# lună|5+# luni;1-# lună|5-# luni
 -1=trimestrul trecut|0=trimestrul acesta|1=trimestrul viitor;1peste # trimestru|3peste # trimestre|5peste # de trimestre;1acum # trimestru|3acum # trimestre|5acum # de trimestre
 -1=trim. trecut|0=trim. acesta|1=trim. viitor;peste # trim.;acum # trim.
 -1=trim. trecut|0=trim. acesta|1=trim. viitor;+# trim.;-# trim.
 -1=anul trecut|0=anul acesta|1=anul viitor;1peste # an|3peste # ani|5peste # de ani;1acum # an|3acum # ani|5acum # de ani
 -1=anul trecut|0=anul acesta|1=anul viitor;1peste # an|3peste # ani|5peste # de ani;1acum # an|3acum # ani|5acum # de ani
--1=anul trecut|0=anul acesta|1=anul viitor;1+# an|3+# ani|5+# ani;1-# an|3-# ani|5-# ani
+-1=anul trecut|0=anul acesta|1=anul viitor;1+# an|5+# ani;1-# an|5-# ani
 %units
 1# acru|3# acri|5# de acri;# ac.
 1# bit|3# biți|5# de biți;# b
 1# byte|3# byți|5# de byți;# B
-1# grad Celsius|3# grade Celsius|5# de grade Celsius;# °C
+1# grad Celsius|3# grade Celsius|5# de grade Celsius;# °C
 1# centimetru|3# centimetri|5# de centimetri;# cm
-1# zi|3# zile|5# de zile;1# zi|3# zile|5# zile;# z
+1# zi|3# zile|5# de zile;1# zi|5# zile;# z
 1# grad|3# grade|5# de grade;#°
-1# grad Fahrenheit|3# grade Fahrenheit|5# de grade Fahrenheit;# °F
+1# grad Fahrenheit|3# grade Fahrenheit|5# de grade Fahrenheit;# °F
 1# uncie lichidă|3# uncii lichide|5# de uncii lichide;# fl oz
 1# picior|3# picioare|5# de picioare;# ft
 1# galon|3# galoane|5# de galoane;# gal
@@ -39,7 +70,7 @@
 1# gigabyte|3# gigabyți|5# de gigabyți;# GB
 1# gram|3# grame|5# de grame;# g
 1# hectar|3# hectare|5# de hectare;# ha
-1# oră|3# ore|5# de ore;1# oră|3# ore|5# ore;# h
+1# oră|3# ore|5# de ore;1# oră|5# ore;# h
 1# inch|3# inchi|5# de inchi;# in
 1# kilobit|3# kilobiți|5# de kilobiți;# kb
 1# kilobyte|3# kilobyți|5# de kilobyți;# kB
@@ -56,7 +87,7 @@
 1# milimetru|3# milimetri|5# de milimetri;# mm
 1# milisecundă|3# milisecunde|5# de milisecunde;# ms
 1# minut|3# minute|5# de minute;# min.;# m
-1# lună|3# luni|5# de luni;1# lună|3# luni|5# luni;# l
+1# lună|3# luni|5# de luni;1# lună|5# luni;# l
 1# nanosecundă|3# nanosecunde|5# de nanosecunde;# ns
 1# uncie|3# uncii|5# de uncii;# oz
 1# procent|3# procente|5# de procente;# %
@@ -66,9 +97,9 @@
 1# stone|3# stone|5# de stone;# st
 1# terabit|3# terabiți|5# de terabiți;# Tb
 1# terabyte|3# terabyți|5# de terabyți;# TB
-1# săptămână|3# săptămâni|5# de săptămâni;# săpt.;#săpt
+1# săptămână|3# săptămâni|5# de săptămâni;# săpt.
 1# iard|3# iarzi|5# de iarzi;# yd
-1# an|3# ani|5# de ani;1# an|3# ani|5# ani;# a
+1# an|3# ani|5# de ani;1# an|5# ani;# a
 %per
 @ pe 
 =
@@ -113,14 +144,14 @@
 =
 =
 =
-=;=;@/săpt.
+=
 =
 =;@/an;@/an
 %speeds
 1# kilometru pe oră|3# kilometri pe oră|5# de kilometri pe oră;# km/h
 1# litru pe kilometru|3# litri pe kilometru|5# de litri pe kilometru;# l/km
 1# metru pe secundă|3# metri pe secundă|5# de metri pe secundă;# m/s
-1# milă pe galon|3# mile pe galon|5# de mile pe galon;1# milă/gal.|3# mile/gal.|5# mile/gal.;# mi/gal
+1# milă pe galon|3# mile pe galon|5# de mile pe galon;1# milă/gal.|5# mile/gal.;# mi/gal
 1# milă pe oră|3# mile pe oră|5# de mile pe oră;# mi/h
 %dates
 ce=după Hristos/d.Hr./d.Hr.
@@ -137,3 +168,7 @@ persian=Farvardin,Ordibehesht,Khordad,Tir,A-Mordad,Shahrivar,Mehr,Aban,Azar,Dey,
 coptic=Thout,Paopi,Hathor,Koiak,Tobi,Meshir,Paremhat,Paremoude,Pashons,Paoni,Epip,Mesori,Pi Kogi Enavot
 ethiopic=meskerem,taqemt,hedar,tahsas,ter,yekatit,megabit,miazia,genbot,sene,hamle,nehase,pagumen
 indian=Chaitra,Vaisakha,Jyeshta,Aashaadha,Shraavana,Bhadrapada,Ashwin,Kartik,Margashirsha,Pausha,Magh,Phalguna
+%names
+Emiratele Arabe Unite;Argentina;Austria;Australia;Bosnia și Herțegovina;Bangladesh;Belgia;Bulgaria;Brazilia;Canada;Elveția;Chile;China;Columbia;Cipru;Cehia;Germania;Danemarca;Algeria;Estonia;Egipt;Spania;Etiopia;Finlanda;Franța;Regatul Unit;Grecia;R.A.S. Hong Kong, China;Croația;Ungaria;Indonezia;Irlanda;Israel;India;Irak;Iran;Islanda;Italia;Japonia;Kenya;Coreea de Sud;Sri Lanka;Lituania;Luxemburg;Letonia;Maroc;Mexic;Malaysia;Nigeria;Țările de Jos;Norvegia;Nepal;Noua Zeelandă;Peru;Filipine;Pakistan;Polonia;Portugalia;România;Serbia;Rusia;Arabia Saudită;Suedia;Singapore;Slovenia;Slovacia;Thailanda;Tunisia;Turcia;Taiwan;Tanzania;Ucraina;Statele Unite ale Americii;Venezuela;Vietnam;Africa de Sud
+afrikaans;amharică;arabă;bulgară;bengaleză;catalană;cehă;daneză;germană;greacă;engleză;;;spaniolă;estonă;persană;finlandeză;filipineză;franceză;gujarati;ebraică;hindi;croată;maghiară;indoneziană;italiană;japoneză;kannada;coreeană;lituaniană;letonă;malayalam;marathi;malaeză;norvegiană bokmål;neerlandeză;punjabi;poloneză;portugheză;;portugheză (Europa);română;rusă;slovacă;slovenă;sârbă;suedeză;swahili;tamilă;telugu;thailandeză;turcă;ucraineană;urdu;vietnameză;chineză;chineză simplificată;chineză tradițională
+1dolar australian|3dolari australieni|5de dolari australieni;1real|3reali|5de reali;1dolar canadian|3dolari canadieni|5de dolari canadieni;1franc elvețian|3franci elvețieni|5de franci elvețieni;1yuan chinezesc|3yuani chinezești|5de yuani chinezești;1euro|3euro|5de euro;1liră sterlină|3lire sterline|5de lire sterline;1rupie indiană|3rupii indiene|5de rupii indiene;1yen japonez|3yeni japonezi|5de yeni japonezi;1won sud-coreean|3woni sud-coreeni|5de woni sud-coreeni;1rublă rusească|3ruble rusești|5de ruble rusești;1coroană suedeză|3coroane suedeze|5de coroane suedeze;1liră turcească|3lire turcești|5de lire turcești;1dolar american|3dolari americani|5de dolari americani

@@ -546,6 +546,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             t.replace("from-font", &number(share))
         }
         "letter-spacing" if t == "0px" => "normal".into(),
+        "position-area" => super::areas::computed(&t),
         "font-size-adjust" => match t.rsplit_once(' ') {
             Some((of, n)) if n.starts_with('-') => format!("{of} 0"),
             None if t.starts_with('-') => "0".into(),

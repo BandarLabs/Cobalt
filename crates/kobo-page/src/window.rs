@@ -272,7 +272,7 @@ pub fn is_secure(vm: &mut Vm) -> bool {
     }
     p.document.is_some()
 }
-fn comes_safely(url: &str) -> bool {
+pub fn comes_safely(url: &str) -> bool {
     // What a page has made itself is as safe as that page.
     let url = url.strip_prefix("blob:").unwrap_or(url);
     let Some(u) = Url::parse(url, None) else {
@@ -315,7 +315,8 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         ..Navigation::get(url)
     };
     crate::safe::lead(page(vm), from, None, &mut nav.url);
-    let alone = features.is_alone();
+    let own_window = matches!(goal, Goal::Other);
+    let alone = features.is_alone() || own_window && frame::contact::is_alone(page(vm), from);
     // A program that shows windows has nothing but the reader's own wish to go
     // by: a page that opens one by itself wants to show something nobody asked
     // for.
