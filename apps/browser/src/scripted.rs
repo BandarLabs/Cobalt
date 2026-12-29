@@ -1858,7 +1858,7 @@ fn task(request: &Request, max_bytes: u32) -> Option<Task> {
 /// The same task, which says that it is no use when it is cut short. `most` is
 /// the longest answer there can be: a runtime that sends no more than others
 /// does not know this field, and refuses what it does not know.
-fn wanted_whole(mut task: Task, most: u32) -> Task {
+pub(crate) fn wanted_whole(mut task: Task, most: u32) -> Task {
     let is_plain = |header: &Header| !header.name.eq_ignore_ascii_case("x-cobalt-exchange");
     match &mut task {
         Task::Post { headers, .. } if headers.iter().all(is_plain) => {}

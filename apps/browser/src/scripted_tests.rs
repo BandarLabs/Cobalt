@@ -367,6 +367,36 @@ fn a_page_asks_each_host_for_six_files_at_once_and_an_older_runtime_for_three_in
 }
 
 #[test]
+fn a_page_as_long_as_the_longest_articles_is_shown() {
+    let page = |bytes: usize| {
+        let line = format!("<p>{}</p>", "One more line of a long article. ".repeat(12));
+        format!(
+            "<title>P</title><p id=place>Not yet</p>{}<p>The end\
+             <script>document.getElementById('place').textContent = 'It ran'</script>",
+            line.repeat(bytes / line.len())
+        )
+    };
+    // An older runtime sends four megabytes at most, and a newer one more. The
+    // scripts of a page that fills all of what it may take end early, and what
+    // it says stays.
+    for (offers, cookies, megabytes, says) in [
+        (kobo_sdk::Offers::HERE, true, 3, "It ran"),
+        (kobo_sdk::Offers::default(), false, 3, "It ran"),
+        (kobo_sdk::Offers::HERE, true, 5, "One more line"),
+        (kobo_sdk::Offers::HERE, false, 5, "One more line"),
+    ] {
+        let page = page(megabytes << 20);
+        let mut reader = reader_offered(offers, &[(HOME, &page)]);
+        if !cookies {
+            reader.runner.app_mut().kept = scripted::Kept::of_an_older_cobalt();
+        }
+        reader.open(HOME);
+        let text = reader.text();
+        assert!(text.contains(says), "{megabytes} MB: {text:.200}");
+    }
+}
+
+#[test]
 fn a_script_past_the_ordinary_length_is_asked_for_again_where_more_can_be_sent() {
     let script = format!(
         "document.getElementById('place').textContent = 'It ran';/*{}*/",

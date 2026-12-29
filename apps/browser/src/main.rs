@@ -1024,8 +1024,8 @@ impl Browser {
             self.kept.files().ready(context, &errand.goes_to());
         }
         let sent = errand.and_then(|e| {
-            let task = e.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES)?;
-            Some(e.send(context, task))
+            let task = e.task(&mut self.kept.cookies(), page_length(context))?;
+            Some(e.send(context, scripted::wanted_whole(task, page_length(context))))
         });
         // One that this runtime does not take would wait for a place for ever.
         let Some(sent @ (jar::Sent::As(_) | jar::Sent::Crowded)) = sent else {
@@ -1060,8 +1060,9 @@ impl Browser {
         self.kept.sites().ready(context, &url.to_string());
         self.kept.files().ready(context, &url.to_string());
         if let Some(errand) = self.with_cookies(url, form) {
-            let task = errand.task(&mut self.kept.cookies(), fetch::MAX_PAGE_BYTES);
-            match task.map(|task| errand.send(context, task)) {
+            let most = page_length(context);
+            let task = errand.task(&mut self.kept.cookies(), most);
+            match task.map(|task| errand.send(context, scripted::wanted_whole(task, most))) {
                 Some(jar::Sent::As(task)) => return Ok((task, Some(errand))),
                 Some(jar::Sent::Crowded) => return Err(Held::ForNow),
                 Some(jar::Sent::Never) | None => {}
@@ -1084,8 +1085,9 @@ impl Browser {
                     content_type: FORM.into(),
                     credential: None,
                     headers: vec![Header::new("Accept", fetch::ACCEPT)],
-                    max_bytes: fetch::MAX_PAGE_BYTES,
+                    max_bytes: page_length(context),
                 };
+                let post = scripted::wanted_whole(post, page_length(context));
                 if !context.can_send(&post) {
                     return Err(Held::ForGood);
                 }
@@ -1140,16 +1142,17 @@ impl Browser {
         if report_address {
             headers.push(Header::new("X-Cobalt-Final-URL", "1"));
         }
-        context.spawn(Task::Fetch {
+        let task = Task::Fetch {
             url: archive::Page::for_url(url).map_or_else(
                 || url.without_fragment().to_string(),
                 |page| page.endpoint(),
             ),
             offset: 0,
-            max_bytes: fetch::MAX_PAGE_BYTES,
+            max_bytes: page_length(context),
             credential: None,
             headers,
-        })
+        };
+        context.spawn(scripted::wanted_whole(task, page_length(context)))
     }
 
     /// Runs the scripts of the page that has just arrived, if it has any.
@@ -6570,6 +6573,11 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests;
+
+/// How long a page may be, which is as long as this runtime can send one.
+fn page_length(context: &Context) -> u32 {
+    context.longest_answer().min(fetch::MAX_PAGE_BYTES)
+}
 
 /// What the reader is told for each way the runtime reports a failed fetch.
 fn failure(error: TaskError) -> Failure {
