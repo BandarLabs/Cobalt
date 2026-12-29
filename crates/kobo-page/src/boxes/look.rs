@@ -1016,9 +1016,10 @@ fn make(
                 let t = c.text(name);
                 s.cut_words = (matches!(&*t, "break-word" | "anywhere"), &*t == "anywhere");
             }
-            "vertical-align" | "alignment-baseline" | "baseline-shift" => {
+            "alignment-baseline" | "baseline-shift" => {
                 let t = c.text(name);
-                if name != "vertical-align" && matches!(&*t, "baseline" | "0px") {
+                // Only one of the two is mostly said, and it is the one that counts.
+                if matches!(&*t, "baseline" | "0px") {
                     continue;
                 }
                 s.vertical_align = match &*t {

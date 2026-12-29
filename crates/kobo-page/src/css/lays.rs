@@ -187,7 +187,6 @@ const MOVING: &[&str] = &[
     "transform-origin",
     "transform-style",
     "translate",
-    "vertical-align",
     "visibility",
     "widows",
     "white-space-collapse",

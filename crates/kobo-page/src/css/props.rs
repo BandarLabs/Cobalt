@@ -33,7 +33,7 @@ const LONG: &[Long] = longs! {
     "align-content" "" "normal" "normal | <baseline> | [ [ safe | unsafe ]? <content-position> ] | space-between | space-around | space-evenly | stretch";
     "align-items" "" "normal" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> ] ]";
     "align-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> ] ]";
-    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
+    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top | -webkit-baseline-middle";
     "anchor-name" "" "none" "none | <dashed>#";
     "anchor-scope" "" "none" "none | all | <dashed>#";
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
@@ -427,7 +427,6 @@ const LONG: &[Long] = longs! {
     "unicode-bidi" "" "normal" "normal | embed | isolate | bidi-override | isolate-override | plaintext";
     "user-select" "" "auto" "auto | text | none | contain | all";
     "vector-effect" "" "none" "none | non-scaling-stroke | non-scaling-size | non-rotation | fixed-position";
-    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | -webkit-baseline-middle | <lp>";
     "view-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "view-timeline-inset" "" "auto" "[ [ auto | <lp> ]{1,2} ]#";
     "view-timeline-name" "" "none" "[ none | <dashed> ]#";
@@ -672,6 +671,7 @@ const SHORT: &[Short] = shorts! {
     "text-wrap" By("<'text-wrap-mode'> || <'text-wrap-style'>"), "text-wrap-mode" "text-wrap-style";
     "transition" Layers("<'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'> || <'transition-layer-property'>"),
         "transition-property" "transition-duration" "transition-timing-function" "transition-delay" "transition-behavior";
+    "vertical-align" By("<'baseline-source'> || <'alignment-baseline'> || <'baseline-shift'>"), "baseline-source" "alignment-baseline" "baseline-shift";
     "view-timeline" Layers("<'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]?"), "view-timeline-name" "view-timeline-axis" "view-timeline-inset";
     "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode" "white-space-trim";
     "-webkit-text-stroke" By("<'-webkit-text-stroke-width'> || <'-webkit-text-stroke-color'>"), "-webkit-text-stroke-width" "-webkit-text-stroke-color";

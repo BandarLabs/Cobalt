@@ -1165,7 +1165,7 @@ fn moves(p: &Name) -> bool {
         "order",
         "perspective",
         "text-indent",
-        "vertical-align",
+        "baseline-shift",
         "grid-template-columns",
         "grid-template-rows",
         "object-position",

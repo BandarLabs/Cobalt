@@ -1000,7 +1000,6 @@ pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
                     | "text-underline-position"
                     | "text-underline-offset"
                     | "ruby-position"
-                    | "vertical-align"
                     | "baseline-shift"
                     | "baseline-source"
                     | "alignment-baseline"

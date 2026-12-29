@@ -508,13 +508,17 @@ fn auto_direction(p: &Page, n: NodeId) -> Option<bool> {
     }
     if dom.is_html(n, &local_name!("slot")) {
         if let Some(s) = dom.shadow(dom.root(n)) {
-            return dom
-                .children(s.host)
+            let shown = dom.children(s.host);
+            let mut shown = shown
                 .filter(|&c| dom.assigned_slot(c) == Some(n))
-                .find_map(|c| match &dom.node(c).data {
+                .peekable();
+            // One that nothing is put into shows what it has itself.
+            if shown.peek().is_some() {
+                return shown.find_map(|c| match &dom.node(c).data {
                     Data::Text(t) | Data::CData(t) => text_direction(t),
                     _ => contained_direction(p, c, true),
                 });
+            }
         }
     }
     contained_direction(p, n, false)

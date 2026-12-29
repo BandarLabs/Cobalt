@@ -388,7 +388,9 @@ impl Painter<'_, '_> {
                 ..Layer::default()
             }));
         }
-        let way = Some(self.d.look(id).mode.reversed);
+        let look = self.d.look(id);
+        // Each line may go its own way.
+        let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(look.mode.reversed);
         let runs = self.fonts.runs_along(font, text, [x, y], color, way);
         self.text_items(runs);
         if wide {
@@ -408,6 +410,7 @@ impl Painter<'_, '_> {
         let align = match self.d.look(id).align {
             kobo_flow::style::TextAlign::Center => 0.5,
             kobo_flow::style::TextAlign::Right => 1.0,
+            kobo_flow::style::TextAlign::Left => 0.0,
             kobo_flow::style::TextAlign::End if !self.d.look(id).mode.reversed => 1.0,
             _ if self.d.look(id).mode.reversed => 1.0,
             _ => 0.0,
