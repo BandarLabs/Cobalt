@@ -15,6 +15,7 @@ use crate::css::props;
 use crate::css::rules::What;
 use crate::css::sized::OPENS;
 use crate::css::value::{single, tokens, Env};
+use crate::css::will::Will;
 use crate::fonts::read::{mark_of, marked};
 use crate::page::{page, Page};
 use kobo_dom::select::States;
@@ -679,6 +680,7 @@ fn make(
     font.weight = base.weight as f32;
     let mut turns = false;
     let mut is_shaped = false;
+    let mut will = Will::default();
     let mut emphasized = false;
     let mut more = false;
     let mut display = false;
@@ -1104,19 +1106,7 @@ fn make(
                     (s.holds, s.holds_fixed) = (true, true);
                 }
             }
-            "will-change" => {
-                let t = c.text(name);
-                let one = |x: &str| {
-                    matches!(
-                        x.trim(),
-                        "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter"
-                    )
-                };
-                if t.split(',').any(one) {
-                    (s.holds, s.holds_fixed) = (true, true);
-                }
-                s.holds |= t.split(',').any(|x| x.trim() == "position");
-            }
+            "will-change" => will = Will::of(&c.text(name)),
             "transform" | "translate" | "rotate" | "scale" | "transform-origin" | "offset-path" => {
                 turns = true;
             }
@@ -1338,6 +1328,16 @@ fn make(
                 _ => VerticalAlign::Top,
             };
             tracks!().align_content = None;
+        }
+    }
+    if will != Will::default() {
+        // A piece of text in a line is never turned.
+        let turns = will.turns && (s.display != Display::Inline || trade.is_one_thing());
+        s.holds |= will.holds || turns;
+        s.holds_fixed |= will.holds_fixed || turns;
+        d.faint |= will.apart || turns;
+        if will.level {
+            d.level = d.level.or(Some(0));
         }
     }
     let contained = s.holds_fixed

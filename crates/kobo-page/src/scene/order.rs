@@ -112,6 +112,7 @@ impl Painter<'_, '_> {
         let z = skin.z.filter(|_| placed || is_item);
         let apart = skin.effects.is_some()
             || skin.isolated
+            || self.d.look(id).holds_fixed
             || !skin.mask.is_empty()
             || skin.stencil.is_some();
         let stays = matches!(position, Position::Fixed | Position::Sticky);

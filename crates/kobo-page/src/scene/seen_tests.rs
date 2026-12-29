@@ -1059,3 +1059,25 @@ fn split_table_backgrounds_skip_spacing_and_keep_the_gradient_origin() {
         assert_eq!(page.grey(20, 70), 255, "{part}");
     }
 }
+#[test]
+fn a_box_that_is_about_to_change_keeps_what_is_behind_it_in_front_of_its_ground() {
+    let page = |words: &str| {
+        let html = format!(
+            "<div style='width:40px;height:40px;background:#fff;will-change:{words}'>\
+             <div style='position:relative;z-index:-1;height:40px;background:#000'></div></div>"
+        );
+        Seen::of(&html).ink([0, 0, 40, 40])
+    };
+    for words in [
+        "opacity",
+        "transform",
+        "isolation",
+        "top, mask-image",
+        "position",
+    ] {
+        assert_eq!(page(words), 1600, "{words}");
+    }
+    assert_eq!(page("height"), 0);
+    // No level counts for a box that stands where it is.
+    assert_eq!(page("z-index"), 0);
+}

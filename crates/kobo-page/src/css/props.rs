@@ -437,7 +437,7 @@ const LONG: &[Long] = longs! {
     "white-space-trim" "" "none" "none | discard-before || discard-after || discard-inner";
     "widows" "i" "2" "<integer1>";
     "width" "" "auto" "<size>";
-    "will-change" "" "auto" "auto | [ scroll-position | contents | <ident> ]#";
+    "will-change" "" "auto" "auto | <will-change>#";
     "word-break" "i" "normal" "normal | break-all | keep-all | manual | auto-phrase | break-word";
     "word-spacing" "i" "0px" "normal | <lp>";
     "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl | tb-lr";

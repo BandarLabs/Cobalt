@@ -789,6 +789,11 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             _ => None,
         },
+        // Properties, of which a few words are none.
+        "will-change" => kind("name", cur).filter(|w| {
+            let is = |x: &&str| w.eq_ignore_ascii_case(x);
+            !["auto", "all", "will-change"].iter().any(is)
+        }),
         "dashed" => match cur.next()? {
             Token::Ident(s) if s.starts_with("--") => Some(escaped(s)),
             _ => None,
