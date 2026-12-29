@@ -12,7 +12,7 @@ use crate::wire::Msg;
 use kobo_flow::style::{Overflow, Position};
 use kobo_page::boxes::scroll;
 use kobo_page::page::page;
-use kobo_paint::raster::{parts_that_differ, Bands, Window};
+use kobo_paint::raster::{opaque_rgba, parts_that_differ, Bands, TilePlan, Window};
 use kobo_paint::scene::{Brush, Color, Item, Scene};
 use kobo_paint::{FontBook, Painter};
 use std::collections::{HashMap, VecDeque};
@@ -292,10 +292,8 @@ impl Tiles {
             _ => [more * 0.3, more * 0.7],
         }
     }
-    /// The next tile to be painted, the nearest first.
-    /// Those that are for later are left out if this one `waits`.
-    fn next(&self, top: f32, above: f32, below: f32, waits: bool) -> Option<Place> {
-        let mut best: Option<(f32, Place)> = None;
+    /// Visit in sheet and row order, which also breaks ties for distance.
+    fn pending(&self, top: f32, above: f32, below: f32, waits: bool, plan: &mut TilePlan<Place>) {
         for p in &self.plates {
             let (above, below) = match p.way {
                 Way::Page => (above, below),
@@ -312,17 +310,15 @@ impl Tiles {
                     continue;
                 }
                 let at = (row as f32 + 0.5) * HIGH as f32 / self.scale;
-                let mut far = (at - middle).abs();
-                // Whoever scrolls sees those on the way first.
-                if self.speed != 0.0 && (at > middle) != (self.speed > 0.0) {
-                    far *= 2.0;
-                }
-                if best.is_none_or(|b| far < b.0) {
-                    best = Some((far, place));
-                }
+                plan.offer(place, at, middle, self.speed);
             }
         }
-        best.map(|b| b.1)
+    }
+    fn next(&self, top: f32, above: f32, below: f32, waits: bool) -> Option<Place> {
+        TilePlan::nearest(|plan| self.pending(top, above, below, waits, plan))
+    }
+    fn visible(&self, top: f32, near: f32) -> impl Iterator<Item = Place> {
+        TilePlan::visible(&mut |plan| self.pending(top, near, near, false, plan))
     }
     /// Takes out what is too far away to be of use, and says what that was.
     fn far_away(&mut self, top: f32) -> Vec<Place> {
@@ -590,10 +586,7 @@ impl Holes {
         // different as they are hides nothing.
         let dark = painter.paint_part(black, &p.bands, fonts, window, part);
         let wide = (part[2] - part[0]).max(0) as usize;
-        let mut out = Vec::with_capacity(dark.len() / 3 * 4);
-        for d in dark.chunks_exact(3) {
-            out.extend_from_slice(&[d[0], d[1], d[2], 255]);
-        }
+        let mut out = opaque_rgba(&dark);
         for h in self.parts.iter().filter(|h| meets(h, &part)) {
             let h = [
                 h[0].max(part[0]),
@@ -820,8 +813,10 @@ impl View {
             true => 0.0,
             false => high * 0.5,
         };
-        while let Some(place) = self.tiles.next(self.top, near, near, false) {
-            self.paints(place, true);
+        for place in self.tiles.visible(self.top, near) {
+            if self.tiles.have.get(&place).is_none_or(|h| h.old) {
+                self.paints(place, true);
+            }
         }
         let mut gone = self.tiles.far_away(self.top);
         self.tiles.have.retain(|place, h| {
@@ -1227,6 +1222,38 @@ fn places(all: &[Place]) -> String {
 mod tests {
     use super::*;
     use kobo_paint::scene::{Rect, Shape};
+
+    #[test]
+    fn visible_plan_matches_repeated_nearest_tile() {
+        let scene = Rc::new(Scene {
+            size: [640.0, 9000.0],
+            ..Scene::default()
+        });
+        for speed in [0.0, -400.0, 400.0] {
+            let mut tiles = Tiles::default();
+            tiles.takes(&scene, [640, 1024], 2.0, false);
+            tiles.speed = speed;
+            let top = 2500.0;
+            let near = 512.0;
+            let plan: Vec<_> = tiles.visible(top, near).collect();
+            assert!(plan.len() >= 3);
+            for place in plan {
+                assert_eq!(tiles.next(top, near, near, false), Some(place));
+                tiles.have.insert(
+                    place,
+                    Have {
+                        at: [0; 4],
+                        mark: 0,
+                        lacks: Default::default(),
+                        old: false,
+                        news: None,
+                        is_whole: true,
+                    },
+                );
+            }
+            assert!(tiles.visible(top, near).next().is_none());
+        }
+    }
 
     fn fill(at: [f32; 2], size: [f32; 2], brush: Brush) -> Item {
         Item::Fill {
