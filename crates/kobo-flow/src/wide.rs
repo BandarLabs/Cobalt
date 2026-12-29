@@ -386,11 +386,19 @@ impl Flow {
                         last = [None; 2];
                     }
                     let look = self.node(k).look.clone();
+                    let mut near = 0.0;
                     if let (Some(b), true) = (beside.filter(|_| !starts), at == 0) {
                         let more = self.nearness(b, k);
-                        line += more;
-                        if space == 0.0 {
-                            word.wide += more;
+                        // A space at the end of a line goes, and with it goes
+                        // how near it was.
+                        match p.kind == Piece_::Space && look.space.collapse {
+                            true => near = more,
+                            false => {
+                                line += more;
+                                if space == 0.0 {
+                                    word.wide += more;
+                                }
+                            }
                         }
                     }
                     beside = Some((k, p.to));
@@ -409,11 +417,11 @@ impl Flow {
                                 if starts || space > 0.0 {
                                     continue;
                                 }
-                                space = p.width;
+                                space = p.width + near;
                                 // One that ends the text takes no room, so it
                                 // is up to what comes next.
                                 if !look.space.wrap {
-                                    held = p.width;
+                                    held = space;
                                     continue;
                                 }
                             } else {

@@ -318,6 +318,15 @@ fn a_block_that_shows_so_many_lines_ends_after_them_until_it_shows_more() {
     assert_eq!(on_lines(html, opened), "92 40");
 }
 #[test]
+fn a_last_word_that_is_drawn_near_stays_beside_the_one_before_it() {
+    // A space beside this letter is narrower, also where it ends the text.
+    let html = "<div style='display: flex'><p>\n <u>Serie A</u>\n </p></div>";
+    assert_eq!(
+        on_lines(html, "document.querySelector('u').getClientRects().length"),
+        "1"
+    );
+}
+#[test]
 fn lines_of_a_title_are_about_as_long_and_a_last_word_does_not_stand_alone() {
     let text = "The quick brown fox jumps over the lazy dog and runs <i>away</i>";
     let html = format!(
