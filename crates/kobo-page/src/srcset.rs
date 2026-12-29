@@ -99,7 +99,7 @@ fn described(url: &str, words: &[String]) -> Option<Candidate> {
 // ---- `sizes` and `media` ----
 
 /// Whether a list of media queries fits this screen. An empty one always does.
-fn media_fits(s: &str, room: &Screen) -> bool {
+pub fn media_fits(s: &str, room: &Screen) -> bool {
     media::matches(&media::parse(s), room, &|_| None)
 }
 /// Where the last thing of a list of tokens begins: a word, or a bracket with

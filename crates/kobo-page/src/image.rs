@@ -944,19 +944,29 @@ fn begin(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     load(vm, n, None)
 }
-fn is_lazy(dom: &Dom, n: NodeId) -> bool {
+/// Whether the `media` attribute of something in the document of `n` fits the
+/// window that is shown in.
+pub fn media_fits(vm: &mut Vm, n: NodeId, media: &str) -> bool {
+    let doc = page(vm).dom.node(n).doc;
+    let room = screen_of(vm, doc);
+    crate::srcset::media_fits(media, &room)
+}
+pub fn is_lazy(dom: &Dom, n: NodeId) -> bool {
     let t = dom.attr(n, &local_name!("loading"));
     t.is_some_and(|t| t.eq_ignore_case("lazy"))
 }
-/// Whether there are images that wait until they are near what is in sight.
+/// Whether there are images or players that wait until they are near what is in
+/// sight.
 pub fn is_waiting(p: &Page) -> bool {
     p.part_ref::<Images>()
         .is_some_and(|i| !i.waiting.is_empty() || !i.by_width.is_empty())
+        || crate::media::is_waiting(p)
 }
 /// Fetches those that have come near, in a frame that has the boxes up to
 /// date. How wide one is drawn is known by now, which says which of its files
 /// will do.
 pub fn look_near(vm: &mut Vm) -> Res<()> {
+    crate::media::look_near(vm)?;
     let all = std::mem::take(&mut images(vm).waiting);
     let mut left = Vec::new();
     for n in all {
