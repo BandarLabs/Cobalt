@@ -50,7 +50,7 @@ pub fn position(p: &Page, pane: Pane) -> (f64, f64) {
         Pane::Element(n) => b.scrolls.get(&n).copied().unwrap_or_default(),
     }
 }
-/// Going far it can go: the least and the most to the right, and down. `None`
+/// How far it can go: the least and the most to the right, and down. `None`
 /// for what does not scroll.
 pub(super) fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
     if !super::is_on(p) {
