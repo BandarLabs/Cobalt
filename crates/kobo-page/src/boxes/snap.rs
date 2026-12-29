@@ -6,7 +6,7 @@
 //! none of this.
 
 use super::scroll::{self, length, Pane, SIDES};
-use super::Boxes;
+use super::{flat_kids, Boxes};
 use crate::layout;
 use crate::page::{page, Page};
 use kobo_dom::NodeId;
@@ -125,12 +125,13 @@ fn look(vm: &mut Vm, pane: Pane) -> Option<Sight> {
     let must = words.next() == Some("mandatory");
     let room = scroll::room(p, pane)?;
     let size = scroll::room_of(p, pane);
-    // From first to last in the order of the tree.
+    // From first to last in the order in which they are laid out.
     let mut found = Vec::new();
-    let mut at = p.dom.following_composed(h, h);
+    let mut open = flat_kids(&p.dom, h);
+    open.reverse();
     let b = p.part_ref::<Boxes>()?;
-    while let Some(n) = at.filter(|_| found.len() < MOST) {
-        at = p.dom.following_composed(n, h);
+    while let Some(n) = open.pop().filter(|_| found.len() < MOST) {
+        open.extend(flat_kids(&p.dom, n).into_iter().rev());
         // A text has the styles of what it is in.
         if p.dom.is_element(n)
             && b.snap(n).is_some_and(|s| !s.align.is_empty())
