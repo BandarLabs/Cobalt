@@ -254,6 +254,8 @@ pub struct Dress {
     pub overflow: [Overflow; 2],
     pub list: ListStyle,
     pub case: Case,
+    /// Small kana are shown as large as the others.
+    pub kana: bool,
     /// Styles in it may ask how large it is.
     pub container: Option<Rc<Kind>>,
     /// What a pseudo-element says.
@@ -299,39 +301,16 @@ pub enum Case {
     Hidden,
 }
 impl Case {
-    /// The text as it is shown. Places in it have to stay those of the text of
-    /// the page, so a letter that would become longer is left as it is.
-    pub fn of(self, t: &str) -> std::borrow::Cow<'_, str> {
-        if matches!(self, Case::AsIs | Case::Name) {
-            return t.into();
-        }
-        if self == Case::Hidden {
-            // The sign for each letter is as long as that is.
-            let sign = |c: char| match (c.is_whitespace(), c.len_utf8()) {
-                (true, _) => c.to_string(),
-                (_, 2) => "\u{b7}".into(),
-                (_, 3) => "\u{2022}".into(),
-                (_, n) => "*".repeat(n),
-            };
-            return t.chars().map(sign).collect::<String>().into();
-        }
-        let mut out = String::with_capacity(t.len());
-        let mut inside = false;
-        for c in t.chars() {
-            let from = out.len();
-            match self {
-                Case::Lower => out.extend(c.to_lowercase()),
-                Case::Upper => out.extend(c.to_uppercase()),
-                _ if inside => out.push(c),
-                _ => out.extend(c.to_uppercase()),
-            }
-            inside = c.is_alphanumeric() || (inside && matches!(c, '\'' | '\u{2019}'));
-            if out.len() - from != c.len_utf8() {
-                out.truncate(from);
-                out.push(c);
-            }
-        }
-        out.into()
+    pub fn read(t: &str) -> Case {
+        let mut words = t.split(' ');
+        let said = words.find_map(|w| match w {
+            "uppercase" => Some(Case::Upper),
+            "lowercase" => Some(Case::Lower),
+            "capitalize" => Some(Case::Words),
+            "math-auto" => Some(Case::Name),
+            _ => None,
+        });
+        said.unwrap_or_default()
     }
 }
 #[derive(Clone, PartialEq, Debug)]
@@ -341,6 +320,19 @@ pub struct ListStyle {
 }
 
 impl Dress {
+    /// A text in it as it is shown. Places in it stay those of the text of the
+    /// page. `inside` tells that it goes on within a word.
+    pub fn cased<'a>(&self, t: &'a str, inside: bool) -> std::borrow::Cow<'a, str> {
+        let tag = self.look.parting.as_ref().map_or("", |p| &*p.language);
+        let change = crate::cased::Change {
+            case: self.case,
+            kana: self.kana,
+            tongue: crate::cased::Tongue::of(tag),
+            inside,
+            keeps: true,
+        };
+        change.of(t)
+    }
     pub fn same_customs(&self, o: &Dress) -> bool {
         Rc::ptr_eq(&self.customs, &o.customs) || self.customs == o.customs
     }
@@ -629,6 +621,7 @@ fn make(
             |u| u.list.clone(),
         ),
         case: up.map_or(Case::AsIs, |u| u.case),
+        kana: up.is_some_and(|u| u.kana),
         container: None,
         content: "".into(),
         snap: None,
@@ -1089,13 +1082,9 @@ fn make(
                 }
             }
             "text-transform" if d.case != Case::Hidden => {
-                d.case = match &*c.text(name) {
-                    "uppercase" => Case::Upper,
-                    "lowercase" => Case::Lower,
-                    "capitalize" => Case::Words,
-                    "math-auto" => Case::Name,
-                    _ => Case::AsIs,
-                }
+                let t = c.text(name);
+                d.case = Case::read(&t);
+                d.kana = t.contains("full-size-kana");
             }
             "visibility" => {
                 let t = c.text(name);

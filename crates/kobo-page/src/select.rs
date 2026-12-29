@@ -136,23 +136,39 @@ impl States for Page {
         right_to_left(self, n)
     }
     fn language(&self, dom: &Dom, n: NodeId) -> Option<Text> {
-        // The last `<meta http-equiv=content-language>` that holds one.
-        let doc = dom.node(n).doc;
-        let head = dom.root_child(doc, &local_name!("head"))?;
-        let metas = dom.child_elements(head).filter(|&m| {
-            dom.is_html(m, &local_name!("meta"))
-                && dom
-                    .attr(m, &local_name!("http-equiv"))
-                    .is_some_and(|v| v.eq_ignore_case("content-language"))
-        });
-        let content = metas
-            .filter_map(|m| dom.attr(m, &local_name!("content")))
-            .last()?;
-        if content.units().any(|u| u == u16::from(b',')) {
+        said_in_page(dom, n).unwrap_or_else(|| self.said_by_server(dom, n))
+    }
+}
+impl Page {
+    /// The language the server has named for the page, which counts when the
+    /// page names none itself.
+    fn said_by_server(&self, dom: &Dom, n: NodeId) -> Option<Text> {
+        if dom.node(n).doc != self.doc() || crate::frame::frame_at(self, self.realm).is_some() {
             return None;
         }
-        content.words().into_iter().next()
+        let said = self.options.header("content-language")?.trim();
+        let is_one = !said.is_empty() && !said.contains([',', ' ']);
+        is_one.then(|| Text::from(said.to_string()))
     }
+}
+/// What the last `<meta http-equiv=content-language>` that holds something says.
+/// `Some(None)` where it names more than one, which is none.
+fn said_in_page(dom: &Dom, n: NodeId) -> Option<Option<Text>> {
+    let doc = dom.node(n).doc;
+    let head = dom.root_child(doc, &local_name!("head"))?;
+    let metas = dom.child_elements(head).filter(|&m| {
+        dom.is_html(m, &local_name!("meta"))
+            && dom
+                .attr(m, &local_name!("http-equiv"))
+                .is_some_and(|v| v.eq_ignore_case("content-language"))
+    });
+    let content = metas
+        .filter_map(|m| dom.attr(m, &local_name!("content")))
+        .last()?;
+    if content.units().any(|u| u == u16::from(b',')) {
+        return Some(None);
+    }
+    content.words().into_iter().next().map(Some)
 }
 
 /// The type of an `input`, in lower case; `text` for one nobody knows.

@@ -1185,7 +1185,7 @@ impl Work<'_> {
     /// Gives a box a text that is no part of the tree.
     fn own_text(&mut self, n: NodeId, id: Id, t: &str, dress: &Dress) {
         let Some(d) = self.doc_of(n) else { return };
-        let t = &*dress.case.of(t);
+        let t = &*dress.cased(t, false);
         // Its first letter may stand before it.
         let mut kids = d.flow.kids(id).iter().copied();
         let had = kids.find(|&k| d.of(k).is_some_and(|o| o.1 == 9));
@@ -1453,8 +1453,9 @@ impl Work<'_> {
     }
     fn text(&mut self, n: NodeId, t: &str, outer: &Rc<Dress>) {
         let had = self.b.rec(n).and_then(|r| r.id);
+        let inside = outer.case == look::Case::Words && crate::cased::goes_on(self.vm, n);
         let Some(d) = self.doc_of(n) else { return };
-        let t = &*outer.case.of(kobo_flow::held::at_most(t));
+        let t = &*outer.cased(kobo_flow::held::at_most(t), inside);
         let kind = match d.flow.root().is_some() || had.is_some() {
             _ if had.is_some_and(|id| d.flow.has_text(id, t)) => None,
             _ => Some(Kind::Text(t.into())),
