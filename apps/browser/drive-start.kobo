@@ -17,13 +17,13 @@ tap-id page-view
 expect samples.browse.invalid
 shot page-address-bar
 tap-id edit-address
-expect All selected
+expect Selected · samples
 shot page-address-selected
 tap-id kb.r0c0
 expect q|
-expect-missing All selected
+expect-missing Selected ·
 tap-id kb.select-all
-expect All selected
+expect Selected ·
 tap-id url-clear
 tap-id kb.r0c1
 expect w|

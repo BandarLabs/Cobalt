@@ -2167,7 +2167,7 @@ fn address_selects_the_whole_url_then_edits_at_the_caret_on_a_second_tap() {
         runner.action(action_id("edit-address"));
         assert_eq!(runner.app().address.selection(), Some(0..SAMPLES.len()));
         let preview = runner.app().displayed_address();
-        assert!(preview.starts_with("All selected · samples.browse"));
+        assert_eq!(preview, "Selected · samples.bro…");
         assert!(!preview.contains('|'));
         runner.action(action_id("edit-address"));
         assert_eq!(runner.app().address.selection(), None);

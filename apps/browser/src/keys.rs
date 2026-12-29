@@ -52,10 +52,7 @@ impl Browser {
 
         if !self.address.is_open()
             && !self.form_entry.is_open()
-            && !self
-                .filling
-                .as_ref()
-                .is_some_and(|f| f.keyboard().is_some())
+            && self.filling.as_ref().is_none_or(|f| f.keyboard().is_none())
         {
             return;
         }

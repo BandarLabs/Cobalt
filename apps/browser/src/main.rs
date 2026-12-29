@@ -5124,8 +5124,11 @@ impl Browser {
                     .filter(|_| !matches!(self.view, View::Start))
                     .map_or("Browse", |loaded| loaded.title.as_str()),
             );
-            browser_chrome::address_keys(browser_chrome::toolbar(builder, self.zoom, true))
-                .keyboard(self.address.keyboard(), "Go")
+            browser_chrome::address_keys(
+                browser_chrome::toolbar(builder, self.zoom, true),
+                self.address.selection().is_some(),
+            )
+            .keyboard(self.address.keyboard(), "Go")
         } else if matches!(
             self.view,
             View::Page | View::Loading(_) | View::Failed(..) | View::Unsupported(..)
@@ -5258,8 +5261,11 @@ impl Browser {
             )
             .top_bar("Browse");
             browser_chrome::fits(
-                browser_chrome::address_keys(browser_chrome::toolbar(builder, self.zoom, true))
-                    .keyboard(self.address.keyboard(), "Go"),
+                browser_chrome::address_keys(
+                    browser_chrome::toolbar(builder, self.zoom, true),
+                    self.address.selection().is_some(),
+                )
+                .keyboard(self.address.keyboard(), "Go"),
                 metrics,
                 true,
             )
@@ -6888,17 +6894,19 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
 /// exposes the original URL for editing, including its scheme.
 fn address_preview(entry: &InlineField) -> String {
     if entry.selection().is_some() {
-        if let Some(rest) = entry.text().strip_prefix("https://") {
-            return selected_preview(rest);
-        }
+        let text = entry.text();
+        let visible = text.strip_prefix("https://").unwrap_or(text);
+        // The narrow address slot wraps at spaces. If the following word
+        // cannot fit it disappears entirely, even with the ellipsis.
+        return selected_preview(visible, "Selected · ", 11);
     }
     address_with_caret(entry)
 }
 
-fn selected_preview(text: &str) -> String {
-    let mut shown = String::from("All selected · ");
+fn selected_preview(text: &str, label: &str, max: usize) -> String {
+    let mut shown = String::from(label);
     let mut characters = text.chars();
-    shown.extend(characters.by_ref().take(19));
+    shown.extend(characters.by_ref().take(max));
     if characters.next().is_some() {
         shown.push('…');
     }
@@ -6912,7 +6920,7 @@ fn address_with_caret(entry: &InlineField) -> String {
     const VISIBLE: usize = 19;
     let len = entry.text().chars().count();
     if entry.selection().is_some() {
-        return selected_preview(entry.text());
+        return selected_preview(entry.text(), "All selected · ", 19);
     }
     let cursor = entry.caret().min(len);
     let start = cursor
