@@ -327,6 +327,28 @@ fn a_last_word_that_is_drawn_near_stays_beside_the_one_before_it() {
     );
 }
 #[test]
+fn only_an_old_box_is_painted_without_the_lines_that_are_too_many() {
+    use kobo_paint::scene::Item;
+    let painted = |display: &str| {
+        let (mut p, _) = open(&format!(
+            "<p style='display: -webkit-box; display: {display}; overflow: hidden; width: 70px;
+            -webkit-box-orient: vertical; -webkit-line-clamp: 1; font: 16px Arial'>aa bb cc dd ee"
+        ));
+        let scene = p.scene().expect("a page");
+        let mut count = 0;
+        for i in &scene.items {
+            match i {
+                Item::Text(run) => count += run.glyphs.len(),
+                Item::Lines(all) => all.each(|_| true, |l| count += l.glyphs.len()),
+                _ => {}
+            }
+        }
+        count
+    };
+    let (all, few) = (painted("block"), painted("-webkit-box"));
+    assert!(all >= 10 && few < all, "{all} {few}");
+}
+#[test]
 fn lines_of_a_title_are_about_as_long_and_a_last_word_does_not_stand_alone() {
     let text = "The quick brown fox jumps over the lazy dog and runs <i>away</i>";
     let html = format!(

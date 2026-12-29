@@ -992,10 +992,8 @@ impl Painter<'_, '_> {
         let names = cascade::names(self.vm, k);
         let dots = names.has(skin::id(P::TextOverflow))
             && get(self.vm, k, P::TextOverflow).contains("ellipsis");
-        let most = match names.has(skin::id(P::LineClamp)) {
-            true => get(self.vm, k, P::LineClamp).parse::<usize>().ok(),
-            false => None,
-        };
+        // Not by the style itself, which means nothing in most kinds of boxes.
+        let most = look.clamp.map(usize::from);
         if !dots && most.is_none() {
             return None;
         }
