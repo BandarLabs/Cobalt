@@ -775,7 +775,9 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 /// What is not seen has no color of its own, or the way there from white
 /// would go through grey.
 fn without_dark_edges(all: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
-    if all.iter().all(|s| s.1 .0[3] != 0) {
+    // A single transparent stop has no neighbors to borrow a color from.
+    // It still paints the whole gradient.
+    if all.len() < 2 || all.iter().all(|s| s.1 .0[3] != 0) {
         return all;
     }
     let mut out = Vec::with_capacity(all.len() + 2);
@@ -830,6 +832,14 @@ mod tests {
             panic!("not linear")
         };
         assert_eq!(stops[1], (0.5, BLUE));
+    }
+    #[test]
+    fn a_gradient_with_only_a_transparent_stop_stays_clear() {
+        let Brush::Linear { stops, .. } = brush("linear-gradient(transparent)", 10.0, 50.0) else {
+            panic!("not linear")
+        };
+        assert!(stops.len() >= 2);
+        assert!(stops.iter().all(|stop| stop.1 == CLEAR));
     }
     #[test]
     fn white_fades_to_nothing_without_a_shade_of_grey() {
