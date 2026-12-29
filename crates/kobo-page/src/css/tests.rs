@@ -642,14 +642,20 @@ fn a_held_transition_of_a_variable_is_where_it_is_held() {
 #[test]
 fn a_sum_too_large_for_a_whole_number_is_the_largest_there_is() {
     let look = "t.style.zIndex = 'calc(999999999999)'; cs.zIndex";
-    all_say("<p id=t style='position: relative'></p>", &[(look, "2147483647")]);
+    all_say(
+        "<p id=t style='position: relative'></p>",
+        &[(look, "2147483647")],
+    );
 }
 #[test]
 fn how_far_a_box_is_from_its_sides_is_told_in_pixels() {
     let page = "<div style='position: relative; width: 200px; height: 100px'>
         <p id=t style='margin: 0; width: 50px; height: 20px'></p></div>";
     for (style, want) in [
-        ("position: absolute; left: 10%; top: 5px", "20px 130px 5px 75px"),
+        (
+            "position: absolute; left: 10%; top: 5px",
+            "20px 130px 5px 75px",
+        ),
         ("position: absolute; right: 25%", "100px 50px 0px 80px"),
         ("position: relative; left: 10%", "20px -20px 0px 0px"),
         ("position: static; left: 10%", "10% auto auto auto"),
@@ -665,10 +671,7 @@ fn a_style_of_counters_refuses_what_does_not_go_together() {
     let page = "<style>@counter-style a { system: cyclic; symbols: x y; range: 5 1, 2 3 }
         @counter-style b { system: fixed; symbols: x; range: 1 5, infinite 0 }</style>";
     let rule = |i: usize| format!("document.styleSheets[0].cssRules[{i}].range");
-    all_say(
-        page,
-        &[(&rule(0), ""), (&rule(1), "1 5, infinite 0")],
-    );
+    all_say(page, &[(&rule(0), ""), (&rule(1), "1 5, infinite 0")]);
 }
 #[test]
 fn a_question_for_elements_knows_where_it_was_asked() {
@@ -701,7 +704,10 @@ fn a_style_holds_only_rules_that_make_sense_in_it() {
     all_say(
         page,
         &[
-            (&format!("{rule}.cssRules.length + cs.color"), "0rgb(255, 0, 0)"),
+            (
+                &format!("{rule}.cssRules.length + cs.color"),
+                "0rgb(255, 0, 0)",
+            ),
             (&insert("@page { }"), "HierarchyRequestError"),
             (&insert("@keyframes a { }"), "HierarchyRequestError"),
             (&insert("@media all { }"), "none"),
@@ -739,7 +745,10 @@ fn colors_keep_what_is_missing_and_the_sums_they_are_told_in() {
     for (value, want) in [
         ("lab(calc(50 * 2) 0 0)", "lab(100 0 0)"),
         ("rgb(from red calc(r / 5) g b)", "color(srgb 0.2 0 0)"),
-        ("color-mix(in srgb, red 0%, red 0%)", "color(srgb 1 0 0 / 0)"),
+        (
+            "color-mix(in srgb, red 0%, red 0%)",
+            "color(srgb 1 0 0 / 0)",
+        ),
         (
             "rgb(calc(50% + sign(1em - 10px) * 10%), 0%, 0%)",
             "rgb(153, 0, 0)",
