@@ -1171,3 +1171,24 @@ fn features_of_a_font_are_told_in_the_shortest_way_in_a_rule_for_it() {
     let said = "[...document.fonts][0].featureSettings";
     all_say(page, &[(said, "\"smcp\" 0, \"liga\"")]);
 }
+#[test]
+fn a_rule_for_passing_into_another_page_takes_no_words_that_mean_something_else() {
+    let of = |types: &str| {
+        format!(
+            "(() => {{ const s = new CSSStyleSheet; s.replaceSync('@view-transition {{ types: {types} }}'); \
+             return s.cssRules[0].types.join('|') }})()"
+        )
+    };
+    all_say(
+        "<p id=t>x",
+        &[
+            (&of("abc xyz"), "abc|xyz"),
+            (&of("abc\\\\ xyz"), "abc xyz"),
+            (&of("nOnE"), ""),
+            (&of("abc none"), ""),
+            (&of("abc -ua-x"), ""),
+            (&of("abc -uA-x"), "abc|-uA-x"),
+            (&of("abc, def"), ""),
+        ],
+    );
+}

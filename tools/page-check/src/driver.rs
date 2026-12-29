@@ -123,6 +123,12 @@ pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
     set_shell(vm, Box::new(Around(jar, Memory::default(), leaves)));
 }
 
+/// Lets the scripts of the running window act as a person would. The driver takes
+/// it away again when it comes.
+pub fn join(vm: &mut Vm) {
+    let global = vm.global;
+    vm.def_fn(global, "__act", 1, act);
+}
 /// `__act(what, ...)`: does something once the script is done, as a person can
 /// only act between scripts. Gives a promise.
 pub fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -138,7 +144,9 @@ pub fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
             let Some(promise) = job[0].as_object() else {
                 return Ok(());
             };
-            match perform(vm, &job[1..]) {
+            // A person sees the whole window, whichever page in it is meant.
+            let done = vm.in_realm(kobo_page::windows::MAIN, |vm| perform(vm, &job[1..]));
+            match done {
                 Ok(v) => vm.resolve_promise(promise, v),
                 Err(t) if t.is_stopped() => return Err(t),
                 Err(t) => vm.reject_promise(promise, t.value()),

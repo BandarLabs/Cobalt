@@ -154,7 +154,9 @@ impl Nth {
     }
 }
 /// A pseudo-element, by its name in lower case and what is in its parentheses.
-/// `::highlight(*)`, which is for all names, has nothing there.
+/// `::highlight(*)`, which is for all names, has nothing there. A part of a
+/// passing between two views that has to be the only one of its kind has
+/// [`ALONE`] after that, which no name can hold.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PseudoElement {
     pub name: Rc<str>,
@@ -185,10 +187,34 @@ impl std::fmt::Display for PseudoElement {
             };
         }
         match &self.arg {
-            Some(a) => write!(f, "({a})"),
+            Some(a) => match a.strip_suffix(ALONE) {
+                Some(a) => write!(f, "({a}):only-child"),
+                None => write!(f, "({a})"),
+            },
             None if &*self.name == "highlight" => f.write_str("(*)"),
             None => Ok(()),
         }
+    }
+}
+/// Stands for the `:only-child` that follows a pseudo-element, which then
+/// matches only where nothing else is beside it.
+pub const ALONE: char = '\0';
+impl PseudoElement {
+    /// Whether it is made while one view of the page passes into another.
+    pub fn is_of_views(&self) -> bool {
+        self.name.starts_with("view-transition")
+    }
+    /// How much it counts in a selector: as much as the name of an element, but
+    /// nothing where it stands for all names.
+    fn specificity(&self) -> u32 {
+        let Some(arg) = self.arg.as_deref().filter(|_| self.is_of_views()) else {
+            return TYPE;
+        };
+        let (arg, alone) = match arg.strip_suffix(ALONE) {
+            Some(arg) => (arg, CLASS),
+            None => (arg, 0),
+        };
+        add(if arg == "*" { 0 } else { TYPE }, alone)
     }
 }
 
@@ -336,7 +362,8 @@ impl Selector {
         self.specificity = self.parts.iter().fold(0, |sum, p| {
             let more = match p {
                 Part::Id(_) => ID,
-                Part::Type { .. } | Part::Element(_) => TYPE,
+                Part::Type { .. } => TYPE,
+                Part::Element(e) => e.specificity(),
                 Part::PartNames(_) => TYPE,
                 Part::Slotted(l) => add(TYPE, l.specificity()),
                 Part::Is(l) | Part::Not(l) | Part::Has(l) => l.specificity(),
@@ -868,6 +895,27 @@ impl<'a, 'b> Parser<'a, 'b> {
                     if parts.last().is_some_and(is_highlight) {
                         return Err(Invalid);
                     }
+                    // Nor is what passes between two views, but it may be asked
+                    // whether it is alone.
+                    if let Some(Part::Element(e)) = parts.last_mut() {
+                        if e.is_of_views() {
+                            let is_alone = matches!(self.peek(), Some(Token::Ident(n))
+                                if n.eq_ignore_ascii_case("only-child"));
+                            match &e.arg {
+                                Some(arg) if is_alone && !arg.ends_with(ALONE) => {
+                                    let arg = format!("{arg}{ALONE}").into();
+                                    let name = e.name.clone();
+                                    *e = Rc::new(PseudoElement {
+                                        name,
+                                        arg: Some(arg),
+                                    });
+                                    self.at += 1;
+                                    continue;
+                                }
+                                _ => return Err(Invalid),
+                            }
+                        }
+                    }
                     parts.push(self.pseudo_class(rules)?);
                 }
                 _ if from == 0 => return Err(Invalid),
@@ -1114,8 +1162,22 @@ impl<'a, 'b> Parser<'a, 'b> {
                 let mut out = String::new();
                 match self.peek() {
                     Some(Token::Delim('*')) => out.push('*'),
-                    Some(Token::Ident(s)) => write_ident(&mut out, s),
-                    Some(Token::Delim('.')) => self.at -= 0,
+                    Some(Token::Ident(s)) => {
+                        // These words mean something else in every property.
+                        let kept = [
+                            "default",
+                            "inherit",
+                            "initial",
+                            "revert",
+                            "revert-layer",
+                            "unset",
+                        ];
+                        if kept.iter().any(|k| s.eq_ignore_ascii_case(k)) {
+                            return Err(Invalid);
+                        }
+                        write_ident(&mut out, s);
+                    }
+                    Some(Token::Delim('.')) => {}
                     _ => return Err(Invalid),
                 }
                 if !out.is_empty() {
@@ -2837,6 +2899,36 @@ mod tests {
     }
     use super::*;
     use crate::parse::HtmlParser;
+
+    #[test]
+    fn a_part_of_a_passing_view_may_be_asked_whether_it_is_alone_and_nothing_else() {
+        let read = |s: &str| parse(s, &Default::default());
+        for s in [
+            "::view-transition",
+            "::view-transition-group(*)",
+            r"::view-transition-group(\*.a.b):only-child",
+            ".a::view-transition-old(it):only-child",
+        ] {
+            assert_eq!(read(s).map(|l| l.to_string()).ok().as_deref(), Some(s));
+        }
+        for s in [
+            "::view-transition:only-child",
+            "::view-transition-group",
+            "::view-transition-group(unset)",
+            "::view-transition-group(a b)",
+            "::view-transition-new(a):hover",
+            "::view-transition-new(a):only-child:only-child",
+        ] {
+            assert!(read(s).is_err(), "{s}");
+        }
+        let weight = |s: &str| read(s).map(|l| l.all[0].specificity()).ok();
+        assert_eq!(weight("::view-transition-group(*)"), Some(0));
+        assert_eq!(weight("::view-transition-group(*.a)"), Some(TYPE));
+        assert_eq!(
+            weight("::view-transition-group(a):only-child"),
+            Some(TYPE + CLASS)
+        );
+    }
 
     fn page(html: &str) -> (Dom, NodeId) {
         let mut dom = Dom::new();

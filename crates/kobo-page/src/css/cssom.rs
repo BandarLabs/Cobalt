@@ -1211,12 +1211,7 @@ fn types(vm: &mut Vm, c: &Call) -> Res<Value> {
     let What::ViewTransition(b) = &r.what else {
         return illegal_this(vm);
     };
-    let text = b.get().value("types");
-    let list: Vec<String> = text
-        .split(' ')
-        .filter(|t| !t.is_empty() && *t != "none")
-        .map(str::to_string)
-        .collect();
+    let list = super::views::types_of(b);
     same_list(vm, c, &list)
 }
 fn conditions(vm: &mut Vm, c: &Call) -> Res<Value> {

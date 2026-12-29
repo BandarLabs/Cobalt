@@ -496,6 +496,23 @@ impl Boxes {
         m[5] += m[1] * x + m[3] * y;
         Some((m, [(w - l - r).max(0.0), (h - t - b).max(0.0)]))
     }
+    /// The same from the first corner of its border box.
+    pub fn border_seen(&self, p: &Page, n: NodeId) -> Option<([f64; 6], [f64; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let (from, within, all) = Boxes::parts(d, id);
+        let all: Vec<Rect> = all.into_iter().map(|r| Way::HERE.rect(r)).collect();
+        let r = joined(&all);
+        let way = self.way(p, d, p.dom.node(n).doc, from, within);
+        let mut m = way.0;
+        if way.1 != LEVEL {
+            // As it is at its middle.
+            let at = [r.x + r.width / 2.0, r.y + r.height / 2.0];
+            m = crate::scene::depth::flat(&way.in_space(), at).map(f64::from);
+        }
+        m[4] += m[0] * r.x + m[2] * r.y;
+        m[5] += m[1] * r.x + m[3] * r.y;
+        Some((m, [r.width, r.height]))
+    }
     /// Map a client position back into the target's padding box. Undo the
     /// ancestor transforms and scrolls before subtracting the border.
     pub fn event_offset(&self, p: &Page, n: NodeId, point: (f64, f64)) -> Option<(f64, f64)> {

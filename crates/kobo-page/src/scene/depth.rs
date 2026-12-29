@@ -226,7 +226,7 @@ pub(crate) fn keeps_space(vm: &mut kobo_js::Vm, k: crate::css::cascade::Key) -> 
     {
         return false;
     }
-    const FLAT: [(&str, &str); 9] = [
+    const FLAT: [(&str, &str); 10] = [
         ("opacity", "1"),
         ("filter", "none"),
         ("backdrop-filter", "none"),
@@ -235,6 +235,7 @@ pub(crate) fn keeps_space(vm: &mut kobo_js::Vm, k: crate::css::cascade::Key) -> 
         ("mask-image", "none"),
         ("mix-blend-mode", "normal"),
         ("isolation", "auto"),
+        ("view-transition-name", "none"),
         ("overflow-x", "visible"),
     ];
     let mut all = FLAT.iter();

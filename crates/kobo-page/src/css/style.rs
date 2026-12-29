@@ -642,6 +642,10 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
     if k.1 != 0 || !is_size || !v.contains('%') || !crate::layout::is_there(page(vm)) {
         return None;
     }
+    if is_inset(name) && &*cascade::named(vm, k, "position") == "static" {
+        // What stays in its place is not put anywhere by it.
+        return None;
+    }
     crate::layout::refresh_for_script(vm);
     let b = crate::layout::element(page(vm), k.0)?;
     let around = match b.container {
@@ -868,6 +872,17 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     css(vm).inline.insert(n, (text.clone(), block));
     page(vm).dom.set_attr(n, local_name!("style"), text);
     crate::changes::settle(vm)
+}
+/// Has the `style` attribute of an element say these values. It is written once
+/// for all of them, and not at all if it says so already.
+pub fn say(vm: &mut Vm, n: NodeId, all: &[(Name, Rc<str>)]) -> Res<()> {
+    change(vm, &Thing::Inline(n), |b| {
+        let mut is_new = false;
+        for (name, v) in all {
+            is_new |= b.set(&name.text(), v, false);
+        }
+        is_new
+    })
 }
 /// The names in a block, as its numbered properties give them.
 pub fn count_names(vm: &mut Vm, t: &Thing) -> usize {

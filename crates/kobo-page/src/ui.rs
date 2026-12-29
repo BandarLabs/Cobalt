@@ -215,13 +215,18 @@ pub fn is_hidden(p: &mut Page) -> bool {
     p.part::<Ui>().hidden
 }
 /// The same for one document: it may be on its way out, or be shown nowhere.
-fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
+pub(crate) fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
     doc != p.doc() || is_hidden(p) || p.part::<crate::reader::Readers>().unseen.contains(&doc)
 }
 /// Whether the person has touched the page of the running window at all, and
 /// whether just now.
 pub fn activation(p: &mut Page) -> (bool, bool) {
-    let (now, doc) = (p.tasks.now(), p.doc());
+    let doc = p.doc();
+    activation_of(p, doc)
+}
+/// The same for the page with this document.
+pub fn activation_of(p: &mut Page, doc: NodeId) -> (bool, bool) {
+    let now = p.tasks.now();
     let at = p.part::<Ui>().touched.get(&doc).copied();
     let is_new = |t: Instant| now.saturating_duration_since(t) < ACTIVE;
     (at.is_some(), at.flatten().is_some_and(is_new))
@@ -848,6 +853,9 @@ pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64))
         return Ok(());
     }
     let target = arrive_mouse(vm, id)?;
+    if let Some(n) = target {
+        crate::speculation::touched(vm, n, false)?;
+    }
     // Presses only count as one after the other while the mouse stays.
     let ui = ui(vm);
     ui.last = ui
@@ -1035,6 +1043,9 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
         ..Shot::of(p)
     };
     let Some(n) = target else { return Ok(()) };
+    if first {
+        crate::speculation::touched(vm, n, true)?;
+    }
     if first && kind == PointerKind::Touch {
         if let Some(p) = find(vm, id) {
             p.wants_capture = Some(n);
@@ -1589,8 +1600,13 @@ pub fn set_hidden(vm: &mut Vm, hidden: bool) -> Res<()> {
     }
     each_window(vm, |vm| {
         let doc = page(vm).doc();
-        fire(vm, Target::Node(doc), "visibilitychange", BUBBLES).map(|_| ())
-    })
+        fire(vm, Target::Node(doc), "visibilitychange", BUBBLES)?;
+        if !hidden {
+            crate::frame::reveal::is_read(vm);
+        }
+        Ok(())
+    })?;
+    crate::passing::covered(vm)
 }
 /// An element should be brought into view by the program that lays the page
 /// out. Where that is done here, the page has scrolled there already.
@@ -1776,6 +1792,10 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
         return Ok(());
     }
     let p = page(vm);
+    // An area is part of the map that it is in, and nothing by itself.
+    if p.dom.is_html(n, &AREA) && !p.dom.node(n).connected {
+        return Ok(());
+    }
     let Some(mut address) = link_address(p, n) else {
         return Ok(());
     };

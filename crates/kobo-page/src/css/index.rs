@@ -196,6 +196,8 @@ pub struct Index {
     pub faces: Ranked,
     /// What features of fonts are called, by `@font-feature-values`.
     pub features: Vec<Rc<Rule>>,
+    /// `@view-transition`
+    pub passing: Ranked,
     /// `@position-try` rules by their names.
     pub tries: HashMap<String, Ranked>,
     /// The `@counter-style` rules.
@@ -234,6 +236,7 @@ impl Default for Index {
             registered: Vec::new(),
             faces: Vec::new(),
             features: Vec::new(),
+            passing: Ranked::new(),
             tries: HashMap::new(),
             counts: HashMap::new(),
             frames: HashMap::new(),
@@ -477,6 +480,7 @@ impl Builder<'_> {
                     }
                     What::FontFace(_) => self.index.faces.push((layer as u32, r.clone())),
                     What::FontFeatures { .. } => self.index.features.push(r.clone()),
+                    What::ViewTransition(_) => self.index.passing.push((layer as u32, r.clone())),
                     What::PositionTry { name, .. } => {
                         add(&mut self.index.tries, name, layer, &r);
                     }

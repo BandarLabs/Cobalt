@@ -134,6 +134,9 @@ pub fn submit(vm: &mut Vm, form: NodeId, button: Option<NodeId>, asked: bool) ->
     if !is_live(p, form) || p.part::<Busy>().listing.contains(&form) {
         return Ok(());
     }
+    if !crate::frame::may_submit(p, form) {
+        return Ok(());
+    }
     if asked {
         if !p.part::<Busy>().submitting.insert(form) {
             return Ok(());
@@ -148,7 +151,8 @@ pub fn submit(vm: &mut Vm, form: NodeId, button: Option<NodeId>, asked: bool) ->
     let Some(list) = entries(vm, form, button, encoding)? else {
         return Ok(());
     };
-    if !is_live(page(vm), form) {
+    // Whoever hears of the entries may have put the form into another page.
+    if !is_live(page(vm), form) || !crate::frame::may_submit(page(vm), form) {
         return Ok(());
     }
     send(vm, form, button, encoding, list, asked)
