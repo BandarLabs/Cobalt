@@ -480,11 +480,9 @@ const IDLE: &[&str] = &[
     "font-variant-emoji",
     "hanging-punctuation",
     "image-orientation",
-    "mask-mode",
     "position-visibility",
     "ruby-align",
     "ruby-position",
-    "shape-image-threshold",
     "text-autospace",
     "text-spacing-trim",
     "white-space-trim",
@@ -492,8 +490,6 @@ const IDLE: &[&str] = &[
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
     ("background-image", "element("),
-    ("shape-outside", "url("),
-    ("shape-outside", "linear-gradient("),
     ("background-image", "paint("),
 ];
 /// Whether a property with this value makes no difference to a page.

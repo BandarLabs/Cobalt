@@ -156,6 +156,7 @@ const MOVING: &[&str] = &[
     "hyphens",
     "line-clamp",
     "orphans",
+    "shape-image-threshold",
     "shape-margin",
     "scroll-snap-align",
     "scroll-snap-stop",

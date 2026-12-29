@@ -549,7 +549,12 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => t,
     };
     let t = addresses(&t, from);
-    if matches!(name, "clip-path" | "offset-path" | "shape-outside") {
+    let is_shape = match name {
+        "clip-path" | "offset-path" => true,
+        "shape-outside" => !crate::boxes::beside::is_picture(&t),
+        _ => false,
+    };
+    if is_shape {
         return shape(&t, &b.env);
     }
     // What goes without saying is not said.

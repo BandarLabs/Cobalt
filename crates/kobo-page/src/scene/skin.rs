@@ -6,6 +6,7 @@ use crate::css::matrix::{self, M};
 use crate::css::value::{tokens, Cur};
 use crate::css::{compute, grammar, props};
 use kobo_dom::token::Token;
+use kobo_flow::style::Radius;
 use kobo_js::Vm;
 use kobo_paint::raster::Blend;
 use kobo_paint::scene::{Bend, Color, DropShadow, LineStyle, Tint};
@@ -205,13 +206,28 @@ pub struct Outline {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cut {
     Inset([Size; 4], [[Size; 2]; 4]),
-    /// Radii and the middle, or how far to the nearest side.
-    Ellipse([Option<Size>; 2], [Size; 2], bool),
+    /// The radii, the middle, and whether it is a circle.
+    Ellipse([Wide; 2], [Size; 2], bool),
     /// The corners, and whether what they go around twice is left out.
     Polygon(Vec<[Size; 2]>, bool),
     /// A `path()` or a `shape()` as it was written, and how much larger the
     /// numbers of a path are.
     Line(Box<str>, f32),
+}
+/// How far a circle or an ellipse goes, before the size of the box is known.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wide {
+    Of(Size),
+    /// To a side or a corner.
+    To(Radius),
+}
+impl Wide {
+    pub fn within(&self, whole: f32) -> Radius {
+        match self {
+            Wide::Of(s) => Radius::Is([s.of(whole), 0.0]),
+            Wide::To(r) => *r,
+        }
+    }
 }
 /// The part of a box that a shape is measured by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -910,9 +926,7 @@ pub(super) fn filter(t: &str) -> Filters {
 /// What a `clip-path` leaves: a shape, the name of a part of the box, or both.
 fn clipping(t: &str, zoom: f32) -> Option<Clipping> {
     let (from, to) = match (t.find('('), t.rfind(')')) {
-        (Some(i), Some(end)) if i < end => {
-            (t[..i].rfind(' ').map_or(0, |i| i + 1), end + 1)
-        }
+        (Some(i), Some(end)) if i < end => (t[..i].rfind(' ').map_or(0, |i| i + 1), end + 1),
         _ => (t.len(), t.len()),
     };
     let named = format!("{} {}", &t[..from], &t[to..]);
@@ -935,7 +949,7 @@ fn clipping(t: &str, zoom: f32) -> Option<Clipping> {
     })
 }
 /// `zoom` is for the numbers of a path that is written out.
-fn cut(t: &str, zoom: f32) -> Option<Cut> {
+pub(crate) fn cut(t: &str, zoom: f32) -> Option<Cut> {
     let toks = tokens(t);
     let mut c = Cur::new(&toks);
     let name = c.function()?;
@@ -999,21 +1013,32 @@ fn cut(t: &str, zoom: f32) -> Option<Cut> {
             Some(Cut::Inset(sides, radii))
         }
         "circle" | "ellipse" => {
-            let mut radii = [None, None];
+            let near = Wide::To(Radius::NEAR);
+            let mut radii = [near.clone(), near];
             let mut n = 0;
             let mut at = [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)];
             while !c.done() {
                 if c.take_word("at") {
                     at = read::read_place(&mut c)?;
-                } else if let Some(s) = read::read_size(&mut c) {
-                    if n < 2 {
-                        radii[n] = Some(s);
-                    }
-                    n += 1;
-                } else {
-                    c.next();
-                    n += 1;
+                    continue;
                 }
+                let r = match read::read_size(&mut c) {
+                    Some(s) => Wide::Of(s),
+                    None => {
+                        let word = c.word();
+                        c.next();
+                        Wide::To(match word.as_deref() {
+                            Some("farthest-side") => Radius::Side { far: true },
+                            Some("closest-corner") => Radius::Corner { far: false },
+                            Some("farthest-corner") => Radius::Corner { far: true },
+                            _ => Radius::NEAR,
+                        })
+                    }
+                };
+                if let Some(at) = radii.get_mut(n) {
+                    *at = r;
+                }
+                n += 1;
             }
             Some(Cut::Ellipse(radii, at, name == "circle"))
         }

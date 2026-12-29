@@ -260,6 +260,8 @@ pub struct Dress {
     pub content: Rc<str>,
     /// What it says about where scrolling comes to rest.
     pub snap: Option<Rc<Snap>>,
+    /// The picture that lines will go around once it has come.
+    awaits: Option<Rc<str>>,
     /// Its place hangs on that of another box.
     pub anchored: bool,
     /// The names it has for those that go by it.
@@ -406,6 +408,7 @@ pub fn dress(
         rules.key(
             around
                 ^ super::remembered::mark(page(vm), k.0)
+                ^ super::beside::mark(page(vm), k.0)
                 ^ (u64::from(super::unseen::is_asked(page(vm), k.0)) << 40)
                 ^ (trade as u64 * 1000 + u64::from(k.1))
                 ^ language.as_ref().map_or(0, |l| {
@@ -577,6 +580,9 @@ fn note(p: &mut Page, k: Key, d: &Dress) {
     if d.remembers != [false; 2] {
         super::remembered::watch(p, k.0);
     }
+    if let Some(address) = &d.awaits {
+        super::beside::wait(p, k.0, address);
+    }
     if k.1 == 0 {
         super::unseen::note(p, k.0, d.skips);
     }
@@ -632,6 +638,7 @@ fn make(
         container: None,
         content: "".into(),
         snap: None,
+        awaits: None,
         anchored: false,
         anchor_name: "".into(),
         anchor_scope: "".into(),
@@ -1026,20 +1033,24 @@ fn make(
                     s.column_height.map(|_| (Some(1), None))
                 };
             }
-            "shape-outside" | "shape-margin" => {
+            "shape-outside" | "shape-margin" | "shape-image-threshold" => {
                 let t = c.text("shape-outside");
-                let margin = c.px("shape-margin");
-                let mut corners = || {
-                    [
-                        "border-top-left-radius",
-                        "border-top-right-radius",
-                        "border-bottom-right-radius",
-                        "border-bottom-left-radius",
-                    ]
-                    .map(|name| c.text(name).to_string())
+                let corners = [
+                    "border-top-left-radius",
+                    "border-top-right-radius",
+                    "border-bottom-right-radius",
+                    "border-bottom-left-radius",
+                ];
+                let says = super::beside::Says {
+                    outside: &t,
+                    margin: c.px("shape-margin").max(0.0),
+                    least: c.number("shape-image-threshold"),
+                    zoom: base.zoom as f32,
+                    corners: corners.map(|name| c.text(name)),
                 };
-                let around = crate::scene::skin::around_of(&t, margin, &mut corners);
+                let (around, awaits) = super::beside::read(c.vm, k.0, &says);
                 s.around = around.map(Rc::new);
+                d.awaits = awaits;
             }
             "break-before" | "break-after" => {
                 let value = c.text(name);

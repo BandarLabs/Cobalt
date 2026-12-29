@@ -7,6 +7,7 @@
 
 pub mod along;
 pub mod anchors;
+pub mod beside;
 pub mod counters;
 pub mod emphasis;
 mod formulas;
@@ -605,11 +606,15 @@ pub fn restyled(p: &mut Page, all: &[NodeId]) {
 /// A picture has come that styles may have put before or after elements.
 pub fn picture_came(p: &mut Page) {
     if is_on(p) {
+        let shaped = beside::came(p);
         let b = p.part::<Boxes>();
         for n in b.pictured.clone() {
             b.mark(n, mark::OWN | mark::SIZE);
         }
-        if !b.pictured.is_empty() {
+        for n in &shaped {
+            b.mark(*n, mark::OWN);
+        }
+        if !b.pictured.is_empty() || !shaped.is_empty() {
             b.seen_none();
             crate::layout::changed(p);
         }

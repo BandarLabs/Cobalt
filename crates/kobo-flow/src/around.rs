@@ -59,12 +59,7 @@ impl Form {
         }
     }
 }
-fn of_round(
-    [l, t, r, b]: [f32; 4],
-    radii: &[[f32; 2]; 4],
-    from: f32,
-    to: f32,
-) -> Option<[f32; 2]> {
+fn of_round([l, t, r, b]: [f32; 4], radii: &[[f32; 2]; 4], from: f32, to: f32) -> Option<[f32; 2]> {
     if to <= t || from >= b || r <= l || b <= t {
         return None;
     }
@@ -128,13 +123,7 @@ fn of_corners(corners: &[[f32; 2]], by: f32, from: f32, to: f32) -> Option<[f32;
     }
     out
 }
-fn of_rows(
-    rows: &[Option<[f32; 2]>],
-    each: f32,
-    by: f32,
-    from: f32,
-    to: f32,
-) -> Option<[f32; 2]> {
+fn of_rows(rows: &[Option<[f32; 2]>], each: f32, by: f32, from: f32, to: f32) -> Option<[f32; 2]> {
     let first = ((from - by) / each).floor().max(0.0) as usize;
     let end = ((to + by) / each).ceil().max(0.0) as usize;
     let mut out: Option<[f32; 2]> = None;

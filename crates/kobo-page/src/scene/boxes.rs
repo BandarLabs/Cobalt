@@ -5,6 +5,7 @@ use super::read::{is_clear, Picture, Shadow, Size};
 use super::skin::{
     Area, BorderPicture, Clipping, Cut, Fit, Layer as Back, Reach, Repeat, Skin, Slice, Within,
 };
+use kobo_flow::style::Radius;
 use kobo_paint::raster::Blend;
 use kobo_paint::scene::{Brush, Image, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
@@ -718,16 +719,10 @@ pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
         }
         Cut::Ellipse(radii, at, circle) => {
             let c = [at[0].of(w), at[1].of(h)];
-            let near = |i: usize| c[i].abs().min((r.size[i] - c[i]).abs());
-            let whole = [w, h];
-            let both = w.hypot(h) / std::f32::consts::SQRT_2;
-            let r_of = |i: usize| match &radii[if *circle { 0 } else { i }] {
-                Some(s) if *circle => s.of(both),
-                Some(s) => s.of(whole[i]),
-                None if *circle => near(0).min(near(1)),
-                None => near(i),
-            };
-            let radii = [r_of(0).max(0.0), r_of(1).max(0.0)];
+            let across = w.hypot(h) / std::f32::consts::SQRT_2;
+            let whole = if *circle { [across; 2] } else { [w, h] };
+            let radii = [0, 1].map(|i| radii[i].within(whole[i]));
+            let radii = Radius::both(&radii, c, r.size, *circle);
             l.clip = Some(Shape {
                 rect: Rect {
                     at: [r.at[0] + c[0] - radii[0], r.at[1] + c[1] - radii[1]],
@@ -877,7 +872,8 @@ mod tests {
     fn a_circle_cut_out_of_a_box_reaches_the_nearest_side() {
         let mut l = Layer::default();
         let half = || [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)];
-        let c = Cut::Ellipse([None, None], half(), true);
+        let near = || crate::scene::skin::Wide::To(Radius::NEAR);
+        let c = Cut::Ellipse([near(), near()], half(), true);
         cut(&mut l, &c, rect(0.0, 0.0, 40.0, 20.0));
         let clip = l.clip.expect("a shape");
         assert_eq!(clip.rect, rect(10.0, 0.0, 20.0, 20.0));
