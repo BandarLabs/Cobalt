@@ -294,7 +294,7 @@ fn colors_become_the_greys_of_the_panel_or_stay() {
     assert_eq!(raster(&s, &FontBook::new(), w).data, [255, 0, 0]);
 }
 #[test]
-fn an_identical_color_stays_invisible_on_a_colored_background() {
+fn a_fine_line_has_its_own_color_where_colors_are_shown() {
     let blue = Color([0, 0, 255, 255]);
     let over_blue = |ink| {
         let items = vec![
@@ -308,9 +308,10 @@ fn an_identical_color_stays_invisible_on_a_colored_background() {
         raster(&scene(12, 6, items), &FontBook::new(), w).data
     };
     assert!(over_blue(blue).chunks_exact(3).all(|p| p == [0, 0, 255]));
-    // A different hue with the same brightness still gets contrast on paper.
-    let green = Color([0, 49, 0, 255]);
-    assert_ne!(&over_blue(green)[72..75], &[0, 49, 0]);
+    // Only a panel of greys makes more of what is hardly brighter or darker.
+    for ink in [Color([0, 49, 0, 255]), Color([0, 0, 0, 255])] {
+        assert_eq!(over_blue(ink)[72..75], ink.0[..3]);
+    }
 }
 #[test]
 fn round_corners_leave_out_what_is_beyond_their_bow() {
