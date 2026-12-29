@@ -26,6 +26,7 @@ pub mod registry;
 pub mod rules;
 pub mod scheme;
 pub mod sheets;
+mod shorter;
 pub mod speaks;
 pub mod style;
 #[cfg(test)]

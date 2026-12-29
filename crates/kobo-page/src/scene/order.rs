@@ -709,9 +709,23 @@ impl Painter<'_, '_> {
         };
         match &*tag {
             "svg" => {
-                let svg = super::drawing::write(self.vm, n, room.rect.size);
+                let mut room = room;
+                let size = room.rect.size;
+                let mut svg = super::drawing::write(self.vm, n, size);
                 if svg.is_empty() {
                     return;
+                }
+                let over = super::drawing::beyond(self.vm, n, size);
+                if over != [0.0; 4] {
+                    svg = super::drawing::widened(&svg, size, over);
+                    let [t, r, b, l] = over;
+                    room = Shape {
+                        rect: Rect {
+                            at: [room.rect.at[0] - l, room.rect.at[1] - t],
+                            size: [size[0] + l + r, size[1] + t + b],
+                        },
+                        ..Shape::default()
+                    };
                 }
                 let svg = self.keep_text(svg);
                 self.keep_whole(room.rect);

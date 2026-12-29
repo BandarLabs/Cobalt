@@ -51,7 +51,7 @@ pub fn position(p: &Page, pane: Pane) -> (f64, f64) {
         Pane::Element(n) => b.scrolls.get(&n).copied().unwrap_or_default(),
     }
 }
-/// Going far it can go: the least and the most to the right, and down. `None`
+/// How far it can go: the least and the most to the right, and down. `None`
 /// for what does not scroll.
 pub(super) fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
     if !super::is_on(p) {
@@ -149,7 +149,7 @@ pub fn go_as(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> bool {
     has_moved
 }
 /// The nearest place to one that a pane can be scrolled to.
-fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f64)> {
+pub(super) fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f64)> {
     let [x, y] = room(p, pane)?;
     let fit = |v: f64, (low, high): (f64, f64)| match v.is_finite() {
         true => v.max(low).min(high),
@@ -229,7 +229,7 @@ impl Boxes {
             false => Pane::Element(n),
         };
         let mut out = Scrolling {
-            stuck: self.stuck(p, n),
+            stuck: self.held_at(p, n),
             went: self.went.get(&n).copied().unwrap_or_default(),
             ..Scrolling::default()
         };
@@ -338,7 +338,7 @@ impl Rest {
             _ => return None,
         })
     }
-    /// Going far to go for what is from `a` to `b` in a view so long.
+    /// How far to go for what is from `a` to `b` in a view so long.
     fn by(self, a: f64, b: f64, view: f64) -> f64 {
         match self {
             Rest::Start => a,
@@ -401,7 +401,7 @@ pub(super) fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
         None => v.strip_suffix("px").and_then(number).unwrap_or(0.0),
     }
 }
-/// Going much of what is in a pane is seen at once.
+/// How much of what is in a pane is seen at once.
 pub fn room_of(p: &Page, pane: Pane) -> [f64; 2] {
     let b = p.part_ref::<Boxes>();
     let size = b.and_then(|b| match pane {
@@ -564,7 +564,7 @@ pub fn by_wheel(vm: &mut Vm, n: NodeId, mut by: (f64, f64)) {
             true => Pane::Window(doc),
             false => Pane::Element(e),
         };
-        if go_by(vm, pane, by) {
+        if snap::turned(vm, pane, by) {
             return;
         }
         let keeps = keeps_rest(vm, e, pane);
@@ -594,14 +594,14 @@ fn keeps_rest(vm: &mut Vm, e: NodeId, pane: Pane) -> [bool; 2] {
     let mut says = |i: usize| scrolls[i] && crate::css::value(vm, e, names[i]) != "auto";
     [says(0), says(1)]
 }
-/// Going large all of the page is, as far as anybody knows.
+/// How large all of the page is, as far as anybody knows.
 pub fn page_size(p: &mut Page) -> (f64, f64) {
     let told = p.part::<Ui>().page_size;
     let root = p.dom.document_element(p.main_doc());
     if !super::is_on(p) {
         return told;
     }
-    let mut b = std::mem::take(p.part::<Boxes>());
+    let b = std::mem::take(p.part::<Boxes>());
     let r = root.map_or([0.0; 4], |r| b.reach(p, r));
     *p.part::<Boxes>() = b;
     (told.0.max(r[2]), told.1.max(r[3]))

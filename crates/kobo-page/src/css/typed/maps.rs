@@ -189,7 +189,7 @@ fn worked_out(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
     let given = cascade::given(vm, k, i);
     let env = cascade::base(vm, k).env;
     match name {
-        _ if is_line => return Some(compute::line_width(&given, &env)),
+        _ if is_line => return Some(compute::line_width(&given, 1.0, &env)),
         "transform" => return Some(resolve_math(&given, &env)),
         "line-height" => {
             let given = resolve_math(&given, &env);

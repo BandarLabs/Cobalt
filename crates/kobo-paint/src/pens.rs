@@ -458,8 +458,8 @@ fn with_letters() -> Options<'static> {
 /// The pixels of `part` of a drawing that is `size` large.
 pub fn paint(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
     or_none(|| {
-        let more = with_room(tree, size, part);
-        let all = painted(tree, size, more)?;
+        let (more, scale) = with_room(tree, size, part);
+        let all = painted(tree, scale, more)?;
         if more == part {
             return Some(all);
         }
@@ -478,16 +478,22 @@ fn at_part(scale: Transform, part: Area) -> Transform {
 /// The part, or a larger one that begins there. The library cuts all layers to
 /// five times what it paints on, and the last few rows of a high drawing would
 /// have none with effects in them that do not stand such a cut.
-fn with_room(tree: &Tree, size: [u32; 2], part: Area) -> Area {
+///
+/// Where a region ends right between two pixels the library may count one more
+/// for its effects than for its layer. As large as a hair more or less of it
+/// ends elsewhere, which nobody sees, while one that is painted at half its size
+/// is soft, and a line of one pixel in it becomes a strip of three.
+fn with_room(tree: &Tree, size: [u32; 2], part: Area) -> (Area, Transform) {
+    const HAIRS: [f32; 7] = [1.0, 1.0001, 0.9999, 1.0003, 0.9997, 1.0006, 0.9994];
     let own = tree.size();
     let [w, h] = size.map(|x| x as f32);
     let scale = Transform::from_scale(w / own.width(), h / own.height());
-    let agrees = |a: Area| {
+    let agrees = |scale: Transform, a: Area| {
         let size = [a.width() as u32, a.height() as u32];
         regions_agree(tree, at_part(scale, a), size)
     };
-    if agrees(part) {
-        return part;
+    if agrees(scale, part) {
+        return (part, scale);
     }
     // Two parts before it and three from there on, and some more for what
     // reaches out of the drawing.
@@ -503,16 +509,15 @@ fn with_room(tree: &Tree, size: [u32; 2], part: Area) -> Area {
         enough(part.left, part.right, size[0]),
         enough(part.top, part.bottom, size[1]),
     );
-    if agrees(more) {
-        more
-    } else {
-        part
+    for by in HAIRS {
+        let scale = scale.post_scale(by, by);
+        if let Some(a) = [part, more].into_iter().find(|&a| agrees(scale, a)) {
+            return (a, scale);
+        }
     }
+    (part, scale)
 }
-fn painted(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
-    let own = tree.size();
-    let [w, h] = size.map(|x| x as f32);
-    let scale = Transform::from_scale(w / own.width(), h / own.height());
+fn painted(tree: &Tree, scale: Transform, part: Area) -> Option<Vec<u8>> {
     let (width, height) = (part.width() as u32, part.height() as u32);
     let to = at_part(scale, part);
     let canvas = bytes(width as f32, height as f32);
@@ -567,6 +572,45 @@ mod tests {
         paint(&tree, size, Area::new(0, 0, w, h))
     }
 
+    #[test]
+    fn a_part_of_a_drawing_with_effects_is_as_sharp_as_the_whole() {
+        let tiles = [(54, 174, 't'), (174, 294, 'u')].map(|(x, y, id)| {
+            format!(
+                "<filter id='{id}' x='{x}' y='{}' width='108' height='114' \
+                 filterUnits='userSpaceOnUse'><feOffset dy='-1'/>\
+                 <feComposite in2='SourceAlpha' operator='arithmetic' k2='-1' k3='1'/>\
+                 <feBlend in2='SourceGraphic'/></filter><g filter='url(#{id})'>\
+                 <rect x='{x}' y='{y}' width='108' height='108' rx='10'/></g>",
+                y - 4
+            )
+        });
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='576' height='576'>{}</svg>",
+            tiles.concat()
+        );
+        let tree = read(&svg).expect("a drawing");
+        for size in 1150..1190 {
+            for top in [0, size / 3, size / 2] {
+                let part = Area::new(0, top, size, size * 3 / 4);
+                let (a, scale) = with_room(&tree, [size as u32; 2], part);
+                let own = [a.width() as u32, a.height() as u32];
+                assert!(regions_agree(&tree, at_part(scale, a), own), "{size} {top}");
+            }
+        }
+    }
+    #[test]
+    fn a_drawing_in_another_may_reach_past_its_own_box() {
+        let at = |overflow: &str| {
+            let inner = format!(
+                "<svg x='4' y='4' width='2' height='2' overflow='{overflow}'>\
+                 <rect x='-3' width='8' height='2'/></svg>"
+            );
+            let all = drawn(&inner, [10, 10]).expect("it is painted");
+            [2, 5].map(|x| all[(5 * 10 + x) * 4 + 3])
+        };
+        assert_eq!(at("visible"), [255; 2]);
+        assert_eq!(at("hidden"), [0, 255]);
+    }
     #[test]
     fn words_in_a_drawing_are_painted() {
         let tree = read(

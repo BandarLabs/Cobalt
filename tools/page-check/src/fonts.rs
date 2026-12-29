@@ -10,9 +10,11 @@ use std::rc::Rc;
 pub struct Squares {
     /// Dots of the screen to a pixel, which letters are rounded to.
     pub scale: f32,
-    /// For a page that brings fonts of its own: what is written in one of those
-    /// measures what it does there.
+    /// Where text asks for the files of the fonts that a page brings along.
     pub book: Option<Rc<FontBook>>,
+    /// The page speaks of fonts of its own: what is written in one of those
+    /// measures what it does there.
+    pub is_own: bool,
 }
 impl std::fmt::Debug for Squares {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -22,7 +24,7 @@ impl std::fmt::Debug for Squares {
 impl Squares {
     /// The book, if a font of the page is asked for.
     fn own(&self, font: &Font, text: &str) -> Option<&FontBook> {
-        let book = self.book.as_deref()?;
+        let book = self.book.as_deref().filter(|_| self.is_own)?;
         (!book.rules_for(font, text).is_empty()).then_some(book)
     }
 }
@@ -37,7 +39,8 @@ pub fn of(page: &str) -> (Squares, Rc<FontBook>) {
     }
     let squares = Squares {
         scale: 1.0,
-        book: is_own.then(|| book.clone()),
+        book: Some(book.clone()),
+        is_own,
     };
     (squares, book)
 }
@@ -68,6 +71,9 @@ impl Fonts for Squares {
         }
     }
     fn width(&self, font: &Font, text: &str) -> f32 {
+        if let Some(book) = self.book.as_ref().filter(|b| b.has_rules()) {
+            book.width(font, text);
+        }
         if !is_squares(font) {
             return match self.own(font, text) {
                 Some(book) => book.width(font, text),

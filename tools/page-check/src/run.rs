@@ -577,6 +577,7 @@ pub fn page(s: &Settings) {
                 fonts: Some(std::rc::Rc::new(crate::fonts::Squares {
                     scale: 2.0,
                     book: None,
+                    is_own: false,
                 })),
                 ..Options::default()
             },

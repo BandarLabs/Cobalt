@@ -21,24 +21,44 @@ pub(crate) struct Form {
 impl Form {
     /// How far it reaches to the left and to the right between two heights.
     fn reach(&self, from: f32, to: f32) -> Option<[f32; 2]> {
-        let (from, to) = (from - self.margin, to + self.margin);
+        let by = self.margin;
         let mut out: Option<[f32; 2]> = None;
+        let mut add = |x: f32| {
+            let [l, r] = out.unwrap_or([x, x]);
+            out = Some([l.min(x), r.max(x)]);
+        };
         for (i, &a) in self.corners.iter().enumerate() {
             let b = self.corners[(i + 1) % self.corners.len()];
-            let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
-            if b[1] < from || a[1] > to {
-                continue;
+            // The room around a corner is round.
+            let off = (from - a[1]).max(a[1] - to).max(0.0);
+            if off <= by {
+                let x = (by * by - off * off).sqrt();
+                add(a[0] - x);
+                add(a[0] + x);
             }
-            let at = |y: f32| match b[1] > a[1] {
-                true => a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0),
-                false => a[0],
+            // And that around an edge is as wide everywhere.
+            let [x, y] = [b[0] - a[0], b[1] - a[1]];
+            let long = x.hypot(y);
+            let aside = match by > 0.0 && long > 0.0 {
+                true => [y * by / long, -x * by / long],
+                false => [0.0; 2],
             };
-            for x in [at(from), at(to), if b[1] > a[1] { at(to) } else { b[0] }] {
-                let [l, r] = out.unwrap_or([x, x]);
-                out = Some([l.min(x), r.max(x)]);
+            for s in [1.0, -1.0] {
+                let a = [a[0] + s * aside[0], a[1] + s * aside[1]];
+                let b = [a[0] + x, a[1] + y];
+                let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
+                if b[1] < from || a[1] > to {
+                    continue;
+                }
+                let at = |y: f32| match b[1] > a[1] {
+                    true => a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0),
+                    false => a[0],
+                };
+                add(at(from));
+                add(if b[1] > a[1] { at(to) } else { b[0] });
             }
         }
-        out.map(|[l, r]| [l - self.margin, r + self.margin])
+        out
     }
 }
 impl Shape {

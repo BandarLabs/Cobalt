@@ -27,7 +27,7 @@ use crate::global::Way;
 use crate::page::{page, Page, Part};
 use crate::ui::Touched;
 use kobo_dom::select::PseudoElement;
-use kobo_dom::{local_name, NodeId};
+use kobo_dom::{local_name, ns, Dom, NodeId};
 use kobo_flow::style::Font;
 use kobo_flow::Fonts;
 use kobo_js::shape::{QuickMap, QuickSet};
@@ -429,6 +429,8 @@ fn done(vm: &mut Vm, k: Key) -> Rc<Done> {
     let mut last = None;
     for k in line(vm, k, |s, k| s.done_of(*k).is_some()) {
         let group = group(vm, k);
+        // So that `was_named` knows of them, also where nothing is asked.
+        let _ = group.names();
         let up = above(vm, k);
         let outer = up.and_then(|u| styles(vm).done_of(u).cloned());
         let own = outer.filter(|_| may_share(vm, k, &group));
@@ -464,7 +466,16 @@ fn may_share(vm: &mut Vm, k: Key, group: &Group) -> bool {
     let p = page(vm);
     let up = p.dom.parent(k.0);
     let in_details = up.is_some_and(|u| p.dom.is_html(u, &local_name!("details")));
-    !in_details && !crate::popover::in_top_layer(p, k.0)
+    !in_details && !crate::popover::in_top_layer(p, k.0) && !is_form_in_table(&p.dom, k.0)
+}
+/// Whether this is a form that stands between the parts of a table, where the
+/// text of a page can put one. It takes no room there, whatever styles say.
+pub(super) fn is_form_in_table(dom: &Dom, n: NodeId) -> bool {
+    let is_part = |u: NodeId| {
+        let tag = dom.local(u);
+        tag.is_some_and(|t| matches!(&**t, "table" | "thead" | "tbody" | "tfoot" | "tr"))
+    };
+    dom.is_html(n, &local_name!("form")) && dom.is_html_doc(n) && dom.parent(n).is_some_and(is_part)
 }
 
 // ---- What hides an element ----
@@ -780,6 +791,19 @@ pub fn was_named(all: &[u16]) -> bool {
     let names = EVER.with(std::cell::Cell::get);
     all.iter().any(|p| names.has(*p))
 }
+/// How many times as large as usual an element is by `zoom`. Its base is only
+/// asked for that where any styles were ever about it, as nearly no page has it
+/// and the base costs more than most values. This is to be asked after a value,
+/// which is what looks at its rules and at those of all around it.
+pub fn zoom(vm: &mut Vm, k: Key) -> f64 {
+    thread_local! {
+        static ZOOM: u16 = props::id("zoom");
+    }
+    match was_named(&[ZOOM.with(|p| *p)]) {
+        true => base(vm, k).zoom,
+        false => 1.0,
+    }
+}
 /// Whether a sheet or the `style` attribute of the page says something about
 /// one of these, which attributes such as `width` do not count as.
 pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
@@ -815,9 +839,14 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
         return raw;
     }
     if !group.names().has(p) {
-        return match props::long(p).inherited() {
-            true => Raw::Inherit,
-            false => Raw::Initial,
+        let long = props::long(p);
+        if long.inherited() {
+            return Raw::Inherit;
+        }
+        let own = (k.1 == 0).then(|| super::hints::of_shape(page(vm), k.0, long.name));
+        return match own.flatten() {
+            Some(t) => Raw::Given(t, "".into()),
+            None => Raw::Initial,
         };
     }
     if k.1 != 0 && is_of_letters(props::long(p).name) && is_painted_over(vm, k.1) {
@@ -898,7 +927,10 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
 /// A longhand as the rules of an element have it, before anything is worked out
 /// from it.
 pub fn plain(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
-    match raw(vm, k, p) {
+    // Known for all with these rules, there is no need of a place for values.
+    let group = group(vm, k);
+    let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
+    match said.map_or_else(|| raw(vm, k, p), |s| s.1) {
         Raw::Given(t, _) => Some(t),
         _ => None,
     }
@@ -1330,7 +1362,7 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     fresh(vm);
     let root = page(vm).dom.root(n);
     rules_of(vm, root);
-    containers::matter(page(vm))
+    containers::matter(page(vm)) || super::value::has_shares_of_containers()
 }
 
 fn registered(vm: &mut Vm, k: Key) -> Rc<Known> {
@@ -2359,7 +2391,25 @@ pub fn says_of_highlight(vm: &mut Vm, k: Key, p: u16) -> Option<Key> {
     }
     None
 }
+/// What an attribute of a shape says of a property. Elements that match the
+/// same rules share what is kept of them, but each has its own attributes, so
+/// this is asked for first and never kept.
+fn shape_value(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
+    if k.1 != 0 || !super::hints::is_of_shape(p) {
+        return None;
+    }
+    let e = page(vm).dom.element(k.0)?;
+    if e.name.ns != ns!(svg) || group(vm, k).names().has(p) {
+        return None;
+    }
+    let t = super::hints::of_shape(page(vm), k.0, props::long(p).name)?;
+    let b = base(vm, k);
+    Some(compute::value(vm, k, p, &t, "", &b).into())
+}
 fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+    if let Some(v) = shape_value(vm, k, p) {
+        return v;
+    }
     if let Some(v) = styles(vm).done_of(k).and_then(|d| d.value(p)) {
         return v;
     }
@@ -2374,6 +2424,9 @@ fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     let mut takers = Vec::new();
     let mut at = k;
     let v = loop {
+        if let Some(v) = shape_value(vm, at, p) {
+            break v;
+        }
         if let Some(v) = done(vm, at).value(p) {
             break v;
         }
@@ -2674,6 +2727,28 @@ mod tests {
             let n = by_id(&mut p, id);
             assert_eq!(is_shown(&mut p.vm, n), yes, "{id}");
         }
+    }
+    #[test]
+    fn a_thick_line_is_thicker_where_all_is_larger() {
+        let mut p = read("<b id=a style='zoom:2;border:solid'>x</b>");
+        let a = by_id(&mut p, "a");
+        assert_eq!(&*value(&mut p.vm, a, "border-top-width"), "6px");
+        let told = p.eval("getComputedStyle(document.querySelector('b')).borderTopWidth");
+        assert_eq!(told.expect("it is told"), "3px");
+    }
+    #[test]
+    fn a_length_from_further_out_grows_with_a_zoom_though_nothing_else_was_asked() {
+        // The styles of a page without any are asked first.
+        let mut p =
+            read("<div id=o style='letter-spacing:4px'><b id=a>x</b><i><u id=b>y</u></i></div>");
+        let [a, b] = ["a", "b"].map(|id| by_id(&mut p, id));
+        assert_eq!(&*value(&mut p.vm, a, "letter-spacing"), "4px");
+        p.eval("document.querySelector('i').style.zoom = 2")
+            .expect("it is set");
+        assert_eq!(&*value(&mut p.vm, a, "letter-spacing"), "4px");
+        assert_eq!(&*value(&mut p.vm, b, "letter-spacing"), "8px");
+        let told = p.eval("getComputedStyle(document.querySelector('u')).letterSpacing");
+        assert_eq!(told.expect("it is told"), "4px");
     }
     #[test]
     fn elements_that_say_the_same_of_themselves_share_what_was_read_until_one_changes() {

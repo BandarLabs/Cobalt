@@ -212,12 +212,7 @@ fn canvas(vm: &mut Vm, c: &Call) -> Res<NodeId> {
 static CANVAS_METHODS: &[Method] = &[
     op("getContext", 1, |vm, c| {
         canvas(vm, c)?;
-        need(vm, c, 1)?;
-        let v = c.arg(vm, 0);
-        match &*vm.to_text(v)? {
-            "2d" => crate::canvas::context(vm, c.this),
-            _ => Ok(Value::NULL),
-        }
+        crate::canvas::context(vm, c)
     }),
     op("toDataURL", 0, |vm, c| {
         let n = canvas(vm, c)?;

@@ -121,6 +121,10 @@ pub struct Page {
     pub settled: bool,
     /// `DOMContentLoaded` has been sent.
     pub content_told: bool,
+    /// A drawing has had something in it that moves by itself. Every event and
+    /// every question for a style asks this, and on most pages it is all that
+    /// they ask of [`crate::svg::moves`].
+    pub has_moves: bool,
     /// Lines written to the console, for whoever wants to look.
     pub console: Vec<String>,
     /// Nodes that native code still needs though no script holds them. Whoever
@@ -294,6 +298,7 @@ impl Page {
             ready_state: "loading",
             settled: false,
             content_told: false,
+            has_moves: false,
             console: Vec::new(),
             held: Vec::new(),
             holders: Vec::new(),

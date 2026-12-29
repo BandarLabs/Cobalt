@@ -37,6 +37,8 @@ pub enum As {
     /// The same from zero up; -1 when missing.
     Length,
     Unsigned(u32),
+    /// The same for a canvas, which throws once another one draws on it.
+    Side(u32),
     /// From one up, and setting zero throws.
     Positive(u32),
     /// From one up, and setting zero sets what it is when missing.
@@ -241,6 +243,15 @@ static MEMBERS: &[(&Interface, &[Member])] = &[
     (&SVG_ELEMENT, &[
         ("autofocus", "", F),
     ]),
+    (&crate::svg::ANCHOR.interface, &[
+        ("download", "", T), ("ping", "", As::Usv), ("rel", "", T),
+        ("relList", "rel", As::Tokens), ("hreflang", "", T), ("type", "", T),
+        ("referrerPolicy", "", As::OneOf(&REFERRER)),
+    ]),
+    (&crate::svg::SCRIPT.interface, &[
+        ("type", "", T), ("crossOrigin", "", As::OneOf(&CROSS_ORIGIN)),
+    ]),
+    (&crate::svg::STYLE.interface, &[("type", "", T), ("media", "", T), ("title", "", T)]),
     (&MATHML_ELEMENT, &[
         ("autofocus", "", F),
     ]),
@@ -273,7 +284,7 @@ static MEMBERS: &[(&Interface, &[Member])] = &[
         ("popoverTargetElement", "popovertarget", As::Element),
         ("popoverTargetAction", "", As::OneOf(&POPOVER_ACTION)),
     ]),
-    (&CANVAS, &[("width", "", As::Unsigned(300)), ("height", "", As::Unsigned(150))]),
+    (&CANVAS, &[("width", "", As::Side(300)), ("height", "", As::Side(150))]),
     (&CAPTION, &[("align", "", T)]),
     (&CELL, &[
         ("colSpan", "", As::Within(1, 1, 1000)), ("rowSpan", "", As::Within(1, 0, 65534)),
@@ -572,7 +583,7 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
             let x = t.and_then(whole).filter(|&x| (0.0..=TOP).contains(&x));
             Value::int(x.map_or(-1, |x| x as i32))
         }
-        As::Unsigned(missing) => Value::from_u32(unsigned(t, 0.0, missing)),
+        As::Unsigned(missing) | As::Side(missing) => Value::from_u32(unsigned(t, 0.0, missing)),
         As::Positive(missing) | As::PositiveOr(missing) => {
             Value::from_u32(unsigned(t, 1.0, missing))
         }
@@ -627,6 +638,11 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         As::Unsigned(missing) | As::Within(missing, ..) => {
             Some(int(up_to(conv::unsigned_long(vm, v)?, missing)))
+        }
+        As::Side(missing) => {
+            let x = conv::unsigned_long(vm, v)?;
+            crate::canvas::known_context(vm, c)?;
+            Some(int(up_to(x, missing)))
         }
         As::UnsignedBy(_) => Some(int(up_to(conv::unsigned_long(vm, v)?, 0))),
         As::Positive(missing) => {

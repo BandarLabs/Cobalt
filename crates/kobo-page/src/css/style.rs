@@ -210,9 +210,14 @@ fn accessor(vm: &mut Vm, proto: Obj, key: Atom) {
     if !page(vm).part::<super::objects::Made>().0.insert(key) {
         return;
     }
-    let data = match p {
-        Property::Long(i) => u32::from(i),
-        Property::Short(i) => SHORT | u32::from(i),
+    // Breaks have old names, with words of their own for the same thing.
+    let is_break = matches!(p, Property::Long(i) if props::long(i).name.starts_with("break-"));
+    let is_it = |old: &&str| name == *old || name.eq_ignore_ascii_case(&camel(old));
+    let old = props::OLD_BREAKS.iter().position(|o| is_break && is_it(o));
+    let data = match (old, p) {
+        (Some(i), _) => OLD | i as u32,
+        (_, Property::Long(i)) => u32::from(i),
+        (_, Property::Short(i)) => SHORT | u32::from(i),
     };
     pair(vm, proto, &name, data);
 }
@@ -228,6 +233,7 @@ fn pair(vm: &mut Vm, proto: Obj, name: &str, data: u32) {
     vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
 }
 const SHORT: u32 = 1 << 16;
+const OLD: u32 = 1 << 18;
 /// `background-color`, `backgroundColor`, `WebkitTransform`, and the rest.
 /// A property as style sheets name it, from the name scripts have for it.
 pub fn sheet_name(name: &str) -> Option<String> {
@@ -305,6 +311,9 @@ fn named(data: u32) -> &'static str {
         return list[data as usize & 0xFF];
     }
     let i = data as u16;
+    if data & OLD != 0 {
+        return props::OLD_BREAKS[usize::from(i)];
+    }
     props::name(if data & SHORT == 0 {
         Property::Long(i)
     } else {
@@ -413,6 +422,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     };
     wait_for(vm, What::Styles)?;
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
+    let is_placed = is_inset(name) && &*cascade::named(vm, (n, which), "position") != "static";
     let is_share = |vm: &mut Vm, name: &str| {
         let all = match props::find(name) {
             Some(Property::Long(i)) => vec![i],
@@ -425,8 +435,15 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         })
     };
     let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
-    match size || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
-        true => wait_for(vm, What::Boxes),
+    let size = size || matches!(name, "grid-template-columns" | "grid-template-rows");
+    match size || is_placed || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
+        true => {
+            wait_for(vm, What::Boxes)?;
+            match crate::boxes::unseen::ask(vm, n) {
+                true => wait_for(vm, What::Boxes),
+                false => Ok(()),
+            }
+        }
         false => Ok(()),
     }
 }
@@ -448,16 +465,9 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     };
     super::moving::asked(vm, (*n, which));
     // Styles that ask how large a box is are known once it is laid out.
-    let mut has_asked = false;
-    let mut ask = |vm: &mut Vm| {
-        let is_new = !has_asked && cascade::hangs_on_boxes(vm, *n);
-        has_asked |= is_new;
-        if is_new && crate::layout::is_there(page(vm)) {
-            crate::layout::refresh_for_script(vm);
-        }
-        is_new
-    };
-    ask(vm);
+    if cascade::hangs_on_boxes(vm, *n) && crate::layout::is_there(page(vm)) {
+        crate::layout::refresh_for_script(vm);
+    }
     let k = (*n, which);
     if name.starts_with("--") {
         let now = match super::moving::is_any(vm) {
@@ -469,19 +479,37 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             None => cascade::custom_shown(vm, k, name),
         };
     }
-    let mut v = computed(vm, k, name).unwrap_or_default();
-    // It may be the first value of the page that is a share of a container.
-    if ask(vm) {
-        v = computed(vm, k, name).unwrap_or_default();
+    let knew = super::value::has_shares_of_containers();
+    if let (0, Some(Property::Long(i))) = (which, props::find(name)) {
+        if let Some(v) = crate::svg::moves::style(vm, *n, props::long(i).name) {
+            return v;
+        }
     }
+    let v = computed(vm, k, name).unwrap_or_default();
+    if !knew && super::value::has_shares_of_containers() {
+        // The first share of a container there is, which nobody has measured
+        // yet.
+        return text_of(vm, t, name);
+    }
+    let by = cascade::zoom(vm, k);
+    let plain = |name: &str, v: String| match by == 1.0 {
+        true => v,
+        false => super::compute::unzoomed(name, &v, by),
+    };
     match props::find(name) {
         Some(Property::Long(i)) if !super::moving::is_any(vm) => {
-            used(vm, k, props::long(i).name, &v).unwrap_or(v)
+            if let Some(old) = props::to_old(name, &v) {
+                return old.into();
+            }
+            let name = props::long(i).name;
+            let v = used(vm, k, name, &v).unwrap_or(v);
+            plain(name, v)
         }
         Some(Property::Long(i)) => {
             let i = physical_of(vm, k, i);
+            let old = name;
             let name = props::long(i).name;
-            match super::moving::now(vm, k, &Name::Long(i)) {
+            let v = match super::moving::now(vm, k, &Name::Long(i)) {
                 // The layout has only seen where it ends, but knows best what
                 // a word comes to.
                 Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
@@ -491,6 +519,10 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
                     let v = now.map_or(v, |v| v.to_string());
                     used(vm, k, name, &v).unwrap_or(v)
                 }
+            };
+            match props::to_old(old, &v) {
+                Some(old) => old.into(),
+                None => plain(name, v),
             }
         }
         _ => v,
@@ -512,14 +544,22 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
         Property::Short(i) => {
             let longs = props::longs_of(i).iter();
             let moves = super::moving::is_any(vm);
+            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
+            let by = cascade::zoom(vm, k);
             let mut one = |l: u16| {
                 let l = if moves { physical_of(vm, k, l) } else { l };
-                let now = if moves {
-                    super::moving::now(vm, k, &Name::Long(l))
-                } else {
-                    None
+                let now = match moves {
+                    true => super::moving::now(vm, k, &Name::Long(l)),
+                    false => None,
                 };
-                now.unwrap_or_else(|| cascade::value(vm, k, l))
+                let v = now.unwrap_or_else(|| cascade::value(vm, k, l));
+                let name = props::long(l).name;
+                let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
+                let v = as_laid.map_or(v, |v| v.into());
+                match by == 1.0 {
+                    true => v,
+                    false => super::compute::unzoomed(name, &v, by).into(),
+                }
             };
             let vals: Vec<Val> = longs.map(|l| Val::Text(one(*l))).collect();
             let vals: Vec<&Val> = vals.iter().collect();
@@ -557,123 +597,67 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
     let env = cascade::base(vm, k).env;
     super::compute::share(v, &env, whole).map(|n| number(n) + "px")
 }
-/// How far a box that is put somewhere is from the sides of what it is put in.
-/// Scripts are told that in place of percentages and of `auto`.
-fn inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
-    let is_open = v == "auto" || v.contains('%');
-    if !is_open || k.1 != 0 || !crate::layout::is_there(page(vm)) {
-        return None;
-    }
-    let name = props::long(physical_of(vm, k, props::id(name))).name;
-    let is_down = matches!(name, "top" | "bottom");
-    let other = match name {
-        "top" => "bottom",
-        "bottom" => "top",
-        "left" => "right",
-        _ => "left",
-    };
-    let position = cascade::named(vm, k, "position");
-    let is_lifted = matches!(&*position, "absolute" | "fixed");
-    if &*position == "static" || (&*position == "sticky" && v == "auto") {
-        return None;
-    }
-    crate::layout::refresh_for_script(vm);
-    let b = crate::layout::element(page(vm), k.0)?;
-    let mut around = b.container;
-    if &*position == "sticky" {
-        while let Some(c) = around {
-            if &*cascade::named(vm, (c, 0), "overflow-x") != "visible" {
-                break;
-            }
-            around = crate::layout::element(page(vm), c)?.container;
-        }
-    }
-    let env = cascade::base(vm, k).env;
-    let pixels = |vm: &mut Vm, k, name: &str| -> f64 {
-        super::compute::share(&cascade::named(vm, k, name), &env, 0.0).unwrap_or(0.0)
-    };
-    // Where the box around it starts and ends: within its edge for one that is
-    // lifted out, and within its padding for the others.
-    let mut is_of_any_height = false;
-    let [start, end] = match around {
-        None => {
-            let all = crate::layout::viewport(page(vm));
-            [0.0, if is_down { all.height } else { all.width }]
-        }
-        Some(c) => {
-            let outer = crate::layout::element(page(vm), c)?;
-            let r = outer.border;
-            is_of_any_height =
-                !is_lifted && is_down && &*cascade::named(vm, (c, 0), "height") == "auto";
-            match is_down {
-                _ if !is_lifted => {
-                    let c = outer.content;
-                    [0.0, if is_down { c.height } else { c.width }]
-                }
-                true => [
-                    r.y + pixels(vm, (c, 0), "border-top-width"),
-                    r.y + r.height - pixels(vm, (c, 0), "border-bottom-width"),
-                ],
-                false => [
-                    r.x + pixels(vm, (c, 0), "border-left-width"),
-                    r.x + r.width - pixels(vm, (c, 0), "border-right-width"),
-                ],
-            }
-        }
-    };
-    if v != "auto" && !is_of_any_height {
-        let n = super::compute::share(v, &env, end - start)?;
-        return Some(number(n) + "px");
-    }
-    if !is_lifted {
-        // It is moved from where it would be, by the other side if by any.
-        let by = cascade::named(vm, k, other);
-        let by = match &*by {
-            "auto" => 0.0,
-            _ if is_of_any_height && by.contains('%') => 0.0,
-            by => super::compute::share(by, &env, end - start)?,
-        };
-        return Some(number(0.0 - by) + "px");
-    }
-    let edge = pixels(vm, k, &format!("margin-{name}"));
-    let n = match name {
-        "top" => b.border.y - start,
-        "left" => b.border.x - start,
-        "bottom" => end - b.border.y - b.border.height,
-        _ => end - b.border.x - b.border.width,
-    };
-    let scrolled = around.and_then(|c| Some(crate::layout::own(page(vm))?.scrolled_by(c)));
-    let [x, y] = scrolled.unwrap_or_default().map(f64::from);
-    let by = if is_down { y } else { x };
-    let by = if name == "top" || name == "left" {
-        by
-    } else {
-        -by
-    };
-    Some(number(n - edge + by) + "px")
-}
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
-    if matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset-") {
-        return inset(vm, k, name, v);
+    if is_inset(name) {
+        return used_inset(vm, k, name, v);
     }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
-    let open = edge && (v.contains('%') || v.contains("calc("));
-    // What a box is turned and seen around is told by how large it is.
-    let is_middle = matches!(name, "transform-origin" | "perspective-origin") && v.contains('%');
-    if k.1 != 0 || !(size || open || is_middle) || !crate::layout::is_there(page(vm)) {
+    let is_auto = v == "auto" && name.starts_with("margin-");
+    let open = edge && (is_auto || v.contains('%') || v.contains("calc("));
+    let tracks = matches!(name, "grid-template-columns" | "grid-template-rows");
+    let is_spot = matches!(name, "transform-origin" | "perspective-origin");
+    let is_shared = name == "transform" && v.contains('%');
+    let is_asked = size || open || tracks || is_spot || is_shared;
+    if k.1 != 0 || !is_asked || !crate::layout::is_there(page(vm)) {
         return None;
     }
     let display = cascade::named(vm, k, "display");
     if matches!(&*display, "none" | "contents") {
         return None;
     }
+    if tracks {
+        if !display.contains("grid") {
+            return None;
+        }
+        crate::layout::refresh_for_script(vm);
+        let i = usize::from(name.ends_with("rows"));
+        let p = page(vm);
+        return p.part_ref::<crate::boxes::Boxes>()?.tracks_of(p, k.0, i);
+    }
     crate::layout::refresh_for_script(vm);
+    if is_spot || is_shared {
+        let env = cascade::base(vm, k).env;
+        let room = room_of(vm, k.0)?;
+        if is_shared {
+            let whole = |t: &str, i: usize| super::compute::share(t, &env, room[i]);
+            return super::matrix::of(&crate::boxes::look::with_shares(v, &whole));
+        }
+        let mut all = super::decl::words(v);
+        for (w, whole) in all.iter_mut().zip(room) {
+            *w = number(super::compute::share(w, &env, whole)?) + "px";
+        }
+        if all.get(2).is_some_and(|w| w == "0px") {
+            all.pop();
+        }
+        return Some(all.join(" "));
+    }
     let b = crate::layout::element(page(vm), k.0)?;
     if open {
+        let m = cascade::base(vm, k).mode;
+        let far = m.right_to_left != m.upward;
+        let side = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+        let p = page(vm);
+        let boxes = p.part_ref::<crate::boxes::Boxes>();
+        if let Some(n) = boxes.and_then(|b| b.edge(p, k.0, props::long(side).name)) {
+            return Some(number(n) + "px");
+        }
+        if is_auto {
+            return None;
+        }
         // Shares of the width of what is around it.
         let whole = match b.container {
             Some(c) => crate::layout::element(page(vm), c)?.content.width,
@@ -685,26 +669,52 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     if &*display == "inline" && !is_replaced(vm, k.0) {
         return None;
     }
-    if is_middle {
-        let env = cascade::base(vm, k).env;
-        let one = |(i, w): (usize, String)| {
-            let whole = if i == 0 {
-                b.border.width
-            } else {
-                b.border.height
-            };
-            let n = super::compute::share(&w, &env, whole);
-            n.map_or(w, |n| number(n) + "px")
-        };
-        let all = super::decl::words(v).into_iter().enumerate().map(one);
-        return Some(all.collect::<Vec<_>>().join(" "));
-    }
     let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
     let r = if whole { b.border } else { b.content };
     // Logical names follow the lines.
     let across = across != (b.vertical && name.ends_with("-size"));
     let n = if across { r.width } else { r.height };
     Some(number(n) + "px")
+}
+fn is_inset(name: &str) -> bool {
+    matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset-")
+}
+/// How far something that is not where it would be by itself is from a side of
+/// what is around it, in pixels.
+fn used_inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let position = cascade::named(vm, k, "position");
+    if &*position == "static" || k.1 != 0 || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let m = cascade::base(vm, k).mode;
+    let far = m.right_to_left != m.upward;
+    let side = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+    let sides = ["top", "right", "bottom", "left"];
+    let i = sides.iter().position(|s| *s == props::long(side).name)?;
+    let p = page(vm);
+    let boxes = p.part_ref::<crate::boxes::Boxes>()?;
+    let (from, room) = boxes.insets(p, k.0)?;
+    let env = cascade::base(vm, k).env;
+    let px = |v: &str| super::compute::share(v, &env, room[1 - i % 2]);
+    let n = match (&*position, v) {
+        ("sticky", "auto") => return None,
+        ("relative", "auto") => {
+            let other = cascade::named(vm, k, sides[(i + 2) % 4]);
+            0.0 - px(&other).unwrap_or(0.0)
+        }
+        (_, "auto") => from[i],
+        _ => px(v)?,
+    };
+    Some(number(n) + "px")
+}
+/// The room that shares in a transform are of: that within the border of a
+/// box, and for a part of a drawing the box around it or the drawing.
+fn room_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    if let Some(size) = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n))) {
+        return size;
+    }
+    crate::svg::shape::moving_room(vm, n)
 }
 fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {
     let tag = page(vm).dom.local(n);

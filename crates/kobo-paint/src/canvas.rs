@@ -17,6 +17,7 @@ use tiny_skia::{
 
 #[cfg(feature = "aside")]
 mod aside;
+mod outline;
 #[cfg(feature = "aside")]
 use aside::Board;
 /// The pixels of a canvas.
@@ -75,6 +76,8 @@ pub struct Canvas {
     shown: Option<Image>,
     /// Bytes left for what shapes are cut to.
     cuts: Arc<AtomicUsize>,
+    /// Nothing shines through it: where nothing is, it is black.
+    opaque: bool,
 }
 
 /// What shapes are cut to.
@@ -108,6 +111,18 @@ impl Stamp {
     }
     pub fn bytes(&self) -> usize {
         self.map.data().len()
+    }
+    /// The same drawn as large as this.
+    pub fn resized(self, size: [f32; 2]) -> Stamp {
+        Stamp { size, ..self }
+    }
+    /// The same with other colors, which are numbers of another space then.
+    pub fn turned(&self, turn: impl FnOnce(&mut [u8])) -> Option<Stamp> {
+        let mut rgba = plain_all(&self.map);
+        turn(&mut rgba);
+        let size = [self.map.width(), self.map.height()];
+        let rgba = rgba.into();
+        Stamp::new(&Image { size, rgba }, self.size)
     }
 }
 fn put(map: &mut Pixmap, image: &Image) {
@@ -174,6 +189,8 @@ struct Shape {
     look: Look,
     /// Pixels of the canvas to one of the page's.
     shrink: f32,
+    /// Whether it is one that nothing shines through.
+    opaque: bool,
 }
 
 fn quality(smooth: bool) -> FilterQuality {
@@ -250,7 +267,14 @@ impl Canvas {
             map: Board::new(Pixmap::new(own[0], own[1])?),
             shown: None,
             cuts: Arc::new(AtomicUsize::new(CUTS)),
+            opaque: false,
         })
+    }
+    /// Nothing shines through it from now on, and it is black to begin with.
+    pub fn opaque(mut self) -> Canvas {
+        self.opaque = true;
+        self.clear();
+        self
     }
     /// The most pixels that are kept of a picture of this size.
     pub fn most(size: [u32; 2]) -> [u32; 2] {
@@ -277,6 +301,9 @@ impl Canvas {
     pub fn clear(&mut self) {
         self.shown = None;
         self.map.clear();
+        if self.opaque {
+            self.map.map().fill(tiny_skia::Color::BLACK);
+        }
     }
 
     /// What is in both a path and what things were cut to before.
@@ -314,8 +341,12 @@ impl Canvas {
             return;
         }
         self.shown = None;
-        let shrink = self.shrink;
-        self.map.draw(Shape { what, look, shrink });
+        self.map.draw(Shape {
+            what,
+            look,
+            shrink: self.shrink,
+            opaque: self.opaque,
+        });
     }
 
     /// Takes away what is in a rectangle.
@@ -325,12 +356,21 @@ impl Canvas {
             ink: Ink::Color(Color([0, 0, 0, 255])),
             alpha: 1.0,
             place: *place,
-            blend: BlendMode::Clear,
+            blend: match self.opaque {
+                true => BlendMode::SourceOver,
+                false => BlendMode::Clear,
+            },
             cut,
             shadow: None,
             smooth: true,
         };
         self.draw(What::Fill(path, FillRule::Winding), look);
+    }
+
+    /// Takes away all there is, but for what things are cut to.
+    pub fn wipe_all(&mut self, cut: Option<Arc<Cut>>) {
+        let all = [0.0, 0.0, self.size[0] as f32, self.size[1] as f32];
+        self.wipe(&self.base(), all, cut);
     }
 
     /// Its own pixel for one of the page's.
@@ -374,8 +414,11 @@ impl Canvas {
                     return;
                 };
                 if let Some(at) = self.own(x.saturating_add(i.into()), y.saturating_add(n.into())) {
-                    let c = tiny_skia::ColorU8::from_rgba(r, g, b, a);
-                    self.map.map().pixels_mut()[at] = c.premultiply();
+                    let mut c = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+                    if self.opaque {
+                        c = over_black(c);
+                    }
+                    self.map.map().pixels_mut()[at] = c;
                 }
             }
         }
@@ -406,6 +449,25 @@ impl Canvas {
                 }
             })
             .clone()
+    }
+    /// Puts a picture over all of it.
+    pub fn put(&mut self, stamp: &Stamp) {
+        self.shown = None;
+        let map = self.map.map();
+        let fits = [map.width(), map.height()] == [stamp.map.width(), stamp.map.height()];
+        if fits {
+            map.data_mut().copy_from_slice(stamp.map.data());
+            return;
+        }
+        let by = Transform::from_scale(
+            map.width() as f32 / stamp.map.width() as f32,
+            map.height() as f32 / stamp.map.height() as f32,
+        );
+        let how = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        map.draw_pixmap(0, 0, stamp.map.as_ref(), &how, by, None);
     }
     /// The picture as it is now, to draw with.
     pub fn into_stamp(self) -> Stamp {
@@ -528,8 +590,33 @@ fn tiny(c: Color) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba8(r, g, b, a)
 }
 
+/// A color as it is seen with black behind it.
+fn over_black(c: PremultipliedColorU8) -> PremultipliedColorU8 {
+    let all = PremultipliedColorU8::from_rgba(c.red(), c.green(), c.blue(), 255);
+    all.unwrap_or(c)
+}
+
 impl Shape {
     fn paint(&self, map: &mut Pixmap) {
+        self.lay(map);
+        // Only these take away from what is there.
+        let takes = matches!(
+            self.look.blend,
+            BlendMode::Source
+                | BlendMode::SourceIn
+                | BlendMode::SourceOut
+                | BlendMode::DestinationIn
+                | BlendMode::DestinationOut
+                | BlendMode::DestinationAtop
+                | BlendMode::Xor
+        );
+        if self.opaque && takes {
+            for p in map.pixels_mut() {
+                *p = over_black(*p);
+            }
+        }
+    }
+    fn lay(&self, map: &mut Pixmap) {
         let Shape { what, look, .. } = self;
         let cut = match look.cut.as_deref() {
             Some(Cut { mask: None, .. }) => return,
@@ -548,8 +635,11 @@ impl Shape {
                 | BlendMode::DestinationIn
                 | BlendMode::DestinationAtop
         );
-        let seen =
-            |s: &DropShadow| s.color.0[3] > 0 && (s.sigma > 0.0 || s.offset != [0.0; 2]) && !wide;
+        // The shape itself is put in the place of its shadow.
+        let replaces = look.blend == BlendMode::Source;
+        let seen = |s: &DropShadow| {
+            s.color.0[3] > 0 && (s.sigma > 0.0 || s.offset != [0.0; 2]) && !replaces
+        };
         let shadow = look.shadow.filter(seen);
         if !wide && shadow.is_none() {
             return paint(&mut map.as_mut(), [0; 2], what, look, look.blend, cut);
@@ -562,7 +652,10 @@ impl Shape {
         });
         if let Some((sigma, by, _)) = &shadow {
             let far = soft_reach(*sigma) + 1;
-            let bounds = bounds(what, look);
+            let bounds = match wide {
+                true => area,
+                false => bounds(what, look),
+            };
             for i in 0..2 {
                 let far = (far + by[i].abs()).min(REACH);
                 area[i] = (area[i] - far).max(bounds[i].saturating_sub(far));
@@ -594,7 +687,16 @@ impl Shape {
                 let [r, g, b] = [color.red(), color.green(), color.blue()].map(|c| part(c).min(a));
                 *p = PremultipliedColorU8::from_rgba(r, g, b, a).unwrap_or(*p);
             }
-            let at = [left + by[0], top + by[1]];
+            let mut at = [left + by[0], top + by[1]];
+            if wide {
+                // It counts for all of the canvas, wherever it lies.
+                let Some(mut all) = Pixmap::new(map.width(), map.height()) else {
+                    return;
+                };
+                let over = PixmapPaint::default();
+                all.draw_pixmap(at[0], at[1], under.as_ref(), &over, as_is, None);
+                (under, at) = (all, [0; 2]);
+            }
             map.draw_pixmap(at[0], at[1], under.as_ref(), &with, as_is, cut);
         }
         map.draw_pixmap(left, top, layer.as_ref(), &with, as_is, cut);
@@ -757,7 +859,8 @@ fn paint(
         What::Stroke(p, s) => {
             // The line is as wide as it is where it was drawn, and may be wider
             // one way than the other.
-            let (Some(p), Some(back)) = (moved(p), place.invert()) else {
+            let Some(p) = outline::pruned(p) else { return };
+            let (Some(p), Some(back)) = (moved(&p), place.invert()) else {
                 return;
             };
             if let (Ink::Color(c), BlendMode::SourceOver, Some(scale)) =
@@ -811,23 +914,25 @@ fn along(
         paint.shader.transform(back);
         return on.stroke_path(p, &paint, &s, *place, cut);
     }
-    // Made here and not by the painter, which would not look at what came of
-    // it: far out, some of its points may be no numbers any more.
-    let detail = PathStroker::compute_resolution_scale(place);
-    let parts = s.dash.as_ref().map(|d| p.dash(d, detail));
-    let parts = match &parts {
-        Some(Some(parts)) => parts,
-        Some(None) => return,
-        None => p,
-    };
-    let outline = parts.stroke(&s, detail);
-    let outline = outline.and_then(|o| o.transform(*place));
-    if let Some(o) = outline.filter(|o| is_near(o, FAR * 1e3)) {
+    if let Some(o) = edges(p, &s, place) {
         if flat.is_some_and(|c| crate::dabs::fill(on, &o, FillRule::Winding, c, cut)) {
             return;
         }
         on.fill_path(&o, &paint, FillRule::Winding, Transform::identity(), cut);
     }
+}
+/// The edges of a line, where they are on the canvas.
+fn edges(p: &Path, s: &Stroke, place: &Transform) -> Option<Path> {
+    // Made here and not by the painter, which would not look at what came of
+    // it: far out, some of its points may be no numbers any more.
+    let detail = PathStroker::compute_resolution_scale(place);
+    let dashed = match &s.dash {
+        Some(d) => Some(p.dash(d, detail)?),
+        None => None,
+    };
+    let outline = dashed.as_ref().unwrap_or(p).stroke(s, detail)?;
+    let outline = outline.transform(*place)?;
+    is_near(&outline, FAR * 1e3).then_some(outline)
 }
 /// A line with its dashes, unless there would be more than anyone can see.
 fn dashed(p: &Path, l: &Line) -> Stroke {
@@ -1035,37 +1140,20 @@ fn color_at(stops: &[(f32, Color)], t: f32) -> tiny_skia::ColorU8 {
 
 /// Whether a point is in a path, or on a line along it.
 pub fn holds(path: &Path, line: Option<(&Line, &Transform)>, rule: FillRule, p: [f32; 2]) -> bool {
-    let Some(mut one) = Pixmap::new(1, 1) else {
+    if !is_near(path, 1e12) {
         return false;
-    };
-    let there = Transform::from_translate(0.5 - near(p[0]), 0.5 - near(p[1]));
-    let paint = Paint {
-        anti_alias: false,
-        ..Paint::default()
-    };
-    match line {
-        None if !is_near(path, 1e12) => return false,
-        None => one.fill_path(path, &paint, rule, there, None),
-        Some((s, place)) => {
-            let own = place.invert().and_then(|b| path.clone().transform(b));
-            let Some(own) = own else { return false };
-            let place = place.post_concat(there);
-            let Some(back) = place.invert() else {
-                return false;
-            };
-            along(
-                &mut one.as_mut(),
-                &own,
-                &dashed(&own, s),
-                &place,
-                back,
-                paint,
-                None,
-                None,
-            );
-        }
     }
-    one.pixels()[0].alpha() > 0
+    let p = p.map(near);
+    let Some((line, place)) = line else {
+        return outline::holds(path, rule, p);
+    };
+    let edges = place.invert().and_then(|back| {
+        let own = outline::pruned(path)?.into_owned().transform(back)?;
+        let mut s = dashed(&own, line);
+        s.miter_limit = s.miter_limit.clamp(1.0, 1000.0);
+        is_near(&own, 1e12).then(|| edges(&own, &s, place))?
+    });
+    edges.is_some_and(|e| outline::holds(&e, FillRule::Winding, p))
 }
 
 /// The outlines of letters as one path, put through a transformation.
@@ -1162,6 +1250,49 @@ mod tests {
         c.draw(What::Fill(square(of), FillRule::Winding), l.clone());
     }
 
+    #[test]
+    fn nothing_shines_through_a_canvas_that_is_opaque() {
+        let mut c = Canvas::new([4, 4]).expect("it has a size").opaque();
+        assert_eq!(at(&mut c, 1, 1), [0, 0, 0, 255]);
+        let half = Look {
+            blend: BlendMode::Source,
+            ..look(Ink::Color(Color([255, 0, 0, 128])))
+        };
+        fill(&mut c, [0.0, 0.0, 2.0, 4.0], &half);
+        assert_eq!(at(&mut c, 1, 1), [128, 0, 0, 255]);
+        c.wipe(&Transform::identity(), [0.0, 0.0, 4.0, 4.0], None);
+        assert_eq!(at(&mut c, 1, 1), [0, 0, 0, 255]);
+        c.write([0, 0], 1, &[255, 255, 255, 0], [0, 0, 1, 1]);
+        assert_eq!(at(&mut c, 0, 0), [0, 0, 0, 255]);
+    }
+    #[test]
+    fn wiping_all_away_leaves_what_is_outside_of_the_cut() {
+        let mut c = Canvas::new([4, 4]).expect("it has a size");
+        fill(
+            &mut c,
+            [0.0, 0.0, 4.0, 4.0],
+            &look(Ink::Color(Color(RED.0))),
+        );
+        c.wipe_all(None);
+        assert_eq!(at(&mut c, 1, 1), [0; 4]);
+    }
+    #[test]
+    fn a_shadow_counts_like_its_shape_where_what_is_beside_them_goes() {
+        let mut c = Canvas::new([10, 10]).expect("it has a size");
+        let shadow = DropShadow {
+            offset: [0.1, 0.0],
+            sigma: 0.0,
+            color: Color([0, 255, 0, 255]),
+        };
+        let red = Look {
+            blend: BlendMode::DestinationAtop,
+            shadow: Some(shadow),
+            ..look(Ink::Color(RED))
+        };
+        fill(&mut c, [0.0, 0.0, 5.0, 10.0], &red);
+        assert_eq!(at(&mut c, 2, 5), [0, 255, 0, 255]);
+        assert_eq!(at(&mut c, 8, 5), [0; 4]);
+    }
     #[test]
     fn a_shape_is_drawn_cut_and_wiped_away() {
         let mut c = Canvas::new([40, 30]).expect("it has a size");

@@ -232,8 +232,7 @@ fn tidy(i: u16, text: String) -> String {
         "background-size" | "mask-size" => {
             let one = |l: &str| match l.trim() {
                 "auto auto" => "auto".to_string(),
-                l @ ("auto" | "cover" | "contain") => l.to_string(),
-                l if words(l).len() == 1 => format!("{l} auto"),
+                l if is_one_size(l) => format!("{l} auto"),
                 l => l.to_string(),
             };
             commas(&text)
@@ -316,12 +315,29 @@ fn tidy(i: u16, text: String) -> String {
             Some(s) => s.into(),
             None => text,
         },
+        // Whatever is not said comes after it in the usual order.
+        "paint-order" => {
+            let w = words(&text);
+            let usual = ["fill", "stroke", "markers"].into_iter();
+            let rest: Vec<&str> = usual
+                .filter(|u| w.first().is_some_and(|f| f != u))
+                .collect();
+            match w.get(1) {
+                Some(second) if rest.first().is_some_and(|r| r == second) => w[0].clone(),
+                Some(second) => format!("{} {second}", w[0]),
+                None => text,
+            }
+        }
         "text-emphasis-position" => text.trim_end_matches(" right").into(),
         "grid-auto-flow" => match &*text {
             "row dense" => "dense".into(),
             _ => text,
         },
-        "zoom" if text == "reset" => "normal".into(),
+        "rotate" if text != "none" => super::shorter::turn(&text),
+        "filter" | "backdrop-filter" => super::shorter::filters(&text, false),
+        _ if text.contains("-gradient(") || text.contains("image-set(") => {
+            super::shorter::pictures(&text, false)
+        }
         "position" if text == "-webkit-sticky" => "sticky".into(),
         // Written with commas, whichever way it was given.
         "clip" => match text.strip_prefix("rect(").and_then(|t| t.strip_suffix(')')) {
@@ -329,12 +345,73 @@ fn tidy(i: u16, text: String) -> String {
             None => text,
         },
         "contain-intrinsic-width" | "contain-intrinsic-height" => text,
+        "counter-increment" => counted(&text, "1"),
+        "counter-reset" | "counter-set" => counted(&text, "0"),
+        "list-style-type" => text.replacen("symbols(symbolic ", "symbols(", 1),
+        "text-justify" if text == "distribute" => "inter-character".into(),
+        "text-orientation" if text == "sideways-right" => "sideways".into(),
+        "writing-mode" => match &*text {
+            "lr" | "lr-tb" | "rl" | "rl-tb" => "horizontal-tb".into(),
+            "tb" | "tb-rl" => "vertical-rl".into(),
+            "tb-lr" => "vertical-lr".into(),
+            _ => text,
+        },
+        // The lower edge goes without saying where it is that of the text, and
+        // so does the upper one.
+        "text-box-edge" => match text.split_once(' ') {
+            Some((a @ ("text" | "cap" | "ex"), "text")) => a.into(),
+            Some(("text", "alphabetic")) => "alphabetic".into(),
+            Some((a, b)) if a == b => a.into(),
+            _ => text,
+        },
         "clip-path" | "offset-path" | "shape-outside" => shape(&text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            grid_line(text)
+        }
         "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }
+}
+/// The names of counters, each with a number.
+fn counted(text: &str, usual: &str) -> String {
+    let is_name = |w: &str| {
+        !w.starts_with(|c: char| {
+            c.is_ascii_digit()
+                || "+-".contains(c) && w.len() > 1 && w.as_bytes()[1].is_ascii_digit()
+        }) && !w.starts_with("calc(")
+    };
+    let all = words(text);
+    if text == "none" {
+        return text.into();
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(all.len() * 2);
+    for (i, w) in all.iter().enumerate() {
+        out.push(w);
+        let is_alone = all.get(i + 1).is_none_or(|n| is_name(n));
+        if is_name(w) && is_alone && !w.starts_with("reversed(") {
+            out.push(usual);
+        }
+    }
+    out.join(" ")
+}
+/// `span 1 a` without the number, and no span over less than one track, which
+/// only what is worked out can come to.
+pub(super) fn grid_line(text: String) -> String {
+    let Some(rest) = text.strip_prefix("span ") else {
+        return text;
+    };
+    let (number, name) = rest.split_once(' ').unwrap_or((rest, ""));
+    match number.parse::<f64>() {
+        Ok(n) if n <= 1.0 && name.is_empty() => "span 1".into(),
+        Ok(n) if n <= 1.0 => format!("span {name}"),
+        _ => text,
+    }
+}
+/// Whether a width is told and no height.
+fn is_one_size(t: &str) -> bool {
+    !matches!(t, "auto" | "cover" | "contain") && words(t).len() == 1
 }
 /// A step of a `shape()` without what goes without saying in it.
 fn step(text: &str) -> String {
@@ -346,6 +423,15 @@ fn step(text: &str) -> String {
             }
         }
         all.retain(|w| w != "ccw" && w != "small");
+    }
+    // A point that leads a curve is told from where the curve ends or, of one
+    // that is told from where it begins, from there.
+    let usual = match all.get(1).map(|w| &**w) {
+        Some("to") => "origin",
+        _ => "start",
+    };
+    while let Some(i) = all.windows(2).position(|w| w[0] == "from" && w[1] == usual) {
+        all.drain(i..=i + 1);
     }
     all.join(" ")
 }
@@ -564,6 +650,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             }
             Some(all)
         }
+        How::By(_) if props::short(s).name == "columns" => columns(longs, toks),
         How::By(g) => {
             let out = whole(g, toks)?;
             let mut all = given(&out);
@@ -781,7 +868,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
         How::GridLines => {
             let lines: Vec<String> = toks
                 .split(|t| t.t == Token::Delim('/'))
-                .map(|l| whole("<grid-line>", l).map(|o| o.text()))
+                .map(|l| whole("<grid-line>", l).map(|o| grid_line(o.text())))
                 .collect::<Option<_>>()?;
             if lines.len() > longs.len() {
                 return None;
@@ -880,12 +967,39 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             if let Some((_, c, w)) = whole_word {
                 return Some(vec![(longs[0], (*c).into()), (longs[1], (*w).into())]);
             }
-            let out = whole("<'white-space-collapse'> || <'text-wrap-mode'>", toks)?;
+            let g = "<'white-space-collapse'> || <'text-wrap-mode'> || <'white-space-trim'>";
+            let out = whole(g, toks)?;
             Some(given(&out))
         }
         // Only the words that every property takes.
         How::All => None,
     }
+}
+/// How wide columns are and how many there are, in any order: `auto` may be
+/// meant for either. How high they are comes after a slash.
+fn columns(longs: &[u16], toks: &[Tok]) -> Option<Vec<(u16, String)>> {
+    let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
+    let said = whole(
+        "[ auto | <length+> | <integer1> ]{1,2}",
+        &toks[..slash.unwrap_or(toks.len())],
+    )?;
+    let mut all = Vec::new();
+    for w in said.words.iter().filter(|w| *w != "auto") {
+        let is_count = whole("<integer1>", &value::tokens(w)).is_some();
+        let long = longs[usize::from(is_count)];
+        if all.iter().any(|(l, _)| *l == long) {
+            return None;
+        }
+        all.push((long, w.clone()));
+    }
+    if all.is_empty() {
+        all.push((longs[0], "auto".into()));
+    }
+    if let Some(i) = slash {
+        let high = whole("auto | <length+>", &toks[i + 1..])?;
+        all.push((longs[2], high.words.first()?.clone()));
+    }
+    Some(all)
 }
 const WHITE_SPACE: &[(&str, &str, &str)] = &[
     ("normal", "collapse", "wrap"),
@@ -1177,21 +1291,20 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     let size = grammar::grammar("<track-size>");
     while !cur.done() {
         let mut c = cur;
-        if let Some(o) = grammar::read(&names, &mut c) {
+        let before = grammar::read(&names, &mut c);
+        if before.is_some() {
             cur = c;
-            // Names at the end of one row and the start of the next are one.
-            match heights.last_mut() {
-                Some(h) if h.starts_with('[') => {
-                    let more = o.text();
-                    *h = format!("{} {}", h.trim_end_matches(']'), &more[1..]);
-                }
-                _ => heights.push(o.text()),
+        }
+        // Names at the end of one row and the start of the next are one.
+        let before = before.map(|o| o.text()).unwrap_or_default();
+        match heights.last_mut() {
+            _ if before.is_empty() => {}
+            Some(h) if h.starts_with('[') => {
+                *h = format!("{} {}", h.trim_end_matches(']'), &before[1..]);
             }
+            _ => heights.push(before),
         }
         let Some(Token::Str(_)) = cur.peek() else {
-            if cur.done() {
-                break;
-            }
             return None;
         };
         let one = &cur.toks[cur.at..=cur.at];
@@ -1208,7 +1321,7 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
         let mut c = cur;
         if let Some(o) = grammar::read(&names, &mut c) {
             cur = c;
-            heights.push(o.text());
+            heights.extend(Some(o.text()).filter(|t| !t.is_empty()));
         }
     }
     let areas = areas.join(" ");
@@ -1216,10 +1329,7 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     let columns = match slash {
         Some(i) => {
             let o = whole("<track-list>", &toks[i + 1..])?.text();
-            if o.contains("repeat(") {
-                return None;
-            }
-            o
+            (!o.contains("repeat(")).then_some(o)?
         }
         None => "none".into(),
     };
@@ -1304,8 +1414,23 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 }
             }
             "animation-range" if v[1] == "normal" => v[0].into(),
-            "text-box" if v == ["trim-both", "auto"] => "trim-both".into(),
-            "columns" if v == ["auto", "auto"] => "auto".into(),
+            "text-box" => match (v[0], v[1]) {
+                ("none", "auto") => "normal".into(),
+                (trim, "auto") => trim.into(),
+                ("trim-both", edge) => edge.into(),
+                (trim, edge) => format!("{trim} {edge}"),
+            },
+            "columns" => {
+                let said = v[..2].iter().filter(|x| **x != "auto");
+                let mut out = said.copied().collect::<Vec<_>>().join(" ");
+                if out.is_empty() {
+                    out.push_str("auto");
+                }
+                match v[2] {
+                    "auto" => out,
+                    high => format!("{out} / {high}"),
+                }
+            }
             _ => {
                 let said: Vec<&str> = (0..v.len())
                     .filter(|i| v[*i] != start(*i))
@@ -1422,10 +1547,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 on.join(" ")
             }
         }
-        How::Flex => match v[..] {
-            ["0", "0", "auto"] => "none".into(),
-            _ => v.join(" "),
-        },
+        How::Flex => v.join(" "),
         How::GridLines => {
             let named = |s: &str| {
                 s != "auto"
@@ -1500,10 +1622,12 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
         }
         How::WhiteSpace => {
             let word = WHITE_SPACE.iter().find(|w| w.1 == v[0] && w.2 == v[1]);
-            match word {
+            match word.filter(|_| v[2] == "none") {
                 Some(w) => w.0.into(),
-                None if v[1] == "wrap" => v[0].into(),
-                None => v.join(" "),
+                None => {
+                    let said = (0..3).filter(|i| v[*i] != start(*i)).map(|i| v[i]);
+                    said.collect::<Vec<_>>().join(" ")
+                }
             }
         }
         How::All => String::new(),
@@ -2117,6 +2241,16 @@ impl Block {
         let Some(p) = props::find(name).filter(|p| self.holds.takes(props::name(*p))) else {
             return false;
         };
+        let mut said = toks.iter().filter(|t| !matches!(t.t, Token::White));
+        let word = match (said.next().map(|t| &t.t), said.next()) {
+            (Some(Token::Ident(w)), None) => &**w,
+            _ => "",
+        };
+        let Some(now) = props::from_old(name, word) else {
+            return false;
+        };
+        let said = (now != word).then(|| kobo_dom::token::all(now));
+        let (src, toks) = said.as_ref().map_or((src, toks), |t| (now, &t[..]));
         let Some(set) = self.holds.value(p, src, toks) else {
             return false;
         };
@@ -2165,7 +2299,10 @@ impl Block {
             return d.map_or(String::new(), |d| d.val.shown().into());
         }
         match props::find(name) {
-            Some(Prop::Long(i)) => self.long(i).map_or(String::new(), |d| d.val.shown().into()),
+            Some(Prop::Long(i)) => self.long(i).map_or(String::new(), |d| {
+                let v = d.val.shown();
+                props::to_old(name, v).unwrap_or(v).into()
+            }),
             Some(Prop::Short(s)) => self.shorthand(s),
             None => String::new(),
         }
@@ -2198,7 +2335,10 @@ impl Block {
     }
     /// What `setProperty` does. `false` if nothing changed.
     pub fn set(&mut self, name: &str, value: &str, important: bool) -> bool {
-        let value = &*preprocess(value);
+        let value = preprocess(value);
+        let Some(value) = props::from_old(name, &value) else {
+            return false;
+        };
         let toks = kobo_dom::token::all(value);
         if important && self.holds == Holds::Function {
             return false;
@@ -2549,7 +2689,7 @@ mod tests {
             ("font", "italic bold 12px / 1.5 Arial, sans-serif"),
             ("border-radius", "1px 2px / 3px"),
             ("flex", "1 1 0%"),
-            ("flex", "none"),
+            ("flex", "0 0 auto"),
             ("grid-area", "1 / 2 / span 3"),
             ("grid-area", "main"),
             ("grid-template", "[a] \"x y\" 10px [b] \"z z\" / 1fr 2fr"),

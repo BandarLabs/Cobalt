@@ -31,9 +31,9 @@ macro_rules! longs {
 const LONG: &[Long] = longs! {
     "accent-color" "ic" "auto" "auto | <color>";
     "align-content" "" "normal" "normal | <baseline> | [ [ safe | unsafe ]? <content-position> ] | space-between | space-around | space-evenly | stretch";
-    "align-items" "" "normal" "normal | stretch | <baseline> | [ [ safe | unsafe ]? <self-position> ]";
-    "align-self" "" "auto" "auto | normal | stretch | <baseline> | [ [ safe | unsafe ]? <self-position> ]";
-    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top";
+    "align-items" "" "normal" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> ] ]";
+    "align-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> ] ]";
+    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "anchor-name" "" "none" "none | <dashed>#";
     "anchor-scope" "" "none" "none | all | <dashed>#";
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
@@ -124,6 +124,7 @@ const LONG: &[Long] = longs! {
     "column-count" "" "auto" "auto | <integer1>";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
+    "column-height" "" "auto" "auto | <length+>";
     "column-rule-break" "" "normal" "none | normal | intersection";
     "column-rule-color" "c" "currentcolor" "<rule-colors>";
     "column-rule-inset-cap-end" "" "0px" "<lp> | overlap-join";
@@ -152,7 +153,7 @@ const LONG: &[Long] = longs! {
     "cy" "" "0px" "<lp>";
     "d" "" "none" "none | path( <string> )";
     "direction" "i" "ltr" "ltr | rtl";
-    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
+    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | grid-lanes | inline-grid-lanes | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "empty-cells" "i" "show" "show | hide";
     "field-sizing" "" "fixed" "fixed | content";
@@ -160,6 +161,7 @@ const LONG: &[Long] = longs! {
     "fill-opacity" "i" "1" "<opacity>";
     "fill-rule" "i" "nonzero" "nonzero | evenodd";
     "filter" "c" "none" "none | <filter>+";
+    "fit-tolerance" "" "normal" "normal | infinite | <lp+>";
     "flex-basis" "" "auto" "content | <size>";
     "flex-direction" "" "row" "row | row-reverse | column | column-reverse";
     "flex-grow" "" "0" "<number+>";
@@ -207,7 +209,7 @@ const LONG: &[Long] = longs! {
     "hyphenate-character" "i" "auto" "auto | <string>";
     "hyphenate-limit-chars" "i" "auto" "[ auto | <integer> ]{1,3}";
     "hyphens" "i" "manual" "none | manual | auto";
-    "image-orientation" "i" "from-image" "from-image | none | [ <angle> || flip ]";
+    "image-orientation" "i" "from-image" "from-image | none";
     "image-rendering" "i" "auto" "auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast | optimizespeed | optimizequality";
     "initial-letter" "" "normal" "normal | [ <number1> <integer1>? ]";
     "inline-size" "" "auto" "<size>";
@@ -218,8 +220,8 @@ const LONG: &[Long] = longs! {
     "interpolate-size" "i" "numeric-only" "numeric-only | allow-keywords";
     "isolation" "" "auto" "auto | isolate";
     "justify-content" "" "normal" "normal | space-between | space-around | space-evenly | stretch | [ [ safe | unsafe ]? [ <content-position> | left | right ] ]";
-    "justify-items" "" "legacy" "normal | stretch | <baseline> | [ [ safe | unsafe ]? [ <self-position> | left | right ] ] | legacy | [ legacy && [ left | right | center ] ]";
-    "justify-self" "" "auto" "auto | normal | stretch | <baseline> | [ [ safe | unsafe ]? [ <self-position> | left | right ] ]";
+    "justify-items" "" "legacy" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> | left | right ] ] | legacy | [ legacy && [ left | right | center ] ]";
+    "justify-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> | left | right ] ]";
     "left" "" "auto" "<inset>";
     "letter-spacing" "i" "normal" "normal | <lp>";
     "lighting-color" "c" "rgb(255, 255, 255)" "<color>";
@@ -296,7 +298,7 @@ const LONG: &[Long] = longs! {
     "padding-right" "" "0px" "<lp+>";
     "padding-top" "" "0px" "<lp+>";
     "page" "" "auto" "auto | <ident>";
-    "paint-order" "i" "normal" "normal | [ fill || stroke || markers ]";
+    "paint-order" "i" "normal" "normal | fill [ stroke markers? | markers stroke? ]? | stroke [ fill markers? | markers fill? ]? | markers [ fill stroke? | stroke fill? ]?";
     "perspective" "" "none" "none | <length+>";
     "perspective-origin" "" "50% 50%" "<position>";
     "pointer-events" "i" "auto" "auto | none | visiblepainted | visiblefill | visiblestroke | visible | painted | fill | stroke | bounding-box | all";
@@ -361,8 +363,8 @@ const LONG: &[Long] = longs! {
     "stop-color" "c" "rgb(0, 0, 0)" "<color>";
     "stop-opacity" "" "1" "<opacity>";
     "stroke" "ic" "none" "<paint>";
-    "stroke-dasharray" "i" "none" "none | <any>";
-    "stroke-dashoffset" "i" "0px" "<number> | <lp>";
+    "stroke-dasharray" "i" "none" "none | <dashes>";
+    "stroke-dashoffset" "i" "0px" "<lnp>";
     "stroke-linecap" "i" "butt" "butt | round | square";
     "stroke-linejoin" "i" "miter" "miter | miter-clip | round | bevel | arcs";
     "stroke-miterlimit" "i" "4" "<number+>";
@@ -373,7 +375,8 @@ const LONG: &[Long] = longs! {
     "text-align" "i" "start" "start | end | left | right | center | justify | match-parent | justify-all | -webkit-center | -webkit-left | -webkit-right | -webkit-match-parent";
     "text-align-last" "i" "auto" "auto | start | end | left | right | center | justify | match-parent";
     "text-anchor" "i" "start" "start | middle | end";
-    "text-box-edge" "i" "auto" "auto | [ text | cap | ex | ideographic | alphabetic | ideographic-ink ]{1,2}";
+    "text-autospace" "i" "normal" "normal | auto | no-autospace | [ ideograph-alpha || ideograph-numeric || punctuation ] || [ insert | replace ]";
+    "text-box-edge" "i" "auto" "auto | alphabetic | [ text | ideographic | ideographic-ink | cap | ex ] [ text | ideographic | ideographic-ink | alphabetic ]?";
     "text-box-trim" "" "none" "none | trim-start | trim-end | trim-both";
     "text-combine-upright" "i" "none" "none | all | [ digits <integer1>? ]";
     "text-decoration-color" "c" "currentcolor" "<color>";
@@ -391,7 +394,7 @@ const LONG: &[Long] = longs! {
     "text-rendering" "i" "auto" "auto | optimizespeed | optimizelegibility | geometricprecision";
     "text-shadow" "ic" "none" "none | <text-shadow>#";
     "text-size-adjust" "i" "auto" "auto | none | <percent+>";
-    "text-spacing-trim" "i" "normal" "normal | space-all | trim-auto | space-first | trim-start | trim-both | trim-all";
+    "text-spacing-trim" "i" "normal" "normal | space-all | space-first | trim-start | trim-both | trim-all";
     "text-transform" "i" "none" "none | math-auto | [ [ capitalize | uppercase | lowercase ] || full-width || full-size-kana ]";
     "text-underline-offset" "i" "auto" "auto | <lp>";
     "text-underline-position" "i" "auto" "auto | [ [ under | from-font ] || [ left | right ] ]";
@@ -401,7 +404,7 @@ const LONG: &[Long] = longs! {
     "touch-action" "" "auto" "auto | none | manipulation | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ]";
     "transform" "" "none" "none | <transform>+";
     "transform-box" "" "view-box" "content-box | border-box | fill-box | stroke-box | view-box";
-    "transform-origin" "" "50% 50%" "[ <position> <length>? ]";
+    "transform-origin" "" "50% 50%" "<origin>";
     "transform-style" "" "flat" "flat | preserve-3d";
     "transition-behavior" "" "normal" "[ normal | allow-discrete ]#";
     "transition-delay" "" "0s" "<time>#";
@@ -412,7 +415,7 @@ const LONG: &[Long] = longs! {
     "unicode-bidi" "" "normal" "normal | embed | isolate | bidi-override | isolate-override | plaintext";
     "user-select" "" "auto" "auto | text | none | contain | all";
     "vector-effect" "" "none" "none | non-scaling-stroke | non-scaling-size | non-rotation | fixed-position";
-    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | <lp>";
+    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | -webkit-baseline-middle | <lp>";
     "view-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "view-timeline-inset" "" "auto" "[ [ auto | <lp> ]{1,2} ]#";
     "view-timeline-name" "" "none" "[ none | <dashed> ]#";
@@ -420,16 +423,17 @@ const LONG: &[Long] = longs! {
     "view-transition-name" "" "none" "none | <name>";
     "visibility" "i" "visible" "visible | hidden | collapse";
     "white-space-collapse" "i" "collapse" "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces";
+    "white-space-trim" "" "none" "none | discard-before || discard-after || discard-inner";
     "widows" "i" "2" "<integer1>";
     "width" "" "auto" "<size>";
     "will-change" "" "auto" "auto | [ scroll-position | contents | <ident> ]#";
     "word-break" "i" "normal" "normal | break-all | keep-all | manual | auto-phrase | break-word";
     "word-spacing" "i" "0px" "normal | <lp>";
-    "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr";
+    "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl | tb-lr";
     "x" "" "0px" "<lp>";
     "y" "" "0px" "<lp>";
     "z-index" "" "auto" "auto | <integer>";
-    "zoom" "" "1" "normal | reset | <np+>";
+    "zoom" "" "1" "normal | <np+>";
     "-webkit-box-align" "" "stretch" "stretch | start | end | center | baseline";
     "-webkit-box-direction" "" "normal" "normal | reverse";
     "-webkit-box-flex" "" "0" "<number>";
@@ -461,7 +465,7 @@ const EXTRA: &[(&str, &str)] = &[
 /// `resize`, though no box has a corner to pull at: the sign for one in a field
 /// goes by it.
 const IDLE: &[&str] = &[
-    "baseline-source",
+    "column-height",
     "font-palette",
     "font-variant-emoji",
     "hanging-punctuation",
@@ -477,7 +481,9 @@ const IDLE: &[&str] = &[
     "ruby-align",
     "ruby-position",
     "shape-image-threshold",
+    "text-autospace",
     "text-spacing-trim",
+    "white-space-trim",
 ];
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
@@ -608,7 +614,7 @@ const SHORT: &[Short] = shorts! {
     "rule-inset-junction" Both("column-rule-inset-junction"), "column-rule-inset-junction-start" "column-rule-inset-junction-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
     "rule-inset-start" Both("column-rule-inset-start"), "column-rule-inset-cap-start" "column-rule-inset-junction-start" "row-rule-inset-cap-start" "row-rule-inset-junction-start";
     "rule-inset-end" Both("column-rule-inset-end"), "column-rule-inset-cap-end" "column-rule-inset-junction-end" "row-rule-inset-cap-end" "row-rule-inset-junction-end";
-    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count";
+    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
     "flex" Flex, "flex-grow" "flex-shrink" "flex-basis";
@@ -650,14 +656,14 @@ const SHORT: &[Short] = shorts! {
     "scroll-padding-block" Pair, "scroll-padding-block-start" "scroll-padding-block-end";
     "scroll-padding-inline" Pair, "scroll-padding-inline-start" "scroll-padding-inline-end";
     "scroll-timeline" Layers("<'scroll-timeline-name'> <'scroll-timeline-axis'>?"), "scroll-timeline-name" "scroll-timeline-axis";
-    "text-box" By("<'text-box-trim'> || <'text-box-edge'>"), "text-box-trim" "text-box-edge";
+    "text-box" By("normal | <'text-box-trim'> || <'text-box-edge'>"), "text-box-trim" "text-box-edge";
     "text-decoration" By("<'text-decoration-line'> || <'text-decoration-thickness'> || <'text-decoration-style'> || <'text-decoration-color'>"), "text-decoration-line" "text-decoration-thickness" "text-decoration-style" "text-decoration-color";
     "text-emphasis" By("<'text-emphasis-style'> || <'text-emphasis-color'>"), "text-emphasis-style" "text-emphasis-color";
     "text-wrap" By("<'text-wrap-mode'> || <'text-wrap-style'>"), "text-wrap-mode" "text-wrap-style";
     "transition" Layers("<'transition-layer-property'> || <'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'>"),
         "transition-property" "transition-duration" "transition-timing-function" "transition-delay" "transition-behavior";
     "view-timeline" Layers("<'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]?"), "view-timeline-name" "view-timeline-axis" "view-timeline-inset";
-    "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode";
+    "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode" "white-space-trim";
     "-webkit-text-stroke" By("<'-webkit-text-stroke-width'> || <'-webkit-text-stroke-color'>"), "-webkit-text-stroke-width" "-webkit-text-stroke-color";
     "all" All,;
 };
@@ -671,6 +677,9 @@ const ALIASES: &[(&str, &str)] = &[
     ("page-break-after", "break-after"),
     ("page-break-before", "break-before"),
     ("page-break-inside", "break-inside"),
+    ("-webkit-column-break-after", "break-after"),
+    ("-webkit-column-break-before", "break-before"),
+    ("-webkit-column-break-inside", "break-inside"),
     ("font-width", "font-stretch"),
     ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-align-content", "align-content"),
@@ -1074,6 +1083,56 @@ pub fn name(p: Prop) -> &'static str {
 }
 pub fn count() -> u16 {
     LONG.len() as u16
+}
+/// The names that breaks had when there was one for pages and one for columns.
+pub const OLD_BREAKS: &[&str] = &[
+    "page-break-after",
+    "page-break-before",
+    "page-break-inside",
+    "-webkit-column-break-after",
+    "-webkit-column-break-before",
+    "-webkit-column-break-inside",
+];
+/// What `always` means under one of these. `None` for any other name.
+fn always_of(name: &str) -> Option<&'static str> {
+    let of = |start: &str| {
+        name.get(..start.len())
+            .is_some_and(|n| n.eq_ignore_ascii_case(start))
+    };
+    match () {
+        () if of("page-break-") => Some("page"),
+        () if of("-webkit-column-break-") => Some("column"),
+        () => None,
+    }
+}
+/// Words for breaks that the old names do not know.
+fn is_new_break(word: &str) -> bool {
+    matches!(
+        &*word.to_ascii_lowercase(),
+        "all" | "page" | "recto" | "verso" | "column" | "region"
+    ) || word
+        .get(..6)
+        .is_some_and(|w| w.eq_ignore_ascii_case("avoid-"))
+}
+/// A value as it is said today. `None` where an old name does not know it.
+pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    let Some(always) = always_of(name) else {
+        return Some(value);
+    };
+    match value.trim() {
+        v if v.eq_ignore_ascii_case("always") => Some(always),
+        v if is_new_break(v) => None,
+        _ => Some(value),
+    }
+}
+/// The other way round, where an old name has another word for it or none.
+pub fn to_old(name: &str, value: &str) -> Option<&'static str> {
+    let always = always_of(name)?;
+    match value {
+        v if v == always => Some("always"),
+        v if v == "always" || is_new_break(v) => Some(""),
+        _ => None,
+    }
 }
 /// Every name, other names included.
 pub fn all_names() -> impl Iterator<Item = &'static str> {
