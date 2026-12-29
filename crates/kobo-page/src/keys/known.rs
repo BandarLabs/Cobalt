@@ -19,6 +19,8 @@ fn is_sound(how: &How) -> bool {
         How::Cbc(iv) => iv.len() == 16,
         How::Ctr(start, bits) => start.len() == 16 && (1..=128).contains(bits),
         How::Gcm { tag, .. } => super::TAGS.contains(tag),
+        How::Ocb { iv, tag, .. } => (1..=15).contains(&iv.len()) && super::OCB_TAGS.contains(tag),
+        How::ChaCha { iv, tag, .. } => iv.len() == 12 && *tag == 128,
         _ => true,
     }
 }
@@ -45,7 +47,7 @@ fn is_made(vm: &mut Vm, alg: &Given, to: To) -> Res<Option<Alg>> {
     let is_good = match (&w.open, to) {
         _ if !w.is_known => false,
         (Some((bits, e)), _) => Search::new(*bits as usize, e).is_some(),
-        (None, To::Read) => !(matches!(w.alg, Alg::Hmac(_)) && w.bits == Some(0)),
+        (None, To::Read) => !(w.alg.has_any_length() && w.bits == Some(0)),
         _ => length(&w).is_ok(),
     };
     Ok(is_good.then_some(w.alg))
@@ -62,7 +64,7 @@ fn can(vm: &mut Vm, what: &str, alg: &Given, more: More) -> Res<bool> {
         "sign" | "verify" => does(vm, For::Signing)?,
         "wrapKey" => does(vm, For::Wrapping)? && other(vm, "exportKey")?,
         "unwrapKey" => does(vm, For::Wrapping)? && other(vm, "importKey")?,
-        "digest" => super::given::digest(vm, alg).is_ok(),
+        "digest" => super::given::any_digest(vm, alg).is_ok(),
         "generateKey" => is_made(vm, alg, To::Make)?.is_some(),
         "importKey" => is_made(vm, alg, To::Read)?.is_some(),
         "exportKey" | "getPublicKey" => {

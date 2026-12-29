@@ -366,3 +366,36 @@ fn a_page_can_ask_what_works_and_take_the_open_half_of_a_key() {
     );
     assert_eq!(all, "public true true false true true false");
 }
+
+#[cfg(feature = "rare-keys")]
+#[test]
+fn a_page_can_use_the_ways_that_few_ask_for() {
+    let all = told(
+        "const refused = p => p.then(() => say('taken'), e => say(e.name));
+         say(hex(await s.digest('SHA3-256', data)).length);
+         say((await s.digest({ name: 'cSHAKE128', outputLength: 24 }, data)).byteLength);
+         refused(s.digest({ name: 'cSHAKE128', outputLength: 4294967288 }, data));
+         refused(s.importKey('raw', new Uint8Array(16), 'AES-OCB', true, ['encrypt']));
+         for (const [name, size] of [['AES-OCB', 15], ['ChaCha20-Poly1305', 12]]) {
+             const k = await s.generateKey({ name, length: 128 }, true, ['encrypt', 'decrypt']);
+             const iv = new Uint8Array(size), how = { name, iv, additionalData: data };
+             const sealed = await s.encrypt(how, k, data);
+             say(sealed.byteLength - data.length);
+             say(b(await s.decrypt(how, k, sealed)) == b(data));
+             await refused(s.decrypt({ name, iv }, k, sealed));
+             say((await s.exportKey('jwk', k)).alg);
+         }
+         const k = await s.generateKey('KMAC256', false, ['sign', 'verify']);
+         const how = { name: 'KMAC256', outputLength: 64 }, proof = await s.sign(how, k, data);
+         say(k.algorithm.length); say(proof.byteLength); say(await s.verify(how, k, proof, data));
+         await refused(s.verify({ ...how, outputLength: 0 }, k, new Uint8Array(0), data));",
+    );
+    let (head, rest) = all.split_at(all.find(" 16 true").unwrap_or(0));
+    let mut head: Vec<_> = head.split(' ').collect();
+    head.sort_unstable();
+    assert_eq!(head, ["3", "64", "NotSupportedError", "OperationError"]);
+    assert_eq!(
+        rest,
+        " 16 true OperationError A128OCB 16 true OperationError C20P 256 8 true OperationError"
+    );
+}
