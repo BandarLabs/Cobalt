@@ -1758,6 +1758,8 @@ pub fn present(
     thread::spawn(|| crate::app_store::installed(Path::new(COBALT_ROOT)));
     // Browse or Cobalt may have been removed by a computer since last time.
     crate::finish_removal(Path::new(COBALT_ROOT));
+    // Before the launcher asks whether to welcome a new owner.
+    crate::earlier_owner::settle(Path::new(COBALT_ROOT));
 
     // Owner-installed trust roots, before the first request could build the
     // TLS configuration without them. Zero on almost every reader.

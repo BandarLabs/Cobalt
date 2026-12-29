@@ -17,49 +17,9 @@ tap-id item-0
 wait-idle 60000
 clean
 shot article
-# Page turns to the end of the article; the reader says when there is no more.
-# The article is live, so its length changes; turning past the end is
-# harmless, so the route turns well past any article the feed has carried.
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
-page next
+# The live article can run past forty screens. Keep turning until the
+# reader confirms the end, with the simulator's page limit as a guard.
+page-until This is the end
 wait-idle
 wait-for This is the end
 clean

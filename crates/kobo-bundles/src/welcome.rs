@@ -348,9 +348,12 @@ impl Welcome {
     }
 
     fn includes(&self, bundle: &Bundle, chosen: bool, pick: &Pick) -> bool {
+        // Offer the News bundle's Browse pick with every starter set and
+        // interest, without changing the bundles in the App Store.
+        let browse = pick.id == "browser";
         match self.source {
-            Source::Interests => chosen,
-            Source::Set(id) => bundle.id == id,
+            Source::Interests => chosen || (browse && self.chosen.contains(&true)),
+            Source::Set(id) => bundle.id == id || browse,
             Source::Poem(_) => pick.id == "verses",
         }
     }
