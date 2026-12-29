@@ -823,3 +823,137 @@ fn forced_flex_row_break_paints_to_the_balanced_column_edge() {
     assert_eq!(f.origin(second), [100., 0.]);
     assert_eq!(f.column_pieces(parent), [[0., 0., 40.], [100., 0., 40.]]);
 }
+
+fn spanner(height: f32) -> Style {
+    Style {
+        column_span_all: true,
+        ..block(height)
+    }
+}
+
+#[test]
+fn a_block_goes_on_after_what_goes_over_all_columns_from_within_it() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    // Its height counts nothing of what goes over the columns.
+    let around = add(&mut f, root, block(250.0));
+    let first = add(&mut f, around, block(100.0));
+    let over = add(&mut f, around, spanner(20.0));
+    let second = add(&mut f, around, block(100.0));
+    let after = add(&mut f, root, block(50.0));
+    f.lay_out();
+    assert_eq!(f.origin(first), [0.0, 0.0]);
+    assert_eq!(f.origin(over), [0.0, 50.0]);
+    assert_eq!(f.place(over).size, [200.0, 20.0]);
+    assert_eq!(f.origin(second), [0.0, 70.0]);
+    assert_eq!(f.origin(after), [100.0, 120.0]);
+    assert_eq!(f.place(root).size[1], 170.0);
+}
+
+#[test]
+fn columns_before_what_goes_over_them_are_balanced_although_others_are_filled() {
+    let (mut f, root) = columns(2, Len::Auto, true);
+    let first = add(&mut f, root, block(100.0));
+    let over = add(&mut f, root, spanner(10.0));
+    f.lay_out();
+    assert_eq!(
+        f.column_pieces(first),
+        [[0.0, 0.0, 50.0], [100.0, 0.0, 50.0]]
+    );
+    assert_eq!(f.origin(over), [0.0, 50.0]);
+}
+
+#[test]
+fn a_column_does_not_end_between_a_block_and_the_first_or_last_thing_in_it() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let around = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Block,
+            padding: [Len::Px(25.0), Len::ZERO, Len::Px(25.0), Len::ZERO],
+            ..Style::default()
+        },
+    );
+    add(
+        &mut f,
+        around,
+        Style {
+            ignores_contents: [true; 2],
+            ..block(50.0)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.place(root).size[1], 100.0);
+    assert!(f.column_pieces(around).is_empty());
+}
+
+#[test]
+fn gaps_between_columns_stop_at_the_gap_between_two_rows() {
+    let (mut f, root) = columns(2, Len::Auto, true);
+    let look = Style {
+        has_lines: true,
+        gap: [Len::Px(10.0), Len::Px(20.0)],
+        column_height: Some(50.0),
+        ..f.look(root).style.clone()
+    };
+    f.set_look(root, Look::new(look));
+    add(&mut f, root, block(200.0));
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(root);
+    assert_eq!(pieces.len(), 1);
+    let gaps = &pieces[0].0;
+    assert_eq!(gaps.len(), 2);
+    let column: Vec<_> = gaps[0].parts.iter().map(|p| [p.from, p.to]).collect();
+    assert_eq!(
+        (gaps[0].is_row, gaps[0].middle, gaps[0].wide),
+        (false, 100.0, 20.0)
+    );
+    assert_eq!(column, [[0.0, 50.0], [60.0, 110.0]]);
+    assert_eq!(gaps[0].parts[0].ends, [None, Some(10.0)]);
+    let row: Vec<_> = gaps[1].parts.iter().map(|p| [p.from, p.to]).collect();
+    assert_eq!((gaps[1].is_row, gaps[1].middle), (true, 55.0));
+    assert_eq!(row, [[0.0, 90.0], [110.0, 200.0]]);
+}
+
+#[test]
+fn a_gap_that_a_column_ends_in_is_in_neither_piece_of_a_grid() {
+    use crate::style::{List, Most, Template, Track, Tracks};
+    let (mut f, root) = columns(2, Len::Px(125.0), true);
+    let track = Track {
+        least: Len::Px(50.0),
+        most: Most::Is(Len::Px(50.0)),
+    };
+    let tracks = |n: usize| Template {
+        before: List {
+            tracks: vec![track; n],
+            names: vec![Vec::new(); n + 1],
+        },
+        ..Template::default()
+    };
+    let grid = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            gap: [Len::Px(20.0); 2],
+            tracks: Some(Rc::new(Tracks {
+                columns: tracks(1),
+                rows: tracks(3),
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    for _ in 0..3 {
+        add(&mut f, grid, block(50.0));
+    }
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(grid);
+    let middles: Vec<Vec<f32>> = pieces
+        .iter()
+        .map(|(gaps, _)| gaps.iter().map(|g| g.middle).collect())
+        .collect();
+    // The second row ends at 120, and a column is 125 high.
+    assert_eq!(middles, [vec![60.0], vec![]]);
+}

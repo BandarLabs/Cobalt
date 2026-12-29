@@ -17,11 +17,11 @@ impl Flow {
         if !look.has_lines {
             return Vec::new();
         }
-        let gaps = match look.columns.is_some() && !look.display.is_flex() && !look.display.is_grid()
-        {
-            true => self.gaps_of_columns(id),
-            false => self.gaps(id).to_vec(),
-        };
+        let gaps =
+            match look.columns.is_some() && !look.display.is_flex() && !look.display.is_grid() {
+                true => self.gaps_of_columns(id),
+                false => self.gaps(id).to_vec(),
+            };
         if gaps.is_empty() {
             return Vec::new();
         }
@@ -40,7 +40,7 @@ impl Flow {
                 true => is_across(g, cut, is_end, back).then(|| g.clone()),
                 false => along(g, cut, is_end, back),
             });
-            (own.collect(), cut.by)
+            (own.collect::<Vec<Gap>>(), cut.by)
         };
         cuts.iter().enumerate().map(one).collect()
     }

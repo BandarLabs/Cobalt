@@ -4,6 +4,7 @@
 pub(crate) mod cuts;
 mod decoration;
 mod flex;
+mod kept;
 mod nested;
 pub(crate) mod rules;
 pub(crate) mod sets;
@@ -628,7 +629,15 @@ impl Flow {
                 .collect();
             margins.retain(|r| !occupied.contains(&r.map(f32::to_bits)));
         }
-        let (parts, rows) = self.parts(run, before, limit, &mut bottom, &mut forced, &mut margins);
+        let (parts, mut rows) =
+            self.parts(run, before, limit, &mut bottom, &mut forced, &mut margins);
+        if !fills {
+            let more = self.kept_whole(run, &parts, top, limit);
+            if !more.is_empty() {
+                rows.extend(more);
+                rows = together(rows);
+            }
+        }
         let edges = limit
             .filter(|_| fills && !wrap)
             .map(|h| self.repeated_edges(run, &parts, h))
