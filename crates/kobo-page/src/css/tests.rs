@@ -1171,3 +1171,53 @@ fn features_of_a_font_are_told_in_the_shortest_way_in_a_rule_for_it() {
     let said = "[...document.fonts][0].featureSettings";
     all_say(page, &[(said, "\"smcp\" 0, \"liga\"")]);
 }
+#[test]
+fn rounds_that_pile_up_go_on_from_where_the_last_one_ended() {
+    let held = |syntax: &str, from: &str, to: &str| {
+        format!(
+            "CSS.registerProperty({{name: '--v', syntax: '{syntax}', inherits: false,
+             initialValue: '{from}'}}); const a = t.animate({{'--v': ['{from}', '{to}']}},
+             {{duration: 1000, iterations: 3, iterationComposite: 'accumulate'}});
+             a.pause(); a.currentTime = 2500;
+             a.effect.iterationComposite + ' ' + cs.getPropertyValue('--v')"
+        )
+    };
+    for (syntax, from, to, want) in [
+        ("<length>", "0px", "100px", "250px"),
+        ("<number>#", "0, 50", "100, 100", "250, 275"),
+        (
+            "<transform-list>",
+            "translateX(0px) scale(3)",
+            "translateX(100px) scale(4)",
+            "translateX(250px) scale(9.5)",
+        ),
+        (
+            "<transform-function>",
+            "translateX(0px)",
+            "translateX(100px)",
+            "translateX(250px)",
+        ),
+    ] {
+        let told = says("<p id=t></p>", &held(syntax, from, to));
+        assert_eq!(told, format!("accumulate {want}"), "{syntax}");
+    }
+}
+#[test]
+fn a_box_that_a_script_holds_between_two_sizes_is_as_large_as_that() {
+    let page = "<style>@keyframes grow { from { width: 200px } to { width: 100px } }
+        div { container-type: inline-size; animation: grow 1s linear paused }
+        p { color: rgb(1, 1, 1) } @container (width < 160px) { p { color: rgb(2, 2, 2) } }
+        </style><div id=box><p id=t></p></div>";
+    let look = "const was = cs.color; box.getAnimations()[0].currentTime = 500;
+        [was, cs.color, box.offsetWidth].join()";
+    all_say(page, &[(look, "rgb(1, 1, 1),rgb(2, 2, 2),150")]);
+}
+#[test]
+fn a_type_need_not_say_all_there_is_to_say() {
+    let page = "<style>@property --a <length>: 3px; @property --b { syntax: '<length>' }
+        #t { --b: red; color: rgb(3, 3, 3); height: var(--b, 7px) }</style><p id=t></p>";
+    let look = "[cs.getPropertyValue('--a'), cs.getPropertyValue('--b'), cs.height,
+        document.styleSheets[0].cssRules[1].cssText].join()";
+    let want = "3px,,7px,@property --b { syntax: \"<length>\"; inherits: true; }";
+    all_say(page, &[(look, want)]);
+}

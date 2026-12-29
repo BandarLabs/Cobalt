@@ -55,6 +55,7 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
     match name {
         "visibility" | "content-visibility" | "display" => return shown(name, a, b, op),
         "transform" => return turns::functions(a, b, op),
+        "transform-function" => return turns::alone(a, b, op),
         "rotate" => return turns::rotate(a, b, op),
         "scale" => return scale(a, b, op),
         "translate" => {

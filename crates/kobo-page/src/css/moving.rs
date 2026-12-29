@@ -331,6 +331,8 @@ pub fn without(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
 pub struct Effect {
     pub steps: Rc<Vec<Step>>,
     pub progress: f64,
+    /// So many rounds are over that this one goes on from.
+    pub rounds: f64,
 }
 /// Where the transition of a longhand is, if there is one under way.
 pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
@@ -416,7 +418,12 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
             Rc::new(steps)
         });
         let steps = crate::animation::placed(vm, u.object, steps);
-        out.push(Effect { steps, progress });
+        let rounds = u.object.map_or(0.0, |o| crate::animation::piled(vm, o));
+        out.push(Effect {
+            steps,
+            progress,
+            rounds,
+        });
     }
     out
 }
@@ -461,6 +468,7 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
     let e = Effect {
         steps: Rc::new(steps_of(vm, k, &a.name, i)),
         progress,
+        rounds: 0.0,
     };
     for p in about {
         let names = all_names(vm, k, &p);
@@ -602,11 +610,39 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
             None => own,
         }
     };
-    if from == to {
-        return value(&all[from]);
+    let out = if from == to {
+        value(&all[from])
+    } else {
+        let (a, b) = (value(&all[from]), value(&all[to]));
+        mixed(vm, k, p, &a, &b, part)
+    };
+    let last = all.last().and_then(|s| s.1.as_ref());
+    let Some((s, val)) = last.filter(|_| e.rounds >= 1.0) else {
+        return out;
+    };
+    let last = cascade::as_if(vm, k, p, Some((val.clone(), s.says.clone())));
+    let all = times_over(vm, k, p, &last, e.rounds.min(1e9) as u64);
+    let all = all.and_then(|all| between(vm, k, p, &out, &all, Op::Accumulate));
+    all.map_or(out, Into::into)
+}
+/// A value as many times as that. `None` if nothing can be added to it.
+fn times_over(vm: &mut Vm, k: Key, p: &Name, v: &str, mut count: u64) -> Option<String> {
+    let mut out: Option<String> = None;
+    // This one is twice as much each time.
+    let mut part = v.to_string();
+    while count > 0 {
+        if count & 1 == 1 {
+            out = Some(match out {
+                Some(o) => between(vm, k, p, &o, &part, Op::Accumulate)?,
+                None => part.clone(),
+            });
+        }
+        count >>= 1;
+        if count > 0 {
+            part = between(vm, k, p, &part, &part, Op::Accumulate)?;
+        }
     }
-    let (a, b) = (value(&all[from]), value(&all[to]));
-    mixed(vm, k, p, &a, &b, part)
+    out
 }
 /// The longhand whose values are like those of a property. What the type of a
 /// custom one takes says what is alike, and without one nothing is.
@@ -617,10 +653,23 @@ pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
             let syntax = cascade::syntax_of(vm, k, n)?;
             match () {
                 _ if syntax.trim() == "*" => return None,
-                _ if syntax.contains("<transform-") => "transform",
+                _ if syntax.contains("<transform-list>") => "transform",
+                _ if syntax.contains("<transform-function>+") => "transform",
+                _ if syntax.contains("<transform-function>") => "transform-function",
                 _ => "--",
             }
         }
+    })
+}
+/// Whether a custom property takes one function to move a box and a list of
+/// them, too.
+fn takes_either(vm: &mut Vm, k: Key, p: &Name) -> bool {
+    let Name::Custom(n) = p else {
+        return false;
+    };
+    cascade::syntax_of(vm, k, n).is_some_and(|s| {
+        let has_list = s.contains("<transform-list>");
+        has_list && s.split('|').any(|x| x.trim() == "<transform-function>")
     })
 }
 /// Whether a page wants words for sizes mixed with lengths. What moves in the
@@ -632,6 +681,13 @@ fn mixes_words(vm: &mut Vm, k: Key) -> bool {
 /// What lies between two values of a property.
 pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
     let name = kind(vm, k, p)?;
+    if name == "transform" && takes_either(vm, k, p) {
+        // One function alone is not a list of one there.
+        let is_one = |t: &str| super::decl::words(t).len() == 1;
+        if is_one(a) != is_one(b) {
+            return None;
+        }
+    }
     if sized::may_be(name) && sized::is_for(a, b, || mixes_words(vm, k)) {
         return sized::both(a, b, op);
     }

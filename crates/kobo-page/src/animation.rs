@@ -52,6 +52,8 @@ pub struct Effect {
     steps: Rc<Vec<Step>>,
     /// What a keyframe is to what is under it unless it says so itself.
     joins: Joins,
+    /// Each round goes on from where the one before it ended.
+    piles: bool,
     /// The keyframes are those of a style sheet.
     is_styled: bool,
     /// Which of delay, duration, iterations, fill and direction a script has
@@ -359,6 +361,22 @@ static KEYFRAME_EFFECT: Interface = Interface {
                     let steps = steps_of(vm, frames, joins)?;
                     let e = effect(vm, c.this)?;
                     (e.joins, e.steps) = (joins, steps);
+                    show(vm);
+                }
+                Ok(Value::UNDEFINED)
+            },
+        ),
+        rw(
+            "iterationComposite",
+            |vm, c| {
+                let piles = effect(vm, c.this)?.piles;
+                Ok(vm.new_str(if piles { "accumulate" } else { "replace" }))
+            },
+            |vm, c| {
+                effect(vm, c.this)?;
+                let v = c.arg(vm, 0);
+                if let Some(piles) = piles_named(vm, v)? {
+                    effect(vm, c.this)?.piles = piles;
                     show(vm);
                 }
                 Ok(Value::UNDEFINED)
@@ -1110,13 +1128,29 @@ fn joins_named(vm: &mut Vm, v: Value) -> Res<Joins> {
         None => Err(vm.type_error("Keyframes replace, add or accumulate.")),
     }
 }
+/// Whether the rounds of an effect are to pile up, `None` for another word.
+fn piles_named(vm: &mut Vm, v: Value) -> Res<Option<bool>> {
+    let t = vm.to_text(v)?.to_string();
+    Ok(match &*t {
+        "accumulate" => Some(true),
+        "replace" => Some(false),
+        _ => None,
+    })
+}
 fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<Effect> {
     let frames = read_frames(vm, frames)?;
     vm.root(frames);
     let mut joins = Joins::Replace;
+    let mut piles = false;
     if options.is_object() {
         if let Some(v) = conv::member(vm, options, "composite")? {
             joins = joins_named(vm, v)?;
+        }
+        if let Some(v) = conv::member(vm, options, "iterationComposite")? {
+            piles = match piles_named(vm, v)? {
+                Some(piles) => piles,
+                None => return Err(vm.type_error("Rounds replace or accumulate.")),
+            };
         }
     }
     let steps = steps_of(vm, frames, joins)?;
@@ -1138,6 +1172,7 @@ fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<
         beside: None,
         steps,
         joins,
+        piles,
         is_styled: false,
         given: [false; 5],
     };
@@ -1412,7 +1447,13 @@ pub fn effects_on(vm: &mut Vm, k: Key) -> Vec<moving::Effect> {
             continue;
         };
         let steps = placed(vm, Some(o), steps);
-        out.push((order, moving::Effect { steps, progress }));
+        let rounds = piled(vm, o);
+        let e = moving::Effect {
+            steps,
+            progress,
+            rounds,
+        };
+        out.push((order, e));
     }
     out.sort_by_key(|x| x.0);
     out.into_iter().map(|x| x.1).collect()
@@ -1423,6 +1464,18 @@ pub fn eased(vm: &mut Vm, o: Obj) -> Option<f64> {
     let e = vm.host_data::<Animation>(o.into())?.effect;
     let easing = Easing::read(&vm.host_data::<Effect>(e)?.easing);
     Some(easing.map_or(progress, |e| e.at(progress, is_before)))
+}
+/// How many rounds are over that the one an animation is in goes on from.
+pub fn piled(vm: &mut Vm, o: Obj) -> f64 {
+    let e = vm.host_data::<Animation>(o.into()).map(|a| a.effect);
+    let e = e.and_then(|e| vm.host_data::<Effect>(e));
+    if !e.is_some_and(|e| e.piles) {
+        return 0.0;
+    }
+    let Some((times, Some(time), goes_back)) = playing::so_far(vm, o.into()) else {
+        return 0.0;
+    };
+    times.round(time, goes_back).unwrap_or(0.0)
 }
 /// The keyframes that a script has given an animation of a style in place of
 /// those of the style.
@@ -1478,7 +1531,7 @@ fn show(vm: &mut Vm) {
         let by_scrolling = playing::is_scrolled(vm, o.into());
         let state = playing::state(vm, o.into());
         let time = playing::current(vm, o.into());
-        is_held |= state == "paused" && !by_scrolling;
+        is_held |= stands_still(vm, o, state) && !by_scrolling;
         let Some(a) = vm.host_data::<Animation>(o.into()) else {
             continue;
         };
@@ -1717,6 +1770,7 @@ pub fn of_sheet(
         beside: part.map(|p| p.to_string().into()),
         steps,
         joins: Joins::Replace,
+        piles: false,
     };
     let e = new_object(vm, &KEYFRAME_EFFECT, data).into();
     let clock = timeline(vm);
@@ -1811,12 +1865,19 @@ pub fn driven(vm: &mut Vm) -> Vec<Obj> {
     let is_one = |o: &Obj| playing::is_scrolled(vm, (*o).into());
     all.into_iter().filter(is_one).collect()
 }
+/// Whether an animation stands still where none of its keyframes may be.
+fn stands_still(vm: &Vm, o: Obj, state: &str) -> bool {
+    let e = vm.host_data::<Animation>(o.into()).map(|a| a.effect);
+    let e = e.and_then(|e| vm.host_data::<Effect>(e));
+    state == "paused" || state == "finished" && e.is_some_and(|e| e.piles)
+}
 /// Those that go by the clock and are held somewhere.
 pub fn held_ones(vm: &mut Vm) -> Vec<Obj> {
     let all = page(vm).part::<Running>().all.clone();
     let is_one = |o: &Obj| {
         let v = (*o).into();
-        !playing::is_scrolled(vm, v) && playing::state(vm, v) == "paused"
+        let state = playing::state(vm, v);
+        !playing::is_scrolled(vm, v) && stands_still(vm, *o, state)
     };
     all.into_iter().filter(is_one).collect()
 }

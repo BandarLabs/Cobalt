@@ -16,6 +16,14 @@ pub fn functions(a: &str, b: &str, op: Op) -> Option<String> {
     if a.is_empty() && b.is_empty() {
         return Some("none".into());
     }
+    // A custom property may hold either such a list or something else.
+    let is_list = |l: &[String]| l.iter().all(|f| parts(f).is_some());
+    if !is_list(&a) || !is_list(&b) {
+        return match is_list(&a) || is_list(&b) {
+            true => None,
+            false => zip(&a.join(" "), &b.join(" "), op, false),
+        };
+    }
     if op == Op::Add {
         return Some([a, b].concat().join(" "));
     }
@@ -38,6 +46,21 @@ pub fn functions(a: &str, b: &str, op: Op) -> Option<String> {
         out.push(made);
     }
     Some(out.join(" "))
+}
+/// A custom property that holds one function, or several with commas between
+/// them. None is put behind another there.
+pub fn alone(a: &str, b: &str, op: Op) -> Option<String> {
+    let (a, b) = (super::commas(a), super::commas(b));
+    if a.len() != b.len() {
+        return None;
+    }
+    let is_one = |f: &str| words(f).len() == 1;
+    let all = a.iter().zip(&b).map(|(x, y)| match is_one(x) && is_one(y) {
+        true => one(x, y, op),
+        false => None,
+    });
+    let all: Vec<String> = all.collect::<Option<_>>()?;
+    Some(all.join(", "))
 }
 fn parts(f: &str) -> Option<(String, Vec<&str>)> {
     let (name, args) = f.split_once('(')?;
@@ -89,6 +112,7 @@ fn one(a: &str, b: &str, op: Op) -> Option<String> {
         }
         (Some("scale"), Some("scale")) => {
             let (p, q) = (all_three(&m, &x, "1"), all_three(&n, &y, "1"));
+            let (x_args, y_args) = (x.len(), y.len());
             let mut all = [0.0; 3];
             for (i, s) in all.iter_mut().enumerate() {
                 *s = op.factors(plain(&p[i])?, plain(&q[i])?);
@@ -102,7 +126,10 @@ fn one(a: &str, b: &str, op: Op) -> Option<String> {
                 return Some(format!("{name}({})", number(all[i])));
             }
             let [x, y, z] = all.map(number);
+            // Two that say it once for both ways go on doing so.
+            let is_short = x_args == 1 && y_args == 1 && m == "scale" && n == "scale";
             Some(match is_flat {
+                true if is_short => format!("scale({x})"),
                 true => format!("scale({x}, {y})"),
                 false => format!("scale3d({x}, {y}, {z})"),
             })

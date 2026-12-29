@@ -1077,18 +1077,7 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
                 go_back(all, &word);
             }
             _ => {
-                let base = match &f.source {
-                    Source::Rule(ix, e) => {
-                        let home = ix.entries[*e as usize].rule.home();
-                        home.map(|s| s.base.clone())
-                    }
-                    Source::Frame(r, _) => r.home().map(|s| s.base.clone()),
-                    Source::Inline(_) => None,
-                };
-                let base = base.unwrap_or_else(|| {
-                    let doc = page(vm).dom.node(k.0).doc;
-                    crate::document::base_url(vm, doc).into()
-                });
+                let base = starts_from(vm, k, &f.source);
                 return Raw::Given(t, base);
             }
         }
@@ -1098,6 +1087,19 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
         0 => missing,
         _ => usual_of_part(vm, k, p).map_or(missing, |t| Raw::Given(t.into(), "".into())),
     }
+}
+/// Where addresses start from in what is said about an element: at the sheet
+/// that says it, or at the document.
+fn starts_from(vm: &mut Vm, k: Key, source: &Source) -> Rc<str> {
+    let home = match source {
+        Source::Rule(ix, e) => ix.entries[*e as usize].rule.home(),
+        Source::Frame(r, _) => r.home(),
+        Source::Inline(_) => None,
+    };
+    home.map(|s| s.base.clone()).unwrap_or_else(|| {
+        let doc = page(vm).dom.node(k.0).doc;
+        crate::document::base_url(vm, doc).into()
+    })
 }
 /// A longhand as the rules of an element have it, before anything is worked out
 /// from it.
@@ -2096,7 +2098,18 @@ fn own_customs(
                                 by_font.push((n.clone(), t.to_string()));
                             }
                             let t = with_places(vm, k, read);
-                            typed(&t, is, env).into()
+                            let t = typed(&t, is, env);
+                            // Whoever uses it does so from somewhere else.
+                            let is_named = matches!(is, Is::Text | Is::Picture);
+                            if !is_named || !t.contains("url(") {
+                                return t.into();
+                            }
+                            let said = open.get(&n).and_then(|all| all.last());
+                            let Some(source) = said.map(|f| f.source.clone()) else {
+                                return t.into();
+                            };
+                            let from = starts_from(vm, k, &source);
+                            compute::addresses(&t, &from).into()
                         }),
                         None => Some(t),
                     };
