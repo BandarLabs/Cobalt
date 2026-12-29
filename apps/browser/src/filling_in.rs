@@ -226,6 +226,9 @@ impl Browser {
         match filling.press(action, &self.copied) {
             Did::Changed if filling.has_filled_its_box() => self.next_box(context),
             Did::Changed => {
+                if let Some(page) = &mut self.scripted {
+                    page.hears_a_key();
+                }
                 self.let_the_letter_go(context);
                 self.show(context);
             }

@@ -34,6 +34,7 @@ mod detect;
 mod developer;
 mod devsession;
 mod dict;
+mod draft;
 mod drive;
 mod exports;
 mod feeds;
@@ -668,6 +669,7 @@ const SEND_USAGE: &str = concat!(
     targets::target_choice!(),
     "\n       kobo send FILE --later\n",
     "       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
+    "       kobo send FILE --to books --resend\n",
     "       kobo send FILE.pdf --as-epub [--later]\n",
     "       kobo convert FILE.pdf --out BOOK.epub\n",
     "       kobo send --retry\n",
@@ -694,6 +696,8 @@ const SEND_USAGE: &str = concat!(
     "opens PDFs a page at a time. Kobo EPUBs use the Kobo's own reader.\n",
     "A file sent to Books under the name of one already there replaces it,\n",
     "and the same file sent again is left as it is.\n",
+    "--resend checks Books again even if this computer has a receipt. Use it\n",
+    "after removing a book. An identical copy on the reader is left alone.\n",
     "Look for new books in Books > Recent on supported readers.\n",
     "\n",
     "Print to Kobo saves page images in Books > Printed. On your Kobo, turn on\n",
@@ -737,12 +741,16 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
     if options.as_epub {
-        return send_converted(path, &target, options.later, &target_words);
+        return send_converted(path, &target, options.later, options.resend, &target_words);
     }
     let folder = path.is_dir();
     let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
         return Ok(());
     };
+
+    if options.resend && (chosen != detect::Companion::Books || folder) {
+        return Err(console::usage("--resend takes one file for Books."));
+    }
 
     // Preview is local by definition: it renders or checks for the owner's
     // eyes on this computer, so target flags are a misunderstanding.
@@ -773,7 +781,14 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     // A book waits as a file in a folder. Every other app's file waits
     // with the app's own command, which is run once the reader is back.
     if chosen == detect::Companion::Books {
-        return send_to_books(&file, &target, options.later, &target_words, None);
+        return send_to_books(
+            &file,
+            &target,
+            options.later,
+            options.resend,
+            &target_words,
+            None,
+        );
     }
     let Some((reader_label, device_flags, target_label)) =
         app_destination(chosen, &file, &target.resolve()?, options.later)?
@@ -920,7 +935,7 @@ fn books_destination(
 /// not there.
 ///
 /// The same steps as any send, in the same order: the file is hashed, a
-/// receipt for the same bytes answers without touching the reader, the
+/// receipt for the same bytes answers locally unless --resend was requested, the
 /// selection is kept for `--retry` until the send is acknowledged, and the
 /// receipt is written only for what is on the reader. A book left waiting
 /// has no receipt, so sending it again finds it waiting and says so, where a
@@ -929,6 +944,7 @@ fn send_to_books(
     file: &str,
     target: &targets::TargetArgs,
     later: bool,
+    resend: bool,
     target_words: &str,
     original_pdf: Option<&str>,
 ) -> Result<(), String> {
@@ -948,9 +964,12 @@ fn send_to_books(
     };
     let receipts_path = receipts::receipts_path();
     let mut ledger = receipts::Receipts::load(&receipts_path)?;
-    if sha
-        .as_ref()
-        .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
+    // A local receipt outlives a book removed on the reader. Only skip this
+    // shortcut on explicit request. The device still checks the content.
+    if !resend
+        && sha
+            .as_ref()
+            .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
     {
         println!(
             "{file} is unchanged since it was sent to {destination_name} on {reader_label}, so there is \
@@ -961,6 +980,7 @@ fn send_to_books(
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
         as_epub: original_pdf.is_some(),
+        resend,
         file: file.to_owned(),
         app: Some("books".to_owned()),
         target: target_words.to_owned(),
@@ -1206,6 +1226,7 @@ fn send_dispatch(
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
         as_epub: false,
+        resend: false,
         file: file.to_owned(),
         app: Some(chosen.name().to_owned()),
         target: target_words.to_owned(),
@@ -1310,30 +1331,35 @@ fn send_arguments(arguments: &[String]) -> Result<(Vec<String>, String), String>
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending::load(&pending_path)?
         .ok_or_else(|| console::target("nothing is waiting to be retried"))?;
-    let mut rebuilt = vec![
-        pending.file.clone(),
-        if pending.as_epub {
-            "--as-epub"
-        } else {
-            "--replace"
-        }
-        .to_owned(),
-    ];
+    let rebuilt = retry_arguments(&pending);
+    console::Console::progress(&format!("retrying the kept send of {}", pending.file));
+    Ok((rebuilt, pending.target))
+}
+
+fn retry_arguments(pending: &receipts::Pending) -> Vec<String> {
+    let mut rebuilt = vec![pending.file.clone()];
+    if pending.resend {
+        rebuilt.push("--resend".to_owned());
+    }
+    if pending.as_epub {
+        rebuilt.push("--as-epub".to_owned());
+    } else if !pending.resend {
+        rebuilt.push("--replace".to_owned());
+    }
     // The kept file is sent as it was named, folder or not.
     if let Some(app) = pending.app.clone() {
         rebuilt.push("--to".to_owned());
         rebuilt.push(app);
     }
+    // The only target with spaces is a saved name such as Clara BW.
     rebuilt.extend(
         pending
             .target
-            .split(' ')
+            .splitn(2, ' ')
             .filter(|word| !word.is_empty())
             .map(str::to_owned),
     );
-    console::Console::progress(&format!("retrying the kept send of {}", pending.file));
-    let words = pending.target.clone();
-    Ok((rebuilt, words))
+    rebuilt
 }
 
 /// Writes a diagnostic report: redacted by default, `--include-paths` when
@@ -1401,6 +1427,7 @@ fn target_words(arguments: &[String]) -> String {
     reason = "each flag is an independent request from the command line"
 )]
 struct SendOptions {
+    resend: bool,
     as_epub: bool,
     file: Option<String>,
     app: Option<String>,
@@ -1416,6 +1443,7 @@ fn send_converted(
     path: &Path,
     target: &targets::TargetArgs,
     later: bool,
+    resend: bool,
     target_words: &str,
 ) -> Result<(), String> {
     let original = path.to_str().ok_or("Invalid filename")?;
@@ -1424,6 +1452,7 @@ fn send_converted(
             output.to_str().ok_or("Invalid filename")?,
             target,
             later,
+            resend,
             target_words,
             Some(original),
         )
@@ -1446,6 +1475,7 @@ impl SendOptions {
                             .clone(),
                     );
                 }
+                "--resend" if !options.resend => options.resend = true,
                 "--as-epub" if !options.as_epub => options.as_epub = true,
                 "--preview" if !options.preview => options.preview = true,
                 "--replace" if !options.replace => options.replace = true,
@@ -1474,6 +1504,16 @@ impl SendOptions {
                 }
                 _ => return Err(console::usage("Send one file or folder at a time.")),
             }
+        }
+        if options.resend
+            && (options.later
+                || options.preview
+                || options.replace
+                || options.app.as_deref().is_some_and(|app| app != "books"))
+        {
+            return Err(console::usage(
+                "Use --resend for an immediate send to Books.",
+            ));
         }
         if options.as_epub
             && (options.preview
@@ -1659,6 +1699,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "stash" => stash::command(&arguments[1..]),
         "sync" => sync::command(&arguments[1..]),
         "sidekick" => sidekick::command(&arguments[1..]),
+        "draft" => draft::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
         "feeds" => feeds::command(&arguments[1..]),
         "convert" => pdf::command(&arguments[1..]),
@@ -4818,7 +4859,7 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
         );
     }
     let script = log_script(request.lines, request.follow);
-    let mut command = remote_shell_command(&remote);
+    let mut command = remote_ssh_command(&remote, SshUse::Logs);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::inherit())
@@ -4967,7 +5008,7 @@ fn shell_command(arguments: &[String]) -> Result<ExitCode, String> {
 /// told to try again.
 fn interactive_shell(remote: &str) -> Result<ExitCode, String> {
     eprintln!("opening a session on {remote}; exit or Ctrl-D to leave");
-    let status = remote_ssh_command(remote, Tty::Yes)
+    let status = remote_ssh_command(remote, SshUse::Terminal)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -5257,8 +5298,19 @@ fn device_build_command(package: &str, features: Option<&str>) -> Result<Command
     if let Some(features) = features {
         command.args(["--features", features]);
     }
+    if UNWINDING.contains(&package) {
+        command.args(["--config", "profile.release.panic=\"unwind\""]);
+    }
     Ok(command)
 }
+
+/// Programs that go on after a panic, where all others end.
+///
+/// Browse decodes files that anybody may have made, with decoders that others
+/// have written. One of those that stumbles is to cost a page that picture and
+/// not its reader the page. This makes a program about a twentieth larger, so
+/// it is for those that have such a place and catch what happens there.
+const UNWINDING: &[&str] = &["kobo-browser"];
 
 #[derive(Clone)]
 enum RemoteProgram {
@@ -5933,25 +5985,22 @@ pub fn device_key_path() -> Option<PathBuf> {
 /// that was set up correctly. `IdentitiesOnly` prevents a busy SSH agent from
 /// exhausting the reader's authentication attempts before this key is tried.
 fn remote_shell_command(remote: &str) -> Command {
-    remote_ssh_command(remote, Tty::No)
+    remote_ssh_command(remote, SshUse::Background)
 }
 
-/// Whether the reader should be given a terminal.
-///
-/// Every other caller wants `No`: a script is piped in and read back, and a
-/// terminal would echo the script into the output. `Yes` exists for the one
-/// verb that hands the session to a person, where line editing, job control
-/// and a prompt are the whole point.
+/// A script always needs ssh -T. When it follows logs it also needs
+/// the local console so Ctrl-C reaches ssh on Windows.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tty {
-    No,
-    Yes,
+enum SshUse {
+    Background,
+    Logs,
+    Terminal,
 }
 
-fn remote_ssh_command(remote: &str, tty: Tty) -> Command {
+fn remote_ssh_command(remote: &str, purpose: SshUse) -> Command {
     shaped_ssh_command(
         remote,
-        tty,
+        purpose,
         reader_keys::options_for(host_of(remote)),
         cable::Sharing::Shared,
     )
@@ -5967,7 +6016,7 @@ fn host_of(remote: &str) -> &str {
 fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
     shaped_ssh_command(
         remote,
-        Tty::No,
+        SshUse::Background,
         Some(reader_keys::seeing_options(seen)),
         cable::Sharing::Alone,
     )
@@ -5984,15 +6033,15 @@ fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
 /// a saved reader's commands share: see [`shared`].
 fn shaped_ssh_command(
     remote: &str,
-    tty: Tty,
+    purpose: SshUse,
     keys: Option<Vec<String>>,
     sharing: cable::Sharing,
 ) -> Command {
-    let mut command = plain_ssh_command(tty, keys.clone());
+    let mut command = plain_ssh_command(purpose, keys.clone());
     let host = host_of(remote);
     let held_to_a_kept_key = keys.is_some();
     let keeper = move |options: Vec<String>| {
-        let mut keeper = plain_ssh_command(Tty::No, keys);
+        let mut keeper = plain_ssh_command(SshUse::Background, keys);
         keeper.args(options).arg(remote);
         keeper
     };
@@ -6013,11 +6062,19 @@ fn shaped_ssh_command(
 }
 
 /// [`shaped_ssh_command`] before it is told where to connect.
-fn plain_ssh_command(tty: Tty, keys: Option<Vec<String>>) -> Command {
-    let mut command = Command::new("ssh");
+fn plain_ssh_command(purpose: SshUse, keys: Option<Vec<String>>) -> Command {
+    let mut command = if purpose == SshUse::Background {
+        console::background_command("ssh")
+    } else {
+        Command::new("ssh")
+    };
     command
         .args([
-            if tty == Tty::Yes { "-t" } else { "-T" },
+            if purpose == SshUse::Terminal {
+                "-t"
+            } else {
+                "-T"
+            },
             "-o",
             "BatchMode=yes",
             "-o",
@@ -7531,7 +7588,7 @@ fn run_remote_shell_by_key(remote: &str, script: &str) -> Result<RemoteShellOutp
     // saying so afterwards, as below, would be too late there.
     let mut command = shaped_ssh_command(
         remote,
-        Tty::No,
+        SshUse::Background,
         reader_keys::options_for(host_of(remote)),
         cable::Sharing::Alone,
     );
@@ -10328,6 +10385,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   post login --gateway URL --token-file PATH  Sign Post in to a Hermes gateway
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
+  draft sync --out DIR [--watch]  Copy saved books and drafts from a reader
   export --app APP --out DIR  Receive a copy an app prepared for you
   mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
@@ -10419,6 +10477,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "convert",
     "deck",
     "dict",
+    "draft",
     "export",
     "feeds",
     "fieldbook",

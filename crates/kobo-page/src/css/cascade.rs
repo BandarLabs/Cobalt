@@ -21,7 +21,7 @@ use super::matching::{Moves, Source, LAYS, SLOW};
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::Registered;
-use super::rules::Rule;
+use super::rules::{Rule, Sheet};
 use super::value::{Env, Letters};
 use crate::global::Way;
 use crate::page::{page, Page, Part};
@@ -223,6 +223,16 @@ impl Part for Styles {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    /// Only the rules, which a page of many components may have many times. The
+    /// rest goes with the nodes, and is counted there.
+    fn weigh(&self) -> usize {
+        let mut seen: HashSet<*const index::Index> = HashSet::new();
+        let runs = self.trees.values().flat_map(|t| &t.runs);
+        { runs }
+            .filter(|r| seen.insert(Rc::as_ptr(r)))
+            .map(|r| r.weigh())
+            .sum()
+    }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.trees.retain(|n, _| !gone(*n));
         self.questions = None;
@@ -251,6 +261,11 @@ impl Part for Styles {
 /// More elements than this that have to be laid out anew need no list.
 const TURNED: usize = 1 << 15;
 impl Styles {
+    /// The rules of another tree of nodes that is under the same sheets.
+    pub(super) fn tree_for(&self, sheets: &[Rc<Sheet>], size: (f64, f64)) -> Option<index::Tree> {
+        let mut all = self.trees.values();
+        all.find_map(|t| t.for_another(sheets, size))
+    }
     /// Forgets everything about elements.
     pub(super) fn forget(&mut self) {
         self.kept.clear();
@@ -1000,18 +1015,13 @@ fn read_filled(vm: &mut Vm, p: Prop, text: String) -> Option<Rc<decl::Set>> {
 }
 /// The names that lead to the same side of a box as this one does.
 fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
-    let Some(g) = props::group(p) else {
+    if props::group(p).is_none() {
         return vec![Name::Long(p)];
-    };
+    }
     let m = base(vm, k).mode;
     let from_far = m.right_to_left != m.upward;
-    let map = |i| props::physical(i, m.vertical, m.block_from_far, from_far);
-    let to = map(p);
-    group_members(g.name)
-        .iter()
-        .filter(|i| map(**i) == to)
-        .map(|i| Name::Long(*i))
-        .collect()
+    let all = props::same_side(p, m.vertical, m.block_from_far, from_far);
+    all.iter().map(|i| Name::Long(*i)).collect()
 }
 fn group_members(name: &'static str) -> Rc<[u16]> {
     thread_local! {

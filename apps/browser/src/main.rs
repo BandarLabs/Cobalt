@@ -4,7 +4,8 @@
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
-static MEMORY: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+static MEMORY: kobo_spare::Spare<dlmalloc::GlobalDlmalloc> =
+    kobo_spare::Spare::new(dlmalloc::GlobalDlmalloc, room::SPARE);
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -2731,7 +2732,7 @@ impl Browser {
             if !image_supply::supported_raster(bytes) {
                 return false;
             }
-            let Ok((w, h)) = kobo_image::size(bytes) else {
+            let Some((w, h)) = decoder::size(bytes) else {
                 return false;
             };
             let pixels = u64::from(w) * u64::from(h);
@@ -3974,6 +3975,12 @@ impl Browser {
     }
 
     fn show(&mut self, context: &mut Context) {
+        let filling = self.filling.as_ref();
+        if !self.address.is_open() && filling.is_none_or(|f| f.keyboard().is_none()) {
+            if let Some(page) = &mut self.scripted {
+                page.no_more_keys(context);
+            }
+        }
         if let Some(screen) = self.listening.screen(context) {
             self.forget_glass();
             context.set_screen(screen);
@@ -4501,6 +4508,9 @@ impl Browser {
                 self.displayed_address()
             };
             self.address.open_with(value);
+            if let Some(page) = &mut self.scripted {
+                page.hears_a_key();
+            }
             self.show(context);
             return true;
         }
@@ -4513,6 +4523,9 @@ impl Browser {
             }
         }
         if self.address.is_open() {
+            if let Some(page) = &mut self.scripted {
+                page.hears_a_key();
+            }
             // The keys that stand for a character or two rather than a whole
             // address. They type where the caret is, like every other key, so
             // a reader who has typed `example` and taps `.com` gets
@@ -5972,6 +5985,17 @@ impl KoboApp for Browser {
         self.show(context);
     }
 
+    fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
+        if self
+            .downloads
+            .pdf
+            .as_mut()
+            .is_some_and(|pdf| pdf.held(context, orientation))
+        {
+            self.show(context);
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
     fn on_task(&mut self, context: &mut Context, task: TaskId, mut outcome: TaskOutcome) {
         self.keep_cookies(context);
@@ -6513,6 +6537,7 @@ fn sections_pages(
 }
 
 fn main() -> ExitCode {
+    room::hold();
     kobo_text::enable_every_script();
     match kobo_sdk::run("browser", Browser::default()) {
         Ok(()) => ExitCode::SUCCESS,

@@ -1,0 +1,17 @@
+[package]
+name = "kobo-spare"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# An allocator is written with unsafe code, and this one is all there is here.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+libc = "0.2.189"

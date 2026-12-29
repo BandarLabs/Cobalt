@@ -729,8 +729,13 @@ impl std::fmt::Debug for TaskRunner {
 fn required_capability(work: &Task) -> Option<Capability> {
     match work {
         Task::Fetch { .. } | Task::Post { .. } | Task::Update { .. } => Some(Capability::Network),
-        Task::PdfPage { shelf: false, .. } => Some(Capability::Library),
-        Task::PdfPage { shelf: true, .. } | Task::ReadFile { .. } | Task::Sleep { .. } => None,
+        Task::PdfPage { shelf: false, .. } | Task::PdfRegion { shelf: false, .. } => {
+            Some(Capability::Library)
+        }
+        Task::PdfPage { shelf: true, .. }
+        | Task::PdfRegion { shelf: true, .. }
+        | Task::ReadFile { .. }
+        | Task::Sleep { .. } => None,
     }
 }
 
@@ -1210,7 +1215,7 @@ impl TaskRunner {
         let stream_owner = stream.as_ref().map(|stream| stream.owner.clone());
         let sender = self.sender.clone();
         let root = self.root.clone();
-        let pdf_roots = if matches!(work, Task::PdfPage { .. }) {
+        let pdf_roots = if matches!(work, Task::PdfPage { .. } | Task::PdfRegion { .. }) {
             self.pdf_roots.clone()
         } else {
             Vec::new()
@@ -1232,7 +1237,7 @@ impl TaskRunner {
                 if gives_way {
                     kobo_abi::give_way(NICENESS);
                 }
-                let outcome = if matches!(work, Task::PdfPage { .. }) {
+                let outcome = if matches!(work, Task::PdfPage { .. } | Task::PdfRegion { .. }) {
                     crate::pdf::render(&work, &root, &pdf_roots, &flag.asked)
                 } else {
                     run(
@@ -1653,7 +1658,7 @@ fn run(
             }
             TaskOutcome::Completed(Vec::new())
         }
-        Task::PdfPage { .. } => TaskOutcome::Failed(TaskError::Denied),
+        Task::PdfPage { .. } | Task::PdfRegion { .. } => TaskOutcome::Failed(TaskError::Denied),
         Task::ReadFile { path } => match resolve(root, path) {
             None => TaskOutcome::Failed(TaskError::Denied),
             Some(path) => match std::fs::File::open(&path) {

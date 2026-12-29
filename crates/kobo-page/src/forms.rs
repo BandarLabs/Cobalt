@@ -18,6 +18,7 @@ use crate::reflect::{put, INPUT_TYPE};
 use crate::{dates, validity};
 use kobo_dom::{local_name, ns, Dom, LocalName, Near, NodeId, Text};
 use kobo_js::data::Kind;
+use kobo_js::shape::QuickMap;
 use kobo_js::{Call, Marker, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
@@ -59,10 +60,10 @@ pub struct Control {
 
 #[derive(Default)]
 pub struct Controls {
-    all: HashMap<NodeId, Control>,
+    all: QuickMap<NodeId, Control>,
     /// Forms that controls got from where they stood in the HTML, though the
     /// tree does not show it.
-    owners: HashMap<NodeId, NodeId>,
+    owners: QuickMap<NodeId, NodeId>,
     /// The `FileList` of file inputs, and whether there is anything in it.
     files: HashMap<NodeId, (Value, bool)>,
     /// Names that controls of a form once had still lead to them.

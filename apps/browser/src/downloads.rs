@@ -1,5 +1,6 @@
 //! One shelf-backed transfer at a time. Runtime owns paths and atomic publication.
 use crate::reader_mode::{Places, ReaderMode, Step};
+use kobo_paint::careful::or_none;
 use kobo_sdk::ScreenBuilder;
 use kobo_web_document::Url;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,7 +89,7 @@ impl Format {
                 if image::guess_format(&bytes).ok()? != format {
                     return None;
                 }
-                kobo_image::decode(&bytes).ok()?;
+                or_none(|| kobo_image::decode(&bytes).ok())?;
                 return kobo_doc::epub::write_picture(name, bytes, png).ok();
             }
             Self::Pdf => return None, // PDFs stream to the shelf.
@@ -1608,8 +1609,8 @@ impl kobo_article::Fetch for LoadedPictures<'_> {
                         .url
                         .join(src)
                         .is_ok_and(|u| u.without_fragment().to_string() == request.address)
-                    && kobo_image::size(body)
-                        .is_ok_and(|(w, h)| u64::from(w) * u64::from(h) <= 1_048_576)
+                    && crate::decoder::size(body)
+                        .is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 1_048_576)
                 {
                     return Ok(kobo_article::Answer {
                         body: body.clone(),

@@ -389,7 +389,7 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
     let shift = mods(vm).shift;
     match &*key.key {
         "Tab" => focus::tab(vm, shift).map(|_| ()),
-        "Escape" => crate::dialog::close_last(vm).map(|_| ()),
+        "Escape" => crate::closing::close_last(vm).map(|_| ()),
         "Enter" if clicks(page(vm), n, false) => synthetic_click(vm, n, true).map(|_| ()),
         // The button must have had the key from the beginning.
         " " if clicks(page(vm), n, true) => {
@@ -404,6 +404,9 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
                 return Ok(());
             }
             field::commit(vm, n)?;
+            if input_type(page(vm), n) == "search" {
+                crate::event::fire(vm, Target::Node(n), "search", crate::event::BUBBLES)?;
+            }
             crate::submit::submit_by_return(vm, n)
         }
         _ => typed(vm, key),

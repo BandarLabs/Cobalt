@@ -64,6 +64,8 @@ pub enum Color {
         hue: &'static str,
         all: Vec<(Color, Option<f64>)>,
     },
+    /// Black or white, for what is written on this one.
+    Contrast(Box<Color>),
     LightDark(Box<(Color, Color)>),
     /// One made from the parts of another, `rgb(from red r g calc(b + 9))`:
     /// the function, the other color, and what comes after it.
@@ -379,10 +381,19 @@ impl Color {
                         let mut inner = cur.enter()?;
                         match inner.take_word("from") {
                             true => from_other(&name, inner),
-                            false => known(&name, inner),
+                            false => known(&name, inner, None),
                         }
                     }
                     "color-mix" => mix(cur.enter()?),
+                    "alpha" => {
+                        let mut inner = cur.enter()?;
+                        inner.take_word("from").then(|| from_other(&name, inner))?
+                    }
+                    "contrast-color" => {
+                        let mut inner = cur.enter()?;
+                        let c = Color::read(&mut inner)?;
+                        inner.done().then(|| Color::Contrast(Box::new(c)))
+                    }
                     "light-dark" => {
                         let mut inner = cur.enter()?;
                         let light = Color::read(&mut inner)?;
@@ -431,6 +442,13 @@ impl Color {
             Color::From(name, base, rest) => {
                 made_from(name, base.resolve(around)?, &super::value::tokens(rest))?
             }
+            // Black or white, whichever is read more easily on it.
+            Color::Contrast(c) => {
+                let light = c.resolve(around)?.xyz()[1];
+                let on_white = 1.05 / (light + 0.05);
+                let on_black = (light + 0.05) / 0.05;
+                rgb(if on_white >= on_black { 0xFF_FFFF } else { 0 })
+            }
             Color::Text(_) => return None,
         })
     }
@@ -441,6 +459,7 @@ impl Color {
             Color::LightDark(b) => format!("light-dark({}, {})", b.0.write(), b.1.write()),
             Color::From(name, base, rest) => format!("{name}(from {} {rest})", base.write()),
             Color::Text(s) => s.clone(),
+            Color::Contrast(c) => format!("contrast-color({})", c.write()),
             Color::Mix { space, hue, all } => {
                 let name = NAMED_SPACES
                     .iter()
@@ -516,7 +535,9 @@ fn hex(s: &str) -> Option<Rgba> {
 }
 
 /// `rgb()` and the other functions that spell out their parts.
-fn known(name: &str, mut cur: Cur) -> Option<Color> {
+/// `base` is there for a color that is made from another. It may lie outside of
+/// what a screen shows, and is as clear as that other where nothing is said.
+fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
     let all = cur.toks;
     let mut space = match name {
         "rgb" | "rgba" => Rgb,
@@ -599,7 +620,7 @@ fn known(name: &str, mut cur: Cur) -> Option<Color> {
             return None;
         }
     }
-    let mut alpha = Some(1.0);
+    let mut alpha = base.map_or(Some(1.0), |b| b.alpha);
     if !cur.done() {
         let sep = if commas {
             Token::Comma
@@ -631,6 +652,10 @@ fn known(name: &str, mut cur: Cur) -> Option<Color> {
     }
     let alpha = alpha.map(|a| a.clamp(0.0, 1.0));
     match space {
+        Rgb if base.is_some() => {
+            space = Srgb;
+            parts = parts.map(|p| p.map(|p| p / 255.0));
+        }
         Rgb if nones => {
             space = Srgb;
             parts = parts.map(|p| p.map(|p| p.clamp(0.0, 255.0) / 255.0));
@@ -658,6 +683,9 @@ fn known(name: &str, mut cur: Cur) -> Option<Color> {
     // These two have always been turned into red, green and blue at once.
     if matches!(space, Hsl | Hwb) {
         let to = c.to(Srgb);
+        if base.is_some() {
+            return Some(Color::Known(to));
+        }
         return Some(Color::Known(Rgba {
             space: Rgb,
             parts: to
@@ -680,6 +708,7 @@ const PARTS_OF: &[(&str, Space, [&str; 3])] = &[
     ("oklab", Oklab, ["l", "a", "b"]),
     ("oklch", Oklch, ["l", "c", "h"]),
     ("color", Srgb, ["r", "g", "b"]),
+    ("alpha", Srgb, ["", "", ""]),
 ];
 /// What comes after `from`: the other color, and then parts that may be told
 /// by the names of its own.
@@ -708,7 +737,12 @@ fn made_from(name: &str, base: Rgba, rest: &[Tok]) -> Option<Rgba> {
             parts = ["x", "y", "z"];
         }
     }
-    let base = base.to(space);
+    // Only how clear it is changes, so the rest stays where it is.
+    let base = match (name, base.space) {
+        ("alpha", Rgb) => base.to(Srgb),
+        ("alpha", _) => base,
+        _ => base.to(space),
+    };
     let known_as = |word: &str| {
         let i = parts.iter().position(|p| word.eq_ignore_ascii_case(p));
         let part = match i {
@@ -742,7 +776,20 @@ fn made_from(name: &str, base: Rgba, rest: &[Tok]) -> Option<Rgba> {
             c.at += 1;
         }
     }
-    let made = match known(name, Cur::new(&toks))? {
+    if name == "alpha" {
+        let mut c = Cur::new(&toks);
+        if !c.take(&Token::Delim('/')) {
+            return None;
+        }
+        let alpha = match part(&mut c, false)? {
+            Ok(PartOf::None) => None,
+            Ok(PartOf::Num(n)) => Some(n.clamp(0.0, 1.0)),
+            Ok(PartOf::Percent(p)) => Some((p / 100.0).clamp(0.0, 1.0)),
+            Err(()) => base.alpha,
+        };
+        return c.done().then_some(Rgba { alpha, ..base });
+    }
+    let made = match known(name, Cur::new(&toks), Some(&base))? {
         Color::Known(c) => c,
         // A part that only the element can work out is taken as it is there.
         _ => return Some(base),
@@ -807,7 +854,7 @@ fn mix(mut cur: Cur) -> Option<Color> {
             return None;
         }
     }
-    if all.len() < 2 || all.iter().all(|c| c.1 == Some(0.0)) {
+    if all.iter().all(|c| c.1 == Some(0.0)) {
         return None;
     }
     Some(Color::Mix { space, hue, all })
@@ -1041,6 +1088,36 @@ impl Rgba {
     fn values(&self) -> [f64; 3] {
         self.parts.map(|p| p.unwrap_or(0.0))
     }
+    /// Red, green and blue from 0 to 1, for what is said in them or in another
+    /// way to name the same.
+    fn screen(&self) -> Option<[f64; 3]> {
+        let v = self.values();
+        Some(match self.space {
+            Rgb => v.map(|x| x / 255.0),
+            Srgb => v,
+            Hsl | Hwb => {
+                let [h, s, l] = v;
+                let hue = |sat: f64, light: f64| {
+                    [0.0, 8.0, 4.0].map(|n| {
+                        let k = (n + h / 30.0).rem_euclid(12.0);
+                        light
+                            - sat * light.min(1.0 - light) * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+                    })
+                };
+                if self.space == Hsl {
+                    hue(s / 100.0, l / 100.0)
+                } else {
+                    let (w, b) = (s / 100.0, l / 100.0);
+                    if w + b >= 1.0 {
+                        [w / (w + b); 3]
+                    } else {
+                        hue(1.0, 0.5).map(|x| x * (1.0 - w - b) + w)
+                    }
+                }
+            }
+            _ => return None,
+        })
+    }
     /// Light as an eye takes it in, by a white of 6500 degrees.
     fn xyz(&self) -> [f64; 3] {
         let v = self.values();
@@ -1067,24 +1144,7 @@ impl Rgba {
             XyzD65 => v,
             XyzD50 => times(&D50_D65, v),
             Hsl | Hwb => {
-                let [h, s, l] = v;
-                let hue = |sat: f64, light: f64| {
-                    [0.0, 8.0, 4.0].map(|n| {
-                        let k = (n + h / 30.0).rem_euclid(12.0);
-                        light
-                            - sat * light.min(1.0 - light) * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
-                    })
-                };
-                let rgb = if self.space == Hsl {
-                    hue(s / 100.0, l / 100.0)
-                } else {
-                    let (w, b) = (s / 100.0, l / 100.0);
-                    if w + b >= 1.0 {
-                        [w / (w + b); 3]
-                    } else {
-                        hue(1.0, 0.5).map(|x| x * (1.0 - w - b) + w)
-                    }
-                };
+                let rgb = self.screen().expect("both are ways to say it");
                 times(&SRGB_XYZ, rgb.map(srgb_linear))
             }
             Lab | Lch => {
@@ -1120,9 +1180,15 @@ impl Rgba {
             return *self;
         }
         let xyz = self.xyz();
+        // Between these four there is no need to go by way of the light, which
+        // leaves half a step of a color a hair below the half.
+        let near = self
+            .screen()
+            .filter(|_| matches!(space, Rgb | Srgb | Hsl | Hwb));
+        let screen = || near.unwrap_or_else(|| times(&XYZ_SRGB, xyz).map(srgb_curve));
         let parts = match space {
-            Rgb => times(&XYZ_SRGB, xyz).map(|x| srgb_curve(x) * 255.0),
-            Srgb => times(&XYZ_SRGB, xyz).map(srgb_curve),
+            Rgb => screen().map(|x| x * 255.0),
+            Srgb => screen(),
             SrgbLinear => times(&XYZ_SRGB, xyz),
             DisplayP3 => times(&XYZ_P3, xyz).map(srgb_curve),
             DisplayP3Linear => times(&XYZ_P3, xyz),
@@ -1140,7 +1206,7 @@ impl Rgba {
             XyzD65 => xyz,
             XyzD50 => times(&D65_D50, xyz),
             Hsl | Hwb => {
-                let [r, g, b] = times(&XYZ_SRGB, xyz).map(srgb_curve);
+                let [r, g, b] = screen();
                 let (max, min) = (r.max(g).max(b), r.min(g).min(b));
                 let d = max - min;
                 let h = if d < 1e-9 {
@@ -1336,6 +1402,21 @@ mod tests {
             shown("oklch(50% .1 400deg / 50%)"),
             "oklch(0.5 0.1 40 / 0.5)"
         );
+    }
+
+    #[test]
+    fn a_color_made_from_another_keeps_how_clear_that_one_is() {
+        assert_eq!(
+            computed("rgb(from rgb(10 20 30 / .4) r g b)"),
+            "color(srgb 0.039216 0.078431 0.117647 / 0.4)"
+        );
+        assert_eq!(computed("alpha(from red / 0.5)"), "color(srgb 1 0 0 / 0.5)");
+        assert_eq!(shown("alpha(from red)"), "bad");
+    }
+    #[test]
+    fn the_color_that_stands_out_is_black_or_white() {
+        assert_eq!(computed("contrast-color(white)"), "rgb(0, 0, 0)");
+        assert_eq!(computed("contrast-color(navy)"), "rgb(255, 255, 255)");
     }
 
     #[test]

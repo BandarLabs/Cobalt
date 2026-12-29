@@ -17,6 +17,7 @@ use kobo_paint::canvas::{self, BlendMode, Canvas, Ink, Stamp, Transform, What};
 use kobo_paint::scene::{Color, Image};
 use std::any::Any;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What a picture that is drawn shows, whatever it was made of.
 #[derive(Clone)]
@@ -260,7 +261,7 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
         }
         From::Points(rgba, size) => {
             let rgba = rgba.into();
-            Stamp::new(&Image { size, rgba }, all).map(Rc::new)
+            Stamp::new(&Image { size, rgba }, all).map(Arc::new)
         }
         From::Node(n) => pixels::stamp(vm, n, scale).map(|(stamp, of_others)| {
             foreign = of_others;
@@ -270,7 +271,7 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
             // No more of it is read than is kept.
             let need = [0, 1].map(|i| (all[i] * scale[i].min(1.0)).ceil() as u32);
             let image = pictures::of_file(vm, file.get(), Canvas::most(need))?;
-            Stamp::new(&image, all).map(Rc::new)
+            Stamp::new(&image, all).map(Arc::new)
         }
     };
     let blank = Bits {
@@ -304,9 +305,9 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
                     shadow: None,
                     smooth: !how.rough,
                 };
-                c.draw(&What::Stamp(&stamp, part, to), &look);
+                c.draw(What::Stamp(stamp, part, to), look);
             }
-            Rc::new(c.into_stamp())
+            Arc::new(c.into_stamp())
         }
     };
     page(vm).charge(stamp.bytes());

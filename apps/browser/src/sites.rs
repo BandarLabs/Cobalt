@@ -18,6 +18,7 @@ use kobo_page::Text;
 use kobo_sdk::{Context, SITE_PREFIX};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 /// What all sites together may keep in memory while Browse is open.
@@ -27,6 +28,9 @@ const ALL: usize = 4 * 1024 * 1024;
 const WRITTEN: usize = 2 * 1024 * 1024;
 /// The most that one value in the reader's storage can take.
 const VALUE: usize = 256 * 1024;
+/// What is kept free of that, as how small something gets is known only once
+/// all of it is packed.
+const SPARE: usize = 4 * 1024;
 /// How long a site waits after it was written before it is written again. A
 /// page may write many times a second, and the flash wears.
 const BETWEEN: Duration = Duration::from_secs(30);
@@ -64,6 +68,14 @@ struct Site {
     entries: BTreeMap<String, Entries>,
     /// By that name and the name of the database.
     databases: HashMap<(String, Text), Database>,
+    /// The entries take no more than this when they are written, as far as is
+    /// known without packing them.
+    packed: usize,
+    /// The same upper bound before packing. Both limits apply on each visit.
+    unpacked: usize,
+    /// Remember repeated attempts without keeping a second copy of the data.
+    /// Different values of the same length may pack very differently.
+    refused: Option<u64>,
     place: Place,
     /// Something has not been written.
     owes: bool,
@@ -158,16 +170,22 @@ impl Sites {
             return;
         };
         site.place = Place::Open;
+        let packed = kept.map_or(0, <[u8]>::len);
         let Some(kept) = kept.and_then(Site::read) else {
             return;
         };
+        site.packed += packed;
+        site.refused = None;
         let before = site.size();
         for (name, older) in kept.entries {
-            let entries = site.entries.entry(name).or_default();
+            let entries = site.entries.entry(name.clone()).or_default();
             let mut older: Entries = older
                 .into_iter()
                 .filter(|(key, _)| entries.iter().all(|newer| newer.0 != *key))
                 .collect();
+            for (key, value) in &older {
+                site.unpacked += written_size(&name, key, value);
+            }
             older.append(entries);
             *entries = older;
         }
@@ -245,6 +263,30 @@ impl Sites {
         entries.cloned().unwrap_or_default()
     }
 
+    /// Whether this entry would be there again at the next visit. A page that
+    /// is told so can make room or do without. One that is not finds it gone.
+    pub(crate) fn has_room(&mut self, session: bool, name: &str, key: &Text, value: &Text) -> bool {
+        let left = ALL.saturating_sub(self.bytes);
+        let is_kept = !session && front(name).is_some();
+        let place = place_of(session, name);
+        let entries = if is_kept {
+            self.site(name).and_then(|site| site.entries.get(name))
+        } else {
+            self.session.get(&place)
+        };
+        let old = entries.and_then(|all| all.iter().find(|entry| entry.0 == *key));
+        if key.bytes() + value.bytes() > left + old.map_or(0, size) {
+            return false;
+        }
+        match self.site(name).filter(|_| is_kept) {
+            // Where nothing is written it lasts until Browse is closed.
+            Some(site) if matches!(site.place, Place::Asked | Place::Open) => {
+                site.has_room(name, key, value)
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn store(
         &mut self,
         session: bool,
@@ -261,6 +303,12 @@ impl Sites {
                 return;
             };
             site.owes = true;
+            site.refused = None;
+            if let (Some(key), Some(value)) = (key, value) {
+                let added = written_size(name, key, value);
+                site.packed += added;
+                site.unpacked += added;
+            }
             site.entries.entry(name.to_owned()).or_default()
         };
         let mut gone = 0;
@@ -393,6 +441,20 @@ fn place_of(session: bool, name: &str) -> String {
     format!("{mark}{name}")
 }
 
+fn pack(out: &Out) -> Vec<u8> {
+    let mut packed = vec![VERSION];
+    packed.extend(miniz_oxide::deflate::compress_to_vec(&out.0, 1));
+    packed
+}
+/// How long an entry is before it is packed: see [`Out::entry`].
+fn written_size(name: &str, key: &Text, value: &Text) -> usize {
+    let text = |text: &Text| {
+        let is_narrow = text.units().all(|unit| unit < 256);
+        5 + text.len() * if is_narrow { 1 } else { 2 }
+    };
+    4 + name.len() + text(key) + text(value)
+}
+
 /// Bytes with their length in front, four of them for a number.
 #[derive(Default)]
 struct Out(Vec<u8>);
@@ -405,6 +467,11 @@ impl Out {
     fn bytes(&mut self, bytes: &[u8]) {
         self.number(bytes.len());
         self.0.extend(bytes);
+    }
+    fn entry(&mut self, name: &str, (key, value): &(Text, Text)) {
+        self.bytes(name.as_bytes());
+        self.text(key);
+        self.text(value);
     }
     /// A text as its units: a script may put half a letter there. Most have
     /// only letters of one byte, which then take one.
@@ -484,21 +551,89 @@ impl Site {
         let is_frame = |name: &str| name.contains('^');
         databases.sort_by_key(|(name, _, size)| (is_frame(&name.0), *size));
         entries.sort_by_key(|(name, entry)| (is_frame(name), size(entry)));
-        let mut room = WRITTEN;
+        // The page was told that its entries are kept, so a database gives way
+        // to them. It goes as a whole, which a site knows from everywhere: any
+        // browser may have cleared it.
+        let (mut most, mut room) = (WRITTEN, WRITTEN);
+        let mut has_all = true;
         loop {
             let mut taken = 0;
-            let mut fits = |size: usize| {
-                taken += size;
-                taken <= room
-            };
-            let entries: Vec<_> = entries.iter().take_while(|(_, e)| fits(size(e))).collect();
-            let databases: Vec<_> = databases.iter().take_while(|d| fits(d.2)).collect();
-            let packed = self.packed(&entries, &databases);
+            let some: Vec<_> = { entries.iter() }
+                .take_while(|(name, e)| {
+                    taken += written_size(name, &e.0, &e.1);
+                    taken <= most
+                })
+                .collect();
+            let rest = WRITTEN.saturating_sub(taken).min(room);
+            let mut taken = 0;
+            let whole: Vec<_> = { databases.iter() }
+                .take_while(|d| {
+                    taken += d.2;
+                    has_all && taken <= rest
+                })
+                .collect();
+            let packed = self.packed(&some, &whole);
             if packed.len() <= VALUE {
                 return Some(packed);
             }
-            room /= 2;
+            if whole.is_empty() {
+                has_all = false;
+                most /= 2;
+            } else {
+                room = rest / 2;
+            }
         }
+    }
+
+    /// Whether this entry can be written with all others that are here.
+    fn has_room(&mut self, name: &str, key: &Text, value: &Text) -> bool {
+        // Others in the pages of a site have no more than half of its room.
+        let most = VALUE - SPARE;
+        let most = if name.contains('^') { most / 2 } else { most };
+        let new = written_size(name, key, value);
+        if self.packed + new <= most && self.unpacked + new <= WRITTEN {
+            return true;
+        }
+        let mut hasher = DefaultHasher::new();
+        (name, key, value).hash(&mut hasher);
+        let attempt = hasher.finish();
+        if self.refused == Some(attempt) {
+            return false;
+        }
+        // Try the same order that write() uses, including an edit in place.
+        let entry = (key.clone(), value.clone());
+        let mut all: Vec<_> = self
+            .entries
+            .iter()
+            .flat_map(|(of, entries)| entries.iter().map(move |entry| (of.as_str(), entry)))
+            .collect();
+        let at = all
+            .iter()
+            .position(|(of, old)| *of > name || (*of == name && old.0 == *key))
+            .unwrap_or(all.len());
+        if all.get(at).is_some_and(|(of, _)| *of == name) {
+            all[at] = (name, &entry);
+        } else {
+            all.insert(at, (name, &entry));
+        }
+        let whole: usize = { all.iter() }
+            .map(|(of, entry)| written_size(of, &entry.0, &entry.1))
+            .sum();
+        if whole <= WRITTEN {
+            let mut out = Out::default();
+            out.number(all.len());
+            all.iter().for_each(|(of, entry)| out.entry(of, entry));
+            out.number(0);
+            let packed = pack(&out).len();
+            if packed <= most {
+                // It is counted once more when it is stored.
+                self.unpacked = whole - new;
+                self.packed = packed.saturating_sub(new);
+                return true;
+            }
+        }
+        self.refused = Some(attempt);
+        false
     }
 
     fn packed(
@@ -519,10 +654,8 @@ impl Site {
             .filter(|(_, entry)| go.contains(&std::ptr::from_ref(*entry)))
             .collect();
         out.number(all.len());
-        for (name, (key, value)) in all {
-            out.bytes(name.as_bytes());
-            out.text(key);
-            out.text(value);
+        for (name, entry) in all {
+            out.entry(name, entry);
         }
         out.number(databases.len());
         for ((name, called), database, _) in databases {
@@ -537,9 +670,7 @@ impl Site {
                 out.bytes(value);
             }
         }
-        let mut packed = vec![VERSION];
-        packed.extend(miniz_oxide::deflate::compress_to_vec(&out.0, 1));
-        packed
+        pack(&out)
     }
 
     /// Reads what was written, or nothing when any of it makes no sense.
@@ -718,6 +849,121 @@ mod tests {
         assert_eq!(names(&mut next, SHOP), ["short", "middle"]);
     }
 
+    /// Letters that nothing packs any smaller than three quarters.
+    fn noise(count: usize) -> String {
+        let mut n = 7u32;
+        let mut next = || {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from(b'0' + (n >> 26) as u8)
+        };
+        (0..count).map(|_| next()).collect()
+    }
+    /// Stores it as a page does, which asks first.
+    fn puts(sites: &mut Sites, name: &str, key: &str, value: &str) -> bool {
+        let has = sites.has_room(false, name, &key.into(), &value.into());
+        if has {
+            put(sites, name, key, value);
+        }
+        has
+    }
+    fn opened(site: &str) -> Sites {
+        let mut sites = Sites::default();
+        sites.by_site.entry(site.into()).or_default().place = Place::Open;
+        sites
+    }
+
+    #[test]
+    fn all_that_a_page_was_told_is_kept_is_there_at_the_next_visit() {
+        let mut sites = opened(SHOP);
+        let text = noise(20_000);
+        let mut kept = 0;
+        while puts(&mut sites, SHOP, &format!("k{kept}"), &text[kept * 7..]) {
+            kept += 1;
+        }
+        // They are much alike, and so take less than they would alone.
+        assert!(kept > 15, "{kept}");
+        let other = noise(250_000);
+        assert!(!puts(&mut sites, SHOP, "other", &other[1000..]));
+        assert!(puts(&mut sites, SHOP, "small", "1"));
+        let mut next = again(&sites, SHOP);
+        assert_eq!(next.stored(false, SHOP), sites.stored(false, SHOP));
+        assert_eq!(names(&mut next, SHOP).len(), kept + 1);
+    }
+
+    #[test]
+    fn a_different_value_of_the_same_length_may_fit_after_a_refusal() {
+        let mut sites = opened(SHOP);
+        let hard = noise(400_000);
+        let easy = "a".repeat(hard.len());
+        assert!(!puts(&mut sites, SHOP, "state", &hard));
+        assert!(puts(&mut sites, SHOP, "state", &easy));
+        let mut next = again(&sites, SHOP);
+        assert_eq!(next.stored(false, SHOP), sites.stored(false, SHOP));
+    }
+
+    #[test]
+    fn a_well_packed_site_still_has_a_limit_before_packing() {
+        let mut sites = opened(SHOP);
+        assert!(puts(&mut sites, SHOP, "large", &"x".repeat(WRITTEN - 100)));
+        let mut sites = again(&sites, SHOP);
+        assert!(!puts(&mut sites, SHOP, "other", &"y".repeat(100)));
+        let mut next = again(&sites, SHOP);
+        assert_eq!(next.stored(false, SHOP), sites.stored(false, SHOP));
+    }
+
+    #[test]
+    fn a_large_entry_can_be_changed_again_and_again() {
+        let mut sites = opened(SHOP);
+        let text = noise(300_000);
+        for n in 0..5 {
+            assert!(puts(&mut sites, SHOP, "state", &text[n..]), "{n}");
+        }
+        // What does not fit leaves the old one, and room once that is gone.
+        let long = noise(400_000);
+        for _ in 0..3 {
+            assert!(!puts(&mut sites, SHOP, "state", &long));
+        }
+        let state = sites.stored(false, SHOP).remove(0).1;
+        assert_eq!(state.len(), text.len() - 4);
+        assert!(!puts(&mut sites, SHOP, "more", &text[..100_000]));
+        sites.store(false, SHOP, Some(&"state".into()), None);
+        assert!(puts(&mut sites, SHOP, "more", &text[..100_000]));
+    }
+
+    #[test]
+    fn frames_leave_half_of_the_room_to_the_page_and_databases_all_that_it_needs() {
+        let mut sites = opened(SHOP);
+        let frame = "https://frame.example^https://shop.example";
+        let text = noise(330_000);
+        assert!(!puts(&mut sites, frame, "k", &text[..200_000]));
+        assert!(puts(&mut sites, frame, "k", &text[..150_000]));
+        assert!(puts(&mut sites, SHOP, "own", &text[165_000..]));
+        let record = Change::Record {
+            store: 1,
+            key: b"a",
+            head: b"head",
+            value: Some(&text.as_bytes()[1000..90_000]),
+        };
+        let all = [Change::Plan(b"plan"), record];
+        assert_eq!(sites.change(SHOP, &"notes".into(), &all), Kept::Yes);
+        let mut next = again(&sites, SHOP);
+        assert_eq!(names(&mut next, SHOP), ["own"]);
+        assert_eq!(names(&mut next, frame), ["k"]);
+        assert!(next.databases(SHOP).is_empty());
+    }
+
+    #[test]
+    fn what_is_not_written_has_all_the_room_that_there_is() {
+        // Nobody could ask for what was kept of this one.
+        let mut sites = Sites::default();
+        let text = noise(500_000);
+        assert!(puts(&mut sites, SHOP, "k", &text));
+        assert!(sites.has_room(true, SHOP, &"k".into(), &text.as_str().into()));
+        let most = "a".repeat(ALL);
+        assert!(!puts(&mut sites, SHOP, "all", &most));
+        assert!(!sites.has_room(true, SHOP, &"all".into(), &most.as_str().into()));
+    }
+
     #[test]
     fn what_makes_no_sense_is_taken_for_nothing() {
         let mut sites = Sites::default();
@@ -729,7 +975,7 @@ mod tests {
         }
         assert!(Site::read(&[2, 3, 0]).is_none());
         let mut out = Out::default();
-        out.number(usize::MAX >> 33);
+        out.number(0x7fff_ffff);
         let mut bad = vec![VERSION];
         bad.extend(miniz_oxide::deflate::compress_to_vec(&out.0, 1));
         assert!(Site::read(&bad).is_none());

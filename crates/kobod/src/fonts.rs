@@ -15,6 +15,37 @@ impl FontOwner {
         self.0.get(&local).copied()
     }
 
+    /// Translate every app-local run before the shared renderer sees it.
+    pub fn resolve_screen(&self, screen: &mut kobo_ui::Screen) {
+        screen.reading_font = screen.reading_font.and_then(|local| self.resolve(local));
+        self.resolve_runs(&mut screen.nodes);
+        if let Some(overlay) = &mut screen.overlay {
+            self.resolve_runs(&mut overlay.nodes);
+        }
+    }
+
+    fn resolve_runs(&self, nodes: &mut [kobo_ui::Node]) {
+        for node in nodes {
+            match node {
+                kobo_ui::Node::RichText { spans, .. } => {
+                    for span in spans {
+                        span.presentation.book_font = span
+                            .presentation
+                            .book_font
+                            .and_then(|local| self.resolve(local));
+                    }
+                }
+                kobo_ui::Node::Band { slots, .. } => {
+                    for slot in slots {
+                        self.resolve_runs(&mut slot.nodes);
+                    }
+                }
+                kobo_ui::Node::Card { children, .. } => self.resolve_runs(children),
+                _ => {}
+            }
+        }
+    }
+
     /// Parse before reserving a slot or replacing the current face.
     ///
     /// # Errors

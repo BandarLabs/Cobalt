@@ -33,6 +33,13 @@ pub trait Shell {
     fn stored(&mut self, _session: bool, _origin: &str) -> Vec<(Text, Text)> {
         Vec::new()
     }
+    /// Whether an entry can be kept as long as the page may expect. If not, the
+    /// script hears that its storage is full, and what was there stays: it can
+    /// do something about that now, and nothing once the next visit finds the
+    /// entry gone.
+    fn has_room(&mut self, _session: bool, _origin: &str, _key: &Text, _value: &Text) -> bool {
+        true
+    }
     /// One entry of it is new, or gone when there is no value. Without a key
     /// all of them are gone.
     fn store(&mut self, _session: bool, _origin: &str, _key: Option<&Text>, _value: Option<&Text>) {
@@ -226,6 +233,9 @@ mod tests {
     }
     struct Outside(Rc<RefCell<Kept>>);
     impl Shell for Outside {
+        fn has_room(&mut self, _: bool, _: &str, _: &Text, value: &Text) -> bool {
+            value.len() < 100
+        }
         fn confirm(&mut self, message: &str) -> bool {
             self.0.borrow_mut().asked.push(message.into());
             true
@@ -260,6 +270,15 @@ mod tests {
         );
         // Writing the same again is nothing to keep.
         assert_eq!(kept.borrow().stored.len(), 4);
+        // What the program has no room for is refused, and nothing changes.
+        says(
+            &mut p,
+            "localStorage.y = 'old';
+            var said = ''; try { localStorage.y = 'n'.repeat(100) } catch (e) { said = e.name }
+            said + localStorage.y + localStorage.length",
+            "QuotaExceededErrorold1",
+        );
+        assert_eq!(kept.borrow().stored.len(), 5);
         says(&mut p, "confirm('Sure?') + prompt('Name', 'me')", "trueME");
         assert_eq!(kept.borrow().asked, ["Sure?"]);
     }

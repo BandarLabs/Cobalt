@@ -76,6 +76,7 @@ pub const USAGE: &str = concat!(
     "its own, readable only by you, with a manifest of every file, is checked\n",
     "against it after copying, and is never deleted. Nothing on the reader\n",
     "changes except a notice there saying the backup was made.\n",
+    "Copy the Books and Articles folders on the Kobo drive separately.\n",
     "\n",
     "  --volume PATH  A reader plugged in over USB, mounted at PATH\n",
     "  --device IP    A reader on Wi-Fi at this address, over SSH\n",
@@ -521,7 +522,8 @@ pub(crate) fn digest_of(path: &Path) -> io::Result<(u64, String)> {
     Ok((size, hex(context.finish().as_ref())))
 }
 
-/// Writes the manifest, then reads every file back against it.
+/// Publish the manifest only after every folder and file has been checked.
+/// Its presence tells `latest` that this copy is complete.
 fn seal(
     folder: &Path,
     mut entries: Vec<Entry>,
@@ -530,9 +532,6 @@ fn seal(
 ) -> Result<Backup, String> {
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     let folders = every_folder(&entries, named);
-    let manifest = folder.join(MANIFEST);
-    write_private(&manifest, manifest_text(&entries, &folders).as_bytes())
-        .map_err(|error| format!("write {}: {error}", manifest.display()))?;
     for listed in &folders {
         let path = folder.join(listed);
         if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
@@ -555,6 +554,13 @@ fn seal(
             ));
         }
     }
+    // The folder is new for this backup. A partial write or a failed sync
+    // must leave even a concurrent reader looking at the last good backup.
+    let pending = folder.join("manifest.tsv.partial");
+    let manifest = folder.join(MANIFEST);
+    write_private(&pending, manifest_text(&entries, &folders).as_bytes())
+        .and_then(|()| fs::rename(&pending, &manifest))
+        .map_err(|error| format!("write {}: {error}", manifest.display()))?;
     Ok(Backup {
         folder: folder.to_owned(),
         files: entries.len(),
@@ -586,7 +592,7 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = private_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()
@@ -594,7 +600,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Makes the backup's own folder, which must not exist yet, readable by this
 /// computer's user alone.
-fn new_folder(folder: &Path) -> Result<(), String> {
+pub(crate) fn new_folder(folder: &Path) -> Result<(), String> {
     new_folder_kept_private(folder, keep_private)
 }
 
@@ -1593,6 +1599,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     for note in &backup.notes {
         println!("note: {note}");
     }
+    println!("The Books and Articles folders on your Kobo drive are outside this backup. Copy them separately.");
     // Said before the result line, which the window reads as the last word.
     if let Err(error) = announce(&source, &backup) {
         println!("note: the reader could not be told about this backup: {error}");
@@ -2010,6 +2017,10 @@ mod tests {
         let installation = volume.join(".adds/cobalt");
         fs::create_dir_all(installation.join("apps/feeds")).expect("apps");
         fs::create_dir_all(installation.join("bin")).expect("bin");
+        for folder in ["Books", "Articles"] {
+            fs::create_dir_all(volume.join(folder)).expect("reading folder");
+            fs::write(volume.join(folder).join("reader.epub"), b"book").expect("reading file");
+        }
         fs::write(installation.join("apps/feeds/state.json"), b"kept").expect("state");
         fs::create_dir_all(installation.join("sync")).expect("sync");
         fs::write(installation.join("sync/out.epub"), vec![7_u8; 3000]).expect("sync file");
@@ -2022,6 +2033,8 @@ mod tests {
         let backup = from_volume(&volume, &folder).expect("backup");
         assert_eq!(backup.files, 2);
         assert_eq!(backup.bytes, 3004);
+        assert!(!folder.join("Books").exists());
+        assert!(!folder.join("Articles").exists());
         assert!(
             !folder.join("bin").exists(),
             "program files are not the owner's"
@@ -2175,7 +2188,28 @@ mod tests {
         let folder = scratch("missing-folder");
         let sealed = seal(&folder, Vec::new(), vec!["sync".to_owned()], Vec::new());
         assert!(sealed.is_err());
+        assert!(!folder.join(MANIFEST).exists());
         let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_failed_read_back_does_not_displace_the_last_good_backup() {
+        let root = scratch("failed-read-back");
+        let good = destination(&root, "N418", 1);
+        let bad = destination(&root, "N418", 2);
+        for folder in [&good, &bad] {
+            fs::create_dir_all(folder.join("sync")).expect("sync");
+        }
+        seal(&good, Vec::new(), vec!["sync".to_owned()], Vec::new()).expect("good backup");
+        fs::write(bad.join("sync/book"), b"wrong").expect("book");
+        let entry = Entry {
+            path: "sync/book".to_owned(),
+            size: 5,
+            sha256: "0".repeat(64),
+        };
+        assert!(seal(&bad, vec![entry], Vec::new(), Vec::new()).is_err());
+        assert_eq!(latest(&root, "N418").expect("latest").folder, good);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]

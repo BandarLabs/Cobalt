@@ -2,6 +2,7 @@ use super::{of_headers, What};
 use crate::frame_tests::shown_with;
 use crate::url::Url;
 use crate::{LivePage, Options};
+use std::time::Duration;
 
 fn names(policy: &str, what: What, url: &str) -> bool {
     let own = Url::parse("https://news.example/", None);
@@ -192,4 +193,123 @@ fn a_page_says_who_may_show_it_in_a_frame() {
         Some(true)
     );
     assert_eq!(may("frame-ancestors 'self'", &["null"]), Some(false));
+}
+
+/// Notes every refusal that the page is told of.
+const LISTENS: &str = "<script nonce=n1>var told = [];
+    document.addEventListener('securitypolicyviolation', e => told.push(
+        [e.effectiveDirective, e.blockedURI, e.disposition, e.sample, e.target.id || e.target.nodeName]
+        .join('|')))</script>";
+
+#[test]
+fn a_page_is_told_of_what_it_was_refused_and_by_which_rule() {
+    let rules = "script-src 'nonce-n1' 'report-sample'; img-src 'none'; connect-src 'self'";
+    let body = format!(
+        "{LISTENS}<script id=no>told.push('ran')</script>\
+        <img id=i src='https://pictures.example/a.png?b=1#c'>\
+        <p id=p onclick='told.push(1)'>x</p>\
+        <script nonce=n1>p.click(); try {{ eval('1') }} catch {{ told.push('threw') }}\
+        fetch('https://other.example/x').catch(() => 0)</script>"
+    );
+    let mut p = page_with(rules, &body);
+    p.run(Duration::from_millis(100));
+    let said = told(&mut p);
+    for part in [
+        "script-src-elem|inline|enforce|told.push('ran')|no",
+        "img-src|https://pictures.example/a.png?b=1|enforce||i",
+        "script-src-attr|inline|enforce|told.push(1)|p",
+        "threw",
+        "script-src|eval|enforce||#document",
+        "connect-src|https://other.example/x|enforce||#document",
+    ] {
+        assert!(said.contains(part), "{part} is missing in {said}");
+    }
+    assert!(!said.split(' ').any(|t| t == "ran"), "{said}");
+}
+
+#[test]
+fn a_rule_that_only_tells_holds_nothing_back() {
+    let options = Options {
+        headers: vec![(
+            "Content-Security-Policy-Report-Only".into(),
+            "script-src 'nonce-n1'".into(),
+        )],
+        ..Options::default()
+    };
+    let body = format!("{LISTENS}<script id=s>told.push('ran')</script>");
+    let mut p = shown_with(options, &body, "").0;
+    p.run(Duration::from_millis(100));
+    assert_eq!(told(&mut p), "ran script-src-elem|inline|report||s");
+}
+
+#[test]
+fn styles_in_the_page_are_held_back_and_what_a_trusted_script_sets_is_not() {
+    let body = format!(
+        "{LISTENS}<style>#a {{ width: 11px }}</style><style nonce=n1>#b {{ width: 22px }}</style>\
+        <p id=a></p><p id=b></p><p id=c style='width: 33px'></p><p id=d></p>\
+        <script nonce=n1>d.style.width = '44px';\
+        told.push(...[a, b, c, d].map(e => getComputedStyle(e).width))</script>"
+    );
+    let rules = "style-src 'nonce-n1'; script-src 'nonce-n1'";
+    let mut p = page_with(rules, &body);
+    p.run(Duration::from_millis(100));
+    let said = told(&mut p);
+    let widths: Vec<_> = said.split(' ').take(4).collect();
+    assert_eq!((widths[1], widths[3]), ("22px", "44px"), "{said}");
+    assert!(widths[0] != "11px" && widths[2] != "33px", "{said}");
+    assert!(
+        said.contains("style-src-elem|inline|enforce||STYLE"),
+        "{said}"
+    );
+    assert!(said.contains("style-src-attr|inline|enforce||c"), "{said}");
+}
+
+#[test]
+fn a_worker_the_page_made_of_a_text_goes_by_the_rules_of_the_page() {
+    let body = format!(
+        "{LISTENS}<script nonce=n1>const text = `let r; try {{ r = eval('1') }} catch (e) {{ r = e.name }}\
+        fetch('https://other.example/x').then(() => postMessage(r + ' got'), () => postMessage(r + ' not'))`;\
+        const w = new Worker(URL.createObjectURL(new Blob([text])));\
+        w.onmessage = e => told.push(e.data)</script>"
+    );
+    let rules = "script-src 'nonce-n1' blob:; connect-src 'none'";
+    let mut p = page_with(rules, &body);
+    p.run(Duration::from_secs(1));
+    assert_eq!(told(&mut p), "EvalError not");
+}
+
+#[test]
+fn a_rule_in_the_page_goes_only_for_styles_that_stand_after_it() {
+    let body = "<p id=a style='width: 11px'></p><script>var told = [];
+        const m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy';
+        m.content = \"style-src 'none'\"; document.head.append(m);
+        document.body.insertAdjacentHTML('beforeend', '<p id=b style=\"width: 22px\"></p>');
+        told.push(getComputedStyle(a).width, getComputedStyle(b).width === '22px')</script>";
+    let mut p = shown_with(Options::default(), body, "").0;
+    assert_eq!(told(&mut p), "11px false");
+}
+
+#[test]
+fn a_word_of_the_day_taken_by_a_tag_left_open_does_not_count() {
+    let body = "<script nonce=n1>var told = []</script>
+        <script src='data:text/javascript,told.push(1)' x='<script' nonce=n1></script>
+        <script nonce=n1>told.push('own')</script>";
+    let mut p = page_with("script-src 'nonce-n1'", body);
+    p.run(Duration::from_millis(100));
+    assert_eq!(told(&mut p), "own");
+}
+
+#[test]
+fn a_trusted_script_may_add_one_with_its_text_in_it() {
+    let body = format!(
+        "{START}<script nonce=n1>const add = t => {{ const s = document.createElement('script');
+        s.textContent = t; document.body.append(s) }}; add(\"told.push('added')\")</script>
+        <script>told.push('parsed')</script>"
+    );
+    for (rules, ran) in [
+        ("script-src 'nonce-n1' 'strict-dynamic'", "added"),
+        ("script-src 'nonce-n1'", ""),
+    ] {
+        assert_eq!(told(&mut page_with(rules, &body)), ran, "{rules}");
+    }
 }

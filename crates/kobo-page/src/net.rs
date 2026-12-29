@@ -122,6 +122,40 @@ impl Request {
             ..Request::get(url)
         }
     }
+    /// Makes it the one that goes to where a server has sent it on, with this
+    /// status. The address itself is left as the page wrote it.
+    pub fn is_sent_on(&mut self, status: u16, last: &Url, next: &Url) {
+        // A form that was taken is followed by a page to look at.
+        if (matches!(status, 301 | 302) && self.method == "POST")
+            || (status == 303 && self.method != "HEAD")
+        {
+            self.method = "GET".into();
+            self.body = Arc::default();
+            let is_page = self.step != Step::No;
+            self.headers.retain(|h| {
+                let name = h.0.to_ascii_lowercase();
+                !(name.starts_with("content-") || is_page && name == "origin")
+            });
+        }
+        let is_other = next.origin() != last.origin();
+        if is_other {
+            // It was meant for the site before.
+            { &mut self.headers }.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
+        }
+        for (name, value) in &mut self.headers {
+            // Whoever is asked now hears no more of the page before than that
+            // it is from there, and one that another site has sent on does not
+            // count as asked for by the first.
+            if name.eq_ignore_ascii_case("referer") {
+                let from = crate::url::origin(value);
+                if from != next.origin() {
+                    *value = format!("{from}/");
+                }
+            } else if name.eq_ignore_ascii_case("origin") && is_other && *value != last.origin() {
+                *value = "null".into();
+            }
+        }
+    }
     fn asks_the_same(&self, other: &Request) -> bool {
         let all = |r: &Request| (r.follow, r.credentials, r.picture);
         // Whoever looks ahead may not have come to what the page says of its
@@ -708,5 +742,42 @@ mod tests {
         assert_eq!(of(&["text/plain", ""]).as_deref(), Some("text/plain"));
         assert_eq!(of(&["a word"]).as_deref(), Some("a word"));
         assert_eq!(of(&[]), None);
+    }
+
+    #[test]
+    fn a_request_that_is_sent_on_takes_along_only_what_the_next_site_may_have() {
+        let url = |s: &str| Url::parse(s, None).unwrap();
+        let (last, next) = (url("https://a.example/form"), url("https://b.example/done"));
+        let all = [
+            ("Content-Type", "text/plain"),
+            ("Authorization", "Bearer x"),
+            ("Referer", "https://a.example/form?secret"),
+            ("Origin", "https://c.example"),
+        ];
+        let asks = |step| Request {
+            method: "POST".into(),
+            body: Arc::new(b"x".to_vec()),
+            headers: all.map(|h| (h.0.into(), h.1.into())).to_vec(),
+            step,
+            ..Request::default()
+        };
+        let read = |r: &Request| {
+            let all: Vec<_> = r
+                .headers
+                .iter()
+                .map(|h| format!("{}={}", h.0, h.1))
+                .collect();
+            format!("{} {} {}", r.method, r.body.len(), all.join(" "))
+        };
+        let mut r = asks(Step::No);
+        r.is_sent_on(302, &last, &next);
+        assert_eq!(read(&r), "GET 0 Referer=https://a.example/ Origin=null");
+        let mut r = asks(Step::Page);
+        r.is_sent_on(303, &last, &next);
+        assert_eq!(read(&r), "GET 0 Referer=https://a.example/");
+        // The same thing asked again, on the same site: all of it goes along.
+        let (mut r, was) = (asks(Step::No), asks(Step::No));
+        r.is_sent_on(307, &last, &url("https://a.example/else"));
+        assert_eq!(read(&r), read(&was));
     }
 }

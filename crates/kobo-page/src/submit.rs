@@ -521,7 +521,7 @@ fn send(
     }
     go.url = url.href();
     let form_doc = page(vm).dom.node(form).doc;
-    if !crate::csp::may_use(vm, form_doc, crate::csp::What::Form, &go.url, false) {
+    if !crate::csp::may_use(vm, form_doc, crate::csp::What::Form, &go.url) {
         return Ok(());
     }
     // Scripts that send a form on while the page loads mean another page.

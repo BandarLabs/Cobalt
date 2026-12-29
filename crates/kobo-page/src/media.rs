@@ -639,7 +639,8 @@ fn choose(vm: &mut Vm, n: NodeId) -> Option<(Option<NodeId>, String, f64)> {
     let src = local_name!("src");
     let whole = |vm: &mut Vm, s: &Text| {
         let url = crate::html::address(vm, n, s)?;
-        sound::address(&url)
+        let known = sound::address(&url)?;
+        crate::csp::may_show(vm, n, crate::csp::What::Media, &url).then_some(known)
     };
     if let Some(own) = page(vm).dom.attr(n, &src).cloned() {
         return whole(vm, &own).map(|(url, from)| (None, url, from));
@@ -943,6 +944,10 @@ fn look(vm: &mut Vm, job: Value) -> Res<()> {
         }
     }
     let url = last.and_then(|u| crate::html::address(vm, n, &u));
+    // Where nothing can be played, the page is told of its rules all the same.
+    if let Some(u) = url.as_deref().filter(|_| !sounds(vm, n)) {
+        crate::csp::may_show(vm, n, crate::csp::What::Media, u);
+    }
     if let Some(u) = url {
         state(vm, n).url = u;
     } else if whole && state(vm, n).object.is_null() {

@@ -5,7 +5,7 @@
 //! that was handed over that is the element on the page, so that what a worker
 //! draws is seen without being carried anywhere.
 
-use super::{bitmap, draw, pixels, Context, OFF_CONTEXT};
+use super::{bitmap, pixels, Context, OFF_CONTEXT};
 use crate::blob::new_blob;
 use crate::cloning::{Mover, Packed};
 use crate::conv;
@@ -192,12 +192,14 @@ pub static OFFSCREEN: Interface = Interface {
         op("convertToBlob", 0, |vm, c| {
             promised(vm, |vm| {
                 let n = node(vm, c)?;
-                draw::may_be_read(vm, n)?;
-                let Some(file) = pixels::of(vm, n).map(|c| c.png()) else {
+                let how = c.arg(vm, 0);
+                let mut of = |name| Ok(conv::member(vm, how, name)?.unwrap_or(Value::UNDEFINED));
+                let (kind, quality) = (of("type")?, of("quality")?);
+                let Some((file, kind)) = super::file(vm, n, kind, quality)? else {
                     let words = "The canvas has no pixels.";
                     return Err(dom_error(vm, "IndexSizeError", words));
                 };
-                let b = new_blob(vm, file, "image/png".into());
+                let b = new_blob(vm, file, kind.into());
                 vm.root(b.into());
                 let p = vm.new_promise();
                 let both = vm.new_array(vec![p.into(), b.into()]).into();

@@ -15,6 +15,39 @@ pub enum Host {
     Opaque(String),
     Empty,
 }
+impl Host {
+    /// Whether this is a machine on the reader's own network. Those often trust
+    /// whoever can reach them, which a page from elsewhere now could.
+    pub fn is_nearby(&self) -> bool {
+        match self {
+            Host::V4(n) => {
+                let ip = std::net::Ipv4Addr::from(*n);
+                let [a, b, ..] = ip.octets();
+                ip.is_private()
+                    || ip.is_loopback()
+                    || ip.is_link_local()
+                    || ip.is_broadcast()
+                    || ip.is_multicast()
+                    || a == 0
+                    || (a == 100 && (64..128).contains(&b))
+            }
+            Host::Domain(name) => {
+                let name = name.trim_end_matches('.').to_ascii_lowercase();
+                let ends = [
+                    ".local",
+                    ".lan",
+                    ".home",
+                    ".internal",
+                    ".localhost",
+                    ".home.arpa",
+                ];
+                !name.contains('.') || ends.iter().any(|end| name.ends_with(end))
+            }
+            // No site has only such an address for a name, and homes have them.
+            _ => true,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Path {
@@ -83,6 +116,15 @@ fn special_port(scheme: &str) -> Option<u16> {
         "file" => 0,
         _ => return None,
     })
+}
+
+/// Whether addresses with this scheme have a host and a path by the rules of
+/// `http`.
+pub fn is_special(scheme: &str) -> bool {
+    special_port(scheme).is_some()
+}
+pub fn special_schemes() -> impl Iterator<Item = &'static str> {
+    ["http", "https", "ws", "wss", "ftp", "file"].into_iter()
 }
 
 // ---- Percent signs ----
@@ -1078,7 +1120,47 @@ impl Url {
             self.password = percent_encode(v, Keep::UserInfo);
         }
     }
-    fn is_opaque(&self) -> bool {
+    /// The port that an address of this kind has when it names none.
+    pub fn usual_port(&self) -> Option<u16> {
+        special_port(&self.scheme).filter(|&p| p > 0)
+    }
+    /// A host as an address with this scheme writes it, `None` when it cannot
+    /// have one like that. Without a scheme it is a host on the web.
+    pub fn clean_host(s: &str, scheme: &str) -> Option<String> {
+        let mut u = Url::with_scheme(scheme)?;
+        u.run(&unbroken(s), None, State::Hostname, true, UTF_8)?;
+        Some(u.hostname())
+    }
+    /// The same for a port, which is empty when it is the usual one.
+    pub fn clean_port(s: &str, scheme: &str) -> Option<String> {
+        // Of no known kind, so that no port is the usual one.
+        let mut u = Url::with_scheme(if scheme.is_empty() { "a" } else { scheme })?;
+        u.run(&unbroken(s), None, State::Port, true, UTF_8)?;
+        Some(u.port_text())
+    }
+    /// The same for a path, which may be a piece of one.
+    pub fn clean_path(s: &str, has_segments: bool) -> String {
+        if !has_segments {
+            return percent_encode(&unbroken(s), Keep::Control);
+        }
+        // Something stands before a piece, so that its dots stay as they are.
+        const BEFORE: &str = "/-";
+        let whole = s.starts_with('/');
+        let mut u = Url::with_scheme("").expect("the web has a scheme");
+        u.set_pathname(&match whole {
+            true => s.into(),
+            false => format!("{BEFORE}{s}"),
+        });
+        match whole {
+            true => u.pathname(),
+            false => u.pathname().split_off(BEFORE.len()),
+        }
+    }
+    fn with_scheme(scheme: &str) -> Option<Url> {
+        let scheme = if scheme.is_empty() { "https" } else { scheme };
+        Url::parse(&format!("{scheme}://a/"), None)
+    }
+    pub fn is_opaque(&self) -> bool {
         matches!(self.path, Path::Opaque(_))
     }
     pub fn set_host(&mut self, v: &str) {

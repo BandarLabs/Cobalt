@@ -899,3 +899,49 @@ fn a_screen_is_filled_down_to_the_bar_and_the_next_begins_with_what_was_cut() {
     tap(&mut reader, TargetKind::Link);
     assert!(reader.text().contains("Agreed"));
 }
+
+/// A page that is made smaller to fit in the margins costs the reader more
+/// for every letter than all else on the screen, so it stays as wide as the
+/// panel and is only cut off where the keyboard begins.
+#[test]
+fn a_page_keeps_its_size_above_a_keyboard_and_every_key_is_there() {
+    let page = "<!doctype html><meta name=viewport content='width=device-width'>
+        <form><input name=q value=moon></form><div style='height: 3000px'>Long</div>";
+    for profile in kobo_profile::SUPPORTED_PROFILES {
+        let side = |dots: u32| i32::try_from(dots).unwrap();
+        let metrics = kobo_ui::DisplayMetrics::for_panel(
+            side(profile.width),
+            side(profile.height),
+            i32::from(profile.pixels_per_inch),
+            kobo_ui::TextScale::Default,
+        );
+        for field in [false, true] {
+            let said = format!("{}, in a field of the page: {field}", profile.id);
+            let mut reader = Reader::on(metrics, &[(HOME, page)]);
+            reader.runner.app_mut().plain = false;
+            reader.open(HOME);
+            if field {
+                tap(&mut reader, TargetKind::Entry);
+            } else {
+                reader.act("edit-address");
+            }
+            let screen = reader.screen.clone().expect("a screen");
+            let around = crate::page_mode::drawn_around(&screen);
+            let layout = screen.layout_with(&metrics, &around);
+            let source = { screen.nodes.iter() }.find_map(|node| match node {
+                kobo_ui::Node::Picture { source: (w, h), .. } => Some((side(*w), side(*h))),
+                _ => None,
+            });
+            let shown = { layout.nodes.iter() }
+                .find(|n| matches!(n.kind, kobo_ui::LayoutKind::Picture(_)))
+                .map(|n| (n.rect.width, n.rect.height));
+            assert_eq!(shown, source, "{said}");
+            assert!(shown.unwrap().1 > 100, "{shown:?} {said}");
+            for key in ["kb.enter", "kb.space", "kb.r0c0", "kb.r2c6"] {
+                let place = layout.rect_of_action(action_id(key));
+                let place = place.unwrap_or_else(|| panic!("{key} {said}"));
+                assert!(place.y + place.height <= metrics.height, "{key} {said}");
+            }
+        }
+    }
+}

@@ -218,3 +218,157 @@ fn a_sweep_that_selects_nothing_or_reaches_an_older_application_is_refused() {
     bytes[VERSION_BYTE] = BEFORE;
     assert!(decode(&bytes).is_err());
 }
+
+#[test]
+fn new_dictionaries_fall_back_to_balanced_whole_words_on_older_readers() {
+    let mut book = page(None);
+    let Node::RichText { presentation, .. } = &mut book.nodes[0] else {
+        panic!()
+    };
+    presentation.wrapping = kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::French);
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &book), book);
+    let prior = round_trip(BOOK_TYPE_VERSION - 1, &book);
+    let Node::RichText { presentation, .. } = &prior.nodes[0] else {
+        panic!()
+    };
+    assert_eq!(presentation.wrapping, kobo_ui::Wrapping::WholeParagraph);
+}
+
+#[test]
+fn a_publisher_heading_keeps_its_alignment_and_face_on_the_device() {
+    let id = NodeId(5);
+    let plain = Screen::new(
+        1,
+        vec![Node::Heading {
+            id,
+            text: "The sea".into(),
+            level: 2,
+        }],
+    );
+    let mut styled = plain.clone();
+    styled.runs.insert(
+        id,
+        vec![RichTextSpan {
+            start: 0,
+            end: 7,
+            presentation: TextPresentation {
+                cell_alignment: kobo_ui::ParagraphAlignment::Center,
+                book_font: Some(FontHandle(2)),
+                ..Default::default()
+            },
+        }],
+    );
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &styled), styled);
+    assert_eq!(round_trip(BOOK_TYPE_VERSION - 1, &styled), plain);
+}
+
+#[test]
+fn publisher_cuts_and_small_capitals_travel_with_the_selected_words() {
+    let original = page(Some(Accent::Amber));
+    let mut book = original.clone();
+    if let Node::RichText {
+        spans,
+        presentation,
+        ..
+    } = &mut book.nodes[0]
+    {
+        presentation.monospaced = true;
+        presentation.right_to_left = Some(true);
+        spans[0].presentation.code = true;
+        spans[1].presentation.book_font = Some(FontHandle(12));
+        spans[1].presentation.small_caps = true;
+    }
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &book), book);
+    assert_eq!(round_trip(SWEEP_VERSION, &book), original);
+}
+
+#[test]
+fn book_runs_and_listings_survive_the_wire_and_downgrade_to_plain_cells() {
+    let screen = Screen::new(
+        1,
+        vec![
+            Node::Table {
+                id: NodeId(1),
+                weights: vec![300],
+                rows: vec![kobo_ui::TableRow {
+                    header: false,
+                    cells: vec!["[x] tide".into()],
+                    spans: vec![vec![
+                        RichTextSpan {
+                            start: 0,
+                            end: 3,
+                            presentation: TextPresentation {
+                                task: Some(true),
+                                cell_alignment: kobo_ui::ParagraphAlignment::End,
+                                ..Default::default()
+                            },
+                        },
+                        RichTextSpan {
+                            start: 4,
+                            end: 8,
+                            presentation: TextPresentation {
+                                strikethrough: true,
+                                ..Default::default()
+                            },
+                        },
+                    ]],
+                }],
+            },
+            Node::Quote {
+                id: NodeId(2),
+                depth: 0,
+                role: kobo_ui::QuoteRole::Listing(kobo_ui::CodeSyntax::Script),
+                text: "return 42".into(),
+                fold: None,
+            },
+        ],
+    );
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &screen), screen);
+    let old = round_trip(BOOK_TYPE_VERSION - 1, &screen);
+    assert!(
+        matches!(&old.nodes[0],Node::Table { rows, .. } if rows[0].spans.is_empty() && rows[0].cells[0] == "[x] tide")
+    );
+    assert!(matches!(
+        &old.nodes[1],
+        Node::Quote {
+            role: kobo_ui::QuoteRole::Command,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn vertical_readings_are_bounded_and_optional_on_older_readers() {
+    use kobo_ui::book::{Axis, Format, Ruby};
+    let original = page(None);
+    let mut styled = original.clone();
+    let id = NodeId(1);
+    styled.book.insert(
+        id,
+        Format {
+            axis: Axis::Rl,
+            under: true,
+            lane: true,
+            duplex: true,
+            ruby: vec![
+                Ruby {
+                    start: 0,
+                    end: 2,
+                    reading: "yarn".into(),
+                    under: false,
+                },
+                Ruby {
+                    start: 0,
+                    end: 2,
+                    reading: "いと".into(),
+                    under: true,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &styled), styled);
+    assert_eq!(round_trip(BOOK_TYPE_VERSION - 1, &styled), original);
+    styled.book.get_mut(&id).unwrap().ruby[0].end = 999;
+    assert!(encode(&frame(BOOK_TYPE_VERSION, Message::SetScreen(styled))).is_err());
+}

@@ -51,8 +51,69 @@ pub(super) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((side(width), side(height)))
 }
 
+// A fixed page may position every glyph. A substitute with wider letters
+// overprints its neighbours. Keep publisher aliases local to this drawing.
+fn page_fonts(
+    document: Option<&kobo_doc::Document>,
+    svg: &str,
+) -> std::sync::Arc<usvg::fontdb::Database> {
+    use std::sync::Arc;
+    use usvg::fontdb::{Source, Style, Weight};
+    let mut db = super::diagrams::fonts();
+    // Phonetic Extensions include the literal small capitals used in
+    // some fixed editions, even when the embedded face lacks them.
+    if svg
+        .chars()
+        .any(|c| matches!(c, '\u{250}'..='\u{2af}' | '\u{1d00}'..='\u{1dbf}'))
+    {
+        use kobo_faces::packed;
+        if let Some(text) = packed::open(packed::TEXT) {
+            Arc::make_mut(&mut db).load_font_data(text.to_vec());
+        }
+    }
+    let Some(doc) = document.filter(|d| d.is_epub && svg.contains("font-family")) else {
+        return db;
+    };
+    for font in doc.fonts.values().take(32) {
+        let Some(family) = font
+            .family
+            .as_ref()
+            .filter(|name| svg.contains(name.as_str()))
+        else {
+            continue;
+        };
+        if !(font.bytes.starts_with(b"OTTO") || font.bytes.starts_with(&[0, 1, 0, 0])) {
+            continue;
+        }
+        let local = Arc::make_mut(&mut db);
+        for id in local.load_font_source(Source::Binary(Arc::new(font.bytes.clone()))) {
+            let Some(mut face) = local.face(id).cloned() else {
+                continue;
+            };
+            local.remove_face(id);
+            face.families = vec![(family.clone(), usvg::fontdb::Language::English_UnitedStates)];
+            face.weight = if font.bold {
+                Weight::BOLD
+            } else {
+                Weight::NORMAL
+            };
+            face.style = if font.italic {
+                Style::Italic
+            } else {
+                Style::Normal
+            };
+            local.push_face_info(face);
+        }
+    }
+    db
+}
+
 #[allow(clippy::cast_precision_loss, reason = "the raster fits the panel")]
-pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
+pub(super) fn draw_with_fonts(
+    bytes: &[u8],
+    fit: (u32, u32),
+    document: Option<&kobo_doc::Document>,
+) -> Option<Picture> {
     dimensions(bytes)?;
     let svg = std::str::from_utf8(bytes).ok()?;
     let doc = kobo_svg::parse(svg, 100_000).ok()?;
@@ -99,27 +160,31 @@ pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
         }
     }
     let area = std::sync::atomic::AtomicU64::new(0);
+    let bitmap = |data: std::sync::Arc<Vec<u8>>| {
+        let (w, h) = kobo_image::size(&data).ok()?;
+        let pixels = u64::from(w) * u64::from(h);
+        if area.fetch_add(pixels, std::sync::atomic::Ordering::Relaxed) + pixels
+            > kobo_image::MAX_PIXELS
+        {
+            return None;
+        }
+        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(usvg::ImageKind::PNG(data))
+        } else if data.starts_with(&[255, 216]) {
+            Some(usvg::ImageKind::JPEG(data))
+        } else {
+            None
+        }
+    };
     let options = usvg::Options {
-        fontdb: super::diagrams::fonts(),
+        fontdb: page_fonts(document, svg),
         font_family: "Literata".into(),
         image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, data, _| {
-                let (w, h) = kobo_image::size(&data).ok()?;
-                let pixels = u64::from(w) * u64::from(h);
-                if area.fetch_add(pixels, std::sync::atomic::Ordering::Relaxed) + pixels
-                    > kobo_image::MAX_PIXELS
-                {
-                    return None;
-                }
-                if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    Some(usvg::ImageKind::PNG(data))
-                } else if data.starts_with(&[255, 216]) {
-                    Some(usvg::ImageKind::JPEG(data))
-                } else {
-                    None
-                }
+            resolve_string: Box::new(|name, _| {
+                // No filesystem or network fallback, even for nested SVG.
+                bitmap(document?.plate_art.get(name)?.clone())
             }),
+            resolve_data: Box::new(|_, data, _| bitmap(data)),
         },
         ..Default::default()
     };
@@ -145,6 +210,37 @@ pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
 mod tests {
     use super::*;
     use std::fmt::Write as _;
+
+    fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
+        draw_with_fonts(bytes, fit, None)
+    }
+
+    #[test]
+    fn a_publisher_family_is_only_available_in_its_own_drawing() {
+        let mut doc = kobo_doc::Document {
+            is_epub: true,
+            ..Default::default()
+        };
+        doc.fonts.insert(
+            "type.ttf".into(),
+            kobo_doc::EmbeddedFont {
+                family: Some("Plate Serif".into()),
+                bytes: kobo_text::SERIF_FONT.to_vec(),
+                bold: false,
+                italic: false,
+                media_type: "font/ttf".into(),
+            },
+        );
+        let svg = r#"<text style="font-family:Plate Serif">ᴀᴛʟᴀꜱ</text>"#;
+        let local = page_fonts(Some(&doc), svg);
+        let has = |db: &usvg::fontdb::Database, name: &str| {
+            db.faces()
+                .any(|f| f.families.iter().any(|(family, _)| family == name))
+        };
+        assert!(has(&local, "Plate Serif"));
+        assert!(has(&local, "Cobalt Text"));
+        assert!(!has(&page_fonts(None, svg), "Plate Serif"));
+    }
 
     #[test]
     fn plot_uses_the_viewport_and_only_local_glyphs() {

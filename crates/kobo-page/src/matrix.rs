@@ -19,10 +19,16 @@ pub fn install(vm: &mut Vm) {
     if crate::workers::is_worker(vm) {
         return;
     }
-    // The names it had before there was one for all.
-    let ctor = crate::page::page(vm).ctor(&DOM_MATRIX);
+    // The names they had before there was one for all.
     let global = vm.global;
-    for name in ["SVGMatrix", "WebKitCSSMatrix"] {
+    for (name, of) in [
+        ("SVGMatrix", &DOM_MATRIX),
+        ("WebKitCSSMatrix", &DOM_MATRIX),
+        ("SVGPoint", &DOM_POINT),
+        ("SVGRect", &rect::DOM_RECT),
+    ] {
+        crate::idl::install(vm, of);
+        let ctor = crate::page::page(vm).ctor(of);
         vm.def_value(global, name, ctor.into(), kobo_js::shape::attr::HIDDEN);
     }
 }

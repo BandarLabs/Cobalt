@@ -24,10 +24,13 @@ use kobo_js::data::{ElemKind, HostData, Kind};
 use kobo_js::shape::attr;
 use kobo_js::{Call, Marker, Res, Value, Vm};
 use kobo_paint::canvas::{Cut, Gradient, Stamp, Transform, Way};
+use kobo_paint::scene::Color as Seen;
 use path::{Trace, PATH};
 use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What may be put into a property of the context. Anything else is ignored.
 #[derive(Clone, Copy)]
@@ -154,7 +157,7 @@ struct State {
     set: Vec<Value>,
     place: M,
     dash: Vec<f64>,
-    cut: Option<Rc<Cut>>,
+    cut: Option<Arc<Cut>>,
 }
 impl State {
     fn new() -> State {
@@ -214,7 +217,7 @@ const MOST_SAVED: usize = 1000;
 struct Shades(Rc<RefCell<Gradient>>);
 crate::idl::plain_data!(Shades);
 struct Tiles {
-    stamp: Rc<Stamp>,
+    stamp: Arc<Stamp>,
     foreign: bool,
     repeats: [bool; 2],
     place: Transform,
@@ -470,7 +473,7 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         Paint(_) if paints => Some(v),
         Paint(_) | Color(_) => {
             let text = vm.to_text(v)?;
-            shown(&text).map(|t| vm.new_str(&t))
+            known(&text).0.map(|t| vm.new_str(&t))
         }
         Word(all) => {
             let text = vm.to_text(v)?;
@@ -491,6 +494,28 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         this(vm, c)?.now.set[c.data as usize] = v;
     }
     Ok(Value::UNDEFINED)
+}
+/// How the context tells a color that a script has named, and the color. A
+/// chart has a handful of them and sets one before each shape.
+fn known(text: &str) -> (Option<Rc<str>>, Option<Seen>) {
+    type Colors = HashMap<Box<str>, (Option<Rc<str>>, Option<Seen>)>;
+    thread_local! {
+        static ALL: RefCell<Colors> = RefCell::default();
+    }
+    ALL.with_borrow_mut(|all| {
+        if let Some(c) = all.get(text) {
+            return c.clone();
+        }
+        // One that moves from color to color names new ones without end.
+        if all.len() >= 256 {
+            all.clear();
+        }
+        let made = (shown(text).map(Rc::from), crate::scene::read::color(text));
+        if text.len() <= 64 {
+            all.insert(text.into(), made.clone());
+        }
+        made
+    })
 }
 /// A color as the context tells it: with six digits when nothing shines
 /// through.
@@ -842,17 +867,32 @@ pub fn resized(vm: &mut Vm, n: NodeId) {
     }
 }
 /// `toDataURL`: the file with its picture, written out as an address.
-pub fn address(vm: &mut Vm, n: NodeId) -> Res<Value> {
-    let Some(file) = file(vm, n)? else {
+pub fn address(vm: &mut Vm, n: NodeId, kind: Value, quality: Value) -> Res<Value> {
+    let Some((file, kind)) = file(vm, n, kind, quality)? else {
         return Ok(vm.new_str("data:,"));
     };
     let text = crate::encoding::base64(&file);
-    Ok(vm.new_str(&format!("data:image/png;base64,{text}")))
+    Ok(vm.new_str(&format!("data:{kind};base64,{text}")))
 }
-/// `None` for one without pixels.
-pub fn file(vm: &mut Vm, n: NodeId) -> Res<Option<Vec<u8>>> {
+/// The file with its picture and what kind that is. `None` for one without
+/// pixels.
+pub fn file(
+    vm: &mut Vm,
+    n: NodeId,
+    kind: Value,
+    quality: Value,
+) -> Res<Option<(Vec<u8>, &'static str)>> {
+    let kind = match kind.is_undefined() {
+        true => "image/png".into(),
+        false => vm.to_text(kind)?.to_string(),
+    };
+    // What is no number counts as not given.
+    let quality = quality
+        .is_number()
+        .then(|| vm.to_number(quality))
+        .transpose()?;
     draw::may_be_read(vm, n)?;
-    Ok(pixels::of(vm, n).map(|c| c.png()))
+    Ok(pixels::of(vm, n).map(|c| c.file(&kind, quality)))
 }
 
 #[cfg(test)]
@@ -887,6 +927,23 @@ mod tests {
             "10px sans-serif 1",
         );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
+        // A kind that nobody writes is the one that all can read. Whether photos
+        // are written hangs on what is built together with this.
+        is(
+            "c.toDataURL('image/unknown', 0.5).split(';')[0]",
+            "data:image/png",
+        );
+        let mut canvas = kobo_paint::canvas::Canvas::new([1, 1]).expect("it has a size");
+        let (_, kind) = canvas.file("image/jpeg", Some(0.5));
+        is(
+            "c.toDataURL('image/jpeg', 0.5).split(';')[0]",
+            &format!("data:{kind}"),
+        );
+        is(
+            "[SVGRect === DOMRect, SVGFEColorMatrixElement.SVG_FECOLORMATRIX_TYPE_SATURATE,
+            document.createElementNS('http://www.w3.org/2000/svg', 'feBlend').SVG_FEBLEND_MODE_COLOR_BURN].join()",
+            "true,2,8",
+        );
         // As far away as numbers go there is nothing, and that is no fault.
         is(
             "var far = x.getImageData(1e30, -1e30, 2, 3); x.putImageData(far, 1e30, 1e30);

@@ -393,7 +393,7 @@ fn places(t: &str, name: &str) -> String {
             }
             w => w.iter().map(|w| one(w)).collect(),
         };
-        if !name.contains("position-") && all.len() == 1 && !down {
+        if !down && all.len() == 1 && !name.contains("position-") {
             all.push("50%".into());
         }
         out.push(all.join(" "));

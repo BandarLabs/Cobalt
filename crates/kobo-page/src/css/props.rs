@@ -3,7 +3,7 @@
 
 use super::grammar::is_wide;
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// A property that stands for itself.
 pub struct Long {
@@ -959,6 +959,26 @@ pub fn physical(long: u16, vertical: bool, block_from_far: bool, inline_from_far
         .iter()
         .position(|g| *g == want)
         .map_or(long, |i| i as u16)
+}
+/// The longhands that lead to the same side of a box as this one does, itself
+/// among them. Asked for every length of every element, and there are only
+/// eight ways to write.
+pub fn same_side(long: u16, vertical: bool, block_far: bool, inline_far: bool) -> &'static [u16] {
+    static ALL: [OnceLock<Vec<Box<[u16]>>>; 8] = [const { OnceLock::new() }; 8];
+    let way = usize::from(vertical) | usize::from(block_far) << 1 | usize::from(inline_far) << 2;
+    let all = ALL[way].get_or_init(|| {
+        let side = |i| physical(i, vertical, block_far, inline_far);
+        let sides: Vec<u16> = (0..count()).map(side).collect();
+        let same = |p: u16| match group(p) {
+            None => [p].into(),
+            Some(g) => (0..count())
+                .filter(|&i| group(i).is_some_and(|x| x.name == g.name))
+                .filter(|&i| sides[i as usize] == sides[p as usize])
+                .collect(),
+        };
+        (0..count()).map(same).collect()
+    });
+    &all[long as usize]
 }
 
 /// Finds a property by its name, in any case, or by another name it has.
