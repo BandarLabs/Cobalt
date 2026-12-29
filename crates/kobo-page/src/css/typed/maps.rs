@@ -250,6 +250,14 @@ fn parts(vm: &mut Vm, of: &Thing, p: Option<Prop>, name: &str, text: &str) -> Re
             return Ok(out);
         }
     }
+    if matches!(name, "background-size" | "mask-size") {
+        // One number is the width, and that the height follows is only said in
+        // text.
+        let all = super::super::decl::commas(text).into_iter();
+        let all = all.map(|t| t.strip_suffix(" auto").unwrap_or(t));
+        let short = all.collect::<Vec<_>>().join(", ");
+        return objects(vm, p, name, &short);
+    }
     objects(vm, p, name, text)
 }
 

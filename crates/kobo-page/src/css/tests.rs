@@ -640,6 +640,12 @@ fn a_held_transition_of_a_variable_is_where_it_is_held() {
     assert_eq!(says("<p id=t></p>", look), "1,150,0,150");
 }
 #[test]
+fn one_size_of_a_background_is_one_number_for_scripts() {
+    let look = "const m = t.attributeStyleMap; m.set('background-size', CSS.px(3));
+        [t.style.backgroundSize, m.get('background-size').value].join()";
+    all_say("<p id=t></p>", &[(look, "3px auto,3")]);
+}
+#[test]
 fn a_sum_too_large_for_a_whole_number_is_the_largest_there_is() {
     let look = "t.style.zIndex = 'calc(999999999999)'; cs.zIndex";
     all_say(
