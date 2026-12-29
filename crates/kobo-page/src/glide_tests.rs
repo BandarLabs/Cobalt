@@ -254,3 +254,10 @@ fn a_box_follows_the_first_of_two_things_as_they_are_laid_out() {
         b.style.top = '10px'; s.scrollTop";
     assert_eq!(say(&mut p, script), "10");
 }
+#[test]
+fn a_box_that_does_not_scroll_for_a_while_is_where_it_was_afterwards() {
+    let mut p = page_of(BOX, true);
+    let script = "s.scrollTop = 120; const out = [s.scrollTop]; s.style.overflow = 'visible';
+        out.push(s.scrollTop); s.style.overflow = 'auto'; out.push(s.scrollTop); out.join()";
+    assert_eq!(say(&mut p, script), "120,0,120");
+}

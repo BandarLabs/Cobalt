@@ -113,6 +113,8 @@ pub struct Boxes {
     seen: Option<(u64, u64, (u64, u32, u32))>,
     /// How far elements are scrolled that are not the window.
     scrolls: HashMap<NodeId, (f64, f64)>,
+    /// How far others were scrolled when their styles last had them do so.
+    unscrolled: HashMap<NodeId, (f64, f64)>,
     /// Those that come to rest only at certain things, and at what each does.
     snaps: HashSet<NodeId>,
     rests: HashMap<NodeId, snap::Rests>,
@@ -195,6 +197,7 @@ impl Part for Boxes {
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(*n));
         self.scrolls.retain(|n, _| !gone(*n));
+        self.unscrolled.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));

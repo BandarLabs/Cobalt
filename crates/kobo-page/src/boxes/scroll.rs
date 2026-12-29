@@ -96,6 +96,20 @@ impl Boxes {
     /// After a new layout nothing is scrolled further than there is something.
     pub(super) fn hold(&mut self, p: &Page) {
         let all: Vec<NodeId> = self.scrolls.keys().copied().collect();
+        // What does not scroll for a while is to be where it was once it does
+        // so again.
+        let kept: Vec<NodeId> = self.unscrolled.keys().copied().collect();
+        for n in kept {
+            let room = self.room(p, Pane::Element(n));
+            if let Some(([x, y], old)) = room.zip(self.unscrolled.get(&n).copied()) {
+                let at = (old.0.max(x.0).min(x.1), old.1.max(y.0).min(y.1));
+                self.unscrolled.remove(&n);
+                if at != (0.0, 0.0) {
+                    self.scrolls.insert(n, at);
+                    self.scrolled.push(n);
+                }
+            }
+        }
         for n in all {
             let is_root = p.dom.document_element(p.dom.node(n).doc) == Some(n);
             let pane = match is_root {
@@ -113,6 +127,9 @@ impl Boxes {
                 self.scrolls.remove(&n);
             } else {
                 self.scrolls.insert(n, new);
+            }
+            if !is_root && self.room(p, pane).is_none() && p.dom.node(n).connected {
+                self.unscrolled.insert(n, old);
             }
             if new != old && self.has_box(n) {
                 self.scrolled.push(n);
