@@ -89,7 +89,16 @@ async def evaluate(browser, engine, row, url, data):
                                         device_scale_factor=2, service_workers='block')
     page = await context.new_page()
 
+    destinations = []
+    tapping = False
+
     async def replay(route):
+        # Observe the request before following it, just like page-check's Ask::Go.
+        if tapping and route.request.is_navigation_request():
+            if route.request.method == 'GET':
+                destinations.append(route.request.url)
+            await route.abort()
+            return
         item = data.get(route.request.url)
         if item and route.request.method == 'GET':
             await route.fulfill(content_type=item[0], body=item[1])
@@ -134,6 +143,18 @@ async def evaluate(browser, engine, row, url, data):
                 chrome_field = (await control.input_value(timeout=1000)) == 'browse test'
             except Exception:
                 chrome_field = False
+        chrome_tap = None
+        if dest and dest.startswith(('http://', 'https://')) and '#' not in dest:
+            tapping = True
+            try:
+                await page.locator(selector).click(timeout=3000, no_wait_after=True)
+                await asyncio.sleep(0.5)
+            except Exception:
+                # An obscured or detached link cannot complete this action.
+                pass
+            chrome_tap = dest in destinations
+        else:
+            selector = dest = None
     finally:
         await context.close()
 
@@ -174,6 +195,7 @@ async def evaluate(browser, engine, row, url, data):
                 'chrome_scroll_return': chrome_scroll if peer['height'] > 635 else None,
                 'scroll_return': down['scroll'] > 0 and back['scroll'] == 0 if peer['height'] > 635 else None,
                 'chrome_field': chrome_field, 'browse_field': frames[3].get('typed', False) if field else None,
+                'chrome_tap': chrome_tap,
                 'tap_destination': ('GET ' + dest in frames[-1]['went']) if dest else None,
                 'step_ms': [f['took'] for f in frames[1:]]}
 

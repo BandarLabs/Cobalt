@@ -132,6 +132,8 @@ def visuals(out):
 
 def sites(out):
     rows = [json.loads(s) for s in (out / 'journeys.jsonl').read_text().splitlines()]
+    if len(rows) != 100 or {r['id'] for r in rows} != {f'{i:03}' for i in range(1, 101)}:
+        raise ValueError('A site comparison requires all 100 journey IDs, including failures')
     done = [r for r in rows if 'browse' in r]
     counts = []
     for label, values in [
@@ -143,17 +145,38 @@ def sites(out):
         ('Browse scroll and return', [r['scroll_return'] for r in done]),
         ('Chrome text entry', [r.get('chrome_field') for r in done]),
         ('Browse text entry', [r.get('browse_field') for r in done]),
-        ('Expected link destination', [r['tap_destination'] for r in done]),
+        ('Chrome requested expected link', [r.get('chrome_tap') for r in done]),
+        ('Browse requested expected link', [r['tap_destination'] for r in done]),
+        ('Browse on links working in Chrome', [r['tap_destination'] for r in done if r.get('chrome_tap')]),
+        ('Content in Browse when present in Chrome',
+         [r['feature_present'] for r in done if r.get('feature') and r['chrome'].get(r['feature'])]),
         ('Requested kind of content present', [r['feature_present'] for r in done]),
     ]:
         counts.append([label, fraction(values.count(True), len(values)-values.count(None))])
     missing = collections.Counter(str(r.get('error',r.get('status'))) for r in rows if 'browse' not in r)
+    steps = []
+
+    def outcome(browse, chrome):
+        labels = {True:'Pass', False:'Fail', None:'—'}
+        return labels[browse] + ' / ' + labels[chrome]
+
+    for r in sorted(rows, key=lambda r: r['id']):
+        ours, peer = r.get('browse', {}), r.get('chrome', {})
+        steps.append([r['id'], r.get('error', r.get('status', 'Unknown')),
+                      outcome(ours.get('marker'), peer.get('marker')),
+                      outcome(r.get('scroll_return'), r.get('chrome_scroll_return')),
+                      outcome(r.get('tap_destination'), r.get('chrome_tap')),
+                      outcome(r.get('browse_field'), r.get('chrome_field')), r['task']])
     return ('<h2>100 public journeys</h2><p>Each check has its own denominator. '
-            'A marker measures visible text. A tap measures navigation intent. '
+            'A marker checks DOM text, which may still be unreadable. A tap measures navigation intent. '
             'Inspect the original tasks for remaining manual checks.</p>' +
             table(['Observation','Success / applicable'], counts) +
             (table(['No paired result', 'Count'], missing.most_common()) if missing else '') +
-            '<p><a href="journeys.jsonl">Individual steps and unavailable sites</a></p>')
+            '<details><summary>Journey results in Browse / Chrome order</summary>'
+            '<p>A dash means the step was unavailable or inapplicable. The task column lists the original '
+            'goal for manual verification.</p>' +
+            table(['ID','Capture or error','Marker','Scroll','Link','Entry','Task'], steps) +
+            '</details><p><a href="journeys.jsonl">Individual steps and unavailable sites</a></p>')
 
 
 def render(out):

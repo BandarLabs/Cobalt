@@ -87,7 +87,10 @@ Do not combine their percentages into a single browser score.
   records bounded successful GET bodies in temporary storage and replays
   those bytes in Chrome and Browse. It measures text markers, page dimensions,
   visible element counts, scrolling and return, selected text entry without
-  submission, and whether a tap asks for the expected URL. Response bodies
+  submission, and whether a click in Chrome and a tap in Browse request
+  the same expected link. Chrome intercepts the navigation before loading
+  its target. Browse exposes the request through the page driver. A second
+  denominator counts only links that worked in the Chrome replay. Response bodies
   are capped at 2 MiB each, up to 80 resources and about 8 MiB per page.
   The replay lacks the full response headers, streaming, service workers and
   live server state. Text in the DOM does not establish legibility. A tap

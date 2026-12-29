@@ -142,6 +142,24 @@ class Comparisons(unittest.TestCase):
         self.assertEqual(journeys.stats(dict(text='Some Text', went=['private'], wrong=[]), 'text'),
                          {'marker': True})
 
+    def test_site_report_preserves_unavailable_and_failed_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            file = out / 'journeys.jsonl'
+            rows = [dict(id=f'{i:03}', task='Check <form>', status=403) for i in range(1, 101)]
+            rows[0].update(browse={'marker':False}, chrome={'marker':True}, status=200,
+                           scroll_return=None, tap_destination=False, chrome_tap=True, feature_present=None)
+            file.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            html = dashboard.sites(out)
+            self.assertIn('1 / 100', html)
+            self.assertIn('0 / 1', html)
+            self.assertIn('Fail / Pass', html)
+            self.assertIn('Check &lt;form&gt;', html)
+            rows[-1] = rows[0]
+            file.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            with self.assertRaises(ValueError):
+                dashboard.sites(out)
+
     def test_failed_run_cannot_publish_last_score(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
