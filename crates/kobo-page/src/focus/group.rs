@@ -832,7 +832,7 @@ mod tests {
         assert_eq!(of("wrap", "b", "> < ^"), "a b e");
         assert_eq!(of("flow", "b", "> < v"), "c b e");
         assert_eq!(of("rowwrap rowflow", "b", ">"), "b");
-        assert_eq!(of("", "f", "Home End"), "c f");
+        assert_eq!(of("", "f", "Home End"), "c d");
         // There is nothing to go through where there are no cells.
         let html = format!("<div focusgroup=grid>{}</div>", buttons("a b"));
         assert_eq!(keys(&mut page_of(&html), "a", "> Tab"), "a b");

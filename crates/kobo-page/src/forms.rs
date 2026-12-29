@@ -865,6 +865,9 @@ fn type_changed(p: &mut Page, n: NodeId, from: Type, to: Type) {
     if from == to {
         return;
     }
+    if to.can_be_read_only() && !from.can_be_read_only() {
+        crate::focus::is_written_in(p, n);
+    }
     let attr = p.dom.attr(n, &local_name!("value")).cloned();
     let own = state(p, n).and_then(|c| c.value.clone());
     // What it was, before the new type has its say.

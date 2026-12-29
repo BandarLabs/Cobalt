@@ -282,7 +282,12 @@ pub fn asked(p: &mut Page) {
 /// `:active`. All around them count too.
 pub fn hovered(p: &Page) -> Option<NodeId> {
     let ui = p.part_ref::<Ui>()?;
-    ui.pointers.iter().find_map(|x| x.mouse_over)
+    // What the pointer has come to counts before anybody is told of that. A
+    // finger is over nothing, but for the mouse that a tap makes of it.
+    ui.pointers.iter().find_map(|x| match x.kind {
+        PointerKind::Touch => x.mouse_over,
+        _ => x.over,
+    })
 }
 pub fn pressed(p: &Page) -> Option<NodeId> {
     let ui = p.part_ref::<Ui>()?;

@@ -92,6 +92,15 @@ pub fn by_keys(p: &mut Page) {
         p.states += 1;
     }
 }
+/// An element has become something to write in. If it has the focus, that is
+/// drawn from now on, however it came there.
+pub fn is_written_in(p: &mut Page, n: NodeId) {
+    let f = p.part::<Focus>();
+    if f.at == Some(n) && !std::mem::replace(&mut f.visible, true) {
+        f.pressed = true;
+        p.states += 1;
+    }
+}
 /// Whether the focus should be drawn, as it came by the keyboard or is in
 /// something to write in.
 pub fn is_visible(p: &Page) -> bool {
@@ -247,12 +256,14 @@ pub fn is_shown(p: &Page, n: NodeId) -> bool {
 }
 /// Whether an element is a dialog or popover that is not open.
 fn is_closed(p: &Page, n: NodeId) -> bool {
-    if crate::popover::is_open(p, n) {
-        return false;
-    }
     let dialog = p.dom.is_html(n, &local_name!("dialog"));
-    (dialog && !p.dom.has_attr(n, &local_name!("open")))
-        || crate::popover::kind(&p.dom, n).is_some()
+    let is_closed = (dialog && !p.dom.has_attr(n, &local_name!("open")))
+        || crate::popover::kind(&p.dom, n).is_some();
+    // A page may show one all the same, by a style of its own.
+    is_closed && !crate::popover::is_open(p, n) && {
+        let boxes = p.part_ref::<crate::boxes::Boxes>();
+        !boxes.is_some_and(|b| b.has_box(n))
+    }
 }
 /// Whether an element's own style or attributes hide it.
 fn hidden_by_style(p: &Page, n: NodeId, itself: bool) -> bool {
@@ -413,7 +424,16 @@ pub fn delegate(p: &mut Page, root: NodeId) -> Option<NodeId> {
 
 /// Gives an element the focus. False when it cannot have it.
 pub fn focus(vm: &mut Vm, n: NodeId, visible: bool) -> Res<bool> {
-    let to = area_of(page(vm), n);
+    let mut to = area_of(page(vm), n);
+    if to.is_none() {
+        let p = page(vm);
+        if flat_ancestors(p, n).any(|a| p.dom.is_element(a) && is_closed(p, a)) {
+            // Only its box tells whether the page shows it, and there may have
+            // been no time for one yet.
+            crate::layout::refresh_for_script(vm);
+            to = area_of(page(vm), n);
+        }
+    }
     let Some(to) = to.filter(|&to| is_styled_to_show(vm, to)) else {
         return Ok(false);
     };
@@ -632,7 +652,7 @@ pub fn removed(vm: &mut Vm, top: NodeId, parent: NodeId) {
 pub fn fix_up(vm: &mut Vm) -> Res<()> {
     let p = page(vm);
     if let Some(at) = focused(p) {
-        if !is_focusable(p, at) {
+        if !is_focusable(p, at) || !is_styled_to_show(vm, at) {
             return set(vm, None, false);
         }
     }

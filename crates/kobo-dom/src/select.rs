@@ -500,6 +500,10 @@ struct Rules {
     after_part: bool,
     /// What may follow other pseudo-elements: only what the reader does to it.
     after_element: bool,
+    /// Right in `:is()`, `:where()` or `:not()`, where the default namespace
+    /// says nothing of the element itself, unless its type is given: it holds
+    /// for the compound around.
+    logical: bool,
     depth: u8,
 }
 
@@ -849,18 +853,17 @@ impl<'a, 'b> Parser<'a, 'b> {
                 _ => break,
             }
         }
-        if implied && self.names.default.is_some() {
-            // Host and slot selectors are about elements of any namespace.
+        let mut rest = self.toks.iter().skip(self.at).map(|t| &t.t);
+        let next = rest.find(|t| **t != Token::White);
+        let is_said_around = rules.logical && matches!(next, None | Some(Token::Comma));
+        if implied && !is_said_around && self.names.default.is_some() {
+            // Host and slot selectors are about elements of any namespace. A
+            // host that is found in another way is no element of this tree,
+            // and nothing of a namespace holds for it.
             let free = parts.iter().any(|p| {
                 matches!(
                     p,
-                    Part::Host(_)
-                        | Part::HostContext(_)
-                        | Part::Is(_)
-                        | Part::Where(_)
-                        | Part::Not(_)
-                        | Part::Nest
-                        | Part::Slotted(_)
+                    Part::Host(_) | Part::HostContext(_) | Part::Nest | Part::Slotted(_)
                 )
             });
             if !free {
@@ -1142,6 +1145,7 @@ impl<'a, 'b> Parser<'a, 'b> {
             relative: false,
             forgiving: false,
             no_elements: true,
+            logical: matches!(name, "is" | "where" | "not" | "-webkit-any"),
             depth: rules.depth + 1,
             ..rules
         };

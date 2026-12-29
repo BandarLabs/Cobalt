@@ -316,7 +316,7 @@ fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
                 })
         }
         State::Target => is_target(dom, n),
-        State::Paused => media(),
+        State::Paused | State::Playing => media(),
         State::Muted => media() && has(&local_name!("muted")),
         _ => false,
     }

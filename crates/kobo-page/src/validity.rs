@@ -288,6 +288,8 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
             return Some(is_whole || crate::dialog::is_modal(p, n));
         }
         State::Muted => return Some(crate::media::is_silent(p, n)),
+        State::Paused => return Some(crate::media::is_paused(p, n) == Some(true)),
+        State::Playing => return Some(crate::media::is_paused(p, n) == Some(false)),
         State::Fullscreen => return Some(crate::whole::is_shown_whole(p, n)),
         _ => {}
     }
