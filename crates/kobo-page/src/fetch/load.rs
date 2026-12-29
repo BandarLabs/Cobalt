@@ -418,6 +418,10 @@ impl Load {
         };
         signed
     }
+    /// Whether it tells a site of what went wrong on its page.
+    fn is_report(&self) -> bool {
+        self.ask.initiator == crate::reporting::SENDER
+    }
     fn here(&self) -> &Url {
         self.urls.last().expect("there is always one")
     }
@@ -488,7 +492,10 @@ impl Load {
         }
         let sent_on = self.urls.len() > 1;
         let what = self.what();
+        // A site hears of what its rules refused, whatever they say of that.
+        let is_report = self.is_report();
         let allowed = match self.urls.first().filter(|_| sent_on) {
+            _ if is_report => true,
             Some(first) => {
                 let first = first.href();
                 crate::csp::may_go_on(vm, None, what, (&url.href(), &first))
@@ -524,7 +531,7 @@ impl Load {
         let from = from.and_then(|f| policy::referrer(self.ask.policy, f, &url));
         self.ask.referrer = from.map_or(Referrer::None, Referrer::Url);
         #[cfg(feature = "offline")]
-        if let Some(x) = self.for_worker(vm) {
+        if let Some(x) = (!is_report).then(|| self.for_worker(vm)).flatten() {
             return Ok(Next::Send(x));
         }
         if self.kind == Kind::Cors && !self.allowed && self.needs_leave(vm) {
@@ -624,12 +631,16 @@ impl Load {
             #[cfg(not(feature = "offline"))]
             sent_on: self.was_elsewhere(),
             report: self.ask.keepalive,
-            initiator: self.ask.initiator,
+            initiator: match self.is_report() {
+                true => "",
+                false => self.ask.initiator,
+            },
             mode: self.ask.mode,
             includes: self.ask.credentials == Credentials::Include,
             dest: match self.ask.initiator {
                 "css" => "font",
                 "track" => "track",
+                crate::reporting::SENDER => "report",
                 #[cfg(feature = "offline")]
                 _ if self.ask.cause.is_ahead => self.ask.cause.dest,
                 _ => "",
@@ -738,6 +749,7 @@ impl Load {
             headers: list,
             rank: self.ask.rank,
             mode: Mode::Cors,
+            dest: if self.is_report() { "report" } else { "" },
             site: self.farthest(),
             is_own_affair: true,
             ..Exchange::default()

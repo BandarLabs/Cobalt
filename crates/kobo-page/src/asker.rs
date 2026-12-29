@@ -193,8 +193,11 @@ impl Page {
         request.from = origin(self, r);
         self.make_safe(r, &mut request);
         if let Some(doc) = self.doc_of(r) {
-            let ways = Ways::of(self, doc, what_for(request.dest));
-            request.ways = std::mem::take(&mut request.ways).and(ways);
+            // What a site is told of its own page goes by no rule.
+            if request.dest != "report" {
+                let ways = Ways::of(self, doc, what_for(request.dest));
+                request.ways = std::mem::take(&mut request.ways).and(ways);
+            }
             request.embeds = crate::csp::embeds(self, doc);
             // Another site that is not told who asks gives nothing that is only
             // for the reader.

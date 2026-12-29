@@ -602,7 +602,7 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     let Some(src) = src else {
         let text = source.to_str();
         let allowed = match parsed {
-            Some(_) => crate::csp::may_run(vm, Some(n), What::Script, &text),
+            Some(line) => crate::csp::may_run_at(vm, n, &text, line),
             None => crate::csp::may_run_added(vm, n, &text),
         };
         if !allowed {
@@ -800,7 +800,9 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
         return Made::Nothing;
     }
     let own = crate::handler::page_origin(vm);
-    if head.is_foreign_to(&own) && !page(vm).dom.has_attr(n, &local_name!("crossorigin")) {
+    let is_muted =
+        head.is_foreign_to(&own) && !page(vm).dom.has_attr(n, &local_name!("crossorigin"));
+    if is_muted {
         // Nobody may find out what is in it by guessing.
         if !integrity.is_empty() {
             return Made::Nothing;
@@ -809,6 +811,10 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
     }
     if !crate::fetch::sha::matches(&body, &integrity) {
         return Made::Nothing;
+    }
+    let doc = page(vm).dom.node(n).doc;
+    if crate::csp::any_for(page(vm), doc) {
+        crate::csp::tell_of_script(vm, doc, &url, (!is_muted).then_some(&body[..]));
     }
     let text = decode_as(&body, kind.as_deref(), &charset);
     Made::Text(text, url.clone(), url)

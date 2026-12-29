@@ -117,6 +117,7 @@ pub mod range;
 pub mod reader;
 pub mod rect;
 pub mod reflect;
+pub mod reporting;
 pub mod resize;
 #[cfg(test)]
 mod rest_tests;
@@ -192,6 +193,7 @@ pub mod rendered;
 pub mod rest;
 pub mod reveal;
 pub mod srcset;
+mod structured;
 pub mod submit;
 pub mod svg;
 pub mod tables;

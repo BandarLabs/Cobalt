@@ -2046,8 +2046,8 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let refused = against
         || popup::of(p, n).is_none()
             && (p.options.frames == Which::SameOrigin && !is_near(p, n, &url)
-                || !may_be_framed(p, n, &url, head)
-                || !is_let_in(p, n, &url, head));
+                || !may_be_framed(vm, n, &url, head)
+                || !is_let_in(page(vm), n, &url, head));
     if refused {
         frames(vm).coming.remove(&id);
         page(vm).wire.borrow_mut().cancel(id);
@@ -2101,9 +2101,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     };
     let terms = (origin, rules, from.unwrap_or_default());
     if let Some(html) = medium {
-        // What a site allows its pages to bring in is not about this one page
-        // that shows nothing but what was asked for.
-        crate::csp::lift(page(vm), doc);
+        crate::csp::shows(page(vm), doc, &url);
         enough(vm, id);
         show_text(vm, n, doc, terms, &html);
         let realm = page(vm).realm_of_node(doc);
@@ -2155,7 +2153,7 @@ fn medium(kind: &str, url: &str) -> Option<String> {
         "audio" => ("<audio controls autoplay", "</audio>"),
         _ => return None,
     };
-    let mut out = format!("<body style=\"margin:0\">{before} src=\"");
+    let mut out = format!("<body marginwidth=0 marginheight=0>{before} src=\"");
     kobo_dom::write::escape_attr(&url.into(), &mut out);
     out.push_str("\">");
     out.push_str(after);
@@ -2170,7 +2168,8 @@ fn is_let_in(p: &Page, n: NodeId, url: &str, head: &crate::net::Head) -> bool {
     crate::embedding::may_be_in(around, &from, next, head, url)
 }
 /// Whether a site lets its page be shown inside this one.
-fn may_be_framed(p: &Page, n: NodeId, url: &str, head: &crate::net::Head) -> bool {
+fn may_be_framed(vm: &mut Vm, n: NodeId, url: &str, head: &crate::net::Head) -> bool {
+    let p = page(vm);
     let mut around = Vec::new();
     let mut at = Some(n);
     while let Some(n) = at {
@@ -2178,27 +2177,42 @@ fn may_be_framed(p: &Page, n: NodeId, url: &str, head: &crate::net::Head) -> boo
         at = up(p, n);
     }
     // Where a site says it both ways, the older one does not count.
-    if let Some(ok) = crate::csp::may_be_framed(url, head, &around) {
+    if let Some(ok) = crate::csp::may_be_framed(vm, url, head, &around) {
         return ok;
     }
-    let Some(says) = head.header("x-frame-options") else {
-        return true;
-    };
-    let says = says.trim().to_ascii_lowercase();
-    let own = crate::url::origin(url);
-    match &*says {
-        "deny" => false,
-        "sameorigin" => {
-            let mut at = Some(n);
-            while let Some(n) = at {
-                if origin_at(p, n).map(Origin::text) != Some(&*own) {
-                    return false;
-                }
-                at = up(p, n);
-            }
-            true
+    match framing(&head.headers) {
+        Framing::Any => true,
+        Framing::Nobody => false,
+        Framing::Own => {
+            let own = crate::url::origin(url);
+            around.iter().all(|a| *a == own)
         }
-        _ => true,
+    }
+}
+/// Who may show a page in a frame, by `X-Frame-Options`.
+#[derive(Debug, PartialEq, Eq)]
+enum Framing {
+    Any,
+    Own,
+    Nobody,
+}
+fn framing(headers: &[(String, String)]) -> Framing {
+    let ours = headers
+        .iter()
+        .filter(|h| h.0.eq_ignore_ascii_case("x-frame-options"));
+    let mut said: Vec<String> = ours
+        .flat_map(|h| h.1.split(','))
+        .map(|w| w.trim_matches([' ', '\t']).to_ascii_lowercase())
+        .collect();
+    said.sort_unstable();
+    said.dedup();
+    let is_known = |w: &String| matches!(&**w, "deny" | "sameorigin" | "allowall");
+    match &said[..] {
+        // A site that contradicts itself has meant to forbid something.
+        [_, _, ..] if said.iter().any(is_known) => Framing::Nobody,
+        [w] if w == "deny" => Framing::Nobody,
+        [w] if w == "sameorigin" => Framing::Own,
+        _ => Framing::Any,
     }
 }
 /// More of the text is there.

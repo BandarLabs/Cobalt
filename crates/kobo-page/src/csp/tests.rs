@@ -172,11 +172,8 @@ fn a_page_says_who_may_show_it_in_a_frame() {
     };
     let may = |policy: &str, around: &[&str]| {
         let around: Vec<String> = around.iter().map(|a| a.to_string()).collect();
-        super::may_be_framed(
-            "https://bank.example/in",
-            &head(&[(super::HEADER, policy)]),
-            &around,
-        )
+        let head = head(&[(super::HEADER, policy)]);
+        super::framed("https://bank.example/in", &head, &around).0
     };
     assert_eq!(may("default-src 'none'", &["https://far.example"]), None);
     assert_eq!(
