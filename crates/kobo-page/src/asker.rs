@@ -41,6 +41,15 @@ impl Signed {
             self.by = None;
         }
     }
+    /// The window that wants it has gone, and another one sees it through. It is
+    /// still for the origin that began it.
+    pub fn acts_for(&mut self, origin: &str) {
+        let r = &mut self.request;
+        if r.from != origin {
+            r.sent_on |= Owner::at(origin).is_none() || Owner::at(origin) != Owner::at(&r.from);
+            r.from = origin.into();
+        }
+    }
     pub fn into_request(self) -> Request {
         self.request
     }

@@ -5,6 +5,7 @@ pub mod data;
 pub mod files;
 pub mod form_data;
 pub mod headers;
+pub mod later;
 pub mod load;
 pub mod mime;
 pub mod policy;
@@ -29,6 +30,7 @@ pub fn install(vm: &mut Vm) {
     crate::idl::install(vm, &form_data::FORM_DATA);
     let global = vm.global;
     crate::idl::members(vm, global, &[], &[op("fetch", 1, fetch)]);
+    later::install(vm);
 }
 
 /// One call of `fetch`.

@@ -2,11 +2,11 @@
 //! below pages of one site. A request we cannot match safely goes on the wire.
 
 use super::{
-    bare, headers, page, Answer, Credentials, Exchange, Head, Kind, List, Load, Loads, News, Next,
+    bare, headers, page, Answer, Credentials, Exchange, Head, Kind, List, Load, Loads, Next,
     Redirect, Vm,
 };
 use crate::cookies::Owner;
-use kobo_js::{Res, Value};
+use kobo_js::Value;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -296,10 +296,6 @@ fn around(vm: &mut Vm) -> String {
     };
     site.unwrap_or_default() + mark
 }
-/// Nobody waits for a new one that is asked for in place of an old one.
-fn nobody(_: &mut Vm, _: Value, _: News) -> Res<()> {
-    Ok(())
-}
 /// Headers by which a script asks about what it keeps itself.
 const OWN: &[&str] = &[
     "authorization",
@@ -392,7 +388,7 @@ impl Load {
                 let mut again = self.ask.clone();
                 (again.cache, again.keepalive) = ("no-cache", false);
                 again.url = self.here().clone();
-                super::start(vm, again, nobody, Value::UNDEFINED);
+                super::start(vm, again, super::nobody, Value::UNDEFINED);
             }
             page(vm).charge(body.len());
             let as_sent = Exchange {

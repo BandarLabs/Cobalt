@@ -603,6 +603,7 @@ fn frames_in(p: &Page, doc: NodeId) -> Vec<NodeId> {
 fn stop(vm: &mut Vm, r: RealmId) {
     let p = page(vm);
     p.tasks.forget(r);
+    crate::fetch::load::window_gone(p, r);
     p.wire.borrow_mut().cancel_all(r);
     crate::workers::owner_gone(p, r);
     crate::idb::window_gone(p, r);
@@ -1230,6 +1231,7 @@ fn leave(vm: &mut Vm, r: RealmId, is_told: bool) {
         let readers = page(vm).part::<reader::Readers>();
         readers.leaving.pop();
         readers.unseen.pop();
+        crate::fetch::later::send_all(vm);
     });
     frames(vm).goodbyes -= 1;
 }

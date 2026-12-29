@@ -781,6 +781,7 @@ fn remove(p: &mut Page, id: u32) {
 /// Lets go of all that is under way in a realm.
 fn leave(p: &mut Page, r: RealmId) {
     p.tasks.forget(r);
+    crate::fetch::load::window_gone(p, r);
     p.wire.borrow_mut().cancel_all(r);
     messaging::forget(p, r);
     crate::idb::window_gone(p, r);

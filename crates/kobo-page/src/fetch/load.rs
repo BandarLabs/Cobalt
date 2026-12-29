@@ -119,6 +119,8 @@ pub enum Kind {
     Opaque,
     OpaqueRedirect,
 }
+/// What was to be sent later goes out as this. It has had room kept for it.
+pub const LATER: &str = "fetchlater";
 /// What a line for events is asked for as.
 pub const EVENTS: &str = "other";
 /// The beginning of an answer, without what must not be seen.
@@ -213,6 +215,8 @@ struct Load {
     allowed: bool,
     /// The site has been given a name and password after it asked for them.
     logged_in: bool,
+    /// The window that asked has gone, and it goes on without one.
+    outlives: bool,
     #[cfg(feature = "offline")]
     worker: Turn,
 }
@@ -305,6 +309,7 @@ impl Load {
             asking: false,
             allowed: false,
             logged_in: false,
+            outlives: false,
             #[cfg(feature = "offline")]
             worker: Turn::Before,
         }
@@ -409,7 +414,11 @@ impl Load {
     }
     /// Says who asks, for the exchange that is next.
     fn signed(&mut self, vm: &mut Vm, x: Exchange) -> crate::asker::Signed {
-        let signed = page(vm).sign(x);
+        #[cfg_attr(not(feature = "offline"), allow(unused_mut))]
+        let mut signed = page(vm).sign(x);
+        if self.outlives {
+            signed.acts_for(&self.origin);
+        }
         #[cfg(feature = "offline")]
         let signed = match std::mem::replace(&mut self.worker, Turn::Over) {
             Turn::Next(by) => {
@@ -503,9 +512,9 @@ impl Load {
         if crate::safe::refuses(page(vm), r, &url) {
             return Err("a secure page cannot load from an address that is not".into());
         }
-        if self.ask.keepalive && self.ask.body.is_some() {
+        if self.is_limited() && self.ask.body.is_some() {
             let size = |l: &Load| match &l.ask.body {
-                Some(b) if l.ask.keepalive => b.len(),
+                Some(b) if l.is_limited() => b.len(),
                 _ => 0,
             };
             let others = &page(vm).part::<Loads>().running;
@@ -550,6 +559,11 @@ impl Load {
             return Err("nothing is stored for the address".into());
         }
         Ok(Next::Send(exchange))
+    }
+    /// Whether its body takes some of the little that may be sent when a page is
+    /// left.
+    fn is_limited(&self) -> bool {
+        self.ask.keepalive && self.ask.initiator != LATER
     }
     fn kind_across(&self) -> Result<Kind, String> {
         match self.ask.mode {
@@ -1037,7 +1051,13 @@ pub enum News<'a> {
 /// Is told what happens, with the value given at the start.
 pub type Tell = fn(&mut Vm, Value, News) -> Res<()>;
 
+/// Tells nobody.
+pub fn nobody(_: &mut Vm, _: Value, _: News) -> Res<()> {
+    Ok(())
+}
 struct Running {
+    /// The window or worker that wants it.
+    realm: RealmId,
     load: Load,
     tell: Tell,
     owner: Value,
@@ -1140,12 +1160,14 @@ pub fn start(vm: &mut Vm, ask: Ask, tell: Tell, owner: Value) -> u64 {
         other => Some(other),
     };
     page(vm).charge(LOAD);
+    let realm = vm.realm();
     let loads = page(vm).part::<Loads>();
     loads.last += 1;
     let id = loads.last;
     loads.running.insert(
         id,
         Running {
+            realm,
             load,
             tell,
             owner,
@@ -1174,6 +1196,42 @@ pub fn cancel(vm: &mut Vm, id: u64) {
     if let Some(w) = r.wire {
         loads.on_wire.remove(&w);
         page(vm).wire.borrow_mut().cancel(w);
+    }
+}
+/// How many more bytes may be sent that are to outlive the page.
+pub fn room_to_outlive(vm: &mut Vm) -> usize {
+    let all = page(vm).part::<Loads>().running.values();
+    let all = all.filter(|r| r.load.is_limited());
+    let sum: usize = all
+        .map(|r| r.load.ask.body.as_ref().map_or(0, |b| b.len()))
+        .sum();
+    65536usize.saturating_sub(sum)
+}
+/// A window or worker goes. What it wanted is let go, but for what is to be sent
+/// all the same: that is seen through by the page, as another site may have to
+/// be asked for leave first or may send it on.
+pub fn window_gone(p: &mut Page, realm: RealmId) {
+    if realm == crate::windows::MAIN || p.part_ref::<Loads>().is_none() {
+        return;
+    }
+    let loads = p.part::<Loads>();
+    let mut kept = Vec::new();
+    loads.running.retain(|_, r| {
+        if r.realm != realm {
+            return true;
+        }
+        let goes_on = r.load.ask.keepalive && r.wire.is_some();
+        if let (true, Some(wire)) = (goes_on, r.wire) {
+            (r.tell, r.owner) = (nobody, Value::UNDEFINED);
+            (r.realm, r.load.outlives) = (crate::windows::MAIN, true);
+            kept.push(wire);
+        }
+        goes_on
+    });
+    let running = &loads.running;
+    loads.on_wire.retain(|_, id| running.contains_key(id));
+    for wire in kept {
+        p.wire.borrow_mut().of_page(wire);
     }
 }
 /// Whether the load that is being told of its failure could never have been made,
