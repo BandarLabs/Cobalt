@@ -213,7 +213,12 @@ pub(crate) fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
 /// Whether the person has touched the page of the running window at all, and
 /// whether just now.
 pub fn activation(p: &mut Page) -> (bool, bool) {
-    let (now, doc) = (p.tasks.now(), p.doc());
+    let doc = p.doc();
+    activation_of(p, doc)
+}
+/// The same for the page with this document.
+pub fn activation_of(p: &mut Page, doc: NodeId) -> (bool, bool) {
+    let now = p.tasks.now();
     let at = p.part::<Ui>().touched.get(&doc).copied();
     let is_new = |t: Instant| now.saturating_duration_since(t) < ACTIVE;
     (at.is_some(), at.flatten().is_some_and(is_new))
@@ -689,6 +694,9 @@ pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64))
         return Ok(());
     }
     let target = arrive_mouse(vm, id)?;
+    if let Some(n) = target {
+        crate::speculation::touched(vm, n, false)?;
+    }
     // Presses only count as one after the other while the mouse stays.
     let ui = ui(vm);
     ui.last = ui
@@ -816,6 +824,9 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
         ..Shot::of(p)
     };
     let Some(n) = target else { return Ok(()) };
+    if first {
+        crate::speculation::touched(vm, n, true)?;
+    }
     if first && kind == PointerKind::Touch {
         if let Some(p) = find(vm, id) {
             p.wants_capture = Some(n);
@@ -1331,7 +1342,11 @@ pub fn set_hidden(vm: &mut Vm, hidden: bool) -> Res<()> {
     }
     each_window(vm, |vm| {
         let doc = page(vm).doc();
-        fire(vm, Target::Node(doc), "visibilitychange", BUBBLES).map(|_| ())
+        fire(vm, Target::Node(doc), "visibilitychange", BUBBLES)?;
+        if !hidden {
+            crate::frame::reveal::is_read(vm);
+        }
+        Ok(())
     })?;
     crate::passing::covered(vm)
 }
@@ -1511,6 +1526,10 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     let p = page(vm);
     // A copy of a link outside of any window leads nowhere.
     if !crate::legacy::is_seen(p, p.dom.node(n).doc) {
+        return Ok(());
+    }
+    // An area is part of the map that it is in, and nothing by itself.
+    if p.dom.is_html(n, &AREA) && !p.dom.node(n).connected {
         return Ok(());
     }
     let Some(mut address) = link_address(p, n) else {

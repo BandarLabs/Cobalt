@@ -248,6 +248,17 @@ impl Page {
         }
         request.say_from(&to);
     }
+    /// Signs a request for a page that the reader may go to from the window
+    /// `from`. It is what [`Page::sign_step`] would make of it then.
+    pub fn sign_ahead(&self, from: RealmId, mut request: Request) -> Signed {
+        request.step = Step::Page;
+        request.mode = Mode::Navigate;
+        request.dest = "document";
+        request.front = String::new();
+        request.from = origin(self, from);
+        request.introduce();
+        Signed::new(request)
+    }
     /// Signs a request for the page in a frame, or in a window of its own,
     /// where the window `from` sends it.
     pub fn sign_step(&self, n: NodeId, from: RealmId, mut request: Request) -> Signed {

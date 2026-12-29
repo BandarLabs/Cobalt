@@ -1,6 +1,6 @@
-//! One page passing into the next one in the same window: what the old page is
-//! told when it is left, what is kept of it, and what the new page is told
-//! before it is drawn for the first time.
+//! One page passing into the next one in the same window: what is kept of the
+//! page that is left, and what the new page has of that when it is drawn for
+//! the first time. Who is told of it and when is in [`crate::frame::reveal`].
 //!
 //! Both pages have to ask for it, by `@view-transition { navigation: auto }`,
 //! and both have to be of the same origin. Only windows within a page go that
@@ -9,8 +9,7 @@
 
 use super::{going, leave_out, make, page, passing, phase, types, All, Going, Phase, LONGEST};
 use crate::css::{cascade, views};
-use crate::event::{self, Target, QUIET};
-use crate::navigation::{self, Kind};
+use crate::page::Page;
 use kobo_dom::NodeId;
 use kobo_js::{Obj, Res, Value, Vm};
 
@@ -22,77 +21,65 @@ pub(super) struct Left {
     size: [f64; 2],
 }
 
-/// The running window is about to show another document. Its page hears of
-/// that, and what is seen of it is kept if it is to pass into the next.
-pub fn swap(vm: &mut Vm, to: NodeId, is_ours: bool, kind: Kind, place: navigation::Place) {
-    let mark = vm.mark();
-    let kept = tell_left(vm, to, is_ours, kind, place);
-    vm.release(mark);
-    page(vm).part::<All>().left.extend(kept);
-}
-fn tell_left(
-    vm: &mut Vm,
-    to: NodeId,
-    is_ours: bool,
-    kind: Kind,
-    place: navigation::Place,
-) -> Option<Left> {
+// ---- The page that is left ----
+
+/// The passing of the page of the running window into one of the same origin
+/// that is about to take its place, if it asks for that.
+pub fn begins(vm: &mut Vm) -> Option<Obj> {
     let doc = page(vm).doc();
-    let t = match is_ours && kind != Kind::Reload {
-        true => outbound(vm, doc),
-        false => None,
-    };
-    let window = vm.global;
-    if event::is_heard_at(vm, window, "pageswap") {
-        // Where it leads is not for a page of somebody else.
-        let activation = match is_ours {
-            true => navigation::leads_to(vm, to, kind, place),
-            false => None,
-        };
-        let or_null = |o: Option<Obj>| o.map_or(Value::NULL, Value::from);
-        let fields = [
-            ("viewTransition", or_null(t)),
-            ("activation", or_null(activation)),
-        ];
-        fields.iter().for_each(|f| _ = vm.root(f.1));
-        let e = event::trusted(vm, &event::PAGE_SWAP_EVENT, "pageswap", QUIET, &fields);
-        let began = page(vm).time();
-        // The next page comes whatever goes wrong here.
-        let _ = event::dispatch(vm, Target::Obj(window), e);
-        if page(vm).time() - began > LONGEST {
-            if let Some(t) = t {
-                leave_out(vm, t, "TimeoutError", "The page took too long to leave.");
-            }
-        }
-    }
-    let t = t.filter(|t| phase(vm, *t) == Phase::Waits)?;
-    let kept = match crate::ui::is_unseen(page(vm), doc) {
-        true => None,
-        false => views::look(vm, doc).map(|old| Left {
-            to,
-            old,
-            size: views::view_size(page(vm), doc),
-        }),
-    };
-    // Its part is done. Its promises stay as they are until the page is gone.
-    if let Some(p) = passing(vm, t) {
-        p.phase = Phase::Done;
-    }
-    page(vm).part::<All>().going.retain(|g| g.of != t);
-    kept
-}
-/// The passing of a page that is left, if it asks for one and has been seen.
-fn outbound(vm: &mut Vm, doc: NodeId) -> Option<Obj> {
-    let was_drawn = page(vm).part_ref::<All>()?.drawn.contains(&doc);
-    if !was_drawn || crate::ui::is_unseen(page(vm), doc) {
+    if crate::ui::is_unseen(page(vm), doc) {
         return None;
     }
     let words = cascade::passes(vm, doc)?;
+    skip_own(vm, doc);
+    begin(vm, doc, &words)
+}
+/// The page has had its say about that, which took it so many milliseconds.
+/// Keeps what is seen of it for the document that comes.
+pub fn keeps(vm: &mut Vm, t: Obj, to: NodeId, took: f64) {
+    if took > LONGEST {
+        leave_out(vm, t, "TimeoutError", "The page took too long to leave.");
+    }
+    if phase(vm, t) != Phase::Waits {
+        return;
+    }
+    let doc = page(vm).doc();
+    if crate::ui::is_unseen(page(vm), doc) {
+        let why = "The document is hidden.";
+        return leave_out(vm, t, "InvalidStateError", why);
+    }
+    let Some(old) = views::look(vm, doc) else {
+        return leave_out(vm, t, "InvalidStateError", super::TWICE);
+    };
+    let size = views::view_size(page(vm), doc);
+    let left = &mut page(vm).part::<All>().left;
+    left.push(Left { to, old, size });
+    // The change is that the other page comes, and nothing is left to be done
+    // here.
+    if let Some(p) = passing(vm, t) {
+        (p.phase, p.is_called) = (Phase::Changes, true);
+        let change = p.promises[0];
+        vm.resolve_promise(change, Value::UNDEFINED);
+    }
+}
+/// Nobody sees the page of the running window any more, whether it is over or
+/// only put aside.
+pub fn page_left(vm: &mut Vm) {
+    let doc = page(vm).doc();
+    if page(vm).part_ref::<All>().is_none() {
+        return;
+    }
+    skip_own(vm, doc);
+    page(vm).part::<All>().left.retain(|l| l.to != doc);
+}
+fn skip_own(vm: &mut Vm, doc: NodeId) {
     let own = going(page(vm)).iter().find(|g| g.doc == doc).map(|g| g.of);
     if let Some(own) = own {
+        let mark = vm.mark();
+        vm.root(own.into());
         leave_out(vm, own, "AbortError", "The page is being left.");
+        vm.release(mark);
     }
-    begin(vm, doc, &words)
 }
 fn begin(vm: &mut Vm, doc: NodeId, words: &[String]) -> Option<Obj> {
     let words: Vec<Value> = words
@@ -115,62 +102,22 @@ fn begin(vm: &mut Vm, doc: NodeId, words: &[String]) -> Option<Obj> {
     Some(t)
 }
 
-/// Tells every page that is about to be drawn for the first time.
-pub fn reveal(vm: &mut Vm) -> Res<()> {
-    for r in crate::frame::windows(page(vm)) {
-        if crate::frame::is_live(page(vm), r) {
-            vm.in_realm(r, |vm| {
-                let mark = vm.mark();
-                let done = reveal_own(vm);
-                vm.release(mark);
-                done
-            })?;
-        }
-    }
-    Ok(())
-}
-fn reveal_own(vm: &mut Vm) -> Res<()> {
-    let p = page(vm);
-    let Some(doc) = p.document else { return Ok(()) };
+// ---- The page that comes ----
+
+/// Whether something was kept of the page before this one.
+pub fn expects(p: &Page, doc: NodeId) -> bool {
     let all = p.part_ref::<All>();
-    if all.is_some_and(|a| a.drawn.contains(&doc)) {
-        return Ok(());
-    }
-    let own = crate::frame::frame_at(p, p.realm);
-    if own.is_some_and(|n| crate::frame::is_first(p, n)) || crate::ui::is_unseen(p, doc) {
-        return Ok(());
-    }
-    let window = vm.global;
-    let is_heard = event::is_heard_at(vm, window, "pagereveal");
-    let left = &page(vm).part::<All>().left;
-    let is_wanted = is_heard || left.iter().any(|l| l.to == doc);
-    if crate::held::holds(vm) {
-        if is_wanted {
-            page(vm).tasks.draw();
-        }
-        return Ok(());
-    }
-    let all = page(vm).part::<All>();
-    all.drawn.push(doc);
-    if !is_wanted {
-        return Ok(());
-    }
-    let left = all.left.iter().position(|l| l.to == doc);
-    let left = left.map(|i| all.left.swap_remove(i));
-    let t = left.and_then(|left| inbound(vm, doc, left));
-    let view = t.map_or(Value::NULL, Value::from);
-    let fields = [("viewTransition", view)];
-    let e = event::trusted(vm, &event::PAGE_REVEAL_EVENT, "pagereveal", QUIET, &fields);
-    let told = event::dispatch(vm, Target::Obj(window), e);
-    if let Some(t) = t.filter(|t| phase(vm, *t) == Phase::Changes) {
-        super::arrive(vm, t);
-        // The page hears of it before its functions for this frame are called.
-        crate::script::checkpoint(vm)?;
-    }
-    told.map(|_| ())
+    all.is_some_and(|a| a.left.iter().any(|l| l.to == doc))
 }
-/// The passing into a new page, whose change has been made by its coming.
-fn inbound(vm: &mut Vm, doc: NodeId, left: Left) -> Option<Obj> {
+/// The passing into the page of the running window, which is about to be drawn
+/// for the first time. Its change has been made by its coming.
+pub fn reveals(vm: &mut Vm, doc: NodeId) -> Option<Obj> {
+    if !expects(page(vm), doc) {
+        return None;
+    }
+    let all = &mut page(vm).part::<All>().left;
+    let at = all.iter().position(|l| l.to == doc)?;
+    let left = all.swap_remove(at);
     let words = cascade::passes(vm, doc)?;
     let root = page(vm).dom.document_element(doc)?;
     let t = begin(vm, doc, &words)?;
@@ -180,4 +127,12 @@ fn inbound(vm: &mut Vm, doc: NodeId, left: Left) -> Option<Obj> {
     vm.resolve_promise(change, Value::UNDEFINED);
     views::leave(vm, root, left.old);
     Some(t)
+}
+/// The page has heard of that, and is seen now.
+pub fn seen(vm: &mut Vm, t: Obj) -> Res<()> {
+    if phase(vm, t) == Phase::Changes {
+        super::arrive(vm, t);
+    }
+    // The page hears of it before its functions for this frame are called.
+    crate::script::checkpoint(vm)
 }

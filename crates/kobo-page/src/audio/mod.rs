@@ -258,6 +258,12 @@ fn copies(vm: &mut Vm, bytes: usize) -> Res<()> {
     audio(vm).copied += bytes;
     Ok(())
 }
+/// Whether a window has something that may play.
+pub(crate) fn has(p: &Page, r: RealmId) -> bool {
+    let is_own = |c: &Ctx| c.realm == r && !c.ended;
+    p.part_ref::<Audio>()
+        .is_some_and(|a| a.all.values().any(is_own))
+}
 /// A window is shown no more, and what it plays ends.
 pub(crate) fn window_gone(p: &mut Page, r: RealmId) {
     if p.part_ref::<Audio>().is_none() {

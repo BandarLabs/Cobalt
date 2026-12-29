@@ -1,5 +1,9 @@
 //! What happens when: tasks one after the other, timers, and frames.
 
+mod paused;
+
+pub use paused::Paused;
+
 use crate::conv;
 use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::{page, Page};
@@ -483,9 +487,12 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
     done
 }
 fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
+    crate::frame::reveal::before_frame(vm)?;
+    if page(vm).speculates {
+        crate::speculation::before_frame(vm);
+    }
     crate::ui::before_frame(vm)?;
     crate::animation::in_frame(vm)?;
-    crate::passing::reveal(vm)?;
     let mut all = std::mem::take(&mut page(vm).tasks.frames);
     // Those of a page that is not to be drawn yet wait for another frame.
     let mut held: Vec<(RealmId, bool)> = Vec::new();

@@ -125,6 +125,11 @@ pub struct Page {
     /// every question for a style asks this, and on most pages it is all that
     /// they ask of [`crate::svg::moves`].
     pub has_moves: bool,
+    /// Some window has rules for what is fetched before anybody goes there; see
+    /// [`crate::speculation`].
+    pub speculates: bool,
+    /// What the program adds to each window of the page as it is made.
+    pub each_window: Option<fn(&mut Vm)>,
     /// Lines written to the console, for whoever wants to look.
     pub console: Vec<String>,
     /// Nodes that native code still needs though no script holds them. Whoever
@@ -301,6 +306,8 @@ impl Page {
             settled: false,
             content_told: false,
             has_moves: false,
+            speculates: false,
+            each_window: None,
             console: Vec::new(),
             held: Vec::new(),
             holders: Vec::new(),

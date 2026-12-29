@@ -86,6 +86,9 @@ pub struct Options {
     /// and that the page's scripts can use. Otherwise the program is asked to
     /// go there and scripts get nothing.
     pub popups: bool,
+    /// More windows than this, frames among them, do not get scripts of their
+    /// own, and scripts can open no further ones: each takes about a megabyte.
+    pub most_windows: usize,
     /// The program shows such a window over the page, as large as that is. Only
     /// what the reader does opens one then, and one that has nothing to do with
     /// the page is still asked for as another page.
@@ -125,6 +128,14 @@ pub struct Options {
     /// [`crate::intersection::FARTHEST`] is not done, as some pages go on
     /// without end.
     pub ahead: u32,
+    /// So many pages of windows that the page has opened stay as they are when
+    /// their window goes elsewhere, for whoever goes back to them. Each needs
+    /// as much memory as if it were still shown.
+    pub kept_pages: usize,
+    /// Pages can name others that the reader will probably go to next, and
+    /// those are fetched before anybody goes there. That is for a program with
+    /// data and battery to spare: many of them are never read.
+    pub speculation: bool,
 }
 impl Options {
     /// What the server said under this name, in small letters.
@@ -176,6 +187,7 @@ impl Default for Options {
             small_screen: false,
             frames: Frames::default(),
             popups: false,
+            most_windows: 40,
             shows_windows: false,
             keeps_scripts: false,
             early: false,
@@ -184,6 +196,8 @@ impl Default for Options {
             preloads: false,
             load_waits: None,
             ahead: 0,
+            kept_pages: 0,
+            speculation: false,
         }
     }
 }
@@ -273,6 +287,7 @@ pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
         || crate::preload::arrived(vm, id, what)
         || crate::scene::pictures::arrived(vm, id, what)
         || crate::frame::arrived(vm, id, what)
+        || crate::speculation::arrived(vm, id, what)
         || crate::css::sheets::arrived(vm, id, what)?
         || crate::fetch::load::arrived(vm, id, what)?)
 }
@@ -422,6 +437,7 @@ impl LivePage {
         reader::begin(&mut vm, doc, false);
         let headers = page(&mut vm).options.headers.clone();
         crate::preload::of_headers(&mut vm, doc, url, &headers);
+        crate::speculation::of_headers(&mut vm, url, &headers);
         vm.release(mark);
         LivePage {
             vm,

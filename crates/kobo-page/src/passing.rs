@@ -25,7 +25,7 @@ use std::any::Any;
 mod across;
 mod types;
 
-pub use across::{reveal, swap};
+pub use across::{begins, expects, keeps, page_left, reveals, seen};
 
 /// A page that has not changed itself after so many milliseconds goes on
 /// without pictures, as nothing else is drawn until then.
@@ -116,8 +116,6 @@ struct All {
     /// Those whose change is still to be made, whatever has become of them. A
     /// page counts on every one of its changes and on their order.
     owed: Vec<(RealmId, Obj)>,
-    /// The documents that have been drawn, of those that are there.
-    drawn: Vec<NodeId>,
     /// What was seen of pages whose successors have not been drawn yet.
     left: Vec<across::Left>,
 }
@@ -134,7 +132,6 @@ impl Part for All {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.going.retain(|g| !gone(g.doc));
-        self.drawn.retain(|n| !gone(*n));
         self.left.retain(|l| !gone(l.to));
         for g in &mut self.going {
             g.root = g.root.filter(|n| !gone(*n));
