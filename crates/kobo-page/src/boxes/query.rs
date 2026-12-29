@@ -499,6 +499,14 @@ impl Boxes {
         let all = self.rects(p, n);
         Some(joined(&all))
     }
+    /// The same for any box of a document.
+    pub(super) fn border_of(&self, p: &Page, doc: NodeId, id: Id) -> Option<Rect> {
+        let d = self.docs.get(&doc)?;
+        let (from, within, all) = Boxes::parts(d, id);
+        let way = self.way(p, d, doc, from, within);
+        let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
+        Some(joined(&all))
+    }
     pub fn has_box(&self, n: NodeId) -> bool {
         self.rec(n).is_some_and(|r| r.id.is_some())
     }
@@ -587,6 +595,9 @@ impl Boxes {
     /// its padding for one that is placed by hand, and else without.
     pub fn insets(&self, p: &Page, n: NodeId) -> Option<([f64; 4], [f64; 2])> {
         let (d, id) = self.find(p, n)?;
+        self.insets_of(d, id)
+    }
+    pub(super) fn insets_of(&self, d: &Doc, id: Id) -> Option<([f64; 4], [f64; 2])> {
         let place = d.flow.place(id);
         let is_out = d.flow.look(id).is_out();
         let ([x, y, w, h], pad) = match place.holder {

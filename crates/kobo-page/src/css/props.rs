@@ -303,9 +303,9 @@ const LONG: &[Long] = longs! {
     "perspective-origin" "" "50% 50%" "<position>";
     "pointer-events" "i" "auto" "auto | none | visiblepainted | visiblefill | visiblestroke | visible | painted | fill | stroke | bounding-box | all";
     "position" "" "static" "static | relative | absolute | sticky | fixed | -webkit-sticky";
-    "position-anchor" "" "auto" "auto | normal | none | <dashed>";
-    "position-area" "" "none" "none | <ident>{1,2}";
-    "position-try-fallbacks" "" "none" "none | <any>";
+    "position-anchor" "" "normal" "auto | normal | none | <dashed>";
+    "position-area" "" "none" "none | <area>";
+    "position-try-fallbacks" "" "none" "none | [ [ <dashed> || <turns> ] | <area> ]#";
     "position-try-order" "" "normal" "normal | most-width | most-height | most-block-size | most-inline-size";
     "position-visibility" "" "anchors-visible" "always | [ anchors-valid || anchors-visible || no-overflow ]";
     "print-color-adjust" "i" "economy" "economy | exact";
@@ -653,6 +653,7 @@ const SHORT: &[Short] = shorts! {
     "scroll-padding-block" Pair, "scroll-padding-block-start" "scroll-padding-block-end";
     "scroll-padding-inline" Pair, "scroll-padding-inline-start" "scroll-padding-inline-end";
     "scroll-timeline" Layers("<'scroll-timeline-name'> <'scroll-timeline-axis'>?"), "scroll-timeline-name" "scroll-timeline-axis";
+    "position-try" By("<'position-try-order'>? <'position-try-fallbacks'>"), "position-try-order" "position-try-fallbacks";
     "text-box" By("normal | <'text-box-trim'> || <'text-box-edge'>"), "text-box-trim" "text-box-edge";
     "text-decoration" By("<'text-decoration-line'> || <'text-decoration-thickness'> || <'text-decoration-style'> || <'text-decoration-color'>"), "text-decoration-line" "text-decoration-thickness" "text-decoration-style" "text-decoration-color";
     "text-emphasis" By("<'text-emphasis-style'> || <'text-emphasis-color'>"), "text-emphasis-style" "text-emphasis-color";

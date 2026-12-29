@@ -623,7 +623,7 @@ impl Calc {
     /// As it stands in a value: within `calc()` unless it is a function.
     pub fn write(&self) -> String {
         match self {
-            Calc::Func(..) | Calc::Count(_) => self.inner(false),
+            Calc::Func(..) | Calc::Count(_) | Calc::Far(_) => self.inner(false),
             Calc::Num(n, u) if !n.is_finite() && !u.is_empty() => {
                 format!("calc({} * 1{u})", number(*n))
             }
@@ -918,6 +918,67 @@ fn tidy(x: f64) -> f64 {
 /// Brackets deeper than this are not arithmetic any more.
 const DEEP: usize = 64;
 
+const FAR_SIZES: [&str; 6] = [
+    "width",
+    "height",
+    "block",
+    "inline",
+    "self-block",
+    "self-inline",
+];
+const FAR_SIDES: [&str; 11] = [
+    "inside",
+    "outside",
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "start",
+    "end",
+    "self-start",
+    "self-end",
+    "center",
+];
+/// `anchor()` and `anchor-size()`: whose side or size it is, which of them, and
+/// after a comma what is taken if there is none. The name comes first in what is
+/// written.
+fn far_off(name: &str, inner: &mut Cur) -> Option<Calc> {
+    let is_size = name == "anchor-size";
+    let (mut whose, mut which) = (None, None);
+    while !inner.done() && inner.peek() != Some(&Token::Comma) {
+        match inner.peek()? {
+            Token::Ident(s) if s.starts_with("--") && whose.is_none() => {
+                whose = Some(super::grammar::escaped(s));
+                inner.at += 1;
+            }
+            Token::Ident(s) if which.is_none() => {
+                let all = if is_size { &FAR_SIZES[..] } else { &FAR_SIDES };
+                let known = all.iter().find(|w| s.eq_ignore_ascii_case(w))?;
+                which = Some((*known).to_string());
+                inner.at += 1;
+            }
+            _ if which.is_none() && !is_size => {
+                which = Some(numeric(inner, &[Kind::Percent], None, false)?);
+            }
+            _ => return None,
+        }
+    }
+    if which.is_none() && (!is_size || whose.is_none() && !inner.done()) {
+        return None;
+    }
+    let mut out: Vec<String> = whose.into_iter().chain(which).collect();
+    out = vec![out.join(" ")];
+    if inner.take(&Token::Comma) {
+        out.push(numeric(inner, &[Kind::Length, Kind::Percent], None, false)?);
+    }
+    let text = format!("{name}({})", out.join(", "));
+    inner.done().then(|| Calc::Far(text.into()))
+}
+/// Whether a function is one of those that hang on another box.
+pub fn is_far(name: &str) -> bool {
+    ["anchor", "anchor-size"].iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
 fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
     if depth > DEEP {
         return None;
@@ -929,8 +990,7 @@ fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> 
         return inner.done().then_some(c);
     }
     if matches!(&*name, "anchor" | "anchor-size") && percent == Some(Kind::Length) {
-        let what = super::grammar::plain(inner.toks);
-        return Some(Calc::Far(format!("{name}({what})").into()));
+        return far_off(&name, &mut inner);
     }
     if let Some(c) = COUNTS.iter().find(|c| **c == name) {
         return inner.done().then_some(Calc::Count(c));

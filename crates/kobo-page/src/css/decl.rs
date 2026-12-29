@@ -181,6 +181,13 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
             Prop::Short(s) => each(p, |_| Val::Pending(s, text.clone())),
         });
     }
+    let hangs = |t: &Tok| match &t.t {
+        Token::Function(f) if value::is_far(f) => !may_hang(p, f.len() > "anchor".len()),
+        _ => false,
+    };
+    if toks.iter().any(hangs) {
+        return None;
+    }
     let set = match p {
         Prop::Long(i) => vec![(i, read_long(i, &toks)?)],
         Prop::Short(s) => {
@@ -202,6 +209,18 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
         v => v,
     };
     Some(set.into_iter().map(|(p, v)| (p, one(v))).collect())
+}
+/// Whether a property may hang on where another box is, or on how large that
+/// is.
+fn may_hang(p: Prop, is_size: bool) -> bool {
+    let name = match p {
+        Prop::Long(i) => props::long(i).name,
+        Prop::Short(i) => props::short(i).name,
+    };
+    let is_side = matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset");
+    let bare = name.trim_start_matches("min-").trim_start_matches("max-");
+    let sizes = ["width", "height", "block-size", "inline-size"];
+    is_side || is_size && (name.starts_with("margin") || sizes.contains(&bare))
 }
 fn read_long(i: u16, toks: &[Tok]) -> Option<Val> {
     let text = whole(props::grammar_of(props::long(i).name)?, toks)?.text();
@@ -1414,6 +1433,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 }
             }
             "animation-range" if v[1] == "normal" => v[0].into(),
+            "position-try" if v[1] == "none" && v[0] != start(0) => v.join(" "),
             "text-box" => match (v[0], v[1]) {
                 ("none", "auto") => "normal".into(),
                 (trim, "auto") => trim.into(),

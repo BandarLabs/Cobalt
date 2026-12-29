@@ -1,5 +1,6 @@
 //! Style sheets, `element.style` and `getComputedStyle`.
 
+pub mod areas;
 pub mod between;
 pub mod cascade;
 pub mod color;

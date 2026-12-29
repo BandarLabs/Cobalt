@@ -163,14 +163,14 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "size",
-        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | anchor-size( <any> )",
+        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
     ),
     (
         "max-size",
-        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | anchor-size( <any> )",
+        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
     ),
-    ("inset", "auto | <lp> | anchor( <any> ) | anchor-size( <any> )"),
-    ("margin", "auto | <lp> | anchor-size( <any> )"),
+    ("inset", "auto | <lp>"),
+    ("margin", "auto | <lp>"),
     (
         "content-position",
         "center | start | end | flex-start | flex-end",
@@ -641,6 +641,7 @@ pub fn sound(toks: &[Tok]) -> bool {
     true
 }
 
+const TURNS: [&str; 5] = ["flip-block", "flip-inline", "flip-start", "flip-x", "flip-y"];
 fn kind(k: &str, cur: &mut Cur) -> Option<String> {
     use Kind::*;
     let zero = Some(0.0);
@@ -760,6 +761,26 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             Token::Ident(s) if s.starts_with("--") => Some(escaped(s)),
             _ => None,
         },
+        "area" => {
+            let two = [cur.word(), Cur { at: cur.at + 1, ..*cur }.word()];
+            let words: Vec<&str> = two.iter().map_while(|w| w.as_deref()).collect();
+            let read = |n: usize| Some((n, super::areas::canonical(words.get(..n)?)?));
+            let (n, text) = read(2).or_else(|| read(1))?;
+            cur.at += n;
+            Some(text)
+        }
+        // Ways to turn a place over, each once.
+        "turns" => {
+            let mut all: Vec<String> = Vec::new();
+            while let Some(w) = cur.word().filter(|w| TURNS.contains(&&**w)) {
+                if all.contains(&w) {
+                    return None;
+                }
+                all.push(w);
+                cur.at += 1;
+            }
+            (!all.is_empty()).then(|| all.join(" "))
+        }
         "family" => family(cur),
         "any" => anything(cur),
         "display" => display(cur),

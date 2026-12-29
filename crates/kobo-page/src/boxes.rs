@@ -6,7 +6,7 @@
 //! that never asks pays next to nothing.
 
 pub mod along;
-mod anchors;
+pub mod anchors;
 pub mod counters;
 pub mod emphasis;
 mod formulas;
@@ -137,7 +137,10 @@ pub struct Boxes {
     /// were scrolled when that was done.
     /// With 1 for the box before what is in the element, and 2 for the one after.
     anchored: QuickSet<(NodeId, u8)>,
-    named: QuickSet<NodeId>,
+    named: QuickSet<(NodeId, u8)>,
+    /// Those that keep the names of others to what is in them.
+    scoped: QuickSet<NodeId>,
+    placed: QuickMap<(NodeId, u8), anchors::Placed>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
     /// documents that had their turn.
@@ -193,7 +196,9 @@ impl Part for Boxes {
         }
         self.pictured.retain(|n| !gone(*n));
         self.anchored.retain(|n| !gone(n.0));
-        self.named.retain(|n| !gone(*n));
+        self.named.retain(|n| !gone(n.0));
+        self.scoped.retain(|n| !gone(*n));
+        self.placed.retain(|n, _| !gone(n.0));
         self.scrolls.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
@@ -1382,7 +1387,10 @@ impl Work<'_> {
             self.b.anchored.insert((n, 0));
         }
         if !matches!(&*dress.anchor_name, "" | "none") {
-            self.b.named.insert(n);
+            self.b.named.insert((n, 0));
+        }
+        if !matches!(&*dress.anchor_scope, "" | "none") {
+            self.b.scoped.insert(n);
         }
         if !open {
             if was_open {
@@ -1569,6 +1577,9 @@ impl Work<'_> {
         }
         if dress.anchored {
             self.b.anchored.insert((n, i as u8 + 1));
+        }
+        if !matches!(&*dress.anchor_name, "" | "none") {
+            self.b.named.insert((n, i as u8 + 1));
         }
         let at = (n, i as u8);
         self.b.counted.remove(&at);

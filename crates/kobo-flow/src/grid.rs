@@ -1515,7 +1515,7 @@ impl Flow {
     }
     /// The part of a grid a box placed by hand is measured from, if its style
     /// names one. That is from the padding box of the grid.
-    pub(crate) fn area_of(&self, id: Id, holder: Id) -> Option<[f32; 4]> {
+    pub fn area_of(&self, id: Id, holder: Id) -> Option<[f32; 4]> {
         let n = self.nodes.get(holder as usize)?;
         if !n.look.display.is_grid() {
             return None;
