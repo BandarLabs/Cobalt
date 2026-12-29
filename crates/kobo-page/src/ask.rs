@@ -206,8 +206,6 @@ impl Part for Asked {
 /// happens, so an earlier one is dropped.
 pub fn ask(vm: &mut Vm, what: Ask) {
     let what = match what {
-        // Such an address is a script for a page that is there, and no page.
-        Ask::Go(to) if to.url.starts_with("javascript:") => return,
         Ask::Go(to) => match crate::frame::goal(page(vm), MAIN, &to.target.as_str().into()) {
             Goal::Frame(n) if to.download.is_none() => {
                 return crate::frame::go(vm, n, to, Some(MAIN))
