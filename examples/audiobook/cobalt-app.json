@@ -3,7 +3,7 @@
   "display_name": "Audiobooks",
   "short_label": "Audiobooks",
   "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic.",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "glyph": "headphones",
   "capabilities": [
     "network",
@@ -11,7 +11,7 @@
     "bluetooth-audio",
     "bluetooth-control"
   ],
-  "release_notes": "See duration, artwork and chapters before connecting headphones. Tap Play to choose an output when none is connected.",
+  "release_notes": "Back from a book that could not be created now goes to your audiobooks instead of closing the app.",
   "setup": {
     "steps": [
       {

@@ -720,7 +720,9 @@ impl Morse {
             View::Beacon => self.beacon(context),
             View::Reference => self.reference(context),
         };
-        context.set_screen(screen);
+        // Without the claim the reader closes Morse on Back, and the beacon
+        // and the reference had no way to the message but opening it again.
+        context.set_screen(screen.with_own_back(self.view != View::Writing));
     }
 
     /// A key on the writing screen's keyboard.
@@ -1561,12 +1563,21 @@ mod tests {
     }
 
     /// Back from the chart returns to the message, with the typing untouched.
+    /// The chart has to claim it: the reader closes Morse on a Back that no
+    /// screen asked for, and never tells the application.
     #[test]
     fn the_reference_leads_back_to_the_message() {
         let mut runner = AppRunner::new(Morse::default());
         runner.start();
         runner.action(action_id(MORE));
-        runner.action(action_id(REFERENCE));
+        let commands = runner.action(action_id(REFERENCE));
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                Command::SetScreen(screen) if screen.owns_back
+            )),
+            "Back from the chart closes Morse"
+        );
         let commands = runner.action(ActionId::BACK);
         let screen = commands
             .iter()

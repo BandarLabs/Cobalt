@@ -513,6 +513,12 @@ fn an_app_opened_from_a_bundle_goes_back_to_the_bundle_and_then_to_the_list() {
     reader.tap(&app_action("rss"));
     assert_eq!(reader.runner.app().view, View::Detail("rss".to_owned()));
     for expected in [View::Bundle("news"), View::Catalog] {
+        // The reader leaves App Store on Back unless the screen claims it,
+        // whatever the application would have done with one.
+        assert!(
+            reader.screen.as_ref().is_some_and(|screen| screen.owns_back),
+            "Back leaves App Store instead of reaching {expected:?}"
+        );
         let commands = reader.runner.action(ActionId::BACK);
         reader.take(commands);
         assert_eq!(reader.runner.app().view, expected);
