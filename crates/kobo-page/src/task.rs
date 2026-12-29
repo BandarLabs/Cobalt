@@ -45,6 +45,9 @@ struct Line {
     /// How many of them run before a timer that was set earlier gets its turn,
     /// so that tasks that lead to more tasks do not hold up timers forever.
     round: usize,
+    /// How many times in a row something that goes on after a pause was let
+    /// through before the timers.
+    let_on: u32,
     /// By when they are due. Those of the same time run in the order they were
     /// set, which the second number counts.
     timers: BTreeMap<(Instant, u64), Timer>,
@@ -116,6 +119,20 @@ impl Tasks {
             Some(at) => &mut self.workers[at].1,
             None => &mut self.page,
         }
+    }
+    /// The realm whose line something of a realm waits in.
+    pub fn line_of(&self, r: RealmId) -> RealmId {
+        let is_worker = self.workers.iter().any(|w| w.0 == r);
+        if is_worker {
+            r
+        } else {
+            MAIN
+        }
+    }
+    /// Counts one more thing that waits, over all windows.
+    pub fn count(&mut self) -> u64 {
+        self.turn += 1;
+        self.turn
     }
     /// The realm of a new worker gets a line of its own.
     pub fn add_worker(&mut self, r: RealmId) {
@@ -315,6 +332,10 @@ fn set_timer(vm: &mut Vm, ms: f64, what: What) -> u32 {
     id
 }
 
+/// How often in a row something may go on after its pauses before timers that
+/// are due get their turn after all.
+const GOES_ON: u32 = 200;
+
 /// Takes the oldest task of the page and runs it. False when there was none.
 pub fn run_ready(vm: &mut Vm) -> Res<bool> {
     ready_in(vm, MAIN)
@@ -330,8 +351,14 @@ fn ready_in(vm: &mut Vm, whose: RealmId) -> Res<bool> {
     let line = page(vm).tasks.line(whose);
     match line.round {
         0 => line.round = line.ready.len(),
+        1 if line.let_on < GOES_ON
+            && (line.ready.front()).is_some_and(|r| crate::scheduler::goes_on(r.0)) =>
+        {
+            line.let_on += 1;
+        }
         1 => {
             line.round = 0;
+            line.let_on = 0;
             let turn = line.ready.front().map_or(0, |r| r.2);
             if rest::opened(vm, ours, |vm| run_timer_before(vm, whose, turn))? {
                 return Ok(true);
@@ -615,7 +642,7 @@ fn call_idle(vm: &mut Vm, f: Value, timed_out: bool) -> Res<()> {
     let data = Deadline { end, timed_out };
     let d = vm.new_with(proto, Kind::host(data));
     vm.root(d.into());
-    call_back(vm, f, &[d.into()])
+    crate::scheduler::at_rest(vm, |vm| call_back(vm, f, &[d.into()]))
 }
 /// An idle moment did not come in the time its caller gave.
 fn idle_overdue(vm: &mut Vm, id: Value) -> Res<()> {

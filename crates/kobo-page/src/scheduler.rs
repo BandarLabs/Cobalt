@@ -3,16 +3,18 @@
 //!
 //! Each task waits here, and for each one a turn is asked for among the other
 //! tasks of the page. Whoever gets a turn runs what matters most by then, so
-//! nothing has to be moved when a priority changes.
+//! nothing has to be moved when a priority changes. The windows of a page share
+//! their turns, as they share the processor; a worker has its own.
 
 use crate::abort::{self, Then, ABORT_CONTROLLER, ABORT_SIGNAL};
 use crate::conv;
+use crate::error::dom_error;
 use crate::event::{dispatch, trusted, Target, QUIET};
 use crate::idl::{illegal_this, members, op, ro, Interface, INTERFACE};
 use crate::page::{page, Part};
 use crate::rest;
 use kobo_js::data::{HostData, Kind};
-use kobo_js::{Call, Marker, Obj, Res, Throw, Value, Vm};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Throw, Value, Vm};
 use std::any::Any;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -43,6 +45,8 @@ struct Task {
     by: By,
     /// What it is given up by.
     signal: Option<Value>,
+    /// Its place among those of all windows that wait.
+    turn: u64,
 }
 #[derive(Default)]
 struct Queue {
@@ -165,12 +169,22 @@ fn promised(vm: &mut Vm, f: impl FnOnce(&mut Vm, Obj) -> Res<()>) -> Res<Value> 
     }
     Ok(promise.into())
 }
+/// A window that is gone gets no more turns, and whoever waits is to know.
+fn is_there(vm: &mut Vm) -> Res<()> {
+    let p = page(vm);
+    if crate::frame::is_live(p, p.realm) {
+        return Ok(());
+    }
+    let why = "The window of this scheduler is gone.";
+    Err(dom_error(vm, "NotSupportedError", why))
+}
 fn post_task(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm, promise| {
         if vm.host_data::<Scheduler>(c.this).is_none() {
             return illegal_this(vm);
         }
         crate::idl::need(vm, c, 1)?;
+        is_there(vm)?;
         let run = c.arg(vm, 0);
         let run = conv::callback(vm, run)?;
         let options = c.arg(vm, 1);
@@ -201,6 +215,7 @@ fn post_task(vm: &mut Vm, c: &Call) -> Res<Value> {
                 promise,
                 by,
                 signal,
+                turn: 0,
             },
             delay,
         );
@@ -212,6 +227,7 @@ fn yield_turn(vm: &mut Vm, c: &Call) -> Res<Value> {
         if vm.host_data::<Scheduler>(c.this).is_none() {
             return illegal_this(vm);
         }
+        is_there(vm)?;
         let (by, signal) = queue(vm)
             .current
             .unwrap_or((By::Fixed(Priority::default()), None));
@@ -227,6 +243,7 @@ fn yield_turn(vm: &mut Vm, c: &Call) -> Res<Value> {
                 promise,
                 by,
                 signal,
+                turn: 0,
             },
             0.0,
         );
@@ -242,17 +259,26 @@ fn wait(vm: &mut Vm, t: Task, delay: f64) {
         queue(vm).delayed.push(t);
         crate::task::after(vm, delay, let_in, promise);
     } else {
-        queue(vm).waiting.push(t);
-        crate::task::queue(vm, run_next, Value::UNDEFINED);
+        let_wait(vm, t);
     }
+}
+/// Puts a task among those that may run, and asks for a turn.
+fn let_wait(vm: &mut Vm, mut t: Task) {
+    let goes_on = t.run.is_none() && priority_of(vm, t.by) != Priority::Background;
+    let p = page(vm);
+    t.turn = p.tasks.count();
+    // Whichever window is gone by then, there is a turn for each task.
+    let line = p.tasks.line_of(p.realm);
+    p.part::<Queue>().waiting.push(t);
+    let run = if goes_on { run_on } else { run_next };
+    crate::task::queue_in(vm, line, run, Value::UNDEFINED);
 }
 fn let_in(vm: &mut Vm, promise: Value) -> Res<()> {
     let q = queue(vm);
     // It is not there any more when it was given up.
     if let Some(i) = position(&q.delayed, promise) {
         let t = q.delayed.remove(i);
-        q.waiting.push(t);
-        crate::task::queue(vm, run_next, Value::UNDEFINED);
+        let_wait(vm, t);
     }
     Ok(())
 }
@@ -274,36 +300,87 @@ fn give_up(vm: &mut Vm, promise: Value, reason: Value) -> Res<()> {
 
 // ---- Taking a turn ----
 
+/// The turn that something asks for which goes on after a pause. It comes before
+/// timers, see [`goes_on`].
+fn run_on(vm: &mut Vm, v: Value) -> Res<()> {
+    run_next(vm, v)
+}
+/// Whether this is a turn for what has already begun. Someone who only makes
+/// way for a moment is not to find every timer before them.
+pub fn goes_on(run: crate::task::Run) -> bool {
+    std::ptr::fn_addr_eq(run, run_on as crate::task::Run)
+}
+/// What waits in the windows of this page, or in the worker that is running:
+/// where, by what it goes, whether it is new, and its turn.
+fn all_waiting(vm: &mut Vm) -> Vec<(RealmId, usize, By, bool, u64)> {
+    let p = page(vm);
+    let line = p.tasks.line_of(p.realm);
+    let mut out = Vec::new();
+    let last = p.windows.len().max(usize::from(p.realm) + 1);
+    for r in 0..last {
+        let Ok(r) = RealmId::try_from(r) else { break };
+        if p.tasks.line_of(r) != line {
+            continue;
+        }
+        let Some(q) = p.part_of::<Queue>(r) else {
+            continue;
+        };
+        if q.waiting.is_empty() || !crate::frame::is_live(p, r) {
+            continue;
+        }
+        let all = q.waiting.iter().enumerate();
+        out.extend(all.map(|(i, t)| (r, i, t.by, t.run.is_some(), t.turn)));
+    }
+    out
+}
 fn run_next(vm: &mut Vm, _: Value) -> Res<()> {
     let ours = rest::takes_turn(vm);
-    let ranks: Vec<_> = queue(vm)
-        .waiting
-        .iter()
-        .map(|t| (t.by, t.run.is_some()))
-        .collect();
+    let ranks = all_waiting(vm);
     // What goes on after a pause comes before what has not begun, if both
     // matter as much.
     let first = ranks
         .into_iter()
-        .enumerate()
-        .min_by_key(|&(i, (by, is_new))| (priority_of(vm, by), is_new, i));
-    let Some((i, _)) = first else {
+        .min_by_key(|&(_, _, by, is_new, turn)| (priority_of(vm, by), is_new, turn));
+    let Some((r, i, ..)) = first else {
         return Ok(());
     };
-    let t = queue(vm).waiting.remove(i);
-    let promise = Value::from(t.promise);
-    vm.root(promise);
+    page(vm).ran_in = r;
+    vm.in_realm(r, |vm| run_at(vm, ours, i))
+}
+/// Runs one of those that wait in this window.
+fn run_at(vm: &mut Vm, ours: bool, i: usize) -> Res<()> {
+    let all = &mut queue(vm).waiting;
+    if i >= all.len() {
+        return Ok(());
+    }
+    let t = all.remove(i);
+    vm.root(t.promise.into());
     if let Some(s) = t.signal {
         vm.root(s);
-        abort::off_abort(vm, s, promise);
     }
-    queue(vm).current = Some((t.by, t.signal));
-    let go = |vm: &mut Vm| rest::nothing(go(vm, &t));
-    let done = rest::then(vm, ours, &[], go, |vm, done, _| {
+    going_by(vm, ours, t.by, t.signal, |vm| rest::nothing(go(vm, &t)))
+}
+/// Runs something, and has whoever pauses in it go on by the same.
+fn going_by(
+    vm: &mut Vm,
+    ours: bool,
+    by: By,
+    signal: Option<Value>,
+    run: impl FnOnce(&mut Vm) -> Res<Value>,
+) -> Res<()> {
+    queue(vm).current = Some((by, signal));
+    let done = rest::then(vm, ours, &[], run, |vm, done, _| {
         queue(vm).current = None;
         done
     });
     done.map(|_| ())
+}
+/// The same for what a page does in moments when nothing else is to be done: it
+/// matters little, and so does what comes after a pause of it.
+pub fn at_rest(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> Res<()>) -> Res<()> {
+    let ours = rest::takes(vm);
+    let by = By::Fixed(Priority::Background);
+    going_by(vm, ours, by, None, |vm| rest::nothing(run(vm)))
 }
 fn priority_of(vm: &mut Vm, by: By) -> Priority {
     match by {
@@ -321,8 +398,14 @@ fn go(vm: &mut Vm, t: &Task) -> Res<()> {
         None => Ok(Value::UNDEFINED),
     };
     let promise = t.promise;
-    let done = rest::then(vm, ours, &[promise.into()], run, move |vm, got, _| {
+    let signal = t.signal.unwrap_or(Value::UNDEFINED);
+    let kept = [promise.into(), signal];
+    let done = rest::then(vm, ours, &kept, run, move |vm, got, kept| {
         let ours = rest::takes(vm);
+        // Until here it could be given up, also by what it did itself.
+        if kept[1].is_object() {
+            abort::off_abort(vm, kept[1], kept[0]);
+        }
         match got {
             Err(t) if t.is_stopped() => return Err(t),
             Err(e) => vm.reject_promise(promise, e.value()),
@@ -356,6 +439,15 @@ fn set_priority(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let v = c.arg(vm, 0);
     let p = read_priority(vm, v)?;
+    if abort::is_changing(vm, signal, true) {
+        let why = "The priority is being changed already.";
+        return Err(dom_error(vm, "NotAllowedError", why));
+    }
+    let done = tell_of_priority(vm, signal, p);
+    abort::is_changing(vm, signal, false);
+    done
+}
+fn tell_of_priority(vm: &mut Vm, signal: Obj, p: Priority) -> Res<Value> {
     for (o, old) in abort::set_priority(vm, signal, p) {
         vm.root(o.into());
         let old = conv::str(vm, old.name());
@@ -431,6 +523,45 @@ mod tests {
              scheduler.postTask(say('other'));",
         );
         assert_eq!(log, "one two other");
+    }
+    #[test]
+    fn a_pause_of_a_timer_ends_before_the_next_timer_and_one_of_an_idle_moment_does_not_hurry() {
+        let log = log_of(
+            "const slow = async x => { for (let i = 0; i < 3; i++) {
+                 log.push(x + i); await scheduler.yield() } };
+             setTimeout(slow, 0, 't'); setTimeout(say('later'));
+             setTimeout(() => requestIdleCallback(() => {
+                 slow('i'); scheduler.postTask(say('usual')) }), 30);",
+        );
+        assert_eq!(log, "t0 t1 t2 later i0 usual i1 i2");
+    }
+    #[test]
+    fn a_task_that_gives_itself_up_fails_and_so_does_a_pause_in_it() {
+        let log = log_of(
+            "const c = new TaskController();
+             scheduler.postTask(async () => {
+                 c.abort('no');
+                 await scheduler.yield().catch(e => log.push('pause-' + e));
+             }, {signal: c.signal}).then(say('done'), e => log.push('task-' + e));",
+        );
+        let mut all: Vec<&str> = log.split(' ').collect();
+        all.sort_unstable();
+        assert_eq!(all, ["pause-no", "task-no"]);
+    }
+    #[test]
+    fn a_priority_cannot_be_changed_by_who_hears_of_the_change() {
+        let log = log_of(
+            "const c = new TaskController();
+             c.signal.onprioritychange = () => {
+                 log.push(c.signal.priority);
+                 try { c.setPriority('user-blocking') } catch (e) { log.push(e.name) } };
+             c.setPriority('background'); log.push(c.signal.priority);
+             c.setPriority('user-visible');",
+        );
+        assert_eq!(
+            log,
+            "background NotAllowedError background user-visible NotAllowedError"
+        );
     }
     #[test]
     fn a_task_whose_signal_aborts_never_runs_and_its_promise_says_why() {
