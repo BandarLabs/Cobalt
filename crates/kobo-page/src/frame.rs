@@ -23,6 +23,7 @@ use crate::live::Frames as Which;
 use crate::navigation::{Kind, Move};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, wrap, Page, Part};
+use crate::picture_size::{look, Look};
 use crate::reader::{self, Stage};
 use crate::url::Url;
 use crate::windows::{in_realm_of, realm_around, Origin, MAIN};
@@ -34,6 +35,8 @@ use std::rc::Rc;
 
 /// A page inside the page may be so large, in bytes.
 const LARGEST: usize = 2 << 20;
+/// The same for a picture.
+const LARGEST_PICTURE: usize = 8 << 20;
 /// More frames than this with scripts of their own would leave the page no
 /// memory for itself.
 const MOST_WINDOWS: usize = 40;
@@ -145,6 +148,8 @@ pub struct Frame {
     first: bool,
     /// Holds a picture or nothing at all rather than a page.
     hollow: bool,
+    /// The picture that an `object` or `embed` holds: its address and its size.
+    picture: Option<(String, [u32; 2])>,
     /// The window whose `load` waits for it.
     holds: Option<RealmId>,
     /// Its `load` has not been told.
@@ -198,6 +203,8 @@ struct Coming {
     into: Option<(RealmId, NodeId)>,
     /// What came, for a document that is read as a whole.
     text: String,
+    /// The file so far, for one that may be a picture.
+    picture: Option<Vec<u8>>,
     /// Text rather than HTML.
     plain: bool,
     referrer: String,
@@ -336,6 +343,11 @@ pub fn has_page(p: &Page, n: NodeId) -> bool {
 /// around it may see is up to [`document_of`].
 pub fn shown_in(p: &Page, n: NodeId) -> Option<NodeId> {
     frame(p, n).filter(|f| !f.hollow).map(|f| f.doc)
+}
+/// The address and the size of the picture that an `object` or `embed` shows.
+pub fn picture_in(p: &Page, n: NodeId) -> Option<(&str, [u32; 2])> {
+    let (url, size) = frame(p, n)?.picture.as_ref()?;
+    Some((url, *size))
 }
 /// The document in a frame, when the page around it may see it.
 pub fn document_of(p: &Page, n: NodeId) -> Option<NodeId> {
@@ -526,6 +538,7 @@ fn begin_empty(
         led_by: None,
         first: true,
         hollow,
+        picture: None,
         holds: None,
         quiet: false,
         goes: false,
@@ -675,7 +688,12 @@ fn object_changed(vm: &mut Vm, n: NodeId) -> Res<()> {
         // There it is for those who cannot play the media.
         return Ok(());
     }
-    if p.dom.is_html(n, &local_name!("embed")) && !crate::css::cascade::is_shown(vm, n) {
+    let has_other = |a| p.dom.is_html(a, &local_name!("object")) && frame(p, a).is_some();
+    if p.dom.ancestors(n).any(has_other) {
+        // It is there in case the one around it has nothing to show.
+        return Ok(());
+    }
+    if p.dom.is_html(n, &local_name!("embed")) && !crate::css::cascade::would_show(vm, n) {
         return Ok(());
     }
     let p = page(vm);
@@ -684,16 +702,50 @@ fn object_changed(vm: &mut Vm, n: NodeId) -> Res<()> {
     } else {
         local_name!("src")
     };
-    let url = p.dom.attr(n, &from).filter(|t| !t.is_empty()).cloned();
-    let url = url.and_then(|t| crate::html::address(vm, n, &t));
+    let says = p.dom.attr(n, &from).filter(|t| !t.is_empty()).cloned();
+    let url = says.as_ref();
+    let url = url.and_then(|t| crate::html::address(vm, n, t));
     release(vm, n);
     remove(vm, n);
     crate::boxes::resized(page(vm), n);
     let Some(url) = url else {
-        return Ok(());
+        if says.is_some() && from == local_name!("data") {
+            let node = wrap(vm, n);
+            crate::task::queue(vm, is_lost, node);
+        }
+        return look_inside(vm, n);
     };
     begin_empty(vm, n, true, None, None);
+    for inner in objects_in(page(vm), n) {
+        release(vm, inner);
+        remove(vm, inner);
+    }
     go(vm, n, Navigation::get(url), None);
+    Ok(())
+}
+
+/// An address that is none leads to nothing.
+fn is_lost(vm: &mut Vm, node: Value) -> Res<()> {
+    let n = conv::node(vm, node)?;
+    if frame(page(vm), n).is_some() {
+        // It has another one by now.
+        return Ok(());
+    }
+    fire(vm, Target::Node(n), "error", QUIET).map(|_| ())
+}
+/// Every `object` and `embed` below an element.
+fn objects_in(p: &Page, n: NodeId) -> Vec<NodeId> {
+    let all = p.dom.descendants(n);
+    all.filter(|&x| is_object(&p.dom, x)).collect()
+}
+/// What stands in an `object` is shown from now on. Those in there load what
+/// they name, but for the ones that stand in one of them.
+fn look_inside(vm: &mut Vm, n: NodeId) -> Res<()> {
+    for inner in objects_in(page(vm), n) {
+        if frame(page(vm), inner).is_none() {
+            object_changed_alone(vm, inner)?;
+        }
+    }
     Ok(())
 }
 
@@ -1005,6 +1057,9 @@ fn load(vm: &mut Vm, n: NodeId, first: bool) -> Res<()> {
                 d.url = url;
             }
         }
+        if let Some(f) = frames(vm).of.get_mut(&n) {
+            f.begins = false;
+        }
         return in_realm_of(vm, n, |vm| fire(vm, Target::Node(n), "load", QUIET)).map(|_| ());
     }
     if is_around(page(vm), n, &url) {
@@ -1142,8 +1197,19 @@ fn hold(vm: &mut Vm, n: NodeId) {
 }
 fn release(vm: &mut Vm, n: NodeId) {
     let held = frames(vm).of.get_mut(&n).and_then(|f| f.holds.take());
+    if held.is_some() {
+        let_go(vm, n, held);
+    }
+}
+/// A window need not wait any longer for the frame that it was held for.
+fn let_go(vm: &mut Vm, n: NodeId, held: Option<RealmId>) {
     if let Some(r) = held.filter(|&r| vm.has_realm(r)) {
         vm.in_realm(r, |vm| reader::hold_load(vm, false));
+    }
+    // A page without a window of its own has nobody but its frame who waits.
+    let p = page(vm);
+    if let Some(outer) = frame_of(p, p.dom.node(n).doc) {
+        tell(vm, outer);
     }
 }
 /// Who a new page acts for, what it may do and which page led to it.
@@ -1179,6 +1245,7 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     (f.doc, f.origin, f.scripting, f.rules) = (doc, origin, scripting, rules);
     (f.referrer, f.above) = (Some(referrer), above);
     (f.first, f.hollow, f.goes, f.refresh) = (false, false, false, None);
+    f.picture = None;
     if !goes_on {
         f.realm = None;
     }
@@ -1348,12 +1415,19 @@ pub fn styled(vm: &mut Vm, doc: NodeId) {
 }
 /// Says in a while that a frame has loaded, once for each document.
 fn tell(vm: &mut Vm, n: NodeId) {
+    let p = page(vm);
+    let Some(f) = frame(p, n).filter(|f| f.quiet) else {
+        return;
+    };
+    let waits = |n: &NodeId| frame(p, *n).is_some_and(|f| f.holds.is_some());
+    if frames_in(p, f.doc).iter().any(waits) {
+        // It is asked again when the last of them has loaded.
+        return;
+    }
     let Some(f) = frames(vm).of.get_mut(&n) else {
         return;
     };
-    if !std::mem::take(&mut f.quiet) {
-        return;
-    }
+    f.quiet = false;
     let turn = f.turn;
     in_realm_of(vm, n, |vm| {
         let node = wrap(vm, n);
@@ -1760,10 +1834,13 @@ fn is_near(p: &Page, n: NodeId, url: &str) -> bool {
 }
 /// An `object` has nothing to show: what stands in it is shown instead.
 fn fall_back(vm: &mut Vm, n: NodeId) {
-    release(vm, n);
+    let held = frames(vm).of.get_mut(&n).and_then(|f| f.holds.take());
     remove(vm, n);
     crate::boxes::resized(page(vm), n);
+    // The page around it waits for what comes instead, too.
+    let _ = in_realm_of(vm, n, |vm| look_inside(vm, n));
     let _ = in_realm_of(vm, n, |vm| fire(vm, Target::Node(n), "error", QUIET));
+    let_go(vm, n, held);
 }
 /// An empty page in place of one that is not fetched.
 fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
@@ -1993,6 +2070,16 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
             c.bytes.xml = c.kind.contains("xml") && !c.kind.contains("text/html");
             begin_page(vm, id, h);
         }
+        Arrival::Data(d) if c.picture.is_some() => {
+            c.size += d.len();
+            if c.size > LARGEST_PICTURE {
+                c.missing = true;
+                page(vm).wire.borrow_mut().cancel(id);
+                finish(vm, id);
+            } else if let Some(file) = &mut c.picture {
+                file.extend_from_slice(d);
+            }
+        }
         Arrival::Data(d) => {
             c.size += d.len();
             let (text, _) = c.bytes.read(d, false);
@@ -2027,12 +2114,12 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     if page(vm).dom.is_html(n, &local_name!("embed")) {
         let image = kind.starts_with("image/") && !kind.ends_with("+xml");
         if image || kind == "application/octet-stream" {
-            return;
+            return is_picture(vm, id);
         }
     } else if is_object(&page(vm).dom, n) {
         let image = kind.starts_with("image/") && !kind.ends_with("+xml");
         if missing || image || kind == "application/octet-stream" {
-            return;
+            return is_picture(vm, id);
         }
     }
     let rules = rules_for(page(vm), n).within_own(&head.headers);
@@ -2064,6 +2151,10 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         // What cannot be shown here, such as the pages of a book, is nobody's
         // to look into.
         enough(vm, id);
+        if page(vm).dom.is_html(n, &local_name!("object")) {
+            // Its page says what else there is, such as a link to it.
+            return fall_back(vm, n);
+        }
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
     }
@@ -2137,6 +2228,29 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     if plain {
         give(vm, id, "<pre>");
     }
+}
+/// The file is kept as it comes, to be looked at as a picture.
+fn is_picture(vm: &mut Vm, id: u64) {
+    if let Some(c) = frames(vm).coming.get_mut(&id) {
+        c.picture = Some(Vec::new());
+    }
+}
+/// Shows a picture in an `object` or `embed`. False when the file is none.
+fn show_picture(vm: &mut Vm, id: u64, n: NodeId, url: String, file: Vec<u8>) -> bool {
+    use crate::scene::pictures;
+    let Look::Size(w, h) = look(&file) else {
+        return false;
+    };
+    let Some(f) = frames(vm).of.get_mut(&n) else {
+        return false;
+    };
+    (f.hollow, f.picture) = (true, Some((url.clone(), [w, h])));
+    crate::boxes::resized(page(vm), n);
+    if pictures::is_on(vm) {
+        pictures::take_over(vm, id, &url, file);
+        pictures::arrived(vm, id, &Arrival::Done);
+    }
+    true
 }
 /// The kind of an answer says all that is to be known of it. For the page it has
 /// arrived all the same.
@@ -2242,7 +2356,9 @@ fn finish(vm: &mut Vm, id: u64) {
         }
         Some((r, doc)) => vm.in_realm(r, |vm| reader::end(vm, doc)),
         None if is_object(&page(vm).dom, n) => {
-            if c.missing && page(vm).dom.is_html(n, &local_name!("object")) {
+            let file = c.picture.filter(|_| !c.missing);
+            let is_there = file.is_some_and(|file| show_picture(vm, id, n, c.url, file));
+            if !is_there && page(vm).dom.is_html(n, &local_name!("object")) {
                 return fall_back(vm, n);
             }
             if let Some(f) = frames(vm).of.get_mut(&n) {
