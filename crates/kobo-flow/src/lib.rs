@@ -1477,10 +1477,25 @@ impl Flow {
                     join(filled.entry(p.holder).or_insert(r), r);
                 }
             };
+            // How far down its lines and blocks come a block has kept by itself:
+            // letters may be higher than their line, and margins fall together.
+            let kept = match p.holder {
+                PAGE => None,
+                h => Some(&self.node(h).look).filter(|h| {
+                    let d = h.display;
+                    h.columns.is_none() && !(d.is_flex() || d.is_grid() || d.is_table())
+                }),
+            };
+            let kept = kept.map(|h| (h.mode.block(), h.mode.vertical && h.mode.from_right));
             if self.is_in_lines(i) {
                 for f in &p.fragments {
-                    let r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
+                    let mut r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
                     join(&mut all[to], r);
+                    match kept {
+                        Some((b, true)) => r[b] = r[b + 2],
+                        Some((b, false)) => r[b + 2] = r[b],
+                        None => {}
+                    }
                     fill(r);
                 }
                 continue;
@@ -1493,12 +1508,21 @@ impl Flow {
                 [p.at[0], p.at[1], p.at[0] + p.size[0], p.at[1] + p.size[1]]
             };
             if !n.look.is_out() {
+                let mut margin = p.margin;
+                if let Some((b, back)) = kept.filter(|_| !n.look.floats() && !self.is_inline(i)) {
+                    let end = match (b, back) {
+                        (0, true) => 3,
+                        (0, false) => 1,
+                        _ => 2,
+                    };
+                    margin[end] = margin[end].min(0.0);
+                }
                 // Where it would be if it had not been moved.
                 let r = [
-                    own[0] - p.moved[0] - p.margin[3],
-                    own[1] - p.moved[1] - p.margin[0],
-                    own[2] - p.moved[0] + p.margin[1],
-                    own[3] - p.moved[1] + p.margin[2],
+                    own[0] - p.moved[0] - margin[3],
+                    own[1] - p.moved[1] - margin[0],
+                    own[2] - p.moved[0] + margin[1],
+                    own[3] - p.moved[1] + margin[2],
                 ];
                 if r[0] <= r[2] && r[1] <= r[3] {
                     fill(r);

@@ -2980,6 +2980,33 @@ mod tests {
     }
 
     #[test]
+    fn buttons_and_marks_that_scroll_have_states_that_other_parts_do_not() {
+        let is_good = |s: &str| parse(s, &Names::default()).is_ok();
+        for s in [
+            "a::scroll-button(*)",
+            "a::scroll-button(inline-end):disabled",
+            "a::scroll-marker:target-current",
+            "a::column::scroll-marker",
+            "a::scroll-marker-group",
+            "a:target-before",
+        ] {
+            assert!(is_good(s), "{s}");
+        }
+        for s in [
+            "a::scroll-button",
+            "a::scroll-button(sideways)",
+            "a::before:target-current",
+            "a::before:disabled",
+        ] {
+            assert!(!is_good(s), "{s}");
+        }
+        let shown = |s: &str| parse(s, &Names::default()).expect("good").to_string();
+        let both = "a::column::scroll-marker";
+        assert_eq!(shown(both), both);
+        assert_eq!(shown("a::Scroll-Button( UP )"), "a::scroll-button(up)");
+    }
+
+    #[test]
     fn selectors_are_written_in_their_shortest_form() {
         let shown = |s: &str| parse(s, &Names::default()).expect("good").to_string();
         assert_eq!(shown("*|*.a:nth-child( +1N - 0 )>b"), ".a:nth-child(n) > b");

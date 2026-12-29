@@ -321,7 +321,7 @@ fn at_the_top(p: &Page, pane: Pane, kept: [f64; 4]) -> Option<Held> {
     let mut best = None;
     let mut within = first;
     'down: loop {
-        let mut row: Vec<NodeId> = flat_kids(&p.dom, within).into_iter().collect();
+        let mut row = flat_kids(&p.dom, within);
         row.reverse();
         while let Some(n) = row.pop() {
             looks = looks.checked_sub(1)?;

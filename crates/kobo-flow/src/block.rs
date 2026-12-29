@@ -1354,8 +1354,12 @@ impl Flow {
         let mark = self.room_for_mark(id, run.first);
         run.strut = run.strut.at_end(&look);
         let mut content = run.next_y().max(mark);
-        let (first, last, placed) = (run.first, run.last, run.placed);
         let mut lined = run.lined;
+        if !shows_all(look.overflow) && look.columns.is_none() {
+            // The margins that are open at the end can be scrolled to as well.
+            lined = lined.max(run.next_y());
+        }
+        let (first, last, placed) = (run.first, run.last, run.placed);
         content = content.max(floats.bottom().unwrap_or(0.0));
         let mut clamped = None;
         if let Some(how) = look.clamp.as_ref().filter(|_| clamp::is_clamped(&look)) {
