@@ -377,6 +377,8 @@ pub const COLOR_PARTS: [&str; 13] = [
     "r", "g", "b", "h", "s", "l", "w", "a", "c", "x", "y", "z", "alpha",
 ];
 pub const PART: char = '\0';
+/// How far a sum goes that has no end.
+pub const MOST: f64 = 33_554_400.0;
 const MATH: &[&str] = &[
     "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan",
     "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "progress",
@@ -458,16 +460,6 @@ impl Calc {
         }
     }
 
-    fn has_shares(&self) -> bool {
-        match self {
-            Calc::Num(_, u) => *u == "%",
-            Calc::Sum(all) | Calc::Product(all) | Calc::Func(_, all) => {
-                all.iter().any(Calc::has_shares)
-            }
-            Calc::Invert(c) => c.has_shares(),
-            Calc::Word(_) | Calc::Count(_) | Calc::Far(_) => false,
-        }
-    }
     /// The same with everything worked out that can be without knowing more.
     #[must_use]
     pub fn simplify(self) -> Calc {
@@ -976,7 +968,9 @@ fn far_off(name: &str, inner: &mut Cur) -> Option<Calc> {
 }
 /// Whether a function is one of those that hang on another box.
 pub fn is_far(name: &str) -> bool {
-    ["anchor", "anchor-size"].iter().any(|n| name.eq_ignore_ascii_case(n))
+    ["anchor", "anchor-size"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
 }
 
 fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
@@ -1147,8 +1141,12 @@ pub fn numeric(cur: &mut Cur, kinds: &[Kind], low: Option<f64>, int: bool) -> Op
             let is_alone = cur.function().is_some_and(|f| COUNTS.contains(&&*f));
             let read = Calc::read(cur, mixed);
             // Where no percentage may stand there is none in arithmetic either.
-            let is_sound = |c: &Calc| mixed.is_some() || has(Kind::Percent) || !c.has_shares();
-            let Some((c, _)) = read.filter(|r| has(r.1) && is_sound(&r.0)) else {
+            // Some come to a number by themselves, so that nothing is left of them.
+            let is_share = |t: &Tok| matches!(t.t, Token::Percent(_));
+            let is_sound = mixed.is_some()
+                || has(Kind::Percent)
+                || !cur.toks[from..cur.at.max(from)].iter().any(is_share);
+            let Some((c, _)) = read.filter(|r| has(r.1) && is_sound) else {
                 cur.at = from;
                 return None;
             };

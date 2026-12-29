@@ -273,6 +273,16 @@ fn by_script_name(name: &str) -> Option<Property> {
     (out.starts_with('-') == (name.starts_with("webkit") || name.starts_with("Webkit")))
         .then_some(p)
 }
+/// The name that scripts have for a property.
+pub fn name_in_script(name: &Name) -> String {
+    match name {
+        Name::Custom(name) => name.to_string(),
+        Name::Long(p) => match props::long(*p).name {
+            "float" => "cssFloat".into(),
+            x => camel(x),
+        },
+    }
+}
 pub(super) fn camel(name: &str) -> String {
     let mut out = String::new();
     let mut up = false;
@@ -420,6 +430,10 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     let Thing::Computed(n, Some(which)) = *t else {
         return Ok(());
     };
+    if cascade::hangs_on_a_frame(vm, n) {
+        wait_for(vm, What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
+    }
     wait_for(vm, What::Styles)?;
     super::moving::heed(vm);
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
@@ -472,7 +486,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let k = (*n, which);
     if name.starts_with("--") {
         let now = match super::moving::is_any(vm) {
-            true => super::moving::now(vm, k, &Name::Custom(name.into())),
+            true => super::moving::read(vm, k, &Name::Custom(name.into())),
             false => None,
         };
         return match now {
@@ -510,7 +524,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             let i = physical_of(vm, k, i);
             let old = name;
             let name = props::long(i).name;
-            let v = match super::moving::now(vm, k, &Name::Long(i)) {
+            let v = match super::moving::read(vm, k, &Name::Long(i)) {
                 // The layout has only seen where it ends, but knows best what
                 // a word comes to.
                 Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
@@ -530,7 +544,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     }
 }
 /// The longhand for a side of the box that a logical one is about.
-pub(super) fn physical_of(vm: &mut Vm, k: cascade::Key, p: u16) -> u16 {
+pub fn physical_of(vm: &mut Vm, k: cascade::Key, p: u16) -> u16 {
     let m = cascade::base(vm, k).mode;
     let from_far = m.right_to_left != m.upward;
     props::physical(p, m.vertical, m.block_from_far, from_far)
@@ -550,11 +564,18 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
             let mut one = |l: u16| {
                 let l = if moves { physical_of(vm, k, l) } else { l };
                 let now = match moves {
-                    true => super::moving::now(vm, k, &Name::Long(l)),
+                    true => super::moving::read(vm, k, &Name::Long(l)),
                     false => None,
                 };
                 let v = now.unwrap_or_else(|| cascade::value(vm, k, l));
                 let name = props::long(l).name;
+                if name == "text-decoration-color" {
+                    // The color of the letters goes without saying.
+                    let said = cascade::given(vm, k, l);
+                    if said.eq_ignore_ascii_case("currentcolor") {
+                        return said;
+                    }
+                }
                 let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
                 let v = as_laid.map_or(v, |v| v.into());
                 match by == 1.0 {
@@ -614,6 +635,15 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     }
     if is_inset(name) {
         return used_inset(vm, k, name, v);
+    }
+    if name == "caret-color" && v == "auto" {
+        return Some(cascade::named(vm, k, "color").to_string());
+    }
+    if name == "animation-duration" && v.contains("auto") {
+        // One that goes by the clock is over at once if nobody says how long it
+        // is, and that is what scripts were told before there were others.
+        let by_clock = &*cascade::named(vm, k, "animation-timeline") == "auto";
+        return by_clock.then(|| v.replace("auto", "0s"));
     }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");

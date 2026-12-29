@@ -211,8 +211,16 @@ fn flipped(s: &mut Says, axis: usize, both: Both) {
 /// Down for across, so that the corner where its text begins stays where it is.
 fn turned(s: &mut Says, both: Both) {
     let is_even = both.own.far[0] == both.own.far[1];
-    let pairs = if is_even { [(0, 3), (2, 1)] } else { [(0, 1), (2, 3)] };
-    let mut words = vec![("width", "height"), ("block", "inline"), ("self-block", "self-inline")];
+    let pairs = if is_even {
+        [(0, 3), (2, 1)]
+    } else {
+        [(0, 1), (2, 3)]
+    };
+    let mut words = vec![
+        ("width", "height"),
+        ("block", "inline"),
+        ("self-block", "self-inline"),
+    ];
     for (a, b) in pairs {
         exchange(s, SIDES[a], SIDES[b]);
         exchange(s, MARGINS[a], MARGINS[b]);
@@ -384,7 +392,9 @@ struct Attempt {
 fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
     let ways = a.ways.around;
     let mut room = [0.0, 0.0, a.whole[0], a.whole[1]];
-    let area = says.get(AREA).and_then(|t| areas::parts(t, ways, a.ways.own));
+    let area = says
+        .get(AREA)
+        .and_then(|t| areas::parts(t, ways, a.ways.own));
     let by = (a.find)(None);
     let mut usual = [None; 2];
     if let (Some(area), Some(by)) = (area, by) {
@@ -639,7 +649,9 @@ pub fn is_about(name: &str) -> bool {
 }
 /// Whether a box is to stand beside the middle of another one.
 pub fn is_centered(vm: &mut Vm, k: Key) -> bool {
-    ALIGN.iter().any(|a| &*cascade::named(vm, k, a) == "anchor-center")
+    ALIGN
+        .iter()
+        .any(|a| &*cascade::named(vm, k, a) == "anchor-center")
 }
 /// The value of a property of a box that is placed by another one, where that
 /// is not what its own styles say. The layout is up to date.
@@ -678,7 +690,9 @@ pub fn told(vm: &mut Vm, k: Key, name: &str) -> Option<String> {
         };
         return px((place.size[i] - edges).max(0.0));
     }
-    let own = says.get(name).filter(|_| !SIZES.iter().any(|s| s[0] == name));
+    let own = says
+        .get(name)
+        .filter(|_| !SIZES.iter().any(|s| s[0] == name));
     own.map(|t| t.to_string())
 }
 
@@ -748,7 +762,9 @@ impl Work<'_> {
                 for (name, t) in says_of(&body.get(), &dress.customs, mode) {
                     let t = match &*t {
                         "revert-layer" => continue,
-                        "initial" | "unset" | "revert" => props::long(props::id(name)).initial.into(),
+                        "initial" | "unset" | "revert" => {
+                            props::long(props::id(name)).initial.into()
+                        }
                         "inherit" => match cascade::above(self.vm, k) {
                             Some(up) => cascade::named(self.vm, up, name),
                             None => continue,

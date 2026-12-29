@@ -282,7 +282,12 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
     // before all that only controls need.
     match s {
         State::PopoverOpen => return Some(crate::popover::is_open(p, n)),
-        State::Modal => return Some(crate::dialog::is_modal(p, n)),
+        // What fills the screen keeps the rest of the page out of reach too.
+        State::Modal => {
+            let is_whole = crate::whole::is_shown_whole(p, n);
+            return Some(is_whole || crate::dialog::is_modal(p, n));
+        }
+        State::Muted => return Some(crate::media::is_silent(p, n)),
         State::Fullscreen => return Some(crate::whole::is_shown_whole(p, n)),
         _ => {}
     }

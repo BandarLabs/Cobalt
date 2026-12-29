@@ -17,7 +17,7 @@ use super::lays;
 use super::matching::{
     customs_in, fresh, groups, rules_of, Asks, Group, Hit, Kept, Owed, Question, Shared,
 };
-use super::matching::{Moves, Source, LAYS, OWN, SLOW};
+use super::matching::{Moves, Source, LAYS, LINES, OWN, SLOW};
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::{Is, Registered};
@@ -665,7 +665,9 @@ fn letters(vm: &mut Vm, family: &str, weight: f64) -> Option<Letters> {
         weight: weight as f32,
         ..Font::default()
     };
-    let [ex, ch, cap] = fonts.letters(&font)?.map(f64::from);
+    let [ex, ch, cap] = fonts
+        .letters(&font)?
+        .map(|x| (f64::from(x) * 1e6).round() / 1e6);
     Some(Letters { ex, ch, cap })
 }
 /// The same, for when letters have another size.
@@ -842,6 +844,11 @@ pub enum Raw {
     Given(Rc<str>, Rc<str>),
 }
 fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
+    if k.1 != 0 {
+        if let Some(raw) = raw_of_part(vm, k, p) {
+            return raw;
+        }
+    }
     let d = done(vm, k);
     let group = d.group.clone();
     let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
@@ -884,6 +891,106 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
         group.said.borrow_mut().push((p, raw.clone()));
     }
     raw
+}
+/// What goes without saying for a part that is no box of its own, whatever
+/// sheets say of it: most of what can be said would make no sense there.
+fn raw_of_part(vm: &mut Vm, k: Key, p: u16) -> Option<Raw> {
+    let long = props::long(p);
+    if !takes(vm, k.1, p) {
+        return Some(match long.inherited() {
+            true => Raw::Inherit,
+            false => Raw::Initial,
+        });
+    }
+    let usual = usual_of_part(vm, k, p)?;
+    let is_said = done(vm, k).group.names().has(p);
+    (!is_said).then(|| Raw::Given(usual.into(), "".into()))
+}
+/// What a marker has where no sheet says anything of it.
+fn usual_of_part(vm: &mut Vm, k: Key, p: u16) -> Option<&'static str> {
+    let usual = match props::long(p).name {
+        "unicode-bidi" => "isolate",
+        "font-variant-numeric" => "tabular-nums",
+        "text-transform" => "none",
+        "text-indent" => "0px",
+        _ => return None,
+    };
+    let is_marker = pseudo_name(vm, k.1).is_some_and(|w| &*w.name == "marker");
+    is_marker.then_some(usual)
+}
+/// Whether a sheet can say this of a pseudo-element, by its number.
+pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
+    let Some(part) = pseudo_name(vm, which) else {
+        return true;
+    };
+    let name = props::long(p).name;
+    let begins = |all: &[&str]| all.iter().any(|b| name.starts_with(b));
+    let is_text = || {
+        begins(&["font-", "animation-", "text-decoration-", "text-emphasis-"])
+            || matches!(
+                name,
+                "color"
+                    | "line-height"
+                    | "letter-spacing"
+                    | "word-spacing"
+                    | "text-shadow"
+                    | "text-transform"
+            )
+    };
+    let is_line = || {
+        begins(&["background-"])
+            || matches!(
+                name,
+                "opacity"
+                    | "text-justify"
+                    | "text-underline-position"
+                    | "text-underline-offset"
+                    | "ruby-position"
+                    | "vertical-align"
+                    | "baseline-shift"
+                    | "baseline-source"
+                    | "alignment-baseline"
+                    | "dominant-baseline"
+                    | "zoom"
+                    | "-webkit-text-fill-color"
+                    | "-webkit-text-stroke-color"
+                    | "-webkit-text-stroke-width"
+            )
+    };
+    match &*part.name {
+        "first-line" => is_text() || is_line(),
+        "first-letter" => {
+            is_text()
+                || is_line()
+                || begins(&[
+                    "border-",
+                    "corner-",
+                    "margin-",
+                    "padding-",
+                    "initial-letter",
+                ])
+                || matches!(name, "float" | "box-shadow")
+        }
+        "marker" => {
+            is_text()
+                || begins(&["transition-", "white-space", "text-wrap"])
+                || matches!(
+                    name,
+                    "content"
+                        | "quotes"
+                        | "cursor"
+                        | "direction"
+                        | "unicode-bidi"
+                        | "text-combine-upright"
+                        | "hyphens"
+                        | "line-break"
+                        | "overflow-wrap"
+                        | "word-break"
+                        | "tab-size"
+                )
+        }
+        _ => true,
+    }
 }
 fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> Raw {
     let missing = if props::long(p).inherited() {
@@ -932,7 +1039,11 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
             }
         }
     }
-    missing
+    // All that was said has been taken back.
+    match k.1 {
+        0 => missing,
+        _ => usual_of_part(vm, k, p).map_or(missing, |t| Raw::Given(t.into(), "".into())),
+    }
 }
 /// A longhand as the rules of an element have it, before anything is worked out
 /// from it.
@@ -1007,10 +1118,17 @@ pub(super) fn looked_back(vm: &mut Vm, version: u64) {
     (p.dom.version, p.styled) = (version, None);
     styles(vm).of.0 = version;
 }
-/// Whether a change to an element may take time.
-pub(super) fn takes_time(vm: &mut Vm, n: NodeId) -> bool {
+/// The element and its parts, as far as a change of them may take time.
+pub(super) fn that_take_time(vm: &mut Vm, n: NodeId) -> Vec<Key> {
     fresh(vm);
-    group(vm, (n, 0)).marks() & SLOW != 0
+    let all = groups(vm, n);
+    let slow = all.iter().filter(|g| g.1.marks() & SLOW != 0);
+    slow.map(|g| (n, g.0)).collect()
+}
+/// Whether rules for an element give a timeline a name, or say who may use one.
+pub fn has_timeline(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    group(vm, (n, 0)).marks() & LINES != 0
 }
 fn first_text<'a>(set: impl Iterator<Item = &'a (u16, Val)>, p: u16) -> Option<Rc<str>> {
     // A logical longhand has the grammar of the physical one.
@@ -1052,6 +1170,11 @@ fn put_in(vm: &mut Vm, k: Key, of: u16, p: Prop, text: &Rc<str>) -> Option<Rc<de
         if let Some(a) = known.answers.iter().find(|a| fits(&a.0)) {
             return a.1.clone();
         }
+    }
+    // The rules of the element are not marked where a keyframe says this that
+    // is only looked at to see how far an animation has come.
+    if goes_by_more(text) {
+        return put_in_here(vm, k, of, p, text, map);
     }
     let mut asked: Vec<(Rc<str>, Option<Rc<str>>)> = Vec::new();
     let mut look = |n: &str| {
@@ -1109,7 +1232,7 @@ fn put_in_here(
     read_filled(vm, p, text)
 }
 /// With the numbers of siblings put in.
-fn with_places(vm: &mut Vm, k: Key, text: String) -> String {
+pub(super) fn with_places(vm: &mut Vm, k: Key, text: String) -> String {
     match text.contains("sibling-") {
         true => fill::counted(&text, place(vm, k.0)),
         false => text,
@@ -1138,22 +1261,20 @@ fn place(vm: &mut Vm, n: NodeId) -> [u32; 2] {
 }
 /// Whether something in a block hangs on more than custom properties.
 pub(super) fn is_personal(b: &decl::Block) -> bool {
-    let is = |t: &str| {
-        t.contains('(') && {
-            let toks = super::value::tokens(t);
-            let is = |t: &kobo_dom::token::Tok| match &t.t {
-                kobo_dom::token::Token::Function(f) => fill::is_personal(f),
-                _ => false,
-            };
-            toks.iter().any(is)
-        }
-    };
+    let is = goes_by_more;
     b.list.iter().any(|d| match (&d.name, &d.val) {
         (_, Val::Var(t) | Val::Pending(_, t)) => is(t),
         // One with a type is a number, and so is worked out here.
         (Name::Custom(_), Val::Text(t)) => t.contains("sibling-"),
         _ => false,
     })
+}
+fn goes_by_more(t: &str) -> bool {
+    let is = |t: &kobo_dom::token::Tok| match &t.t {
+        kobo_dom::token::Token::Function(f) => fill::is_personal(f),
+        _ => false,
+    };
+    t.contains('(') && super::value::tokens(t).iter().any(is)
 }
 /// Whom the lengths in a value go by.
 enum By<'a> {
@@ -1248,7 +1369,17 @@ impl fill::Source for Here<'_> {
                 let env = self.env();
                 let (t, is) = r.read(text)?;
                 let t = with_places(self.vm, self.k, t);
-                super::grammar::plain(&super::value::tokens(&typed(&t, is, &env)))
+                let mut t = typed(&t, is, &env);
+                if t.contains("light-dark(") || t.contains("currentcolor") {
+                    if let Some(b) = styles(self.vm).base_of(self.k) {
+                        let around = Around {
+                            current: b.color,
+                            dark: b.dark,
+                        };
+                        t = compute::colors(&t, &around);
+                    }
+                }
+                super::grammar::plain(&super::value::tokens(&t))
             }
             // Without a type it is as it was written.
             None => text.trim().to_string(),
@@ -1381,6 +1512,19 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
         done(vm, (n, 0));
         styles(vm).contains
     }
+}
+
+/// Whether an element is in a frame, and rules for it ask how large that is. The
+/// page around it says so, which is laid out first then.
+pub fn hangs_on_a_frame(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    if crate::frame::frame_of(p, doc).is_none() {
+        return false;
+    }
+    let root = p.dom.root(n);
+    fresh(vm);
+    rules_of(vm, root).iter().any(|r| r.sized)
 }
 
 fn registered(vm: &mut Vm, k: Key) -> Rc<Known> {
@@ -2525,7 +2669,7 @@ pub(super) fn is_firm(vm: &mut Vm, k: Key, names: &[Name]) -> bool {
 pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) -> Rc<str> {
     fresh(vm);
     let mut hits: Vec<Hit> = {
-        let group = group(vm, k);
+        let group = done(vm, k).group.clone();
         if let (Name::Long(p), None) = (p, &said) {
             // Where nothing moves this has been found out before.
             if !group.hits.iter().any(|h| h.moved) {
@@ -2533,7 +2677,11 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
                 return come_to(vm, k, *p, said);
             }
         }
-        group.hits.iter().filter(|h| !h.moved).cloned().collect()
+        // What else moves here is where it is, see [`say_instead`].
+        let is_other =
+            |h: &Hit| h.steps == INSTEAD && h.source.with(|b| b.list.iter().all(|d| d.name != *p));
+        let all = group.hits.iter();
+        all.filter(|h| !h.moved || is_other(h)).cloned().collect()
     };
     let p = match p {
         Name::Long(p) => *p,
@@ -2569,6 +2717,67 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
     let said = raw_of(vm, k, p, &names, &mut all);
     come_to(vm, k, p, said)
 }
+/// What is known of some elements, put aside so that they can have other values
+/// for a moment.
+pub(super) struct Aside(Vec<(Key, Rc<Done>)>);
+/// The mark of what is said instead for a moment, in [`Hit::steps`].
+const INSTEAD: u32 = u32::MAX;
+/// Has the values of these elements worked out anew when somebody asks for them,
+/// from the outermost one on. [`put_back`] has to follow.
+pub(super) fn put_aside(vm: &mut Vm, all: &[Key]) -> Aside {
+    let old: Vec<(Key, Rc<Done>)> = all.iter().map(|k| (*k, done(vm, *k))).collect();
+    for (k, d) in &old {
+        let new = Done {
+            group: d.group.clone(),
+            ..Done::default()
+        };
+        set_done(vm, *k, Rc::new(new));
+    }
+    Aside(old)
+}
+pub(super) fn put_back(vm: &mut Vm, old: Aside) {
+    for (k, d) in old.0 {
+        set_done(vm, k, d);
+    }
+}
+/// An element that was put aside says this too, above all else.
+pub(super) fn say_instead(vm: &mut Vm, k: Key, all: Vec<(Name, Rc<str>)>) {
+    let old = done(vm, k).group.clone();
+    let mut group = Group::default();
+    let own = old.hits.iter().filter(|h| h.steps != INSTEAD);
+    group.hits.extend(own.cloned());
+    group.hits.extend(all.into_iter().map(|(name, text)| {
+        let list = vec![Decl {
+            name,
+            val: Val::Text(text),
+            important: true,
+        }];
+        let block = decl::Block {
+            list,
+            ..decl::Block::default()
+        };
+        Hit {
+            source: Source::Inline(Rc::new(RefCell::new(block))),
+            author: true,
+            depth: 0,
+            inline: true,
+            moved: true,
+            steps: INSTEAD,
+        }
+    }));
+    let new = Done {
+        group: Rc::new(group),
+        ..Done::default()
+    };
+    set_done(vm, k, Rc::new(new));
+}
+fn set_done(vm: &mut Vm, k: Key, new: Rc<Done>) {
+    let connected = page(vm).dom.node(k.0).connected;
+    let kept = styles(vm).kept_of(connected).get_mut(&k.0);
+    if let Some(d) = kept.and_then(|e| e.done.iter_mut().find(|d| d.0 == k.1)) {
+        d.1 = new;
+    }
+}
 /// The value of a longhand as a transition goes by it, and whether that is the
 /// color of the letters, whichever it is.
 pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> (Rc<str>, bool) {
@@ -2597,7 +2806,7 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
     let (t, from): (Rc<str>, Rc<str>) = match (said, above(vm, k)) {
         (Raw::Inherit, Some(u)) => {
             let v = value(vm, u, p);
-            return compute::inherited(vm, k, p, v);
+            return compute::inherited_as(vm, k, p, v, u);
         }
         (Raw::Given(t, base), _) => (t, base),
         _ => (props::long(p).initial.into(), "".into()),
@@ -2605,7 +2814,13 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
     let b = base(vm, k);
     let (up, outer) = outer_env(vm, k);
     match name {
-        "font-size" => (super::value::number(compute::font_size(&t, &outer)) + "px").into(),
+        "font-size" => {
+            // As in [`own_font`].
+            let mut plain = outer;
+            plain.em /= up.map_or(1.0, |b| b.zoom);
+            let size = compute::font_size(&t, &plain) * b.zoom;
+            (super::value::number(size) + "px").into()
+        }
         "font-weight" => {
             let t = super::grammar::resolve_math(&t, &outer);
             let outer = up.map_or(400.0, |b| b.weight);

@@ -10,6 +10,7 @@ mod turns;
 
 use super::color::{self, Color, Rgba};
 use super::decl::{commas, words};
+use super::grammar::bend;
 use super::value::{self, number, Calc, Cur, Kind};
 use kobo_dom::token::{Tok, Token};
 
@@ -68,6 +69,7 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
             };
         }
         "filter" | "backdrop-filter" => return filters(a, b, op),
+        _ if name.starts_with("corner-") => return corner(a, b, op),
         "box-shadow" | "text-shadow" => return shadows(a, b, op),
         "aspect-ratio" => return ratio(a, b, op),
         "font-style" => {
@@ -152,6 +154,28 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
         });
     }
     halves(&filled(a), &filled(b))
+}
+/// Corners go from one to the other by how far the middle of each is out.
+fn corner(a: &str, b: &str, op: Op) -> Option<String> {
+    let out = |t: &str| {
+        let p = bend(t);
+        let far = 0.5f64.powf(0.5f64.powf(p.abs()));
+        if p < 0.0 {
+            1.0 - far
+        } else {
+            far
+        }
+    };
+    let Op::Mix(t) = op else {
+        // There is no such thing as one corner and another.
+        return Some(b.into());
+    };
+    let v = (out(a) + (out(b) - out(a)) * t).clamp(0.0, 1.0);
+    let far = v.max(1.0 - v);
+    let p = (0.5f64.ln() / far.ln()).log2();
+    let p = if far >= 1.0 { f64::INFINITY } else { p };
+    let p = if v < 0.5 { -p } else { p };
+    Some(format!("superellipse({})", number(p)))
 }
 /// Properties that take whole numbers only.
 fn whole(name: &str) -> bool {
@@ -558,10 +582,25 @@ fn amount<'a>(all: &'a str, cur: &mut Cur) -> Option<Amount<'a>> {
         text: &all[from..to],
     })
 }
+/// Where a length is on its way from or to one without end. The longest that
+/// can be said stands for those.
+fn without_end(from: f64, to: f64, t: f64) -> Option<f64> {
+    const LONGEST: f64 = 33_554_400.0;
+    let of = |n: f64, share: f64| (n.abs() >= LONGEST).then(|| (n * share).signum() * LONGEST);
+    match (of(from, 1.0 - t), of(to, t)) {
+        (None, None) | (Some(_), Some(_)) => None,
+        (Some(_), None) if t == 1.0 => None,
+        (one, other) => one.or(other),
+    }
+}
 fn amounts(a: &Amount, b: &Amount, op: Op, whole: bool) -> Option<String> {
     if let (Some((m, u)), Some((n, v))) = (a.known, b.known) {
         if u == v {
-            let sum = op.numbers(m, n);
+            let sum = match op {
+                Op::Mix(t) if u == "px" && t != 0.0 => without_end(m, n, t),
+                _ => None,
+            };
+            let sum = sum.unwrap_or_else(|| op.numbers(m, n));
             let sum = if whole { (sum + 0.5).floor() } else { sum };
             return Some(value::dimension(sum, u));
         }

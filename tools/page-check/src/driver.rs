@@ -4,9 +4,10 @@
 use kobo_dom::{NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
-use kobo_page::cookies::Jar;
-use kobo_page::page::page;
+use kobo_page::cookies::{Jar, SameSite};
+use kobo_page::page::{page, Part};
 use kobo_page::shell::{set_shell, Change, Kept, Memory, Shell};
+use kobo_page::typing;
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
 
@@ -45,7 +46,57 @@ impl Shell for Around {
         true
     }
 }
+/// The same, for the driver itself.
+struct Cookies(Arc<Mutex<Jar>>);
+impl Default for Cookies {
+    fn default() -> Cookies {
+        Cookies(Arc::new(Mutex::new(Jar::new())))
+    }
+}
+impl Part for Cookies {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+/// All cookies as a program outside sees them.
+fn all_cookies(vm: &mut Vm) -> Value {
+    let jar = page(vm).part::<Cookies>().0.clone();
+    let all = jar.lock().expect("no thread panics").all().to_vec();
+    let mut list = Vec::new();
+    for c in all {
+        let site = match c.same_site {
+            SameSite::Default | SameSite::Lax => "Lax",
+            SameSite::None => "None",
+            SameSite::Strict => "Strict",
+        };
+        let texts = [&c.name, &c.value, &c.path, &c.domain, site].map(|t| {
+            let t = vm.new_str(t);
+            vm.root(t);
+            t
+        });
+        let [name, value, path, domain, site] = texts;
+        let expiry = c.expires.map_or(Value::UNDEFINED, |t| Value::num(t as f64));
+        let fields = [
+            ("name", name),
+            ("value", value),
+            ("path", path),
+            ("domain", domain),
+            ("sameSite", site),
+            ("secure", Value::bool(c.secure)),
+            ("httpOnly", Value::bool(c.http_only)),
+            ("expiry", expiry),
+        ];
+        let one = conv::dict(vm, &fields);
+        vm.root(one.into());
+        list.push(one.into());
+    }
+    vm.new_array(list).into()
+}
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
+    page(vm).part::<Cookies>().0 = jar.clone();
     set_shell(vm, Box::new(Around(jar, Memory::default())));
 }
 
@@ -146,9 +197,20 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let n = hit(vm, Some(n), at).unwrap_or(n);
             ui::click(vm, n, at)?;
         }
+        "label" | "role" => {
+            let n = conv::element(vm, arg(1))?;
+            let text = match &*what {
+                "role" => kobo_page::aloud::role(vm, n).to_string(),
+                _ => kobo_page::aloud::name(vm, n),
+            };
+            return Ok(vm.new_str(&text));
+        }
         "focus" => {
             let n = conv::element(vm, arg(1))?;
             kobo_page::focus::focus(vm, n, true)?;
+            if kobo_page::focus::focused(page(vm)).is_none() {
+                kobo_page::focus::go_on_from(page(vm), n);
+            }
             // Keys sent to an element go behind what is in it.
             if kobo_page::field::is_field(page(vm), n) {
                 kobo_page::field::to_end(vm, n);
@@ -167,10 +229,15 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             }
             key.location = vm.to_uint32(arg(3))?;
             if what == "keydown" {
-                ui::key_down(vm, &key, false)?;
+                if typing::press(vm, &key, false)? {
+                    typing::scroll_by(vm, &key)?;
+                }
             } else {
                 ui::key_up(vm, &key)?;
             }
+        }
+        "cookies" => {
+            return Ok(all_cookies(vm));
         }
         "wheel" => {
             let n = conv::element(vm, arg(1))?;

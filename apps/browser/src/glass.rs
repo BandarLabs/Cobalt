@@ -687,7 +687,7 @@ mod tests {
                         at: [0.0, *top],
                         size: [if *top > 5000.0 { last } else { first }, 10.0],
                     },
-                    radii: [[0.0; 2]; 4],
+                    ..Shape::default()
                 },
                 brush: Brush::Solid(Color([0, 0, 0, 255])),
             };

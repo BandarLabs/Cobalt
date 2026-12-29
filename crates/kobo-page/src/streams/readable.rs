@@ -886,19 +886,7 @@ fn values(vm: &mut Vm, c: &Call) -> Res<Value> {
     let options = c.arg(vm, 0);
     let prevent_cancel = conv::member_bool(vm, options, "preventCancel", false)?;
     let reader = acquire(vm, s, false)?;
-    let proto = match page(vm).proto(&ITERATOR) {
-        Some(p) => p,
-        None => {
-            let p = crate::idl::install(vm, &ITERATOR);
-            let parent = vm.intr.async_iterator_proto;
-            vm.set_proto(p, Some(parent))?;
-            vm.delete(p, Atom::CONSTRUCTOR)?;
-            // Installing made it global, and it is not.
-            let name = vm.intern(ITERATOR.name);
-            vm.delete(vm.global, name)?;
-            p
-        }
-    };
+    let proto = crate::idl::async_iterator(vm, &ITERATOR)?;
     let walk = Walk {
         reader,
         prevent_cancel,

@@ -117,6 +117,12 @@ fn a_screen_is_painted_over_so_often_and_then_only_see_through_boxes_are_left_ou
     assert_eq!(first, paint());
     let [over, _] = p.times_over();
     assert!(over < 2500.0, "{over}");
+    // A computer that is faster than a reader paints that too.
+    let mut p = Painter::new();
+    p.set_patience(4);
+    let all = p.paint(&s, &Bands::of(&s), &FontBook::new(), window(100, 100));
+    let see = |y: usize| all.data[y * 100 + 50];
+    assert!(see(50) < see(70), "{} {}", see(50), see(70));
 }
 #[test]
 fn what_an_opaque_box_covers_is_not_painted_and_nobody_sees_that() {
@@ -895,6 +901,82 @@ fn a_layer_is_turned_as_if_each_pixel_were_looked_for_by_itself() {
                 );
                 assert!(a.color == b.color && a.alpha == b.alpha, "{m:?}");
             }
+        }
+    }
+}
+/// What some items look like when they are painted with each of their pixels,
+/// then as they are for a reader: at once, and row by row.
+fn at_once_and_in_rows(items: Vec<Item>, scale: f32) -> [Vec<u8>; 3] {
+    let (wide, high, each) = (900, 1200, 200);
+    let s = scene(wide, high, items);
+    let (bands, fonts) = (Bands::of(&s), FontBook::new());
+    let dots = |v: u32| (v as f32 * scale) as u32;
+    let part = |top: u32, high: u32, all: bool| {
+        let window = Window {
+            top: top as f32,
+            scale,
+            stuck: false,
+            ..window(dots(wide), dots(high))
+        };
+        let mut painter = Painter::new();
+        painter.set_thorough(all);
+        painter.paint(&s, &bands, &fonts, window).data
+    };
+    let rows = (0..high / each).flat_map(|n| part(n * each, each, false));
+    let whole = [true, false].map(|all| part(0, high, all));
+    let [all, once] = whole;
+    [all, once, rows.collect()]
+}
+#[test]
+fn what_is_soft_looks_the_same_painted_at_once_and_row_by_row() {
+    let turn = |degrees: f32| {
+        let (s, c) = degrees.to_radians().sin_cos();
+        Some([c, s, -s, c, 300.0, 40.0])
+    };
+    let shadow = |sigma: f32, y: f32| {
+        Some(DropShadow {
+            offset: [30.0, y],
+            sigma,
+            color: BLACK,
+        })
+    };
+    let layers = [
+        ("a blur", 56.0, None, None),
+        ("a wide blur", 150.0, None, None),
+        ("a blur that is turned", 56.0, None, turn(40.0)),
+        ("a wide blur that is turned", 120.0, None, turn(75.0)),
+        ("a shadow", 0.0, shadow(20.0, 150.0), None),
+        (
+            "a shadow that is turned",
+            0.0,
+            shadow(20.0, 150.0),
+            turn(30.0),
+        ),
+    ];
+    for (name, blur, shadow, matrix) in layers {
+        let l = Layer {
+            blur,
+            shadow,
+            matrix,
+            ..Layer::default()
+        };
+        let items = layer(
+            l,
+            vec![box_of(round(150.0, 310.0, 400.0, 380.0, 90.0), BLACK)],
+        );
+        for scale in [1.0, 2.0] {
+            let [all, once, rows] = at_once_and_in_rows(items.clone(), scale);
+            assert!(all.iter().any(|v| *v < 130), "{name} is there");
+            let far = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+            let off = far(&all, &once);
+            // Wider ones are not painted as they are without being made small.
+            let is_wide = blur * scale * 3.0 > 400.0;
+            assert!(
+                is_wide || off <= Some(5),
+                "{name} at {scale}: {off:?} from all"
+            );
+            let off = far(&once, &rows);
+            assert!(off <= Some(2), "{name} at {scale}: {off:?} from row to row");
         }
     }
 }

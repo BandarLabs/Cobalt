@@ -725,11 +725,32 @@ pub fn may_show(vm: &mut Vm, n: NodeId, what: What, url: &str) -> bool {
     let doc = page(vm).dom.node(n).doc;
     may_go(vm, (doc, Some(n)), what, url, None)
 }
+/// The same for a file that a header names, with the nonce that it says.
+pub fn may_use_with(vm: &mut Vm, doc: NodeId, nonce: &str, what: What, url: &str) -> bool {
+    may_go_by(vm, doc, (nonce.into(), false), what, url, None)
+}
 /// `first` is the address that was asked for, when a server has sent the page
 /// on from there. Only that one is told, for the other is news to the page.
 fn may_go(
     vm: &mut Vm,
     (doc, whose): (NodeId, Option<NodeId>),
+    what: What,
+    url: &str,
+    first: Option<&str>,
+) -> bool {
+    let nonce = match (whose, what) {
+        (Some(n), What::Sheet | What::Script) if of(vm, doc).is_some() => nonce_of(page(vm), n),
+        _ => String::new(),
+    };
+    // A script that is trusted may bring others, and it is one that starts a
+    // worker or asks for a file by a call.
+    let brings = matches!(what, What::Worker | What::Script) && whose.is_none();
+    may_go_by(vm, doc, (nonce, brings), what, url, first)
+}
+fn may_go_by(
+    vm: &mut Vm,
+    doc: NodeId,
+    (nonce, brings): (String, bool),
     what: What,
     url: &str,
     first: Option<&str>,
@@ -749,11 +770,6 @@ fn may_go(
         scheme: "http".into(),
         ..to.clone()
     });
-    let nonce = match (whose, what) {
-        (Some(n), What::Sheet) => nonce_of(page(vm), n),
-        (Some(n), What::Script) => nonce_of(page(vm), n),
-        _ => String::new(),
-    };
     let asked = Asked {
         doc,
         whose: None,
@@ -761,9 +777,6 @@ fn may_go(
         blocked: first.unwrap_or(url),
         text: "",
     };
-    // A script that is trusted may bring others, and it is one that starts a
-    // worker or asks for a file by a call.
-    let brings = matches!(what, What::Worker | What::Script) && whose.is_none();
     judge(vm, &all, &asked, |p, list| {
         let to = named.as_ref().filter(|_| p.tells_only).unwrap_or(&to);
         nonce_counts(list, &nonce)

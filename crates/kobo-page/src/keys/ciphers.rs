@@ -38,6 +38,8 @@ macro_rules! with_aes {
         }
     };
 }
+#[cfg(feature = "rare-keys")]
+pub(super) use with_aes;
 macro_rules! with_sha {
     ($sha:expr, |$S:ident| $do:expr) => {
         match $sha {

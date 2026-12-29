@@ -294,6 +294,11 @@ pub fn is_broken(p: &Page, address: &str) -> bool {
     let e = p.part_ref::<Pictures>().and_then(|p| p.files.get(address));
     e.is_some_and(|e| matches!(e.file, File::Broken))
 }
+/// Whether the file of a picture is there.
+pub fn has_come(p: &Page, address: &str) -> bool {
+    let e = p.part_ref::<Pictures>().and_then(|p| p.files.get(address));
+    e.is_some_and(|e| e.art.is_some())
+}
 /// Lets the elements know whose pictures were lost.
 fn tell_lost(vm: &mut Vm) {
     for address in std::mem::take(&mut pictures(vm).lost) {
@@ -585,6 +590,9 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let is_broken = matches!(p.files.get(&address).map(|e| &e.file), Some(File::Broken));
     tell_lost(vm);
     crate::image::has_file(vm, &address, !is_broken);
+    if crate::performance::is_awaited(page(vm)) {
+        page(vm).tasks.draw();
+    }
     crate::boxes::picture_came(page(vm));
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         page(vm).wire.borrow_mut().cancel(id);

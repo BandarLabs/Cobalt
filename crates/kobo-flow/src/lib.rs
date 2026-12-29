@@ -15,6 +15,7 @@ mod columns;
 mod ends;
 mod flex;
 mod floats;
+pub mod gaps;
 mod grid;
 pub mod held;
 mod lines;
@@ -253,6 +254,8 @@ struct Rare {
     /// The middle of each gap between two columns, where it begins and how
     /// long it is, from the corner of what is in it.
     between: Vec<[f32; 3]>,
+    /// The gaps in a grid or a flexible box that lines are drawn in.
+    gaps: Vec<gaps::Gap>,
 }
 impl Node {
     fn done(&self) -> Option<Done> {

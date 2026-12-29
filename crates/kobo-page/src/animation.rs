@@ -6,34 +6,39 @@
 
 use crate::conv;
 use crate::css::cascade::Key;
-use crate::css::decl::{block_of, Block, Decl, Holds};
+use crate::css::decl::{block_of, Block, Decl, Holds, Name};
 use crate::css::easing::Easing;
 use crate::css::matching::Source;
-use crate::css::motion::{steered, Steer};
 use crate::css::moving::{self, Joins, Step, Times};
 use crate::css::objects::SharedBlock;
-use crate::error::exception;
-use crate::event::{dispatch, trusted, Target, EVENT_TARGET, QUIET};
+use crate::event::EVENT_TARGET;
 use crate::handler;
-use crate::idl::{
-    construct, illegal_this, new_object, op, ro, rw, this_single, Interface, INTERFACE,
-};
-use crate::kinds::ANIMATION_PLAYBACK_EVENT;
-use crate::page::{moment, page, Page, Part};
-use crate::streams::{is_pending, mark_handled, resolved};
+use crate::idl::{construct, illegal_this, new_object, op, ro, rw, Interface, INTERFACE};
+use crate::page::{page, Page, Part};
+use crate::timelines::{self, Edge, Place};
 use kobo_dom::NodeId;
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use playing::Waits;
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-struct Effect {
+pub mod playing;
+
+pub struct Effect {
     target: Value,
     frames: Value,
+    /// The animation it is of, if any.
+    by: Value,
     delay: f64,
-    duration: f64,
+    /// Once it is over.
+    end_delay: f64,
+    /// `None` for as long as its timeline is.
+    duration: Option<f64>,
+    /// Where in its rounds it begins, and how many there are.
+    first: f64,
     iterations: f64,
     fill: String,
     direction: String,
@@ -47,6 +52,11 @@ struct Effect {
     steps: Rc<Vec<Step>>,
     /// What a keyframe is to what is under it unless it says so itself.
     joins: Joins,
+    /// The keyframes are those of a style sheet.
+    is_styled: bool,
+    /// Which of delay, duration, iterations, fill and direction a script has
+    /// given it.
+    given: [bool; 5],
 }
 impl HostData for Effect {
     fn as_any(&self) -> &dyn Any {
@@ -58,16 +68,44 @@ impl HostData for Effect {
     fn trace(&self, m: &mut Marker) {
         m.value(self.target);
         m.value(self.frames);
+        m.value(self.by);
     }
 }
 impl Effect {
+    /// Takes the times that the styles have for it, but for those that a script
+    /// has given it.
+    fn time_by(&mut self, m: Model) {
+        let [delay, duration, iterations, fill, direction] = self.given;
+        if !delay {
+            self.delay = m.delay;
+        }
+        if !duration {
+            self.duration = m.duration;
+        }
+        if !iterations {
+            self.iterations = m.iterations;
+        }
+        if !fill {
+            self.fill = m.fill;
+        }
+        if !direction {
+            self.direction = m.direction;
+        }
+    }
+    /// Another one that is the same, but of no animation.
+    fn copy(&self) -> Effect {
+        Effect {
+            by: Value::NULL,
+            fill: self.fill.clone(),
+            direction: self.direction.clone(),
+            easing: self.easing.clone(),
+            beside: self.beside.clone(),
+            steps: self.steps.clone(),
+            ..*self
+        }
+    }
     fn end(&self) -> f64 {
-        let long = if self.duration == 0.0 || self.iterations == 0.0 {
-            0.0
-        } else {
-            self.duration * self.iterations
-        };
-        (self.delay + long).max(0.0)
+        self.times(None).end()
     }
     /// What the keyframe at the start or at the end says. One alone is where it
     /// goes, from what is there.
@@ -81,16 +119,38 @@ impl Effect {
             _ => SharedBlock::default(),
         }
     }
-    fn times(&self) -> Times {
+    /// When it is where. On a timeline that goes by scrolling all of it takes
+    /// `whole`, the times that were said only being shares of that.
+    fn times(&self, whole: Option<f64>) -> Times {
+        let (mut delay, mut after) = (self.delay, self.end_delay);
+        let mut duration = self.duration.unwrap_or(0.0);
+        if let Some(whole) = whole {
+            let whole = whole.max(0.0);
+            let count = self.iterations;
+            let all = delay + moving::length(duration, count) + after;
+            if self.duration.is_none_or(f64::is_infinite) {
+                let is_some = count > 0.0 && count.is_finite();
+                duration = if is_some { whole / count } else { 0.0 };
+                (delay, after) = (0.0, 0.0);
+            } else if all > 0.0 && all.is_finite() {
+                let by = whole / all;
+                (delay, duration, after) = (delay * by, duration * by, after * by);
+            } else {
+                (delay, duration, after) = (0.0, 0.0, 0.0);
+            }
+        }
         Times {
-            delay: self.delay,
-            duration: self.duration,
+            delay,
+            duration,
+            after,
+            first: self.first,
             count: self.iterations,
             direction: self.direction.clone(),
             fills: [
                 matches!(&*self.fill, "backwards" | "both"),
                 matches!(&*self.fill, "forwards" | "both"),
             ],
+            is_open: false,
         }
     }
 }
@@ -112,7 +172,8 @@ pub struct OfSheet {
 /// What an animation of a style sheet goes by.
 pub struct Model {
     pub delay: f64,
-    pub duration: f64,
+    /// `None` for as long as its timeline is.
+    pub duration: Option<f64>,
     pub iterations: f64,
     pub fill: String,
     pub direction: String,
@@ -122,24 +183,43 @@ pub struct Model {
 pub struct Frame {
     /// From 0 to 1.
     pub at: f64,
+    /// The place on a timeline that it names in place of that.
+    pub place: Option<Place>,
     pub easing: String,
     /// Values by the names that scripts have for the properties.
     pub says: Vec<(String, String)>,
 }
 
-struct Animation {
+pub struct Animation {
     /// How many there were before it.
     order: u64,
     sheet: Option<Box<OfSheet>>,
     effect: Value,
+    timeline: Value,
+    /// Where on the timeline it begins and ends, and which of these a script
+    /// has said, that has more to say than a style.
+    range: [Edge; 2],
+    is_ranged: [bool; 2],
+    /// A script has said by which timeline it goes.
+    is_placed: bool,
     id: Value,
     /// When it began, if it runs, and where it is held, if it does not.
     start: Option<f64>,
     held: Option<f64>,
+    /// Where it was when somebody last looked whether it is over.
+    before: Option<f64>,
     rate: f64,
+    /// The speed it is to have once it goes on.
+    new_rate: Option<f64>,
+    waits: Option<Waits>,
+    /// It begins where its range on a timeline does, wherever that comes to be.
+    follows: bool,
     ready: Value,
     finished: Value,
     timer: Option<u32>,
+    /// What its timeline said when it was over or canceled, for the event that
+    /// tells of it.
+    told_at: Option<Option<f64>>,
 }
 impl HostData for Animation {
     fn as_any(&self) -> &dyn Any {
@@ -149,7 +229,14 @@ impl HostData for Animation {
         self
     }
     fn trace(&self, m: &mut Marker) {
-        for v in [self.effect, self.id, self.ready, self.finished] {
+        let all = [
+            self.effect,
+            self.timeline,
+            self.id,
+            self.ready,
+            self.finished,
+        ];
+        for v in all {
             m.value(v);
         }
     }
@@ -166,6 +253,10 @@ struct Running {
     timeline: Value,
     /// What the elements look like by them.
     shown: HashMap<NodeId, SharedBlock>,
+    /// While a frame looks at those that go by scrolling: which are over.
+    over: Option<Vec<Value>>,
+    /// It is a style that has one go on in another way, and not a script.
+    by_style: bool,
 }
 impl Part for Running {
     fn as_any(&self) -> &dyn Any {
@@ -176,6 +267,7 @@ impl Part for Running {
     }
     fn trace(&self, m: &mut Marker) {
         m.value(self.timeline);
+        self.over.iter().flatten().for_each(|&v| m.value(v));
     }
     fn trace_more(&self, m: &mut Marker) -> bool {
         let mut more = false;
@@ -196,18 +288,40 @@ impl Part for Running {
     }
 }
 
-static TIMELINE: Interface = Interface {
-    name: "DocumentTimeline",
-    attrs: &[ro("currentTime", |vm, c| {
-        this_single(vm, c, &TIMELINE)?;
-        Ok(Value::num(moment(vm)))
-    })],
+static EFFECT: Interface = Interface {
+    name: "AnimationEffect",
+    methods: &[
+        op("getTiming", 0, |vm, c| timing(vm, c, false)),
+        op("getComputedTiming", 0, |vm, c| timing(vm, c, true)),
+        op("updateTiming", 0, |vm, c| {
+            effect(vm, c.this)?;
+            let v = c.arg(vm, 0);
+            let o = c.this.as_object().expect("an effect");
+            let said = Timing::read(vm, v)?;
+            let by = effect(vm, c.this)?.by;
+            if said.iterations == Some(f64::INFINITY) && playing::is_scrolled(vm, by) {
+                return Err(vm.type_error("No timeline that is scrolled goes on for ever."));
+            }
+            said.put(effect(vm, c.this)?);
+            playing::retimed(vm, o)?;
+            show(vm);
+            Ok(Value::UNDEFINED)
+        }),
+    ],
     ..INTERFACE
 };
 static KEYFRAME_EFFECT: Interface = Interface {
     name: "KeyframeEffect",
-    make: Some((2, |vm, c| {
+    parent: Some(&EFFECT),
+    make: Some((1, |vm, c| {
         let (target, frames, options) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
+        if let Some(e) = vm.host_data::<Effect>(target) {
+            let data = e.copy();
+            return construct(vm, c, &KEYFRAME_EFFECT, data);
+        }
+        if c.args(vm).len() < 2 {
+            return Err(vm.type_error("An effect has a target and keyframes."));
+        }
         let beside = part_asked_for(vm, options)?;
         let mut data = new_effect(vm, target, frames, options)?;
         data.beside = beside;
@@ -231,6 +345,26 @@ static KEYFRAME_EFFECT: Interface = Interface {
             },
         ),
         rw(
+            "composite",
+            |vm, c| {
+                let joins = effect(vm, c.this)?.joins.name();
+                Ok(vm.new_str(joins))
+            },
+            |vm, c| {
+                effect(vm, c.this)?;
+                let v = c.arg(vm, 0);
+                let t = vm.to_text(v)?.to_string();
+                if let Some(joins) = Joins::read(&t) {
+                    let frames = effect(vm, c.this)?.frames;
+                    let steps = steps_of(vm, frames, joins)?;
+                    let e = effect(vm, c.this)?;
+                    (e.joins, e.steps) = (joins, steps);
+                    show(vm);
+                }
+                Ok(Value::UNDEFINED)
+            },
+        ),
+        rw(
             "pseudoElement",
             |vm, c| {
                 let beside = effect(vm, c.this)?.beside.clone();
@@ -248,9 +382,42 @@ static KEYFRAME_EFFECT: Interface = Interface {
     ],
     methods: &[
         op("getKeyframes", 0, |vm, c| {
-            let frames = effect(vm, c.this)?.frames;
-            let list = vm.list_from(frames)?;
-            Ok(vm.new_array(list).into())
+            let e = effect(vm, c.this)?;
+            let (frames, steps, by) = (e.frames, e.steps.clone(), e.by);
+            let styled = by.as_object().filter(|_| e.is_styled);
+            // Those that name a place come last, in the order of where that is.
+            let mut out: Vec<(Option<f64>, Value)> = Vec::new();
+            for (i, v) in vm.list_from(frames)?.into_iter().enumerate() {
+                let mut order = None;
+                let Some(from) = v.as_object() else { continue };
+                let own = conv::dict(vm, &[]);
+                vm.root(own.into());
+                for key in vm.own_keys(from)? {
+                    let v = vm.get(from, key)?;
+                    vm.create_data_or_throw(own, key, v)?;
+                }
+                // Where a place on a timeline is may change.
+                let place = steps.get(i).and_then(|s| s.place.clone());
+                if let Some((p, o)) = place.zip(by.as_object()) {
+                    let timeline = this(vm, by)?.timeline;
+                    let at = match timelines::is_gone(vm, timeline) {
+                        true => None,
+                        false => place_between(vm, o, &p),
+                    };
+                    let key = vm.intern("computedOffset");
+                    vm.create_data_or_throw(own, key, at.map_or(Value::NULL, Value::num))?;
+                    order = at;
+                }
+                out.push((order, own.into()));
+            }
+            if styled.is_some() {
+                out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            }
+            let mut out: Vec<Value> = out.into_iter().map(|x| x.1).collect();
+            if let Some(o) = styled {
+                put_ends(vm, o, &steps, &mut out)?;
+            }
+            Ok(vm.new_array(out).into())
         }),
         op("setKeyframes", 1, |vm, c| {
             effect(vm, c.this)?;
@@ -260,54 +427,149 @@ static KEYFRAME_EFFECT: Interface = Interface {
             let joins = effect(vm, c.this)?.joins;
             let steps = steps_of(vm, frames, joins)?;
             let e = effect(vm, c.this)?;
-            (e.frames, e.steps) = (frames, steps);
-            show(vm);
-            Ok(Value::UNDEFINED)
-        }),
-        op("getTiming", 0, timing),
-        op("getComputedTiming", 0, timing),
-        op("updateTiming", 0, |vm, c| {
-            effect(vm, c.this)?;
-            let v = c.arg(vm, 0);
-            let mut new = new_effect(vm, Value::NULL, Value::NULL, v)?;
-            let e = effect(vm, c.this)?;
-            (new.target, new.frames, new.steps) = (e.target, e.frames, e.steps.clone());
-            new.joins = e.joins;
-            new.beside = e.beside.clone();
-            *e = new;
-            // Whoever goes by it may be over sooner now, or go on.
-            for o in page(vm).part::<Running>().all.clone() {
-                let own = vm.host_data::<Animation>(o.into()).map(|a| a.effect);
-                if own.is_some_and(|e| e.as_object() == c.this.as_object()) {
-                    schedule(vm, o.into())?;
-                }
-            }
+            (e.frames, e.steps, e.is_styled) = (frames, steps, false);
             show(vm);
             Ok(Value::UNDEFINED)
         }),
     ],
     ..INTERFACE
 };
-fn timing(vm: &mut Vm, c: &Call) -> Res<Value> {
+/// How an animation of a style goes on from keyframes that do not say it.
+fn usual_easing(vm: &mut Vm, o: Obj) -> String {
+    let of = vm.host_data::<Animation>(o.into());
+    let of = of.and_then(|a| a.sheet.as_ref()).map(|s| (s.key, s.place));
+    let Some((k, i)) = of else {
+        return "linear".into();
+    };
+    let all = crate::css::cascade::named(vm, k, "animation-timing-function");
+    let all = crate::css::decl::commas(&all);
+    let i = usize::try_from(i).unwrap_or(0);
+    all[i % all.len().max(1)].to_string()
+}
+/// Where the keyframes of a style do not say what a property is at the start or
+/// at the end, scripts are told what it is without them.
+fn put_ends(vm: &mut Vm, o: Obj, steps: &Rc<Vec<Step>>, out: &mut Vec<Value>) -> Res<()> {
+    let Some((k, names)) = is_about(vm, o) else {
+        return Ok(());
+    };
+    let steps = placed(vm, Some(o), steps.clone());
+    let mut ends: [Vec<(String, Rc<str>)>; 2] = Default::default();
+    for name in names {
+        let is_about = |s: &&Step| s.says.with(|b| b.list.iter().any(|d| d.name == name));
+        let mut all = steps.iter().filter(is_about).map(|s| s.at).peekable();
+        if name.text().starts_with("animation-") || all.peek().is_none() {
+            continue;
+        }
+        let there = all.fold([false; 2], |t, at| [t[0] || at <= 0.0, t[1] || at >= 1.0]);
+        for (end, _) in ends.iter_mut().zip(there).filter(|x| !x.1) {
+            end.push((
+                crate::css::style::name_in_script(&name),
+                moving::without(vm, k, &name),
+            ));
+        }
+    }
+    let usual = usual_easing(vm, o);
+    for (at, says) in ends.into_iter().enumerate().filter(|e| !e.1.is_empty()) {
+        let at = at as f64;
+        let mut found = None;
+        for v in out.iter() {
+            let offset = conv::member(vm, *v, "offset")?;
+            let easing = conv::member(vm, *v, "easing")?;
+            let easing = easing.map(|e| vm.to_text(e)).transpose()?;
+            if offset.and_then(|o| o.as_num()) == Some(at)
+                && easing.is_some_and(|e| *e.to_string() == *usual)
+            {
+                found = v.as_object();
+            }
+        }
+        let one = match found {
+            Some(o) => o,
+            None => {
+                let (easing, joins) = (vm.new_str(&usual), vm.new_str("replace"));
+                vm.root(easing);
+                vm.root(joins);
+                let first = [
+                    ("offset", Value::num(at)),
+                    ("computedOffset", Value::num(at)),
+                    ("easing", easing),
+                    ("composite", joins),
+                ];
+                let one = conv::dict(vm, &first);
+                vm.root(one.into());
+                // It comes before those that name a place.
+                let mut i = 0;
+                while at > 0.0 && i < out.len() {
+                    match conv::member(vm, out[i], "offset")?.and_then(|o| o.as_num()) {
+                        Some(_) => i += 1,
+                        None => break,
+                    }
+                }
+                out.insert(i, one.into());
+                one
+            }
+        };
+        for (name, v) in says {
+            let v = vm.new_str(&v);
+            vm.def_value(one, &name, v, kobo_js::shape::attr::ALL);
+        }
+    }
+    Ok(())
+}
+fn timing(vm: &mut Vm, c: &Call, is_worked_out: bool) -> Res<Value> {
     let e = effect(vm, c.this)?;
-    let (delay, long, many, end) = (e.delay, e.duration, e.iterations, e.end());
-    let (fill, way, even) = (e.fill.clone(), e.direction.clone(), e.easing.clone());
+    let (by, first, many) = (e.by, e.first, e.iterations);
+    let said = (e.delay, e.end_delay, e.duration);
+    let (mut fill, way, even) = (e.fill.clone(), e.direction.clone(), e.easing.clone());
+    let easing = Easing::read(&even).unwrap_or(Easing::LINEAR);
+    let mut times = e.times(None);
+    if is_worked_out && fill == "auto" {
+        fill = "none".into();
+    }
     let (fill, way, even) = (vm.new_str(&fill), vm.new_str(&way), vm.new_str(&even));
     for v in [fill, way, even] {
         vm.root(v);
     }
-    let all = [
-        ("delay", Value::num(delay)),
-        ("endDelay", Value::int(0)),
+    let mut all = vec![
         ("fill", fill),
-        ("iterationStart", Value::int(0)),
+        ("iterationStart", Value::num(first)),
         ("iterations", Value::num(many)),
-        ("duration", Value::num(long)),
         ("direction", way),
         ("easing", even),
-        ("activeDuration", Value::num(end - delay)),
-        ("endTime", Value::num(end)),
     ];
+    let said_delay = ("delay", Value::num(said.0));
+    let said_after = ("endDelay", Value::num(said.1));
+    if !is_worked_out {
+        let long = said.2.map(Value::num);
+        let long = long.unwrap_or_else(|| vm.new_str("auto"));
+        vm.root(long);
+        all.extend([said_delay, said_after, ("duration", long)]);
+        return Ok(conv::dict(vm, &all).into());
+    }
+    let (mut time, mut goes_back) = (None, false);
+    if let Some((t, at, back)) = playing::so_far(vm, by) {
+        (times, time, goes_back) = (t, at, back);
+        times.is_open = playing::is_at_edge(vm, by);
+    }
+    let at = time.and_then(|t| times.round(t, goes_back));
+    let progress = time.and_then(|t| times.progress(t, goes_back));
+    let progress = progress.map(|(p, is_before)| easing.at(p, is_before));
+    let or_null = |n: Option<f64>| n.map_or(Value::NULL, Value::num);
+    all.extend([
+        ("progress", or_null(progress)),
+        ("currentIteration", or_null(at)),
+    ]);
+    all.extend([said_delay, said_after]);
+    let long = [
+        ("duration", Some(times.duration)),
+        ("activeDuration", Some(times.length())),
+        ("endTime", Some(times.end())),
+        ("localTime", time),
+    ];
+    for (name, t) in long {
+        let v = playing::time_told(vm, t, by);
+        vm.root(v);
+        all.push((name, v));
+    }
     Ok(conv::dict(vm, &all).into())
 }
 
@@ -315,12 +577,16 @@ static ANIMATION: Interface = Interface {
     name: "Animation",
     parent: Some(&EVENT_TARGET),
     make: Some((0, |vm, c| {
-        let e = c.arg(vm, 0);
+        let (e, timeline) = (c.arg(vm, 0), c.arg(vm, 1));
         if !e.is_nullish() {
             effect(vm, e)?;
         }
-        let data = new_animation(vm, e);
-        construct(vm, c, &ANIMATION, data)
+        let timeline = timeline_given(vm, timeline)?;
+        let data = new_animation(vm, e, timeline);
+        vm.root(data.id);
+        let made = construct(vm, c, &ANIMATION, data)?;
+        takes_effect(vm, made)?;
+        Ok(made)
     })),
     attrs: &[
         rw(
@@ -342,69 +608,115 @@ static ANIMATION: Interface = Interface {
                 if !v.is_nullish() {
                     effect(vm, v)?;
                 }
-                this(vm, c.this)?.effect = v;
-                schedule(vm, c.this)
+                let a = this(vm, c.this)?;
+                let old = std::mem::replace(&mut a.effect, or_null(v));
+                if let Some(e) = vm.host_data_mut::<Effect>(old) {
+                    e.by = Value::NULL;
+                }
+                takes_effect(vm, c.this)?;
+                playing::finish_up(vm, c.this, false, false)?;
+                done(playing::schedule(vm, c.this))
             },
         ),
-        ro("timeline", |vm, c| {
-            this(vm, c.this)?;
-            Ok(timeline(vm))
-        }),
+        rw(
+            "timeline",
+            |vm, c| {
+                let t = this(vm, c.this)?.timeline;
+                Ok(if timelines::is_known(vm, t) {
+                    t
+                } else {
+                    Value::NULL
+                })
+            },
+            |vm, c| {
+                this(vm, c.this)?;
+                let v = c.arg(vm, 0);
+                let to = match v.is_nullish() {
+                    true => Value::NULL,
+                    false => timeline_given(vm, v)?,
+                };
+                this(vm, c.this)?.is_placed = true;
+                done(playing::set_timeline(vm, c.this, to))
+            },
+        ),
+        rw(
+            "rangeStart",
+            |vm, c| edge_told(vm, c, 0),
+            |vm, c| set_edge(vm, c, 0),
+        ),
+        rw(
+            "rangeEnd",
+            |vm, c| edge_told(vm, c, 1),
+            |vm, c| set_edge(vm, c, 1),
+        ),
         rw(
             "startTime",
-            |vm, c| Ok(this(vm, c.this)?.start.map_or(Value::NULL, Value::num)),
             |vm, c| {
+                fresh(vm, c.this)?;
+                let start = this(vm, c.this)?.start;
+                Ok(playing::time_told(vm, start, c.this))
+            },
+            |vm, c| {
+                fresh(vm, c.this)?;
+                this(vm, c.this)?;
                 let v = c.arg(vm, 0);
-                let time = current(vm, c.this);
-                let at = match v.is_nullish() {
-                    true => None,
-                    false => Some(conv::double(vm, v)?),
-                };
-                let a = this(vm, c.this)?;
-                (a.start, a.held) = (at, if at.is_some() { None } else { time });
-                schedule(vm, c.this)
+                let to = playing::time_given(vm, v, c.this)?;
+                done(playing::set_start(vm, c.this, to))
             },
         ),
         rw(
             "currentTime",
             |vm, c| {
+                fresh(vm, c.this)?;
                 this(vm, c.this)?;
-                Ok(current(vm, c.this).map_or(Value::NULL, Value::num))
+                let time = playing::current(vm, c.this);
+                Ok(playing::time_told(vm, time, c.this))
             },
             |vm, c| {
+                fresh(vm, c.this)?;
                 this(vm, c.this)?;
                 let v = c.arg(vm, 0);
-                if v.is_nullish() {
-                    return Ok(Value::UNDEFINED);
-                }
-                let to = conv::double(vm, v)?;
-                seek(vm, c.this, to)?;
-                schedule(vm, c.this)
+                let to = playing::time_given(vm, v, c.this)?;
+                done(playing::set_current(vm, c.this, to))
             },
         ),
         rw(
             "playbackRate",
             |vm, c| Ok(Value::num(this(vm, c.this)?.rate)),
-            set_rate,
+            |vm, c| {
+                this(vm, c.this)?;
+                let v = c.arg(vm, 0);
+                let rate = conv::double(vm, v)?;
+                done(playing::set_rate(vm, c.this, rate))
+            },
         ),
         ro("playState", |vm, c| {
-            this(vm, c.this)?;
-            let state = state(vm, c.this);
+            fresh(vm, c.this)?;
+            let state = playing::state(vm, c.this);
             Ok(vm.new_str(state))
         }),
         ro("replaceState", |vm, c| {
             this(vm, c.this)?;
             Ok(vm.new_str("active"))
         }),
-        ro("pending", |vm, c| this(vm, c.this).map(|_| Value::FALSE)),
+        ro("overallProgress", |vm, c| {
+            this(vm, c.this)?;
+            let (time, end) = (playing::current(vm, c.this), playing::end_of(vm, c.this));
+            let part = time.map(|t| match end {
+                0.0 if t < 0.0 => 0.0,
+                0.0 => 1.0,
+                f64::INFINITY => 0.0,
+                end => (t / end).clamp(0.0, 1.0),
+            });
+            Ok(part.map_or(Value::NULL, Value::num))
+        }),
+        ro("pending", |vm, c| {
+            fresh(vm, c.this)?;
+            Ok(Value::bool(playing::is_waiting(vm, c.this)))
+        }),
         ro("ready", |vm, c| {
-            let old = this(vm, c.this)?.ready;
-            if old.is_object() {
-                return Ok(old);
-            }
-            let p = resolved(vm, c.this).into();
-            this(vm, c.this)?.ready = p;
-            Ok(p)
+            fresh(vm, c.this)?;
+            playing::ready(vm, c.this)
         }),
         ro("finished", |vm, c| Ok(this(vm, c.this)?.finished)),
         handler::on("onfinish"),
@@ -412,41 +724,34 @@ static ANIMATION: Interface = Interface {
         handler::on("onremove"),
     ],
     methods: &[
-        op("play", 0, |vm, c| play(vm, c.this)),
+        op("play", 0, |vm, c| {
+            fresh(vm, c.this)?;
+            playing::play(vm, c.this, true)?;
+            done(playing::schedule(vm, c.this))
+        }),
         op("pause", 0, |vm, c| {
-            this(vm, c.this)?;
-            let time = current(vm, c.this).unwrap_or(0.0);
-            let a = this(vm, c.this)?;
-            (a.start, a.held) = (None, Some(time));
-            schedule(vm, c.this)
+            fresh(vm, c.this)?;
+            playing::pause(vm, c.this)?;
+            done(playing::schedule(vm, c.this))
         }),
         op("finish", 0, |vm, c| {
-            let rate = this(vm, c.this)?.rate;
-            let end = end_of(vm, c.this);
-            if rate == 0.0 || (rate > 0.0 && end.is_infinite()) {
-                let why = "The animation has no end to go to.";
-                return Err(crate::error::dom_error(vm, "InvalidStateError", why));
-            }
-            let to = if rate > 0.0 { end } else { 0.0 };
-            let start = moment(vm) - to / rate;
-            let a = this(vm, c.this)?;
-            (a.start, a.held) = (Some(start), Some(to));
-            schedule(vm, c.this)
+            this(vm, c.this)?;
+            done(playing::finish(vm, c.this))
         }),
         op("cancel", 0, |vm, c| {
             this(vm, c.this)?;
-            if state(vm, c.this) == "idle" {
-                return Ok(Value::UNDEFINED);
-            }
-            end(vm, c.this)?;
-            Ok(Value::UNDEFINED)
+            done(playing::cancel(vm, c.this))
         }),
         op("reverse", 0, |vm, c| {
-            let rate = -this(vm, c.this)?.rate;
-            change_rate(vm, c.this, rate)?;
-            play(vm, c.this)
+            fresh(vm, c.this)?;
+            done(playing::reverse(vm, c.this))
         }),
-        op("updatePlaybackRate", 1, set_rate),
+        op("updatePlaybackRate", 1, |vm, c| {
+            this(vm, c.this)?;
+            let v = c.arg(vm, 0);
+            let rate = conv::double(vm, v)?;
+            done(playing::change_rate(vm, c.this, rate))
+        }),
         op("persist", 0, |vm, c| {
             this(vm, c.this).map(|_| Value::UNDEFINED)
         }),
@@ -454,6 +759,63 @@ static ANIMATION: Interface = Interface {
     ],
     ..INTERFACE
 };
+
+fn done(x: Res<()>) -> Res<Value> {
+    x.map(|()| Value::UNDEFINED)
+}
+fn or_null(v: Value) -> Value {
+    if v.is_nullish() {
+        Value::NULL
+    } else {
+        v
+    }
+}
+/// The timeline a script gives an animation: that of the document unless it
+/// says something else.
+fn timeline_given(vm: &mut Vm, v: Value) -> Res<Value> {
+    match v {
+        v if v.is_undefined() => Ok(timeline(vm)),
+        v if v.is_nullish() => Ok(Value::NULL),
+        v if timelines::is_one(vm, v) => Ok(v),
+        _ => Err(vm.type_error("This is no timeline.")),
+    }
+}
+/// Its effect is of this animation now, and of no other one any more.
+fn takes_effect(vm: &mut Vm, v: Value) -> Res<()> {
+    let e = this(vm, v)?.effect;
+    if e.is_nullish() {
+        return Ok(());
+    }
+    let old = std::mem::replace(&mut effect(vm, e)?.by, v);
+    if old.is_object() && old != v {
+        this(vm, old)?.effect = Value::NULL;
+        playing::finish_up(vm, old, false, false)?;
+        playing::schedule(vm, old)?;
+    }
+    Ok(())
+}
+/// An animation of a style is as the styles have it by now, before a script
+/// hears anything of it.
+fn fresh(vm: &mut Vm, v: Value) -> Res<()> {
+    let of = &this(vm, v)?.sheet;
+    if of.as_ref().is_some_and(|s| s.is_on && !s.is_transition) {
+        crate::css::motion::follow_all(vm);
+        crate::driven::resolve(vm);
+    }
+    Ok(())
+}
+fn edge_told(vm: &mut Vm, c: &Call, i: usize) -> Res<Value> {
+    let edge = this(vm, c.this)?.range[i].clone();
+    timelines::edge_told(vm, &edge)
+}
+fn set_edge(vm: &mut Vm, c: &Call, i: usize) -> Res<Value> {
+    this(vm, c.this)?;
+    let v = c.arg(vm, 0);
+    let edge = timelines::edge_of(vm, v, i == 1)?;
+    let a = this(vm, c.this)?;
+    (a.range[i], a.is_ranged[i]) = (edge, true);
+    done(playing::moved(vm, c.this))
+}
 
 static CSS_ANIMATION: Interface = Interface {
     name: "CSSAnimation",
@@ -479,8 +841,9 @@ fn name_of(vm: &mut Vm, c: &Call, is_transition: bool) -> Res<Value> {
 }
 
 pub fn install(vm: &mut Vm) {
+    timelines::install(vm);
     let all = [
-        &TIMELINE,
+        &EFFECT,
         &KEYFRAME_EFFECT,
         &ANIMATION,
         &CSS_ANIMATION,
@@ -507,7 +870,7 @@ fn timeline(vm: &mut Vm) -> Value {
     if old.is_object() {
         return old;
     }
-    let made = crate::idl::single(vm, &TIMELINE).into();
+    let made = timelines::clock(vm);
     page(vm).part::<Running>().timeline = made;
     made
 }
@@ -529,6 +892,8 @@ fn effect(vm: &mut Vm, v: Value) -> Res<&mut Effect> {
 #[derive(Default)]
 struct Given {
     at: Option<f64>,
+    /// A place on a timeline that it names in place of a number.
+    place: Option<Place>,
     easing: Option<String>,
     joins: Option<Value>,
     says: Vec<(kobo_js::atom::Atom, Value)>,
@@ -565,7 +930,12 @@ fn read_frames(vm: &mut Vm, v: Value) -> Res<Value> {
         for key in vm.own_keys(o)? {
             let v = vm.get(o, key)?;
             vm.root(v);
-            let list = match v.is_object() {
+            // A place on a timeline is an object too, and one alone.
+            let is_place = |vm: &mut Vm| -> Res<bool> {
+                let is_said = crate::css::typed::said(vm, v).is_some();
+                Ok(is_said || conv::member(vm, v, "rangeName")?.is_some())
+            };
+            let list = match v.is_object() && !is_place(vm)? {
                 true => conv::sequence(vm, v)?,
                 false => vec![v],
             };
@@ -593,6 +963,10 @@ fn read_frames(vm: &mut Vm, v: Value) -> Res<Value> {
             }
         }
         let names = ["offset", "easing", "composite"].map(|n| vm.intern(n));
+        // Nobody asks for places without a keyframe, but they are to be some.
+        for v in offsets.iter().skip(all.len()) {
+            read_one(vm, &mut Given::default(), names[0], *v)?;
+        }
         for (i, one) in all.iter_mut().enumerate() {
             let easing = ways.get(i % ways.len().max(1)).copied();
             let joins = joins.get(i % joins.len().max(1)).copied();
@@ -610,16 +984,24 @@ fn read_frames(vm: &mut Vm, v: Value) -> Res<Value> {
         }
         furthest = at;
     }
-    let places = spread(&all.iter().map(|g| g.at).collect::<Vec<_>>());
+    let plain = all.iter().filter(|g| g.place.is_none());
+    let mut places = spread(&plain.map(|g| g.at).collect::<Vec<_>>()).into_iter();
     let mut out: Vec<Value> = Vec::with_capacity(all.len());
-    for (one, at) in all.into_iter().zip(places) {
+    for one in all {
+        let (said, at) = match &one.place {
+            Some(p) => (told(vm, p)?, Value::NULL),
+            None => (
+                one.at.map_or(Value::NULL, Value::num),
+                places.next().map_or(Value::NULL, Value::num),
+            ),
+        };
         let easing = vm.new_str(one.easing.as_deref().unwrap_or("linear"));
         vm.root(easing);
         let usual = vm.new_str("auto");
         vm.root(usual);
         let first = [
-            ("offset", one.at.map_or(Value::NULL, Value::num)),
-            ("computedOffset", Value::num(at)),
+            ("offset", said),
+            ("computedOffset", at),
             ("easing", easing),
             ("composite", one.joins.unwrap_or(usual)),
         ];
@@ -636,7 +1018,12 @@ fn read_one(vm: &mut Vm, one: &mut Given, key: kobo_js::atom::Atom, v: Value) ->
     let name = vm.heap.atoms.text(key).to_string();
     match &*name {
         "offset" if v.is_nullish() => {}
-        "offset" => one.at = Some(conv::double(vm, v)?),
+        "offset" if v.as_num().is_some() => one.at = Some(conv::double(vm, v)?),
+        "offset" => match offset_named(vm, v)? {
+            Some(p) if p.on.is_some() => one.place = Some(p),
+            Some(p) => one.at = crate::css::typed::share(&p.far, false).map(|n| n / 100.0),
+            None => {}
+        },
         "easing" => one.easing = Some(easing_named(vm, v)?),
         "composite" => {
             let t = vm.to_text(v)?.to_string();
@@ -660,6 +1047,24 @@ fn read_one(vm: &mut Vm, one: &mut Given, key: kobo_js::atom::Atom, v: Value) ->
         }
     }
     Ok(())
+}
+fn told(vm: &mut Vm, p: &Place) -> Res<Value> {
+    let v = timelines::told(vm, p)?;
+    Ok(vm.root(v))
+}
+/// Where a keyframe is that says so by a text or an object: a share of the way,
+/// or one of a named part of it.
+fn offset_named(vm: &mut Vm, v: Value) -> Res<Option<Place>> {
+    let text = match crate::css::typed::said(vm, v) {
+        Some(t) => Some(t),
+        None if v.is_object() => timelines::named_place(vm, v)?,
+        None => Some(vm.to_text(v)?.to_string()),
+    };
+    let text = text.unwrap_or_default();
+    match Place::of_keyframe(&text) {
+        Some(p) => Ok(Some(p)),
+        None => Err(vm.type_error("This is no place for a keyframe.")),
+    }
 }
 /// The places of keyframes, those between that have none evenly spread.
 fn spread(given: &[Option<f64>]) -> Vec<f64> {
@@ -719,14 +1124,13 @@ fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<
         conv::element(vm, target)?;
     }
     let mut e = Effect {
-        target: if target.is_nullish() {
-            Value::NULL
-        } else {
-            target
-        },
+        target: or_null(target),
         frames,
+        by: Value::NULL,
         delay: 0.0,
-        duration: 0.0,
+        end_delay: 0.0,
+        duration: None,
+        first: 0.0,
         iterations: 1.0,
         fill: "auto".into(),
         direction: "normal".into(),
@@ -734,37 +1138,107 @@ fn new_effect(vm: &mut Vm, target: Value, frames: Value, options: Value) -> Res<
         beside: None,
         steps,
         joins,
+        is_styled: false,
+        given: [false; 5],
     };
-    if options.as_num().is_some() {
-        e.duration = length(vm, options)?;
-        return Ok(e);
-    }
-    if !options.is_object() {
-        return Ok(e);
-    }
-    if let Some(v) = conv::member(vm, options, "delay")? {
-        e.delay = conv::double(vm, v)?;
-    }
-    if let Some(v) = conv::member(vm, options, "duration")? {
-        if !v.is_string() {
-            e.duration = length(vm, v)?;
-        }
-    }
-    if let Some(v) = conv::member(vm, options, "iterations")? {
-        e.iterations = length(vm, v)?;
-    }
-    if let Some(v) = conv::member(vm, options, "fill")? {
-        e.fill = vm.to_text(v)?.to_string();
-    }
-    if let Some(v) = conv::member(vm, options, "direction")? {
-        e.direction = vm.to_text(v)?.to_string();
-    }
-    if let Some(v) = conv::member(vm, options, "easing")? {
-        e.easing = easing_named(vm, v)?;
+    if options.is_object() {
+        Timing::read(vm, options)?.put(&mut e);
+    } else if !options.is_nullish() {
+        e.duration = Some(length(vm, options)?);
     }
     Ok(e)
 }
-/// A number that is not less than nothing. It may be endless.
+/// What a script says of the times of an effect.
+#[derive(Default)]
+struct Timing {
+    delay: Option<f64>,
+    end_delay: Option<f64>,
+    duration: Option<Option<f64>>,
+    first: Option<f64>,
+    iterations: Option<f64>,
+    fill: Option<String>,
+    direction: Option<String>,
+    easing: Option<String>,
+}
+impl Timing {
+    fn read(vm: &mut Vm, v: Value) -> Res<Timing> {
+        let mut out = Timing::default();
+        if let Some(v) = conv::member(vm, v, "delay")? {
+            out.delay = Some(conv::double(vm, v)?);
+        }
+        if let Some(v) = conv::member(vm, v, "direction")? {
+            let words = ["normal", "reverse", "alternate", "alternate-reverse"];
+            out.direction = Some(one_of(vm, v, &words)?);
+        }
+        if let Some(v) = conv::member(vm, v, "duration")? {
+            let is_text = v.is_string();
+            if is_text && *vm.to_text(v)?.to_string() != *"auto" {
+                return Err(
+                    vm.type_error("An animation takes a time or is as long as its timeline.")
+                );
+            }
+            out.duration = Some(if is_text { None } else { Some(length(vm, v)?) });
+        }
+        if let Some(v) = conv::member(vm, v, "easing")? {
+            out.easing = Some(easing_named(vm, v)?);
+        }
+        if let Some(v) = conv::member(vm, v, "endDelay")? {
+            out.end_delay = Some(conv::double(vm, v)?);
+        }
+        if let Some(v) = conv::member(vm, v, "fill")? {
+            let words = ["none", "forwards", "backwards", "both", "auto"];
+            out.fill = Some(one_of(vm, v, &words)?);
+        }
+        if let Some(v) = conv::member(vm, v, "iterationStart")? {
+            let n = conv::double(vm, v)?;
+            if n < 0.0 {
+                return Err(vm.type_error("An animation begins in one of its rounds."));
+            }
+            out.first = Some(n);
+        }
+        if let Some(v) = conv::member(vm, v, "iterations")? {
+            out.iterations = Some(length(vm, v)?);
+        }
+        Ok(out)
+    }
+    /// A script gives an effect these times. What it has said once is not for
+    /// the styles to say again.
+    fn put(self, e: &mut Effect) {
+        let said = [
+            self.delay.is_some(),
+            self.duration.is_some(),
+            self.iterations.is_some(),
+            self.fill.is_some(),
+            self.direction.is_some(),
+        ];
+        for (is_given, is_said) in e.given.iter_mut().zip(said) {
+            *is_given |= is_said;
+        }
+        let put = |n: Option<f64>, to: &mut f64| *to = n.unwrap_or(*to);
+        put(self.delay, &mut e.delay);
+        put(self.end_delay, &mut e.end_delay);
+        put(self.first, &mut e.first);
+        put(self.iterations, &mut e.iterations);
+        e.duration = self.duration.unwrap_or(e.duration);
+        for (t, to) in [
+            (self.fill, &mut e.fill),
+            (self.direction, &mut e.direction),
+            (self.easing, &mut e.easing),
+        ] {
+            if let Some(t) = t {
+                *to = t;
+            }
+        }
+    }
+}
+fn one_of(vm: &mut Vm, v: Value, words: &[&str]) -> Res<String> {
+    let t = vm.to_text(v)?.to_string();
+    match words.contains(&&*t) {
+        true => Ok(t),
+        false => Err(vm.type_error("This is none of the words that say how an animation goes.")),
+    }
+}
+/// A number that is not less than nothing./// A number that is not less than nothing. It may be endless.
 fn length(vm: &mut Vm, v: Value) -> Res<f64> {
     let n = vm.to_number(v)?;
     if n.is_nan() || n < 0.0 {
@@ -772,7 +1246,7 @@ fn length(vm: &mut Vm, v: Value) -> Res<f64> {
     }
     Ok(n)
 }
-fn new_animation(vm: &mut Vm, effect: Value) -> Animation {
+fn new_animation(vm: &mut Vm, effect: Value, timeline: Value) -> Animation {
     let finished = vm.new_promise().into();
     vm.root(finished);
     let id = vm.new_str("");
@@ -781,18 +1255,23 @@ fn new_animation(vm: &mut Vm, effect: Value) -> Animation {
     Animation {
         order: known.made,
         sheet: None,
-        effect: if effect.is_undefined() {
-            Value::NULL
-        } else {
-            effect
-        },
+        effect: or_null(effect),
+        timeline,
+        range: [None, None],
+        is_ranged: [false; 2],
+        is_placed: false,
         id,
         start: None,
         held: None,
+        before: None,
         rate: 1.0,
+        new_rate: None,
+        waits: None,
+        follows: false,
         ready: Value::UNDEFINED,
         finished,
         timer: None,
+        told_at: None,
     }
 }
 /// `pseudoElement` of the options, in its usual spelling.
@@ -819,24 +1298,6 @@ fn part_named(vm: &mut Vm, v: Value) -> Res<Option<Rc<str>>> {
         )),
     }
 }
-/// Puts an end to an animation, as `cancel()` does.
-fn end(vm: &mut Vm, v: Value) -> Res<()> {
-    // The event tells how far it was.
-    let was = current(vm, v).unwrap_or(0.0);
-    let a = this(vm, v)?;
-    (a.start, a.held) = (None, None);
-    let old = a.finished.as_object().expect("a promise");
-    if is_pending(vm, old) {
-        let why = exception(vm, "AbortError", "The animation was canceled.");
-        mark_handled(vm, old);
-        vm.reject_promise(old, why);
-    }
-    let fresh = vm.new_promise().into();
-    this(vm, v)?.finished = fresh;
-    schedule_from(vm, v, was)?;
-    tell(vm, v, false);
-    Ok(())
-}
 fn animate(vm: &mut Vm, c: &Call) -> Res<Value> {
     conv::this_element(vm, c)?;
     let (frames, options) = (c.arg(vm, 0), c.arg(vm, 1));
@@ -845,8 +1306,20 @@ fn animate(vm: &mut Vm, c: &Call) -> Res<Value> {
     data.beside = beside;
     let e = new_object(vm, &KEYFRAME_EFFECT, data).into();
     vm.root(e);
-    let mut data = new_animation(vm, e);
+    let mut on = Value::UNDEFINED;
+    let mut range = [None, None];
+    if options.is_object() {
+        on = conv::member(vm, options, "timeline")?.unwrap_or(on);
+        for (i, name) in ["rangeStart", "rangeEnd"].into_iter().enumerate() {
+            if let Some(v) = conv::member(vm, options, name)? {
+                range[i] = timelines::edge_of(vm, v, i == 1)?;
+            }
+        }
+    }
+    let on = timeline_given(vm, on)?;
+    let mut data = new_animation(vm, e, on);
     vm.root(data.id);
+    data.range = range;
     if options.is_object() {
         if let Some(v) = conv::member(vm, options, "id")? {
             let id = vm.to_text(v)?;
@@ -855,7 +1328,8 @@ fn animate(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     let a = new_object(vm, &ANIMATION, data).into();
     vm.root(a);
-    play(vm, a)?;
+    takes_effect(vm, a)?;
+    playing::play(vm, a, true)?;
     Ok(a)
 }
 
@@ -869,13 +1343,13 @@ fn steps_of(vm: &mut Vm, frames: Value, joins: Joins) -> Res<Rc<Vec<Step>>> {
         let Some(o) = frame.as_object() else {
             continue;
         };
-        let (mut text, mut at) = (String::new(), 0.0);
+        let (mut text, mut at, mut place) = (String::new(), 0.0, None);
         let (mut easing, mut own) = (Easing::LINEAR, joins);
         for key in vm.own_keys(o)? {
             let name = vm.heap.atoms.text(key).to_string();
             let v = vm.get(o, key)?;
             match &*name {
-                "computedOffset" => at = conv::double(vm, v)?,
+                "computedOffset" => at = v.as_num().unwrap_or(0.0),
                 "easing" => {
                     let v = vm.to_text(v)?.to_string();
                     easing = Easing::read(&v).unwrap_or(easing);
@@ -883,6 +1357,10 @@ fn steps_of(vm: &mut Vm, frames: Value, joins: Joins) -> Res<Rc<Vec<Step>>> {
                 "composite" => {
                     let v = vm.to_text(v)?.to_string();
                     own = Joins::read(&v).unwrap_or(own);
+                }
+                "offset" if v.is_object() => {
+                    let t = timelines::named_place(vm, v)?;
+                    place = t.and_then(|t| Place::read(&t, false));
                 }
                 "offset" => {}
                 _ => {
@@ -899,6 +1377,7 @@ fn steps_of(vm: &mut Vm, frames: Value, joins: Joins) -> Res<Rc<Vec<Step>>> {
         }
         out.push(Step {
             at,
+            place,
             easing: Rc::new(easing),
             joins: own,
             says: Source::Inline(Rc::new(RefCell::new(block_of(&text, Holds::Keyframe)))),
@@ -915,33 +1394,67 @@ pub fn effects_on(vm: &mut Vm, k: Key) -> Vec<moving::Effect> {
     let part = crate::css::cascade::pseudo_name(vm, k.1).map(|p| p.to_string());
     let mut out = Vec::new();
     for o in page(vm).part::<Running>().all.clone() {
-        let time = current(vm, o.into());
         let Some(a) = vm.host_data::<Animation>(o.into()) else {
             continue;
         };
         if a.sheet.as_ref().is_some_and(|s| s.is_on) {
             continue;
         }
-        let (order, goes_back, e) = (a.order, a.rate < 0.0, a.effect);
+        let (order, e) = (a.order, a.effect);
         let Some(e) = vm.host_data::<Effect>(e) else {
             continue;
         };
-        if e.beside.as_deref() != part.as_deref() {
+        let (target, steps) = (e.target, e.steps.clone());
+        if e.beside.as_deref() != part.as_deref() || conv::as_node(vm, target) != Some(k.0) {
             continue;
         }
-        let Some((progress, is_before)) = time.and_then(|t| e.times().progress(t, goes_back))
-        else {
+        let Some(progress) = eased(vm, o) else {
             continue;
         };
-        let easing = Easing::read(&e.easing).unwrap_or(Easing::LINEAR);
-        let (target, steps) = (e.target, e.steps.clone());
-        if conv::as_node(vm, target) == Some(k.0) {
-            let progress = easing.at(progress, is_before);
-            out.push((order, moving::Effect { steps, progress }));
-        }
+        let steps = placed(vm, Some(o), steps);
+        out.push((order, moving::Effect { steps, progress }));
     }
     out.sort_by_key(|x| x.0);
     out.into_iter().map(|x| x.1).collect()
+}
+/// How far an animation is between its keyframes, as its easing has it.
+pub fn eased(vm: &mut Vm, o: Obj) -> Option<f64> {
+    let (progress, is_before) = playing::progress(vm, o.into())?;
+    let e = vm.host_data::<Animation>(o.into())?.effect;
+    let easing = Easing::read(&vm.host_data::<Effect>(e)?.easing);
+    Some(easing.map_or(progress, |e| e.at(progress, is_before)))
+}
+/// The keyframes that a script has given an animation of a style in place of
+/// those of the style.
+pub fn given_steps(vm: &Vm, o: Obj) -> Option<Rc<Vec<Step>>> {
+    let e = vm.host_data::<Animation>(o.into())?.effect;
+    let e = vm.host_data::<Effect>(e).filter(|e| !e.is_styled)?;
+    Some(e.steps.clone())
+}
+/// Keyframes with those that name a place on a timeline put where that is now.
+/// They are left out where there is no such place.
+pub fn placed(vm: &mut Vm, o: Option<Obj>, steps: Rc<Vec<Step>>) -> Rc<Vec<Step>> {
+    if steps.iter().all(|s| s.place.is_none()) {
+        return steps;
+    }
+    let mut all = Vec::with_capacity(steps.len());
+    for s in steps.iter() {
+        let at = match &s.place {
+            Some(p) => o.and_then(|o| place_between(vm, o, p)),
+            None => Some(s.at),
+        };
+        let at = at.filter(|at| !at.is_nan());
+        all.extend(at.map(|at| Step { at, ..s.clone() }));
+    }
+    all.sort_by(|a, b| a.at.total_cmp(&b.at));
+    Rc::new(all)
+}
+fn place_between(vm: &mut Vm, o: Obj, p: &Place) -> Option<f64> {
+    let a = vm.host_data::<Animation>(o.into())?;
+    let (timeline, range, e) = (a.timeline, a.range.clone(), a.effect);
+    let target = vm.host_data::<Effect>(e)?.target;
+    let n = conv::as_node(vm, target);
+    timelines::place_between(vm, timeline, &range, p, n)
 }
 /// Whether scripts have made any animation that is not over.
 pub fn is_any(p: &Page) -> bool {
@@ -949,7 +1462,7 @@ pub fn is_any(p: &Page) -> bool {
 }
 /// How far an animation is, its delay counted.
 pub fn time_of(vm: &mut Vm, o: Obj) -> Option<f64> {
-    current(vm, o.into())
+    playing::current(vm, o.into())
 }
 /// What an element looks like by the animations scripts have given it.
 pub fn shown(p: &Page, n: NodeId) -> Option<SharedBlock> {
@@ -960,7 +1473,10 @@ fn show(vm: &mut Vm) {
     let mut now: HashMap<NodeId, Vec<Decl>> = HashMap::new();
     let mut held = Vec::new();
     for o in page(vm).part::<Running>().all.clone() {
-        let (state, time) = (state(vm, o.into()), current(vm, o.into()));
+        // What goes by scrolling is seen where it is: see [`crate::driven`].
+        let by_scrolling = playing::is_scrolled(vm, o.into());
+        let state = playing::state(vm, o.into());
+        let time = playing::current(vm, o.into());
         let Some(a) = vm.host_data::<Animation>(o.into()) else {
             continue;
         };
@@ -980,6 +1496,7 @@ fn show(vm: &mut Vm) {
             _ => rate >= 0.0,
         };
         let is_seen = match (state, is_late) {
+            _ if by_scrolling => false,
             ("idle", _) => false,
             ("finished", true) => fills_after,
             ("finished", false) => fills_before,
@@ -990,7 +1507,7 @@ fn show(vm: &mut Vm) {
             // What goes on for ever is still.
             _ => end.is_finite(),
         };
-        if is_seen || matches!(state, "paused" | "running") {
+        if is_seen || by_scrolling || matches!(state, "paused" | "running") {
             held.extend(e.target.as_object().map(|t| (o, t)));
         }
         if !is_seen {
@@ -1007,7 +1524,13 @@ fn show(vm: &mut Vm) {
             continue;
         };
         let own = now.entry(n).or_default();
-        own.extend(block.borrow().list.iter().cloned());
+        // How something moves is not itself moved.
+        let is_own = |d: &&Decl| {
+            let name = d.name.text();
+            name.starts_with("transition-") || name.starts_with("animation-")
+        };
+        let block = block.borrow();
+        own.extend(block.list.iter().filter(|d| !is_own(d)).cloned());
     }
     page(vm).part::<Running>().held = held;
     let old = &page(vm).part::<Running>().shown;
@@ -1031,184 +1554,33 @@ fn show(vm: &mut Vm) {
     crate::boxes::restyled(page(vm), &stirred);
 }
 
-// ---- Time ----
-
-fn end_of(vm: &mut Vm, a: Value) -> f64 {
-    let e = vm.host_data::<Animation>(a).map(|a| a.effect);
-    let e = e.and_then(|e| vm.host_data::<Effect>(e));
-    e.map_or(0.0, Effect::end)
-}
-fn current(vm: &mut Vm, a: Value) -> Option<f64> {
-    let time = moment(vm);
-    let a = vm.host_data::<Animation>(a)?;
-    let on = a.held.or_else(|| Some((time - a.start?) * a.rate));
-    on.map(crate::css::moving::whole_steps)
-}
-fn state(vm: &mut Vm, a: Value) -> &'static str {
-    let Some(time) = current(vm, a) else {
-        return "idle";
-    };
-    let end = end_of(vm, a);
-    let Some(a) = vm.host_data::<Animation>(a) else {
-        return "idle";
-    };
-    match a.start {
-        None => "paused",
-        Some(_) if a.rate > 0.0 && time >= end || a.rate < 0.0 && time <= 0.0 => "finished",
-        Some(_) => "running",
-    }
-}
-fn seek(vm: &mut Vm, v: Value, to: f64) -> Res<()> {
-    let time = moment(vm);
-    let a = this(vm, v)?;
-    match a.start {
-        Some(_) if a.rate != 0.0 => (a.start, a.held) = (Some(time - to / a.rate), None),
-        _ => a.held = Some(to),
-    }
-    Ok(())
-}
-fn change_rate(vm: &mut Vm, v: Value, rate: f64) -> Res<()> {
-    let time = current(vm, v);
-    this(vm, v)?.rate = rate;
-    match time {
-        Some(time) => seek(vm, v, time),
-        None => Ok(()),
-    }
-}
-fn set_rate(vm: &mut Vm, c: &Call) -> Res<Value> {
-    this(vm, c.this)?;
-    let v = c.arg(vm, 0);
-    let rate = conv::double(vm, v)?;
-    change_rate(vm, c.this, rate)?;
-    schedule(vm, c.this)
-}
-fn play(vm: &mut Vm, v: Value) -> Res<Value> {
-    let rate = this(vm, v)?.rate;
-    let (time, end, now) = (current(vm, v), end_of(vm, v), moment(vm));
-    let from = match time {
-        Some(t) if t > 0.0 && t < end => t,
-        _ if rate < 0.0 && end.is_finite() => end,
-        _ => 0.0,
-    };
-    let old = this(vm, v)?.finished.as_object().expect("a promise");
-    if !is_pending(vm, old) {
-        let fresh = vm.new_promise().into();
-        this(vm, v)?.finished = fresh;
-    }
-    let a = this(vm, v)?;
-    (a.start, a.held) = match rate == 0.0 {
-        true => (Some(now), Some(from)),
-        false => (Some(now - from / rate), None),
-    };
-    schedule(vm, v)
-}
-/// A script has an animation go on in another way.
-fn schedule(vm: &mut Vm, v: Value) -> Res<Value> {
-    let time = current(vm, v).unwrap_or(0.0);
-    schedule_from(vm, v, time)
-}
-fn schedule_from(vm: &mut Vm, v: Value, time: f64) -> Res<Value> {
-    let sheet = this(vm, v)?.sheet.clone().filter(|s| s.is_on);
-    if let Some(of) = sheet {
-        let to = Steer {
-            state: state(vm, v),
-            time,
-            rate: this(vm, v)?.rate,
-        };
-        // A transition that has no way to go on is gone.
-        if of.is_transition && to.state == "idle" {
-            is_done(vm, v.as_object().expect("an animation"));
-        }
-        steered(vm, &of, &to);
-    }
-    wait(vm, v)
-}
-/// Sees to it that somebody looks when the animation is over.
-fn wait(vm: &mut Vm, v: Value) -> Res<Value> {
-    let a = this(vm, v)?;
-    let (timer, rate) = (a.timer.take(), a.rate);
-    if let Some(id) = timer {
-        crate::task::cancel(vm, id);
-    }
-    let (state, time) = (state(vm, v), current(vm, v).unwrap_or(0.0));
-    let left = match state {
-        "finished" => 0.0,
-        "running" if rate > 0.0 => (end_of(vm, v) - time) / rate,
-        "running" if rate < 0.0 => time / -rate,
-        _ => f64::INFINITY,
-    };
-    let o = v.as_object().expect("an animation");
-    let known = &mut page(vm).part::<Running>().all;
-    known.retain(|&a| a != o);
-    if state != "idle" {
-        known.push(o);
-    }
-    if left.is_finite() {
-        let id = crate::task::after(vm, left, over, v);
-        this(vm, v)?.timer = Some(id);
-    }
-    show(vm);
-    Ok(Value::UNDEFINED)
-}
-fn over(vm: &mut Vm, v: Value) -> Res<()> {
-    this(vm, v)?.timer = None;
-    if state(vm, v) != "finished" {
-        return wait(vm, v).map(|_| ());
-    }
-    let end = end_of(vm, v);
-    let a = this(vm, v)?;
-    a.held = Some(if a.rate > 0.0 { end } else { 0.0 });
-    let (e, finished) = (a.effect, a.finished.as_object().expect("a promise"));
-    // One that keeps its last state goes on having an effect.
-    let stays = vm.host_data::<Effect>(e);
-    if !stays.is_some_and(|e| matches!(&*e.fill, "forwards" | "both")) {
-        let o = v.as_object();
-        page(vm).part::<Running>().all.retain(|&a| Some(a) != o);
-    }
-    show(vm);
-    if is_pending(vm, finished) {
-        vm.resolve_promise(finished, v);
-        tell(vm, v, true);
-    }
-    Ok(())
-}
-fn tell(vm: &mut Vm, v: Value, finished: bool) {
-    if finished {
-        crate::task::queue(vm, |vm, v| happened(vm, v, "finish"), v);
-    } else {
-        crate::task::queue(vm, |vm, v| happened(vm, v, "cancel"), v);
-    }
-}
-fn happened(vm: &mut Vm, v: Value, kind: &str) -> Res<()> {
-    let time = current(vm, v).map_or(Value::NULL, Value::num);
-    let line = Value::num(moment(vm));
-    let fields = [("currentTime", time), ("timelineTime", line)];
-    let e = trusted(vm, &ANIMATION_PLAYBACK_EVENT, kind, QUIET, &fields);
-    let o = v.as_object().expect("an animation");
-    dispatch(vm, Target::Obj(o), e).map(|_| ())
-}
-
 /// Whether an animation has a say in what is seen now, or will have one by
 /// itself.
 fn is_relevant(vm: &mut Vm, a: Value) -> bool {
-    let Some(time) = current(vm, a) else {
+    let Some((times, time, _)) = playing::so_far(vm, a) else {
         return false;
     };
-    let Some(Animation { effect, rate, .. }) = vm.host_data::<Animation>(a) else {
+    let Some(Animation { rate, waits, .. }) = vm.host_data::<Animation>(a) else {
         return false;
     };
-    let (rate, e) = (*rate, *effect);
-    let Some(e) = vm.host_data::<Effect>(e) else {
-        return false;
+    let (rate, waits) = (*rate, waits.is_some());
+    let Some(time) = time else {
+        // It has not come to its time yet, or scrolling cannot say any.
+        return !playing::is_idle(vm, a);
     };
-    let (from, to) = (e.delay.min(e.end()).max(0.0), e.end());
+    let end = times.end();
+    let (from, to) = (
+        times.delay.clamp(0.0, end),
+        (times.delay + times.length()).clamp(0.0, end),
+    );
     let is_before = time < from || rate < 0.0 && time == from;
     let is_after = time > to || rate >= 0.0 && time == to;
     if is_before {
-        return rate > 0.0 || matches!(&*e.fill, "backwards" | "both");
+        return waits || rate > 0.0 || times.fills[0];
     }
     if is_after {
-        return rate < 0.0 || matches!(&*e.fill, "forwards" | "both");
+        let scrolls = playing::is_scrolled(vm, a);
+        return waits || scrolls || rate < 0.0 || times.fills[1];
     }
     true
 }
@@ -1224,6 +1596,10 @@ fn all_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let below =
         !is_element || options.is_object() && conv::member_bool(vm, options, "subtree", false)?;
+    // What moves may hang on how large a container is.
+    if crate::css::cascade::hangs_on_boxes(vm, n) {
+        crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
+    }
     crate::css::motion::meet(vm, n, below || part.is_some());
     let mut out: Vec<(Obj, NodeId, Option<Rc<str>>)> = Vec::new();
     for o in page(vm).part::<Running>().all.clone() {
@@ -1288,9 +1664,12 @@ pub fn of_sheet(
         let (easing, usual) = (vm.new_str(&f.easing), vm.new_str("auto"));
         vm.root(easing);
         vm.root(usual);
-        let at = Value::num(f.at);
+        let (said, at) = match &f.place {
+            Some(p) => (told(vm, p).unwrap_or(Value::NULL), Value::NULL),
+            None => (Value::num(f.at), Value::num(f.at)),
+        };
         let first = [
-            ("offset", at),
+            ("offset", said),
             ("computedOffset", at),
             ("easing", easing),
             ("composite", usual),
@@ -1309,11 +1688,17 @@ pub fn of_sheet(
     vm.root(target);
     let part = crate::css::cascade::pseudo_name(vm, of.key.1);
     let steps = steps_of(vm, frames, Joins::Replace).unwrap_or_default();
+    let is_styled = !of.is_transition;
     let data = Effect {
         target,
         frames,
+        by: Value::NULL,
+        is_styled,
+        given: [false; 5],
         delay: model.delay,
+        end_delay: 0.0,
         duration: model.duration,
+        first: 0.0,
         iterations: model.iterations,
         fill: model.fill,
         direction: model.direction,
@@ -1323,7 +1708,8 @@ pub fn of_sheet(
         joins: Joins::Replace,
     };
     let e = new_object(vm, &KEYFRAME_EFFECT, data).into();
-    let mut data = new_animation(vm, e);
+    let clock = timeline(vm);
+    let mut data = new_animation(vm, e, clock);
     vm.root(data.id);
     let kind = match of.is_transition {
         true => &CSS_TRANSITION,
@@ -1332,7 +1718,8 @@ pub fn of_sheet(
     data.sheet = Some(Box::new(of));
     set_going(&mut data, start, now, is_paused);
     let o = new_object(vm, kind, data);
-    _ = wait(vm, o.into());
+    _ = takes_effect(vm, o.into());
+    _ = playing::settle(vm, o.into());
     vm.release(mark);
     vm.root(o.into());
     o
@@ -1344,6 +1731,109 @@ fn set_going(a: &mut Animation, start: f64, now: f64, is_paused: bool) {
         true => (None, Some((now - start).max(0.0))),
         false => (Some(start), None),
     };
+}
+/// The styles have one go by something else than the clock, or by other times on
+/// that. `pauses` where they hold it now or let it go on, and `is_new` for one
+/// that they have not had until now, with whether it is to have no timeline.
+pub fn driven_by(
+    vm: &mut Vm,
+    o: Obj,
+    model: Model,
+    range: &[String; 2],
+    pauses: Option<bool>,
+    is_new: Option<bool>,
+) {
+    let v = o.into();
+    // One that is to have no timeline stands at its beginning, and one whose
+    // timeline is still to be found has not begun.
+    let from = match is_new {
+        Some(true) => Value::NULL,
+        _ => timelines::of_style(vm, timelines::Kind::Nowhere, None).into(),
+    };
+    let Some(a) = vm.host_data_mut::<Animation>(v) else {
+        return;
+    };
+    for (i, t) in range.iter().enumerate() {
+        if !a.is_ranged[i] {
+            a.range[i] = Place::read(t, i == 1);
+        }
+    }
+    let e = a.effect;
+    if is_new.is_some() {
+        (a.start, a.held, a.timeline) = (None, None, from);
+        a.follows = true;
+    }
+    if let Some(e) = vm.host_data_mut::<Effect>(e) {
+        e.time_by(model);
+    }
+    by_style(vm, |vm| {
+        _ = match pauses {
+            Some(true) => playing::pause(vm, v),
+            Some(false) => playing::play(vm, v, is_new.is_some()),
+            None => Ok(()),
+        };
+        _ = playing::moved(vm, v);
+    });
+}
+fn by_style(vm: &mut Vm, f: impl FnOnce(&mut Vm)) {
+    let old = std::mem::replace(&mut page(vm).part::<Running>().by_style, true);
+    f(vm);
+    page(vm).part::<Running>().by_style = old;
+}
+/// The timeline that the styles have found for one, unless a script has given
+/// it another.
+pub fn goes_by(vm: &mut Vm, o: Obj, timeline: Value) {
+    let a = vm.host_data::<Animation>(o.into());
+    if a.is_some_and(|a| !a.is_placed && a.timeline != timeline) {
+        by_style(vm, |vm| {
+            _ = playing::set_timeline(vm, o.into(), timeline);
+        });
+    }
+}
+pub fn goes_by_clock(vm: &mut Vm, o: Obj) {
+    let clock = timeline(vm);
+    goes_by(vm, o, clock);
+}
+/// The animations that go by scrolling.
+pub fn driven(vm: &mut Vm) -> Vec<Obj> {
+    let all = page(vm).part::<Running>().all.clone();
+    let is_one = |o: &Obj| playing::is_scrolled(vm, (*o).into());
+    all.into_iter().filter(is_one).collect()
+}
+pub fn timeline_of(vm: &Vm, o: Obj) -> Option<Obj> {
+    vm.host_data::<Animation>(o.into())?.timeline.as_object()
+}
+/// What one moves, and which properties its keyframes speak of.
+pub fn is_about(vm: &mut Vm, o: Obj) -> Option<(Key, Vec<Name>)> {
+    let a = vm.host_data::<Animation>(o.into())?;
+    let (e, own) = (a.effect, a.sheet.as_ref().map(|s| s.key));
+    let e = vm.host_data::<Effect>(e)?;
+    let (target, beside, steps) = (e.target, e.beside.clone(), e.steps.clone());
+    let n = conv::as_node(vm, target)?;
+    let k = match (own.filter(|k| k.0 == n), beside) {
+        (Some(k), _) => k,
+        (None, None) => (n, 0),
+        (None, Some(p)) => {
+            let part = crate::css::style::part_named(&p)?;
+            (n, crate::css::cascade::pseudo(vm, &part))
+        }
+    };
+    let mut names: Vec<Name> = Vec::new();
+    for s in steps.iter() {
+        s.says.with(|b| {
+            for d in &b.list {
+                if !names.contains(&d.name) {
+                    names.push(d.name.clone());
+                }
+            }
+        });
+    }
+    Some((k, names))
+}
+/// What an animation of a style moves, and its name there.
+pub fn name_in_style(vm: &Vm, o: Obj) -> Option<(Key, Rc<str>)> {
+    let of = vm.host_data::<Animation>(o.into())?.sheet.as_ref()?;
+    (!of.is_transition).then(|| (of.key, of.name.clone()))
 }
 /// The style sheets give one other times, or hold it.
 pub fn retimed(vm: &mut Vm, o: Obj, model: Model, [start, now]: [f64; 2], is_paused: bool) {
@@ -1357,10 +1847,10 @@ pub fn retimed(vm: &mut Vm, o: Obj, model: Model, [start, now]: [f64; 2], is_pau
     }
     let e = a.effect;
     if let Some(e) = vm.host_data_mut::<Effect>(e) {
-        (e.delay, e.duration, e.iterations) = (model.delay, model.duration, model.iterations);
-        (e.fill, e.direction) = (model.fill, model.direction);
+        e.time_by(model);
     }
-    _ = wait(vm, o.into());
+    _ = playing::finish_up(vm, o.into(), false, false);
+    _ = playing::settle(vm, o.into());
 }
 /// The style sheets have nothing more to say about one.
 pub fn is_done(vm: &mut Vm, o: Obj) {
@@ -1374,9 +1864,7 @@ pub fn is_done(vm: &mut Vm, o: Obj) {
 /// They do not name it any more, so it ends where it is.
 pub fn let_go(vm: &mut Vm, o: Obj) {
     is_done(vm, o);
-    if state(vm, o.into()) != "idle" {
-        _ = end(vm, o.into());
-    }
+    _ = playing::cancel(vm, o.into());
 }
 /// Writes how it ends into the `style` attribute.
 fn commit(vm: &mut Vm, c: &Call) -> Res<Value> {

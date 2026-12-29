@@ -73,8 +73,6 @@ pub enum For {
     Import(Obj, Phase),
     /// A worker's: it runs this and nothing before it.
     Worker,
-    /// Nobody's: the page wants to have it early.
-    Nobody,
 }
 /// `None` when something could not be fetched, `Err` when something could not
 /// be read.
@@ -275,39 +273,7 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             graph(vm, g).wrong = true;
         }
         None => {
-            let mut request = Request::get(&key.0);
-            request.initiator = "script";
-            request.rank = Rank::Later;
-            request.headers.push(("Accept".into(), "*/*".into()));
-            request.across("");
-            #[cfg(feature = "offline")]
-            if crate::workers::is_service(vm) {
-                // What it has had before is there without the network.
-                if crate::workers::has_module(vm, &key.0) {
-                    let job = vec![vm.new_str(&key.0), Value::from_u32(key.1 as u32)];
-                    let job = vm.new_array(job);
-                    crate::task::queue(vm, from_kept, job.into());
-                    modules(vm).map.insert(key.clone(), Entry::Fetching);
-                    graph(vm, g).waiting.insert(key);
-                    return;
-                }
-                request.credentials = false;
-            }
-            request.dest = match key.1 {
-                Type::JavaScript => "script",
-                Type::Css => "style",
-                Type::Json => "json",
-                Type::Text => "text",
-            };
-            if let Some(maker) = crate::workers::maker_doc(vm).filter(|_| of_worker) {
-                request.ways = crate::csp::Ways::of(page(vm), maker, crate::csp::What::Worker);
-            }
-            let request = page(vm).sign(request);
-            let id = page(vm).wire.borrow_mut().start(request);
-            page(vm)
-                .scripts
-                .expect(id, crate::script::Coming::Module(key.0.clone(), key.1));
-            modules(vm).map.insert(key.clone(), Entry::Fetching);
+            ask_for(vm, &key, of_worker);
             graph(vm, g).waiting.insert(key);
         }
     }
@@ -322,6 +288,58 @@ fn from_kept(vm: &mut Vm, job: Value) -> Res<()> {
     let kind = *kinds.get(kind).unwrap_or(&Type::JavaScript);
     let got = crate::workers::kept_module(vm, &url).ok_or_else(|| "it is gone".to_string());
     arrived(vm, (url, kind), got)
+}
+fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
+    let mut request = Request::get(&key.0);
+    request.initiator = "script";
+    request.rank = Rank::Later;
+    request.headers.push(("Accept".into(), "*/*".into()));
+    request.across("");
+    #[cfg(feature = "offline")]
+    if crate::workers::is_service(vm) {
+        // What it has had before is there without the network.
+        if crate::workers::has_module(vm, &key.0) {
+            let job = vec![vm.new_str(&key.0), Value::from_u32(key.1 as u32)];
+            let job = vm.new_array(job);
+            crate::task::queue(vm, from_kept, job.into());
+            modules(vm).map.insert(key.clone(), Entry::Fetching);
+            return;
+        }
+        request.credentials = false;
+    }
+    request.dest = match key.1 {
+        Type::JavaScript => "script",
+        Type::Css => "style",
+        Type::Json => "json",
+        Type::Text => "text",
+    };
+    if let Some(maker) = crate::workers::maker_doc(vm).filter(|_| of_worker) {
+        request.ways = crate::csp::Ways::of(page(vm), maker, crate::csp::What::Worker);
+    }
+    let request = page(vm).sign(request);
+    let id = page(vm).wire.borrow_mut().start(request);
+    page(vm)
+        .scripts
+        .expect(id, crate::script::Coming::Module(key.0.clone(), key.1));
+    modules(vm).map.insert(key.clone(), Entry::Fetching);
+}
+/// Fetches one module and nothing that it imports, for whoever is going to want
+/// it. Tells whether it is there, or `None` when that is yet to be seen, for
+/// which see [`crate::preload::module_came`].
+pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str) -> Option<bool> {
+    let key = (url.to_string(), kind);
+    match modules(vm).map.get(&key) {
+        // One that cannot be read has come all the same.
+        Some(Entry::Ready(_) | Entry::Wrong(_)) => Some(true),
+        Some(Entry::Fetching) => None,
+        None => {
+            if !integrity.is_empty() {
+                modules(vm).sums.insert(key.clone(), integrity.into());
+            }
+            ask_for(vm, &key, false);
+            None
+        }
+    }
 }
 /// Whether the page's rules let a module be imported. `of_worker` says that it
 /// is the script of a worker that wants to have it before it runs.
@@ -403,6 +421,7 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
         crate::workers::keep_module(vm, &key.0, &head, &text);
     }
     let failed = entry.is_none();
+    crate::preload::module_came(vm, &key.0, key.1, !failed);
     let wrong = matches!(entry, Some(Entry::Wrong(_)));
     let all = modules(vm);
     match entry {
@@ -492,7 +511,6 @@ fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
             modules(vm).done.push((id, whose, found));
             vm.enqueue_host(answer, vec![Value::num(id.into())], false);
         }
-        For::Nobody => {}
     }
 }
 /// What is wrong with the first module, in the order they would run, that

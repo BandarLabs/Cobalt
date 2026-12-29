@@ -301,6 +301,15 @@ pub fn lost(vm: &mut Vm, address: &str) -> bool {
     }
     !all.is_empty()
 }
+/// Whether a picture has come, for whatever it was asked for.
+pub fn is_there(p: &Page, address: &str) -> bool {
+    let is_seen = |i: &Images| {
+        let ways = [How::Plain, How::Allowed, How::Known];
+        let mut all = ways.iter().map(|how| (address.to_string(), *how));
+        all.any(|k| i.seen.contains_key(&k))
+    };
+    p.part_ref::<Images>().is_some_and(is_seen) || crate::scene::pictures::has_come(p, address)
+}
 /// Whether it is known that a picture cannot be shown.
 pub fn has_failed(p: &Page, n: NodeId) -> bool {
     image_of(p, n).is_some_and(|i| match i.phase {
@@ -849,6 +858,9 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     let mut request = Request::picture(real(&full));
     let p = page(vm);
+    if p.dom.is_html(n, &local_name!("input")) {
+        request.initiator = "input";
+    }
     let is_seen = crate::first::is_told(p) && is_near(p, n, 0.0);
     if is_seen {
         request.rank = Rank::Seen;
@@ -975,10 +987,16 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         // The rest of it is for whoever draws it.
         if !crate::scene::pictures::is_on(vm) {
+            crate::performance::is_there(vm, id);
             page(vm).wire.borrow_mut().cancel(id);
         } else if let Arrival::Picture(w, h) = what {
+            crate::performance::is_there(vm, id);
             crate::scene::pictures::is_outside(vm, &url, [*w, *h]);
         } else {
+            if !cfg!(feature = "large") {
+                // Its elements are told before the rest of it is there.
+                crate::performance::is_there(vm, id);
+            }
             crate::scene::pictures::take_over(vm, id, &url, body);
         }
     }

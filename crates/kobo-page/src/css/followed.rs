@@ -16,7 +16,7 @@ use super::style::camel;
 use crate::animation::{self, Frame, Model, OfSheet};
 use crate::page::{moment, page};
 use kobo_dom::NodeId;
-use kobo_js::Vm;
+use kobo_js::{Obj, Vm};
 
 /// What a script has made of a movement.
 pub struct Steer {
@@ -37,6 +37,7 @@ pub fn meet(vm: &mut Vm, root: NodeId, below: bool) {
     }
     look(vm);
     follow(vm, true);
+    crate::driven::resolve(vm);
     let now = moment(vm);
     let is_new = |u: &Under| u.object.is_none() && !is_over(u, now);
     let m = motions(vm);
@@ -82,12 +83,51 @@ fn meet_animation(vm: &mut Vm, k: Key, i: usize) {
     let o = animation::of_sheet(vm, of, model(&a), &frames, [start, now], a.is_paused);
     motions(vm).animations.get_mut(&k).expect("just seen")[i].object = Some(o);
 }
+/// Has an animation go by what its style names in place of the clock, or by the
+/// clock again. It is what `was` says until now, or new.
+pub(super) fn drive(vm: &mut Vm, k: Key, i: usize, was: Option<Animation>) {
+    let u = &motions(vm).animations[&k][i];
+    let (Some(a), is_met) = (u.by.clone(), u.object.is_some()) else {
+        return;
+    };
+    if !is_met && was.is_some() {
+        // It has gone by the clock, and goes on from where it is.
+        if let Some(u) = motions(vm).animations.get_mut(&k) {
+            u[i].by = was.clone();
+        }
+    }
+    if !is_met {
+        meet_animation(vm, k, i);
+    }
+    let Some(u) = motions(vm).animations.get_mut(&k).map(|all| &mut all[i]) else {
+        return;
+    };
+    u.by = Some(a.clone());
+    let (o, name) = (u.object, u.name.clone());
+    let is_new = was.is_none();
+    if a.is_driven() {
+        for t in std::mem::take(&mut u.timers) {
+            crate::task::cancel(vm, t);
+        }
+        let mine = |c: &super::motion::Coming| c.target == k && c.name == name;
+        motions(vm).coming.retain(|_, c| !mine(c));
+    }
+    let Some(o) = o else { return };
+    let is_held = was.is_some_and(|w| w.is_paused);
+    let pauses = (is_new || is_held != a.is_paused).then_some(a.is_paused);
+    let is_new = is_new.then_some(a.timeline == "none");
+    animation::driven_by(vm, o, model(&a), &a.range, pauses, is_new);
+    if !a.is_driven() {
+        animation::goes_by_clock(vm, o);
+    }
+}
 fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
     let now = moment(vm);
     let u = &motions(vm).transitions[&k];
     let (Some(a), Some(between)) = (u.by.clone(), u.between.clone()) else {
         return;
     };
+    let easing = u.easing.as_deref().unwrap_or("ease").to_string();
     let of = OfSheet {
         key: k.0,
         name: u.name.clone(),
@@ -102,11 +142,12 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
     };
     let frames = [0.0, 1.0].map(|at| Frame {
         at,
+        place: None,
         easing: "linear".into(),
         says: vec![(name.clone(), between[at as usize].to_string())],
     });
     let mut model = model(&a);
-    model.easing = easing_of(vm, k.0, &k.1);
+    model.easing = easing;
     let o = animation::of_sheet(vm, of, model, &frames, [start, now], false);
     motions(vm)
         .transitions
@@ -117,9 +158,14 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
 /// How a transition of this property goes along, by the last name in the list
 /// that speaks of it.
 pub(super) fn easing_of(vm: &mut Vm, k: Key, p: &Name) -> String {
-    let names = cascade::named(vm, k, "transition-property");
     let ways = cascade::named(vm, k, "transition-timing-function");
     let ways = list(&ways);
+    let at = place_of(vm, k, p).unwrap_or(0);
+    ways[at % ways.len()].to_string()
+}
+/// The last place in the list of what takes time that speaks of a property.
+pub(super) fn place_of(vm: &mut Vm, k: Key, p: &Name) -> Option<usize> {
+    let names = cascade::named(vm, k, "transition-property");
     let is_it = |name: &&str| {
         *name == "all"
             || match props::find(name) {
@@ -131,13 +177,28 @@ pub(super) fn easing_of(vm: &mut Vm, k: Key, p: &Name) -> String {
                 None => **name == *p.text(),
             }
     };
-    let at = list(&names).iter().rposition(is_it).unwrap_or(0);
-    ways[at % ways.len()].to_string()
+    list(&names).iter().rposition(is_it)
+}
+/// What scripts have of a movement, made if none has asked for it so far.
+pub(super) fn object_of(vm: &mut Vm, k: Key, name: &str, is_transition: bool) -> Option<Obj> {
+    if is_transition {
+        let id = (k, Name::of(name));
+        if motions(vm).transitions.get(&id)?.object.is_none() {
+            meet_transition(vm, id.clone());
+        }
+        return motions(vm).transitions.get(&id)?.object;
+    }
+    let all = motions(vm).animations.get(&k)?;
+    let i = all.iter().position(|u| &*u.name == name)?;
+    if all[i].object.is_none() {
+        meet_animation(vm, k, i);
+    }
+    motions(vm).animations.get(&k)?.get(i)?.object
 }
 fn model(a: &Animation) -> Model {
     Model {
         delay: a.delay,
-        duration: a.duration,
+        duration: (!a.is_auto).then_some(a.duration),
         iterations: a.count,
         fill: match a.fills {
             [true, true] => "both",
@@ -171,27 +232,34 @@ fn frames_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Frame> {
         let own = |d: &&super::decl::Decl| d.name == Name::Long(way);
         let easing = body.list.iter().rfind(own);
         let easing = easing.map_or(usual, |d| d.val.shown());
-        for at in keys.borrow().iter() {
-            let at = at / 100.0;
-            let same = out.iter().position(|f| f.at == at && f.easing == easing);
+        for key in keys.borrow().iter() {
+            let (at, place) = (key.at / 100.0, key.place());
+            let is_same = |f: &Frame| match &place {
+                Some(_) => f.place == place,
+                None => f.place.is_none() && f.at == at,
+            };
+            let same = out.iter().position(|f| is_same(f) && f.easing == easing);
             let i = same.unwrap_or_else(|| {
                 out.push(Frame {
                     at,
+                    place: place.clone(),
                     easing: easing.into(),
                     says: Vec::new(),
                 });
                 out.len() - 1
             });
+            // Of two for the same place the later one says where it stands.
+            let last = out.len() - 1;
+            if place.is_some() {
+                out[i..].rotate_left(1);
+            }
+            let i = if place.is_some() { last } else { i };
             for d in &body.list {
-                let name = match &d.name {
-                    Name::Custom(name) => name.to_string(),
-                    Name::Long(p) => match props::long(*p).name {
-                        // These say how it moves, and do not move themselves.
-                        x if x.starts_with("animation-") => continue,
-                        "float" => "cssFloat".into(),
-                        x => camel(x),
-                    },
-                };
+                // These say how it moves, and do not move themselves.
+                if d.name.text().starts_with("animation-") {
+                    continue;
+                }
+                let name = super::style::name_in_script(&d.name);
                 if !matches!(d.val, Val::Pending(..)) {
                     let says = &mut out[i].says;
                     says.retain(|s| s.0 != name);
@@ -200,7 +268,16 @@ fn frames_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Frame> {
             }
         }
     }
-    out.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let order = |f: &Frame| {
+        (
+            f.place.is_some(),
+            if f.place.is_some() { 0.0 } else { f.at },
+        )
+    };
+    out.sort_by(|a, b| {
+        let (a, b) = (order(a), order(b));
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
     out
 }
 
@@ -241,6 +318,11 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     let Some(mut u) = found else { return };
     let m = motions(vm);
     let mine = |c: &super::motion::Coming| c.target == k && c.name == u.name;
+    // Nothing that is done to it undoes that it is there.
+    let is_new = m
+        .coming
+        .values()
+        .any(|c| mine(c) && c.kind.ends_with("run"));
     for c in m.coming.values().filter(|c| mine(c)) {
         u.owes[0] |= c.kind.ends_with("start");
         u.owes[1] |= c.kind.ends_with("end");
@@ -273,8 +355,21 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     if off.len() < many {
         crate::boxes::restyled(page(vm), &[k.0]);
     }
+    if is_new {
+        let run = plan(vm, k, "transitionrun", &u.name, 0.0, 0.0);
+        u.timers.push(run);
+    }
     if to.state != "paused" {
         plan_again(vm, k, &mut u, to, p.is_some());
+    } else if u.owes[0] && u.by.as_ref().is_some_and(|a| to.time >= a.delay) {
+        // It is held after its beginning.
+        let start = match p {
+            Some(_) => "transitionstart",
+            None => "animationstart",
+        };
+        let start = plan(vm, k, start, &u.name, 0.0, 0.0);
+        u.timers.push(start);
+        u.owes[0] = false;
     }
     match p {
         Some(p) => _ = motions(vm).transitions.insert((k, p), u),

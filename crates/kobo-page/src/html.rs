@@ -291,6 +291,7 @@ pub fn supported_tokens(tag: &str, attr: &LocalName) -> Option<&'static [&'stati
             "icon",
             "preload",
             "modulepreload",
+            "prefetch",
         ]),
         ("link" | "script" | "style", "blocking") => Some(&["render"]),
         ("iframe", "sandbox") => Some(&["allow-scripts", "allow-same-origin", "allow-forms"]),
@@ -307,7 +308,7 @@ pub fn address(vm: &mut Vm, n: NodeId, t: &Text) -> Option<String> {
     let doc = page(vm).dom.node(n).doc;
     let base = crate::document::base_url(vm, doc);
     let t = t.to_str();
-    if t.is_ascii() {
+    if t.is_ascii() && !t.contains(crate::url::SHIFTS) {
         return crate::url::resolve(&base, &t);
     }
     let dom = &page(vm).dom;
@@ -452,7 +453,8 @@ pub fn attribute_changed(
         }
         "popover" => crate::popover::attribute_changed(vm, n)?,
         "open" => crate::dialog::open_changed(vm, n),
-        "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" => {
+        "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" | "crossorigin"
+        | "imagesrcset" | "imagesizes" => {
             if &**name == "disabled" && new.is_none() {
                 crate::choice::enabled(p, n);
             }

@@ -1,6 +1,7 @@
 //! From the value a declaration gives to the one a script reads: lengths in
 //! pixels, colors as numbers, words that stand for others replaced.
 
+use super::asking::Asking;
 use super::cascade::{self, above, Base, Key};
 use super::color::{Around, Color};
 use super::grammar::{resolve_math, rewrite};
@@ -165,20 +166,49 @@ pub fn colors(t: &str, around: &Around) -> String {
         Some(color.resolve(around)?.write())
     })
 }
-fn addresses(t: &str, base: &str) -> String {
+/// The addresses of the pictures that a value names.
+pub fn pictures_in(t: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if t.contains("url(") {
+        rewrite(t, |c| {
+            out.push(address(c)?);
+            None
+        });
+    }
+    out
+}
+fn address(c: &mut v::Cur) -> Option<String> {
+    match c.peek()? {
+        Token::Url(s) => {
+            c.at += 1;
+            Some(s.to_string())
+        }
+        Token::Function(f) if f.eq_ignore_ascii_case("url") => match c.enter()?.next()? {
+            Token::Str(s) => Some(s.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+pub(super) fn addresses(t: &str, base: &str) -> String {
     if !t.contains("url(") || base.is_empty() {
         return t.into();
     }
     rewrite(t, |c| {
+        let mut asking = String::new();
         let s = match c.peek()? {
             Token::Url(s) => {
                 c.at += 1;
                 s.to_string()
             }
-            Token::Function(f) if f.eq_ignore_ascii_case("url") => match c.enter()?.next()? {
-                Token::Str(s) => s.to_string(),
-                _ => return None,
-            },
+            Token::Function(f) if f.eq_ignore_ascii_case("url") => {
+                let mut inner = c.enter()?;
+                let Token::Str(s) = inner.next()? else {
+                    return None;
+                };
+                asking = Asking::read(&mut inner)?.text();
+                s.to_string()
+            }
             _ => return None,
         };
         // One into the page itself stays as it is.
@@ -189,6 +219,7 @@ fn addresses(t: &str, base: &str) -> String {
         };
         let mut out = String::from("url(");
         write_string(&mut out, &full);
+        out.push_str(&asking);
         out.push(')');
         Some(out)
     })
@@ -312,7 +343,6 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     match name {
         "font-size" => return number(b.env.em) + "px",
         "color" => return b.color.write(),
-        "caret-color" if t == "auto" => return b.color.write(),
         "font-weight" => return number(b.weight),
         "line-height" => {
             return match v::single(&resolve_math(t, &b.env)) {
@@ -370,6 +400,15 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             };
         }
         "word-spacing" if t == "normal" => return "0px".into(),
+        _ if name.starts_with("corner-") => {
+            return format!("superellipse({})", number(super::grammar::bend(t)));
+        }
+        // As long as time tells how far it is, that is as good as nothing.
+        "animation-duration" if t.contains("auto") => {
+            if &*sibling(vm, k, "animation-timeline") == "auto" {
+                return t.replace("auto", "0s");
+            }
+        }
         "letter-spacing" if matches!(t, "0px" | "0") => return "normal".into(),
         "font-stretch" => {
             let known = [
@@ -386,6 +425,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             if let Some(k) = known.iter().find(|k| k.0 == t) {
                 return k.1.into();
             }
+            return as_length(t, true);
         }
         "min-width" | "min-height" | "min-block-size" | "min-inline-size" if t == "auto" => {
             // Only what is laid out by a flexible box or a grid keeps it.
@@ -442,7 +482,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         if !name.starts_with("outline") && !is_drawn(vm, k, name) {
             return "0px".into();
         }
-        return in_range(p, line_width(t, b.zoom, &b.env));
+        let t = in_range(p, line_width(t, b.zoom, &b.env));
+        return match name.starts_with("outline") {
+            true => whole_lines(&t),
+            false => t,
+        };
     }
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
         let worked_out = resolve_math(t, &b.env);
@@ -503,6 +547,34 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         }
         "letter-spacing" if t == "0px" => "normal".into(),
         "position-area" => super::areas::computed(&t),
+        "font-size-adjust" => match t.rsplit_once(' ') {
+            Some((of, n)) if n.starts_with('-') => format!("{of} 0"),
+            None if t.starts_with('-') => "0".into(),
+            _ => t,
+        },
+        // Which shape is usual goes by the way of the lines.
+        "text-emphasis-style" if matches!(&*t, "filled" | "open") => {
+            let usual = match b.env.vertical {
+                true => "sesame",
+                false => "circle",
+            };
+            match &*t {
+                "open" => format!("open {usual}"),
+                _ => usual.into(),
+            }
+        }
+        "text-decoration-thickness" | "text-underline-offset" => {
+            let share = t
+                .strip_prefix("calc(")
+                .and_then(|t| t.strip_suffix("% + 0px)"));
+            share.map_or(t.clone(), |n| format!("{n}%"))
+        }
+        "animation-timing-function" | "transition-timing-function" if t.contains('(') => {
+            let one = |t: &str| super::easing::Easing::written(t).unwrap_or(t.into());
+            let all: Vec<String> = super::decl::commas(&t).into_iter().map(one).collect();
+            all.join(", ")
+        }
+        "animation-range-start" | "animation-range-end" => super::decl::range(name, &t),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }
@@ -564,6 +636,10 @@ fn shadows(t: &str, name: &str, around: &Around) -> String {
             super::decl::words(part).into_iter().partition(is_length);
         while lengths.len() < least {
             lengths.push("0px".into());
+        }
+        // Nothing is less blurred than not at all.
+        if v::single(&lengths[2]).is_some_and(|n| n.0 < 0.0) {
+            lengths[2] = "0px".into();
         }
         let (inset, color): (Vec<_>, Vec<_>) = rest.into_iter().partition(|w| w == "inset");
         let color = color.into_iter().next();
@@ -744,6 +820,11 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
             Some("first-line") => return "inline".into(),
             Some("first-letter") if floats(vm) => return "block".into(),
             Some("first-letter") => return "inline".into(),
+            Some("marker") => {
+                let place = cascade::named(vm, (k.0, 0), "list-style-position");
+                let is_inside = &*place == "inside";
+                return if is_inside { "inline" } else { "block" }.into();
+            }
             _ => {}
         }
     }
@@ -827,6 +908,11 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
 pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
+    inherited_as(vm, k, p, outer, k)
+}
+/// The same where the element `k` says something else of the property itself,
+/// so that it has to be asked of `said` how it was said further out.
+pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> Rc<str> {
     let mut outer = outer;
     let Some(up) = above(vm, k) else {
         return outer;
@@ -857,14 +943,19 @@ pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
             if &*outer == "normal" {
                 return outer;
             }
-            (number(b.env.lh) + "px").into()
+            let times = |t: &str| v::single(t).filter(|n| n.1.is_empty()).map(|n| n.0);
+            match said == k {
+                true => (number(b.env.lh) + "px").into(),
+                false => times(&cascade::given(vm, said, p))
+                    .map_or(outer, |n| (number(n * b.env.em) + "px").into()),
+            }
         }
         // A line that is not drawn has no width, but tells what it was given.
         name if name.starts_with("border-") && is_line_width(name) => {
             if !is_drawn(vm, k, name) {
                 return "0px".into();
             }
-            let (t, at) = cascade::given_at(vm, k, p);
+            let (t, at) = cascade::given_at(vm, said, p);
             let b = cascade::base(vm, at);
             let t = match b.zoom == 1.0 {
                 true => t,

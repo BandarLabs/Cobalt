@@ -173,6 +173,11 @@ pub fn set_settings(vm: &mut Vm, n: NodeId, settings: Settings) {
         clear(vm, n);
     }
 }
+/// Whether anything was drawn on a canvas.
+pub fn is_in_use(p: &Page, n: NodeId) -> bool {
+    p.part_ref::<Canvases>()
+        .is_some_and(|c| c.all.contains_key(&n))
+}
 pub fn settings(vm: &mut Vm, n: NodeId) -> Settings {
     let all = &page(vm).part::<Canvases>().settings;
     all.get(&n).copied().unwrap_or_default()

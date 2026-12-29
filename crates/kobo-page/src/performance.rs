@@ -2,22 +2,27 @@
 //! with it.
 
 mod inputs;
+mod painted;
 
 use crate::as_owner;
 use crate::conv;
 use crate::error::dom_error;
-use crate::event::EVENT_TARGET;
+use crate::event::{dispatch, trusted, Target, EVENT_TARGET, QUIET};
+use crate::fetch::mime::Mime;
+use crate::handler::on;
 use crate::idl::{
     construct, illegal_this, members, need, new_object, op, ro, single, this_single, Interface,
     INTERFACE,
 };
-use crate::net::Trip;
-use crate::page::{page, Part};
+use crate::net::{Arrival, Trip};
+use crate::page::{page, Page, Part};
 pub use inputs::{begins, ends, Seen};
-use kobo_dom::{local_name, Data, NodeId, Text};
+use kobo_dom::Text;
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
+use painted::Painted;
 use std::any::Any;
+use std::time::Instant;
 
 struct Entry {
     kind: &'static str,
@@ -102,11 +107,18 @@ struct Timeline {
     trips: Vec<(Trip, f64, f64)>,
     /// How many entries for them there may be, unless the page says otherwise.
     most: Option<usize>,
+    /// How many there are, besides those that were not made yet.
+    made: usize,
+    /// Those that there was no room for, until the page has been told.
+    late: Vec<Obj>,
+    /// Whether the page is about to be told that there is no room.
+    is_full: bool,
     /// Whether the observers are about to be told.
     telling: bool,
     /// How many frames were looked at for something to see, or [`LOOKS`] when
     /// there was something.
     looks: u8,
+    painted: Painted,
     /// `performance`, its `timing` and `navigation`, and the kinds of entries.
     singles: Vec<Value>,
 }
@@ -122,6 +134,7 @@ impl Part for Timeline {
     }
     fn trace(&self, m: &mut Marker) {
         self.entries.iter().for_each(|&o| m.object(o));
+        self.late.iter().for_each(|&o| m.object(o));
         self.observers.iter().for_each(|&o| m.object(o));
         m.values(&self.singles);
     }
@@ -170,6 +183,9 @@ pub fn drew(vm: &mut Vm) {
     let waits = |r: &RealmId| p.part_of::<Timeline>(*r).is_some_and(|t| t.looks < LOOKS);
     let mut all = crate::frame::windows(p);
     all.retain(waits);
+    if all.is_empty() && is_awaited(p) {
+        p.part::<Awaited>().0 = false;
+    }
     for r in all {
         vm.in_realm(r, note_drawn);
     }
@@ -179,12 +195,15 @@ fn note_drawn(vm: &mut Vm) {
         return;
     }
     part(vm).looks += 1;
-    if !shows_something(vm) {
-        return;
-    }
-    part(vm).looks = LOOKS;
+    let Some(doc) = page(vm).document else { return };
+    let now = painted::look(vm, doc);
+    let was = std::mem::replace(&mut part(vm).painted, now);
     let start = page(vm).time();
-    for name in ["first-paint", "first-contentful-paint"] {
+    let kinds = [
+        (Painted::Something, "first-paint"),
+        (Painted::Content, "first-contentful-paint"),
+    ];
+    for (_, name) in kinds.into_iter().filter(|k| was < k.0 && k.0 <= now) {
         let e = Entry {
             kind: "paint",
             name: name.into(),
@@ -197,33 +216,39 @@ fn note_drawn(vm: &mut Vm) {
         let o = new_object(vm, &PERFORMANCE_PAINT_TIMING, e);
         _ = add(vm, o);
     }
+    match now {
+        Painted::Content => part(vm).looks = LOOKS,
+        // What was painted once stays so.
+        _ => part(vm).painted = was.max(now),
+    }
 }
-/// So many nodes are looked through for one that can be seen, and so many
-/// times. A page that shows nothing by then is hardly one to be read.
-const SEEN: usize = 400;
+/// Whether a script of the page waits to hear of the first paint in some window.
+#[derive(Default)]
+struct Awaited(bool);
+impl Part for Awaited {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn trace(&self, _: &mut Marker) {}
+}
+/// Whether frames are to be made for those who wait to hear of the first one
+/// that shows something.
+pub fn is_awaited(p: &Page) -> bool {
+    p.part_ref::<Awaited>().is_some_and(|a| a.0)
+}
+fn await_paint(vm: &mut Vm) {
+    if part(vm).looks < LOOKS && !crate::workers::is_worker(vm) {
+        let p = page(vm);
+        p.part::<Awaited>().0 = true;
+        p.tasks.draw();
+    }
+}
+/// So many frames are looked at. A page that shows nothing by then is hardly
+/// one to be read.
 const LOOKS: u8 = 100;
-/// Whether there is text or a picture on the page.
-fn shows_something(vm: &mut Vm) -> bool {
-    let p = page(vm);
-    let Some(body) = { p.document }.and_then(|d| p.dom.root_child(d, &local_name!("body"))) else {
-        return false;
-    };
-    let is_content = |n: &NodeId| match &p.dom.node(*n).data {
-        Data::Text(t) => !t.is_blank(),
-        Data::Element(e) => matches!(&*e.name.local, "img" | "svg" | "canvas" | "video"),
-        _ => false,
-    };
-    let all: Vec<NodeId> = { p.dom.descendants(body).take(SEEN) }
-        .filter(is_content)
-        .collect();
-    all.into_iter().any(|n| {
-        let holder = match page(vm).dom.node(n).data {
-            Data::Text(_) => page(vm).dom.parent(n),
-            _ => Some(n),
-        };
-        holder.is_some_and(|n| crate::css::cascade::is_shown(vm, n))
-    })
-}
 /// Something that the page asked for is there.
 pub fn went(vm: &mut Vm, t: Trip) {
     vm.in_realm(t.realm, |vm| {
@@ -238,33 +263,91 @@ pub fn went(vm: &mut Vm, t: Trip) {
         // the later could seem to be the earlier.
         let before = p.trips.last().filter(|b| b.0.start <= t.start);
         let start = before.map_or(start, |b| start.max(b.1)).min(end);
-        let made = p.entries.len();
-        if made + p.trips.len() < p.most.unwrap_or(TRIPS) {
-            p.trips.push((t, start, end));
-        }
         let mut all = p.observers.clone().into_iter();
         let waits = |vm: &mut Vm, o: Obj| {
             let o = vm.host_data::<Observer>(o.into());
             o.is_some_and(|o| o.kinds.iter().any(|k| k == "resource"))
         };
-        if all.any(|o| waits(vm, o)) {
-            make_trips(vm);
+        let is_heard = all.any(|o| waits(vm, o));
+        let p = part(vm);
+        if p.has_room() && !p.is_full && !is_heard {
+            p.trips.push((t, start, end));
+            return;
+        }
+        make_trips(vm);
+        let o = made_of(vm, (t, start, end));
+        vm.root(o.into());
+        _ = tell_of(vm, o);
+        let p = part(vm);
+        if p.has_room() && !p.is_full {
+            p.entries.push(o);
+            p.made += 1;
+            return;
+        }
+        p.late.push(o);
+        if !std::mem::replace(&mut p.is_full, true) {
+            crate::task::queue(vm, full, Value::UNDEFINED);
         }
     });
 }
+/// The same for a request of which nothing more is waited for.
+pub fn is_there(vm: &mut Vm, id: u64) {
+    let trip = page(vm).wire.borrow_mut().went(id, &Arrival::Done);
+    if let Some(trip) = trip {
+        went(vm, trip);
+    }
+}
+impl Timeline {
+    fn has_room(&self) -> bool {
+        self.made + self.trips.len() < self.most.unwrap_or(TRIPS)
+    }
+}
+/// Asks the page to make room for what has none, as long as that helps.
+fn full(vm: &mut Vm, _: Value) -> Res<()> {
+    loop {
+        let before = part(vm).late.len();
+        if before == 0 {
+            break;
+        }
+        if !part(vm).has_room() {
+            let kind = "resourcetimingbufferfull";
+            let e = trusted(vm, &crate::event::EVENT, kind, QUIET, &[]);
+            if let Some(o) = part(vm).singles[0].as_object() {
+                dispatch(vm, Target::Obj(o), e)?;
+            }
+        }
+        let p = part(vm);
+        let room = p
+            .most
+            .unwrap_or(TRIPS)
+            .saturating_sub(p.made + p.trips.len());
+        let n = room.min(p.late.len());
+        p.entries.extend(p.late.drain(..n));
+        p.made += n;
+        if before <= p.late.len() {
+            p.late.clear();
+        }
+    }
+    part(vm).is_full = false;
+    Ok(())
+}
+fn made_of(vm: &mut Vm, (t, start, end): (Trip, f64, f64)) -> Obj {
+    let e = Entry {
+        kind: "resource",
+        name: conv::from_utf8(t.url.as_bytes()),
+        start,
+        duration: end - start,
+        detail: Value::NULL,
+        trip: Some(Box::new(t)),
+        timed: None,
+    };
+    new_object(vm, &PERFORMANCE_RESOURCE_TIMING, e)
+}
 fn make_trips(vm: &mut Vm) {
-    for (t, start, end) in std::mem::take(&mut part(vm).trips) {
-        let e = Entry {
-            kind: "resource",
-            name: conv::from_utf8(t.url.as_bytes()),
-            start,
-            duration: end - start,
-            detail: Value::NULL,
-            trip: Some(Box::new(t)),
-            timed: None,
-        };
-        let o = new_object(vm, &PERFORMANCE_RESOURCE_TIMING, e);
-        _ = add(vm, o);
+    for t in std::mem::take(&mut part(vm).trips) {
+        let o = made_of(vm, t);
+        part(vm).entries.push(o);
+        part(vm).made += 1;
     }
 }
 /// What there is to say of how something was loaded. All moments before the
@@ -285,27 +368,41 @@ fn trip(vm: &mut Vm, c: &Call) -> Res<Value> {
             _ => Value::ZERO,
         });
     };
+    let after = |at: Instant| {
+        let at = start + at.saturating_duration_since(t.start).as_secs_f64() * 1e3;
+        // Whole tenths, as all times here.
+        ((at * 10.0).floor() / 10.0).clamp(start, end)
+    };
+    // What happened on the way is for those who may know of all of it.
+    let turned = t.turned.filter(|_| t.open).map(after);
     let size = |more: usize| if t.open { (t.size + more) as f64 } else { 0.0 };
     let text = match c.data {
         0 => return Ok(Value::ZERO),
-        1 => return Ok(Value::num(start)),
-        2 => return Ok(Value::num(if t.open { start } else { 0.0 })),
+        1 => return Ok(Value::num(turned.unwrap_or(start))),
+        2 | 16 if !t.open || c.data == 16 && !t.is_safe => return Ok(Value::ZERO),
+        2 | 16 => return Ok(Value::num(turned.unwrap_or(start))),
         3 => {
-            let waited = t.head.map(|h| h.saturating_duration_since(t.start));
-            let at = waited
-                .filter(|_| t.open)
-                .map(|w| start + w.as_secs_f64() * 1e3);
-            // Whole tenths, as all times here.
-            let at = at.map_or(0.0, |a| ((a * 10.0).floor() / 10.0).clamp(start, end));
+            let at = t.head.filter(|_| t.open).map_or(0.0, after);
             return Ok(Value::num(at));
         }
         4 => return Ok(Value::num(end)),
         // The size of the head is said to be this, as nobody is to learn it.
-        5 => return Ok(Value::num(if t.size > 0 { size(300) } else { 0.0 })),
+        5 => return Ok(Value::num(if t.head.is_some() { size(300) } else { 0.0 })),
         6 => return Ok(Value::num(size(0))),
-        7 => return Ok(Value::from_u32(if t.open { t.status.into() } else { 0 })),
+        7 => {
+            return Ok(Value::from_u32(if t.readable {
+                t.status.into()
+            } else {
+                0
+            }))
+        }
+        8 => return Ok(Value::num(turned.map_or(0.0, |_| start))),
+        9 => return Ok(Value::num(turned.unwrap_or(0.0))),
         10 => t.initiator.to_string(),
-        13 => t.kind.clone().unwrap_or_default(),
+        13 => {
+            let kind = t.kind.as_deref().and_then(Mime::parse);
+            kind.map_or(String::new(), |k| k.minimal())
+        }
         14 => "non-blocking".into(),
         15 => {
             let line = t.server.clone().unwrap_or_default();
@@ -419,6 +516,7 @@ pub static PERFORMANCE: Interface = Interface {
     name: "Performance",
     parent: Some(&EVENT_TARGET),
     attrs: &[
+        on("onresourcetimingbufferfull"),
         ro(
             "timeOrigin",
             as_owner!(|vm, c| {
@@ -473,6 +571,7 @@ pub static PERFORMANCE: Interface = Interface {
             as_owner!(|vm, c| {
                 this_single(vm, c, &PERFORMANCE)?;
                 part(vm).trips.clear();
+                part(vm).made = 0;
                 let mut list = std::mem::take(&mut part(vm).entries);
                 list.retain(|&o| {
                     let e = vm.host_data::<Entry>(o.into());
@@ -538,6 +637,13 @@ pub static PERFORMANCE_MEASURE: Interface = Interface {
 pub static PERFORMANCE_PAINT_TIMING: Interface = Interface {
     name: "PerformancePaintTiming",
     parent: Some(&PERFORMANCE_ENTRY),
+    attrs: &[
+        ro("paintTime", entry).with(2),
+        // Nobody says when a frame has reached the eye.
+        ro("presentationTime", |vm, c| {
+            entry_of(vm, c.this).map(|_| Value::NULL)
+        }),
+    ],
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
 };
@@ -551,14 +657,14 @@ pub static PERFORMANCE_RESOURCE_TIMING: Interface = Interface {
         ro("nextHopProtocol", trip).with(12),
         ro("renderBlockingStatus", trip).with(14),
         ro("workerStart", trip).with(0),
-        ro("redirectStart", trip).with(0),
-        ro("redirectEnd", trip).with(0),
+        ro("redirectStart", trip).with(8),
+        ro("redirectEnd", trip).with(9),
         ro("fetchStart", trip).with(1),
         ro("domainLookupStart", trip).with(2),
         ro("domainLookupEnd", trip).with(2),
         ro("connectStart", trip).with(2),
         ro("connectEnd", trip).with(2),
-        ro("secureConnectionStart", trip).with(2),
+        ro("secureConnectionStart", trip).with(16),
         ro("requestStart", trip).with(2),
         ro("responseStart", trip).with(3),
         ro("responseEnd", trip).with(4),
@@ -756,6 +862,8 @@ fn entry_json(vm: &mut Vm, c: &Call) -> Res<Value> {
         names.extend(more.iter().flat_map(|i| i.attrs).map(|a| a.name));
     } else if kind == "resource" {
         names.extend(PERFORMANCE_RESOURCE_TIMING.attrs.iter().map(|a| a.name));
+    } else if kind == "paint" {
+        names.extend(PERFORMANCE_PAINT_TIMING.attrs.iter().map(|a| a.name));
     } else {
         names.push("detail");
     }
@@ -785,6 +893,14 @@ fn entries(vm: &mut Vm, c: &Call) -> Res<Value> {
             Some(vm.to_text(kind)?)
         };
         let by_name = c.data == 2;
+        let is_paint = match by_name {
+            true => a.to_str().starts_with("first-"),
+            false => a.to_str() == "paint",
+        };
+        if is_paint {
+            // Some ask again and again and never say that they wait.
+            await_paint(vm);
+        }
         list.retain(|&o| {
             vm.host_data::<Entry>(o.into()).is_some_and(|e| {
                 (!by_name || e.name == a) && kind.as_ref().is_none_or(|k| **k == *e.kind)
@@ -819,8 +935,11 @@ fn clear(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// Puts a new entry on the page's list, and on that of each observer that
 /// wants to know.
 fn add(vm: &mut Vm, o: Obj) -> Res<()> {
-    let kind = entry_of(vm, o.into())?.kind;
     part(vm).entries.push(o);
+    tell_of(vm, o)
+}
+fn tell_of(vm: &mut Vm, o: Obj) -> Res<()> {
+    let kind = entry_of(vm, o.into())?.kind;
     for w in part(vm).observers.clone() {
         let w = observer(vm, w.into())?;
         if w.kinds.iter().any(|k| k == kind) {
@@ -1095,6 +1214,9 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     if kinds.iter().any(|k| k == "event") {
         o.least = inputs::least(least);
+    }
+    if kinds.iter().any(|k| k == "paint") {
+        await_paint(vm);
     }
     let this = c.this.as_object().expect("just looked");
     let list = &mut part(vm).observers;

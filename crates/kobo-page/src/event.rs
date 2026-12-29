@@ -380,6 +380,12 @@ pub const CANCELABLE: How = How {
     cancelable: true,
     ..QUIET
 };
+/// Of the events that tell a page of its coming and going. Nothing hangs on
+/// whether one is cancelled.
+pub const TRANSITION: How = How {
+    cancelable: true,
+    ..BUBBLES
+};
 
 /// An event of the browser's own. Fields that are not given are as if missing.
 pub fn trusted(

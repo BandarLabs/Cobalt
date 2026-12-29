@@ -529,6 +529,23 @@ mod tests {
         is("var a = wide('s'); s.selectedIndex = 1");
         assert_eq!(is("check(wide('s') > a * 2, high('l') < 100)"), "true,true");
     }
+    #[test]
+    fn a_drawing_that_tells_no_size_grows_with_what_it_is_in() {
+        let net = Box::new(crate::net::Offline::new());
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><div style='zoom: 2'><img id=i style='display: block' src=\"data:\
+            image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>\"></div>",
+        );
+        p.end();
+        p.run(Duration::from_millis(50));
+        let ask = "const r = i.getBoundingClientRect(); [r.width, r.height].join()";
+        assert_eq!(p.eval(ask).expect("it answers"), "600,300");
+    }
     struct Nobody;
     impl Decoder for Nobody {
         fn decode(&mut self, _: &str, _: Option<&[u8]>, _: [u32; 2], _: bool) -> Option<Image> {

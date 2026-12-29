@@ -50,6 +50,7 @@ pub static NAMES: &[&str] = &[
 pub static SERVICE_NAMES: &[&str] = &[
     "Client",
     "Clients",
+    "CookieStore",
     "ExtendableEvent",
     "ExtendableMessageEvent",
     "FetchEvent",
@@ -189,6 +190,7 @@ pub fn install_service(vm: &mut Vm) {
     for i in own {
         crate::idl::install(vm, i);
     }
+    crate::cookie_store::install(vm);
     let g = vm.global;
     members(vm, g, ATTRS, METHODS);
 }

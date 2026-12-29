@@ -1813,7 +1813,13 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
                 let limit = Duration::from_secs(60);
                 let wire = page(vm).wire.clone();
                 let request = page(vm).sign(a_script(name));
-                let got = wire.borrow_mut().fetch_now(request, limit);
+                let got = wire.borrow_mut().fetch_now(request, limit, None);
+                let got = got.map(|(head, body, trip)| {
+                    if let Some(trip) = trip {
+                        crate::performance::went(vm, trip);
+                    }
+                    (head, body)
+                });
                 file_came(page(vm), id, name.clone(), got);
             } else if can_begin_again(vm) {
                 for name in &names {

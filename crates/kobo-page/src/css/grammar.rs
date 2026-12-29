@@ -64,7 +64,7 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "faded",
-        "[ <image> | <color> ] && <percent+>?",
+        "[ <image> | <color> ] && <share>?",
     ),
     (
         "gradient",
@@ -76,7 +76,11 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "radial",
-        "[ [ [ [ [ circle | ellipse ] || [ closest-side | farthest-side | closest-corner | farthest-corner | <lp+>{1,2} ] ] [ at <position> ]? | at <position> ] || <between> ] , ]? <stops>",
+        "[ [ [ [ circle && [ <corner> | <length+> ]? | ellipse && [ <corner> | <lp+>{2} ]? | <corner> | <lp+>{2} | <length+> ] [ at <position> ]? | at <position> ] || <between> ] , ]? <stops>",
+    ),
+    (
+        "corner",
+        "closest-side | farthest-side | closest-corner | farthest-corner",
     ),
     (
         "conic",
@@ -98,6 +102,19 @@ const NAMED: &[(&str, &str)] = &[
     (
         "line-style",
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
+    ),
+    (
+        "corner-shape",
+        "round | scoop | bevel | notch | square | squircle | superellipse( <power> )",
+    ),
+    // Palettes of a font, and what lies between some of them.
+    (
+        "palette",
+        "normal | light | dark | <dashed> | <palette-mix>",
+    ),
+    (
+        "palette-mix",
+        "palette-mix( <between> , [ <palette> && <share>? ]# )",
     ),
     ("line-width", "<length+> | thin | medium | thick"),
     // The lines in gaps, one after the other. Only one part of the list may be
@@ -148,7 +165,7 @@ const NAMED: &[(&str, &str)] = &[
     ("geometry-box", "<shape-box> | fill-box | stroke-box | view-box"),
     (
         "easing",
-        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <number> , <number> , <number> , <number> ) | steps( <integer1> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percent>{0,2} ]# )",
+        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <zero-to-one> , <number> , <zero-to-one> , <number> ) | steps( <integer2> , jump-none ) | steps( <integer1> [ , [ jump-start | jump-end | jump-both | start | end ] ]? ) | linear( <bends> )",
     ),
     ("shadow", "<color>? && [ <length>{2} <length+>? <length>? ]"),
     ("box-shadow", "<color>? && [ <length>{2} [ <length+> <length>? ]? ] && inset?"),
@@ -245,8 +262,8 @@ const NAMED: &[(&str, &str)] = &[
     ),
     ("blend", "normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity"),
     ("paint", "none | context-fill | context-stroke | <url> [ none | <color> ]? | <color>"),
-    ("timeline", "auto | none | <dashed> | scroll( <any>? ) | view( <any>? )"),
-    ("range", "normal | <lp> | [ cover | contain | entry | exit | entry-crossing | exit-crossing ] <lp>?"),
+    ("timeline", "auto | none | <dashed> | scroll( [ [ nearest | root | self ] || [ block | inline | x | y ] ]? ) | view( [ [ block | inline | x | y ] || [ auto | <lp> ]{1,2} ]? )"),
+    ("range", "normal | <lp> | [ cover | contain | entry | exit | entry-crossing | exit-crossing | scroll ] <lp>?"),
 ];
 
 struct Reader<'g> {
@@ -641,7 +658,13 @@ pub fn sound(toks: &[Tok]) -> bool {
     true
 }
 
-const TURNS: [&str; 5] = ["flip-block", "flip-inline", "flip-start", "flip-x", "flip-y"];
+const TURNS: [&str; 5] = [
+    "flip-block",
+    "flip-inline",
+    "flip-start",
+    "flip-x",
+    "flip-y",
+];
 fn kind(k: &str, cur: &mut Cur) -> Option<String> {
     use Kind::*;
     let zero = Some(0.0);
@@ -663,6 +686,11 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         }
         "integer" => numeric(cur, &[Number], None, true),
         "integer+" => numeric(cur, &[Number], zero, true),
+        "integer2" => numeric(cur, &[Number], Some(2.0), true),
+        // One place alone is no line.
+        "bends" => read(&grammar("[ <number> && <percent>{0,2} ]#"), cur)
+            .map(|o| o.text())
+            .filter(|t| t.contains(',')),
         "integer1" => numeric(cur, &[Number], Some(1.0), true),
         "integer-not-zero" => numeric(cur, &[Number], None, true).filter(|s| s != "0"),
         "percent" => numeric(cur, &[Percent], None, false),
@@ -762,7 +790,14 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             _ => None,
         },
         "area" => {
-            let two = [cur.word(), Cur { at: cur.at + 1, ..*cur }.word()];
+            let two = [
+                cur.word(),
+                Cur {
+                    at: cur.at + 1,
+                    ..*cur
+                }
+                .word(),
+            ];
             let words: Vec<&str> = two.iter().map_while(|w| w.as_deref()).collect();
             let read = |n: usize| Some((n, super::areas::canonical(words.get(..n)?)?));
             let (n, text) = read(2).or_else(|| read(1))?;
@@ -782,6 +817,54 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             (!all.is_empty()).then(|| all.join(" "))
         }
         "family" => family(cur),
+        // One that a rule can speak of, which is none that every page has.
+        "family-name" => {
+            let is_word = matches!(cur.peek()?, Token::Ident(_));
+            let name = family(cur)?;
+            let is_general = |g: &&str| g.eq_ignore_ascii_case(&name);
+            (!is_word || !GENERIC.iter().any(is_general)).then_some(name)
+        }
+        // A color that is the same wherever it is used.
+        "fixed-color" => kind("color", cur).filter(|c| super::color::is_fixed(c)),
+        // It may go on without end.
+        "power" => match cur.peek()? {
+            Token::Ident(s) => {
+                let s = s.to_ascii_lowercase();
+                cur.at += 1;
+                matches!(&*s, "infinity" | "-infinity").then_some(s)
+            }
+            _ => kind("number", cur),
+        },
+        "zero-to-one" => kind("number", cur).filter(|t| {
+            let n = value::single(t);
+            n.is_none_or(|n| (0.0..=1.0).contains(&n.0))
+        }),
+        // Quotes only where the name would say something else without.
+        "frames-name" => match cur.peek()? {
+            Token::Str(s) => {
+                let is_plain = !is_wide(s)
+                    && !["none", "default"]
+                        .iter()
+                        .any(|w| s.eq_ignore_ascii_case(w));
+                let mut out = String::new();
+                match is_plain {
+                    true => write_ident(&mut out, s),
+                    false => write_string(&mut out, s),
+                }
+                cur.at += 1;
+                (!s.is_empty()).then_some(out)
+            }
+            _ => kind("name", cur),
+        },
+        // Any word but those that mean something of their own.
+        "scheme" => kind("ident", cur).filter(|w| {
+            let is = |x: &&str| w.eq_ignore_ascii_case(x);
+            !["normal", "only", "default"].iter().any(is) && !is_wide(w)
+        }),
+        "share" => kind("percent+", cur).filter(|t| {
+            let n = value::single(t);
+            n.is_none_or(|n| n.0 <= 100.0)
+        }),
         "any" => anything(cur),
         "display" => display(cur),
         "counter" => counter(cur),
@@ -891,10 +974,7 @@ fn url(cur: &mut Cur) -> Option<String> {
                 return None;
             };
             write_string(&mut out, s);
-            if !inner.done() {
-                out.push(' ');
-                out.push_str(&plain(&inner.toks[inner.at..]));
-            }
+            out.push_str(&super::asking::Asking::read(&mut inner)?.text());
         }
         _ => return None,
     }
@@ -1051,6 +1131,31 @@ fn range(text: &str) -> Option<String> {
     })
 }
 
+/// How a corner is bent, whichever way a style says it: see
+/// [`kobo_paint::scene::Bend`].
+pub fn bend(t: &str) -> f64 {
+    let is = |k: &(&str, f64)| k.0 == t;
+    if let Some(k) = BENDS.iter().find(|k| is(k)) {
+        return k.1;
+    }
+    let inner = t.strip_prefix("superellipse(");
+    match inner.and_then(|t| t.strip_suffix(')')).unwrap_or(t) {
+        "infinity" => f64::INFINITY,
+        "-infinity" => f64::NEG_INFINITY,
+        n => value::single(n).map_or(1.0, |n| match n.0 {
+            n if n.abs() >= value::MOST => n * f64::INFINITY,
+            n => n,
+        }),
+    }
+}
+const BENDS: [(&str, f64); 6] = [
+    ("round", 1.0),
+    ("scoop", -1.0),
+    ("bevel", 0.0),
+    ("notch", f64::NEG_INFINITY),
+    ("square", f64::INFINITY),
+    ("squircle", 2.0),
+];
 const GENERIC: &[&str] = &[
     "serif",
     "sans-serif",
@@ -1119,6 +1224,8 @@ fn family(cur: &mut Cur) -> Option<String> {
             let g = GENERIC.iter().find(|g| one.eq_ignore_ascii_case(g));
             Some(g.map_or_else(|| escaped(one), |g| (*g).to_string()))
         }
+        // One that every page has is a whole name.
+        [one, ..] if GENERIC[..6].iter().any(|g| one.eq_ignore_ascii_case(g)) => None,
         all => Some(all.iter().map(|w| escaped(w)).collect::<Vec<_>>().join(" ")),
     }
 }
@@ -1143,7 +1250,12 @@ pub fn plain(toks: &[Tok]) -> String {
             if is_math(&f) {
                 let mut c = cur;
                 if let Some((v, _)) = Calc::read(&mut c, Some(Kind::Length)) {
-                    out.push_str(&v.write());
+                    let s = v.write();
+                    // One part of a color, for which a page wrote a sum.
+                    match value::COLOR_PARTS.contains(&&*s) {
+                        true => out += &format!("calc({s})"),
+                        false => out += &s,
+                    }
                     cur = c;
                     continue;
                 }
@@ -1255,7 +1367,7 @@ pub fn resolve_one(cur: &mut Cur, env: &Env, percent: Option<Kind>) -> Option<St
         // No angle is endless, and what is no number is nothing.
         Calc::Num(n, u) if n.is_nan() || u == "deg" => value::dimension(0.0, u),
         // As far as a length goes, and all else no further.
-        Calc::Num(n, u) => value::dimension(33_554_400.0_f64.copysign(n), u),
+        Calc::Num(n, u) => value::dimension(value::MOST.copysign(n), u),
         c => c.write(),
     })
 }

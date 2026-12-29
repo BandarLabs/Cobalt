@@ -222,7 +222,7 @@ impl Flow {
         for r in &lines {
             share_out(&bar, &mut all[r.clone()], room);
         }
-        self.across(&bar, &mut all, &lines, [0.0, f32::INFINITY], false)
+        self.across(&bar, &mut all, &lines, [0.0, f32::INFINITY], false, None)
     }
 
     /// Lays out a flexible box. Unless it `keeps`, only its size counts.
@@ -306,7 +306,9 @@ impl Flow {
         for r in &lines {
             share_out(&bar, &mut all[r.clone()], main);
         }
-        let deep = self.across(&bar, &mut all, &lines, limits, keeps);
+        let mut parts = Vec::new();
+        let asks = (keeps && look.has_lines).then_some(&mut parts);
+        let deep = self.across(&bar, &mut all, &lines, limits, keeps, asks);
         let content = match bar.is_row {
             true => deep.unwrap_or(0.0),
             false => main,
@@ -330,6 +332,23 @@ impl Flow {
         }
         // From the way of the box to the sides of the page.
         let start = [e.inner()[3], e.inner()[0]];
+        if !parts.is_empty() {
+            let ways = [0, 1].map(|n| crate::gaps::Way {
+                start: match bar.turned[n] {
+                    true => -start[bar.ways[n]],
+                    false => start[bar.ways[n]],
+                },
+                back: bar.turned[n].then_some(inner[n]),
+            });
+            let (a, b) = sides(bar.ways[0], bar.turned[0]);
+            let rows = Self::rows_of(&parts, &lines, |n| {
+                let i = &all[n];
+                let m = i.edges.margin;
+                [i.at[0] - m[a], i.at[0] + i.size[0] + m[b]]
+            });
+            let gaps = crate::gaps::of_lines(&rows, inner[0], bar.is_row, bar.ways, ways);
+            self.node_mut(id).rare().gaps = gaps;
+        }
         for i in &mut all {
             let mut at = [0.0; 2];
             for (n, &axis) in bar.ways.iter().enumerate() {
@@ -607,6 +626,7 @@ impl Flow {
         lines: &[Range<usize>],
         limits: [f32; 2],
         keeps: bool,
+        mut parts: Option<&mut Vec<[f32; 2]>>,
     ) -> Option<f32> {
         let cross = bar.ways[1];
         for i in all.iter_mut() {
@@ -701,6 +721,9 @@ impl Flow {
                     }
                 };
                 i.at[1] = at + start + by;
+            }
+            if let Some(parts) = &mut parts {
+                parts.push([at, at + deep]);
             }
             at += deep + bar.gap[1] + more;
         }

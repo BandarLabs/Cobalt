@@ -1,6 +1,6 @@
 //! `crypto` and `screen`.
 
-use crate::error::{dom_error, exception, quota_error};
+use crate::error::{dom_error, exception};
 use crate::event::EVENT_TARGET;
 use crate::idl::{need, op, ro, single, this_single, Interface, INTERFACE};
 use crate::page::page;
@@ -63,7 +63,9 @@ pub static SUBTLE_CRYPTO: Interface = Interface {
         op("exportKey", 2, crate::keys::run).with(8),
         op("wrapKey", 4, crate::keys::run).with(9),
         op("unwrapKey", 7, crate::keys::run).with(10),
+        op("getPublicKey", 2, crate::keys::run).with(12),
     ],
+    statics: &[op("supports", 2, crate::keys::supports)],
     ..INTERFACE
 };
 
@@ -89,12 +91,8 @@ fn random_values(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let n = vm.buffer_bytes(o).map_or(0, <[u8]>::len);
     if n > 65536 {
-        return Err(quota_error(
-            vm,
-            "At most 65536 bytes can be asked for at once.",
-            65536.0,
-            n as f64,
-        ));
+        let why = "At most 65536 bytes can be asked for at once.";
+        return Err(dom_error(vm, "QuotaExceededError", why));
     }
     vm.write_bytes(o, &random_bytes(n));
     Ok(v)
@@ -181,13 +179,14 @@ pub fn install(vm: &mut Vm) {
 /// What workers have of this too.
 pub fn install_crypto(vm: &mut Vm) {
     let crypto = single(vm, &CRYPTO);
-    let subtle = single(vm, &SUBTLE_CRYPTO);
-    page(vm).part::<Singles>().0 = vec![crypto, subtle];
+    page(vm).part::<Singles>().0 = vec![crypto];
     let g = vm.global;
     let crypto = ro("crypto", |vm, _| Ok(page(vm).part::<Singles>().0[0].into()));
     crate::idl::members(vm, g, &[crypto], &[]);
     if crate::window::is_secure(vm) {
         crate::idl::install(vm, &crate::keys::CRYPTO_KEY);
+        let subtle = single(vm, &SUBTLE_CRYPTO);
+        page(vm).part::<Singles>().0.push(subtle);
         let proto = crate::idl::install(vm, &CRYPTO);
         crate::idl::members(
             vm,

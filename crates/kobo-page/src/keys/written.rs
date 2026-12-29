@@ -35,6 +35,9 @@ impl Alg {
             Alg::Ctr => format!("A{}CTR", size * 8),
             Alg::Gcm => format!("A{}GCM", size * 8),
             Alg::Wrap => format!("A{}KW", size * 8),
+            Alg::Ocb => format!("A{}OCB", size * 8),
+            Alg::ChaCha => "C20P".into(),
+            Alg::Kmac(half) => format!("K{half}"),
             Alg::Hmac(Sha::One) => "HS1".into(),
             Alg::Hmac(s) => format!("HS{}", of(s)),
             Alg::Rsa(Sha::One) => "RS1".into(),
@@ -54,6 +57,18 @@ impl Alg {
             _ => self.web_name(size).is_none_or(|own| own == name),
         }
     }
+    /// The form of bytes alone goes by two more names, one for keys that are
+    /// secret and one for those that are not.
+    fn plain(self, format: &'static str) -> &'static str {
+        let is_secret = self.is_shared() || self.only_derives();
+        match format {
+            // Whatever came after those names has no other.
+            "raw" if matches!(self, Alg::Ocb | Alg::ChaCha | Alg::Kmac(_)) => "",
+            "raw-secret" if is_secret => "raw",
+            "raw-public" if !is_secret && !self.is_rsa() => "raw",
+            f => f,
+        }
+    }
     fn is_rsa(self) -> bool {
         matches!(self, Alg::Rsa(_) | Alg::Pss(_) | Alg::Oaep(_))
     }
@@ -66,20 +81,21 @@ impl Alg {
 /// The key that this is. The faults come in the order in which the standard
 /// looks for them.
 pub fn read(
-    format: &str,
+    format: &'static str,
     data: &Written,
     wanted: &Wanted,
     extractable: bool,
     uses: u16,
 ) -> Result<Raw, Fault> {
     let alg = wanted.alg;
+    let format = alg.plain(format);
     if !wanted.is_known {
         return Err(NO_SUCH_CURVE);
     }
-    if matches!(alg, Alg::Hmac(_)) && wanted.bits == Some(0) {
+    if alg.has_any_length() && wanted.bits == Some(0) {
         return Err(UNREADABLE);
     }
-    let is_shared = alg.is_aes() || matches!(alg, Alg::Hmac(_));
+    let is_shared = alg.is_shared();
     let has_form = match format {
         "raw" => !alg.is_rsa(),
         "jwk" => !alg.only_derives(),
@@ -144,14 +160,15 @@ fn from_bytes(format: &str, bytes: &[u8], wanted: &Wanted) -> Option<Stuff> {
 fn secret_of(wanted: &Wanted, mut bytes: Vec<u8>) -> Option<Stuff> {
     let mut bits = bytes.len() * 8;
     match (wanted.alg, wanted.bits) {
-        (Alg::Hmac(_), None) => (bits > 0).then_some(())?,
-        (Alg::Hmac(_), Some(b)) => {
+        (a, None) if a.has_any_length() => (bits > 0).then_some(())?,
+        (a, Some(b)) if a.has_any_length() => {
             // Only the last byte may have more than was asked for.
             let b = b as usize;
             (b.div_ceil(8) == bytes.len()).then_some(())?;
             cut(&mut bytes, b);
             bits = b;
         }
+        (Alg::ChaCha, _) => (bits == 256).then_some(())?,
         (a, _) if a.is_aes() => matches!(bits, 128 | 192 | 256).then_some(())?,
         _ => {}
     }
@@ -167,7 +184,8 @@ pub fn cut(bytes: &mut Vec<u8>, bits: usize) {
 fn from_web(key: &WebKey, wanted: &Wanted, extractable: bool, uses: u16) -> Option<Stuff> {
     let alg = wanted.alg;
     let meant = match alg {
-        Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Hmac(_) | Alg::Twist(Twist::Ed) => "sig",
+        Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Twist(Twist::Ed) => "sig",
+        Alg::Hmac(_) | Alg::Kmac(_) => "sig",
         _ => "enc",
     };
     let is_meant = uses == 0 || key.text("use").is_none_or(|u| u == meant);
@@ -215,9 +233,7 @@ fn from_web(key: &WebKey, wanted: &Wanted, extractable: bool, uses: u16) -> Opti
                 }
             }
         }
-        (_, "oct") if alg.is_aes() || matches!(alg, Alg::Hmac(_)) => {
-            secret_of(wanted, key.bytes("k")?)?
-        }
+        (_, "oct") if alg.is_shared() => secret_of(wanted, key.bytes("k")?)?,
         _ => return None,
     };
     let size = match &stuff {
@@ -228,7 +244,8 @@ fn from_web(key: &WebKey, wanted: &Wanted, extractable: bool, uses: u16) -> Opti
     is_named.then_some(stuff)
 }
 
-pub fn write(format: &str, k: &Raw) -> Result<Written, Fault> {
+pub fn write(format: &'static str, k: &Raw) -> Result<Written, Fault> {
+    let format = k.alg.plain(format);
     if format == "jwk" {
         return Ok(Written::Web(to_web(k)));
     }

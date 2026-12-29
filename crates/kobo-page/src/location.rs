@@ -4,6 +4,7 @@ mod passage;
 
 use crate::as_owner;
 use crate::ask::{ask, Ask, Navigation};
+use crate::boxes::glide::Pace;
 use crate::boxes::scroll::{Pane, Rest};
 use crate::cloning::Message;
 use crate::conv;
@@ -286,6 +287,8 @@ fn place(vm: &mut Vm) -> SharedPlace {
 }
 fn set_url(vm: &mut Vm, url: &str) {
     let doc = page(vm).doc();
+    let old = crate::windows::address(vm);
+    crate::cookie_store::moves(vm, &old);
     if let Some(d) = page(vm).dom.document_mut(doc) {
         d.url = url.into();
     }
@@ -703,7 +706,7 @@ fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
         return Ok(());
     };
     let rest = [Rest::Nearest, Rest::Start];
-    crate::boxes::scroll::into_view(vm, n, rest, false);
+    crate::boxes::scroll::into_view(vm, n, rest, false, Pace::Auto);
     // The reader stays where they are for the sake of a frame.
     if vm.realm() == MAIN {
         crate::keeping::aim(page(vm), n);
@@ -880,6 +883,7 @@ pub fn follow_by(vm: &mut Vm, mut nav: Navigation, source: Option<NodeId>, by: R
     if is_own && navigation::announce(vm, m)?.is_none() {
         return Ok(());
     }
+    nav.by_reader = crate::ui::activation(page(vm)).1;
     ask(vm, Ask::Go(nav));
     Ok(())
 }
@@ -1024,7 +1028,7 @@ pub fn reload(vm: &mut Vm) -> Res<()> {
         None => Ok(()),
     }
 }
-fn here(vm: &mut Vm) -> Url {
+pub(crate) fn here(vm: &mut Vm) -> Url {
     let url = crate::handler::page_url(vm);
     Url::parse(&url, None)
         .or_else(|| Url::parse("about:blank", None))

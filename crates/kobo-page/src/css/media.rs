@@ -186,8 +186,8 @@ pub fn condition_alone(toks: &[Tok]) -> Option<Query> {
 pub fn condition_of(text: &str) -> Option<Query> {
     condition_alone(&kobo_dom::token::all(text))
 }
-/// What `@container` asks. Nothing to ask is a condition that always holds,
-/// and what cannot be read is one that never does.
+/// What `@container` asks. What is in brackets and cannot be read is something
+/// that never holds; anything else that makes no sense is no condition.
 pub fn of_container(src: &str, all: &[Tok]) -> Option<Cond> {
     let toks: Vec<Tok> = all
         .iter()
@@ -198,11 +198,8 @@ pub fn of_container(src: &str, all: &[Tok]) -> Option<Cond> {
         return None;
     }
     let mut cur = Cur::new(&toks);
-    let c = match sound(&toks) {
-        true => condition(&mut cur, Some(src), true, &|c| of_box(src, c)).filter(|_| cur.done()),
-        false => None,
-    };
-    Some(c.unwrap_or_else(|| Cond::Unknown(verbatim(src, &toks).into())))
+    let cond = sound(&toks).then(|| condition(&mut cur, Some(src), true, &|c| of_box(src, c)))?;
+    cond.filter(|_| cur.done())
 }
 fn of_box(src: &str, cur: &mut Cur) -> Option<Cond> {
     let Token::Function(f) = cur.peek()? else {
@@ -404,7 +401,10 @@ fn feature(cur: &mut Cur) -> Option<Cond> {
             s.to_ascii_lowercase()
         })
     };
-    let done = |left, name, right| Some(Cond::Feature(Feature { name, left, right }));
+    let done = |left, name: String, right| {
+        let is_sound = !is_broken(&name, &start.toks[start.at..]);
+        is_sound.then_some(Cond::Feature(Feature { name, left, right }))
+    };
     if let Some(n) = name(&mut c) {
         if c.done() {
             return done(None, n, None);
@@ -463,6 +463,23 @@ fn compare(c: &mut Cur) -> Option<Cmp> {
         });
     }
     Some(strict)
+}
+/// What is counted, and so is never asked for with a fraction, not even with
+/// one of nothing.
+const COUNTED: [&str; 6] = [
+    "color",
+    "color-index",
+    "monochrome",
+    "grid",
+    "horizontal-viewport-segments",
+    "vertical-viewport-segments",
+];
+fn is_broken(name: &str, toks: &[Tok]) -> bool {
+    let plain = name.strip_prefix("min-").or(name.strip_prefix("max-"));
+    let has = |f: fn(&Token) -> bool| toks.iter().any(|t| f(&t.t));
+    COUNTED.contains(&plain.unwrap_or(name))
+        && has(|t| matches!(t, Token::Number(n) if !n.int))
+        && !has(|t| matches!(t, Token::Function(_)))
 }
 /// A number, a length, a word or a ratio.
 fn operand(c: &mut Cur) -> Option<String> {
@@ -574,7 +591,8 @@ impl Screen {
         Some(match name {
             "orientation" if self.height >= self.width => "portrait",
             "orientation" => "landscape",
-            "scan" => "progressive",
+            // Only a television has lines that are drawn by turns or not.
+            "scan" => "none",
             "update" if self.desk => "fast",
             // Paper that shows ink: it changes, but slowly.
             "update" => "slow",
@@ -650,17 +668,13 @@ fn read(name: &str, text: &str, env: &Env) -> Option<f64> {
     };
     // Zero is a length without its unit, too.
     let good = u == want || (n == 0.0 && u.is_empty() && want == "px");
-    let whole = !matches!(
-        name,
-        "color" | "color-index" | "monochrome" | "grid" | "horizontal-viewport-segments"
-    );
     if name == "grid" && n != 0.0 && n != 1.0 {
         return None;
     }
     if name == "resolution" && n < 0.0 && !text.starts_with("calc(") {
         return None;
     }
-    (good && (whole || !text.contains('.') || text.starts_with("calc("))).then_some(n)
+    good.then_some(n)
 }
 fn plain_number(text: &str, env: &Env) -> Option<(f64, String)> {
     let toks = value::tokens(text);
@@ -942,6 +956,14 @@ pub fn matches(list: &[Query], s: &Screen, custom: Custom) -> bool {
     out
 }
 impl Query {
+    /// Whether the size of the window has a say in it, or may have one.
+    pub fn asks_size(&self) -> bool {
+        self.cond.as_ref().is_some_and(|c| {
+            // One with a name of its own may stand for anything.
+            c.axes(false) != [false; 2]
+                || c.any(&|c| matches!(c, Cond::Feature(f) if f.name.starts_with("--")))
+        })
+    }
     fn holds(&self, s: &Screen, custom: Custom) -> bool {
         let kind = match self.kind.as_deref() {
             None | Some("all" | "screen") => Some(true),
@@ -1022,12 +1044,23 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names, holds: Holds) -> Op
                     let l = kobo_dom::select::parse(arg, names);
                     yes(l.is_ok_and(|l| !l.forgave() && l.all.len() == 1))
                 }
-                "font-format" => yes(["opentype", "truetype", "woff", "woff2"].iter().any(
-                    |w| matches!(inner.peek(), Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w)),
-                )),
-                "font-tech" => yes(matches!(inner.peek(), Some(Token::Ident(s))
-                    if crate::fonts::read::is_tech(s))),
-                "at-rule" => yes(false),
+                "font-format" | "font-tech" | "at-rule" => {
+                    let mut inner = inner;
+                    let one = inner.next();
+                    let is_alone = inner.done();
+                    yes(is_alone
+                        && match (&*f, one) {
+                            ("font-format", Some(Token::Ident(s))) => {
+                                let known = ["opentype", "truetype", "woff", "woff2"];
+                                known.iter().any(|w| s.eq_ignore_ascii_case(w))
+                            }
+                            ("font-tech", Some(Token::Ident(s))) => crate::fonts::read::is_tech(s),
+                            ("at-rule", Some(Token::At(s))) => {
+                                super::rules::is_at_rule(&s.to_ascii_lowercase())
+                            }
+                            _ => false,
+                        })
+                }
                 _ => {
                     cur.at = from;
                     None
@@ -1181,6 +1214,13 @@ mod tests {
         assert_eq!(s("not (color: red)"), Some(false));
         assert_eq!(s("selector(a > b)"), Some(true));
         assert_eq!(s("selector(a >)"), Some(false));
+        assert_eq!(s("selector(::-webkit-scrollbar)"), Some(true));
+        assert_eq!(s("selector(::-webkit-nothing-of-ours)"), Some(false));
+        assert_eq!(s("selector(:is())"), Some(false));
+        assert_eq!(s("at-rule( @media )"), Some(true));
+        assert_eq!(s("at-rule(@nothing) or font-format(woff2)"), Some(true));
+        assert_eq!(s("at-rule(@charset)"), Some(false));
+        assert_eq!(s("font-format(opentype, truetype)"), Some(false));
         assert_eq!(s("(--a: )"), Some(true));
         assert_eq!(s("color: red"), None);
         assert_eq!(s("(color: red) and"), None);

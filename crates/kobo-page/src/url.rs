@@ -3,6 +3,7 @@
 //! this is in [`crate::url_class`].
 
 use encoding_rs::{EncoderResult, Encoding, UTF_8};
+use std::borrow::Cow;
 use std::fmt::Write;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -182,6 +183,16 @@ pub fn percent_encode(s: &str, keep: Keep) -> String {
     push_encoded(&mut out, s.as_bytes(), keep);
     out
 }
+/// What one encoding begins and ends its other letters with.
+pub const SHIFTS: [char; 3] = ['\u{e}', '\u{f}', '\u{1b}'];
+/// Text without those signs in that encoding: they could make what follows them
+/// another text than a page wrote.
+pub fn without_shifts<'a>(s: &'a str, encoding: &'static Encoding) -> Cow<'a, str> {
+    if encoding == encoding_rs::ISO_2022_JP && s.contains(SHIFTS) {
+        return Cow::Owned(s.replace(SHIFTS, "\u{fffd}"));
+    }
+    Cow::Borrowed(s)
+}
 /// Writes text in an encoding first. A character the encoding does not have
 /// becomes its number, as it does when a form is sent.
 pub fn percent_encode_in(s: &str, encoding: &'static Encoding, keep: Keep) -> String {
@@ -191,7 +202,8 @@ pub fn percent_encode_in(s: &str, encoding: &'static Encoding, keep: Keep) -> St
     }
     let mut encoder = encoding.new_encoder();
     let mut out = String::new();
-    let mut rest = s;
+    let s = without_shifts(s, encoding);
+    let mut rest = &*s;
     let mut buffer = [0; 256];
     loop {
         let (result, read, written) =
@@ -1270,6 +1282,11 @@ mod tests {
         resolve(base, a).unwrap_or_else(|| "none".into())
     }
 
+    #[test]
+    fn a_page_cannot_hide_a_change_of_letters_in_what_it_sends() {
+        let all = percent_encode_in("a\u{e}\u{f}\u{1b}", encoding_rs::ISO_2022_JP, Keep::Query);
+        assert_eq!(all, format!("a{}", "%26%2365533%3B".repeat(3)));
+    }
     #[test]
     fn only_an_address_with_a_host_is_read_without_its_base() {
         let whole = ["https://a.test", " \n HTTP://a.test/b", "https:///a.test"];

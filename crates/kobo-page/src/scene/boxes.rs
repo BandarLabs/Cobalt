@@ -73,7 +73,7 @@ pub fn inset(r: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
 pub fn plain(rect: Rect) -> Shape {
     Shape {
         rect,
-        radii: [[0.0; 2]; 4],
+        ..Shape::default()
     }
 }
 pub fn holds(a: Rect, b: Rect) -> bool {
@@ -120,8 +120,9 @@ impl Frame {
                 outer[i] = [0.0; 2];
             }
         }
-        let within = |r: [f32; 2], x: f32, y: f32| {
-            let r = [r[0] - x, r[1] - y];
+        let within = |n: usize, x: f32, y: f32| {
+            let (r, k) = (outer[n], skin.bends[n].shrinks());
+            let r = [r[0] - x * k, r[1] - y * k];
             // A corner that is round one way only is none.
             if r[0] <= 0.0 || r[1] <= 0.0 {
                 [0.0; 2]
@@ -137,11 +138,12 @@ impl Frame {
         Shape {
             rect,
             radii: [
-                within(outer[0], e[3], e[0]),
-                within(outer[1], e[1], e[0]),
-                within(outer[2], e[1], e[2]),
-                within(outer[3], e[3], e[2]),
+                within(0, e[3], e[0]),
+                within(1, e[1], e[0]),
+                within(2, e[1], e[2]),
+                within(3, e[3], e[2]),
             ],
+            bends: skin.bends,
         }
     }
 }
@@ -182,6 +184,7 @@ pub fn grown(s: Shape, by: f32) -> Shape {
                 r
             }
         }),
+        bends: s.bends,
     }
 }
 
@@ -681,6 +684,7 @@ pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
             l.clip = Some(Shape {
                 rect,
                 radii: corners(radii, rect.size),
+                bends: Default::default(),
             });
         }
         Cut::Ellipse(radii, at, circle) => {
@@ -701,6 +705,7 @@ pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
                     size: [radii[0] * 2.0, radii[1] * 2.0],
                 },
                 radii: [radii; 4],
+                bends: Default::default(),
             });
         }
         Cut::Polygon(all) => {

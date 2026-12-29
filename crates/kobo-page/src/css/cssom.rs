@@ -248,7 +248,7 @@ static FEATURE_MAP: Interface = Interface {
     attrs: &[ro("size", feature_map).with(0)],
     later: Some(|vm, i, proto| {
         crate::pairs::install(vm, i, proto, |vm, over, at| {
-            let Some(Thing::Features(r, block)) = vm.host_data::<Thing>(over).cloned() else {
+            let Some(Thing::Features(r, block)) = super::objects::thing(vm, over) else {
                 return illegal_this(vm);
             };
             let What::FontFeatures { blocks, .. } = &r.what else {
@@ -1081,7 +1081,12 @@ fn fact(vm: &mut Vm, c: &Call) -> Res<Value> {
         (CONDITION_TEXT, w) => Some(w.condition()),
         (MATCHES, What::Supports { holds, .. }) => return Ok((*holds).into()),
         (MATCHES, What::Media { media, .. }) => {
-            let s = super::watch::screen(vm);
+            // The page around a frame says how large that is.
+            let doc = page(vm).doc();
+            if crate::frame::frame_of(page(vm), doc).is_some() {
+                crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
+            }
+            let s = super::watch::screen_of(vm, doc);
             return Ok(media::matches(&media.borrow(), &s, &|_| None).into());
         }
         (CONTAINER_NAME, What::Container { conditions, .. }) => Some(match &conditions[..] {

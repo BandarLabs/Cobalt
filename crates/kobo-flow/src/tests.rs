@@ -151,6 +151,32 @@ fn text_breaks_between_words_and_goes_around_floats() {
     assert_eq!(p.at(p.root)[3], 30.0);
 }
 
+#[test]
+fn what_is_too_wide_in_a_box_beside_a_float_does_not_send_the_box_below_it() {
+    let mut p = Page::new(block());
+    let mut f = sized(40.0, 10.0);
+    f.float = Float::Left;
+    p.add(p.root, f);
+    let beside = p.add(
+        p.root,
+        Style {
+            overflow: [Overflow::Hidden; 2],
+            ..block()
+        },
+    );
+    let wide = p.add(beside, sized(300.0, 10.0));
+    assert_eq!(p.at(beside), [40.0, 0.0, 60.0, 10.0]);
+    assert_eq!(p.at(wide)[2], 300.0);
+    // One that says itself how wide it is at least does go below it.
+    let look = Style {
+        overflow: [Overflow::Hidden; 2],
+        min: [Len::Px(80.0), Len::Auto],
+        ..block()
+    };
+    p.flow.set_look(beside, Look::new(look));
+    assert_eq!(p.at(beside), [0.0, 10.0, 100.0, 10.0]);
+}
+
 /// Counts the letters it is asked for.
 #[derive(Debug, Default)]
 struct Counting(std::cell::Cell<usize>);

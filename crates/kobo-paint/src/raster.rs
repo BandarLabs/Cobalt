@@ -95,6 +95,8 @@ pub struct Painter {
     is_thorough: bool,
     /// How many times over the last screen was painted.
     over: f32,
+    /// How much more than on a reader is painted before anything is left out.
+    patience: u64,
 }
 impl Painter {
     pub fn new() -> Self {
@@ -116,6 +118,11 @@ impl Painter {
     /// them, for whoever paints a window in many parts.
     pub fn set_stay(&mut self, screens: u32) {
         self.kept.set_stay(screens);
+    }
+    /// Lets a screen be painted over so many times more often than a reader
+    /// could in the time somebody waits for it, for a computer that is faster.
+    pub fn set_patience(&mut self, times: u64) {
+        self.patience = times;
     }
     /// Paints what is hidden and what would be too much for a screen too, so
     /// that somebody can see whether that makes a difference.
@@ -199,7 +206,7 @@ impl Painter {
             moved: [0.0, -(window.top * window.scale).round()],
         };
         let bottom = window.top + window.height as f32 / window.scale;
-        let is_thorough = self.is_thorough;
+        let (is_thorough, patience) = (self.is_thorough, self.patience.max(1));
         let mut job = Job {
             painter: self,
             fonts,
@@ -210,7 +217,7 @@ impl Painter {
             work: 0,
             most: match is_thorough {
                 true => u64::MAX,
-                false => budget::OVER * all + budget::LEAST,
+                false => (budget::OVER * all + budget::LEAST) * patience,
             },
             is_over,
             asked: 0,
@@ -524,6 +531,34 @@ impl<const N: usize> Job<'_, N> {
                 };
             }
         }
+        let is_all = self.painter.is_thorough;
+        if let Some(by) = small_side(layer, &next).filter(|_| !is_all) {
+            let k = by as f32;
+            let moved = next.moved;
+            next = Space {
+                scale: next.scale.map(|s| s / k),
+                moved: [0.0; 2],
+            };
+            let is_turned = turn.is_some();
+            let (t, lean) = turn.unwrap_or(([1.0, 0.0, 0.0, 1.0, moved[0], moved[1]], None));
+            turn = Some(([t[0] * k, t[1] * k, t[2] * k, t[3] * k, t[4], t[5]], lean));
+            // Those of a layer that is turned are counted from its corner.
+            let from = if is_turned { [0.0; 2] } else { moved };
+            let a = inner.area;
+            let low = |v: i32, m: f32| whole(((v as f32 - m) / k).floor()) - 1;
+            let high = |v: i32, m: f32| whole(((v as f32 - m) / k).ceil()) + 1;
+            let area = Area::new(
+                low(a.left, from[0]),
+                low(a.top, from[1]),
+                high(a.right, from[0]),
+                high(a.bottom, from[1]),
+            );
+            inner = Clip {
+                area,
+                all: area,
+                shapes: Vec::new(),
+            };
+        }
         // What spreads is not cut before it has, and what is next to the area
         // reaches into it.
         let mut far = 0;
@@ -647,7 +682,12 @@ impl<const N: usize> Job<'_, N> {
                 None => clip.area,
             };
             self.looked_at(&within, TURNED);
-            top = turned(&top, m, lean.as_ref(), &within);
+            top = match m {
+                &[k, 0.0, 0.0, l, x, y] if k == l && k > 1.0 && lean.is_none() => {
+                    enlarged(&top, k, [x, y], &within)
+                }
+                _ => turned(&top, m, lean.as_ref(), &within),
+            };
             seen = top.area;
         }
         if layer.blend.is_of_masks() {
@@ -958,6 +998,7 @@ impl<const N: usize> Job<'_, N> {
         let round = Round {
             area,
             radii: edge.radii,
+            bends: edge.bends,
         }
         .fitting();
         let ink: Ink<N> = s.color.into();
@@ -1010,6 +1051,7 @@ impl<const N: usize> Job<'_, N> {
             )
             .moved(whole(dx.round()), whole(dy.round())),
             radii: edge.radii,
+            bends: edge.bends,
         }
         .fitting();
         let ink: Ink<N> = s.color.into();
@@ -1648,6 +1690,89 @@ fn met(within: &Area, area: &Area, at: [f32; 2], by: [f32; 2]) -> [i32; 2] {
     }
     let most = (within.right - within.left).max(0);
     [from, to].map(|v| within.left + whole(v).clamp(0, most))
+}
+/// How many pixels go into one, along each side, for a layer that is made so
+/// soft that nobody could tell.
+///
+/// A glow of a few hundred pixels takes as long as a hundred screens of text
+/// if each of its pixels is painted first, and there is nothing to be seen of
+/// them in the end. It is always a power of two, and counted from the corner
+/// of the page, so that two parts of a page have the same ones.
+fn small_side(layer: &Layer, space: &Space) -> Option<i32> {
+    // Its shadow and its mask may have edges that are to be seen.
+    if layer.blur <= 0.0 || layer.shadow.is_some() || layer.mask.is_some() || layer.lean.is_some() {
+        return None;
+    }
+    let sigma = (layer.blur * space.even()).min(shadow::SOFTEST);
+    let by = whole(sigma / 20.0).max(1);
+    let by = 1 << by.ilog2();
+    (by > 1).then_some(by)
+}
+/// The pixels of a layer that is so many times smaller than it is seen, drawn
+/// out between them.
+fn enlarged<const N: usize>(
+    from: &Surface<N>,
+    by: f32,
+    moved: [f32; 2],
+    within: &Area,
+) -> Surface<N> {
+    let mut out = Surface::clear(*within);
+    let (a, wide, count) = (from.area, from.area.width(), within.width());
+    if a.is_empty() || within.is_empty() {
+        return out;
+    }
+    // The first of the two that each is between, and how much of the second.
+    let between = |v: i32, moved: f32, first: i32, end: i32| {
+        let at = (v as f32 + 0.5 - moved) / by - 0.5 - first as f32;
+        let low = at.floor();
+        let last = end - first - 1;
+        let part = ((at - low) * 256.0) as u32;
+        let pixel = |i: i32| (i >= 0 && i <= last).then_some(i as usize);
+        (pixel(whole(low)), pixel(whole(low) + 1), part)
+    };
+    let across: Vec<_> = (within.left..within.right)
+        .map(|x| between(x, moved[0], a.left, a.right))
+        .collect();
+    let gaps = vec![255; if from.alpha.is_none() { wide } else { 0 }];
+    let alpha = |y: usize| {
+        from.alpha
+            .as_ref()
+            .map_or(&gaps[..], |a| &a[y * wide..][..wide])
+    };
+    // One row of the small one between two others, the last one for how much of
+    // it there is.
+    let mut row = vec![([0u32; N], 0u32); wide];
+    for (n, y) in (within.top..within.bottom).enumerate() {
+        let (above, below, part) = between(y, moved[1], a.top, a.bottom);
+        row.fill(([0; N], 0));
+        for (y, part) in [(above, 256 - part), (below, part)] {
+            let Some(y) = y.filter(|_| part > 0) else {
+                continue;
+            };
+            let color = &from.color[y * wide..][..wide];
+            for ((to, c), &a) in row.iter_mut().zip(color).zip(alpha(y)) {
+                for (t, &c) in to.0.iter_mut().zip(c) {
+                    *t += u32::from(c) * part;
+                }
+                to.1 += u32::from(a) * part;
+            }
+        }
+        if row.iter().all(|r| r.1 == 0) {
+            continue;
+        }
+        let nothing = ([0; N], 0);
+        let mut ends = out.alpha.as_mut().map(|a| &mut a[n * count..][..count]);
+        for (x, (left, right, part)) in across.iter().enumerate() {
+            let l = left.map_or(nothing, |i| row[i]);
+            let r = right.map_or(nothing, |i| row[i]);
+            let mix = |l: u32, r: u32| ((l * (256 - part) + r * part + (1 << 15)) >> 16) as u8;
+            out.color[n * count + x] = std::array::from_fn(|k| mix(l.0[k], r.0[k]));
+            if let Some(a) = &mut ends {
+                a[x] = mix(l.1, r.1);
+            }
+        }
+    }
+    out
 }
 /// The pixels of a layer after it was turned, as far as they are in `within`.
 fn turned<const N: usize>(

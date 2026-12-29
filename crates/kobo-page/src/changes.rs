@@ -50,7 +50,11 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             Ok(())
         }
         Change::Read(n) => crate::html::read(vm, *n),
-        Change::Filled(n) if page(vm).dom.is_style(*n) => crate::css::sheets::style(vm, *n),
+        Change::Filled(n) if page(vm).dom.is_style(*n) => {
+            let done = crate::css::sheets::style(vm, *n);
+            crate::held::look(vm, *n);
+            done
+        }
         Change::Filled(script) => crate::script::prepare(vm, *script),
         Change::Disconnected(top, _) => crate::html::disconnected(vm, *top),
         Change::Moved(top, _) => {
@@ -58,7 +62,10 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             crate::css::sheets::moved(vm, *top);
             Ok(())
         }
-        Change::Adopted(top, old) => crate::image::adopted(vm, *top, *old),
+        Change::Adopted(top, old) => {
+            crate::css::sheets::left_behind(vm);
+            crate::image::adopted(vm, *top, *old)
+        }
         Change::Children {
             target,
             added,

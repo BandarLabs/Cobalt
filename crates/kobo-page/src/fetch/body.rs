@@ -11,7 +11,7 @@ use crate::streams::readable::{self, Readable, State};
 use crate::streams::{self, buffer, collect, hold, host_data, of};
 use encoding_rs::UTF_8;
 use kobo_js::data::ElemKind;
-use kobo_js::{Call, Marker, Obj, Res, Throw, Value, Vm};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Throw, Value, Vm};
 use std::sync::Arc;
 
 #[derive(Default, Clone)]
@@ -160,6 +160,8 @@ struct Reading {
     promise: Obj,
     what: u32,
     kind: Option<Mime>,
+    /// Where whoever's body it is comes from, whose kinds of objects it gives.
+    realm: RealmId,
 }
 host_data!(Reading, |s, m| { m.object(s.promise) });
 
@@ -180,6 +182,7 @@ fn read(vm: &mut Vm, c: &Call) -> Res<Value> {
             promise: p,
             what: c.data,
             kind,
+            realm: c.this.as_object().map_or(vm.realm(), |o| vm.realm_of(o)),
         };
         let r = hold(vm, r);
         if let Some(s) = b.stream {
@@ -262,10 +265,10 @@ fn finish(vm: &mut Vm, state: Value, got: Result<Vec<u8>, Value>) -> Res<()> {
     let Some(r) = vm.host_data_mut::<Reading>(state) else {
         return Ok(());
     };
-    let (p, what, kind) = (r.promise, r.what, r.kind.take());
+    let (p, what, kind, realm) = (r.promise, r.what, r.kind.take(), r.realm);
     vm.root(p.into());
     match streams::caught(match got {
-        Ok(bytes) => package(vm, what, kind.as_ref(), bytes),
+        Ok(bytes) => vm.in_realm(realm, |vm| package(vm, what, kind.as_ref(), bytes)),
         Err(e) => Err(Throw(e)),
     })? {
         Ok(v) => {

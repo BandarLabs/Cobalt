@@ -65,6 +65,53 @@ impl Mime {
     pub fn essence(&self) -> String {
         format!("{}/{}", self.kind, self.sub)
     }
+    /// What another page may learn of it: the kind of thing it is, without what
+    /// a server says of its own. Empty for what no page can show.
+    pub fn minimal(&self) -> String {
+        let own = self.essence();
+        if crate::script::is_js_mime(&own) {
+            return "text/javascript".into();
+        }
+        if self.sub == "json" && matches!(&*self.kind, "application" | "text")
+            || self.sub.ends_with("+json")
+        {
+            return "application/json".into();
+        }
+        if own == "image/svg+xml" {
+            return own;
+        }
+        if self.is_xml() {
+            return "application/xml".into();
+        }
+        const SHOWN: [&str; 22] = [
+            "text/html",
+            "text/css",
+            "text/plain",
+            "text/vtt",
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "image/avif",
+            "image/bmp",
+            "image/x-icon",
+            "image/vnd.microsoft.icon",
+            "font/woff",
+            "font/woff2",
+            "font/ttf",
+            "font/otf",
+            "audio/mpeg",
+            "audio/ogg",
+            "audio/wav",
+            "video/mp4",
+            "video/webm",
+            "application/wasm",
+        ];
+        match SHOWN.contains(&&*own) {
+            true => own,
+            false => String::new(),
+        }
+    }
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params
             .iter()
