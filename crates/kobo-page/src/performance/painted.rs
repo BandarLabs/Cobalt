@@ -81,13 +81,12 @@ fn is_on_paper(vm: &mut Vm, n: NodeId) -> bool {
     let doc = page(vm).dom.node(n).doc;
     is_all(vm, n) || is_within(vm, n, |p| scroll::room(p, Pane::Window(doc)))
 }
-/// Whether an element shows a picture in place of what is in it, and nobody
-/// fetches those here, so that its size is not known.
+/// Whether an element shows a picture in place of what is in it whose size
+/// nobody knows yet.
 fn is_unmeasured(vm: &mut Vm, n: NodeId) -> bool {
-    !pictures::is_on(vm) && {
-        let content = cascade::named(vm, (n, 0), "content");
-        !compute::pictures_in(&content).is_empty()
-    }
+    let content = cascade::named(vm, (n, 0), "content");
+    !compute::pictures_in(&content).is_empty()
+        && box_of(vm, n).is_none_or(|r| r.width == 0.0 || r.height == 0.0)
 }
 /// Whether one looks at a box now.
 fn is_in_sight(vm: &mut Vm, n: NodeId) -> bool {
@@ -195,7 +194,7 @@ fn has_picture(vm: &mut Vm, n: NodeId, text: &str) -> bool {
     if !pictures::is_on(vm) || all.iter().any(|url| image::is_there(page(vm), url)) {
         return true;
     }
-    if super::is_awaited(page(vm)) && is_in_sight(vm, n) {
+    if super::is_awaited(page(vm)) && (is_in_sight(vm, n) || is_unmeasured(vm, n)) {
         // Whoever draws the page asks for the same ones, but a frame can be
         // made without anybody who draws it.
         pictures::is_coming(vm, &all[0], true);
