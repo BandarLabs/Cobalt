@@ -785,7 +785,10 @@ fn shape(
             // Two small letters keep their distance in nearly every family.
             let after = next.and_then(|n| text[n as usize..].chars().next());
             let is_small = |c: Option<char>| c.is_none_or(char::is_lowercase);
-            let draws_near = r.kerned && !(is_small(first) && is_small(after));
+            let fixed_pair = first.is_some_and(|c| c.is_ascii_digit())
+                && after.is_some_and(|c| c.is_ascii_digit())
+                && r.tabular();
+            let draws_near = r.kerned && !fixed_pair && !(is_small(first) && is_small(after));
             let nearer = if draws_near { p.x_advance - own } else { 0 };
             Some((
                 all.sum::<Option<f32>>()? * shrink,

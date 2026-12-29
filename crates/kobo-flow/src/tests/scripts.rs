@@ -85,6 +85,38 @@ fn bidi_controls_belong_to_the_logical_text_and_do_not_take_space() {
 }
 
 #[test]
+fn a_reversed_pair_kerns_across_text_nodes_only_when_adjacent() {
+    #[derive(Debug)]
+    struct Kerning;
+    impl Fonts for Kerning {
+        fn metrics(&self, font: &Font) -> Metrics {
+            Square.metrics(font)
+        }
+        fn width(&self, font: &Font, text: &str) -> f32 {
+            Square.width(font, text) - 2.0 * text.matches("AV").count() as f32
+        }
+    }
+    let mut p = Page::new(block());
+    p.flow.fonts = Rc::new(Kerning);
+    let span = p.add(p.root, along());
+    p.text(span, "X\u{202e}BV");
+    p.text(p.root, "A\u{202c}Y");
+    let end = p.text(p.root, "Z");
+    // The result is X A V B Y Z, with the V two pixels closer to A.
+    assert_eq!(p.lines(end)[0][0], 48.0);
+
+    let mut p = Page::new(block());
+    p.flow.fonts = Rc::new(Kerning);
+    p.text(p.root, "\u{202e}");
+    let mut style = along();
+    style.padding[3] = Len::Px(3.0);
+    let span = p.add(p.root, style);
+    let v = p.text(span, "V");
+    p.text(p.root, "A\u{202c}");
+    assert_eq!(p.lines(v)[0][0], 13.0);
+}
+
+#[test]
 fn a_word_that_is_cut_keeps_each_letter_with_its_marks() {
     let font = Font {
         size: 10.0,

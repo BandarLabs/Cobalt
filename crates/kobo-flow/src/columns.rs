@@ -133,7 +133,9 @@ impl Flow {
         let limit = look.column_height.or(run.base).filter(|h| *h > 0.0);
         let parent = self.node(run.owner).parent;
         let nested_auto = fills
-            && kids.iter().all(|&k| !self.is_inline(k))
+            // Whitespace between blocks does not make an inline formatting
+            // context. Inspect the boxes actually placed, after collapsing it.
+            && run.placed[before..].iter().any(|&k| !self.is_inline(k) && !self.node(k).look.is_out())
             && limit.is_none()
             && self
                 .nodes
@@ -371,6 +373,7 @@ impl Flow {
             }
             let at = from + p.at[1];
             let whole = [at, at + p.size[block]];
+            let height = p.size[block];
             let divided = self.is_divided(id, run);
             let kids = match divided {
                 true => self.held_by(id),
@@ -379,7 +382,14 @@ impl Flow {
             if kids.is_empty() {
                 let up = parts[next - 1].up;
                 let is_taken = up.is_some_and(|u| parts[u].lined);
-                if !is_taken && !divided {
+                // Prefer the break between two top-level blocks to slicing
+                // an empty block that fits whole in the next fixed column.
+                // Oversized blocks and children in a fragmented container
+                // still need their own continuations.
+                let fits = up.is_none()
+                    && self.node(run.owner).look.fills
+                    && run.base.is_some_and(|h| height <= h);
+                if !is_taken && (!divided || fits) {
                     rows.push(whole);
                 }
                 parts[next - 1].divided = divided;

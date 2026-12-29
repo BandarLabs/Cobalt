@@ -491,6 +491,20 @@ fn numbers_of_the_oldest_family_are_all_half_as_wide_as_it_is_large() {
 }
 
 #[test]
+fn tabular_figures_match_the_same_number_of_ch_units() {
+    let book = FontBook::new();
+    let f = font("serif", 16.0);
+    let ch = book.width(&f, "0");
+    for a in '0'..='9' {
+        for b in '0'..='9' {
+            let pair = format!("{a}{b}");
+            assert!((book.width(&f, &pair) - 2.0 * ch).abs() < 0.001, "{pair}");
+        }
+    }
+    assert!((book.width(&f, "123456789012345") - 15.0 * ch).abs() < 0.001);
+}
+
+#[test]
 fn spaces_that_no_face_has_are_as_wide_as_their_names_say_and_not_seen() {
     let b = FontBook::new();
     let f = font("sans-serif", 120.0);

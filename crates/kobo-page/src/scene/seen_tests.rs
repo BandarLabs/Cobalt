@@ -275,18 +275,23 @@ fn row_and_column_rules_fill_layout_gaps() {
         (
             "display:grid;grid-template-columns:repeat(2,1fr)",
             "width:auto",
+            119,
         ),
-        ("display:flex;flex-wrap:wrap", "width:45px"),
+        ("display:flex;flex-wrap:wrap", "width:45px", 119),
         (
             "display:flex;flex-direction:column-reverse;flex-wrap:wrap-reverse",
             "height:45px",
+            // A column flex line has separate horizontal rule segments.
+            // The continuous vertical rule is visible between them.
+            0,
         ),
         (
             "column-count:2;column-height:45px;column-wrap:wrap",
             "height:45px",
+            119,
         ),
     ];
-    for (layout, item) in cases {
+    for (layout, item, center) in cases {
         let s = Seen::of(&format!(
             "<style>div{{width:100px;height:100px;gap:10px;column-rule:10px solid black;
              row-rule:10px solid #777;{layout}}}i{{display:block;{item}}}</style>
@@ -295,7 +300,8 @@ fn row_and_column_rules_fill_layout_gaps() {
         for y in [10, 90] {
             assert_eq!(s.grey(50, y), 0, "{layout} at y={y}");
         }
-        for x in [10, 50, 90] {
+        assert!(near(s.grey(50, 50), center), "{layout} at the intersection");
+        for x in [10, 90] {
             assert!(near(s.grey(x, 50), 119), "{layout} at x={x}");
         }
         assert_eq!(s.grey(10, 10), 255, "{layout}");

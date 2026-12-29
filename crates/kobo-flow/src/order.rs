@@ -197,6 +197,20 @@ impl Flow {
                 out[b].push([x, x]);
                 x += inner;
             }
+            if k > 0 {
+                let prev = &line.parts[order[k - 1]];
+                let part = &line.parts[p];
+                // Kerning in logical order is lost when rebuilding the line.
+                // Only the edges that are adjacent after reordering can join.
+                if prev.level == part.level && prev.level % 2 == 1 && prev.x + prev.width == x {
+                    let (left, right) = if mode.reversed {
+                        (part, prev)
+                    } else {
+                        (prev, part)
+                    };
+                    x += self.reversed_pair(left, right);
+                }
+            }
             line.parts[p].x = x;
             x += line.parts[p].width;
             for &b in here.iter().rev() {
@@ -220,6 +234,43 @@ impl Flow {
         }
         line.parts.retain(|p| !matches!(p.what, What::Nothing));
         out
+    }
+
+    /// A right-to-left override can bring two Latin letters together at a
+    /// text-node boundary. They appear in reverse order within each part.
+    /// Leave contextual shaping of other scripts to the font engine.
+    fn reversed_pair(&self, left: &Part, right: &Part) -> f32 {
+        if left.id == right.id {
+            return 0.0;
+        }
+        let text = |p: &Part| {
+            let crate::Kind::Text(t) = &self.node(p.id).kind else {
+                return None;
+            };
+            let What::Text { from, to } = p.what else {
+                return None;
+            };
+            t.get(from as usize..to as usize)
+        };
+        let (Some(a), Some(b)) = (
+            text(left).and_then(|t| t.chars().next()),
+            text(right).and_then(|t| t.chars().next_back()),
+        ) else {
+            return 0.0;
+        };
+        if !a.is_ascii_alphabetic() || !b.is_ascii_alphabetic() {
+            return 0.0;
+        }
+        let font = &self.node(left.id).look.font;
+        if font != &self.node(right.id).look.font {
+            return 0.0;
+        }
+        let pair = [a as u8, b as u8];
+        let Ok(pair) = std::str::from_utf8(&pair) else {
+            return 0.0;
+        };
+        let width = |s| self.fonts.width(font, s);
+        width(pair) - width(&pair[..1]) - width(&pair[1..])
     }
 
     /// Cuts words in which the direction changes, a number in brackets for

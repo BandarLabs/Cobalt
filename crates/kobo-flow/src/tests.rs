@@ -1632,3 +1632,49 @@ fn positioned_child_uses_the_same_breaks_as_its_parent() {
         [[0.0, 0.0, 10.0], [50.0, -30.0, 10.0]]
     );
 }
+
+#[test]
+fn nested_block_columns_ignore_collapsed_inter_element_space() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    p.add(p.root, sized(50.0, 50.0));
+    let nested = p.add(
+        p.root,
+        Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: true,
+            ..block()
+        },
+    );
+    p.text(nested, "  ");
+    let first = p.add(nested, sized(50.0, 50.0));
+    p.text(nested, "\n");
+    let last = p.add(
+        nested,
+        Style {
+            unbroken: true,
+            ..sized(50.0, 100.0)
+        },
+    );
+    assert_eq!(p.at(first), [0.0, 50.0, 50.0, 50.0]);
+    assert_eq!(p.at(last), [50.0, 0.0, 50.0, 100.0]);
+}
+
+#[test]
+fn complete_blocks_use_the_next_column_when_they_fit() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 140.0)
+    });
+    p.add(p.root, sized(50.0, 100.0));
+    let last = p.add(p.root, sized(50.0, 100.0));
+    assert_eq!(p.at(last), [50.0, 0.0, 50.0, 100.0]);
+    assert!(p.flow.column_pieces(last).is_empty());
+}

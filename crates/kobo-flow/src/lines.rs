@@ -859,7 +859,7 @@ impl Flow {
                         }
                         crate::style::RubyOverhang::None => [0.0; 2],
                         crate::style::RubyOverhang::Spaces => {
-                            let mut amount = self.space_overhang(id, l, &items, i);
+                            let mut amount = self.space_overhang(id, l, items, i);
                             if !line.solid {
                                 amount[0] = 0.0;
                             }

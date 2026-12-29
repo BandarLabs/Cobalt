@@ -87,7 +87,10 @@ impl Dom {
     /// Parents are visited first while connecting a whole subtree.
     pub(crate) fn grow_shown(&mut self, id: NodeId) {
         let n = self.node(id);
+        // The template element also normally has no box of its own. Its
+        // attributes, content fragment and all their nodes still count.
         let deferred = self.document(n.doc).is_some_and(|d| !d.has_window)
+            || self.is_html(id, &local_name!("template"))
             || n.parent.is_some_and(|p| self.defers_children(p));
         self.node_mut(id).layout_deferred = deferred;
         let n = self.node(id);
@@ -195,4 +198,22 @@ fn a_hidden_branch_cannot_bypass_the_layout_limit_on_reveal() {
     assert!(!dom.reserve_layout(x));
     assert!(dom.is_cut);
     assert!(!dom.reserve_layout(x));
+}
+
+#[test]
+fn a_template_pays_for_its_own_box_when_layout_reaches_it() {
+    let (mut dom, doc) = crate::tests::page("<body><template id=t><b>saved</b></template>");
+    let t = dom.by_id(doc, &"t".into()).unwrap();
+    let content = dom.element(t).unwrap().content.unwrap();
+    let child = dom.first(content).unwrap();
+    let loose = dom.node(t).data.weigh(false);
+    assert_eq!(dom.node_weight(dom.node(t)), loose);
+    let before = dom.grown;
+    assert!(dom.reserve_layout(t));
+    assert_eq!(dom.grown - before, ELEMENT - LOOSE);
+    assert_eq!(dom.node_weight(dom.node(t)), loose + ELEMENT - LOOSE);
+    // Its inert contents stay detached until someone moves them.
+    assert_eq!(dom.node_weight(dom.node(child)), LOOSE);
+    dom.append(child, dom.parent(t).unwrap());
+    assert_eq!(dom.node_weight(dom.node(child)), ELEMENT);
 }

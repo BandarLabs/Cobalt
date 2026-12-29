@@ -105,6 +105,31 @@ fn report(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 
+/// WPT skips waits between timers. Date, File and the other wall-clock
+/// consumers must see the same skipped time as performance.now(). Keep the
+/// offset local to this worker thread, where only one test runs at a time.
+/// A new page always starts from its own offset. Deadlines use real time.
+fn sync_wall_clock(p: &mut LivePage) {
+    use std::cell::Cell;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    thread_local! {
+        static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+    AHEAD.set(p.page().tasks.ahead());
+    p.vm.clock = || {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        now.saturating_add(AHEAD.get()).as_millis() as f64
+    };
+}
+
+fn skip_to(p: &mut LivePage, t: Instant) {
+    p.page().tasks.skip_to(t);
+    sync_wall_clock(p);
+}
+
 fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     let files = Files::new(s.suite.clone(), s.server.clone());
     let (file, query) = path.split_at(path.find('?').unwrap_or(path.len()));
@@ -146,6 +171,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         .expect("no thread panics")
         .answered(&url, &options.headers, &Why::by_hand(&url));
     let mut p = LivePage::new(&url, options, Box::new(files));
+    sync_wall_clock(&mut p);
     crate::driver::share_cookies(&mut p.vm, jar.clone());
     let mut lines = Lines::new(port(), jar);
     let global = p.vm.global;
@@ -222,7 +248,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
                 };
                 let next = [timer, clock.next.get()].into_iter().flatten().min();
                 if let Some(t) = next {
-                    p.page().tasks.skip_to(t);
+                    skip_to(&mut p, t);
                 }
             }
             _ => {}
@@ -614,4 +640,38 @@ pub fn page(s: &Settings) {
         eprintln!("{status:?}, {} bytes of heap", p.vm.heap_bytes());
         println!("{}", p.html());
     }
+}
+
+#[test]
+fn wpt_skipped_time_matches_file_date_and_performance_and_resets() {
+    let page = || {
+        let mut p = LivePage::new(
+            "https://example.org/",
+            Options::default(),
+            Box::new(kobo_page::net::Offline::new()),
+        );
+        sync_wall_clock(&mut p);
+        p.read("<!doctype html><body>");
+        p.end();
+        p
+    };
+    let aligned = "(() => {
+        const before = Date.now();
+        const wall = performance.timeOrigin + performance.now();
+        const stamp = new File([], 'clock').lastModified;
+        const after = Date.now();
+        return before - 2 <= wall && wall <= after + 2 &&
+               before <= stamp && stamp <= after;
+    })()";
+    let mut p = page();
+    p.eval("var start = Date.now(); 1").unwrap();
+    for i in 1..=2 {
+        let next = p.now() + Duration::from_secs(60);
+        skip_to(&mut p, next);
+        assert_eq!(p.eval(aligned).unwrap(), "true");
+        let advanced = format!("Date.now() - start >= {}", i * 60_000);
+        assert_eq!(p.eval(&advanced).unwrap(), "true");
+    }
+    drop(p);
+    assert_eq!(page().eval(aligned).unwrap(), "true");
 }
