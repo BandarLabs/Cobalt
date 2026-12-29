@@ -823,3 +823,122 @@ fn forced_flex_row_break_paints_to_the_balanced_column_edge() {
     assert_eq!(f.origin(second), [100., 0.]);
     assert_eq!(f.column_pieces(parent), [[0., 0., 40.], [100., 0., 10.]]);
 }
+
+fn unbroken(height: f32) -> Style {
+    Style {
+        unbroken: true,
+        ..block(height)
+    }
+}
+
+fn of_kind(display: Display) -> Style {
+    Style {
+        display,
+        ..Style::default()
+    }
+}
+
+#[test]
+fn a_grid_gets_longer_by_what_its_rows_leave_empty_at_the_end_of_a_column() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let grid = add(&mut f, root, of_kind(Display::Grid));
+    let first = add(&mut f, grid, unbroken(60.));
+    let second = add(&mut f, grid, unbroken(60.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(first), [0., 0.]);
+    assert_eq!(f.origin(second), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 60.]);
+    assert_eq!(f.column_pieces(grid), [[0., 0., 100.], [100., 0., 60.]]);
+}
+
+#[test]
+fn a_flexible_row_is_as_high_as_its_longest_item_is_between_columns() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let flex = add(&mut f, root, of_kind(Display::Flex));
+    let item = Style {
+        size: [Len::Px(50.), Len::Auto],
+        ..block(0.)
+    };
+    let long = add(&mut f, flex, item.clone());
+    add(&mut f, flex, item);
+    add(&mut f, long, unbroken(60.));
+    let pushed = add(&mut f, long, unbroken(60.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(pushed), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 60.]);
+    assert_eq!(f.column_pieces(flex), [[0., 0., 100.], [100., 0., 60.]]);
+}
+
+#[test]
+fn a_row_of_a_grid_goes_on_in_the_column_that_one_of_its_items_asks_for() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let grid = add(&mut f, root, of_kind(Display::Grid));
+    add(&mut f, grid, block(20.));
+    let asking = add(
+        &mut f,
+        grid,
+        Style {
+            column_breaks: [true, false],
+            ..block(20.)
+        },
+    );
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(asking), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 20.]);
+}
+
+#[test]
+fn a_cell_gets_higher_with_what_goes_to_the_next_column_in_it() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let table = add(&mut f, root, of_kind(Display::Table));
+    let row = add(&mut f, table, of_kind(Display::Row));
+    let cell = add(&mut f, row, of_kind(Display::Cell));
+    add(&mut f, cell, unbroken(60.));
+    let pushed = add(&mut f, cell, unbroken(60.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(pushed), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 60.]);
+}
+
+#[test]
+fn the_head_of_a_table_is_there_again_in_the_next_column() {
+    let (mut f, root) = columns(3, Len::Px(100.), true);
+    let table = add(&mut f, root, of_kind(Display::Table));
+    let head = add(
+        &mut f,
+        table,
+        Style {
+            unbroken: true,
+            ..of_kind(Display::HeadGroup)
+        },
+    );
+    add(&mut f, head, block(20.));
+    add(&mut f, table, block(150.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.column_repeats(table), [(head, [100., 0.])]);
+    assert_eq!(f.origin(next), [100., 90.]);
+}
+
+#[test]
+fn the_foot_of_a_table_is_there_already_at_the_end_of_the_column_before() {
+    let (mut f, root) = columns(3, Len::Px(100.), true);
+    let table = add(&mut f, root, of_kind(Display::Table));
+    add(&mut f, table, block(150.));
+    let foot = add(
+        &mut f,
+        table,
+        Style {
+            unbroken: true,
+            ..of_kind(Display::FootGroup)
+        },
+    );
+    add(&mut f, foot, block(20.));
+    f.lay_out();
+    assert_eq!(f.origin(foot), [100., 70.]);
+    assert_eq!(f.column_repeats(table), [(foot, [-100., 10.])]);
+}

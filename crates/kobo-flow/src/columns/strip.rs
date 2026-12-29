@@ -946,7 +946,8 @@ impl<'f> Strip<'f> {
                     n = m;
                     continue;
                 }
-                if m == 0 && can_push {
+                let is_here = n == 0 || is_near && c.index(y) == c.index(place);
+                if m == 0 && can_push && is_here {
                     self.back_to(states[0].mark);
                     return None;
                 }
@@ -1843,5 +1844,37 @@ impl<'f> Strip<'f> {
             Wish::Break => look.column_breaks[edge],
             Wish::Stay => [look.avoid_column_before, look.avoid_column_after][edge],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COLUMNS: Columns = Columns {
+        top: 0.0,
+        high: 100.0,
+    };
+
+    #[test]
+    fn what_is_repeated_takes_its_height_from_every_column_on_the_way() {
+        let head = Room {
+            before: 20.0,
+            after: 0.0,
+        };
+        assert_eq!(COLUMNS.through(20.0, 150.0, Room::default()), 150.0);
+        assert_eq!(COLUMNS.through(20.0, 150.0, head), 170.0);
+        assert_eq!(COLUMNS.through(20.0, 80.0, head), 80.0);
+    }
+
+    #[test]
+    fn nothing_begins_where_something_is_repeated() {
+        let both = Room {
+            before: 20.0,
+            after: 10.0,
+        };
+        assert_eq!(COLUMNS.within(105.0, both), 120.0);
+        assert_eq!(COLUMNS.within(195.0, both), 220.0);
+        assert_eq!(COLUMNS.within(150.0, both), 150.0);
     }
 }
