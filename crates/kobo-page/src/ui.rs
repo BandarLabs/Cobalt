@@ -716,14 +716,46 @@ fn into_frames(
         let Some(doc) = crate::frame::shown_in(page(vm), n) else {
             break;
         };
-        let shows = crate::intersection::root_rect(page(vm), Some(n));
-        let there = (at.0 - shows.x, at.1 - shows.y);
+        let there = within_frame(vm, n, at);
         let Some(&first) = crate::geometry::under(vm, doc, there).first() else {
             break;
         };
         (under, at) = (Some(first), there);
     }
     (under, at)
+}
+/// Where a place is in the page that a frame shows, which may be turned or
+/// enlarged.
+fn within_frame(vm: &mut Vm, frame: NodeId, at: (f64, f64)) -> (f64, f64) {
+    let own = crate::geometry::ask(vm, |b, p| b.within(p, frame, at)).flatten();
+    if let Some((there, _)) = own {
+        return there;
+    }
+    let shows = crate::intersection::root_rect(page(vm), Some(frame));
+    (at.0 - shows.x, at.1 - shows.y)
+}
+/// Where a place on the page area is for the document of a node.
+pub(crate) fn place_in(vm: &mut Vm, n: NodeId, place: (f64, f64)) -> (f64, f64) {
+    let p = page(vm);
+    let mut doc = p.dom.node(n).doc;
+    let mut frames = Vec::new();
+    while let Some(f) = crate::frame::around(p, doc).filter(|_| frames.len() < 100) {
+        frames.push(f);
+        doc = p.dom.node(f).doc;
+    }
+    let inwards = frames.into_iter().rev();
+    inwards.fold(place, |at, f| within_frame(vm, f, at))
+}
+/// What is at a place on the page area now, also in a frame that is there, and
+/// where that is for it. `near` is something in the window that is meant.
+pub(crate) fn look_at(
+    vm: &mut Vm,
+    near: Option<NodeId>,
+    place: (f64, f64),
+) -> Option<(NodeId, (f64, f64))> {
+    let n = crate::geometry::hit(vm, near, place)?;
+    let (under, at) = into_frames(vm, Some(n), place);
+    Some((under?, at))
 }
 /// Looks up again what is under a pointer that stands still, if the page has
 /// changed since. True when it is something else.
@@ -886,9 +918,11 @@ fn press(vm: &mut Vm, n: NodeId, hand: Option<Shot>) -> Res<()> {
     let here = crate::editing::place(vm)
         .is_some_and(|(_, a, _)| a.0 == n || page(vm).dom.contains(n, a.0));
     let had = focus::focused(page(vm));
+    // A field may show another part of what is in it once it has the focus.
+    let typed = hand.and_then(|s| crate::mouse::typed_at(vm, n, s.at));
     focus::follow_press(vm, n)?;
     if let Some(s) = hand.filter(|_| page(vm).dom.node(n).connected) {
-        if crate::mouse::pressed(vm, n, s.at, s.detail)? {
+        if crate::mouse::pressed(vm, n, s, typed)? {
             return Ok(());
         }
     }

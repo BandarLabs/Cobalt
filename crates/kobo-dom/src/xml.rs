@@ -730,6 +730,7 @@ impl XmlParser {
                 };
             }
         }
+        self.dom.note_handlers(n);
         self.dom.append(n, into);
         if empty {
             self.names.truncate(before);

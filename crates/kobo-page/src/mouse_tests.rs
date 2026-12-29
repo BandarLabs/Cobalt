@@ -271,3 +271,116 @@ fn a_carried_thing_keeps_a_list_of_what_it_holds() {
          i.clear(); all.concat(i.length, f.length).join()";
     assert_eq!(say(&mut p, script), "string,2,1,text/plain,Files,true,0,0");
 }
+#[test]
+fn what_is_typed_in_a_field_is_marked_by_drawing_over_it() {
+    let mut p = page_of("<input id=i value='iiiiiiiiii'>");
+    drag(&mut p, &[(3.0, 10.0), (100.0, 10.0), (190.0, 10.0)]);
+    let marked = "[i.selectionStart < 3, i.selectionEnd, document.activeElement == i].join()";
+    assert_eq!(say(&mut p, marked), "true,10,true");
+    // A press beside what is marked lets go of it.
+    say(&mut p, "i.setSelectionRange(5, 10)");
+    drag(&mut p, &[(2.0, 10.0)]);
+    let ends = "[i.selectionStart, i.selectionEnd].join()";
+    let now = say(&mut p, ends);
+    assert!(matches!(&*now, "0,0" | "1,1"), "{now}");
+}
+#[test]
+fn marked_text_is_carried_from_a_field_to_another() {
+    let mut p = page_of(
+        "<input id=a value='one two' ondragstart=say(event)><input id=b>\
+         <script>a.select()</script>",
+    );
+    drag(&mut p, &[(5.0, 10.0), (20.0, 25.0), (20.0, 30.0)]);
+    assert_eq!(
+        say(&mut p, "[said.join(), a.value, b.value].join('|')"),
+        "dragstart||one two"
+    );
+}
+#[test]
+fn marked_text_of_the_page_is_carried_as_text_and_as_html() {
+    let mut p = page_of(
+        "<p id=a ondragstart=\"said.push(event.target.nodeType)\">one <b>two</b></p>\
+         <p id=b ondragover='event.preventDefault()' ondrop=\"said.push(\
+         event.dataTransfer.getData('text/plain'), \
+         event.dataTransfer.getData('text/html').includes('<b>two</b>'))\">x</p>\
+         <script>getSelection().selectAllChildren(a)</script>",
+    );
+    drag(&mut p, &[(5.0, 10.0), (20.0, 25.0), (20.0, 30.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "3,one two,true");
+    assert_eq!(
+        say(&mut p, "a.textContent"),
+        "one two",
+        "it was only copied"
+    );
+}
+#[test]
+fn a_press_on_marked_text_that_goes_nowhere_puts_the_caret_there() {
+    let mut p = page_of("<p id=a>one two</p><script>getSelection().selectAllChildren(a)</script>");
+    drag(&mut p, &[(2.0, 10.0)]);
+    let now = "const s = getSelection(); [s.isCollapsed, s.anchorNode == a.firstChild].join()";
+    assert_eq!(say(&mut p, now), "true,true");
+}
+#[test]
+fn what_was_agreed_on_is_told_at_the_end_though_nobody_canceled_the_drop() {
+    let mut p = page_of(
+        "<div id=a draggable=true ondragstart=\"event.dataTransfer.effectAllowed = 'link'\" \
+         ondragend=\"said.push(event.dataTransfer.dropEffect)\">a</div>\
+         <div ondragover=\"event.preventDefault(); event.dataTransfer.dropEffect = 'link'\">b</div>",
+    );
+    drag(&mut p, &[(20.0, 10.0), (30.0, 25.0), (30.0, 30.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "link");
+}
+#[test]
+fn a_thing_is_carried_into_a_frame_which_counts_from_its_own_corner() {
+    let mut p = page_of(
+        "<div id=a draggable=true ondragstart=\"event.dataTransfer.setData('text', 'x')\" \
+         ondragend=\"said.push('end ' + event.clientY)\">a</div>\
+         <iframe id=f srcdoc='<body style=\"margin:0\"><p id=in style=\"margin:0;height:50px\">x' \
+         style='border:0;display:block'></iframe>",
+    );
+    p.run(Duration::from_millis(200));
+    say(
+        &mut p,
+        "const w = f.contentWindow; w.addEventListener('dragover', e => e.preventDefault()); \
+         w.addEventListener('drop', e => said.push(e.target.id, e.clientX, e.clientY, \
+         e.dataTransfer instanceof w.DataTransfer))",
+    );
+    drag(&mut p, &[(20.0, 10.0), (30.0, 40.0), (30.0, 45.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "in,30,25,true,end 45");
+}
+#[test]
+fn what_is_under_the_mouse_after_a_press_is_carried_and_not_what_was_moved_away() {
+    let mut p = page_of(
+        "<div id=a draggable=true ondragstart='said.push(event.target.id)'>\
+         <p id=b>x</p></div><div id=c></div>\
+         <script>a.onmousedown = () => c.append(b)</script>",
+    );
+    drag(&mut p, &[(20.0, 10.0), (30.0, 60.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "a");
+}
+#[test]
+fn the_list_of_types_is_the_same_until_something_changes() {
+    let mut p = page_of("");
+    let script = "const d = new DataTransfer; d.setData('text/plain', 'x'); const had = d.types; \
+         d.clearData('text/uri-list'); const same = d.types === had; d.clearData(); \
+         [same, d.types === had].join()";
+    assert_eq!(say(&mut p, script), "true,false");
+}
+#[test]
+fn a_page_in_xml_has_the_handlers_that_its_attributes_say() {
+    let options = Options {
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let net = Box::new(crate::net::Offline::new());
+    let mut p = LivePage::new("https://example.org/", options, net);
+    p.set_type("application/xhtml+xml");
+    p.read(
+        "<html xmlns='http://www.w3.org/1999/xhtml'><body>\
+         <p id='a' onclick='this.title = event.type'>x</p></body></html>",
+    );
+    p.end();
+    p.run(Duration::from_millis(50));
+    let script = "const a = document.getElementById('a'); a.click(); a.title";
+    assert_eq!(say(&mut p, script), "click");
+}

@@ -157,6 +157,17 @@ fn line(t: &Text, at: usize) -> (usize, usize) {
     }
     (start, end)
 }
+/// The stretch of what is in a field that is marked at once around a place.
+pub fn around(p: &mut Page, n: NodeId, at: usize, unit: Unit) -> (usize, usize) {
+    let t = seen(p, n).text;
+    let at = at.min(t.len());
+    match unit {
+        Unit::Char => (at, at),
+        Unit::Word => editing::word_at(&t, at),
+        Unit::Line if is_area(p, n) => line(&t, at),
+        Unit::Line => (0, t.len()),
+    }
+}
 fn beside(t: &Text, at: usize, back: bool, unit: Unit) -> usize {
     match (unit, back) {
         (Unit::Char, true) => char_before(t, at),
@@ -318,7 +329,7 @@ pub fn edit(vm: &mut Vm, n: NodeId, e: &Edit, by_script: bool) -> Res<bool> {
         Edit::Text(t) | Edit::Paste(t, _) | Edit::Fallen(t) => fitting(p, n, &s, t),
         Edit::Paragraph | Edit::Line if is_area(p, n) => fitting(p, n, &s, &"\n".into()),
         Edit::Paragraph | Edit::Line => return Ok(false),
-        Edit::Cut => Text::new(),
+        Edit::Cut | Edit::Taken => Text::new(),
         Edit::Delete { back, unit } => {
             if start == end {
                 let mut to = beside(&s.text, start, *back, *unit);

@@ -428,7 +428,7 @@ pub fn write(vm: &mut Vm, host: NodeId, range: (Point, Point), e: &Edit) {
             Edit::Line => w.line_break(),
             Edit::Delete { back: true, .. } => w.delete(),
             Edit::Delete { .. } => w.delete_forward(),
-            Edit::Cut => w.erase(Erase::default()),
+            Edit::Cut | Edit::Taken => w.erase(Erase::default()),
         }
         if !wants.is_empty() && w.is_caret() {
             w.give(&wants);
@@ -496,7 +496,7 @@ pub fn clip(vm: &mut Vm, kind: &str) -> Res<bool> {
 }
 /// The HTML of what is marked on the page, with the elements around it that
 /// decide how it looks.
-fn marked_html(vm: &mut Vm) -> Option<Text> {
+pub(crate) fn marked_html(vm: &mut Vm) -> Option<Text> {
     if crate::field::focused(page(vm)).is_some() {
         return None;
     }

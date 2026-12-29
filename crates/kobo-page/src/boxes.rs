@@ -27,6 +27,7 @@ pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+pub mod typed;
 pub mod unseen;
 
 use crate::css::cascade;
