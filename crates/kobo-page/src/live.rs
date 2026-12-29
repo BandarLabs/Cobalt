@@ -296,6 +296,7 @@ pub struct Loading {
 pub fn install(vm: &mut Vm) {
     crate::event::install(vm);
     crate::abort::install(vm);
+    crate::observable::install(vm);
     crate::scheduler::install(vm);
     crate::idl::install(vm, &crate::error::QUOTA_EXCEEDED);
     crate::idl::install(vm, &crate::task::IDLE_DEADLINE);

@@ -190,6 +190,7 @@ pub static EVENT_TARGET: Interface = Interface {
         op("addEventListener", 2, add_listener),
         op("removeEventListener", 2, remove_listener),
         op("dispatchEvent", 1, dispatch_event),
+        op("when", 1, when),
     ],
     ..INTERFACE
 };
@@ -761,6 +762,20 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
     {
         return Ok(Value::UNDEFINED);
     }
+    let removed = add(vm, o, kind, callback, (capture, passive, once));
+    if let Some(s) = signal {
+        crate::abort::on_abort(vm, s, crate::abort::Then::Unlisten(o, removed));
+    }
+    Ok(Value::UNDEFINED)
+}
+/// Puts a listener at the end of the list. Gives what is set when it goes.
+fn add(
+    vm: &mut Vm,
+    o: Obj,
+    kind: Atom,
+    callback: Value,
+    (capture, passive, once): (bool, Option<bool>, bool),
+) -> Rc<Cell<bool>> {
     let removed = Rc::new(Cell::new(false));
     let from = windows::caller(vm);
     page(vm).charge(crate::budget::LISTENER);
@@ -775,10 +790,41 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
         handler: false,
         from,
     });
-    if let Some(s) = signal {
-        crate::abort::on_abort(vm, s, crate::abort::Then::Unlisten(o, removed));
-    }
-    Ok(Value::UNDEFINED)
+    removed
+}
+/// Has a function of our own hear of events until a signal aborts.
+pub fn listen_until(
+    vm: &mut Vm,
+    o: Obj,
+    kind: Atom,
+    callback: Value,
+    (capture, passive): (bool, Option<bool>),
+    signal: Value,
+) {
+    let Some(target) = Target::of(vm, o.into()) else {
+        return;
+    };
+    let passive = passive.or_else(|| default_passive(vm, target, kind));
+    heard(vm, kind);
+    let removed = add(vm, o, kind, callback, (capture, passive, false));
+    crate::abort::on_abort(vm, signal, crate::abort::Then::Unlisten(o, removed));
+}
+/// The events of one kind as an `Observable`, which belongs to the window that
+/// the target is of.
+fn when(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let (_, o) = this_target(vm, c)?;
+    vm.root(o.into());
+    crate::idl::need(vm, c, 1)?;
+    let of = vm.realm_of(o);
+    let kind = c.arg(vm, 0);
+    let kind = vm.to_string(kind)?;
+    let kind = vm.to_key(Value::string(kind))?;
+    let options = c.arg(vm, 1);
+    let capture = conv::member_bool(vm, options, "capture", false)?;
+    let passive = conv::member(vm, options, "passive")?.map(|v| vm.truthy(v));
+    Ok(vm.in_realm(of, |vm| {
+        crate::observable::of_events(vm, o, kind, capture, passive).into()
+    }))
 }
 /// Scrolling should not wait for a script, so what a finger does to the whole
 /// page cannot be canceled unless the script asks for it.

@@ -2046,11 +2046,13 @@ impl Vm {
     pub fn iter_open_async(&mut self, v: Value) -> Res<IterRec> {
         match self.method(v, sym::ASYNC_ITERATOR)? {
             Some(f) => self.iter_from_method(v, f),
-            None => {
-                let r = self.iter_open(v)?;
-                crate::builtins::iterator::async_from_sync(self, r)
-            }
+            None => self.iter_open_wrapped(v),
         }
+    }
+    /// The same for what is known to have no asynchronous iterator.
+    pub fn iter_open_wrapped(&mut self, v: Value) -> Res<IterRec> {
+        let r = self.iter_open(v)?;
+        crate::builtins::iterator::async_from_sync(self, r)
     }
     /// The next value, or `None` at the end.
     pub fn iter_step(&mut self, r: &IterRec) -> Res<Option<Value>> {
