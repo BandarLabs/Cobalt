@@ -428,6 +428,10 @@ pub fn has_windows(p: &Page) -> bool {
 }
 /// Whether a window is still shown, so that its tasks may run.
 pub fn is_live(p: &Page, r: RealmId) -> bool {
+    #[cfg(feature = "sound")]
+    if crate::audio::is_live(p, r) {
+        return true;
+    }
     r == MAIN || frame_at(p, r).is_some() || crate::workers::is_live(p, r)
 }
 /// The frames of a document in the order they stand there.
@@ -598,6 +602,8 @@ fn stop(vm: &mut Vm, r: RealmId) {
     crate::locks::window_gone(p, r);
     #[cfg(feature = "offline")]
     crate::offline::registry::left(p, r);
+    #[cfg(feature = "sound")]
+    crate::audio::window_gone(p, r);
 }
 /// How the page of a frame, or of a window of its own, gets here where there
 /// are service workers that may be asked for it. One in a sandbox is of no

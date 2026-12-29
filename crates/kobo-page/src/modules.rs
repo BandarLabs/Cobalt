@@ -73,6 +73,9 @@ pub enum For {
     Import(Obj, Phase),
     /// A worker's: it runs this and nothing before it.
     Worker,
+    /// That of a scope which makes sound, by the number of its job.
+    #[cfg(feature = "sound")]
+    Worklet(u32),
 }
 /// `None` when something could not be fetched, `Err` when something could not
 /// be read.
@@ -259,7 +262,8 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
 /// has.
 fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
     let is_there = modules(vm).map.contains_key(&key);
-    let of_worker = matches!(graph(vm, g).whose, For::Worker);
+    let whose = graph(vm, g).whose;
+    let of_worker = matches!(whose, For::Worker);
     let allowed = is_there || may_import(vm, (&key.0, None), key.1, of_worker);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
@@ -273,7 +277,7 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             graph(vm, g).wrong = true;
         }
         None => {
-            ask_for(vm, &key, of_worker);
+            ask_for(vm, &key, whose);
             graph(vm, g).waiting.insert(key);
         }
     }
@@ -289,7 +293,8 @@ fn from_kept(vm: &mut Vm, job: Value) -> Res<()> {
     let got = crate::workers::kept_module(vm, &url).ok_or_else(|| "it is gone".to_string());
     arrived(vm, (url, kind), got)
 }
-fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
+fn ask_for(vm: &mut Vm, key: &Key, whose: For) {
+    let of_worker = matches!(whose, For::Worker);
     let mut request = Request::get(&key.0);
     request.initiator = "script";
     request.rank = Rank::Later;
@@ -308,6 +313,8 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
         request.credentials = false;
     }
     request.dest = match key.1 {
+        #[cfg(feature = "sound")]
+        Type::JavaScript if matches!(whose, For::Worklet(_)) => "audioworklet",
         Type::JavaScript => "script",
         Type::Css => "style",
         Type::Json => "json",
@@ -336,7 +343,7 @@ pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str) -> Option<bool
             if !integrity.is_empty() {
                 modules(vm).sums.insert(key.clone(), integrity.into());
             }
-            ask_for(vm, &key, false);
+            ask_for(vm, &key, For::Script(0));
             None
         }
     }
@@ -497,19 +504,21 @@ fn finish(vm: &mut Vm, touched: &[u32]) {
 /// Hands somebody what they wished for. `id` tells the wishes of imports apart.
 fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
     match whose {
-        For::Script(_) | For::Worker => {
+        For::Import(..) => {
+            modules(vm).done.push((id, whose, found));
+            vm.enqueue_host(answer, vec![Value::num(id.into())], false);
+        }
+        _ => {
             let found = match found {
                 Some(Ok(m)) => Some(link(vm, m)),
                 f => f,
             };
             match whose {
                 For::Script(job) => crate::script::module_ready(vm, job, found),
+                #[cfg(feature = "sound")]
+                For::Worklet(job) => crate::audio::module_ready(vm, job, found),
                 _ => crate::workers::module_ready(vm, found),
             }
-        }
-        For::Import(..) => {
-            modules(vm).done.push((id, whose, found));
-            vm.enqueue_host(answer, vec![Value::num(id.into())], false);
         }
     }
 }

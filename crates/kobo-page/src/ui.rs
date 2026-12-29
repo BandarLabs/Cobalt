@@ -254,6 +254,8 @@ pub fn touch_now(vm: &mut Vm) {
     }
     for doc in all {
         crate::windows::in_realm_of(vm, doc, crate::closing::touched);
+        #[cfg(feature = "sound")]
+        crate::windows::in_realm_of(vm, doc, crate::audio::touched);
     }
 }
 /// One page takes the place of another that is of the same site and led there

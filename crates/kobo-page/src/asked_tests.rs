@@ -221,3 +221,15 @@ fn what_the_server_said_with_the_page_can_be_asked_for() {
          {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,fullscreen,storage-access,sync-xhr"
     );
 }
+/// A small device has nothing to play it with, and its pages are to see that.
+#[cfg(not(feature = "sound"))]
+#[test]
+fn a_program_without_sound_has_no_interfaces_for_it() {
+    let net = Box::new(crate::net::Offline::new());
+    let mut p = crate::LivePage::new("https://example.org/", crate::Options::default(), net);
+    p.read("<!DOCTYPE html><body>");
+    p.end();
+    let script =
+        "[typeof AudioContext, typeof OfflineAudioContext, typeof AudioWorkletNode].join()";
+    assert_eq!(p.eval(script).unwrap(), "undefined,undefined,undefined");
+}

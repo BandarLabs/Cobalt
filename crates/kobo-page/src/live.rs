@@ -350,6 +350,8 @@ pub fn install(vm: &mut Vm) {
     crate::locks::install(vm);
     #[cfg(feature = "offline")]
     crate::offline::install(vm);
+    #[cfg(feature = "sound")]
+    crate::audio::install(vm);
     crate::window::note_open(vm);
     hide_shared_memory(vm);
 }
@@ -950,6 +952,12 @@ impl LivePage {
             workers::next_timer(p),
         ];
         let next = next.into_iter().flatten().min();
+        // Sound that was planned has to be asked for in time.
+        #[cfg(feature = "sound")]
+        let next = match crate::audio::wakes(&mut self.vm).map(|t| now + t) {
+            Some(t) => Some(next.map_or(t, |n| n.min(t))),
+            None => next,
+        };
         let wait = next.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
         if busy {
             if self.arrive(wait) {
@@ -1315,6 +1323,43 @@ impl LivePage {
     /// kept.
     pub fn set_decoder(&mut self, d: Box<dyn crate::scene::pictures::Decoder>) {
         crate::scene::pictures::set_decoder(&mut self.vm, d);
+    }
+    /// What there is to play sound with. Until this is said no page starts any.
+    #[cfg(feature = "sound")]
+    pub fn set_sound_means(&mut self, m: crate::audio::Means) {
+        crate::audio::set_means(&mut self.vm, m);
+    }
+    /// Who reads files of sound that are not plain waves.
+    #[cfg(feature = "sound")]
+    pub fn set_sound_decoder(&mut self, d: Box<dyn crate::audio::Decoder>) {
+        crate::audio::set_decoder(&mut self.vm, d);
+    }
+    /// Whether something is heard now or in a moment, so that
+    /// [`LivePage::pull_sound`] has something to give. To be asked after a step.
+    #[cfg(feature = "sound")]
+    pub fn plays_sound(&mut self) -> bool {
+        !self.stopped && crate::audio::plays(&mut self.vm)
+    }
+    /// Fills `out` with what is heard next at `rate` frames a second, one frame
+    /// of `channels` values after the other. The time of the page's sound goes
+    /// by what was asked for here. False once there is nothing more to be
+    /// heard, and whoever plays it may stop asking.
+    #[cfg(feature = "sound")]
+    pub fn pull_sound(&mut self, rate: f64, channels: usize, out: &mut [f32]) -> bool {
+        out.fill(0.0);
+        if self.stopped {
+            return false;
+        }
+        // A script in the middle of its turn is not to be disturbed, and to
+        // wait for it here would take just as long as the silence does.
+        if self.is_aside() || !self.due.is_empty() {
+            return true;
+        }
+        if !crate::audio::plays(&mut self.vm) {
+            return false;
+        }
+        self.act(|vm| crate::audio::pull(vm, rate, channels, out))
+            .unwrap_or(false)
     }
     /// Lets pictures have threads of their own and more room than a reader has.
     /// Without this they are decoded when a screen is put together, by the
