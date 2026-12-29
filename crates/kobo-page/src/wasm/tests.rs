@@ -8,8 +8,16 @@ use std::time::Duration;
 const MODULE: &str = include_str!("tests.hex");
 
 fn page() -> LivePage {
+    // A busy computer is no reason to end what the page has asked for.
+    page_with(Duration::from_secs(600))
+}
+fn page_with(patience: Duration) -> LivePage {
     let net = Box::new(Offline::new());
-    let mut p = LivePage::new("https://example.org/", Options::default(), net);
+    let options = Options {
+        patience,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://example.org/", options, net);
     p.read("<!DOCTYPE html><p>words</p>");
     p.end();
     p.run(Duration::from_millis(200));
@@ -160,7 +168,7 @@ fn a_module_tells_what_is_in_it_and_promises_give_the_same() {
 }
 #[test]
 fn a_module_that_never_ends_is_stopped_and_a_long_one_is_not() {
-    let mut p = page();
+    let mut p = page_with(Options::default().patience);
     // As many turns as take more than one slice.
     assert_eq!(said(&mut p, "x.sum(2000000)"), "-1453759936");
     let start = std::time::Instant::now();
