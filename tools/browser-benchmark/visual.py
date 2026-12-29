@@ -197,11 +197,14 @@ def open_archive(root, cases, version, channel):
     raw = (root / 'chrome-frames.json').read_bytes()
     header = json.loads(raw)
     hashes = header.pop('sha256')
+    timeouts = set(header.pop('timeouts', []))
     if (header != capture_inputs(cases, version, channel)
-            or set(hashes) != set(documents(cases))):
+            or set(hashes) & timeouts or set(hashes) | timeouts != set(documents(cases))):
         raise ValueError('Chrome archive does not match the browser and corpus')
 
     def read(test):
+        if test in timeouts:
+            return TimeoutError(test)
         data = frame_path(root, test).read_bytes()
         if digest(data) != hashes[test]:
             raise ValueError(f'Chrome frame changed: {test}')
@@ -237,12 +240,14 @@ def document(suite, path, expected, response):
 
 
 async def record(suite, out, cases, jobs, channel):
-    """Publish a reusable archive only once every document has been captured."""
+    """Publish a reusable archive once every document has a frame or an explicit timeout."""
     from PIL import Image
     from playwright.async_api import async_playwright
     (out / 'frames').mkdir()
     queue = iter(documents(cases).items())
     hashes = {}
+    timeouts = []
+    from playwright.async_api import TimeoutError as ChromeTimeout
     async with async_playwright() as pw:
         chrome = await pw.chromium.launch(channel=channel, headless=True)
         header = capture_inputs(cases, chrome.version, channel)
@@ -252,8 +257,16 @@ async def record(suite, out, cases, jobs, channel):
             page = await offline_page(chrome, response)
             for test, expected in queue:
                 _, _, url = document(suite, test, expected, response)
-                await page.goto(url)
-                png = await page.screenshot()
+                try:
+                    await page.goto(url)
+                    png = await page.screenshot()
+                except ChromeTimeout:
+                    # Retain the missing peer verdict without inventing
+                    # pixels or preventing both Rust engines from running.
+                    timeouts.append(test)
+                    await page.close()
+                    page = await offline_page(chrome, response)
+                    continue
                 if Image.open(io.BytesIO(png)).size != SIZE:
                     raise ValueError(f'Incorrect viewport: {test}')
                 frame_path(out, test).write_bytes(png)
@@ -262,9 +275,9 @@ async def record(suite, out, cases, jobs, channel):
 
         await asyncio.gather(*(task() for _ in range(jobs)))
         await chrome.close()
-    if len(hashes) != header['count']:
+    if len(hashes) + len(timeouts) != header['count']:
         raise RuntimeError('Incomplete Chrome archive')
-    (out / 'chrome-frames.json').write_text(json.dumps(dict(header, sha256=hashes)))
+    (out / 'chrome-frames.json').write_text(json.dumps(dict(header, sha256=hashes, timeouts=timeouts)))
 
 
 async def measure(program, suite, out, cases, jobs, channel, resume=False, control=None, archive=None):
@@ -301,6 +314,8 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False, contr
                 page = None if cached else await offline_page(chrome, response)
 
                 async def snapshot(url, png):
+                    if isinstance(png, TimeoutError):
+                        raise png
                     if png is None:
                         await page.goto(url)
                         png = await page.screenshot()

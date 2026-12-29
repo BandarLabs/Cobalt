@@ -39,7 +39,13 @@ class Comparisons(unittest.TestCase):
             visual.frame_path(root, 'a').write_bytes(b'x')
             with self.assertRaises(ValueError):
                 read('a')
+            path.write_text(json.dumps(dict(header, sha256=hashes, timeouts=['b'])))
+            with self.assertRaises(ValueError):
+                visual.open_archive(root, cases, '10', 'chrome')
             del hashes['b']
+            path.write_text(json.dumps(dict(header, sha256=hashes, timeouts=['b'])))
+            _, read = visual.open_archive(root, cases, '10', 'chrome')
+            self.assertIsInstance(read('b'), TimeoutError)
             path.write_text(json.dumps(dict(header, sha256=hashes)))
             with self.assertRaises(ValueError):
                 visual.open_archive(root, cases, '10', 'chrome')

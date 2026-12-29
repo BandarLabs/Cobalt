@@ -115,7 +115,8 @@ python "$tools/bench.py" visual visual-peers --limit 0 --out target/next-run \
 The visual run checks the installed Chrome version and channel, viewport,
 ordered corpus and input hashes. It verifies each PNG against the archive
 manifest and records that manifest’s digest in `visual-inputs.json`.
-A changed or missing frame fails the run. The archive freezes the original
+A changed or missing frame fails the run. Explicit capture timeouts stay
+in the archive as Chrome timeouts with no pixel score. The archive freezes the original
 machine’s fonts and rendering environment. Refresh it after changing either,
 and omit `--chrome-frames` for an independent live comparison.
 
