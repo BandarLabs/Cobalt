@@ -78,9 +78,13 @@ pub fn fitted(p: &Page, n: NodeId) -> Option<f64> {
     all.get(&n).copied()
 }
 /// These are shown in another size than before.
-fn look_again(p: &mut Page, mut all: Vec<NodeId>) {
-    all.retain(|n| p.dom.element(*n).is_some());
-    boxes::restyled(p, &all);
+fn look_again(p: &mut Page, all: Vec<NodeId>) {
+    for n in all {
+        if p.dom.element(n).is_some() {
+            p.dom.sized_otherwise(n);
+            boxes::resized(p, n);
+        }
+    }
 }
 
 /// What the page asks for: the last one that says anything counts.
