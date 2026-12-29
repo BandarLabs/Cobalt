@@ -10,7 +10,7 @@ use kobo_dom::{ns, Dom, NodeId};
 use kobo_js::Vm;
 use std::rc::Rc;
 
-type P = (f64, f64);
+pub type P = (f64, f64);
 
 /// The next number of a list and what follows it.
 pub fn number(s: &str) -> Option<(f64, &str)> {
@@ -132,6 +132,100 @@ pub fn functions(s: &str) -> Vec<Function> {
     }
 }
 
+/// A part of an ellipse: its middle, how far it reaches from there both ways,
+/// how it is turned, and where the part begins and how far it goes round.
+pub struct Round {
+    mid: P,
+    size: P,
+    turn: (f64, f64),
+    start: f64,
+    angle: f64,
+}
+/// The part of an ellipse that goes from one point to another, by the way of the
+/// standard from two ends to a middle and two angles. `None` for one that is a
+/// straight line. How it goes is the longer way round, and with rising angles.
+pub fn round(from: P, size: P, turn: f64, (large, sweep): (bool, bool), to: P) -> Option<Round> {
+    let (mut rx, mut ry) = (size.0.abs(), size.1.abs());
+    if rx == 0.0 || ry == 0.0 || from == to {
+        return None;
+    }
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let (dx, dy) = ((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0);
+    let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx);
+    let over = (x / rx).powi(2) + (y / ry).powi(2);
+    if over > 1.0 {
+        (rx, ry) = (rx * over.sqrt(), ry * over.sqrt());
+    }
+    let below = (rx * y).powi(2) + (ry * x).powi(2);
+    let k = (((rx * ry).powi(2) - below) / below).max(0.0).sqrt();
+    let k = if large == sweep { -k } else { k };
+    let (cx, cy) = (k * rx * y / ry, -k * ry * x / rx);
+    let mid = (from.0 + to.0) / 2.0 + cos * cx - sin * cy;
+    let mid = (mid, (from.1 + to.1) / 2.0 + sin * cx + cos * cy);
+    let start = ((y - cy) / ry).atan2((x - cx) / rx);
+    let mut angle = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
+    // One that is far longer than wide has its middle or its ends beyond all
+    // numbers, and looks like a line.
+    let is_near = |v: f64| v.abs() < 1e12;
+    if ![mid.0, mid.1, rx, ry].into_iter().all(is_near) || !angle.is_finite() {
+        return None;
+    }
+    let whole = std::f64::consts::TAU;
+    if sweep && angle < 0.0 {
+        angle += whole;
+    } else if !sweep && angle > 0.0 {
+        angle -= whole;
+    }
+    Some(Round {
+        mid,
+        size: (rx, ry),
+        turn: (sin, cos),
+        start,
+        angle,
+    })
+}
+impl Round {
+    /// The point at an angle.
+    fn at(&self, angle: f64) -> P {
+        let (s, c) = angle.sin_cos();
+        self.placed((c, s))
+    }
+    /// Where a point of the circle that has a radius of one comes to.
+    fn placed(&self, p: P) -> P {
+        let (sin, cos) = self.turn;
+        let (x, y) = (self.size.0 * p.0, self.size.1 * p.1);
+        (
+            self.mid.0 + cos * x - sin * y,
+            self.mid.1 + sin * x + cos * y,
+        )
+    }
+    /// Curves that look the same, none of them longer than a quarter: the two
+    /// control points of each and its end. The last one ends where it is told.
+    pub fn curves(&self, to: P) -> Vec<[P; 3]> {
+        let quarter = std::f64::consts::FRAC_PI_2 + 1e-3;
+        let many = (self.angle.abs() / quarter).ceil().clamp(1.0, 4.0) as usize;
+        let step = self.angle / many as f64;
+        let far = 4.0 / 3.0 * (step / 4.0).tan();
+        let mut out = Vec::with_capacity(many);
+        for i in 0..many {
+            let (a, b) = (step * i as f64, step * (i + 1) as f64);
+            let (s, c) = (self.start + a).sin_cos();
+            let (t, d) = (self.start + b).sin_cos();
+            let end = if i + 1 == many {
+                to
+            } else {
+                self.placed((d, t))
+            };
+            out.push([
+                self.placed((c - far * s, s + far * c)),
+                self.placed((d + far * t, t - far * d)),
+                end,
+            ]);
+        }
+        out
+    }
+}
+
 /// An outline as straight lines, curves cut into short ones. Each part starts
 /// anew somewhere.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -151,12 +245,12 @@ impl Outline {
     fn go(&mut self, to: P) {
         self.0.push(vec![to]);
     }
-    fn line(&mut self, to: P) {
+    pub fn line(&mut self, to: P) {
         if let Some(part) = self.0.last_mut() {
             part.push(to);
         }
     }
-    fn curve(&mut self, a: P, b: P, c: P, d: P) {
+    pub fn curve(&mut self, a: P, b: P, c: P, d: P) {
         let long = apart(a, b) + apart(b, c) + apart(c, d);
         let steps = (long.sqrt() * 2.0).clamp(4.0, 64.0) as usize;
         for i in 1..=steps {
@@ -168,44 +262,13 @@ impl Outline {
         }
     }
     fn arc(&mut self, from: P, size: P, turn: f64, large: bool, sweep: bool, to: P) {
-        let (mut rx, mut ry) = (size.0.abs(), size.1.abs());
-        if rx == 0.0 || ry == 0.0 || from == to {
+        let Some(r) = round(from, size, turn, (large, sweep), to) else {
             return self.line(to);
-        }
-        // The standard's way from two ends to a middle and two angles.
-        let (sin, cos) = turn.to_radians().sin_cos();
-        let (dx, dy) = ((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0);
-        let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx);
-        let over = (x / rx).powi(2) + (y / ry).powi(2);
-        if over > 1.0 {
-            (rx, ry) = (rx * over.sqrt(), ry * over.sqrt());
-        }
-        let below = (rx * y).powi(2) + (ry * x).powi(2);
-        let k = (((rx * ry).powi(2) - below) / below).max(0.0).sqrt();
-        let k = if large == sweep { -k } else { k };
-        let (cx, cy) = (k * rx * y / ry, -k * ry * x / rx);
-        let mid = (from.0 + to.0) / 2.0 + cos * cx - sin * cy;
-        let mid = (mid, (from.1 + to.1) / 2.0 + sin * cx + cos * cy);
-        let start = ((y - cy) / ry).atan2((x - cx) / rx);
-        let mut angle = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
-        // One that is far longer than wide has its middle or its ends beyond all
-        // numbers, and looks like a line.
-        let is_near = |v: f64| v.abs() < 1e12;
-        if ![mid.0, mid.1, rx, ry].into_iter().all(is_near) || !angle.is_finite() {
-            return self.line(to);
-        }
-        let whole = std::f64::consts::TAU;
-        if sweep && angle < 0.0 {
-            angle += whole;
-        } else if !sweep && angle > 0.0 {
-            angle -= whole;
-        }
+        };
         // So short that the lines are as long as the arc, but for a thousandth.
-        let steps = (angle.abs() * 12.0).ceil().max(4.0) as usize;
+        let steps = (r.angle.abs() * 12.0).ceil().max(4.0) as usize;
         for i in 1..steps {
-            let (s, c) = (start + angle * i as f64 / steps as f64).sin_cos();
-            let (x, y) = (rx * c, ry * s);
-            self.line((mid.0 + cos * x - sin * y, mid.1 + sin * x + cos * y));
+            self.line(r.at(r.start + r.angle * i as f64 / steps as f64));
         }
         self.line(to);
     }
@@ -380,7 +443,7 @@ impl Outline {
     }
 }
 /// How many numbers follow the letter of a step.
-fn many(step: char) -> Option<usize> {
+pub fn many(step: char) -> Option<usize> {
     Some(match step.to_ascii_uppercase() {
         'M' | 'L' | 'T' => 2,
         'H' | 'V' => 1,
@@ -390,6 +453,43 @@ fn many(step: char) -> Option<usize> {
         'Z' => 0,
         _ => return None,
     })
+}
+/// A step of a path: its letter and the numbers after that.
+pub type Step = (char, [f64; 7]);
+/// The same steps with all points told from where the path begins to count.
+pub fn absolute(all: &[Step]) -> Vec<Step> {
+    let (mut at, mut start): (P, P) = Default::default();
+    let one = |&(letter, mut n): &Step| {
+        let kind = letter.to_ascii_uppercase();
+        let from = match letter.is_ascii_lowercase() {
+            true => at,
+            false => (0.0, 0.0),
+        };
+        match kind {
+            'H' => n[0] += from.0,
+            'V' => n[0] += from.1,
+            'A' => (n[5], n[6]) = (n[5] + from.0, n[6] + from.1),
+            _ => {
+                for p in n.chunks_exact_mut(2).take(many(kind).unwrap_or(0) / 2) {
+                    (p[0], p[1]) = (p[0] + from.0, p[1] + from.1);
+                }
+            }
+        }
+        at = match kind {
+            'H' => (n[0], at.1),
+            'V' => (at.0, n[0]),
+            'Z' => start,
+            _ => {
+                let end = many(kind).unwrap_or(2).max(2);
+                (n[end - 2], n[end - 1])
+            }
+        };
+        if kind == 'M' {
+            start = at;
+        }
+        (kind, n)
+    };
+    all.iter().map(one).collect()
 }
 /// The steps of a path, each with its letter, as far as they are right, and
 /// whether all of it is.

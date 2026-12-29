@@ -7,6 +7,7 @@
 pub mod hit;
 mod lists;
 pub mod moves;
+pub mod segments;
 pub(crate) mod shape;
 mod text;
 
@@ -796,6 +797,7 @@ static MORE: &[More] = &[
             }),
         ],
     ),
+    (&PATH, &[], segments::METHODS),
     (&POLYLINE, POINTS, &[]),
     (&POLYGON, POINTS, &[]),
     (
@@ -1292,7 +1294,7 @@ mod tests {
     use crate::net::Offline;
     use std::rc::Rc;
 
-    fn page(html: &str) -> LivePage {
+    pub fn page(html: &str) -> LivePage {
         let net = Box::new(Offline::new());
         let options = Options {
             book: Some(Rc::new(kobo_paint::FontBook::new())),
