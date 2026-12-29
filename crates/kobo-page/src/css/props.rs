@@ -537,6 +537,8 @@ pub enum How {
     /// `border-inline` and `border-block`: both sides the same.
     BorderPair,
     Radius,
+    /// Radii of some corners and then their shapes.
+    Corners,
     BorderImage,
     Position,
     Font,
@@ -592,6 +594,14 @@ const SHORT: &[Short] = shorts! {
     "border-left" Line, "border-left-width" "border-left-style" "border-left-color";
     "border-radius" Radius, "border-top-left-radius" "border-top-right-radius" "border-bottom-right-radius" "border-bottom-left-radius";
     "border-right" Line, "border-right-width" "border-right-style" "border-right-color";
+    "border-top-radius" Radius, "border-top-left-radius" "border-top-right-radius";
+    "border-right-radius" Radius, "border-top-right-radius" "border-bottom-right-radius";
+    "border-bottom-radius" Radius, "border-bottom-left-radius" "border-bottom-right-radius";
+    "border-left-radius" Radius, "border-top-left-radius" "border-bottom-left-radius";
+    "border-block-start-radius" Radius, "border-start-start-radius" "border-start-end-radius";
+    "border-block-end-radius" Radius, "border-end-start-radius" "border-end-end-radius";
+    "border-inline-start-radius" Radius, "border-start-start-radius" "border-end-start-radius";
+    "border-inline-end-radius" Radius, "border-start-end-radius" "border-end-end-radius";
     "border-style" Sides, "border-top-style" "border-right-style" "border-bottom-style" "border-left-style";
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
@@ -621,6 +631,23 @@ const SHORT: &[Short] = shorts! {
     "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
+    "corner" Corners, "border-top-left-radius" "border-top-right-radius" "border-bottom-right-radius" "border-bottom-left-radius" "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
+    "corner-top" Corners, "border-top-left-radius" "border-top-right-radius" "corner-top-left-shape" "corner-top-right-shape";
+    "corner-right" Corners, "border-top-right-radius" "border-bottom-right-radius" "corner-top-right-shape" "corner-bottom-right-shape";
+    "corner-bottom" Corners, "border-bottom-left-radius" "border-bottom-right-radius" "corner-bottom-left-shape" "corner-bottom-right-shape";
+    "corner-left" Corners, "border-top-left-radius" "border-bottom-left-radius" "corner-top-left-shape" "corner-bottom-left-shape";
+    "corner-block-start" Corners, "border-start-start-radius" "border-start-end-radius" "corner-start-start-shape" "corner-start-end-shape";
+    "corner-block-end" Corners, "border-end-start-radius" "border-end-end-radius" "corner-end-start-shape" "corner-end-end-shape";
+    "corner-inline-start" Corners, "border-start-start-radius" "border-end-start-radius" "corner-start-start-shape" "corner-end-start-shape";
+    "corner-inline-end" Corners, "border-start-end-radius" "border-end-end-radius" "corner-start-end-shape" "corner-end-end-shape";
+    "corner-top-left" Corners, "border-top-left-radius" "corner-top-left-shape";
+    "corner-top-right" Corners, "border-top-right-radius" "corner-top-right-shape";
+    "corner-bottom-right" Corners, "border-bottom-right-radius" "corner-bottom-right-shape";
+    "corner-bottom-left" Corners, "border-bottom-left-radius" "corner-bottom-left-shape";
+    "corner-start-start" Corners, "border-start-start-radius" "corner-start-start-shape";
+    "corner-start-end" Corners, "border-start-end-radius" "corner-start-end-shape";
+    "corner-end-start" Corners, "border-end-start-radius" "corner-end-start-shape";
+    "corner-end-end" Corners, "border-end-end-radius" "corner-end-end-shape";
     "corner-shape" Sides, "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
     "corner-top-shape" Pair, "corner-top-left-shape" "corner-top-right-shape";
     "corner-right-shape" Pair, "corner-top-right-shape" "corner-bottom-right-shape";

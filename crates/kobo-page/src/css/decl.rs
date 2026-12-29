@@ -1,6 +1,7 @@
 //! Declarations: reading `name: value`, taking shorthands apart and putting
 //! them together again, and the block that holds them.
 
+use super::corners;
 use super::fill::{self, is_later};
 use super::grammar::{self, is_wide, plain, sound, Out, WIDE};
 use super::props::{self, How, Prop};
@@ -805,33 +806,12 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             )
         }
         How::Radius => {
-            let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
-            let read = |toks: &[Tok]| -> Option<[String; 4]> {
-                let w = whole("<lp+>{1,4}", toks)?.words;
-                let get = |i: usize| match (i, w.len()) {
-                    (i, n) if i < n => w[i].clone(),
-                    (3, 2..) => w[1].clone(),
-                    _ => w[0].clone(),
-                };
-                Some([get(0), get(1), get(2), get(3)])
-            };
-            let across = read(&toks[..slash.unwrap_or(toks.len())])?;
-            let down = match slash {
-                Some(i) => read(&toks[i + 1..])?,
-                None => across.clone(),
-            };
-            Some(
-                (0..4)
-                    .map(|i| {
-                        let v = if across[i] == down[i] {
-                            across[i].clone()
-                        } else {
-                            format!("{} {}", across[i], down[i])
-                        };
-                        (longs[i], v)
-                    })
-                    .collect(),
-            )
+            let all = corners::radii(toks, longs.len())?;
+            Some(longs.iter().copied().zip(all).collect())
+        }
+        How::Corners => {
+            let all = corners::read(toks, longs.len() / 2)?;
+            Some(longs.iter().copied().zip(all).collect())
         }
         How::BorderImage => {
             let out = whole(
@@ -1597,16 +1577,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 _ => v[0].into(),
             }
         }
-        How::Radius => {
-            let all: Vec<Vec<String>> = v.iter().map(|x| words(x)).collect();
-            let across: Vec<String> = all.iter().map(|w| w[0].clone()).collect();
-            let down: Vec<String> = all.iter().map(|w| w[w.len() - 1].clone()).collect();
-            if across == down {
-                sides(&across)
-            } else {
-                format!("{} / {}", sides(&across), sides(&down))
-            }
-        }
+        How::Radius => corners::put_radii(&v),
+        How::Corners => corners::put(&v),
         How::BorderImage => {
             let mut out = Vec::new();
             if v[0] != start(0) {
