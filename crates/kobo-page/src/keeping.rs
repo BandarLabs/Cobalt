@@ -11,6 +11,7 @@ use crate::ask::{Ask, Asked};
 use crate::boxes::glide::{self, Pace};
 use crate::boxes::scroll::{into_view, room_of, Pane, Rest};
 use crate::boxes::Boxes;
+use crate::location::passage::Place;
 use crate::page::{page, Page, Part};
 use crate::ui::Ui;
 use kobo_dom::NodeId;
@@ -25,6 +26,8 @@ const LOOKS: u32 = 2_000;
 pub struct Keeping {
     /// What the address points to, as long as nobody has scrolled since.
     aim: Option<NodeId>,
+    /// The words in it that the address asked for, if it did.
+    passage: Option<(Place, Place)>,
     /// The element at the top, and how far below the edge it begins.
     held: Option<(NodeId, f64)>,
     /// Where the page is scrolled to since the program last asked.
@@ -42,13 +45,20 @@ impl Part for Keeping {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.aim = self.aim.filter(|&n| !gone(n));
+        self.passage = self.passage.filter(|p| !gone(p.0 .0) && !gone(p.1 .0));
         self.held = self.held.filter(|h| !gone(h.0));
     }
 }
 
 /// Somebody has been brought to this element by an address.
 pub fn aim(p: &mut Page, n: NodeId) {
-    p.part::<Keeping>().aim = Some(n);
+    let k = p.part::<Keeping>();
+    (k.aim, k.passage) = (Some(n), None);
+}
+/// The same for some words in an element.
+pub fn aim_at_passage(p: &mut Page, n: NodeId, words: (Place, Place)) {
+    let k = p.part::<Keeping>();
+    (k.aim, k.passage) = (Some(n), Some(words));
 }
 /// Has the page scrolled without forgetting what is kept in its place.
 pub fn while_busy<R>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> R) -> R {
@@ -133,7 +143,11 @@ fn aim_again(vm: &mut Vm, n: NodeId) {
         false => Pace::AtOnce,
     };
     let rest = [Rest::Nearest, Rest::Start];
-    while_busy(vm, |vm| into_view(vm, n, rest, false, pace));
+    let words = page(vm).part::<Keeping>().passage;
+    while_busy(vm, |vm| match words {
+        Some(words) => crate::location::passage_into_view(vm, words, pace),
+        None => into_view(vm, n, rest, false, pace),
+    });
     let p = page(vm);
     let now = crate::ui::scrolled(p).1;
     if (now - old).abs() >= 1.0 {

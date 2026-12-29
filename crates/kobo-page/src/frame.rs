@@ -1600,9 +1600,14 @@ fn to_part(vm: &mut Vm, n: NodeId, to: &Navigation, url: &str, by: Option<NodeId
     let is_same = page_url_of(p, doc).is_some_and(|here| here == url);
     let is_own = to.from.is_empty() || f.origin.text() == to.from;
     let replace = to.replace || f.first || is_same && is_own;
+    // Nor may another site ask what words are in it.
+    let url = match is_own {
+        true => url,
+        false => crate::location::passage::plain(url),
+    };
     let Some(r) = realm else {
         if let Some(d) = page(vm).dom.document_mut(doc) {
-            d.url = url.into();
+            d.url = crate::location::passage::plain(url).into();
         }
         return;
     };
@@ -1709,6 +1714,9 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     request.rank = Rank::Later;
     request.initiator = "iframe";
     request.by_reader = to.by_reader;
+    if let Some(w) = frames(vm).of.get_mut(&n).and_then(|f| f.popup.as_mut()) {
+        w.led |= to.by_reader;
+    }
     request.method = to.method;
     request.body = to.body;
     if let Some(kind) = to.content_type {
@@ -2069,8 +2077,18 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         return;
     }
     let shown = if html { "text/html" } else { &*kind };
+    let whole = url;
+    let url = crate::location::passage::plain(&whole).to_string();
     let doc = make(vm, n, &url, shown, None);
+    // Finding a passage tells how a page is scrolled, and by that what is in
+    // it. So only somebody who goes there in a window that nobody else knows
+    // is brought to it.
+    if url.len() < whole.len() && popup::leads_to_passages(page(vm), n) {
+        crate::location::passage::take(page(vm), doc, &whole);
+    }
     crate::csp::given(page(vm), doc, &url, head);
+    let policy = head.header("document-policy");
+    crate::location::passage::heed(page(vm), doc, policy);
     let origin = origin_for(vm, n, &url, None, rules);
     if !contact::page_comes(vm, n, &url, &origin, head) {
         enough(vm, id);

@@ -423,6 +423,16 @@ impl LivePage {
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
         let headers = page(&mut vm).options.headers.clone();
+        // Whoever opened this page has asked for the passage as well.
+        let short = crate::location::passage::take(page(&mut vm), doc, url);
+        if short.len() < url.len() {
+            if let Some(d) = page(&mut vm).dom.document_mut(doc) {
+                d.url = short.into();
+            }
+        }
+        let says = |h: &&(String, String)| h.0.eq_ignore_ascii_case("document-policy");
+        let policy = headers.iter().find(says).map(|h| &*h.1);
+        crate::location::passage::heed(page(&mut vm), doc, policy);
         crate::preload::of_headers(&mut vm, doc, url, &headers);
         vm.release(mark);
         LivePage {
