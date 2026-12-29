@@ -58,6 +58,10 @@ function receive(msg) {
     }
     if (kind === 'R') {
         const [id,,request] = args;
+        // The synthetic page has no icon. Its optional browser request can
+        // race the final title update. Never relax the Speedometer manifest.
+        if (mode === 'style' && request === 'https://example.test/favicon.ico')
+            return send('H', id, 204, request, Buffer.alloc(0));
         const data = files.get(request.split(/[?#]/)[0]);
         if (!data) throw Error('Resource outside manifest ' + request);
         send('H', id, 200, request, data[0], 'content-type', data[1]);
