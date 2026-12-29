@@ -26,6 +26,38 @@ enum Folder {
     }
 }
 
+/// How much was read for the window that it has not come to yet. A window that is
+/// behind lets the reader wait, and with it the broker and the page, instead of
+/// having pictures of the page pile up. Nothing is left out: a tile may be only
+/// some rows of the one before it.
+final class Backlog {
+    private let most: Int
+    private let changes = NSCondition()
+    private var waiting = 0
+    private var isOver = false
+    init(most: Int) { self.most = most }
+    /// Returns when there is room. What is larger than all of it goes alone.
+    func add(_ size: Int) {
+        changes.lock()
+        defer { changes.unlock() }
+        while waiting > 0, waiting + size > most, !isOver { changes.wait() }
+        waiting += size
+    }
+    func remove(_ size: Int) {
+        changes.lock()
+        defer { changes.unlock() }
+        waiting -= size
+        changes.signal()
+    }
+    /// From now on nobody waits.
+    func end() {
+        changes.lock()
+        defer { changes.unlock() }
+        isOver = true
+        changes.broadcast()
+    }
+}
+
 /// The broker process, which all tabs share. Private windows have another one,
 /// which is told of no folder and so forgets everything when it ends.
 final class Engine {
@@ -44,10 +76,13 @@ final class Engine {
     private(set) var starts = 0
     private var process: Process?
     private var input: FileHandle?
+    private var backlog: Backlog?
     private var listeners: [UInt32: (News) -> Void] = [:]
     private var last: UInt32 = 0
     private let writing = DispatchQueue(label: "smalt.write")
     private static let longest = 128 << 20
+    /// Several windows full of tiles, on the largest screens too.
+    private static let mostBehind = 256 << 20
 
     init(isPrivate: Bool) { self.isPrivate = isPrivate }
     deinit { process?.terminate() }
@@ -93,6 +128,9 @@ final class Engine {
     /// Lets the broker write down what is new, and waits until it has.
     func end() {
         guard let process, let input else { return }
+        // This is the main thread. The broker could not listen while its reader
+        // waits for that.
+        backlog?.end()
         writing.sync { try? input.close() }
         let until = Date().addingTimeInterval(3)
         while process.isRunning, Date() < until { usleep(10_000) }
@@ -112,23 +150,15 @@ final class Engine {
         do { try p.run() } catch {
             return tellAll("The page engine could not be started: \(error.localizedDescription)")
         }
-        (process, input) = (p, i.fileHandleForWriting)
+        let backlog = Backlog(most: Self.mostBehind)
+        (process, input, self.backlog) = (p, i.fileHandleForWriting, backlog)
         starts += 1
         if !isPrivate, !Library.loud.all.isEmpty { send(Msg("l", 0, Library.loud.all)) }
         if !Self.leavesOutAds { send(Msg("b", 0, ["0"])) }
         tellMovement()
         let from = o.fileHandleForReading
         let reader = Thread { [weak self] in
-            while let head = Self.read(4, from) {
-                let size = head.reduce(0) { $0 << 8 | Int($1) }
-                guard (5...Self.longest).contains(size), let body = Self.read(size, from),
-                      let m = Msg(body: body) else { break }
-                if m.kind == "i" {
-                    if let t = Tile(m) { DispatchQueue.main.async { self?.listeners[m.tab]?(.tile(t)) } }
-                } else {
-                    DispatchQueue.main.async { self?.listeners[m.tab]?(.says(m)) }
-                }
-            }
+            Self.listen(to: from, backlog) { tab, news in self?.listeners[tab]?(news) }
             DispatchQueue.main.async {
                 guard let self, self.process === p else { return }
                 p.terminate()
@@ -141,6 +171,33 @@ final class Engine {
     }
     private func tellAll(_ what: String) {
         for (tab, hear) in listeners { hear(.says(Msg("Z", tab, [what]))) }
+    }
+    /// Has the window hear all that comes, until there is no more. A thread keeps
+    /// what is autoreleased on it until it ends, and a tile is when its memory
+    /// is written: without a pool for each message every tile would stay.
+    static func listen(to from: FileHandle, _ backlog: Backlog, _ hear: @escaping (UInt32, News) -> Void) {
+        while autoreleasepool(invoking: { next(from, backlog, hear) }) {}
+    }
+    private static func next(_ from: FileHandle, _ backlog: Backlog, _ hear: @escaping (UInt32, News) -> Void) -> Bool {
+        guard let head = read(4, from) else { return false }
+        let size = head.reduce(0) { $0 << 8 | Int($1) }
+        guard (5...longest).contains(size), let body = read(size, from), let m = Msg(body: body) else { return false }
+        let (news, weight): (News, Int)
+        if m.kind == "i" {
+            guard let t = Tile(m) else { return true }
+            (news, weight) = (.tile(t), t.bytes)
+        } else {
+            (news, weight) = (.says(m), size)
+        }
+        // Only this goes along. The message has the same picture once more, and
+        // would hold as much again for as long as the window is behind.
+        let tab = m.tab
+        backlog.add(weight)
+        DispatchQueue.main.async {
+            defer { backlog.remove(weight) }
+            hear(tab, news)
+        }
+        return true
     }
     /// Straight into one piece of memory: a tile comes in a hundred parts.
     private static func read(_ size: Int, _ from: FileHandle) -> Data? {
