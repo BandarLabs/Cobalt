@@ -297,6 +297,22 @@ fn a_page_that_is_left_is_told_that_it_is_no_longer_seen() {
 }
 
 #[test]
+fn a_frame_that_is_taken_out_hears_that_nobody_sees_it() {
+    let mut p = opening(
+        "said = [];
+        const f = a;
+        f.contentWindow.onpagehide = f.contentWindow.onunload = () => said.push('left');
+        f.contentDocument.onvisibilitychange = () => {
+            said.push(f.isConnected);
+            document.body.append(f);
+        };
+        f.remove();
+        said.push(f.isConnected, 'after')",
+    );
+    assert_eq!(ask(&mut p, "said.join()"), "false,true,after");
+}
+
+#[test]
 fn a_document_is_not_begun_anew_while_its_page_is_being_left() {
     let mut p = opening(
         "a.contentWindow.onpagehide = () => {

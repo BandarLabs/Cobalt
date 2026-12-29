@@ -27,7 +27,7 @@ use crate::windows::{in_realm_of, realm_around, Origin, MAIN};
 use kobo_dom::{local_name, DocumentData, Dom, LocalName, NodeId, Text};
 use kobo_js::{Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A page inside the page may be so large, in bytes.
@@ -543,6 +543,15 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
             .copied()
             .filter(|&n| p.dom.holds(top, n))
             .collect();
+    // Their pages hear that nobody sees them any more. Of being left they do
+    // not hear, as whoever takes out several has not come to the end yet. Those
+    // who are in a frame are told with it.
+    let dom = &page(vm).dom;
+    let is_outer = |n: &NodeId| dom.node(*n).doc == dom.node(top).doc;
+    let outer: Vec<NodeId> = gone.iter().copied().filter(is_outer).collect();
+    for n in outer {
+        leave_marked(vm, n, false);
+    }
     for n in gone {
         release(vm, n);
         remove(vm, n);
@@ -1101,14 +1110,7 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (old, old_doc) = (f.realm, f.doc);
     let scripting = rules.scripts && shown <= MOST_WINDOWS;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
-    let mark = |vm: &mut Vm, on: bool| {
-        if let Some(f) = frames(vm).of.get_mut(&n) {
-            f.leaving = on;
-        }
-    };
-    mark(vm, true);
-    leave_all(vm, n);
-    mark(vm, false);
+    leave_marked(vm, n, true);
     for inner in frames_in(page(vm), old_doc) {
         remove(vm, inner);
     }
@@ -1149,27 +1151,31 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     crate::location::document_came(vm, n, realm, &url, step);
     realm.filter(|_| scripting)
 }
-/// Tells the scripts of a window that its page is being left.
-fn leave(vm: &mut Vm, r: RealmId) {
+/// Tells the scripts of a window that its page is being left, or only that it is
+/// no longer seen.
+fn leave(vm: &mut Vm, r: RealmId, is_told: bool) {
     frames(vm).goodbyes += 1;
     vm.in_realm(r, |vm| {
         let window = Target::Obj(vm.global);
         let own = page(vm).doc();
         let doc = Target::Node(own);
         page(vm).part::<reader::Readers>().leaving.push(own);
-        let e = crate::event::trusted(
-            vm,
-            &crate::event::PAGE_TRANSITION_EVENT,
-            "pagehide",
-            crate::event::TRANSITION,
-            &[("persisted", Value::FALSE)],
-        );
-        let told = crate::event::dispatch_shown(vm, window, doc, e);
+        let mut told = Ok(true);
+        if is_told {
+            let e = crate::event::trusted(
+                vm,
+                &crate::event::PAGE_TRANSITION_EVENT,
+                "pagehide",
+                crate::event::TRANSITION,
+                &[("persisted", Value::FALSE)],
+            );
+            told = crate::event::dispatch_shown(vm, window, doc, e);
+        }
         // From here on nobody sees it.
         page(vm).part::<reader::Readers>().unseen.push(own);
         let how = crate::event::BUBBLES;
         let told = told.and_then(|_| crate::event::fire(vm, doc, "visibilitychange", how));
-        if told.is_ok() {
+        if is_told && told.is_ok() {
             let e = crate::event::trusted(vm, &crate::event::EVENT, "unload", QUIET, &[]);
             let _ = crate::event::dispatch_shown(vm, window, doc, e);
         }
@@ -1182,19 +1188,32 @@ fn leave(vm: &mut Vm, r: RealmId) {
 /// The windows of a frame and of all the frames in it.
 fn all_within(p: &Page, n: NodeId) -> Vec<RealmId> {
     let mut all = Vec::new();
+    let mut seen = HashSet::new();
     let mut look = vec![n];
     while let Some(n) = look.pop() {
-        if let Some(f) = frame(p, n) {
+        // A script can put a frame into its own page.
+        if let Some(f) = frame(p, n).filter(|_| seen.insert(n)) {
             all.extend(f.realm);
             look.extend(frames_in(p, f.doc));
         }
     }
     all
 }
-fn leave_all(vm: &mut Vm, n: NodeId) {
+/// The same with a mark on the frame, which goes nowhere else meanwhile.
+fn leave_marked(vm: &mut Vm, n: NodeId, is_told: bool) {
+    let mark = |vm: &mut Vm, on: bool| {
+        if let Some(f) = frames(vm).of.get_mut(&n) {
+            f.leaving = on;
+        }
+    };
+    mark(vm, true);
+    leave_all(vm, n, is_told);
+    mark(vm, false);
+}
+fn leave_all(vm: &mut Vm, n: NodeId, is_told: bool) {
     for r in all_within(page(vm), n) {
         if is_live(page(vm), r) {
-            leave(vm, r);
+            leave(vm, r, is_told);
         }
     }
 }
