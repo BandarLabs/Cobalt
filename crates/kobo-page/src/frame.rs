@@ -146,6 +146,9 @@ pub struct Frame {
     again: bool,
     /// The first page for a new frame is on its way.
     begins: bool,
+    /// What it shows only stands for a page that it was not given, so there is
+    /// no other part of it to go to.
+    empty: bool,
     /// Its page is being told to go, and may not send it elsewhere now.
     leaving: bool,
     /// Whose `open` it was; `None` when there was none, and once nobody is to
@@ -187,6 +190,9 @@ struct Coming {
     referrer: String,
     /// What may be told of it to a site that it is sent on to.
     policy: &'static str,
+    /// The rules that it has from whoever sent the frame there, where no server
+    /// says any.
+    handed: crate::csp::Handed,
 }
 /// Where a link or form is about to lead.
 struct Plan {
@@ -517,6 +523,7 @@ fn begin_empty(
         replaces: true,
         again: false,
         begins: true,
+        empty: false,
         leaving: false,
         opener,
         referrer,
@@ -676,6 +683,8 @@ fn object_changed(vm: &mut Vm, n: NodeId) -> Res<()> {
     remove(vm, n);
     crate::boxes::resized(page(vm), n);
     let Some(url) = url else {
+        // The page's rules may be against anything of the kind.
+        crate::csp::embeds_nothing(vm, n);
         return Ok(());
     };
     begin_empty(vm, n, true, None, None);
@@ -1060,6 +1069,7 @@ fn begin(vm: &mut Vm, n: NodeId) -> u32 {
     f.wish = wish;
     f.turn += 1;
     f.goes = true;
+    f.empty = false;
     f.turn
 }
 /// The page that a frame is in does not say that it has loaded before the frame
@@ -1429,7 +1439,7 @@ fn go_as(
     }
     let p = page(vm);
     let here = frame(p, n).and_then(|f| page_url_of(p, f.doc));
-    let again = frame(p, n).is_some_and(|f| f.again);
+    let again = frame(p, n).is_some_and(|f| f.again || f.empty);
     if to.method == "GET" && url.fragment.is_some() && !again {
         let old = here.as_ref().and_then(|u| Url::parse(u, None));
         if old.is_some_and(|h| h.without_fragment() == url.without_fragment()) {
@@ -1671,6 +1681,8 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
         crate::offline::registry::know_for(vm, around, &request.url);
     }
+    let sender = page(vm).doc_of(itself.unwrap_or(from));
+    let handed = crate::csp::handed(page(vm), &to.url, sender);
     let request = page(vm).sign_step(n, itself.unwrap_or(from), request);
     let id = page(vm).wire.borrow_mut().start(request);
     // Whoever is left by it must not take it along.
@@ -1690,6 +1702,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         plain: false,
         referrer: own.unwrap_or_default(),
         policy,
+        handed,
     };
     frames(vm).coming.insert(id, c);
 }
@@ -1714,6 +1727,9 @@ fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
     #[cfg(feature = "offline")]
     crate::offline::clients::arrived(vm, Some(n), None);
     show_made(vm, n, url, rules, "");
+    if let Some(f) = frames(vm).of.get_mut(&n) {
+        f.empty = true;
+    }
 }
 /// A page of our own in place of the one at an address. It has no scripts, and
 /// to those around it, it is that other one.
@@ -1971,6 +1987,7 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     };
     let (n, url, missing) = (c.frame, c.url.clone(), c.missing);
     let asked = c.asked.clone();
+    let handed = c.handed.clone();
     let kind = c.kind.split(';').next().unwrap_or("").trim();
     let kind = kind.to_ascii_lowercase();
     if page(vm).dom.is_html(n, &local_name!("embed")) {
@@ -1991,12 +2008,17 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         let what = policy_word(page(vm), n);
         !crate::csp::may_go_on(vm, Some(holder), what, (&url, &asked))
     };
+    let is_made = url.starts_with("data:") || url.starts_with("blob:");
+    let next = match is_made {
+        true => handed.embeds,
+        false => crate::embedding::Embeds::read(&url, &head.headers),
+    };
     let p = page(vm);
     let refused = against
         || popup::of(p, n).is_none()
             && (p.options.frames == Which::SameOrigin && !is_near(p, n, &url)
                 || !may_be_framed(vm, n, &url, head)
-                || !crate::embedding::lets_in(vm, holder, &asked, head, &url));
+                || !crate::embedding::lets_in(vm, holder, next, head, (&url, &asked)));
     if refused {
         frames(vm).coming.remove(&id);
         page(vm).wire.borrow_mut().cancel(id);
@@ -2022,6 +2044,9 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let shown = if html { "text/html" } else { &*kind };
     let doc = make(vm, n, &url, shown, None);
     crate::csp::given(page(vm), doc, &url, head);
+    if is_made {
+        crate::csp::hand(page(vm), doc, handed);
+    }
     let origin = origin_for(vm, n, &url, None, rules);
     // A server that has sent it on elsewhere may have been told more than who is
     // there now.

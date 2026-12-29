@@ -429,6 +429,8 @@ struct Policies {
     embeds: HashMap<NodeId, Embeds>,
     /// The address of what a document is there to show; see [`shows`].
     shows: HashMap<NodeId, String>,
+    /// The rules of whoever has given a blob an address, where there are any.
+    blobs: HashMap<String, Handed>,
     /// The headers of the page itself have been read.
     read: bool,
     /// A text is being made into a script that has been asked about before.
@@ -553,6 +555,71 @@ pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
     let taken = embeds(p, from);
     if taken != Embeds::Anything {
         policies(p).embeds.insert(doc, taken);
+    }
+}
+/// The rules that one document leaves to another which has no server to say any:
+/// one that is read from its own address, or from a blob. Otherwise such a page
+/// would be a way around them, and one from a blob even acts for the same site.
+#[derive(Clone, Default)]
+pub struct Handed {
+    all: Option<Rc<Vec<Policy>>>,
+    told: Option<&'static str>,
+    pub embeds: Embeds,
+    from: Option<NodeId>,
+}
+/// Those that a page at an address will have, which `from` leads to. A blob has
+/// them from the document that has made its address. They are noted when the
+/// page is sent there, as that document may be gone when it comes.
+pub fn handed(p: &mut Page, url: &str, from: Option<NodeId>) -> Handed {
+    if url.starts_with("blob:") {
+        let url = url.split('#').next().unwrap_or(url);
+        return policies(p).blobs.get(url).cloned().unwrap_or_default();
+    }
+    match from {
+        Some(from) if url.starts_with("data:") => rules_of(p, from),
+        _ => Handed::default(),
+    }
+}
+fn rules_of(p: &mut Page, from: NodeId) -> Handed {
+    let all = policies(p);
+    Handed {
+        all: all.of.get(&from).cloned(),
+        told: all.told.get(&from).copied(),
+        embeds: embeds(p, from),
+        from: Some(from),
+    }
+}
+/// Gives a document what [`handed`] has noted for it.
+pub fn hand(p: &mut Page, doc: NodeId, it: Handed) {
+    let all = policies(p);
+    if let Some(list) = it.all {
+        all.of.insert(doc, list);
+    }
+    if let Some(told) = it.told {
+        all.told.insert(doc, told);
+    }
+    if it.embeds != Embeds::Anything {
+        all.embeds.insert(doc, it.embeds);
+    }
+    // Where to tell of it is asked of the document itself if it is there still.
+    if let Some(from) = it.from.filter(|&from| !p.dom.is_free(from.raw())) {
+        if p.dom.document(from).is_some() {
+            reporting::inherit(p, doc, from);
+            crate::embedding::inherit(p, doc, from);
+        }
+    }
+}
+/// The running window or worker has given a blob an address, or taken it back.
+pub fn note_blob(vm: &mut Vm, url: &str, there: bool) {
+    let p = page(vm);
+    if !there {
+        policies(p).blobs.remove(url);
+        return;
+    }
+    let Some(doc) = p.document else { return };
+    let own = rules_of(p, doc);
+    if own.all.is_some() || own.told.is_some() || own.embeds != Embeds::Anything {
+        policies(p).blobs.insert(url.into(), own);
     }
 }
 /// What a document tells of its address, as [`crate::fetch::policy`] has it.
@@ -1113,6 +1180,27 @@ pub fn is_same(vm: &mut Vm, a: NodeId, b: NodeId) -> bool {
         (None, None) => true,
         _ => false,
     }
+}
+/// An `object` or `embed` is there that names no address. Only rules that let in
+/// none at all are against it. There is nothing to be kept from showing, but the
+/// page is told as it is of the others.
+pub fn embeds_nothing(vm: &mut Vm, n: NodeId) {
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    if !p.dom.has_attr(n, &local_name!("type")) {
+        return;
+    }
+    let Some(all) = of(vm, doc) else { return };
+    let asked = Asked {
+        doc,
+        whose: None,
+        what: What::Object,
+        blocked: "",
+        text: "",
+        line: None,
+        written: None,
+    };
+    judge(vm, &all, &asked, |_, list| !list.is_empty());
 }
 /// Whether the document whose scripts run now may use an address.
 pub fn may_use_here(vm: &mut Vm, what: What, url: &str) -> bool {

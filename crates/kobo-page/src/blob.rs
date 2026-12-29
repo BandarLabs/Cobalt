@@ -505,6 +505,7 @@ pub const URL_CREATE: Method = op("createObjectURL", 1, |vm, c| {
         .blobs
         .insert(url.clone(), (b.data, b.kind));
     crate::frame::note_blob(vm, &url, true);
+    crate::csp::note_blob(vm, &url, true);
     Ok(vm.new_str(&url))
 });
 pub const URL_REVOKE: Method = op("revokeObjectURL", 1, |vm, c| {
@@ -518,6 +519,7 @@ pub const URL_REVOKE: Method = op("revokeObjectURL", 1, |vm, c| {
     let wire = page(vm).wire.clone();
     wire.borrow_mut().blobs.remove(&*url);
     crate::frame::note_blob(vm, &url, false);
+    crate::csp::note_blob(vm, &url, false);
     Ok(Value::UNDEFINED)
 });
 

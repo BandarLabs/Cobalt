@@ -183,7 +183,16 @@ pub fn may_have(vm: &mut Vm, asked: &str, came: &str, headers: &[(String, String
 /// Whether a page may be shown in a frame of one that takes care. It has to
 /// take care itself, or it would be a way around, and it has to be lent if it
 /// is of another site. The page around it hears of one that may not.
-pub fn lets_in(vm: &mut Vm, around: NodeId, asked: &str, head: &Head, url: &str) -> bool {
+///
+/// `next` is what the page itself takes in, and `asked` where the frame was
+/// sent.
+pub fn lets_in(
+    vm: &mut Vm,
+    around: NodeId,
+    next: Embeds,
+    head: &Head,
+    (url, asked): (&str, &str),
+) -> bool {
     let p = page(vm);
     let (holds, tells) = (crate::csp::embeds(p, around), told(p, around).tells);
     if holds == Embeds::Anything && tells == Embeds::Anything {
@@ -194,7 +203,7 @@ pub fn lets_in(vm: &mut Vm, around: NodeId, asked: &str, head: &Head, url: &str)
     let came = crate::url::Url::parse(url, None);
     let came = came.filter(|u| matches!(&*u.scheme, "http" | "https"));
     let is_lent = came.is_none_or(|u| head.lends_to(&from, &u, true));
-    let is_careful = Embeds::read(url, &head.headers) != Embeds::Anything;
+    let is_careful = next != Embeds::Anything;
     let (holds, tells) = (holds != Embeds::Anything, tells != Embeds::Anything);
     let it = |what, dest| Withheld {
         realm,
