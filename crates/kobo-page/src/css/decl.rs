@@ -113,6 +113,14 @@ fn trimmed(src: &str, toks: &[Tok]) -> String {
 }
 fn close(text: &str, toks: &[Tok]) -> String {
     let mut out = text.to_string();
+    let slashes = text.len() - text.trim_end_matches('\\').len();
+    if slashes % 2 == 1 {
+        // The end cut off what a backslash was about.
+        out.pop();
+        if !matches!(toks.last().map(|t| &t.t), Some(Token::Str(_))) {
+            out.push('\u{fffd}');
+        }
+    }
     if let Some(t) = toks.last() {
         let src = &text[text.len() - (t.to - t.from)..];
         match &t.t {
@@ -288,21 +296,7 @@ fn tidy(i: u16, text: String) -> String {
         }
         "font-style" if text == "oblique 0deg" => "normal".into(),
         "font-style" if text == "oblique 14deg" => "oblique".into(),
-        "font-feature-settings" => {
-            let one = |l: &str| {
-                let l = l.trim();
-                let l = l.strip_suffix(" on").or(l.strip_suffix(" 1")).unwrap_or(l);
-                match l.strip_suffix(" off") {
-                    Some(l) => format!("{l} 0"),
-                    None => l.to_string(),
-                }
-            };
-            commas(&text)
-                .into_iter()
-                .map(one)
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
+        "font-feature-settings" => switches(&text),
         "font-size-adjust" => match text.strip_prefix("ex-height ") {
             Some(t) => t.into(),
             None => text,
@@ -328,6 +322,10 @@ fn tidy(i: u16, text: String) -> String {
                 None => text,
             }
         }
+        "color-scheme" => match text.strip_prefix("only ") {
+            Some(t) => format!("{t} only"),
+            None => text,
+        },
         "text-emphasis-position" => text.trim_end_matches(" right").into(),
         "grid-auto-flow" => match &*text {
             "row dense" => "dense".into(),
@@ -1199,7 +1197,19 @@ fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
             vals.push(tidy(*l, part.unwrap_or(long.initial).into()));
         }
     }
-    let all = all.into_iter().map(|(l, v)| (l, v.join(", ")));
+    let all = all.into_iter().map(|(l, v)| {
+        // These can only be put back to what they start as.
+        let long = props::long(l);
+        let is_reset = [
+            "animation-timeline",
+            "animation-range-start",
+            "animation-range-end",
+        ];
+        match is_reset.contains(&long.name) {
+            true => (l, long.initial.to_string()),
+            false => (l, v.join(", ")),
+        }
+    });
     Some(all.collect())
 }
 
@@ -1381,6 +1391,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             }
         }
         How::By(_) => match props::short(s).name {
+            // It has always said both.
+            "text-emphasis" if v[1] != start(1) => v.join(" "),
             "marker" if v.iter().any(|x| *x != v[0]) => String::new(),
             "marker" => v[0].into(),
             "container" => match v[1] {
@@ -1672,17 +1684,21 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
             at(i),
             "background-color" | "animation-range-start" | "animation-range-end"
         );
+        // No list of movements says what these go by.
+        let alone = alone || at(i) == "animation-timeline" && v[i] == "auto";
         if !alone && l.len() != count {
             return String::new();
         }
-        if at(i).starts_with("animation-range") && v[i] != "normal" {
+        if at(i).starts_with("animation-range") && l.iter().any(|x| *x != "normal") {
             return String::new();
         }
     }
     for k in 0..count {
-        let get = |n: &str| long(n).map_or("", |i| lists[i][k]);
+        let get = |n: &str| long(n).map_or("", |i| lists[i].get(k).unwrap_or(&lists[i][0]));
         let start = |n: &str| long(n).map_or("", |i| props::long(longs[i]).initial);
-        let said = |n: &str| get(n) != start(n);
+        // No length and none said come to the same.
+        let is_none = |n: &str| n == "animation-duration" && get(n) == "0s";
+        let said = |n: &str| get(n) != start(n) && !is_none(n);
         let mut w: Vec<String> = Vec::new();
         match name {
             "background" | "mask" => {
@@ -1738,8 +1754,17 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     if n.starts_with("animation-range") {
                         continue;
                     }
-                    // Of two times the first is the length.
-                    if said(n) || (n == length && said(&delay)) {
+                    // Of two times the first is the length. And a name that
+                    // is a word of another property is only read as one if
+                    // that has been said.
+                    let is_word = || {
+                        name == "animation" && n != "animation-name" && {
+                            let word = get("animation-name");
+                            word != "none"
+                                && grammar::parse(props::long(longs[i]).grammar, word).is_some()
+                        }
+                    };
+                    if said(n) || (n == length && said(&delay)) || is_word() {
                         w.push(get(n).into());
                     }
                 }
@@ -1810,7 +1835,7 @@ fn put_font(longs: &[u16], v: &[&str]) -> String {
             if let Some(w) = widths.iter().find(|w| w.0 == x) {
                 x = w.1;
             }
-            if x.ends_with('%') {
+            if x.contains('%') {
                 return String::new();
             }
             if x == "normal" {
@@ -2071,7 +2096,10 @@ impl Holds {
             Holds::Properties | Holds::OldProperties => true,
             Holds::Keyframe => {
                 let own = ["animation-timing-function", "animation-composition"];
-                !name.starts_with("animation") || own.contains(&name)
+                let is_held = ["animation", "container"]
+                    .iter()
+                    .any(|h| name.starts_with(h));
+                !is_held || own.contains(&name)
             }
             Holds::Page => [
                 "margin",
@@ -2121,6 +2149,19 @@ impl Holds {
         }
     }
 }
+/// Features of a font in the shortest way: one that is on needs no number.
+fn switches(text: &str) -> String {
+    let one = |l: &str| {
+        let l = l.trim();
+        let l = l.strip_suffix(" on").or(l.strip_suffix(" 1")).unwrap_or(l);
+        match l.strip_suffix(" off") {
+            Some(l) => format!("{l} 0"),
+            None => l.to_string(),
+        }
+    };
+    let all: Vec<String> = commas(text).into_iter().map(one).collect();
+    all.join(", ")
+}
 /// Reads the value of a descriptor from its text and the tokens of it.
 fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
     if g == "<urange>#" {
@@ -2143,10 +2184,25 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
             .collect();
         return (!all.is_empty()).then(|| Val::Text(all.join(", ").into()));
     }
-    if toks.is_empty() || !sound(&toks) {
+    // A rule that is about no element has no siblings.
+    let is_count = |t: &Tok| {
+        let Token::Function(f) = &t.t else {
+            return false;
+        };
+        super::value::COUNTS
+            .iter()
+            .any(|c| f.eq_ignore_ascii_case(c))
+    };
+    if toks.is_empty() || !sound(&toks) || g != "<any>" && toks.iter().any(is_count) {
         return None;
     }
     let text = whole(g, &toks)?.text();
+    // A sheet of paper stands upright if nothing is said.
+    let text = match text.strip_suffix(" portrait") {
+        Some(t) => t.into(),
+        None if g.contains("<feature-tag>") => switches(&text),
+        None => text,
+    };
     // Numbers that only make sense in their order.
     let numbers = |one: &str| -> Vec<f64> {
         let numbers = words(one).into_iter();

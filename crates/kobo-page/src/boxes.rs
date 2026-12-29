@@ -745,7 +745,7 @@ pub fn refresh(vm: &mut Vm) {
     b.rounds = 0;
     b.hold(page(vm));
     *page(vm).part::<Boxes>() = b;
-    crate::fonts::fetch(vm);
+    crate::fonts::laid_out(vm);
     crate::keeping::after(vm);
     snap::follow(vm);
 }
@@ -784,11 +784,16 @@ pub fn try_to_break_off(vm: &mut Vm, after: Rc<std::cell::Cell<u32>>) {
 /// Tells the styles how containers stand to what is scrolled by now. Where
 /// they ask for that, the boxes in them are looked at again.
 pub fn look_at_scrolling(vm: &mut Vm) {
-    let asks = |p: &Page| containers::sized(p).iter().any(|c| c.1);
-    if !asks(page(vm)) {
-        return;
+    if asks_scrolling(page(vm)) {
+        crate::layout::refresh_for_script(vm);
+        tell_scrolling(vm);
     }
-    crate::layout::refresh_for_script(vm);
+}
+/// Whether there are containers that can be asked how they are scrolled.
+fn asks_scrolling(p: &Page) -> bool {
+    containers::sized(p).iter().any(|c| c.1)
+}
+fn tell_scrolling(vm: &mut Vm) {
     if !is_on(page(vm)) || is_half_done(page(vm)) {
         return;
     }

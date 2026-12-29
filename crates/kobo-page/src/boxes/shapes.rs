@@ -7,7 +7,7 @@
 use super::along::{is_within, Around};
 use super::query::Spot;
 use crate::css::value::Env;
-use crate::css::{cascade, props};
+use crate::css::{cascade, grammar, props};
 use crate::focus::flat_ancestors;
 use crate::page::page;
 use kobo_dom::NodeId;
@@ -20,6 +20,13 @@ const ROUND: [&str; 4] = [
     "border-top-right-radius",
     "border-bottom-right-radius",
     "border-bottom-left-radius",
+];
+
+const BENT: [&str; 4] = [
+    "corner-top-left-shape",
+    "corner-top-right-shape",
+    "corner-bottom-right-shape",
+    "corner-bottom-left-shape",
 ];
 
 /// What was found out about the elements around those at one place. Most of them
@@ -95,13 +102,14 @@ fn leaves(vm: &mut Vm, n: NodeId, at: (f64, f64)) -> Leaves {
     }
     let round = [0, 1, 2, 3].map(|i| cascade::value(vm, k, IDS[i]));
     if round.iter().any(|r| &**r != "0px") {
-        l.by_corners = is_in_round(&round.map(|r| r.to_string()), &base.env, &spot);
+        let bent = BENT.map(|p| grammar::bend(&cascade::named(vm, k, p)));
+        l.by_corners = is_in_round(&round.map(|r| r.to_string()), bent, &base.env, &spot);
     }
     l
 }
 /// Whether a place is not in what the round corners of a box leave out. What is
 /// beside the box is none of theirs.
-fn is_in_round(round: &[String; 4], env: &Env, spot: &Spot) -> bool {
+fn is_in_round(round: &[String; 4], bent: [f64; 4], env: &Env, spot: &Spot) -> bool {
     let (size, at) = (spot.size, spot.at);
     let mut radii = [[0.0; 2]; 4];
     for (r, t) in radii.iter_mut().zip(round) {
@@ -118,9 +126,21 @@ fn is_in_round(round: &[String; 4], env: &Env, spot: &Spot) -> bool {
         .min(fits(size[1], b[1] + c[1]));
     let far = [size[0] - at.0, size[1] - at.1];
     let from = [[at.0, at.1], [far[0], at.1], far, [at.0, far[1]]];
-    from.iter().zip(radii).all(|(p, r)| {
+    from.iter().zip(radii).zip(bent).all(|((p, r), bent)| {
         let r = r.map(|r| r * by);
         let is_corner = (0.0..r[0]).contains(&p[0]) && (0.0..r[1]).contains(&p[1]);
-        !is_corner || ((r[0] - p[0]) / r[0]).powi(2) + ((r[1] - p[1]) / r[1]).powi(2) <= 1.0
+        // How far it is from the middle of the ellipse the corner would be, or
+        // from the corner itself where that goes inwards.
+        let [x, y] = [0, 1].map(|i| (r[i] - p[i]) / r[i]);
+        let power = bent.abs().exp2();
+        let sum = |x: f64, y: f64| match power.is_finite() {
+            true => x.powf(power) + y.powf(power),
+            false => x.max(y),
+        };
+        !is_corner
+            || match bent < 0.0 {
+                true => sum(1.0 - x, 1.0 - y) >= 1.0,
+                false => sum(x, y) <= 1.0,
+            }
     })
 }

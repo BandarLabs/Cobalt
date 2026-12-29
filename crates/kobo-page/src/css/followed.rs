@@ -16,7 +16,7 @@ use super::style::camel;
 use crate::animation::{self, Frame, Model, OfSheet};
 use crate::page::{moment, page};
 use kobo_dom::NodeId;
-use kobo_js::Vm;
+use kobo_js::{Obj, Vm};
 
 /// What a script has made of a movement.
 pub struct Steer {
@@ -88,6 +88,7 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
     let (Some(a), Some(between)) = (u.by.clone(), u.between.clone()) else {
         return;
     };
+    let easing = u.easing.as_deref().unwrap_or("ease").to_string();
     let of = OfSheet {
         key: k.0,
         name: u.name.clone(),
@@ -106,7 +107,7 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
         says: vec![(name.clone(), between[at as usize].to_string())],
     });
     let mut model = model(&a);
-    model.easing = easing_of(vm, k.0, &k.1);
+    model.easing = easing;
     let o = animation::of_sheet(vm, of, model, &frames, [start, now], false);
     motions(vm)
         .transitions
@@ -117,9 +118,14 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
 /// How a transition of this property goes along, by the last name in the list
 /// that speaks of it.
 pub(super) fn easing_of(vm: &mut Vm, k: Key, p: &Name) -> String {
-    let names = cascade::named(vm, k, "transition-property");
     let ways = cascade::named(vm, k, "transition-timing-function");
     let ways = list(&ways);
+    let at = place_of(vm, k, p).unwrap_or(0);
+    ways[at % ways.len()].to_string()
+}
+/// The last place in the list of what takes time that speaks of a property.
+pub(super) fn place_of(vm: &mut Vm, k: Key, p: &Name) -> Option<usize> {
+    let names = cascade::named(vm, k, "transition-property");
     let is_it = |name: &&str| {
         *name == "all"
             || match props::find(name) {
@@ -131,8 +137,23 @@ pub(super) fn easing_of(vm: &mut Vm, k: Key, p: &Name) -> String {
                 None => **name == *p.text(),
             }
     };
-    let at = list(&names).iter().rposition(is_it).unwrap_or(0);
-    ways[at % ways.len()].to_string()
+    list(&names).iter().rposition(is_it)
+}
+/// What scripts have of a movement, made if none has asked for it so far.
+pub(super) fn object_of(vm: &mut Vm, k: Key, name: &str, is_transition: bool) -> Option<Obj> {
+    if is_transition {
+        let id = (k, Name::of(name));
+        if motions(vm).transitions.get(&id)?.object.is_none() {
+            meet_transition(vm, id.clone());
+        }
+        return motions(vm).transitions.get(&id)?.object;
+    }
+    let all = motions(vm).animations.get(&k)?;
+    let i = all.iter().position(|u| &*u.name == name)?;
+    if all[i].object.is_none() {
+        meet_animation(vm, k, i);
+    }
+    motions(vm).animations.get(&k)?.get(i)?.object
 }
 fn model(a: &Animation) -> Model {
     Model {
@@ -241,6 +262,11 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     let Some(mut u) = found else { return };
     let m = motions(vm);
     let mine = |c: &super::motion::Coming| c.target == k && c.name == u.name;
+    // Nothing that is done to it undoes that it is there.
+    let is_new = m
+        .coming
+        .values()
+        .any(|c| mine(c) && c.kind.ends_with("run"));
     for c in m.coming.values().filter(|c| mine(c)) {
         u.owes[0] |= c.kind.ends_with("start");
         u.owes[1] |= c.kind.ends_with("end");
@@ -273,8 +299,21 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     if off.len() < many {
         crate::boxes::restyled(page(vm), &[k.0]);
     }
+    if is_new {
+        let run = plan(vm, k, "transitionrun", &u.name, 0.0, 0.0);
+        u.timers.push(run);
+    }
     if to.state != "paused" {
         plan_again(vm, k, &mut u, to, p.is_some());
+    } else if u.owes[0] && u.by.as_ref().is_some_and(|a| to.time >= a.delay) {
+        // It is held after its beginning.
+        let start = match p {
+            Some(_) => "transitionstart",
+            None => "animationstart",
+        };
+        let start = plan(vm, k, start, &u.name, 0.0, 0.0);
+        u.timers.push(start);
+        u.owes[0] = false;
     }
     match p {
         Some(p) => _ = motions(vm).transitions.insert((k, p), u),

@@ -9,11 +9,10 @@ use super::between::{both, Op};
 use super::cascade::{self, Key};
 use super::decl::{Name, Val};
 use super::easing::Easing;
-use super::followed::easing_of;
 use super::matching::{self, Source};
 use super::motion::{self, list, motions, Animation, Under};
 use super::props;
-use super::rules::What;
+use super::rules::{Rule, What};
 use crate::page::{moment, page};
 use kobo_js::Vm;
 use std::rc::Rc;
@@ -95,12 +94,123 @@ impl Times {
     }
 }
 
+/// The same as [`now`], where also what moves further out and what else moves
+/// in the element has a say: a length in the size of a font that is growing, or
+/// a color that a custom property holds.
+pub fn read(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
+    let all = movers(vm, k, p);
+    let Some(first) = all.first().map(|m| m.0) else {
+        return now(vm, k, p);
+    };
+    let mut line = vec![k];
+    while let Some(u) = line.last().copied().filter(|u| *u != first) {
+        line.extend(cascade::above(vm, u));
+    }
+    line.reverse();
+    let end = value(vm, k, p);
+    let old = cascade::put_aside(vm, &line);
+    for (u, names) in all {
+        // They may go by each other.
+        for _ in 0..names.len().min(2) {
+            let told = |n: &Name| now(vm, u, n).map(|v| (n.clone(), v));
+            let told: Vec<_> = names.iter().filter_map(told).collect();
+            cascade::say_instead(vm, u, told);
+        }
+    }
+    let mut out = now(vm, k, p);
+    if out.is_none() {
+        // Where it comes to the same the layout knows more of it.
+        out = Some(value(vm, k, p)).filter(|v| *v != end);
+    }
+    cascade::put_back(vm, old);
+    out
+}
+fn value(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
+    match p {
+        Name::Long(p) => cascade::value(vm, k, *p),
+        Name::Custom(n) => cascade::custom_shown(vm, k, n).into(),
+    }
+}
+/// The elements from the outermost one on with what moves in them, where others
+/// may go by it.
+fn movers(vm: &mut Vm, k: Key, p: &Name) -> Vec<(Key, Vec<Name>)> {
+    let mut out = Vec::new();
+    let mut at = Some(k);
+    while let Some(u) = at {
+        let mut names = moving_in(vm, u);
+        names.retain(|n| match n {
+            Name::Custom(_) => u != k || n != p,
+            Name::Long(l) if u == k => {
+                let own = ["font-size", "font-family", "line-height", "color", "zoom"];
+                n != p && own.contains(&props::long(*l).name)
+            }
+            Name::Long(l) => props::long(*l).inherited(),
+        });
+        if !names.is_empty() {
+            out.push((u, names));
+        }
+        at = cascade::above(vm, u);
+    }
+    out.reverse();
+    out
+}
+/// What the movements of an element are about.
+fn moving_in(vm: &mut Vm, k: Key) -> Vec<Name> {
+    let mut out: Vec<Name> = Vec::new();
+    let of_block = |b: &super::decl::Block, out: &mut Vec<Name>| {
+        for d in &b.list {
+            if !out.contains(&d.name) {
+                out.push(d.name.clone());
+            }
+        }
+    };
+    let m = motions(vm);
+    out.extend(
+        m.transitions
+            .keys()
+            .filter(|t| t.0 == k)
+            .map(|t| t.1.clone()),
+    );
+    let named: Vec<Rc<str>> = m.animations.get(&k).map_or(Vec::new(), |all| {
+        all.iter().map(|u| u.name.clone()).collect()
+    });
+    for name in named {
+        let Some(rule) = matching::frames(vm, k.0, &name) else {
+            continue;
+        };
+        let What::Keyframes { rules, .. } = &rule.what else {
+            continue;
+        };
+        for r in rules.borrow().iter() {
+            if let What::Keyframe { body, .. } = &r.what {
+                of_block(&body.get(), &mut out);
+            }
+        }
+    }
+    for e in crate::animation::effects_on(vm, k) {
+        for s in e.steps.iter() {
+            s.says.with(|b| of_block(b, &mut out));
+        }
+    }
+    // Logical names are about one of the sides.
+    out.iter_mut().for_each(|n| {
+        if let Name::Long(l) = n {
+            *l = super::style::physical_of(vm, k, *l);
+        }
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
+}
 /// The value of a longhand or a custom property now, where a movement has a say
 /// in it.
 pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let so_far = in_transition(vm, k, p);
     let name = p.text();
     if name.starts_with("animation") || name.starts_with("transition") {
+        return None;
+    }
+    if matches!(p, Name::Long(i) if k.1 != 0 && !cascade::takes(vm, k.1, *i)) {
         return None;
     }
     let mut all = of_sheets(vm, k, p);
@@ -132,12 +242,12 @@ pub struct Effect {
 pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let u = motions(vm).transitions.get(&(k, p.clone()))?;
     let object = u.object;
+    let way = u.easing.clone()?;
     let (by, [from, to]) = (u.by.clone()?, u.between.clone()?);
     let times = times(&by);
     let (began, held) = (u.began, u.held);
     let time = time_of(vm, began, held, object, &by);
     let (part, is_before) = times.progress(time?, false)?;
-    let way = easing_of(vm, k, p);
     let part = Easing::read(&way).map_or(part, |e| e.at(part, is_before));
     let value = mixed(vm, k, p, &from, &to, part);
     Some(finished(vm, k, p, &value))
@@ -182,7 +292,7 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
     let names = all_names(vm, k, p);
     let mut out = Vec::new();
     for (i, name) in named.iter().enumerate() {
-        let name = name.trim_matches(['"', '\'']);
+        let name = &*motion::called(name);
         let Some(u) = all.iter().find(|u| &*u.name == name) else {
             continue;
         };
@@ -204,6 +314,63 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
         });
     }
     out
+}
+/// What an animation comes to that is held between two of its keyframes, as if
+/// it was a keyframe of its own. Pages show how far something has come this
+/// way. One that is held at its beginning needs none of that, unless it starts
+/// with a step.
+pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc<Rule>> {
+    let i = list(names)
+        .iter()
+        .rposition(|n| motion::called(n) == a.name)?;
+    let is_stepped = |vm: &mut Vm| {
+        let ways = cascade::named(vm, k, "animation-timing-function");
+        ways.contains("step")
+    };
+    if a.delay == 0.0 && !is_stepped(vm) || cascade::base(vm, k).zoom != 1.0 {
+        return None;
+    }
+    let (progress, _) = times(a).progress(0.0, false)?;
+    let rule = matching::frames(vm, k.0, &a.name)?;
+    let What::Keyframes { rules, .. } = &rule.what else {
+        return None;
+    };
+    let mut about: Vec<Name> = Vec::new();
+    for r in rules.borrow().iter() {
+        let Some(body) = r.what.body() else { continue };
+        for d in &body.get().list {
+            let name = d.name.text();
+            if !name.starts_with("animation") && !name.starts_with("transition") {
+                about.push(d.name.clone());
+            }
+        }
+    }
+    for p in &mut about {
+        if let Name::Long(l) = p {
+            *l = super::style::physical_of(vm, k, *l);
+        }
+    }
+    about.sort_unstable();
+    about.dedup();
+    let mut block = super::decl::Block::new(super::decl::Holds::Keyframe);
+    let e = Effect {
+        steps: Rc::new(steps_of(vm, k, &a.name, i)),
+        progress,
+    };
+    for p in about {
+        let names = all_names(vm, k, &p);
+        let under = cascade::as_if(vm, k, &p, None);
+        let v = come_to(vm, k, &p, &names, &e, &under);
+        block.list.push(super::decl::Decl {
+            val: Val::Text(finished(vm, k, &p, &v)),
+            name: p,
+            important: false,
+        });
+    }
+    Some(super::rules::new_rule(What::Keyframe {
+        keys: std::cell::RefCell::new(vec![progress * 100.0]),
+        body: super::rules::Body::ready(block),
+    }))
 }
 /// The keyframes of the animation that is the `i`th an element names.
 pub(super) fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Step> {
@@ -386,7 +553,10 @@ fn finished(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>) -> Rc<str> {
 /// before the page is laid out, which has them forgotten unless somebody waits.
 pub fn heed(vm: &mut Vm) {
     let unseen = motion::unseen(page(vm));
-    if unseen.into_iter().any(|n| cascade::takes_time(vm, n)) {
+    if unseen
+        .into_iter()
+        .any(|n| !cascade::that_take_time(vm, n).is_empty())
+    {
         motion::listened(vm, "transition");
     }
 }

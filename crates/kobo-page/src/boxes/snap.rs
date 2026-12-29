@@ -93,6 +93,20 @@ struct Sight {
 }
 type Found = Option<(f64, usize)>;
 
+impl Boxes {
+    /// Whether what scrolls around an element rests at it, across and down.
+    pub(super) fn is_rested_at(&self, p: &Page, n: NodeId) -> [bool; 2] {
+        if self.rests.is_empty() || self.snap(n).is_none_or(|s| s.align.is_empty()) {
+            return [false; 2];
+        }
+        let pane = self.panes_around(p, n).into_iter().next();
+        let pane = pane.and_then(|pane| holder(p, pane));
+        let rests = pane.and_then(|h| self.rests.get(&h));
+        rests.map_or([false; 2], |r| {
+            [0, 1].map(|i| r.on[i].iter().any(|o| o.0 == n))
+        })
+    }
+}
 /// The element whose styles count for a pane.
 fn holder(p: &Page, pane: Pane) -> Option<NodeId> {
     match pane {
@@ -481,6 +495,7 @@ pub fn follow(vm: &mut Vm) {
     let mut all: Vec<NodeId> = b.snaps.iter().copied().collect();
     all.retain(|n| Some(*n) != moves);
     all.sort_unstable();
+    let mut is_first = false;
     for h in all {
         let p = page(vm);
         let doc = p.dom.node(h).doc;
@@ -500,6 +515,7 @@ pub fn follow(vm: &mut Vm) {
         let p = page(vm);
         let now = scroll::position(p, pane);
         let was = p.part::<Boxes>().rests.remove(&h);
+        is_first |= was.is_none();
         // The reader goes through the page on their own, and is not to be
         // taken back whenever something in it changes.
         let at = was.as_ref().map_or((0.0, 0.0), |w| w.at);
@@ -512,5 +528,10 @@ pub fn follow(vm: &mut Vm) {
         let at = scroll::position(p, pane);
         let rests = sight.rests(at, was.as_ref());
         p.part::<Boxes>().rests.insert(h, rests);
+    }
+    // Styles may have asked before anything rested. Later on they hear of it
+    // at the next frame.
+    if is_first && super::asks_scrolling(page(vm)) {
+        super::tell_scrolling(vm);
     }
 }

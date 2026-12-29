@@ -420,6 +420,10 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     let Thing::Computed(n, Some(which)) = *t else {
         return Ok(());
     };
+    if cascade::hangs_on_a_frame(vm, n) {
+        wait_for(vm, What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
+    }
     wait_for(vm, What::Styles)?;
     super::moving::heed(vm);
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
@@ -472,7 +476,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let k = (*n, which);
     if name.starts_with("--") {
         let now = match super::moving::is_any(vm) {
-            true => super::moving::now(vm, k, &Name::Custom(name.into())),
+            true => super::moving::read(vm, k, &Name::Custom(name.into())),
             false => None,
         };
         return match now {
@@ -510,7 +514,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             let i = physical_of(vm, k, i);
             let old = name;
             let name = props::long(i).name;
-            let v = match super::moving::now(vm, k, &Name::Long(i)) {
+            let v = match super::moving::read(vm, k, &Name::Long(i)) {
                 // The layout has only seen where it ends, but knows best what
                 // a word comes to.
                 Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
@@ -550,11 +554,18 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
             let mut one = |l: u16| {
                 let l = if moves { physical_of(vm, k, l) } else { l };
                 let now = match moves {
-                    true => super::moving::now(vm, k, &Name::Long(l)),
+                    true => super::moving::read(vm, k, &Name::Long(l)),
                     false => None,
                 };
                 let v = now.unwrap_or_else(|| cascade::value(vm, k, l));
                 let name = props::long(l).name;
+                if name == "text-decoration-color" {
+                    // The color of the letters goes without saying.
+                    let said = cascade::given(vm, k, l);
+                    if said.eq_ignore_ascii_case("currentcolor") {
+                        return said;
+                    }
+                }
                 let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
                 let v = as_laid.map_or(v, |v| v.into());
                 match by == 1.0 {
@@ -611,6 +622,9 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     if is_inset(name) {
         return used_inset(vm, k, name, v);
+    }
+    if name == "caret-color" && v == "auto" {
+        return Some(cascade::named(vm, k, "color").to_string());
     }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");

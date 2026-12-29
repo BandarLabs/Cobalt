@@ -1,7 +1,7 @@
 //! How a movement goes along: from how much of its time is over to how far it
 //! has come.
 
-use super::value::{self, Cur};
+use super::value::{self, number, Cur};
 use kobo_dom::token::Token;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -72,6 +72,44 @@ impl Easing {
             _ => return None,
         };
         (args.done() && cur.done()).then_some(out)
+    }
+
+    /// The way a computed value says what is in the parentheses: with the
+    /// place of each point, and with numbers that have a meaning.
+    pub fn written(t: &str) -> Option<String> {
+        let toks = value::tokens(t);
+        let mut cur = Cur::new(&toks);
+        let name = cur.function()?;
+        let mut args = cur.enter()?;
+        let t = match &*name {
+            "linear" => {
+                let one = |p: [f64; 2]| format!("{} {}%", number(p[1]), number(p[0] * 100.0));
+                let all: Vec<String> = points(&mut args)?.into_iter().map(one).collect();
+                format!("linear({})", all.join(", "))
+            }
+            "cubic-bezier" => {
+                let mut all = Vec::new();
+                for i in 0..4 {
+                    if i > 0 {
+                        args.take(&Token::Comma).then_some(())?;
+                    }
+                    let n = one(&mut args, "")?;
+                    all.push(number(if i % 2 == 0 { n.clamp(0.0, 1.0) } else { n }));
+                }
+                format!("cubic-bezier({})", all.join(", "))
+            }
+            "steps" => {
+                let many = one(&mut args, "")?;
+                let is_none = t.contains("jump-none");
+                let many = number(many.round().max(if is_none { 2.0 } else { 1.0 }));
+                match t.split_once(',') {
+                    Some((_, way)) => format!("steps({many},{way}"),
+                    None => format!("steps({many})"),
+                }
+            }
+            _ => return None,
+        };
+        Some(t)
     }
 
     /// `is_before` says that the movement has not begun, where a step that

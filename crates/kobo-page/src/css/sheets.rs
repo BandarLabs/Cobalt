@@ -187,15 +187,33 @@ pub fn listed(vm: &mut Vm, root: NodeId) -> Vec<Rc<Sheet>> {
     own.map(|x| x.2.clone()).collect()
 }
 /// Sheets that scripts made are for one document. A shadow root that has moved
-/// to another one leaves them behind.
-pub fn forget_adopted(vm: &mut Vm, root: NodeId) {
+/// to another one leaves them behind, unless one of the two is what holds the
+/// contents of the templates of the other.
+pub fn forget_adopted(vm: &mut Vm, root: NodeId) -> bool {
     let doc = page(vm).dom.node(root).doc;
     let s = sheets(vm);
     let Some(&list) = s.adopted.get(&root) else {
-        return;
+        return false;
     };
-    if s.adopted_in.insert(root, doc) != Some(doc) {
-        vm.heap.cut_elems(list, 0);
+    let Some(old) = s.adopted_in.insert(root, doc).filter(|d| *d != doc) else {
+        return false;
+    };
+    let dom = &page(vm).dom;
+    let holds = |a, b| dom.document(a).is_some_and(|d| d.template_owner == Some(b));
+    if !holds(old, doc) && !holds(doc, old) {
+        // This is a list of its own that no script can have made to refuse it.
+        let none = Value::from_u32(0);
+        return vm.set(list, kobo_js::atom::Atom::LENGTH, none).is_ok();
+    }
+    false
+}
+/// Something went to another document, perhaps with shadow roots in it.
+pub fn left_behind(vm: &mut Vm) {
+    let all: Vec<NodeId> = sheets(vm).adopted.keys().copied().collect();
+    for root in all {
+        if forget_adopted(vm, root) {
+            changed(vm);
+        }
     }
 }
 pub fn adopted(vm: &mut Vm, root: NodeId) -> Vec<Rc<Sheet>> {
@@ -498,7 +516,13 @@ fn fetch_imports(vm: &mut Vm, sheet: &Rc<Sheet>, g: &Rc<Group>) {
     }
 }
 fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
-    let What::Import { url, supports, .. } = &r.what else {
+    let What::Import {
+        url,
+        asking,
+        supports,
+        ..
+    } = &r.what
+    else {
         return;
     };
     if let Some(s) = supports {
@@ -523,7 +547,8 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
         let above = s.owner_rule.borrow().upgrade();
         at = above.and_then(|r| r.home());
     }
-    let mut request = request(&url, None);
+    let mut request = request(&url, asking.across.as_deref());
+    request.policy = asking.policy.unwrap_or("");
     request.told = sheet.href.as_ref().map_or("", |_| &*sheet.base).into();
     start(vm, g, Whose::Import(r), request);
 }
@@ -870,15 +895,32 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
         return None;
     }
     let mut closed = !same;
-    if matches!(l.whose, Whose::Link) {
-        closed &= attr(vm, n, "crossorigin").is_none();
-        let integrity = attr(vm, n, "integrity").unwrap_or_default();
+    let says = match &l.whose {
+        Whose::Link => Some((
+            attr(vm, n, "crossorigin").is_some(),
+            attr(vm, n, "integrity").unwrap_or_default(),
+        )),
+        Whose::Import(r) => match &r.what {
+            What::Import { asking, .. } => {
+                let integrity = asking.integrity.clone().unwrap_or_default();
+                Some((asking.across.is_some(), integrity))
+            }
+            _ => None,
+        },
+        Whose::Ahead { .. } => None,
+    };
+    if let Some((is_across, integrity)) = says {
+        closed &= !is_across;
         if !integrity.is_empty() && (closed || !crate::fetch::sha::matches(&l.body, &integrity)) {
             return None;
         }
     }
     let fallback = own_charset(&l.body)
-        .or_else(|| attr(vm, n, "charset"))
+        .or_else(|| {
+            // A name that nobody knows says nothing.
+            let known = |c: &String| encoding_rs::Encoding::for_label(c.trim().as_bytes());
+            attr(vm, n, "charset").filter(|c| known(c).is_some())
+        })
         .or_else(|| page(vm).dom.document(doc).map(|d| d.charset.clone()))
         .unwrap_or_default();
     let mark = l.body.starts_with(&[0xEF, 0xBB, 0xBF]);

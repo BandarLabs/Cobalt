@@ -39,10 +39,10 @@ const LONG: &[Long] = longs! {
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
     "animation-delay" "" "0s" "<time>#";
     "animation-direction" "" "normal" "[ normal | reverse | alternate | alternate-reverse ]#";
-    "animation-duration" "" "0s" "[ auto | <time+> ]#";
+    "animation-duration" "" "auto" "[ auto | <time+> ]#";
     "animation-fill-mode" "" "none" "[ none | forwards | backwards | both ]#";
     "animation-iteration-count" "" "1" "[ infinite | <number+> ]#";
-    "animation-name" "" "none" "[ none | <string> | <name> ]#";
+    "animation-name" "" "none" "[ none | <frames-name> ]#";
     "animation-play-state" "" "running" "[ running | paused ]#";
     "animation-range-end" "" "normal" "<range>#";
     "animation-range-start" "" "normal" "<range>#";
@@ -120,7 +120,7 @@ const LONG: &[Long] = longs! {
     "color" "ic" "canvastext" "<color>";
     "color-interpolation" "i" "srgb" "auto | srgb | linearrgb";
     "color-interpolation-filters" "i" "linearrgb" "auto | srgb | linearrgb";
-    "color-scheme" "i" "normal" "normal | [ [ light | dark | <ident> ]+ && only? ]";
+    "color-scheme" "i" "normal" "normal | [ <scheme>+ && only? ]";
     "column-count" "" "auto" "auto | <integer1>";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
@@ -145,6 +145,14 @@ const LONG: &[Long] = longs! {
     "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state ]";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
+    "corner-bottom-left-shape" "" "round" "<corner-shape>";
+    "corner-bottom-right-shape" "" "round" "<corner-shape>";
+    "corner-end-end-shape" "" "round" "<corner-shape>";
+    "corner-end-start-shape" "" "round" "<corner-shape>";
+    "corner-start-end-shape" "" "round" "<corner-shape>";
+    "corner-start-start-shape" "" "round" "<corner-shape>";
+    "corner-top-left-shape" "" "round" "<corner-shape>";
+    "corner-top-right-shape" "" "round" "<corner-shape>";
     "counter-increment" "" "none" "none | [ <name> <integer>? ]+";
     "counter-reset" "" "none" "none | [ [ <name> | reversed( <name> ) ] <integer>? ]+";
     "counter-set" "" "none" "none | [ <name> <integer>? ]+";
@@ -175,7 +183,7 @@ const LONG: &[Long] = longs! {
     "font-kerning" "i" "auto" "auto | normal | none";
     "font-language-override" "i" "normal" "normal | <language-tag>";
     "font-optical-sizing" "i" "auto" "auto | none";
-    "font-palette" "i" "normal" "normal | light | dark | <dashed> | palette-mix( <any> )";
+    "font-palette" "i" "normal" "normal | light | dark | <dashed> | <palette-mix>";
     "font-size" "i" "medium" "<generic-size> | math | <lp+>";
     "font-size-adjust" "i" "none" "none | [ [ ex-height | cap-height | ch-width | ic-width | ic-height ]? [ from-font | <number+> ] ]";
     "font-stretch" "i" "normal" "normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+>";
@@ -472,7 +480,6 @@ const IDLE: &[&str] = &[
     "image-orientation",
     "interpolate-size",
     "mask-mode",
-    "overflow-anchor",
     "overflow-clip-margin",
     "position-visibility",
     "ruby-align",
@@ -556,7 +563,7 @@ macro_rules! shorts {
 }
 use How::*;
 const SHORT: &[Short] = shorts! {
-    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'> || <'animation-timeline'>"),
+    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'>"),
         "animation-duration" "animation-timing-function" "animation-delay" "animation-iteration-count" "animation-direction" "animation-fill-mode" "animation-play-state" "animation-name" "animation-timeline" "animation-range-start" "animation-range-end";
     "animation-range" By("<'animation-range-start'> <'animation-range-end'>?"), "animation-range-start" "animation-range-end";
     "background" Layers("<'background-image'> || [ <'background-position'> [ / <'background-size'> ]? ] || <'background-repeat'> || <'background-attachment'> || <'background-origin'> || <'background-clip'> || <'background-color'>"),
@@ -614,10 +621,19 @@ const SHORT: &[Short] = shorts! {
     "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
+    "corner-shape" Sides, "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
+    "corner-top-shape" Pair, "corner-top-left-shape" "corner-top-right-shape";
+    "corner-right-shape" Pair, "corner-top-right-shape" "corner-bottom-right-shape";
+    "corner-bottom-shape" Pair, "corner-bottom-left-shape" "corner-bottom-right-shape";
+    "corner-left-shape" Pair, "corner-top-left-shape" "corner-bottom-left-shape";
+    "corner-block-start-shape" Pair, "corner-start-start-shape" "corner-start-end-shape";
+    "corner-block-end-shape" Pair, "corner-end-start-shape" "corner-end-end-shape";
+    "corner-inline-start-shape" Pair, "corner-start-start-shape" "corner-end-start-shape";
+    "corner-inline-end-shape" Pair, "corner-start-end-shape" "corner-end-end-shape";
     "flex" Flex, "flex-grow" "flex-shrink" "flex-basis";
     "flex-flow" By("<'flex-direction'> || <'flex-wrap'>"), "flex-direction" "flex-wrap";
     "font" Font,
-        "font-style" "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji" "font-weight" "font-stretch" "font-size" "line-height" "font-family" "font-size-adjust" "font-kerning" "font-feature-settings" "font-language-override" "font-optical-sizing" "font-variation-settings" "font-palette";
+        "font-style" "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji" "font-weight" "font-stretch" "font-size" "line-height" "font-family" "font-size-adjust" "font-kerning" "font-feature-settings" "font-language-override" "font-optical-sizing" "font-variation-settings";
     "font-synthesis" FontSynthesis, "font-synthesis-weight" "font-synthesis-style" "font-synthesis-small-caps" "font-synthesis-position";
     "font-variant" FontVariant, "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji";
     "gap" Pair, "row-gap" "column-gap";
@@ -890,15 +906,18 @@ fn group_of(name: &'static str) -> Option<Group> {
         ("bottom", Side::Bottom),
         ("left", Side::Left),
     ];
-    if name.ends_with("-radius") {
-        let side = match &name["border-".len()..name.len() - "-radius".len()] {
+    let corner = |begin: &str, end: &str| name.strip_prefix(begin)?.strip_suffix(end);
+    let round = corner("border-", "-radius").map(|c| ("radius", c));
+    let bent = || corner("corner-", "-shape").map(|c| ("corner-shape", c));
+    if let Some((of, corner)) = round.or_else(bent) {
+        let side = match corner {
             "top-left" => Side::Corner(0),
             "top-right" => Side::Corner(1),
             "bottom-right" => Side::Corner(2),
             "bottom-left" => Side::Corner(3),
             s => Side::LogicalCorner(s.starts_with("end"), s.ends_with("end")),
         };
-        return some("radius", side);
+        return some(of, side);
     }
     for (prefix, group) in [
         ("scroll-margin-", "scroll-margin"),

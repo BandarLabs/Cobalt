@@ -19,7 +19,7 @@ use kobo_dom::{LocalName, NodeId};
 use kobo_flow::style::{Display, Position};
 use kobo_flow::{Id, Kind, PAGE};
 use kobo_paint::raster::Blend;
-use kobo_paint::scene::{Brush, Item, Layer, LineStyle, Rect, Shape, Stick};
+use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
 #[derive(Debug)]
@@ -519,6 +519,9 @@ impl Painter<'_, '_> {
         if skin_is_seen && !self.d.between_columns(id).is_empty() {
             self.between_columns(id);
         }
+        if skin_is_seen {
+            self.between_items(id);
+        }
         self.formula(id);
         self.cover(id, &frames);
         self.target(id, &frames);
@@ -581,16 +584,21 @@ impl Painter<'_, '_> {
                 at: [corner[0] + x - width / 2.0, corner[1] + y],
                 size: [width, long],
             };
-            // It is the left edge of a box that is no wider.
-            let mut styles = [LineStyle::None; 4];
-            styles[3] = style;
-            self.push(Item::Border {
-                shape: boxes::plain(r),
-                widths: [0.0, 0.0, 0.0, width],
-                styles,
-                colors: [color; 4],
-            });
+            self.gap_line(r, 0, style, color);
         }
+    }
+    /// A line in a gap, which is upright for the axis 0.
+    pub(super) fn gap_line(&mut self, r: Rect, axis: usize, style: LineStyle, color: Color) {
+        // It is the left or the upper edge of a box that is no larger.
+        let side = [3, 0][axis];
+        let (mut styles, mut widths) = ([LineStyle::None; 4], [0.0; 4]);
+        (styles[side], widths[side]) = (style, r.size[axis]);
+        self.push(Item::Border {
+            shape: boxes::plain(r),
+            widths,
+            styles,
+            colors: [color; 4],
+        });
     }
     /// Whether a cell shows nothing because there is nothing in it.
     fn hides_empty(&mut self, id: Id) -> bool {

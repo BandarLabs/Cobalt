@@ -161,6 +161,7 @@ impl Soft {
         let small = Round {
             area: Area::new(far, far, far + sw, far + sh),
             radii: round.radii,
+            bends: round.bends,
         };
         let all = small.area.grown(far);
         // What is this far from what is seen has no part in it.

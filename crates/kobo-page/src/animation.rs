@@ -1007,7 +1007,13 @@ fn show(vm: &mut Vm) {
             continue;
         };
         let own = now.entry(n).or_default();
-        own.extend(block.borrow().list.iter().cloned());
+        // How something moves is not itself moved.
+        let is_own = |d: &&Decl| {
+            let name = d.name.text();
+            name.starts_with("transition-") || name.starts_with("animation-")
+        };
+        let block = block.borrow();
+        own.extend(block.list.iter().filter(|d| !is_own(d)).cloned());
     }
     page(vm).part::<Running>().held = held;
     let old = &page(vm).part::<Running>().shown;
@@ -1224,6 +1230,10 @@ fn all_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let below =
         !is_element || options.is_object() && conv::member_bool(vm, options, "subtree", false)?;
+    // What moves may hang on how large a container is.
+    if crate::css::cascade::hangs_on_boxes(vm, n) {
+        crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
+    }
     crate::css::motion::meet(vm, n, below || part.is_some());
     let mut out: Vec<(Obj, NodeId, Option<Rc<str>>)> = Vec::new();
     for o in page(vm).part::<Running>().all.clone() {

@@ -569,6 +569,7 @@ fn send_load(vm: &mut Vm, _: Value) -> Res<()> {
     let window = Target::Obj(vm.global);
     note(vm, Moment::LoadStart);
     crate::svg::moves::started(vm);
+    crate::css::motion::shown(vm);
     let tell = |vm: &mut Vm| crate::event::dispatch_shown(vm, window, doc, e).map(Value::bool);
     after(vm, ours, tell, show_page)
 }

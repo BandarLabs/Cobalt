@@ -87,6 +87,7 @@ fn round(rect: Rect, r: f32) -> Shape {
     Shape {
         rect,
         radii: [[r; 2]; 4],
+        bends: Default::default(),
     }
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {

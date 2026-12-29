@@ -133,8 +133,13 @@ fn this(vm: &mut Vm, c: &Call) -> Res<NodeId> {
 }
 
 fn is_muted(vm: &mut Vm, n: NodeId) -> bool {
-    let said = state(vm, n).muted;
-    said.unwrap_or_else(|| page(vm).dom.has_attr(n, &local_name!("muted")))
+    is_silent(page(vm), n)
+}
+/// Whether an element that plays is not to be heard, as its page says or else
+/// a script.
+pub fn is_silent(p: &Page, n: NodeId) -> bool {
+    let said = p.part_ref::<All>().and_then(|a| a.of.get(&n)?.muted);
+    is_media(p, n) && said.unwrap_or_else(|| p.dom.has_attr(n, &local_name!("muted")))
 }
 
 /// Stretches of time, of which there is one at most.

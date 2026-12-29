@@ -18,6 +18,9 @@ pub struct Focus {
     pub at: Option<NodeId>,
     /// Whether the focus should be drawn, which it is not after a tap.
     pub visible: bool,
+    /// It is only drawn as somebody can write where they have pressed, which
+    /// says nothing of where a script puts it next.
+    pressed: bool,
     /// Where the Tab key goes on from when nothing has the focus.
     from: Option<NodeId>,
     /// Counts moves of the focus, so that one made by a listener wins over the
@@ -81,6 +84,7 @@ fn is_frame(p: &Page, n: NodeId) -> bool {
 /// A key was pressed, so that the reader needs to see where it goes.
 pub fn by_keys(p: &mut Page) {
     let f = p.part::<Focus>();
+    f.pressed = false;
     if !std::mem::replace(&mut f.visible, true) {
         p.states += 1;
     }
@@ -433,6 +437,8 @@ pub fn follow_press(vm: &mut Vm, n: NodeId) -> Res<()> {
     });
     let types = to.is_some_and(|t| crate::ui::takes_text(page(vm), t));
     set(vm, to, types)?;
+    let f = page(vm).part::<Focus>();
+    f.pressed = types && f.at == to;
     if to.is_none() {
         // What had the focus is not where the person is any more.
         let f = page(vm).part::<Focus>();
@@ -556,6 +562,7 @@ fn change(
     f.at = Some(to);
     f.from = Some(to);
     f.visible = visible;
+    f.pressed = false;
     crate::ui::entering(vm, to)?;
     tell(vm, to, "focus", old)?;
     if current(vm) {
@@ -603,10 +610,11 @@ pub fn removed(vm: &mut Vm, top: NodeId, parent: NodeId) {
             f.from = None;
         }
     }
-    if p.dom.node(at).connected && p.dom.node(at).doc == p.doc() {
+    let is_there = p.dom.node(at).connected && p.dom.node(at).doc == p.doc();
+    // It is lost even if this was only put into another place.
+    if is_there && !flat_ancestors(p, at).any(|n| n == top) {
         return;
     }
-    let _ = top;
     p.states += 1;
     let f = p.part::<Focus>();
     f.at = None;
@@ -1010,8 +1018,8 @@ pub static METHODS: &[Method] = &[
         let visible = visible.unwrap_or_else(|| {
             let p = page(vm);
             let to = area_of(p, n).unwrap_or(n);
-            p.part_ref::<Focus>().is_none_or(|f| f.from.is_none())
-                || is_visible(p)
+            p.part_ref::<Focus>()
+                .is_none_or(|f| f.from.is_none() || f.visible && !f.pressed)
                 || crate::ui::takes_text(p, to)
         });
         if focus(vm, n, visible)? && !still {

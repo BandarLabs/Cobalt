@@ -28,7 +28,7 @@ impl Known {
         let read = |r: &Registered| {
             let i = r.initial.as_ref()?;
             Some(match r.read(i).filter(|_| !r.is_open()) {
-                Some((t, is)) => comes_to(&t, is).into(),
+                Some((t, is)) => super::compute::addresses(&comes_to(&t, is), &r.base).into(),
                 // White space that was written is something.
                 None if i.trim().is_empty() => " ".into(),
                 None => i.as_str().into(),
@@ -238,6 +238,7 @@ mod tests {
             syntax: "*".into(),
             inherits,
             initial: Some("start".into()),
+            base: "".into(),
         };
         let all = vec![one("--stays", false), one("--goes", true)];
         Rc::new(Known::new(all, |t, _| t.into()))
