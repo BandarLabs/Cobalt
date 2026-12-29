@@ -56,6 +56,28 @@ results. The per-suite stamp identifies the driver checkout. Verify binary
 hashes when supplying prebuilt engines. Test262, Speedometer, native windows
 and the physical reader have separate prerequisites and commands.
 
+### Recheck every lost visual pass
+
+Keep the original control executable. Rebuild only the candidate after a fix.
+Point `--wpt` at the same pinned checkout used for the paired run. The example
+uses the default target directory for a full run.
+
+```sh
+cargo build --locked --profile checked --manifest-path tools/page-check/Cargo.toml \
+  --target-dir target/paired-browser/after --example browse_visual
+python tools/browser-benchmark/recheck.py target/paired/after \
+  --wpt target/browse-markup --out target/recheck \
+  --renderer target/paired-browser/after/checked/examples/browse_visual \
+  --control-renderer target/paired-browser/before/checked/examples/browse_visual
+```
+
+Open `target/recheck/index.html` for the control, candidate and Chrome images
+of both test and reference. The first 80 cases have previews when all six
+frames are available. The TSV keeps every retested case and its original ID.
+Changes in control verdict, Chrome verdict or control pixel counts require
+review. This is a targeted check and cannot detect new regressions elsewhere.
+Run the full comparison for a new score.
+
 To rerun individual steps with existing executables, set `A` and `B` to
 the two checked output directories, each containing `page-check` and
 `examples/browse_visual`. Both engines must support the same replay
