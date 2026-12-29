@@ -793,6 +793,9 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     let mut request = Request::picture(&full);
     let p = page(vm);
+    if p.dom.is_html(n, &local_name!("input")) {
+        request.initiator = "input";
+    }
     let is_seen = crate::first::is_told(p) && is_near(p, n, 0.0);
     if is_seen {
         request.rank = Rank::Seen;
@@ -909,10 +912,16 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         // The rest of it is for whoever draws it.
         if !crate::scene::pictures::is_on(vm) {
+            crate::performance::is_there(vm, id);
             page(vm).wire.borrow_mut().cancel(id);
         } else if let Arrival::Picture(w, h) = what {
+            crate::performance::is_there(vm, id);
             crate::scene::pictures::is_outside(vm, &url, [*w, *h]);
         } else {
+            if !cfg!(feature = "large") {
+                // Its elements are told before the rest of it is there.
+                crate::performance::is_there(vm, id);
+            }
             crate::scene::pictures::take_over(vm, id, &url, body);
         }
     }

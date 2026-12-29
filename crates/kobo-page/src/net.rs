@@ -155,6 +155,10 @@ impl Site {
 }
 /// What begins the names of the headers that say for what a request is.
 const SAID: &str = "Sec-Fetch-";
+/// An address without what is only for the page itself.
+fn bare(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
 /// How a request went, for `performance`.
 #[derive(Clone, Debug)]
 pub struct Trip {
@@ -162,6 +166,8 @@ pub struct Trip {
     pub url: String,
     pub initiator: &'static str,
     pub start: Instant,
+    /// When the last of several addresses was asked, if one led to another.
+    pub turned: Option<Instant>,
     pub head: Option<Instant>,
     pub status: u16,
     /// Bytes of the body as they came to the page.
@@ -171,6 +177,10 @@ pub struct Trip {
     /// The page may know all of this: it asked its own site, or that other one
     /// has nothing against it.
     pub open: bool,
+    /// The page may read the answer, and so what the server said of it.
+    pub readable: bool,
+    /// It came over a line that nobody else can read.
+    pub is_safe: bool,
     from: String,
     follow: bool,
 }
@@ -747,12 +757,15 @@ impl Wire {
             url: request.url.clone(),
             initiator: request.initiator,
             start: kobo_js::clock::now(),
+            turned: None,
             head: None,
             status: 0,
             size: 0,
             kind: None,
             server: None,
-            open: false,
+            open: true,
+            readable: true,
+            is_safe: false,
             from: request.from.clone(),
             follow: request.follow,
         };
@@ -800,17 +813,33 @@ impl Wire {
     pub fn went(&mut self, id: u64, what: &Arrival) -> Option<Trip> {
         match what {
             Arrival::Head(h) => {
+                let asked = self.asked.get(&id);
+                let is_cors = asked.is_some_and(|r| r.mode == Mode::Cors);
                 let t = self.trips.get_mut(&id)?;
                 let allows = h.header("timing-allow-origin").is_some_and(|a| {
                     let mut all = a.split(',').map(str::trim);
                     all.any(|o| o == "*" || o == t.from)
                 });
                 let there = if h.url.is_empty() { &t.url } else { &h.url };
-                t.open = allows || crate::url::origin(there) == t.from;
+                let of_own = |url: &str| crate::url::origin(url) == t.from;
+                let is_own = of_own(there) && of_own(&t.url);
+                let lets = h.header("access-control-allow-origin");
+                let lets = is_cors && lets.is_some_and(|a| a == "*" || a == t.from);
+                let led = bare(there) != bare(&t.url);
+                // Each server on the way has to have nothing against it.
+                t.open &= allows || is_own;
+                t.readable &= lets || is_own;
+                t.is_safe = there.starts_with("https:");
+                if led && t.turned.is_none() {
+                    // The host has followed by itself and does not say when.
+                    t.turned = Some(kobo_js::clock::now());
+                }
                 t.head = Some(kobo_js::clock::now());
                 t.status = h.status;
-                if t.open {
+                if t.readable {
                     t.kind = h.kind();
+                }
+                if t.open {
                     t.server = h.header("server-timing").map(String::from);
                 }
                 None
@@ -828,6 +857,21 @@ impl Wire {
                 (!goes_on).then_some(t)
             }
             _ => None,
+        }
+    }
+    /// A server has led on to another address: what is known of the way so far.
+    pub fn leads_on(&mut self, id: u64) -> Option<Trip> {
+        self.trips.remove(&id)
+    }
+    /// The request goes on where another one has been led from. To the page the
+    /// two are one, which began with the first.
+    pub fn comes_from(&mut self, id: u64, before: Trip) {
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.turned = Some(t.start);
+            t.start = before.start;
+            t.url = before.url;
+            t.open = before.open;
+            t.readable = before.readable;
         }
     }
     fn note(&mut self, id: u64, rank: Rank) {
@@ -1035,16 +1079,23 @@ impl Wire {
         &mut self,
         request: Signed,
         limit: Duration,
-    ) -> Result<(Head, Vec<u8>), String> {
+        led: Option<Trip>,
+    ) -> Result<(Head, Vec<u8>, Option<Trip>), String> {
         let request = request.into_request();
         if let Some(answer) = self.at_hand(&request) {
-            return answer;
+            return answer.map(|(head, body)| (head, body, None));
         }
         let end = Instant::now() + limit;
         let bare = request.without_load();
         let id = self.start_new(request);
         // Nobody else hears when this one is over.
+        let trip = self.trips.remove(&id);
         self.over(id);
+        self.trips.extend(trip.map(|t| (id, t)));
+        self.asked.insert(id, bare.clone());
+        if let Some(led) = led {
+            self.comes_from(id, led);
+        }
         let mut head = Head::default();
         let mut body = Vec::new();
         loop {
@@ -1053,7 +1104,15 @@ impl Wire {
                 self.cancel(id);
                 return Err("timed out".into());
             }
-            match self.net.poll(end - now) {
+            let came = self.net.poll(end - now);
+            let mut trip = None;
+            if let Some((_, a)) = came.as_ref().filter(|(n, _)| *n == id) {
+                trip = self.went(id, a);
+                if matches!(a, Arrival::Done | Arrival::Failed(_)) {
+                    self.over(id);
+                }
+            }
+            match came {
                 Some((n, a)) if n == id => match a {
                     Arrival::Sent(_) | Arrival::Picture(..) => {}
                     Arrival::Head(h) => match bare.refuses(&h) {
@@ -1064,7 +1123,7 @@ impl Wire {
                         None => head = h,
                     },
                     Arrival::Data(d) => body.extend_from_slice(&d),
-                    Arrival::Done => return Ok((head, body)),
+                    Arrival::Done => return Ok((head, body, trip)),
                     Arrival::Failed(why) => return Err(why),
                 },
                 Some(other) => self.early.push_back(other),

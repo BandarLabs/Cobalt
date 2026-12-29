@@ -170,7 +170,23 @@ fn a_page_learns_how_its_own_things_were_loaded_and_little_of_those_of_others() 
     assert_eq!(
         told_of_loads(script),
         "a.js,script,5,200,db53.2a, b/miss0,true,true own,fetch,5,200,db53.2a, b/miss0,true,true \
-         shut,fetch,0,0,,false,true open,fetch,5,200,db53.2a, b/miss0,true,true 0"
+         shut,fetch,0,0,,false,true open,fetch,5,0,db53.2a, b/miss0,true,true 0"
+    );
+}
+
+#[test]
+fn a_page_is_told_when_there_is_no_room_for_more_loads_and_can_make_some() {
+    let script = "const get = async n => { await fetch('/' + n).then(r => r.text()); \
+         await new Promise(r => setTimeout(r, 5)) }; \
+         const seen = () => performance.getEntriesByType('resource').map(e => e.name.split('/').pop()); \
+         performance.setResourceTimingBufferSize(2); \
+         performance.onresourcetimingbufferfull = e => { say(e.type + seen()); \
+         if (seen().includes('c')) return; \
+         performance.clearResourceTimings(); performance.setResourceTimingBufferSize(1) }; \
+         await get('b'); await get('c'); say(seen()); await get('d'); say(seen());";
+    assert_eq!(
+        told_of_loads(script),
+        "resourcetimingbufferfulla.js,b c resourcetimingbufferfullc c"
     );
 }
 
