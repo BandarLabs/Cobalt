@@ -51,6 +51,9 @@ const SCALED: usize = 32 << 20;
 /// A picture may have no part in what is painted for so many tiles or parts of
 /// one, and is still kept in its size for the next that has.
 const PARTS: u32 = 240;
+/// How much more a Mac paints than a reader, in the same time, before anything
+/// that others are seen through is left out.
+const PATIENCE: u64 = 6;
 /// Threads that decode pictures, if there are as many processors to spare.
 const HELPERS: usize = 4;
 const BESIDE: usize = 512 << 20;
@@ -495,6 +498,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
     painter.set_room(SCALED);
     painter.set_stay(PARTS);
+    painter.set_patience(PATIENCE);
     if headers.iter().any(|h| h.0 == crate::broker::LOUD) {
         kobo_page::sound::trust(&mut p.vm);
     }
