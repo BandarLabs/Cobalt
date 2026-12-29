@@ -4857,7 +4857,7 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
         );
     }
     let script = log_script(request.lines, request.follow);
-    let mut command = remote_shell_command(&remote);
+    let mut command = remote_ssh_command(&remote, SshUse::Logs);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::inherit())
@@ -5006,7 +5006,7 @@ fn shell_command(arguments: &[String]) -> Result<ExitCode, String> {
 /// told to try again.
 fn interactive_shell(remote: &str) -> Result<ExitCode, String> {
     eprintln!("opening a session on {remote}; exit or Ctrl-D to leave");
-    let status = remote_ssh_command(remote, Tty::Yes)
+    let status = remote_ssh_command(remote, SshUse::Terminal)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -5983,25 +5983,22 @@ pub fn device_key_path() -> Option<PathBuf> {
 /// that was set up correctly. `IdentitiesOnly` prevents a busy SSH agent from
 /// exhausting the reader's authentication attempts before this key is tried.
 fn remote_shell_command(remote: &str) -> Command {
-    remote_ssh_command(remote, Tty::No)
+    remote_ssh_command(remote, SshUse::Background)
 }
 
-/// Whether the reader should be given a terminal.
-///
-/// Every other caller wants `No`: a script is piped in and read back, and a
-/// terminal would echo the script into the output. `Yes` exists for the one
-/// verb that hands the session to a person, where line editing, job control
-/// and a prompt are the whole point.
+/// A script always needs ssh -T. When it follows logs it also needs
+/// the local console so Ctrl-C reaches ssh on Windows.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tty {
-    No,
-    Yes,
+enum SshUse {
+    Background,
+    Logs,
+    Terminal,
 }
 
-fn remote_ssh_command(remote: &str, tty: Tty) -> Command {
+fn remote_ssh_command(remote: &str, purpose: SshUse) -> Command {
     shaped_ssh_command(
         remote,
-        tty,
+        purpose,
         reader_keys::options_for(host_of(remote)),
         cable::Sharing::Shared,
     )
@@ -6017,7 +6014,7 @@ fn host_of(remote: &str) -> &str {
 fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
     shaped_ssh_command(
         remote,
-        Tty::No,
+        SshUse::Background,
         Some(reader_keys::seeing_options(seen)),
         cable::Sharing::Alone,
     )
@@ -6034,15 +6031,15 @@ fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
 /// a saved reader's commands share: see [`shared`].
 fn shaped_ssh_command(
     remote: &str,
-    tty: Tty,
+    purpose: SshUse,
     keys: Option<Vec<String>>,
     sharing: cable::Sharing,
 ) -> Command {
-    let mut command = plain_ssh_command(tty, keys.clone());
+    let mut command = plain_ssh_command(purpose, keys.clone());
     let host = host_of(remote);
     let held_to_a_kept_key = keys.is_some();
     let keeper = move |options: Vec<String>| {
-        let mut keeper = plain_ssh_command(Tty::No, keys);
+        let mut keeper = plain_ssh_command(SshUse::Background, keys);
         keeper.args(options).arg(remote);
         keeper
     };
@@ -6063,11 +6060,19 @@ fn shaped_ssh_command(
 }
 
 /// [`shaped_ssh_command`] before it is told where to connect.
-fn plain_ssh_command(tty: Tty, keys: Option<Vec<String>>) -> Command {
-    let mut command = Command::new("ssh");
+fn plain_ssh_command(purpose: SshUse, keys: Option<Vec<String>>) -> Command {
+    let mut command = if purpose == SshUse::Background {
+        console::background_command("ssh")
+    } else {
+        Command::new("ssh")
+    };
     command
         .args([
-            if tty == Tty::Yes { "-t" } else { "-T" },
+            if purpose == SshUse::Terminal {
+                "-t"
+            } else {
+                "-T"
+            },
             "-o",
             "BatchMode=yes",
             "-o",
@@ -7581,7 +7586,7 @@ fn run_remote_shell_by_key(remote: &str, script: &str) -> Result<RemoteShellOutp
     // saying so afterwards, as below, would be too late there.
     let mut command = shaped_ssh_command(
         remote,
-        Tty::No,
+        SshUse::Background,
         reader_keys::options_for(host_of(remote)),
         cable::Sharing::Alone,
     );

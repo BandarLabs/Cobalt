@@ -2965,6 +2965,8 @@ fn unsupported_send_options_refuse_before_consuming_the_upload() {
     let body = json!({"upload":pdf["upload"], "to":"books", "resend":true});
     let reply = page.post("/api/send/start", &body.to_string());
     page.finished(reply.json()["job"].as_u64().expect("a job"));
+    // The stand-in command is a shell script, which Windows cannot start.
+    #[cfg(unix)]
     assert_eq!(desk.commands(), ["send Score.pdf --to books --resend"]);
 }
 
