@@ -895,7 +895,11 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
         }
     }
     let fallback = own_charset(&l.body)
-        .or_else(|| attr(vm, n, "charset"))
+        .or_else(|| {
+            // A name that nobody knows says nothing.
+            let known = |c: &String| encoding_rs::Encoding::for_label(c.trim().as_bytes());
+            attr(vm, n, "charset").filter(|c| known(c).is_some())
+        })
         .or_else(|| page(vm).dom.document(doc).map(|d| d.charset.clone()))
         .unwrap_or_default();
     let mark = l.body.starts_with(&[0xEF, 0xBB, 0xBF]);
