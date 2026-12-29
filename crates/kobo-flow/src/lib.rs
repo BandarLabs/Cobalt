@@ -1247,6 +1247,23 @@ impl Flow {
         }
         (at, i == from)
     }
+    /// Margin, border and padding of a box that runs along lines, each from the
+    /// upper side on. Its pieces have them in them, so that its place says
+    /// nothing of them.
+    pub fn line_edges(&self, id: Id) -> [[f32; 4]; 3] {
+        let whole = match self.node(id).place.holder {
+            PAGE => None,
+            up => {
+                let n = self.node(up);
+                let (l, p) = (n.look.mode.line(), &n.place);
+                let ends = [[3, 1], [0, 2]][l];
+                let edges: f32 = ends.iter().map(|&i| p.border[i] + p.padding[i]).sum();
+                Some((p.size[l] - edges).max(0.0))
+            }
+        };
+        let e = self.edges(id, whole);
+        [e.margin, e.border, e.padding]
+    }
     /// Along lines, so that it has fragments and no box.
     pub fn is_in_lines(&self, id: Id) -> bool {
         let n = self.node(id);

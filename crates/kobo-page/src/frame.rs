@@ -361,7 +361,8 @@ pub fn is_strange(p: &Page) -> bool {
     all.last()
         .is_some_and(|&d| origin_of_doc(p, d) != origin_of_doc(p, p.doc()))
 }
-fn origin_of_doc(p: &Page, doc: NodeId) -> Option<&Origin> {
+/// Whose a document is that is shown.
+pub fn origin_of_doc(p: &Page, doc: NodeId) -> Option<&Origin> {
     match frame_of(p, doc) {
         Some(n) => origin_of_frame(p, n),
         None => p.origin_of(MAIN),

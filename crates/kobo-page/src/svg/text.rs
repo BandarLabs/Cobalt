@@ -80,6 +80,8 @@ pub struct Laid {
     pub signs: Vec<Sign>,
     /// Which of them stand in each element, those further out first.
     pub parts: Vec<(NodeId, Range<usize>)>,
+    /// The same for the texts of the page.
+    pub texts: Vec<(NodeId, Range<usize>)>,
 }
 impl Laid {
     pub fn part(&self, n: NodeId) -> &[Sign] {
@@ -168,6 +170,63 @@ pub fn cells(vm: &mut Vm, n: NodeId) -> Outline {
     let all = all.filter(|(i, s)| s.first == first + i);
     Outline(all.map(|(_, s)| s.corners().to_vec()).collect())
 }
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}')
+}
+/// Tells each letter of a text that is drawn: where it is in the text, how many
+/// were drawn before it and how long it is. How many that are depends on whether
+/// there is a space before it already, so that the first one is left out.
+fn each_drawn(
+    raw: &str,
+    keeps: bool,
+    after_space: bool,
+    tell: &mut dyn FnMut(usize, usize, usize),
+) -> usize {
+    let (mut unit, mut drawn, mut after) = (0, 0, after_space);
+    for c in raw.chars() {
+        let wide = c.len_utf16();
+        let is_gone = !keeps && is_space(c) && after;
+        after = !keeps && is_space(c);
+        if !is_gone {
+            tell(unit, drawn, wide);
+            drawn += wide;
+        }
+        unit += wide;
+    }
+    drawn
+}
+/// The boxes of the letters between two places of a text of the page, which has
+/// the white space in it that is not drawn.
+pub fn cells_between(vm: &mut Vm, n: NodeId, from: u32, to: u32) -> Outline {
+    let dom = &page(vm).dom;
+    let (Some(up), Data::Text(raw)) = (dom.parent(n), &dom.node(n).data) else {
+        return Outline::default();
+    };
+    let raw = raw.to_str();
+    let laid = of(vm, up);
+    let Some((_, own)) = laid.texts.iter().find(|t| t.0 == n) else {
+        return Outline::default();
+    };
+    let keeps = keeps(vm, up);
+    let first = raw.chars().next().is_some_and(is_space);
+    let is_last_space = raw.chars().last().is_some_and(is_space);
+    let whole = each_drawn(&raw, keeps, false, &mut |_, _, _| {});
+    // A space at the end of all of the text is not drawn either.
+    let lost = whole.saturating_sub(own.len());
+    let is_after = first && !keeps && (lost > 1 || lost == 1 && !is_last_space);
+    let (from, to) = (from as usize, to as usize);
+    let mut out = Vec::new();
+    let mut see = |unit: usize, drawn: usize, wide: usize| {
+        let i = own.start + drawn;
+        // Letters that are drawn as one sign count for the first of them.
+        let sign = laid.signs.get(i).filter(|s| i < own.end && s.first == i);
+        if let Some(s) = sign.filter(|_| unit < to && unit + wide > from) {
+            out.push(s.corners().to_vec());
+        }
+    };
+    each_drawn(&raw, keeps, is_after, &mut see);
+    Outline(out)
+}
 /// The box around one letter.
 pub fn extent(s: &Sign) -> Rect {
     let all = s.corners();
@@ -183,6 +242,8 @@ struct Letters {
     /// The element each letter is in, by its number in `parts`.
     of: Vec<usize>,
     parts: Vec<(NodeId, Range<usize>)>,
+    /// Which letters come of each text of the page.
+    texts: Vec<(NodeId, Range<usize>)>,
 }
 /// Whether white space is kept as it is.
 fn keeps(vm: &mut Vm, n: NodeId) -> bool {
@@ -211,6 +272,7 @@ fn gather(vm: &mut Vm, top: NodeId) -> Letters {
         text: String::new(),
         of: Vec::new(),
         parts: Vec::new(),
+        texts: Vec::new(),
     };
     let display = crate::css::props::id("display");
     let mut units = 0;
@@ -235,6 +297,7 @@ fn gather(vm: &mut Vm, top: NodeId) -> Letters {
                 let Some(&(of, keeps)) = open.last() else {
                     continue;
                 };
+                let start = units;
                 for c in t.to_str().chars() {
                     let is_space = matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}');
                     if is_space && !keeps {
@@ -249,6 +312,9 @@ fn gather(vm: &mut Vm, top: NodeId) -> Letters {
                     out.text.push(if is_space { ' ' } else { c });
                     units += c.len_utf16();
                     out.of.resize(units, of);
+                }
+                if units > start {
+                    out.texts.push((n, start..units));
                 }
             }
             Data::Element(e) => {
@@ -275,7 +341,7 @@ fn gather(vm: &mut Vm, top: NodeId) -> Letters {
     if let Some((at, unit)) = loose {
         out.text.truncate(at);
         out.of.truncate(unit);
-        for p in &mut out.parts {
+        for p in out.parts.iter_mut().chain(&mut out.texts) {
             p.1.start = p.1.start.min(unit);
             p.1.end = p.1.end.min(unit);
         }
@@ -693,6 +759,7 @@ fn put(vm: &mut Vm, l: &Letters, said: &[Said], hands: &[Hand], all: Vec<Cluster
     Laid {
         signs,
         parts: l.parts.clone(),
+        texts: l.texts.clone(),
     }
 }
 enum Anchor {

@@ -17,6 +17,7 @@ mod initials;
 pub mod lists;
 pub mod look;
 pub mod numerals;
+pub mod quads;
 pub mod query;
 pub mod remembered;
 pub mod resized;

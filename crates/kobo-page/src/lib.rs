@@ -113,6 +113,7 @@ pub mod parsing;
 mod passing;
 pub mod performance;
 mod permissions;
+pub mod quads;
 pub mod range;
 pub mod reader;
 pub mod rect;

@@ -241,6 +241,16 @@ fn size_of((b, by): &Seen, which: Which, scale: f64) -> Size {
 /// The boxes of an element as they are laid out, and how many times as large as
 /// it says itself it is drawn.
 type Seen = (ElementBox, f64);
+/// The boxes of an element as they are before anything turns them or moves them
+/// to other columns, which makes none of them larger.
+fn laid(p: &Page, n: NodeId) -> Option<ElementBox> {
+    let mut b = layout::element(p, n)?;
+    let own = p.part_ref::<crate::boxes::Boxes>();
+    if let Some(own) = own.filter(|own| own.has_box(n)) {
+        [b.border.width, b.border.height] = own.offset_size(p, n);
+    }
+    Some(b)
+}
 /// The elements for which more has to be asked than where their box is: those
 /// that are enlarged, and parts of drawings, which have no box and are as large
 /// as what they draw. Few pages have any.
@@ -259,7 +269,7 @@ fn apart(vm: &mut Vm) -> HashMap<NodeId, Seen> {
         if out.contains_key(&n) {
             continue;
         }
-        if let Some(b) = layout::element(page(vm), n) {
+        if let Some(b) = laid(page(vm), n) {
             let by = crate::geometry::zoom_of(vm, n);
             out.insert(n, (b, by));
         } else if let Some((w, h)) = crate::svg::size_alone(vm, n) {
@@ -300,7 +310,7 @@ fn gather(vm: &mut Vm, above: u32) -> (Vec<News>, bool, u32) {
             for (at, t) in w.targets.iter().enumerate() {
                 let seen = match apart.get(&t.node) {
                     Some(seen) => *seen,
-                    None => (layout::element(p, t.node).unwrap_or_default(), 1.0),
+                    None => (laid(p, t.node).unwrap_or_default(), 1.0),
                 };
                 let size = size_of(&seen, t.which, scale);
                 // What is left out may have been laid out only for a script.

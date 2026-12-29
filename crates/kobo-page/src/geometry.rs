@@ -456,7 +456,9 @@ fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
         .filter(|&u| Some(u) != body || p.part_ref::<Boxes>().is_some_and(|b| b.is_positioned(u)));
     let at = ask(vm, |b, p| b.has_box(n).then(|| b.between(p, n, up))).flatten();
     let by = zoom_of(vm, n);
-    Ok(Value::num((at.unwrap_or_default()[c.data as usize] / by).round()))
+    Ok(Value::num(
+        (at.unwrap_or_default()[c.data as usize] / by).round(),
+    ))
 }
 
 /// The part of the page that is in view. It cannot be made larger with two
@@ -769,7 +771,9 @@ pub fn range_rects(
     let (mut at, behind) = ends_of_walk(dom, start, end);
     let not_whole: HashSet<NodeId> = std::iter::once(end.0).chain(dom.ancestors(end.0)).collect();
     let mut parts = Vec::new();
+    let mut has_drawing = false;
     while let Some(n) = at.filter(|&n| Some(n) != behind) {
+        has_drawing |= dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
         if dom.is_text(n) {
             let from = if n == start.0 { start.1 } else { 0 };
             let to = if n == end.0 { end.1 } else { dom.length(n) };
@@ -782,6 +786,33 @@ pub fn range_rects(
             }
         }
         at = dom.following(n, dom.root(n));
+    }
+    let in_svg = |p: &Page, n: NodeId| {
+        let up = p.dom.parent(n).and_then(|u| p.dom.element(u));
+        up.is_some_and(|e| e.name.ns == ns!(svg))
+    };
+    // A range may also begin and end in a text of a drawing.
+    has_drawing |= in_svg(page(vm), start.0) || in_svg(page(vm), end.0);
+    if has_drawing && !only_text {
+        let mut out = Vec::new();
+        for (n, text) in parts {
+            let is_drawn = in_svg(page(vm), n);
+            let own: Vec<Rect> = match text {
+                Some((from, to)) if is_drawn => {
+                    let r = crate::svg::text_in_view(vm, n, from, to);
+                    r.into_iter().collect()
+                }
+                Some((from, to)) => {
+                    ask(vm, |b, p| b.text_rects(p, n, from, to)).unwrap_or_default()
+                }
+                None => match ask(vm, |b, p| b.has_box(n).then(|| b.rects(p, n))).flatten() {
+                    Some(all) => all,
+                    None => box_of(vm, n).into_iter().collect(),
+                },
+            };
+            out.extend(own);
+        }
+        return out;
     }
     ask(vm, |b, p| {
         let mut out = Vec::new();
@@ -798,12 +829,15 @@ pub fn range_rects(
 }
 
 pub fn install(vm: &mut Vm) {
-    let on: [(&'static Interface, &[Attr], &[Method]); 5] = [
+    let on: [(&'static Interface, &[Attr], &[Method]); 8] = [
         (&crate::element::ELEMENT, ATTRS, METHODS),
         (&crate::html::HTML_ELEMENT, HTML_ATTRS, HTML_METHODS),
         (&crate::document::DOCUMENT, DOCUMENT_ATTRS, AT_POINT),
         (&crate::document::DOCUMENT, &[], crate::caret_at::METHODS),
         (&crate::range::RANGE, &[], RANGE_METHODS),
+        (&crate::element::ELEMENT, &[], crate::quads::METHODS),
+        (&crate::node::TEXT, &[], crate::quads::METHODS),
+        (&crate::document::DOCUMENT, &[], crate::quads::METHODS),
     ];
     for (i, attrs, methods) in on {
         let proto = crate::idl::install(vm, i);
