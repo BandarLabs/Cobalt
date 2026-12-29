@@ -38,6 +38,7 @@ static CLONERS: &[&Cloner] = &[
     &crate::canvas::bitmap::CLONER,
     &crate::matrix::CLONER,
     &crate::keys::CLONER,
+    &crate::files::CLONER,
 ];
 /// How objects are handed over, which leaves the old one useless.
 /// `free` tells whether it can be, `None` for objects of another kind.

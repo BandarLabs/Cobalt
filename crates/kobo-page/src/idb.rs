@@ -8,6 +8,7 @@
 
 mod cursor;
 pub mod data;
+pub mod files;
 pub mod key;
 mod store;
 
@@ -689,7 +690,7 @@ impl Part for Factory {
 fn databases(vm: &mut Vm) -> Res<Value> {
     let origin = origin(vm)?;
     let all = idb(vm).all.iter();
-    let there = all.filter(|d| d.origin == origin);
+    let there = all.filter(|d| d.origin == origin && !d.name.eq_str(files::NAME));
     let there = there.map(|d| (d.name.clone(), d.before.unwrap_or(d.data.version)));
     let there: Vec<_> = there.filter(|d| d.1 > 0.0).collect();
     let mut out = Vec::new();
@@ -729,6 +730,10 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
     wait(vm, &name, Want::Open(version))
 }
 fn wait(vm: &mut Vm, name: &Text, want: Want) -> Res<Value> {
+    if name.eq_str(files::NAME) {
+        let why = "No database can have this name.";
+        return Err(dom_error(vm, "SecurityError", why));
+    }
     let i = find(vm, name)?;
     let request = new_request(vm, Value::NULL, None);
     let line = &mut db(vm, i).line;
@@ -1361,10 +1366,19 @@ fn leave(vm: &mut Vm, _: Value) -> Res<()> {
 
 /// What one origin may still put into its databases, given what it has.
 fn room(vm: &mut Vm, i: usize) -> usize {
-    let own = &db(vm, i).origin;
-    let own = own.clone();
-    let all = idb(vm).all.iter().filter(|d| d.origin == own);
-    QUOTA.saturating_sub(all.map(|d| d.data.used).sum())
+    let own = db(vm, i).origin.clone();
+    QUOTA.saturating_sub(used(vm, &own))
+}
+fn used(vm: &mut Vm, origin: &str) -> usize {
+    let all = idb(vm).all.iter().filter(|d| d.origin == origin);
+    all.map(|d| d.data.used).sum()
+}
+/// What the site of the running window has in its databases and files.
+pub fn usage(vm: &mut Vm) -> usize {
+    match origin(vm) {
+        Ok(own) => used(vm, &own),
+        Err(_) => 0,
+    }
 }
 fn not_active(vm: &mut Vm) -> kobo_js::Throw {
     dom_error(
