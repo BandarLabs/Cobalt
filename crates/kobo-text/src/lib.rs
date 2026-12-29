@@ -638,7 +638,10 @@ impl Typeface {
         if let Some(other) = fallback.filter(|other| other.has(character)) {
             return Some((other, character));
         }
-        if fallback.is_some() {
+        // An embedded subset may contain only punctuation. Book fonts
+        // have no secondary Latin face, but still need the same Han and
+        // kana fallback used for the reader's own prose.
+        if fallback.is_some() || self.is_of_a_book {
             if let Some(face) = han_glyph(character, self.metrics) {
                 return Some((face, character));
             }
@@ -1085,7 +1088,7 @@ impl Typesetter for BookFont {
     }
 
     fn has_glyph(&self, character: char, _face: Face) -> bool {
-        self.face.has(character) || drawn_elsewhere(character)
+        self.face.draws(character, None) || drawn_elsewhere(character)
     }
 
     fn line_breaks(&self, text: &str) -> Vec<(usize, BreakOpportunity)> {
@@ -3050,5 +3053,27 @@ fn browser_han_face_covers_common_chinese_and_japanese_text() {
     // Literary kanji outside the primary JIS X 0208 first-level subset.
     for ch in "溷璆".chars() {
         assert!(world::find(ch).is_some(), "{ch}");
+    }
+}
+
+#[test]
+fn a_publishers_latin_subset_keeps_japanese_text_and_readings_visible() {
+    enable_every_script();
+    let font = BookFont::from_bytes(SERIF_FONT, "subset.ttf", kobo_ui::CLARA_BW_METRICS).unwrap();
+    for (sample, size) in [("山路", FontSize::Body), ("やまみち", FontSize::Caption)] {
+        for ch in sample.chars() {
+            assert!(!font.face.has(ch));
+            assert!(font.has_glyph(ch, Face::Reading));
+            let mut ink = false;
+            font.draw(
+                ch.encode_utf8(&mut [0; 4]),
+                0,
+                0,
+                size,
+                Face::Reading,
+                &mut |_, _, a| ink |= a > 0,
+            );
+            assert!(ink, "{ch}");
+        }
     }
 }

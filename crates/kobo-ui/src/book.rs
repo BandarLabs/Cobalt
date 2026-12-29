@@ -448,7 +448,15 @@ pub(super) fn paint(
             fill_clipped(surface, cell, 200, clip);
         }
         let width = measure_run_in(c, size, face, style).clamp(1, 512);
-        let height = size.line_height_in(face).clamp(1, 512);
+        // Align the raster with the metrics of the face that will draw
+        // this run. A punctuation subset may have a very short ascent.
+        let height = style
+            .book_font
+            .map_or_else(
+                || size.line_height_in(face),
+                |font| super::with_reading_font(Some(font), || size.line_height_in(face)),
+            )
+            .clamp(1, 512);
         let turn = format.sideways(c);
         if !turn && width <= cell.width && size.em_in(face) <= cell.height + 1 {
             let punctuation = format.axis.vertical() && matches!(c, "。" | "、" | "，" | "．");
