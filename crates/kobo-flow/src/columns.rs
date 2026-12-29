@@ -222,7 +222,7 @@ impl Flow {
     /// The groups of a table that are there again in columns it goes on in,
     /// each with how far from its own place that is.
     pub fn column_repeats(&self, table: Id) -> &[(Id, [f32; 2])] {
-        self.slice(table).map_or(&[], |s| &s.again)
+        self.slice(table).map_or(&[][..], |s| &s.again[..])
     }
 
     /// The multicol containing the fragments of this box, if split.
