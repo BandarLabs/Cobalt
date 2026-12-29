@@ -110,6 +110,16 @@ pub fn on_the_way(a: Rgba, b: Rgba, t: f64) -> Rgba {
     }
     out
 }
+/// So far on the way from one color to another in a space that was asked for,
+/// going round its hues in the way that was asked for.
+pub fn along(a: Rgba, b: Rgba, t: f64, (space, hue): (Space, &str)) -> Rgba {
+    between(a.to_mix(space), b.to_mix(space), t, hue)
+}
+/// The space colors are mixed in that has this name.
+pub fn space_named(name: &str) -> Option<Space> {
+    let mut all = NAMED_SPACES.iter().chain(MIX_SPACES);
+    all.find(|s| s.0 == name).map(|s| s.1)
+}
 /// Two colors put together, each as much of it as is to be seen of it.
 pub fn together(a: Rgba, b: Rgba) -> Rgba {
     let space = if a.space == b.space { a.space } else { Srgb };
