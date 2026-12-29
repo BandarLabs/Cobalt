@@ -2,6 +2,7 @@
 //! and what is written in them either way.
 
 use super::boxes::{self, plain, Frame};
+use super::cuts::short_line;
 use super::pictures::Of;
 use super::read::Shadow;
 use super::skin::{id as number_of, Area, Skin, P};
@@ -379,6 +380,52 @@ impl Painter<'_, '_> {
         let font = self.font(id);
         self.written_in(id, &font, text, room, color, align);
     }
+    /// The same for one that is too long and says what stands for the rest.
+    /// False if nothing was written.
+    fn written_short(&mut self, id: Id, text: &str, room: Rect, color: Color) -> bool {
+        let Some(ends) = self.line_ends(id) else {
+            return false;
+        };
+        let font = self.font(id);
+        let (line, base) = self.line_of(id);
+        let y = room.at[1] + (room.size[1] - line) / 2.0 + base;
+        let back = self.d.look(id).mode.reversed;
+        self.short_at(
+            &font,
+            text,
+            [room.at[0], y],
+            room.size[0],
+            color,
+            &ends,
+            back,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn short_at(
+        &mut self,
+        font: &Font,
+        text: &str,
+        [x, y]: [f32; 2],
+        room: f32,
+        color: Color,
+        ends: &[Option<Rc<str>>; 2],
+        back: bool,
+    ) -> bool {
+        let Some((shown, at, mark, end)) = short_line(self.fonts, font, text, room, ends, back)
+        else {
+            return false;
+        };
+        let shown = text.get(shown).unwrap_or("");
+        let runs = self
+            .fonts
+            .runs_along(font, shown, [x + at, y], color, Some(back));
+        self.text_items(runs);
+        let runs = self
+            .fonts
+            .runs_along(font, &mark, [x + end, y], color, None);
+        self.text_items(runs);
+        true
+    }
     fn written_in(
         &mut self,
         id: Id,
@@ -494,7 +541,9 @@ impl Painter<'_, '_> {
                     return;
                 }
             }
-            self.written(id, &text, room, color, align);
+            if caret.is_some() || !self.written_short(id, &text, room, color) {
+                self.written(id, &text, room, color, align);
+            }
             return;
         }
         self.area(
@@ -571,12 +620,23 @@ impl Painter<'_, '_> {
     ) {
         let font = self.font(id);
         let (line, base) = self.line_of(id);
-        let down = self.d.scrolled(n)[1];
+        let [along, down] = self.d.scrolled(n);
         self.push(Item::layer(Layer {
             clip: Some(plain(inner)),
             ..Layer::default()
         }));
-        let lines = self.wrapped(&font, text, room.size[0]);
+        let look = self.d.look(id);
+        let (wraps, back) = (look.space.wrap, look.mode.reversed);
+        let lines = match wraps {
+            true => self.wrapped(&font, text, room.size[0]),
+            false => self.wrapped(&font, text, f32::INFINITY),
+        };
+        // While somebody writes, or has moved it, all of a line is there.
+        let ends = match caret.is_none() && along == 0.0 {
+            true => self.line_ends(id).filter(|_| !back),
+            false => None,
+        };
+        let left = room.at[0] - along;
         let mut y = room.at[1] - down;
         let mut at = None;
         for (from, to) in &lines {
@@ -584,19 +644,24 @@ impl Painter<'_, '_> {
                 break;
             }
             if let Some(c) = caret.filter(|c| c.len() >= *from && c.len() <= *to) {
-                let x = room.at[0] + self.fonts.width(&font, &c[*from..]);
+                let x = left + self.fonts.width(&font, &c[*from..]);
                 at = Some([x, y]);
             }
             if y + line > inner.at[1] {
-                let runs = self
-                    .fonts
-                    .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
-                self.text_items(runs);
+                let text = &text[*from..*to];
+                let is_short = ends.as_ref().is_some_and(|e| {
+                    let at = [left, y + base];
+                    self.short_at(&font, text, at, room.size[0], color, e, false)
+                });
+                if !is_short {
+                    let runs = self.fonts.runs(&font, text, [left, y + base], color);
+                    self.text_items(runs);
+                }
             }
             y += line;
         }
         if caret.is_some() && lines.is_empty() {
-            at = Some([room.at[0], room.at[1]]);
+            at = Some([left, room.at[1]]);
         }
         if let Some([x, y]) = at {
             let ink = self.caret_color(n, ink);

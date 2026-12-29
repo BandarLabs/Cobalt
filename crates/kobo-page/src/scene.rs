@@ -7,6 +7,7 @@
 
 pub mod boxes;
 pub mod controls;
+mod cuts;
 pub mod depth;
 pub mod drawing;
 #[cfg(test)]

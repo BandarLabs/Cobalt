@@ -1,6 +1,7 @@
 //! Lines of text, with what is drawn under, over and through them, and the
 //! marks of lists.
 
+use super::cuts::{self, Cut};
 use super::lit::Shine;
 use super::read::{self, is_clear};
 use super::skin::{self, get, line_style, Area, Skin, P};
@@ -9,12 +10,11 @@ use crate::css::cascade;
 use crate::css::value::{tokens, Cur};
 use crate::flow::Source;
 use kobo_dom::NodeId;
-use kobo_flow::style::{Font, Overflow, Turned};
+use kobo_flow::style::{Font, Turned};
 use kobo_flow::{Fonts, Id, Kind, PAGE};
 use kobo_js::shape::QuickMap;
 use kobo_paint::fonts::FaceId;
 use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Run};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -111,24 +111,10 @@ pub struct Texts {
     /// Where the ink of a letter crosses a line below it.
     ink: HashMap<(FaceId, u16, u32, i32, i32), Option<[f32; 2]>>,
 }
-/// How lines of a box end that have no room for all of their text. A line is
-/// known by where its letters stand on the page, in halves of a pixel.
-struct Cut {
-    right: f32,
-    /// The last line there may be, for `line-clamp`.
-    last: Option<i32>,
-    /// Lines with too much on them.
-    full: Vec<i32>,
-    /// Those that have had their dots.
-    done: RefCell<Vec<i32>>,
-}
 /// Whether a text has letters and all of them go to the right by themselves.
 fn is_rightward(text: &str) -> bool {
     let latin = |c: char| c.is_alphabetic() && u32::from(c) < 0x590;
     text.chars().any(latin) && text.chars().all(|c| !c.is_alphabetic() || latin(c))
-}
-fn halves(y: f32) -> i32 {
-    (y * 2.0).round() as i32
 }
 
 impl Painter<'_, '_> {
@@ -203,13 +189,13 @@ impl Painter<'_, '_> {
         let mut standing = Vec::new();
         let mut bright: Vec<(Shine, Written)> = Vec::new();
         let decor = (color, &along[..], shadows, stroke);
-        for f in &d.place(id).fragments {
+        for (number, f) in d.place(id).fragments.iter().enumerate() {
             let text = d.text(id, f);
             if text.is_empty() {
                 continue;
             }
-            let at = [corner[0] + f.at[0], corner[1] + f.at[1]];
-            let rect = Rect { at, size: f.size };
+            let mut at = [corner[0] + f.at[0], corner[1] + f.at[1]];
+            let mut rect = Rect { at, size: f.size };
             if !vertical {
                 self.keep_whole(rect);
             }
@@ -224,6 +210,24 @@ impl Painter<'_, '_> {
             // All letters of a piece go one way, and the layout knows which.
             let way = Some(f.leftward);
             let mut text = text.into_owned();
+            let mut width = f.size[0];
+            let of = u32::try_from(number).ok().zip(cut.as_ref());
+            if let Some((c, part)) = of.and_then(|(n, c)| Some((c, c.parts.get(&(id, n))?))) {
+                let first = first.filter(|l| f.base <= l.base + 0.5);
+                if let Some(color) = self.end_color(c, first.and_then(|l| l.color)) {
+                    for (t, x) in &part.ends {
+                        let at = [corner[0] + x, corner[1] + f.base];
+                        self.runs(&c.font, (t, None), at, color, &[]);
+                    }
+                }
+                text = text.get(part.shown.clone()).unwrap_or("").to_owned();
+                if text.is_empty() {
+                    continue;
+                }
+                (at[0], width) = (corner[0] + part.at, part.width);
+                rect.at[0] = at[0];
+                rect.size[0] = width;
+            }
             // Letters may be told to go against their own direction.
             if f.leftward && is_rightward(&text) {
                 text.insert(0, '\u{202e}');
@@ -232,25 +236,7 @@ impl Painter<'_, '_> {
                 // containing, for example, Hebrew followed by a number.
                 text.insert(0, '\u{202d}');
             }
-            let mut width = f.size[0];
-            let mut font = font.clone();
-            if f.stretch != 0.0 {
-                let letter = if f.by_letter { f.stretch } else { 0.0 };
-                font = Rc::new(Font {
-                    word: font.word + f.stretch - letter,
-                    letter: font.letter + letter,
-                    ..(*font).clone()
-                });
-            }
-            if let Some(c) = &cut {
-                match self.cut_text(c, &font, &text, rect, corner[1] + f.base) {
-                    None => {}
-                    Some((t, w)) => (text, width) = (t, w),
-                }
-                if text.is_empty() {
-                    continue;
-                }
-            }
+            let font = cuts::stretched(&font, f);
             let shines = match &lit {
                 Some(l) => self.shine(l, id, f, corner),
                 None => Vec::new(),
@@ -976,7 +962,7 @@ impl Painter<'_, '_> {
     // ---- Lines that are too long ----
 
     /// How the lines of a box end, if they are cut.
-    fn cut_of(&mut self, holder: Id) -> Option<Rc<Cut>> {
+    pub(super) fn cut_of(&mut self, holder: Id) -> Option<Rc<Cut>> {
         if holder == PAGE {
             return None;
         }
@@ -987,103 +973,6 @@ impl Painter<'_, '_> {
         self.texts.cuts.insert(holder, c.clone());
         c
     }
-    fn make_cut(&mut self, holder: Id) -> Option<Cut> {
-        let look = self.d.look(holder);
-        if look.overflow[0] == Overflow::Visible || look.mode.vertical {
-            return None;
-        }
-        let k = self.d.key(self.vm, holder)?;
-        let names = cascade::names(self.vm, k);
-        let dots = names.has(skin::id(P::TextOverflow))
-            && get(self.vm, k, P::TextOverflow).contains("ellipsis");
-        // Not by the style itself, which means nothing in most kinds of boxes.
-        let most = look.clamp.map(usize::from);
-        if !dots && most.is_none() {
-            return None;
-        }
-        let room = self.frame(holder).area(Area::Content);
-        let corner = self.at(holder);
-        // All that stands on the lines of this box.
-        let mut lines: Vec<i32> = Vec::new();
-        let mut full = Vec::new();
-        let right = room.at[0] + room.size[0];
-        let mut work = vec![holder];
-        while let Some(i) = work.pop() {
-            for &k in self.d.kids(i) {
-                let p = self.d.place(k);
-                if p.holder != holder || !self.d.is_in_lines(k) {
-                    continue;
-                }
-                work.push(k);
-                if !matches!(self.d.kind(k), Kind::Text(_)) {
-                    continue;
-                }
-                for f in &p.fragments {
-                    let line = halves(corner[1] + f.base);
-                    lines.push(line);
-                    let end = corner[0] + f.at[0] + f.size[0];
-                    if dots && end > right + 0.5 && !self.d.text(k, f).trim().is_empty() {
-                        full.push(line);
-                    }
-                }
-            }
-        }
-        lines.sort_unstable();
-        lines.dedup();
-        let last = most.filter(|m| *m > 0 && lines.len() > *m);
-        let last = last.map(|m| lines[m - 1]);
-        full.extend(last);
-        Some(Cut {
-            right,
-            last,
-            full,
-            done: RefCell::default(),
-        })
-    }
-    /// What is left of a text on a line that is cut, with the three dots, and
-    /// how wide that is. `None` for one that stays as it is.
-    fn cut_text(
-        &self,
-        c: &Cut,
-        font: &Font,
-        text: &str,
-        r: Rect,
-        base: f32,
-    ) -> Option<(String, f32)> {
-        let nothing = Some((String::new(), 0.0));
-        let line = halves(base);
-        if c.last.is_some_and(|l| line > l) {
-            return nothing;
-        }
-        if !c.full.contains(&line) {
-            return None;
-        }
-        if c.done.borrow().contains(&line) {
-            return nothing;
-        }
-        let dots = self.fonts.width(font, "\u{2026}");
-        let end = r.at[0] + r.size[0];
-        // The text goes on below, so its last line has the dots even if there
-        // is room.
-        let goes_on = c.last == Some(line);
-        if !goes_on && end <= c.right + 0.5 {
-            return None;
-        }
-        c.done.borrow_mut().push(line);
-        let mut keep = text.trim_end();
-        let room = c.right - r.at[0] - dots;
-        if end + dots > c.right {
-            let ends = text.char_indices().map(|x| x.0).chain([text.len()]);
-            let ends: Vec<usize> = ends.collect();
-            // The first place that is too far.
-            let far = ends.partition_point(|&e| self.fonts.width(font, &text[..e]) <= room);
-            keep = &text[..ends[far.saturating_sub(1)]];
-        }
-        let t = format!("{keep}\u{2026}");
-        let w = self.fonts.width(font, &t);
-        Some((t, w))
-    }
-
     // ---- Lists ----
 
     pub(super) fn mark(&mut self, id: Id) {

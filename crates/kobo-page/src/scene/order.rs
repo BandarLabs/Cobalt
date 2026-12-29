@@ -503,7 +503,9 @@ impl Painter<'_, '_> {
                 p.is_flex() || p.is_grid()
             };
             if !in_lines && (look.display.is_inline() || is_item) {
-                out.lines.push(Work::Context(i, false));
+                if is_item || !self.is_cut_away(i) {
+                    out.lines.push(Work::Context(i, false));
+                }
                 return false;
             }
             match in_lines {

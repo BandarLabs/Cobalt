@@ -1059,3 +1059,44 @@ fn split_table_backgrounds_skip_spacing_and_keep_the_gradient_origin() {
         assert_eq!(page.grey(20, 70), 255, "{part}");
     }
 }
+
+#[test]
+fn what_stands_for_the_rest_of_a_line_looks_like_the_text_of_the_block() {
+    let line = |css: &str, dir: &str| {
+        Seen::of(&format!(
+            "<div dir={dir} style='width:100px;overflow:hidden;white-space:nowrap;
+                text-overflow:{css}'><span style='color:#fff'>many words that go on</span></div>"
+        ))
+    };
+    let at_end = line("ellipsis", "ltr");
+    assert!(at_end.ink([60, 0, 40, 20]) > 0);
+    assert_eq!(at_end.ink([0, 0, 50, 20]), 0);
+    let at_start = line("\"###\"", "rtl");
+    assert!(at_start.ink([0, 0, 50, 20]) > 0);
+    assert_eq!(at_start.ink([60, 0, 40, 20]), 0);
+    assert_eq!(line("clip", "ltr").ink([0, 0, 100, 20]), 0);
+}
+#[test]
+fn a_line_beside_a_float_breaks_off_before_it() {
+    let page = Seen::of(
+        "<div style='width:200px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>
+            <i style='float:right;width:100px;height:20px'></i><span style='color:#fff'>
+            many words that go on and on and on</span></div>",
+    );
+    assert!(page.ink([60, 0, 40, 20]) > 0);
+    assert_eq!(page.ink([101, 0, 99, 20]), 0);
+}
+#[test]
+fn a_field_says_that_there_is_more_than_it_shows() {
+    for field in [
+        "<input value='wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww' style='color:#ccc;",
+        "<textarea wrap=off style='color:#ccc;",
+    ] {
+        let end = match field.starts_with("<input") {
+            true => "'>",
+            false => "'>wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww</textarea>",
+        };
+        let of = |css: &str| Seen::of(&format!("{field}width:100px;{css}{end}")).0;
+        assert_ne!(of("text-overflow:ellipsis"), of(""), "{field}");
+    }
+}
