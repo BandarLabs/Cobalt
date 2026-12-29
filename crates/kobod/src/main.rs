@@ -104,6 +104,8 @@ mod blackbox;
 mod consent;
 #[cfg(feature = "device-write")]
 mod device;
+#[cfg_attr(not(feature = "device-write"), allow(dead_code))]
+mod earlier_owner;
 mod private_place;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod syncthing;
