@@ -232,6 +232,7 @@ fn encoding_of(vm: &mut Vm, template: NodeId, a: &Answer) -> Option<&'static Enc
         return None;
     }
     if let [first, .., last] = &a.urls[..] {
+        let (first, last): (&str, &str) = (first, last);
         if !crate::csp::may_bring(vm, template, (last, Some(first)), true) {
             return None;
         }
