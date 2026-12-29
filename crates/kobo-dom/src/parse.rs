@@ -463,7 +463,23 @@ impl TreeSink for Sink {
             Some(t) => t.has(&dom, *element),
             None => dom.parent(*element).is_some(),
         };
+        // A script may have put the table right into a template. What goes there
+        // is read into its contents, where nothing stands behind it.
+        let around = dom.parent(*element).and_then(|p| dom.element(p));
+        let contents = around.and_then(|e| e.content);
         drop(dom);
+        if let Some(parent) = contents {
+            return match &self.into {
+                Some(t) => {
+                    let place = Place {
+                        parent,
+                        before: None,
+                    };
+                    self.add_to(t, Some(place), child)
+                }
+                None => self.add(parent, None, child),
+            };
+        }
         if is_there {
             self.append_before_sibling(element, child);
         } else {
