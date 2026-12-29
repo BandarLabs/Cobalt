@@ -876,6 +876,16 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     page(vm).dom.set_attr(n, local_name!("style"), text);
     crate::changes::settle(vm)
 }
+/// Writes into the `style` of an element what a reader has done to it.
+pub fn write(vm: &mut Vm, n: NodeId, all: &[(&str, String)]) -> Res<()> {
+    change(vm, &Thing::Inline(n), |b| {
+        let mut has_changed = false;
+        for (name, value) in all {
+            has_changed |= b.set(name, value, false);
+        }
+        has_changed
+    })
+}
 /// The names in a block, as its numbered properties give them.
 pub fn count_names(vm: &mut Vm, t: &Thing) -> usize {
     if let Thing::Computed(n, which) = t {

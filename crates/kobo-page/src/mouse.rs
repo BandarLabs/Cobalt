@@ -4,6 +4,8 @@
 //! None of this is for a tap of a finger, which says nothing but what it
 //! touched.
 
+mod pull;
+
 use crate::editing::{self, Unit};
 use crate::event::{fire, Target};
 use crate::focus::{editing_host, flat_ancestors};
@@ -47,6 +49,8 @@ enum Doing {
         from: At,
     },
     Carrying(Load),
+    /// A box is made larger or smaller by its corner.
+    Pulling(pull::Pull),
 }
 struct Load {
     thing: NodeId,
@@ -74,6 +78,7 @@ impl Part for Mouse {
             Doing::Marking { first, .. } => vec![first.0 .0, first.1 .0],
             Doing::Sliding { slider, .. } => vec![*slider],
             Doing::Holding { thing, .. } => vec![*thing],
+            Doing::Pulling(p) => vec![p.of],
             Doing::Carrying(l) => l.over.into_iter().chain([l.thing]).collect(),
         }
     }
@@ -97,6 +102,11 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At, count: i32) -> Res<bool> {
         slide(vm, slider, at)?;
         return Ok(true);
     }
+    if let Some(pull) = pull::grab(vm, n, at) {
+        *doing(vm) = Doing::Pulling(pull);
+        return Ok(true);
+    }
+    let p = page(vm);
     if flat_ancestors(p, n).any(|a| is_worked(p, a)) {
         return Ok(false);
     }
@@ -232,6 +242,11 @@ pub fn moved(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
             slide(vm, slider, s.at)?;
             Ok(false)
         }
+        Doing::Pulling(mut pull) => {
+            pull.to(vm, s.at)?;
+            *doing(vm) = Doing::Pulling(pull);
+            Ok(false)
+        }
         Doing::Holding { thing, from } if far(from) => {
             let begun = begin(vm, thing, Shot { at: from, ..s })?;
             if begun {
@@ -292,6 +307,7 @@ pub fn let_go(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
             }
             Ok(false)
         }
+        Doing::Pulling(pull) => Ok(pull.has_moved),
         Doing::Carrying(l) => {
             let over = l.over;
             *doing(vm) = Doing::Carrying(l);
