@@ -1027,7 +1027,7 @@ pub fn reload(vm: &mut Vm) -> Res<()> {
         None => Ok(()),
     }
 }
-fn here(vm: &mut Vm) -> Url {
+pub(crate) fn here(vm: &mut Vm) -> Url {
     let url = crate::handler::page_url(vm);
     Url::parse(&url, None)
         .or_else(|| Url::parse("about:blank", None))

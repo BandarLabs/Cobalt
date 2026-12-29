@@ -127,10 +127,26 @@ fn all_at(vm: &mut Vm, url: &str) -> Vec<(String, String)> {
     parts.map(pair).collect()
 }
 fn address(vm: &mut Vm) -> Res<Option<String>> {
+    if crate::workers::is_worker(vm) {
+        return of_worker(vm);
+    }
     let doc = page(vm).doc();
     let now = cookies_at(vm, doc)?;
     let first = page(vm).part_ref::<Seen>().and_then(|s| s.first.clone());
     Ok(now.map(|now| first.unwrap_or(now)))
+}
+/// The address of a service worker, whose cookies are those of the pages that
+/// it is for. What serves a frame in the page of another site has none, as that
+/// frame has none either.
+fn of_worker(vm: &mut Vm) -> Res<Option<String>> {
+    let r = vm.realm();
+    if crate::asker::is_stranger(page(vm), r) {
+        return Ok(None);
+    }
+    let mut url = crate::location::here(vm);
+    url.fragment = None;
+    let is_kept = matches!(&*url.scheme, "http" | "https");
+    Ok(is_kept.then(|| url.href()))
 }
 fn with_all(
     vm: &mut Vm,
@@ -305,6 +321,14 @@ fn write(vm: &mut Vm, line: &str) -> Res<()> {
 /// know who listen for it.
 pub fn set(vm: &mut Vm, url: &str, line: &str) {
     shell(vm).set_cookie(url, line);
+    if crate::workers::is_worker(vm) {
+        // Only windows are told by their store of what changes.
+        let tell = |vm: &mut Vm, _: Value| {
+            look(vm);
+            Ok(())
+        };
+        return crate::task::queue_in(vm, crate::windows::MAIN, tell, Value::UNDEFINED);
+    }
     if asked_for(vm, &COOKIE_STORE).is_none() {
         return;
     }
@@ -376,7 +400,9 @@ pub fn install(vm: &mut Vm) {
         return;
     }
     crate::idl::install(vm, &COOKIE_STORE);
-    crate::idl::install(vm, &crate::event::COOKIE_CHANGE_EVENT);
+    if !crate::workers::is_worker(vm) {
+        crate::idl::install(vm, &crate::event::COOKIE_CHANGE_EVENT);
+    }
     let g = vm.global;
     let store = ro("cookieStore", |vm, _| {
         if asked_for(vm, &COOKIE_STORE).is_none() {
