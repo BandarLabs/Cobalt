@@ -17,7 +17,7 @@ use crate::kinds::{ANIMATION_EVENT, TRANSITION_EVENT};
 use crate::page::{moment, page, Page, Part};
 use kobo_dom::token::Token;
 use kobo_dom::tree::Attribute;
-use kobo_dom::{ns, Attributes, Change, NodeId};
+use kobo_dom::{local_name, ns, Attributes, Change, NodeId};
 use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::{Marker, Obj, Res, Value, Vm};
 use std::any::Any;
@@ -943,7 +943,16 @@ fn appear(vm: &mut Vm, m: &Moving) {
     let is_there = &*cascade::named(vm, m.k, "display") != "none";
     let was = is_there.then(|| values(vm, m.k, &m.of));
     cascade::put_back(vm, old);
-    if let Some(was) = was {
+    if let Some(mut was) = was {
+        let dom = &page(vm).dom;
+        if m.k.1 == 0 && dom.is_html(m.k.0, &local_name!("legend")) {
+            // The title of a set of fields comes from no line, whatever is said.
+            let is_line =
+                |x: &(Name, Going)| *x.0.text() == *"display" && x.1.text.starts_with("inline");
+            for (x, now) in was.iter_mut().zip(&m.now).filter(|(x, _)| is_line(x)) {
+                x.1.text = now.1.text.clone();
+            }
+        }
         set_out(vm, m, &was);
     }
 }
