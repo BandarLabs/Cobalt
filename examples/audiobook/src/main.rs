@@ -170,6 +170,13 @@ enum Stage {
     Failed,
 }
 
+impl Stage {
+    /// Whether Back from here shows the books rather than leaving.
+    const fn goes_back_to_the_books(self) -> bool {
+        matches!(self, Self::Player | Self::Failed)
+    }
+}
+
 /// Whether narrated parts are written to the shelf as they arrive.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Keeping {
@@ -1700,8 +1707,7 @@ impl KoboApp for Audiobook {
         // the application. The book keeps playing; the library's first row
         // leads back to it.
         if action == action_id(SHELF)
-            || (matches!(self.stage, Stage::Player | Stage::Failed)
-                && action == kobo_sdk::ActionId::BACK)
+            || (action == kobo_sdk::ActionId::BACK && self.stage.goes_back_to_the_books())
         {
             if self.stage == Stage::Player {
                 self.leave_player(context);

@@ -583,21 +583,20 @@ fn wallpaper(now: Snapshot, fetched: Option<&OnlinePoem>) -> AppWallpaper {
             let fetched = fetched
                 .filter(|_| ahead == 0)
                 .filter(|poem| fits_wallpaper(poem.lines.iter().map(String::as_str)));
-            Some(match fetched {
-                Some(poem) => AppPage {
+            Some(if let Some(poem) = fetched {
+                AppPage {
                     date: Some(day),
                     heading: poem.title.clone(),
                     lines: poem.lines.clone(),
                     credit: poem.author.clone(),
-                },
-                None => {
-                    let poem = &CORPUS[daily_index(date.year, date.month, date.day)];
-                    AppPage {
-                        date: Some(day),
-                        heading: poem.title.to_owned(),
-                        lines: spaced_lines(poem).map(str::to_owned).collect(),
-                        credit: poem.author.to_owned(),
-                    }
+                }
+            } else {
+                let poem = &CORPUS[daily_index(date.year, date.month, date.day)];
+                AppPage {
+                    date: Some(day),
+                    heading: poem.title.to_owned(),
+                    lines: spaced_lines(poem).map(str::to_owned).collect(),
+                    credit: poem.author.to_owned(),
                 }
             })
         })

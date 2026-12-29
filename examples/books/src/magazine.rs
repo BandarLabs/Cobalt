@@ -191,8 +191,14 @@ fn ground(id: &str, nth: usize, beside: Option<[u8; 3]>, colour: bool) -> [u8; 3
         } else {
             255.0 * (0.62 + 0.36 * hue)
         };
-        // One of the sixteen steps each channel has.
-        ((level / 17.0).round().clamp(0.0, 15.0) as u8) * 17
+        // The nearest of the sixteen steps each channel has.
+        (0..=15u8)
+            .map(|step| step * 17)
+            .min_by(|a, b| {
+                let far = |step: u8| (f32::from(step) - level).abs();
+                far(*a).total_cmp(&far(*b))
+            })
+            .unwrap_or(255)
     })
 }
 
@@ -673,7 +679,7 @@ impl Books {
     /// to make room for it, so those are sent again. The pages ready here are
     /// kept while an article is read, because closing it comes back to them.
     pub(crate) fn settle_magazine(&mut self, context: &mut Context) {
-        let shelf = match self.view {
+        let showing = match self.view {
             View::Shelf(pile) => Some(pile),
             View::Opening(_) => match self.came_from {
                 View::Shelf(pile) => Some(pile),
@@ -681,7 +687,7 @@ impl Books {
             },
             _ => None,
         };
-        if shelf.is_some_and(|pile| self.shows_magazine(pile)) {
+        if showing.is_some_and(|pile| self.shows_magazine(pile)) {
             return;
         }
         if self.placed.contains_key(&PAGE.0) {

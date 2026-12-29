@@ -157,6 +157,17 @@ fn areas(layout: usize, size: (u32, u32), foot: u32) -> Vec<StoryArea> {
         .collect()
 }
 
+/// A side of a picture or of a place on the page, never nothing. No picture
+/// this shelf reads has a side that does not fit.
+fn length(pixels: u32) -> f32 {
+    f32::from(u16::try_from(pixels.max(1)).unwrap_or(u16::MAX))
+}
+
+/// A number of articles, of the few a page is chosen from.
+fn few(count: usize) -> f32 {
+    f32::from(u8::try_from(count).unwrap_or(u8::MAX))
+}
+
 /// How well an article's picture suits one part of a page set one way, or
 /// `None` when it should not be set so.
 fn suits(art: Option<(u32, u32)>, area: StoryArea, look: StoryLook, page: u32) -> Option<f32> {
@@ -166,8 +177,8 @@ fn suits(art: Option<(u32, u32)>, area: StoryArea, look: StoryLook, page: u32) -
     }
     let (wide, tall) = art?;
     let place = area.art(look, page, (wide, tall))?;
-    let (wide, tall) = (wide.max(1) as f32, tall.max(1) as f32);
-    let (across, down) = (place.width.max(1) as f32, place.height.max(1) as f32);
+    let (wide, tall) = (length(wide), length(tall));
+    let (across, down) = (length(place.width), length(place.height));
     let shapes = (wide / tall) / (across / down);
     let kept = shapes.min(1.0 / shapes);
     let enlarged = (across / wide).max(down / tall);
@@ -260,7 +271,7 @@ fn compose(
         let base = leaning - if repeats { 0.35 } else { 0.0 };
         let mut chosen = Vec::with_capacity(count);
         search(&table, &mut chosen, 0.0, &mut |score, chosen| {
-            let score = base + score / count as f32;
+            let score = base + score / few(count);
             if best.as_ref().is_none_or(|(most, _)| score > *most) {
                 let looks = chosen
                     .iter()
@@ -307,7 +318,7 @@ fn search(
         chosen.push(article);
         // Coming forward costs a little, so of two pages as good as each
         // other the one nearer the shelf's order is shown.
-        let moved = article.saturating_sub(part) as f32 * 0.03;
+        let moved = few(article.saturating_sub(part)) * 0.03;
         search(table, chosen, score + suited - moved, found);
         chosen.pop();
     }
