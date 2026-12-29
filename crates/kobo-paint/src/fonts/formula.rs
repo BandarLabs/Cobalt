@@ -170,6 +170,41 @@ fn shape(file_number: usize, c: char) -> Option<Shape> {
     let face = Face::parse(file(file_number).bytes, 0).ok()?;
     Shape::of(&face, face.glyph_index(c)?)
 }
+/// The sign that is drawn in place of another on a line that goes from right to
+/// left.
+pub fn turned(sign: char) -> char {
+    const PAIRS: [(char, char); 22] = [
+        ('(', ')'),
+        ('[', ']'),
+        ('{', '}'),
+        ('<', '>'),
+        ('\u{ab}', '\u{bb}'),
+        ('\u{2039}', '\u{203a}'),
+        ('\u{2208}', '\u{220b}'),
+        ('\u{2264}', '\u{2265}'),
+        ('\u{226a}', '\u{226b}'),
+        ('\u{227a}', '\u{227b}'),
+        ('\u{2282}', '\u{2283}'),
+        ('\u{2286}', '\u{2287}'),
+        ('\u{228f}', '\u{2290}'),
+        ('\u{2291}', '\u{2292}'),
+        ('\u{22a2}', '\u{22a3}'),
+        ('\u{2308}', '\u{2309}'),
+        ('\u{230a}', '\u{230b}'),
+        ('\u{2329}', '\u{232a}'),
+        ('\u{27e6}', '\u{27e7}'),
+        ('\u{27e8}', '\u{27e9}'),
+        ('\u{27ea}', '\u{27eb}'),
+        ('\u{3008}', '\u{3009}'),
+    ];
+    let other = PAIRS.iter().find_map(|&(a, b)| match sign {
+        s if s == a => Some(b),
+        s if s == b => Some(a),
+        _ => None,
+    });
+    other.unwrap_or(sign)
+}
+
 /// No sign is made larger than so many times the letters, whatever a page asks.
 pub const MOST: f32 = 400.0;
 
@@ -187,7 +222,7 @@ fn one(file: usize, s: Shape, scale: f32) -> (Grown, Vec<Piece>) {
         wide: s.wide * scale,
         high: s.high() * scale,
         up: s.top * scale,
-        lean: 0.0,
+        ..Grown::default()
     };
     let piece = Piece {
         from: From::File(file),
@@ -471,7 +506,7 @@ fn long(sign: char, size: f32) -> Option<(Grown, Vec<Piece>)> {
         wide: size,
         high: top - bottom,
         up: top,
-        lean: 0.0,
+        ..Grown::default()
     };
     Some((grown, out))
 }
@@ -500,6 +535,11 @@ mod tests {
         // Nobody can ask for one that takes all the memory.
         let (g, pieces) = grown('(', true, f32::INFINITY).expect("there is one");
         assert!(g.high <= MOST + 1.0 && pieces.len() < 1000);
+    }
+    #[test]
+    fn brackets_look_the_other_way_on_lines_that_go_from_right_to_left() {
+        assert_eq!([turned('('), turned('\u{27e9}')], [')', '\u{27e8}']);
+        assert_eq!([turned('+'), turned('\u{221a}')], ['+', '\u{221a}']);
     }
     #[test]
     fn arrows_lines_and_braces_are_as_long_as_what_they_stand_over() {

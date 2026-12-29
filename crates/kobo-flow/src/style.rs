@@ -370,6 +370,9 @@ pub struct FontDetails {
     pub apart: Apart,
     /// `font-variant-emoji`.
     pub pictured: Pictured,
+    /// The language whose forms of the letters are wanted, empty for the usual
+    /// ones.
+    pub forms: &'static str,
 }
 /// Which of the signs that may be a letter or a picture are shown as pictures,
 /// where the text does not say so itself.
@@ -427,6 +430,7 @@ impl Default for FontDetails {
             keeps_halves: false,
             apart: Apart::default(),
             pictured: Pictured::Usual,
+            forms: "",
         }
     }
 }

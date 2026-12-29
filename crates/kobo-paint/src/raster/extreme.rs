@@ -293,6 +293,7 @@ fn try_many(most: Duration) {
     let first = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
     let fonts = FontBook::new();
     let mut painter = Painter::new();
+    painter.set_paper(true);
     let mut dice = Dice(first.unwrap_or(1));
     let mut found = BTreeMap::new();
     let start = Instant::now();

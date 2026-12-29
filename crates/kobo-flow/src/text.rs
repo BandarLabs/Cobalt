@@ -26,6 +26,9 @@ pub struct Grown {
     pub up: f32,
     /// How far its upper end leans beyond its width.
     pub lean: f32,
+    /// How much of its width is only there because of the upper end, so that
+    /// what is lowered beside it goes under that.
+    pub tuck: f32,
 }
 
 /// Whoever knows the fonts.
@@ -56,8 +59,16 @@ pub trait Fonts: std::fmt::Debug {
     }
     /// A sign that is at least so high, or so long if it does not stand
     /// upright. Below zero for a size that is one larger than usual. `None`
-    /// where the letter is all there is.
-    fn grown(&self, _font: &Font, _sign: char, _upright: bool, _size: f32) -> Option<Grown> {
+    /// where the letter is all there is. With `back` it stands on a line that
+    /// goes from right to left, and looks the way it does there.
+    fn grown(
+        &self,
+        _font: &Font,
+        _sign: char,
+        _upright: bool,
+        _back: bool,
+        _size: f32,
+    ) -> Option<Grown> {
         None
     }
     /// How far the parts of a formula stand from each other in this font, `None`

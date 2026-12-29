@@ -6,6 +6,7 @@
 
 use crate::conv;
 use crate::css::color::{Rgba, Space};
+use kobo_js::data::ElemKind;
 use kobo_js::{Res, Value, Vm};
 use kobo_paint::scene::Color;
 
@@ -28,6 +29,86 @@ pub fn member(vm: &mut Vm, dict: Value, name: &str) -> Res<Option<Space>> {
         Some(s) => Ok(Some(s.1)),
         None => Err(vm.type_error("This is no space for colors.")),
     }
+}
+
+/// How the points of an `ImageData` are told.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Numbers {
+    pub space: Space,
+    /// As fractions of two bytes each, and not as whole numbers up to 255.
+    pub half: bool,
+}
+impl Numbers {
+    /// What the settings say, in the usual space if they name none.
+    pub fn read(vm: &mut Vm, how: Value, usual: Space) -> Res<Numbers> {
+        let space = member(vm, how, "colorSpace")?.unwrap_or(usual);
+        let kind = conv::member(vm, how, "pixelFormat")?;
+        let kind = kind.map(|v| vm.to_text(v)).transpose()?;
+        let half = match kind.as_deref() {
+            None | Some("rgba-unorm8") => false,
+            Some("rgba-float16") => true,
+            _ => return Err(vm.type_error("This is no kind of numbers for points.")),
+        };
+        Ok(Numbers { space, half })
+    }
+    pub fn name(self) -> &'static str {
+        match self.half {
+            true => "rgba-float16",
+            false => "rgba-unorm8",
+        }
+    }
+    pub fn kind(self) -> ElemKind {
+        match self.half {
+            true => ElemKind::F16,
+            false => ElemKind::U8Clamped,
+        }
+    }
+    /// How many of them one point takes.
+    pub fn bytes(self) -> usize {
+        match self.half {
+            true => 8,
+            false => 4,
+        }
+    }
+    /// Such points as the whole numbers that a canvas keeps.
+    pub fn whole(self, bytes: &[u8]) -> Vec<u8> {
+        if !self.half {
+            return bytes.to_vec();
+        }
+        let one = |b: &[u8]| {
+            let n = from_half(u16::from_ne_bytes([b[0], b[1]]));
+            // What is no number becomes 0.
+            (n.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+        };
+        bytes.chunks_exact(2).map(one).collect()
+    }
+    /// Whole numbers as they are told here.
+    pub fn told(self, whole: Vec<u8>) -> Vec<u8> {
+        if !self.half {
+            return whole;
+        }
+        let all: Vec<[u8; 2]> = (0..=255u8).map(|n| part_of_255(n).to_ne_bytes()).collect();
+        whole.iter().flat_map(|&n| all[usize::from(n)]).collect()
+    }
+}
+fn from_half(n: u16) -> f32 {
+    let sign = if n & 0x8000 == 0 { 1.0 } else { -1.0 };
+    let (power, part) = (i32::from(n >> 10 & 31), f32::from(n & 0x3ff));
+    sign * match power {
+        0 => part * 2f32.powi(-24),
+        31 if part == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        _ => (part + 1024.0) * 2f32.powi(power - 25),
+    }
+}
+/// So many of 255 as a fraction of two bytes. None of them is so small that it
+/// would lose any of its digits.
+fn part_of_255(n: u8) -> u16 {
+    if n == 0 {
+        return 0;
+    }
+    let bits = (f32::from(n) / 255.0).to_bits() + 0x1000;
+    ((bits >> 13) - (112 << 10)) as u16
 }
 
 /// What a script said when it first asked for the context.

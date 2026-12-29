@@ -201,12 +201,12 @@ fn source(vm: &mut Vm, v: Value) -> Res<Option<From>> {
         return Ok(b.map(From::Bits));
     }
     if let Some(d) = vm.host_data::<ImageData>(v) {
-        let (size, data, space) = ([d.width, d.height], d.data, d.space);
+        let (size, data, how) = ([d.width, d.height], d.data, d.numbers);
         let bytes = data.as_object().and_then(|o| vm.buffer_bytes(o));
         // Its buffer may have been handed over since.
-        let all = size[0] as usize * size[1] as usize * 4;
-        let bytes = bytes.filter(|b| b.len() >= all).map(<[u8]>::to_vec);
-        return Ok(bytes.map(|b| From::Points(b, size, space)));
+        let all = size[0] as usize * size[1] as usize * how.bytes();
+        let bytes = bytes.filter(|b| b.len() >= all).map(|b| how.whole(b));
+        return Ok(bytes.map(|b| From::Points(b, size, how.space)));
     }
     if let Some(b) = crate::blob::contents(vm, v) {
         return Ok(Some(From::File(b.data)));
@@ -245,7 +245,9 @@ fn options_of(vm: &mut Vm, options: Value, how: &mut How) -> Res<()> {
     }
     Ok(())
 }
-/// `None` for a file that cannot be read.
+/// So many points are more than any picture has.
+const MOST_POINTS: u64 = 1 << 30;
+/// `None` for a file that cannot be read, and for a size that nothing has.
 fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
     let size = match &from {
         From::Bits(b) => b.size,
@@ -268,6 +270,10 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
         [None, Some(h)] => [(h as f32 * own[0] / own[1]).ceil() as u32, h],
         _ => own.map(|x| x as u32),
     };
+    // Told such a size, no room will ever be enough.
+    if u64::from(out[0]) * u64::from(out[1]) > MOST_POINTS {
+        return None;
+    }
     let scale = [out[0] as f32 / own[0], out[1] as f32 / own[1]];
     let (mut foreign, mut space) = (false, Space::Srgb);
     let stamp = match from {
@@ -322,6 +328,7 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
                     cut: None,
                     shadow: None,
                     smooth: !how.rough,
+                    filter: None,
                 };
                 c.draw(What::Stamp(stamp, part, to), look);
             }

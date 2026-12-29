@@ -134,6 +134,7 @@ pub static NAMES: &[&str] = &[
     "MessageChannel",
     "MessageEvent",
     "MessagePort",
+    "Observable",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2D",
     "Origin",
@@ -162,6 +163,7 @@ pub static NAMES: &[&str] = &[
     "SecurityPolicyViolationEvent",
     "SharedWorkerGlobalScope",
     "StorageManager",
+    "Subscriber",
     "SubtleCrypto",
     "TaskController",
     "TaskPriorityChangeEvent",
@@ -332,7 +334,7 @@ fn share(vm: &mut Vm, g: Obj) -> Res<()> {
     let mut chain = Some(g);
     while let Some(o) = chain {
         vm.heap.obj_mut(o).flags |= kobo_js::heap::flag::FIXED_PROTO;
-        chain = vm.proto_of(o)?.filter(|_| o != common);
+        chain = vm.proto_of(o)?;
     }
     let own = [
         "name",

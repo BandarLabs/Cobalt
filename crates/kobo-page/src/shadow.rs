@@ -68,12 +68,13 @@ static TEMPLATE_ATTRS: &[Attr] = &[
     rw("shadowRootDelegatesFocus", template_flag, set_template_flag).with(4),
     rw("shadowRootSerializable", template_flag, set_template_flag).with(5),
     rw("shadowRootClonable", template_flag, set_template_flag).with(6),
+    rw("sanitize", template_text, set_template_text).with(7),
     rw(
         "shadowRootAdoptedStyleSheets",
         template_text,
         set_template_text,
     )
-    .with(7),
+    .with(8),
     rw(
         "shadowRootReferenceTarget",
         |vm, c| {
@@ -96,7 +97,7 @@ static TEMPLATE_ATTRS: &[Attr] = &[
     ),
 ];
 const REFERENCE_TARGET: &str = "shadowrootreferencetarget";
-const TEMPLATE_NAMES: [&str; 8] = [
+const TEMPLATE_NAMES: [&str; 9] = [
     "for",
     "shadowrootmode",
     "shadowrootslotassignment",
@@ -104,6 +105,7 @@ const TEMPLATE_NAMES: [&str; 8] = [
     "shadowrootdelegatesfocus",
     "shadowrootserializable",
     "shadowrootclonable",
+    "sanitize",
     "shadowrootadoptedstylesheets",
 ];
 

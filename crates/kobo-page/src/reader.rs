@@ -78,6 +78,9 @@ pub struct Readers {
     /// Documents that are just being told that their page is being left. They
     /// cannot be begun anew then.
     pub leaving: Vec<NodeId>,
+    /// The document whose reading was broken off before it was done. It stays
+    /// as it is and is not begun anew.
+    cut: Option<NodeId>,
     /// Those of them whose scripts have been told that nobody sees them.
     pub unseen: Vec<NodeId>,
     /// The page's scripts are off, so whatever is one is passed over.
@@ -264,6 +267,7 @@ pub fn give_up(vm: &mut Vm) -> Res<()> {
     readers(vm).stage = Stage::Loaded;
     if let Some(at) = readers(vm).list.iter().position(|r| r.doc == doc) {
         let reader = readers(vm).list.remove(at);
+        readers(vm).cut = Some(doc);
         if let Some(mut p) = reader.parser {
             p.end(&mut page(vm).dom);
         }
@@ -406,6 +410,13 @@ fn read(vm: &mut Vm, doc: NodeId) -> Res<()> {
     let line = parser.line() as u32;
     if let Some(r) = reader(vm, doc) {
         r.parser = Some(parser);
+    }
+    if !page(vm).dom.fetched.is_empty() {
+        let around = crate::patches::Around {
+            rules: None,
+            run: true,
+        };
+        crate::patches::begin(vm, &around);
     }
     if let Step::Custom(n) = step {
         if readers(vm).is_silent {
@@ -631,6 +642,11 @@ fn may_write(vm: &mut Vm, doc: NodeId) -> Res<()> {
     }
     Ok(())
 }
+/// Whether a document cannot be begun anew by a script.
+fn is_shut(vm: &mut Vm, doc: NodeId) -> bool {
+    let all = readers(vm);
+    all.leaving.contains(&doc) || all.cut == Some(doc)
+}
 /// `document.open()`: empties the document and reads it anew from what is
 /// written.
 pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
@@ -650,10 +666,11 @@ pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
             "The document belongs to another site.",
         ));
     }
-    if depth(vm, doc) > 0 || readers(vm).leaving.contains(&doc) {
+    if depth(vm, doc) > 0 || is_shut(vm, doc) {
         return Ok(());
     }
     crate::frame::stop_going(vm, doc);
+    crate::frame::begun_anew(vm, doc);
     let mut all = crate::changes::subtree(page(vm), doc);
     while let Some(n) = all.pop() {
         if let Some(s) = page(vm).dom.element(n).and_then(|e| e.shadow) {
@@ -673,7 +690,9 @@ pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
     }
     begin(vm, doc, true);
     // It has the address of whoever writes it from now on, if it is to be seen
-    // at all.
+    // at all. That is the one whose script was begun, whichever other window's
+    // functions it has called on the way.
+    let by = vm.realm_at(0).filter(|&r| vm.has_realm(r)).unwrap_or(by);
     let shown = page(vm).is_shown(doc);
     let by = page(vm).doc_of(by).filter(|&by| by != doc && shown);
     let url = by.and_then(|by| page(vm).dom.document(by));
@@ -689,7 +708,7 @@ pub fn write(vm: &mut Vm, doc: NodeId, text: &str) -> Res<()> {
     may_write(vm, doc)?;
     let has_place = reader(vm, doc).is_some_and(|r| r.by_script) || depth(vm, doc) > 0;
     if !has_place {
-        if readers(vm).leaving.contains(&doc) {
+        if is_shut(vm, doc) {
             return Ok(());
         }
         // The script that must not replace a page is one of that page.

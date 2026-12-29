@@ -6,7 +6,9 @@
 
 pub mod hit;
 mod lists;
+mod meets;
 pub mod moves;
+pub mod segments;
 pub(crate) mod shape;
 mod text;
 
@@ -475,6 +477,19 @@ fn outer(dom: &Dom, n: NodeId) -> Option<NodeId> {
     }
     None
 }
+/// How many times as large as usual the drawing around a part, or that this is,
+/// is by `zoom`. What is in it tells its lengths as if there were none.
+pub fn zoom_of(vm: &mut Vm, n: NodeId) -> f64 {
+    let dom = &page(vm).dom;
+    if !dom.node(n).connected {
+        return 1.0;
+    }
+    let mut top = n;
+    while let Some(up) = outer(dom, top) {
+        top = up;
+    }
+    crate::css::cascade::base(vm, (top, 0)).zoom
+}
 /// Something that is made once for each element and property.
 fn kept(vm: &mut Vm, c: &Call, name: &str, make: impl FnOnce(&mut Vm) -> Res<Value>) -> Res<Value> {
     let o = c.this.as_object().expect("an element");
@@ -623,10 +638,9 @@ fn base(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         Frame => {
             let all = shape::whole_list(said).unwrap_or_default();
-            // A frame that is not there is no object at all.
-            let r = match (text.as_deref(), &all[..]) {
-                (Some("none") | None, _) => return Ok(Value::NULL),
-                (_, &[x, y, w, h]) if w >= 0.0 && h >= 0.0 => Rect::new(x, y, w, h),
+            // One that is not there is an empty one at the corner.
+            let r = match all[..] {
+                [x, y, w, h] if w >= 0.0 && h >= 0.0 => Rect::new(x, y, w, h),
                 _ => Rect::default(),
             };
             if !base.is_undefined() {
@@ -740,8 +754,15 @@ static MORE: &[More] = &[
             op("getBBox", 0, |vm, c| {
                 crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
                 let n = this(vm, c)?;
-                let r = shape::bounds(vm, n);
-                Ok(rect::object(vm, r.unwrap_or_default()))
+                // What is left out itself has no box, though what is in it has
+                // the one that it would have.
+                let r = match page(vm).dom.node(n).connected
+                    && &*crate::css::cascade::named(vm, (n, 0), "display") == "none"
+                {
+                    true => None,
+                    false => shape::bounds(vm, n),
+                };
+                Ok(rect::drawn(vm, r.unwrap_or_default()))
             }),
             op("getCTM", 0, |vm, c| {
                 let n = this(vm, c)?;
@@ -796,6 +817,8 @@ static MORE: &[More] = &[
             }),
         ],
     ),
+    (&PATH, &[], segments::METHODS),
+    (&SCRIPT, crate::script::OF_DRAWINGS, &[]),
     (&POLYLINE, POINTS, &[]),
     (&POLYGON, POINTS, &[]),
     (
@@ -845,7 +868,7 @@ static MORE: &[More] = &[
             }),
             op("createSVGPoint", 0, |vm, c| {
                 this(vm, c)?;
-                Ok(matrix::point(vm, [0.0, 0.0, 0.0, 1.0]))
+                Ok(matrix::drawn_point(vm, [0.0, 0.0, 0.0, 1.0]))
             }),
             op("createSVGMatrix", 0, |vm, c| {
                 this(vm, c)?;
@@ -853,7 +876,7 @@ static MORE: &[More] = &[
             }),
             op("createSVGRect", 0, |vm, c| {
                 this(vm, c)?;
-                Ok(rect::object(vm, Rect::default()))
+                Ok(rect::drawn(vm, Rect::default()))
             }),
             op("createSVGTransform", 0, |vm, c| {
                 this(vm, c)?;
@@ -961,7 +984,13 @@ static MORE: &[More] = &[
             }),
             op("selectSubString", 2, |vm, c| {
                 need(vm, c, 2)?;
-                letter(vm, c).map(|_| Value::UNDEFINED)
+                let (n, at, laid) = letter(vm, c)?;
+                let v = c.arg(vm, 1);
+                let many = conv::unsigned_long(vm, v)? as usize;
+                if let Some([start, end]) = laid.between(n, at, many) {
+                    crate::selection::mark(vm, start, end);
+                }
+                Ok(Value::UNDEFINED)
             }),
         ],
     ),
@@ -1028,27 +1057,6 @@ fn tokens(vm: &mut Vm, c: &Call) -> Res<Value> {
     let owner = c.this;
     kept(vm, c, name, |vm| Ok(lists::strings(vm, owner, n, name)))
 }
-/// The letter of a text that a script names by its number.
-/// Whether a shape of a drawing is in a room, all of it or a part.
-fn is_within(vm: &mut Vm, svg: NodeId, n: NodeId, room: Rect, all: bool) -> bool {
-    let is_shape = shape::is_shape(&page(vm).dom, n);
-    if !is_shape || !shape::is_drawn(vm, n) {
-        return false;
-    }
-    let Some(r) = shape::bounds(vm, n).filter(|r| r.width > 0.0 || r.height > 0.0) else {
-        return false;
-    };
-    let (own, top) = (to_screen(vm, n, true), to_screen(vm, svg, true));
-    let Some(back) = matrix::invert(&top) else {
-        return false;
-    };
-    let r = around(&times(&back, &own), r);
-    let side = |from: f64, long: f64, a: f64, wide: f64| match all {
-        true => from >= a && from + long <= a + wide,
-        false => from < a + wide && from + long > a,
-    };
-    side(r.x, r.width, room.x, room.width) && side(r.y, r.height, room.y, room.height)
-}
 fn is_in(vm: &mut Vm, c: &Call) -> Res<Value> {
     let svg = this(vm, c)?;
     need(vm, c, 2)?;
@@ -1057,7 +1065,7 @@ fn is_in(vm: &mut Vm, c: &Call) -> Res<Value> {
     let room = rect::from_dict(vm, room)?;
     let is_inside = page(vm).dom.contains(svg, n);
     Ok(Value::bool(
-        is_inside && is_within(vm, svg, n, room, c.data == 1),
+        is_inside && meets::is_within(vm, svg, n, room, c.data == 1),
     ))
 }
 fn all_in(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1071,12 +1079,13 @@ fn all_in(vm: &mut Vm, c: &Call) -> Res<Value> {
         conv::element(vm, of)?
     };
     let all: Vec<NodeId> = page(vm).dom.descendants(of).collect();
-    let all = all
-        .into_iter()
-        .filter(|&n| is_within(vm, svg, n, room, c.data == 1));
+    let all = all.into_iter().filter(|&n| {
+        shape::is_shape(&page(vm).dom, n) && meets::is_one_within(vm, svg, n, room, c.data == 1)
+    });
     let all = all.collect();
     Ok(crate::lists::fixed(vm, all))
 }
+/// The letter of a text that a script names by its number.
 fn letter(vm: &mut Vm, c: &Call) -> Res<(NodeId, usize, std::rc::Rc<text::Laid>)> {
     need(vm, c, 1)?;
     let n = this(vm, c)?;
@@ -1095,13 +1104,18 @@ fn nothing(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// The matrix from an element to the drawing it is in, or to what is in view.
 fn place(vm: &mut Vm, n: NodeId, screen: bool) -> Value {
-    if !page(vm).dom.node(n).connected {
-        return Value::NULL;
-    }
     let m = to_screen(vm, n, screen);
     matrix::object(vm, m, Value::UNDEFINED)
 }
 pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
+    climb(vm, n, screen, true)
+}
+/// The way from the room of an element to that within the box of the whole
+/// drawing, wherever this is seen.
+pub fn to_whole(vm: &mut Vm, n: NodeId) -> M {
+    climb(vm, n, true, false)
+}
+fn climb(vm: &mut Vm, n: NodeId, screen: bool, is_seen: bool) -> M {
     let mut out = ONE;
     let mut at = Some(n);
     while let Some(e) = at {
@@ -1119,7 +1133,9 @@ pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
         }
         if is_outer {
             // Its own moves are those of a box, and in what is around it.
-            out = times(&seen(vm, e), &out);
+            if is_seen {
+                out = times(&seen(vm, e), &out);
+            }
             break;
         }
         if let Some(m) = shape::moved_by(vm, e) {
@@ -1129,15 +1145,18 @@ pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
     }
     out
 }
-/// The way from the room within the box of a drawing to what is seen.
+/// The way from the room within the box of a drawing to what is seen, with how
+/// much larger that is by `zoom`.
 fn seen(vm: &mut Vm, svg: NodeId) -> M {
+    let zoom = zoom_of(vm, svg);
+    let larger = plane([zoom, 0.0, 0.0, zoom, 0.0, 0.0]);
     let found = crate::geometry::ask(vm, |b, p| b.content_seen(p, svg)).flatten();
     if let Some((m, _)) = found {
-        return plane(m);
+        return times(&plane(m), &larger);
     }
     let corner = crate::layout::element(page(vm), svg).map(|b| (b.border.x, b.border.y));
     let (x, y) = corner.unwrap_or_default();
-    plane([1.0, 0.0, 0.0, 1.0, x, y])
+    times(&plane([1.0, 0.0, 0.0, 1.0, x, y]), &larger)
 }
 /// Where a part of a drawing is in what is seen, if the drawing has a box and
 /// the part is drawn.
@@ -1155,6 +1174,39 @@ pub fn box_in_view(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     let r = shape::bounds(vm, n)?;
     Some(around(&to_screen(vm, n, true), r))
 }
+/// The text of a drawing that a node is, laid out, with the way from there to
+/// what is seen. `None` for what is no text of a drawing that is shown.
+fn text_in_view(vm: &mut Vm, n: NodeId) -> Option<(std::rc::Rc<text::Laid>, M)> {
+    let dom = &page(vm).dom;
+    let up = match dom.is_text(n) {
+        true => dom.parent(n)?,
+        false => n,
+    };
+    dom.element(up).filter(|e| e.name.ns == ns!(svg))?;
+    let laid = text::of(vm, up);
+    if laid.signs.is_empty() {
+        return None;
+    }
+    Some((laid, to_screen(vm, up, true)))
+}
+/// Where some letters of a text in a drawing are in what is seen. `None` if the
+/// node is no such text.
+pub fn letters_in_view(vm: &mut Vm, n: NodeId, from: u32, to: u32) -> Option<Vec<Rect>> {
+    let (laid, m) = text_in_view(vm, n)?;
+    let all = laid.runs_of(n, from..to).into_iter().filter_map(|run| {
+        let mut all = None;
+        run.around(&ONE, &mut all);
+        all.map(|[l, t, r, b]| around(&m, Rect::new(l, t, r - l, b - t)))
+    });
+    Some(all.collect())
+}
+/// The place in the text of a drawing that is nearest to a place in view, if
+/// that is on one of its letters.
+pub fn letter_at(vm: &mut Vm, n: NodeId, (x, y): (f64, f64)) -> Option<(NodeId, u32)> {
+    let (laid, m) = text_in_view(vm, n)?;
+    let [x, y, ..] = matrix::moved(&matrix::invert(&m)?, [x, y, 0.0, 1.0]);
+    laid.place_at((x, y))
+}
 /// The box around a rectangle that was moved by a matrix.
 fn around(m: &M, r: Rect) -> Rect {
     let at = |x: f64, y: f64| (m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13]);
@@ -1167,7 +1219,8 @@ fn around(m: &M, r: Rect) -> Rect {
     Rect::new(l, t, w - l, h - t)
 }
 /// How a drawing puts what its `viewBox` frames into its own room, whole and in
-/// the middle. One in another is also put where it says.
+/// the middle, as if nothing were enlarged by `zoom`. One in another is also put
+/// where it says.
 pub fn fit(vm: &mut Vm, svg: NodeId) -> M {
     let size = shape::size_of(vm, svg);
     let m = framed(vm, svg, size);
@@ -1294,7 +1347,7 @@ mod tests {
     use crate::net::Offline;
     use std::rc::Rc;
 
-    fn page(html: &str) -> LivePage {
+    pub fn page(html: &str) -> LivePage {
         let net = Box::new(Offline::new());
         let options = Options {
             book: Some(Rc::new(kobo_paint::FontBook::new())),
@@ -1338,10 +1391,141 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_is_enlarged_with_all_that_is_in_it_whether_it_has_a_frame_or_not() {
+        for frame in ["", "viewBox='0 0 200 100'"] {
+            let mut p = page(&format!(
+                "<!DOCTYPE html><style>body{{margin:0}}svg{{display:block;zoom:2}}</style>\
+                 <svg width=200 height=100 {frame}>\
+                 <rect id=r x=50 y=10 width='25%' height=30></rect></svg>"
+            ));
+            let code = "let all = b => [b.x, b.y, b.width, b.height].join(' '); \
+                        all(r.getBoundingClientRect()) + ', ' + all(r.getBBox())";
+            let wanted = "100 20 100 60, 50 10 50 30";
+            assert_eq!(p.eval(code).as_deref(), Ok(wanted), "{frame}");
+            let code = "[[90, 30], [110, 30], [190, 70], [210, 70]] \
+                        .map(([x, y]) => document.elementFromPoint(x, y).tagName).join(' ')";
+            assert_eq!(p.eval(code).as_deref(), Ok("svg rect rect svg"), "{frame}");
+        }
+    }
+
+    #[test]
     fn a_length_is_told_in_dots_and_kept_in_its_unit() {
         let mut p = page("<svg viewBox='0 0 100 50'><rect id=r width='10%' height=5></rect></svg>");
         let code = "let w = r.width.baseVal, was = w.value; w.value = 20; \
                     was + ' ' + w.valueAsString + ' ' + r.getBBox().width";
         assert_eq!(p.eval(code).as_deref(), Ok("10 20% 20"));
+    }
+
+    #[test]
+    fn a_whole_drawing_is_moved_by_its_attribute() {
+        let mut p = page(
+            "<style>body{margin:0}</style><svg id=s width=20 height=20 style='display:block' \
+             transform='translate(40 0)'></svg>",
+        );
+        let code = "let was = s.getBoundingClientRect().x; s.removeAttribute('transform'); \
+                    was + ' ' + s.getBoundingClientRect().x";
+        assert_eq!(p.eval(code).as_deref(), Ok("40 0"));
+    }
+
+    #[test]
+    fn a_script_of_a_drawing_says_whether_it_waits() {
+        let mut p = page("<svg><script id=s async href='data:text/javascript,'></script></svg>");
+        let code = "s.remove(); let was = s.async; s.removeAttribute('async'); \
+                    let made = document.createElementNS(s.namespaceURI, 'script'); \
+                    [was, s.async, made.async, s.defer, s.type].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true,false,true,false,"));
+    }
+
+    #[test]
+    fn a_size_that_cannot_be_is_as_good_as_none() {
+        let mut p = page("<svg><rect id=r x=-4 width=-10 height=5></rect></svg>");
+        let code = "[r.width.baseVal.value, r.x.baseVal.value, getComputedStyle(r).width].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("0,-4,0px"));
+        let code = "r.setAttribute('width', 20); r.style.height = 'auto'; \
+                    [getComputedStyle(r).width, getComputedStyle(r).height].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("20px,0px"));
+    }
+
+    #[test]
+    fn numbers_without_end_are_refused_by_what_a_drawing_makes() {
+        let mut p = page("<svg id=s></svg>");
+        let code = "let out = []; for (const o of [s.createSVGPoint(), s.createSVGRect()]) { \
+                    o.x = 3; for (const v of [NaN, 'a', Infinity]) { \
+                    try { o.x = v; out.push('taken'); } catch (e) { out.push(e.name[0]); } } \
+                    out.push(o.x); } const d = new DOMPoint(); d.x = NaN; out.push(d.x); out.join('')";
+        assert_eq!(p.eval(code).as_deref(), Ok("TTT3TTT3NaN"));
+    }
+
+    #[test]
+    fn a_frame_nobody_told_is_empty_and_can_be_written() {
+        let mut p = page("<svg id=s></svg>");
+        let code = "let v = s.viewBox.baseVal, was = [v.x, v.width].join(); v.width = 7; \
+                    was + ' ' + s.getAttribute('viewBox') + ' ' + (v == s.viewBox.baseVal)";
+        assert_eq!(p.eval(code).as_deref(), Ok("0,0 0 0 7 0 true"));
+    }
+
+    #[test]
+    fn an_angle_is_never_more_than_the_largest_number() {
+        let mut p = page("<svg id=s></svg>");
+        let code = "let a = s.createSVGAngle(); a.valueAsString = '1e38rad'; \
+                    let most = a.value == 3.4028234663852886e38; a.valueAsString = '0.5turn'; \
+                    [most, a.value, a.unitType].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true,180,0"));
+    }
+
+    #[test]
+    fn what_is_not_drawn_does_not_make_a_box_larger() {
+        let mut p = page(
+            "<svg><g id=g><rect x=5 y=5 width=10 height=10 /><image /><foreignObject /></g>\
+             <path id=m d='M1 2M30 40'/><g id=n style='display:none'><rect id=r width=3 height=4 />\
+             </g></svg>",
+        );
+        let code = "[g, m, n, r].map(e => { const b = e.getBBox(); \
+                    return [b.x, b.y, b.width, b.height].join() }).join(' ')";
+        assert_eq!(
+            p.eval(code).as_deref(),
+            Ok("5,5,10,10 30,40,0,0 0,0,0,0 0,0,3,4")
+        );
+    }
+
+    #[test]
+    fn text_goes_along_the_path_that_is_right() {
+        let mut p = page(
+            "<svg><path id=p d='M10 50H390' pathLength=190 />\
+             <text><textPath id=a href='#p' path='nothing'>ab</textPath></text>\
+             <text><textPath id=b href='#p' startOffset=95>ab</textPath></text>\
+             <text><textPath id=c path='M0 9H4'>abcd</textPath></text></svg>",
+        );
+        let code = "const at = e => { const p = e.getStartPositionOfChar(0); \
+                    return Math.round(p.x) + ',' + Math.round(p.y) }; \
+                    [at(a), at(b), c.getCharNumAtPosition(c.getEndPositionOfChar(3))].join(' ')";
+        assert_eq!(p.eval(code).as_deref(), Ok("10,50 200,50 -1"));
+    }
+
+    #[test]
+    fn letters_of_a_drawing_are_marked_and_found_where_they_stand() {
+        let mut p = page(
+            "<style>body{margin:0}</style><svg width=300 height=100 style='display:block'>\
+             <g transform='translate(20 0) scale(2)'><text id=t x=10 y=20>one <tspan>two</tspan>\
+             </text></g></svg>",
+        );
+        let code = "t.selectSubString(1, 4); getSelection().toString()";
+        assert_eq!(p.eval(code).as_deref(), Ok("ne t"));
+        let code = "const r = document.createRange(); r.setStart(t.firstChild, 1); \
+                    r.setEnd(t.firstChild, 2); const b = r.getBoundingClientRect(), \
+                    s = t.getExtentOfChar(1), near = (a, b) => Math.abs(a - b) < 0.01; \
+                    const c = document.caretPositionFromPoint(b.x + b.width / 4, b.y + b.height / 2); \
+                    [near(b.x, 20 + 2 * s.x), near(b.width, 2 * s.width), \
+                     c.offsetNode == t.firstChild, c.offset].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true,true,true,1"));
+    }
+
+    #[test]
+    fn text_from_the_bottom_up_goes_up() {
+        let mut p =
+            page("<svg><text id=t x=50 y=90 style='writing-mode:sideways-lr'>ab</text></svg>");
+        let code = "t.getStartPositionOfChar(0).y == 90 && t.getStartPositionOfChar(1).y < 90 \
+                    && t.getRotationOfChar(0) % 360";
+        assert_eq!(p.eval(code).as_deref(), Ok("-90"));
     }
 }

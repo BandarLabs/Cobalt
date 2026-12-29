@@ -922,7 +922,9 @@ fn move_before(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (n, child) = (conv::node(vm, n)?, conv::node_or_null(vm, child)?);
     let r = page(vm).dom.check_move(n, parent, child);
     check(vm, r)?;
+    let kept = crate::css::motion::before_move(vm, n);
     page(vm).dom.move_before(n, parent, child);
+    crate::css::motion::after_move(vm, kept);
     crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
 }
@@ -989,7 +991,12 @@ fn insert_adjacent(vm: &mut Vm, c: &Call) -> Res<Value> {
         _ => html = Some(Markup::read(vm, what)?),
     }
     let outside = matches!(&*place, "beforebegin" | "afterend");
+    let sink = "Element insertAdjacentHTML";
     if !outside && !matches!(&*place, "afterbegin" | "beforeend") {
+        // Whether the page allows the markup comes before that.
+        if let Some(html) = html {
+            crate::trusted::comply_text(vm, c.this, html, sink)?;
+        }
         return Err(dom_error(
             vm,
             "SyntaxError",
@@ -1022,7 +1029,7 @@ fn insert_adjacent(vm: &mut Vm, c: &Call) -> Res<Value> {
             {
                 context = crate::parsing::body_like(vm, context);
             }
-            let to = (c.this, "Element insertAdjacentHTML");
+            let to = (c.this, sink);
             crate::parsing::old_fragment(vm, context, html, to, false)?
         }
     };

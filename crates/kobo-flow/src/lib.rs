@@ -396,6 +396,8 @@ pub struct Flow {
     old: bool,
     /// Shares of a height go by the next box around that has one.
     reaching: bool,
+    /// See [`Flow::set_fits_formulas`].
+    fits_formulas: bool,
     dot: f32,
     depth: u32,
     stale: bool,
@@ -476,6 +478,7 @@ impl Flow {
             through: 0,
             old: false,
             reaching: false,
+            fits_formulas: false,
             dot: 1.0,
             depth: 0,
             stale: true,

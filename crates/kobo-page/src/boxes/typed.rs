@@ -14,7 +14,12 @@ impl Boxes {
     /// How far a place in view is from the first corner of the room that an
     /// element has within its padding, in its own measure, and how large that
     /// room is.
-    pub fn within(&self, p: &Page, n: NodeId, at: (f64, f64)) -> Option<((f64, f64), [f64; 2])> {
+    pub fn place_inside(
+        &self,
+        p: &Page,
+        n: NodeId,
+        at: (f64, f64),
+    ) -> Option<((f64, f64), [f64; 2])> {
         let (x, y) = self.event_offset(p, n, at)?;
         let id = self.rec(n)?.id?;
         let place = self.doc(p, n)?.flow.place(id);
@@ -34,7 +39,7 @@ impl Boxes {
         at: (f64, f64),
     ) -> Option<usize> {
         let fonts = self.fonts.as_deref()?;
-        let ((x, y), [wide, _]) = self.within(p, n, at)?;
+        let ((x, y), [wide, _]) = self.place_inside(p, n, at)?;
         let id = self.rec(n)?.id?;
         let look = self.doc(p, n)?.flow.look(id);
         if look.mode.vertical {
@@ -42,6 +47,7 @@ impl Boxes {
         }
         let font = &*look.font;
         let (x, y, wide) = (x as f32, y as f32, wide as f32);
+        let share = share_before(look.align, look.mode.reversed);
         if field::is_area(p, n) {
             let down = self.scrolls.get(&n).map_or(0.0, |s| s.1 as f32);
             let lines = wrapped(fonts, font, shown, wide);
@@ -49,41 +55,40 @@ impl Boxes {
             let i = ((y + down) / line).max(0.0) as usize;
             let &(from, to) = lines.get(i).or(lines.last())?;
             let line = &shown[from..to];
-            // Each line stands at the side that the style names.
-            let is_back = look.mode.reversed;
-            let share = match look.align {
-                TextAlign::Center => 0.5,
-                TextAlign::Right => 1.0,
-                TextAlign::Left => 0.0,
-                TextAlign::End => f32::from(u8::from(!is_back)),
-                _ => f32::from(u8::from(is_back)),
-            };
             let long = fonts.width(font, line);
             let x = x - (wide - long).max(0.0) * share;
-            let along = if is_back { long - x } else { x };
+            let along = match look.mode.reversed {
+                true => long - x,
+                false => x,
+            };
             return Some(from + nearest(fonts, font, line, along));
         }
         // A line stands where it is drawn, see the scene of a field.
         let whole = fonts.width(font, shown);
         let slack = wide - 1.0;
-        let far = tip.map_or(0.0, |t| fonts.width(font, t));
-        let share = match look.align {
-            TextAlign::Center => 0.5,
-            TextAlign::Right => 1.0,
-            TextAlign::Left => 0.0,
-            TextAlign::End if !look.mode.reversed => 1.0,
-            _ if look.mode.reversed => 1.0,
-            _ => 0.0,
-        };
-        let from = match far > slack {
-            true => slack - far,
-            false => ((slack - whole) * share).max(0.0),
+        let far = tip.map(|t| fonts.width(font, t));
+        let scrolled = self.scrolled_by(n)[0];
+        let from = match super::query::typed::moved_by(scrolled, far, wide) {
+            shift if shift > 0.0 => -shift,
+            _ => ((slack - whole) * share).max(0.0),
         };
         let along = match look.mode.reversed {
             true => whole - (x - from),
             false => x - from,
         };
         Some(nearest(fonts, font, shown, along))
+    }
+}
+
+/// How much of the room that a line of a field leaves free is before it, which
+/// the style of the field tells.
+pub fn share_before(align: TextAlign, reversed: bool) -> f32 {
+    match align {
+        TextAlign::Center => 0.5,
+        TextAlign::Right => 1.0,
+        TextAlign::Left => 0.0,
+        TextAlign::End => f32::from(u8::from(!reversed)),
+        _ => f32::from(u8::from(reversed)),
     }
 }
 

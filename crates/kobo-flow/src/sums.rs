@@ -126,6 +126,8 @@ pub struct Drawn {
 pub struct Drawing {
     pub letter: char,
     pub upright: bool,
+    /// The line it stands on goes from right to left.
+    pub back: bool,
     pub size: f32,
     /// Its first corner.
     pub at: [f32; 2],
@@ -168,6 +170,15 @@ const FREE: Ask = Ask {
 };
 
 impl Flow {
+    /// Whether a formula that is wider than its room goes on in the next line,
+    /// and is made smaller where it cannot. Otherwise it goes over the edge like
+    /// anything else that is too wide, which pages expect. Who turns pages and
+    /// cannot scroll sideways reads the first better.
+    pub fn set_fits_formulas(&mut self, fits: bool) {
+        if std::mem::replace(&mut self.fits_formulas, fits) != fits {
+            self.forget();
+        }
+    }
     /// Makes a box part of a formula, or no longer.
     pub fn set_sum(&mut self, id: Id, sum: Option<Sum>) {
         let old = self.sum_of(id);
@@ -226,9 +237,10 @@ impl Flow {
         let Part::Sign(s) = &f.sum.part else {
             return None;
         };
-        let font = &self.node(id).look.font;
+        let look = &self.node(id).look;
+        let (font, back) = (&look.font, look.mode.reversed);
         let of = |upright, size| {
-            let g = self.fonts.grown(font, s.letter, upright, size)?;
+            let g = self.fonts.grown(font, s.letter, upright, back, size)?;
             Some((s.letter, upright, size, g))
         };
         let grown = match f.want {
@@ -255,7 +267,7 @@ impl Flow {
         let Some(sum) = self.sum_of(id) else {
             return [0.0; 2];
         };
-        if sum.part != Part::Whole {
+        if sum.part != Part::Whole || !self.fits_formulas {
             let w = self.formula_part(id, &sum, false).wide;
             return [w, w];
         }
@@ -316,7 +328,7 @@ impl Flow {
         let sign_wide = match (sign, run.mode.reversed) {
             (Some(s), true) => {
                 let font = &self.node(id).look.font;
-                let g = self.fonts.grown(font, s.letter, s.upright, s.size);
+                let g = self.fonts.grown(font, s.letter, s.upright, s.back, s.size);
                 g.map_or(0.0, |g| g.wide)
             }
             _ => 0.0,
@@ -609,8 +621,15 @@ impl Flow {
                 false => whole,
             };
             let to = near.min(most).max(least);
-            let from = (up - down) / 2.0;
-            (up, down) = (to / 2.0 + from, to / 2.0 - from);
+            if to == near {
+                let from = (up - down) / 2.0;
+                (up, down) = (to / 2.0 + from, to / 2.0 - from);
+            } else {
+                // One that has to be larger or smaller than what is beside it
+                // keeps its share above the middle of the line.
+                up = (up - mid).max(0.0) * to / whole + mid;
+                down = to - up;
+            }
         }
         let is_enough = shares.is_usual && up + down <= size * 1.02;
         (!is_enough).then_some(Want::High([up, down]))
@@ -655,6 +674,9 @@ impl Flow {
     /// The formula as a whole. One that is too long goes on in the next line,
     /// and one that cannot is made smaller.
     fn formula_whole(&mut self, id: Id, room: f32) -> Bit {
+        if !self.fits_formulas {
+            return self.set_row(id, f32::INFINITY, true).0;
+        }
         self.at_full_size(id);
         let mut by = 1.0;
         for _ in 0..4 {
@@ -885,9 +907,11 @@ impl Flow {
             _ if upright && is_even => g.high / 2.0 + self.formula_middle(id),
             _ => g.up,
         };
+        let back = self.node(id).look.mode.reversed;
         let sign = Drawing {
             letter,
             upright,
+            back,
             size,
             at: [0.0, -up],
         };
@@ -963,7 +987,8 @@ impl Flow {
             gap = gap.max(line);
         }
         let high = inner.up + inner.down + gap + line;
-        let g = self.fonts.grown(&font, '\u{221a}', true, high);
+        let back = self.node(id).look.mode.reversed;
+        let g = self.fonts.grown(&font, '\u{221a}', true, back, high);
         let g = g.unwrap_or(Grown {
             wide: 0.6 * size,
             high,
@@ -1009,6 +1034,7 @@ impl Flow {
             let sign = Drawing {
                 letter: '\u{221a}',
                 upright: true,
+                back,
                 size: high,
                 at: [x, -top],
             };
@@ -1086,10 +1112,13 @@ impl Flow {
                 (up, down) = (up + more, down - more);
             }
         }
-        // What is above a sign that leans begins further to the right.
-        let lean = self
-            .formula_core(base)
-            .map_or(0.0, |c| self.formula_lean(c.0));
+        // What is above a sign that leans begins further to the right, and what
+        // is below goes under its upper end where that counts as its width.
+        let [lean, tuck] = match self.formula_core(base) {
+            Some(c) => self.formula_lean(c.0),
+            None => [0.0; 2],
+        };
+        let mut tuck = tuck.min(b.wide);
         let mut at = 0.0;
         for pair in before {
             at += of(s.after);
@@ -1116,7 +1145,7 @@ impl Flow {
             let bits = pair.map(|k| k.map_or(Bit::default(), |k| self.formula_bit(k)));
             for (i, k) in pair.iter().enumerate() {
                 let Some(k) = k else { continue };
-                let lean = if i == 0 { 0.0 } else { lean };
+                let lean = if i == 0 { -tuck } else { lean };
                 if keeps {
                     let y = if i == 0 { down } else { -up };
                     self.formula_put(*k, bits[i], at + lean, y);
@@ -1125,6 +1154,9 @@ impl Flow {
             }
             wide += of(s.after);
             at = wide;
+            // Pairs after the first one stand beside that, and not beside the
+            // sign.
+            tuck = 0.0;
         }
         Bit {
             wide,
@@ -1135,10 +1167,11 @@ impl Flow {
             },
         }
     }
-    /// How far the upper end of a large sign stands to the right of its box.
-    fn formula_lean(&self, sign: Id) -> f32 {
+    /// How far the upper end of a large sign stands to the right of its box, and
+    /// how much of its box is there for that end alone.
+    fn formula_lean(&self, sign: Id) -> [f32; 2] {
         let grown = self.formula(sign).and_then(|f| self.grown_sign(sign, f));
-        grown.map_or(0.0, |g| g.3.lean)
+        grown.map_or([0.0; 2], |g| [g.3.lean, g.3.tuck])
     }
     /// Things above and below another one.
     fn formula_stacked(
@@ -1188,7 +1221,7 @@ impl Flow {
         let wide = bits.iter().flatten().map(|b| b.wide).fold(b.wide, f32::max);
         let lean = self
             .formula_core(base)
-            .map_or(0.0, |c| self.formula_lean(c.0))
+            .map_or(0.0, |c| self.formula_lean(c.0).into_iter().sum::<f32>())
             / 2.0;
         let mut whole = Bit { wide, ..b };
         if keeps {
@@ -1257,7 +1290,10 @@ impl Flow {
         let b = self.formula_bit(base);
         let bits = pair.map(|k| k.map(|k| self.formula_bit(k)));
         let core = self.formula_core(base);
-        let lean = core.as_ref().map_or(0.0, |c| self.formula_lean(c.0)) / 2.0;
+        let lean = core
+            .as_ref()
+            .map_or(0.0, |c| self.formula_lean(c.0).into_iter().sum::<f32>())
+            / 2.0;
         let is_arrow = cores[0].is_some();
         let is_large = core.is_some_and(|c| c.1.large);
         let wide = bits.iter().flatten().map(|b| b.wide).fold(b.wide, f32::max);
@@ -1267,7 +1303,7 @@ impl Flow {
         }
         if let (Some(k), Some(o)) = (pair[1], bits[1]) {
             let (y, more) = if is_arrow {
-                let y = (b.up + of(s.arrow_over) + o.down).max(of(s.arrow_up));
+                let y = b.up + of(s.arrow_up).max(of(s.arrow_over) + o.down);
                 (y, 0.0)
             } else if is_large {
                 (b.up + of(s.limit_rise).max(of(s.limit_over) + o.down), 0.0)
@@ -1288,7 +1324,7 @@ impl Flow {
         }
         if let (Some(k), Some(u)) = (pair[0], bits[0]) {
             let (y, more) = if is_arrow {
-                let y = (b.down + of(s.arrow_under) + u.up).max(of(s.arrow_down));
+                let y = b.down + of(s.arrow_down).max(of(s.arrow_under) + u.up);
                 (y, 0.0)
             } else if is_large {
                 (b.down + of(s.limit_drop).max(of(s.limit_under) + u.up), 0.0)

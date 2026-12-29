@@ -3,7 +3,7 @@
 use crate::css::compute::pixels;
 use crate::css::grammar::resolve_one;
 use crate::css::media::{self, Screen};
-use crate::css::value::{tokens, Cur, Env};
+use crate::css::value::{tokens, Calc, Cur, Env};
 use kobo_dom::token::{Tok, Token};
 use kobo_dom::{local_name, Dom, LocalName, NodeId, Text};
 
@@ -99,7 +99,7 @@ fn described(url: &str, words: &[String]) -> Option<Candidate> {
 // ---- `sizes` and `media` ----
 
 /// Whether a list of media queries fits this screen. An empty one always does.
-fn media_fits(s: &str, room: &Screen) -> bool {
+pub fn media_fits(s: &str, room: &Screen) -> bool {
     media::matches(&media::parse(s), room, &|_| None)
 }
 /// Where the last thing of a list of tokens begins: a word, or a bracket with
@@ -125,6 +125,12 @@ fn length(toks: &[Tok], env: &Env) -> Option<f64> {
         return (toks.len() == 1 && n.value == 0.0).then_some(0.0);
     }
     let math = cur.function().is_some();
+    // What divides by nothing is no length, however a style would round it.
+    if let Some((c, _)) = Calc::read(&mut Cur::new(toks), None).filter(|_| math) {
+        if matches!(c.resolve(env), Calc::Num(n, _) if n.is_nan() || n == f64::NEG_INFINITY) {
+            return None;
+        }
+    }
     let text = resolve_one(&mut cur, env, None).filter(|_| cur.done())?;
     let x = pixels(&text)?;
     // Arithmetic that comes out below the range ends at its edge.
@@ -177,8 +183,25 @@ fn source_size(sizes: &str, auto: Option<f64>, room: &Screen) -> f64 {
 /// The address to load and the density it is made for.
 pub type Chosen = (String, f64);
 
-fn choose(all: Vec<(String, f64)>, room: &Screen) -> Option<Chosen> {
-    let mut best: Option<Chosen> = None;
+/// Of several files the one with just enough pixels, or one with more of them
+/// that is there already, which costs nothing.
+fn choose(
+    mut all: Vec<Chosen>,
+    room: &Screen,
+    is_there: Option<&dyn Fn(&str) -> bool>,
+) -> Option<Chosen> {
+    let best = just_enough(&all, room)?;
+    let Some(is_there) = is_there.filter(|_| all.len() > 1) else {
+        return Some(best);
+    };
+    if best.1 < room.scale || is_there(&best.0) {
+        return Some(best);
+    }
+    all.retain(|c| c.1 > best.1 && is_there(&c.0));
+    Some(just_enough(&all, room).unwrap_or(best))
+}
+fn just_enough(all: &[Chosen], room: &Screen) -> Option<Chosen> {
+    let mut best: Option<&Chosen> = None;
     for c in all {
         let better = match &best {
             None => true,
@@ -190,7 +213,7 @@ fn choose(all: Vec<(String, f64)>, room: &Screen) -> Option<Chosen> {
             best = Some(c);
         }
     }
-    best
+    best.cloned()
 }
 /// A kind of file without its settings.
 fn kind_of(t: &str) -> String {
@@ -232,14 +255,41 @@ fn is_real(address: &str) -> bool {
 }
 /// What an `img` should show, looking at the sources of a `picture` first.
 ///
-/// `drawn` is how wide it is drawn at the moment, if anybody knows.
-pub fn select(dom: &Dom, img: NodeId, drawn: Option<f64>, room: &Screen) -> Option<Chosen> {
-    pick(dom, img, drawn, room).1
+/// `drawn` is how wide it was drawn last, if anybody knows, and `is_there`
+/// whether the file at an address, as it is written, has come already.
+pub fn select(
+    dom: &Dom,
+    img: NodeId,
+    drawn: Option<f64>,
+    room: &Screen,
+    is_there: &dyn Fn(&str) -> bool,
+) -> Option<Chosen> {
+    pick(dom, img, drawn, room, Some(is_there)).1
+}
+/// Whether an image chooses between files, so that it may choose another one
+/// where there is more or less room.
+pub fn chooses(dom: &Dom, img: NodeId) -> bool {
+    let picture = local_name!("picture");
+    dom.has_attr(img, &LocalName::from("srcset"))
+        || dom.parent(img).is_some_and(|p| dom.is_html(p, &picture))
+}
+/// Whether an image may be asked how wide it is drawn: one that waits its turn,
+/// and says so in the first of its `sizes`.
+pub fn asks_for_its_width(dom: &Dom, img: NodeId) -> bool {
+    let has = |name: &str, fits: fn(&str) -> bool| {
+        let t = dom.attr(img, &LocalName::from(name));
+        t.is_some_and(|t| fits(&t.to_str()))
+    };
+    has("loading", |t| t.eq_ignore_ascii_case("lazy"))
+        && has("sizes", |t| {
+            let first = t.split(',').next().unwrap_or("");
+            first.eq_ignore_ascii_case("auto")
+        })
 }
 /// The element whose `width` and `height` tell how large an image is: a source
 /// that it shows, if that has one of them.
 pub fn measured_by(dom: &Dom, img: NodeId, room: &Screen) -> NodeId {
-    let n = pick(dom, img, None, room).0;
+    let n = pick(dom, img, None, room, None).0;
     let sized = [local_name!("width"), local_name!("height")];
     match sized.iter().any(|a| dom.has_attr(n, a)) {
         true => n,
@@ -250,7 +300,7 @@ pub fn measured_by(dom: &Dom, img: NodeId, room: &Screen) -> NodeId {
 pub fn of_link(set: &str, sizes: &str, href: &str, room: &Screen) -> Option<String> {
     let href = (!href.is_empty()).then(|| href.to_string());
     let all = candidates([set, sizes], href, None, room);
-    choose(all, room).map(|c| c.0)
+    choose(all, room, None).map(|c| c.0)
 }
 /// The files of a `srcset` and its `sizes`, each with how many of its pixels
 /// go into one of the page's, and `src` with them where it counts.
@@ -292,16 +342,24 @@ fn candidates(
     out
 }
 /// The element that says what to show, and what that is.
-fn pick(dom: &Dom, img: NodeId, drawn: Option<f64>, room: &Screen) -> (NodeId, Option<Chosen>) {
+fn pick(
+    dom: &Dom,
+    img: NodeId,
+    drawn: Option<f64>,
+    room: &Screen,
+    is_there: Option<&dyn Fn(&str) -> bool>,
+) -> (NodeId, Option<Chosen>) {
     let attr = |n: NodeId, name: &str| dom.attr(n, &LocalName::from(name)).map(Text::to_str);
-    let lazy = attr(img, "loading").is_some_and(|t| t.eq_ignore_ascii_case("lazy"));
+    let asks = asks_for_its_width(dom, img);
     // An image that waits its turn may be asked for its own width. Before there
     // is one, the attribute says what it is going to be.
     let auto = drawn
         .or_else(|| crate::number::integer(dom.attr(img, &local_name!("width"))?))
-        .filter(|&x| lazy && x > 0.0);
+        .filter(|&x| asks && x >= 0.0);
     let from = |n: NodeId, src: Option<String>| {
         let (set, sizes) = (attr(n, "srcset"), attr(n, "sizes"));
+        // A source that says nothing of sizes leaves that to the image.
+        let sizes = sizes.or_else(|| (asks && n != img).then(|| attr(img, "sizes")).flatten());
         let sets = [set, sizes].map(Option::unwrap_or_default);
         candidates([&sets[0], &sets[1]], src, auto, room)
     };
@@ -328,14 +386,14 @@ fn pick(dom: &Dom, img: NodeId, drawn: Option<f64>, room: &Screen) -> (NodeId, O
                 slow.get_or_insert((c, all));
                 continue;
             }
-            return (c, choose(all, room));
+            return (c, choose(all, room, is_there));
         }
     }
     let src = dom.attr(img, &local_name!("src")).map(Text::to_str);
-    let own = choose(from(img, src), room);
+    let own = choose(from(img, src), room, is_there);
     let has_own = own.as_ref().is_some_and(|c| is_real(&c.0));
     if let Some((c, all)) = slow.filter(|_| !has_own) {
-        return (c, choose(all, room));
+        return (c, choose(all, room, is_there));
     }
     (img, own)
 }
@@ -384,8 +442,32 @@ mod tests {
     #[test]
     fn the_smallest_picture_with_enough_pixels_is_taken() {
         let all = || vec![("a".into(), 0.5), ("b".into(), 3.0), ("c".into(), 1.5)];
-        assert_eq!(choose(all(), &ROOM).unwrap().0, "c");
+        assert_eq!(choose(all(), &ROOM, None).unwrap().0, "c");
         let fine = Screen { scale: 4.0, ..ROOM };
-        assert_eq!(choose(all(), &fine).unwrap().0, "b");
+        assert_eq!(choose(all(), &fine, None).unwrap().0, "b");
+    }
+
+    #[test]
+    fn a_larger_picture_that_is_there_already_is_taken_before_one_that_is_not() {
+        let all = || vec![("a".into(), 1.0), ("b".into(), 2.0), ("c".into(), 3.0)];
+        let chosen = |there: &str| {
+            let is_there = |u: &str| there.contains(u);
+            choose(all(), &ROOM, Some(&is_there)).unwrap().0
+        };
+        assert_eq!(chosen(""), "a");
+        assert_eq!(chosen("bc"), "b");
+        assert_eq!(chosen("abc"), "a");
+        // One with too few pixels is no better for being there.
+        let fine = Screen { scale: 2.0, ..ROOM };
+        let is_there = |u: &str| u == "a";
+        assert_eq!(choose(all(), &fine, Some(&is_there)).unwrap().0, "b");
+    }
+
+    #[test]
+    fn arithmetic_that_divides_by_nothing_is_no_size() {
+        assert_eq!(source_size("calc(0px / 0)", None, &ROOM), 600.0);
+        assert_eq!(source_size("calc(-1px / 0)", None, &ROOM), 600.0);
+        assert!(source_size("calc(1px / 0)", None, &ROOM) > 600.0);
+        assert_eq!(source_size("calc(-1px)", None, &ROOM), 0.0);
     }
 }

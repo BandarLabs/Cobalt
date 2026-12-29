@@ -157,7 +157,7 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
                 }
             }
         }
-        sizes(&mut b, dom, n);
+        sizes(&mut b, p, n);
     } else if e.name.ns == ns!(html) {
         for a in &e.attrs {
             let is_size = matches!(&*a.name.local, "width" | "height");
@@ -264,15 +264,31 @@ pub fn of_shape(p: &Page, n: NodeId, name: &'static str) -> Option<Rc<str>> {
 }
 /// How large a drawing is that stands in a page, which is more than the size
 /// it has by nature: a box that stretches what is in it leaves it alone.
-fn sizes(b: &mut Block, dom: &Dom, n: NodeId) {
+fn sizes(b: &mut Block, p: &Page, n: NodeId) {
+    let dom = &p.dom;
     let is_drawn = |n: NodeId| dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
     let is_whole = dom.local(n).is_some_and(|t| &**t == "svg");
     if !is_whole || dom.node(n).parent.is_some_and(is_drawn) {
         return;
     }
+    // It is moved as the box it is, and takes its room there.
+    if let Some(v) = dom.attr(n, &LocalName::from("transform")) {
+        let all = crate::svg::shape::functions(&v.to_str());
+        let all: Vec<String> = all.iter().map(|f| f.in_style()).collect();
+        if !all.is_empty() {
+            b.set("transform", &all.join(" "), false);
+        }
+    }
     let is_page = dom.parent(n) == Some(dom.node(n).doc);
+    // What shows it as a picture has asked it how large it wants to be, and
+    // then it fills that.
+    let fills = is_page
+        && crate::frame::frame_of(p, dom.node(n).doc).is_some_and(|f| {
+            let tag = dom.local(f);
+            tag.is_some_and(|t| matches!(&**t, "embed" | "object"))
+        });
     for name in [local_name!("width"), local_name!("height")] {
-        let Some(v) = dom.attr(n, &name) else {
+        let Some(v) = dom.attr(n, &name).filter(|_| !fills) else {
             // One that is the whole document has the whole window.
             if is_page {
                 b.set(&name, "100%", false);

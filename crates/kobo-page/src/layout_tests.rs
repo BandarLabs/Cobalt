@@ -374,6 +374,22 @@ fn text_beside_a_round_box_follows_its_corners_and_the_room_around_them() {
 }
 
 #[test]
+fn text_beside_a_shaped_box_moves_when_nothing_but_its_corners_change() {
+    let html = "<style>body { font: 10px/10px monospace }
+        #d { float: left; width: 100px; height: 100px; shape-outside: border-box }
+        .round { border-radius: 50px }</style><div id=d></div><i id=a>x</i>";
+    let ask = "let out = [a.offsetLeft];
+        d.className = 'round'; out.push(a.offsetLeft < 90);
+        d.className = ''; out.push(a.offsetLeft);
+        d.style.borderRadius = '50px'; out.push(a.offsetLeft < 90);
+        d.style.borderRadius = '0px'; out.push(a.offsetLeft); out.map(String).join()";
+    let all = told(html, ask);
+    let all: Vec<&str> = all.split(',').collect();
+    assert_eq!([all[1], all[3]], ["true"; 2]);
+    assert!(all[0] == all[2] && all[0] == all[4], "{all:?}");
+}
+
+#[test]
 fn paths_and_shapes_are_told_step_by_step() {
     let ask = "let s = d.style, out = [];
         for (let v of ['path(\"M0,0h5v5z\")', 'path(\"no\")', 'xywh(0 1px 2% 3px)',

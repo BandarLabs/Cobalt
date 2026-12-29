@@ -866,6 +866,8 @@ fn first_picture(p: &mut LivePage) -> Option<Vec<u8>> {
     };
     p.develop(&mut scene, 0.0, SCREEN as f32);
     let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
+    // The greys are those of a reader.
+    painter.set_paper(true);
     Some(png(&painter.paint(
         &scene,
         &Bands::of(&scene),
@@ -990,6 +992,8 @@ pub fn paint(s: &Settings) {
     let before = used();
     let mut longest = 0.0;
     let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
+    // The greys are those of a reader.
+    painter.set_paper(true);
     for &top in tops[1..].iter().chain(&tops[..1]) {
         go_to(&mut l, top);
         // Some pictures are asked for only once it is known where they go.

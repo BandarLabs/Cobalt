@@ -82,6 +82,10 @@ impl Boxes {
                     (r[1].min(0.0), (r[3] - h).max(0.0)),
                 ])
             }
+            Pane::Element(n) if self.is_line_field(p, n) => {
+                let most = f64::from(self.typed_beyond(p, n)?);
+                Some([(0.0, most), (0.0, 0.0)])
+            }
             Pane::Element(n) => {
                 let look = self.dress(n)?.look.clone();
                 if !look.overflow.iter().any(|o| o.scrolls()) || self.is_plain_inline(p, n) {
@@ -500,9 +504,19 @@ pub fn into_view(
 ) {
     layout::refresh_for_script(vm);
     // What is in a drawing has its place there, and the drawing a box.
-    let Some(r) = crate::geometry::box_of(vm, n) else {
-        return;
-    };
+    if let Some(r) = crate::geometry::box_of(vm, n) {
+        rect_into_view(vm, n, r, [along, across], only_nearest, pace);
+    }
+}
+/// The same for a part of an element, such as some words in it.
+pub fn rect_into_view(
+    vm: &mut Vm,
+    n: NodeId,
+    r: Rect,
+    [along, across]: [Rest; 2],
+    only_nearest: bool,
+    pace: Pace,
+) {
     let p = page(vm);
     let Some(holder) = boxed(p, n) else {
         return;

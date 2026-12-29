@@ -1,6 +1,6 @@
 //! `location`, `history` and `navigator`.
 
-mod passage;
+pub mod passage;
 
 use crate::as_owner;
 use crate::ask::{ask, Ask, Navigation};
@@ -923,10 +923,50 @@ pub fn show_first(vm: &mut Vm) -> Res<()> {
         }
     }
     let url = crate::handler::page_url(vm);
-    if pointed_at(page(vm)).is_none() && passage::find(page(vm), &url).is_none() {
+    let doc = page(vm).doc();
+    if passage::begins_at_top(page(vm), doc) || show_passage(vm)? {
+        return Ok(());
+    }
+    if pointed_at(page(vm)).is_none() {
         return Ok(());
     }
     show_fragment(vm, &url)
+}
+/// Brings the reader to the passage that the running window was asked for.
+/// False if there is none like that.
+fn show_passage(vm: &mut Vm) -> Res<bool> {
+    let doc = page(vm).doc();
+    let Some((from, to)) = passage::find(vm, doc) else {
+        return Ok(false);
+    };
+    let Some(n) = page(vm).dom.parent(from.0) else {
+        return Ok(false);
+    };
+    crate::reveal::reveal(vm, n)?;
+    if !page(vm).dom.node(from.0).connected {
+        return Ok(true);
+    }
+    passage_into_view(vm, (from, to), Pace::Auto);
+    if vm.realm() == MAIN {
+        crate::keeping::aim_at_passage(page(vm), n, (from, to));
+        crate::ui::want_shown(vm, n);
+    }
+    // Whoever reads there has not chosen the link that it may be in.
+    crate::focus::set(vm, None, false)?;
+    Ok(true)
+}
+/// Scrolls until a passage is in the middle of what is seen.
+pub fn passage_into_view(vm: &mut Vm, (from, to): (passage::Place, passage::Place), pace: Pace) {
+    let Some(n) = page(vm).dom.parent(from.0) else {
+        return;
+    };
+    let rest = [Rest::Nearest, Rest::Center];
+    let all = crate::geometry::range_rects(vm, (from, to), true);
+    let Some(&first) = all.first() else {
+        return crate::boxes::scroll::into_view(vm, n, rest, false, pace);
+    };
+    // One that is longer than the screen is read from where it begins.
+    crate::boxes::scroll::rect_into_view(vm, n, first, rest, false, pace);
 }
 /// Whether the page of the running window is one that it had been at before.
 fn comes_again(vm: &mut Vm) -> bool {
@@ -953,11 +993,10 @@ pub fn show_where_left(vm: &mut Vm) {
 /// Brings the reader to what the new address points to. A listener that hears
 /// of the address may have given the page another by now.
 fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
-    let place = |p: &crate::page::Page| match passage::find(p, url) {
-        // Text has no box of its own that could be asked for.
-        Some(n) => p.dom.parent(n),
-        None => place_in(p, url),
-    };
+    if show_passage(vm)? {
+        return Ok(());
+    }
+    let place = |p: &crate::page::Page| place_in(p, url);
     let Some(n) = place(page(vm)) else {
         let name = passage::plain(url).split_once('#').map_or("", |x| x.1);
         if name.is_empty() || name.eq_ignore_ascii_case("top") {
@@ -1021,7 +1060,7 @@ pub fn show_own(vm: &mut Vm) -> Res<()> {
     if page(vm).dom.gone_to.remove(&doc).is_some() {
         page(vm).dom.version += 1;
     }
-    if pointed_at(page(vm)).is_some() || passage::find(page(vm), &url).is_some() {
+    if pointed_at(page(vm)).is_some() {
         return show_fragment(vm, &url);
     }
     if vm.realm() == MAIN {
@@ -1211,7 +1250,7 @@ pub fn go_from(vm: &mut Vm, url: &str, replace: bool) -> Res<()> {
 /// is no new one.
 pub fn to_fragment(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>) -> Res<()> {
     let here = crate::handler::page_url(vm);
-    let replace = replace || new == here && !navigation::must_push(vm);
+    let replace = replace || passage::plain(new) == here && !navigation::must_push(vm);
     to_part(vm, new, replace, source)
 }
 /// The same when it is known whether it takes the place of the one before.
@@ -1220,6 +1259,8 @@ pub fn to_part(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>) ->
     if is_too_often(vm) {
         return Ok(());
     }
+    let whole = new;
+    let new = passage::plain(whole);
     let m = Move {
         stays: true,
         source,
@@ -1228,6 +1269,8 @@ pub fn to_part(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>) ->
     if navigation::announce(vm, m)?.is_none() {
         return Ok(());
     }
+    let doc = page(vm).doc();
+    passage::take(page(vm), doc, whole);
     settle(vm, new.into(), None, replace, false)?;
     arrived(vm, &here, new, None)?;
     show_fragment(vm, new)

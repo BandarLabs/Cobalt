@@ -237,6 +237,26 @@ pub fn moves(long: u16) -> bool {
     }
     ALL.with(|a| a[long as usize])
 }
+thread_local! {
+    static OUTSIDE: u16 = props::id("shape-outside");
+    static ROUND: [u16; 4] = [
+        "border-top-left-radius",
+        "border-top-right-radius",
+        "border-bottom-right-radius",
+        "border-bottom-left-radius",
+    ]
+    .map(props::id);
+}
+/// The longhand by which lines go along the shape of a float.
+pub fn outside() -> u16 {
+    OUTSIDE.with(|p| *p)
+}
+/// Whether a longhand rounds a corner. That moves nothing but the lines beside
+/// a float that has [`outside`], and elsewhere pages change it often.
+pub fn rounds(long: u16) -> bool {
+    let side = props::physical(long, false, false, false);
+    ROUND.with(|all| all.contains(&side))
+}
 /// Whether something in a block may move a box. A custom property may be put
 /// into any other.
 pub fn is_moving(b: &Block) -> bool {
@@ -276,5 +296,10 @@ mod tests {
             assert!(moves(props::id(name)), "{name}");
         }
         assert!(!moves(props::id("color")));
+        for name in ["border-top-left-radius", "border-end-end-radius"] {
+            let p = props::id(name);
+            assert!(rounds(p) && !moves(p), "{name}");
+        }
+        assert!(!rounds(props::id("border-top-width")));
     }
 }

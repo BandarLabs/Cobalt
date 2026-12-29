@@ -176,6 +176,8 @@ fn svg(b: &[u8]) -> Look {
         _ => [w.is_some(), h.is_some()],
     };
     let (w, h) = match (w, h, ratio) {
+        // No height at all is none that a drawing could be seen with.
+        (Some(w), Some(0.0), Some(r)) if w > 0.0 => (w, w / r),
         (Some(w), Some(h), _) => (w, h),
         (Some(w), None, Some(r)) => (w, w / r),
         (None, Some(h), Some(r)) => (h * r, h),
@@ -237,6 +239,10 @@ mod tests {
             Look::Drawing(150, 150, [false; 2], true)
         );
         assert_eq!(look(b"<svg width='10' height='20px'>"), Look::Size(10, 20));
+        assert_eq!(
+            look(b"<svg width='20' height='0' viewBox='0 0 50 100'>"),
+            Look::Size(20, 40)
+        );
     }
 
     #[test]

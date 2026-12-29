@@ -37,6 +37,9 @@ pub enum Work {
     /// What there is within a box that is not made of others: text, pictures
     /// and controls.
     Front(Id),
+    /// The shapes of a drawing between two boxes that stand in it, or all of
+    /// them. See [`super::foreign`].
+    Piece(Id, Option<usize>),
     Mark(Id),
     /// The edges that the cells of a table share.
     Edges(Id),
@@ -157,6 +160,11 @@ impl Painter<'_, '_> {
                     Kind::Text(_) => self.text(id),
                     _ => self.content(id),
                 }
+            }
+            Work::Piece(id, part) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                self.drawing_piece(id, part);
             }
             Work::Edges(id) => {
                 let c = self.clip_of(id);
@@ -614,7 +622,8 @@ impl Painter<'_, '_> {
         let mut work: Vec<Id> = Vec::new();
         self.kids_backwards(id, &mut work, |k| k);
         while let Some(i) = work.pop() {
-            if matches!(self.d.kind(i), Kind::Text(_)) {
+            // What stands in a drawing is painted with that.
+            if matches!(self.d.kind(i), Kind::Text(_)) || self.d.is_foreign(i) {
                 continue;
             }
             let r = self.rank(i);
@@ -944,7 +953,7 @@ impl Painter<'_, '_> {
         if let Some(s) = &drawn.sign {
             let font = self.d.look(id).font.clone();
             let at = [from[0] + s.at[0], from[1] + s.at[1]];
-            let what = (s.letter, s.upright, s.size);
+            let what = (s.letter, (s.upright, s.back), s.size);
             let runs = self.fonts.grown_runs(&font, what, at, skin.color);
             self.text_items(runs);
         }
@@ -1141,39 +1150,19 @@ impl Painter<'_, '_> {
             return;
         };
         match &*tag {
-            "svg" => {
-                let mut room = room;
-                let size = room.rect.size;
-                let mut svg = super::drawing::write(self.vm, n, size);
-                if svg.is_empty() {
-                    return;
-                }
-                let over = super::drawing::beyond(self.vm, n, size);
-                if over != [0.0; 4] {
-                    svg = super::drawing::widened(&svg, size, over);
-                    let [t, r, b, l] = over;
-                    room = Shape {
-                        rect: Rect {
-                            at: [room.rect.at[0] - l, room.rect.at[1] - t],
-                            size: [size[0] + l + r, size[1] + t + b],
-                        },
-                        ..Shape::default()
-                    };
-                }
-                let svg = self.keep_text(svg);
-                self.keep_whole(room.rect);
-                self.push(Item::Drawing {
-                    svg,
-                    to: room.rect,
-                    shown: room,
-                });
-            }
+            "svg" => self.drawing(id, n, room),
             "img" => self.picture(n, room),
             "video" => self.film(n, room),
             "input" if is_picture(page(self.vm), n) => self.picture(n, room),
             "canvas" => self.sketch(n, room),
             "audio" => self.player(id, n, room.rect),
-            "iframe" | "object" | "embed" => self.document(n, f),
+            "iframe" | "object" | "embed" => {
+                let picture = crate::frame::picture_in(page(self.vm), n);
+                match picture.map(|p| p.0.to_string()) {
+                    Some(address) => self.picture_at(n, room, Some(address)),
+                    None => self.document(n, f),
+                }
+            }
             _ => self.control(id, n, skin, f),
         }
     }
