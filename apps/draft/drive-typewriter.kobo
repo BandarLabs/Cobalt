@@ -1,0 +1,42 @@
+# A full writing page follows the current line, with no extra controls.
+wait-for New book
+key ctrl+shift+n
+wait-for Chapter 1
+expect-missing space
+keys Dawn was still an hour away.
+key enter
+keys We set off in the dark.
+key enter
+keys Three boats lay in the bay.
+key enter
+keys One light moved on the water.
+key enter
+keys We followed it along the shore.
+key enter
+keys Behind us the town slept.
+key enter
+keys The sand was cold.
+key enter
+keys A bird called out.
+key enter
+keys No one answered.
+key enter
+keys Then the bell rang.
+key enter
+keys The light stopped.
+key enter
+keys We waited.
+expect-missing Dawn was still
+expect We waited.
+clean
+shot typewriter
+key up
+wait-for Dawn was still
+key down
+wait-for We waited.
+key enter
+keys At last the sun came up.
+expect At last the sun came up.
+restart
+wait-for At last the sun came up.
+expect-missing Dawn was still

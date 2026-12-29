@@ -1609,6 +1609,7 @@ dependencies = [
  "kobo-screen",
  "kobo-sdk",
  "kobo-sim",
+ "kobo-state",
  "kobo-stream",
  "kobo-text",
  "kobo-ui",
@@ -1707,6 +1708,7 @@ dependencies = [
  "kobo-sdk",
  "kobo-state",
  "kobo-ui",
+ "unicode-normalization",
 ]
 
 [[package]]
