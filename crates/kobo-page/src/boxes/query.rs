@@ -750,9 +750,16 @@ impl Boxes {
             return [0.0; 4];
         };
         if is_root {
-            let [w, h] = wide(d.flow.page_reach(&|i| self.turned(d, i)));
-            let [vw, vh] = wide(d.flow.view());
-            return [0.0, 0.0, w.max(vw), h.max(vh)];
+            // As within any other box, see below.
+            let back = d.flow.goes_back(id);
+            let r = d.flow.page_reach(&|i| self.turned(d, i)).map(f64::from);
+            let view = wide(d.flow.view());
+            let side = |i: usize| match back[i] {
+                true => [r[i].min(0.0), view[i]],
+                false => [0.0, r[i + 2].max(view[i])],
+            };
+            let ([left, right], [top, bottom]) = (side(0), side(1));
+            return [left, top, right, bottom];
         }
         let back = d.flow.goes_back(id);
         let r = d.flow.reach(id, &|i| self.turned(d, i)).map(f64::from);

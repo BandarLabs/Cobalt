@@ -302,7 +302,7 @@ impl Boxes {
     pub fn whole(&self, doc: NodeId) -> Option<[f32; 2]> {
         let d = self.docs.get(&doc)?;
         let reach = d.flow.page_reach(&|i| self.turned(d, i));
-        let ([w, h], [vw, vh]) = (reach, d.flow.view());
+        let ([_, _, w, h], [vw, vh]) = (reach, d.flow.view());
         Some([w.max(vw), h.max(vh)])
     }
     fn rec(&self, n: NodeId) -> Option<&Rec> {

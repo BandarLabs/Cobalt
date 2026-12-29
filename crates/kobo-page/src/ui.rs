@@ -1921,12 +1921,12 @@ pub fn scroll_by_script(vm: &mut Vm, to: (f64, f64)) {
     scroll_as(vm, to, Going::To, Pace::Auto);
 }
 fn scroll_as(vm: &mut Vm, (x, y): (f64, f64), how: Going, pace: Pace) {
-    let to = (x.max(0.0), y.max(0.0));
     if vm.realm() != MAIN || crate::boxes::is_on(page(vm)) {
         let pane = Pane::Window(page(vm).doc());
-        crate::boxes::scroll::go_as(vm, pane, to, how, pace);
+        crate::boxes::scroll::go_as(vm, pane, (x, y), how, pace);
         return;
     }
+    let to = (x.max(0.0), y.max(0.0));
     if to != ui(vm).scroll {
         scrolled_to(vm, to.0, to.1);
         crate::ask::ask(vm, crate::ask::Ask::Scroll(to.0 as i32, to.1 as i32));

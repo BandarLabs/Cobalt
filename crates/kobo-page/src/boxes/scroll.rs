@@ -77,7 +77,10 @@ impl Boxes {
                     r[3] = r[3].max(ui.page_size.1);
                 }
                 let [w, h] = self.docs.get(&doc)?.flow.view().map(f64::from);
-                Some([(0.0, (r[2] - w).max(0.0)), (0.0, (r[3] - h).max(0.0))])
+                Some([
+                    (r[0].min(0.0), (r[2] - w).max(0.0)),
+                    (r[1].min(0.0), (r[3] - h).max(0.0)),
+                ])
             }
             Pane::Element(n) => {
                 let look = self.dress(n)?.look.clone();
@@ -837,5 +840,5 @@ pub fn page_size(p: &mut Page) -> (f64, f64) {
     let b = std::mem::take(p.part::<Boxes>());
     let r = root.map_or([0.0; 4], |r| b.reach(p, r));
     *p.part::<Boxes>() = b;
-    (told.0.max(r[2]), told.1.max(r[3]))
+    (told.0.max(r[2] - r[0]), told.1.max(r[3] - r[1]))
 }
