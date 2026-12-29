@@ -43,6 +43,7 @@ const ALIGN: [&str; 2] = ["justify-self", "align-self"];
 const AREA: &str = "position-area";
 const ANCHOR: &str = "position-anchor";
 const TRIES: &str = "position-try-fallbacks";
+const SHOWN: &str = "position-visibility";
 
 /// More than anybody tries. A list may be of any length.
 const MOST_TRIES: usize = 32;
@@ -54,6 +55,7 @@ pub fn speaks_of_it(name: &str, value: &str) -> bool {
     match name {
         AREA | TRIES => value != "none",
         ANCHOR => value.starts_with("--") || value == "match-parent",
+        SHOWN => value.contains("no-overflow"),
         "align-self" | "justify-self" => value == "anchor-center",
         _ => value.contains("anchor(") || value.contains("anchor-size("),
     }
@@ -400,6 +402,35 @@ impl Around<'_> {
     }
 }
 
+/// Whether styles speak of the box that is meant when no name is given.
+fn goes_by_the_usual(says: &Says) -> bool {
+    if says.get(AREA).is_some_and(|t| **t != *"none") {
+        return true;
+    }
+    let is_centered = |a: &&str| says.get(*a).is_some_and(|t| **t == *"anchor-center");
+    if ALIGN.iter().any(is_centered) {
+        return true;
+    }
+    let mut left: Vec<&str> = says.values().map(|t| &**t).collect();
+    while let Some(t) = left.pop() {
+        for name in ["anchor", "anchor-size"] {
+            let mut rest = t;
+            while let Some((_, inside, end)) = call(rest, name) {
+                let (head, other) = match comma(inside) {
+                    Some(i) => (&inside[..i], Some(&inside[i + 1..])),
+                    None => (inside, None),
+                };
+                if !decl::words(head).iter().any(|w| w.starts_with("--")) {
+                    return true;
+                }
+                left.extend(other);
+                rest = &rest[end..];
+            }
+        }
+    }
+    false
+}
+
 /// A box as one set of styles puts it.
 struct Attempt {
     look: Rc<Look>,
@@ -681,6 +712,55 @@ impl Boxes {
         }
         out
     }
+    /// Whether a box is not shown, with all that is in it.
+    pub fn is_veiled(&self, d: &super::Doc, id: kobo_flow::Id) -> bool {
+        !self.veiled.is_empty() && d.of(id).is_some_and(|one| self.veiled.contains(&one))
+    }
+    /// Whether anything of a box can be seen by one that is placed by it. What
+    /// is cut off only together with that one, further out, is still seen.
+    fn is_in_sight(&self, p: &Page, a: One, one: One) -> bool {
+        let is_hidden = self.own_dress(p, a).is_some_and(|(_, d)| !d.visible);
+        let above = std::iter::successors(Some(a.0), |&n| p.dom.composed_parent(n));
+        let is_veiled = !self.veiled.is_empty()
+            && (self.veiled.contains(&a) || { above }.any(|n| self.veiled.contains(&(n, 0))));
+        if is_hidden || is_veiled {
+            return false;
+        }
+        let Some(r) = self.seen_at(p, a) else {
+            return true;
+        };
+        let doc = p.dom.node(one.0).doc;
+        let own = self.docs.get(&doc).zip(self.own_id(one));
+        let around = own.and_then(|(d, id)| Boxes::holder(d, id));
+        let is_far = |n: NodeId| around.is_some_and(|h| p.dom.contains(n, h));
+        let size = [r.width, r.height];
+        let mut left = [[r.x, r.x + r.width], [r.y, r.y + r.height]];
+        let mut at = match a.1 {
+            0 => self.around(p, a.0).and_then(|x| x.1),
+            _ => Some(a.0),
+        };
+        let mut steps = 0;
+        while let Some(n) = at.filter(|&n| !is_far(n) && steps < 10_000) {
+            steps += 1;
+            let Some((clip, up)) = self.around(p, n) else {
+                break;
+            };
+            if let Some(c) = clip {
+                let c = c.rect;
+                let cut = [[c.x, c.x + c.width], [c.y, c.y + c.height]];
+                for i in 0..2 {
+                    left[i] = [left[i][0].max(cut[i][0]), left[i][1].min(cut[i][1])];
+                    // One without any size is there as long as its place is.
+                    let least = if size[i] > 0.0 { 1.0 / 64.0 } else { 0.0 };
+                    if left[i][1] - left[i][0] < least {
+                        return false;
+                    }
+                }
+            }
+            at = up;
+        }
+        true
+    }
     /// Which of the places its styles name an element has got.
     pub(super) fn taken(&self, n: NodeId) -> Taken {
         let Some(x) = self.placed.get(&(n, 0)) else {
@@ -812,6 +892,7 @@ impl Work<'_> {
         self.b.stood = (self.b.window_scroll(p, main), self.b.scrolls.clone());
         self.filled.clear();
         if self.b.anchored.is_empty() {
+            self.b.veiled.clear();
             return;
         }
         let mut all: Vec<One> = self.b.anchored.iter().copied().collect();
@@ -854,6 +935,7 @@ impl Work<'_> {
         self.b.anchored = all.into_iter().collect();
         let anchored = &self.b.anchored;
         self.b.placed.retain(|one, _| anchored.contains(one));
+        self.b.veiled.retain(|one| anchored.contains(one));
     }
     /// All that the styles of a box name for its place: its own first, and then
     /// what is tried when it does not fit there.
@@ -937,6 +1019,7 @@ impl Work<'_> {
     }
     fn place_by_other(&mut self, one: One, names: &Names) {
         let n = one.0;
+        self.b.veiled.remove(&one);
         let k = self.key_of(one);
         let p = page(self.vm);
         let doc = p.dom.node(n).doc;
@@ -1072,6 +1155,30 @@ impl Work<'_> {
         if found.is_none() && !is_single {
             fits(now);
         }
+        let shown = cascade::named(self.vm, k, SHOWN);
+        let is_shown = &*shown == "always" || {
+            let p: &Page = page(self.vm);
+            let own = tries[now].get(ANCHOR).map(|t| &**t);
+            let by = match own {
+                Some(name) if name.starts_with("--") => names
+                    .get(name)
+                    .and_then(|all| self.b.anchor(p, one, name, all, &trees)),
+                Some("none") => None,
+                _ => source.map(|s| (s, 0)),
+            };
+            let goes_by = goes_by_the_usual(&tries[now]);
+            shown.split(' ').all(|w| match w {
+                "no-overflow" => found.is_some(),
+                "anchor-valid" | "anchors-valid" => !goes_by || by.is_some(),
+                "anchor-visible" | "anchors-visible" => {
+                    !goes_by || by.is_none_or(|a| self.b.is_in_sight(p, a, one))
+                }
+                _ => true,
+            })
+        };
+        if !is_shown {
+            self.b.veiled.insert(one);
+        }
         let placed = Placed {
             tries,
             list,
@@ -1123,6 +1230,27 @@ mod tests {
     const WHERE: &str = "[...document.querySelectorAll('.m')].map(e => {
         const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height] }).join(' ')";
 
+    #[test]
+    fn a_box_goes_out_of_sight_with_the_one_it_is_placed_by() {
+        let html = "<!DOCTYPE html><style>body { margin: 0 }
+            .s { overflow: hidden; height: 50px } .a { anchor-name: --a; height: 20px }
+            .t { position: absolute; position-anchor: --a; top: anchor(top); left: 100px;
+                 width: 40px; height: 20px }
+            .o { position-visibility: no-overflow; width: 9999px }
+            .v { position-anchor: --none; top: anchor(top, 0px); left: 200px }</style>
+            <div class=s><div class=a></div><div style='height: 500px'></div></div>
+            <div class=t id=t></div><div class='t o' id=o></div>
+            <div class='t v' id=v style='position-visibility: anchor-valid'></div>";
+        let js = "const at = x => document.elementFromPoint(x, 10).id;
+            const now = () => [at(110), at(210)].join();
+            const first = now(); document.querySelector('.s').scrollTop = 20;
+            document.querySelector('#t').style.top = '0'; const same = now();
+            document.querySelector('#t').style.top = '';
+            document.querySelector('#t').style.top = 'calc(anchor(top) + 20px)';
+            [first, same, now()].join(' ')";
+        // Nothing hangs on the other box while the top is said outright.
+        assert_eq!(asked(html, js), "t, t, ,");
+    }
     #[test]
     fn a_box_does_not_go_by_one_that_has_its_place_only_later() {
         let html = "<!DOCTYPE html><style>body { margin: 0 } div { position: absolute }

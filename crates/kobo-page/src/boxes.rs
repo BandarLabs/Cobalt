@@ -147,6 +147,8 @@ pub struct Boxes {
     /// Those that keep the names of others to what is in them.
     scoped: QuickSet<NodeId>,
     placed: QuickMap<(NodeId, u8), anchors::Placed>,
+    /// Those of them that are not shown where they stand now.
+    veiled: QuickSet<(NodeId, u8)>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
     /// documents that had their turn.
@@ -202,6 +204,7 @@ impl Part for Boxes {
         }
         self.pictured.retain(|n| !gone(*n));
         self.anchored.retain(|n| !gone(n.0));
+        self.veiled.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(n.0));
         self.scoped.retain(|n| !gone(*n));
         self.placed.retain(|n, _| !gone(n.0));

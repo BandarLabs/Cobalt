@@ -8,7 +8,7 @@
 
 use crate::boxes::{self, Boxes, Doc};
 use crate::css::cascade::{self, Key};
-use crate::page::page;
+use crate::page::{page, Page};
 use kobo_dom::NodeId;
 use kobo_flow::style::Look;
 use kobo_flow::{Fragment, Id, Kind, Place};
@@ -147,6 +147,15 @@ impl<'a> Shown<'a> {
     }
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)
+    }
+    /// The body, where the whole page is painted with its background.
+    pub fn giving_body(self, p: &Page, doc: NodeId) -> Option<NodeId> {
+        self.boxes.giving_body(p, doc)
+    }
+    /// Whether a box is not shown, with all that is in it, for the way it
+    /// stands to the box that it is placed by.
+    pub fn is_veiled(self, id: Id) -> bool {
+        self.boxes.is_veiled(self.d, id)
     }
     /// What is in a box, in the order of the page: elements, text and what
     /// the styles add. Those of a parent without a box stand in its place, and

@@ -621,7 +621,7 @@ impl Boxes {
         Some([(w - l - r).max(0.0), (h - t - b).max(0.0)])
     }
     /// The element whose box another box is laid out in.
-    fn holder(d: &Doc, id: Id) -> Option<NodeId> {
+    pub(super) fn holder(d: &Doc, id: Id) -> Option<NodeId> {
         let mut at = d.flow.place(id).holder;
         let mut steps = 0;
         while at != PAGE && steps < 100_000 {
@@ -946,6 +946,9 @@ impl Boxes {
             vec![(root, Rc::default(), Rc::default(), 1, Around::default())];
         while let Some((id, within, context, least, mut around)) = work.pop() {
             turn += 1;
+            if self.is_veiled(d, id) {
+                continue;
+            }
             let look = d.flow.look(id);
             // A page often covers itself with a box that is made for a menu,
             // so that a tap beside the menu closes it.

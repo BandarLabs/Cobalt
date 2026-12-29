@@ -316,7 +316,7 @@ const LONG: &[Long] = longs! {
     "position-area" "" "none" "none | <area>";
     "position-try-fallbacks" "" "none" "none | [ [ <dashed> || <turns> ] | <area> ]#";
     "position-try-order" "" "normal" "normal | most-width | most-height | most-block-size | most-inline-size";
-    "position-visibility" "" "anchors-visible" "always | [ anchors-valid || anchors-visible || no-overflow ]";
+    "position-visibility" "" "anchor-visible" "always | [ [ anchor-valid | anchors-valid ] || [ anchor-visible | anchors-visible ] || no-overflow ]";
     "print-color-adjust" "i" "economy" "economy | exact";
     "quotes" "i" "auto" "auto | none | match-parent | [ <string> <string> ]+";
     "r" "" "0px" "<lp+>";
@@ -481,7 +481,6 @@ const IDLE: &[&str] = &[
     "hanging-punctuation",
     "image-orientation",
     "mask-mode",
-    "position-visibility",
     "ruby-align",
     "ruby-position",
     "shape-image-threshold",

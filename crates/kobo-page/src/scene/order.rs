@@ -120,7 +120,8 @@ impl Painter<'_, '_> {
         let stays = matches!(position, Position::Fixed | Position::Sticky);
         Rank {
             lifted: placed || z.is_some() || apart,
-            whole: z.is_some() || apart || stays,
+            // What is not shown takes along all that is in it.
+            whole: z.is_some() || apart || stays || self.d.is_veiled(id),
             z: z.unwrap_or(0),
         }
     }
@@ -260,6 +261,9 @@ impl Painter<'_, '_> {
         }
     }
     fn context(&mut self, id: Id, whole: bool) {
+        if self.d.is_veiled(id) {
+            return;
+        }
         let p = self.d.place(id);
         if self.on == 0
             && self.d.look(id).position == Position::Fixed

@@ -526,9 +526,7 @@ impl<'a, 'v> Painter<'a, 'v> {
         let has = |s: &Skin| !read::is_clear(s.background) || !s.layers.is_empty();
         let mut from = root;
         if !has(&self.skin(root)) {
-            let p = page(self.vm);
-            let body = p.part_ref::<crate::boxes::Boxes>();
-            let body = body.and_then(|b| b.giving_body(p, self.doc));
+            let body = self.d.giving_body(page(self.vm), self.doc);
             let body = body.and_then(|b| self.d.box_of(b));
             match body.filter(|b| self.d.parent_is(*b, root)) {
                 Some(b) => from = b,
