@@ -42,6 +42,7 @@ pub mod sha256;
 mod shared;
 pub mod sockets;
 mod upload;
+mod way;
 
 pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
@@ -51,11 +52,12 @@ pub use shared::is_shared;
 use shared::Lost;
 pub use sockets::Sockets;
 pub use upload::Upload;
+pub use way::Told;
 
 use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
 use moment::Moment;
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -365,6 +367,18 @@ fn whole_body<'a>(
     body: &'a [u8],
     max_bytes: u32,
 ) -> Result<Cow<'a, [u8]>, TaskError> {
+    // Framing first, then encoding. A chunked gzip reply is two
+    // separate wrappers in a fixed order, and every large CDN sends
+    // exactly that: the chunks are how the body was sent, the gzip is
+    // what the body is.
+    expanded(headers, unwrapped(headers, body)?, max_bytes)
+}
+
+/// Undoes only how a body was sent, and leaves it packed if it is.
+fn unwrapped<'a>(
+    headers: &[httparse::Header<'_>],
+    body: &'a [u8],
+) -> Result<Cow<'a, [u8]>, TaskError> {
     // Chunked is not an exotic case to handle later: every large CDN
     // answers HTTP/1.1 with it, and api.openai.com behind Cloudflare
     // always does. Handing the framing back as if it were the body
@@ -375,21 +389,13 @@ fn whole_body<'a>(
     if chunked && length.is_some() {
         return Err(TaskError::Unreachable);
     }
-    let framed = if chunked {
-        Cow::Owned(decode_chunked(body)?)
-    } else if let Some(length) = length {
-        if body.len() != length {
-            return Err(TaskError::Unreachable);
-        }
-        Cow::Borrowed(body)
-    } else {
-        Cow::Borrowed(body)
-    };
-    // Framing first, then encoding. A chunked gzip reply is two
-    // separate wrappers in a fixed order, and every large CDN sends
-    // exactly that: the chunks are how the body was sent, the gzip is
-    // what the body is.
-    expanded(headers, framed, max_bytes)
+    if chunked {
+        return decode_chunked(body).map(Cow::Owned);
+    }
+    if length.is_some_and(|length| body.len() != length) {
+        return Err(TaskError::Unreachable);
+    }
+    Ok(Cow::Borrowed(body))
 }
 
 /// Separates a response into its status code and its body.
@@ -1226,6 +1232,25 @@ impl Method<'_> {
             Self::Get { .. } | Self::Body { .. } => None,
         }
     }
+
+    /// Notes how it goes, for whoever has asked to be told of that.
+    fn note(&self, note: impl FnOnce(&mut way::Steps)) {
+        if let Self::Framed(Exchange { way: Some(way), .. }) = self {
+            way.note(note);
+        }
+    }
+
+    /// It is sent now, for the first time or once more: over a connection that
+    /// was opened for it, or over one that was there.
+    fn goes_over(&self, line: Option<way::Connected>) {
+        self.note(|steps| {
+            *steps = way::Steps {
+                line,
+                asked: Some(Instant::now()),
+                ..way::Steps::default()
+            };
+        });
+    }
 }
 
 /// Sends `body` to `url` and returns at most `max_bytes` of the answer.
@@ -1500,17 +1525,13 @@ fn write_framed(
     {
         return Err(TaskError::Denied);
     }
-    let asking = std::str::from_utf8(write.body)
+    let exchange = std::str::from_utf8(write.body)
         .ok()
-        .and_then(Asking::parse)
+        .and_then(Exchange::parse)
+        // Who signs in goes another way, which knows whether it may.
+        .filter(|exchange| !exchange.signs_in())
         .ok_or(TaskError::Denied)?;
-    exchange_framed(
-        write.url,
-        &Exchange::from(asking),
-        max_bytes,
-        options.whole,
-        cancel,
-    )
+    exchange_framed(write.url, &exchange, max_bytes, options.whole, cancel)
 }
 
 /// Sends a framed request together with what does not fit in a frame: a body
@@ -1541,7 +1562,14 @@ pub fn exchange_framed(
         Reach::NotHome,
         cancel,
     )?;
-    exchanged::frame(response, exchange.asking.verb, url, max_bytes, whole)
+    exchanged::frame(
+        response,
+        exchange.asking.verb,
+        url,
+        max_bytes,
+        whole,
+        exchange.way.as_ref(),
+    )
 }
 
 #[allow(
@@ -1943,6 +1971,8 @@ struct Held {
     reach: Reach,
     connection: rustls::ClientConnection,
     socket: TcpStream,
+    /// How it was opened, for the request that this was done for.
+    opened: way::Connected,
 }
 
 /// Connections that finished a request cleanly and could carry another.
@@ -2176,6 +2206,7 @@ fn request(
     }
     if reusable && opened.is_none() {
         if let Some((mut held, patience)) = take_idle(address, reach) {
+            method.goes_over(None);
             match exchange(&mut held, address, method, max_bytes, patience, cancel) {
                 Ok((response, again)) => {
                     if again {
@@ -2192,6 +2223,7 @@ fn request(
         Some(held) => *held,
         None => connect(address, reach, &cancelled)?,
     };
+    method.goes_over(Some(held.opened));
     match exchange(
         &mut held,
         address,
@@ -2233,10 +2265,12 @@ fn request_shared(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, NotShared> {
     for _ in 0..SHARED_ATTEMPTS {
-        let line = match shared::way(address, reach, cancelled).map_err(NotShared::Failed)? {
-            shared::Way::Shared(line) => line,
-            shared::Way::Alone(held) => return Err(NotShared::Alone(held)),
-        };
+        let (line, opened) =
+            match shared::way(address, reach, cancelled).map_err(NotShared::Failed)? {
+                shared::Way::Shared(line, opened) => (line, opened),
+                shared::Way::Alone(held) => return Err(NotShared::Alone(held)),
+            };
+        method.goes_over(opened);
         match line.ask(address, method, max_bytes, cancelled) {
             Ok(response) => return Ok(response),
             Err(Lost::Real(error)) => return Err(NotShared::Failed(error)),
@@ -2374,6 +2408,7 @@ fn shake_hands(
             Err(_) => return Ok(None),
         }
     }
+    held.opened.to = Instant::now();
     Ok(Some(held))
 }
 
@@ -2421,7 +2456,7 @@ fn connect_with(
     // asked which kind of failure it was, because a name that will not resolve
     // and a socket that will not open are the same event on a reader whose
     // radio is off, and different events on one that is on a network.
-    let socket = connect_socket(address, reach, turn, cancelled)?;
+    let (socket, opened) = connect_socket(address, reach, turn, cancelled)?;
     if cancelled() {
         return Err(TaskError::TimedOut);
     }
@@ -2436,6 +2471,7 @@ fn connect_with(
         reach,
         connection,
         socket,
+        opened,
     })
 }
 
@@ -2556,36 +2592,60 @@ fn public_destinations(addresses: &[SocketAddr]) -> Result<(), TaskError> {
     Ok(())
 }
 
+/// Gives the socket with when each step up to it was taken.
 fn connect_socket(
     address: &Address,
     reach: Reach,
     turn: usize,
     cancelled: &dyn Fn() -> bool,
-) -> Result<TcpStream, TaskError> {
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+) -> Result<(TcpStream, way::Connected), TaskError> {
+    let began = Cell::new(Instant::now());
+    let deadline = began.get() + CONNECT_TIMEOUT;
+    let opened = |named: Option<Instant>, from: Instant| {
+        let now = Instant::now();
+        way::Connected {
+            named: named.map(|named| (named, from)),
+            from,
+            safe: now,
+            // Until the two sides have agreed on a cipher.
+            to: now,
+        }
+    };
     #[cfg(debug_assertions)]
     if reach != Reach::Public {
         if let Some(destination) = fixture::destination(address) {
-            return connect_resolved(&[destination?], deadline, cancelled);
+            // No name was looked up for it.
+            let socket = connect_resolved(&[destination?], deadline, cancelled)?;
+            return Ok((socket, opened(None, began.get())));
         }
     }
     let resolver = resolver_service()?;
+    let dialled = Cell::new(began.get());
     let dial = |found: &[SocketAddr]| {
         let mut found = found.to_vec();
         let turn = turn % found.len().max(1);
         found.rotate_left(turn);
-        connect_resolved(&found, deadline, cancelled)
+        dialled.set(Instant::now());
+        let socket = connect_resolved(&found, deadline, cancelled);
+        if socket.is_err() {
+            // The name may be looked up anew after this, and only that brings
+            // the address that is connected to.
+            began.set(Instant::now());
+        }
+        socket
     };
     if reach == Reach::Public {
         let found = resolve_for_connection(resolver, address, reach, deadline, cancelled)?;
-        return dial(&found);
+        let socket = dial(&found)?;
+        return Ok((socket, opened(Some(began.get()), dialled.get())));
     }
     let look_up = || resolve_addresses(resolver, address, deadline, cancelled);
     let socket = connect_by_name(&names::NAMES, address, reach, &look_up, cancelled, &dial)?;
+    let opened = opened(Some(began.get()), dialled.get());
     if let Ok(peer) = socket.peer_addr() {
         names::NAMES.prefer(&(address.host.clone(), address.port), peer);
     }
-    Ok(socket)
+    Ok((socket, opened))
 }
 
 /// Puts addresses of both kinds in turn, beginning with the kind that the
@@ -3007,6 +3067,20 @@ fn exchange(
     // As much as one piece of a TLS stream can hold.
     let mut buffer = [0_u8; 16 * 1024];
     let mut last_progress = Instant::now();
+    // When the first byte came of what the server is saying now, and when that
+    // of the first thing which was not its answer yet.
+    let mut began = last_progress;
+    let mut early = None;
+    let came = |response: &[u8], began: Instant, early: Option<Instant>, last: Instant| {
+        method.note(|steps| {
+            (steps.early, steps.first, steps.last) = (early, Some(began), Some(last));
+            steps.speaks = Some(if response.starts_with(b"HTTP/1.0") {
+                "http/1.0"
+            } else {
+                "http/1.1"
+            });
+        });
+    };
     let mut announced = 0;
     // Nothing at all is what a kept connection that had been closed answers.
     // Once a server has announced an answer, its silence is not that.
@@ -3022,7 +3096,13 @@ fn exchange(
             return Err(Failed::Real(TaskError::TimedOut));
         }
         if framed.is_some() && framing.head.is_none() {
-            announced += pass_announcements(&mut response).map_err(Failed::Real)?;
+            let passed = pass_announcements(&mut response).map_err(Failed::Real)?;
+            if passed > 0 {
+                early.get_or_insert(began);
+                // What is left came with the last of them.
+                began = last_progress;
+            }
+            announced += passed;
             // Each one counts as progress, so without a bound a server could
             // keep a task alive by announcing an answer for ever.
             if announced > MAX_HEADER_BYTES {
@@ -3041,6 +3121,7 @@ fn exchange(
                 let clean = response.len() == end && framed != Some(Verb::Head);
                 response.truncate(end);
                 let again = clean && stays_open(&response);
+                came(&response, began, early, last_progress);
                 return Ok((response, again));
             }
             Ok(None) => {}
@@ -3055,12 +3136,16 @@ fn exchange(
                 return if response.is_empty() {
                     Err(said_nothing(announced))
                 } else {
+                    came(&response, began, early, last_progress);
                     Ok((response, false))
                 }
             }
             Ok(read) => {
-                response.extend_from_slice(&buffer[..read]);
                 last_progress = Instant::now();
+                if response.is_empty() {
+                    began = last_progress;
+                }
+                response.extend_from_slice(&buffer[..read]);
                 if response.len() > ceiling {
                     return Err(Failed::Real(TaskError::TooLarge));
                 }
@@ -3081,7 +3166,10 @@ fn exchange(
                 }
             }
             Err(_) if response.is_empty() => return Err(said_nothing(announced)),
-            Err(_) => return Ok((response, false)),
+            Err(_) => {
+                came(&response, began, early, last_progress);
+                return Ok((response, false));
+            }
         }
     }
 }

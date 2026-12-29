@@ -360,6 +360,9 @@ fn tell_one(vm: &mut Vm, n: NodeId, kind: &str) -> Res<()> {
         return Ok(());
     }
     let is_window = n == doc || p.dom.document_element(doc) == Some(n);
+    if is_window && kind == "scroll" {
+        crate::performance::scrolled(vm, doc);
+    }
     match is_window {
         true => fire(vm, Target::Node(doc), kind, BUBBLES)?,
         false => fire(vm, Target::Node(n), kind, QUIET)?,

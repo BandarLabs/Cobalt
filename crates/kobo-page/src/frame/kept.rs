@@ -299,6 +299,8 @@ pub(super) fn show(vm: &mut Vm, n: NodeId, number: u32) -> Res<bool> {
 fn tell(vm: &mut Vm) -> Res<()> {
     let own = page(vm).doc();
     crate::navigation::came_back(vm)?;
+    crate::scheduler::came_back(vm);
+    crate::performance::put_aside(vm, false);
     let doc = Target::Node(own);
     crate::event::fire(vm, doc, "visibilitychange", crate::event::BUBBLES)?;
     let e = crate::event::trusted(

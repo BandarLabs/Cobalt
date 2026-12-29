@@ -759,11 +759,11 @@ pub fn size_of(vm: &mut Vm, svg: NodeId) -> P {
 const DEEP: u32 = 32;
 fn size_within(vm: &mut Vm, svg: NodeId, depth: u32) -> P {
     if let Some(b) = crate::layout::element(page(vm), svg) {
-        if b.content.area() > 0.0 {
-            return (b.content.width, b.content.height);
-        }
-        if b.border.area() > 0.0 {
-            return (b.border.width, b.border.height);
+        let room = [b.content, b.border].into_iter().find(|r| r.area() > 0.0);
+        if let Some(r) = room {
+            // The box is as large as `zoom` makes it, but nothing in it is.
+            let zoom = super::zoom_of(vm, svg);
+            return (r.width / zoom, r.height / zoom);
         }
     }
     if depth > DEEP {

@@ -596,6 +596,8 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
     let mut request = request(&url, asking.across.as_deref());
     request.policy = asking.policy.unwrap_or("");
     request.told = sheet.href.as_ref().map_or("", |_| &*sheet.base).into();
+    // What a sheet names that the page may not read is not for it to hear of.
+    request.initiator = if sheet.closed { "" } else { "css" };
     start(vm, g, Whose::Import(r), request);
 }
 /// What is asked for a sheet. `across` is what `crossorigin` says, if it is
@@ -639,8 +641,12 @@ fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
         crate::task::queue(vm, read_it, Value::UNDEFINED);
         return;
     }
+    let blocks = crate::held::would_hold(page(vm), g.owner, g.blocks.get());
     let request = page(vm).sign(request);
     let id = page(vm).wire.borrow_mut().start(request);
+    if blocks {
+        page(vm).wire.borrow_mut().holds_paint(id);
+    }
     sheets(vm).loading.insert(id, load);
 }
 /// A script put an `@import` into a sheet.

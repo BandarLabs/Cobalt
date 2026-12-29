@@ -710,8 +710,12 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     };
     let p = page(vm);
     request.policy = crate::fetch::policy::of_element(p, n);
+    let blocks = crate::held::would_hold(p, n, is_waited_for);
     let request = p.sign(request);
     let request = p.wire.borrow_mut().start(request);
+    if blocks {
+        p.wire.borrow_mut().holds_paint(request);
+    }
     p.scripts.expect(request, Coming::Script(id));
     Ok(())
 }
@@ -978,6 +982,16 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
     }
     let quiet = job.external || job.sort == Sort::Module;
     page(vm).scripts.quiet += u32::from(quiet);
+    let what = || {
+        // A script in the page goes by the address of that.
+        let name = match &made {
+            Made::Text(_, name, _) => name.clone(),
+            _ => job.asked.clone(),
+        };
+        crate::performance::What::Block(name, job.line, job.sort == Sort::Module)
+    };
+    let is_run = matches!(job.sort, Sort::Classic | Sort::Module);
+    let first = is_run && crate::performance::script_enters(vm, what);
     let run = |vm: &mut Vm| match made {
         Made::Text(text, ..) if job.sort == Sort::Speculation => {
             rest::nothing(add_rules(vm, job.node, &text))
@@ -999,6 +1013,7 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
     };
     let done = rest::then(vm, ours, &[v], run, move |vm, done, kept| {
         let ours = rest::takes(vm);
+        crate::performance::script_ends(vm, first);
         page(vm).scripts.quiet -= u32::from(quiet);
         if !job.external {
             return done;

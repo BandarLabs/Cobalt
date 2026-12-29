@@ -152,6 +152,8 @@ pub struct Page {
     pub(crate) realm: RealmId,
     /// Microtasks are being run, or have to wait for something.
     pub no_checkpoint: bool,
+    /// The window that the last task was of.
+    pub ran_in: RealmId,
     /// The time of the frame that is being made.
     pub frame_time: Option<f64>,
     /// See [`moment`].
@@ -273,6 +275,8 @@ impl ProtoFor {
 
 impl Page {
     pub fn new(vm: &mut Vm, options: crate::live::Options, net: Box<dyn crate::net::Net>) -> Page {
+        let (tasks, mut wire) = (Tasks::default(), Wire::new(net));
+        wire.skipped = tasks.skipped.clone();
         Page {
             dom: Dom::new(),
             states: 0,
@@ -298,10 +302,10 @@ impl Page {
             natives_of: QuickMap::default(),
             needs: HashMap::new(),
             slots: Slots::new(vm),
-            tasks: Tasks::default(),
+            tasks,
             events: crate::event::Events::new(vm),
             scripts: crate::script::Scripts::default(),
-            wire: Rc::new(RefCell::new(Wire::new(net))),
+            wire: Rc::new(RefCell::new(wire)),
             body_handlers: HashMap::new(),
             options,
             ready_state: "loading",
@@ -320,6 +324,7 @@ impl Page {
             windows: Vec::new(),
             realm: 0,
             no_checkpoint: false,
+            ran_in: crate::windows::MAIN,
             frame_time: None,
             moment: None,
             rest: Default::default(),

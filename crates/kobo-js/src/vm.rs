@@ -2391,6 +2391,39 @@ impl Vm {
             column: column as u32,
         })
     }
+    /// Where a function was written that a script has given to the host.
+    pub fn function_place(&self, f: Value) -> Option<crate::data::FunctionPlace> {
+        let mut at = f.as_object()?;
+        // A function can be bound again and again.
+        for _ in 0..100 {
+            match &self.heap.head(at).kind {
+                Kind::Bound(b) => at = b.target,
+                Kind::Closure { func, .. } => {
+                    let f = self.funcs.get(*func as usize)?;
+                    let start = f.text_start;
+                    let (line, column) = f.source.line(start);
+                    let before = f.source.text.part(0, start as usize);
+                    // Scripts count the units of UTF-16.
+                    let units = before.iter().map(|b| match b {
+                        0x80..=0xBF => 0,
+                        0xF0.. => 2,
+                        _ => 1,
+                    });
+                    return Some(crate::data::FunctionPlace {
+                        place: crate::data::Place {
+                            name: f.source.name.clone(),
+                            line: line as u32,
+                            column: column as u32,
+                        },
+                        at: units.sum(),
+                        function: self.heap.atoms.text(f.name),
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
     /// Remembers this place for [`Vm::place_of`], as `throw` does.
     pub fn throw_here(&mut self) {
         self.thrown = self.frames.last().map(|f| {

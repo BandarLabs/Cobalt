@@ -514,7 +514,10 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
         7 => Value::bool(!e.canceled),
         8 => Value::bool(e.canceled),
         9 => Value::bool(e.composed),
-        _ => Value::num(e.time),
+        _ => {
+            let at = e.time;
+            Value::num(crate::performance::own(page(vm), at))
+        }
     })
 }
 fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1459,6 +1462,7 @@ fn tell(
     mut ready: std::vec::IntoIter<Ready>,
     in_shadow: bool,
 ) -> Res<()> {
+    let kind = data(vm, e).kind;
     while let Some(l) = ready.next() {
         if l.removed.get() {
             continue;
@@ -1470,6 +1474,7 @@ fn tell(
             let gone = l.removed.clone();
             forget(vm, o, |x| Rc::ptr_eq(&x.removed, &gone));
         }
+        let first = crate::performance::script_hears(vm, o, kind);
         // Promises settle between listeners unless a script sent the event.
         let heard = then(
             vm,
@@ -1489,6 +1494,7 @@ fn tell(
                 done
             },
         );
+        crate::performance::script_ends(vm, first);
         if vm.is_parked() {
             let mut kept = vec![e.into(), o.into()];
             kept.extend(ready.as_slice().iter().map(|l| l.callback));

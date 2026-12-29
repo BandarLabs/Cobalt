@@ -586,7 +586,10 @@ fn send_now(vm: &mut Vm, o: Obj, ask: Ask) -> Res<()> {
     let got = if crate::workers::is_worker(vm) {
         crate::workers::wait_for(vm, o, ask, limit)?
     } else {
-        load::now(vm, ask, limit)
+        let from = kobo_js::clock::now();
+        let got = load::now(vm, ask, limit);
+        crate::performance::waited(page(vm), kobo_js::clock::now() - from);
+        got
     };
     answered(vm, o, got)
 }

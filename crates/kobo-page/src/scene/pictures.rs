@@ -590,9 +590,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let is_broken = matches!(p.files.get(&address).map(|e| &e.file), Some(File::Broken));
     tell_lost(vm);
     crate::image::has_file(vm, &address, !is_broken);
-    if crate::performance::is_awaited(page(vm)) {
-        page(vm).tasks.draw();
-    }
+    crate::performance::news(page(vm));
     crate::boxes::picture_came(page(vm));
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         page(vm).wire.borrow_mut().cancel(id);

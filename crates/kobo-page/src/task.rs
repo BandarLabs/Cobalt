@@ -7,6 +7,7 @@ pub use paused::Paused;
 use crate::conv;
 use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::{page, Page};
+use crate::performance::{script_ends, script_enters, What as Caller};
 use crate::rest;
 use crate::trusted;
 use crate::windows::MAIN;
@@ -49,6 +50,9 @@ struct Line {
     /// How many of them run before a timer that was set earlier gets its turn,
     /// so that tasks that lead to more tasks do not hold up timers forever.
     round: usize,
+    /// How many times in a row something that goes on after a pause was let
+    /// through before the timers.
+    let_on: u32,
     /// By when they are due. Those of the same time run in the order they were
     /// set, which the second number counts.
     timers: BTreeMap<(Instant, u64), Timer>,
@@ -101,6 +105,8 @@ pub struct Tasks {
     draw: bool,
     /// How far the page's clock is ahead of the real one, see [`Tasks::skip_to`].
     ahead: Duration,
+    /// The same for whoever asks the network.
+    pub skipped: Rc<std::cell::Cell<Duration>>,
 }
 
 impl Tasks {
@@ -118,6 +124,20 @@ impl Tasks {
             Some(at) => &mut self.workers[at].1,
             None => &mut self.page,
         }
+    }
+    /// The realm whose line something of a realm waits in.
+    pub fn line_of(&self, r: RealmId) -> RealmId {
+        let is_worker = self.workers.iter().any(|w| w.0 == r);
+        if is_worker {
+            r
+        } else {
+            MAIN
+        }
+    }
+    /// Counts one more thing that waits, over all windows.
+    pub fn count(&mut self) -> u64 {
+        self.turn += 1;
+        self.turn
     }
     /// The realm of a new worker gets a line of its own.
     pub fn add_worker(&mut self, r: RealmId) {
@@ -176,6 +196,7 @@ impl Tasks {
     /// otherwise sit out their own time limits.
     pub fn skip_to(&mut self, t: Instant) {
         self.ahead += t.saturating_duration_since(self.now());
+        self.skipped.set(self.ahead);
     }
     pub fn ahead(&self) -> Duration {
         self.ahead
@@ -316,6 +337,10 @@ fn set_timer(vm: &mut Vm, ms: f64, what: What) -> u32 {
     id
 }
 
+/// How often in a row something may go on after its pauses before timers that
+/// are due get their turn after all.
+const GOES_ON: u32 = 200;
+
 /// Takes the oldest task of the page and runs it. False when there was none.
 pub fn run_ready(vm: &mut Vm) -> Res<bool> {
     ready_in(vm, MAIN)
@@ -331,8 +356,14 @@ fn ready_in(vm: &mut Vm, whose: RealmId) -> Res<bool> {
     let line = page(vm).tasks.line(whose);
     match line.round {
         0 => line.round = line.ready.len(),
+        1 if line.let_on < GOES_ON
+            && (line.ready.front()).is_some_and(|r| crate::scheduler::goes_on(r.0)) =>
+        {
+            line.let_on += 1;
+        }
         1 => {
             line.round = 0;
+            line.let_on = 0;
             let turn = line.ready.front().map_or(0, |r| r.2);
             if rest::opened(vm, ours, |vm| run_timer_before(vm, whose, turn))? {
                 return Ok(true);
@@ -345,6 +376,7 @@ fn ready_in(vm: &mut Vm, whose: RealmId) -> Res<bool> {
         return Ok(false);
     };
     vm.root(v);
+    page(vm).ran_in = realm;
     rest::offered(vm, ours, |vm| vm.in_realm(realm, |vm| run(vm, v)))?;
     Ok(true)
 }
@@ -367,6 +399,7 @@ fn run_timer_before(vm: &mut Vm, whose: RealmId, turn: u64) -> Res<bool> {
         return Ok(false);
     };
     tasks.timer_places.remove(&timer.id);
+    page(vm).ran_in = timer.realm;
     vm.in_realm(timer.realm, |vm| run_one(vm, timer))?;
     Ok(true)
 }
@@ -409,6 +442,11 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                     }
                 }
             }
+            let name = match every {
+                Some(_) => "TimerHandler:setInterval",
+                None => "TimerHandler:setTimeout",
+            };
+            let first = script_enters(vm, || Caller::Callback(name, code));
             let run = |vm: &mut Vm| {
                 if vm.is_callable(code) {
                     let run = |vm: &mut Vm| vm.call(code, vm.global_this, &args);
@@ -422,9 +460,11 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                 };
                 rest::script(vm, ours, |vm| vm.eval_part(script))
             };
-            let r = rest::then(vm, ours, &[code], run, |vm, r, kept| {
+            let r = rest::then(vm, ours, &[code], run, move |vm, r, kept| {
                 tasks_nesting(vm, 0);
-                called(vm, kept[0], r)
+                let done = called(vm, kept[0], r);
+                script_ends(vm, first);
+                done
             });
             r.map(|_| ())
         }
@@ -479,6 +519,7 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
     let is_near = |t: &Instant| *t <= now && now < *t + every;
     tasks.last_frame = Some(due.filter(is_near).unwrap_or(now));
     tasks.draw = false;
+    crate::performance::draws(page(vm));
     // All of a frame happens at one time.
     let now = page(vm).time();
     page(vm).frame_time = Some(now);
@@ -519,7 +560,16 @@ fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
 fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     while let Some((_, f, r)) = page(vm).tasks.drawing.pop_front() {
         vm.root(f);
-        let run = |vm: &mut Vm| vm.in_realm(r, |vm| call_back(vm, f, &[Value::num(now)]));
+        page(vm).ran_in = r;
+        let run = |vm: &mut Vm| {
+            vm.in_realm(r, |vm| {
+                let now = crate::performance::own(page(vm), now);
+                let first = script_enters(vm, || Caller::Callback("FrameRequestCallback", f));
+                let done = call_back(vm, f, &[Value::num(now)]);
+                script_ends(vm, first);
+                done
+            })
+        };
         let done = rest::opened(vm, ours, run);
         if vm.is_parked() {
             rest::later(vm, &[], move |vm, done, _| {
@@ -531,6 +581,7 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
         done?;
     }
     crate::passing::in_frame(vm)?;
+    crate::performance::lays_out(page(vm));
     // While one view gives way to another nothing begins to move.
     if !crate::passing::holds_page(vm) {
         crate::css::motion::in_frame(vm);
@@ -558,6 +609,7 @@ pub fn run_idle(vm: &mut Vm) -> Res<bool> {
         return Ok(false);
     };
     vm.root(f);
+    page(vm).ran_in = r;
     let run = |vm: &mut Vm| vm.in_realm(r, |vm| call_idle(vm, f, false));
     rest::opened(vm, ours, run)?;
     Ok(true)
@@ -617,7 +669,10 @@ fn call_idle(vm: &mut Vm, f: Value, timed_out: bool) -> Res<()> {
     let data = Deadline { end, timed_out };
     let d = vm.new_with(proto, Kind::host(data));
     vm.root(d.into());
-    call_back(vm, f, &[d.into()])
+    let first = script_enters(vm, || Caller::Callback("IdleRequestCallback", f));
+    let done = crate::scheduler::at_rest(vm, |vm| call_back(vm, f, &[d.into()]));
+    script_ends(vm, first);
+    done
 }
 /// An idle moment did not come in the time its caller gave.
 fn idle_overdue(vm: &mut Vm, id: Value) -> Res<()> {

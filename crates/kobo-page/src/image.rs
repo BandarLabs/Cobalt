@@ -835,6 +835,8 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
             if !same {
                 drop_decoding(vm, n);
             }
+            let file = real(&url).to_string();
+            crate::windows::in_realm_of(vm, n, |vm| crate::performance::had(vm, &file));
             let i = images(vm).all.entry(n).or_default();
             i.turn += 1;
             i.is_filing = false;
@@ -1152,6 +1154,8 @@ fn load(vm: &mut Vm, n: NodeId, picked: Option<(String, f64)>) -> Res<()> {
     let p = page(vm);
     if p.dom.is_html(n, &local_name!("input")) {
         request.initiator = "input";
+    } else if is_drawn(&p.dom, n) {
+        request.initiator = "image";
     }
     let is_seen = crate::first::is_told(p) && is_near(p, n, 0.0);
     if is_seen {

@@ -47,9 +47,15 @@ fn scene(w: u32, h: u32, items: Vec<Item>) -> Scene {
         ..Scene::default()
     }
 }
+/// Paints a scene as it is for electronic paper.
+fn on_paper(scene: &Scene, fonts: &FontBook, window: Window) -> Pixels {
+    let mut p = Painter::new();
+    p.set_paper(true);
+    p.paint(scene, &Bands::of(scene), fonts, window)
+}
 /// The rows of a small scene, one pixel to one of CSS.
 fn rows(w: u32, h: u32, items: Vec<Item>) -> Vec<Vec<u8>> {
-    let p = raster(&scene(w, h, items), &FontBook::new(), window(w, h));
+    let p = on_paper(&scene(w, h, items), &FontBook::new(), window(w, h));
     p.data.chunks(w as usize).map(<[u8]>::to_vec).collect()
 }
 fn layer(l: Layer, items: Vec<Item>) -> Vec<Item> {
@@ -77,6 +83,7 @@ fn both_ways(w: u32, h: u32, items: Vec<Item>) -> [(Vec<u8>, f32); 2] {
     let s = scene(w, h, items);
     [false, true].map(|all| {
         let mut p = Painter::new();
+        p.set_paper(true);
         p.set_thorough(all);
         let pixels = p.paint(&s, &Bands::of(&s), &FontBook::new(), window(w, h));
         (pixels.data, p.times_over()[0])
@@ -293,25 +300,44 @@ fn colors_become_the_greys_of_the_panel_or_stay() {
     };
     assert_eq!(raster(&s, &FontBook::new(), w).data, [255, 0, 0]);
 }
-#[test]
-fn a_fine_line_has_its_own_color_where_colors_are_shown() {
-    let blue = Color([0, 0, 255, 255]);
-    let over_blue = |ink| {
-        let items = vec![
-            box_of(at(0., 0., 12., 6.), blue),
-            box_of(at(0., 2., 12., 1.), ink),
-        ];
-        let w = Window {
-            color: true,
-            ..window(12, 6)
-        };
-        raster(&scene(12, 6, items), &FontBook::new(), w).data
+/// A blue ground with a fine line of this color over its third row.
+fn line_over_blue(ink: Color) -> (Scene, Window) {
+    let items = vec![
+        box_of(at(0., 0., 12., 6.), Color([0, 0, 255, 255])),
+        box_of(at(0., 2., 12., 1.), ink),
+    ];
+    let w = Window {
+        color: true,
+        ..window(12, 6)
     };
-    assert!(over_blue(blue).chunks_exact(3).all(|p| p == [0, 0, 255]));
-    // Only a panel of greys makes more of what is hardly brighter or darker.
-    for ink in [Color([0, 49, 0, 255]), Color([0, 0, 0, 255])] {
-        assert_eq!(over_blue(ink)[72..75], ink.0[..3]);
+    (scene(12, 6, items), w)
+}
+#[test]
+fn a_fine_line_stands_out_on_paper_that_shows_colors() {
+    let line = |ink| {
+        let (s, w) = line_over_blue(ink);
+        on_paper(&s, &FontBook::new(), w).data[72..75].to_vec()
+    };
+    // Black is hardly darker than blue, and this green is just as bright.
+    assert_eq!(line(BLACK), [63, 63, 63]);
+    assert_eq!(line(Color([0, 49, 0, 255])), [34, 83, 34]);
+    // What has the very color of the ground is not meant to be seen.
+    assert_eq!(line(Color([0, 0, 255, 255])), [0, 0, 255]);
+}
+#[test]
+fn a_fine_line_has_its_own_color_unless_the_host_speaks_of_paper() {
+    for ink in [BLACK, Color([0, 49, 0, 255]), Color([0, 0, 255, 255])] {
+        let (s, w) = line_over_blue(ink);
+        let all = raster(&s, &FontBook::new(), w).data;
+        assert_eq!(all[72..75], ink.0[..3]);
     }
+}
+#[test]
+fn a_pale_line_gets_darker_in_greys_only_if_the_host_speaks_of_paper() {
+    let s = scene(12, 6, vec![box_of(at(0.0, 2.0, 12.0, 1.0), grey(245))]);
+    let (fonts, w) = (FontBook::new(), window(12, 6));
+    assert_eq!(on_paper(&s, &fonts, w).data[24..36], [221; 12]);
+    assert_eq!(raster(&s, &fonts, w).data[24..36], [245; 12]);
 }
 #[test]
 fn round_corners_leave_out_what_is_beyond_their_bow() {
@@ -681,7 +707,7 @@ fn text_stands_on_whole_pixels_and_pale_text_is_dark_enough_to_read() {
     let paint = |y: f32, c: Color| {
         let items = fonts.runs(&font, "HH", [2.0, y], c);
         let s = scene(40, 30, items.into_iter().map(Item::Text).collect());
-        raster(&s, &fonts, window(40, 30)).data
+        on_paper(&s, &fonts, window(40, 30)).data
     };
     let own = paint(20.0, BLACK);
     assert_eq!(own, paint(20.4, BLACK));
@@ -737,7 +763,7 @@ fn lines_of_text_in_one_item_are_painted_as_if_each_had_its_own() {
             top,
             ..window(60, 200)
         };
-        assert!(raster(&a, &fonts, w).data == raster(&b, &fonts, w).data);
+        assert!(on_paper(&a, &fonts, w).data == on_paper(&b, &fonts, w).data);
     }
 }
 #[test]
@@ -1011,6 +1037,7 @@ fn at_once_and_in_rows(items: Vec<Item>, scale: f32) -> [Vec<u8>; 3] {
             ..window(dots(wide), dots(high))
         };
         let mut painter = Painter::new();
+        painter.set_paper(true);
         painter.set_thorough(all);
         painter.paint(&s, &bands, &fonts, window).data
     };

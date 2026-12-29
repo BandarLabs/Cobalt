@@ -784,3 +784,22 @@ fn a_page_that_always_asks_for_idle_moments_leaves_time_to_its_workers() {
     );
     assert_eq!(said, ["from the worker", "1 true"]);
 }
+
+#[test]
+fn a_worker_is_told_how_what_it_waited_for_was_loaded() {
+    let worker = "const x = new XMLHttpRequest();
+        x.open('GET', 'a.txt', false);
+        x.send();
+        setTimeout(() => {
+            const all = performance.getEntriesByType('resource');
+            postMessage(all.map(e => e.initiatorType + ' ' + e.name.split('/').pop()).join());
+        }, 5);";
+    let page = format!(
+        "{LISTEN} setTimeout(() => {{
+            const all = performance.getEntriesByType('resource').map(e => e.name);
+            console.log(all.filter(n => n.endsWith('a.txt')).length) }}, 50)"
+    );
+    let said = run(&page, &[("w.js", worker), ("a.txt", "text")]);
+    // It is not for the page to hear of.
+    assert_eq!(said, ["xmlhttprequest a.txt", "0"]);
+}

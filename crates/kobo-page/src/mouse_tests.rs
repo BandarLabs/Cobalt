@@ -115,6 +115,30 @@ fn the_times_of_what_a_reader_does_are_counted_and_kept() {
           c.processingEnd - c.processingStart >= 29].join()";
     assert_eq!(say(&mut p, one), "true,true,true,true");
 }
+#[test]
+fn the_click_that_a_label_hands_on_is_counted_but_nothing_that_a_reader_did() {
+    let mut p = page_of(
+        "<label id=a for=b onclick='slow()'>x</label><input id=b type=checkbox onclick='slow()'>\
+         <script>var seen = [], counts = performance.eventCounts.entries(); \
+         const slow = () => { const t = performance.now(); while (performance.now() < t + 30); }; \
+         new PerformanceObserver(l => seen.push(...l.getEntries())) \
+         .observe({ type: 'event', durationThreshold: 16 })</script>",
+    );
+    drag(&mut p, &[(5.0, 10.0)]);
+    p.run(Duration::from_millis(100));
+    let all = "seen.filter(e => e.name == 'click').map(e => e.target.id + (e.interactionId > 0)) \
+         .sort().join() + [...counts].find(c => c[0] == 'click')[1]";
+    assert_eq!(say(&mut p, all), "atrue,bfalse2");
+}
+#[test]
+fn a_page_can_look_up_when_it_was_covered_and_when_it_came_back() {
+    let mut p = page_of("<p>x</p>");
+    crate::ui::set_hidden(&mut p.vm, true).unwrap();
+    crate::ui::set_hidden(&mut p.vm, false).unwrap();
+    let all = "const l = performance.getEntriesByType('visibility-state'); \
+         [...l.map(e => e.name), l[0].startTime, l[1] instanceof VisibilityStateEntry].join()";
+    assert_eq!(say(&mut p, all), "visible,hidden,visible,0,true");
+}
 
 #[test]
 fn a_press_in_an_editable_text_puts_the_caret_there() {

@@ -209,7 +209,16 @@ impl Group {
     pub fn key(&self) -> u64 {
         *self.key.get_or_init(|| {
             let mut h = DefaultHasher::new();
-            for hit in self.moves() {
+            // Beside a float with a shape its round corners count too.
+            let is_shaped = self.names().has(lays::outside());
+            let rounds = |b: &decl::Block| {
+                let is = |d: &decl::Decl| matches!(d.name, decl::Name::Long(p) if lays::rounds(p));
+                b.list.iter().any(is)
+            };
+            for hit in &self.hits {
+                if hit.marks() & LAYS == 0 && !(is_shaped && hit.source.with(rounds)) {
+                    continue;
+                }
                 match &hit.source {
                     Source::Rule(ix, e) => {
                         let e = &ix.entries[*e as usize];
@@ -222,7 +231,11 @@ impl Group {
                     Source::Inline(b) => {
                         for d in &b.borrow().list {
                             match &d.name {
-                                decl::Name::Long(p) if lays::moves(*p) => p.hash(&mut h),
+                                decl::Name::Long(p)
+                                    if lays::moves(*p) || is_shaped && lays::rounds(*p) =>
+                                {
+                                    p.hash(&mut h);
+                                }
                                 decl::Name::Long(_) => continue,
                                 decl::Name::Custom(n) => n.hash(&mut h),
                             }

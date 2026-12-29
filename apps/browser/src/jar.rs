@@ -11,9 +11,9 @@
 //! page or to the owner in any message. Whoever has it is signed in.
 
 use kobo_net::exchanged::{MAX_REQUEST_VALUE, REQUEST_TYPE};
-use kobo_net::{Asking, Exchanged, SignIn, Verb};
+use kobo_net::{Asking, Exchanged, SignIn, Told, Verb};
 use kobo_page::cookies::{Jar, Step, Why};
-use kobo_page::net::{Arrival, Head, Request};
+use kobo_page::net::{Arrival, Head, Passed, Request};
 use kobo_page::url::Url;
 use kobo_sdk::{Context, Header, Task, TaskError, TaskId, TaskOutcome, MAX_URL_LEN};
 use std::sync::Arc;
@@ -44,6 +44,10 @@ pub(crate) fn are_on() -> bool {
 
 /// The jar, and what is known about the place it is kept in.
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a question of its own about the jar or about this Cobalt"
+)]
 pub(crate) struct Cookies {
     jar: Jar,
     place: Place,
@@ -69,6 +73,8 @@ pub(crate) struct Cookies {
     signed_in: Vec<(String, String, SignIn)>,
     /// This Cobalt sends those, and what a page writes into `Authorization`.
     pub(crate) signs_in: bool,
+    /// This Cobalt says of a request that asks when each step of it was taken.
+    pub(crate) tells_the_way: bool,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Place {
@@ -328,6 +334,10 @@ pub(crate) struct Errand {
     ask: Ask,
     /// The headers that ask whether what is kept is still the same.
     questions: Vec<(&'static str, String)>,
+    /// When it was handed over, for one whose page may ask how it went.
+    since: Option<Instant>,
+    /// What the server said that has just sent it on, for such a one.
+    turned: Option<Head>,
 }
 /// What the next task of an errand is for.
 ///
@@ -411,10 +421,12 @@ fn exchange(
     url: String,
     asking: &Asking<'_>,
     sign_in: Option<&SignIn>,
+    with_way: bool,
     max_bytes: u32,
 ) -> Option<Task> {
     let task = Task::Post {
         body: match sign_in {
+            _ if with_way => asking.framed_with_way(sign_in)?,
             Some(sign_in) => asking.framed_as(sign_in)?,
             None => asking.framed()?,
         },
@@ -445,7 +457,26 @@ impl Errand {
             turned_away: false,
             era: cookies.era,
             questions: Vec::new(),
+            since: None,
+            turned: None,
         })
+    }
+    /// It is handed over next, and its page may ask how it went. The document
+    /// of a page has nobody to ask that yet, and is not told of it.
+    pub(crate) fn goes_now(&mut self) {
+        self.since = Some(Instant::now());
+    }
+    /// What Cobalt says of how it went that has now been answered.
+    pub(crate) fn passed(&self, outcome: &TaskOutcome) -> Vec<Passed> {
+        let told = match (self.since, self.ask, outcome) {
+            (Some(since), Ask::It, TaskOutcome::Completed(bytes)) => Exchanged::told(bytes, since),
+            _ => None,
+        };
+        told.map(|told| as_passed(&told)).unwrap_or_default()
+    }
+    /// The answer that has just sent it on to where it goes now.
+    pub(crate) fn turned(&mut self) -> Option<Head> {
+        self.turned.take()
     }
     /// The address that was asked for first.
     pub(crate) fn asked_for(&self) -> &str {
@@ -495,7 +526,7 @@ impl Errand {
                 Ask::First => format!("{}/", self.url.origin()),
                 _ => NOBODY.into(),
             };
-            return exchange(to, &nothing, None, 1024);
+            return exchange(to, &nothing, None, false, 1024);
         }
         let r = &self.request;
         let url = self.url.without_fragment();
@@ -538,7 +569,8 @@ impl Errand {
             body: self.text().unwrap_or_default(),
         };
         let sign_in = cookies.signature(&url, r);
-        exchange(url, &asking, sign_in.as_ref(), max_bytes)
+        let with_way = self.since.is_some() && cookies.tells_the_way;
+        exchange(url, &asking, sign_in.as_ref(), with_way, max_bytes)
     }
     /// The body, if it goes along as text.
     fn text(&self) -> Option<&str> {
@@ -700,11 +732,34 @@ impl Errand {
             return Led::Stopped(head);
         }
         self.request.is_sent_on(answer, &self.url, &next);
+        self.turned = self.since.map(|_| answer.clone());
         let last = self.url.href();
         self.why = self.why.through(&last, &self.request.method);
         self.url = next;
         Led::On(Box::new(self))
     }
+}
+
+/// The same in the words of the engine, in the order in which it happened.
+fn as_passed(told: &Told) -> Vec<Passed> {
+    let mut all = Vec::new();
+    let speaks = told.speaks.unwrap_or_default().to_owned();
+    all.extend(told.named.map(|(from, to)| Passed::Named { from, to }));
+    all.push(match told.line {
+        Some((from, safe, to)) => Passed::Line {
+            from,
+            safe: Some(safe),
+            to,
+            speaks,
+        },
+        None => Passed::Over(speaks),
+    });
+    all.extend(told.asked.map(Passed::Asked));
+    all.extend(told.early.map(Passed::Early));
+    all.extend(told.first.map(Passed::First));
+    all.extend(told.last.map(Passed::Last));
+    all.extend(told.packed.map(Passed::Packed));
+    all
 }
 
 impl Answer {
@@ -1833,6 +1888,41 @@ pub(crate) mod tests {
         };
         let errand = Errand::new(&cookies, odd).unwrap();
         assert!(errand.task(&mut cookies, 9).is_none());
+    }
+    #[test]
+    fn only_the_file_of_a_page_asks_how_it_went_and_only_a_cobalt_that_can_say() {
+        let mut cookies = signed_in(&Log::default());
+        let mut errand = Errand::new(&cookies, Request::by_hand(BANK)).unwrap();
+        let asks = |cookies: &mut Cookies, errand: &Errand| {
+            let Some(Task::Post { body, .. }) = errand.task(cookies, 9) else {
+                panic!("no task");
+            };
+            body.contains("\n:way\n")
+        };
+        cookies.tells_the_way = true;
+        assert!(!asks(&mut cookies, &errand));
+        errand.goes_now();
+        assert!(asks(&mut cookies, &errand));
+        cookies.tells_the_way = false;
+        assert!(!asks(&mut cookies, &errand));
+        // Of an answer that says nothing of it, nothing is made up.
+        let plain = format!("\0Cobalt-Exchange 200 {BANK}\n\n").into_bytes();
+        assert!(errand.passed(&TaskOutcome::Completed(plain)).is_empty());
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        let timed = |at: u128| {
+            let said = format!(":way at={at} asked=0 last=0 speaks=h2 packed=7");
+            let whole = format!("\0Cobalt-Exchange 200 {BANK}\n{said}\n\n");
+            errand.passed(&TaskOutcome::Completed(whole.into_bytes()))
+        };
+        let all = timed(at);
+        assert!(matches!(&all[0], Passed::Over(speaks) if speaks == "h2"));
+        assert!(matches!(all[1], Passed::Asked(_)) && matches!(all[2], Passed::Last(_)));
+        assert!(matches!(all[3], Passed::Packed(7)) && all.len() == 4);
+        // It cannot have been over a minute before it was handed over.
+        assert!(timed(at - 60_000_000).is_empty());
     }
     #[test]
     fn nothing_that_is_printed_says_what_is_in_a_cookie() {

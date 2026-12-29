@@ -1,7 +1,7 @@
 //! What small pages look like, by the grey of single places.
 
 use crate::live::{LivePage, Options};
-use kobo_paint::raster::{raster, Window};
+use kobo_paint::raster::{Bands, Painter, Window};
 use kobo_paint::scene::Item;
 use kobo_paint::FontBook;
 use std::rc::Rc;
@@ -46,7 +46,12 @@ impl Seen {
             stuck: true,
             color: false,
         };
-        Seen(BOOK.with(|b| raster(s, b, window)).data)
+        let mut painter = Painter::new();
+        painter.set_paper(true);
+        Seen(
+            BOOK.with(|b| painter.paint(s, &Bands::of(s), b, window))
+                .data,
+        )
     }
     fn grey(&self, x: usize, y: usize) -> u8 {
         self.0[y * SIZE[0] as usize + x]
@@ -764,6 +769,40 @@ fn what_was_chosen_in_a_drawing_is_a_box_and_the_rest_is_left_out() {
     );
     assert_eq!(all.len(), 1);
     assert!(!all[0].contains("others") && !all[0].contains("<switch"));
+}
+#[test]
+fn a_drawing_is_enlarged_once_with_all_that_is_in_it() {
+    let of = |frame: &str| {
+        drawings(&format!(
+            "<svg style='zoom:2' width=100 height=50 stroke=red stroke-width=2 {frame}>
+             <path d='M0 5h9' style='stroke-width:3px'/>
+             <path d='M0 9h9' vector-effect=non-scaling-stroke stroke-width=5 /></svg>"
+        ))
+        .remove(0)
+    };
+    let own = of("preserveAspectRatio=xMinYMin");
+    let room = "width=\"200\" height=\"100\"";
+    let frame = "viewBox=\"0 0 100 50\" preserveAspectRatio=\"none\"";
+    assert!(own.contains(&format!("{room} {frame}")), "{own}");
+    assert_eq!(own.matches("preserveAspectRatio").count(), 1, "{own}");
+    let framed = of("viewBox='0 0 10 5'");
+    assert!(framed.contains("viewBox=\"0 0 10 5\""), "{framed}");
+    assert_eq!(framed.matches("viewBox").count(), 1, "{framed}");
+    for (all, steady) in [(own, "5"), (framed, "0.5")] {
+        for wide in ["2", "3", steady] {
+            let wide = format!("stroke-width=\"{wide}\"");
+            assert!(all.contains(&wide), "{wide} in {all}");
+        }
+    }
+}
+#[test]
+fn what_cuts_a_box_is_enlarged_with_it() {
+    let all = drawings(
+        "<svg width=0 height=0><clipPath id=c><circle r=20 /></clipPath></svg>
+         <div style='zoom:2;width:50px;height:40px;background:red;clip-path:url(#c)'></div>",
+    );
+    let wanted = "width=\"100\" height=\"80\" viewBox=\"0 0 50 40\"";
+    assert!(all.iter().any(|a| a.contains(wanted)), "{all:?}");
 }
 #[test]
 fn what_moves_in_a_drawing_is_shown_as_it_ends() {

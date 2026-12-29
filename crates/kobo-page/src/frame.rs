@@ -1334,9 +1334,11 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (old_doc, is_first) = (f.doc, f.first);
     let scripting = rules.scripts && shown <= page(vm).options.most_windows;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
+    // The empty page of a new frame is not one that somebody went away from.
+    let was_ours = !f.first && f.origin == origin;
     let url = page_url_of(page(vm), doc).unwrap_or_default();
     reveal::leaves(vm, n, &origin, doc, &url);
-    put_away(vm, n, goes_on);
+    let left = put_away(vm, n, goes_on).filter(|_| was_ours);
     let f = frame(page(vm), n)?;
     let wish = f.wish;
     let is_own = f.led_by.as_ref().is_none_or(|o| *o == origin);
@@ -1372,14 +1374,18 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let f = frame(page(vm), n)?;
     let (realm, step) = (f.realm, !f.replaces);
     crate::location::document_came(vm, n, realm, &url, step, is_first);
+    if let Some(r) = realm {
+        vm.in_realm(r, |vm| crate::performance::document_began(vm, left));
+    }
     kept::forget_lost(vm);
     realm.filter(|_| scripting)
 }
 /// The page in a frame makes room for another one. `goes_on` when its window
 /// serves that one too. It is kept as it is if somebody may go back to it and
-/// nothing speaks against that.
-fn put_away(vm: &mut Vm, n: NodeId, goes_on: bool) {
-    let Some(f) = frame(page(vm), n) else { return };
+/// nothing speaks against that. Says when it was told that it is over, and when
+/// it had done what it does on that.
+fn put_away(vm: &mut Vm, n: NodeId, goes_on: bool) -> Option<[f64; 2]> {
+    let f = frame(page(vm), n)?;
     let (old, old_doc) = (f.realm, f.doc);
     if let Some(r) = old.filter(|_| !f.first) {
         vm.in_realm(r, |vm| {
@@ -1389,11 +1395,13 @@ fn put_away(vm: &mut Vm, n: NodeId, goes_on: bool) {
     }
     let stays = !goes_on && kept::may_be_kept(vm, n);
     leave_marked(vm, n, stays);
+    let left = old.and_then(|r| crate::performance::left_at(page(vm), r));
     // One that is put aside does not go on holding the mouse.
     crate::pointer_lock::page_left(vm, old_doc);
     // What it did on that may be a reason to end it after all.
     if stays && kept::may_be_kept(vm, n) {
-        return kept::keep(vm, n);
+        kept::keep(vm, n);
+        return left;
     }
     fold_inner(vm, n, old_doc);
     for inner in frames_in(page(vm), old_doc) {
@@ -1404,6 +1412,7 @@ fn put_away(vm: &mut Vm, n: NodeId, goes_on: bool) {
     }
     forget_files(vm, n, old_doc);
     crate::whole::page_left(vm, old_doc);
+    left
 }
 /// The frames within a page go with it, but not the steps that they have taken.
 fn fold_inner(vm: &mut Vm, n: NodeId, doc: NodeId) {
@@ -1438,12 +1447,17 @@ fn leave(vm: &mut Vm, r: RealmId, stays: bool) {
         let told = crate::event::dispatch_shown(vm, window, doc, e);
         // From here on nobody sees it.
         page(vm).part::<reader::Readers>().unseen.push(own);
+        if stays {
+            crate::performance::put_aside(vm, true);
+        }
         let how = crate::event::BUBBLES;
         let told = told.and_then(|_| crate::event::fire(vm, doc, "visibilitychange", how));
         crate::passing::page_left(vm);
         if !stays && told.is_ok() {
             let e = crate::event::trusted(vm, &crate::event::EVENT, "unload", QUIET, &[]);
+            crate::performance::leaves(vm, false);
             let _ = crate::event::dispatch_shown(vm, window, doc, e);
+            crate::performance::leaves(vm, true);
         }
         let readers = page(vm).part::<reader::Readers>();
         readers.leaving.pop();
@@ -1961,7 +1975,13 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         request.url = format!("{}#{hash}", request.url);
     }
     request.rank = Rank::Later;
-    request.initiator = "iframe";
+    let e = page(vm).dom.element(n);
+    request.initiator = match e.map(|e| &e.name.local) {
+        Some(name) if *name == local_name!("frame") => "frame",
+        Some(name) if *name == local_name!("embed") => "embed",
+        Some(name) if *name == local_name!("object") => "object",
+        _ => "iframe",
+    };
     request.by_reader = to.by_reader;
     if let Some(w) = frames(vm).of.get_mut(&n).and_then(|f| f.popup.as_mut()) {
         w.led |= to.by_reader;
@@ -2367,8 +2387,9 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let plain = !html && !xml;
     if plain && !is_text && medium.is_none() {
         // What cannot be shown here, such as the pages of a book, is nobody's
-        // to look into.
-        enough(vm, id);
+        // to look into. The page around it has not loaded anything either.
+        frames(vm).coming.remove(&id);
+        page(vm).wire.borrow_mut().cancel(id);
         if page(vm).dom.is_html(n, &local_name!("object")) {
             // Its page says what else there is, such as a link to it.
             return fall_back(vm, n);
@@ -2376,6 +2397,11 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
     }
+    let trip = page(vm).wire.borrow().trip(id).cloned();
+    let trip = trip.or_else(|| crate::performance::of_answer(page(vm), id, &url, head));
+    let c = frames(vm).coming.get(&id);
+    let is_hidden = c.is_some_and(|c| c.policy == "no-referrer");
+    let is_early = c.is_some_and(|c| c.early.is_some());
     let shown = if html { "text/html" } else { &*kind };
     let whole = url;
     let url = crate::location::passage::plain(&whole).to_string();
@@ -2428,21 +2454,24 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         let realm = page(vm).realm_of_node(doc);
         if vm.has_realm(realm) {
             vm.in_realm(realm, |vm| {
+                if let Some(t) = trip {
+                    crate::performance::document_is_fetched(vm, t, is_hidden, is_early);
+                    // No more of it is waited for.
+                    crate::performance::document_is_whole(vm, 0);
+                }
                 crate::preload::of_headers(vm, doc, &url, &head.headers)
             });
         }
         return;
     }
     let realm = put(vm, n, doc, terms);
-    let is_early = frames(vm)
-        .coming
-        .get(&id)
-        .is_some_and(|c| c.early.is_some());
     if let Some(r) = realm {
         vm.in_realm(r, |vm| {
+            if let Some(t) = trip {
+                crate::performance::document_is_fetched(vm, t, is_hidden, is_early);
+            }
             crate::preload::of_headers(vm, doc, &url, &head.headers);
             crate::speculation::of_headers(vm, &url, &head.headers);
-            crate::performance::page_comes(vm, is_early);
         });
     }
     if let Some(f) = frames(vm).of.get_mut(&n) {
@@ -2592,7 +2621,7 @@ fn finish(vm: &mut Vm, id: u64) {
             shown(vm, n);
         }
         Some((r, doc)) => vm.in_realm(r, |vm| {
-            crate::performance::page_came(vm, c.size);
+            crate::performance::document_is_whole(vm, c.size);
             reader::end(vm, doc)
         }),
         None if is_object(&page(vm).dom, n) => {

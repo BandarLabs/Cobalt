@@ -973,6 +973,26 @@ fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
     }
 }
 
+#[test]
+fn the_clock_of_a_frame_begins_with_its_page() {
+    let (mut p, _) = shown(Frames::All, "", "");
+    let before = "const from = performance.now(); while (performance.now() < from + 30);
+        const f = document.createElement('iframe'); f.src = '/near'; document.body.append(f)";
+    ask(&mut p, before);
+    settle(&mut p);
+    let script = "const own = f.contentWindow.performance;
+        const [n] = own.getEntriesByType('navigation');
+        [own.timeOrigin >= performance.timeOrigin + 30, own.now() < performance.now() - 29,
+            n.type, n.redirectCount, n.unloadEventStart, n.responseEnd > 0,
+            n.loadEventEnd >= n.responseEnd, own.navigation.type].join()";
+    assert_eq!(ask(&mut p, script), "true,true,navigate,0,0,true,true,0");
+    ask(&mut p, "f.contentWindow.location.reload()");
+    settle(&mut p);
+    let script = "const [m] = f.contentWindow.performance.getEntriesByType('navigation');
+        [m.type, m.unloadEventStart > 0, m.unloadEventEnd >= m.unloadEventStart].join()";
+    assert_eq!(ask(&mut p, script), "reload,true,true");
+}
+
 /// Goes on to another page once the first one has been drawn, and tells what
 /// both of them have heard.
 fn passed(inner: &'static str) -> String {
@@ -1055,6 +1075,29 @@ fn a_page_that_was_put_aside_is_as_it_was_when_its_window_goes_back() {
     settle(&mut p);
     let log = ask(&mut p, "localStorage.log");
     assert_eq!(log, "/onefalse /twofalse /onetrue ");
+}
+
+#[test]
+fn a_page_that_was_put_aside_keeps_its_own_clock_and_what_it_was_told_of_itself() {
+    const GOES: &str = "<script>const own = performance.timeOrigin;
+        performance.mark('here');
+        onpageshow = e => {
+            const [n] = performance.getEntriesByType('navigation');
+            const seen = performance.getEntriesByType('visibility-state').map(e => e.name);
+            localStorage.log = [localStorage.log || '', location.pathname, n.type,
+                performance.timeOrigin === own, performance.getEntriesByName('here').length,
+                ...seen].join(' ');
+            if (e.persisted) return;
+            setTimeout(() => location.pathname == '/one' ? location = '/two' : history.back(), 20);
+        }</script>";
+    let (mut p, _) = shown_with(with_windows(2), "", GOES);
+    ask(&mut p, "open('/one', '', 'noopener')");
+    settle(&mut p);
+    settle(&mut p);
+    let log = ask(&mut p, "localStorage.log");
+    let first = " /one navigate true 1 visible /two navigate true 1 visible";
+    let again = " /one navigate true 1 visible hidden visible";
+    assert_eq!(log, format!("{first}{again}"));
 }
 
 #[test]

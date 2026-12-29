@@ -1290,7 +1290,11 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
                     let loads = page(vm).part::<Loads>();
                     loads.on_wire.remove(&wire);
                     loads.forget_leave(r.load.here());
+                    let trip = page(vm).wire.borrow_mut().broke(wire).filter(|_| !asking);
                     page(vm).wire.borrow_mut().cancel(wire);
+                    if let Some(t) = trip {
+                        crate::performance::went(vm, t);
+                    }
                     tell(vm, owner, News::Failed(why))?;
                 }
             }

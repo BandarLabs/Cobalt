@@ -394,7 +394,7 @@ static CONTEXT: Interface = Interface {
             let now = play::clock(vm, id)?;
             let c = ctx(vm, id)?;
             let (time, r) = (c.time(now), c.realm);
-            let clock = vm.in_realm(r, |vm| page(vm).time());
+            let clock = vm.in_realm(r, |vm| crate::performance::now(page(vm)));
             let time = (time - play::delay(vm)).max(0.0);
             let all = [
                 ("contextTime", Value::num(time)),
