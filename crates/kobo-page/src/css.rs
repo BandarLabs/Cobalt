@@ -40,6 +40,7 @@ pub mod typed;
 pub mod value;
 pub mod views;
 pub mod watch;
+pub mod whence;
 pub mod will;
 
 use crate::conv;

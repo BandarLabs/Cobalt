@@ -1270,6 +1270,8 @@ pub struct Source {
     pub from: Option<Rc<str>>,
     /// Lines and columns before its start, for text that is part of a file.
     pub start: (u32, u32),
+    /// What the host wants back with each `import()` of it.
+    pub by: u32,
     /// Where the lines after the first one begin, once somebody asked. Scripts
     /// that make many errors ask for each.
     pub lines: std::cell::OnceCell<Vec<u32>>,

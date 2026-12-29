@@ -11,7 +11,7 @@
 
 use super::contact::Contact;
 use super::{all_within, frame, frame_at, frame_of, frames, frames_in, reader, remove, stop};
-use super::{Fills, Frames, Origin, Rules, Stage};
+use super::{Frames, Origin, Rules, Stage};
 use crate::event::{Target, TRANSITION};
 use crate::navigation::Kind;
 use crate::page::{page, wrap, Page};
@@ -41,7 +41,6 @@ pub(super) struct Kept {
     referrer: Option<String>,
     led_by: Option<Origin>,
     wish: &'static str,
-    fills: (Fills, String),
     above: Rc<[Origin]>,
     refresh: Option<String>,
     contact: Option<(Contact, u32)>,
@@ -161,7 +160,6 @@ pub(super) fn keep(vm: &mut Vm, n: NodeId) {
         referrer: f.referrer.clone(),
         led_by: f.led_by.clone(),
         wish: f.wish,
-        fills: f.fills.clone(),
         above: f.above.clone(),
         refresh: f.refresh.clone(),
         contact: before.map(|b| (b.contact, b.group)).or(now),
@@ -190,6 +188,18 @@ pub(super) fn forget_lost(vm: &mut Vm) {
             let k = frames(vm).kept.remove(at);
             drop_page(vm, k);
         }
+    }
+}
+/// Lets go of the pages of an origin, whose server does not want what they hold
+/// to be seen again. Those that are shown now are not kept later either.
+pub(super) fn forget_site(vm: &mut Vm, origin: &str) {
+    let is_of = |o: &Origin| matches!(o, Origin::Known(_)) && o.text() == origin;
+    while let Some(at) = frames(vm).kept.iter().position(|k| is_of(&k.origin)) {
+        let k = frames(vm).kept.remove(at);
+        drop_page(vm, k);
+    }
+    for f in frames(vm).of.values_mut().filter(|f| is_of(&f.origin)) {
+        f.unkept = true;
     }
 }
 fn drop_page(vm: &mut Vm, k: Kept) {
@@ -269,9 +279,10 @@ pub(super) fn show(vm: &mut Vm, n: NodeId, number: u32) -> Res<bool> {
     f.realm = Some(k.realm);
     (f.doc, f.origin, f.rules, f.scripting) = (k.doc, k.origin, k.rules, true);
     (f.referrer, f.led_by, f.wish) = (k.referrer, k.led_by, k.wish);
-    (f.fills, f.above, f.refresh) = (k.fills, k.above, k.refresh);
+    (f.above, f.refresh) = (k.above, k.refresh);
     (f.first, f.hollow, f.goes, f.unkept) = (false, false, false, false);
     f.picture = None;
+    (f.empty, f.strayed) = (false, false);
     f.front = front;
     if let (Some(w), Some((contact, group))) = (&mut f.popup, k.contact) {
         (w.contact, w.group) = (contact, group);

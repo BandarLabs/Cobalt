@@ -1793,6 +1793,11 @@ impl Heap {
                 }
             }
             Kind::Typed(b) | Kind::DataView(b) => m.object(b.buffer),
+            Kind::Buffer(b) => {
+                if let Some(of) = b.of {
+                    m.object(of);
+                }
+            }
             Kind::Promise(b) => b.trace(m),
             Kind::Proxy(b) => {
                 m.object(b.target);

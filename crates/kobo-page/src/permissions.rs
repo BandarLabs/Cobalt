@@ -15,11 +15,13 @@ use crate::idl::{
 use crate::kept::the_one;
 use crate::location::this_navigator;
 use crate::page::{page, Page};
+use crate::shell::{shell, Leave};
 use crate::streams;
 use kobo_js::{Call, Res, Value, Vm};
 
-/// All names that are known, with whether it is allowed. Text goes to the
-/// clipboard after a tap.
+/// All names that are known, with whether it is allowed. For the clipboard that
+/// is the usual answer, and the program has the last word on it: see
+/// [`by_program`].
 const KNOWN: &[(&str, &str)] = &[
     ("accelerometer", "denied"),
     ("ambient-light-sensor", "denied"),
@@ -46,7 +48,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("storage-access", "granted"),
     ("window-management", "denied"),
 ];
-struct Status(&'static (&'static str, &'static str));
+struct Status(&'static str, &'static str);
 crate::idl::plain_data!(Status);
 
 static PERMISSIONS: Interface = Interface {
@@ -68,7 +70,7 @@ fn status(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(s) = vm.host_data::<Status>(c.this) else {
         return illegal_this(vm);
     };
-    let t = if c.data == 0 { s.0 .0 } else { s.0 .1 };
+    let t = if c.data == 0 { s.0 } else { s.1 };
     Ok(vm.new_str(t))
 }
 fn query(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -86,8 +88,39 @@ fn query(vm: &mut Vm, c: &Call) -> Res<Value> {
         let why = format!("'{name}' is not the name of a permission.");
         return Err(vm.type_error(&why));
     };
-    let s = new_object(vm, &PERMISSION_STATUS, Status(found));
+    let said = by_program(vm, found.0).unwrap_or(found.1);
+    let p = page(vm);
+    let doc = p.document;
+    let is_kept = |p: &mut Page| match (said, doc) {
+        ("granted" | "prompt", Some(doc)) => !crate::allow::has(p, doc, found.0),
+        _ => false,
+    };
+    let state = if is_kept(p) { "denied" } else { said };
+    let s = new_object(vm, &PERMISSION_STATUS, Status(found.0, state));
     Ok(streams::resolved(vm, s.into()).into())
+}
+/// What the program around the page says of the clipboard. A page that has to
+/// wait for a touch before it can read is told to ask, as it is with a touch
+/// that a person says yes to that.
+fn by_program(vm: &mut Vm, name: &str) -> Option<&'static str> {
+    match name {
+        "clipboard-read" => {
+            let r = vm.realm();
+            if crate::asker::is_stranger(page(vm), r) {
+                return Some("denied");
+            }
+            Some(match shell(vm).may_read_clipboard() {
+                Leave::Never => "denied",
+                Leave::AfterTouch => "prompt",
+                Leave::Always => "granted",
+            })
+        }
+        "clipboard-write" => Some(match shell(vm).may_write_clipboard() {
+            Leave::Never => "denied",
+            Leave::AfterTouch | Leave::Always => "granted",
+        }),
+        _ => None,
+    }
 }
 
 // ---- Storage ----
@@ -98,16 +131,17 @@ static STORAGE_MANAGER: Interface = Interface {
         op("estimate", 0, |vm, c| {
             promised(vm, |vm| {
                 this_single(vm, c, &STORAGE_MANAGER)?;
+                keeps_things(vm)?;
                 let usage = crate::idb::usage(vm);
+                let quota = crate::idb::quota(vm);
                 let all = [
-                    ("quota", Value::num(crate::idb::QUOTA as f64)),
+                    ("quota", Value::from_usize(quota)),
                     ("usage", Value::from_usize(usage)),
                 ];
                 let all = conv::dict(vm, &all);
                 Ok(streams::resolved(vm, all.into()).into())
             })
         }),
-        op("persist", 0, not_kept),
         op("persisted", 0, not_kept),
         op("getDirectory", 0, |vm, c| {
             promised(vm, |vm| {
@@ -121,8 +155,17 @@ static STORAGE_MANAGER: Interface = Interface {
 fn not_kept(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm| {
         this_single(vm, c, &STORAGE_MANAGER)?;
+        keeps_things(vm)?;
         Ok(streams::resolved(vm, Value::FALSE).into())
     })
+}
+/// A page that is nobody's has no place where things are kept for it.
+fn keeps_things(vm: &mut Vm) -> Res<()> {
+    let is_nobodys = crate::handler::page_origin(vm) == "null";
+    if is_nobodys && !crate::handler::page_url(vm).starts_with("file:") {
+        return Err(vm.type_error("Nothing can be kept for this page."));
+    }
+    Ok(())
 }
 
 // ---- What a document is allowed ----
@@ -130,80 +173,31 @@ fn not_kept(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// A frame of another site sees none of what it keeps as a page.
 fn storage_access(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm| {
-        conv::this_document(vm, c)?;
-        let r = vm.realm();
-        let is_own = !crate::asker::is_stranger(page(vm), r);
-        match (c.data, is_own) {
+        let doc = conv::this_document(vm, c)?;
+        let p = page(vm);
+        if !p.is_shown(doc) {
+            let why = "The document is not shown in any window.";
+            return Err(dom_error(vm, "InvalidStateError", why));
+        }
+        let r = p.realm_of_doc(doc);
+        let is_own = !crate::asker::is_stranger(p, r);
+        // Whoever is on the way of such a page could take what it is given.
+        let is_own = is_own && crate::window::is_secure(vm);
+        if c.data == 1 && !crate::allow::may(vm, doc, "storage-access") {
+            let why = "The page around this one does not lend it its storage.";
+            return Err(dom_error(vm, "NotAllowedError", why));
+        }
+        // A sandbox says no to the question, but takes nothing away.
+        let is_given = is_own && crate::frame::may_ask_for_storage(page(vm), r);
+        match (c.data, is_given) {
             (0, _) => Ok(streams::resolved(vm, Value::bool(is_own)).into()),
             (_, true) => Ok(streams::resolved(vm, Value::UNDEFINED).into()),
             _ => {
-                let why = "A frame of another site has no storage of its own.";
+                let why = "The document may not use what its site keeps.";
                 Err(dom_error(vm, "NotAllowedError", why))
             }
         }
     })
-}
-static FEATURE_POLICY: Interface = Interface {
-    name: "FeaturePolicy",
-    methods: &[
-        op("allowsFeature", 1, |vm, c| {
-            this_single(vm, c, &FEATURE_POLICY)?;
-            need(vm, c, 1)?;
-            let name = c.arg(vm, 0);
-            let name = conv::text(vm, name)?;
-            let is = allowed(vm).contains(&&*name.to_str());
-            Ok(Value::bool(is))
-        }),
-        op("features", 0, |vm, c| {
-            this_single(vm, c, &FEATURE_POLICY)?;
-            Ok(names(vm, WHAT))
-        }),
-        op("allowedFeatures", 0, |vm, c| {
-            this_single(vm, c, &FEATURE_POLICY)?;
-            let all = allowed(vm);
-            Ok(names(vm, &all))
-        }),
-        op("getAllowlistForFeature", 1, |vm, c| {
-            this_single(vm, c, &FEATURE_POLICY)?;
-            need(vm, c, 1)?;
-            let name = c.arg(vm, 0);
-            let name = conv::text(vm, name)?;
-            let list = match allowed(vm).contains(&&*name.to_str()) {
-                true => vec![vm.new_str("*")],
-                false => Vec::new(),
-            };
-            Ok(vm.new_array(list).into())
-        }),
-    ],
-    ..INTERFACE
-};
-/// What works here and what a page may keep itself from.
-const WHAT: &[&str] = &[
-    "autoplay",
-    "clipboard-write",
-    "fullscreen",
-    "storage-access",
-    "sync-xhr",
-];
-/// All of it that the page's own server has not forbidden, as in
-/// `Permissions-Policy: autoplay=()`.
-fn allowed(vm: &mut Vm) -> Vec<&'static str> {
-    let forbidden = forbidden(page(vm));
-    let all = WHAT.iter().copied();
-    all.filter(|w| !forbidden.contains(w)).collect()
-}
-fn forbidden(p: &Page) -> Vec<&str> {
-    let of = p.options.headers.iter();
-    let of = of.filter(|h| h.0.eq_ignore_ascii_case("permissions-policy"));
-    let all = of.flat_map(|h| h.1.split(','));
-    all.filter_map(|p| p.trim().strip_suffix("=()")).collect()
-}
-pub fn is_allowed(p: &Page, what: &str) -> bool {
-    !forbidden(p).contains(&what)
-}
-fn names(vm: &mut Vm, all: &[&str]) -> Value {
-    let all = all.iter().map(|n| vm.new_str(n)).collect();
-    vm.new_array(all).into()
 }
 /// Where in the text a link led to. There is nothing to read there, but that
 /// it is there tells a page that such links work.
@@ -236,23 +230,21 @@ pub fn install_common(vm: &mut Vm) {
 }
 pub fn install(vm: &mut Vm) {
     install_common(vm);
-    for i in [&FRAGMENT_DIRECTIVE, &FEATURE_POLICY] {
-        crate::idl::install(vm, i);
+    if crate::window::is_secure(vm) {
+        // Only a page can be asked about, and not one of its workers.
+        let storage = crate::idl::install(vm, &STORAGE_MANAGER);
+        members(vm, storage, &[], &[op("persist", 0, not_kept)]);
     }
+    crate::idl::install(vm, &FRAGMENT_DIRECTIVE);
+    crate::allow::install(vm);
     let doc = crate::idl::install(vm, &crate::document::DOCUMENT);
     members(
         vm,
         doc,
-        &[
-            ro("featurePolicy", |vm, c| {
-                conv::this_document(vm, c)?;
-                Ok(the_one(vm, &FEATURE_POLICY).into())
-            }),
-            ro("fragmentDirective", |vm, c| {
-                conv::this_document(vm, c)?;
-                Ok(the_one(vm, &FRAGMENT_DIRECTIVE).into())
-            }),
-        ],
+        &[ro("fragmentDirective", |vm, c| {
+            conv::this_document(vm, c)?;
+            Ok(the_one(vm, &FRAGMENT_DIRECTIVE).into())
+        })],
         &[
             op("hasStorageAccess", 0, storage_access),
             op("requestStorageAccess", 0, storage_access).with(1),

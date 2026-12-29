@@ -72,14 +72,21 @@ fn look_outside(vm: &mut Vm) {
 
 pub(super) fn may_write(vm: &mut Vm) -> bool {
     let ever = activation(page(vm)).0;
-    shell(vm).may_write_clipboard().holds(ever)
+    shell(vm).may_write_clipboard().holds(ever) && is_lent(vm, "clipboard-write")
 }
 /// What a person has there is nobody's business but theirs, so a page of
 /// another site in a frame gets none of it.
 fn may_read(vm: &mut Vm) -> bool {
     let r = vm.realm();
     let now = activation(page(vm)).1;
-    !crate::asker::is_stranger(page(vm), r) && shell(vm).may_read_clipboard().holds(now)
+    let is_own = !crate::asker::is_stranger(page(vm), r);
+    let is_let = is_own && shell(vm).may_read_clipboard().holds(now);
+    is_let && is_lent(vm, "clipboard-read")
+}
+/// Whether the site of the page and the pages around it let it do that.
+fn is_lent(vm: &mut Vm, what: &str) -> bool {
+    let doc = page(vm).document;
+    doc.is_none_or(|doc| crate::allow::may(vm, doc, what))
 }
 pub(super) fn read_text(vm: &mut Vm) -> Res<Value> {
     if !may_read(vm) {
@@ -269,6 +276,39 @@ mod tests {
         p.act(|vm| crate::ui::tap(vm, n, (1.0, 1.0)));
         p.run(Duration::from_millis(100));
         p.eval("said.join(' ')").expect("what was said")
+    }
+
+    #[test]
+    fn a_page_is_told_whether_it_may_read_by_what_the_program_says() {
+        let script = "for (const name of ['clipboard-read', 'clipboard-write']) { \
+             say((await navigator.permissions.query({ name })).state) }";
+        assert_eq!(after_a_tap(script), "prompt granted");
+    }
+
+    #[test]
+    fn a_site_that_forbids_itself_the_clipboard_neither_reads_nor_writes_there() {
+        let mut options = Options::default();
+        let rules = "clipboard-read=(), clipboard-write=()".to_string();
+        options.headers.push(("Permissions-Policy".into(), rules));
+        let mut p = LivePage::new("https://example.org/", options, Box::new(Offline::new()));
+        set_shell(&mut p.vm, Box::new(Open));
+        p.read(
+            "<!doctype html><p id=p>x</p><script>const said = []; \
+             const no = e => said.push(e.name); const c = navigator.clipboard; \
+             p.onclick = async () => { await c.readText().catch(no); \
+             await c.writeText('x').catch(no); \
+             const s = await navigator.permissions.query({ name: 'clipboard-read' }); \
+             said.push(s.state) }</script>",
+        );
+        p.end();
+        let doc = p.page().doc();
+        let n = p.page().dom.by_id(doc, &"p".into()).expect("a paragraph");
+        p.act(|vm| crate::ui::tap(vm, n, (1.0, 1.0)));
+        p.run(Duration::from_millis(100));
+        assert_eq!(
+            p.eval("said.join(' ')").expect("what was said"),
+            "NotAllowedError NotAllowedError denied"
+        );
     }
 
     #[test]

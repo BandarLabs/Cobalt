@@ -11,6 +11,7 @@
 pub mod abort;
 mod across;
 pub mod ahead;
+mod allow;
 pub mod aloud;
 pub mod ask;
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub mod caret_at;
 mod cased;
 pub mod changes;
 pub mod charset;
+mod clearing;
 pub mod clipboard;
 pub mod cloning;
 pub mod commands;
@@ -46,6 +48,7 @@ mod cut_tests;
 mod deep_tests;
 pub mod digest;
 pub mod document;
+mod document_policy;
 #[cfg(test)]
 mod dom_tests;
 pub mod driven;
@@ -83,6 +86,7 @@ pub mod idna;
 pub mod import_map;
 pub mod internals;
 pub mod intersection;
+mod isolation;
 pub mod keeping;
 mod kept;
 mod keys;
@@ -107,6 +111,7 @@ mod mouse_tests;
 mod navigation;
 pub mod net;
 pub mod node;
+mod notifications;
 pub mod observable;
 pub mod observer;
 #[cfg(feature = "offline")]
@@ -124,6 +129,7 @@ pub mod range;
 pub mod reader;
 pub mod rect;
 pub mod reflect;
+pub mod reporting;
 pub mod resize;
 #[cfg(test)]
 mod rest_tests;
@@ -208,6 +214,7 @@ pub mod rendered;
 pub mod rest;
 pub mod reveal;
 pub mod srcset;
+mod structured;
 pub mod submit;
 pub mod svg;
 pub mod tables;

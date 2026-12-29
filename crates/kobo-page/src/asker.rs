@@ -41,6 +41,15 @@ impl Signed {
             self.by = None;
         }
     }
+    /// The window that wants it has gone, and another one sees it through. It is
+    /// still for the origin that began it.
+    pub fn acts_for(&mut self, origin: &str) {
+        let r = &mut self.request;
+        if r.from != origin {
+            r.sent_on |= Owner::at(origin).is_none() || Owner::at(origin) != Owner::at(&r.from);
+            r.from = origin.into();
+        }
+    }
     pub fn into_request(self) -> Request {
         self.request
     }
@@ -135,7 +144,6 @@ pub fn kept_for(p: &Page, r: RealmId, origin: String) -> String {
     kept_among(around(p, r), origin)
 }
 /// The same for a page of an origin that is to be shown in a frame of a window.
-#[cfg(feature = "offline")]
 pub fn kept_inside(p: &Page, r: RealmId, origin: String) -> String {
     let all = around(p, r).map(|mut all| {
         all.insert(0, origin.clone());
@@ -191,11 +199,19 @@ impl Page {
     pub fn sign_for(&self, r: RealmId, mut request: Request) -> Signed {
         request.front = front(self, r);
         request.from = origin(self, r);
+        if request.url.starts_with("blob:") {
+            request.place = Some(crate::blob::place_of(self, r));
+        }
         self.make_safe(r, &mut request);
         if let Some(doc) = self.doc_of(r) {
-            let ways = Ways::of(self, doc, what_for(request.dest));
-            request.ways = std::mem::take(&mut request.ways).and(ways);
+            // What a site is told of its own page goes by no rule, and neither
+            // do the rules for fetching ahead that its server has named.
+            if !matches!(request.dest, "report" | "speculationrules") {
+                let ways = Ways::of(self, doc, what_for(request.dest));
+                request.ways = std::mem::take(&mut request.ways).and(ways);
+            }
             request.embeds = crate::csp::embeds(self, doc);
+            request.tells = crate::embedding::told(self, doc).tells;
             // Another site that is not told who asks gives nothing that is only
             // for the reader.
             let is_foreign = crate::url::origin(&request.url) != request.from;
@@ -284,6 +300,10 @@ impl Page {
         };
         request.from = origin(self, from);
         if !own {
+            let maker = crate::url::origin(&request.url);
+            if request.url.starts_with("blob:") && maker != "null" {
+                request.place = Some(kept_inside(self, realm_around(self, n), maker));
+            }
             self.make_safe(realm_around(self, n), &mut request);
             let doc = self.dom.node(n).doc;
             request.ways = Ways::of(self, doc, what_for(request.dest));
@@ -498,6 +518,11 @@ mod tests {
             ""
         );
         assert_eq!(told("<script>fetch('/a')</script>"), whole);
+        // Of several, the one that was changed last counts.
+        let changed = "<meta name=referrer content=no-referrer id=first>
+            <meta name=referrer content=origin>
+            <script>first.content = 'unsafe-url'; fetch('http://b.test/a')</script>";
+        assert_eq!(told(changed), whole);
     }
     #[test]
     fn a_frame_of_another_site_and_all_in_it_go_without() {

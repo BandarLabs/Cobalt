@@ -682,6 +682,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         return in_realm_of(vm, doc, |vm| crate::window::open_member(vm, "open", &args));
     }
     crate::reader::open(vm, doc)?;
+    crate::frame::opened(vm, doc);
     Ok(c.this)
 }
 fn close(vm: &mut Vm, c: &Call) -> Res<Value> {

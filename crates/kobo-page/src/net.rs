@@ -13,7 +13,7 @@ pub use served::{leads_on, mismatch, By, Caught, Made, Next, Way};
 use crate::asker::Signed;
 pub use crate::cookies::Step;
 use crate::cookies::{Owner, Why};
-use crate::embedding::Embeds;
+use crate::embedding::{Embeds, Withheld};
 use crate::fetch::data;
 use crate::fetch::load::is_trustworthy;
 use crate::url::Url;
@@ -103,11 +103,22 @@ pub struct Request {
     pub is_refused: bool,
     /// What the page takes in from other sites.
     pub embeds: crate::embedding::Embeds,
+    /// What it would take in by rules that only tell.
+    pub tells: crate::embedding::Embeds,
+    /// The address that the page has asked for, where this is a later one on
+    /// the way from there. Empty for the first.
+    pub first: String,
+    /// Under which name whoever asks keeps things, for the address of a blob.
+    /// `None` when that is nothing to go by.
+    pub place: Option<String>,
     /// Where servers may send it on to, by the page's own rules.
     pub ways: crate::csp::Ways,
     /// Whether the last server that sent it on named an open line, which gave
     /// way to a safe one. What is on its way and what waits for it share it.
     pub led_open: Option<Arc<AtomicBool>>,
+    /// Whether it has ever been with another site, for whoever wants to know
+    /// that of a file that came from its own in the end.
+    pub strayed: Option<Arc<AtomicBool>>,
 }
 /// Whose rules something is fetched by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -309,7 +320,14 @@ impl Request {
     /// asked, for the asking alone could tell them something. `None` when it
     /// may go on.
     pub fn is_stopped_at(&self, next: &Url) -> Option<Head> {
-        (!self.ways.lead_to(next)).then(|| Head {
+        // What has to come from the page's own site does not go anywhere else,
+        // also when it would come back from there.
+        let leaves = self.mode == Mode::SameOrigin
+            && !self.is_own_affair
+            && !self.from.is_empty()
+            && matches!(&*next.scheme, "http" | "https")
+            && next.origin() != self.from;
+        (leaves || !self.ways.lead_to(next)).then(|| Head {
             status: 200,
             url: next.href(),
             ..Head::default()
@@ -337,6 +355,11 @@ impl Request {
             });
         }
         let is_other = next.origin() != last.origin();
+        if let Some(strayed) = &self.strayed {
+            if last.origin() != self.from || next.origin() != self.from {
+                strayed.store(true, Ordering::Relaxed);
+            }
+        }
         if is_other {
             // It was meant for the site before.
             { &mut self.headers }.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
@@ -475,6 +498,28 @@ impl Request {
             }
             _ => None,
         }
+    }
+    /// Whether an answer is kept from the page only because the other site does
+    /// not say that it lends it, and whether it would be by the rules that only
+    /// tell.
+    fn withholds(&self, head: &Head) -> (bool, bool) {
+        let (holds, tells) = (self.wants_leave(), self.tells == Embeds::Lent);
+        if self.mode != Mode::NoCors || self.is_for_somebody || !(holds || tells) {
+            return (false, false);
+        }
+        #[cfg(feature = "offline")]
+        if matches!(head.made(), Some(Made::Open | Made::Declined)) {
+            return (false, false);
+        }
+        let url = match head.url.is_empty() {
+            true => &self.url,
+            false => &head.url,
+        };
+        let came = Url::parse(url, None).filter(|u| matches!(&*u.scheme, "http" | "https"));
+        let is_silent = came.is_some_and(|u| {
+            head.lends_to(&self.from, &u, false) && !head.lends_to(&self.from, &u, true)
+        });
+        (is_silent && holds, is_silent && tells)
     }
     /// Whether another site has to say that it lends what the page takes in, so
     /// that its silence does not do.
@@ -783,6 +828,8 @@ pub struct Wire {
     /// Addresses that something came from in place of the open ones that a
     /// server had named, the latest last.
     named_open: VecDeque<String>,
+    /// What windows have not been given, until they are told.
+    withheld: Vec<Withheld>,
     /// Those whose answers may change what the page says: scripts, sheets and
     /// what scripts fetch.
     wanted: HashSet<u64>,
@@ -791,7 +838,7 @@ pub struct Wire {
     held: Vec<(u64, Request)>,
     /// What `blob:` addresses stand for. They work for anything the page
     /// fetches, because the answer is given here.
-    pub blobs: HashMap<String, (crate::blob::Bytes, String)>,
+    pub blobs: HashMap<String, crate::blob::Given>,
     /// What service workers are asked for.
     #[cfg(feature = "offline")]
     served: served::Served,
@@ -813,6 +860,7 @@ impl Wire {
             ways: HashMap::new(),
             asked: HashMap::new(),
             named_open: VecDeque::new(),
+            withheld: Vec::new(),
             wanted: HashSet::new(),
             holding: None,
             held: Vec::new(),
@@ -879,6 +927,10 @@ impl Wire {
             let id = a.id;
             if a.asked_in.replace(realm).is_none() {
                 let began = a.began;
+                let request = Request {
+                    strayed: a.request.strayed.clone(),
+                    ..request
+                };
                 self.whose.insert(id, realm);
                 self.set_out(id, &request, began);
                 // What has come of it so far is looked at now.
@@ -1022,6 +1074,10 @@ impl Wire {
                 self.net.hurry(a.id, request.rank);
             } else {
                 self.note(a.id, a.request.rank);
+                let request = Request {
+                    strayed: a.request.strayed.clone(),
+                    ..request
+                };
                 self.set_out(a.id, &request, a.began);
             }
             for x in a.got.into_iter().rev() {
@@ -1096,6 +1152,21 @@ impl Wire {
             self.early.push_front((id, Arrival::Done));
             return Arrival::Head(head);
         }
+        if let (Some(r), Some(&realm)) = (self.asked.get(&id), self.whose.get(&id)) {
+            let (holds, tells) = r.withholds(head);
+            if holds || tells {
+                let first = if r.first.is_empty() { &r.url } else { &r.first };
+                let it = Withheld {
+                    realm,
+                    what: "corp",
+                    url: first.clone(),
+                    dest: Some(r.dest),
+                    holds,
+                    tells,
+                };
+                self.withhold(it);
+            }
+        }
         let why = self.asked.get(&id).and_then(|r| r.refuses(head));
         match why {
             Some(why) => {
@@ -1105,10 +1176,31 @@ impl Wire {
             None => what,
         }
     }
+    /// Keeps in mind that a window is to be told of something it was not given.
+    pub fn withhold(&mut self, it: Withheld) {
+        if self.withheld.len() < NAMED {
+            self.withheld.push(it);
+        }
+    }
+    pub fn take_withheld(&mut self) -> Vec<Withheld> {
+        std::mem::take(&mut self.withheld)
+    }
+    /// The address that was asked for something, and whether the site there was
+    /// told who the reader is.
+    pub fn asked_of(&self, id: u64) -> Option<(String, bool)> {
+        let r = self.asked.get(&id)?;
+        Some((r.url.clone(), r.credentials))
+    }
     /// Whether an address that a server has led to stands for an open one that
     /// it named.
     pub fn was_named_open(&self, url: &str) -> bool {
         self.named_open.iter().any(|named| named == url)
+    }
+    /// Whether a request that is under way has been with another site before it
+    /// was answered. Only those are watched that say so.
+    pub fn has_strayed(&self, id: u64) -> bool {
+        let strayed = self.asked.get(&id).and_then(|r| r.strayed.as_ref());
+        strayed.is_some_and(|s| s.load(Ordering::Relaxed))
     }
     /// Notes what has arrived. The trip of a request that is over, if a page
     /// is told of it.
@@ -1159,6 +1251,20 @@ impl Wire {
             }
             _ => None,
         }
+    }
+    /// The trip of a request that needed no network, as its answer had been
+    /// kept.
+    pub fn was_at_hand(&mut self, request: &Request, head: &Head, size: usize) -> Option<Trip> {
+        self.last += 1;
+        let id = self.last;
+        self.set_out(id, request, kobo_js::clock::now());
+        self.went(id, &Arrival::Head(head.clone()));
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.size = size;
+        }
+        let trip = self.went(id, &Arrival::Done);
+        self.over(id);
+        trip
     }
     /// A server has led on to another address: what is known of the way so far.
     pub fn leads_on(&mut self, id: u64) -> Option<Trip> {
@@ -1311,16 +1417,19 @@ impl Wire {
     }
     fn blob(&self, request: &Request) -> Result<(Head, Vec<u8>), String> {
         let url = request.url.split('#').next().unwrap_or("");
-        let (data, kind) = self.blobs.get(url).ok_or("nothing is at this address")?;
+        let given = self.blobs.get(url).ok_or("nothing is at this address")?;
         let owner = Url::parse(url, None).map(|u| u.origin());
         // Another site may show the page that one has made, and no more.
         if request.mode != Mode::Navigate && owner.as_deref() != Some(request.from_text()) {
             return Err("it belongs to another site".into());
         }
+        if request.place.as_ref().is_some_and(|p| *p != given.place) {
+            return Err("it was given out below another site".into());
+        }
         if request.method != "GET" {
             return Err("only GET works here".into());
         }
-        let all = data.get();
+        let all = given.data.get();
         let (mut status, mut body, mut headers) = (200, all, Vec::new());
         let range = |h: &(String, String)| h.0.eq_ignore_ascii_case("range");
         if let Some((_, r)) = request.headers.iter().find(|h| range(h)) {
@@ -1334,7 +1443,7 @@ impl Wire {
             ));
         }
         headers.push(("Content-Length".into(), body.len().to_string()));
-        headers.push(("Content-Type".into(), kind.clone()));
+        headers.push(("Content-Type".into(), given.kind.clone()));
         let head = Head {
             reason: if status == 200 {
                 "OK"

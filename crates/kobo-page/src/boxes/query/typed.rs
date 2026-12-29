@@ -119,8 +119,9 @@ impl Boxes {
             };
             return vec![rect(start + x - shift, y, w)];
         }
-        let up = self.scrolled_by(n)[1];
-        let mut lines = crate::boxes::typed::wrapped(fonts, font, &text, room[0]);
+        let [aside, up] = self.scrolled_by(n);
+        let along = if look.space.wrap { room[0] } else { f32::INFINITY };
+        let mut lines = crate::boxes::typed::wrapped(fonts, font, &text, along);
         if lines.is_empty() {
             lines.push((0, 0));
         }
@@ -129,7 +130,7 @@ impl Boxes {
             let y = i as f32 * line - up;
             // Each line stands at the side that the style names.
             let long = fonts.width(font, &text[start..end]);
-            let first = (room[0] - long).max(0.0) * align;
+            let first = crate::boxes::typed::start(look, room[0] - long) - aside;
             let stretch = |a: f32, b: f32| match back {
                 true => rect(first + long - b, y, b - a),
                 false => rect(first + a, y, b - a),

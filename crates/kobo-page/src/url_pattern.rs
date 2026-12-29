@@ -34,16 +34,71 @@ const HASH: usize = 7;
 /// The parts that a script or an address has given.
 type Parts = [Option<String>; 8];
 
+#[derive(Clone)]
 struct Component {
     text: String,
     program: Rc<Program>,
     names: Vec<String>,
     has_expression: bool,
 }
+#[derive(Clone)]
 struct Pattern {
     all: Vec<Component>,
+    #[cfg_attr(not(feature = "offline"), allow(dead_code))]
+    ignores_case: bool,
 }
 crate::idl::plain_data!(Pattern);
+
+/// A pattern in the hands of somebody other than a script, who has it for
+/// longer than the script has its object. It is ready to be held against
+/// addresses.
+pub struct Shape(Pattern);
+#[cfg(feature = "offline")]
+impl Shape {
+    /// Reads what a script gives where a pattern is wanted: one that it has
+    /// made, or what one can be made of. What is missing in that comes from the
+    /// base address.
+    pub fn given(vm: &mut Vm, v: Value, base: &str) -> Res<Shape> {
+        if let Some(p) = vm.host_data::<Pattern>(v) {
+            return Ok(Shape(p.clone()));
+        }
+        let made = match input(vm, v)? {
+            Input::Init(mut init) => {
+                init.base.get_or_insert_with(|| base.into());
+                read(vm, init, false)
+            }
+            Input::Text(s) => match take_apart(vm, &s)? {
+                Ok(parts) => {
+                    let base = Some(base.into());
+                    read(vm, Init { parts, base }, false)
+                }
+                Err(e) => Err(e),
+            },
+        };
+        made.map(Shape)
+            .map_err(|e| vm.type_error(&format!("The pattern cannot be read: {e}")))
+    }
+    /// The same from what [`Shape::texts`] has given.
+    pub fn kept(vm: &mut Vm, texts: [String; 8], ignores_case: bool) -> Option<Shape> {
+        let init = Init {
+            parts: texts.map(Some),
+            base: None,
+        };
+        read(vm, init, ignores_case).ok().map(Shape)
+    }
+    pub fn texts(&self) -> (impl Iterator<Item = &str>, bool) {
+        let texts = self.0.all.iter().map(|c| &*c.text);
+        (texts, self.0.ignores_case)
+    }
+    pub fn has_expression(&self) -> bool {
+        self.0.all.iter().any(|c| c.has_expression)
+    }
+    pub fn fits(&self, vm: &mut Vm, url: &Url) -> bool {
+        let parts = of_url(url).map(Option::unwrap_or_default);
+        let mut both = self.0.all.iter().zip(&parts);
+        both.all(|(c, s)| matches!(search(vm, &c.program, s), Ok(Some(_))))
+    }
+}
 
 pub static URL_PATTERN: Interface = Interface {
     name: "URLPattern",
@@ -201,7 +256,7 @@ fn read(vm: &mut Vm, init: Init, ignores_case: bool) -> Checked<Pattern> {
         }
         all.push(made);
     }
-    Ok(Pattern { all })
+    Ok(Pattern { all, ignores_case })
 }
 /// Whether an expression for the protocol finds one of those that have hosts
 /// and paths, such as `https`.
@@ -222,8 +277,6 @@ fn search(vm: &mut Vm, program: &Program, s: &str) -> Res<Option<Vec<Option<Stri
 /// A pattern as a page has written it down, which may still need a base
 /// address to mean something.
 pub struct Written(Input);
-/// The same, ready to be held against addresses.
-pub struct Shape(Pattern);
 /// Takes a text, or an object with the parts of an address.
 pub fn written(vm: &mut Vm, v: Value) -> Res<Written> {
     input(vm, v).map(Written)

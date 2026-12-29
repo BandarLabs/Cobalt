@@ -7,16 +7,16 @@
 //! another one has no more time than was left for what it was doing.
 
 use super::registry::{registry, State};
-use super::{clients, jobs, objects, serving};
+use super::{clients, cookies, jobs, objects, router, serving};
 use crate::cloning::Message;
 use crate::conv;
 use crate::error::dom_error;
 use crate::event::{self, Target, EVENT, QUIET};
-use crate::idl::{need, op, Interface, INTERFACE};
+use crate::idl::{need, op, promised, Interface, INTERFACE};
 use crate::kinds::{add_fields, Ty};
 use crate::page::{page, Page};
 use crate::rest;
-use crate::streams::{microtask, react};
+use crate::streams::{microtask, react, resolved};
 use crate::task;
 use crate::windows::MAIN;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
@@ -41,6 +41,21 @@ pub static EXTENDABLE: Interface = Interface {
         let v = c.arg(vm, 0);
         extend(vm, id, v)?;
         Ok(Value::UNDEFINED)
+    })],
+    ..INTERFACE
+};
+pub static INSTALL: Interface = Interface {
+    name: "InstallEvent",
+    parent: Some(&EXTENDABLE),
+    make: Some((1, event::make_event)),
+    methods: &[op("addRoutes", 1, |vm, c| {
+        promised(vm, |vm| {
+            need(vm, c, 1)?;
+            let id = known(vm, c)?;
+            let v = c.arg(vm, 0);
+            router::add(vm, id, v)?;
+            Ok(resolved(vm, Value::UNDEFINED).into())
+        })
     })],
     ..INTERFACE
 };
@@ -72,6 +87,13 @@ pub static FETCH: Interface = Interface {
     })],
     ..INTERFACE
 };
+pub static COOKIES: Interface = Interface {
+    name: "ExtendableCookieChangeEvent",
+    parent: Some(&EXTENDABLE),
+    make: Some((1, event::make_event)),
+    later: Some(add_fields),
+    ..INTERFACE
+};
 fn can_send(vm: &mut Vm, v: Value) -> bool {
     clients::is_one(vm, v) || objects::is_worker(vm, v) || crate::messaging::is_port(vm, v)
 }
@@ -98,6 +120,10 @@ pub static FIELDS: &[(&Interface, &[(&str, Ty)])] = &[
             ("handled", Ty::Promise),
         ],
     ),
+    (
+        &COOKIES,
+        &[("changed", Ty::Cookies), ("deleted", Ty::Cookies)],
+    ),
 ];
 
 /// What a worker is told.
@@ -105,8 +131,10 @@ pub enum What {
     Install,
     Activate,
     Message(Message, Sender),
-    /// The number of a request on the wire.
-    Fetch(u64),
+    /// The number of a request on the wire, and whether the network is asked at
+    /// the same time.
+    Fetch(u64, bool),
+    Cookies(cookies::Change),
 }
 /// Who has sent a message.
 pub enum Sender {
@@ -120,6 +148,17 @@ pub enum Sort {
     Activate,
     Message,
     Fetch(u64),
+    Cookies,
+}
+/// How the network does with a request that the worker was told of as well.
+#[derive(Default)]
+pub struct Race {
+    /// It has answered, or there is no answer to be had from it.
+    pub is_over: bool,
+    /// What it has answered, where the worker's answer would be better.
+    pub answer: Option<Obj>,
+    /// The worker has nothing to say, so whatever the network answers is it.
+    pub is_last: bool,
 }
 pub struct Event {
     pub id: u32,
@@ -142,6 +181,8 @@ pub struct Event {
     pub is_answered: bool,
     /// `FetchEvent.handled`
     handled: Option<Obj>,
+    /// The network was asked at the same time.
+    pub race: Option<Race>,
     /// Promises of `skipWaiting`, which are kept when the worker has been told
     /// that it is the one now.
     pub skipping: Vec<Obj>,
@@ -152,6 +193,8 @@ impl Event {
     pub fn trace(&self, m: &mut Marker) {
         self.object.iter().for_each(|&o| m.object(o));
         self.handled.iter().for_each(|&o| m.object(o));
+        let race = self.race.iter().filter_map(|r| r.answer);
+        race.for_each(|o| m.object(o));
         self.skipping.iter().for_each(|&o| m.object(o));
     }
     pub fn weigh(&self) -> usize {
@@ -206,7 +249,8 @@ pub fn send(vm: &mut Vm, version: u32, what: What) -> bool {
         What::Install => Sort::Install,
         What::Activate => Sort::Activate,
         What::Message(..) => Sort::Message,
-        What::Fetch(id) => Sort::Fetch(*id),
+        What::Fetch(id, _) => Sort::Fetch(*id),
+        What::Cookies(_) => Sort::Cookies,
     };
     let until = match sort {
         Sort::Message => left.unwrap_or(now + LONGEST).min(now + LONGEST),
@@ -226,6 +270,7 @@ pub fn send(vm: &mut Vm, version: u32, what: What) -> bool {
         lost: false,
         is_answered: false,
         handled: None,
+        race: None,
         skipping: Vec::new(),
         timer: 0,
         until,
@@ -300,7 +345,7 @@ fn deliver(vm: &mut Vm, id: Value) -> Res<()> {
 }
 fn make(vm: &mut Vm, id: u32, what: What) -> Res<Obj> {
     Ok(match what {
-        What::Install => event::trusted(vm, &EXTENDABLE, "install", QUIET, &[]),
+        What::Install => event::trusted(vm, &INSTALL, "install", QUIET, &[]),
         What::Activate => event::trusted(vm, &EXTENDABLE, "activate", QUIET, &[]),
         What::Message(mut m, from) => {
             let (kind, data, ports) = match crate::messaging::open(vm, &mut m)? {
@@ -331,13 +376,22 @@ fn make(vm: &mut Vm, id: u32, what: What) -> Res<Obj> {
             ];
             event::trusted(vm, &MESSAGE, kind, QUIET, &fields)
         }
-        What::Fetch(wire) => {
+        What::Fetch(wire, races) => {
             let handled = vm.new_promise();
             vm.root(handled.into());
             if let Some(e) = event(page(vm), id) {
                 e.handled = Some(handled);
             }
+            if races {
+                serving::race(vm, id, wire)?;
+            }
             serving::event(vm, wire, handled)?
+        }
+        What::Cookies(change) => {
+            let changed = cookies::list(vm, &change.changed, true)?;
+            let deleted = cookies::list(vm, &change.deleted, false)?;
+            let fields = [("changed", changed), ("deleted", deleted)];
+            event::trusted(vm, &COOKIES, "cookiechange", QUIET, &fields)
         }
     })
 }
@@ -355,6 +409,8 @@ fn told(vm: &mut Vm, id: u32, stopped: bool, canceled: bool) {
                 .borrow_mut()
                 .refuse(wire, "the worker refused it");
             fail_handled(vm, handled);
+        } else if e.race.is_some() {
+            serving::leave_to_network(vm, id);
         } else {
             page(vm).wire.borrow_mut().pass_on(wire);
             handled(vm, id);
@@ -480,7 +536,7 @@ fn over(vm: &mut Vm, id: u32) {
                 };
                 task::queue_in(vm, MAIN, tell, Value::from_u32(version));
             }
-            Sort::Message => {}
+            Sort::Message | Sort::Cookies => {}
             Sort::Fetch(_) if !e.lost => {}
             Sort::Fetch(wire) => {
                 let wire_of = page(vm).wire.clone();

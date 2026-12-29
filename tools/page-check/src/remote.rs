@@ -140,12 +140,19 @@ impl Call {
     fn ask(&mut self, mut key: Option<Key>) -> Result<(), String> {
         let mut why = self.request.why();
         let mut url = Url::parse(&self.request.url, None).ok_or("not an address")?;
+        let mut is_again = false;
         for _ in 0..20 {
             let mut c = BufReader::new(self.send(&url, &why)?);
             let mut head = read_head(&mut c)?;
             while head.status < 200 {
                 self.pass(Passed::Early(clock::now()));
                 head = read_head(&mut c)?;
+            }
+            // This server is not the one for it, but the next line may lead to
+            // the one that is. It is tried once.
+            if head.status == 421 && !is_again {
+                is_again = true;
+                continue;
             }
             head.url = url.href();
             {
@@ -259,7 +266,7 @@ impl Call {
             add("Cookie", all);
         }
         let mut head = format!(
-            "{} {}{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            "{} {}{} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n",
             r.method,
             url.pathname(),
             url.search(),
@@ -283,6 +290,11 @@ impl Call {
             self.tell(Arrival::Sent(sent));
         }
         let _ = c.flush();
+        // Nothing more is asked over this line, which the server would wait for
+        // and keep it open.
+        if let Stream::Open(line) = &c {
+            let _ = line.shutdown(std::net::Shutdown::Write);
+        }
         Ok(c)
     }
     /// Tells the body as it comes, and gives it as a whole.
@@ -313,7 +325,7 @@ impl Call {
                 give(part);
             }
         } else {
-            let mut left: Option<usize> = find("content-length").trim().parse().ok();
+            let mut left = length(head)?;
             let mut part = vec![0; 1 << 16];
             while left != Some(0) {
                 let most = left.unwrap_or(part.len()).min(part.len());
@@ -335,6 +347,21 @@ impl Call {
         }
         Ok(whole)
     }
+}
+/// How long an answer says that it is. A server that says it more than once has
+/// to mean the same each time, and what is no number counts for nothing.
+fn length(head: &Head) -> Result<Option<usize>, String> {
+    let own = { &head.headers }.iter();
+    let own = own.filter(|h| h.0.eq_ignore_ascii_case("content-length"));
+    let mut all = own.flat_map(|h| h.1.split(',')).map(str::trim);
+    let Some(first) = all.next() else {
+        return Ok(None);
+    };
+    if all.any(|other| other != first) {
+        return Err("two lengths for one answer".into());
+    }
+    let is_number = first.bytes().all(|b| b.is_ascii_digit());
+    Ok(first.parse().ok().filter(|_| is_number))
 }
 fn answer(head: &Head, body: Vec<u8>) -> Answer {
     Answer {
@@ -385,6 +412,8 @@ fn read_head(c: &mut BufReader<Stream>) -> Result<Head, String> {
             .collect(),
     })
 }
+/// More than this no body unpacks to.
+const UNPACKED: usize = 256 << 20;
 fn unpack_brotli(mut d: &[u8]) -> Option<Vec<u8>> {
     use kobo_page::streams::compress::{Decompressor, Format};
     let (mut with, mut all) = (Decompressor::new(Format::Brotli), Vec::new());
@@ -403,6 +432,9 @@ fn unpack_brotli(mut d: &[u8]) -> Option<Vec<u8>> {
 pub fn unpack(encoding: &str, d: &[u8]) -> Option<Vec<u8>> {
     if encoding == "br" {
         return unpack_brotli(d);
+    }
+    if crate::zstd::is_zstd(encoding) {
+        return crate::zstd::expand(d, UNPACKED).ok();
     }
     use miniz_oxide::inflate::{decompress_to_vec, decompress_to_vec_zlib};
     if !d.starts_with(&[0x1f, 0x8b]) {

@@ -6,7 +6,7 @@
 //! see and move it, and the real one takes that place wherever it is by then.
 
 use crate::css::cssom;
-use crate::modules::{self, For, Type};
+use crate::modules::{self, Asker, For, Type};
 use crate::page::{page, Part};
 use kobo_dom::{NodeId, Text};
 use kobo_js::{Marker, Res, Value, Vm};
@@ -85,7 +85,7 @@ fn dress(vm: &mut Vm, root: NodeId, doc: NodeId, names: &Text) -> Res<()> {
         let sheet = match modules::sheet_at(vm, &url)? {
             Some(sheet) => sheet,
             None => {
-                let empty = modules::new_sheet(vm, "")?;
+                let empty = modules::new_sheet(vm, "", &base)?;
                 to_fetch.push((url, empty));
                 empty
             }
@@ -102,7 +102,9 @@ fn dress(vm: &mut Vm, root: NodeId, doc: NodeId, names: &Text) -> Res<()> {
         places.last += 1;
         let job = places.last;
         places.kept.push((job, root, empty));
-        modules::fetch(vm, &url, Type::Css, "", For::Sheet(job));
+        // The markup of the page asks for it, with no word on how.
+        let by = Asker::default();
+        modules::fetch(vm, (&url, Type::Css), "", &by, For::Sheet(job));
     }
     Ok(())
 }

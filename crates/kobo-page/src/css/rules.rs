@@ -27,6 +27,8 @@ pub struct Sheet {
     pub href: Option<String>,
     /// What addresses in it start from.
     pub base: Rc<str>,
+    /// How much its server lets others be told of it, if it says.
+    pub policy: Option<&'static str>,
     pub title: RefCell<String>,
     pub media: Media,
     pub disabled: Cell<bool>,
@@ -1337,6 +1339,7 @@ impl Sheet {
             owner_rule: RefCell::new(Weak::new()),
             href: None,
             base: base.into(),
+            policy: None,
             title: RefCell::default(),
             media: Media::default(),
             disabled: Cell::new(false),
@@ -1350,6 +1353,14 @@ impl Sheet {
             source: RefCell::new(Some(text.clone())),
             text,
             rules: RefCell::new(Vec::new()),
+        }
+    }
+    /// How much is told of whoever asks for what it names. What stands in the
+    /// page itself goes by the rules of the page.
+    pub fn policy(&self) -> &'static str {
+        match self.href {
+            Some(_) => self.policy.unwrap_or("strict-origin-when-cross-origin"),
+            None => "",
         }
     }
     /// The rules, read now if nobody asked before.

@@ -1144,15 +1144,15 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
                 go_back(all, &word);
             }
             _ => {
-                let base = match &f.source {
-                    Source::Rule(ix, e) => {
-                        let home = ix.entries[*e as usize].rule.home();
-                        home.map(|s| s.base.clone())
-                    }
-                    Source::Frame(r, _) => r.home().map(|s| s.base.clone()),
+                let home = match &f.source {
+                    Source::Rule(ix, e) => ix.entries[*e as usize].rule.home(),
+                    Source::Frame(r, _) => r.home(),
                     Source::Inline(_) => None,
                 };
-                let base = base.unwrap_or_else(|| {
+                if let Some(s) = &home {
+                    super::whence::note(vm, s, &t);
+                }
+                let base = home.map(|s| s.base.clone()).unwrap_or_else(|| {
                     let doc = page(vm).dom.node(k.0).doc;
                     crate::document::base_url(vm, doc).into()
                 });

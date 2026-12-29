@@ -276,7 +276,8 @@ fn what_the_server_said_with_the_page_can_be_asked_for() {
     assert_eq!(
         p.eval(script).unwrap_or_default(),
         "[{\"name\":\"cache\",\"duration\":0,\"description\":\"hit\"},\
-         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,fullscreen,storage-access,sync-xhr"
+         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,cross-origin-isolated,\
+         deferred-fetch,deferred-fetch-minimal,fullscreen,storage-access,sync-xhr"
     );
 }
 /// A small device has nothing to play it with, and its pages are to see that.

@@ -5,7 +5,7 @@ use super::{arrived, fetch, frame, frames, popup, Bytes, Coming};
 use crate::ask::Navigation;
 use crate::navigation::Kind;
 use crate::net::Arrival;
-use crate::page::{page, Part};
+use crate::page::{page, Page, Part};
 use crate::speculation::{is_page_there, varies::Varies, Found};
 use crate::url::Url;
 use kobo_dom::NodeId;
@@ -45,6 +45,11 @@ impl Part for All {
 pub(super) fn takes(vm: &mut Vm, n: NodeId, turn: u32, to: &Navigation, from: RealmId) -> bool {
     let p = page(vm);
     if !p.speculates || to.method != "GET" || popup::of(p, n).is_none() {
+        return false;
+    }
+    // One that has come since then answers for the pages of its site.
+    #[cfg(feature = "offline")]
+    if crate::offline::registry::has_any(p) {
         return false;
     }
     let is_again = frame(p, n).is_none_or(|f| f.again);
@@ -96,15 +101,20 @@ fn show(vm: &mut Vm, id: u64, w: Waiting) {
         plain: false,
         referrer: w.referrer,
         policy: w.policy,
+        // It has a server that says what goes for it.
+        handed: crate::csp::Handed::default(),
         early: Some(w.asked.without_fragment()),
     };
     frames(vm).coming.insert(id, c);
 }
+/// Whether a window waits for the head of what comes under this number.
+pub(super) fn waits_for(p: &Page, id: u64) -> bool {
+    p.speculates && p.part_ref::<All>().is_some_and(|a| a.0.contains_key(&id))
+}
 /// Something came that is for no page that is being read. False when it is not
 /// for one that a window waits for either.
 pub(super) fn came(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
-    let p = page(vm);
-    let is_ours = p.speculates && p.part_ref::<All>().is_some_and(|a| a.0.contains_key(&id));
+    let is_ours = waits_for(page(vm), id);
     if !is_ours || matches!(what, Arrival::Sent(_)) {
         return is_ours;
     }

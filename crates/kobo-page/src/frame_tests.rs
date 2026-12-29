@@ -224,6 +224,18 @@ fn tab(p: &mut LivePage) {
 }
 
 #[test]
+fn a_listener_of_a_page_that_has_gone_hears_nothing_more() {
+    let (mut p, _) = shown(Frames::All, "<iframe id=f></iframe>", "<p>");
+    let script = "heard = 0; const d = f.contentDocument; d.open();
+        d.write('<script>top.addEventListener(\"foo\", () => top.heard++)</' + 'script>');
+        const send = () => dispatchEvent(new Event('foo'));
+        send(); f.contentWindow.location = 'about:blank'; send(); heard";
+    assert_eq!(ask(&mut p, script), "2");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "send(); heard"), "2");
+}
+
+#[test]
 fn without_windows_of_its_own_the_program_is_asked_to_go_there() {
     let (mut p, _) = shown(Frames::All, "", INNER);
     assert_eq!(ask(&mut p, "String(open('/other'))"), "null");
@@ -516,6 +528,13 @@ fn a_frame_knows_the_pages_around_it_unless_its_element_keeps_them_to_itself() {
     );
     let mut p = telling(&from("referrerpolicy=no-referrer"), &[]);
     assert_eq!(ask(&mut p, "told.join()"), format!("null  false {own}"));
+    // Only one kind of frame has the attribute.
+    let old = "<frameset><frame referrerpolicy=no-referrer src=https://other.example/></frameset>";
+    let mut p = telling(old, &[]);
+    assert_eq!(
+        ask(&mut p, "told.join()"),
+        format!("{of} {of}/ false {own}")
+    );
     // The page in front has nobody around it.
     assert_eq!(ask(&mut p, "location.ancestorOrigins.length"), "0");
     let same = "location.ancestorOrigins === location.ancestorOrigins";
@@ -824,6 +843,7 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
             w.onpagehide = () => {
                 w.fetch('/kept', { keepalive: true });
                 w.fetch('/dropped');
+                w.fetchLater('/later');
                 parent.postMessage('gone', '*');
             };
             f.remove() }</script>",
@@ -831,7 +851,8 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
     );
     assert_eq!(ask(&mut p, "heard"), "gone");
     assert!(
-        asked.contains(&"https://example.com/kept".to_string()),
+        asked.contains(&"https://example.com/kept".to_string())
+            && asked.contains(&"https://example.com/later".to_string()),
         "{asked:?}"
     );
     // One that takes out its like for each that is taken out comes to an end.
@@ -1302,4 +1323,51 @@ fn a_page_that_was_put_aside_has_ended_its_passing_and_is_passed_into_again() {
         "{log}"
     );
     assert!(log.contains(" /onetrue"), "{log}");
+}
+
+#[test]
+fn a_page_that_was_put_aside_goes_when_its_server_wants_nothing_kept() {
+    const STAYS: &str = "<script>onpageshow = e => {
+        localStorage.log = (localStorage.log || '') + location.pathname + e.persisted + ' ';
+        if (!localStorage.log.includes('/two')) setTimeout(() => location = '/two', 20);
+    };
+    onstorage = e => { if (e.key == 'back') history.back() }</script>";
+    for (word, is) in [
+        ("cookies", "true"),
+        ("prefetchCache", "true"),
+        ("cache", "false"),
+    ] {
+        let (mut p, _) = shown_with(with_windows(2), "", STAYS);
+        ask(&mut p, "open('/one', '', 'noopener')");
+        settle(&mut p);
+        p.act(|vm| {
+            let head = crate::net::Head {
+                url: "https://example.com/out".into(),
+                headers: vec![("Clear-Site-Data".into(), format!("\"{word}\""))],
+                ..Default::default()
+            };
+            crate::clearing::came(vm, crate::windows::MAIN, "", &head, true);
+            Ok(())
+        });
+        ask(&mut p, "localStorage.back = 1");
+        settle(&mut p);
+        let log = ask(&mut p, "localStorage.log");
+        assert_eq!(log, format!("/onefalse /twofalse /one{is} "), "{word}");
+    }
+}
+
+#[test]
+fn what_a_page_sends_as_it_is_put_aside_does_not_keep_it_from_that() {
+    const SENDS: &str = "<script>onpageshow = e => {
+        localStorage.log = (localStorage.log || '') + location.pathname + e.persisted + ' ';
+        if (e.persisted || localStorage.log.length > 60) return;
+        setTimeout(() => location.pathname == '/one' ? location = '/two' : history.back(), 20);
+    };
+    onpagehide = () => navigator.sendBeacon('/left', 'x')</script>";
+    let (mut p, _) = shown_with(with_windows(2), "", SENDS);
+    ask(&mut p, "open('/one', '', 'noopener')");
+    settle(&mut p);
+    settle(&mut p);
+    let log = ask(&mut p, "localStorage.log");
+    assert_eq!(log, "/onefalse /twofalse /onetrue ");
 }

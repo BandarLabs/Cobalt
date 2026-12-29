@@ -295,7 +295,18 @@ pub fn supported_tokens(tag: &str, attr: &LocalName) -> Option<&'static [&'stati
             "prefetch",
         ]),
         ("link" | "script" | "style", "blocking") => Some(&["render"]),
-        ("iframe", "sandbox") => Some(&["allow-scripts", "allow-same-origin", "allow-forms"]),
+        ("iframe", "sandbox") => Some(&[
+            "allow-downloads",
+            "allow-forms",
+            "allow-pointer-lock",
+            "allow-popups",
+            "allow-popups-to-escape-sandbox",
+            "allow-same-origin",
+            "allow-scripts",
+            "allow-storage-access-by-user-activation",
+            "allow-top-navigation",
+            "allow-top-navigation-by-user-activation",
+        ]),
         (_, "focusgroup") => Some(&crate::focus::group::WORDS),
         _ => None,
     }
@@ -484,6 +495,8 @@ pub fn attribute_changed(
         }
         "blocking" => crate::held::look(vm, n),
         "name" | "content" if p.dom.is_html(n, &local_name!("meta")) => {
+            // The one that was changed last counts, wherever it stands.
+            crate::fetch::policy::meta(vm, n);
             crate::css::scheme::meta(vm, n);
         }
         _ => {}

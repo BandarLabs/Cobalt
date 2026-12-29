@@ -10,7 +10,7 @@ use crate::error::quota_error;
 use crate::fetch::headers::{self, List};
 use crate::fetch::load::{Answer, Behind, Kind, Referrer};
 use crate::fetch::request::{Cause, CACHES, CREDENTIAL_MODES, MODES, REDIRECTS};
-use crate::idb::QUOTA;
+use crate::idb::quota;
 use crate::net::Mode;
 use crate::page::{page, Part};
 use crate::shell::{shell, Change, Kept};
@@ -202,11 +202,12 @@ pub fn used(vm: &mut Vm, origin: &str) -> usize {
 }
 fn room(vm: &mut Vm, origin: &str) -> usize {
     let taken = used(vm, origin) + crate::idb::used(vm, origin);
-    QUOTA.saturating_sub(taken)
+    quota(vm).saturating_sub(taken)
 }
 fn full(vm: &mut Vm, wanted: usize) -> kobo_js::Throw {
     let message = "There is no room for this in what the site may keep.";
-    quota_error(vm, message, QUOTA as f64, wanted as f64)
+    let quota = quota(vm) as f64;
+    quota_error(vm, message, quota, wanted as f64)
 }
 
 impl Cache {
