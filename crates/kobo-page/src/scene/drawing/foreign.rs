@@ -294,7 +294,7 @@ fn in_middle(vm: &mut Vm, n: NodeId) -> bool {
     [first, second].into_iter().flatten().any(|n| {
         let display = cascade::named(vm, (n, 0), "display");
         let line = match &*display {
-            "table-cell" => "vertical-align",
+            "table-cell" => "alignment-baseline",
             d if d.contains("flex") || d.contains("grid") => "align-items",
             _ => return false,
         };

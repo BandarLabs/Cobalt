@@ -29,7 +29,7 @@ use crate::page::{page, Page, Part};
 use crate::ui::Touched;
 use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, ns, Dom, NodeId};
-use kobo_flow::style::Font;
+use kobo_flow::style::{Font, FontDetails, Letters as Kind};
 use kobo_flow::Fonts;
 use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::Vm;
@@ -63,6 +63,20 @@ pub struct Base {
     /// little room.
     pub depth: i32,
     pub compact: bool,
+    adjust: Adjust,
+}
+/// Which letters are to be how high, by `font-size-adjust`. Lengths that are
+/// told in letters are of those that are shown.
+type Adjust = Option<(Kind, f32)>;
+/// One that goes by the font itself changes nothing about its first face.
+fn adjust(t: &str) -> Adjust {
+    let (kind, share) = match t.split_once(' ') {
+        Some(("ex-height", share)) => (Kind::Small, share),
+        Some(("cap-height", share)) => (Kind::Capital, share),
+        Some(_) => return None,
+        None => (Kind::Small, t),
+    };
+    Some((kind, share.parse().ok()?))
 }
 /// Normal uses the font's own metrics, a number follows the element's
 /// font size, and a length is inherited at its computed size.
@@ -80,6 +94,7 @@ struct OwnFont {
     weight: f64,
     size: Size,
     zoom: f64,
+    adjust: Adjust,
 }
 /// How the size of a font was told.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -712,6 +727,7 @@ fn font_units(
     family: &str,
     weight: f64,
     size: f64,
+    adjust: Adjust,
     is_standing: bool,
 ) -> (Letters, f64) {
     let Some(fonts) = styles(vm).fonts.as_ref() else {
@@ -721,6 +737,12 @@ fn font_units(
         family: family.to_ascii_lowercase().into(),
         weight: weight as f32,
         size: size as f32,
+        details: adjust.map(|(kind, share)| {
+            Rc::new(FontDetails {
+                adjust: Some((kind, Some(share))),
+                ..FontDetails::default()
+            })
+        }),
         ..Font::default()
     };
     let letters = fonts.letters(&font).map(|values| {
@@ -1011,7 +1033,6 @@ pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
                     | "text-underline-position"
                     | "text-underline-offset"
                     | "ruby-position"
-                    | "vertical-align"
                     | "baseline-shift"
                     | "baseline-source"
                     | "alignment-baseline"
@@ -2461,6 +2482,16 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         Some(None) => 400.0,
         None => up.map_or(400.0, |b| b.weight),
     };
+    thread_local! {
+        static ADJUST: u16 = props::id("font-size-adjust");
+    }
+    let adjust = match was_named(&[ADJUST.with(|p| *p)]) {
+        true => match given("font-size-adjust") {
+            Some(t) => t.and_then(|t| adjust(&super::grammar::resolve_math(&t, outer))),
+            None => up.and_then(|b| b.adjust),
+        },
+        false => None,
+    };
     // A normal line has the same pixel-rounded metrics as the line box.
     // Reuse the parent's measurement when neither face nor size changed.
     let mut normal = outer.lh;
@@ -2473,9 +2504,10 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         b.family != family
             || (b.mode.vertical && b.mode.upright) != is_standing
             || b.weight != weight
+            || b.adjust != adjust
             || (lines == LineHeight::Normal && (b.lines != lines || b.env.em != env.em))
     }) {
-        (env.letters, normal) = font_units(vm, &family, weight, env.em, is_standing);
+        (env.letters, normal) = font_units(vm, &family, weight, env.em, adjust, is_standing);
     }
     env.lh = match lines {
         LineHeight::Normal => normal,
@@ -2493,6 +2525,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         weight,
         size,
         zoom,
+        adjust,
     };
     (env, lines, font)
 }
@@ -2577,6 +2610,7 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         depth: font.depth,
         compact: font.compact,
         zoom: font.zoom,
+        adjust: font.adjust,
     }
 }
 

@@ -291,7 +291,7 @@ impl Flow {
         let by = match look.align {
             // What stands above something else stays in the middle.
             _ if matches!(sum.part, Part::Fraction(_) | Part::Limits(..)) => free / 2.0,
-            TextAlign::Center | TextAlign::Around => (free / 2.0).max(0.0),
+            TextAlign::Center | TextAlign::Around | TextAlign::Between => (free / 2.0).max(0.0),
             TextAlign::End => free.max(0.0),
             TextAlign::Right if !run.mode.reversed => free.max(0.0),
             TextAlign::Left if run.mode.reversed => free.max(0.0),

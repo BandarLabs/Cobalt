@@ -16,24 +16,26 @@ pub(crate) struct Levels {
     starts: Vec<u32>,
     all: Vec<Level>,
     base: Level,
-    /// Where each part up to the forced end of a line ends in `all` and which
-    /// way it goes, if each goes by its own letters.
-    parts: Vec<(u32, Level)>,
+    /// Where paragraphs begin that go by their own letters, and which way each
+    /// of them goes.
+    each: Vec<(u32, Level)>,
 }
 impl Levels {
     pub fn start(&self, item: usize) -> u32 {
         self.starts[item]
     }
-    /// Whether what a line is of goes to the left as a whole.
+    /// Whether the paragraph of a line goes to the left as a whole.
     pub fn is_leftward(&self, line: &Line) -> bool {
         self.base_of(line).is_rtl()
     }
     fn base_of(&self, line: &Line) -> Level {
-        let Some(first) = line.parts.first() else {
+        if self.each.len() < 2 {
             return self.base;
-        };
-        let i = self.parts.partition_point(|p| p.0 <= first.at);
-        self.parts.get(i).map_or(self.base, |p| p.1)
+        }
+        let first = line.parts.iter().map(|p| p.at).min().unwrap_or(0);
+        let after = self.each.partition_point(|e| e.0 <= first);
+        let own = after.checked_sub(1).and_then(|i| self.each.get(i));
+        own.map_or(self.base, |e| e.1)
     }
     fn at(&self, at: u32) -> Level {
         self.all.get(at as usize).copied().unwrap_or(self.base)
@@ -157,12 +159,14 @@ impl Flow {
         if by == Bidi::Plaintext {
             let info = BidiInfo::new(&text, None);
             let base = info.paragraphs.first().map_or(base, |p| p.level);
-            let parts = info.paragraphs.iter();
+            let each = info.paragraphs.iter();
+            let each = each.map(|p| (p.range.start as u32, p.level)).collect();
+            let all = info.levels;
             return Some(Levels {
                 starts,
+                all,
                 base,
-                parts: parts.map(|p| (p.range.end as u32, p.level)).collect(),
-                all: info.levels,
+                each,
             });
         }
         let all = BidiInfo::new(&text, Some(base)).levels;
@@ -170,7 +174,7 @@ impl Flow {
             starts,
             all,
             base,
-            parts: Vec::new(),
+            each: Vec::new(),
         })
     }
 

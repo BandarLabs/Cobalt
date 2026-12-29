@@ -278,7 +278,10 @@ fn tidy(i: u16, text: String) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-        "border-spacing" | "scroll-snap-align" | "border-image-repeat" => same_twice(&text),
+        "border-spacing"
+        | "scroll-snap-align"
+        | "border-image-repeat"
+        | "text-decoration-inset" => same_twice(&text),
         "border-image-outset" | "border-image-width" => sides(&words(&text)),
         "border-image-slice" => {
             let w = words(&text);
@@ -334,7 +337,6 @@ fn tidy(i: u16, text: String) -> String {
             all.join(", ")
         }
         "font-style" if text == "oblique 0deg" => "normal".into(),
-        "font-style" if text == "oblique 14deg" => "oblique".into(),
         "font-feature-settings" => switches(&text),
         "font-size-adjust" => match text.strip_prefix("ex-height ") {
             Some(t) => t.into(),
@@ -734,6 +736,8 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             let out = whole(g, toks)?;
             let mut all = given(&out);
             match props::short(s).name {
+                // That none is told is not said in so many words.
+                "vertical-align" if all.iter().any(|a| a.1 == "auto") => return None,
                 "marker" | "rule-break" => {
                     let v = all[0].1.clone();
                     all = longs.iter().map(|l| (*l, v.clone())).collect();
@@ -1582,6 +1586,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 let all: Vec<String> = starts.iter().zip(&ends).map(one).collect();
                 all.join(", ")
             }
+            "vertical-align" if (0..3).all(|i| v[i] == start(i)) => "baseline".into(),
             "text-box" => match (v[0], v[1]) {
                 ("none", "auto") => "normal".into(),
                 (trim, "auto") => trim.into(),
@@ -2386,6 +2391,7 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
     let text = match text.strip_suffix(" portrait") {
         Some(t) => t.into(),
         None if g.contains("<feature-tag>") => switches(&text),
+        None if text == "oblique 0deg" => "normal".into(),
         None => text,
     };
     // Numbers that only make sense in their order.
@@ -2961,6 +2967,23 @@ mod tests {
             assert_eq!(shown(n, v), v, "{n}");
         }
         assert_eq!(shown("clip", "rect(0 0 0 0)"), "rect(0px, 0px, 0px, 0px)");
+    }
+
+    #[test]
+    fn where_a_box_stands_on_its_line_is_told_in_three_parts() {
+        for (v, want) in [
+            ("0", "baseline"),
+            ("baseline 0", "baseline"),
+            ("first baseline", "first"),
+            ("super middle first", "first middle super"),
+            ("1em last", "last 1em"),
+            ("auto", ""),
+            ("sub super", ""),
+        ] {
+            assert_eq!(shown("vertical-align", v), want, "{v}");
+        }
+        let b = block(&[("baseline-source", "last"), ("vertical-align", "middle")]);
+        assert_eq!(b.text(), "vertical-align: middle;");
     }
 
     #[test]

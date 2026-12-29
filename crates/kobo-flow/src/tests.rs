@@ -3,12 +3,14 @@ use crate::style::*;
 
 mod changes;
 mod columns;
+mod edges;
 mod flexes;
 mod formulas;
 mod grids;
 mod margins;
 mod placed;
 mod resized;
+mod ruby;
 mod scripts;
 mod steps;
 

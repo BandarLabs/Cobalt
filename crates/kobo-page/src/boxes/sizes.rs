@@ -387,7 +387,7 @@ fn input(
             let usual = text::metrics(fonts, look).line;
             let width = match d.fits {
                 true => {
-                    let t = d.case.of(&written_in(p, n)).into_owned();
+                    let t = d.cased(&written_in(p, n), false).into_owned();
                     // With the room for the place where something is typed.
                     text::width(fonts, font, &t).ceil() + 1.0
                 }

@@ -246,6 +246,9 @@ pub enum TextAlign {
     /// Room is left between letters of the scripts that have no spaces, and
     /// half as much at either end.
     Around,
+    /// The same, with nothing left at either end. A single letter stands in
+    /// the middle.
+    Between,
     #[default]
     Start,
     End,
@@ -315,8 +318,12 @@ pub enum Strict {
 pub enum Breaks {
     #[default]
     Usual,
-    /// Between any two letters.
+    /// Between any two letters, but not where signs hold on to them.
     All,
+    /// Between any two letters and signs.
+    Anywhere,
+    /// Only between phrases, in the languages whose phrases can be told.
+    Phrases,
     /// Not even between letters that usually allow it.
     Keep,
 }
@@ -356,6 +363,34 @@ pub struct FontDetails {
     pub adjust: Option<(Letters, Option<f32>)>,
     /// How letters stand on lines that run downwards.
     pub turned: Turned,
+    /// `text-spacing-trim: space-all`: signs that fill only half of their room
+    /// keep the other half, whatever is beside them.
+    pub keeps_halves: bool,
+    /// `text-autospace`.
+    pub apart: Apart,
+    /// `font-variant-emoji`.
+    pub pictured: Pictured,
+}
+/// Which of the signs that may be a letter or a picture are shown as pictures,
+/// where the text does not say so itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pictured {
+    /// Those that Unicode says are pictures by themselves.
+    #[default]
+    Usual,
+    Never,
+    Always,
+}
+/// What gets some room between it and letters of Chinese and Japanese.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Apart {
+    pub letters: bool,
+    pub numbers: bool,
+}
+impl Apart {
+    pub fn is_any(self) -> bool {
+        self.letters || self.numbers
+    }
 }
 /// `text-orientation` and `text-combine-upright`, for text that is written
 /// from top to bottom.
@@ -389,12 +424,21 @@ impl Default for FontDetails {
             fake_italic: true,
             adjust: None,
             turned: Turned::Mixed,
+            keeps_halves: false,
+            apart: Apart::default(),
+            pictured: Pictured::Usual,
         }
     }
 }
 impl Font {
     pub fn turned(&self) -> Turned {
         self.details.as_ref().map_or(Turned::Mixed, |d| d.turned)
+    }
+    pub fn keeps_halves(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.keeps_halves)
+    }
+    pub fn apart(&self) -> Apart {
+        self.details.as_ref().map_or(Apart::default(), |d| d.apart)
     }
 }
 impl Default for Font {
@@ -749,8 +793,19 @@ pub struct Style {
     /// The same for lines that a paragraph or a break ends, if it is another.
     pub align_last: Option<TextAlign>,
     pub indent: Len,
+    /// It is for all lines but those it is for otherwise.
+    pub indent_hangs: bool,
+    /// Lines after a break count as first ones for it.
+    pub indent_each: bool,
     pub space: Space,
     pub ruby_overhang: RubyOverhang,
+    /// Where small text stands above words that are wider, and those under
+    /// small text that is wider than they are.
+    pub ruby_align: TextAlign,
+    /// Small text stands below the words.
+    pub ruby_under: bool,
+    /// It holds the words that small text stands above.
+    pub ruby_base: bool,
     /// How far apart the stops of tabs are: so much, and so many spaces.
     pub tab: [f32; 2],
     pub ends: Ends,
@@ -1020,9 +1075,14 @@ impl Default for Style {
             align: TextAlign::Start,
             align_blocks: false,
             indent: Len::ZERO,
+            indent_hangs: false,
+            indent_each: false,
             align_last: None,
             space: Space::default(),
             ruby_overhang: RubyOverhang::default(),
+            ruby_align: TextAlign::Around,
+            ruby_under: false,
+            ruby_base: false,
             tab: [0.0, 8.0],
             ends: Ends::default(),
             parting: None,
@@ -1174,8 +1234,12 @@ impl Style {
             align_last: self.align_last,
             align_blocks: self.align_blocks,
             indent: self.indent,
+            indent_hangs: self.indent_hangs,
+            indent_each: self.indent_each,
             space: self.space,
             ruby_overhang: self.ruby_overhang,
+            ruby_align: self.ruby_align,
+            ruby_under: self.ruby_under,
             tab: self.tab,
             ends: self.ends,
             parting: self.parting.clone(),
@@ -1196,6 +1260,11 @@ impl Style {
             },
             ..Style::default()
         }
+    }
+    /// Whether a line begins further in: the first one of a block, or one that
+    /// comes after a break.
+    pub(crate) fn indents(&self, is_first: bool, is_broken: bool) -> bool {
+        (is_first || self.indent_each && is_broken) != self.indent_hangs
     }
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static

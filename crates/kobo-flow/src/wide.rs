@@ -2,7 +2,9 @@
 
 use crate::block::acts_auto_across;
 use crate::lines::Item;
-use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, Which};
+use crate::style::{
+    AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, RubyOverhang, Which,
+};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
 use crate::{Ask, Done, Edges, Flow, Id, Kind, Len, Room, PAGE};
@@ -505,14 +507,26 @@ impl Flow {
             return 0.0;
         };
         let part = text.get(from as usize..to as usize).unwrap_or("");
-        let mut room = [0; 4];
-        part.chars()
-            .map(|c| text::width(&*self.fonts, &n.look.font, c.encode_utf8(&mut room)))
-            .fold(0.0, f32::max)
+        let (mut at, mut widest) = (0, 0.0f32);
+        // A letter goes with its marks.
+        while let Some(rest) = part.get(at..).filter(|r| !r.is_empty()) {
+            let end = crate::clusters::end(rest).max(1);
+            let Some(one) = rest.get(..end) else { break };
+            widest = widest.max(text::width(&*self.fonts, &n.look.font, one));
+            at += end;
+        }
+        widest
     }
     fn wide_lines(&mut self, id: Id, kids: &[Id], axis: usize, mut floats: f32) -> [f32; 2] {
         let owner = self.node(id).look.clone();
         let indent = self.len(owner.indent, None).unwrap_or(0.0);
+        // That of the first line, of one after a break and of the others.
+        let [indent, broken, others] = [
+            owner.indents(true, false),
+            owner.indents(false, true),
+            owner.indents(false, false),
+        ]
+        .map(|is| if is { indent } else { 0.0 });
         let mut most = 0.0f32;
         // What cannot be parted so far, and the line as a whole.
         let mut word = Unparted::new(indent);
@@ -526,14 +540,23 @@ impl Flow {
         // The text that ends right here, and where.
         let mut beside: Option<(Id, u32)> = None;
         let items = self.items(kids);
+        // Tabs, by the item they are, and how far small text goes over blanks
+        // that come right after it; see the lines themselves.
+        let (mut tabs, mut over_blanks) = (Vec::new(), 0.0);
         for (index, &item) in items.iter().enumerate() {
             if !matches!(item, Item::Open(_) | Item::Close(_) | Item::Text(..)) {
                 (beside, is_spaced) = (None, false);
             }
             match item {
                 Item::Open(k) | Item::Close(k) => {
-                    if matches!(item, Item::Close(_)) {
+                    let is_end = matches!(item, Item::Close(_));
+                    if is_end {
                         wraps = self.wraps_after(k);
+                    }
+                    // Words may be parted there that may be parted anywhere.
+                    let parts = last[1].is_some() && self.cuts_around(k)[1];
+                    if parts && !is_end {
+                        word.may_part(false, 0.0);
                     }
                     let mode = self.node(k).look.mode;
                     let e = self.edges(k, None);
@@ -552,13 +575,20 @@ impl Flow {
                     if w != 0.0 {
                         beside = None;
                     }
+                    if parts && is_end {
+                        word.may_part(false, 0.0);
+                    }
                 }
                 Item::Text(k, at) => {
                     let all = self.pieces(k);
                     let mut p = all[at as usize];
                     let is_within = at > 0 && at as usize + 1 < all.len();
                     if self.is_tab(k, p.from) {
-                        p.width = text::tab(&*self.fonts, &self.node(k).look, line + space);
+                        let x = line + space + over_blanks;
+                        p.width = text::tab(&*self.fonts, &self.node(k).look, &owner, x);
+                        tabs.push((index, p.width));
+                    } else if over_blanks > 0.0 && !self.is_blank_piece(k, p) {
+                        over_blanks = 0.0;
                     }
                     if p.kind != Piece_::Word {
                         last = [None; 2];
@@ -585,7 +615,7 @@ impl Flow {
                         Piece_::Break => {
                             word.next_line();
                             most = most.max(line + floats);
-                            (line, space, held) = (0.0, 0.0, 0.0);
+                            (line, space, held) = (broken, 0.0, 0.0);
                             starts = true;
                         }
                         Piece_::Space => {
@@ -631,8 +661,8 @@ impl Flow {
                                 }
                                 word.may_part(at > 0, 0.0);
                             }
-                            let cuts =
-                                look.space.wrap && (look.cut_words.1 || look.breaks == Breaks::All);
+                            let cuts = look.space.wrap
+                                && (look.cut_words.1 || look.breaks == Breaks::Anywhere);
                             if cuts {
                                 let letter = self.widest_letter(k, p.from, p.to);
                                 word.add_letters(p.width, letter.min(p.width));
@@ -661,25 +691,40 @@ impl Flow {
                 }
                 Item::Atom(k) => {
                     word.wide += std::mem::take(&mut held);
-                    let is_kept = text::keeps(std::mem::take(&mut last)[1]);
+                    let before = std::mem::take(&mut last);
                     let w = self.wide_outside(k, axis);
+                    let ruby = self.ruby_of(k);
+                    let letters = ruby.map(|r| self.letters_around(r.1));
+                    let may_end = match letters {
+                        Some((Some(first), _)) if before[1].is_some() && wraps => {
+                            let look = self.node(k).look.clone();
+                            text::may_split(&look, before, first)
+                        }
+                        _ => !text::keeps(before[1]),
+                    };
                     // The first thing on a line stays with how far that is moved in.
-                    if owner.space.wrap && !is_kept && !starts {
+                    if owner.space.wrap && may_end && !starts {
                         word.may_part(false, 0.0);
                     }
                     word.wide += w[0];
-                    if owner.space.wrap {
+                    last = letters.map_or([None; 2], |l| l.1);
+                    let is_said = last[1].is_some();
+                    if is_said {
+                        wraps = owner.space.wrap;
+                    }
+                    if owner.space.wrap && !(is_said && self.is_text_next(&items[index + 1..])) {
                         word.may_part(false, 0.0);
                     }
-                    let over =
-                        if self.node(k).look.ruby_overhang == crate::style::RubyOverhang::Spaces {
-                            self.space_overhang(k, axis, &items, index)
-                                .iter()
-                                .sum::<f32>()
-                        } else {
-                            0.0
-                        };
-                    line += space + w[1] - over;
+                    let mut over = [0.0; 2];
+                    if ruby.is_some() && self.node(k).look.ruby_overhang == RubyOverhang::Spaces {
+                        let right = line + space + w[1];
+                        over = self.space_overhang(k, axis, &items, index, &tabs, right);
+                        if starts {
+                            over[0] = 0.0;
+                        }
+                    }
+                    over_blanks = over[1];
+                    line += space + w[1] - over[0] - over[1];
                     (space, starts) = (0.0, false);
                 }
                 Item::Float(k) => {
@@ -696,7 +741,7 @@ impl Flow {
                 Item::Break(_) => {
                     word.next_line();
                     most = most.max(line + floats);
-                    (line, space, held) = (0.0, 0.0, 0.0);
+                    (line, space, held) = (broken, 0.0, 0.0);
                     starts = true;
                 }
                 Item::MayBreak => word.may_part(false, 0.0),
@@ -712,7 +757,13 @@ impl Flow {
             }
         }
         word.next_line();
-        [word.least, most.max(line + floats)]
+        most = most.max(line + floats);
+        if others > 0.0 && word.least > 0.0 {
+            // The longest word may be on any line.
+            word.least += others;
+            most = most.max(word.least);
+        }
+        [word.least, most]
     }
 }
 

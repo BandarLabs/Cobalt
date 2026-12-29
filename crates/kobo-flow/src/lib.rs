@@ -22,6 +22,7 @@ pub mod held;
 mod lines;
 mod order;
 mod places;
+mod ruby;
 mod store;
 pub mod style;
 pub mod sums;
@@ -108,6 +109,9 @@ pub struct Fragment {
     pub leftward: bool,
     /// What it shows after its text.
     pub end: End,
+    /// How much of its end is white space beyond the end of the line, which
+    /// nobody has to scroll to.
+    pub hangs: f32,
 }
 /// What a piece of text shows that is not in the text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1322,6 +1326,26 @@ impl Flow {
             Kind::Box => n.look.display == Display::Inline && !n.look.is_out() && !n.look.floats(),
         }
     }
+    /// How far the letters of a box within the lines stand below those of what
+    /// it is in, as its style says. Not for one that goes by the height of the
+    /// line or of the letters around it.
+    pub fn lowered(&self, id: Id) -> f32 {
+        let n = self.node(id);
+        let align = n.look.vertical_align;
+        if align == style::VerticalAlign::Baseline || n.parent == PAGE || !self.is_in_lines(id) {
+            return 0.0;
+        }
+        let outer = self.node(n.parent).look.font.size;
+        match align {
+            style::VerticalAlign::Sub => outer / 5.0 + self.dot,
+            style::VerticalAlign::Super => -(outer / 3.0 + self.dot),
+            style::VerticalAlign::Raise(l) => {
+                let whole = text::line_height(&*self.fonts, &n.look);
+                -self.len(l, Some(whole)).unwrap_or(0.0)
+            }
+            _ => 0.0,
+        }
+    }
     /// The middle of each gap between two columns of a text, where that begins
     /// and how long it is, from the corner of the contents.
     pub fn between_columns(&self, id: Id) -> &[[f32; 3]] {
@@ -1540,7 +1564,18 @@ impl Flow {
             };
             if self.is_in_lines(i) {
                 for f in &p.fragments {
-                    let r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
+                    let mut r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
+                    if f.hangs > 0.0 {
+                        let mode = match p.holder {
+                            PAGE => n.look.mode,
+                            h => self.node(h).look.mode,
+                        };
+                        let axis = mode.line();
+                        match mode.reversed {
+                            true => r[axis] = (r[axis] + f.hangs).min(r[axis + 2]),
+                            false => r[axis + 2] = (r[axis + 2] - f.hangs).max(r[axis]),
+                        }
+                    }
                     join(&mut all[to], r);
                     fill(r);
                 }

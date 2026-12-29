@@ -388,7 +388,9 @@ impl Painter<'_, '_> {
                 ..Layer::default()
             }));
         }
-        let way = Some(self.d.look(id).mode.reversed);
+        let look = self.d.look(id);
+        // Each line may go its own way.
+        let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(look.mode.reversed);
         let runs = self.fonts.runs_along(font, text, [x, y], color, way);
         self.text_items(runs);
         if wide {
@@ -408,6 +410,7 @@ impl Painter<'_, '_> {
         let align = match self.d.look(id).align {
             kobo_flow::style::TextAlign::Center => 0.5,
             kobo_flow::style::TextAlign::Right => 1.0,
+            kobo_flow::style::TextAlign::Left => 0.0,
             kobo_flow::style::TextAlign::End if !self.d.look(id).mode.reversed => 1.0,
             _ if self.d.look(id).mode.reversed => 1.0,
             _ => 0.0,
@@ -560,20 +563,39 @@ impl Painter<'_, '_> {
             ..Layer::default()
         }));
         let lines = self.wrapped(&font, text, room.size[0]);
+        let look = self.d.look(id);
+        let is_back = look.mode.reversed;
+        // Each line may go its own way.
+        let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(is_back);
+        let share = match look.align {
+            kobo_flow::style::TextAlign::Center => 0.5,
+            kobo_flow::style::TextAlign::Right => 1.0,
+            kobo_flow::style::TextAlign::Left => 0.0,
+            kobo_flow::style::TextAlign::End => f32::from(u8::from(!is_back)),
+            _ => f32::from(u8::from(is_back)),
+        };
         let mut y = room.at[1] - down;
         let mut at = None;
         for (from, to) in &lines {
             if y > inner.at[1] + inner.size[1] {
                 break;
             }
+            let start = match share > 0.0 {
+                true => {
+                    let free = room.size[0] - self.fonts.width(&font, &text[*from..*to]);
+                    room.at[0] + free.max(0.0) * share
+                }
+                false => room.at[0],
+            };
             if let Some(c) = caret.filter(|c| c.len() >= *from && c.len() <= *to) {
-                let x = room.at[0] + self.fonts.width(&font, &c[*from..]);
+                let x = start + self.fonts.width(&font, &c[*from..]);
                 at = Some([x, y]);
             }
             if y + line > inner.at[1] {
+                let text = &text[*from..*to];
                 let runs = self
                     .fonts
-                    .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
+                    .runs_along(&font, text, [start, y + base], color, way);
                 self.text_items(runs);
             }
             y += line;

@@ -4,7 +4,9 @@ use crate::block::{shows_all, Ended, Run, Strut};
 use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
-use crate::style::{Baseline, Breaks, Display, Justify, Stands, TextAlign, VerticalAlign};
+use crate::style::{
+    Baseline, Breaks, Display, Edge, Font, Justify, RubyOverhang, Stands, TextAlign, VerticalAlign,
+};
 use crate::text::{self, Kind as Piece_, Piece};
 use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
 use std::rc::Rc;
@@ -47,6 +49,8 @@ pub(crate) enum What {
     },
     Atom {
         got: Got,
+        /// How far it goes over what is before it and after it.
+        over: [f32; 2],
     },
     Mark,
     /// The place of a box with nothing in it.
@@ -82,6 +86,14 @@ pub(crate) struct Line {
     levels: Option<Rc<Levels>>,
     /// In so many of its parts no word can be parted, with that room.
     pub whole: (usize, f32),
+    /// Tabs on it, by the item they are, with how wide each is.
+    tabs: Vec<(usize, f32)>,
+    /// How far small text goes over the blanks that the line ends with. Tabs
+    /// among them are as wide as if it did not.
+    over: f32,
+    /// The last two letters of the words of an annotated text that the line
+    /// ends with.
+    annotated: [Option<char>; 2],
 }
 impl Line {
     /// The place of something of an item in the text of the paragraph.
@@ -110,6 +122,7 @@ impl Line {
         match self.parts.last() {
             Some(p) if self.wraps => match p.what {
                 What::Text { to, .. } => flow.letters_before(p.id, to),
+                What::Atom { .. } => self.annotated,
                 _ => [None; 2],
             },
             _ => [None; 2],
@@ -268,7 +281,7 @@ impl Flow {
         let last = back.next();
         [back.next(), last]
     }
-    fn letter_at(&self, id: Id, at: u32) -> Option<char> {
+    pub(crate) fn letter_at(&self, id: Id, at: u32) -> Option<char> {
         match &self.node(id).kind {
             Kind::Text(t) => t.get(at as usize..)?.chars().next(),
             _ => None,
@@ -278,6 +291,63 @@ impl Flow {
     pub(crate) fn wraps_after(&self, id: Id) -> bool {
         let parent = self.node(id).parent;
         parent != crate::PAGE && self.node(parent).look.space.wrap
+    }
+    /// Whether what is around a box lets a long word be cut, so that a line
+    /// may end before the box and after it if need be, and whether that counts
+    /// for the narrowest width too.
+    pub(crate) fn cuts_around(&self, id: Id) -> [bool; 2] {
+        let parent = self.node(id).parent;
+        if parent == crate::PAGE {
+            return [false; 2];
+        }
+        let look = &self.node(parent).look;
+        let (cuts, counts) = look.cut_words;
+        [cuts || counts, counts].map(|is| is && look.space.wrap)
+    }
+    /// How much of the end of a line is white space that does not count, and
+    /// how much of it counts for as long as there is room for it.
+    fn hanging(&self, line: &Line) -> [f32; 2] {
+        let mut out = [0.0; 2];
+        for p in line.parts.iter().rev() {
+            let how = self.node(p.id).look.space;
+            let (from, to) = match p.what {
+                What::Mark | What::Space { goes: true, .. } => continue,
+                What::Space { .. } if how.wrap && !how.break_spaces => {
+                    out[1] += p.width;
+                    continue;
+                }
+                What::Text { from, to } if !how.break_spaces => (from, to),
+                _ => break,
+            };
+            let Kind::Text(t) = &self.node(p.id).kind else {
+                break;
+            };
+            let Some(t) = t.get(from as usize..to as usize) else {
+                break;
+            };
+            let tail = text::blank_tail(t) as u32;
+            if from + tail == to || !(how.collapse || how.wrap) {
+                break;
+            }
+            let width = match tail {
+                0 => p.width,
+                _ => p.width - self.width_of(p.id, from, from + tail),
+            };
+            out[usize::from(!how.collapse)] += width;
+            if tail > 0 {
+                break;
+            }
+        }
+        out
+    }
+    /// Whether a piece of text is white space that has room beyond the end of
+    /// a line.
+    fn is_hanging(&self, id: Id, from: u32, to: u32) -> bool {
+        let n = self.node(id);
+        let Kind::Text(t) = &n.kind else { return false };
+        let t = t.get(from as usize..to as usize);
+        let how = n.look.space;
+        how.wrap && !how.break_spaces && t.is_some_and(|t| text::blank_tail(t) == 0)
     }
     /// Whether a line may end between a letter and the beginning of a text.
     pub(crate) fn parts_before(&self, before: [Option<char>; 2], id: Id) -> bool {
@@ -367,10 +437,13 @@ impl Flow {
         }
         let owner = self.node(run.owner).look.clone();
         let strut = text::line_height(&*self.fonts, &owner);
-        let mut indent = match owner.indent {
+        let full = match owner.indent {
             Len::Px(0.0) => 0.0,
-            _ if run.first.is_some() => 0.0,
             l => self.len(l, Some(run.line)).unwrap_or(0.0),
+        };
+        let mut indent = match owner.indents(run.first.is_none(), false) {
+            true => full,
+            false => 0.0,
         };
         let mut line = Line {
             levels: self.levels(items, run.mode, owner.bidi).map(Rc::new),
@@ -414,7 +487,10 @@ impl Flow {
             ($last:expr) => {{
                 self.finish(run, &mut line, indent, $last, below.take());
                 if line.solid {
-                    indent = 0.0;
+                    indent = match owner.indents(false, $last) {
+                        true => full,
+                        false => 0.0,
+                    };
                 }
                 chance = None;
                 spaced = None;
@@ -545,6 +621,11 @@ impl Flow {
             };
             match item {
                 Item::Open(id) => {
+                    let is_after =
+                        matches!(line.parts.last().map(|p| p.what), Some(What::Text { .. }));
+                    if is_after && self.cuts_around(id)[0] {
+                        loose = Some(here(&line, i));
+                    }
                     let e = self.edges(id, Some(run.line));
                     self.store_edges(id, &e);
                     let mode = run.mode;
@@ -607,12 +688,19 @@ impl Flow {
                             c.solid = line.solid;
                         }
                     }
+                    let is_after =
+                        matches!(line.parts.last().map(|p| p.what), Some(What::Text { .. }));
+                    if is_after && self.cuts_around(id)[0] {
+                        loose = Some(here(&line, i + 1));
+                    }
                 }
                 Item::Text(id, at) => {
                     let mut piece = self.pieces(id)[at as usize];
                     let look = self.node(id).look.clone();
                     if self.is_tab(id, piece.from) {
-                        piece.width = text::tab(&*self.fonts, &look, line.x + indent);
+                        let x = line.x + indent + line.over;
+                        piece.width = text::tab(&*self.fonts, &look, &owner, x);
+                        line.tabs.push((i, piece.width));
                     }
                     let wraps = look.space.wrap;
                     if at == 0 && cut == 0 && self.is_right_after(&line, &items[..i]) {
@@ -688,6 +776,9 @@ impl Flow {
                             }
                         }
                         Piece_::Word => {
+                            if line.over > 0.0 && !self.is_blank_piece(id, piece) {
+                                line.over = 0.0;
+                            }
                             let start = piece.from + cut;
                             // What is left of a long word is not measured to
                             // its end on each of its lines.
@@ -711,8 +802,36 @@ impl Flow {
                                     chance = after;
                                 }
                             }
+                            // White space of other widths has room beyond the
+                            // end of the line.
+                            let hangs = cut == 0
+                                && line.x + width > room + SLACK
+                                && !line.parts.is_empty()
+                                && self.is_hanging(id, start, piece.to);
+                            // A hyphen that will show has to fit too, and there
+                            // may be more room for it below what floats here.
+                            let next = items.get(i + 1);
+                            if !line.solid
+                                && cut == 0
+                                && wraps
+                                && run.floats.reaches(run.top + y)
+                                && self.letters_before(id, piece.to)[1] == Some('\u{ad}')
+                                && matches!(next, Some(Item::Text(n, _)) if *n == id)
+                            {
+                                let more = self.pieces(id).get(at as usize + 1).map(|p| p.width);
+                                let hyphen = text::hyphen(&*self.fonts, &look);
+                                let is_out = |w: f32| line.x + width + w > room + SLACK;
+                                if is_out(hyphen) && more.is_some_and(is_out) {
+                                    let next = run.under_next(y);
+                                    if let Some(next) = next.filter(|_| to - from < run.line) {
+                                        below = Some(next);
+                                        continue;
+                                    }
+                                }
+                            }
                             // What must stay with the word counts too.
                             if line.x + width > room + SLACK
+                                && !hangs
                                 && line.x
                                     + width
                                     + self.taken_back(run, (id, piece.to), &items[i + 1..])
@@ -785,7 +904,7 @@ impl Flow {
                                 let cuts = wraps
                                     && (look.cut_words.0
                                         || look.cut_words.1
-                                        || look.breaks == Breaks::All);
+                                        || look.breaks == Breaks::Anywhere);
                                 if let Some(c) = loose.filter(|_| !cuts) {
                                     take_back(&mut line, c, &mut i, &mut cut);
                                     end!(false);
@@ -836,6 +955,9 @@ impl Flow {
                             cut = 0;
                             line.wraps = wraps;
                             after = Some(here(&line, i + 1));
+                            if hangs {
+                                chance = after;
+                            }
                             let cuts = look.cut_words.0 || look.cut_words.1;
                             if wraps && cuts {
                                 loose = after;
@@ -876,13 +998,15 @@ impl Flow {
                     } else {
                         (from, to)
                     };
+                    let ruby = self.ruby_of(id);
                     let over = match self.node(id).look.ruby_overhang {
-                        crate::style::RubyOverhang::Auto => {
-                            self.overhang(id, l, &line, &items[i + 1..])
-                        }
-                        crate::style::RubyOverhang::None => [0.0; 2],
-                        crate::style::RubyOverhang::Spaces => {
-                            let mut amount = self.space_overhang(id, l, items, i);
+                        _ if ruby.is_none() => [0.0; 2],
+                        RubyOverhang::Auto => self.overhang(id, l, &line, &items[i + 1..]),
+                        RubyOverhang::None => [0.0; 2],
+                        RubyOverhang::Spaces => {
+                            let right = line.x + indent + width;
+                            let mut amount =
+                                self.space_overhang(id, l, items, i, &line.tabs, right);
                             if !line.solid {
                                 amount[0] = 0.0;
                             }
@@ -890,7 +1014,18 @@ impl Flow {
                         }
                     };
                     width -= over[0] + over[1];
-                    if wraps && line.solid && !text::keeps(line.last_letters(self)[1]) {
+                    // Lines end between annotated words and others as if there
+                    // were no small text.
+                    let letters = ruby.map(|r| self.letters_around(r.1));
+                    let before = line.last_letters(self);
+                    let may_end = match letters {
+                        Some((Some(first), _)) if before[1].is_some() => {
+                            let look = self.node(id).look.clone();
+                            text::may_split(&look, before, first)
+                        }
+                        _ => !text::keeps(before[1]),
+                    };
+                    if wraps && line.solid && !line.parts.is_empty() && may_end {
                         // The start of a box stays with the first thing in it,
                         // so the line may end only before that box.
                         let opens = match i.checked_sub(1).map(|n| &items[n]) {
@@ -925,13 +1060,20 @@ impl Flow {
                         at: line.place(i, 0),
                         level: 0,
                         id,
-                        x: line.x - over[0],
-                        width: width + over[0],
-                        what: What::Atom { got },
+                        x: line.x,
+                        width,
+                        what: What::Atom { got, over },
                     });
                     line.x += width;
                     line.solid = true;
-                    if wraps {
+                    line.over = over[1];
+                    line.annotated = letters.map_or([None; 2], |l| l.1);
+                    let is_said = line.annotated[1].is_some();
+                    if is_said {
+                        line.wraps = wraps;
+                        after = Some(here(&line, i + 1));
+                    }
+                    if wraps && !(is_said && self.is_text_next(&items[i + 1..])) {
                         chance = Some(here(&line, i + 1));
                     }
                 }
@@ -1039,8 +1181,12 @@ impl Flow {
     /// ends of boxes without any room is between them.
     pub(crate) fn nearness(&self, last: (Id, u32), id: Id) -> f32 {
         let (a, b) = (&self.node(last.0).look.font, &self.node(id).look.font);
+        let more = match a.apart().is_any() && b.apart().is_any() {
+            true => self.apart(last, id, &**a, &**b),
+            false => 0.0,
+        };
         if !(Rc::ptr_eq(a, b) || a == b) {
-            return 0.0;
+            return more;
         }
         let blank = |c: char| match c.is_ascii_whitespace() {
             true => ' ',
@@ -1051,6 +1197,9 @@ impl Flow {
         let (Some(a), Some(c)) = (before, self.letter_at(id, start).map(blank)) else {
             return 0.0;
         };
+        if more > 0.0 {
+            return more;
+        }
         if a == ' ' && c == ' ' {
             return 0.0;
         }
@@ -1058,6 +1207,24 @@ impl Flow {
         let (first, second) = both.split_at(a.len_utf8());
         let of = |t: &str| self.fonts.width(b, t);
         of(&both) - of(first) - of(second)
+    }
+    /// The room between the last letter of a text up to there and the first
+    /// one of another, where one of them is of Chinese or Japanese and the
+    /// other is not.
+    fn apart(&self, last: (Id, u32), id: Id, a: &Font, b: &Font) -> f32 {
+        let Kind::Text(t) = &self.node(last.0).kind else {
+            return 0.0;
+        };
+        let before = t.get(..last.1 as usize).and_then(text::last_letter);
+        let after = self.letter_at(id, self.node(id).taken);
+        match (before, after) {
+            (Some(x), Some(y)) if text::stand_apart(b.apart(), x, y) => {
+                // It is a share of the letter that is as wide as it is high.
+                let size = if text::is_wide(x) { a.size } else { b.size };
+                size * text::APART
+            }
+            _ => 0.0,
+        }
     }
     /// Whether the last thing on a line is right before what comes after some
     /// items: only the ends of boxes that take no room may be between.
@@ -1077,7 +1244,7 @@ impl Flow {
         false
     }
     /// Whether a box within a line takes room at its start or its end.
-    fn has_side(&mut self, id: Id, end: usize) -> bool {
+    pub(crate) fn has_side(&mut self, id: Id, end: usize) -> bool {
         let mode = self.node(id).look.mode;
         let e = self.edges(id, None);
         let (m, inner) = (mode.sides(e.margin), mode.sides(e.inner()));
@@ -1101,112 +1268,6 @@ impl Flow {
             Item::Close(_) => true,
             _ => false,
         })
-    }
-    /// Under ruby-overhang:spaces it is the available blank space, not
-    /// half the annotation font, which limits the projection. Use the same
-    /// widths for intrinsic sizing as for placement.
-    pub(crate) fn space_overhang(
-        &mut self,
-        id: Id,
-        axis: usize,
-        items: &[Item],
-        index: usize,
-    ) -> [f32; 2] {
-        let n = self.node(id);
-        let (Kind::Anonymous, [small, base]) = (&n.kind, &n.kids[..]) else {
-            return [0.0; 2];
-        };
-        let (small, base) = (*small, *base);
-        let look = &self.node(small).look;
-        if look.display != Display::RubyText || look.mode.line() != axis {
-            return [0.0; 2];
-        }
-        let extra = (self.wide_outside(small, axis)[1] - self.wide_outside(base, axis)[1]) / 2.0;
-        if extra <= 0.0 {
-            return [0.0; 2];
-        }
-        let content = |item: &&Item| !matches!(item, Item::Open(_) | Item::Close(_));
-        let before = items[..index].iter().rev().find(content);
-        let after = items[index + 1..].iter().find(content);
-        [(before, true), (after, false)].map(|(item, left)| {
-            let Some(&Item::Text(id, at)) = item else {
-                return 0.0;
-            };
-            let piece = self.pieces(id)[at as usize];
-            let n = self.node(id);
-            let Kind::Text(text) = &n.kind else {
-                return 0.0;
-            };
-            let blank =
-                |c: char| matches!(c, ' ' | '\u{a0}' | '\u{3000}' | '\u{2000}'..='\u{200a}');
-            let visible = if left {
-                let t = &text[..piece.to as usize];
-                &t[t.trim_end_matches(blank).len()..]
-            } else {
-                let t = &text[piece.from as usize..];
-                &t[..t.len() - t.trim_start_matches(blank).len()]
-            };
-            if !visible.is_empty() {
-                let shown = text::shown(visible, n.look.space.collapse);
-                return extra.min(text::width(&*self.fonts, &n.look.font, &shown));
-            }
-            // The empty side of a full-width punctuation mark.
-            let edge = if left {
-                text[..piece.to as usize].chars().next_back()
-            } else {
-                text[piece.from as usize..].chars().next()
-            };
-            let share = match (edge, left) {
-                (Some('）' | '」' | '』' | '】' | '、' | '。'), true)
-                | (Some('（' | '「' | '『' | '【'), false) => 0.5,
-                (Some('・'), _) => 0.25,
-                _ => 0.0,
-            };
-            extra.min(share * n.look.font.size)
-        })
-    }
-    /// How far small text that is wider than what it stands above goes over
-    /// the words before and after it, unless those are larger: half of one of
-    /// its letters at most, or half of a space.
-    fn overhang(&mut self, id: Id, axis: usize, line: &Line, next: &[Item]) -> [f32; 2] {
-        let n = self.node(id);
-        let (Kind::Anonymous, [small, below]) = (&n.kind, &n.kids[..]) else {
-            return [0.0; 2];
-        };
-        let (small, below) = (*small, *below);
-        // Across its own lines it is as wide as it was laid out, and to ask for
-        // that would lay it out once more.
-        let look = &self.node(small).look;
-        if look.display != Display::RubyText || look.mode.line() != axis {
-            return [0.0; 2];
-        }
-        let more = self.wide_outside(small, axis)[1] - self.wide_outside(below, axis)[1];
-        let most = (more / 2.0).clamp(0.0, self.node(small).look.font.size / 2.0);
-        let size = self.node(below).look.font.size;
-        let is_small = |flow: &Flow, id: Id| flow.node(id).look.font.size <= size;
-        let mut next = next
-            .iter()
-            .filter(|i| !matches!(i, Item::Open(_) | Item::Close(_)));
-        let after = match next.next() {
-            Some(&Item::Text(id, at)) if is_small(self, id) => {
-                let p = self.pieces(id)[at as usize];
-                match p.kind {
-                    Piece_::Word => most,
-                    Piece_::Space => most.min(p.width / 2.0),
-                    Piece_::Break => 0.0,
-                }
-            }
-            _ => 0.0,
-        };
-        let before = match line.parts.last() {
-            Some(p) if is_small(self, p.id) => match p.what {
-                What::Text { .. } => most,
-                What::Space { .. } => most.min(p.width / 2.0),
-                _ => 0.0,
-            },
-            _ => 0.0,
-        };
-        [before, after]
     }
     fn float_width(&mut self, run: &Run, id: Id) -> f32 {
         let l = run.mode.line();
@@ -1282,6 +1343,26 @@ impl Flow {
     ) {
         let owner = self.node(run.owner).look.clone();
         let y = below.unwrap_or_else(|| run.next_y());
+        // Small text does not go over the end of a line.
+        if let Some(Part {
+            what: What::Atom { over, .. },
+            x,
+            width,
+            ..
+        }) = line.parts.last_mut()
+        {
+            let more = std::mem::take(&mut over[1]);
+            if more > 0.0 {
+                let end = *x + *width;
+                *width += more;
+                line.x += more;
+                for b in &mut line.boxes {
+                    if b.closed.is_some() && b.end >= end - SLACK {
+                        b.end += more;
+                    }
+                }
+            }
+        }
         // One that ends within a word says so.
         let hyphen = line.parts.len().wrapping_sub(1);
         let hyphen = match line.parts.last().copied() {
@@ -1324,6 +1405,12 @@ impl Flow {
                 }
             }
         }
+        // What stands beyond the end of the line without counting. Where no
+        // other line follows it, what has room does count.
+        let [mut hangs, some] = self.hanging(line);
+        let free = run.free(y, text::line_height(&*self.fonts, &owner));
+        let beyond = (end - hangs - (free.1 - free.0 - indent)).max(0.0);
+        hangs += if is_last { some.min(beyond) } else { some };
         // The inner ones end first.
         for b in line.boxes.iter_mut().rev() {
             if b.closed.is_none() {
@@ -1332,8 +1419,7 @@ impl Flow {
             }
         }
         let align = match (is_last, owner.align_last, owner.align) {
-            _ if owner.display == Display::RubyText => TextAlign::Around,
-            (false, _, TextAlign::Justify) if owner.justify == Justify::None => TextAlign::Start,
+            _ if owner.display == Display::RubyText => owner.ruby_align,
             (true, Some(a), _) => a,
             (true, None, TextAlign::Justify) => TextAlign::Start,
             (.., a) => a,
@@ -1344,12 +1430,16 @@ impl Flow {
             .as_ref()
             .is_some_and(|l| l.is_leftward(line) != run.mode.reversed);
         let align = match align {
+            TextAlign::Justify if owner.justify == Justify::None => TextAlign::Start,
+            a => a,
+        };
+        let align = match align {
             TextAlign::Start if is_turned => TextAlign::End,
             TextAlign::End if is_turned => TextAlign::Start,
             a => a,
         };
         let share = match align {
-            TextAlign::Start | TextAlign::Justify | TextAlign::Around => 0.0,
+            TextAlign::Start | TextAlign::Justify | TextAlign::Around | TextAlign::Between => 0.0,
             TextAlign::Left if !run.mode.reversed => 0.0,
             TextAlign::Right if run.mode.reversed => 0.0,
             TextAlign::End | TextAlign::Left | TextAlign::Right => 1.0,
@@ -1383,7 +1473,8 @@ impl Flow {
         }
         crate::held::grow(&mut run.ends);
         run.ends.push(Ended {
-            width: end,
+            width: end - hangs,
+            room: free.1 - free.0 - indent,
             has_words: line
                 .parts
                 .iter()
@@ -1521,7 +1612,9 @@ impl Flow {
             && owner.font.turned() != crate::style::Turned::Upward;
         let mut atoms: Vec<(usize, Stand, f32)> = Vec::new();
         for (i, p) in line.parts.iter().enumerate() {
-            let What::Atom { got } = p.what else { continue };
+            let What::Atom { got, .. } = p.what else {
+                continue;
+            };
             let n = self.node(p.id);
             let look = n.look.clone();
             let mut m = run.mode.sides(n.place.margin);
@@ -1579,13 +1672,15 @@ impl Flow {
             };
             let look = &self.node(p.id).look;
             // An element that has no box itself may give its text a font that
-            // nothing around it has.
+            // nothing around it has. The words below small text are as near to
+            // that as they can be, whatever their own lines are like.
             let around = match p.inside {
                 Some(b) => &self.node(line.boxes[b].id).look,
                 None => &owner,
             };
             let is_same = Rc::ptr_eq(&look.font, &around.font) || look.font == around.font;
-            if !is_same || look.line_height != around.line_height {
+            let is_near = p.inside.is_none() && owner.ruby_base;
+            if !is_near && (!is_same || look.line_height != around.line_height) {
                 let (up, down) = half(look);
                 let s = p.inside.map_or(Stand::default(), |b| stands[b]);
                 let g = &mut groups[s.loose.map_or(0, |l| l.0)];
@@ -1593,7 +1688,7 @@ impl Flow {
                 g.1 = g.1.max(down + s.shift);
             }
             // Small text and what it stands above are as near as they can.
-            let is_above = owner.display == Display::RubyText || owner.align == TextAlign::Around;
+            let is_above = owner.display == Display::RubyText || owner.ruby_base;
             if text.is_ascii() || look.line_height.is_some() || is_above {
                 continue;
             }
@@ -1642,7 +1737,7 @@ impl Flow {
         };
 
         // Along the line.
-        let left = (to - from - indent - end).max(0.0);
+        let left = (to - from - indent - (end - hangs)).max(0.0);
         let mut stretch = 0.0;
         // Spaces that keep words together get wider too.
         let mut gaps: Vec<f32> = Vec::new();
@@ -1674,7 +1769,10 @@ impl Flow {
             between.sort_by(f32::total_cmp);
             // There is none before the first.
             between = between.split_off(1.min(between.len()));
-        } else if matches!(align, TextAlign::Justify | TextAlign::Around) {
+        } else if matches!(
+            align,
+            TextAlign::Justify | TextAlign::Around | TextAlign::Between
+        ) {
             for (i, p) in line.parts.iter().enumerate() {
                 if let (Some(q), What::Text { from, .. }) = (i.checked_sub(1), p.what) {
                     let q = line.parts[q];
@@ -1691,6 +1789,15 @@ impl Flow {
                     }
                 }
                 match p.what {
+                    // Each of those that are kept gets wider for itself.
+                    What::Space {
+                        from,
+                        to,
+                        goes: false,
+                    } if p.width > 0.0 && !self.is_tab(p.id, from) => {
+                        let one = p.width / to.saturating_sub(from).max(1) as f32;
+                        gaps.extend((0..to.saturating_sub(from)).map(|n| p.x + one * n as f32));
+                    }
                     What::Space { .. } if p.width > 0.0 => gaps.push(p.x),
                     What::Text { from, to } => {
                         let Kind::Text(t) = &self.node(p.id).kind else {
@@ -1705,7 +1812,16 @@ impl Flow {
                 }
             }
         }
-        let offset = left * share
+        // What stands beyond the end gets no wider.
+        if hangs > 0.0 {
+            let counts = |x: &f32| match is_turned {
+                true => *x >= hangs - SLACK,
+                false => *x < end - hangs - SLACK,
+            };
+            gaps.retain(counts);
+            between.retain(counts);
+        }
+        let offset = left * share - if is_turned { hangs } else { 0.0 }
             + match align {
                 TextAlign::Justify if gaps.len() + between.len() > 0 => {
                     stretch = left / (gaps.len() + between.len()) as f32;
@@ -1715,6 +1831,11 @@ impl Flow {
                     stretch = left / (gaps.len() + between.len() + 1) as f32;
                     stretch / 2.0
                 }
+                TextAlign::Between if gaps.len() + between.len() > 0 => {
+                    stretch = left / (gaps.len() + between.len()) as f32;
+                    0.0
+                }
+                TextAlign::Between => left / 2.0,
                 _ => 0.0,
             };
         // They are in the order of the text, which may not be that of the line.
@@ -1742,6 +1863,11 @@ impl Flow {
             };
             run.placed.push(id);
         }
+        // Where the white space begins that nobody has to scroll to.
+        let edge = match hangs > 0.0 && !is_turned {
+            true => at(end - hangs, false),
+            false => f32::INFINITY,
+        };
         let mut whole = [Some(run.line); 2];
         whole[b] = run.base;
         // Boxes with the break in them that ends the line.
@@ -1765,7 +1891,15 @@ impl Flow {
         let mut left_out = through - kept;
         for (i, ((o, s), spans)) in line.boxes.iter().zip(&stands).zip(&spans).enumerate() {
             let look = self.node(o.id).look.clone();
-            let m = *text::metrics(&*fonts, &look);
+            let mut m = *text::metrics(&*fonts, &look);
+            if look.trim != [None; 2] && !run.mode.vertical {
+                if let Some(e) = look.trim[0] {
+                    m.ascent = self.edge_above(&look, e);
+                }
+                if look.trim[1].is_some_and(|e| e != Edge::Letters) {
+                    m.descent = 0.0;
+                }
+            }
             let moved = self.moved_along(o, &line.boxes, whole);
             let n = self.node_mut(o.id);
             let e = Edges {
@@ -1857,6 +1991,7 @@ impl Flow {
                     && !is_tab(f.from);
                 if goes_on && (right - x0).abs() < 0.05 {
                     f.size[l] = x1 - f.at[0];
+                    f.hangs = (x1 - edge).max(0.0);
                     f.to = to;
                     f.end = end;
                     continue;
@@ -1882,12 +2017,20 @@ impl Flow {
                 by_letter,
                 leftward,
                 end,
+                hangs: (x1 - edge).max(0.0),
             });
         }
         for (i, s, above) in atoms {
             let p = line.parts[i];
             let m = run.mode.sides(self.node(p.id).place.margin);
-            let x = at(p.x, true) + m.start;
+            let mut over = match p.what {
+                What::Atom { over, .. } => over,
+                _ => [0.0; 2],
+            };
+            if line.levels.is_some() && (p.level % 2 == 1) != run.mode.reversed {
+                over.reverse();
+            }
+            let x = at(p.x, true) - over[0] + m.start;
             let high = self.node(p.id).place.size[b];
             let before = if from_below { m.after } else { m.before };
             let top = across(stand_y(&s) - above + before, high);
