@@ -276,12 +276,13 @@ pub fn supported_tokens(tag: &str, attr: &LocalName) -> Option<&'static [&'stati
         ("a" | "area" | "form", "rel") => Some(&["noopener", "noreferrer", "opener"]),
         ("link", "rel") => Some(&[
             "alternate",
+            "expect",
             "stylesheet",
             "icon",
             "preload",
             "modulepreload",
         ]),
-        ("link" | "script" | "style", "blocking") => Some(&[]),
+        ("link" | "script" | "style", "blocking") => Some(&["render"]),
         ("iframe", "sandbox") => Some(&["allow-scripts", "allow-same-origin", "allow-forms"]),
         _ => None,
     }
@@ -348,17 +349,24 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         return Ok(());
     }
     if crate::script::is_script(p, n) {
-        return crate::script::prepare(vm, n);
+        let done = crate::script::prepare(vm, n);
+        crate::held::look(vm, n);
+        return done;
     }
     if p.dom.is_style(n) {
-        return crate::css::sheets::style(vm, n);
+        let done = crate::css::sheets::style(vm, n);
+        crate::held::look(vm, n);
+        return done;
     }
     if p.dom.is_html(n, &local_name!("link")) {
-        return crate::css::sheets::link(vm, n);
+        let done = crate::css::sheets::link(vm, n);
+        crate::held::look(vm, n);
+        return done;
     }
     if p.dom.is_html(n, &local_name!("meta")) {
         crate::csp::meta(vm, n);
         crate::fetch::policy::meta(vm, n);
+        crate::css::scheme::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     crate::forms::placed(p, n);
@@ -375,6 +383,7 @@ pub fn read(vm: &mut Vm, n: NodeId) -> Res<()> {
 }
 pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::css::sheets::removed(vm);
+    crate::css::scheme::removed(vm, top);
     crate::forms::taken(page(vm), top);
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
@@ -431,7 +440,12 @@ pub fn attribute_changed(
             // load it for ever.
             if old != new {
                 crate::css::sheets::attribute_changed(vm, n, name)?;
+                crate::held::look(vm, n);
             }
+        }
+        "blocking" => crate::held::look(vm, n),
+        "name" | "content" if p.dom.is_html(n, &local_name!("meta")) => {
+            crate::css::scheme::meta(vm, n);
         }
         _ => {}
     }

@@ -1625,6 +1625,9 @@ fn put_grid_template(v: &[&str]) -> String {
 pub enum Holds {
     #[default]
     Properties,
+    /// Properties in a page from before the standards, where some lengths do
+    /// without a unit and some colours without their `#`.
+    OldProperties,
     /// Properties but those about animation, and nothing important.
     Keyframe,
     /// Of `@page`: the margins, and the size of the sheet.
@@ -1681,7 +1684,126 @@ pub fn importance<'t, 'a>(toks: &'t [Tok<'a>]) -> (&'t [Tok<'a>], bool) {
     (toks, false)
 }
 
+/// The properties whose lengths may do without a unit in an old page.
+const BARE_LENGTHS: &[&str] = &[
+    "background-position",
+    "border-bottom-width",
+    "border-left-width",
+    "border-right-width",
+    "border-spacing",
+    "border-top-width",
+    "border-width",
+    "bottom",
+    "clip",
+    "font-size",
+    "height",
+    "left",
+    "letter-spacing",
+    "margin",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "max-height",
+    "max-width",
+    "min-height",
+    "min-width",
+    "padding",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "right",
+    "text-indent",
+    "top",
+    "vertical-align",
+    "width",
+    "word-spacing",
+];
+/// Those whose colours may do without the `#`.
+const BARE_COLOURS: &[&str] = &[
+    "background-color",
+    "border-bottom-color",
+    "border-color",
+    "border-left-color",
+    "border-right-color",
+    "border-top-color",
+    "color",
+];
+/// The value as today's pages would write it, `None` where it has nothing
+/// that only an old page may say.
+fn mended<'a>(name: &str, toks: &[Tok<'a>]) -> Option<Vec<Tok<'a>>> {
+    let bare = |t: &Token<'a>| -> Option<Token<'a>> {
+        let (digits, short) = match t {
+            Token::Ident(s) => (s.to_string(), false),
+            Token::Number(n) if n.int => (n.value.to_string(), true),
+            Token::Dimension(n, unit) if n.int => (format!("{}{unit}", n.value), true),
+            _ => return None,
+        };
+        let hex = digits.bytes().all(|b| b.is_ascii_hexdigit());
+        let fits = matches!(digits.len(), 3 | 6);
+        if !hex || digits.len() > 6 || !(fits || short) {
+            return None;
+        }
+        // What was read as a number has lost its zeros.
+        let all = if short {
+            format!("{digits:0>6}")
+        } else {
+            digits
+        };
+        Some(Token::Hash(all.into(), false))
+    };
+    let colours = BARE_COLOURS.contains(&name);
+    if !colours && !BARE_LENGTHS.contains(&name) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut changed = false;
+    let mut out = toks.to_vec();
+    for k in &mut out {
+        if matches!(k.t, Token::Close(_)) {
+            depth = depth.saturating_sub(1);
+        }
+        // The one function that may hold such lengths is that of `clip`.
+        let new = match &k.t {
+            t if colours && depth == 0 => bare(t),
+            Token::Number(n) if !colours && (depth == 0 || (name == "clip" && depth == 1)) => {
+                Some(Token::Dimension(*n, "px".into()))
+            }
+            _ => None,
+        };
+        if k.t.closer().is_some() {
+            depth += 1;
+        }
+        if let Some(t) = new {
+            k.t = t;
+            changed = true;
+        }
+    }
+    changed.then_some(out)
+}
+
 impl Holds {
+    /// The kind of block that properties are in, in a page of this age.
+    pub fn of_page(old: bool) -> Holds {
+        if old {
+            Holds::OldProperties
+        } else {
+            Holds::Properties
+        }
+    }
+    pub fn is_plain(self) -> bool {
+        matches!(self, Holds::Properties | Holds::OldProperties)
+    }
+    /// Reads the value of a property as this block understands it.
+    fn value(self, p: Prop, src: &str, toks: &[Tok]) -> Option<Set> {
+        parse_tokens(p, src, toks).or_else(|| {
+            if self != Holds::OldProperties {
+                return None;
+            }
+            parse_tokens(p, src, &mended(props::name(p), toks)?)
+        })
+    }
     /// The grammar of a descriptor.
     fn descriptor(self, name: &str) -> Option<&'static str> {
         let list = match self {
@@ -1695,7 +1817,7 @@ impl Holds {
     /// Whether a property may stand here.
     fn takes(self, name: &str) -> bool {
         match self {
-            Holds::Properties => true,
+            Holds::Properties | Holds::OldProperties => true,
             Holds::Keyframe => {
                 !name.starts_with("animation") || name == "animation-timing-function"
             }
@@ -1835,7 +1957,7 @@ impl Block {
         };
         let said = (now != word).then(|| kobo_dom::token::all(now));
         let (src, toks) = said.as_ref().map_or((src, toks), |t| (now, &t[..]));
-        let Some(set) = parse_tokens(p, src, toks) else {
+        let Some(set) = self.holds.value(p, src, toks) else {
             return false;
         };
         if set.len() > 40 {
@@ -1940,7 +2062,7 @@ impl Block {
             return false;
         }
         let p = props::find(name).filter(|p| self.holds.takes(props::name(*p)));
-        let Some(set) = p.and_then(|p| parse_tokens(p, value, &toks)) else {
+        let Some(set) = p.and_then(|p| self.holds.value(p, value, &toks)) else {
             return false;
         };
         let mut changed = false;

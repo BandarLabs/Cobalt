@@ -477,14 +477,8 @@ fn send(
         }
         return crate::dialog::close(vm, d, result, button);
     }
-    let target = {
-        let own = setting(dom, form, button, "formtarget", "target");
-        if own.is_empty() {
-            base_target(dom, dom.node(form).doc)
-        } else {
-            own
-        }
-    };
+    let own = setting(dom, form, button, "formtarget", "target");
+    let target = target_of(dom, form, own);
     let rel = dom.attr(form, &local_name!("rel")).map(Text::words);
     let enctype = setting(dom, form, button, "formenctype", "enctype").to_ascii_lowercase();
     let action = setting(dom, form, button, "formaction", "action");
@@ -568,11 +562,21 @@ fn write(
     let body = crate::url::write_form(&pairs, encoding).into_bytes();
     ("application/x-www-form-urlencoded".into(), body)
 }
-/// Where links and forms of a page go when they do not say.
-fn base_target(dom: &Dom, doc: NodeId) -> String {
-    dom.descendants(doc)
-        .filter(|&n| dom.is_html(n, &local_name!("base")))
-        .find_map(|n| dom.attr(n, &local_name!("target")))
-        .map(Text::to_str)
-        .unwrap_or_default()
+/// Where a link or form of a page goes: where it says itself, or where all of
+/// the page do that do not say.
+pub fn target_of(dom: &Dom, n: NodeId, own: String) -> String {
+    let of_page = || {
+        dom.descendants(dom.node(n).doc)
+            .filter(|&n| dom.is_html(n, &local_name!("base")))
+            .find_map(|n| dom.attr(n, &local_name!("target")))
+            .map(Text::to_str)
+            .unwrap_or_default()
+    };
+    let target = if own.is_empty() { of_page() } else { own };
+    // A name like this is a piece of the page that an attribute somebody left
+    // open has swallowed, and would tell another site of it.
+    if target.contains('<') && target.contains(['\t', '\n', '\r']) {
+        return "_blank".into();
+    }
+    target
 }

@@ -5,6 +5,7 @@
 //! without any box for a hidden one then see what a person sees.
 
 use crate::boxes::scroll::{self, Pane};
+use crate::boxes::snap::Going;
 use crate::boxes::Boxes;
 use crate::conv::{self, this_document, this_element};
 use crate::css::cascade;
@@ -228,7 +229,7 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let old = pane.map_or((0.0, 0.0), |x| scroll::position(page(vm), x));
     let to = scroll::wanted(vm, c, old, c.data == 1)?;
     if let Some(pane) = pane {
-        scroll::go(vm, pane, to);
+        scroll::go_as(vm, pane, to, Going::of(c.data == 1));
     }
     Ok(())
 }
@@ -427,9 +428,7 @@ fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
 const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
     let doc = this_document(vm, c)?;
     let dom = &page(vm).dom;
-    let is_old = dom
-        .document(doc)
-        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let is_old = crate::document::is_old(dom, doc);
     let n = match is_old {
         true => dom.body(doc),
         false => dom.document_element(doc),

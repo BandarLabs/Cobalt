@@ -355,7 +355,7 @@ fn is_submit(dom: &Dom, n: NodeId) -> bool {
             .is_none_or(|t| !t.eq_ignore_case("button") && !t.eq_ignore_case("reset"))
 }
 /// Whether the address of the page points at this element.
-fn is_target(dom: &Dom, n: NodeId) -> bool {
+pub fn is_target(dom: &Dom, n: NodeId) -> bool {
     // Most elements cannot be it, and need no look through the page.
     let named = dom.is_html(n, &local_name!("a")) && dom.has_attr(n, &local_name!("name"));
     if !named && !dom.has_attr(n, &local_name!("id")) {

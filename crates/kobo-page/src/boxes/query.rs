@@ -144,12 +144,30 @@ impl Boxes {
     /// The way from the corner of a box to what is seen; `None` stands for
     /// the way from within the page itself.
     fn way(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, from_within: bool) -> Way {
+        let (m, fixed) = self.way_to(p, d, doc, id, from_within, PAGE);
+        if fixed {
+            return m;
+        }
+        let (x, y) = self.window_scroll(p, doc);
+        m.then_by(-x, -y)
+    }
+    /// The way from there to the corner of another box around it, or of the
+    /// page, and whether the last box on it is fixed to the window.
+    fn way_to(
+        &self,
+        p: &Page,
+        d: &Doc,
+        doc: NodeId,
+        id: Id,
+        from_within: bool,
+        end: Id,
+    ) -> (Way, bool) {
         let mut m = Way::HERE;
         let mut at = id;
         let mut within = from_within;
         let mut fixed = false;
         let mut steps = 0;
-        while at != PAGE && steps < 100_000 {
+        while at != PAGE && at != end && steps < 100_000 {
             steps += 1;
             if within {
                 let (x, y) = self.scroll_of(d, at);
@@ -172,11 +190,28 @@ impl Boxes {
             fixed = position == Position::Fixed;
             at = place.holder;
         }
-        if !fixed {
-            let (x, y) = self.window_scroll(p, doc);
-            m = m.then_by(-x, -y);
+        (m, fixed)
+    }
+    /// Where a box is in all that another one scrolls, or the window, from the
+    /// corner where that begins.
+    pub(super) fn within(&self, p: &Page, n: NodeId, up: Option<NodeId>) -> Option<Rect> {
+        let (d, id) = self.find(p, n)?;
+        let end = match up {
+            Some(u) => self.rec(u)?.id?,
+            None => PAGE,
+        };
+        let (from, within, all) = Boxes::parts(d, id);
+        let (way, _) = self.way_to(p, d, p.dom.node(n).doc, from, within, end);
+        let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
+        let mut r = joined(&all);
+        if let Some(u) = up {
+            let [x, y, _, _] = self.client(p, u);
+            (r.x, r.y) = (r.x - x, r.y - y);
         }
-        m
+        Some(r)
+    }
+    pub(super) fn snap(&self, n: NodeId) -> Option<&super::snap::Snap> {
+        self.dress(n)?.snap.as_deref()
     }
     /// The room within the border of a box as it is seen, with what it holds
     /// scrolled.

@@ -1015,7 +1015,7 @@ mod tests {
         let scene = |long: f32| {
             let items = vec![
                 Item::Shadow {
-                    shape: board.clone(),
+                    shape: board,
                     offset: [0.0, 2.0],
                     blur: 12.0,
                     spread: 0.0,
@@ -1028,7 +1028,7 @@ mod tests {
                         rgba: (0..30 * 40 * 4).map(|i| (i / 5) as u8).collect(),
                     },
                     to: board.rect,
-                    shown: board.clone(),
+                    shown: board,
                     repeats: [false; 2],
                     pixelated: false,
                 },

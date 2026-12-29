@@ -190,6 +190,16 @@ impl Vm {
         let f = self.frames.last()?;
         Some(self.funcs[f.func as usize].realm)
     }
+    /// How many functions and scripts are running, one inside the other.
+    pub fn depth(&self) -> usize {
+        self.frames.len()
+    }
+    /// The realm of the one that runs at a depth, which is where whatever was
+    /// begun there comes from.
+    pub fn realm_at(&self, depth: usize) -> Option<crate::RealmId> {
+        let f = self.frames.list[..self.frames.len()].get(depth)?;
+        Some(self.funcs[f.func as usize].realm)
+    }
 
     /// Runs a script and gives the value of its last expression.
     pub fn eval_script(&mut self, text: &str, name: &str) -> Result<Value, Throw> {

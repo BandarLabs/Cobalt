@@ -353,6 +353,9 @@ fn clear(vm: &mut Vm, doc: NodeId) {
 pub fn removed(vm: &mut Vm, top: NodeId) {
     let p = page(vm);
     let gone: Vec<NodeId> = elements(p).filter(|&n| p.dom.holds(top, n)).collect();
+    if gone.is_empty() {
+        return;
+    }
     for n in gone {
         let p = page(vm);
         let Some(doc) = all(p).iter().find(|a| a.n == n).map(|a| a.doc) else {
