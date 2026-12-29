@@ -217,8 +217,13 @@ fn sizes(b: &mut Block, dom: &Dom, n: NodeId) {
     if !is_whole || dom.node(n).parent.is_some_and(is_drawn) {
         return;
     }
+    let is_page = dom.parent(n) == Some(dom.node(n).doc);
     for name in [local_name!("width"), local_name!("height")] {
         let Some(v) = dom.attr(n, &name) else {
+            // One that is the whole document has the whole window.
+            if is_page {
+                b.set(&name, "100%", false);
+            }
             continue;
         };
         let v = v.to_str();

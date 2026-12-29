@@ -34,6 +34,19 @@ fn node(p: &mut LivePage, id: &str) -> u32 {
 }
 
 #[test]
+fn a_document_that_is_a_drawing_is_as_large_as_its_window_and_touched_in_all_of_it() {
+    let mut p = page(
+        "<iframe id=f style='width:400px;height:300px;border:0'></iframe><script>
+         const drawing = `<svg xmlns='http://www.w3.org/2000/svg'>
+             <rect id='r' x='285' y='185' width='30' height='30'/></svg>`;
+         f.src = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }))</script>",
+    );
+    p.run(std::time::Duration::from_millis(300));
+    let size = "const d = f.contentDocument, b = d.documentElement.getBoundingClientRect();
+         [b.width, b.height, d.elementFromPoint(300, 200).id].join()";
+    assert_eq!(says(&mut p, size), "400,300,r");
+}
+#[test]
 fn a_page_that_scrolls_itself_tells_the_program_where_to() {
     let mut p = page("<div style='height:5000px'></div>");
     says(&mut p, "scrollTo(0, 700)");
