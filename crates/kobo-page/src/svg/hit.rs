@@ -261,6 +261,8 @@ fn is_far(vm: &mut Vm, n: NodeId, m: &M, p: P, wide: f64) -> bool {
     let Some([l, t, r, b]) = box_of(vm, n) else {
         return true;
     };
+    // One that does not grow with the drawing does with a `zoom` of the page.
+    let wide = wide * super::zoom_of(vm, n).max(1.0);
     let room = line_room(m, wide) + 1.0;
     p.0 < l - room || p.0 > r + room || p.1 < t - room || p.1 > b + room
 }
@@ -327,8 +329,10 @@ pub fn is_on_line(vm: &mut Vm, n: NodeId, outline: &Outline, m: &M, p: P) -> boo
     let steady = own(vm, n, "vector-effect").as_deref() == Some("non-scaling-stroke");
     let (mut outline, mut p) = (std::borrow::Cow::Borrowed(outline), p);
     if steady {
-        // Its line is drawn where it is seen and not in the drawing.
-        let mut m = *m;
+        // Its line is drawn where it is seen and not in the drawing, though a
+        // `zoom` makes that wider too.
+        let less = 1.0 / super::zoom_of(vm, n);
+        let mut m = times(&crate::matrix::plane([less, 0.0, 0.0, less, 0.0, 0.0]), m);
         (m[12], m[13]) = (0.0, 0.0);
         let [x, y, ..] = moved(&m, [p.0, p.1, 0.0, 1.0]);
         (p, outline) = ((x, y), std::borrow::Cow::Owned(outline.placed(&m)));

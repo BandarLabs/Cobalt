@@ -282,6 +282,8 @@ impl Line {
         let painter = self
             .painter
             .get_or_insert_with(|| Painter::with_drawings(Box::new(crate::pictures::Pens::new())));
+        // The greys are those of a reader.
+        painter.set_paper(true);
         let mut out = Vec::new();
         for i in 0..SEEN {
             let top = (i * site::SCREEN) as f32;
