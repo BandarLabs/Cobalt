@@ -212,6 +212,7 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let opacity = flag(["checkOpacity", "opacityProperty"])?;
     let visible = flag(["checkVisibilityCSS", "visibilityProperty"])?;
+    let near = flag(["contentVisibilityAuto"; 2])?;
     if !crate::css::is_shown(vm, n) || crate::css::value(vm, n, "display") == "contents" {
         return Ok(Value::FALSE);
     }
@@ -229,7 +230,43 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
         }
     }
+    if near && is_far_off(vm, n) {
+        return Ok(Value::FALSE);
+    }
     Ok(Value::TRUE)
+}
+/// Whether an element is in one that need not be drawn while it is far from
+/// what is in view, and that is. All of the page is laid out here, but pages
+/// ask this to put off work of their own.
+fn is_far_off(vm: &mut Vm, n: NodeId) -> bool {
+    layout::refresh_for_script(vm);
+    let p = page(vm);
+    let ups: Vec<NodeId> = flat_ancestors(p, n)
+        .filter(|&a| a != n && p.dom.is_element(a))
+        .collect();
+    for a in ups {
+        if crate::css::value(vm, a, "content-visibility") != "auto" {
+            continue;
+        }
+        let p = page(vm);
+        let has_focus = |f: NodeId| flat_ancestors(p, f).any(|u| u == a);
+        if crate::focus::now(p).is_some_and(has_focus) {
+            continue;
+        }
+        let doc = p.dom.node(a).doc;
+        let (width, height) = match crate::boxes::view_of(p, doc) {
+            Some([w, h]) => (w, h),
+            None => (layout::viewport(p).width, layout::viewport(p).height),
+        };
+        let Some(r) = box_of(vm, a) else { continue };
+        // Half a screen more on each side, so that nobody sees it come.
+        let is_near =
+            |from: f64, size: f64, view: f64| from <= view * 1.5 && from + size >= -view * 0.5;
+        if !(is_near(r.x, r.width, width) && is_near(r.y, r.height, height)) {
+            return true;
+        }
+    }
+    false
 }
 /// Without a layout only the page itself is ever scrolled.
 fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -712,16 +749,27 @@ fn seen_from(vm: &mut Vm, root: NodeId, all: Vec<NodeId>) -> Vec<NodeId> {
     out
 }
 
+/// The range that a script asks for its place, with what is in it laid out.
+fn this_range(vm: &mut Vm, c: &Call) -> Res<((NodeId, u32), (NodeId, u32))> {
+    layout::wait_for(vm, What::Boxes)?;
+    let r = crate::range::this(vm, c)?.get();
+    let mut again = false;
+    for n in [r.0 .0, r.1 .0] {
+        again |= crate::boxes::unseen::ask(vm, n);
+    }
+    if again {
+        layout::wait_for(vm, What::Boxes)?;
+    }
+    Ok(r)
+}
 const RANGE_METHODS: &[Method] = &[
     op("getClientRects", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let r = crate::range::this(vm, c)?.get();
+        let r = this_range(vm, c)?;
         let all = range_rects(vm, r, false);
         Ok(rect_list(vm, &all))
     }),
     op("getBoundingClientRect", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let r = crate::range::this(vm, c)?.get();
+        let r = this_range(vm, c)?;
         let all = range_rects(vm, r, false);
         let r = crate::boxes::query::joined(&all);
         Ok(crate::rect::object(vm, r))
@@ -772,7 +820,12 @@ pub fn range_rects(
     let not_whole: HashSet<NodeId> = std::iter::once(end.0).chain(dom.ancestors(end.0)).collect();
     let mut parts = Vec::new();
     let mut has_drawing = false;
+    // What follows after the last element that is in it as a whole.
+    let mut whole_to: Option<Option<NodeId>> = None;
     while let Some(n) = at.filter(|&n| Some(n) != behind) {
+        if whole_to == Some(Some(n)) {
+            whole_to = None;
+        }
         has_drawing |= dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
         if dom.is_text(n) {
             let from = if n == start.0 { start.1 } else { 0 };
@@ -781,8 +834,9 @@ pub fn range_rects(
         } else if dom.is_element(n) {
             // Only those that are in it as a whole, and not what is in them
             // a second time.
-            if !only_text && !not_whole.contains(&n) {
+            if !only_text && whole_to.is_none() && !not_whole.contains(&n) {
                 parts.push((n, None));
+                whole_to = Some(dom.after(n, dom.root(n)));
             }
         }
         at = dom.following(n, dom.root(n));
