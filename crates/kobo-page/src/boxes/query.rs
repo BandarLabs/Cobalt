@@ -430,7 +430,10 @@ impl Boxes {
             let (from, within, all) = Boxes::parts(d, id);
             let way = self.way(p, d, doc, from, within);
             let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
-            return joined(&all);
+            let r = joined(&all);
+            let [top, right, bottom, left] = d.flow.place(id).border.map(f64::from);
+            let size = [r.width - left - right, r.height - top - bottom];
+            return Rect::new(r.x + left, r.y + top, size[0].max(0.0), size[1].max(0.0));
         }
         let (r, _) = Boxes::inner(d, id);
         self.way(p, d, doc, id, true).rect(r)
@@ -506,6 +509,14 @@ impl Boxes {
     pub fn border(&self, p: &Page, n: NodeId) -> Option<Rect> {
         self.find(p, n)?;
         let all = self.rects(p, n);
+        Some(joined(&all))
+    }
+    /// The same for any box of a document.
+    pub(super) fn border_of(&self, p: &Page, doc: NodeId, id: Id) -> Option<Rect> {
+        let d = self.docs.get(&doc)?;
+        let (from, within, all) = Boxes::parts(d, id);
+        let way = self.way(p, d, doc, from, within);
+        let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
         Some(joined(&all))
     }
     pub fn has_box(&self, n: NodeId) -> bool {
@@ -596,6 +607,9 @@ impl Boxes {
     /// its padding for one that is placed by hand, and else without.
     pub fn insets(&self, p: &Page, n: NodeId) -> Option<([f64; 4], [f64; 2])> {
         let (d, id) = self.find(p, n)?;
+        self.insets_of(d, id)
+    }
+    pub(super) fn insets_of(&self, d: &Doc, id: Id) -> Option<([f64; 4], [f64; 2])> {
         let place = d.flow.place(id);
         let is_out = d.flow.look(id).is_out();
         let ([x, y, w, h], pad) = match place.holder {
@@ -739,9 +753,16 @@ impl Boxes {
             return [0.0; 4];
         };
         if is_root {
-            let [w, h] = wide(d.flow.page_reach(&|i| self.turned(d, i)));
-            let [vw, vh] = wide(d.flow.view());
-            return [0.0, 0.0, w.max(vw), h.max(vh)];
+            // As within any other box, see below.
+            let back = d.flow.goes_back(id);
+            let r = d.flow.page_reach(&|i| self.turned(d, i)).map(f64::from);
+            let view = wide(d.flow.view());
+            let side = |i: usize| match back[i] {
+                true => [r[i].min(0.0), view[i]],
+                false => [0.0, r[i + 2].max(view[i])],
+            };
+            let ([left, right], [top, bottom]) = (side(0), side(1));
+            return [left, top, right, bottom];
         }
         let back = d.flow.goes_back(id);
         let r = d.flow.reach(id, &|i| self.turned(d, i)).map(f64::from);

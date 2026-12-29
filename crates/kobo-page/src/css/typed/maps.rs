@@ -177,6 +177,23 @@ fn styled(vm: &mut Vm, n: NodeId) -> Res<bool> {
 /// A computed value. Scripts that ask for one as text are told something else
 /// for a few properties, as they always were.
 fn worked_out(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
+    let text = by_itself(vm, k, name)?;
+    // `auto` stays what it is, but for a box that has got another place.
+    let is_far = text.contains("anchor")
+        || crate::boxes::anchors::is_about(name)
+            && &*cascade::named(vm, k, "position-try-fallbacks") != "none";
+    let told = is_far
+        .then(|| {
+            let told = crate::css::style::placed(vm, k, name, &text);
+            told.or_else(|| {
+                let said = crate::boxes::anchors::size_said(page(vm), k.0, name)?;
+                Some(resolve_math(&said, &cascade::base(vm, k).env))
+            })
+        })
+        .flatten();
+    Some(told.unwrap_or(text))
+}
+fn by_itself(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
     let Some(Prop::Long(i)) = props::find(name) else {
         return computed(vm, k, name);
     };

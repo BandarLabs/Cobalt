@@ -16,6 +16,7 @@ const MOVING: &[&str] = &[
     "align-items",
     "align-self",
     "anchor-name",
+    "anchor-scope",
     "appearance",
     "aspect-ratio",
     "backdrop-filter",

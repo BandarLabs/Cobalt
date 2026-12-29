@@ -57,6 +57,9 @@ pub enum Cond {
     Range(Vec<String>, Vec<Cmp>),
     /// Something about how a container is scrolled, and to which side.
     Scroll(&'static str, Option<&'static str>),
+    /// The place that a box beside another one has got: any but its first, or
+    /// this one.
+    Place(Option<String>),
     /// What `media()` or `supports()` in a value asks.
     Asked(&'static str, String),
     /// Something later standards may give a meaning.
@@ -209,12 +212,13 @@ fn of_box(src: &str, cur: &mut Cur) -> Option<Cond> {
     if is("style") {
         return of_style(src, &mut cur.enter()?);
     }
-    if !is("scroll-state") {
-        return None;
-    }
-    let mut inner = cur.enter()?;
-    let c = declared(&mut inner, src, &of_scroll)?;
-    Some(Cond::Within("scroll-state", Box::new(c)))
+    let (name, one): (_, Leaf) = match () {
+        _ if is("scroll-state") => ("scroll-state", &of_scroll),
+        _ if is("anchored") => ("anchored", &of_place),
+        _ => return None,
+    };
+    let c = declared(&mut cur.enter()?, src, one)?;
+    Some(Cond::Within(name, Box::new(c)))
 }
 /// What `if()` asks.
 pub fn of_if(src: &str, toks: &[Tok]) -> Option<Cond> {
@@ -314,6 +318,38 @@ const SIDES: &[&str] = &[
     "inline-end",
 ];
 const WAYS: &[&str] = &["x", "y", "block", "inline"];
+/// Which place a box has got of those its styles name for it.
+fn of_place(cur: &mut Cur) -> Option<Cond> {
+    if cur.word()? != "fallback" {
+        return None;
+    }
+    cur.at += 1;
+    if cur.done() {
+        return Some(Cond::Place(None));
+    }
+    cur.take(&Token::Colon).then_some(())?;
+    let place = super::grammar::grammar("none | [ <dashed> || <turns> ]");
+    let start = *cur;
+    let read = super::grammar::read(&place, cur).filter(|_| cur.done());
+    let text = match read {
+        Some(o) => o.text(),
+        None => {
+            *cur = start;
+            let mut words = Vec::new();
+            while !cur.done() {
+                words.push(cur.word()?);
+                cur.at += 1;
+            }
+            let known: Vec<&str> = words
+                .iter()
+                .map(|w| if *w == "any" { "center" } else { &**w })
+                .collect();
+            super::areas::canonical(&known)?;
+            words.join(" ")
+        }
+    };
+    Some(Cond::Place(Some(text)))
+}
 fn of_scroll(cur: &mut Cur) -> Option<Cond> {
     let name = cur.word()?;
     let (name, all): (_, [&[&str]; 2]) = match &*name {
@@ -837,6 +873,9 @@ impl Cond {
     pub fn asks_scrolling(&self) -> bool {
         self.any(&|c| matches!(c, Cond::Scroll(..)))
     }
+    pub fn asks_place(&self) -> bool {
+        self.any(&|c| matches!(c, Cond::Place(_)))
+    }
     /// Whether there is something in it that a container cannot be asked. The
     /// whole does not hold then, whatever the rest says.
     pub fn is_strange(&self) -> bool {
@@ -916,6 +955,8 @@ impl Cond {
             Cond::Style(n, Some(v)) => format!("{}: {v}", escaped(n)),
             Cond::Asked(what, t) => format!("{what}({t})"),
             Cond::Scroll(n, None) => n.to_string(),
+            Cond::Place(None) => "fallback".into(),
+            Cond::Place(Some(v)) => format!("fallback: {v}"),
             Cond::Scroll(n, Some(v)) => format!("{n}: {v}"),
             Cond::Range(parts, signs) => {
                 let mut out = parts[0].clone();

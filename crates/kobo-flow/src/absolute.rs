@@ -2,7 +2,8 @@
 
 use crate::style::{AlignItems, Position};
 use crate::tracks::{Stance, Way};
-use crate::{Ask, Flow, Id, Kind, Len, Room, PAGE};
+use crate::{block, Ask, Flow, Id, Kind, Len, Room, PAGE};
+use std::collections::HashMap;
 
 /// Where a box goes that is placed by something else than the box it is
 /// measured from.
@@ -11,6 +12,9 @@ pub struct Stand {
     /// Left, top, width and height of the room for it, from the corner within
     /// the border of the box it is measured from.
     pub area: [f32; 4],
+    /// The same of all the room there is, which it may use as far as its area
+    /// is too small.
+    pub within: [f32; 4],
     /// What its middle is to be at, in that room.
     pub center: [Option<f32>; 2],
 }
@@ -72,6 +76,88 @@ impl Flow {
             p.size[1] + t + b,
         ]
     }
+    /// How far the things that take up room in a box reach, and at least all
+    /// within its border: left, top, right and bottom from the corner there.
+    /// What is taken out of the flow does not count, nor how a thing is moved
+    /// from its place.
+    pub fn room_within(&self, id: Id) -> [f32; 4] {
+        fn join(t: &mut [f32; 4], r: [f32; 4]) {
+            for i in 0..2 {
+                t[i] = t[i].min(r[i]);
+                t[i + 2] = t[i + 2].max(r[i + 2]);
+            }
+        }
+        let (mut out, from, pad, back) = match id {
+            PAGE => {
+                let back = self.root.map_or([false; 2], |r| self.goes_back(r));
+                let [w, h] = self.view;
+                ([0.0, 0.0, w, h], [0.0; 2], [0.0; 4], back)
+            }
+            _ => {
+                let p = &self.node(id).place;
+                let [t, r, b, l] = p.border;
+                let from = [l, t + p.sunk];
+                let size = [p.size[0] - l - r, p.size[1] - t - b - p.sunk];
+                let out = [0.0, 0.0, size[0], size[1]];
+                (out, from, p.padding, self.goes_back(id))
+            }
+        };
+        let least = out;
+        // Where the corners of the boxes on the way are.
+        let mut at: HashMap<Id, [f32; 2]> = HashMap::new();
+        at.insert(id, from.map(|x| -x));
+        let in_it = |id: Id| {
+            let n = self.node(id);
+            n.boxes.as_ref().unwrap_or(&n.kids).iter().copied()
+        };
+        let mut work: Vec<Id> = match id {
+            PAGE => self.root.into_iter().collect(),
+            _ => in_it(id).collect(),
+        };
+        let mut left = self.nodes.len();
+        while let Some(i) = work.pop() {
+            let n = self.node(i);
+            left = left.saturating_sub(1);
+            if left == 0 {
+                break;
+            }
+            if n.look.is_out() {
+                continue;
+            }
+            let p = &n.place;
+            let Some([x, y]) = at.get(&p.holder).copied() else {
+                continue;
+            };
+            if self.is_in_lines(i) {
+                for f in &p.fragments {
+                    let (l, t) = (x + f.at[0], y + f.at[1]);
+                    join(&mut out, [l, t, l + f.size[0], t + f.size[1]]);
+                }
+                work.extend(in_it(i));
+                continue;
+            }
+            let corner = [x + p.at[0] - p.moved[0], y + p.at[1] - p.moved[1]];
+            let [mut l, mut t] = corner;
+            let (mut r, mut b) = (l + p.size[0], t + p.size[1]);
+            if p.holder == id {
+                l -= p.margin[3] + pad[3];
+                t -= p.margin[0] + pad[0];
+                r += p.margin[1] + pad[1];
+                b += p.margin[2] + pad[2];
+            }
+            join(&mut out, [l, t, r, b]);
+            if block::shows_all(n.look.overflow) {
+                at.insert(i, corner);
+                work.extend(in_it(i));
+            }
+        }
+        for (i, goes_back) in back.into_iter().enumerate() {
+            // Nothing can be reached on the side where things begin.
+            let shut = if goes_back { i + 2 } else { i };
+            out[shut] = least[shut];
+        }
+        out
+    }
     pub(crate) fn place_one(&mut self, id: Id) {
         let holder = self.holder(id);
         // The padding box of the holder, from the first corner of the box that
@@ -105,6 +191,8 @@ impl Flow {
             }
         };
         let (mut corner, mut size) = (corner, size);
+        // What it may use before and after its area where that is too small.
+        let mut spare = [[0.0f32; 2]; 2];
         if let Some([x, y, w, h]) = self.area_of(id, holder) {
             corner = [corner[0] + x, corner[1] + y];
             size = [w, h];
@@ -112,6 +200,8 @@ impl Flow {
         let stand = self.stands.get(&id).copied();
         if let Some(s) = stand {
             let [x, y, w, h] = s.area;
+            let [l, t, r, b] = s.within;
+            spare = [[x - l, l + r - x - w], [y - t, t + b - y - h]];
             corner = [corner[0] + x, corner[1] + y];
             size = [w, h];
         }
@@ -256,21 +346,28 @@ impl Flow {
             at[i] = match (near[i], far[i]) {
                 (Some(n), Some(f)) => {
                     let left = size[i] - n - f - got.size[i] - m0 - m1;
+                    // Where its room is too small, it stays within that of all
+                    // there is, and at least where that begins.
+                    let first = -(n + spare[i][0]).max(0.0);
+                    let last = left + (f + spare[i][1]).max(0.0);
+                    let within = |by: f32, back: bool| match back {
+                        true => by.max(first).min(last),
+                        false => by.min(last).max(first),
+                    };
                     let more = match (a0, a1) {
                         // As near to that place as the room lets it be.
                         (false, false) if center[i].is_some() => {
                             let middle = center[i].unwrap_or(0.0);
                             let at = middle - got.size[i] / 2.0 - n - m0;
-                            at.min(left).max(0.0)
+                            match left < 0.0 && keeps[i] {
+                                true => within(at, back[i]),
+                                false => at.min(left).max(0.0),
+                            }
                         }
                         (false, false) if align[i].is_some() => {
                             let by = align[i].map_or(0.0, |a: Stance| a.by(left));
-                            // Where its room is too small, it stays within that
-                            // of all there is, and at least where that begins.
-                            let (first, last) = (-n.max(0.0), left + f.max(0.0));
-                            match keeps[i] && left < 0.0 {
-                                true if back[i] => by.max(first).min(last),
-                                true => by.min(last).max(first),
+                            match left < 0.0 && keeps[i] {
+                                true => within(by, back[i]),
                                 false => by,
                             }
                         }

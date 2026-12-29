@@ -263,6 +263,8 @@ pub struct Dress {
     pub anchored: bool,
     /// The names it has for those that go by it.
     pub anchor_name: Rc<str>,
+    /// Names that nothing outside of it can go by.
+    pub anchor_scope: Rc<str>,
     /// A control without the looks it has by itself.
     pub bare: bool,
     /// A control as large as what is in it, by `field-sizing`.
@@ -609,6 +611,7 @@ fn make(
         snap: None,
         anchored: false,
         anchor_name: "".into(),
+        anchor_scope: "".into(),
         bare: false,
         fits: false,
         env: base.env,
@@ -1072,9 +1075,12 @@ fn make(
             "list-style-position" => d.list.inside = &*c.text(name) == "inside",
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
+            "anchor-scope" => d.anchor_scope = c.text(name),
             "field-sizing" => d.fits = &*c.text(name) == "content",
             "appearance" => d.bare = &*c.text(name) == "none",
-            "position-area" => d.anchored |= speaks_of_it(name, &c.text(name)),
+            "position-area" | "position-anchor" | "position-try-fallbacks" => {
+                d.anchored |= speaks_of_it(name, &c.text(name));
+            }
 
             "flex-direction" => {
                 tracks!().direction = match &*c.text(name) {

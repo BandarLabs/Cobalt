@@ -6,7 +6,7 @@
 //! that never asks pays next to nothing.
 
 pub mod along;
-mod anchors;
+pub mod anchors;
 pub mod counters;
 pub mod emphasis;
 mod formulas;
@@ -142,7 +142,10 @@ pub struct Boxes {
     /// were scrolled when that was done.
     /// With 1 for the box before what is in the element, and 2 for the one after.
     anchored: QuickSet<(NodeId, u8)>,
-    named: QuickSet<NodeId>,
+    named: QuickSet<(NodeId, u8)>,
+    /// Those that keep the names of others to what is in them.
+    scoped: QuickSet<NodeId>,
+    placed: QuickMap<(NodeId, u8), anchors::Placed>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
     /// documents that had their turn.
@@ -198,7 +201,9 @@ impl Part for Boxes {
         }
         self.pictured.retain(|n| !gone(*n));
         self.anchored.retain(|n| !gone(n.0));
-        self.named.retain(|n| !gone(*n));
+        self.named.retain(|n| !gone(n.0));
+        self.scoped.retain(|n| !gone(*n));
+        self.placed.retain(|n, _| !gone(n.0));
         self.scrolls.retain(|n, _| !gone(*n));
         self.unscrolled.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
@@ -297,7 +302,7 @@ impl Boxes {
     pub fn whole(&self, doc: NodeId) -> Option<[f32; 2]> {
         let d = self.docs.get(&doc)?;
         let reach = d.flow.page_reach(&|i| self.turned(d, i));
-        let ([w, h], [vw, vh]) = (reach, d.flow.view());
+        let ([_, _, w, h], [vw, vh]) = (reach, d.flow.view());
         Some([w.max(vw), h.max(vh)])
     }
     fn rec(&self, n: NodeId) -> Option<&Rec> {
@@ -661,6 +666,8 @@ struct Work<'a> {
     refits: QuickSet<NodeId>,
     /// What does not show what is in it, as far as somebody went up through it.
     closed: QuickSet<NodeId>,
+    /// How far what is in a box reaches that others are placed in.
+    filled: HashMap<(NodeId, Id), [f32; 4]>,
 }
 pub type Over = Rc<dyn Fn() -> bool>;
 /// So many elements are looked at between two such questions, and so many
@@ -702,8 +709,12 @@ pub fn refresh(vm: &mut Vm) {
     let now = (p.dom.version, p.states, sheets);
     let b = p.part::<Boxes>();
     if b.seen == Some(now) && !b.all {
-        if !b.anchored.is_empty() {
-            stand_again(vm, fonts);
+        if !b.anchored.is_empty() && stand_again(vm, fonts) {
+            // What is in some of them asks for the place they have got.
+            tell_scrolling(vm);
+            if page(vm).part::<Boxes>().seen != Some(now) {
+                refresh(vm);
+            }
         }
         return;
     }
@@ -729,9 +740,11 @@ pub fn refresh(vm: &mut Vm) {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        filled: HashMap::new(),
     };
     w.catch_up(now);
     w.lay_out();
+    w.place_containers();
     w.ask_again(now);
     if w.cut {
         let mut b = w.b;
@@ -819,15 +832,16 @@ fn tell_scrolling(vm: &mut Vm) {
     crate::layout::changed(page(vm));
 }
 
-/// What is placed by another box follows it when that is scrolled.
-fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
+/// What is placed by another box follows it when that is scrolled. Whether
+/// there is a container that may tell of it.
+fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) -> bool {
     let p = page(vm);
     let window = p
         .part_ref::<crate::ui::Ui>()
         .map_or((0.0, 0.0), |u| u.scroll);
     let b = p.part::<Boxes>();
     if b.stood.0 == window && b.stood.1 == b.scrolls {
-        return;
+        return false;
     }
     let b = std::mem::take(b);
     vm.heap.worked_long();
@@ -844,10 +858,12 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        filled: HashMap::new(),
     };
     w.place_by_others();
     let b = w.b;
     *page(vm).part::<Boxes>() = b;
+    containers::is_any(page(vm))
 }
 
 /// The tree, the states and the sheets that boxes are for.
@@ -893,6 +909,14 @@ impl Work<'_> {
             self.all = false;
             self.catch_up(now);
             self.lay_out();
+            self.place_containers();
+        }
+    }
+    /// What is placed by another box may be larger or smaller there, and a
+    /// container that is, or is in one, tells of that.
+    fn place_containers(&mut self) {
+        if !self.cut && !self.b.anchored.is_empty() && containers::is_any(page(self.vm)) {
+            self.place_by_others();
         }
     }
     fn catch_up(&mut self, now: (u64, u64, (u64, u32, u32))) {
@@ -1393,7 +1417,10 @@ impl Work<'_> {
             self.b.anchored.insert((n, 0));
         }
         if !matches!(&*dress.anchor_name, "" | "none") {
-            self.b.named.insert(n);
+            self.b.named.insert((n, 0));
+        }
+        if !matches!(&*dress.anchor_scope, "" | "none") {
+            self.b.scoped.insert(n);
         }
         if !open {
             if was_open {
@@ -1580,6 +1607,9 @@ impl Work<'_> {
         }
         if dress.anchored {
             self.b.anchored.insert((n, i as u8 + 1));
+        }
+        if !matches!(&*dress.anchor_name, "" | "none") {
+            self.b.named.insert((n, i as u8 + 1));
         }
         let at = (n, i as u8);
         self.b.counted.remove(&at);
