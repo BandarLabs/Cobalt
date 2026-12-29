@@ -5,7 +5,7 @@
   "summary": "Read a public-domain poem each day.",
   "page_description": "Discover a daily poem, browse its source, and keep favorites for later.",
   "version": "0.1.25",
-  "release_notes": "Adds Poem of the day to your sleep wallpapers. Open Verses once, then choose it in Settings, Battery & sleep, Sleep wallpaper, Dynamic.",
+  "release_notes": "Poem of the day can be your sleep wallpaper, with the latest Cobalt. Open Verses once, then choose it in Settings, Battery & sleep, Sleep wallpaper, Dynamic.",
   "glyph": "quote",
   "capabilities": [
     "network"
