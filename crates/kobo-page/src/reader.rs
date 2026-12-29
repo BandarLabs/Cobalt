@@ -345,6 +345,11 @@ fn advance_xml(vm: &mut Vm, doc: NodeId) -> Res<bool> {
             let done = crate::css::sheets::from_parser(vm);
             script(vm, doc, done, n, line)?;
         }
+        Ok(XmlStep::Custom(n)) => {
+            if !readers(vm).is_silent {
+                rest::closed(vm, |vm| crate::custom::from_parser(vm, doc, n))?;
+            }
+        }
         Ok(XmlStep::Done) => finish(vm, doc)?,
         Err(e) => {
             let root = page(vm).dom.document_element(doc);

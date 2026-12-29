@@ -106,6 +106,27 @@ impl ElemName for Name<'_> {
     }
 }
 
+/// Gives an element that was just read the registry of the place it goes to, or
+/// none where its tag asks for that.
+pub(crate) fn registry_for(dom: &mut Dom, n: NodeId, parent: NodeId) {
+    let without = dom.element(n).is_some_and(|e| {
+        e.name.ns == ns!(html) && e.attrs.iter().any(|a| &*a.name.local == OWN_REGISTRY)
+    });
+    let registry = if without {
+        NO_REGISTRY
+    } else {
+        dom.registry_at(parent)
+    };
+    let keep = registry == NO_REGISTRY
+        && (without
+            || dom.element(parent).is_some_and(|e| e.keep_no_registry)
+            || dom.shadow(parent).is_some_and(|s| s.keep_no_registry));
+    if let Some(e) = dom.element_mut(n) {
+        e.registry = registry;
+        e.keep_no_registry = keep;
+    }
+}
+
 /// The attribute that keeps an element, and what is in it, without a registry
 /// until a script gives it one.
 pub const OWN_REGISTRY: &str = "customelementregistry";
@@ -151,22 +172,7 @@ impl Sink {
     }
     /// Which custom elements a new element knows follows from where it goes.
     fn take_registry(&self, dom: &mut Dom, n: NodeId, parent: NodeId) {
-        let without = dom.element(n).is_some_and(|e| {
-            e.name.ns == ns!(html) && e.attrs.iter().any(|a| &*a.name.local == OWN_REGISTRY)
-        });
-        let registry = if without {
-            NO_REGISTRY
-        } else {
-            dom.registry_at(parent)
-        };
-        let keep = registry == NO_REGISTRY
-            && (without
-                || dom.element(parent).is_some_and(|e| e.keep_no_registry)
-                || dom.shadow(parent).is_some_and(|s| s.keep_no_registry));
-        if let Some(e) = dom.element_mut(n) {
-            e.registry = registry;
-            e.keep_no_registry = keep;
-        }
+        registry_for(dom, n, parent);
         if dom.definition_of(n).is_some() {
             self.defined.borrow_mut().push(n);
         }
