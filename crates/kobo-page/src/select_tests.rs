@@ -231,3 +231,41 @@ fn options_are_off_with_their_control_only_where_they_belong() {
         [a, g, b, h, o].map(x => x.matches(':disabled')).join()";
     assert_eq!(says(&mut p, script), "true,true,true,false,false");
 }
+
+// ---- Lists that the program draws ----
+
+const LIST: &str = "<body style='margin: 0'><select id=s size=6 style='border: 0; padding: 0'>
+    <option id=a>one<optgroup id=g label=more><option id=b>two<option id=c>three</optgroup>
+    <hr><option id=d>four</select>";
+
+#[test]
+fn the_options_of_a_list_have_places_one_below_the_other() {
+    let mut p = page_of(LIST, false);
+    let script = "const r = x => x.getBoundingClientRect();
+        [r(a).top == r(s).top, r(a).height > 0, r(g).top == r(a).bottom, r(b).top > r(g).top,
+         r(c).bottom == r(g).bottom, r(d).top > r(g).bottom, r(d).width == s.clientWidth].join()";
+    assert_eq!(say(&mut p, script), "true,true,true,true,true,true,true");
+}
+#[test]
+fn a_press_in_a_list_chooses_what_is_there_and_a_finger_takes_nothing_else_back() {
+    let html = LIST.replace("size=6", "size=6 multiple");
+    let mut p = page_of(&html, false);
+    let script = "const r = d.getBoundingClientRect(); r.top + r.height / 2";
+    let low: f64 = say(&mut p, script).parse().expect("a number");
+    let n = kobo_dom::NodeId::from_raw(node(&mut p, "s")).expect("it is there");
+    let now = "[...s.selectedOptions].map(o => o.id).join()";
+    let mut press = |y: f64| {
+        p.act(|vm| crate::ui::tap(vm, n, (5.0, y)));
+        say(&mut p, now)
+    };
+    assert_eq!(press(3.0), "a");
+    assert_eq!(press(low), "a,d");
+    assert_eq!(press(3.0), "d");
+}
+#[test]
+fn a_letter_chooses_in_a_control_that_the_program_draws() {
+    let mut p = page_of("<select id=s><option>apple<option>banana</select>", false);
+    say(&mut p, "s.focus()");
+    p.act(|vm| typing::press(vm, &Key::letter('b'), false));
+    assert_eq!(say(&mut p, "s.value"), "banana");
+}

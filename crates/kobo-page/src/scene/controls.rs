@@ -9,6 +9,7 @@ use super::Painter;
 use crate::boxes::sizes::file_button;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
+use crate::listed::{What, INDENT};
 use crate::page::page;
 use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, LocalName, NodeId};
@@ -680,32 +681,38 @@ impl Painter<'_, '_> {
     }
     fn list(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
         let p = page(self.vm);
-        let options = crate::choice::options_of(&p.dom, n);
         let m = self.d.metrics(id);
         let line = m.ascent.round() + m.descent.round() + 2.0;
+        let rows = crate::listed::rows(&p.dom, n, line);
         let room = f.area(Area::Padding);
         self.push(Item::layer(Layer {
             clip: Some(plain(room)),
             ..Layer::default()
         }));
-        let mut y = room.at[1] - self.d.scrolled(n)[1];
-        for o in options {
+        let from = room.at[1] - self.d.scrolled(n)[1];
+        for row in rows {
+            let y = from + row.top;
             if y > room.at[1] + room.size[1] {
                 break;
             }
+            if y + row.size < room.at[1] {
+                continue;
+            }
             let p = page(self.vm);
-            let on = crate::choice::is_selected(p, o);
-            let text = crate::choice::label_of(&p.dom, o)
-                .to_str()
-                .trim()
-                .to_string();
-            let r = rect(room.at[0], y, room.size[0], line);
+            let on = row.what == What::Option && crate::choice::is_selected(p, row.node);
+            let text = crate::listed::text(&p.dom, &row);
+            let r = rect(room.at[0], y, room.size[0], row.size);
+            if row.what == What::Rule {
+                let y = (y + row.size / 2.0).floor();
+                self.fill(plain(rect(r.at[0] + 2.0, y, r.size[0] - 4.0, 1.0)), EDGE);
+                continue;
+            }
             if on {
                 self.fill(plain(r), CHOSEN);
             }
-            let r = rect(r.at[0] + 2.0, r.at[1], r.size[0] - 4.0, r.size[1]);
+            let left = 2.0 + if row.within { INDENT } else { 0.0 };
+            let r = rect(r.at[0] + left, r.at[1], r.size[0] - left - 2.0, r.size[1]);
             self.written(id, &text, r, skin.color, 0.0);
-            y += line;
         }
         self.push(Item::Pop);
     }

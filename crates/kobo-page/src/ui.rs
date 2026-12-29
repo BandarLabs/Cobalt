@@ -870,7 +870,8 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32, by_hand: bool) -> Res<()> {
     if send(vm, &MOUSE_EVENT, "mousedown", n, s)? && connected(vm, Some(n)).is_some() {
         let hand = (by_hand && button == 0).then_some(s);
         crate::windows::in_realm_of(vm, n, |vm| {
-            if button == 0 && crate::picker::pressed(vm, n, s.at)? {
+            let by_mouse = s.kind == Some(PointerKind::Mouse);
+            if button == 0 && crate::picker::pressed(vm, n, s.at, by_mouse)? {
                 return Ok(());
             }
             press(vm, n, hand)

@@ -367,6 +367,13 @@ pub fn pick(p: &mut Page, select: NodeId, option: NodeId) -> bool {
     choose_only(p, select, Some(option));
     true
 }
+/// Chooses this one and no other, as a click in a list does. From then on it is
+/// what somebody chose, also when it was chosen before. False when that is so.
+pub fn pick_alone(p: &mut Page, select: NodeId, option: NodeId) -> bool {
+    let before = chosen(p, select);
+    choose_only(p, select, Some(option));
+    before != [option]
+}
 /// Takes back what was chosen in a list, by the person who chose it.
 pub fn unpick(p: &mut Page, select: NodeId) {
     choose_only(p, select, None);

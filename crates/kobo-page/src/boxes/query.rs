@@ -514,15 +514,26 @@ impl Boxes {
     /// The boxes of an element as they are seen, one for each line.
     pub fn rects(&self, p: &Page, n: NodeId) -> Vec<Rect> {
         let Some((d, id)) = self.find(p, n) else {
-            return Vec::new();
+            return self.row_of_list(p, n).into_iter().collect();
         };
         let (from, within, all) = Boxes::parts(d, id);
         let way = self.way(p, d, p.dom.node(n).doc, from, within);
         all.into_iter().map(|r| way.rect(r)).collect()
     }
+    /// Where an option is, or a group of them, in a list that the program draws.
+    fn row_of_list(&self, p: &Page, n: NodeId) -> Option<Rect> {
+        let (select, [top, end]) = crate::listed::place(p, n)?;
+        let (d, id) = self.find(p, select)?;
+        let [x, y, w, _] = Boxes::inner(d, id).0;
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        let y = y + f64::from(top - self.scrolled_by(select)[1]);
+        Some(way.rect([x, y, w, f64::from(end - top)]))
+    }
     /// The box around them all.
     pub fn border(&self, p: &Page, n: NodeId) -> Option<Rect> {
-        self.find(p, n)?;
+        if self.find(p, n).is_none() {
+            return self.row_of_list(p, n);
+        }
         let all = self.rects(p, n);
         Some(joined(&all))
     }
@@ -843,6 +854,10 @@ impl Boxes {
             false => [0.0, (r[i + 2] - from).max(size)],
         };
         let ([left, right], [top, bottom]) = (side(0, x, w), side(1, y, h));
+        let bottom = match crate::choice::is_select(&p.dom, n) {
+            true => bottom.max(f64::from(crate::listed::height(p, n))),
+            false => bottom,
+        };
         [left, top, right, bottom]
     }
 

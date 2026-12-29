@@ -13,6 +13,7 @@ use crate::css::based::{self, How};
 use crate::css::cascade;
 use crate::focus::{self, flat_ancestors, is_focusable};
 use crate::forms;
+use crate::listed;
 use crate::page::{page, Page, Part};
 use crate::popover;
 use crate::typing::Key;
@@ -353,11 +354,11 @@ fn first_in(vm: &mut Vm, picker: NodeId) -> Option<NodeId> {
 
 /// The first button went down on `n`, and no listener had anything against it.
 /// True when nothing else is to come of that.
-pub fn pressed(vm: &mut Vm, n: NodeId, at: At) -> Res<bool> {
-    if !based::is_any() {
+pub fn pressed(vm: &mut Vm, n: NodeId, at: At, by_mouse: bool) -> Res<bool> {
+    let p = page(vm);
+    if !based::is_any() && !listed::is_any(p) {
         return Ok(false);
     }
-    let p = page(vm);
     p.part::<Pickers>().held = None;
     let up: Vec<NodeId> = flat_ancestors(p, n).collect();
     for (i, &a) in up.iter().enumerate() {
@@ -402,10 +403,38 @@ pub fn pressed(vm: &mut Vm, n: NodeId, at: At) -> Res<bool> {
             }
             // It was beside all options.
             How::List => Ok(true),
+            How::Auto if listed::is_list(page(vm), a) => {
+                choose_row(vm, a, at, by_mouse)?;
+                // The control gets the focus as any other one does.
+                Ok(false)
+            }
             _ => Ok(false),
         };
     }
     Ok(false)
+}
+/// Chooses what is under a mouse or a finger in a list that the program draws.
+/// A finger has no key to hold for choosing several, so there each press
+/// switches one of them.
+fn choose_row(vm: &mut Vm, select: NodeId, at: At, by_mouse: bool) -> Res<()> {
+    let row = crate::geometry::ask(vm, |b, p| {
+        let (x, y) = b.event_offset(p, select, at)?;
+        let [_, _, w, h] = b.client(p, select);
+        if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
+            return None;
+        }
+        listed::option_at(p, select, y as f32 + b.scrolled_by(select)[1])
+    });
+    let Some(option) = row.flatten() else {
+        return Ok(());
+    };
+    let p = page(vm);
+    let several = p.dom.has_attr(select, &local_name!("multiple"));
+    let m = p.part::<Ui>().mods;
+    match several && (!by_mouse || m.ctrl || m.meta) {
+        true => forms::choose_by_user(vm, option),
+        false => forms::choose_alone_by_user(vm, option),
+    }
 }
 /// The button came up over `n`. An option there is chosen, also when the press
 /// began on the control and the mouse went on to the option.
@@ -451,9 +480,6 @@ fn pick(vm: &mut Vm, select: NodeId, option: NodeId) -> Res<()> {
 /// A key went down, and no listener had anything against it. True when that is
 /// all that comes of it.
 pub fn key(vm: &mut Vm, key: &Key) -> Res<bool> {
-    if !based::is_any() {
-        return Ok(false);
-    }
     let p = page(vm);
     let n = crate::typing::listener(p);
     let m = p.part::<Ui>().mods;
@@ -463,8 +489,18 @@ pub fn key(vm: &mut Vm, key: &Key) -> Res<bool> {
     if let Some((select, picker)) = around(p, n) {
         return inside(vm, (select, picker), n, key);
     }
-    if !choice::is_select(&p.dom, n) || forms::is_disabled(&p.dom, n) || !is_own(vm, n) {
+    if !choice::is_select(&p.dom, n) || forms::is_disabled(&p.dom, n) {
         return Ok(false);
+    }
+    let several = p.dom.has_attr(n, &local_name!("multiple"));
+    if !is_own(vm, n) {
+        // What the program draws is still chosen from by letters.
+        let is_letter = key.text().is_some_and(|t| t != " ") && !m.alt && !several;
+        return if is_letter {
+            type_on(vm, n, key, false)
+        } else {
+            Ok(false)
+        };
     }
     let p = page(vm);
     if let Some(picker) = based::picker_of(&p.dom, n).filter(|&k| popover::is_open(p, k)) {

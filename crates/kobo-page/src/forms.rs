@@ -2465,6 +2465,21 @@ pub fn choose_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
     Ok(())
 }
 
+/// Chooses an option and none beside it, as a mouse does in a list.
+pub fn choose_alone_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    let Some(select) = choice::select_of(&p.dom, n) else {
+        return Ok(());
+    };
+    if is_disabled(&p.dom, select) || choice::is_disabled(&p.dom, n) {
+        return Ok(());
+    }
+    if choice::pick_alone(p, select, n) {
+        crate::selected::chosen(vm, select)?;
+        changed(vm, select)?;
+    }
+    Ok(())
+}
 /// Chooses an option of a list by a key, or takes that back if it was.
 pub fn turn_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
