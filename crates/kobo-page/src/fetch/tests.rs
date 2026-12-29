@@ -73,6 +73,23 @@ fn an_answer_that_a_host_followed_to_another_site_needs_leave_from_there() {
 }
 
 #[test]
+fn a_stream_as_a_body_is_refused_late_enough_to_be_called_off_first() {
+    let script = "
+        const send = (to, signal, cancel) => fetch(to, {
+            method: 'POST', duplex: 'half', signal, body: new ReadableStream({cancel})});
+        const c = new AbortController();
+        send('x', c.signal, why => out.push('stream:' + why)).catch(e => out.push(e));
+        c.abort('enough');
+        send('x').catch(e => out.push(e.name));
+        send('data:,kept').then(r => r.text()).then(t => out.push(t));";
+    let (out, asked) = after(script, |r| head(200, &r.url, &[]));
+    let mut out: Vec<_> = out.split(' ').collect();
+    out.sort_unstable();
+    assert_eq!(out, ["TypeError", "enough", "kept", "stream:enough"]);
+    assert!(asked.is_empty());
+}
+
+#[test]
 fn a_synchronous_request_fails_where_the_host_cannot_wait() {
     let script = "
         const x = new XMLHttpRequest();

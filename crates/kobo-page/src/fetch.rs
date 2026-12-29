@@ -83,10 +83,12 @@ pub fn get(vm: &mut Vm, input: Value, init: Value) -> Res<Value> {
         aborted(vm, job.into(), reason)?;
         return Ok(promise.into());
     }
-    if r.body.some && r.body.data.is_none() {
+    if r.body.some && r.body.data.is_none() && &*r.url.scheme != "data" {
         // Bodies of unknown length need a newer protocol than the one
-        // there may be, and nobody here can tell which it is.
-        fail(vm, job, "a stream cannot be sent")?;
+        // there may be, and nobody here can tell which it is. The script still
+        // has its turn to call the request off for a reason of its own.
+        on_abort(vm, signal, Then::Run(aborted, job.into()));
+        crate::task::queue(vm, refuse, job.into());
         return Ok(promise.into());
     }
     let ask = request::ask(vm, &r);
@@ -94,6 +96,15 @@ pub fn get(vm: &mut Vm, input: Value, init: Value) -> Res<Value> {
     of::<Job>(vm, job).load = id;
     on_abort(vm, signal, Then::Run(aborted, job.into()));
     Ok(promise.into())
+}
+/// Says that a stream cannot be sent, unless nobody waits for it any more.
+fn refuse(vm: &mut Vm, job: Value) -> Res<()> {
+    let o = job.as_object().expect("a job");
+    let promise = of::<Job>(vm, o).promise;
+    if !streams::is_pending(vm, promise) {
+        return Ok(());
+    }
+    fail(vm, o, "a stream cannot be sent")
 }
 fn aborted(vm: &mut Vm, job: Value, reason: Value) -> Res<()> {
     let o = job.as_object().expect("a job");
