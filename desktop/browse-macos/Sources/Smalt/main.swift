@@ -22,7 +22,27 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         isUp = true
         #if CHECKS
         Checks.begin()
+        #else
+        sayItIsEarly()
         #endif
+    }
+    /// What Smalt is not ready for yet. It is said once, and stands in About.
+    static let early = "Some sites won't work, and it may crash. Its security has not been reviewed by outside experts. "
+        + "Use another browser for banking, payments and work you can't afford to lose."
+    private func sayItIsEarly() {
+        let key = "knowsItIsEarly"
+        guard !UserDefaults.standard.bool(forKey: key), let last = BrowserWindow.open.last?.window else { return }
+        // On a tab that is behind another one nobody would see it.
+        let over = last.tabGroup?.selectedWindow ?? last
+        let a = NSAlert()
+        (a.messageText, a.informativeText) = ("Smalt is an early version", Self.early)
+        a.addButton(withTitle: "Continue")
+        a.asks(over) { if $0 == .alertFirstButtonReturn { UserDefaults.standard.set(true, forKey: key) } }
+    }
+    @objc func showAbout(_: Any?) {
+        let look: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor]
+        let words = NSAttributedString(string: "Smalt is an early version. " + Self.early, attributes: look)
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: words])
     }
     private var isUp = false
     func application(_: NSApplication, open urls: [URL]) { if isUp { open(urls) } else { given += urls } }
@@ -106,7 +126,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemVali
         services.submenu = NSMenu()
         NSApp.servicesMenu = services.submenu
         menu(NSMenu(title: "Smalt"), [
-            item("About Smalt", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
+            item("About Smalt", #selector(showAbout), to: self), .separator(),
             item("Settings…", #selector(showSettings), ",", to: self), item("Passwords…", #selector(showPasswords), to: self), .separator(), services, .separator(),
             item("Hide Smalt", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(),
