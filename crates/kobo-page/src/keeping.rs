@@ -8,6 +8,7 @@
 //! until they go on by themselves.
 
 use crate::ask::{Ask, Asked};
+use crate::boxes::glide::{self, Pace};
 use crate::boxes::scroll::{into_view, room_of, Pane, Rest};
 use crate::boxes::Boxes;
 use crate::page::{page, Page, Part};
@@ -46,6 +47,13 @@ impl Part for Keeping {
 /// Somebody has been brought to this element by an address.
 pub fn aim(p: &mut Page, n: NodeId) {
     p.part::<Keeping>().aim = Some(n);
+}
+/// Has the page scrolled without forgetting what is kept in its place.
+pub fn while_busy<R>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> R) -> R {
+    let was = std::mem::replace(&mut page(vm).part::<Keeping>().busy, true);
+    let out = run(vm);
+    page(vm).part::<Keeping>().busy = was;
+    out
 }
 /// The page was scrolled by its reader or by a script.
 pub fn let_go(p: &mut Page) {
@@ -102,16 +110,21 @@ pub fn after(vm: &mut Vm) {
     let to = (y + now - down).max(0.0);
     if (to - y).abs() >= 1.0 {
         p.part::<Keeping>().moved = Some(to);
-        page(vm).part::<Keeping>().busy = true;
-        crate::ui::scrolled_to(vm, x, to);
-        page(vm).part::<Keeping>().busy = false;
+        while_busy(vm, |vm| crate::ui::scrolled_to(vm, x, to));
+        let p = page(vm);
+        glide::shift(p, Pane::Window(p.main_doc()), to - y);
     }
 }
 fn aim_again(vm: &mut Vm, n: NodeId) {
     let old = crate::ui::scrolled(page(vm)).1;
-    page(vm).part::<Keeping>().busy = true;
-    into_view(vm, n, [Rest::Nearest, Rest::Start], false);
-    page(vm).part::<Keeping>().busy = false;
+    // One that is still on its way there goes on.
+    let pane = Pane::Window(page(vm).main_doc());
+    let pace = match glide::is_on(page(vm), pane) {
+        true => Pace::Smooth,
+        false => Pace::AtOnce,
+    };
+    let rest = [Rest::Nearest, Rest::Start];
+    while_busy(vm, |vm| into_view(vm, n, rest, false, pace));
     let p = page(vm);
     let now = crate::ui::scrolled(p).1;
     if (now - old).abs() >= 1.0 {

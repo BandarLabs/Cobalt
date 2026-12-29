@@ -17,7 +17,7 @@ use super::lays;
 use super::matching::{
     customs_in, fresh, groups, rules_of, Asks, Group, Hit, Kept, Owed, Question, Shared,
 };
-use super::matching::{Moves, Source, LAYS, OWN, SLOW};
+use super::matching::{Moves, Source, LAYS, LINES, OWN, SLOW};
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::{Is, Registered};
@@ -1124,6 +1124,11 @@ pub(super) fn that_take_time(vm: &mut Vm, n: NodeId) -> Vec<Key> {
     let all = groups(vm, n);
     let slow = all.iter().filter(|g| g.1.marks() & SLOW != 0);
     slow.map(|g| (n, g.0)).collect()
+}
+/// Whether rules for an element give a timeline a name, or say who may use one.
+pub fn has_timeline(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    group(vm, (n, 0)).marks() & LINES != 0
 }
 fn first_text<'a>(set: impl Iterator<Item = &'a (u16, Val)>, p: u16) -> Option<Rc<str>> {
     // A logical longhand has the grammar of the physical one.

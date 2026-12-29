@@ -4,6 +4,7 @@
 //! that is shown has one box with no size: scripts that take an element
 //! without any box for a hidden one then see what a person sees.
 
+use crate::boxes::glide::{self, Pace};
 use crate::boxes::scroll::{self, Pane};
 use crate::boxes::snap::Going;
 use crate::boxes::Boxes;
@@ -149,12 +150,14 @@ const METHODS: &[Method] = &[
         layout::wait_for(vm, What::Boxes)?;
         idl::promised(vm, |vm| {
             let n = this_element(vm, c)?;
-            let (rest, only_nearest) = scroll::wanted_rest(vm, c)?;
-            if page(vm).dom.node(n).connected {
-                scroll::into_view(vm, n, rest, only_nearest);
-                ui::want_shown(vm, n);
-            }
-            Ok(scroll::done(vm))
+            let (rest, only_nearest, pace) = scroll::wanted_rest(vm, c)?;
+            glide::promised(vm, |vm| {
+                if page(vm).dom.node(n).connected {
+                    scroll::into_view(vm, n, rest, only_nearest, pace);
+                    ui::want_shown(vm, n);
+                }
+                Ok(())
+            })
         })
     }),
     op("scrollIntoViewIfNeeded", 0, |vm, c| {
@@ -165,7 +168,7 @@ const METHODS: &[Method] = &[
             false => scroll::Rest::Nearest,
         };
         if page(vm).dom.node(n).connected {
-            scroll::into_view(vm, n, [rest; 2], false);
+            scroll::into_view(vm, n, [rest; 2], false, Pace::Auto);
             ui::want_shown(vm, n);
         }
         Ok(Value::UNDEFINED)
@@ -211,10 +214,7 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// Without a layout only the page itself is ever scrolled.
 fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
     layout::wait_for(vm, What::Boxes)?;
-    idl::promised(vm, |vm| {
-        scroll_now(vm, c)?;
-        Ok(scroll::done(vm))
-    })
+    idl::promised(vm, |vm| glide::promised(vm, |vm| scroll_now(vm, c)))
 }
 fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let n = this_laid_out(vm, c)?;
@@ -227,9 +227,9 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     layout::refresh_for_script(vm);
     let pane = scroll::pane_of(page(vm), n);
     let old = pane.map_or((0.0, 0.0), |x| scroll::position(page(vm), x));
-    let to = scroll::wanted(vm, c, old, c.data == 1)?;
+    let (to, pace) = scroll::wanted(vm, c, old, c.data == 1)?;
     if let Some(pane) = pane {
-        scroll::go_as(vm, pane, to, Going::of(c.data == 1));
+        scroll::go_as(vm, pane, to, Going::of(c.data == 1), pace);
     }
     Ok(())
 }
@@ -425,21 +425,25 @@ fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
     }))
 }
 
-const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
-    let doc = this_document(vm, c)?;
+/// The element that scripts scroll a document by.
+pub fn scroller(vm: &mut Vm, doc: NodeId) -> Option<NodeId> {
     let dom = &page(vm).dom;
     let is_old = crate::document::is_old(dom, doc);
     let n = match is_old {
         true => dom.body(doc),
         false => dom.document_element(doc),
-    };
-    if let Some(n) = n.filter(|_| is_old && layout::is_there(page(vm))) {
+    }?;
+    if is_old && layout::is_there(page(vm)) {
         // A body that scrolls by itself does not stand for the page.
         layout::refresh_for_script(vm);
         let pane = scroll::pane_of(page(vm), n);
-        let n = matches!(pane, Some(Pane::Window(_))).then_some(n);
-        return Ok(wrap_or_null(vm, n));
+        return matches!(pane, Some(Pane::Window(_))).then_some(n);
     }
+    Some(n)
+}
+const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
+    let doc = this_document(vm, c)?;
+    let n = scroller(vm, doc);
     Ok(wrap_or_null(vm, n))
 })];
 /// What is at a place in view, which documents and shadow roots tell.

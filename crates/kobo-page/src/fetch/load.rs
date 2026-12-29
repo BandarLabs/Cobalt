@@ -618,6 +618,7 @@ impl Load {
             report: self.ask.keepalive,
             initiator: self.ask.initiator,
             mode: self.ask.mode,
+            includes: self.ask.credentials == Credentials::Include,
             dest: match self.ask.initiator {
                 "css" => "font",
                 "track" => "track",
@@ -1072,6 +1073,31 @@ impl Part for Loads {
 /// Starts to load something. `tell` hears of it later, never from in here. The
 /// request itself goes out at once, so that the network is not idle while the
 /// script goes on.
+/// The first exchange for something that a page wants to have early, in the
+/// words in which it is asked for later. `kind` is what it is going to be.
+pub fn early(vm: &mut Vm, url: Url, across: Option<&str>, kind: &str) -> Option<Exchange> {
+    let is_own = url.origin() == crate::handler::page_origin(vm);
+    // A film's text is only for its own site, unless another one lends it.
+    let usual = match kind == "track" && is_own {
+        true => Mode::SameOrigin,
+        false => Mode::NoCors,
+    };
+    let across: Option<Text> = across.map(Text::from);
+    let mut ask = Ask::of_element(url, across.as_ref(), usual);
+    match kind {
+        "font" => (ask.initiator, ask.rank) = ("css", Rank::Font),
+        "track" => ask.initiator = "track",
+        _ => {}
+    }
+    match Load::new(vm, ask).next(vm) {
+        Ok(Next::Send(mut x)) => {
+            // Nobody is there yet to look at the answer.
+            x.is_own_affair = false;
+            Some(x)
+        }
+        _ => None,
+    }
+}
 pub fn start(vm: &mut Vm, ask: Ask, tell: Tell, owner: Value) -> u64 {
     let mut load = Load::new(vm, ask);
     let mut wire = None;

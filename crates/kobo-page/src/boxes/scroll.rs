@@ -1,6 +1,7 @@
 //! Scrolling: of the window, of a frame, and of elements with more in them
 //! than they show.
 
+use super::glide::{self, Pace};
 use super::snap::{self, Going};
 use super::Boxes;
 use crate::conv;
@@ -12,7 +13,7 @@ use crate::rect::Rect;
 use crate::ui::{self, Ui};
 use kobo_dom::NodeId;
 use kobo_flow::style::{Overflow, Position};
-use kobo_flow::PAGE;
+use kobo_flow::{Id, PAGE};
 use kobo_js::{Call, Res, Value, Vm};
 
 /// What is scrolled: the window of a document, or an element in it.
@@ -53,7 +54,7 @@ pub fn position(p: &Page, pane: Pane) -> (f64, f64) {
 }
 /// How far it can go: the least and the most to the right, and down. `None`
 /// for what does not scroll.
-pub(super) fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
+pub fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
     if !super::is_on(p) {
         // Nobody knows how long the page is.
         let far = (0.0, f64::from(i32::MAX));
@@ -95,8 +96,28 @@ impl Boxes {
     /// After a new layout nothing is scrolled further than there is something.
     pub(super) fn hold(&mut self, p: &Page) {
         let all: Vec<NodeId> = self.scrolls.keys().copied().collect();
+        // What does not scroll for a while is to be where it was once it does
+        // so again.
+        let kept: Vec<NodeId> = self.unscrolled.keys().copied().collect();
+        for n in kept {
+            let room = self.room(p, Pane::Element(n));
+            if let Some(([x, y], old)) = room.zip(self.unscrolled.get(&n).copied()) {
+                let at = (old.0.max(x.0).min(x.1), old.1.max(y.0).min(y.1));
+                self.unscrolled.remove(&n);
+                if at != (0.0, 0.0) {
+                    self.scrolls.insert(n, at);
+                    self.scrolled.push(n);
+                }
+            }
+        }
         for n in all {
-            let is_root = p.dom.document_element(p.dom.node(n).doc) == Some(n);
+            let doc = p.dom.node(n).doc;
+            let is_root = p.dom.document_element(doc) == Some(n);
+            // Nor does a page scroll while its frame is not shown.
+            let frame = crate::frame::frame_of(p, doc).filter(|_| is_root);
+            if frame.is_some_and(|f| !self.has_box(f)) {
+                continue;
+            }
             let pane = match is_root {
                 true => Pane::Window(p.dom.node(n).doc),
                 // A list that is closed for a while is to open where it was.
@@ -113,6 +134,9 @@ impl Boxes {
             } else {
                 self.scrolls.insert(n, new);
             }
+            if !is_root && self.room(p, pane).is_none() && p.dom.node(n).connected {
+                self.unscrolled.insert(n, old);
+            }
             if new != old && self.has_box(n) {
                 self.scrolled.push(n);
             }
@@ -121,28 +145,40 @@ impl Boxes {
 }
 /// Scrolls to a place, as far as that goes. True if anything has moved.
 pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
-    go_as(vm, pane, to, Going::To)
+    go_as(vm, pane, to, Going::To, Pace::Auto)
 }
 /// The same for one that goes so far from where it is.
 pub fn go_by(vm: &mut Vm, pane: Pane, by: (f64, f64)) -> bool {
     let from = position(page(vm), pane);
-    go_as(vm, pane, (from.0 + by.0, from.1 + by.1), Going::By)
+    let to = (from.0 + by.0, from.1 + by.1);
+    go_as(vm, pane, to, Going::By, Pace::AtOnce)
 }
-pub fn go_as(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> bool {
+/// True also for one that has only been sent on its way.
+pub fn go_as(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going, pace: Pace) -> bool {
     layout::refresh_for_script(vm);
     let p = page(vm);
-    let Some(to) = fitted(p, pane, to) else {
+    let fit = fitted(p, pane, to).filter(|&to| to != position(p, pane));
+    let smooth = fit.is_some() && pace.is_smooth(vm, pane);
+    if let Some(to) = fit.filter(|_| smooth) {
+        let to = snap::place(vm, pane, to, how).unwrap_or(to);
+        if how != Going::To {
+            let from = position(page(vm), pane);
+            went(page(vm), pane, (to.0 - from.0, to.1 - from.1));
+        }
+        return glide::begin(vm, pane, to);
+    }
+    // Whoever scrolls it now has the last word, also to say that it stays.
+    glide::stop(vm, pane);
+    let Some(to) = fit else {
+        snap::stays(page(vm), pane);
         return false;
     };
-    if to == position(p, pane) {
-        return false;
-    }
-    let from = position(p, pane);
+    let from = position(page(vm), pane);
     let has_moved = match snap::go(vm, pane, to, how) {
         Some(moved) => moved,
         None => put(vm, pane, to),
     };
-    if matches!(how, Going::By) && has_moved {
+    if how != Going::To && has_moved {
         let to = position(page(vm), pane);
         went(page(vm), pane, (to.0 - from.0, to.1 - from.1));
     }
@@ -262,44 +298,65 @@ impl Boxes {
         out
     }
 }
-/// What a script gets for having something scrolled: a promise that is kept
-/// right away, since nothing glides on this screen.
-pub fn done(vm: &mut Vm) -> Value {
-    let o = conv::dict(vm, &[("interrupted", Value::FALSE)]);
-    crate::streams::resolved(vm, o.into()).into()
-}
-/// Tells elements that they were scrolled, at the start of a frame.
-pub fn tell(vm: &mut Vm) -> Res<()> {
-    if page(vm).part_ref::<Boxes>().is_none() {
+/// Tells elements that they were scrolled, at the start of a frame, and the
+/// page itself if `whole` has been.
+pub fn tell(vm: &mut Vm, whole: bool) -> Res<()> {
+    let main = page(vm).main_doc();
+    let mut all: Vec<NodeId> = whole.then_some(main).into_iter().collect();
+    let mut ending = Vec::new();
+    if page(vm).part_ref::<Boxes>().is_some() {
+        let b = page(vm).part::<Boxes>();
+        all.append(&mut b.scrolled);
+        ending = std::mem::take(&mut b.ending);
+    }
+    if all.is_empty() && ending.is_empty() {
         return Ok(());
     }
-    let mut all = std::mem::take(&mut page(vm).part::<Boxes>().scrolled);
     all.dedup();
     let keep = page(vm).held.len();
-    page(vm).held.extend(&all);
-    for kind in ["scroll", "scrollend"] {
-        for &n in &all {
-            let p = page(vm);
-            if !p.dom.node(n).connected {
-                continue;
-            }
-            let doc = p.dom.node(n).doc;
-            if p.dom.document_element(doc) == Some(n) {
-                fire(vm, Target::Node(doc), kind, BUBBLES)?;
-            } else {
-                fire(vm, Target::Node(n), kind, QUIET)?;
-            }
+    page(vm).held.extend(all.iter().chain(&ending));
+    for &n in &all {
+        tell_one(vm, n, "scroll")?;
+    }
+    all.retain(|n| !ending.contains(n));
+    ending.append(&mut all);
+    for n in ending {
+        let p = page(vm);
+        let doc = p.dom.node(n).doc;
+        let is_window = n == doc || p.dom.document_element(doc) == Some(n);
+        let pane = if is_window {
+            Pane::Window(doc)
+        } else {
+            Pane::Element(n)
+        };
+        if glide::is_moving(p, pane) {
+            p.part::<Boxes>().ending.push(n);
+        } else {
+            tell_one(vm, n, "scrollend")?;
         }
     }
     page(vm).held.truncate(keep);
     Ok(())
 }
+fn tell_one(vm: &mut Vm, n: NodeId, kind: &str) -> Res<()> {
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    if n != doc && !p.dom.node(n).connected {
+        return Ok(());
+    }
+    let is_window = n == doc || p.dom.document_element(doc) == Some(n);
+    match is_window {
+        true => fire(vm, Target::Node(doc), kind, BUBBLES)?,
+        false => fire(vm, Target::Node(n), kind, QUIET)?,
+    };
+    Ok(())
+}
 
 /// The arguments of `scroll()`, `scrollTo()` and `scrollBy()`, as the place
-/// to go to.
-pub fn wanted(vm: &mut Vm, c: &Call, old: (f64, f64), by: bool) -> Res<(f64, f64)> {
+/// to go to and how.
+pub fn wanted(vm: &mut Vm, c: &Call, old: (f64, f64), by: bool) -> Res<((f64, f64), Pace)> {
     let from = if by { old } else { (0.0, 0.0) };
-    let mut to = old;
+    let (mut to, mut pace) = (old, Pace::Auto);
     let read = |vm: &mut Vm, v: Value| -> Res<f64> {
         let x = vm.to_number(v)?;
         Ok(if x.is_finite() { x } else { 0.0 })
@@ -312,12 +369,7 @@ pub fn wanted(vm: &mut Vm, c: &Call, old: (f64, f64), by: bool) -> Res<(f64, f64
         if !options.is_nullish() && options.as_object().is_none() {
             return Err(vm.type_error("The place to scroll to is no object."));
         }
-        if let Some(v) = conv::member(vm, options, "behavior")? {
-            let word = vm.to_text(v)?.to_string();
-            if !matches!(&*word, "auto" | "instant" | "smooth") {
-                return Err(vm.type_error("There is no such behavior."));
-            }
-        }
+        pace = Pace::of(vm, options)?;
         if let Some(v) = conv::member(vm, options, "left")? {
             to.0 = from.0 + read(vm, v)?;
         }
@@ -325,7 +377,7 @@ pub fn wanted(vm: &mut Vm, c: &Call, old: (f64, f64), by: bool) -> Res<(f64, f64
             to.1 = from.1 + read(vm, v)?;
         }
     }
-    Ok(to)
+    Ok((to, pace))
 }
 
 /// Where in what is seen an element should come to stand.
@@ -374,15 +426,16 @@ impl Rest {
         }
     }
 }
-/// The argument of `scrollIntoView()`: along lines and across them, and
-/// whether only the nearest thing that scrolls is to do so.
-pub fn wanted_rest(vm: &mut Vm, c: &Call) -> Res<([Rest; 2], bool)> {
+/// The argument of `scrollIntoView()`: along lines and across them, whether
+/// only the nearest thing that scrolls is to do so, and how.
+pub fn wanted_rest(vm: &mut Vm, c: &Call) -> Res<([Rest; 2], bool, Pace)> {
     let v = c.arg(vm, 0);
     if v.as_object().is_none() {
         let top = c.argc == 0 || v.is_undefined() || v.is_nullish() || vm.truthy(v);
         let across = if top { Rest::Start } else { Rest::End };
-        return Ok(([Rest::Nearest, across], false));
+        return Ok(([Rest::Nearest, across], false, Pace::Auto));
     }
+    let pace = Pace::of(vm, v)?;
     let mut out = [Rest::Nearest, Rest::Start];
     for (i, name) in ["inline", "block"].into_iter().enumerate() {
         if let Some(v) = conv::member(vm, v, name)? {
@@ -402,16 +455,19 @@ pub fn wanted_rest(vm: &mut Vm, c: &Call) -> Res<([Rest; 2], bool)> {
             _ => return Err(vm.type_error("There is no such container.")),
         };
     }
-    Ok((out, only_nearest))
+    Ok((out, only_nearest, pace))
 }
 pub(super) const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// A length of an element's style in dots, a share being one of `all`.
-pub(super) fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
+pub fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
     let v = crate::css::value(vm, n, name);
     let number = |t: &str| t.trim().parse::<f64>().ok();
     match v.strip_suffix('%') {
         Some(share) => number(share).map_or(0.0, |x| x / 100.0 * all),
-        None => v.strip_suffix("px").and_then(number).unwrap_or(0.0),
+        None => match v.strip_suffix("px").and_then(number) {
+            Some(px) => px,
+            None => crate::timelines::length_of(&v, all).unwrap_or(0.0),
+        },
     }
 }
 /// How much of what is in a pane is seen at once.
@@ -424,10 +480,23 @@ pub fn room_of(p: &Page, pane: Pane) -> [f64; 2] {
     size.unwrap_or_default()
 }
 /// Scrolls everything around an element until it is seen.
-pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_nearest: bool) {
+pub fn into_view(
+    vm: &mut Vm,
+    n: NodeId,
+    [along, across]: [Rest; 2],
+    only_nearest: bool,
+    pace: Pace,
+) {
     layout::refresh_for_script(vm);
+    // What is in a drawing has its place there, and the drawing a box.
+    let Some(r) = crate::geometry::box_of(vm, n) else {
+        return;
+    };
     let p = page(vm);
-    let Some(b) = p.part_ref::<Boxes>().filter(|b| b.has_box(n)) else {
+    let Some(holder) = boxed(p, n) else {
+        return;
+    };
+    let Some(b) = p.part_ref::<Boxes>() else {
         return;
     };
     let vertical = b.dress(n).is_some_and(|d| d.look.mode.vertical);
@@ -445,14 +514,10 @@ pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_neares
     let around = SIDES.map(|s| length(vm, n, &format!("scroll-margin-{s}"), 0.0));
     // From the inside out, since each moves what is in it: also out of the
     // frame that the page is in, if both come from the same place.
-    let mut at = n;
-    let p = page(vm);
-    let Some(mut r) = p.part_ref::<Boxes>().and_then(|b| b.border(p, n)) else {
-        return;
-    };
+    let (mut at, mut r) = (holder, r);
     loop {
         for pane in panes_around(page(vm), at) {
-            match bring_in(vm, r, pane, [x, y], around) {
+            match bring_in(vm, r, pane, [x, y], around, pace) {
                 Some(new) if !only_nearest => r = new,
                 _ => return,
             }
@@ -473,8 +538,15 @@ pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_neares
     }
 }
 /// The nearest pane around an element in its own document.
-pub(super) fn pane_around(p: &Page, n: NodeId) -> Option<Pane> {
+pub fn pane_around(p: &Page, n: NodeId) -> Option<Pane> {
     panes_around(p, n).into_iter().next()
+}
+/// The element that has the box in which something is: itself, or what is around
+/// it.
+pub fn boxed(p: &Page, n: NodeId) -> Option<NodeId> {
+    let b = p.part_ref::<Boxes>()?;
+    let mut all = std::iter::once(n).chain(p.dom.ancestors(n));
+    all.find(|&a| b.has_box(a))
 }
 fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
     let b = p.part_ref::<Boxes>();
@@ -507,6 +579,77 @@ impl Boxes {
         panes
     }
 }
+/// The element whose styles say how a pane scrolls.
+pub use super::snap::holder;
+/// Whether paragraphs in a pane follow each other sideways, and whether it is
+/// scrolled backwards, across and down.
+pub fn flows(p: &Page, pane: Pane) -> Option<(bool, [bool; 2])> {
+    let b = p.part_ref::<Boxes>()?;
+    let h = holder(p, pane)?;
+    // The lines of a page go as those of its body do.
+    let body = match pane {
+        Pane::Window(doc) => p.dom.body(doc),
+        Pane::Element(_) => None,
+    };
+    let mode = b.dress(body.unwrap_or(h)).or_else(|| b.dress(h))?.look.mode;
+    let back = match pane {
+        Pane::Window(_) => [false; 2],
+        Pane::Element(n) => b.doc(p, n)?.flow.goes_back(b.rec(n)?.id?),
+    };
+    Some((mode.vertical, back))
+}
+/// Where an element is in what its pane scrolls, and how large, across and
+/// down, as if nothing were turned and nothing stuck.
+pub fn place_in(p: &Page, pane: Pane, n: NodeId) -> Option<[(f64, f64); 2]> {
+    let b = p.part_ref::<Boxes>()?;
+    let up = match pane {
+        Pane::Window(_) => None,
+        Pane::Element(e) => Some(e),
+    };
+    let [x, y] = b.between(p, n, up);
+    let [w, h] = b.offset_size(p, n);
+    let [dx, dy] = b.moved_by_sticking(p, n);
+    Some([(x - dx, w), (y - dy, h)])
+}
+/// The boxes from an element to its pane that stick somewhere.
+fn sticky(b: &Boxes, p: &Page, pane: Pane, n: NodeId) -> Vec<Id> {
+    let mut out = Vec::new();
+    let end = match pane {
+        Pane::Element(e) => b.rec(e).and_then(|r| r.id),
+        Pane::Window(_) => None,
+    };
+    if let (Some(d), Some(id)) = (b.doc(p, n), b.rec(n).and_then(|r| r.id)) {
+        let mut at = id;
+        let mut steps = 0;
+        while at != PAGE && Some(at) != end && steps < 100_000 {
+            steps += 1;
+            if d.flow.look(at).position == Position::Sticky {
+                out.push(at);
+            }
+            at = d.flow.place(at).holder;
+        }
+    }
+    out
+}
+/// Whether an element sticks somewhere on its way through a pane.
+pub fn sticks(p: &Page, pane: Pane, n: NodeId) -> bool {
+    let b = p.part_ref::<Boxes>();
+    b.is_some_and(|b| !sticky(b, p, pane, n).is_empty())
+}
+/// How far it is from its own place along an axis when its pane is scrolled to
+/// some place.
+pub fn stuck_at(p: &Page, pane: Pane, n: NodeId, axis: usize, to: f64) -> f64 {
+    let now = position(p, pane);
+    let to = match axis {
+        0 => (to, now.1),
+        _ => (now.0, to),
+    };
+    let Some((b, d)) = p.part_ref::<Boxes>().and_then(|b| Some((b, b.doc(p, n)?))) else {
+        return 0.0;
+    };
+    let all = sticky(b, p, pane, n).into_iter();
+    all.map(|id| b.stuck(d, id, |_| to)[axis]).sum()
+}
 /// Where one sees into an element: its padding box in the window.
 fn view_in(b: &Boxes, p: &Page, e: NodeId) -> Option<[f64; 4]> {
     let o = b.border(p, e)?;
@@ -525,7 +668,14 @@ fn cut(r: Rect, [x, y, w, h]: [f64; 4]) -> Rect {
 /// Scrolls one pane until a part of the window is seen in it. Says where that
 /// is afterwards, as far as it is seen, or `None` when nobody knows where
 /// things are.
-fn bring_in(vm: &mut Vm, r: Rect, pane: Pane, [x, y]: [Rest; 2], around: [f64; 4]) -> Option<Rect> {
+fn bring_in(
+    vm: &mut Vm,
+    r: Rect,
+    pane: Pane,
+    [x, y]: [Rest; 2],
+    around: [f64; 4],
+    pace: Pace,
+) -> Option<Rect> {
     let p = page(vm);
     // Pages keep room for what stays at the top of the window while the
     // rest moves under it.
@@ -560,8 +710,9 @@ fn bring_in(vm: &mut Vm, r: Rect, pane: Pane, [x, y]: [Rest; 2], around: [f64; 4
     let dx = x.by(left, right, wide);
     let dy = y.by(top, bottom, high);
     let at = position(p, pane);
-    go(vm, pane, (at.0 + dx, at.1 + dy));
-    let now = position(page(vm), pane);
+    go_as(vm, pane, (at.0 + dx, at.1 + dy), Going::To, pace);
+    // Where it is about to be counts for what is around it.
+    let now = glide::bound_for(page(vm), pane);
     let moved = (now.0 - at.0, now.1 - at.1);
     let r = Rect::new(r.x - moved.0, r.y - moved.1, r.width, r.height);
     Some(match pane {
@@ -571,9 +722,74 @@ fn bring_in(vm: &mut Vm, r: Rect, pane: Pane, [x, y]: [Rest; 2], around: [f64; 4
 }
 /// Scrolls what is under a wheel, or what is around that once it cannot go
 /// any further and does not keep the rest to itself.
-pub fn by_wheel(vm: &mut Vm, n: NodeId, mut by: (f64, f64)) {
+pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
+    let n = crate::ui::turning(vm, None).unwrap_or(n);
+    outwards(vm, n, |vm, pane, goes| {
+        let part = |i: usize, by: f64| if goes[i] { by } else { 0.0 };
+        snap::turned(vm, pane, (part(0, by.0), part(1, by.1)))
+    });
+}
+/// How far a key scrolls something.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stride {
+    /// So many dots.
+    Dots(f64),
+    /// So many times as much as is seen, but for a little that stays in sight.
+    Views(f64),
+    /// To the beginning, or to the end.
+    ToEnd(bool),
+}
+/// The same for a key that nothing on the page has a use for: `axis` is 0 for
+/// one that scrolls across and 1 for one that scrolls down.
+pub fn by_key(vm: &mut Vm, n: NodeId, axis: usize, stride: Stride) {
+    outwards(vm, n, |vm, pane, goes| {
+        if !goes[axis] {
+            return false;
+        }
+        // Keys that come fast add up, before the first has done its work.
+        let now = position(page(vm), pane);
+        let mut to = now;
+        if axis == 0 {
+            to.0 = glide::bound_for(page(vm), pane).0;
+        } else {
+            to.1 = glide::bound_for(page(vm), pane).1;
+        }
+        let by = match stride {
+            Stride::Dots(by) => by,
+            Stride::Views(many) => {
+                let all = room_of(page(vm), pane)[axis];
+                let ends = [[SIDES[3], SIDES[1]], [SIDES[0], SIDES[2]]][axis];
+                let kept: f64 = snap::holder(page(vm), pane).map_or(0.0, |h| {
+                    let pad = |s| length(vm, h, &format!("scroll-padding-{s}"), all);
+                    ends.map(pad).iter().sum()
+                });
+                many * (all * 0.875 - kept).max(all * 0.125)
+            }
+            Stride::ToEnd(last) => match room(page(vm), pane) {
+                Some(r) if last => r[axis].1 - [now.0, now.1][axis],
+                Some(r) => r[axis].0 - [now.0, now.1][axis],
+                None => 0.0,
+            },
+        };
+        if matches!(stride, Stride::ToEnd(_)) {
+            to = now;
+        }
+        *(if axis == 0 { &mut to.0 } else { &mut to.1 }) += by;
+        let how = match stride {
+            Stride::Dots(_) => Going::By,
+            Stride::Views(_) => Going::Page,
+            Stride::ToEnd(_) => Going::To,
+        };
+        go_as(vm, pane, to, how, Pace::Smooth)
+    });
+}
+/// Has the innermost pane around an element scroll, or the next one out for as
+/// long as `scrolls` says that there was nothing to scroll. It is told which
+/// ways are open: a pane can keep what is around it from going on for it.
+fn outwards(vm: &mut Vm, n: NodeId, mut scrolls: impl FnMut(&mut Vm, Pane, [bool; 2]) -> bool) {
     layout::refresh_for_script(vm);
-    let mut at = crate::ui::turning(vm, None).or(Some(n));
+    let mut goes = [true; 2];
+    let mut at = Some(n);
     while let Some(e) = at {
         let p = page(vm);
         let doc = p.dom.node(e).doc;
@@ -581,13 +797,12 @@ pub fn by_wheel(vm: &mut Vm, n: NodeId, mut by: (f64, f64)) {
             true => Pane::Window(doc),
             false => Pane::Element(e),
         };
-        if snap::turned(vm, pane, by) {
+        if scrolls(vm, pane, goes) {
             return;
         }
         let keeps = keeps_rest(vm, e, pane);
-        by.0 = if keeps[0] { 0.0 } else { by.0 };
-        by.1 = if keeps[1] { 0.0 } else { by.1 };
-        if by == (0.0, 0.0) {
+        goes = [goes[0] && !keeps[0], goes[1] && !keeps[1]];
+        if goes == [false; 2] {
             return;
         }
         let p = page(vm);
@@ -608,7 +823,8 @@ fn keeps_rest(vm: &mut Vm, e: NodeId, pane: Pane) -> [bool; 2] {
         }
     };
     let names = ["overscroll-behavior-x", "overscroll-behavior-y"];
-    let mut says = |i: usize| scrolls[i] && crate::css::value(vm, e, names[i]) != "auto";
+    let mut says =
+        |i: usize| scrolls[i] && !matches!(&*crate::css::value(vm, e, names[i]), "auto" | "chain");
     [says(0), says(1)]
 }
 /// How large all of the page is, as far as anybody knows.

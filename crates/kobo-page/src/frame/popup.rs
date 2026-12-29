@@ -390,7 +390,7 @@ fn gone(vm: &mut Vm, _: Value) -> Res<()> {
         return Ok(());
     };
     ask_to_leave(vm, n);
-    leave_all(vm, n);
+    leave_all(vm, n, true);
     remove(vm, n);
     crate::focus::windows::closed(vm, n);
     Ok(())

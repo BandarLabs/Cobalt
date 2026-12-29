@@ -128,6 +128,48 @@ fn keyword_text(vm: &mut Vm, v: Value) -> Res<String> {
     }
 }
 
+// ---- For others that speak of lengths ----
+
+pub fn percent(vm: &mut Vm, n: f64) -> Value {
+    numbers::unit_object(vm, n, "percent")
+}
+pub fn pixels(vm: &mut Vm, n: f64) -> Value {
+    numbers::unit_object(vm, n, "px")
+}
+/// The object for a length or a share of one.
+pub fn length(vm: &mut Vm, text: &str) -> Res<Value> {
+    match Num::read(text) {
+        Some(n) => match n.to("percent") {
+            Some(n) => Ok(percent(vm, n)),
+            None => numbers::object(vm, &n),
+        },
+        None => Ok(raw(vm, "", text)),
+    }
+}
+/// The hundredths that a percentage says, or, where it may, a plain number.
+pub fn share(text: &str, or_number: bool) -> Option<f64> {
+    let n = Num::read(text)?;
+    let plain = || n.to("number").filter(|_| or_number).map(|n| n * 100.0);
+    n.to("percent").or_else(plain)
+}
+/// What a number or a word says that is given as an object, `None` for
+/// anything else.
+pub fn said(vm: &mut Vm, v: Value) -> Option<String> {
+    if let Some(k) = vm.host_data::<Keyword>(v) {
+        return Some(escaped(&k.0));
+    }
+    numbers::num(vm, v).map(|n| n.write())
+}
+/// The hundredths or the milliseconds of such a number.
+pub fn time(vm: &mut Vm, v: Value, is_share: bool) -> Option<Option<f64>> {
+    let n = numbers::num(vm, v)?;
+    // A number without a unit counts the milliseconds, too.
+    Some(match is_share {
+        true => n.to("percent"),
+        false => n.to("ms").or_else(|| n.to("number")),
+    })
+}
+
 // ---- From objects to text ----
 
 /// What an object says, on its way into a style.

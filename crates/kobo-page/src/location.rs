@@ -4,6 +4,7 @@ mod passage;
 
 use crate::as_owner;
 use crate::ask::{ask, Ask, Navigation};
+use crate::boxes::glide::Pace;
 use crate::boxes::scroll::{Pane, Rest};
 use crate::cloning::Message;
 use crate::conv;
@@ -705,7 +706,7 @@ fn show_fragment(vm: &mut Vm, url: &str) -> Res<()> {
         return Ok(());
     };
     let rest = [Rest::Nearest, Rest::Start];
-    crate::boxes::scroll::into_view(vm, n, rest, false);
+    crate::boxes::scroll::into_view(vm, n, rest, false, Pace::Auto);
     // The reader stays where they are for the sake of a frame.
     if vm.realm() == MAIN {
         crate::keeping::aim(page(vm), n);

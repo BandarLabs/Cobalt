@@ -896,6 +896,20 @@ pub fn tab(vm: &mut Vm, back: bool) -> Res<bool> {
     })?;
     Ok(false)
 }
+/// Where a key takes its effect: at what has the focus, else where somebody
+/// was last on the page.
+pub fn whereabouts(p: &Page) -> Option<NodeId> {
+    let f = p.part_ref::<Focus>();
+    let known = f.and_then(|f| f.at.or(f.from));
+    known
+        .filter(|&n| p.dom.node(n).connected)
+        .or_else(|| p.dom.document_element(p.doc()))
+}
+/// Has keys go on from an element as if somebody had pressed on it, also from
+/// one that cannot have the focus.
+pub fn go_on_from(p: &mut Page, n: NodeId) {
+    p.part::<Focus>().from = Some(n);
+}
 /// Where Tab leads from an element, or from the start or end of the page.
 fn tab_stop(p: &mut Page, from: Option<NodeId>, back: bool) -> Option<NodeId> {
     let from = from.filter(|&n| p.dom.node(n).connected);
@@ -956,7 +970,7 @@ pub fn come_into_sight(vm: &mut Vm, n: NodeId) {
         true => crate::boxes::scroll::Rest::CenterIfCut,
         false => crate::boxes::scroll::Rest::CenterIfHidden,
     };
-    crate::boxes::scroll::into_view(vm, n, [rest; 2], false);
+    crate::boxes::scroll::into_view(vm, n, [rest; 2], false, crate::boxes::glide::Pace::Auto);
     crate::ui::want_shown(vm, n);
 }
 /// `focus()`, `blur()`, `tabIndex` and `autofocus`, which HTML, SVG and MathML

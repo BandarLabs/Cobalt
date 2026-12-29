@@ -11,6 +11,7 @@ pub mod counters;
 pub mod emphasis;
 mod formulas;
 pub use formulas::{is_in as is_in_formula, leaning};
+pub mod glide;
 pub mod grid;
 mod initials;
 pub mod lists;
@@ -115,6 +116,8 @@ pub struct Boxes {
     seen: Option<(u64, u64, (u64, u32, u32))>,
     /// How far elements are scrolled that are not the window.
     scrolls: QuickMap<NodeId, (f64, f64)>,
+    /// How far others were scrolled when their styles last had them do so.
+    unscrolled: QuickMap<NodeId, (f64, f64)>,
     /// Those that come to rest only at certain things, and at what each does.
     snaps: QuickSet<NodeId>,
     rests: QuickMap<NodeId, snap::Rests>,
@@ -130,6 +133,8 @@ pub struct Boxes {
     pictured: QuickSet<NodeId>,
     /// Those that a `scroll` event is still to be sent to.
     scrolled: Vec<NodeId>,
+    /// Those that were told so and move on. They hear of their end later.
+    ending: Vec<NodeId>,
     /// The sides to which elements were last scrolled from where they were, for
     /// styles that ask. The root element stands for the window.
     went: QuickMap<NodeId, [bool; 4]>,
@@ -174,7 +179,7 @@ impl Part for Boxes {
         self
     }
     fn nodes(&self) -> Vec<NodeId> {
-        self.scrolled.clone()
+        [&self.scrolled[..], &self.ending].concat()
     }
     fn weigh(&self) -> usize {
         crate::budget::of_text(self.held.takes())
@@ -195,6 +200,7 @@ impl Part for Boxes {
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(*n));
         self.scrolls.retain(|n, _| !gone(*n));
+        self.unscrolled.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
@@ -1965,7 +1971,7 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
 }
 /// What is laid out in an element: what is in its shadow tree, what goes into
 /// a slot, or its own children.
-fn flat_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+pub(crate) fn flat_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
     let Some(e) = dom.element(n) else {
         return Vec::new();
     };

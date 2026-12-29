@@ -293,10 +293,10 @@ const LONG: &[Long] = longs! {
     "overflow-wrap" "i" "normal" "normal | break-word | anywhere";
     "overflow-x" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
     "overflow-y" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
-    "overscroll-behavior-block" "" "auto" "contain | none | auto";
-    "overscroll-behavior-inline" "" "auto" "contain | none | auto";
-    "overscroll-behavior-x" "" "auto" "contain | none | auto";
-    "overscroll-behavior-y" "" "auto" "contain | none | auto";
+    "overscroll-behavior-block" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-inline" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-x" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-y" "" "auto" "contain | none | auto | chain";
     "padding-block-end" "" "0px" "<lp+>";
     "padding-block-start" "" "0px" "<lp+>";
     "padding-bottom" "" "0px" "<lp+>";
@@ -408,6 +408,7 @@ const LONG: &[Long] = longs! {
     "text-underline-position" "i" "auto" "auto | [ [ under | from-font ] || [ left | right ] ]";
     "text-wrap-mode" "i" "wrap" "wrap | nowrap";
     "text-wrap-style" "i" "auto" "auto | balance | stable | pretty";
+    "timeline-scope" "" "none" "none | all | <dashed>#";
     "top" "" "auto" "<inset>";
     "touch-action" "" "auto" "auto | none | manipulation | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ]";
     "transform" "" "none" "none | <transform>+";

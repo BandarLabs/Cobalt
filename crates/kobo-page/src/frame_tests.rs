@@ -281,6 +281,51 @@ fn no_window_opens_while_a_page_is_being_left() {
 }
 
 #[test]
+fn a_page_that_is_left_is_told_that_it_is_no_longer_seen() {
+    let mut p = opening(
+        "said = [];
+        const w = a.contentWindow, d = a.contentDocument;
+        const hear = e => said.push(e.type + ' ' + d.visibilityState + ' ' + d.hidden);
+        for (const [on, kind] of [[w, 'unload'], [d, 'visibilitychange'], [w, 'pagehide']])
+            on.addEventListener(kind, hear);
+        a.src = '/next'",
+    );
+    assert_eq!(
+        ask(&mut p, "said.join()"),
+        "pagehide visible false,visibilitychange hidden true,unload hidden true"
+    );
+}
+
+#[test]
+fn a_frame_that_is_taken_out_hears_that_nobody_sees_it() {
+    let mut p = opening(
+        "said = [];
+        const f = a;
+        f.contentWindow.onpagehide = f.contentWindow.onunload = () => said.push('left');
+        f.contentDocument.onvisibilitychange = () => {
+            said.push(f.isConnected);
+            document.body.append(f);
+        };
+        f.remove();
+        said.push(f.isConnected, 'after')",
+    );
+    assert_eq!(ask(&mut p, "said.join()"), "false,true,after");
+}
+
+#[test]
+fn a_frame_that_is_not_shown_for_a_while_is_where_it_was_afterwards() {
+    let inner = "<div style='height: 9000px'></div>";
+    let frames = Frames::All;
+    let (mut p, _) = shown(frames, "<iframe id=a src=x></iframe>", inner);
+    let script = "const w = a.contentWindow, out = []; w.scrollTo(0, 500);
+        for (const how of ['', 'none', '']) {
+            a.style.display = how; w.scrollY; a.offsetTop;
+        }
+        out.push(w.scrollY); out.join()";
+    assert_eq!(ask(&mut p, script), "500");
+}
+
+#[test]
 fn a_document_is_not_begun_anew_while_its_page_is_being_left() {
     let mut p = opening(
         "a.contentWindow.onpagehide = () => {

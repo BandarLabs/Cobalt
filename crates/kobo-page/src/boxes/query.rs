@@ -442,6 +442,15 @@ impl Boxes {
             at => self.scroll_of(d, at),
         })
     }
+    /// The same of an element, which is none for most.
+    pub(super) fn moved_by_sticking(&self, p: &Page, n: NodeId) -> [f64; 2] {
+        match self.find(p, n) {
+            Some((d, id)) if d.flow.look(id).position == Position::Sticky => {
+                self.stick(p, d, p.dom.node(n).doc, id)
+            }
+            _ => [0.0; 2],
+        }
+    }
     /// The edges a sticky box is held at because what is around it is scrolled.
     pub(super) fn held_at(&self, p: &Page, n: NodeId) -> [bool; 4] {
         let Some((d, id)) = self.find(p, n) else {
@@ -769,11 +778,7 @@ impl Boxes {
             at
         };
         let at = corner(id);
-        let doc = p.dom.node(n).doc;
-        let mut stuck = [0.0; 2];
-        if d.flow.look(id).position == Position::Sticky {
-            stuck = self.stick(p, d, doc, id);
-        }
+        let stuck = self.moved_by_sticking(p, n);
         let base = up.and_then(|u| self.rec(u)?.id).map_or([0.0; 2], |u| {
             let c = corner(u);
             // Of one that goes along in lines, places are told from the edge

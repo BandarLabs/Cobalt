@@ -82,6 +82,7 @@ impl Hit {
             more(motion::names_one(b), MOVES);
             more(motion::takes_time(b), SLOW);
             more(cascade::is_personal(b), OWN);
+            more(motion::names_timeline(b), LINES);
             all
         };
         match &self.source {
@@ -144,6 +145,8 @@ pub const SLOW: u8 = 32;
 /// What it comes to hangs on more than what is further out: on attributes of
 /// the element, or on its place among others.
 pub const OWN: u8 = 64;
+/// It gives a timeline a name, or says who may use one.
+pub const LINES: u8 = 128;
 
 /// The rules for an element or one of its pseudo-elements.
 #[derive(Default)]
@@ -552,7 +555,9 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     let mut groups = if found.late.is_empty() {
         let groups = sorted(vm, std::mem::take(&mut found.all));
         let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
-        if crate::animation::shown(page(vm), n).is_none() && !groups.iter().any(moves) {
+        let p = page(vm);
+        let is_shown = crate::animation::shown(p, n).is_some();
+        if !is_shown && crate::driven::seen(p, n).is_empty() && !groups.iter().any(moves) {
             return groups;
         }
         let hits = |g: &(u16, Rc<Group>)| {
@@ -578,8 +583,9 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         groups = sorted(vm, found.all.clone());
     }
     let shown = crate::animation::shown(page(vm), n);
+    let seen = crate::driven::seen(page(vm), n);
     let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
-    if shown.is_none() && !groups.iter().any(moves) {
+    if shown.is_none() && seen.is_empty() && !groups.iter().any(moves) {
         return groups;
     }
     // Which animations it has, and which keyframe is seen, hangs on values it
@@ -621,6 +627,9 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     }
     if let Some(b) = shown {
         add(0, Source::Inline(b));
+    }
+    for (which, b) in seen {
+        add(which, Source::Inline(b));
     }
     sorted(vm, found.all)
 }

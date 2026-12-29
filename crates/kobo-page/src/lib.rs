@@ -45,6 +45,9 @@ pub mod digest;
 pub mod document;
 #[cfg(test)]
 mod dom_tests;
+pub mod driven;
+#[cfg(test)]
+mod driven_tests;
 pub mod editing;
 pub mod element;
 #[cfg(test)]
@@ -63,6 +66,8 @@ pub mod focus;
 pub mod forms;
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod glide_tests;
 pub mod handler;
 pub mod held;
 pub mod highlights;
@@ -129,6 +134,7 @@ pub mod streaming;
 pub mod streams;
 pub mod suffixes;
 pub mod task;
+pub mod timelines;
 pub mod tokens;
 pub mod transfer;
 pub mod traversal;
@@ -175,6 +181,7 @@ pub mod names;
 pub mod number;
 pub mod picture_size;
 pub mod popover;
+mod preload;
 pub mod refresh;
 pub mod rendered;
 pub mod rest;

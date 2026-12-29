@@ -262,8 +262,8 @@ const NAMED: &[(&str, &str)] = &[
     ),
     ("blend", "normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity"),
     ("paint", "none | context-fill | context-stroke | <url> [ none | <color> ]? | <color>"),
-    ("timeline", "auto | none | <dashed> | scroll( <any>? ) | view( <any>? )"),
-    ("range", "normal | <lp> | [ cover | contain | entry | exit | entry-crossing | exit-crossing ] <lp>?"),
+    ("timeline", "auto | none | <dashed> | scroll( [ [ nearest | root | self ] || [ block | inline | x | y ] ]? ) | view( [ [ block | inline | x | y ] || [ auto | <lp> ]{1,2} ]? )"),
+    ("range", "normal | <lp> | [ cover | contain | entry | exit | entry-crossing | exit-crossing | scroll ] <lp>?"),
 ];
 
 struct Reader<'g> {
@@ -788,7 +788,7 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             let is_word = matches!(cur.peek()?, Token::Ident(_));
             let name = family(cur)?;
             let is_general = |g: &&str| g.eq_ignore_ascii_case(&name);
-            (!is_word || !GENERIC.iter().any(|g| is_general(g))).then_some(name)
+            (!is_word || !GENERIC.iter().any(is_general)).then_some(name)
         }
         // A color that is the same wherever it is used.
         "fixed-color" => kind("color", cur).filter(|c| super::color::is_fixed(c)),

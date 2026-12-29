@@ -166,6 +166,30 @@ pub fn colors(t: &str, around: &Around) -> String {
         Some(color.resolve(around)?.write())
     })
 }
+/// The addresses of the pictures that a value names.
+pub fn pictures_in(t: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if t.contains("url(") {
+        rewrite(t, |c| {
+            out.push(address(c)?);
+            None
+        });
+    }
+    out
+}
+fn address(c: &mut v::Cur) -> Option<String> {
+    match c.peek()? {
+        Token::Url(s) => {
+            c.at += 1;
+            Some(s.to_string())
+        }
+        Token::Function(f) if f.eq_ignore_ascii_case("url") => match c.enter()?.next()? {
+            Token::Str(s) => Some(s.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 pub(super) fn addresses(t: &str, base: &str) -> String {
     if !t.contains("url(") || base.is_empty() {
         return t.into();
@@ -549,6 +573,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             let all: Vec<String> = super::decl::commas(&t).into_iter().map(one).collect();
             all.join(", ")
         }
+        "animation-range-start" | "animation-range-end" => super::decl::range(name, &t),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }

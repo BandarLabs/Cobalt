@@ -475,6 +475,12 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
     tasks.draw = false;
     // All of a frame happens at one time.
     let now = page(vm).time();
+    page(vm).frame_time = Some(now);
+    let done = make_frame(vm, ours, now);
+    page(vm).frame_time = None;
+    done
+}
+fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     crate::ui::before_frame(vm)?;
     let mut all = std::mem::take(&mut page(vm).tasks.frames);
     // Those of a page that is not to be drawn yet wait for another frame.
@@ -515,6 +521,7 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     }
     crate::css::motion::in_frame(vm);
     crate::layout::in_frame(vm, now)?;
+    crate::driven::in_frame(vm, true)?;
     crate::boxes::look_at_scrolling(vm);
     crate::performance::drew(vm);
     crate::ui::after_frame(vm)
