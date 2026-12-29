@@ -601,6 +601,7 @@ fn frames_in(p: &Page, doc: NodeId) -> Vec<NodeId> {
 /// Nothing more happens in a window that was left: its requests are let go,
 /// and its timers with them.
 fn stop(vm: &mut Vm, r: RealmId) {
+    vm.in_realm(r, crate::streaming::window_gone);
     let p = page(vm);
     p.tasks.forget(r);
     p.wire.borrow_mut().cancel_all(r);

@@ -180,6 +180,8 @@ impl Sink {
     /// Puts something where it goes in a tree that is there already. Without a
     /// place it goes nowhere.
     fn add_to(&self, t: &Target, place: Option<Place>, child: NodeOrText<NodeId>) {
+        // Once something had no place to go to, nothing else goes anywhere.
+        let place = place.filter(|_| !t.has_lost());
         let n = match child {
             NodeOrText::AppendText(s) => {
                 let mut dom = self.dom.borrow_mut();
@@ -591,6 +593,9 @@ impl TreeSink for Sink {
         }
     }
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
+        if self.into.as_ref().is_some_and(Target::has_lost) {
+            return;
+        }
         let mut dom = self.tree();
         let children: Vec<NodeId> = dom.children(*node).collect();
         for c in children {

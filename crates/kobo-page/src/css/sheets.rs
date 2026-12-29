@@ -312,6 +312,32 @@ fn adopt(vm: &mut Vm, n: NodeId, sheet: Rc<Sheet>, alternate: bool) {
     }
     changed(vm);
 }
+/// A `<meta http-equiv=default-style>` came into the page. It names the sheets
+/// with a title that are in use from now on.
+pub fn meta(vm: &mut Vm, n: NodeId) {
+    let is_one = attr(vm, n, "http-equiv").is_some_and(|t| t.eq_ignore_ascii_case("default-style"));
+    if !is_one {
+        return;
+    }
+    let name = attr(vm, n, "content").unwrap_or_default();
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    if name.is_empty() || p.dom.root(n) != doc {
+        return;
+    }
+    let all = sheets(vm);
+    let own = all.of.iter().filter(|(n, _)| !all.enabled.contains(n));
+    let own: Vec<(NodeId, Rc<Sheet>)> = own.map(|(&n, s)| (n, s.clone())).collect();
+    all.preferred.insert(doc, name.clone());
+    all.order.of = None;
+    for (n, sheet) in own {
+        let title = sheet.title.borrow();
+        if !title.is_empty() && page(vm).dom.node(n).doc == doc {
+            sheet.disabled.set(*title != name);
+        }
+    }
+    changed(vm);
+}
 /// Whether this document fetches anything.
 fn is_shown(vm: &mut Vm, n: NodeId) -> bool {
     let p = page(vm);

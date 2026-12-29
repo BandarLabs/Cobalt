@@ -524,6 +524,13 @@ fn place_html(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
     };
     let run = options.run;
+    if stream {
+        let p = page(vm);
+        let r = p.realm_of_node(n);
+        if r != crate::frame::NO_WINDOW && !crate::frame::is_live(p, r) {
+            return Err(crate::streaming::gone(vm));
+        }
+    }
 
     let into = if inside {
         children_of(vm, n)

@@ -378,6 +378,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::csp::meta(vm, n);
         crate::fetch::policy::meta(vm, n);
         crate::css::scheme::meta(vm, n);
+        crate::css::sheets::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     if name.ns == ns!(svg) {

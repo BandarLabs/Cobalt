@@ -186,6 +186,44 @@ pub fn feed(vm: &mut Vm, state: Value, text: String) -> Res<bool> {
 pub fn stop(vm: &mut Vm, state: Obj) -> Res<()> {
     abort(vm, state.into(), Value::UNDEFINED).map(|_| ())
 }
+/// The window that is running has gone, and with it all that was still to be
+/// read for it.
+pub fn window_gone(vm: &mut Vm) {
+    if page(vm)
+        .part_ref::<Streaming>()
+        .is_none_or(|s| s.list.is_empty())
+    {
+        return;
+    }
+    let all: Vec<(u32, Option<Obj>)> = list(vm).iter().map(|e| (e.id, e.stream)).collect();
+    let keep = vm.mark();
+    for (id, stream) in all {
+        let kobo_js::Throw(e) = gone(vm);
+        vm.root(e);
+        let closing = entry(vm, id).and_then(|e| e.closing);
+        for o in stream.into_iter().chain(closing) {
+            vm.root(o.into());
+        }
+        match entry(vm, id) {
+            // Whoever is reading sees to the rest.
+            Some(e) if e.busy => e.stopped = true,
+            _ => _ = end(vm, id),
+        }
+        if let Some(p) = closing {
+            vm.reject_promise(p, e);
+        }
+        if let Some(s) = stream {
+            // Only a script that is being stopped fails here.
+            let _ = writable::fail(vm, s, e);
+        }
+    }
+    vm.release(keep);
+}
+/// What is thrown for a document whose window has gone.
+pub fn gone(vm: &mut Vm) -> kobo_js::Throw {
+    let what = "The document is no longer shown anywhere.";
+    dom_error(vm, "InvalidStateError", what)
+}
 fn id_of(vm: &mut Vm, state: Value) -> u32 {
     vm.host_data::<Handle>(state).map_or(0, |h| h.0)
 }
