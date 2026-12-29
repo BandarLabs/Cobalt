@@ -4,8 +4,8 @@
 
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
-use kobo_js::shape::QuickMap;
 use kobo_flow::style::Display;
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
 use std::hash::{Hash, Hasher};
