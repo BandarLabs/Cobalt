@@ -101,6 +101,7 @@ center { text-align: center; }
 input[type=tel i]:dir(ltr) { direction: ltr; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 optgroup { font-weight: bolder; }
+selectedcontent option:not(:checked) { display: none; }
 video { object-fit: contain; }
 math { display: math; direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math; font-size: inherit; font-style: normal; font-weight: normal; text-align: start; white-space: nowrap; hyphens: manual; overflow-wrap: normal; math-shift: normal; math-style: compact; math-depth: 0; }
 math[display=block i] { display: block math; math-style: normal; text-align: center; }

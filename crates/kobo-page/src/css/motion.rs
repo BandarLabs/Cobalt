@@ -319,21 +319,26 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
     let Some(names) = cascade::plain(vm, k, name) else {
         return (Vec::new(), false);
     };
+    let mut is_from_above = false;
     let all = read(&names, |p| {
-        let own = cascade::plain(vm, k, p);
-        own.unwrap_or_else(|| props::long(p).initial.into())
+        cascade::plain(vm, k, p).unwrap_or_else(|| {
+            // It may be told to go by what is around it.
+            let given = cascade::given(vm, k, p);
+            is_from_above |= *given != *props::long(p).initial;
+            given
+        })
     });
     if all.is_empty() {
         return (Vec::new(), false);
     }
     note(vm, k);
     let mut out = Vec::new();
-    let mut is_own = false;
+    let mut is_own = is_from_above;
     for a in all {
         if followed::is_off(vm, k, &a.name) {
             continue;
         }
-        let Some(rule) = matching::frames(vm, k.0, &a.name) else {
+        let Some(rule) = matching::frames(vm, k, &a.name) else {
             continue;
         };
         let What::Keyframes { rules, .. } = &rule.what else {
@@ -348,7 +353,7 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             }
             // One that goes with scrolling shows the most when it is in view.
             clearest(&frames)
-        } else if a.is_paused {
+        } else if a.is_paused || is_slow(&a) {
             if let Some(rule) = super::moving::held(vm, k, &a, &names) {
                 is_own = true;
                 out.push(rule);
@@ -365,7 +370,8 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             let is = |v: Option<Rc<str>>, words: [&str; 2]| v.is_some_and(|v| words.contains(&&*v));
             let hides = is(cascade::plain(vm, k, opacity), ["0", "0%"])
                 || is(cascade::plain(vm, k, visibility), ["hidden", "collapse"]);
-            hides.then(|| clearest(&frames)).flatten()
+            let seen = hides.then(|| clearest(&frames)).flatten();
+            seen.or_else(|| is_one_look(&frames).then_some(100.0))
         };
         let Some(at) = at else { continue };
         for f in frames.iter() {
@@ -376,6 +382,24 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
     }
     // What lies between two keyframes goes by the size of its own letters.
     (out, !is_own)
+}
+/// Something that takes longer than this is not waited for: nobody would see the
+/// page as it is on the way, so that is what is painted and not the end.
+const SLOW: f64 = 60_000.0;
+/// Whether an animation has been under way from the start and will be for long.
+fn is_slow(a: &Animation) -> bool {
+    a.count.is_finite() && a.delay <= 0.0 && a.delay + a.length() > SLOW
+}
+/// Whether all keyframes, with one at each end, say the very same, so that
+/// what goes on for ever looks like that all the time.
+fn is_one_look(frames: &[Rc<Rule>]) -> bool {
+    let has = |at: f64| frames.iter().any(|f| keys(f).any(|k| k == at));
+    let bodies: Vec<_> = frames.iter().filter_map(|f| f.what.body()).collect();
+    let Some((first, rest)) = bodies.split_first() else {
+        return false;
+    };
+    let first = first.get();
+    has(0.0) && has(100.0) && rest.iter().all(|b| b.get().list == first.list)
 }
 fn keys(frame: &Rule) -> impl Iterator<Item = f64> {
     let all = match &frame.what {
@@ -461,8 +485,14 @@ pub(super) struct Under {
     /// Whether its beginning and its end are still to be told, while it is
     /// held.
     pub owes: [bool; 2],
+    /// The round that scripts know it to be in.
+    pub round: f64,
 }
 impl Under {
+    /// Whether its end is still to come, for one that leaves before that.
+    fn is_on(&self, p: &Page) -> bool {
+        self.held.is_some() && self.owes[1] || self.timers.iter().any(|id| p.tasks.is_set(*id))
+    }
     /// When it would have begun without its delay, and without being held.
     pub fn start(&self, a: &Animation, now: f64) -> f64 {
         self.held.map_or(self.began, |held| now - held) - a.delay
@@ -514,6 +544,9 @@ pub(super) struct Motions {
     next: u32,
     /// The tree these were looked for in.
     seen: u64,
+    /// Around which element nothing else moves that has not been met, and in
+    /// which state of the page.
+    pub around: Option<(NodeId, u64, u64)>,
     /// The state of the page those that had some were compared in last.
     looked: Option<(u64, u64, (u64, u32, u32))>,
     is_looking: bool,
@@ -601,6 +634,9 @@ fn note(vm: &mut Vm, k: Key) {
 /// are parts of the page as a whole and only there while it goes on. A rule for
 /// them is about every element otherwise, and each would be heard to move.
 fn can_have_box(vm: &mut Vm, k: Key) -> bool {
+    if super::views::is_piece(page(vm), k) {
+        return true;
+    }
     cascade::pseudo_name(vm, k.1)
         .is_none_or(|p| matches!(&*p.name, "before" | "after" | "marker" | "backdrop"))
 }
@@ -615,9 +651,21 @@ fn has_box(vm: &mut Vm, k: Key) -> bool {
     let is_there = match &*part.name {
         "backdrop" => crate::popover::in_top_layer(page(vm), k.0),
         "marker" => cascade::named(vm, (k.0, 0), "display").contains("list-item"),
+        _ if part.is_of_views() => super::views::is_on(vm, k),
         _ => !matches!(&*cascade::named(vm, k, "content"), "none" | "normal"),
     };
-    is_there && &*cascade::named(vm, k, "display") != "none"
+    if !is_there {
+        return false;
+    }
+    if &*cascade::named(vm, k, "display") != "none" {
+        return true;
+    }
+    // One that takes itself away in the end is there until then.
+    if &*cascade::named(vm, k, "animation-name") == "none" {
+        return false;
+    }
+    let display = Name::Long(props::id("display"));
+    &*cascade::as_if(vm, k, &display, None) != "none"
 }
 /// Somebody listens for events of this kind.
 pub fn listened(vm: &mut Vm, kind: &str) {
@@ -739,7 +787,7 @@ fn leave_with(vm: &mut Vm, top: NodeId) {
         let m = motions(vm);
         m.found_with.remove(&k);
         for u in m.animations.remove(&k).unwrap_or_default() {
-            let was_on = u.timers.iter().any(|id| page(vm).tasks.is_set(*id));
+            let was_on = u.is_on(page(vm));
             followed::dropped(vm, k, u, was_on);
         }
     }
@@ -1153,6 +1201,7 @@ fn moves(p: &Name) -> bool {
         "filter",
         "backdrop-filter",
         "clip-path",
+        "shape-outside",
         "visibility",
         "flex-grow",
         "flex-shrink",
@@ -1163,6 +1212,7 @@ fn moves(p: &Name) -> bool {
         "stroke-dasharray",
         "z-index",
         "order",
+        "reading-order",
         "perspective",
         "text-indent",
         "vertical-align",
@@ -1235,6 +1285,7 @@ fn start(vm: &mut Vm, k: Key, way: &Way, was: &Going, now: &Going) {
         object: None,
         is_steered: false,
         owes: [false; 2],
+        round: 0.0,
     };
     let skipped = (-delay).max(0.0).min(long) / 1e3;
     for (kind, after, elapsed) in [
@@ -1296,6 +1347,13 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
             if let Some(o) = u.object {
                 crate::animation::is_done(vm, o);
             }
+        }
+    }
+    if c.kind == "animationiteration" {
+        let all = motions(vm).animations.get_mut(&c.target);
+        if let Some(u) = all.and_then(|all| all.iter_mut().find(|u| u.name == c.name)) {
+            let long = u.by.as_ref().map_or(0.0, |a| a.duration);
+            u.round = (c.elapsed * 1e3 / long.max(1.0)).round();
         }
     }
     // What has left the page is only told that it moves no longer.
@@ -1479,7 +1537,7 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
                 };
                 followed::retimed(vm, &u);
                 new.push(u);
-            } else if matching::frames(vm, k.0, &a.name).is_some() {
+            } else if matching::frames(vm, k, &a.name).is_some() {
                 if a.is_driven() {
                     drives.push((new.len(), None));
                 }
@@ -1488,8 +1546,7 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
         }
         for u in old {
             // One that is over has nothing left to call off.
-            let is_on = |id: &u32| page(vm).tasks.is_set(*id);
-            let was_on = u.timers.iter().any(is_on);
+            let was_on = u.is_on(page(vm));
             followed::dropped(vm, k, u, was_on);
         }
         if !new.is_empty() {
@@ -1510,8 +1567,15 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
     let heard = motions(vm).heard[0].unwrap_or(now);
     // What was over before anybody listened is not told late.
     let is_told = began + a.length() >= heard;
+    // One that is held after its beginning has begun all the same.
+    let begins = is_told && a.is_paused && a.delay <= 0.0 && !a.is_driven();
     let timers = match is_told && !a.is_paused && !a.is_driven() {
         true => plan_all(vm, k, a, began, None),
+        false if begins => {
+            let since = (-a.delay).min(a.length()) / 1e3;
+            let name = (&*a.name).into();
+            vec![plan(vm, k, "animationstart", &name, since, 0.0)]
+        }
         false => Vec::new(),
     };
     Under {
@@ -1528,7 +1592,8 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
         batch: 0,
         object: None,
         is_steered: false,
-        owes: [a.is_paused; 2],
+        owes: [a.is_paused && !begins, a.is_paused],
+        round: 0.0,
     }
 }
 /// The same as [`follow`] for all of them, unless nothing has changed.
@@ -1555,6 +1620,44 @@ pub fn driven(vm: &mut Vm) -> Vec<(Key, Obj, String)> {
     }
     out.sort_by_key(|x| x.0);
     out
+}
+/// How many milliseconds something still goes on in these pseudo-elements of an
+/// element at least, or `None` where nothing does. What a script steers or
+/// holds may go on for any time.
+pub(super) fn lasts(vm: &mut Vm, n: NodeId, parts: &[u16]) -> Option<f64> {
+    let now = moment(vm);
+    let p = page(vm);
+    let m = p.part_ref::<Motions>()?;
+    let animations = parts.iter().filter_map(|w| m.animations.get(&(n, *w)));
+    let is_in = |k: &Key| k.0 == n && parts.contains(&k.1);
+    let transitions = m.transitions.iter().filter(|(k, _)| is_in(&k.0));
+    let mut met = Vec::new();
+    let mut left: Option<f64> = None;
+    for u in animations.flatten().chain(transitions.map(|t| t.1)) {
+        let more = match (u.object, &u.by) {
+            (Some(o), _) => {
+                met.push(o);
+                continue;
+            }
+            _ if u.held.is_some() => 0.0,
+            (_, Some(a)) if a.is_driven() => 0.0,
+            // Whoever listens is to hear of the end before it is all gone.
+            (_, by) => {
+                let end = by.as_ref().map_or(0.0, |a| u.began + a.length() - now);
+                if end <= 0.0 && !u.is_on(p) {
+                    continue;
+                }
+                end.max(0.0)
+            }
+        };
+        left = Some(left.map_or(more, |l| l.max(more)));
+    }
+    for o in met {
+        if crate::animation::is_going(vm, o) {
+            left = Some(left.unwrap_or(0.0));
+        }
+    }
+    left
 }
 /// Has an event of an animation sent as soon as the script is done.
 pub fn plan_now(vm: &mut Vm, k: Key, kind: &'static str, name: &Rc<str>, elapsed: f64) {
@@ -1597,6 +1700,7 @@ fn go_on(vm: &mut Vm, k: Key, u: Under, a: Animation) -> Under {
         object: u.object,
         is_steered: u.is_steered,
         owes: u.owes,
+        round: u.round,
     }
 }
 /// A style holds an animation, or lets it go on from where it was held.
@@ -1714,7 +1818,7 @@ mod tests {
         };
         assert_eq!(said(&mut p, "at()"), "0");
         pass(&mut p, 400);
-        assert_eq!(said(&mut p, "at() + log.join()"), "0");
+        assert_eq!(said(&mut p, "at() + log.join()"), "0animationstart");
         said(&mut p, "a.style.animationPlayState = 'running'");
         pass(&mut p, 100);
         said(&mut p, "a.style.animationPlayState = 'paused'; a.offsetTop");
@@ -1746,11 +1850,11 @@ mod tests {
             p.run(Duration::from_millis(long + 50));
         };
         pass(&mut p, 400);
-        assert_eq!(said(&mut p, "log.join()"), "bstart,bend");
-        // It was part of the way on when it was held, and nobody was told so.
+        // One that is held from the start has begun, too.
+        assert_eq!(said(&mut p, "log.join()"), "astart,bstart,bend");
         said(&mut p, "log = []; a.style.animationPlayState = 'running'");
         pass(&mut p, 400);
-        assert_eq!(said(&mut p, "log.join()"), "astart,aend");
+        assert_eq!(said(&mut p, "log.join()"), "aend");
         // This one had come to its end before it was held.
         said(
             &mut p,

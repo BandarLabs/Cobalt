@@ -133,6 +133,11 @@ fn go(vm: &mut Vm, _: Value) -> Res<()> {
         return Ok(());
     };
     let own = vm.realm();
+    // The same page once more. What the whole page asks for goes to the program
+    // as any other address, which says how often a page may do so by itself.
+    if own != crate::windows::MAIN && url == crate::handler::page_url(vm) {
+        return crate::location::reload(vm);
+    }
     crate::location::navigate(vm, &url, true, own)
 }
 

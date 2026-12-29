@@ -652,9 +652,7 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
         drop_sheet(vm, n);
         return Ok(());
     }
-    let doc = page(vm).dom.node(n).doc;
-    let base = crate::document::base_url(vm, doc);
-    let Some(url) = crate::url::resolve(&base, &href) else {
+    let Some(url) = crate::html::address(vm, n, &href.as_str().into()) else {
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| tell(vm, v, "error"), v);
         return Ok(());

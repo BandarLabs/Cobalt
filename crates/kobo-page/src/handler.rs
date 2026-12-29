@@ -99,6 +99,7 @@ pub static GLOBAL: &[&str] = &[
     "onlostpointercapture",
     "onpointerdown",
     "onpointermove",
+    "onpointerrawupdate",
     "onpointerup",
     "onpointercancel",
     "onpointerover",
@@ -164,9 +165,12 @@ fn event_of(name: &str) -> &str {
 pub fn install(vm: &mut Vm, o: Obj, names: &[&'static str]) {
     // Whether these are there is how most pages find out about a finger.
     let is_touched = !page(vm).options.desk;
+    // Every single move of a pointer is only told where nobody else listens.
+    let is_safe = crate::window::is_secure(vm);
     for name in names
         .iter()
         .filter(|n| is_touched || !n.starts_with("ontouch"))
+        .filter(|n| is_safe || **n != "onpointerrawupdate")
     {
         let key = vm.intern(event_of(name));
         crate::idl::members(vm, o, &[on(name).with(key.0)], &[]);

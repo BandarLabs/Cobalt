@@ -273,6 +273,16 @@ fn let_wait(vm: &mut Vm, mut t: Task) {
     let run = if goes_on { run_on } else { run_next };
     crate::task::queue_in(vm, line, run, Value::UNDEFINED);
 }
+/// The running window is shown again after it was put aside. The turns of what
+/// waits in it may have come and gone meanwhile, so it asks for new ones.
+pub fn came_back(vm: &mut Vm) {
+    let n = page(vm).part_ref::<Queue>().map_or(0, |q| q.waiting.len());
+    let p = page(vm);
+    let line = p.tasks.line_of(p.realm);
+    for _ in 0..n {
+        crate::task::queue_in(vm, line, run_next, Value::UNDEFINED);
+    }
+}
 fn let_in(vm: &mut Vm, promise: Value) -> Res<()> {
     let q = queue(vm);
     // It is not there any more when it was given up.

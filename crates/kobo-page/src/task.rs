@@ -1,5 +1,9 @@
 //! What happens when: tasks one after the other, timers, and frames.
 
+mod paused;
+
+pub use paused::Paused;
+
 use crate::conv;
 use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::{page, Page};
@@ -524,7 +528,12 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
     done
 }
 fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
+    crate::frame::reveal::before_frame(vm)?;
+    if page(vm).speculates {
+        crate::speculation::before_frame(vm);
+    }
     crate::ui::before_frame(vm)?;
+    crate::animation::in_frame(vm)?;
     let mut all = std::mem::take(&mut page(vm).tasks.frames);
     // Those of a page that is not to be drawn yet wait for another frame.
     let mut held: Vec<(RealmId, bool)> = Vec::new();
@@ -533,7 +542,7 @@ fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
         let r = f.2;
         let known = held.iter().find(|h| h.0 == r).map(|h| h.1);
         let holds = known.unwrap_or_else(|| {
-            let holds = vm.in_realm(r, crate::held::holds);
+            let holds = vm.in_realm(r, |vm| crate::held::holds(vm) || crate::passing::holds(vm));
             held.push((r, holds));
             holds
         });
@@ -571,8 +580,12 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
         }
         done?;
     }
+    crate::passing::in_frame(vm)?;
     crate::performance::lays_out(page(vm));
-    crate::css::motion::in_frame(vm);
+    // While one view gives way to another nothing begins to move.
+    if !crate::passing::holds_page(vm) {
+        crate::css::motion::in_frame(vm);
+    }
     crate::layout::in_frame(vm, now)?;
     crate::driven::in_frame(vm, true)?;
     crate::boxes::look_at_scrolling(vm);

@@ -104,8 +104,7 @@ pub fn widened(svg: &str, size: [f32; 2], [t, r, b, l]: [f32; 4]) -> String {
 /// A drawing that covers what is seen of a box of that size through elements
 /// of the page. `None` if there are none of these names: then all is seen.
 pub fn stencil(vm: &mut Vm, from: NodeId, s: &Stencil, size: [f32; 2]) -> Option<String> {
-    let dom = &page(vm).dom;
-    let tree = dom.root(from);
+    let tree = page(vm).dom.root(from);
     let mut named = Vec::new();
     let mut looks = String::new();
     for (name, tag, by) in [
@@ -113,6 +112,14 @@ pub fn stencil(vm: &mut Vm, from: NodeId, s: &Stencil, size: [f32; 2]) -> Option
         (&s.clip, "clipPath", "clip-path"),
     ] {
         let Some(name) = name else { continue };
+        if let Some((file, name)) = super::others::split(vm, from, name) {
+            if super::others::has(vm, &file, tag, &name) {
+                named.push((from, file));
+                attribute(by, &format!("url(#{name})"), &mut looks);
+            }
+            continue;
+        }
+        let dom = &page(vm).dom;
         let n = dom.by_id(tree, &(&**name).into());
         if n.and_then(|n| dom.local(n)).is_some_and(|l| &**l == tag) {
             named.push((from, format!("#{name}")));
@@ -404,12 +411,17 @@ fn node(
         if let Some(a) = v.find("url(\"").filter(|_| v.contains('#')) {
             // The address of the page itself stands before the name.
             let (start, rest) = v.split_at(a);
+            let address = rest["url(\"".len()..].split('"').next().unwrap_or("");
+            let other = super::others::split(vm, n, address);
             let id = rest.split_once('#').and_then(|r| r.1.split_once('"'));
             v = match id {
                 Some((id, more)) => format!("{start}url(#{id}{more}"),
                 None => continue,
             };
-            wanted(n, &v, named);
+            match other {
+                Some((file, _)) => named.push((n, file)),
+                None => wanted(n, &v, named),
+            }
         }
         // Whoever draws knows only the older ways of writing a color.
         if ["color(", "lab(", "lch(", "oklab(", "oklch("]
@@ -442,9 +454,13 @@ fn node(
     if size.is_none() && set.has(number_of(P::MaskImage)) {
         let v = get(vm, k, P::MaskImage);
         let id = v.split_once("url(\"").and_then(|r| r.1.split_once('"'));
-        if let Some((_, id)) = id.and_then(|r| r.0.split_once('#')) {
+        let address = id.map_or("", |r| r.0);
+        if let Some((_, id)) = address.split_once('#') {
             let v = format!("url(#{id})");
-            wanted(n, &v, named);
+            match super::others::split(vm, n, address) {
+                Some((file, _)) => named.push((n, file)),
+                None => wanted(n, &v, named),
+            }
             attribute("mask", &v, out);
         }
     }
@@ -550,26 +566,32 @@ pub fn moved_by(vm: &mut Vm, n: NodeId) -> Option<[f32; 6]> {
     let m = skin.effects.as_ref()?.transform.clone()?;
     moved(vm, n, &m)
 }
-/// Turns go about a place in the drawing, which without `transform-box` is
-/// its corner.
+/// Turns go about a place in the drawing, or in the box around the element if
+/// `transform-box` says so. That is the corner where no style names another.
 fn moved(vm: &mut Vm, n: NodeId, m: &Moves) -> Option<[f32; 6]> {
     thread_local! {
         /// The box of a group hangs on how those in it are moved, who may ask
         /// for their boxes in turn. Past a few of them nobody can tell.
         static DEEP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
-    let own = &*get(vm, (n, 0), P::TransformBox) == "fill-box";
     let deep = DEEP.get();
-    let r = match own && deep < 4 {
+    let r = match deep < 4 {
         true => {
             DEEP.set(deep + 1);
-            let r = crate::svg::shape::bounds(vm, n);
+            let r = crate::svg::shape::moving_box(vm, n);
             DEEP.set(deep);
             r.map(|r| ([r.x as f32, r.y as f32], [r.width as f32, r.height as f32]))
         }
         false => None,
     };
     let (at, size) = r.unwrap_or(([0.0; 2], [0.0; 2]));
+    if cascade::names(vm, (n, 0)).has(number_of(P::TransformOrigin)) {
+        return m.matrix(at, size);
+    }
+    let m = Moves {
+        origin: [super::read::NONE; 2],
+        ..m.clone()
+    };
     m.matrix(at, size)
 }
 /// Notes what `url(#name)` asks for.

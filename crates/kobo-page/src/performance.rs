@@ -36,8 +36,8 @@ pub use shown::changed;
 use std::any::Any;
 use std::time::Duration;
 pub use visit::{
-    begins as document_began, came as page_came, is_fetched as document_is_fetched, leaves,
-    left_at, now, own,
+    begins as document_began, came as page_came, is_fetched as document_is_fetched,
+    is_whole as document_is_whole, leaves, left_at, now, of_answer, own,
 };
 use visit::{since_1970, tenths};
 
@@ -180,6 +180,8 @@ struct Timeline {
     /// there was something.
     looks: u8,
     painted: Painted,
+    /// The page was fetched before anybody went there.
+    is_early: bool,
     /// `performance`, its `timing` and `navigation`, and the kinds of entries.
     singles: Vec<Value>,
 }
@@ -297,6 +299,16 @@ const TURNS: usize = 50;
 /// The page is covered by something else now, or comes to the front.
 pub fn turned(vm: &mut Vm) {
     let hidden = crate::ui::is_hidden(page(vm));
+    note_turn(vm, hidden);
+}
+/// The page of the running window is put aside for another one, or shown again.
+/// If the program shows none of them, nothing is another way for it than before.
+pub fn put_aside(vm: &mut Vm, is_aside: bool) {
+    if !crate::ui::is_hidden(page(vm)) {
+        note_turn(vm, is_aside);
+    }
+}
+fn note_turn(vm: &mut Vm, hidden: bool) {
     note_state(vm, !hidden);
     if part(vm).turns < TURNS {
         let start = now(page(vm));

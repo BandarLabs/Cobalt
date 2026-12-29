@@ -6,6 +6,7 @@
 //! that way too. A few properties have rules of their own for what is alike.
 
 mod path;
+mod shapes;
 mod turns;
 
 use super::color::{self, Color, Rgba};
@@ -137,15 +138,14 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
             "letter-spacing" | "word-spacing" if t == "normal" => "0px".into(),
             "transform-origin" if all.len() == 2 => format!("{t} 0px"),
             "offset-rotate" if t == "auto" || t == "reverse" => format!("{t} 0deg"),
-            "clip-path" | "shape-outside" | "offset-path" => shape(t),
             _ => t.into(),
         }
     };
-    if matches!(name, "clip-path" | "offset-path" | "shape-outside") {
-        if a.starts_with("path(") && b.starts_with("path(") {
-            return path::both(a, b, op);
-        }
-        let all = halves(&filled(a), &filled(b))?;
+    if matches!(
+        name,
+        "clip-path" | "offset-path" | "shape-outside" | "object-view-box"
+    ) {
+        let all = shapes::both(name, a, b, op)?;
         // Where neither says that it is in the middle, this one does not.
         let says = |t: &str| t.contains(" at ") || t.contains("(at ");
         return Some(match says(a) || says(b) {
@@ -391,6 +391,10 @@ fn filters(a: &str, b: &str, op: Op) -> Option<String> {
                 }
                 _ => match zip(x, y, op, false)? {
                     f if f.starts_with("blur(-") => "blur(0px)".into(),
+                    f if name(&f) == "drop-shadow" => {
+                        let inner = f.strip_prefix("drop-shadow(")?.strip_suffix(')')?;
+                        format!("drop-shadow({})", blurred(inner))
+                    }
                     f => f,
                 },
             },
@@ -429,18 +433,22 @@ fn shadows(a: &str, b: &str, op: Op) -> Option<String> {
             (None, Some(y)) => zip(&unseen(y), y, op, false)?,
             (None, None) => break,
         };
-        // Nothing is less than not blurred at all.
-        let mut lengths = 0;
-        let parts = words(&one).into_iter().map(|w| {
-            lengths += usize::from(value::single(&w).is_some());
-            match lengths == 3 && w.starts_with('-') {
-                true => "0px".into(),
-                false => w,
-            }
-        });
-        out.push(parts.collect::<Vec<String>>().join(" "));
+        out.push(blurred(&one));
     }
     Some(out.join(", "))
+}
+/// A shadow, which is never less than not blurred at all.
+fn blurred(one: &str) -> String {
+    let mut lengths = 0;
+    let parts = words(one).into_iter().map(|w| {
+        let is_length = value::single(&w).is_some();
+        lengths += usize::from(is_length);
+        match is_length && lengths == 3 && w.starts_with('-') {
+            true => "0px".into(),
+            false => w,
+        }
+    });
+    parts.collect::<Vec<String>>().join(" ")
 }
 /// A shape with all it may leave out.
 fn shape(t: &str) -> String {
@@ -593,6 +601,24 @@ fn without_end(from: f64, to: f64, t: f64) -> Option<f64> {
         (one, other) => one.or(other),
     }
 }
+/// A sum of percent and pixels, which is what most come to.
+fn part_and_px(t: &str) -> Option<[f64; 2]> {
+    let toks = value::tokens(t);
+    let (sum, _) = Calc::read(&mut Cur::new(&toks), Some(Kind::Length))?;
+    let all = match sum {
+        Calc::Sum(all) => all,
+        one => vec![one],
+    };
+    let mut out = [0.0; 2];
+    for c in all {
+        match c {
+            Calc::Num(n, "%") if n.is_finite() => out[0] += n,
+            Calc::Num(n, "px") if n.is_finite() => out[1] += n,
+            _ => return None,
+        }
+    }
+    Some(out)
+}
 fn amounts(a: &Amount, b: &Amount, op: Op, whole: bool) -> Option<String> {
     if let (Some((m, u)), Some((n, v))) = (a.known, b.known) {
         if u == v {
@@ -610,14 +636,15 @@ fn amounts(a: &Amount, b: &Amount, op: Op, whole: bool) -> Option<String> {
         return None;
     }
     let [x, y] = op.weights();
-    let sides = |a: &Amount, x: f64| match a.known {
-        Some((n, "%")) => Some((n * x, true)),
-        Some((n, "px")) => Some((n * x, false)),
-        _ => None,
+    let sides = |a: &Amount| match a.known {
+        Some((n, "%")) => Some([n, 0.0]),
+        Some((n, "px")) => Some([0.0, n]),
+        Some(_) => None,
+        None => part_and_px(a.text),
     };
-    if let (Some(m), Some(n)) = (sides(a, x), sides(b, y)) {
-        let ((part, _), (px, _)) = if m.1 { (m, n) } else { (n, m) };
-        if px == 0.0 {
+    if let (Some(m), Some(n)) = (sides(a), sides(b)) {
+        let [part, px] = [0, 1].map(|i| m[i] * x + n[i] * y);
+        if px.abs() < 1e-9 {
             return Some(number(part) + "%");
         }
         let sign = if px < 0.0 { '-' } else { '+' };
@@ -644,6 +671,24 @@ mod tests {
 
     fn mix(name: &str, a: &str, b: &str, t: f64) -> String {
         both(name, a, b, Op::Mix(t)).unwrap_or_else(|| "nothing".into())
+    }
+    #[test]
+    fn matrices_are_stretched_before_they_are_slanted() {
+        let of = |t| {
+            mix(
+                "transform",
+                "matrix(1, 0, 0, 7, 0, 0)",
+                "matrix(7, 0, 1, 1, 0, 0)",
+                t,
+            )
+        };
+        assert_eq!(of(0.5), "matrix(4, 0, 2, 4, 0, 0)");
+        assert_eq!(of(2.0), "matrix(13, 0, -10, -5, 0, 0)");
+        // All the way round is about no line at all.
+        let turned = mix("rotate", "1 2 3 360deg", "0 1 0 100deg", 0.25);
+        assert_eq!(turned, "0 1 0 25deg");
+        let part = mix("object-view-box", "inset(10px)", "inset(20px)", 0.5);
+        assert_eq!(part, "inset(15px)");
     }
     #[test]
     fn numbers_and_colors_have_others_between_them() {

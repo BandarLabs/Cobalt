@@ -145,7 +145,8 @@ pub fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
         Text(String),
         Served(String),
     }
-    let ended = part(vm).way_end;
+    let p = part(vm);
+    let (ended, is_early) = (p.way_end, p.is_early);
     let e = entry_of(vm, c.this)?;
     let is_own = e.kind == "navigation";
     let told = match &e.trip {
@@ -169,6 +170,8 @@ pub fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
                 TRANSFER..=DECODED => Told::Number(way.size(c.data) as f64),
                 STATUS if t.readable => Told::Number(f64::from(t.status)),
                 STATUS => Told::Number(0.0),
+                // It says so even if that was kept from an earlier visit.
+                DELIVERY if is_own && is_early => Told::Text("navigational-prefetch".into()),
                 BLOCKING if t.blocks && !is_own => Told::Text("blocking".into()),
                 BLOCKING => Told::Text("non-blocking".into()),
                 INITIATOR..=PACKING => Told::Text(way.text(c.data)),

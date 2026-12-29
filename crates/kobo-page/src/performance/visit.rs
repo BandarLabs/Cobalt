@@ -10,7 +10,7 @@ use super::{
 use crate::conv;
 use crate::idl::new_object;
 use crate::navigation::Kind;
-use crate::net::Trip;
+use crate::net::{Head, Trip};
 use crate::page::{page, Page};
 use crate::windows::MAIN;
 use kobo_js::{Call, RealmId, Res, Value, Vm};
@@ -38,7 +38,7 @@ pub fn now(p: &Page) -> f64 {
 /// `left` says when the one before was told to go, if this one may know.
 pub fn begins(vm: &mut Vm, left: Option<[f64; 2]>) {
     let (now, me) = (page(vm).time(), vm.realm());
-    let kind = crate::location::came_from(vm).1;
+    let kind = crate::location::came_from(vm).2;
     let url = crate::handler::page_url(vm);
     let origin = origin(vm);
     let trip = (me == MAIN).then(|| of_program(page(vm), &url)).flatten();
@@ -100,10 +100,28 @@ fn of_program(p: &Page, url: &str) -> Option<Trip> {
     t.head = Some(start);
     t.kind = o.header("content-type").map(String::from);
     t.packing = o.header("content-encoding").map(String::from);
-    let all = o.headers.iter();
+    t.server = served(&o.headers);
+    Some(t)
+}
+/// What a server says of its own work.
+fn served(headers: &[(String, String)]) -> Option<String> {
+    let all = headers.iter();
     let all = all.filter(|h| h.0.eq_ignore_ascii_case("server-timing"));
     let all: Vec<&str> = all.map(|h| &*h.1).collect();
-    t.server = (!all.is_empty()).then(|| all.join(","));
+    (!all.is_empty()).then(|| all.join(","))
+}
+/// The way of a document that nobody kept track of, as it was fetched before
+/// anybody went there: whoever does so now finds the answer waiting.
+pub fn of_answer(p: &Page, id: u64, url: &str, head: &Head) -> Option<Trip> {
+    if !url.starts_with("http") {
+        return None;
+    }
+    let now = p.tasks.now();
+    let mut t = Trip::of_page(p.realm, url, now);
+    (t.id, t.head, t.status) = (id, Some(now), head.status);
+    t.kind = head.kind();
+    t.packing = head.header("content-encoding").map(String::from);
+    t.server = served(&head.headers);
     Some(t)
 }
 /// More of the page in front is there: so many bytes, and perhaps its end.
@@ -124,7 +142,8 @@ fn own_trip(vm: &mut Vm) -> Option<&mut Trip> {
 /// The document that the running window has begun with comes over the network.
 /// `is_hidden` when the page that led here did not want to be known by it:
 /// then no server on the way can have named it.
-pub fn is_fetched(vm: &mut Vm, mut t: Trip, is_hidden: bool) {
+/// `is_early` when it was fetched before anybody went there.
+pub fn is_fetched(vm: &mut Vm, mut t: Trip, is_hidden: bool, is_early: bool) {
     let now = page(vm).time();
     let me = crate::url::origin(&crate::handler::page_url(vm));
     let who = if is_hidden { "null" } else { &me };
@@ -144,7 +163,7 @@ pub fn is_fetched(vm: &mut Vm, mut t: Trip, is_hidden: bool) {
         .iter_mut()
         .filter(|m| **m > 0.0)
         .for_each(|m| *m += by);
-    (p.zero, p.way) = (zero, id);
+    (p.zero, p.way, p.is_early) = (zero, id, is_early);
     if !stayed {
         p.left = None;
     }
@@ -170,6 +189,19 @@ pub fn is_over(vm: &mut Vm, t: &Trip) {
             (t.size, t.road.packed) = (size, packed);
         }
     });
+}
+/// The running window has all of its document, which had so many bytes. Says
+/// nothing new of one whose request was followed, see [`is_over`].
+pub fn is_whole(vm: &mut Vm, size: usize) {
+    let now = now(page(vm)).max(STEP);
+    let t = part(vm);
+    if t.way_end > 0.0 {
+        return;
+    }
+    t.way_end = now;
+    if let Some(t) = own_trip(vm) {
+        t.size = size;
+    }
 }
 /// Notes that the running window is told to go, and when it has been.
 pub fn leaves(vm: &mut Vm, is_over: bool) {
