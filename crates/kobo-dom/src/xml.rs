@@ -125,8 +125,7 @@ pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str) -> Result<Node
     let chain = std::iter::once(context).chain(dom.ancestors(context));
     // Looked up from the end once it is turned round, so what is nearest wins.
     for e in chain.filter_map(|n| dom.element(n)) {
-        let own = e.name.prefix.as_deref().unwrap_or("").to_string();
-        names.push((own, e.name.ns.to_string()));
+        // What an element declares wins over what it is named by itself.
         for a in e.attrs.iter().filter(|a| &*a.name.ns == XMLNS_NS) {
             let prefix = match a.name.prefix {
                 Some(_) => a.name.local.to_string(),
@@ -134,6 +133,8 @@ pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str) -> Result<Node
             };
             names.push((prefix, a.value.to_str()));
         }
+        let own = e.name.prefix.as_deref().unwrap_or("").to_string();
+        names.push((own, e.name.ns.to_string()));
     }
     names.push(("xml".to_string(), XML_NS.to_string()));
     names.reverse();
