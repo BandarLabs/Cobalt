@@ -3733,6 +3733,10 @@ fn find_folded(text: &str, query: &str) -> Option<(usize, usize)> {
             for folded in character.to_lowercase() {
                 match needle.next() {
                     Some(wanted) if wanted == folded => {}
+                    // Lowercasing a whole query can produce final sigma,
+                    // while a single capital sigma always becomes σ.
+                    Some('ς') if folded == 'σ' => {}
+                    Some('σ') if folded == 'ς' => {}
                     // The characters differ, or the query would end inside
                     // this one. Neither is a match starting here.
                     _ => continue 'start,
@@ -9887,6 +9891,26 @@ mod tests {
         let at = usize::try_from(hits[0].offset).expect("an offset");
         let text = "A Café au lait, please.";
         assert_eq!(&text[at..at + "Café".len()], "Café");
+    }
+
+    #[test]
+    fn greek_search_matches_both_forms_of_sigma_at_the_original_byte_offsets() {
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("→ ΚΟΣΜΟΣ".into()),
+                Block::Paragraph("→ κοσμος".into()),
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        for query in ["ΚΟΣΜΟΣ", "κοσμος", "κοσμοσ"] {
+            let hits = reader.search(query, 4);
+            assert_eq!(hits.len(), 2, "{query}");
+            for hit in hits {
+                assert_eq!(hit.offset, 4);
+                assert_eq!(hit.length, 12);
+            }
+        }
     }
 
     #[test]
