@@ -131,6 +131,16 @@ pub(crate) struct Frame {
     /// Items of grids within that stand on lines with others.
     shims: [Vec<(Id, (bool, f32))>; 2],
 }
+impl Frame {
+    /// How much less than nothing some tracks are that come from the grid
+    /// around this one.
+    fn short(&self, i: usize, span: Span) -> f32 {
+        let all = self.given[i]
+            .as_ref()
+            .and_then(|g| g.short.get(span.range()));
+        all.map_or(0.0, |s| s.iter().sum())
+    }
+}
 /// How a grid was laid out: where its tracks begin within its padding box, and
 /// how large they are.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -342,8 +352,9 @@ impl Flow {
         let look = self.node(id).look.clone();
         let gap = std::array::from_fn(|i| match &given[i] {
             Some(g) if look.gap[1 - i].is_auto() => g.gap,
+            // Shares of what is not known yet are nothing.
             _ => self
-                .len(look.gap[1 - i], rooms[i].0)
+                .len(look.gap[1 - i], Some(rooms[i].0.unwrap_or(0.0)))
                 .unwrap_or(0.0)
                 .max(0.0),
         });
@@ -390,6 +401,7 @@ impl Flow {
                 let mut given = Given {
                     names: names.collect(),
                     sizes: Vec::new(),
+                    short: Vec::new(),
                     count: span.len,
                     gap: f.gap[i] + f.more[i],
                     shims: match f.given[i].as_ref().filter(|_| f.shims[i].is_empty()) {
@@ -400,8 +412,9 @@ impl Flow {
                 if let Some(sizes) = f.sizes[i].get(span.range()) {
                     let look = &self.node(id).look;
                     let side = self.ends(&f.look, &e, ways[i]);
-                    let track_area =
-                        sizes.iter().sum::<f32>() + f.gap[i] * sizes.len().saturating_sub(1) as f32;
+                    let track_area = sizes.iter().sum::<f32>()
+                        + f.gap[i] * sizes.len().saturating_sub(1) as f32
+                        - f.short(i, span);
                     let content = (track_area - side[0] - side[1]).max(0.0);
                     let own = self
                         .len(look.gap[1 - i], Some(content))
@@ -411,8 +424,11 @@ impl Flow {
                     given.sizes = sizes.to_vec();
                     let last = span.len - 1;
                     for (n, s) in given.sizes.iter_mut().enumerate() {
+                        let at = span.at + n;
+                        *s -= f.short(i, Span { at, len: 1 });
                         *s += if n > 0 { half } else { -side[0] };
                         *s += if n < last { half } else { -side[1] };
+                        given.short.push((-*s).max(0.0));
                         *s = s.max(0.0);
                     }
                 }
@@ -495,12 +511,16 @@ impl Flow {
                     .or_else(|| self.guess(f, spans[1])),
                 false => None,
             };
+            let tall = match i {
+                0 if !turns => self.tall_of(f, id, spans[1]),
+                _ => None,
+            };
             let mut load = Load {
                 id,
                 span: spans[i],
                 edge: [0.0; 2],
                 area,
-                tall: None,
+                tall,
                 turned,
                 shim: None,
                 is_own: true,
@@ -564,12 +584,13 @@ impl Flow {
     /// first to the end of the last, once they are sized.
     fn area(&self, f: &Frame, i: usize, span: Span) -> Option<f32> {
         let sizes: f32 = f.sizes[i].get(span.range())?.iter().sum();
-        Some(sizes + self.between(f, i, span))
+        Some((sizes + self.between(f, i, span)).max(0.0))
     }
     /// The gaps between the tracks something stands in.
     fn between(&self, f: &Frame, i: usize, span: Span) -> f32 {
         let empty = &f.plan.empty[i][span.range()];
-        (f.gap[i] + f.more[i]) * empty.iter().filter(|e| !**e).count().saturating_sub(1) as f32
+        let count = empty.iter().filter(|e| !**e).count().saturating_sub(1);
+        (f.gap[i] + f.more[i]) * count as f32 - f.short(i, span)
     }
     /// How high the rows will be at most that something stands in, as far as
     /// their styles and the room for all of them tell.
@@ -586,6 +607,26 @@ impl Flow {
             (Some(s), Some(h)) => Some(s.min(h)),
             (s, h) => s.or(h),
         }
+    }
+    /// The height of the rows of an item that has a shape and is as high as a
+    /// share of them, where styles alone tell how high those are.
+    fn tall_of(&self, f: &Frame, id: Id, span: Span) -> Option<f32> {
+        let n = self.node(id);
+        let natural = matches!(n.kind, Kind::Replaced(r) if r.ratio.is_some());
+        let [along, across] = Self::ways(&f.look);
+        let has_shape = natural || n.look.ratio.is_some();
+        if !has_shape || !n.look.size[along].is_auto() || !is_share(n.look.size[across]) {
+            return None;
+        }
+        let of = |t: &Track| match t.most {
+            Most::Is(l) if is_named(l) && is_named(t.least) => {
+                Some(self.len(l, f.high)?.max(self.len(t.least, f.high)?))
+            }
+            _ => None,
+        };
+        let rows = f.plan.tracks[1].get(span.range())?;
+        let sum: Option<f32> = rows.iter().map(of).sum();
+        Some(sum? + self.between(f, 1, span))
     }
     /// The least and the most an item takes with its margins.
     fn both(&mut self, l: &mut Load, axis: usize, is_rows: bool) -> [f32; 2] {
@@ -821,7 +862,7 @@ impl Flow {
             loads = self.loads(f, i);
             loads.retain(|l| slots[l.span.range()].iter().any(by_contents));
             for (l, tall) in loads.iter_mut().filter(|l| l.is_own).zip(talls) {
-                l.tall = *tall;
+                l.tall = tall.or(l.tall);
             }
             self.stand_together(f, &mut loads, i, false);
             self.fit_contents(&mut slots, &mut loads, axis, is_rows, gap);
@@ -1110,10 +1151,28 @@ impl Flow {
             };
             (room.map(|r| r.max(least)), least)
         });
+        let mut rooms = rooms;
+        if let Some(r) = look.ratio.filter(|_| given[0].is_none()) {
+            // Limits on its height are such on how wide it is as well.
+            let [along, across] = Self::ways(&look);
+            let whole = self.known_height(id, across);
+            let of = |l: Len| {
+                let h = self.named(id, l, across, whole, &e)?;
+                let is_whole = look.border_box && !r.1;
+                let w = crate::block::across_ratio(h, r.0, along, is_whole, &e);
+                Some((w - e.inner_along(along)).max(0.0))
+            };
+            if look.size[along].is_auto() {
+                rooms[0].1 = of(look.min[across]).map_or(rooms[0].1, |w| w.max(rooms[0].1));
+                let most = [rooms[0].0, of(look.max[across])];
+                let most = most.into_iter().flatten().reduce(f32::min);
+                rooms[0].0 = most.map(|m| m.max(rooms[0].1));
+            }
+        }
         let mut f = self.frame(id, rooms, &given);
         f.bare = look.ignores_contents[Self::ways(&look)[0]];
         if is_share(look.gap[1]) {
-            f.gap[0] = 0.0;
+            f.gap[0] = self.len(look.gap[1], Some(0.0)).unwrap_or(0.0).max(0.0);
         }
         let edge = e.inner_along(Self::ways(&f.look)[0]);
         if f.plan.stack == Some(0) {
@@ -1156,6 +1215,7 @@ impl Flow {
             e = self.edges_in(id, ask.whole);
         }
         let mut named = ask.known[across];
+        let mut by_shape = false;
         if named.is_none() && ask.own {
             named = match (look.size[across], ask.room[across]) {
                 (Len::Stretch, Room::Is(r)) => Some(r),
@@ -1164,13 +1224,9 @@ impl Flow {
             if let (None, Some(r), Some(w), true) =
                 (named, look.ratio, line, look.size[across].is_auto())
             {
-                named = Some(crate::block::across_ratio(
-                    w,
-                    r.0,
-                    across,
-                    look.border_box,
-                    &e,
-                ));
+                let whole = look.border_box && !r.1;
+                named = Some(crate::block::across_ratio(w, r.0, across, whole, &e));
+                by_shape = crate::block::grows_past_shape(&look, across);
             }
         }
         // Without a size to take instead, only the tracks have one.
@@ -1205,8 +1261,9 @@ impl Flow {
             f = self.frame(id, rooms, &given);
             f.high = high;
         }
-        if let (None, Some(h)) = (&given[1], high) {
-            f.gap[1] = self.len(look.gap[0], Some(h)).unwrap_or(0.0).max(0.0);
+        if given[1].is_none() {
+            let gap = self.len(look.gap[0], Some(high.unwrap_or(0.0)));
+            f.gap[1] = gap.unwrap_or(0.0).max(0.0);
         }
         let is_known = given.map(|g| g.is_some_and(|g| !g.sizes.is_empty()));
         let rooms = if let Some(stack) = f.plan.stack {
@@ -1222,6 +1279,15 @@ impl Flow {
             }
             [inside, tall.unwrap_or_else(|| self.whole(&f, 1))]
         };
+        let mut rooms = rooms;
+        if by_shape {
+            // What has a shape grows with its contents, up to its largest size.
+            let whole = (self.whole(&f, 1) + edge).min(bounds.1);
+            if let Some(h) = named.filter(|h| whole > *h) {
+                named = Some(whole.max(h));
+                rooms[1] = (whole - edge).max(0.0);
+            }
+        }
         let [inside, tall] = rooms;
         let mut size = [0.0; 2];
         size[along] = line.unwrap_or(inside + e.inner_along(along));
@@ -1277,7 +1343,11 @@ impl Flow {
             for i in 0..2 {
                 let from = at[i][spans[i].at];
                 let last = spans[i].end() - 1;
-                area[i] = [from, (at[i][last] + f.sizes[i][last] - from).max(0.0)];
+                let short = f.short(i, Span { at: last, len: 1 });
+                area[i] = [
+                    from,
+                    (at[i][last] + f.sizes[i][last] - short - from).max(0.0),
+                ];
             }
             let mut told = area.map(|a| Some(a[1]));
             if let (Some(stack), Some([from, len])) = (f.plan.stack, f.at_in_stack.get(n)) {
@@ -1413,6 +1483,8 @@ impl Flow {
                 // Shares are of what came out without them.
                 let whole = self.whole(f, 0);
                 inside = Some(whole);
+                let gap = self.len(f.look.gap[1], Some(whole));
+                f.gap[0] = gap.unwrap_or(0.0).max(0.0);
                 f.sizes[0] = self.size_tracks(f, 0, Goal::Is(whole), inf, &mut []);
             }
         }
@@ -1428,7 +1500,7 @@ impl Flow {
         if len == 0 {
             return 0.0;
         }
-        f.sizes[i].iter().sum::<f32>() + self.between(f, i, Span { at: 0, len })
+        (f.sizes[i].iter().sum::<f32>() + self.between(f, i, Span { at: 0, len })).max(0.0)
     }
     /// Whether some track or gap is a share of the whole.
     fn has_shares(&self, f: &Frame, i: usize) -> bool {
@@ -1527,14 +1599,14 @@ impl Flow {
         let mut out = Vec::with_capacity(f.sizes[i].len());
         // Tracks that nothing stands in are where the one before them ends.
         let mut end = at;
-        for (size, empty) in f.sizes[i].iter().zip(empty) {
+        for (n, (size, empty)) in f.sizes[i].iter().zip(empty).enumerate() {
             if *empty {
                 out.push(end);
                 continue;
             }
             out.push(at);
             end = at + size;
-            at = end + f.gap[i] + more;
+            at = end + f.gap[i] + more - f.short(i, Span { at: n, len: 1 });
         }
         out
     }

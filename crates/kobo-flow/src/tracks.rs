@@ -180,6 +180,8 @@ impl Flow {
         for &k in kids.iter() {
             let n = self.node(k);
             if n.look.is_out() || Some(k) == title {
+                // Text before it and text after it are not one text any more.
+                done(self, &mut text, &mut out);
                 continue;
             }
             if matches!(n.kind, Kind::Text(_) | Kind::Break | Kind::MayBreak) {

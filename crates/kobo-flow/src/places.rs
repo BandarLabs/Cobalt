@@ -1,7 +1,8 @@
 //! Which rows and columns the items of a grid stand in.
 
 use crate::style::{Area, Ident, Len, List, Look, Most, Spot, Template, Track, Tracks};
-use crate::{Flow, Id};
+use crate::tracks::is_share;
+use crate::{Edges, Flow, Id};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -29,6 +30,9 @@ pub(crate) struct Given {
     pub names: Vec<Vec<Ident>>,
     /// Nothing as long as nobody knows.
     pub sizes: Vec<f32>,
+    /// How much each of those is less than nothing, where gaps of its own are
+    /// wider than its tracks. What comes after one begins so much sooner.
+    pub short: Vec<f32>,
     pub count: usize,
     pub gap: f32,
     /// Items that stand on one line with others outside, from which end of
@@ -275,7 +279,7 @@ impl Flow {
     /// is what is within the box, or the least that is within it. Then come the
     /// least and the most that contents want of a track that is as large as they
     /// are.
-    fn repeats(
+    pub(crate) fn repeats(
         &self,
         t: &Template,
         room: (Option<f32>, f32),
@@ -306,6 +310,44 @@ impl Flow {
         };
         let most = FAR as usize / a.list.tracks.len().max(1);
         (n.max(1.0) as usize).min(most.max(1))
+    }
+    /// How much wider a grid is than its contents say whose columns come as often
+    /// as its largest size lets them, where that is a share of a room only those
+    /// around it know.
+    pub(crate) fn by_repeats(&mut self, id: Id, axis: usize, whole: Option<f32>, e: &Edges) -> f32 {
+        let look = self.node(id).look.clone();
+        let is_open = is_share(look.max[axis]) || look.max[axis] == Len::Stretch;
+        if whole.is_none() || !is_open || !look.display.is_grid() || axis != look.mode.line() {
+            return 0.0;
+        }
+        let Some(all) = &look.tracks else { return 0.0 };
+        let t = &all.columns;
+        // Those that go away when they are empty hang on what stands in them.
+        let Some(a) = t.again.as_ref().filter(|a| !a.fits && !t.follows) else {
+            return 0.0;
+        };
+        let Some(most) = self.named(id, look.max[axis], axis, whole, e) else {
+            return 0.0;
+        };
+        let inner = e.inner_along(axis);
+        let least = self.named(id, look.min[axis], axis, None, e);
+        let least = least.map_or(0.0, |w| (w - inner).max(0.0));
+        let room = (most - inner).max(least);
+        let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(0.0).max(0.0);
+        let items = self.track_items(id);
+        let wants = self.wants_of_lanes(&look, &items, t, 0);
+        let few = self.repeats(t, (None, least), gap, wants);
+        let many = self.repeats(t, (Some(room), least), gap, wants);
+        let size = |t: &Track| {
+            let most = match t.most {
+                Most::Is(l) | Most::Fit(l) => self.len(l, None),
+                Most::Part(_) => None,
+            };
+            let least = self.len(t.least, None).or(most);
+            least.unwrap_or(wants[0]) + gap
+        };
+        let one = a.list.tracks.iter().map(size).sum::<f32>();
+        many.saturating_sub(few) as f32 * one
     }
     /// Which tracks a grid has, and what stands where.
     pub(crate) fn plan(
