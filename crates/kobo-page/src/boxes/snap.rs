@@ -5,12 +5,14 @@
 //! that may have moved what it rests at. Pages without such panes pay for
 //! none of this.
 
+use super::glide::{self, Pace};
 use super::scroll::{self, length, Pane, SIDES};
 use super::{flat_kids, Boxes};
 use crate::layout;
 use crate::page::{page, Page};
 use kobo_dom::NodeId;
 use kobo_js::{Res, Value, Vm};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 /// What the styles of an element say about this.
@@ -23,16 +25,28 @@ pub struct Snap {
     /// A scroll along may not go past it.
     pub always: bool,
 }
+/// One of the elements that a pane rests at.
+#[derive(Clone, Copy)]
+struct Held {
+    n: NodeId,
+    /// Where it began.
+    from: f64,
+    /// It has come there by a layout only, and does not count beside what was
+    /// there before.
+    late: bool,
+}
 /// What a pane rests at, and where that was.
 #[derive(Default)]
 pub struct Rests {
     at: (f64, f64),
     /// The elements across and down, and where they began.
-    on: [Vec<(NodeId, f64)>; 2],
+    on: [Vec<Held>; 2],
+    /// What the styles said then of where to rest, see [`Sight::said`].
+    said: u64,
 }
 impl Rests {
     pub fn forget(&mut self, gone: &dyn Fn(NodeId) -> bool) {
-        self.on.iter_mut().for_each(|l| l.retain(|n| !gone(n.0)));
+        self.on.iter_mut().for_each(|l| l.retain(|o| !gone(o.n)));
     }
 }
 /// How a pane was scrolled.
@@ -42,6 +56,9 @@ pub enum Going {
     To,
     /// So far from where it was: it is to go on, and not back.
     By,
+    /// On by as much as is seen, by somebody who reads: nothing between here and
+    /// there is to be missed.
+    Page,
 }
 impl Going {
     pub fn of(by: bool) -> Going {
@@ -62,6 +79,11 @@ pub struct Turn {
     /// Where it was when the turn began.
     from: (f64, f64),
     timer: u32,
+}
+impl Turn {
+    pub fn is_of(&self, pane: Pane) -> bool {
+        self.pane == pane
+    }
 }
 /// A wheel that says nothing for so many milliseconds stands still.
 const STILL: f64 = 150.0;
@@ -90,11 +112,15 @@ struct Sight {
     /// does not count.
     size: [f64; 2],
     pads: [(f64, f64); 2],
+    /// A number for all that the styles say of where to rest.
+    said: u64,
+    /// See [`Going::Page`].
+    pages: bool,
 }
 type Found = Option<(f64, usize)>;
 
 /// The element whose styles count for a pane.
-fn holder(p: &Page, pane: Pane) -> Option<NodeId> {
+pub(super) fn holder(p: &Page, pane: Pane) -> Option<NodeId> {
     match pane {
         Pane::Window(doc) => p.dom.document_element(doc),
         Pane::Element(n) => Some(n),
@@ -146,6 +172,8 @@ fn look(vm: &mut Vm, pane: Pane) -> Option<Sight> {
     });
     let pads = [(pad[3], pad[1]), (pad[0], pad[2])];
     let mut areas = Vec::with_capacity(found.len());
+    let mut said = std::hash::DefaultHasher::new();
+    kind.hash(&mut said);
     for n in found {
         let more = SIDES.map(|s| length(vm, n, &format!("scroll-margin-{s}"), 0.0));
         let p = page(vm);
@@ -158,6 +186,7 @@ fn look(vm: &mut Vm, pane: Pane) -> Option<Sight> {
             (r.x - more[3], r.x + r.width + more[1]),
             (r.y - more[0], r.y + r.height + more[2]),
         ];
+        (n, &s.align).hash(&mut said);
         let mut words = s.align.split(' ');
         let block = words.next().unwrap_or("none");
         let along = words.next().unwrap_or(block);
@@ -197,6 +226,8 @@ fn look(vm: &mut Vm, pane: Pane) -> Option<Sight> {
         block: usize::from(!mode.vertical),
         size,
         pads,
+        said: said.finish(),
+        pages: false,
     })
 }
 impl Sight {
@@ -235,6 +266,22 @@ impl Sight {
         let at = first.min(high - port).max(low);
         (at >= from && at + port <= end).then_some(at - self.pads[i].0)
     }
+    /// Whether somebody who goes on to a place would never see all of something
+    /// on the way there that can be seen at once.
+    fn misses(&self, i: usize, from: f64, to: f64) -> bool {
+        let seen = |x: f64| (x + self.pads[i].0, x + self.size[i] - self.pads[i].1);
+        let (here, there) = (seen(from), seen(to));
+        self.areas.iter().any(|a| {
+            let (first, last) = a.parts[i];
+            let within = |s: (f64, f64)| first >= s.0 && last <= s.1;
+            let on_the_way = match to > from {
+                true => first >= here.0 && last <= there.1,
+                false => last <= here.1 && first >= there.0,
+            };
+            let fits = a.stops[i].is_some() && last - first <= self.port(i);
+            fits && on_the_way && !within(here) && !within(there)
+        })
+    }
     /// The place nearest to one, across or down. `other` is where the pane is
     /// the other way; `with` has to stay in sight. `from` is where a scroll
     /// begins that is to go on.
@@ -265,6 +312,9 @@ impl Sight {
             let way = |s: f64| (s - to).abs();
             for at in [Some(stop), self.inside(k, i, to)].into_iter().flatten() {
                 if !ahead(at) || !fits(at) || !near(at) {
+                    continue;
+                }
+                if self.pages && from.is_some_and(|f| self.misses(i, f, at)) {
                     continue;
                 }
                 let closer =
@@ -319,11 +369,13 @@ impl Sight {
     /// Where to go after a layout, for one that rested at something: it goes
     /// after that as long as it is there, across and down on its own.
     fn again(&self, p: &mut Page, now: [f64; 2], was: &Rests) -> [f64; 2] {
-        let old = |i: usize, k: usize| was.on[i].iter().find(|o| o.0 == self.areas[k].n);
+        let old = |i: usize, k: usize| was.on[i].iter().find(|o| o.n == self.areas[k].n);
         let still = |i: usize, k: usize| {
             let a = &self.areas[k];
-            let there = self.on[i] && a.stops[i].is_some() && self.is_seen(a, 1 - i, now[1 - i]);
-            there && old(i, k).is_some()
+            // Whether it is in sight the other way is seen to once it is known
+            // which of two matters more.
+            let there = self.on[i] && a.stops[i].is_some();
+            there && old(i, k).is_some_and(|o| !o.late)
         };
         let mut words = [(false, false); 2];
         let found = [0, 1].map(|i| {
@@ -331,7 +383,7 @@ impl Sight {
             let (word, k) = self.lead(p, &all, |k| still(0, k) && still(1, k))?;
             words[i] = word;
             // One that has not moved may be read on where it is.
-            let has_moved = old(i, k).is_none_or(|o| o.1 != self.areas[k].parts[i].0);
+            let has_moved = old(i, k).is_none_or(|o| o.from != self.areas[k].parts[i].0);
             let stays = !has_moved && self.inside(k, i, now[i]) == Some(now[i]);
             let to = if stays {
                 now[i]
@@ -341,6 +393,7 @@ impl Sight {
             let near = self.must || (to - now[i]).abs() < self.size[i] / 3.0;
             near.then_some((to, k))
         });
+        let is_known = found.iter().any(Option::is_some);
         let ask = |i: usize, other: f64, with: Option<usize>| {
             let on = self.on[i];
             on.then(|| self.nearest(i, now[i], other, with, None))?
@@ -352,7 +405,8 @@ impl Sight {
             true => self.block,
             false => usize::from(words[1] > words[0]),
         };
-        self.both(now, [x, y], Some(first), ask)
+        // Of two that it has never rested at the nearer one is as good as any.
+        self.both(now, [x, y], is_known.then_some(first), ask)
     }
     /// The one of several things a pane rests at that it follows: what the
     /// reader is in, then what the address points at, then what lies in the
@@ -367,23 +421,22 @@ impl Sight {
         let focus = crate::focus::focused(p);
         let dom = &p.dom;
         let holds = |up: NodeId, n: NodeId| dom.ancestors(n).any(|a| a == up);
-        let mut best: Option<((bool, bool, bool, bool), usize)> = None;
+        let mut best: Option<([bool; 4], usize)> = None;
         for &k in all {
             let n = self.areas[k].n;
-            let key = (
+            let key = [
                 focus.is_some_and(|f| f == n || holds(n, f)),
                 crate::select::is_target(dom, n),
                 !all.iter().any(|&o| o != k && holds(n, self.areas[o].n)),
                 both(k),
-            );
+            ];
             if best.is_none_or(|b| key > b.0) {
                 best = Some((key, k));
             }
         }
-        best.map(|(key, k)| ((key.0, key.1), k))
+        best.map(|(key, k)| ((key[0], key[1]), k))
     }
-    /// What it rests at here. What comes to stand there only by a layout does
-    /// not count beside what was there before.
+    /// What it rests at here.
     fn rests(&self, at: (f64, f64), was: Option<&Rests>) -> Rests {
         let now = [at.0, at.1];
         let on = [0, 1].map(|i| {
@@ -392,18 +445,25 @@ impl Sight {
                 self.on[i] && stands && self.is_seen(a, 1 - i, now[1 - i])
             };
             let all = self.areas.iter().filter(here).take(KEPT);
-            let all: Vec<_> = all.map(|a| (a.n, a.parts[i].0)).collect();
-            let old = |n: NodeId| was.is_some_and(|w| w.on[i].iter().any(|o| o.0 == n));
-            match all.iter().any(|a| old(a.0)) {
-                true => all.into_iter().filter(|a| old(a.0)).collect(),
-                false => all,
+            let old = |n: NodeId| was?.on[i].iter().find(|o| o.n == n);
+            let hold = |a: &Area| Held {
+                n: a.n,
+                from: a.parts[i].0,
+                late: old(a.n).is_none_or(|o| o.late),
+            };
+            let mut all: Vec<Held> = all.map(hold).collect();
+            if all.iter().all(|h| h.late) {
+                all.iter_mut().for_each(|h| h.late = false);
             }
+            all
         });
-        Rests { at, on }
+        let said = self.said;
+        Rests { at, on, said }
     }
 }
 /// Moves a pane as a wheel says. True if it has moved.
 pub fn turned(vm: &mut Vm, pane: Pane, by: (f64, f64)) -> bool {
+    glide::stop(vm, pane);
     let p = page(vm);
     let holder = holder(p, pane).filter(|h| {
         let b = p.part_ref::<Boxes>();
@@ -448,26 +508,84 @@ fn is_still(vm: &mut Vm, _: Value) -> Res<()> {
 /// Has what a wheel has moved come to rest, further on than where it began.
 fn settle(vm: &mut Vm, t: &Turn) {
     let to = scroll::position(page(vm), t.pane);
-    rest_at(vm, t.pane, to, Some(t.from));
+    if Pace::Smooth.is_smooth(vm, t.pane) {
+        if let Some((_, to)) = place_from(vm, t.pane, to, Some(t.from), Going::By) {
+            glide::begin(vm, t.pane, to);
+        }
+    } else {
+        rest(vm, t.pane, to, Some(t.from), Going::By);
+    }
+    // It has come to its end, also when it stays here.
+    page(vm).tasks.draw();
 }
 /// Scrolls a pane to where it comes to rest when it is to go to a place. True
 /// if anything has moved, `None` for one that rests anywhere.
 pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> Option<bool> {
     let p = page(vm);
     let now = scroll::position(p, pane);
-    // Whoever says where it is to go has the last word.
-    p.part::<Boxes>().turn.take_if(|t| t.pane == pane);
-    rest_at(vm, pane, to, (how == Going::By).then_some(now))
+    end_turn(vm, pane);
+    rest(vm, pane, to, (how != Going::To).then_some(now), how)
 }
-fn rest_at(vm: &mut Vm, pane: Pane, to: (f64, f64), from: Option<(f64, f64)>) -> Option<bool> {
-    let sight = look(vm, pane)?;
+/// Whoever says where a pane is to go has the last word.
+fn end_turn(vm: &mut Vm, pane: Pane) {
+    let turn = &mut page(vm).part::<Boxes>().turn;
+    if let Some(t) = turn.take_if(|t| t.pane == pane) {
+        crate::task::cancel(vm, t.timer);
+    }
+}
+/// Where a pane would come to rest that is to go to a place. `None` for one
+/// that rests anywhere.
+pub fn place(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> Option<(f64, f64)> {
+    let now = scroll::position(page(vm), pane);
+    end_turn(vm, pane);
+    let from = (how != Going::To).then_some(now);
+    place_from(vm, pane, to, from, how).map(|(_, to)| to)
+}
+fn place_from(
+    vm: &mut Vm,
+    pane: Pane,
+    to: (f64, f64),
+    from: Option<(f64, f64)>,
+    how: Going,
+) -> Option<(Sight, (f64, f64))> {
+    let mut sight = look(vm, pane)?;
+    sight.pages = how == Going::Page;
     let [x, y] = sight.rest([to.0, to.1], from.map(|f| [f.0, f.1]));
-    let moved = scroll::put(vm, pane, (x, y));
+    Some((sight, (x, y)))
+}
+/// Comes to rest at the place that is nearest to one.
+pub(super) fn rest_at(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
+    rest(vm, pane, to, None, Going::To).is_some()
+}
+fn rest(
+    vm: &mut Vm,
+    pane: Pane,
+    to: (f64, f64),
+    from: Option<(f64, f64)>,
+    how: Going,
+) -> Option<bool> {
+    let (sight, to) = place_from(vm, pane, to, from, how)?;
+    let moved = scroll::put(vm, pane, to);
     let p = page(vm);
     let (h, at) = (holder(p, pane)?, scroll::position(p, pane));
     let rests = sight.rests(at, None);
     p.part::<Boxes>().rests.insert(h, rests);
     Some(moved)
+}
+/// Somebody wants a pane to be where it is, and with it all that is there.
+pub fn stays(p: &mut Page, pane: Pane) {
+    let Some(h) = holder(p, pane).filter(|_| p.part_ref::<Boxes>().is_some()) else {
+        return;
+    };
+    if let Some(r) = p.part::<Boxes>().rests.get_mut(&h) {
+        r.on.iter_mut().flatten().for_each(|o| o.late = false);
+    }
+}
+/// Whether there are panes that a layout may move while somebody looks: after
+/// what they rest at, or back to the end of what they hold. Where nothing is seen to move, the next picture is soon enough.
+pub fn is_any(p: &Page) -> bool {
+    let b = p.part_ref::<Boxes>().filter(|_| p.options.glides);
+    b.is_some_and(|b| !b.snaps.is_empty() || !b.scrolls.is_empty())
 }
 /// After a layout, each pane that rested at something goes after it.
 pub fn follow(vm: &mut Vm) {
@@ -489,6 +607,9 @@ pub fn follow(vm: &mut Vm) {
             true => Pane::Window(doc),
             false => Pane::Element(h),
         };
+        if glide::is_on(p, pane) {
+            continue;
+        }
         let connected = p.dom.node(h).connected;
         let Some(sight) = connected.then(|| look(vm, pane)).flatten() else {
             let b = page(vm).part::<Boxes>();
@@ -507,7 +628,18 @@ pub fn follow(vm: &mut Vm) {
         if pane != Pane::Window(p.main_doc()) || at == now {
             let none = Rests::default();
             let [x, y] = sight.again(p, [now.0, now.1], was.as_ref().unwrap_or(&none));
-            scroll::put(vm, pane, (x, y));
+            // What a layout has moved it stays with, as if nothing had happened.
+            // Only a new wish of the styles is a scroll that may be watched, and
+            // not the one that a pane begins with.
+            let is_new = match &was {
+                Some(w) => w.said != sight.said,
+                None => now != (0.0, 0.0),
+            };
+            if (x, y) != now && is_new && Pace::Auto.is_smooth(vm, pane) {
+                glide::begin(vm, pane, (x, y));
+            } else {
+                scroll::put(vm, pane, (x, y));
+            }
         }
         let p = page(vm);
         let at = scroll::position(p, pane);

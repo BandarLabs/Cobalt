@@ -948,7 +948,7 @@ pub fn come_into_sight(vm: &mut Vm, n: NodeId) {
         true => crate::boxes::scroll::Rest::CenterIfCut,
         false => crate::boxes::scroll::Rest::CenterIfHidden,
     };
-    crate::boxes::scroll::into_view(vm, n, [rest; 2], false);
+    crate::boxes::scroll::into_view(vm, n, [rest; 2], false, crate::boxes::glide::Pace::Auto);
     crate::ui::want_shown(vm, n);
 }
 /// `focus()`, `blur()`, `tabIndex` and `autofocus`, which HTML, SVG and MathML

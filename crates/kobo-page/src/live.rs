@@ -103,6 +103,10 @@ pub struct Options {
     /// for what scripts have yet to bring. On a slow panel they would only be
     /// in the way of the page.
     pub draws_often: bool,
+    /// What a script scrolls "smoothly" gets to its place by and by, with many
+    /// frames on the way. Without it, everything is there at once: on a slow
+    /// panel the way would only be seen as a flicker.
+    pub glides: bool,
     /// How long after `DOMContentLoaded` the `load` event waits for pictures
     /// and for scripts that other scripts have added, or for ever as the
     /// standard has it. Many a page takes its curtain away at `load`. On a slow
@@ -171,6 +175,7 @@ impl Default for Options {
             keeps_scripts: false,
             early: false,
             draws_often: false,
+            glides: false,
             load_waits: None,
             ahead: 0,
         }
@@ -1162,7 +1167,7 @@ impl LivePage {
     pub fn scrolled_to(&mut self, x: f64, y: f64) {
         self.later(move |p| {
             _ = p.turn(|vm| {
-                crate::ui::scrolled_to(vm, x, y);
+                crate::ui::scrolled_by_program(vm, x, y);
                 Ok(())
             });
         });

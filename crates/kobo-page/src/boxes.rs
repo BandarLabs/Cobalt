@@ -10,6 +10,7 @@ mod anchors;
 pub mod counters;
 pub mod emphasis;
 mod formulas;
+pub mod glide;
 pub mod grid;
 mod initials;
 pub mod lists;
@@ -127,6 +128,8 @@ pub struct Boxes {
     pictured: HashSet<NodeId>,
     /// Those that a `scroll` event is still to be sent to.
     scrolled: Vec<NodeId>,
+    /// Those that were told so and move on. They hear of their end later.
+    ending: Vec<NodeId>,
     /// Elements that are placed by others, those others, and how far things
     /// were scrolled when that was done.
     /// With 1 for the box before what is in the element, and 2 for the one after.
@@ -168,7 +171,7 @@ impl Part for Boxes {
         self
     }
     fn nodes(&self) -> Vec<NodeId> {
-        self.scrolled.clone()
+        [&self.scrolled[..], &self.ending].concat()
     }
     fn weigh(&self) -> usize {
         crate::budget::of_text(self.held.takes())
