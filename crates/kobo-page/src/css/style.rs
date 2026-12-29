@@ -207,9 +207,14 @@ fn accessor(vm: &mut Vm, proto: Obj, key: Atom) {
     if !page(vm).part::<super::objects::Made>().0.insert(key) {
         return;
     }
-    let data = match p {
-        Property::Long(i) => u32::from(i),
-        Property::Short(i) => SHORT | u32::from(i),
+    // Breaks have old names, with words of their own for the same thing.
+    let is_break = matches!(p, Property::Long(i) if props::long(i).name.starts_with("break-"));
+    let is_it = |old: &&str| name == *old || name.eq_ignore_ascii_case(&camel(old));
+    let old = props::OLD_BREAKS.iter().position(|o| is_break && is_it(o));
+    let data = match (old, p) {
+        (Some(i), _) => OLD | i as u32,
+        (_, Property::Long(i)) => u32::from(i),
+        (_, Property::Short(i)) => SHORT | u32::from(i),
     };
     pair(vm, proto, &name, data);
 }
@@ -225,6 +230,7 @@ fn pair(vm: &mut Vm, proto: Obj, name: &str, data: u32) {
     vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
 }
 const SHORT: u32 = 1 << 16;
+const OLD: u32 = 1 << 18;
 /// `background-color`, `backgroundColor`, `WebkitTransform`, and the rest.
 /// A property as style sheets name it, from the name scripts have for it.
 pub fn sheet_name(name: &str) -> Option<String> {
@@ -301,6 +307,9 @@ fn named(data: u32) -> &'static str {
         return list[data as usize & 0xFF];
     }
     let i = data as u16;
+    if data & OLD != 0 {
+        return props::OLD_BREAKS[usize::from(i)];
+    }
     props::name(if data & SHORT == 0 {
         Property::Long(i)
     } else {
@@ -471,6 +480,9 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
                 // The first share of a container there is, which nobody has
                 // measured yet.
                 return text_of(vm, t, name);
+            }
+            if let Some(old) = props::to_old(name, &v) {
+                return old.into();
             }
             used(vm, k, props::long(i).name, &v).unwrap_or(v)
         }

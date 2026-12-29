@@ -630,6 +630,9 @@ const ALIASES: &[(&str, &str)] = &[
     ("page-break-after", "break-after"),
     ("page-break-before", "break-before"),
     ("page-break-inside", "break-inside"),
+    ("-webkit-column-break-after", "break-after"),
+    ("-webkit-column-break-before", "break-before"),
+    ("-webkit-column-break-inside", "break-inside"),
     ("font-width", "font-stretch"),
     ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-align-content", "align-content"),
@@ -1020,6 +1023,56 @@ pub fn name(p: Prop) -> &'static str {
 }
 pub fn count() -> u16 {
     LONG.len() as u16
+}
+/// The names that breaks had when there was one for pages and one for columns.
+pub const OLD_BREAKS: &[&str] = &[
+    "page-break-after",
+    "page-break-before",
+    "page-break-inside",
+    "-webkit-column-break-after",
+    "-webkit-column-break-before",
+    "-webkit-column-break-inside",
+];
+/// What `always` means under one of these. `None` for any other name.
+fn always_of(name: &str) -> Option<&'static str> {
+    let of = |start: &str| {
+        name.get(..start.len())
+            .is_some_and(|n| n.eq_ignore_ascii_case(start))
+    };
+    match () {
+        () if of("page-break-") => Some("page"),
+        () if of("-webkit-column-break-") => Some("column"),
+        () => None,
+    }
+}
+/// Words for breaks that the old names do not know.
+fn is_new_break(word: &str) -> bool {
+    matches!(
+        &*word.to_ascii_lowercase(),
+        "all" | "page" | "recto" | "verso" | "column" | "region"
+    ) || word
+        .get(..6)
+        .is_some_and(|w| w.eq_ignore_ascii_case("avoid-"))
+}
+/// A value as it is said today. `None` where an old name does not know it.
+pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    let Some(always) = always_of(name) else {
+        return Some(value);
+    };
+    match value.trim() {
+        v if v.eq_ignore_ascii_case("always") => Some(always),
+        v if is_new_break(v) => None,
+        _ => Some(value),
+    }
+}
+/// The other way round, where an old name has another word for it or none.
+pub fn to_old(name: &str, value: &str) -> Option<&'static str> {
+    let always = always_of(name)?;
+    match value {
+        v if v == always => Some("always"),
+        v if v == "always" || is_new_break(v) => Some(""),
+        _ => None,
+    }
 }
 /// Every name, other names included.
 pub fn all_names() -> impl Iterator<Item = &'static str> {

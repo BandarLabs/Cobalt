@@ -370,5 +370,15 @@ fn shares_of_a_height_reach_further_in_documents_of_old() {
     p.read(html);
     p.end();
     let ask = "[a.offsetHeight * 2 == innerHeight - 20, b.offsetHeight, c.offsetHeight].join()";
-    assert_eq!(p.eval(ask).unwrap(), "true,20,0");
+    assert_eq!(p.eval(ask).unwrap(), "true,20,47");
+}
+
+#[test]
+fn the_old_names_of_breaks_tell_pages_from_columns() {
+    let html = "<p id=a style='page-break-before:always'>
+        <p id=b style='-webkit-column-break-after:always'>
+        <p id=c style='page-break-before:column'><p id=d style='page-break-inside:avoid'>";
+    let ask = "[a.style.breakBefore, a.style.pageBreakBefore, b.style.breakAfter,
+        c.style.breakBefore, d.style.breakInside, getComputedStyle(a).pageBreakBefore].join()";
+    assert_eq!(told(html, ask), "page,always,column,,avoid,always");
 }

@@ -1825,6 +1825,18 @@ impl Block {
         let Some(p) = props::find(name).filter(|p| self.holds.takes(props::name(*p))) else {
             return false;
         };
+        let word = match toks {
+            [one] => match &one.t {
+                Token::Ident(w) => &**w,
+                _ => "",
+            },
+            _ => "",
+        };
+        let Some(now) = props::from_old(name, word) else {
+            return false;
+        };
+        let said = (now != word).then(|| kobo_dom::token::all(now));
+        let (src, toks) = said.as_ref().map_or((src, toks), |t| (now, &t[..]));
         let Some(set) = parse_tokens(p, src, toks) else {
             return false;
         };
@@ -1873,7 +1885,10 @@ impl Block {
             return d.map_or(String::new(), |d| d.val.shown().into());
         }
         match props::find(name) {
-            Some(Prop::Long(i)) => self.long(i).map_or(String::new(), |d| d.val.shown().into()),
+            Some(Prop::Long(i)) => self.long(i).map_or(String::new(), |d| {
+                let v = d.val.shown();
+                props::to_old(name, v).unwrap_or(v).into()
+            }),
             Some(Prop::Short(s)) => self.shorthand(s),
             None => String::new(),
         }
@@ -1906,7 +1921,10 @@ impl Block {
     }
     /// What `setProperty` does. `false` if nothing changed.
     pub fn set(&mut self, name: &str, value: &str, important: bool) -> bool {
-        let value = &*preprocess(value);
+        let value = preprocess(value);
+        let Some(value) = props::from_old(name, &value) else {
+            return false;
+        };
         let toks = kobo_dom::token::all(value);
         if name.starts_with("--") {
             if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
