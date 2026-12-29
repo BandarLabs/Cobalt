@@ -1007,7 +1007,13 @@ fn show(vm: &mut Vm) {
             continue;
         };
         let own = now.entry(n).or_default();
-        own.extend(block.borrow().list.iter().cloned());
+        // How something moves is not itself moved.
+        let is_own = |d: &&Decl| {
+            let name = d.name.text();
+            name.starts_with("transition-") || name.starts_with("animation-")
+        };
+        let block = block.borrow();
+        own.extend(block.list.iter().filter(|d| !is_own(d)).cloned());
     }
     page(vm).part::<Running>().held = held;
     let old = &page(vm).part::<Running>().shown;

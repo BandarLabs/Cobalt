@@ -1399,7 +1399,9 @@ fn plan_all(vm: &mut Vm, k: Key, a: &Animation, began: f64, told: Option<f64>) -
     let name: Rc<str> = (&*a.name).into();
     let mut timers = Vec::new();
     if told.is_none() {
-        timers.push(plan(vm, k, "animationstart", &name, 0.0, began - now));
+        // It may be under way already when it begins.
+        let since = (-a.delay).clamp(0.0, a.length()) / 1e3;
+        timers.push(plan(vm, k, "animationstart", &name, since, began - now));
     }
     let length = a.length();
     // The rounds in between, as far as anybody can count them. Of those that
@@ -1875,6 +1877,13 @@ mod tests {
         );
         p.run(Duration::from_millis(400));
         assert_eq!(said(&mut p, "log.join()"), log);
+        said(
+            &mut p,
+            "a.className = ''; a.offsetHeight; log = []; a.style.animation = 'a1 60ms -15ms'",
+        );
+        p.run(Duration::from_millis(400));
+        let log = said(&mut p, "log.slice(-2).join()");
+        assert_eq!(log, "start a1 0.015,end a1 0.06");
     }
 
     #[test]
