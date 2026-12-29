@@ -1308,7 +1308,13 @@ fn make(
         // Only the old way to put boxes below each other ends after so many
         // lines.
         if is_old_box(c.vm, c.k) {
-            if s.display.is_flex() {
+            if trade == Trade::Fieldset && s.display.is_flex() {
+                // The one with a title never was such a box.
+                s.display = match s.display {
+                    Display::InlineFlex => Display::InlineBlock,
+                    _ => Display::FlowRoot,
+                };
+            } else if s.display.is_flex() {
                 let down = matches!(&*c.text("-webkit-box-orient"), "vertical" | "block-axis");
                 let back = &*c.text("-webkit-box-direction") == "reverse";
                 tracks!().direction = match (down, back) {
@@ -1317,15 +1323,29 @@ fn make(
                     (true, false) => FlexDirection::Column,
                     (true, true) => FlexDirection::ColumnReverse,
                 };
+                // It has one line only, whatever the new way says of others,
+                // and both ends of that turn with its direction.
+                let g = tracks!();
+                g.wrap = FlexWrap::NoWrap;
+                g.justify_content = match g.justify_content {
+                    Some(AlignContent::Start) => Some(AlignContent::FlexStart),
+                    Some(AlignContent::End) => Some(AlignContent::FlexEnd),
+                    other => other,
+                };
             } else {
                 s.clamp = clamp;
             }
         }
-        // Among those what may grow may also get as small as there is room.
-        let grows = is_item && tracks.as_ref().is_some_and(|t| t.grow > 0.0);
-        if grows && is_in_old_box(c.vm, c.k) {
-            for m in s.min.iter_mut().filter(|m| m.is_auto()) {
-                *m = Len::Px(0.0);
+        // Among those what may grow may also get as small as there is room, and
+        // nothing else gets any smaller.
+        if is_item && is_in_old_box(c.vm, c.k) {
+            match tracks.as_ref().is_some_and(|t| t.grow > 0.0) {
+                true => {
+                    for m in s.min.iter_mut().filter(|m| m.is_auto()) {
+                        *m = Len::Px(0.0);
+                    }
+                }
+                false => tracks!().shrink = 0.0,
             }
         }
     }

@@ -1149,3 +1149,19 @@ fn the_ground_of_a_row_shows_in_cells_that_were_made_for_what_is_in_it() {
     );
     assert_eq!(seen.ink([2, 2, 16, 16]), 256);
 }
+#[test]
+fn a_box_of_the_old_kind_has_one_line_whose_boxes_keep_their_size() {
+    let item = "<div style='background:#000;width:30px;height:10px'></div>";
+    let page = |more: &str| {
+        Seen::of(&format!(
+            "<style>body{{margin:0}}</style>
+            <div style='display:-webkit-box;width:40px;{more}'>{item}{item}</div>"
+        ))
+    };
+    let wrapped = page("flex-wrap:wrap");
+    assert_eq!(wrapped.ink([0, 0, 60, 10]), 600);
+    assert_eq!(wrapped.ink([0, 10, 60, 10]), 0);
+    // Its end is where the boxes come to in their direction.
+    let back = page("width:100px;-webkit-box-direction:reverse;-webkit-box-pack:end");
+    assert_eq!(back.ink([0, 0, 60, 10]), 600);
+}
