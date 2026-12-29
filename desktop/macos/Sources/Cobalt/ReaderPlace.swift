@@ -303,6 +303,7 @@ private struct OneReader: View {
                         Button("Back Up Now") { Task { await store.backUpReader() } }
                             .controlSize(.small)
                             .disabled(store.reader.planning)
+                            .help("The Books and Articles folders on your Kobo drive are outside this backup. Copy them separately.")
                     }
                 }
             }
