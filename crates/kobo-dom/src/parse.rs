@@ -642,6 +642,8 @@ impl TreeSink for Sink {
                 None => dom.registry_at(self.doc),
             },
             keep_no_registry: own,
+            reference_target: attr("shadowrootreferencetarget").map(|a| Text::from(&*a.value)),
+            sheets: attr("shadowrootadoptedstylesheets").map(|a| Text::from(&*a.value)),
         };
         if dom.may_have_shadow(*host).is_err()
             || dom.element(*host).is_some_and(|e| e.shadow.is_some())

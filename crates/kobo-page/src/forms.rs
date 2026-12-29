@@ -15,6 +15,7 @@ use crate::lists::{new_list, Query, HTML_COLLECTION, NODE_LIST, RADIO_NODE_LIST}
 use crate::number;
 use crate::page::{page, wrap, wrap_or_null, Page, Part};
 use crate::reflect::{put, INPUT_TYPE};
+use crate::shadow::targets;
 use crate::{dates, validity};
 use kobo_dom::{local_name, ns, Dom, LocalName, Near, NodeId, Text};
 use kobo_js::data::Kind;
@@ -316,7 +317,8 @@ pub fn owner(p: &Page, n: NodeId) -> Option<NodeId> {
     }
     if listed && dom.node(n).connected {
         if let Some(id) = dom.attr(n, &local_name!("form")) {
-            return dom.by_id(dom.root(n), id).filter(is_form);
+            let named = dom.by_id(dom.root(n), id);
+            return named.and_then(|f| dom.meant_by(f)).filter(is_form);
         }
     }
     let given = p
@@ -393,6 +395,12 @@ pub fn taken(p: &mut Page, top: NodeId) {
 /// The controls a form lists, in the order of the tree.
 pub fn controls_of(p: &Page, form: NodeId) -> Vec<NodeId> {
     let dom = &p.dom;
+    if targets::outermost(dom, form) != dom.root(form) {
+        let all = targets::around(dom, form).into_iter();
+        return all
+            .filter(|&n| is_listed(dom, n) && owner(p, n) == Some(form))
+            .collect();
+    }
     dom.descendants(dom.root(form))
         .filter(|&n| is_listed(dom, n) && owner(p, n) == Some(form))
         .collect()
@@ -1140,6 +1148,7 @@ fn form(vm: &mut Vm, c: &Call) -> Res<Value> {
         Some(_) if is_listed(dom, n) => form_owner(p, n),
         _ => return illegal_this(vm),
     };
+    let f = f.map(|f| targets::seen_from(dom, n, f));
     Ok(wrap_or_null(vm, f))
 }
 /// The control a label is for.
@@ -1147,13 +1156,16 @@ pub fn controlled(dom: &Dom, label: NodeId) -> Option<NodeId> {
     if let Some(id) = dom.attr(label, &local_name!("for")) {
         return dom
             .by_id(dom.root(label), id)
+            .and_then(|n| dom.meant_by(n))
             .filter(|&n| is_labelable(dom, n));
     }
-    dom.descendants(label).find(|&n| is_labelable(dom, n))
+    let mut meant = { dom.descendants(label) }.filter_map(|n| dom.meant_by(n));
+    meant.find(|&n| is_labelable(dom, n))
 }
 fn label_control(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_is(vm, c, &LABEL)?;
-    let found = controlled(&page(vm).dom, n);
+    let dom = &page(vm).dom;
+    let found = controlled(dom, n).map(|x| targets::seen_from(dom, n, x));
     Ok(wrap_or_null(vm, found))
 }
 fn labels(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1179,9 +1191,8 @@ fn labels(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// The labels that are for a control, in the order of the tree.
 pub fn labels_of(p: &Page, n: NodeId) -> Vec<NodeId> {
     let dom = &p.dom;
-    let root = dom.root(n);
-    std::iter::once(root)
-        .chain(dom.descendants(root))
+    targets::around(dom, n)
+        .into_iter()
         .filter(|&l| dom.is_html(l, &local_name!("label")) && controlled(dom, l) == Some(n))
         .collect()
 }
@@ -1549,7 +1560,8 @@ pub fn step_by(p: &mut Page, n: NodeId, count: f64, down: bool) -> bool {
 }
 fn list(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_is(vm, c, &INPUT)?;
-    let found = list_of(&page(vm).dom, n);
+    let dom = &page(vm).dom;
+    let found = list_of(dom, n).map(|x| targets::seen_from(dom, n, x));
     Ok(wrap_or_null(vm, found))
 }
 /// The `datalist` with what a page suggests for an input.
@@ -1560,6 +1572,7 @@ pub fn list_of(dom: &Dom, n: NodeId) -> Option<NodeId> {
     dom.attr(n, &local_name!("list"))
         .filter(|_| takes)
         .and_then(|id| dom.by_id(dom.root(n), id))
+        .and_then(|d| dom.meant_by(d))
         .filter(|&d| dom.is_html(d, &local_name!("datalist")))
 }
 fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {

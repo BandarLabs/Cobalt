@@ -94,6 +94,9 @@ pub struct Event {
     shown: Option<Target>,
     here: Option<Target>,
     pub related: Option<Target>,
+    /// The button that is behind an event of the browser's own. Such an event
+    /// goes no further than the tree that this can be seen in.
+    behind: Option<NodeId>,
     path: Vec<Step>,
     time: f64,
     /// What the interfaces below `Event` add, by the attribute's name.
@@ -268,6 +271,7 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         shown: None,
         here: None,
         related: None,
+        behind: None,
         path: Vec::new(),
         time,
         fields: Vec::new(),
@@ -412,6 +416,9 @@ pub fn trusted(
         if name == "relatedTarget" {
             e.related = Target::of(vm, v);
             continue;
+        }
+        if matches!(name, "source" | "submitter") && how.composed {
+            e.behind = crate::conv::as_node(vm, v);
         }
         let key = vm.intern(name);
         e.fields.push((key, v));
@@ -965,6 +972,7 @@ impl Trees {
 fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
     let event = data(vm, e);
     let (related, composed, kind) = (event.related, event.composed, event.kind);
+    let behind = event.behind;
     let load = vm.heap.atoms.is_named(kind, "load");
     let around = match target {
         Target::Obj(o) => crate::idb::around(vm, o),
@@ -995,6 +1003,8 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
         path.push(step(Target::Obj(o), None, None, &trees));
     }
     let first = trees.roots.last().copied();
+    let last = behind.and_then(|b| retarget(dom, Target::Node(b), target.node()).node());
+    let last = last.map(|b| dom.root(b));
     // In how many trees the last target is.
     let mut level = trees.roots.len();
     let mut at = target.node();
@@ -1006,7 +1016,7 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
             }
             break;
         }
-        if !composed && Some(n) == first {
+        if Some(n) == last || !composed && Some(n) == first {
             break;
         }
         let trees_before = trees.roots.len();

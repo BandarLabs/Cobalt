@@ -201,7 +201,7 @@ pub fn before_toggle(vm: &mut Vm, n: NodeId, open: bool, source: Option<NodeId>)
         cancelable: open,
         ..QUIET
     };
-    let e = toggle_event(vm, "beforetoggle", how, !open, open, source);
+    let e = toggle_event(vm, "beforetoggle", how, !open, open, (n, source));
     dispatch(vm, Target::Node(n), e)
 }
 fn toggle_event(
@@ -210,8 +210,14 @@ fn toggle_event(
     how: How,
     was: bool,
     is: bool,
-    source: Option<NodeId>,
+    (n, source): (NodeId, Option<NodeId>),
 ) -> kobo_js::Obj {
+    // A button in another tree hears of it too, though nothing else does.
+    let dom = &page(vm).dom;
+    let how = How {
+        composed: source.is_some_and(|s| dom.root(s) != dom.root(n)),
+        ..how
+    };
     let word = |open: bool| if open { "open" } else { "closed" };
     let old = vm.new_str(word(was));
     vm.root(old);
@@ -273,7 +279,8 @@ fn toggled(vm: &mut Vm, job: Value) -> Res<()> {
         return Ok(());
     };
     let source = conv::as_node(vm, v[3]);
-    let e = toggle_event(vm, "toggle", QUIET, was, v[2] == Value::TRUE, source);
+    let is = v[2] == Value::TRUE;
+    let e = toggle_event(vm, "toggle", QUIET, was, is, (n, source));
     dispatch(vm, Target::Node(n), e).map(|_| ())
 }
 
@@ -666,7 +673,9 @@ fn popover_target(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
     }
     let t = element(vm, n, &local_name!("popovertarget"))
         .or_else(|| element(vm, n, &local_name!("commandfor")))?;
-    kind(&page(vm).dom, t).map(|_| t)
+    let dom = &page(vm).dom;
+    let t = dom.meant_by(t)?;
+    kind(dom, t).map(|_| t)
 }
 fn forms_input_button(dom: &Dom, n: NodeId) -> bool {
     use crate::forms::Type;
@@ -678,8 +687,12 @@ fn forms_input_button(dom: &Dom, n: NodeId) -> bool {
 /// What a button does to the element it names, when it names one.
 pub fn press(vm: &mut Vm, button: NodeId) -> Res<()> {
     if let Some(target) = element(vm, button, &local_name!("commandfor")) {
-        if page(vm).dom.is_html(button, &local_name!("button")) {
-            return run_command(vm, button, target);
+        let dom = &page(vm).dom;
+        if dom.is_html(button, &local_name!("button")) {
+            return match dom.meant_by(target) {
+                Some(target) => run_command(vm, button, target),
+                None => Ok(()),
+            };
         }
     }
     let Some(t) = popover_target(vm, button) else {

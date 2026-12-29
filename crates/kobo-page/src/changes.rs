@@ -160,6 +160,9 @@ pub fn settle(vm: &mut Vm) -> Res<()> {
         crate::forms::associate(p, pairs);
     }
     let mut all = Ok(());
+    if !page(vm).dom.unstyled.is_empty() {
+        all = crate::shadow::sheets::give(vm);
+    }
     while !page(vm).dom.changes.is_empty() {
         let changes = std::mem::take(&mut page(vm).dom.changes);
         let keep = page(vm).held.len();
@@ -207,6 +210,9 @@ pub fn settle(vm: &mut Vm) -> Res<()> {
         page(vm).held.truncate(keep);
         crate::selection::look(vm);
         all = all.and(out);
+        if !page(vm).dom.unstyled.is_empty() {
+            all = all.and(crate::shadow::sheets::give(vm));
+        }
     }
     all
 }

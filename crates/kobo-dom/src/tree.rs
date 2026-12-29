@@ -122,6 +122,10 @@ pub struct Shadow {
     pub registry: Registry,
     /// That it has no registry was asked for, and moving it changes nothing.
     pub keep_no_registry: bool,
+    /// The `id` of the element inside that whoever names the host means.
+    pub reference_target: Option<Text>,
+    /// The style sheets that the markup asked for, as it was written.
+    pub sheets: Option<Text>,
 }
 /// The first slot of each name in a shadow tree.
 #[derive(Default, Debug)]
@@ -466,6 +470,9 @@ pub struct Dom {
     pub realm: u16,
     /// The instructions that keep a place for something, by its name.
     pub(crate) marks: HashMap<Text, Vec<NodeId>>,
+    /// New shadow trees whose markup asked for style sheets, which they are yet
+    /// to be given.
+    pub unstyled: Vec<NodeId>,
 }
 
 impl Default for Dom {
@@ -542,6 +549,7 @@ impl Dom {
             frame_registries: Vec::new(),
             realm: 0,
             marks: HashMap::new(),
+            unstyled: Vec::new(),
         }
     }
     /// A node outside every tree.
@@ -1409,6 +1417,7 @@ impl Dom {
     /// one.
     pub fn attach_shadow(&mut self, shadow: Shadow) -> NodeId {
         let host = shadow.host;
+        let asks = shadow.sheets.as_ref().is_some_and(|t| !t.is_empty());
         let (doc, connected) = (self.node(host).doc, self.node(host).connected);
         let root = self.make(Some(doc), Data::Fragment(Some(Box::new(shadow))));
         let n = self.node_mut(root);
@@ -1421,7 +1430,34 @@ impl Dom {
         self.touches.push(Touch::Slots(root));
         // Known to be empty, so that the first slots count as a change.
         self.slot_maps.get_mut().insert(root, Rc::default());
+        if asks {
+            self.unstyled.push(root);
+        }
         root
+    }
+    /// Has whoever names the host of this shadow tree mean another element
+    /// inside, or the host itself again.
+    pub fn set_reference_target(&mut self, root: NodeId, id: Option<Text>) {
+        if let Data::Fragment(Some(s)) = &mut self.node_mut(root).data {
+            if s.reference_target != id {
+                s.reference_target = id;
+                self.step();
+            }
+        }
+    }
+    /// The element that is meant where this one is named: itself, or what the
+    /// shadow trees say that lie in it and in what they name. `None` when they
+    /// name something that is not there.
+    pub fn meant_by(&self, named: NodeId) -> Option<NodeId> {
+        let mut at = named;
+        // Each step goes into a tree further down, so it comes to an end.
+        while let Some(root) = self.element(at).and_then(|e| e.shadow) {
+            let Some(id) = self.shadow(root).and_then(|s| s.reference_target.as_ref()) else {
+                break;
+            };
+            at = self.by_id(root, id)?;
+        }
+        Some(at)
     }
     pub fn document_element(&self, doc: NodeId) -> Option<NodeId> {
         self.child_elements(doc).next()
