@@ -1069,6 +1069,7 @@ pub const NAV_SELECTION_MIN_TENTH_MM: i32 = 80;
 pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 
 mod balance;
+pub mod book;
 mod colour;
 mod environment;
 mod from_right;
@@ -2261,6 +2262,7 @@ pub struct Screen {
     /// and the map is written by the same pass that writes the nodes, so a
     /// node cannot exist with its runs recorded somewhere else.
     pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
+    pub book: BTreeMap<NodeId, book::Format>,
     /// Optional fixed bottom bar, pinned to the panel rather than the flow.
     pub nav_bar: Option<NavBar>,
     /// A single control pinned to the bottom band, in place of a bar.
@@ -2545,6 +2547,7 @@ impl Screen {
             auto_hide_top_bar: false,
             nodes,
             runs: BTreeMap::new(),
+            book: BTreeMap::new(),
             nav_bar: None,
             bottom_action: None,
             page_turns: None,
@@ -2920,7 +2923,34 @@ impl Screen {
             width: flow_width,
             height: content_bottom - cursor,
         };
-        let flow = if first == 0 && landscape::columns(&self.nodes, area, metrics, &mut layout) {
+        let mut column_offset = 0;
+        let mut leaf_depth = [0; 2];
+        // A parallel group shares one height. Charge the footer once,
+        // whether the last leaf contains ink or is intentionally blank.
+        let book_bottom = if self.book.values().any(|f| f.axis != book::Axis::Horizontal) {
+            let end = self
+                .nodes
+                .iter()
+                .rposition(|n| self.book.contains_key(&n.id()))
+                .map_or(0, |i| i + 1);
+            content_bottom.saturating_sub(trailing_height(
+                &self.nodes[end..],
+                margin,
+                flow_width,
+                content_bottom,
+                metrics,
+                prose,
+                gap,
+                layout.book_margins,
+                None,
+            ))
+        } else {
+            content_bottom
+        };
+        let flow = if first == 0
+            && self.book.is_empty()
+            && landscape::columns(&self.nodes, area, metrics, &mut layout)
+        {
             &[][..]
         } else {
             &self.nodes[..]
@@ -2934,6 +2964,44 @@ impl Screen {
                     note_cut_short();
                 }
                 break;
+            }
+            if let Some(format) = self.book.get(&node.id()) {
+                let parallel = format.axis != book::Axis::Horizontal;
+                if !parallel && position > first {
+                    cursor += gap;
+                }
+                let bounds = Rect {
+                    y: cursor,
+                    height: (book_bottom - cursor).max(1),
+                    ..area
+                };
+                let drawn = if format.axis.plate() && !matches!(node, Node::Picture { .. }) {
+                    let right = format.axis == book::Axis::Right;
+                    let width = book::column_width(bounds.width, gap);
+                    let x = bounds.x + if right { bounds.width - width } else { 0 };
+                    let depth = &mut leaf_depth[usize::from(right)];
+                    let top = cursor + *depth + if *depth == 0 { 0 } else { gap };
+                    *depth = layout_flow_node(
+                        node,
+                        x,
+                        top,
+                        width,
+                        book_bottom,
+                        0,
+                        metrics,
+                        prose,
+                        &mut layout,
+                    ) - cursor;
+                    leaf_depth[0].max(leaf_depth[1])
+                } else {
+                    book::layout(node, format, bounds, &mut column_offset, &mut layout)
+                };
+                let next = flow.get(position + 1).and_then(|n| self.book.get(&n.id()));
+                if !parallel || next.is_none_or(|f| f.axis == book::Axis::Horizontal) {
+                    cursor += drawn;
+                    layout.flow_height = cursor - content_top;
+                }
+                continue;
             }
             let previous = (position > first).then(|| &self.nodes[position - 1]);
             cursor = cursor.saturating_add(space_before(previous, node, metrics, prose));
@@ -7077,6 +7145,7 @@ const fn min_i32(a: i32, b: i32) -> i32 {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LayoutKind {
+    BookText,
     /// A byline that hides or shows what is underneath it. Carries the action
     /// to send and whether it is currently folded shut.
     QuoteFold(ActionId, bool),
@@ -21652,6 +21721,7 @@ fn paint_layout(
                     }
                 }
             }
+            LayoutKind::BookText => book::paint(screen, &node, surface, prose, clip),
             LayoutKind::RichText(presentation) => {
                 if let Some(text) = node.text_lines.first() {
                     if presentation.highlighted {

@@ -341,6 +341,8 @@ impl FamilyKey {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InlineStyle {
+    /// Index of the pronunciation for this base run in its block.
+    pub ruby: Option<u16>,
     pub family: Option<FamilyKey>,
     pub strikethrough: bool,
     pub task: Option<bool>,
@@ -464,6 +466,11 @@ pub enum Hyphens {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockStyle {
+    /// Vertical progression, true for right-to-left columns.
+    pub vertical: Option<bool>,
+    pub upright: bool,
+    pub ruby_under: bool,
+    pub readings: Vec<String>,
     /// The language named by a fenced code block.
     pub code_language: Option<String>,
     /// Closest language tag, falling back to publication metadata.
@@ -505,6 +512,10 @@ pub struct BlockStyle {
 impl Default for BlockStyle {
     fn default() -> Self {
         Self {
+            vertical: None,
+            upright: false,
+            ruby_under: false,
+            readings: Vec::new(),
             alignment: TextAlignment::Start,
             language: None,
             right_to_left: None,
@@ -591,6 +602,12 @@ impl Block {
 /// Something to read, and what is known about it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Document {
+    /// Spine placement of pre-paginated leaves by block index.
+    pub spreads: BTreeMap<usize, epub::Spread>,
+    /// The default when a continuous prose book can use facing columns.
+    pub reflow_spread: Option<epub::SpreadPolicy>,
+    /// Explicit placement at an item boundary, before pagination.
+    pub spine_sides: BTreeMap<usize, epub::PageSide>,
     /// Reflowable EPUB pages use book margins and default to justified prose.
     pub is_epub: bool,
     /// Physical page progression is independent of the language of the text.

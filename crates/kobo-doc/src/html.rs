@@ -573,6 +573,7 @@ fn has_class(inside: &str, wanted: &[&str]) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub(crate) struct BlockScope {
+    variables: Vec<(String, String)>,
     language: Option<String>,
     role: String,
     tag: String,
@@ -588,6 +589,9 @@ pub(crate) struct BlockScope {
 
 #[allow(clippy::struct_excessive_bools)]
 struct State {
+    counters: counters::Counters,
+    ruby_from: Option<usize>,
+    readings: Vec<String>,
     builder: Builder,
     text: String,
     spans: Vec<InlineSpan>,
@@ -842,6 +846,9 @@ struct Row {
 impl State {
     fn new(stylesheet: Rc<StyleSheet>, allowance: Allowance) -> Self {
         Self {
+            counters: counters::Counters::default(),
+            ruby_from: None,
+            readings: Vec::new(),
             builder: Builder::keeping_line_breaks(),
             equation: None,
             formulae: BTreeMap::new(),
@@ -943,10 +950,11 @@ impl State {
         // stayed behind when the body was lifted out, the runs stopped
         // spelling out the paragraph, and the paragraph lost every emphasis
         // and every typeset formula it had.
-        let begins_a_note = self
-            .note
-            .as_ref()
-            .is_some_and(|note| note.spans_from == self.spans.len());
+        let begins_a_note = self.ruby_from == Some(self.spans.len())
+            || self
+                .note
+                .as_ref()
+                .is_some_and(|note| note.spans_from == self.spans.len());
         if let Some(last) = self
             .spans
             .last_mut()
@@ -1059,7 +1067,39 @@ impl State {
                 skip_element(rest, name)
             });
         }
-        // Preserve the reading once, even when fallback parentheses are present.
+        if epub && name == "ruby" {
+            self.ruby_from = (!closing).then_some(self.spans.len());
+            return Some(rest);
+        }
+        // Bind each rt to the preceding group of bases. Leave the source
+        // text and its offsets alone for links, search and selection.
+        if epub && name == "rt" && !closing && !tag.ends_with('/') {
+            if let Some(from) = self.ruby_from {
+                let after = skip_element(rest, name);
+                let taken = &rest[..rest.len() - after.len()];
+                if let Some((body, _)) = taken.rsplit_once("</") {
+                    let words: String = body
+                        .split('<')
+                        .map(|part| part.split_once('>').map_or(part, |(_, t)| t))
+                        .collect();
+                    let words = decode_entities(words.trim());
+                    if from < self.spans.len()
+                        && !words.is_empty()
+                        && words.len() <= 256
+                        && self.readings.len() < 512
+                    {
+                        let key = u16::try_from(self.readings.len()).ok();
+                        for base in &mut self.spans[from..] {
+                            base.style.ruby = key;
+                        }
+                        self.readings.push(words);
+                        self.ruby_from = Some(self.spans.len());
+                        return Some(after);
+                    }
+                }
+            }
+        }
+        // Plain HTML and unsupported ruby structures keep their fallback.
         if name == "rt" {
             self.synthetic(if closing { ")" } else { "(" });
             return Some(rest);
@@ -1148,7 +1188,9 @@ impl State {
                 "introduction",
                 "afterword",
             ]);
+        self.counters.apply(css, self.block_stack.len());
         self.block_stack.push(BlockScope {
+            variables: variables::properties(css),
             language: style.language.clone(),
             role: role.to_owned(),
             tag: name.to_owned(),
@@ -1158,10 +1200,10 @@ impl State {
             separate: separate || style.page_break_before,
             title,
             after: separate || style.page_break_after,
-            suffix: generated(css, "-cobalt-after", inside),
+            suffix: self.counters.content(css, "-cobalt-after", inside),
             parent: std::mem::replace(&mut self.block_style, style),
         });
-        if let Some(prefix) = generated(css, "-cobalt-before", inside) {
+        if let Some(prefix) = self.counters.content(css, "-cobalt-before", inside) {
             self.synthetic(&prefix);
         }
     }
@@ -1611,6 +1653,7 @@ impl State {
             }
             if let Some(at) = self.block_stack.iter().rposition(|scope| scope.tag == name) {
                 let scope = self.block_stack.remove(at);
+                self.counters.leave(self.block_stack.len());
                 self.block_style = scope.parent;
                 let book = &mut self.builder.document;
                 let end = book.blocks.len();
@@ -2071,6 +2114,8 @@ impl State {
         let text = std::mem::take(&mut self.text);
         let spans = normalise_spans(std::mem::take(&mut self.spans));
         let mut style = self.block_style.clone();
+        style.readings = std::mem::take(&mut self.readings);
+        self.ruby_from = None;
         // Both are taken, whichever is set: a mark left standing would be
         // read as belonging to the next block.
         let said_small = std::mem::take(&mut self.said_small);
@@ -2399,7 +2444,9 @@ impl BookStyles {
         tag: &str,
         ancestors: &[BlockScope],
     ) -> (String, BlockScope) {
+        let css = self.sheet.cascade(name, tag, ancestors);
         let scope = BlockScope {
+            variables: variables::properties(&css),
             tag: name.to_owned(),
             language: element_language(tag)
                 .map(str::to_owned)
@@ -2412,7 +2459,7 @@ impl BookStyles {
                 .to_owned(),
             ..BlockScope::default()
         };
-        (self.sheet.cascade(name, tag, ancestors), scope)
+        (css, scope)
     }
 
     fn for_file(&self, source: &str) -> Rc<StyleSheet> {
@@ -2546,6 +2593,8 @@ fn at_rule_keyword(selectors: &str) -> String {
         .to_ascii_lowercase()
 }
 
+mod variables;
+
 impl StyleSheet {
     fn parse(css: &str) -> Self {
         let mut rules = Vec::new();
@@ -2636,31 +2685,15 @@ impl StyleSheet {
                 }
             }
             normal.push_str(&important);
-            return normal;
+            result = normal;
         }
-        result
+        variables::resolve(result, ancestors)
     }
 }
 
-// Generated text joins the same spans as authored words so selection,
-// pagination and link offsets all see one string. Never evaluate URLs.
-fn generated(css: &str, side: &str, tag: &str) -> Option<String> {
-    let (_, v) = declarations(Some(css)).filter(|(k, _)| *k == side).last()?;
-    let value = if let Some(attr) = v.strip_prefix("attr(").and_then(|s| s.strip_suffix(')')) {
-        attribute(tag, attr.trim())?
-    } else {
-        let quote = v.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-        let literal = v.strip_prefix(quote)?.strip_suffix(quote)?;
-        if literal.contains([quote, '\\']) {
-            return None;
-        }
-        literal
-    };
-    (value.len() <= 256).then(|| value.to_owned())
-}
+mod counters;
 
-/// The static reading surface uses light, paged screen styles. Leave
-/// dimensions undecided until layout. A comma separates alternatives.
+/// Evaluate the device capabilities known at import time.
 pub(crate) fn screen_media(media: &str) -> bool {
     media.to_ascii_lowercase().split(',').any(|query| {
         let mut words = query.split_whitespace();
@@ -2712,6 +2745,9 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
                 .get(..6)
                 .is_some_and(|s| s.eq_ignore_ascii_case("@media"))
                 || screen_media(&selectors[6..]))
+                && selectors
+                    .strip_prefix("@supports")
+                    .is_none_or(variables::supports)
                 && depth < MAX_AT_RULE_DEPTH
                 && NESTED_AT_RULES.contains(&at_rule_keyword(selectors).as_str())
             {
@@ -2725,7 +2761,11 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
             continue;
         }
         for selector in selectors.split(',') {
-            let selector = selector.trim().to_ascii_lowercase();
+            let selector = match selector.trim() {
+                ":root" => "html",
+                s => s,
+            }
+            .to_ascii_lowercase();
             let initial = selector
                 .strip_suffix("::first-letter")
                 .or_else(|| selector.strip_suffix(":first-letter"));
@@ -2766,7 +2806,12 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
                 else {
                     continue;
                 };
-                format!("-cobalt-{side}:{value}")
+                let increment = declarations(Some(body))
+                    .filter(|(k, _)| *k == "counter-increment")
+                    .last()
+                    .map(|(_, v)| format!(";-cobalt-increment:{v}"))
+                    .unwrap_or_default();
+                format!("-cobalt-{side}:{value}{increment}")
             } else if initial.is_some() {
                 let Some(lines) = initial_size(body) else {
                     continue;
@@ -3186,6 +3231,9 @@ fn apply_fragmentation(style: &mut BlockStyle, key: &str, value: &str) {
 
 fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
     let mut style = BlockStyle {
+        vertical: parent.vertical,
+        upright: parent.upright,
+        ruby_under: parent.ruby_under,
         language: parent.language.clone(),
         right_to_left: parent.right_to_left,
         hyphens: parent.hyphens,
@@ -3200,6 +3248,18 @@ fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
     };
     for (name, value) in declarations(Some(source)) {
         match name.to_ascii_lowercase().as_str() {
+            "writing-mode" | "-webkit-writing-mode" | "-epub-writing-mode" => match value {
+                "vertical-rl" => style.vertical = Some(true),
+                "vertical-lr" => style.vertical = Some(false),
+                "horizontal-tb" => style.vertical = None,
+                _ => {}
+            },
+            "text-orientation" | "-webkit-text-orientation" | "-epub-text-orientation" => {
+                style.upright = value == "upright";
+            }
+            "ruby-position" | "-webkit-ruby-position" => {
+                style.ruby_under = matches!(value, "under" | "after");
+            }
             "direction" => style.right_to_left = direction_value(value),
             "hyphens" | "-webkit-hyphens" | "-epub-hyphens" => {
                 style.hyphens = match value {
@@ -3283,6 +3343,29 @@ fn percent(value: &str) -> Option<u16> {
 #[allow(clippy::cast_possible_truncation)]
 fn em_hundredths(value: &str) -> Option<u16> {
     let value = value.trim();
+    if value == "0" {
+        return Some(0);
+    }
+    if let Some(expression) = value
+        .strip_prefix("calc(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if expression.contains('(') {
+            return None;
+        }
+        let mut parts = expression.split_whitespace();
+        let left = em_hundredths(parts.next()?)?;
+        let op = parts.next()?;
+        let right = em_hundredths(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        return match op {
+            "+" => Some(left.saturating_add(right).min(2000)),
+            "-" => Some(left.saturating_sub(right)),
+            _ => None,
+        };
+    }
     // Absolute measures use the CSS initial 16px em before reader scaling.
     let (number, unit) = [("rem", 1.), ("em", 1.), ("px", 16.), ("pt", 12.)]
         .into_iter()
@@ -4932,6 +5015,61 @@ mod fixed_pitch_tests {
     }
 
     #[test]
+    fn publisher_counters_increment_with_siblings_and_reset_in_each_section() {
+        let styles = super::BookStyles::complete(
+            r#"section {counter-reset:chapter}
+            h2::before{counter-increment:chapter;content:"Part " counter(chapter, decimal-leading-zero) " · "}"#,
+        );
+        let (doc, _) = super::parse_styled(
+            "<section><h2>East</h2><h2>West</h2></section><section><h2>North</h2></section>",
+            &styles,
+            super::Allowance::whole(),
+        );
+        let titles = doc
+            .blocks
+            .iter()
+            .filter_map(crate::Block::text)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            ["Part 01 · East", "Part 02 · West", "Part 01 · North"]
+        );
+    }
+
+    #[test]
+    fn vertical_ruby_groups_inherit_variables_without_altering_logical_text() {
+        let styles = super::BookStyles::complete(
+            r"
+          :root {--advance: 2em; --dir: vertical-rl}
+          @supports (writing-mode:vertical-rl){body{ writing-mode:var(--dir); }}
+          @supports (display:grid){p{display:none}}
+          p{margin-block-start:calc(var(--advance) - 8px); ruby-position:under}
+          .alternate {--dir:vertical-lr;writing-mode:var(--dir);text-orientation:upright}
+          .end {writing-mode: horizontal-tb; --a:var(--a);text-indent:var(--a);}
+        ",
+        );
+        let (doc, _) = super::parse_styled(
+            r#"<html><body><p>春の<ruby>海<rt>うみ</rt>辺<rt>べ</rt></ruby>。</p>
+          <p class="alternate">風</p><p class="end">末</p></body></html>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        let p = &doc.rich[&0];
+        assert_eq!(doc.blocks[0].text(), Some("春の海辺。"));
+        assert_eq!(p.style.readings, ["うみ", "べ"]);
+        assert_eq!(
+            p.spans.iter().map(|s| s.style.ruby).collect::<Vec<_>>(),
+            [None, Some(0), Some(1), None]
+        );
+        assert_eq!(p.style.vertical, Some(true));
+        assert!(p.style.ruby_under);
+        assert_eq!(p.style.margin_before_em, 150);
+        assert_eq!(doc.rich[&1].style.vertical, Some(false));
+        assert!(doc.rich[&1].style.upright);
+        assert_eq!(doc.rich[&2].style.vertical, None);
+    }
+
+    #[test]
     fn language_scopes_child_selectors_and_ruby_survive_the_cascade() {
         let styles = super::BookStyles::complete(
             r#"
@@ -4964,7 +5102,9 @@ mod fixed_pitch_tests {
         let jp = &doc.rich[&1].style;
         assert_eq!(jp.right_to_left, Some(false));
         assert_eq!(jp.margin_before_em, 0);
-        assert_eq!(doc.blocks[1].text(), Some("漢(かん)"));
+        assert_eq!(doc.blocks[1].text(), Some("漢"));
+        assert_eq!(jp.readings, ["かん"]);
+        assert_eq!(doc.rich[&1].spans[0].style.ruby, Some(0));
         assert_eq!(doc.rich[&2].style.language, ar.language);
     }
 

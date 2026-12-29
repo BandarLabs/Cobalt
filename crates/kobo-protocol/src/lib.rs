@@ -5904,6 +5904,7 @@ fn encoded_screen_len(
     for node in &screen.nodes {
         add_encoded_len(&mut length, encoded_node_len(node, depth, count, version)?)?;
         if version >= BOOK_TYPE_VERSION {
+            add_encoded_len(&mut length, book_type::length(node, screen)?)?;
             if let Node::Heading { id, .. } = node {
                 add_encoded_len(
                     &mut length,
@@ -7353,6 +7354,7 @@ fn encode_screen(
         // Book headings keep their level in the node and their publisher
         // face and alignment in the screen's run map.
         if version >= BOOK_TYPE_VERSION {
+            book_type::encode(output, node, screen)?;
             if let Node::Heading { id, text, .. } = node {
                 encode_spans(
                     output,
@@ -7596,6 +7598,8 @@ fn encode_spans(
 
     Ok(())
 }
+
+mod book_type;
 
 fn decode_spans(
     reader: &mut Reader<'_>,
@@ -9198,9 +9202,13 @@ fn decode_screen(
     }
     let mut nodes = Vec::with_capacity(count_nodes);
     let mut runs = std::collections::BTreeMap::new();
+    let mut book = std::collections::BTreeMap::new();
     for _ in 0..count_nodes {
         let node = decode_node(reader, depth, count, version)?;
         if version >= BOOK_TYPE_VERSION {
+            if let Some(format) = book_type::decode(reader, &node)? {
+                book.insert(node.id(), format);
+            }
             if let Node::Heading { id, text, .. } = &node {
                 let spans = decode_spans(reader, text, version)?;
                 if !spans.is_empty() {
@@ -9255,6 +9263,7 @@ fn decode_screen(
     };
     let mut screen = Screen::new(id, nodes);
     screen.runs = runs;
+    screen.book = book;
     screen.overlay = overlay;
     screen.accent = kobo_ui::ScreenAccent::decided(accent);
     screen.top_bar = top_bar;

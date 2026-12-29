@@ -32,6 +32,50 @@ mod fixed;
 /// Internal plate names survive the same block and anchor indexing as text.
 pub const FIXED_PREFIX: &str = "epub-fixed:";
 
+/// A synthetic spread is composed at pagination time, after orientation is known.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SpreadPolicy {
+    #[default]
+    Auto,
+    Both,
+    Landscape,
+    None,
+}
+
+impl SpreadPolicy {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "none" => Self::None,
+            "auto" => Self::Auto,
+            "landscape" => Self::Landscape,
+            "portrait" | "both" => Self::Both,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub fn enabled(self, landscape: bool) -> bool {
+        match self {
+            Self::Auto | Self::Landscape => landscape,
+            Self::Both => true,
+            Self::None => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageSide {
+    Left,
+    Right,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Spread {
+    pub policy: SpreadPolicy,
+    pub side: PageSide,
+}
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -123,6 +167,11 @@ fn rename_formulae(
 /// the `<title>` of chapter four is "Chapter Four".
 fn name_the_book(builder: &mut Builder, package: &Package) {
     builder.document.is_epub = true;
+    if package.spread_overrides.is_empty()
+        && !package.sides.values().any(|side| *side == PageSide::Center)
+    {
+        builder.document.reflow_spread = Some(package.spread);
+    }
     builder.document.right_to_left = package.rtl;
     builder.document.subtitle.clone_from(&package.subtitle);
     if let Some(title) = &package.title {
@@ -292,7 +341,8 @@ fn parse_spine(
     let total = package.reading_order().count().clamp(1, MAX_PARTS);
     let mut reported = 0;
     let mut plates = fixed::Plates::default();
-    for (i, (id, fixed)) in package.reading_order().enumerate() {
+    let mut side = package.recto();
+    for (i, (spine_index, id, fixed)) in package.reading_order().enumerate() {
         report_progress(&mut opening, &mut reported, i, total);
         if parts >= MAX_PARTS {
             truncated = true;
@@ -341,6 +391,7 @@ fn parse_spine(
         let inside = directory_of(&name);
         let renamed = rename_formulae(&mut part, parts, &mut formulae, &mut presented_formulae);
         let positions = append_part(&mut builder, &mut part, &inside, &renamed);
+        side = package.place_leaf(&mut builder.document, start, spine_index, side);
         index_anchors(&mut anchors, &name, part.anchors, &positions, builder.len());
         // A link's target was written relative to this file too, and its
         // fragment is the whole point: a footnote marker points at a place
@@ -1640,6 +1691,9 @@ struct Package {
     manifest: BTreeMap<String, Item>,
     /// Spine entries in order, each with whether it is part of the main flow.
     spine: Vec<(String, bool)>,
+    spread: SpreadPolicy,
+    sides: BTreeMap<usize, PageSide>,
+    spread_overrides: BTreeMap<usize, SpreadPolicy>,
     pre_paginated: bool,
     rtl: Option<bool>,
     layout_overrides: BTreeMap<usize, bool>,
@@ -1671,6 +1725,66 @@ fn package_id(value: &str) -> String {
 }
 
 impl Package {
+    fn recto(&self) -> PageSide {
+        if self.rtl == Some(true) {
+            PageSide::Left
+        } else {
+            PageSide::Right
+        }
+    }
+
+    fn place_leaf(
+        &self,
+        doc: &mut Document,
+        start: usize,
+        index: usize,
+        side: PageSide,
+    ) -> PageSide {
+        if let Some(side) = self.sides.get(&index) {
+            doc.spine_sides.insert(start, *side);
+        }
+        if !matches!(doc.blocks.get(start),Some(Block::Picture{name,..}) if name.starts_with(FIXED_PREFIX))
+        {
+            return self.recto();
+        }
+        let policy = self
+            .spread_overrides
+            .get(&index)
+            .copied()
+            .unwrap_or(self.spread);
+        let side = self.sides.get(&index).copied().unwrap_or(side);
+        doc.spreads.insert(start, Spread { policy, side });
+        match side {
+            PageSide::Left => PageSide::Right,
+            PageSide::Right => PageSide::Left,
+            PageSide::Center => self.recto(),
+        }
+    }
+
+    fn placement(&mut self, inside: &str) {
+        for prop in attribute(inside, "properties")
+            .unwrap_or_default()
+            .split_whitespace()
+        {
+            let at = self.spine.len();
+            let side = match prop.strip_prefix("rendition:").unwrap_or(prop) {
+                "page-spread-left" => PageSide::Left,
+                "page-spread-right" => PageSide::Right,
+                "page-spread-center" => PageSide::Center,
+                _ => {
+                    if let Some(policy) = prop
+                        .strip_prefix("rendition:spread-")
+                        .and_then(SpreadPolicy::parse)
+                    {
+                        self.spread_overrides.insert(at, policy);
+                    }
+                    continue;
+                }
+            };
+            self.sides.insert(at, side);
+        }
+    }
+
     fn add_reference(&mut self, tag: &str) {
         let Some(href) = attribute(tag, "href").map(decode_entities) else {
             return;
@@ -1743,7 +1857,7 @@ impl Package {
     /// book whose *every* entry is marked that way is a book somebody's tool
     /// mislabelled, and honouring the marking there yields nothing at all, so
     /// in that case the marking is ignored and the whole spine is read.
-    fn reading_order(&self) -> impl Iterator<Item = (&String, bool)> {
+    fn reading_order(&self) -> impl Iterator<Item = (usize, &String, bool)> {
         let any_linear = self.spine.iter().any(|(_, linear)| *linear);
         self.spine
             .iter()
@@ -1751,6 +1865,7 @@ impl Package {
             .filter(move |(_, (_, linear))| *linear || !any_linear)
             .map(|(index, (id, _))| {
                 (
+                    index,
                     id,
                     *self
                         .layout_overrides
@@ -1807,6 +1922,9 @@ fn read_package(xml: &str) -> Package {
                 }
             }
             (true, "meta") => {
+                if meta_property.as_deref() == Some("rendition:spread") {
+                    package.spread = SpreadPolicy::parse(before.trim()).unwrap_or_default();
+                }
                 if meta_property.as_deref() == Some("rendition:layout") {
                     package.pre_paginated = before.trim() == "pre-paginated";
                 }
@@ -1838,6 +1956,7 @@ fn read_package(xml: &str) -> Package {
                     {
                         package.layout_overrides.insert(package.spine.len(), fixed);
                     }
+                    package.placement(inside);
                     package.spine.push((id, linear));
                 }
             }
@@ -2845,6 +2964,9 @@ mod tests {
         assert_eq!(doc.blocks.len(), 7);
         assert_eq!(doc.anchors["OEBPS/a.xhtml#title"], 0);
         assert_eq!(doc.anchors["OEBPS/blank.xhtml"], 2);
+        assert_eq!(doc.spreads[&0].side, super::PageSide::Left);
+        assert_eq!(doc.spreads[&2].side, super::PageSide::Right);
+        assert!(!doc.spreads.contains_key(&6));
         assert_eq!(doc.blocks[6].text(), Some("Afterword"));
         let svg = std::str::from_utf8(&doc.images["epub-fixed:0"]).unwrap();
         assert!(

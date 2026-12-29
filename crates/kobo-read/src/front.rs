@@ -15,6 +15,15 @@ impl Reader {
         screen: &ScreenBuilder,
         pieces: &[Piece],
     ) -> Option<ScreenBuilder> {
+        if pieces.iter().any(|p| {
+            self.document
+                .rich
+                .get(&crate::index_of(p.block))
+                .is_some_and(|r| r.style.vertical.is_some() || !r.style.readings.is_empty())
+        }) {
+            return None;
+        }
+
         let range = self.document.title_page.as_ref()?;
         let pieces = match pieces {
             [body @ .., rule] if rule.kind == Kind::Rule => body,

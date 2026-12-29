@@ -56,6 +56,7 @@ use kobo_ui::TextScale;
 use kobo_ui::{quote_offsets, wrap_text_in, DisplayMetrics, Face, FontSize, Glyph, ProseArea};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod columns;
 mod copy;
 mod find;
 mod front;
@@ -319,6 +320,8 @@ pub struct Piece {
     /// with the words before it. Nothing for a picture given its full room,
     /// and for everything that is not a picture.
     plate_mm: Option<u16>,
+    /// Which half of a reflowable spread holds this fragment.
+    right_leaf: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1175,7 +1178,18 @@ impl Reader {
         limit: usize,
     ) -> bool {
         let first = batch.pages.len();
-        batch.stop = first.saturating_add(limit);
+        let mut area = area;
+        let facing = *batch
+            .facing
+            .get_or_insert_with(|| columns::facing(&self.document, metrics, area));
+        if facing {
+            area.width = kobo_ui::book::column_width(area.width, area.gap);
+        }
+        batch.stop = first.saturating_add(if facing {
+            limit.saturating_mul(2)
+        } else {
+            limit
+        });
         let capped = kobo_ui::with_reading_font(self.publisher_font, || {
             kobo_ui::with_reading_scale(self.memory.scale, || {
                 paginate(
@@ -1194,6 +1208,9 @@ impl Reader {
             &mut batch.pages[first..],
             &mut batch.offsets,
         );
+        if facing {
+            columns::bind(batch, first, &self.document);
+        }
         capped
     }
 
@@ -2731,6 +2748,12 @@ impl Reader {
 
     fn page_content(&self, mut screen: ScreenBuilder) -> ScreenBuilder {
         let pieces = self.page();
+        if pieces.first().is_some_and(|p| p.right_leaf.is_some()) {
+            return self.facing_content(screen);
+        }
+        if self.spread() {
+            return self.spread_content(screen);
+        }
         if let Some(leaf) = self.title_leaf(&screen, pieces) {
             return leaf;
         }
@@ -2747,7 +2770,7 @@ impl Reader {
             // Nothing at the top or bottom of a page: the margin there is
             // already the separation, and a spacer would spend a line of
             // reading on saying so twice.
-            if at > 1 {
+            if at > 1 && columns::vertical(&self.document, index_of(piece.block)).is_none() {
                 if let Some(space) = self.between(&pieces[at - 2], piece) {
                     screen = screen.spacer(space);
                 }
@@ -2889,7 +2912,7 @@ impl Reader {
         }
     }
 
-    fn book_screen(&self, title: &str) -> Screen {
+    fn ordinary_screen(&self, title: &str) -> Screen {
         let mut screen = ScreenBuilder::new("reader")
             .reading(true)
             .owns_back(!self.navigation.is_empty())
@@ -4988,6 +5011,7 @@ fn place_lines(text: &str, block: Locator, placing: &mut Placing<'_>, area: Pros
             source_offset: None,
             row: None,
             plate_mm: None,
+            right_leaf: None,
         });
         placed += take;
     }
@@ -5710,6 +5734,7 @@ fn row_piece(block: usize, kind: Kind, cells: &[String], columns: &[u16]) -> Pie
         source_offset: None,
         row: Some((cells.to_vec(), columns.to_vec())),
         plate_mm: None,
+        right_leaf: None,
     }
 }
 
@@ -5829,6 +5854,8 @@ struct Batch {
     flow: Option<Flow>,
     offsets: BTreeMap<Locator, usize>,
     stop: usize,
+    facing: Option<bool>,
+    pending_leaf: Vec<Piece>,
 }
 
 /// Everything crossing a yield belongs to the current layout. No prefix is
@@ -5965,20 +5992,28 @@ fn paginate(
                     capped = true;
                     break;
                 }
-                pages.push(vec![Piece {
-                    block: index,
-                    kind: Kind::Picture,
-                    text: alt.clone(),
-                    spans: Vec::new(),
-                    formulae: Vec::new(),
-                    presentation: kobo_ui::ParagraphPresentation::PLAIN,
-                    source_offset: None,
-                    row: None,
-                    plate_mm: None,
-                }]);
+                let mut leaves = vec![columns::plate(index, alt)];
+                if batch.facing != Some(true)
+                    && !late
+                    && columns::pair(document, index_of(index), metrics.width > metrics.height)
+                {
+                    if let Some(Block::Picture { alt, .. }) = document.blocks.get(next + 1) {
+                        leaves.push(columns::plate(index + 2, alt));
+                        next += 2;
+                    }
+                }
+                pages.push(leaves);
                 file_has_words = false;
                 continue;
             }
+        }
+        let vertical = columns::vertical(document, index_of(index));
+        if page
+            .last()
+            .and_then(|p| columns::vertical(document, index_of(p.block)))
+            != vertical
+        {
+            force_page_break(&mut pages, &mut page, &mut used);
         }
         let kind = kind_of(block, rich, highlights.contains(&index));
         // A seam is a new page when the book marks a start there, or when the
@@ -5986,7 +6021,10 @@ fn paginate(
         // and the words of the next file drawn under it are not.
         if kind == Kind::Break {
             let next = index_of(index) + 1;
-            if !file_has_words || seam_starts_a_page(document, &chapter_starts, next) {
+            if !file_has_words
+                || seam_starts_a_page(document, &chapter_starts, next)
+                || (batch.facing == Some(true) && document.spine_sides.contains_key(&next))
+            {
                 force_page_break(&mut pages, &mut page, &mut used);
             }
             file_has_words = false;
@@ -6026,6 +6064,64 @@ fn paginate(
         } else {
             kind
         };
+        if let (Some(text), Some(format)) = (
+            block.text(),
+            columns::format(document, index_of(index), 0, usize::MAX),
+        ) {
+            let (extent, capacity) = if vertical.is_some() {
+                (area.height, area.width)
+            } else {
+                (area.width, area.height)
+            };
+            let pitch = format.pitch(area.face);
+            let emphasis = rich.map_or_else(Vec::new, |r| block_emphasis(r, faces));
+            let lines = format.ranges(text, &emphasis, extent, area.face);
+            let mut placed = lines.iter().position(|&(_, end)| end > within).unwrap_or(0);
+            let mut source_at = 0;
+            while placed < lines.len() {
+                let seam = if page.is_empty() || vertical.is_some() {
+                    0
+                } else {
+                    gap
+                };
+                let room = (capacity - used - seam) / pitch;
+                if room < 1 && !page.is_empty() {
+                    force_page_break(&mut pages, &mut page, &mut used);
+                    continue;
+                }
+                if pages.len() >= MAX_PAGES {
+                    capped = true;
+                    break 'blocks;
+                }
+                let take = usize::try_from(room.max(1))
+                    .unwrap_or(1)
+                    .min(lines.len() - placed);
+                let from = lines[placed].0;
+                let to = lines[placed + take - 1].1;
+                let fragment = &text[from..to];
+                source_at = source_at.max(from);
+                let (spans, formulae, presentation) =
+                    piece_presentation(faces, rich, fragment, &mut source_at);
+                page.push(Piece {
+                    block: index,
+                    text: fragment.to_owned(),
+                    kind: Kind::Body,
+                    spans,
+                    formulae,
+                    presentation,
+                    source_offset: u32::try_from(from).ok(),
+                    row: None,
+                    plate_mm: None,
+                    right_leaf: None,
+                });
+                used += seam + lines_high(take, pitch);
+                placed += take;
+            }
+            if rich.is_some_and(|r| r.style.page_break_after) {
+                force_page_break(&mut pages, &mut page, &mut used);
+            }
+            continue;
+        }
         let size = kind.size();
         // A heading is drawn by the toolkit in the interface face, whatever
         // face the book asked for, and at the size its level is set at, so
@@ -6150,6 +6246,7 @@ fn paginate(
                 source_offset: None,
                 row: None,
                 plate_mm: None,
+                right_leaf: None,
             });
             continue;
         }
@@ -6205,6 +6302,7 @@ fn paginate(
                     source_offset: None,
                     row: None,
                     plate_mm: None,
+                    right_leaf: None,
                 });
                 continue;
             }
@@ -6489,6 +6587,7 @@ fn paginate(
                         .and_then(|(start, _)| u32::try_from(*start).ok()),
                     row: None,
                     plate_mm: None,
+                    right_leaf: None,
                 });
                 placed += take;
             }
@@ -6538,6 +6637,7 @@ fn paginate(
                         source_offset: None,
                         row: None,
                         plate_mm: None,
+                        right_leaf: None,
                     },
                     &mut Placing {
                         seam,
@@ -6750,6 +6850,7 @@ fn paginate(
                         source_offset: None,
                         row: None,
                         plate_mm: None,
+                        right_leaf: None,
                     });
                     placed = end;
                 }
@@ -6808,6 +6909,7 @@ fn paginate(
                 source_offset: None,
                 row: None,
                 plate_mm: None,
+                right_leaf: None,
             });
             placed += take;
         }
@@ -9674,6 +9776,7 @@ mod tests {
             source_offset: None,
             row: None,
             plate_mm: None,
+            right_leaf: None,
         };
         let next = super::collapsed_after(Some(&previous), spaced);
         assert_eq!(next.margin_before_em, 0, "a quarter em, not half of one");

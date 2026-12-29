@@ -336,3 +336,29 @@ fn book_runs_and_listings_survive_the_wire_and_downgrade_to_plain_cells() {
         }
     ));
 }
+
+#[test]
+fn vertical_readings_are_bounded_and_optional_on_older_readers() {
+    use kobo_ui::book::{Axis, Format, Ruby};
+    let original = page(None);
+    let mut styled = original.clone();
+    let id = NodeId(1);
+    styled.book.insert(
+        id,
+        Format {
+            axis: Axis::Rl,
+            under: true,
+            lane: true,
+            ruby: vec![Ruby {
+                start: 0,
+                end: 2,
+                reading: "いと".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &styled), styled);
+    assert_eq!(round_trip(BOOK_TYPE_VERSION - 1, &styled), original);
+    styled.book.get_mut(&id).unwrap().ruby[0].end = 999;
+    assert!(encode(&frame(BOOK_TYPE_VERSION, Message::SetScreen(styled))).is_err());
+}
