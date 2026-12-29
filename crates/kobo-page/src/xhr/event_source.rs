@@ -333,6 +333,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_source_that_the_rules_of_the_page_refuse_is_not_asked_for_again() {
+        let options = crate::Options {
+            headers: vec![(
+                "Content-Security-Policy".into(),
+                "connect-src 'self'".into(),
+            )],
+            ..Default::default()
+        };
+        let body = "<script>s = new EventSource('https://far.example/'); told = [];
+            s.onerror = () => told.push(s.readyState)</script>";
+        let mut p = crate::frame_tests::shown_with(options, body, "").0;
+        let said = p.eval("told.join() + ' ' + s.readyState");
+        assert_eq!(said.expect("a script of ours"), "2 2");
+    }
+
+    #[test]
     fn events_are_read_whatever_ends_the_lines_and_wherever_the_parts_break() {
         let text = "\u{feff}: hello\r\ndata: one\r\ndata:two\r\rid: 7\nevent: news\ndata\n\nretry: 50\nid: 8\n\ndata: cut off";
         let whole = Reader::new(String::new()).read(text.as_bytes());

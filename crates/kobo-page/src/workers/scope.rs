@@ -156,6 +156,7 @@ pub static NAMES: &[&str] = &[
     "ReadableStreamBYOBRequest",
     "ReadableStreamDefaultController",
     "ReadableStreamDefaultReader",
+    "ReportingObserver",
     "Request",
     "Response",
     "Scheduler",
@@ -284,6 +285,7 @@ pub fn install(vm: &mut Vm) {
     crate::url_class::install(vm);
     crate::url_pattern::install(vm);
     crate::permissions::install_common(vm);
+    crate::reporting::install(vm);
     crate::locks::install(vm);
     crate::trusted::install(vm);
     crate::encoding::install(vm);

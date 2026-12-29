@@ -243,7 +243,7 @@ events! {
         ("violatedDirective", Ty::Text), ("effectiveDirective", Ty::Text),
         ("originalPolicy", Ty::Text), ("sourceFile", Ty::Usv), ("sample", Ty::Text),
         ("disposition", Ty::Force), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
-        ("columnNumber", Ty::ULong),
+        ("columnNumber", Ty::ULong), ("urlHash", Ty::Text), ("evalHash", Ty::Text),
     ]
     SUBMIT_EVENT "SubmitEvent": EVENT NEW [("submitter", Ty::Of("HTMLElement"))]
     FORM_DATA_EVENT "FormDataEvent": EVENT NEW_WITH [("formData", Ty::Must("FormData"))]

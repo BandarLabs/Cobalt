@@ -144,7 +144,6 @@ pub fn kept_for(p: &Page, r: RealmId, origin: String) -> String {
     kept_among(around(p, r), origin)
 }
 /// The same for a page of an origin that is to be shown in a frame of a window.
-#[cfg(feature = "offline")]
 pub fn kept_inside(p: &Page, r: RealmId, origin: String) -> String {
     let all = around(p, r).map(|mut all| {
         all.insert(0, origin.clone());
@@ -202,9 +201,13 @@ impl Page {
         request.from = origin(self, r);
         self.make_safe(r, &mut request);
         if let Some(doc) = self.doc_of(r) {
-            let ways = Ways::of(self, doc, what_for(request.dest));
-            request.ways = std::mem::take(&mut request.ways).and(ways);
+            // What a site is told of its own page goes by no rule.
+            if request.dest != "report" {
+                let ways = Ways::of(self, doc, what_for(request.dest));
+                request.ways = std::mem::take(&mut request.ways).and(ways);
+            }
             request.embeds = crate::csp::embeds(self, doc);
+            request.tells = crate::embedding::told(self, doc).tells;
             // Another site that is not told who asks gives nothing that is only
             // for the reader.
             let is_foreign = crate::url::origin(&request.url) != request.from;

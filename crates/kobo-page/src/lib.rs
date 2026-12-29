@@ -11,6 +11,7 @@
 pub mod abort;
 mod across;
 pub mod ahead;
+mod allow;
 pub mod aloud;
 pub mod ask;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub mod calm;
 pub mod caret_at;
 pub mod changes;
 pub mod charset;
+mod clearing;
 pub mod clipboard;
 pub mod cloning;
 pub mod commands;
@@ -45,6 +47,7 @@ mod cut_tests;
 mod deep_tests;
 pub mod digest;
 pub mod document;
+mod document_policy;
 #[cfg(test)]
 mod dom_tests;
 pub mod driven;
@@ -117,6 +120,7 @@ pub mod range;
 pub mod reader;
 pub mod rect;
 pub mod reflect;
+pub mod reporting;
 pub mod resize;
 #[cfg(test)]
 mod rest_tests;
@@ -192,6 +196,7 @@ pub mod rendered;
 pub mod rest;
 pub mod reveal;
 pub mod srcset;
+mod structured;
 pub mod submit;
 pub mod svg;
 pub mod tables;

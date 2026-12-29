@@ -235,6 +235,10 @@ enum Turn {
     Over,
 }
 
+/// Why nothing is asked for that the rules of the page are against.
+const REFUSED: &str = "the page's own rules do not allow the address";
+const UNSAFE: &str = "a secure page cannot load from an address that is not";
+
 /// Ports of services that a page must not be able to talk to.
 pub const BAD_PORTS: &[u16] = &[
     0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101,
@@ -397,7 +401,7 @@ impl Load {
             if crate::csp::went_on(&first, last)
                 && !crate::csp::may_go_on(vm, None, what, (last, &first))
             {
-                return Err("the page's own rules do not allow the address".into());
+                return Err(REFUSED.into());
             }
         }
         if answer.urls.is_empty() && !answer.is_hidden() {
@@ -428,6 +432,10 @@ impl Load {
             _ => signed.asks(None),
         };
         signed
+    }
+    /// Whether it tells a site of what went wrong on its page.
+    fn is_report(&self) -> bool {
+        self.ask.initiator == crate::reporting::SENDER
     }
     fn here(&self) -> &Url {
         self.urls.last().expect("there is always one")
@@ -499,7 +507,10 @@ impl Load {
         }
         let sent_on = self.urls.len() > 1;
         let what = self.what();
+        // A site hears of what its rules refused, whatever they say of that.
+        let is_report = self.is_report();
         let allowed = match self.urls.first().filter(|_| sent_on) {
+            _ if is_report => true,
             Some(first) => {
                 let first = first.href();
                 crate::csp::may_go_on(vm, None, what, (&url.href(), &first))
@@ -507,10 +518,10 @@ impl Load {
             None => crate::csp::may_use_here(vm, what, &url.href()),
         };
         if !allowed {
-            return Err("the page's own rules do not allow the address".into());
+            return Err(REFUSED.into());
         }
         if crate::safe::refuses(page(vm), r, &url) {
-            return Err("a secure page cannot load from an address that is not".into());
+            return Err(UNSAFE.into());
         }
         if self.is_limited() && self.ask.body.is_some() {
             let size = |l: &Load| match &l.ask.body {
@@ -535,7 +546,7 @@ impl Load {
         let from = from.and_then(|f| policy::referrer(self.ask.policy, f, &url));
         self.ask.referrer = from.map_or(Referrer::None, Referrer::Url);
         #[cfg(feature = "offline")]
-        if let Some(x) = self.for_worker(vm) {
+        if let Some(x) = (!is_report).then(|| self.for_worker(vm)).flatten() {
             return Ok(Next::Send(x));
         }
         if self.kind == Kind::Cors && !self.allowed && self.needs_leave(vm) {
@@ -640,12 +651,16 @@ impl Load {
             #[cfg(not(feature = "offline"))]
             sent_on: self.was_elsewhere(),
             report: self.ask.keepalive,
-            initiator: self.ask.initiator,
+            initiator: match self.is_report() {
+                true => "",
+                false => self.ask.initiator,
+            },
             mode: self.ask.mode,
             includes: self.ask.credentials == Credentials::Include,
             dest: match self.ask.initiator {
                 "css" => "font",
                 "track" => "track",
+                crate::reporting::SENDER => "report",
                 #[cfg(feature = "offline")]
                 _ if self.ask.cause.is_ahead => self.ask.cause.dest,
                 _ => "",
@@ -655,6 +670,10 @@ impl Load {
             #[cfg(not(feature = "offline"))]
             site: self.farthest(),
             is_own_affair: true,
+            first: match self.urls.len() {
+                0 | 1 => String::new(),
+                _ => self.urls.first().map_or(String::new(), bare),
+            },
             ..Exchange::default()
         }
     }
@@ -758,6 +777,7 @@ impl Load {
             headers: list,
             rank: self.ask.rank,
             mode: Mode::Cors,
+            dest: if self.is_report() { "report" } else { "" },
             site: self.farthest(),
             is_own_affair: true,
             ..Exchange::default()

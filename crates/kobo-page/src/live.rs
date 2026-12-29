@@ -45,6 +45,10 @@ pub struct Options {
     pub frame: Duration,
     /// What the server said when it sent the page. `Referrer-Policy` is heeded.
     pub headers: Vec<(String, String)>,
+    /// The page comes from what the program has kept of an earlier visit, as
+    /// when the reader goes back to it. The rules in `headers` hold as before,
+    /// but what the server asked to be done once has been done then.
+    pub shown_again: bool,
     /// What `navigator.userAgent` says.
     pub user_agent: String,
     /// The reader's languages, the one they like most first.
@@ -162,6 +166,7 @@ impl Default for Options {
             slice: None,
             frame: Duration::from_millis(125),
             headers: Vec::new(),
+            shown_again: false,
             user_agent: "Mozilla/5.0 (X11; Linux armv7l) Browse/1.0".into(),
             languages: vec!["en-US".into(), "en".into()],
             zone: Rc::new(Zone::utc()),
@@ -344,6 +349,7 @@ pub fn install(vm: &mut Vm) {
     crate::shadow::install(vm);
     crate::observer::install(vm);
     crate::permissions::install(vm);
+    crate::reporting::install(vm);
     crate::whole::install(vm);
     crate::closing::install(vm);
     crate::navigation::install(vm);
@@ -1017,12 +1023,20 @@ impl LivePage {
         let holds = p.options.early && p.scripts.sheets > 0;
         (is_seen || holds) && self.heard.is_none_or(|t| now >= t + LIES)
     }
+    /// Tells the windows of what they were not given.
+    fn tell_withheld(&mut self) {
+        let all = self.page().wire.borrow_mut().take_withheld();
+        for it in all {
+            crate::embedding::tell(&mut self.vm, it);
+        }
+    }
     fn arrive(&mut self, wait: Duration) -> bool {
         let wire = page(&mut self.vm).wire.clone();
         let got = wire.borrow_mut().poll(wait);
         if !matches!(&got, Some((_, Arrival::Head(_) | Arrival::Data(_)))) {
             self.heard = Some(self.now());
         }
+        self.tell_withheld();
         let early = wire.borrow_mut().take_news();
         let has_news = !early.is_empty();
         if has_news {
@@ -1036,6 +1050,16 @@ impl LivePage {
             return true;
         }
         let whose = wire.borrow().whose(id);
+        if let Arrival::Head(head) = &what {
+            // What comes for a frame clears what the site keeps there, and is
+            // seen to where the page is put into it.
+            if !crate::frame::waits_for(self.page(), id) {
+                let asked = wire.borrow().asked_of(id);
+                if let Some((asked, knows)) = asked {
+                    crate::clearing::came(&mut self.vm, whose, &asked, head, knows);
+                }
+            }
+        }
         let trip = wire.borrow_mut().went(id, &what);
         if let Some(t) = trip {
             crate::performance::went(&mut self.vm, t);
@@ -1044,6 +1068,7 @@ impl LivePage {
             wire.borrow_mut().over(id);
         }
         if workers::arrived(&mut self.vm, id, &what) {
+            self.tell_withheld();
             return true;
         }
         #[cfg(feature = "offline")]

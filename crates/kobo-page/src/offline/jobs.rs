@@ -770,7 +770,7 @@ pub fn activated(vm: &mut Vm, version: u32) {
         look_again(page(vm), of);
     }
 }
-fn unregister(vm: &mut Vm, key: &str, of: u32) {
+pub fn unregister(vm: &mut Vm, key: &str, of: u32) {
     let Some(r) = registry(page(vm)).get(of) else {
         return;
     };

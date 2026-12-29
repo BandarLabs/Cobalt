@@ -86,39 +86,57 @@ fn room_of(p: &Page, r: RealmId) -> (RealmId, bool) {
     let of = all.iter().take_while(same).last().copied().unwrap_or(r);
     (of, all.last() == Some(&of))
 }
-/// Whether the server of the page has kept it from sending anything later, as in
-/// `Permissions-Policy: deferred-fetch=()`.
-fn is_kept_from(p: &Page, name: &str) -> bool {
-    use crate::structured::{dictionary, joined, Member};
-    let says = joined(&p.options.headers, "permissions-policy").and_then(|t| dictionary(&t));
-    let says = says.unwrap_or_default();
-    let mut own = says.iter().filter(|m| m.0 == name);
-    own.any(|m| matches!(&m.1, Member::Many(all, _) if all.is_empty()))
+/// Whether the site of a window, and those of the pages around it, let it have
+/// something waiting.
+fn may(p: &mut Page, r: RealmId, name: &str) -> bool {
+    let doc = p.doc_of(r);
+    doc.is_some_and(|doc| crate::allow::has(p, doc, name))
 }
 /// How much more a window may have waiting for a server.
-fn room_left(p: &Page, r: RealmId, origin: &str) -> usize {
+///
+/// The page in front has the most. It can lend a frame of another site as much
+/// as may be for one server, which it then has less itself. Any other such
+/// frame has a little of its own.
+fn room_left(p: &mut Page, r: RealmId, origin: &str) -> usize {
     let (room, is_in_front) = room_of(p, r);
     let all = p.part_ref::<Later>().map_or(&[][..], |l| l.0.as_slice());
-    let sum = |of: &dyn Fn(&&Waiting) -> bool| -> usize {
-        let own = all.iter().filter(|w| w.room == room);
-        own.filter(of).map(|w| w.size).sum()
+    let sum = |of: RealmId, whom: Option<&str>| -> usize {
+        let own = all.iter().filter(|w| w.room == of);
+        let own = own.filter(|w| whom.is_none_or(|o| w.origin == o));
+        own.map(|w| w.size).sum()
     };
-    let taken = sum(&|_| true);
-    if is_in_front {
-        if is_kept_from(p, "deferred-fetch") {
-            return 0;
-        }
-        let for_one = FOR_ONE.saturating_sub(sum(&|w| w.origin == origin));
-        return for_one.min(ROOM.saturating_sub(taken));
-    }
-    if is_kept_from(p, "deferred-fetch-minimal") {
-        return 0;
-    }
+    let front = { crate::asker::realms_around(p, room) }.last().copied();
+    let front = front.unwrap_or(room);
+    let (taken, for_one) = (sum(room, None), sum(room, Some(origin)));
+    let of_front = sum(front, None);
     let mut others: Vec<RealmId> = all.iter().map(|w| w.room).collect();
     others.retain(|&o| o != room && !room_of(p, o).1);
     others.sort_unstable();
     others.dedup();
-    if others.len() >= FRAMES {
+
+    let mut whole = ROOM;
+    if !may(p, front, "deferred-fetch-minimal") {
+        // What the frames cannot have is left to the page.
+        whole += LEAST * FRAMES;
+    }
+    let mut lent = 0;
+    for &o in &others {
+        lent += usize::from(may(p, o, "deferred-fetch"));
+    }
+    let of_front = whole.saturating_sub(of_front + lent * FOR_ONE);
+    if may(p, room, "deferred-fetch") {
+        let left = FOR_ONE.saturating_sub(for_one);
+        if is_in_front {
+            return left.min(of_front);
+        }
+        if of_front >= FOR_ONE {
+            return left.min(FOR_ONE.saturating_sub(taken));
+        }
+    }
+    if is_in_front || !may(p, room, "deferred-fetch-minimal") {
+        return 0;
+    }
+    if others.len() - lent >= FRAMES {
         return 0;
     }
     LEAST.saturating_sub(taken)

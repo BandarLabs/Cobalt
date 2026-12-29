@@ -11,7 +11,7 @@ pub use served::{leads_on, mismatch, By, Caught, Made, Next, Way};
 use crate::asker::Signed;
 pub use crate::cookies::Step;
 use crate::cookies::{Owner, Why};
-use crate::embedding::Embeds;
+use crate::embedding::{Embeds, Withheld};
 use crate::fetch::data;
 use crate::fetch::load::is_trustworthy;
 use crate::url::Url;
@@ -101,6 +101,11 @@ pub struct Request {
     pub is_refused: bool,
     /// What the page takes in from other sites.
     pub embeds: crate::embedding::Embeds,
+    /// What it would take in by rules that only tell.
+    pub tells: crate::embedding::Embeds,
+    /// The address that the page has asked for, where this is a later one on
+    /// the way from there. Empty for the first.
+    pub first: String,
     /// Where servers may send it on to, by the page's own rules.
     pub ways: crate::csp::Ways,
     /// Whether the last server that sent it on named an open line, which gave
@@ -439,6 +444,28 @@ impl Request {
             _ => None,
         }
     }
+    /// Whether an answer is kept from the page only because the other site does
+    /// not say that it lends it, and whether it would be by the rules that only
+    /// tell.
+    fn withholds(&self, head: &Head) -> (bool, bool) {
+        let (holds, tells) = (self.wants_leave(), self.tells == Embeds::Lent);
+        if self.mode != Mode::NoCors || self.is_for_somebody || !(holds || tells) {
+            return (false, false);
+        }
+        #[cfg(feature = "offline")]
+        if matches!(head.made(), Some(Made::Open | Made::Declined)) {
+            return (false, false);
+        }
+        let url = match head.url.is_empty() {
+            true => &self.url,
+            false => &head.url,
+        };
+        let came = Url::parse(url, None).filter(|u| matches!(&*u.scheme, "http" | "https"));
+        let is_silent = came.is_some_and(|u| {
+            head.lends_to(&self.from, &u, false) && !head.lends_to(&self.from, &u, true)
+        });
+        (is_silent && holds, is_silent && tells)
+    }
     /// Whether another site has to say that it lends what the page takes in, so
     /// that its silence does not do.
     fn wants_leave(&self) -> bool {
@@ -735,6 +762,8 @@ pub struct Wire {
     /// Addresses that something came from in place of the open ones that a
     /// server had named, the latest last.
     named_open: VecDeque<String>,
+    /// What windows have not been given, until they are told.
+    withheld: Vec<Withheld>,
     /// Those whose answers may change what the page says: scripts, sheets and
     /// what scripts fetch.
     wanted: HashSet<u64>,
@@ -763,6 +792,7 @@ impl Wire {
             trips: HashMap::new(),
             asked: HashMap::new(),
             named_open: VecDeque::new(),
+            withheld: Vec::new(),
             wanted: HashSet::new(),
             holding: None,
             held: Vec::new(),
@@ -1047,6 +1077,21 @@ impl Wire {
             self.early.push_front((id, Arrival::Done));
             return Arrival::Head(head);
         }
+        if let (Some(r), Some(&realm)) = (self.asked.get(&id), self.whose.get(&id)) {
+            let (holds, tells) = r.withholds(head);
+            if holds || tells {
+                let first = if r.first.is_empty() { &r.url } else { &r.first };
+                let it = Withheld {
+                    realm,
+                    what: "corp",
+                    url: first.clone(),
+                    dest: Some(r.dest),
+                    holds,
+                    tells,
+                };
+                self.withhold(it);
+            }
+        }
         let why = self.asked.get(&id).and_then(|r| r.refuses(head));
         match why {
             Some(why) => {
@@ -1055,6 +1100,21 @@ impl Wire {
             }
             None => what,
         }
+    }
+    /// Keeps in mind that a window is to be told of something it was not given.
+    pub fn withhold(&mut self, it: Withheld) {
+        if self.withheld.len() < NAMED {
+            self.withheld.push(it);
+        }
+    }
+    pub fn take_withheld(&mut self) -> Vec<Withheld> {
+        std::mem::take(&mut self.withheld)
+    }
+    /// The address that was asked for something, and whether the site there was
+    /// told who the reader is.
+    pub fn asked_of(&self, id: u64) -> Option<(String, bool)> {
+        let r = self.asked.get(&id)?;
+        Some((r.url.clone(), r.credentials))
     }
     /// Whether an address that a server has led to stands for an open one that
     /// it named.

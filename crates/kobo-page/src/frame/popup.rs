@@ -28,6 +28,9 @@ pub struct Popup {
     pub(super) origin: Origin,
     pub(super) base: String,
     pub(super) address: String,
+    /// Whether an empty page in it has come as safely as the one that opened it
+    /// and all around that.
+    pub(super) safe: bool,
     pub(super) rules: Rules,
     /// Those of one group can find each other by name.
     pub(super) group: u32,
@@ -157,6 +160,13 @@ impl Features {
 pub fn of(p: &Page, n: NodeId) -> Option<&Popup> {
     frame(p, n)?.popup.as_deref()
 }
+/// Whether the document is an empty page in a window that was opened by one that
+/// had not come safely.
+pub fn is_unsafe(p: &Page, doc: NodeId) -> bool {
+    let is_empty = |d: &kobo_dom::DocumentData| d.url.starts_with("about:");
+    let of = super::frame_of(p, doc).and_then(|n| of(p, n));
+    of.is_some_and(|w| !w.safe) && p.dom.document(doc).is_some_and(is_empty)
+}
 /// The same for the window of a realm.
 pub fn at(p: &Page, r: RealmId) -> Option<&Popup> {
     of(p, frame_at(p, r)?)
@@ -240,10 +250,11 @@ pub fn open(
     }
     let shown = p.options.shows_windows;
     let own = frame_at(p, from);
-    let (base, address) = vm.in_realm(from, |vm| {
+    let (base, address, safe) = vm.in_realm(from, |vm| {
         let doc = page(vm).doc();
         let base = crate::document::base_url(vm, doc);
-        (base, crate::windows::address(vm))
+        let safe = crate::window::is_secure(vm);
+        (base, crate::windows::address(vm), safe)
     });
     let p = page(vm);
     let origin = p.origin_of(from)?.clone();
@@ -268,6 +279,7 @@ pub fn open(
         origin,
         base,
         address,
+        safe,
         rules,
         group,
         maker: own.filter(|_| !alone),

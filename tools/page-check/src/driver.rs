@@ -197,6 +197,10 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let n = hit(vm, Some(n), at).unwrap_or(n);
             ui::click(vm, n, at)?;
         }
+        "report" => {
+            let message = vm.to_text(arg(1))?;
+            kobo_page::reporting::make_one(vm, &message);
+        }
         "label" | "role" => {
             let n = conv::element(vm, arg(1))?;
             let text = match &*what {

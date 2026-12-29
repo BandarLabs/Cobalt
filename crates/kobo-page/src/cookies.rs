@@ -306,16 +306,17 @@ impl Jar {
             return;
         };
         for (name, value) in headers {
+            if name.eq_ignore_ascii_case("set-cookie") {
+                self.set(url, value, false);
+            }
+        }
+        // What comes with the wish to be forgotten is forgotten as well.
+        for (name, value) in headers {
             if name.eq_ignore_ascii_case("clear-site-data") && is_safe(&parsed) {
                 let wanted = |v: &str| matches!(v.trim(), "\"cookies\"" | "\"*\"");
                 if value.split(',').any(wanted) {
                     self.clear_site(url);
                 }
-            }
-        }
-        for (name, value) in headers {
-            if name.eq_ignore_ascii_case("set-cookie") {
-                self.set(url, value, false);
             }
         }
     }
@@ -1035,6 +1036,10 @@ mod tests {
             &head("\"cache\", \"cookies\""),
             &why,
         );
+        assert_eq!(j.all().len(), 1);
+        let mut both = vec![("Set-Cookie".to_string(), "a=1".to_string())];
+        both.extend(head("\"*\""));
+        j.answered(HOME, &both, &why);
         assert_eq!(j.all().len(), 1);
     }
 

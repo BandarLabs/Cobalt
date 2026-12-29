@@ -113,6 +113,14 @@ pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
         all.of.insert(doc, own);
     }
 }
+/// Takes back what a document has from another one.
+pub fn forget(p: &mut Page, doc: NodeId) {
+    required(p).of.remove(&doc);
+}
+/// Whether anything is asked of what a document brings.
+pub fn asks_of(p: &mut Page, doc: NodeId) -> bool {
+    required(p).of.contains_key(&doc)
+}
 /// Whether a document may bring a script (`dest` is `script`) or a sheet
 /// (`style`) with this `integrity`. A digest can only be looked at when the site
 /// that has the file lends it, which `is_lent` says that it is asked for.
@@ -149,7 +157,7 @@ fn tell(vm: &mut Vm, doc: NodeId, dest: &str, url: &str, to: &[String], tells_on
         ("documentURL", Says::Text(own.clone())),
         ("blockedURL", Says::Text(reporting::bare(url))),
         ("destination", Says::Text(dest.into())),
-        ("reportOnly", Says::Number(f64::from(u8::from(tells_only)))),
+        ("reportOnly", Says::Truth(tells_only)),
     ];
     let report = Report::new("integrity-violation", own, body);
     if to.is_empty() {

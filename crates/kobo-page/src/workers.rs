@@ -1090,6 +1090,7 @@ fn script_came(p: &mut Page, id: u32, got: Got) {
     if head.url.is_empty() {
         head.url = w.url.clone();
     }
+    let asked = w.url.clone();
     let moved = !w.url.starts_with("data:") && crate::url::origin(&head.url) != w.origin.text();
     if moved || !(w.module || is_script(&head, &head.url)) {
         let why = "there is no script at its address";
@@ -1101,7 +1102,23 @@ fn script_came(p: &mut Page, id: u32, got: Got) {
     let around = p
         .doc_of(owner)
         .map_or(Embeds::Anything, |d| crate::csp::embeds(p, d));
-    if alone && !is_made && around != Embeds::Anything && next == Embeds::Anything {
+    let tells = p
+        .doc_of(owner)
+        .map_or(Embeds::Anything, |d| crate::embedding::told(p, d).tells);
+    let is_careless = alone && !is_made && next == Embeds::Anything;
+    let (holds, tells) = (around != Embeds::Anything, tells != Embeds::Anything);
+    if is_careless && (holds || tells) {
+        let it = crate::embedding::Withheld {
+            realm: owner,
+            what: "worker initialization",
+            url: asked,
+            dest: None,
+            holds,
+            tells,
+        };
+        p.wire.borrow_mut().withhold(it);
+    }
+    if is_careless && holds {
         let why = "it takes in anything, and the page around it does not";
         return fail(p, id, why.into());
     }
