@@ -1159,6 +1159,8 @@ fn make(
             // the box is laid out in.
             "-webkit-box-flex" if !is_in_old_box(c.vm, c.k) => {}
             "-webkit-box-align" | "-webkit-box-pack" if !is_old_box(c.vm, c.k) => {}
+            // The old way has no word for one item alone.
+            "align-self" if is_in_old_box(c.vm, c.k) => {}
             "flex-grow" | "-webkit-box-flex" => tracks!().grow = c.number(name).max(0.0),
             "flex-shrink" => tracks!().shrink = c.number(name).max(0.0),
             "flex-basis" => {

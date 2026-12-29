@@ -306,6 +306,9 @@ impl Flow {
             let n = self.node(parent);
             if n.look.display.is_flex() || n.look.display.is_grid() {
                 stances = self.still_in_tracks(parent, id);
+                if n.look.mode.vertical != around.mode.vertical {
+                    Stance::trade_safety(&mut stances, back);
+                }
                 if parent == holder && n.look.display.is_grid() && stand.is_none() {
                     // That is what it is measured from.
                     (still, still_room) = ([0.0; 2], size);
@@ -465,8 +468,8 @@ impl Flow {
                 (Some(n), None) => n + m0,
                 (None, Some(f)) => size[i] - f - m1 - got.size[i],
                 (None, None) => {
-                    let left = still_room[i] - got.size[i] - m0 - m1;
-                    still[i] + m0 + stances[i].by(left)
+                    let (from, to) = (still[i], still[i] + still_room[i]);
+                    m0 + stances[i].within(from, to, size[i], got.size[i] + m0 + m1)
                 }
             };
         }

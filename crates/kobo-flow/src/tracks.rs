@@ -33,6 +33,39 @@ impl Stance {
             safe: self.safe.map(|is_end| !is_end),
         }
     }
+    /// What is safe along one side of a box whose lines go one way is so along
+    /// the other side of one around it whose lines go the other way. Pages rely
+    /// on it. `back` is how that one goes.
+    pub fn trade_safety(both: &mut [Stance; 2], back: [bool; 2]) {
+        let safe = both.map(|s| s.safe.is_some());
+        for i in 0..2 {
+            both[i].safe = safe[1 - i].then_some(back[i]);
+        }
+    }
+    /// Where something of a size begins that stands so between two places in
+    /// a room it was not laid out in. It may go out of its place, but where that
+    /// is not safe no further than the room goes on both sides.
+    pub fn within(self, from: f32, to: f32, whole: f32, size: f32) -> f32 {
+        let free = Stance { safe: None, ..self };
+        let at = from + free.by(to - from - size);
+        let Some(is_end) = self.safe else {
+            return at;
+        };
+        let (low, high) = match self.side {
+            Some(AlignItems::Center) => {
+                let middle = (from + to) / 2.0;
+                let half = middle.min(whole - middle);
+                (middle - half, middle + half)
+            }
+            Some(AlignItems::End | AlignItems::LastBaseline) => (0.0, to),
+            _ => (from, whole),
+        };
+        match is_end {
+            _ if size <= high - low + 0.01 => at,
+            true => high - size,
+            false => low,
+        }
+    }
     /// How far from the start something is, where so much room is left.
     pub fn by(self, left: f32) -> f32 {
         let is_end = match (self.safe, self.side) {
