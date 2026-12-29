@@ -51,7 +51,7 @@ pub mod page_font_session;
 mod world;
 
 use fontdue::{Font, FontSettings};
-use kobo_ui::{BreakOpportunity, DisplayMetrics, Face, FontSize, Typesetter};
+use kobo_ui::{BreakOpportunity, Cut, DisplayMetrics, Face, FontSize, Typesetter};
 use unicode_linebreak::{linebreaks, BreakOpportunity as UnicodeBreakOpportunity};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1251,6 +1251,19 @@ impl SystemFonts {
         }
     }
 
+    /// The face a line set at a size of its own is cut in.
+    ///
+    /// The heavier serif is the one headings are already set in, so asking
+    /// for it costs no program a face it did not carry.
+    fn lettering(&self, face: Face, cut: Cut) -> &Typeface {
+        match (face, cut) {
+            (Face::Reading, Cut::Heavy) => &self.display_heading,
+            (Face::Text, Cut::Heavy) => self.legacy_display(),
+            (Face::Reading, Cut::Italic) => self.italic().unwrap_or(&self.reading),
+            _ => self.face(face),
+        }
+    }
+
     /// The fixed cell a face lays out on, if it lays out on one.
     fn cell(&self, size: FontSize, face: Face) -> Option<i32> {
         match face {
@@ -1328,6 +1341,37 @@ impl Typesetter for SystemFonts {
             x,
             baseline,
             pixels,
+            None,
+            self.fallback(chosen, text, face),
+            &mut by_pixel(plot),
+        );
+    }
+
+    fn measure_lettering(&self, text: &str, face: Face, cut: Cut, cap: i32) -> Option<i32> {
+        let chosen = self.lettering(face, cut);
+        let pixels = chosen.pixels_for_cap(cap);
+        Some(
+            chosen
+                .advance(text, pixels, self.fallback(chosen, text, face))
+                .round() as i32,
+        )
+    }
+
+    fn draw_lettering(
+        &self,
+        text: &str,
+        (x, baseline): (i32, i32),
+        face: Face,
+        cut: Cut,
+        cap: i32,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        let chosen = self.lettering(face, cut);
+        chosen.draw_on_baseline(
+            text,
+            x,
+            baseline,
+            chosen.pixels_for_cap(cap),
             None,
             self.fallback(chosen, text, face),
             &mut by_pixel(plot),

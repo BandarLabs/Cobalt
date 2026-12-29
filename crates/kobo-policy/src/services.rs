@@ -616,18 +616,18 @@ impl DeviceServices {
             DeviceRequest::ReadLibraryRange { id, offset, length } => {
                 self.read_library_range(&id, offset, length)
             }
-            DeviceRequest::RemoveArticle { id } => self.remove_article(&id),
+            DeviceRequest::RemoveDocument { id } => self.remove_document(&id),
         }
     }
 
     /// Who may ask is decided by the host, by identity: only Books.
-    fn remove_article(&self, id: &str) -> DeviceResult {
+    fn remove_document(&self, id: &str) -> DeviceResult {
         if let Some(reason) = self.refusal(Capability::Library) {
             return DeviceResult::Denied(reason);
         }
-        match crate::library::remove_article(&self.library_roots(), id) {
+        match crate::library::remove_document(&self.library_roots(), id) {
             Ok(()) => DeviceResult::Done,
-            Err(crate::library::Removal::NotAnArticle) => {
+            Err(crate::library::Removal::NotDeletable) => {
                 DeviceResult::Failed(DeviceError::NotFound)
             }
             Err(crate::library::Removal::Refused) => DeviceResult::Failed(DeviceError::Backend),
@@ -1192,7 +1192,7 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         DeviceRequest::ListLibrary
         | DeviceRequest::ReadLibrary { .. }
         | DeviceRequest::ReadLibraryRange { .. }
-        | DeviceRequest::RemoveArticle { .. } => Capability::Library,
+        | DeviceRequest::RemoveDocument { .. } => Capability::Library,
     })
 }
 

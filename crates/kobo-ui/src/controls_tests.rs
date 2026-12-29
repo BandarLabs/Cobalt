@@ -1265,3 +1265,79 @@ fn a_band_of_one_still_takes_the_whole_row() {
     let done = layout.rect_of_action(ActionId(70)).expect("done");
     assert_eq!(done.width, metrics.width - metrics.screen_margin() * 2);
 }
+
+fn picture_page(source: (u32, u32), links: Vec<PictureLink>) -> Node {
+    Node::Picture {
+        id: NodeId(1),
+        handle: PictureHandle(1),
+        source,
+        max_height_tenths_mm: 5_000,
+        bleed: true,
+        framed: false,
+        links,
+    }
+}
+
+#[test]
+fn a_page_drawn_a_little_smaller_than_the_panel_fills_it_and_anything_else_keeps_its_size() {
+    assert!(nearly_the_panel((1232, 1638), 1264, 1680));
+    assert!(
+        !nearly_the_panel((1264, 1680), 1264, 1680),
+        "it fits as it is"
+    );
+    assert!(!nearly_the_panel((1232, 1400), 1264, 1680), "another shape");
+    assert!(!nearly_the_panel((600, 797), 1264, 1680), "half the panel");
+    assert!(!nearly_the_panel((1232, 1638), 0, 0));
+}
+
+#[test]
+fn a_finger_held_on_a_picture_says_where_and_the_links_under_it_keep_their_taps() {
+    let whole = PictureLink {
+        action: ActionId::PICTURE_HOLD,
+        x: 0,
+        y: 0,
+        width: 1072,
+        height: 1448,
+    };
+    let part = PictureLink {
+        action: ActionId(7),
+        x: 200,
+        y: 200,
+        width: 600,
+        height: 500,
+    };
+    let layout = Screen::new(1, vec![picture_page((1072, 1448), vec![part, whole])])
+        .with_reading(true)
+        .layout_for(&CLARA_BW_METRICS);
+    let held = layout.hit_hold(300, 400).and_then(ActionId::picture_hold);
+    assert_eq!(held, Some((300, 400)));
+    assert_eq!(layout.hit_test(300, 400), Some(ActionId(7)));
+    assert_eq!(layout.hit_test(300, 900), None);
+    assert_eq!(ActionId(7).picture_hold(), None);
+}
+
+#[test]
+fn rows_in_a_dialog_over_a_page_of_a_book_fit_the_face_they_are_drawn_in() {
+    for (name, metrics) in PANELS {
+        let mut page = Screen::new(
+            1,
+            vec![Node::Text {
+                id: NodeId(1),
+                text: "The tide was turning.".to_owned(),
+                links: Vec::new(),
+            }],
+        )
+        .with_reading(true);
+        page.overlay = Some(Box::new(Overlay {
+            id: NodeId(2),
+            kind: OverlayKind::Modal,
+            title: "A letter".to_owned(),
+            nodes: vec![Node::Rows {
+                id: NodeId(3),
+                rows: vec![Row::new(ActionId(4), "Open", "", Glyph::Book)],
+            }],
+        }));
+        let issues = page.validate(&metrics);
+        assert!(issues.is_empty(), "{name}: {issues:?}");
+    }
+}

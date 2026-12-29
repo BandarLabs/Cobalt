@@ -975,6 +975,44 @@ fn notices_carry_text_in_both_schemes() {
     }
 }
 
+/// The colour layer has half the ink's resolution, so a line has to be at
+/// least two of its samples across, four pixels, before any of it is sure to
+/// be blue. Walked along rows and columns both, since a leaf runs steeply at
+/// the side of the panel and nearly flat at its foot.
+#[test]
+fn every_restart_line_is_wide_enough_for_a_colour_panel_to_show() {
+    for (width, height) in [(1072, 1448), (1264, 1680)] {
+        let mut surface = Surface::new(width, height);
+        draw_restart_with_appearance(&mut surface, Scheme::Light, true, Appearance::Colour);
+        let blue = |x: usize, y: usize| {
+            surface.rgb_at(y * width + x) == Some(Accent::Cobalt.shades().strong)
+        };
+        let run = |x: usize, y: usize, across: bool| {
+            let (at, end) = if across { (x, width) } else { (y, height) };
+            let solid = |i: &usize| if across { blue(*i, y) } else { blue(x, *i) };
+            let before = (0..at).rev().take_while(solid).count();
+            let after = (at..end).take_while(solid).count();
+            before + after
+        };
+        let mut seen = 0;
+        // The rest is where a leaf meets the foot of the panel and is cut
+        // off by it.
+        for y in height * 5 / 8..height * 97 / 100 {
+            for x in (0..width / 2).filter(|&x| blue(x, y)) {
+                seen += 1;
+                // The true thickness of a slanting line, from the two cuts
+                // through it. A leaf at the side is cut short across.
+                if x > 40 {
+                    let (across, down) = (run(x, y, true) as f64, run(x, y, false) as f64);
+                    let thick = across * down / across.hypot(down);
+                    assert!(thick >= 4.0, "{thick:.1} px at {x},{y} on {width} px");
+                }
+            }
+        }
+        assert!(seen > 5_000, "only {seen} blue pixels on {width} px");
+    }
+}
+
 #[test]
 fn restart_keeps_blue_at_the_edges_and_the_message_neutral() {
     for scheme in [Scheme::Light, Scheme::Dark] {

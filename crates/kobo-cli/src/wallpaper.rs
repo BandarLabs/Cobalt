@@ -1092,6 +1092,9 @@ pub struct Wallpaper {
     pub title: String,
     /// Whether it was sent from a computer, and so may be removed.
     pub sent: bool,
+    /// The page an application on the reader wrote for today, when this is a
+    /// wallpaper one added.
+    pub offer: Option<kobo_ui::OfferedWallpaper>,
 }
 
 /// What the reader shows while asleep, and everything it could.
@@ -1116,11 +1119,19 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
         name: COBALT.to_owned(),
         title: "Cobalt".to_owned(),
         sent: false,
+        offer: None,
     }];
+    pictures.extend(files.offers()?.into_iter().map(|offer| Wallpaper {
+        name: offer.name(),
+        title: offer.title.clone(),
+        sent: false,
+        offer: Some(offer),
+    }));
     pictures.extend(kobo_ui::SleepScene::ALL.map(|scene| Wallpaper {
         name: scene.name().to_owned(),
         title: scene.title().to_owned(),
         sent: false,
+        offer: None,
     }));
     pictures.extend(
         super::SHIPPED_WALLPAPERS
@@ -1129,6 +1140,7 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
                 name: format!("{SHIPPED_PREFIX}{file}"),
                 title: (*title).to_owned(),
                 sent: false,
+                offer: None,
             }),
     );
     for (name, _) in files.list(Place::Settings)? {
@@ -1141,6 +1153,7 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
                 title: short_name(&name).replace('-', " "),
                 name,
                 sent: true,
+                offer: None,
             });
         }
     }
@@ -1157,6 +1170,7 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
                     .map_or_else(|| "Frame photo".to_owned(), |(_, title)| title.clone()),
                 name: format!("{FRAME_PREFIX}{name}"),
                 sent: false,
+                offer: None,
             });
         }
     }
@@ -1196,7 +1210,11 @@ pub fn wallpapers_json(wallpapers: &Wallpapers) -> serde_json::Value {
                 "title": picture.title,
                 "sent": picture.sent,
                 "dynamic": kobo_ui::SleepScene::from_name(&picture.name).is_some_and(kobo_ui::SleepScene::dynamic),
-                "hint": kobo_ui::SleepScene::from_name(&picture.name).map(kobo_ui::SleepScene::hint),
+                "hint": picture.offer.as_ref().map_or_else(
+                    || kobo_ui::SleepScene::from_name(&picture.name)
+                        .map(|scene| scene.hint().to_owned()),
+                    |offer| Some(format!("{} From {}.", offer.hint, offer.label)),
+                ),
                 "chosen": picture.name == wallpapers.chosen,
             })
         })
@@ -1241,7 +1259,20 @@ pub fn picture_bytes(target: &Target, name: &str) -> Result<Option<Vec<u8>>, Str
         return Ok(None);
     }
     if let Some(scene) = kobo_ui::SleepScene::from_name(name) {
-        return scene_png(scene, &Files::of(target).panel()?).map(Some);
+        let files = Files::of(target);
+        let mut data = kobo_ui::DeskData::preview(scene);
+        if scene == kobo_ui::SleepScene::App {
+            data.app = files
+                .offers()?
+                .into_iter()
+                .find(|offer| offer.name() == name);
+            if data.app.is_none() {
+                return Err(format!(
+                    "no app on the reader offers a wallpaper called {name}"
+                ));
+            }
+        }
+        return scene_png(scene, &data, &files.panel()?).map(Some);
     }
     if let Some(file) = name.strip_prefix(SHIPPED_PREFIX) {
         return super::SHIPPED_WALLPAPERS
@@ -1270,11 +1301,27 @@ pub fn picture_bytes(target: &Target, name: &str) -> Result<Option<Vec<u8>>, Str
         .ok_or_else(|| format!("The reader has no picture called {name}"))
 }
 
+/// Now, by the clock in Greenwich.
+fn greenwich() -> kobo_ui::SleepMoment {
+    kobo_ui::SleepMoment {
+        unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| i64::try_from(since.as_secs()).ok())
+            .unwrap_or(0),
+        offset_minutes: 0,
+    }
+}
+
 /// `scene` as a PNG, drawn for `panel` as it would be if the reader fell
 /// asleep now, by the clock in Greenwich: this is a picture to choose by,
 /// and the hours around the turn of a month when that names the wrong one
 /// do not change what it looks like.
-fn scene_png(scene: kobo_ui::SleepScene, panel: &Panel) -> Result<Vec<u8>, String> {
+fn scene_png(
+    scene: kobo_ui::SleepScene,
+    data: &kobo_ui::DeskData,
+    panel: &Panel,
+) -> Result<Vec<u8>, String> {
     let wrong_size = || "the reader's panel has no size".to_owned();
     let (width, height) = (
         i32::try_from(panel.width).map_err(|_| wrong_size())?,
@@ -1291,21 +1338,7 @@ fn scene_png(scene: kobo_ui::SleepScene, panel: &Panel) -> Result<Vec<u8>, Strin
     ))
     .map_err(|error| format!("{} could not be drawn: {error}", scene.title()))?;
     let mut surface = kobo_ui::Surface::new(panel.width as usize, panel.height as usize);
-    let unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|since| i64::try_from(since.as_secs()).ok())
-        .unwrap_or(0);
-    scene.draw_with(
-        &mut surface,
-        panel.colour,
-        kobo_ui::SleepMoment {
-            unix,
-            offset_minutes: 0,
-        },
-        None,
-        &kobo_ui::DeskData::preview(scene),
-    );
+    scene.draw_with(&mut surface, panel.colour, greenwich(), None, data);
     match &surface.chroma {
         Some(plane) => kobo_image::encode_png_rgb(panel.width, panel.height, plane),
         None => kobo_image::encode_png_grey(panel.width, panel.height, &surface.pixels),
@@ -1715,6 +1748,45 @@ impl<'a> Files<'a> {
         Ok(names)
     }
 
+    /// The wallpapers applications on the reader have written, for the day it
+    /// is. An application that was removed leaves its record behind with the
+    /// rest of its data, so only those still there are asked for.
+    fn offers(&self) -> Result<Vec<kobo_ui::OfferedWallpaper>, String> {
+        let now = greenwich();
+        let offer = |id: &str, record: &[u8]| {
+            let label = kobo_ui::OfferedWallpaper::label_from_id(id);
+            kobo_ui::OfferedWallpaper::of(id, &label, record, now)
+        };
+        let key = kobo_ui::AppWallpaper::KEY;
+        match self.target {
+            Target::Sim => {
+                let state = kobo_sim::simulated_state_root("");
+                Ok(kobod::desk::offering(&state)
+                    .into_iter()
+                    .filter_map(|id| offer(&id, &fs::read(state.join(&id).join(key)).ok()?))
+                    .collect())
+            }
+            Target::Device(host) => {
+                let output = remote(
+                    host,
+                    &format!(
+                        "cd '{COBALT_ROOT}/state' 2>/dev/null || exit 0\nfor f in */{key}; do\n  [ -f \"$f\" ] || continue\n  id=\"${{f%%/*}}\"\n  [ -d \"../apps/$id\" ] || [ -f \"../bin/kobo-$id\" ] || continue\n  echo \"app $id\"\n  base64 \"$f\"\ndone\ntrue\n"
+                    ),
+                )?;
+                Ok(String::from_utf8_lossy(&output.stdout)
+                    .split("app ")
+                    .filter_map(|entry| {
+                        let (id, encoded) = entry.split_once('\n')?;
+                        let name = format!("{}{id}", kobo_ui::OfferedWallpaper::PREFIX);
+                        let id = kobo_ui::OfferedWallpaper::app_of(&name)?;
+                        let encoded: String = encoded.split_whitespace().collect();
+                        offer(id, &super::frame::base64_decode(&encoded).ok()?)
+                    })
+                    .collect())
+            }
+        }
+    }
+
     fn panel(&self) -> Result<Panel, String> {
         let profile = match self.target {
             Target::Sim => kobo_sim::selected_profile(),
@@ -1935,16 +2007,19 @@ mod tests {
                     name: "cobalt.great-wave.jpg".to_owned(),
                     title: "The Great Wave".to_owned(),
                     sent: false,
+                    offer: None,
                 },
                 Wallpaper {
                     name: "picture-harbour.jpg".to_owned(),
                     title: "harbour".to_owned(),
                     sent: true,
+                    offer: None,
                 },
                 Wallpaper {
                     name: "frame.photo-1.png".to_owned(),
                     title: "harbour".to_owned(),
                     sent: false,
+                    offer: None,
                 },
             ],
         };

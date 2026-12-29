@@ -304,6 +304,36 @@ fn chosen_sleeping_scene() -> Option<(kobo_ui::SleepScene, kobo_ui::SleepMoment)
     ))
 }
 
+/// The key `request` loads, when it is one the runtime answers for Settings
+/// from the whole reader rather than from Settings' own store.
+#[cfg(unix)]
+fn asked_of_the_runtime(app: &str, request: &kobo_protocol::StoreRequest) -> Option<&'static str> {
+    let kobo_protocol::StoreRequest::Load { key: asked } = request else {
+        return None;
+    };
+    [kobo_policy::storage::KEY, kobo_ui::OfferedWallpaper::KEY]
+        .into_iter()
+        .find(|key| app == "settings" && key == asked)
+}
+
+/// What Settings is told under a key [`asked_of_the_runtime`] knows.
+#[cfg(unix)]
+fn answer_settings(key: &str) -> Option<Vec<u8>> {
+    let root = Path::new(COBALT_ROOT);
+    if key == kobo_policy::storage::KEY {
+        return kobod::storage::measure(root)
+            .ok()
+            .map(|report| report.encode());
+    }
+    let now = kobo_ui::SleepMoment {
+        unix: desk::now(),
+        offset_minutes: reader_offset_minutes(),
+    };
+    Some(kobo_ui::OfferedWallpaper::encode_all(
+        &kobod::desk::all_offered(root, now),
+    ))
+}
+
 /// The panel metrics a screen is drawn and hit-tested with.
 ///
 /// A screen may ask for a text size other than the reader's own, a reader
@@ -1276,7 +1306,8 @@ enum Event {
     /// See [`Painter::hold_when_busy`].
     PanelFree,
     #[cfg(unix)]
-    Storage(u64, u32, Option<Vec<u8>>),
+    /// An answer to one of Settings' own keys, worked out off the loop.
+    Asked(u64, u32, &'static str, Option<Vec<u8>>),
     /// The process was asked to stop, and the session has to end the ordinary
     /// way so the panel, the touch device, the reader and the freeze watchdog
     /// all go back.
@@ -4686,6 +4717,9 @@ fn host_applications(
         let mut notices_read_at: Option<Instant> = None;
         let mut loading =
             splash_shown.map(|shown| Loading::new(whole_screen, display.colour().is_some(), shown));
+        // Until an application has drawn a page, that page replaces the
+        // splash, whatever else came up on top of it in the meantime.
+        let mut over_splash = splash_shown.is_some();
         // Whether the reader has slept since the last card, so news that came
         // in meanwhile can say so.
         let mut slept = false;
@@ -5472,10 +5506,10 @@ fn host_applications(
                     let _ = reply.send(answer);
                 }
                 #[cfg(unix)]
-                Ok(Event::Storage(app, request_id, value)) => {
+                Ok(Event::Asked(app, request_id, key, value)) => {
                     if let Some(index) = index_of(&apps, app) {
                         let result = kobo_protocol::StoreResult::Loaded {
-                            key: kobo_policy::storage::KEY.into(),
+                            key: key.into(),
                             value,
                         };
                         let _ = reply(&mut apps[index], request_id, Message::StoreResult(result));
@@ -6718,6 +6752,9 @@ fn host_applications(
                                     wash_base = None;
                                     washed_lines.clear();
                                 }
+                                if std::mem::take(&mut over_splash) {
+                                    panel.leave_splash(display.colour().is_some());
+                                }
                                 panel.paint(display, whole_screen, &surface)?;
                                 apps[index].painted += 1;
                                 if apps[index].painted == 1 {
@@ -7616,25 +7653,21 @@ fn host_applications(
                             }
                         }
                         Message::StoreRequest(request) => {
-                            // This read-only key exists only for Settings. A large
-                            // library must never hold up input or the watchdog.
+                            // These read-only keys exist only for Settings. A large
+                            // library, or a card slow to list its applications,
+                            // must never hold up input or the watchdog.
                             #[cfg(unix)]
-                            if apps[index].name == "settings"
-                                && matches!(&request, kobo_protocol::StoreRequest::Load { key }
-                                    if key == kobo_policy::storage::KEY)
-                            {
+                            if let Some(key) = asked_of_the_runtime(&apps[index].name, &request) {
                                 let (app, request_id) = (apps[index].id, frame.request_id);
                                 let done = sender.clone();
-                                let started = thread::Builder::new().name("storage".into()).spawn(
-                                    move || {
-                                        let value = kobod::storage::measure(Path::new(COBALT_ROOT))
-                                            .ok()
-                                            .map(|r| r.encode());
-                                        let _ = done.send(Event::Storage(app, request_id, value));
-                                    },
-                                );
+                                let started =
+                                    thread::Builder::new().name("asked".into()).spawn(move || {
+                                        let value = answer_settings(key);
+                                        let _ =
+                                            done.send(Event::Asked(app, request_id, key, value));
+                                    });
                                 if started.is_err() {
-                                    let _ = sender.send(Event::Storage(app, request_id, None));
+                                    let _ = sender.send(Event::Asked(app, request_id, key, None));
                                 }
                                 continue;
                             }
@@ -10360,7 +10393,7 @@ fn system_request_allowed(app: &str, request: &kobo_protocol::DeviceRequest) -> 
         kobo_protocol::DeviceRequest::MarkNoticesRead
         | kobo_protocol::DeviceRequest::ClearNotices
         | kobo_protocol::DeviceRequest::OpenNotice { .. } => app == "launcher",
-        kobo_protocol::DeviceRequest::RemoveArticle { .. } => app == "books",
+        kobo_protocol::DeviceRequest::RemoveDocument { .. } => app == "books",
         kobo_protocol::DeviceRequest::UninstallApp { .. }
         | kobo_protocol::DeviceRequest::ReadAppLink
         | kobo_protocol::DeviceRequest::BeginAppLink
@@ -12460,6 +12493,19 @@ impl Painter {
     fn forget(&mut self) {
         self.frames.invalidate();
         self.held.clear();
+    }
+
+    /// Readies the first page to go up in place of the splash.
+    ///
+    /// On a grey panel nothing needs doing: the page is planned as a change
+    /// from the splash, which spares the reader a flash. In colour each of
+    /// those changes is a full update that waits for the one before, so the
+    /// home screen came up an icon at a time with the logo still standing
+    /// between them. Drawn whole it flashes once and is there.
+    fn leave_splash(&mut self, colour: bool) {
+        if colour {
+            self.forget();
+        }
     }
 
     /// Asks the next paint to clean every region it repaints, for the paint

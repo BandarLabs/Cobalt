@@ -195,13 +195,17 @@ pub const APP_MARK_VERSION: u8 = 18;
 /// refuse.
 pub const NOTICES_VERSION: u8 = 18;
 
-/// The protocol whose runtime deletes a delivered article for Books,
-/// [`DeviceRequest::RemoveArticle`].
+/// The protocol whose runtime deletes a book or an article for Books,
+/// [`DeviceRequest::RemoveDocument`].
 ///
 /// On a tag of its own, as the notices are, so the version did not move.
 /// Books ships with the runtime, so the two only disagree between an update
 /// applied mid-session and the next start, and Books sends this only from a
 /// confirmation the owner tapped, so that window is one tap wide.
+///
+/// It deleted only articles at first. A runtime from then refuses a book as
+/// it refuses a file that is not there, so nothing about the wire changed
+/// when books were allowed.
 pub const ARTICLES_VERSION: u8 = 18;
 
 /// The protocol whose runtime keeps the time zone the owner picked,
@@ -2095,13 +2099,13 @@ pub enum DeviceRequest {
     /// application that reads it. Launcher only; requires
     /// [`NOTICES_VERSION`].
     OpenNotice { id: u64 },
-    /// Delete one delivered article, by the identifier a listing gave it.
+    /// Delete one book or article, by the identifier a listing gave it.
     ///
-    /// The one write the library allows, and only of a file in the card's
-    /// `Articles` folder, which holds nothing but what a computer delivered
-    /// there. A book the owner copied on is never in reach. Books only;
-    /// requires [`ARTICLES_VERSION`].
-    RemoveArticle { id: String },
+    /// The one write the library allows, and only of a file the owner put on
+    /// the reader's storage or its memory card. What the Kobo Store
+    /// downloaded, what another application keeps and what a computer syncs
+    /// are never in reach. Books only; requires [`ARTICLES_VERSION`].
+    RemoveDocument { id: String },
 }
 
 /// Where the runtime keeps a secret typed into a [`DeviceRequest::TypeText`]
@@ -4194,14 +4198,14 @@ fn encode_device_request(
             output.push(49);
             push_string(output, id)?;
         }
-        DeviceRequest::RemoveArticle { .. } if version < ARTICLES_VERSION => {
+        DeviceRequest::RemoveDocument { .. } if version < ARTICLES_VERSION => {
             return Err(ProtocolError::UnsupportedVersion(version));
         }
-        DeviceRequest::RemoveArticle { id } if valid_library_id(id) => {
+        DeviceRequest::RemoveDocument { id } if valid_library_id(id) => {
             output.push(60);
             push_string(output, id)?;
         }
-        DeviceRequest::ReadLibrary { .. } | DeviceRequest::RemoveArticle { .. } => {
+        DeviceRequest::ReadLibrary { .. } | DeviceRequest::RemoveDocument { .. } => {
             return Err(ProtocolError::InvalidValue("library id"));
         }
         DeviceRequest::ReadLibraryRange { .. } if version < LIBRARY_RANGE_VERSION => {
@@ -4705,7 +4709,7 @@ fn decode_device_request(
             if !valid_library_id(&id) {
                 return Err(ProtocolError::InvalidValue("library id"));
             }
-            Ok(DeviceRequest::RemoveArticle { id })
+            Ok(DeviceRequest::RemoveDocument { id })
         }
         61 if version >= TIME_ZONE_VERSION => Ok(DeviceRequest::ReadTimeZone),
         62 if version >= TIME_ZONE_VERSION => {
