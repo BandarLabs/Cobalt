@@ -3394,6 +3394,19 @@ fn piped_keys_keep_the_destination_and_never_mix_sources() {
 }
 
 #[test]
+fn only_an_interactive_shell_requests_a_remote_terminal() {
+    use super::{plain_ssh_command, SshUse};
+    for (purpose, flag) in [
+        (SshUse::Logs, "-T"),
+        (SshUse::Background, "-T"),
+        (SshUse::Terminal, "-t"),
+    ] {
+        let ssh = plain_ssh_command(purpose, None);
+        assert_eq!(ssh.get_args().next(), Some(std::ffi::OsStr::new(flag)));
+    }
+}
+
+#[test]
 fn a_book_retry_keeps_the_explicit_recheck_and_the_whole_reader_name() {
     let pending = crate::receipts::Pending::parse(
         "send = North.epub\napp = books\nresend = true\ntarget = --reader Clara BW\n",

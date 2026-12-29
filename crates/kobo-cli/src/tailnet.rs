@@ -19,7 +19,7 @@
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -173,7 +173,7 @@ fn candidates(os: &str, program_folders: &[Option<OsString>]) -> Vec<PathBuf> {
     allow(dead_code, reason = "tests never start the tool; see Installed")
 )]
 fn ask(program: &std::path::Path, deadline: Instant) -> Option<String> {
-    let mut child = Command::new(program)
+    let mut child = crate::console::background_command(program)
         .args(["status", "--json", "--peers=false"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
