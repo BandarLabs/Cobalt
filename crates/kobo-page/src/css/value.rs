@@ -634,7 +634,7 @@ impl Calc {
             c => usize::from(f(c)),
         }
     }
-    pub(super) fn has(&self, f: &dyn Fn(&Calc) -> bool) -> bool {
+    pub fn has(&self, f: &dyn Fn(&Calc) -> bool) -> bool {
         self.count(f) > 0
     }
 

@@ -1,6 +1,6 @@
 //! Tables: which cell is where, how wide columns and how high rows are.
 
-use crate::style::{Display, Look, Mode, Style, TextAlign, VerticalAlign};
+use crate::style::{Display, Look, Mode, Style, TextAlign, VerticalAlign, Which};
 use crate::{Ask, Done, Flow, Got, Id, Kind, Len, Place, Room};
 use std::rc::Rc;
 
@@ -364,7 +364,7 @@ impl Flow {
     fn columns_of(&mut self, id: Id, g: &Grid, space: f32) -> Vec<Column> {
         let look = self.node(id).look.clone();
         let a = look.mode.line();
-        let is_fixed = look.fixed_table && !matches!(look.size[a], Len::Auto | Len::MaxContent);
+        let is_fixed = is_fixed(&look, a);
         let mut all = vec![Column::default(); g.columns];
         let mut at = 0;
         for &(t, n) in &g.tracks {
@@ -402,6 +402,11 @@ impl Flow {
             let e = self.edges(c.id, None);
             let named = match look.size[a] {
                 Len::Px(_) => self.named(c.id, look.size[a], a, None, &e),
+                l if look.is_resized(Which::Own, a) => {
+                    let [least, most] = self.wide(c.id, a);
+                    let natural = if l == Len::MinContent { least } else { most };
+                    Some(self.resized(c.id, Which::Own, a, natural, None, &e))
+                }
                 _ => None,
             };
             let share = match look.size[a] {
@@ -523,7 +528,7 @@ impl Flow {
         for &c in &g.captions {
             width = width.max(self.wide_outside(c, a)[0]);
         }
-        let is_fixed = look.fixed_table && !matches!(look.size[a], Len::Auto | Len::MaxContent);
+        let is_fixed = is_fixed(&look, a);
         let columns = share_out(&all, (width - more).max(0.0), is_fixed);
         // What is put away has no width, and no room beside it either.
         let folded = [0, 1].map(|axis| self.folded(&g, axis));
@@ -618,8 +623,12 @@ impl Flow {
         }
         for (i, &r) in g.rows.iter().enumerate() {
             heights[i] = heights[i].max(bases[i] + below[i]);
-            let l = self.node(r).look.size[b];
-            heights[i] = heights[i].max(self.len(l, None).unwrap_or(0.0));
+            let look = &self.node(r).look;
+            let own = match look.resized_by(Which::Own, b) {
+                Some(by) => self.resize(by, heights[i], None),
+                None => self.len(look.size[b], None).unwrap_or(0.0),
+            };
+            heights[i] = heights[i].max(own);
         }
         for (c, (_, tall)) in g.cells.iter().zip(&gots) {
             if c.rows > 1 {
@@ -648,8 +657,15 @@ impl Flow {
         let rest = e.inner_along(b) + captions[0] + captions[1] + gaps(g.rows.len(), line_space);
         let mut height: f32 = heights.iter().sum::<f32>() + rest;
         let named = ask.known[b].or_else(|| {
-            let h = self.named(id, look.size[b], b, view_height, &e)?;
-            Some(h + captions[0] + captions[1]).filter(|_| ask.own)
+            let titles = captions[0] + captions[1];
+            let h = match self.named_own(id, b, view_height, &e) {
+                Some(h) => h,
+                None if look.is_resized(Which::Own, b) => {
+                    self.resized(id, Which::Own, b, height - titles, view_height, &e)
+                }
+                None => return None,
+            };
+            Some(h + titles).filter(|_| ask.own)
         });
         // It is as high as its contents at least, whatever words say so.
         let low = self.named(id, look.min[b], b, view_height, &e);
@@ -820,13 +836,16 @@ impl Flow {
     /// How high a cell is by what it is told, and at least as its contents are.
     fn told_height(&mut self, id: Id, axis: usize, contents: f32) -> f32 {
         let look = self.node(id).look.clone();
-        if look.size[axis].is_auto() && matches!(look.min[axis], Len::Auto | Len::ZERO) {
+        let is_bare = look.size[axis].is_auto() && look.resize.is_none();
+        if is_bare && matches!(look.min[axis], Len::Auto | Len::ZERO) {
             return contents;
         }
         let e = self.edges(id, None);
-        let named = self
-            .named(id, look.size[axis], axis, None, &e)
-            .unwrap_or(0.0);
+        let named = self.named_own(id, axis, None, &e);
+        let named = named.unwrap_or(match look.is_resized(Which::Own, axis) {
+            true => self.resized(id, Which::Own, axis, contents, None, &e),
+            false => 0.0,
+        });
         let (least, _) = self.bounds(id, axis, None, &e);
         contents.max(named).max(least)
     }
@@ -1031,6 +1050,12 @@ fn widths(all: &[Column]) -> [f32; 2] {
         most = most.max(others / (1.0 - shares));
     }
     [least, most.max(least).min(crate::FAR)]
+}
+/// Whether its columns go by the first row alone, which takes a width that is
+/// not just what they come to.
+fn is_fixed(look: &Look, axis: usize) -> bool {
+    let is_open = matches!(look.size[axis], Len::Auto | Len::MaxContent);
+    look.fixed_table && (!is_open || look.is_resized(Which::Own, axis))
 }
 /// How wide each column is when all are to be so wide together.
 fn share_out(all: &[Column], width: f32, is_fixed: bool) -> Vec<f32> {

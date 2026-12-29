@@ -5,7 +5,7 @@
 
 use crate::block::{across_ratio, acts_auto, acts_auto_across};
 use crate::style::{
-    AlignContent, AlignItems, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks,
+    AlignContent, AlignItems, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks, Which,
 };
 use crate::tracks::{is_share, Way};
 use crate::{Ask, Edges, Flow, Got, Id, Kind, Room};
@@ -169,6 +169,17 @@ impl Flow {
         let e = self.edges(id, None);
         let margin = e.margin_along(axis);
         let base = match t.basis {
+            l if look.is_resized(Which::Basis, 0) => {
+                let natural = match l {
+                    Len::MinContent => self.wide(id, axis)[0],
+                    Len::Auto => wide[1] - margin,
+                    l => match self.named(id, l, axis, None, &e) {
+                        Some(b) => b,
+                        None => self.wide(id, axis)[1],
+                    },
+                };
+                self.resized(id, Which::Basis, axis, natural, None, &e)
+            }
             // One that hangs on the contents says nothing new.
             Len::Auto | Len::MinContent | Len::MaxContent => return wide,
             l => match self.named(id, l, axis, None, &e) {
@@ -180,9 +191,12 @@ impl Flow {
         let scrolls = !matches!(look.overflow[axis], Overflow::Visible | Overflow::Clip);
         let least = match look.min[axis].is_auto() && !scrolls {
             true => {
-                let own = self.named(id, look.size[axis], axis, None, &e);
+                let own = self.named_own(id, axis, None, &e);
                 let own = own.unwrap_or(f32::INFINITY).min(self.wide(id, axis)[0]);
-                least.max(own.min(most))
+                match look.is_resized(Which::Least, axis) {
+                    true => self.resized(id, Which::Least, axis, own, None, &e),
+                    false => least.max(own.min(most)),
+                }
             }
             false => least,
         };
@@ -231,6 +245,9 @@ impl Flow {
         let look = self.node(id).look.clone();
         let mut bar = self.bar(&look);
         let (along, across) = (look.mode.line(), look.mode.block());
+        if let Some(new) = self.ask_resized(id, &ask) {
+            return self.flex(id, new, keeps);
+        }
         let before = std::mem::take(&mut self.node_mut(id).place.sunk);
         let mut e = self.edges_in(id, ask.whole);
         let line = self.first_size(id, &ask, along, &e);
@@ -285,8 +302,12 @@ impl Flow {
             let item = self.start_item(&bar, k);
             all.push(item);
         }
+        // One whose height comes of what is in it has none while lines are
+        // parted.
+        let is_open = !holds && look.is_resized(Which::Own, across);
         let limit = match bar.is_row {
             true => Some(room),
+            false if is_open => None,
             false => high.or(Some(limits[1]).filter(|x| x.is_finite())),
         };
         let lines = self.break_lines(&bar, &all, limit);
@@ -317,7 +338,10 @@ impl Flow {
         if let Some(h) = named {
             high = (h - edge[1]).max(0.0);
             if by_shape {
-                high = high.max(content).min(limits[1]);
+                let least = content + edge[1];
+                let whole = ask.whole[across];
+                let least = self.resized(id, Which::Least, across, least, whole, &e);
+                high = high.max(least - edge[1]).min(limits[1]);
             }
         }
         let mut size = [0.0; 2];
@@ -432,14 +456,13 @@ impl Flow {
         let across = self.stretched(bar, id, &look, &e);
         // The size across, if it is known before the item is laid out.
         let cross_known = across.or_else(|| {
-            let l = look.size[cross];
-            let x = self.named(id, l, cross, whole[cross], &e)?;
+            let x = self.named_own(id, cross, whole[cross], &e)?;
             let (least, most) = self.bounds(id, cross, whole[cross], &e);
             Some(x.min(most).max(least))
         });
-        let basis = match look.tracks.as_ref().map(|t| t.basis) {
-            None | Some(Len::Auto) => look.size[main],
-            Some(b) => b,
+        let (basis, which) = match look.tracks.as_ref().map(|t| t.basis) {
+            None | Some(Len::Auto) => (look.size[main], Which::Own),
+            Some(b) => (b, Which::Basis),
         };
         let named = self.named(id, basis, main, whole[main], &e);
         let shape = |flow: &Flow, other: f32| -> Option<f32> {
@@ -486,9 +509,14 @@ impl Flow {
                 None => measure(self)[1],
             },
         };
+        let mut base = self.resized(id, which, main, base, whole[main], &e);
+        if which == Which::Own {
+            // What the basis makes of the size that it goes by.
+            base = self.resized(id, Which::Basis, main, base, whole[main], &e);
+        }
         let (mut least, most) = self.bounds(id, main, whole[main], &e);
         if look.min[main].is_auto() && !scrolls {
-            let size = self.named(id, look.size[main], main, whole[main], &e);
+            let size = self.named_own(id, main, whole[main], &e);
             let own = match by_shape {
                 Some(b) if is_shown => b,
                 // Its shape makes it that wide whatever is in it.
@@ -506,7 +534,10 @@ impl Flow {
                 false => own,
             };
             let own = size.map_or(own, |s| own.min(s));
-            least = least.max(own.min(most));
+            least = match look.is_resized(Which::Least, main) {
+                true => self.resized(id, Which::Least, main, own, whole[main], &e),
+                false => least.max(own.min(most)),
+            };
         }
         let most = most.max(least);
         Item {
@@ -547,6 +578,7 @@ impl Flow {
         }
         let (least, most) = self.bounds(id, cross, bar.whole()[cross], e);
         let left = (room - e.margin_along(cross)).max(0.0);
+        let left = self.resized(id, Which::Own, cross, left, bar.whole()[cross], e);
         Some(left.min(most).max(least))
     }
     /// How far an item goes along by what is in it, whatever its style says of

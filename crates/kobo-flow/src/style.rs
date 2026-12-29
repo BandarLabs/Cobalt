@@ -703,6 +703,8 @@ pub struct Style {
     pub ends: Ends,
     /// How words are parted at the end of a line, where that is not as usual.
     pub parting: Option<Rc<Parting>>,
+    /// Sizes that are worked out from those that the other fields name.
+    pub resize: Option<Rc<Resize>>,
     /// So many lines are shown, and what comes after them is not.
     pub clamp: Option<u16>,
     pub breaks: Breaks,
@@ -954,6 +956,7 @@ impl Default for Style {
             tab: [0.0, 8.0],
             ends: Ends::default(),
             parting: None,
+            resize: None,
             clamp: None,
             breaks: Breaks::Usual,
             strict: Strict::Usual,
@@ -990,6 +993,45 @@ impl Default for Style {
             soft: [false; 2],
             sheds: false,
         }
+    }
+}
+/// Which of the sizes of a box is meant.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Which {
+    Own,
+    Least,
+    Most,
+    /// What an item of a flexible box begins with, whichever way it goes.
+    Basis,
+}
+/// Numbers of the sums that say what comes of a size once the layout knows it,
+/// as [`crate::Flow::resizing`] gave them. The size itself is where it is for
+/// every box, so that all goes on as if it was the only one until then.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Resize {
+    /// One for each [`Which`], across and down.
+    pub by: [[Option<u32>; 2]; 4],
+}
+impl Style {
+    /// Notes that a size is only what another one is worked out from.
+    pub fn resizes(&mut self, which: Which, axis: usize, by: Option<u32>) {
+        if by.is_none() && self.resize.is_none() {
+            return;
+        }
+        let r = Rc::make_mut(self.resize.get_or_insert_with(Rc::default));
+        r.by[which as usize][axis] = by;
+        if *r == Resize::default() {
+            self.resize = None;
+        }
+    }
+    pub(crate) fn resized_by(&self, which: Which, axis: usize) -> Option<u32> {
+        self.resize.as_ref()?.by[which as usize][match which {
+            Which::Basis => 0,
+            _ => axis,
+        }]
+    }
+    pub(crate) fn is_resized(&self, which: Which, axis: usize) -> bool {
+        self.resized_by(which, axis).is_some()
     }
 }
 /// How words are parted at the end of a line.

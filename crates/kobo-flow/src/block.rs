@@ -3,7 +3,7 @@
 
 use crate::floats::Floats;
 use crate::style::{
-    AlignContent, AlignItems, Clear, Display, Edge, Mode, Overflow, Stands, TextAlign,
+    AlignContent, AlignItems, Clear, Display, Edge, Mode, Overflow, Stands, TextAlign, Which,
 };
 use crate::tracks::Way;
 use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
@@ -55,25 +55,6 @@ pub(crate) fn is_by_contents(l: Len) -> bool {
 /// The same across lines, where all that goes by the contents is `auto`.
 pub(crate) fn acts_auto_across(l: Len, whole: Option<f32>) -> bool {
     acts_auto(l, whole) || is_by_contents(l)
-}
-/// Limits across lines that go by the contents, once those are laid out.
-pub(crate) fn limits_by(
-    look: &crate::Look,
-    axis: usize,
-    high: f32,
-    limits: (f32, f32),
-) -> (f32, f32) {
-    let least = if is_by_contents(look.min[axis]) {
-        high
-    } else {
-        limits.0
-    };
-    let most = if is_by_contents(look.max[axis]) {
-        high
-    } else {
-        limits.1
-    };
-    (least, most.max(least))
 }
 /// Whether a box that has a shape is larger than that where its contents are.
 fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
@@ -261,6 +242,7 @@ impl Flow {
         let hollow = !self.is_closed(id, around)
             && look.display != Display::ListItem
             && look.ratio.is_none()
+            && look.resize.is_none()
             && nothing(look.size[axis])
             && nothing(look.min[axis])
             && {
@@ -489,6 +471,8 @@ impl Flow {
             || look.stands == Stands::Middle
             || self.stands_on_border(id);
         let side = self.side_of(id);
+        // Whether it has been asked as a whole, with all that its style says.
+        let mut is_done = false;
         let named = match look.size[axis] {
             // Lines that go the other way fill it as far as they come.
             Len::Auto if look.mode.vertical != mode.vertical => {
@@ -505,6 +489,7 @@ impl Flow {
                     lift: 0.0,
                     loose: false,
                 };
+                is_done = true;
                 Some(self.by_itself(id, ask).size[axis])
             }
             Len::Auto if is_shrunk || side.is_some() => None,
@@ -513,8 +498,9 @@ impl Flow {
                 .ratio
                 .and_then(|r| {
                     let other = 1 - axis;
-                    let h = self.named(id, look.size[other], other, base, e)?;
-                    Some(across_ratio(h, r.0, axis, look.border_box, e))
+                    let h = self.named_own(id, other, base, e)?;
+                    let w = across_ratio(h, r.0, axis, look.border_box, e);
+                    Some(self.past_shape(id, axis, w, Some(line), e))
                 })
                 .or(Some(room.max(0.0))),
             Len::Stretch => Some(room.max(0.0)),
@@ -533,6 +519,7 @@ impl Flow {
                     lift: 0.0,
                     loose: false,
                 };
+                is_done = true;
                 self.replaced(id, ask).size[axis]
             }
             None => {
@@ -545,6 +532,9 @@ impl Flow {
                 }
             }
         };
+        if !is_done {
+            size = self.resized(id, Which::Own, axis, size, Some(line), e);
+        }
         let (least, most) = self.bounds(id, axis, Some(line), e);
         size = size.min(most).max(least);
         if look.display.is_table() && axis == look.mode.line() {
@@ -689,7 +679,10 @@ impl Flow {
         let base = self.base_for(run, id);
         let (mut size, mut start) = self.line_size(id, mode, run.line, base, &e);
         let filled = match (look.size[b], run.base) {
-            (Len::Stretch, Some(base)) => Some(self.filled(run.owner, base, mode, &e)),
+            (Len::Stretch, Some(base)) => {
+                let all = self.filled(run.owner, base, mode, &e);
+                Some(self.resized(id, Which::Own, b, all, run.base, &e))
+            }
             _ => None,
         };
         let display = look.display;
@@ -834,20 +827,20 @@ impl Flow {
             let (l, b) = (mode.line(), mode.block());
             let e = flow.edges(id, Some(told.around));
             let inner = mode.sides(e.inner());
-            let mut named = told
-                .block
-                .or_else(|| flow.named(id, look.size[b], b, told.base, &e));
+            let mut named = told.block.or_else(|| flow.named_own(id, b, told.base, &e));
             let ratio = look
                 .ratio
                 .filter(|_| named.is_none() && acts_auto_across(look.size[b], told.base));
             if let Some(r) = ratio {
-                named = Some(across_ratio(told.line, r.0, b, look.border_box, &e));
+                let h = across_ratio(told.line, r.0, b, look.border_box, &e);
+                named = Some(flow.resized(id, Which::Own, b, h, told.base, &e));
             }
             let (mut least, most) = flow.bounds(id, b, told.base, &e);
             let base = named.map(|h| (h.min(most).max(least) - inner.across()).max(0.0));
             let mut far = told.far.filter(|_| flow.reaching && base.is_none());
             let up = flow.node(id).parent;
-            if let (Some(h), true) = (far, look.sheds && flow.root == Some(up)) {
+            let is_plain = !look.is_resized(Which::Own, b);
+            if let (Some(h), true) = (far, is_plain && look.sheds && flow.root == Some(up)) {
                 // The body is as high as the page.
                 let own = h - mode.sides(e.margin).across();
                 least = least.max(own);
@@ -901,11 +894,12 @@ impl Flow {
             first = first.map(|y| y - up);
             last = last.map(|y| y - up);
             let whole = (content - up - cut).max(0.0) + inner.across();
-            let mut size = named.unwrap_or(whole);
+            let by_contents = || flow.resized(id, Which::Own, b, whole, told.base, &e);
+            let mut size = named.unwrap_or_else(by_contents);
             if ratio.is_some() && grows_past_shape(&look, b) {
-                size = size.max(whole);
+                size = size.max(flow.resized(id, Which::Least, b, whole, told.base, &e));
             }
-            let (least, most) = limits_by(&look, b, whole, (least, most));
+            let (least, most) = flow.limits_by(id, b, whole, (least, most), told.base, &e);
             size = size.min(most).max(least);
             // The margin of the last box goes out where the block ends with it.
             let mut trail = Strut::of(own, look.soft[1]);
@@ -1174,10 +1168,7 @@ impl Flow {
                 .ratio
                 .filter(|_| acts_auto(look.size[axis], ask.whole[axis]))?;
             let other = 1 - axis;
-            let h = ask.known[other].or_else(|| {
-                let l = look.size[other];
-                flow.named(id, l, other, ask.whole[other], e)
-            })?;
+            let h = ask.known[other].or_else(|| flow.named_own(id, other, ask.whole[other], e))?;
             Some(across_ratio(h, r.0, axis, look.border_box, e))
         };
         let by_shape = match named {
@@ -1185,9 +1176,7 @@ impl Flow {
             _ => None,
         };
         let size = match named.or(by_shape) {
-            Some(s) if by_shape.is_some() && grows_past_shape(&look, axis) => {
-                s.max(self.wide(id, axis)[0])
-            }
+            Some(s) if by_shape.is_some() => self.past_shape(id, axis, s, ask.whole[axis], e),
             Some(s) => s,
             None => {
                 let room = ask.room[axis];
@@ -1213,8 +1202,46 @@ impl Flow {
         if !ask.own {
             return size;
         }
+        let size = self.resized(id, Which::Own, axis, size, ask.whole[axis], e);
         let (least, most) = self.bounds(id, axis, ask.whole[axis], e);
         size.min(most).max(least)
+    }
+    /// The size along lines of a box that has a shape, which is no less than
+    /// what is in it needs, or than its style makes of that.
+    pub(crate) fn past_shape(
+        &mut self,
+        id: Id,
+        axis: usize,
+        size: f32,
+        whole: Option<f32>,
+        e: &Edges,
+    ) -> f32 {
+        let n = self.node(id);
+        // A picture has nothing in it but itself.
+        if matches!(n.kind, Kind::Replaced(_)) || !grows_past_shape(&n.look, axis) {
+            return size;
+        }
+        let least = self.wide(id, axis)[0];
+        size.max(self.resized(id, Which::Least, axis, least, whole, e))
+    }
+    /// Limits across lines that go by the contents, once those are laid out.
+    pub(crate) fn limits_by(
+        &self,
+        id: Id,
+        axis: usize,
+        high: f32,
+        limits: (f32, f32),
+        whole: Option<f32>,
+        e: &Edges,
+    ) -> (f32, f32) {
+        let look = &self.node(id).look;
+        let one = |l: Len, which: Which, limit: f32| match is_by_contents(l) {
+            true => self.resized(id, which, axis, high, whole, e),
+            false => limit,
+        };
+        let least = one(look.min[axis], Which::Least, limits.0);
+        let most = one(look.max[axis], Which::Most, limits.1);
+        (least, most.max(least))
     }
     fn closed_block(&mut self, id: Id, ask: Ask) -> Got {
         let look = self.node(id).look.clone();
@@ -1228,18 +1255,24 @@ impl Flow {
         let inner = mode.sides(e.inner());
         let mut named = ask.known[b];
         if named.is_none() && ask.own {
-            named = self
-                .named(id, look.size[b], b, ask.whole[b], &e)
-                .or_else(|| match (look.size[b], ask.room[b]) {
-                    (Len::Stretch, Room::Is(r)) => Some(r),
+            named = self.named_own(id, b, ask.whole[b], &e).or_else(|| {
+                match (look.size[b], ask.room[b]) {
+                    (Len::Stretch, Room::Is(r)) => {
+                        Some(self.resized(id, Which::Own, b, r, ask.whole[b], &e))
+                    }
                     _ => None,
-                });
+                }
+            });
         }
         let ratio = look
             .ratio
             .filter(|_| named.is_none() && acts_auto_across(look.size[b], ask.whole[b]));
         if let Some(r) = ratio {
-            named = Some(across_ratio(line_size, r.0, b, look.border_box, &e));
+            let h = across_ratio(line_size, r.0, b, look.border_box, &e);
+            named = Some(match ask.own {
+                true => self.resized(id, Which::Own, b, h, ask.whole[b], &e),
+                false => h,
+            });
         }
         let (mut least, most) = match ask.own && ask.known[b].is_none() {
             true => self.bounds(id, b, ask.whole[b], &e),
@@ -1249,7 +1282,8 @@ impl Flow {
             .filter(|_| !(ask.loose && b == 1 && ask.known[b].is_some()))
             .map(|h| (h.min(most).max(least) - inner.across()).max(0.0));
         let mut far = None;
-        if self.reaching && self.root == Some(id) && named.is_none() && !look.is_out() {
+        let is_plain = !look.is_out() && !look.is_resized(Which::Own, b);
+        if self.reaching && self.root == Some(id) && named.is_none() && is_plain {
             // It is as high as the view.
             let own = ask.whole[b].map(|h| h - mode.sides(e.margin).across());
             least = least.max(own.unwrap_or(0.0));
@@ -1307,12 +1341,22 @@ impl Flow {
         if look.ignores_contents[b] {
             content = look.instead[b];
         }
-        let mut size = named.unwrap_or(content + inner.across());
+        let mut size = named.unwrap_or_else(|| match ask.own {
+            true => {
+                let natural = content + inner.across();
+                self.resized(id, Which::Own, b, natural, ask.whole[b], &e)
+            }
+            false => content + inner.across(),
+        });
         if ratio.is_some() && grows_past_shape(&look, b) {
-            size = size.max(content + inner.across());
+            let natural = content + inner.across();
+            size = size.max(self.resized(id, Which::Least, b, natural, ask.whole[b], &e));
         }
         let (least, most) = match ask.own && ask.known[b].is_none() {
-            true => limits_by(&look, b, content + inner.across(), (least, most)),
+            true => {
+                let natural = content + inner.across();
+                self.limits_by(id, b, natural, (least, most), ask.whole[b], &e)
+            }
             false => (least, most),
         };
         let size = size.min(most).max(least);
@@ -1400,8 +1444,10 @@ impl Flow {
                     return None;
                 }
                 match (look.size[i], ask.room[i]) {
-                    (Len::Stretch, Room::Is(r)) => Some(r),
-                    (l, _) => self.named(id, l, i, ask.whole[i], &e),
+                    (Len::Stretch, Room::Is(r)) => {
+                        Some(self.resized(id, Which::Own, i, r, ask.whole[i], &e))
+                    }
+                    _ => self.named_own(id, i, ask.whole[i], &e),
                 }
             })
         });
@@ -1415,18 +1461,38 @@ impl Flow {
         let by_ratio = |other: f32, axis: usize| {
             ratio.map(|(r, whole)| across_ratio(other, r, axis, whole, &e))
         };
+        for i in 0..2 {
+            // What its style makes of one of its sizes says the other one too.
+            if size[i].is_none() && ask.own && look.is_resized(Which::Own, i) {
+                let shape = size[1 - i].and_then(|o| by_ratio(o, i));
+                let natural = natural.size[i].map(|n| n + edge[i]);
+                // The other one may itself come from what is made of this one.
+                let by_itself = match look.size[1 - i].is_auto() {
+                    true => natural.or(shape),
+                    false => shape.or(natural),
+                };
+                let by_itself = by_itself.unwrap_or([300.0, 150.0][i] + edge[i]);
+                let own = self.resized(id, Which::Own, i, by_itself, ask.whole[i], &e);
+                size[i] = Some(own);
+            }
+        }
         let bounds: [(f32, f32); 2] = std::array::from_fn(|i| match ask.own {
             true => {
                 let by_itself = || {
                     let other = size[1 - i].and_then(|o| by_ratio(o, i));
                     other.or(natural.size[i].map(|n| n + edge[i]))
                 };
-                let one = |l: Len| match l {
-                    l if is_by_contents(l) => by_itself(),
-                    l => self.named(id, l, i, ask.whole[i], &e),
+                let one = |l: Len, which: Which, none: f32| {
+                    let x = match l {
+                        l if is_by_contents(l) => by_itself(),
+                        l => self.named(id, l, i, ask.whole[i], &e),
+                    };
+                    let x = x.unwrap_or(none);
+                    self.resized(id, which, i, x, ask.whole[i], &e)
                 };
-                let least = one(look.min[i]).unwrap_or(0.0).max(edge[i]);
-                (least, one(look.max[i]).unwrap_or(f32::INFINITY).max(least))
+                let least = one(look.min[i], Which::Least, 0.0).max(edge[i]);
+                let most = one(look.max[i], Which::Most, f32::INFINITY);
+                (least, most.max(least))
             }
             false => (edge[i], f32::INFINITY),
         });

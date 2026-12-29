@@ -1,7 +1,7 @@
 //! How narrow and how wide a box can be by what is in it.
 
 use crate::lines::Item;
-use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap};
+use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, Which};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
 use crate::{Ask, Done, Edges, Flow, Id, Kind, Len, Room, PAGE};
@@ -60,11 +60,16 @@ impl Flow {
             // A height that is named says how wide it is.
             let other = 1 - axis;
             let whole = self.known_height(id, other);
-            a.known[other] = self.named(id, look.size[other], other, whole, &e);
+            a.known[other] = self.named_own(id, other, whole, &e);
             if a.known[other].is_none() && whole.is_some() && self.is_stretched(id, other) {
                 a.known[other] = whole.map(|w| w - e.margin_along(other));
             }
             let mut size = self.replaced(id, a).size;
+            if a.known[other].is_none() && look.is_resized(Which::Own, other) {
+                let own = self.resized(id, Which::Own, other, size[other], whole, &e);
+                a.known[other] = Some(own);
+                size = self.replaced(id, a).size;
+            }
             // Limits on the height count as well: a logo of 600 pixels that may
             // be 140 high does not ask for the width of the whole file.
             let [low, high] = [look.min[other], look.max[other]]
@@ -236,7 +241,7 @@ impl Flow {
                 let ratio = ratio.filter(|r| !(r.1 && has_shape));
                 let other = 1 - axis;
                 let by_ratio = ratio.and_then(|r| {
-                    let h = self.named(id, look.size[other], other, None, &e)?;
+                    let h = self.named_own(id, other, None, &e)?;
                     Some(crate::block::across_ratio(
                         h,
                         r.0,
@@ -246,7 +251,7 @@ impl Flow {
                     ))
                 });
                 match by_ratio {
-                    Some(w) => [w, w],
+                    Some(w) => [self.past_shape(id, axis, w, None, &e); 2],
                     None => {
                         let w = self.wide(id, axis);
                         // A share of what is not known yet can be nothing.
@@ -259,6 +264,10 @@ impl Flow {
                 }
             }
         };
+        if look.is_resized(Which::Own, axis) {
+            [least, most] = [least, most].map(|w| self.resized(id, Which::Own, axis, w, None, &e));
+            (least, most) = (least.min(most), most.max(least));
+        }
         let (low, high) = self.bounds(id, axis, None, &e);
         // What fits the contents is, where there is no room, as narrow as they
         // can be.
@@ -266,10 +275,10 @@ impl Flow {
         if look.min[axis] == Len::FitContent || look.max[axis] == Len::FitContent {
             let narrow = self.wide(id, axis)[0];
             if look.min[axis] == Len::FitContent {
-                low_least = narrow;
+                low_least = self.resized(id, Which::Least, axis, narrow, None, &e);
             }
             if look.max[axis] == Len::FitContent {
-                high_least = narrow;
+                high_least = self.resized(id, Which::Most, axis, narrow, None, &e);
             }
         }
         least = least.min(high_least).max(low_least);
