@@ -8,6 +8,7 @@ use kobo_sdk::{
     TaskOutcome, TilePicture,
 };
 use layout::{Part, Place, Sheet, View, PROOF};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 const PAGE: PictureHandle = PictureHandle(4094);
@@ -17,6 +18,50 @@ struct Request {
     target: Place,
     // None requests a small grey page to measure before rendering a region.
     render: Option<(Part, Region)>,
+}
+
+#[derive(Clone, Copy)]
+enum Turn {
+    Forward,
+    Backward,
+    NextPage,
+    PreviousPage,
+}
+
+impl Turn {
+    fn from_action(a: ActionId) -> Option<Self> {
+        if a == action_id(kobo_read::action::FORWARD) {
+            Some(Self::Forward)
+        } else if a == action_id(kobo_read::action::BACK) {
+            Some(Self::Backward)
+        } else if a == action_id("pdf-next") {
+            Some(Self::NextPage)
+        } else if a == action_id("pdf-previous") {
+            Some(Self::PreviousPage)
+        } else {
+            None
+        }
+    }
+
+    fn apply(self, from: Place, steps: u16, pages: u32) -> Place {
+        match self {
+            Self::Forward | Self::Backward => from
+                .neighbour(matches!(self, Self::Forward), steps, pages)
+                .unwrap_or(from),
+            Self::NextPage | Self::PreviousPage => {
+                let page = if matches!(self, Self::NextPage) {
+                    (from.page + 1).min(pages - 1)
+                } else {
+                    from.page.saturating_sub(1)
+                };
+                Place {
+                    page,
+                    step: 0,
+                    ..from
+                }
+            }
+        }
+    }
 }
 
 struct Raster<'a> {
@@ -71,7 +116,8 @@ pub struct Pdf {
     steps: u16,
     pending: Option<(TaskId, Request)>,
     cache: Cache,
-    sheets: std::collections::VecDeque<(u32, Sheet)>,
+    sheets: VecDeque<(u32, Sheet)>,
+    turns: VecDeque<Turn>,
 }
 
 impl Pdf {
@@ -93,7 +139,8 @@ impl Pdf {
             shelf,
             place: Place::restore(place),
             steps: 1,
-            sheets: std::collections::VecDeque::new(),
+            sheets: VecDeque::new(),
+            turns: VecDeque::new(),
             pages: 0,
             picture: None,
             displayed: None,
@@ -128,15 +175,30 @@ impl Pdf {
         }
         let mut width = u16::try_from(width).unwrap_or(1);
         let mut height = u16::try_from(height).unwrap_or(1);
-        let page = target.page;
-        let part = if target.plain() {
-            Some(Part::PAGE)
-        } else {
-            self.sheets
-                .iter()
-                .find(|(p, _)| *p == page)
-                .map(|(_, sheet)| sheet.part(target, (width, height)))
+        // Resolve a burst in order, measuring only when a turn crosses into
+        // a page whose part count is unknown. Never advance a prefetch.
+        let mut target = target;
+        let part = loop {
+            let part = if target.plain() {
+                Part::PAGE
+            } else if let Some((_, sheet)) = self.sheets.iter().find(|(p, _)| *p == target.page) {
+                sheet.part(target, (width, height))
+            } else {
+                break None;
+            };
+            if target != self.place {
+                break Some(part);
+            }
+            let Some(turn) = self.turns.pop_front() else {
+                break Some(part);
+            };
+            // Returning to the previous page uses a last-part sentinel.
+            // Resolve it before applying another turn in either direction.
+            target.step = part.index;
+            target = turn.apply(target, part.count, self.pages);
+            self.place = target;
         };
+        let page = target.page;
         let render = part.map(|part| {
             (
                 part,
@@ -235,6 +297,9 @@ impl Pdf {
             if let Some(image) = Raster::read(data, request.target.page) {
                 if let Some((part, key)) = request.render {
                     self.cache.insert(key, data);
+                    if wanted && !self.turns.is_empty() {
+                        return Some(self.request(c, request.target));
+                    }
                     if wanted {
                         self.present(c, part, &image);
                     }
@@ -262,6 +327,7 @@ impl Pdf {
     }
 
     fn go(&mut self, c: &mut Context, place: Place) {
+        self.turns.clear();
         self.controls = false;
         self.error = None;
         self.place = place;
@@ -313,20 +379,13 @@ impl Pdf {
             } else if a == action_id("pdf-trim") {
                 target.trim = !shown.trim;
                 target.step = 0;
-            } else if a == action_id("pdf-next") || a == action_id("pdf-previous") {
-                target.page = if a == action_id("pdf-next") {
-                    (shown.page + 1).min(self.pages - 1)
-                } else {
-                    shown.page.saturating_sub(1)
-                };
-                target.step = 0;
-            } else {
-                let next = a == action_id(kobo_read::action::FORWARD);
-                if next || a == action_id(kobo_read::action::BACK) {
-                    if let Some(place) = shown.neighbour(next, self.steps, self.pages) {
-                        target = place;
-                    }
+            } else if let Some(turn) = Turn::from_action(a) {
+                if self.pending.is_some_and(|(_, r)| r.target == self.place) {
+                    self.controls = false;
+                    self.turns.push_back(turn);
+                    return false;
                 }
+                target = turn.apply(shown, self.steps, self.pages);
             }
             if target != shown {
                 self.go(c, target);
@@ -442,6 +501,84 @@ mod tests {
         assert_eq!(pdf.woke(&mut c, last, &page()), Some(true));
         assert_eq!(pdf.position(), Some((3, 3)));
         assert!(pdf.pending.is_none());
+    }
+
+    #[test]
+    fn a_second_tap_during_the_first_turn_reaches_the_third_page() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 0);
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        let next = pdf.pending.unwrap().0;
+        for _ in 0..2 {
+            pdf.act(&mut c, action_id(kobo_read::action::FORWARD));
+        }
+        assert_eq!(pdf.pending.unwrap().0, next);
+        assert_eq!(pdf.woke(&mut c, next, &page()), Some(false));
+        assert_eq!(pdf.displayed_place(), Some((0, 0)));
+        let last = pdf.pending.unwrap();
+        assert_eq!(last.1.target.page, 2);
+        assert_eq!(pdf.woke(&mut c, last.0, &page()), Some(true));
+        assert_eq!(pdf.displayed_place(), Some((2, 0)));
+        assert!(pdf.pending.is_none());
+    }
+
+    #[test]
+    fn rapid_turns_respect_direction_and_clamp_each_tap_at_the_boundary() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 2);
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        for action in [
+            kobo_read::action::BACK,
+            kobo_read::action::BACK,
+            kobo_read::action::BACK,
+            kobo_read::action::FORWARD,
+        ] {
+            pdf.act(&mut c, action_id(action));
+        }
+        assert_eq!(
+            pdf.woke(&mut c, pdf.pending.unwrap().0, &page()),
+            Some(true)
+        );
+        assert_eq!(pdf.position(), Some((2, 3)));
+        assert!(pdf.turns.is_empty());
+    }
+
+    #[test]
+    fn rapid_column_turns_wait_for_the_previous_pages_part_count() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 2);
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        pdf.act(&mut c, action_id("pdf-zoom"));
+        // Both back taps arrive while the first measurement is pending.
+        for _ in 0..2 {
+            pdf.act(&mut c, action_id(kobo_read::action::BACK));
+        }
+        for _ in 0..2 {
+            let proof = pdf.pending.unwrap();
+            assert!(proof.1.render.is_none());
+            assert_eq!(pdf.woke(&mut c, proof.0, &page()), Some(false));
+        }
+        let (_, next) = pdf.pending.unwrap();
+        assert_eq!(next.target.page, 1);
+        let (part, _) = next.render.unwrap();
+        assert_eq!(part.index + 2, part.count);
+        assert_eq!(pdf.displayed_place(), Some((2, 0)));
+    }
+
+    #[test]
+    fn changing_view_discards_deferred_turns_and_their_late_reply() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), false, 0);
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        let stale = pdf.pending.unwrap().0;
+        pdf.act(&mut c, action_id("pdf-next"));
+        pdf.act(&mut c, action_id(kobo_read::action::FORWARD));
+        assert_eq!(pdf.turns.len(), 1);
+        pdf.act(&mut c, action_id("pdf-width"));
+        assert!(pdf.turns.is_empty());
+        assert_eq!(pdf.woke(&mut c, stale, &page()), None);
+        assert_eq!(pdf.place.page, 0);
+        assert_eq!(pdf.place.view, View::Width);
     }
 
     #[test]
