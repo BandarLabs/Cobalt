@@ -34,6 +34,10 @@ pub fn thick(rect: &Rect, widths: &[f32; 4], space: &Space) -> [i32; 4] {
         if w <= 1.0 || (w - near).abs() < 0.02 {
             return whole(near).max(1);
         }
+        if space.scale[k] == 1.0 {
+            // Told in parts of a pixel, it gets no thicker than that.
+            return whole(w.floor());
+        }
         let pixel = |v: f32| (v * space.scale[k] + space.moved[k]).round();
         let inner = match i {
             1 | 2 => ends[i] - widths[i],

@@ -205,7 +205,7 @@ impl Edge {
             far.min((bottom - top).max(0.0)),
         );
         let there = [x + dx * across, y + dy * down];
-        out.insert(if on { 1 } else { 0 }, there);
+        out.insert(usize::from(on), there);
         out
     }
     /// The points of one side from the middle of one corner to that of the
