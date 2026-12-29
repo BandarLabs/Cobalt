@@ -723,6 +723,11 @@ fn into_frames(
         };
         (under, at) = (Some(first), there);
     }
+    // Whoever says what is there may only know of boxes, and an area of an
+    // image has none.
+    if let Some(n) = under.filter(|&n| crate::maps::has_map(&page(vm).dom, n)) {
+        under = crate::maps::area_at(vm, n, at).or(under);
+    }
     (under, at)
 }
 /// Looks up again what is under a pointer that stands still, if the page has

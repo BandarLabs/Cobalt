@@ -179,6 +179,7 @@ pub mod global;
 pub mod image;
 pub mod legacy;
 pub mod links;
+pub mod maps;
 pub mod matrix;
 pub mod media;
 pub mod named;

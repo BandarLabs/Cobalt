@@ -542,6 +542,17 @@ fn in_drawings(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
         i += 1;
     }
 }
+/// The areas of a map lie over the image that names it.
+fn on_maps(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
+    let mut i = 0;
+    while i < all.len() {
+        if let Some(area) = crate::maps::area_at(vm, all[i], at) {
+            all.insert(i, area);
+            i += 1;
+        }
+        i += 1;
+    }
+}
 fn has_backdrop(vm: &mut Vm, n: NodeId) -> bool {
     let name = kobo_dom::select::PseudoElement {
         name: "backdrop".into(),
@@ -569,6 +580,7 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         let passed: Vec<NodeId> = passed.collect();
         backdrops(vm, doc, &mut all);
         in_drawings(vm, &mut all, (x, y));
+        on_maps(vm, &mut all, (x, y));
         all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
