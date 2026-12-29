@@ -21,6 +21,7 @@ use kobo_dom::token::Token;
 use kobo_dom::{local_name, ns};
 use kobo_flow::style::*;
 use kobo_flow::Flow;
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use kobo_paint::fonts::matching::names;
 use std::collections::HashMap;
@@ -340,7 +341,7 @@ impl Dress {
 #[derive(Default)]
 pub struct Wardrobe {
     /// With the outer one, whose address is in the key.
-    made: HashMap<(usize, u64), (Option<Rc<Dress>>, Rc<Dress>)>,
+    made: QuickMap<(usize, u64), (Option<Rc<Dress>>, Rc<Dress>)>,
     /// Sums by their text, since a page writes the same ones again and again.
     sums: HashMap<(String, u64), Len>,
     /// The last long lists of tracks. A few words can ask for a thousand of

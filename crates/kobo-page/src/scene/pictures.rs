@@ -138,6 +138,9 @@ struct Entry {
     art: Option<Art>,
     /// The last screen it was on.
     screen: u64,
+    /// It is a background, and the worker of the page's own site has made it.
+    #[cfg(feature = "offline")]
+    made: bool,
 }
 impl Entry {
     fn weight(&self) -> usize {
@@ -217,6 +220,11 @@ pub struct Pictures {
     /// Those that turned out to be broken after their size was known. Words
     /// stand for them from then on.
     lost: Vec<Rc<str>>,
+    /// Whether the site whose worker was asked for a picture may look into it.
+    /// Once it may not it never may again, as the file that is here can be any
+    /// of the answers there were.
+    #[cfg(feature = "offline")]
+    open: HashMap<Rc<str>, bool>,
     /// Something has come since the last scene.
     pub news: bool,
 }
@@ -245,6 +253,8 @@ impl Default for Pictures {
             is_short: false,
             greys: false,
             lost: Vec::new(),
+            #[cfg(feature = "offline")]
+            open: HashMap::new(),
             news: false,
         }
     }
@@ -415,6 +425,8 @@ impl Pictures {
             file: File::Coming,
             art: None,
             screen: 0,
+            #[cfg(feature = "offline")]
+            made: false,
         });
         self.size -= e.weight();
         if matches!(file, File::Broken) {
@@ -425,6 +437,14 @@ impl Pictures {
             e.art = art;
         }
         self.size += e.weight();
+    }
+    #[cfg(feature = "offline")]
+    fn forget(&mut self, address: &str) {
+        if let Some(e) = self.files.remove(address) {
+            self.size -= e.weight();
+        }
+        self.made.retain(|k, _| &*k.0 != address);
+        self.reels.retain(|k, _| &*k.0 != address);
     }
     /// A whole file has come.
     fn keep(&mut self, address: &Rc<str>, mut file: Vec<u8>) {
@@ -491,6 +511,24 @@ pub fn is_outside(vm: &mut Vm, address: &str, size: [u32; 2]) {
     p.news = true;
     p.put(&address.into(), File::Outside, Some(art));
 }
+/// So many pictures of workers are told apart. Those after them stay closed.
+#[cfg(feature = "offline")]
+const TOLD: usize = 10_000;
+/// Notes what an answer says about who may look into a picture.
+#[cfg(feature = "offline")]
+pub fn judged(vm: &mut Vm, name: &str, open: bool) {
+    let all = &mut pictures(vm).open;
+    if let Some(before) = all.get_mut(name) {
+        *before &= open;
+    } else if all.len() < TOLD {
+        all.insert(name.into(), open);
+    }
+}
+#[cfg(feature = "offline")]
+pub fn is_open(p: &Page, name: &str) -> bool {
+    let all = p.part_ref::<Pictures>().map(|p| &p.open);
+    all.and_then(|all| all.get(name)) == Some(&true)
+}
 /// Something came from the network. False when it is not for a picture.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let p = pictures(vm);
@@ -498,6 +536,16 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         return false;
     };
     let address = address.clone();
+    #[cfg(feature = "offline")]
+    if let Arrival::Head(h) = what {
+        if crate::image::asked_by(&address).is_some() {
+            let open = crate::image::is_open(vm, &address, Default::default(), h);
+            judged(vm, &address, open);
+        } else if let Some(e) = p.files.get_mut(&address) {
+            e.made = h.made().is_some();
+        }
+        return true;
+    }
     match what {
         Arrival::Head(_) | Arrival::Sent(_) => return true,
         Arrival::Data(d) if body.len() + d.len() <= LARGEST => {
@@ -548,6 +596,10 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
 fn ask(vm: &mut Vm, key: Rc<str>) {
     // Which of the documents drawn here wants it is not known. With several,
     // the rules of one would be held against the others.
+    #[cfg(feature = "offline")]
+    if let Some(v) = crate::image::asked_by(&key) {
+        return ask_again(vm, key, v);
+    }
     let has_strangers = crate::asker::has_strangers(page(vm));
     let doc = page(vm).main_doc();
     if !has_strangers && !crate::csp::may_use(vm, doc, crate::csp::What::Picture, &key) {
@@ -576,12 +628,33 @@ fn ask(vm: &mut Vm, key: Rc<str>) {
     p.put(&key, File::Coming, None);
     p.coming.insert(id, (key, Vec::new()));
 }
+/// Asks the same worker once more, for one of the windows that it serves.
+#[cfg(feature = "offline")]
+fn ask_again(vm: &mut Vm, key: Rc<str>, version: u32) {
+    let p = page(vm);
+    let Some(r) = crate::offline::registry::served_by(p, version) else {
+        return pictures(vm).put(&key, File::Broken, None);
+    };
+    let request = p.sign_for(r, Request::picture(crate::image::real(&key)));
+    let id = p.wire.borrow_mut().start_for_page(request);
+    let p = pictures(vm);
+    p.put(&key, File::Coming, None);
+    p.coming.insert(id, (key, Vec::new()));
+}
 
 /// The pictures of a page. One that nobody has asked for yet is sent for.
 pub struct Of<'v>(pub &'v mut Vm);
 impl Gallery for Of<'_> {
     fn art(&mut self, address: &str) -> Option<Art> {
         let vm = &mut *self.0;
+        #[cfg(feature = "offline")]
+        if pictures(vm).files.get(address).is_some_and(|e| e.made)
+            && crate::asker::has_strangers(page(vm))
+        {
+            // Another site's frame may have the same one, and must not get what
+            // the page's own worker has made up.
+            pictures(vm).forget(address);
+        }
         if !pictures(vm).files.contains_key(address) {
             ask(vm, address.into());
         }

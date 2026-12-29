@@ -601,6 +601,37 @@ fn stop(vm: &mut Vm, r: RealmId) {
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
     crate::locks::window_gone(p, r);
+    #[cfg(feature = "offline")]
+    crate::offline::registry::left(p, r);
+}
+/// How the page of a frame, or of a window of its own, gets here where there
+/// are service workers that may be asked for it. One in a sandbox is of no
+/// site, and has none.
+#[cfg(feature = "offline")]
+pub fn way_of(p: &Page, n: NodeId, from: RealmId, request: &Request) -> Option<crate::net::Way> {
+    if !crate::offline::registry::has_any(p) || is_object(&p.dom, n) || !rules_for(p, n).own_origin
+    {
+        return None;
+    }
+    let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
+    let how = crate::location::coming(p, n);
+    let cause = crate::fetch::request::Cause {
+        dest: request.dest,
+        reload: how == Some(crate::navigation::Kind::Reload)
+            || frame(p, n).is_some_and(|f| f.again),
+        history: how == Some(crate::navigation::Kind::Traverse),
+        ..Default::default()
+    };
+    Some(crate::net::Way::new(request, (around, from), cause))
+}
+/// Where a window stands, in the words that service workers are told it in.
+#[cfg(feature = "offline")]
+pub fn place_of(p: &Page, r: RealmId) -> &'static str {
+    match frame_at(p, r) {
+        None => "top-level",
+        Some(n) if popup::of(p, n).is_some() => "auxiliary",
+        Some(_) => "nested",
+    }
 }
 pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName) -> Res<()> {
     let p = page(vm);
@@ -1638,6 +1669,11 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         f.led_by = led_by;
     }
     let mut request = Request::get(&url.without_fragment());
+    #[cfg(feature = "offline")]
+    if let Some(hash) = url.fragment.as_ref() {
+        // It is taken off again before anybody is asked.
+        request.url = format!("{}#{hash}", request.url);
+    }
     request.rank = Rank::Later;
     request.initiator = "iframe";
     request.by_reader = to.by_reader;
@@ -1654,6 +1690,12 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     let policy = request.policy;
     // Whoever may have led there first, the page asks for itself now.
     let itself = frame(page(vm), n).filter(|f| f.again).and_then(|f| f.realm);
+    #[cfg(feature = "offline")]
+    {
+        let p = page(vm);
+        let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
+        crate::offline::registry::know_for(vm, around, &request.url);
+    }
     let request = page(vm).sign_step(n, itself.unwrap_or(from), request);
     let id = page(vm).wire.borrow_mut().start(request);
     // Whoever is left by it must not take it along.
@@ -1694,6 +1736,8 @@ fn fall_back(vm: &mut Vm, n: NodeId) {
 }
 /// An empty page in place of one that is not fetched.
 fn show_nothing(vm: &mut Vm, n: NodeId, url: &str, rules: Rules) {
+    #[cfg(feature = "offline")]
+    crate::offline::clients::arrived(vm, Some(n), None);
     show_made(vm, n, url, rules, "");
 }
 /// A page of our own in place of the one at an address. It has no scripts, and
@@ -2012,6 +2056,12 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         }
         .unwrap_or_default()
     });
+    #[cfg(feature = "offline")]
+    let from = {
+        let wire = page(vm).wire.borrow();
+        let told = wire.way(id).and_then(|w| w.referrer().map(String::from));
+        told.or(from)
+    };
     let terms = (origin, rules, from.unwrap_or_default());
     if let Some(html) = medium {
         // What a site allows its pages to bring in is not about this one page
@@ -2024,6 +2074,10 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let realm = put(vm, n, doc, terms);
     if let Some(f) = frames(vm).of.get_mut(&n) {
         f.refresh = head.header("refresh").map(str::to_string);
+    }
+    #[cfg(feature = "offline")]
+    if let Some(r) = realm {
+        crate::offline::registry::page_came(vm, r, id);
     }
     if let Some(r) = realm {
         vm.in_realm(r, |vm| reader::begin(vm, doc, false));

@@ -65,6 +65,9 @@ pub enum Ty {
     Force,
     /// A list of objects of an interface that only a method gives away.
     List(&'static str),
+    /// A promise, which is one of nothing when missing.
+    #[cfg(feature = "offline")]
+    Promise,
 }
 impl Ty {
     fn hidden(self) -> bool {
@@ -283,7 +286,7 @@ pub fn install(vm: &mut Vm) {
     }
 }
 
-fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
+pub fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
     for (name, ty) in own_fields(i) {
         if ty.hidden() {
             continue;
@@ -301,10 +304,12 @@ fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
     }
 }
 fn own_fields(i: &'static Interface) -> &'static [(&'static str, Ty)] {
-    KINDS
-        .iter()
-        .find(|k| std::ptr::eq(k.0, i))
-        .map_or(&[], |k| k.1)
+    let all = KINDS.iter();
+    #[cfg(feature = "offline")]
+    let mut all = all.chain(crate::offline::events::FIELDS);
+    #[cfg(not(feature = "offline"))]
+    let mut all = all;
+    all.find(|k| std::ptr::eq(k.0, i)).map_or(&[], |k| k.1)
 }
 fn is_modifier(name: &str) -> bool {
     name.starts_with("modifier") || matches!(name, "ctrlKey" | "shiftKey" | "altKey" | "metaKey")
@@ -451,6 +456,8 @@ pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
             }
             vm.new_array(list).into()
         }
+        #[cfg(feature = "offline")]
+        Ty::Promise => crate::streams::resolved(vm, v).into(),
     })
 }
 /// Throws unless a value is one of the page's own objects of this interface.
@@ -476,6 +483,8 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
         Ty::Ports | Ty::Fonts | Ty::Cookies => conv::frozen(vm, Vec::new())?,
         Ty::Touches => crate::transfer::touch_list(vm, Vec::new()),
         Ty::List(_) => vm.new_array(Vec::new()).into(),
+        #[cfg(feature = "offline")]
+        Ty::Promise => crate::streams::resolved(vm, Value::UNDEFINED).into(),
         Ty::Object | Ty::Must(_) => {
             return Err(vm.type_error("A required member of the dictionary is missing."))
         }

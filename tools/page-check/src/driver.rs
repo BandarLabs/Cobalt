@@ -1,21 +1,34 @@
 //! Acting on a page the way the tests' own driver asks for it, through the
 //! functions a program uses.
 
-use kobo_dom::NodeId;
+use kobo_dom::{NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
 use kobo_page::cookies::{Jar, SameSite};
 use kobo_page::page::{page, Part};
-use kobo_page::shell::{set_shell, Shell};
+use kobo_page::shell::{set_shell, Change, Kept, Memory, Shell};
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
 
 /// Served in the place of `/resources/testdriver-vendor.js`.
 pub const SCRIPT: &str = include_str!("driver.js");
 
-/// The cookies of a test, which its requests and its scripts share.
-struct Cookies(Arc<Mutex<Jar>>);
-impl Shell for Cookies {
+/// The cookies of a test, which its requests and its scripts share, and what it
+/// keeps in databases.
+struct Around(Arc<Mutex<Jar>>, Memory);
+impl Shell for Around {
+    fn databases(&mut self, origin: &str) -> Vec<(Text, Vec<u8>)> {
+        self.1.databases(origin)
+    }
+    fn records(&mut self, origin: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
+        self.1.records(origin, database)
+    }
+    fn record(&mut self, o: &str, database: &Text, store: u32, key: &[u8]) -> Option<Vec<u8>> {
+        self.1.record(o, database, store, key)
+    }
+    fn keep(&mut self, origin: &str, database: &Text, changes: &[Change]) -> Kept {
+        self.1.keep(origin, database, changes)
+    }
     fn cookies(&mut self, url: &str) -> String {
         self.0.lock().expect("no thread panics").get(url, true)
     }
@@ -33,13 +46,13 @@ impl Shell for Cookies {
     }
 }
 /// The same, for the driver itself.
-struct Kept(Arc<Mutex<Jar>>);
-impl Default for Kept {
-    fn default() -> Kept {
-        Kept(Arc::new(Mutex::new(Jar::new())))
+struct Cookies(Arc<Mutex<Jar>>);
+impl Default for Cookies {
+    fn default() -> Cookies {
+        Cookies(Arc::new(Mutex::new(Jar::new())))
     }
 }
-impl Part for Kept {
+impl Part for Cookies {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -49,7 +62,7 @@ impl Part for Kept {
 }
 /// All cookies as a program outside sees them.
 fn all_cookies(vm: &mut Vm) -> Value {
-    let jar = page(vm).part::<Kept>().0.clone();
+    let jar = page(vm).part::<Cookies>().0.clone();
     let all = jar.lock().expect("no thread panics").all().to_vec();
     let mut list = Vec::new();
     for c in all {
@@ -82,8 +95,8 @@ fn all_cookies(vm: &mut Vm) -> Value {
     vm.new_array(list).into()
 }
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
-    page(vm).part::<Kept>().0 = jar.clone();
-    set_shell(vm, Box::new(Cookies(jar)));
+    page(vm).part::<Cookies>().0 = jar.clone();
+    set_shell(vm, Box::new(Around(jar, Memory::default())));
 }
 
 /// `__act(what, ...)`: does something once the script is done, as a person can

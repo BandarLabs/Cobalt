@@ -11,6 +11,8 @@ use crate::event::{fire, Target, QUIET};
 use crate::global::this_is;
 use crate::html::IMAGE;
 use crate::idl::{op, ro};
+#[cfg(feature = "offline")]
+use crate::net::Head;
 use crate::net::{Arrival, Rank, Request};
 use crate::number;
 use crate::page::{page, wrap, Page, Part};
@@ -102,7 +104,7 @@ impl Image {
 /// How a picture is asked for, by the `crossorigin` of its element. What came
 /// one way is not known to be allowed another way.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-enum How {
+pub enum How {
     #[default]
     Plain,
     Allowed,
@@ -225,7 +227,7 @@ pub fn install(vm: &mut Vm) {
             ro("currentSrc", |vm, c| {
                 let n = this_is(vm, c, &IMAGE)?;
                 let i = images(vm).all.get(&n);
-                let url = i.map(|i| i.shown().map_or(&*i.url, |s| s.0).to_string());
+                let url = i.map(|i| real(i.shown().map_or(&*i.url, |s| s.0)).to_string());
                 Ok(vm.new_str(&url.unwrap_or_default()))
             }),
             ro("x", |vm, c| {
@@ -350,6 +352,10 @@ pub fn can_be_read(p: &Page, n: NodeId) -> bool {
     };
     if url.starts_with("data:") || url.starts_with("blob:") {
         return true;
+    }
+    #[cfg(feature = "offline")]
+    if url.starts_with(OURS) {
+        return crate::scene::pictures::is_open(p, url);
     }
     let how = image_of(p, n).map_or(How::Plain, |i| i.how);
     let images = p.part_ref::<Images>();
@@ -535,6 +541,53 @@ pub fn cloned(vm: &mut Vm, n: NodeId) -> Res<()> {
 fn full(vm: &mut Vm, n: NodeId, url: &str) -> Option<String> {
     crate::html::address(vm, n, &Text::from(url))
 }
+/// What the name of a picture begins with that a service worker is asked for.
+/// No address has this in it.
+const OURS: char = '\0';
+/// The name that a picture is kept by. All frames share what is kept, so one
+/// that a worker is asked for has the worker in its name: it can answer with
+/// what it likes, which is neither for the frames of others to show, nor does
+/// it say anything of what they have got from the same address.
+#[cfg(feature = "offline")]
+fn name_for(p: &Page, url: String) -> String {
+    use crate::offline::registry;
+    let by = registry::server_of(p, p.realm).filter(|&v| registry::answers(p, v));
+    match by.filter(|_| url.starts_with("http")) {
+        Some(v) => format!("{OURS}{v}{OURS}{url}"),
+        None => url,
+    }
+}
+#[cfg(not(feature = "offline"))]
+fn name_for(_: &Page, url: String) -> String {
+    url
+}
+/// The address in the name of a picture.
+pub fn real(name: &str) -> &str {
+    let named = name.strip_prefix(OURS).and_then(|n| n.split_once(OURS));
+    named.map_or(name, |n| n.1)
+}
+/// The worker in it.
+#[cfg(feature = "offline")]
+pub fn asked_by(name: &str) -> Option<u32> {
+    name.strip_prefix(OURS)?.split_once(OURS)?.0.parse().ok()
+}
+/// Whether an answer may be looked into by the site whose worker was asked. The
+/// server's word counts where the worker has left it to that.
+#[cfg(feature = "offline")]
+pub fn is_open(vm: &mut Vm, name: &str, how: How, h: &Head) -> bool {
+    let p = page(vm);
+    let own = asked_by(name).and_then(|v| crate::offline::registry::site_of(p, v));
+    let Some(own) = own else { return false };
+    let allowed = h.header("access-control-allow-origin").map(str::trim);
+    match h.made() {
+        Some(made) => made == crate::net::Made::Open,
+        None => {
+            let same = |a: &str| crate::url::origin(a) == own;
+            same(real(name)) && same(&h.url)
+                || how != How::Plain && allowed.is_some_and(|a| a == "*" || a == own)
+        }
+    }
+}
 /// "Update the image data": looks again at what to show, at once when the
 /// picture is known already and otherwise when the script is done.
 fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
@@ -550,6 +603,7 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     let has_next = next.is_some();
     let next = next.and_then(|(url, density)| Some((full(vm, n, &url)?, density)));
     if let Some((url, density)) = next {
+        let url = name_for(page(vm), url);
         let known = images(vm).seen.get(&(url.clone(), how)).copied();
         if let Some(size) = known {
             let i = images(vm).all.entry(n).or_default();
@@ -773,6 +827,7 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
     };
     let lazy = is_lazy(&page(vm).dom, n);
     let how = How::of(&page(vm).dom, n);
+    let full = name_for(page(vm), full);
     let i = images(vm).all.entry(n).or_default();
     (i.url, i.how) = (full.clone(), how);
     i.density = density;
@@ -791,7 +846,7 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
     if coming.any(|c| c.url == full && c.how == how) {
         return Ok(());
     }
-    let mut request = Request::picture(&full);
+    let mut request = Request::picture(real(&full));
     let p = page(vm);
     if p.dom.is_html(n, &local_name!("input")) {
         request.initiator = "input";
@@ -860,7 +915,7 @@ fn may_go_on(vm: &mut Vm, asked: &str, url: &str) -> bool {
     all.sort_unstable();
     let what = crate::csp::What::Picture;
     // Every one of them is told.
-    let refused = |n: &NodeId| !crate::csp::may_go_on(vm, Some(*n), what, (url, asked));
+    let refused = |n: &NodeId| !crate::csp::may_go_on(vm, Some(*n), what, (url, real(asked)));
     all.into_iter().filter(refused).count() == 0
 }
 
@@ -872,7 +927,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     };
     if let Arrival::Head(h) = what {
         let asked = url.clone();
-        if crate::csp::went_on(&asked, &h.url) && !may_go_on(vm, &asked, &h.url) {
+        if crate::csp::went_on(real(&asked), &h.url) && !may_go_on(vm, &asked, &h.url) {
             images(vm).coming.remove(&id);
             page(vm).wire.borrow_mut().cancel(id);
             arrived_at(vm, &asked, how, None);
@@ -880,17 +935,27 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         }
     }
     let i = images(vm);
-    let Some(Coming { url, body, .. }) = i.coming.get_mut(&id) else {
-        return false;
-    };
     if let Arrival::Head(h) = what {
+        let Some(Coming { url, .. }) = i.coming.get(&id) else {
+            return false;
+        };
         if i.heads.len() > 1000 {
             i.heads.clear();
         }
         let allowed = h.header("access-control-allow-origin");
         let from = (h.url.clone(), allowed.map(|a| a.trim().to_string()));
         i.heads.insert((url.clone(), how), from);
+        #[cfg(feature = "offline")]
+        if url.starts_with(OURS) {
+            let name = url.clone();
+            let open = is_open(vm, &name, how, h);
+            crate::scene::pictures::judged(vm, &name, open);
+        }
     }
+    let i = images(vm);
+    let Some(Coming { body, .. }) = i.coming.get_mut(&id) else {
+        return false;
+    };
     let size = match what {
         Arrival::Head(_) | Arrival::Sent(_) => return true,
         Arrival::Picture(w, h) => Some(Size::of(*w, *h)),

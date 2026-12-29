@@ -113,7 +113,7 @@ fn report(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     let files = Files::new(s.suite.clone(), s.server.clone());
     let (file, query) = path.split_at(path.find('?').unwrap_or(path.len()));
-    let origin = if file.contains(".https.") {
+    let origin = if file.contains(".https.") || file.contains(".any.serviceworker") {
         SAFE_ORIGIN
     } else {
         ORIGIN
@@ -351,6 +351,11 @@ fn kinds(text: &str, workers: bool) -> Vec<&'static str> {
         (
             "sharedworker-module.html",
             &["sharedworker-module", "worker-module"],
+        ),
+        ("serviceworker.html", &["serviceworker", "worker"]),
+        (
+            "serviceworker-module.html",
+            &["serviceworker-module", "worker-module"],
         ),
     ] {
         if any(names) {
