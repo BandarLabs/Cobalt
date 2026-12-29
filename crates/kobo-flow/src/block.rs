@@ -718,7 +718,11 @@ impl Flow {
                 loop {
                     let (from, to) = run.free(y, 0.01);
                     // Margins go under the floats on their side.
-                    let left = if from > 0.0 { from.max(m.start) } else { m.start };
+                    let left = if from > 0.0 {
+                        from.max(m.start)
+                    } else {
+                        m.start
+                    };
                     let end = run.line - m.end;
                     let right = if to < run.line { to.min(end) } else { end };
                     let room = right - left;
