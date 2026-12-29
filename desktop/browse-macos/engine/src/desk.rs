@@ -528,6 +528,8 @@ impl View {
         }
         let r = kobo_page::net::Request {
             method: "GET".into(),
+            from: kobo_page::url::origin(&self.address),
+            dest: "image",
             url: address,
             rank: kobo_page::net::Rank::Later,
             follow: true,

@@ -11,7 +11,7 @@ use crate::kept::{Folder, Store};
 use crate::wire::Msg;
 use crate::{agent, left_out};
 use kobo_page::cookies::{Jar, Owner, Step, Why};
-use kobo_page::net::{Rank, Request};
+use kobo_page::net::{Head, Mode, Rank, Request, Site};
 use kobo_page::url::Url;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{stdin, stdout, BufReader, Write};
@@ -239,8 +239,6 @@ struct Flight {
     url: Url,
     why: Why,
     hops: u32,
-    /// The farthest it has been from the one that asks, see [`distance`].
-    far: u8,
     since: Instant,
     /// Under which its answer is kept for the next page of the site.
     key: Option<Key>,
@@ -478,11 +476,20 @@ pub fn write_request(m: Msg, r: &Request) -> Msg {
         Step::Page => 2,
     };
     let rank = r.rank as u8;
-    let flags: String = [r.follow, r.credentials, r.sent_on, r.report]
-        .map(|on| if on { '1' } else { '0' })
-        .iter()
-        .collect::<String>()
-        + r.initiator;
+    let flags = [
+        r.follow,
+        r.credentials,
+        r.sent_on,
+        r.report,
+        r.includes,
+        r.by_reader,
+        r.is_own_affair,
+        r.is_for_somebody,
+        r.is_safe,
+        r.is_made_safe,
+    ];
+    let flags: String = flags.map(|on| if on { '1' } else { '0' }).iter().collect();
+    let ways = r.ways.written();
     let mut m = m
         .with(&*r.method)
         .with(&*r.url)
@@ -490,9 +497,16 @@ pub fn write_request(m: Msg, r: &Request) -> Msg {
         .num(step)
         .num(rank)
         .with(flags)
+        .with(r.initiator)
         .with(&*r.front)
-        .with(&*r.from);
-    for (name, value) in &r.headers {
+        .with(&*r.from)
+        .with(r.policy)
+        .with(&*r.told)
+        .with(r.dest)
+        .num(r.mode as u8)
+        .num(r.site as u8)
+        .num(ways.len());
+    for (name, value) in ways.iter().chain(&r.headers) {
         m = m.with(&**name).with(&**value);
     }
     m
@@ -512,57 +526,38 @@ const STARTS: [&str; 10] = [
     "beacon",
     "other",
 ];
+/// What something may become, see [`Request::dest`].
+const BECOMES: [&str; 15] = [
+    "document",
+    "embed",
+    "font",
+    "frame",
+    "iframe",
+    "image",
+    "json",
+    "object",
+    "script",
+    "sharedworker",
+    "style",
+    "text",
+    "track",
+    "worker",
+    "",
+];
 /// Headers that ask whether a file has changed.
 fn asks_whether(name: &str) -> bool {
     ["if-none-match", "if-modified-since"].contains(&&*name.to_ascii_lowercase())
 }
-/// How far away the one that asks is from the server: 0 for the same origin, 1
-/// for the same site, 2 for another one.
-fn distance(from: &str, to: &Url) -> u8 {
-    let here = to.origin();
-    match () {
-        () if from == here => 0,
-        () if Owner::at(from).is_some() && Owner::at(from) == Owner::at(&here) => 1,
-        () => 2,
-    }
-}
-/// Tells a server what its answer is for, as all browsers do. Many refuse what
-/// is wanted for something else, or by somebody else, than it should be.
-fn purpose(r: &Request, far: u8) -> [(&'static str, &'static str); 3] {
-    let has = |name: &str| r.headers.iter().any(|h| h.0.eq_ignore_ascii_case(name));
-    let (into, mode) = match (r.step, r.initiator) {
-        (Step::Page, _) => ("document", "navigate"),
-        (Step::Frame, _) => ("iframe", "navigate"),
-        (_, "img") => ("image", "no-cors"),
-        (_, "css") if r.rank == Rank::Font => ("font", "cors"),
-        (_, "css") => ("image", "no-cors"),
-        (_, "script") => ("script", "no-cors"),
-        (_, "link") => ("style", "no-cors"),
-        (_, "track") => ("track", "no-cors"),
-        (_, "beacon") => ("empty", "no-cors"),
-        _ => ("empty", "cors"),
-    };
-    let mode = if has("origin") && mode == "no-cors" {
-        "cors"
-    } else {
-        mode
-    };
-    let site = match far {
-        // An address that was typed, which no page has led to.
-        0 if r.step == Step::Page && !has("referer") => "none",
-        0 => "same-origin",
-        1 => "same-site",
-        _ => "cross-site",
-    };
-    [
-        ("Sec-Fetch-Dest", into),
-        ("Sec-Fetch-Mode", mode),
-        ("Sec-Fetch-Site", site),
-    ]
-}
 fn read_request(m: &Msg, at: usize) -> Request {
     let flags = m.text(at + 5);
     let on = |n: usize| flags.as_bytes().get(n) == Some(&b'1');
+    // One of the words that are known here.
+    let word = |all: &[&'static str], n: usize| {
+        let said = m.text(at + n);
+        all.iter().copied().find(|w| *w == said).unwrap_or("")
+    };
+    let mut ways = m.pairs(at + 15);
+    let headers = ways.split_off(m.get::<usize>(at + 14).min(ways.len()));
     let ranks = [
         Rank::First,
         Rank::Seen,
@@ -588,13 +583,32 @@ fn read_request(m: &Msg, at: usize) -> Request {
         credentials: on(1),
         sent_on: on(2),
         report: on(3),
-        initiator: STARTS
-            .into_iter()
-            .find(|s| flags.get(4..) == Some(*s))
-            .unwrap_or(""),
-        front: m.text(at + 6),
-        from: m.text(at + 7),
-        headers: m.pairs(at + 8),
+        includes: on(4),
+        by_reader: on(5),
+        is_own_affair: on(6),
+        is_for_somebody: on(7),
+        is_safe: on(8),
+        is_made_safe: on(9),
+        initiator: word(&STARTS, 6),
+        front: m.text(at + 7),
+        from: m.text(at + 8),
+        policy: kobo_page::fetch::policy::known(&m.text(at + 9)).unwrap_or(""),
+        told: m.text(at + 10),
+        dest: word(&BECOMES, 11),
+        mode: match m.get::<u8>(at + 12) {
+            0 => Mode::Navigate,
+            1 => Mode::SameOrigin,
+            2 => Mode::NoCors,
+            _ => Mode::Cors,
+        },
+        // A page has always asked for it, whatever it says.
+        site: match m.get::<u8>(at + 13) {
+            0 | 1 => Site::Own,
+            2 => Site::Near,
+            _ => Site::Foreign,
+        },
+        ways: kobo_page::csp::Ways::read(ways),
+        headers,
         ..Request::default()
     }
 }
@@ -657,10 +671,11 @@ impl Broker {
                 let waits = self.opening.iter().position(|o| o.0 == ticket);
                 let r = match waits.and_then(|at| self.opening.remove(at)) {
                     Some((_, r)) => r,
-                    None => Request {
-                        headers: accepts(),
-                        ..Request::by_hand(&m.text(0))
-                    },
+                    None => {
+                        let mut r = Request::by_hand(&m.text(0));
+                        r.headers.extend(accepts());
+                        r
+                    }
                 };
                 self.go(tab, r, false);
             }
@@ -791,7 +806,6 @@ impl Broker {
             url,
             why,
             hops: 0,
-            far: 0,
             since: Instant::now(),
             key: None,
             whether: false,
@@ -833,9 +847,6 @@ impl Broker {
                 "transfer-encoding",
                 "te",
                 "expect",
-                "sec-fetch-dest",
-                "sec-fetch-mode",
-                "sec-fetch-site",
                 "upgrade",
             ];
             // A part is asked for where all of a file would be read.
@@ -859,10 +870,6 @@ impl Broker {
             None => f.url.hostname(),
         };
         add("User-Agent", agent::of(&host));
-        f.far = f.far.max(distance(&f.request.from, &f.url));
-        for (name, value) in purpose(&f.request, f.far) {
-            add(name, value);
-        }
         add("Accept", accepted(&f.request));
         add("Accept-Language", "en-US,en;q=0.5");
         let to = f.url.without_fragment();
@@ -1115,8 +1122,28 @@ impl Broker {
             .iter()
             .find(|h| h.0.eq_ignore_ascii_case("location"));
         let moved = matches!(status, 301 | 302 | 303 | 307 | 308);
+        let head = Head {
+            status,
+            url: f.url.href(),
+            headers: headers.clone(),
+            ..Head::default()
+        };
+        // Neither an answer nor the way to another one is for a page that the
+        // server does not lend it to.
+        if let Some(why) = f.request.refuses(&head) {
+            if let Some((_, p)) = self.pages.get(&f.page) {
+                let _ = p.to.send(Msg::new(b'X', f.tab).num(f.id).with(why));
+            }
+            return self.more();
+        }
         if let (true, true, Some((_, to))) = (moved, f.request.follow, to) {
-            let next = Url::parse(to, Some(&f.url)).and_then(|u| protected(&u.href()));
+            let next = Url::parse(to, Some(&f.url)).map(|mut u| {
+                if u.fragment.is_none() {
+                    u.fragment.clone_from(&f.url.fragment);
+                }
+                f.request.led_to(u)
+            });
+            let next = next.and_then(|u| protected(&u.href()));
             f.hops += 1;
             let Some(next) = next.filter(|_| f.hops < HOPS) else {
                 if f.id == DOCUMENT {
@@ -1132,6 +1159,13 @@ impl Broker {
                 }
                 return self.more();
             };
+            if let Some(stop) = f.request.is_stopped_at(&next) {
+                if let Some((_, p)) = self.pages.get(&f.page) {
+                    let m = Msg::new(b'H', f.tab).num(f.id).num(stop.status);
+                    let _ = p.to.send(m.with(stop.url).with(""));
+                }
+                return self.more();
+            }
             f.request.is_sent_on(status, &f.url, &next);
             f.why = f.why.through(&f.url.href(), &f.request.method);
             f.url = next;
@@ -1565,6 +1599,8 @@ impl Broker {
                 if r.step == Step::Page {
                     r.step = Step::No;
                 }
+                // A page may say anything of itself, so this is said here.
+                r.introduce();
                 let to = kobo_web_document::Url::parse(&r.url)
                     .ok()
                     .map(|u| u.upgraded());
@@ -1643,6 +1679,7 @@ impl Broker {
                     ["referer", "origin", "content-type"].contains(&&*h.0.to_ascii_lowercase())
                 });
                 r.headers.extend(more);
+                r.introduce();
                 // An address for another program, a letter to be written say. The
                 // window asks whether that one is to be opened.
                 let scheme = Url::parse(&r.url, None).map(|u| u.scheme);
@@ -1847,7 +1884,6 @@ impl Broker {
                 url: w.url,
                 why,
                 hops: 0,
-                far: 0,
                 since: Instant::now(),
                 key,
                 whether,
@@ -2198,6 +2234,88 @@ mod tests {
         );
         assert_eq!((back.body, back.headers), (r.body, r.headers));
     }
+    /// What a page asks for with a rule of its own about where that may lead.
+    fn ruled(rule: &str) -> Request {
+        let rule = ("https://front.example/".to_string(), rule.to_string());
+        Request {
+            from: "https://front.example".into(),
+            step: Step::No,
+            mode: Mode::NoCors,
+            dest: "image",
+            initiator: "img",
+            policy: "same-origin",
+            told: "https://front.example/page".into(),
+            is_made_safe: true,
+            headers: vec![("A".into(), "b".into())],
+            ways: kobo_page::csp::Ways::read([rule]),
+            ..Request::get("https://files.example/a.png")
+        }
+    }
+    #[test]
+    fn the_rules_of_a_page_go_with_what_it_asks_for() {
+        let r = ruled("'self' https://files.example");
+        let m = write_request(Msg::new(b'R', 1).num(7), &r);
+        let back = read_request(&m, 1);
+        assert_eq!((back.dest, back.initiator), ("image", "img"));
+        assert_eq!((back.policy, &back.told), ("same-origin", &r.told));
+        assert_eq!((back.mode, back.site), (Mode::NoCors, Site::Own));
+        assert!(back.is_made_safe && !back.is_safe && !back.by_reader);
+        assert_eq!(
+            (back.headers.clone(), back.ways.written()),
+            (r.headers, r.ways.written())
+        );
+        let to = |url: &str| Url::parse(url, None).unwrap();
+        assert!(back
+            .is_stopped_at(&to("https://files.example/b.png"))
+            .is_none());
+        assert!(back
+            .is_stopped_at(&to("https://other.example/b.png"))
+            .is_some());
+    }
+    #[test]
+    fn nobody_is_asked_where_the_rules_of_a_page_do_not_let_it_go() {
+        let (mut b, net) = broker();
+        let hears = told(&mut b);
+        b.page(
+            1,
+            write_request(Msg::new(b'R', 0).num(5), &ruled("https://files.example")),
+        );
+        let to = ["", "location", "https://other.example/b.png"];
+        answers(&mut b, &net, 302, &to);
+        assert_eq!(sent(&net).0, []);
+        let m = hears.try_iter().find(|m| m.kind == b'H').unwrap();
+        assert_eq!((m.text(2), m.text(3)), (to[2].to_string(), String::new()));
+    }
+    #[test]
+    fn a_page_is_not_handed_what_another_site_does_not_lend() {
+        let (mut b, net) = broker();
+        let hears = told(&mut b);
+        b.page(1, write_request(Msg::new(b'R', 0).num(5), &ruled("*")));
+        answers(
+            &mut b,
+            &net,
+            200,
+            &["body", "cross-origin-resource-policy", "same-origin"],
+        );
+        let kinds: Vec<u8> = hears.try_iter().map(|m| m.kind).collect();
+        assert!(kinds.contains(&b'X') && !kinds.contains(&b'H'));
+    }
+    #[test]
+    fn a_server_is_told_what_for_and_by_whom_whatever_the_page_says() {
+        let (mut b, _net) = broker();
+        let mut r = ruled("*");
+        r.site = Site::Nobody;
+        r.headers.push(("Sec-Fetch-Site".into(), "none".into()));
+        b.page(1, write_request(Msg::new(b'R', 0).num(5), &r));
+        let f = b.flights.values().next().unwrap();
+        let of = |name: &str| {
+            let mut all = f.request.headers.iter().filter(|h| h.0 == name);
+            (all.next().map(|h| h.1.clone()), all.count())
+        };
+        assert_eq!(of("Sec-Fetch-Site"), (Some("cross-site".into()), 0));
+        assert_eq!(of("Sec-Fetch-Dest"), (Some("image".into()), 0));
+        assert_eq!(of("Sec-Fetch-Mode"), (Some("no-cors".into()), 0));
+    }
 
     /// A broker with one page in each of two tabs, and what it says to the
     /// network process.
@@ -2523,7 +2641,6 @@ mod tests {
             why: request.why(),
             request,
             hops: 0,
-            far: 0,
             since: Instant::now(),
             key: None,
             whether: false,
