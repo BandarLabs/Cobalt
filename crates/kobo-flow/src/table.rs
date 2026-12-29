@@ -2,6 +2,7 @@
 
 use crate::style::{Display, Look, Mode, Style, TextAlign, VerticalAlign, Which};
 use crate::{Ask, Done, Flow, Got, Id, Kind, Len, Place, Room};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// Rows and columns beyond this are left out.
@@ -291,6 +292,7 @@ impl Flow {
         }
         let named: usize = g.tracks.iter().map(|t| t.1).sum();
         g.columns = taken.len().max(named.min(MOST));
+        self.merge_columns(id, &mut g);
         g.folds = [
             g.tracks.iter().any(|t| self.is_folded(t.0)),
             g.rows.iter().any(|r| self.is_folded(*r)),
@@ -299,6 +301,57 @@ impl Flow {
             self.share_borders(id, &g);
         }
         g
+    }
+    /// Takes out the columns that no cell begins in and that nothing says a
+    /// width for: they are one with the column before them, and there is no
+    /// room between the two.
+    fn merge_columns(&self, id: Id, g: &mut Grid) {
+        let look = &self.node(id).look;
+        let a = look.mode.line();
+        if is_fixed(look, a) {
+            return;
+        }
+        let mut stays = vec![false; g.columns];
+        for c in &g.cells {
+            stays[c.column] = true;
+        }
+        if stays.iter().all(|s| *s) {
+            return;
+        }
+        let mut at = 0;
+        for &(t, n) in &g.tracks {
+            let n = n.min(g.columns - at);
+            let up = &self.node(self.node(t).parent).look;
+            let in_group = up.display == Display::ColumnGroup && !up.size[a].is_auto();
+            if in_group || !self.node(t).look.size[a].is_auto() {
+                stays[at..at + n].fill(true);
+            }
+            at += n;
+        }
+        // The number that each column has among those that stay.
+        let mut now = Vec::with_capacity(stays.len() + 1);
+        let mut count = 0;
+        for s in &stays {
+            now.push(count);
+            count += usize::from(*s);
+        }
+        now.push(count);
+        let new = |n: usize| now[n.min(stays.len())];
+        for c in &mut g.cells {
+            let end = new(c.column + c.columns);
+            c.column = new(c.column);
+            c.columns = (end - c.column).max(1);
+        }
+        let mut at = 0;
+        for t in &mut g.tracks {
+            let from = at;
+            at += t.1;
+            t.1 = new(at) - new(from);
+        }
+        for t in &mut g.groups_of_tracks {
+            (t.1, t.2) = (new(t.1), new(t.2));
+        }
+        g.columns = count;
     }
     /// Where the borders of cells meet, the widest one is there for all of
     /// them, and each cell gives half of the room for it. Those of rows, of
@@ -398,12 +451,18 @@ impl Flow {
                 }
                 l => l,
             };
+            let floor = match self.node(t).look.min[a] {
+                Len::Px(x) => x,
+                _ => 0.0,
+            };
             for c in all.iter_mut().skip(at).take(n) {
+                c.least = c.least.max(floor);
+                c.most = c.most.max(floor);
                 match l {
                     Len::Px(x) if x > 0.0 => {
-                        (c.most, c.named) = (x, true);
+                        (c.most, c.named) = (x.max(floor), true);
                         if is_fixed {
-                            c.least = x;
+                            c.least = x.max(floor);
                         }
                     }
                     Len::Part(p) if p > 0.0 => c.share = Some(p),
@@ -527,10 +586,24 @@ impl Flow {
         let g = self.cells(id);
         let e = self.edges(id, None);
         let a = self.node(id).look.mode.line();
-        let space = self.spacing(id)[a];
+        let space = match g.columns {
+            0 => 0.0,
+            _ => self.spacing(id)[a],
+        };
         let all = self.columns_of(id, &g, space);
         let more = e.inner_along(a) + gaps(g.columns, space);
         let [mut least, mut most] = widths(&all);
+        // Nothing is wide enough where some columns are to be all of the table
+        // and there are others. One in a cell of another table does not make
+        // that one so wide.
+        let shares: f32 = all.iter().filter_map(|c| c.share).sum();
+        let has_others = || all.iter().any(|c| c.share.is_none() && c.most > 0.0);
+        if shares >= 1.0 && has_others() {
+            let is_cell = |i: Id| self.node(i).look.display == Display::Cell;
+            if !self.above(id).any(is_cell) {
+                most = crate::FAR;
+            }
+        }
         for &c in &g.captions {
             let w = self.wide_outside(c, a)[0];
             least = least.max(w - more);
@@ -548,7 +621,20 @@ impl Flow {
         let [a, b] = [mode.line(), mode.block()];
         let e = self.edges_in(id, ask.whole);
         self.store_edges(id, &e);
-        let [space, line_space] = [a, b].map(|i| self.spacing(id)[i]);
+        let [mut space, mut line_space] = [a, b].map(|i| self.spacing(id)[i]);
+        if g.columns == 0 {
+            // Rows without any cells are as wide as the table, and as long as
+            // nothing says how high they are there is no room between them.
+            space = 0.0;
+            let is_bare = |k: Id| self.node(k).look.size[b].is_auto();
+            let groups = g.groups.iter().map(|k| k.0);
+            if ask.known[b].is_none()
+                && is_bare(id)
+                && g.rows.iter().copied().chain(groups).all(is_bare)
+            {
+                line_space = 0.0;
+            }
+        }
         let inner = mode.sides(e.inner());
         let more = e.inner_along(a) + gaps(g.columns, space);
         let all = self.columns_of(id, &g, space);
@@ -686,15 +772,7 @@ impl Flow {
                 let gaps = line_space * (c.rows - 1) as f32;
                 let have: f32 = heights[c.row..c.row + c.rows].iter().sum();
                 let lacks = tall - gaps - have;
-                if lacks > 0.0 {
-                    let empty = heights[c.row..c.row + c.rows].iter().all(|h| *h == 0.0);
-                    for h in &mut heights[c.row..c.row + c.rows] {
-                        *h += match empty {
-                            true => lacks / c.rows as f32,
-                            false => lacks * *h / have,
-                        };
-                    }
-                }
+                self.fill_span(&g, b, &mut heights, c.row..c.row + c.rows, lacks);
             }
         }
         for &(k, from, to) in &g.groups {
@@ -702,7 +780,7 @@ impl Flow {
             if let Some(h) = self.len(l, None) {
                 let have: f32 = heights[from..to].iter().sum::<f32>()
                     + line_space * (to - from).saturating_sub(1) as f32;
-                stretch(&mut heights[from..to], h - have);
+                self.fill_part(&g, b, &mut heights, from..to, h - have);
             }
         }
         let rest = e.inner_along(b) + captions[0] + captions[1] + gaps(g.rows.len(), line_space);
@@ -927,16 +1005,119 @@ impl Flow {
         let (least, _) = self.bounds(id, axis, None, &e);
         contents.max(named).max(least)
     }
-    /// Shares out what a table is higher than its rows. Those that are to be a
-    /// share of it come first, then those that nothing was said about, and one
-    /// that is told its height only grows where there is no other.
+    /// What a cell over several rows is higher than those goes to the rows that
+    /// say nothing of their height, by how high they are. If there is nothing
+    /// in any of these the last one takes it.
+    fn fill_span(&self, g: &Grid, axis: usize, heights: &mut [f32], of: Range<usize>, by: f32) {
+        if by <= 0.0 {
+            return;
+        }
+        // A share of a height that nobody knows says nothing.
+        let is_free = |n: &usize| !matches!(self.node(g.rows[*n]).look.size[axis], Len::Px(_));
+        let mut rows: Vec<usize> = of.clone().filter(is_free).collect();
+        if rows.iter().all(|&i| heights[i] == 0.0) {
+            if let Some(&last) = rows.last() {
+                heights[last] += by;
+                return;
+            }
+            rows = of.collect();
+        }
+        let mut some: Vec<f32> = rows.iter().map(|&i| heights[i]).collect();
+        stretch(&mut some, by);
+        for (i, h) in rows.into_iter().zip(some) {
+            heights[i] = h;
+        }
+    }
+    /// Shares out what a table is higher than its rows. Groups that are to be a
+    /// share of it come first, then the bodies that nothing was said about, and
+    /// heads and feet only grow where there is no body.
     fn fill_rows(&self, g: &Grid, axis: usize, heights: &mut [f32], mut by: f32) {
+        let mut parts: Vec<(Option<Id>, Range<usize>)> = Vec::new();
+        let mut at = 0;
+        for &(k, from, to) in g.groups.iter().filter(|k| k.1 < k.2) {
+            if from > at {
+                parts.push((None, at..from));
+            }
+            parts.push((Some(k), from..to));
+            at = to;
+        }
+        if at < heights.len() {
+            parts.push((None, at..heights.len()));
+        }
+        if parts.len() < 2 {
+            let all = 0..heights.len();
+            return self.fill_part(g, axis, heights, all, by);
+        }
+        let mut highs: Vec<f32> = parts
+            .iter()
+            .map(|p| heights[p.1.clone()].iter().sum())
+            .collect();
+        let room = highs.iter().sum::<f32>() + by;
+        let before = highs.clone();
+        let size = |n: usize| {
+            parts[n]
+                .0
+                .map_or(Len::Auto, |k| self.node(k).look.size[axis])
+        };
+        let lacks: Vec<f32> = (highs.iter().enumerate())
+            .map(|(n, h)| match size(n) {
+                Len::Part(p) => (p * room - h).max(0.0),
+                _ => 0.0,
+            })
+            .collect();
+        let sum: f32 = lacks.iter().sum();
+        if sum > 0.0 {
+            let part = (by / sum).min(1.0);
+            for (h, l) in highs.iter_mut().zip(&lacks) {
+                *h += l * part;
+            }
+            by -= sum * part;
+        }
+        let is_body = |n: usize| {
+            let display = parts[n].0.map(|k| self.node(k).look.display);
+            !matches!(display, Some(Display::HeadGroup | Display::FootGroup))
+        };
+        let has_body = (0..parts.len()).any(is_body);
+        let all: Vec<usize> = (0..parts.len())
+            .filter(|&n| !has_body || is_body(n))
+            .collect();
+        let is_free = |n: &&usize| size(**n).is_auto();
+        let is_px = |n: &&usize| matches!(size(**n), Len::Px(_));
+        let mut takes: Vec<usize> = all.iter().filter(is_free).copied().collect();
+        if takes.is_empty() {
+            takes = all.iter().filter(is_px).copied().collect();
+        }
+        if takes.is_empty() {
+            takes = all;
+        }
+        let mut some: Vec<f32> = takes.iter().map(|&n| highs[n]).collect();
+        stretch(&mut some, by);
+        for (n, h) in takes.into_iter().zip(some) {
+            highs[n] = h;
+        }
+        for (n, (_, rows)) in parts.iter().enumerate() {
+            self.fill_part(g, axis, heights, rows.clone(), highs[n] - before[n]);
+        }
+    }
+    /// Shares out what some rows are to be higher. Those that are to be a share
+    /// of it all come first, then those that nothing was said about, and one
+    /// that is told its height only grows where there is no other.
+    fn fill_part(&self, g: &Grid, axis: usize, heights: &mut [f32], of: Range<usize>, mut by: f32) {
+        if by <= 0.0 {
+            return;
+        }
+        let first = of.start;
+        let heights = &mut heights[of.clone()];
         let room = heights.iter().sum::<f32>() + by;
         let mut shares = vec![0.0f32; heights.len()];
         let mut told = vec![false; heights.len()];
         let cells = g.cells.iter().filter(|c| c.rows == 1);
         let all = g.rows.iter().copied().enumerate();
         for (row, id) in all.chain(cells.map(|c| (c.row, c.id))) {
+            if !of.contains(&row) {
+                continue;
+            }
+            let row = row - first;
             match self.node(id).look.size[axis] {
                 Len::Part(p) => shares[row] = shares[row].max(p),
                 l => told[row] |= !l.is_auto(),
@@ -1217,7 +1398,7 @@ fn share_out(all: &[Column], width: f32, is_fixed: bool) -> Vec<f32> {
         let sum: f32 = all.iter().filter(|c| takes(c)).map(|c| c.most).sum();
         for (o, c) in out.iter_mut().zip(all) {
             if takes(c) {
-                *o += match sum > 0.0 && !is_fixed {
+                *o += match sum > 0.0 && (!is_fixed || c.named) {
                     true => left * c.most / sum,
                     false => left / count as f32,
                 };

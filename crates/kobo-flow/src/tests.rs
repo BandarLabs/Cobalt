@@ -2207,3 +2207,51 @@ fn what_scrolls_in_a_cell_is_as_high_as_the_table_makes_that() {
     p.flow.set_look(t, Look::new(part(Display::Table)));
     assert_eq!(p.at(pane)[3], 200.0);
 }
+
+#[test]
+fn columns_that_no_cell_begins_in_take_no_room() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.spacing = [5.0; 2];
+    let mut cell = part(Display::Cell);
+    cell.size[0] = Len::Px(20.0);
+    let (t, cells) = row_of(&mut p, table, vec![cell.clone(), cell]);
+    p.flow.set_spans(cells[0], [4, 1]);
+    assert_eq!(p.at(cells[0])[2], 20.0);
+    assert_eq!(p.at(t)[2], 55.0);
+}
+
+#[test]
+fn a_body_takes_what_a_table_is_higher_and_the_head_stays() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[1] = Len::Px(90.0);
+    let t = p.add(p.root, table);
+    let mut groups = Vec::new();
+    for display in [Display::HeadGroup, Display::RowGroup] {
+        let group = p.add(t, part(display));
+        let row = p.add(group, part(Display::Row));
+        let cell = p.add(row, part(Display::Cell));
+        p.text(cell, "a");
+        groups.push(group);
+    }
+    assert_eq!(p.at(groups[0])[3], 10.0);
+    assert_eq!(p.at(groups[1])[3], 80.0);
+}
+
+#[test]
+fn a_cell_over_rows_leaves_those_that_are_told_their_height() {
+    let mut p = Page::new(block());
+    let t = p.add(p.root, part(Display::Table));
+    let mut told = part(Display::Row);
+    told.size[1] = Len::Px(20.0);
+    let row = p.add(t, told);
+    let high = p.add(row, part(Display::Cell));
+    p.flow.set_spans(high, [1, 2]);
+    p.add(high, sized(10.0, 60.0));
+    let next = p.add(t, part(Display::Row));
+    let cell = p.add(next, part(Display::Cell));
+    p.text(cell, "a");
+    assert_eq!(p.at(row)[3], 20.0);
+    assert_eq!(p.at(next)[3], 40.0);
+}
