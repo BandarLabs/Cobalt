@@ -126,7 +126,8 @@ const LONG: &[Long] = longs! {
     "column-wrap" "" "auto" "auto | wrap | nowrap";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
-    "column-rule-color" "c" "currentcolor" "<color>";
+    "column-rule-break" "" "normal" "normal | none";
+    "column-rule-color" "c" "currentcolor" "[ <color> | repeat( [ <integer1> | auto ] , <color># ) ]#";
     "column-rule-style" "" "none" "<line-style>";
     "column-rule-width" "" "medium" "<line-width>";
     "column-span" "" "none" "none | all";
@@ -308,7 +309,8 @@ const LONG: &[Long] = longs! {
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";
     "row-gap" "" "normal" "normal | <lp+>";
-    "row-rule-color" "c" "currentcolor" "<color>";
+    "row-rule-break" "" "normal" "normal | none";
+    "row-rule-color" "c" "currentcolor" "[ <color> | repeat( [ <integer1> | auto ] , <color># ) ]#";
     "row-rule-style" "" "none" "<line-style>";
     "row-rule-width" "" "medium" "<line-width>";
     "ruby-align" "i" "space-around" "start | center | space-between | space-around";
@@ -571,6 +573,7 @@ const SHORT: &[Short] = shorts! {
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
     "column-rule" Line, "column-rule-width" "column-rule-style" "column-rule-color";
+    "rule-break" By("<'column-rule-break'>"), "column-rule-break" "row-rule-break";
     "row-rule" Line, "row-rule-width" "row-rule-style" "row-rule-color";
     "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";

@@ -418,3 +418,61 @@ fn a_relative_grid_holds_fixed_children_only_when_it_establishes_a_fixed_contain
         assert_eq!(p.at(child), [start, start, 10.0, 10.0]);
     }
 }
+
+#[test]
+fn overlapping_items_block_column_rules_without_renumbering_them() {
+    let mut p = Page::new(block());
+    let g = p.add(
+        p.root,
+        Style {
+            gap_rules: true,
+            gap: [Len::Px(5.0); 2],
+            ..grid(Tracks {
+                rows: template(&[px(20.0); 3]),
+                ..columns(&[px(16.0); 5])
+            })
+        },
+    );
+    for line in [1, 2] {
+        p.add(
+            g,
+            item(
+                [Spot::Line(line), Spot::Span(3)],
+                [Spot::Line(2), Spot::Span(1)],
+            ),
+        );
+    }
+    p.add(
+        g,
+        item(
+            [Spot::Line(3), Spot::Span(2)],
+            [Spot::Line(1), Spot::Span(3)],
+        ),
+    );
+    p.flow.lay_out();
+    let lines = p.flow.grid_lines(g).unwrap();
+    assert_eq!(lines.gap_count(0), 4);
+    let mut segments = Vec::new();
+    lines.gap_segments(0, 70.0, false, |i, x, y, h| segments.push((i, x, y, h)));
+    assert_eq!(
+        segments,
+        [
+            (0, 18.5, 0.0, 20.0),
+            (0, 18.5, 50.0, 20.0),
+            (1, 39.5, 0.0, 20.0),
+            (1, 39.5, 50.0, 20.0),
+            (3, 81.5, 0.0, 70.0),
+        ]
+    );
+    segments.clear();
+    lines.gap_segments(0, 70.0, true, |i, x, y, h| segments.push((i, x, y, h)));
+    assert_eq!(
+        segments,
+        [
+            (0, 18.5, 0.0, 70.0),
+            (1, 39.5, 0.0, 70.0),
+            (2, 60.5, 0.0, 70.0),
+            (3, 81.5, 0.0, 70.0),
+        ]
+    );
+}

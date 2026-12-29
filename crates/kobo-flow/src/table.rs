@@ -683,13 +683,21 @@ impl Flow {
         }
         let inside = (width - e.inner_along(0) - 2.0 * space).max(0.0);
         for (i, &r) in g.rows.iter().enumerate() {
-            let p = &mut self.node_mut(r).place;
+            let node = self.node_mut(r);
+            if let Some(rare) = &mut node.rare {
+                rare.column_slice = None;
+            }
+            let p = &mut node.place;
             p.holder = id;
             p.at = [inner[3] + space, tops[i]];
             p.size = [inside, heights[i]];
         }
         for &(k, from, to) in &g.groups {
-            let p = &mut self.node_mut(k).place;
+            let node = self.node_mut(k);
+            if let Some(rare) = &mut node.rare {
+                rare.column_slice = None;
+            }
+            let p = &mut node.place;
             p.holder = id;
             p.at = [inner[3] + space, tops[from]];
             p.size = [inside, (tops[to] - tops[from] - line_space).max(0.0)];

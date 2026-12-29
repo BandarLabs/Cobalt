@@ -308,6 +308,92 @@ fn row_and_column_rules_fill_layout_gaps() {
     }
 }
 #[test]
+fn collapsed_auto_fit_tracks_do_not_create_rules() {
+    for rows in [
+        "repeat(auto-fit,30px) 30px 30px",
+        "30px repeat(auto-fit,30px) 30px",
+        "30px 30px repeat(auto-fit,30px)",
+    ] {
+        let s = Seen::of(&format!(
+            "<div style='display:grid;width:110px;height:150px;grid-template-columns:110px;
+             grid-template-rows:{rows};align-content:start;gap:10px;row-rule:6px solid black'></div>"
+        ));
+        assert_eq!(s.ink([0, 0, 110, 150]), 110 * 6, "{rows}");
+        assert_eq!(s.grey(20, 35), 0, "{rows}");
+    }
+    // An explicitly sized zero track still has both gaps.
+    let s = Seen::of(
+        "<div style='display:grid;grid-template-rows:30px 0px 30px;
+         gap:10px;row-rule:6px solid black'></div>",
+    );
+    assert_eq!((s.grey(20, 35), s.grey(20, 45)), (0, 0));
+}
+#[test]
+fn spanning_items_interrupt_rules_at_cross_track_edges() {
+    for (direction, left, right) in [("ltr", 15, 95), ("rtl", 95, 15)] {
+        let s = Seen::of(&format!(
+            "<div style='display:grid;direction:{direction};width:110px;height:190px;
+             grid-template-columns:repeat(3,30px);align-content:start;
+             grid-template-rows:repeat(auto-fit,30px) 30px 30px 30px;
+             gap:10px;row-rule:6px solid black'>
+             <i style='grid-column:1;grid-row:-4 / -2'></i>
+             <i style='grid-column:3;grid-row:-3 / -1'></i></div>"
+        ));
+        assert_eq!(
+            (s.grey(left, 35), s.grey(right, 35)),
+            (255, 0),
+            "{direction}"
+        );
+        assert_eq!(
+            (s.grey(left, 75), s.grey(right, 75)),
+            (0, 255),
+            "{direction}"
+        );
+        assert_eq!(s.ink([0, 0, 110, 190]), 2 * 70 * 6, "{direction}");
+    }
+}
+#[test]
+fn rule_break_none_is_per_axis_and_applies_to_subgrids() {
+    for (rules, x, y) in [
+        ("", 255, 255),
+        ("column-rule-break:none", 0, 255),
+        ("row-rule-break:none", 255, 0),
+        ("rule-break:none", 0, 0),
+        ("rule-break:none;row-rule-break:normal", 0, 255),
+    ] {
+        let s = Seen::of(&format!(
+            "<div style='display:grid;grid-template:30px 30px / 30px 30px;gap:10px;width:70px'>
+             <div style='display:grid;grid-area:1 / 1 / -1 / -1;grid-template-columns:subgrid;
+              grid-template-rows:subgrid;column-rule:6px solid black;row-rule:6px solid black;{rules}'>
+             <i style='grid-area:1 / 1 / -1 / -1'></i></div></div>"
+        ));
+        assert_eq!((s.grey(35, 10), s.grey(10, 35)), (x, y), "{rules}");
+    }
+}
+#[test]
+fn gap_colors_reserve_fixed_slots_and_repeat_within_bounds() {
+    for (colors, expected) in [
+        ("repeat(auto, #777)", [119, 119]),
+        ("repeat(auto, #777), black", [119, 0]),
+        ("repeat(auto, white), black, #777", [0, 119]),
+        ("repeat(1000000000, #777, black)", [119, 0]),
+        ("repeat(auto, white), repeat(auto, white)", [0, 0]),
+    ] {
+        let s = Seen::of(&format!(
+            "<style>div{{display:flex;width:110px;height:50px;gap:10px;
+             column-rule:6px solid black;column-rule-color:{colors}}}i{{width:30px}}</style>
+             <div><i></i><i></i><i></i></div>"
+        ));
+        for (x, grey) in [35, 75].into_iter().zip(expected) {
+            assert!(
+                near(s.grey(x, 10), grey),
+                "{colors} at {x} got {}",
+                s.grey(x, 10)
+            );
+        }
+    }
+}
+#[test]
 fn only_lines_in_the_same_formatting_context_count_toward_clamping() {
     let lines = |child: &str| {
         Seen::of(&format!(
@@ -846,5 +932,38 @@ fn the_background_color_shares_the_bottom_layers_clip() {
         ));
         assert_eq!(page.grey(20, 20), 0, "{images}");
         assert_eq!(page.grey(5, 20) == 0, border, "{images}");
+    }
+}
+
+#[test]
+fn a_sliced_gradient_and_bottom_inset_use_the_unsplit_box() {
+    let page = Seen::of(
+        "<div style='width:200px;height:60px;columns:2;column-fill:auto;gap:0'>
+            <div style='height:120px;position:relative;background:linear-gradient(black 50%,white 50%)'>
+                <div style='position:absolute;bottom:0;width:20px;height:20px;background:black'></div>
+            </div>
+        </div>",
+    );
+    assert_eq!(page.grey(50, 55), 0);
+    assert_eq!(page.grey(150, 5), 255);
+    assert_eq!(page.grey(110, 55), 0);
+    assert_eq!(page.grey(10, 115), 255);
+}
+
+#[test]
+fn split_table_backgrounds_skip_spacing_and_keep_the_gradient_origin() {
+    for part in ["tr", "tbody"] {
+        let page = Seen::of(&format!(
+            "<style>{part}{{background:linear-gradient(black 50%,white 50%)}}</style>
+            <div style='width:200px;height:60px;columns:2;column-fill:auto;gap:0'>
+                <table style='width:100%;border-spacing:10px'><tbody>
+                    <tr style='height:100px'><td></td><td></td></tr>
+                </tbody></table>
+            </div>"
+        ));
+        assert_eq!(page.grey(20, 50), 0, "{part}");
+        assert_eq!(page.grey(50, 50), 255, "{part}");
+        assert_eq!(page.grey(120, 5), 255, "{part}");
+        assert_eq!(page.grey(20, 70), 255, "{part}");
     }
 }

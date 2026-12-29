@@ -312,17 +312,19 @@ impl<'a, 'v> Painter<'a, 'v> {
             if pieces.is_empty() {
                 return vec![frame];
             }
+            let look = self.d.look(id);
+            let sides = look.mode.sides([0, 1, 2, 3]);
             let last = pieces.len() - 1;
             return pieces
                 .into_iter()
                 .enumerate()
-                .map(|(i, [x, y, height])| {
+                .map(|(i, [x, y, extent])| {
                     let mut f = frame;
                     f.border.at[0] += x;
                     f.border.at[1] += y;
-                    f.border.size[1] = height;
-                    if !self.d.look(id).clones {
-                        for (side, open) in [(0, i != 0), (2, i != last)] {
+                    f.border.size[look.mode.block()] = extent;
+                    if !look.clones {
+                        for (side, open) in [(sides.before, i != 0), (sides.after, i != last)] {
                             if open {
                                 f.open[side] = true;
                                 f.widths[side] = 0.0;

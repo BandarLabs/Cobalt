@@ -33,6 +33,8 @@ const MOVING: &[&str] = &[
     "border-top-width",
     "bottom",
     "box-sizing",
+    "break-after",
+    "break-before",
     "break-inside",
     "caption-side",
     "clear",
@@ -232,6 +234,9 @@ mod tests {
             assert!(matches!(props::find(n), Some(props::Prop::Long(_))), "{n}");
         }
         assert!(moves(props::id("margin-inline-start")));
+        for name in ["break-before", "break-after", "break-inside"] {
+            assert!(moves(props::id(name)), "{name}");
+        }
         assert!(!moves(props::id("color")));
     }
 }

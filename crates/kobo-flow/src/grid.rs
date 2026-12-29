@@ -112,6 +112,97 @@ pub struct Lines {
     /// Boxes placed by hand that name lines: what they are measured from, from
     /// the padding box of the grid.
     pub(crate) areas: Vec<(Id, [f32; 4])>,
+    rules: Option<Box<Rules>>,
+}
+
+/// Only grids with decorations need to keep the placement data for painting.
+/// A collapsed auto-fit track differs from a zero-sized track with real gaps.
+#[derive(Clone, PartialEq, Debug)]
+struct Rules {
+    collapsed: [Vec<bool>; 2],
+    spanners: Vec<[Span; 2]>,
+}
+
+impl Lines {
+    /// Number of rules to assign colors to, including those obscured by items.
+    pub fn gap_count(&self, i: usize) -> usize {
+        self.rules.as_ref().map_or(0, |rules| {
+            rules.collapsed[i]
+                .iter()
+                .filter(|&&c| !c)
+                .count()
+                .saturating_sub(1)
+        })
+    }
+
+    /// Give the painter a logical gap index, center, perpendicular start and
+    /// length for each visible segment. Every segment shares its gap's color.
+    /// With rule-break: none the rule continues underneath spanning items.
+    pub fn gap_segments(
+        &self,
+        i: usize,
+        length: f32,
+        continuous: bool,
+        mut draw: impl FnMut(usize, f32, f32, f32),
+    ) {
+        let Some(rules) = &self.rules else { return };
+        let cross = 1 - i;
+        // Sweep across the gaps. Each spanning item blocks the intervening
+        // rules over its other track range, even if the item is transparent.
+        let mut events = Vec::new();
+        if !continuous {
+            for span in &rules.spanners {
+                if span[i].len > 1 {
+                    events.push((span[i].at, 1isize, span[cross]));
+                    events.push((span[i].end() - 1, -1, span[cross]));
+                }
+            }
+        }
+        events.sort_unstable_by_key(|e| e.0);
+        let mut changes = if events.is_empty() {
+            Vec::new()
+        } else {
+            vec![0isize; self.at[cross].len() + 1]
+        };
+        let mut events = events.into_iter().peekable();
+        let mut active = 0;
+        let tracks =
+            |axis: usize| (0..self.at[axis].len()).filter(move |&j| !rules.collapsed[axis][j]);
+        for (index, (a, b)) in tracks(i).zip(tracks(i).skip(1)).enumerate() {
+            let center = (self.at[i][a] + self.sizes[i][a] + self.at[i][b]) / 2.0;
+            while let Some((_, delta, span)) = events.next_if(|e| e.0 <= a) {
+                active += delta;
+                changes[span.at] += delta;
+                changes[span.end()] -= delta;
+            }
+            if active == 0 {
+                draw(index, center, 0.0, length);
+                continue;
+            }
+            // Break on track edges, excluding the adjacent cross gaps. Count
+            // overlaps so the end of one item cannot uncover another.
+            let mut depth = 0isize;
+            let mut start = Some(0.0);
+            let mut end = 0.0;
+            for (j, change) in changes.iter().take(self.at[cross].len()).enumerate() {
+                depth += change;
+                if rules.collapsed[cross][j] {
+                    continue;
+                }
+                if depth == 0 {
+                    start.get_or_insert(self.at[cross][j]);
+                    end = self.at[cross][j] + self.sizes[cross][j];
+                } else if let Some(from) = start.take() {
+                    if end > from {
+                        draw(index, center, from, end - from);
+                    }
+                }
+            }
+            if let Some(from) = start.filter(|&from| length > from) {
+                draw(index, center, from, length - from);
+            }
+        }
+    }
 }
 
 fn is_named(l: Len) -> bool {
@@ -1287,7 +1378,34 @@ impl Flow {
             at,
             sizes: f.sizes.clone(),
             areas,
+            rules: f.look.gap_rules.then(|| {
+                Box::new(Rules {
+                    collapsed: f.plan.empty.clone(),
+                    spanners: f
+                        .plan
+                        .items
+                        .iter()
+                        .filter_map(|&(_, span)| span.iter().any(|s| s.len > 1).then_some(span))
+                        .collect(),
+                })
+            }),
         };
+        // Propagate forced breaks only from items touching the first or
+        // last grid row. A spanning item can contribute to both edges.
+        let breaks = [0, 1].map(|edge| {
+            self.has_forced_breaks
+                && f.plan.items.iter().any(|&(id, spans)| {
+                    let touches = if edge == 0 {
+                        spans[1].at == 0
+                    } else {
+                        spans[1].end() == f.sizes[1].len()
+                    };
+                    touches && self.item_break(id, edge)
+                })
+        });
+        if breaks != [false; 2] || self.node(f.id).rare.is_some() {
+            self.node_mut(f.id).rare().track_breaks = breaks;
+        }
         self.grids.insert(f.id, Rc::new(lines));
     }
     /// The part of a grid a box placed by hand is measured from, if its style

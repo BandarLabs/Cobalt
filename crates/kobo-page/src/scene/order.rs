@@ -526,13 +526,33 @@ impl Painter<'_, '_> {
                     true => None,
                     false => self.d.key(self.vm, id),
                 };
+                // A sliced background is positioned once for the entire
+                // box. Each column clips a different part of that image.
+                let sliced = frames.len() > 1
+                    && !look.clones
+                    && !self.d.is_in_lines(id)
+                    && !skin.layers.is_empty();
+                let mut whole = sliced.then(|| self.frame(id));
+                let mut consumed = 0.0;
+                let axis = look.mode.block();
                 for f in &frames {
+                    if let Some(w) = &mut whole {
+                        w.border.at = f.border.at;
+                        let extent = f.border.size[axis];
+                        let before = if look.mode.vertical && look.mode.from_right {
+                            w.border.size[axis] - consumed - extent
+                        } else {
+                            consumed
+                        };
+                        w.border.at[axis] -= before;
+                        consumed += extent;
+                    }
                     let sink = &mut self.sinks[self.on];
                     match who {
                         Some((n, _)) => {
-                            boxes::paint(sink, &skin, f, None, &mut For(self.vm, n));
+                            boxes::paint(sink, &skin, f, whole.as_ref(), &mut For(self.vm, n));
                         }
-                        None => boxes::paint(sink, &skin, f, None, &mut Of(self.vm)),
+                        None => boxes::paint(sink, &skin, f, whole.as_ref(), &mut Of(self.vm)),
                     }
                 }
             }
@@ -602,14 +622,15 @@ impl Painter<'_, '_> {
             if width <= 0.0 {
                 continue;
             }
-            let color = read::color(&get(self.vm, k, color)).unwrap_or(self.skin(id).color);
+            let text = get(self.vm, k, color);
+            let fallback = self.skin(id).color;
             let axis = [mode.line(), mode.block()][i];
             let side = if axis == 0 { 3 } else { 0 };
             let mut styles = [LineStyle::None; 4];
             let mut widths = [0.0; 4];
             styles[side] = style;
             widths[side] = width;
-            let draw = |this: &mut Self, mut at: [f32; 2], length: f32| {
+            let draw = |this: &mut Self, mut at: [f32; 2], length: f32, color| {
                 at[axis] -= width / 2.0;
                 let mut size = [length; 2];
                 size[axis] = width;
@@ -625,25 +646,34 @@ impl Painter<'_, '_> {
                     continue;
                 };
                 // Grid lengths are logical and start at the content edge.
-                let reverse = [mode.reversed, mode.from_right][i];
-                for (pair, &size) in grid.at[i].windows(2).zip(&grid.sizes[i]) {
-                    let center = (pair[0] + size + pair[1]) / 2.0;
+                let reverse = [mode.reversed, mode.from_right];
+                let colors = read::rule_colors(&text, grid.gap_count(i), fallback);
+                let cross = content.size[1 - axis];
+                let rule_break = [P::ColumnRuleBreak, P::RowRuleBreak][i];
+                let continuous = &*get(self.vm, k, rule_break) == "none";
+                grid.gap_segments(i, cross, continuous, |index, center, start, len| {
                     let mut at = content.at;
-                    at[axis] += if reverse {
+                    at[axis] += if reverse[i] {
                         content.size[axis] - center
                     } else {
                         center
                     };
-                    draw(self, at, content.size[1 - axis]);
-                }
+                    at[1 - axis] += if reverse[1 - i] {
+                        cross - start - len
+                    } else {
+                        start
+                    };
+                    draw(self, at, len, colors[index]);
+                });
             } else {
                 let gaps = if i == 0 {
                     self.d.between_columns(id)
                 } else {
                     self.d.between_rows(id)
                 };
-                for &[x, y, length] in gaps {
-                    draw(self, [content.at[0] + x, content.at[1] + y], length);
+                let colors = read::rule_colors(&text, gaps.len(), fallback);
+                for (&[x, y, length], color) in gaps.iter().zip(colors) {
+                    draw(self, [content.at[0] + x, content.at[1] + y], length, color);
                 }
             }
         }
@@ -716,18 +746,56 @@ impl Painter<'_, '_> {
             return;
         }
         let whole = self.frame(id);
+        let mut consumed = 0.0;
+        let strips: Vec<_> = self
+            .d
+            .column_pieces(id)
+            .into_iter()
+            .map(|[dx, dy, height]| {
+                let mut origin = whole;
+                let at = [whole.border.at[0] + dx, whole.border.at[1] + dy];
+                origin.border.at = [at[0], at[1] - consumed];
+                consumed += height;
+                (
+                    Rect {
+                        at,
+                        size: [whole.border.size[0], height],
+                    },
+                    origin,
+                )
+            })
+            .collect();
         let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
         while let Some(i) = work.pop() {
             match self.d.look(i).display {
                 Display::Row => work.extend(self.d.kids(i).iter().rev()),
                 Display::Cell => {
-                    let f = Frame {
-                        border: self.frame(i).border,
-                        ..Frame::default()
-                    };
-                    let mut of = Of(self.vm);
-                    let sink = &mut self.sinks[self.on];
-                    boxes::background(sink, skin, &f, Some(&whole), &mut of);
+                    let cell = self.frame(i).border;
+                    let pieces = self.d.column_pieces(i);
+                    let single = pieces.is_empty().then_some([0.0, 0.0, cell.size[1]]);
+                    for [dx, dy, height] in pieces.into_iter().chain(single) {
+                        let f = Frame {
+                            border: Rect {
+                                at: [cell.at[0] + dx, cell.at[1] + dy],
+                                size: [cell.size[0], height],
+                            },
+                            ..Frame::default()
+                        };
+                        // A row group can start several columns before a
+                        // cell. Locate the corresponding slice by position.
+                        let origin = strips
+                            .iter()
+                            .find(|(strip, _)| {
+                                (0..2).all(|axis| {
+                                    let delta = f.border.at[axis] - strip.at[axis];
+                                    delta >= -0.01 && delta < strip.size[axis]
+                                })
+                            })
+                            .map_or(&whole, |(_, origin)| origin);
+                        let mut of = Of(self.vm);
+                        let sink = &mut self.sinks[self.on];
+                        boxes::background(sink, skin, &f, Some(origin), &mut of);
+                    }
                 }
                 _ => {}
             }

@@ -923,7 +923,7 @@ impl Flow {
             .filter(|_| !mode.vertical && !mode.reversed && !run.mode.reversed)
             .map(|a| a.form([w, h], [e.margin, e.border, e.padding]));
         let sides = [run.left, run.left + run.line];
-        let (x, y) = run.floats.put(look.float, from, [w, h], sides, form);
+        let (x, y) = run.floats.put(id, look.float, from, [w, h], sides, form);
         let moved = self.moved(id, whole);
         let p = &mut self.node_mut(id).place;
         p.at = [run.start_of(x, w) + m.start, y - run.top + m.before];

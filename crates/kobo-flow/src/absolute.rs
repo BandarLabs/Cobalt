@@ -234,8 +234,9 @@ impl Flow {
         // At the containing block's origin the static position is still
         // in its first fragment. Elsewhere it may already include a
         // column offset, which must not be applied a second time.
-        let at_origin = far[1].is_none() && still == [0.0; 2];
-        if from != PAGE && (near[1].is_some() || at_origin) {
+        let block = look.mode.block();
+        let positioned = near[block].is_some() || far[block].is_some();
+        if from != PAGE && (positioned || still == [0.0; 2]) {
             self.split_positioned(id, from);
         }
     }

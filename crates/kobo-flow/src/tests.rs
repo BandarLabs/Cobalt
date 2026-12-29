@@ -2,6 +2,7 @@ use super::*;
 use crate::style::*;
 
 mod changes;
+mod columns;
 mod flexes;
 mod grids;
 mod margins;
@@ -1798,4 +1799,108 @@ fn sequential_fill_respects_explicit_breaks_without_a_fixed_height() {
     assert_eq!(p.at(p.root)[3], 100.0);
     assert_eq!(p.at(second)[..2], [50.0, 0.0]);
     assert_eq!(p.at(third)[..2], [100.0, 0.0]);
+}
+
+#[test]
+fn last_flex_line_propagates_nested_break_and_clears_it_on_relayout() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let flex = p.add(
+        p.root,
+        Style {
+            display: Display::Flex,
+            ..block()
+        },
+    );
+    let item = p.add(flex, block());
+    let child = p.add(
+        item,
+        Style {
+            column_breaks: [false, true],
+            ..sized(50.0, 30.0)
+        },
+    );
+    let next = p.add(p.root, sized(50.0, 40.0));
+    assert_eq!(p.at(next)[..2], [50.0, 0.0]);
+    p.flow.set_look(child, Look::new(sized(50.0, 30.0)));
+    assert_eq!(p.at(next)[..2], [0.0, 30.0]);
+}
+
+#[test]
+fn unsplit_float_margins_contribute_to_balanced_column_height() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        ..block()
+    });
+    p.add(
+        p.root,
+        Style {
+            float: Float::Left,
+            ignores_contents: [true; 2],
+            margin: [Len::Px(40.0), Len::ZERO, Len::Px(40.0), Len::ZERO],
+            ..sized(20.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(p.root)[3], 100.0);
+}
+
+#[test]
+fn an_indivisible_item_moves_without_shortening_other_flex_tracks() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let flex = p.add(
+        p.root,
+        Style {
+            display: Display::Flex,
+            ..block()
+        },
+    );
+    let first = p.add(flex, block());
+    let fixed = |height| Style {
+        ignores_contents: [true; 2],
+        ..sized(25.0, height)
+    };
+    p.add(first, fixed(80.0));
+    let pushed = p.add(first, fixed(30.0));
+    let tall = p.add(flex, sized(25.0, 200.0));
+    assert_eq!(p.at(pushed)[..2], [50.0, 0.0]);
+    assert_eq!(
+        p.flow.column_pieces(tall),
+        [[0., 0., 100.], [50., 0., 100.]]
+    );
+}
+
+#[test]
+fn a_grid_item_at_the_outer_edge_can_force_a_column_break() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let grid = p.add(
+        p.root,
+        Style {
+            display: Display::Grid,
+            ..block()
+        },
+    );
+    p.add(
+        grid,
+        Style {
+            column_breaks: [false, true],
+            ..sized(50.0, 20.0)
+        },
+    );
+    let next = p.add(p.root, sized(50.0, 30.0));
+    assert_eq!(p.at(next)[..2], [50.0, 0.0]);
 }

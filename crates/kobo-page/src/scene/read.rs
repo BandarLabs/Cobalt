@@ -139,6 +139,51 @@ pub fn read_color(c: &mut Cur) -> Option<Color> {
         byte(rgb.alpha, 255.0),
     ]))
 }
+/// Assign rule colors to the gaps. Reserve fixed values on both sides of
+/// an auto repeat. Never expand a CSS repeat beyond the actual gap count.
+pub fn rule_colors(text: &str, count: usize, fallback: Color) -> Vec<Color> {
+    use crate::css::decl::commas;
+    let mut fixed = Vec::with_capacity(count);
+    let mut auto = None;
+    for entry in commas(text) {
+        if fixed.len() == count {
+            break;
+        }
+        let Some(args) = entry
+            .strip_prefix("repeat(")
+            .and_then(|s| s.strip_suffix(')'))
+        else {
+            fixed.push(color(entry).unwrap_or(fallback));
+            continue;
+        };
+        let fields = commas(args);
+        let values: Vec<_> = fields[1..]
+            .iter()
+            .map(|s| color(s).unwrap_or(fallback))
+            .collect();
+        if fields[0] == "auto" {
+            auto = Some((fixed.len(), values));
+        } else {
+            let copies = fields[0].parse::<usize>().unwrap_or(count);
+            let n = copies.saturating_mul(values.len()).min(count - fixed.len());
+            fixed.extend(values.into_iter().cycle().take(n));
+        }
+    }
+    if let Some((at, values)) = auto {
+        let n = count - fixed.len();
+        fixed.splice(at..at, values.into_iter().cycle().take(n));
+    }
+    let period = fixed.len();
+    for i in period..count {
+        fixed.push(if period == 0 {
+            fallback
+        } else {
+            fixed[i % period]
+        });
+    }
+    fixed
+}
+
 pub fn color(t: &str) -> Option<Color> {
     // The spelling nearly all of them have.
     if let Some(inner) = t.strip_prefix("rgb(").and_then(|t| t.strip_suffix(')')) {

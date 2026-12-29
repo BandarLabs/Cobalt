@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use crate::block::Run;
-use crate::style::{Display, Overflow};
+use crate::style::{Display, Mode, Overflow};
 use crate::{text, Done, Flow, Fragment, Id, Kind};
 
 /// All boxes in a column set share a single list of breaks. Keeping the
@@ -14,15 +14,53 @@ use crate::{text, Done, Flow, Fragment, Id, Kind};
 pub(super) struct Slice {
     breaks: Rc<[[f32; 3]]>,
     start: f32,
+    // Inline step and fragmentainer height for overflow columns.
+    continuation: Option<[f32; 2]>,
 }
+
+/// Direct children have yet to be settled into physical coordinates.
+/// Descendants already have physical positions relative to their parent.
+/// Keep breaks in logical coordinates in either case.
+#[derive(Clone, Copy, Default)]
+struct Axes {
+    mode: Mode,
+    extent: f32,
+}
+
+impl Axes {
+    fn in_box(mode: Mode, size: [f32; 2]) -> Self {
+        Self {
+            mode,
+            extent: size[mode.block()],
+        }
+    }
+    fn offset(self, at: [f32; 2], size: f32) -> f32 {
+        let y = at[self.mode.block()];
+        if self.mode.vertical && self.mode.from_right {
+            self.extent - y - size
+        } else {
+            y
+        }
+    }
+    fn delta(self, inline: f32, block: f32) -> [f32; 2] {
+        let inline = if self.mode.reversed { -inline } else { inline };
+        match (self.mode.vertical, self.mode.from_right) {
+            (false, _) => [inline, block],
+            (true, false) => [block, inline],
+            (true, true) => [-block, inline],
+        }
+    }
+}
+
 impl Flow {
-    /// Offset from the first border box and height of each continuation.
+    /// Physical offset from the unsplit border box and block size of each continuation.
     pub fn column_pieces(&self, id: Id) -> Vec<[f32; 3]> {
         let node = self.node(id);
         let Some(slice) = node.rare.as_ref().and_then(|r| r.column_slice.as_ref()) else {
             return Vec::new();
         };
-        let end = slice.start + node.place.size[1];
+        let axes = Axes::in_box(node.look.mode, node.place.size);
+        let end = slice.start + axes.extent;
         let first = slice
             .breaks
             .partition_point(|s| s[0] <= slice.start + 0.01)
@@ -32,7 +70,13 @@ impl Flow {
         let mut pieces = Vec::new();
         for (i, &[_, dx, dy]) in slice.breaks.iter().enumerate().skip(first) {
             let stop = slice.breaks.get(i + 1).map_or(end, |p| p[0].min(end));
-            pieces.push([dx - x, dy - y + start - slice.start, stop - start]);
+            let size = stop - start;
+            let [mut left, top] = axes.delta(dx - x, dy - y + start - slice.start);
+            if axes.mode.vertical && axes.mode.from_right {
+                // Each continuation is anchored at its right edge.
+                left += axes.extent - size;
+            }
+            pieces.push([left, top, size]);
             if stop >= end - 0.01 {
                 break;
             }
@@ -48,22 +92,44 @@ impl Flow {
             .rare
             .as_ref()
             .and_then(|r| r.column_slice.as_ref());
-        if let Some(area) = area {
-            let start = area.start + p.at[1];
+        let mode = self.node(holder).look.mode;
+        if let Some(area) = area.filter(|_| self.node(id).look.mode == mode) {
+            let axes = Axes::in_box(mode, self.node(holder).place.size);
+            let size = p.size[mode.block()];
+            let start = area.start + axes.offset(p.at, size);
+            // Positioned descendants are laid out after balancing and may
+            // need columns beyond the final in-flow fragment.
+            let mut breaks = area.breaks.clone();
+            if let Some([step, height]) = area.continuation {
+                let end = start + size;
+                let [mut at, mut x, mut y] = *breaks.last().unwrap();
+                if height > 0.0 && at + height < end - 0.01 {
+                    let mut extended = breaks.to_vec();
+                    while extended.len() < 1000 && at + height < end - 0.01 {
+                        at += height;
+                        x += step;
+                        y -= height;
+                        extended.push([at, x, y]);
+                    }
+                    breaks = extended.into();
+                }
+            }
             let index = |y| {
-                area.breaks
+                breaks
                     .partition_point(|s| s[0] <= y + 0.01)
                     .saturating_sub(1)
             };
-            let [_, x, y] = area.breaks[index(area.start)];
-            let [_, dx, dy] = area.breaks[index(start)];
+            let [_, x, y] = breaks[index(area.start)];
+            let [_, dx, dy] = breaks[index(start)];
             let slice = Slice {
-                breaks: area.breaks.clone(),
+                breaks,
                 start,
+                continuation: area.continuation,
             };
             let node = self.node_mut(id);
-            node.place.at[0] += dx - x;
-            node.place.at[1] += dy - y;
+            let [left, top] = axes.delta(dx - x, dy - y);
+            node.place.at[0] += left;
+            node.place.at[1] += top;
             node.rare().column_slice = Some(slice);
         } else if let Some(r) = self.node_mut(id).rare.as_mut() {
             r.column_slice = None;
@@ -97,21 +163,55 @@ impl Flow {
         let mut from = 0;
         while from <= kids.len() {
             let goes_over = |k: &Id| {
-                let look = &self.node(*k).look;
-                look.column_span_all && !self.is_inline(*k) && !look.is_out() && !look.floats()
+                // A spanner can be the only content of one or more
+                // transparent block ancestors in this formatting context.
+                let mut id = *k;
+                loop {
+                    let node = self.node(id);
+                    if node.look.column_span_all {
+                        return !self.is_inline(id) && !node.look.is_out() && !node.look.floats();
+                    }
+                    // A transformed or contained ancestor establishes
+                    // a separate containing block. A sized wrapper can
+                    // also contribute content outside its spanner.
+                    if self.is_closed(id, run.mode)
+                        || self.is_inline(id)
+                        || node.look.holds_fixed
+                        || !node.look.size[run.mode.block()].is_auto()
+                    {
+                        return false;
+                    }
+                    let mut children = node.kids.iter().copied().filter(|&kid| {
+                        !matches!(&self.node(kid).kind, Kind::Text(t) if t.bytes().all(|b| b.is_ascii_whitespace()))
+                    });
+                    let Some(only) = children.next() else {
+                        return false;
+                    };
+                    if children.next().is_some() {
+                        return false;
+                    }
+                    id = only;
+                }
             };
             let to = kids[from..]
                 .iter()
                 .position(goes_over)
                 .map_or(kids.len(), |i| from + i);
-            self.balance(run, &kids[from..to], n as usize, each, gap);
+            self.balance(
+                run,
+                &kids[from..to],
+                n as usize,
+                each,
+                gap,
+                to == kids.len(),
+            );
             if let Some(&k) = kids.get(to) {
                 self.block(run, k);
             }
             from = to + 1;
         }
     }
-    fn balance(&mut self, run: &mut Run, kids: &[Id], n: usize, each: f32, gap: f32) {
+    fn balance(&mut self, run: &mut Run, kids: &[Id], n: usize, each: f32, gap: f32, last: bool) {
         if kids.is_empty() {
             return;
         }
@@ -136,9 +236,14 @@ impl Flow {
         let block = run.mode.block();
         let look = &self.node(run.owner).look;
         let fills = look.fills;
+        // A spanner consumes room from later sets. Percentages still
+        // resolve against the entire container via the original run.base.
+        let remaining = run
+            .base
+            .map(|h| if top > 0.0 { (h - top).max(1.0) } else { h });
         let limit = look
             .column_height
-            .or(run.base)
+            .or(remaining)
             .or_else(|| self.len(look.max[block], None))
             .filter(|h| *h > 0.0);
         let parent = self.node(run.owner).parent;
@@ -152,14 +257,42 @@ impl Flow {
                 .iter()
                 .all(|&k| self.is_inline(k) || self.node(k).look.is_out());
         let mut forced = Vec::new();
+        let mut margins = Vec::new();
+        let mut previous_end = None;
         for &id in &run.placed[before..] {
             let node = self.node(id);
-            if node.look.is_out() || self.is_inline(id) || node.look.floats() {
+            if node.look.is_out() || node.look.floats() {
                 continue;
             }
-            let [start, end] = node.look.column_breaks;
+            if self.is_inline(id) {
+                // A line of text between siblings is not a margin.
+                if !self.is_in_lines(id) || !node.place.fragments.is_empty() {
+                    previous_end = None;
+                }
+                continue;
+            }
+            let [start, end] = if node.look.display.is_flex() || node.look.display.is_grid() {
+                [0, 1].map(|edge| self.item_break(id, edge))
+            } else {
+                node.look.column_breaks
+            };
             if start {
                 forced.push(node.place.at[1]);
+            }
+            // Adjoining block margins are truncated at an unforced
+            // break, including margins that collapse through empty blocks.
+            let at = node.place.at[1];
+            let size = node.place.size[block];
+            if size > 0.0 {
+                if let Some(y) = previous_end.filter(|&y| at > y && !node.look.clear.is_any()) {
+                    margins.push([y, at]);
+                }
+                previous_end = Some(at + size);
+            }
+            // An oversized avoid box may split, but still prefers a
+            // fresh column if it follows other content.
+            if node.look.unbroken && limit.is_some_and(|h| size > h) {
+                forced.push(at);
             }
             // A nested sequential inline set that used more than one
             // column consumed the remaining block space in this fragment.
@@ -174,8 +307,9 @@ impl Flow {
         forced.sort_by(f32::total_cmp);
         let wrap = look.column_wrap.unwrap_or(look.column_height.is_some()) && limit.is_some();
         let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
+        let (parts, rows) = self.parts(run, before, limit, &mut bottom);
         let total = (bottom - top).max(0.0);
-        let (parts, rows) = self.parts(run, before);
+        let margins = together(margins);
         let split = |height: f32| {
             let mut starts = vec![top];
             // Find breaks in divisible space, pulling a break back to the
@@ -201,6 +335,14 @@ impl Flow {
                         stop = if a > from + 0.01 { a } else { b };
                     }
                 }
+                // Skip the unconsumed portion of the margin, so the
+                // following border starts at the next column's origin.
+                let m = margins.partition_point(|r| r[1] <= stop + 0.01);
+                if let Some(&[a, b]) = margins.get(m) {
+                    if a <= stop + 0.01 && a > from && forced.get(next_forced) != Some(&stop) {
+                        stop = b;
+                    }
+                }
                 if stop <= from || stop >= bottom - 0.01 {
                     break;
                 }
@@ -209,34 +351,33 @@ impl Flow {
             }
             starts
         };
-        let height = match limit {
-            Some(h) if h > 0.0 => (total / n as f32).min(h).max(1.0),
-            _ => total / n as f32,
+        // Sequential fill already knows its column size. Skip the
+        // balancing search (and its temporary break lists) entirely.
+        let mut high = if fills && (limit.is_some() || !nested_lines) {
+            limit.unwrap_or(total)
+        } else {
+            let average = total / n as f32;
+            let height = limit.map_or(average, |h| average.min(h).max(1.0));
+            let tallest = rows.iter().map(|r| r[1] - r[0]).fold(0.0, f32::max);
+            let (mut low, mut high) = (height.max(tallest), total);
+            // Most divisible blocks already fit at the lower bound.
+            if split(low).len() <= n {
+                high = low;
+            } else {
+                for _ in 0..24 {
+                    if high - low < 0.5 {
+                        break;
+                    }
+                    let mid = (low + high) / 2.0;
+                    if split(mid).len() <= n {
+                        high = mid;
+                    } else {
+                        low = mid;
+                    }
+                }
+            }
+            limit.map_or(high, |h| high.min(h))
         };
-        // The lowest height at which all go into so many columns: it is one at
-        // which some piece ends.
-        let tallest = rows.iter().map(|r| r[1] - r[0]).fold(0.0, f32::max);
-        let (mut low, mut high) = (height.max(tallest), total);
-        for _ in 0..24 {
-            if high - low < 0.5 {
-                break;
-            }
-            let mid = (low + high) / 2.0;
-            match split(mid).len() <= n {
-                true => high = mid,
-                false => low = mid,
-            }
-        }
-        if split(low).len() <= n {
-            high = low;
-        }
-        if let Some(h) = limit {
-            high = if fills { h } else { high.min(h) };
-        } else if fills && !nested_lines {
-            // Without a height constraint sequential fill uses the first
-            // column until an explicit break or the end of the content.
-            high = total;
-        }
         let starts = split(high);
         // The search may have ended between two line edges. Only use the
         // height actually occupied by the tallest balanced column.
@@ -273,12 +414,16 @@ impl Flow {
             let id = part.id;
             let mut moved = [0.0; 2];
             let up = part.up.map_or([0.0; 2], |i| gone[i]);
-            let line = self.is_in_lines(id).then(|| self.around(id, block));
+            let axes = part.up.map_or_else(Axes::default, |i| {
+                Axes::in_box(run.mode, self.node(parts[i].id).place.size)
+            });
+            let line = self.is_in_lines(id).then(|| self.around(id, block, axes));
             let is_out = self.node(id).look.is_out();
-            let top_given = !self.node(id).look.inset[0].is_auto();
+            let inset = run.mode.sides(self.node(id).look.inset);
+            let positioned = !inset.before.is_auto() || !inset.after.is_auto();
             let by = |y: f32| {
                 let [a, b] = shift(part.from + y);
-                [a - up[0], b - up[1]]
+                axes.delta(a - up[0], b - up[1])
             };
             let p = &mut self.node_mut(id).place;
             let mut own = up;
@@ -289,7 +434,7 @@ impl Flow {
                     let [x, y] = by((a + b) / 2.0);
                     moved = [moved[0] + x.abs(), moved[1] + y.abs()];
                     f.at = [f.at[0] + x, f.at[1] + y];
-                    f.base += y;
+                    f.base += [x, y][axes.mode.block()];
                     end = end.max(part.from + up[1] + line(f)[1]);
                 }
             } else if is_out {
@@ -297,26 +442,42 @@ impl Flow {
                 // A specified top is resolved in the original containing
                 // block in place_one. Moving its static x here would apply
                 // the next column's offset twice.
-                let [x, y] = if top_given && part.up.is_some_and(|u| parts[u].divided) {
+                let [x, y] = if positioned && part.up.is_some_and(|u| parts[u].divided) {
                     [0.0; 2]
                 } else {
-                    by(p.still[1])
+                    by(axes.offset(p.still, 0.0))
                 };
                 moved = [x, y];
                 p.still = [p.still[0] + x, p.still[1] + y];
             } else {
-                let at = part.from + p.at[1];
-                own = shift(at);
-                let [x, y] = by(p.at[1]);
+                let offset = axes.offset(p.at, p.size[block]);
+                let at = part.from + offset;
+                let mut placement = at;
+                if part.parallel && !part.divided {
+                    // Push the indivisible item itself, leaving the
+                    // container and items on other tracks in place.
+                    let next = starts.partition_point(|&s| s <= at + 0.01);
+                    if let Some(&edge) = starts.get(next) {
+                        if next != 0
+                            && at > starts[next - 1] + 0.01
+                            && edge < at + p.size[block] - 0.01
+                        {
+                            placement = edge;
+                        }
+                    }
+                }
+                own = shift(placement);
+                let [x, y] = axes.delta(own[0] - up[0], own[1] - up[1] + placement - at);
                 moved = [x, y];
                 p.at = [p.at[0] + x, p.at[1] + y];
                 let size = p.size[block];
-                end = end.max(at + own[1] + size);
+                end = end.max(placement + own[1] + size);
                 let next = starts.get(starts.partition_point(|s| *s <= at + 0.01));
                 if part.divided && next.is_some_and(|s| *s < at + size - 0.01) {
                     self.node_mut(id).rare().column_slice = Some(Slice {
                         breaks: breaks.clone(),
                         start: at,
+                        continuation: (!wrap).then_some([each + gap, high]),
                     });
                     stirred[i] = true;
                 }
@@ -344,15 +505,35 @@ impl Flow {
         // Floats have gone to the columns with what they are in. A column goes
         // around all of its own, and nothing after it does.
         let before = run.top;
-        let hangs = run.floats.take(|y| shift(y - before)[1]);
-        let hangs = hangs.map_or(0.0, |y| y - before - top);
-        let high = high.min((end - top).max(0.0)).max(hangs);
+        let hangs = run.floats.take(|id, y, bottom| {
+            let extent = bottom - before - top + shift(y - before)[1];
+            // Only a split float continues elsewhere. A whole float's
+            // margins can make the balanced column taller than its content.
+            if self
+                .node(id)
+                .rare
+                .as_ref()
+                .is_some_and(|r| r.column_slice.is_some())
+            {
+                extent.min(high)
+            } else {
+                extent
+            }
+        });
+        let high = high.min((end - top).max(0.0)).max(hangs.unwrap_or(0.0));
+        // The final set's rules extend to the end of a definite-height
+        // multicol container, including any space left after balancing.
+        let rule_height = if last && !wrap {
+            remaining.unwrap_or(high).max(high)
+        } else {
+            high
+        };
         let between = (1..starts.len()).filter_map(|c| {
             let (column, row) = positions(c);
             (column > 0).then_some([
                 column as f32 * (each + gap) - gap / 2.0,
                 top + row as f32 * row_height,
-                high,
+                rule_height,
             ])
         });
         let between: Vec<_> = between.collect();
@@ -370,22 +551,36 @@ impl Flow {
         run.mixed = true;
     }
     /// How far up and down a piece of text goes: as far as its line does.
-    fn around(&self, id: Id, block: usize) -> impl Fn(&Fragment) -> [f32; 2] {
+    fn around(&self, id: Id, block: usize, axes: Axes) -> impl Fn(&Fragment) -> [f32; 2] {
         let look = &self.node(id).look;
         let m = text::metrics(&*self.fonts, look);
-        let line = text::line_height(&*self.fonts, look);
-        // Lines may be closer together than the letters of the font are high.
-        let more = ((line - m.ascent - m.descent) / 2.0).max(-0.4 * (m.ascent + m.descent));
-        move |f: &Fragment| match f.size[block] > 0.0 {
-            true => [f.at[1] - more, f.at[1] + f.size[block] + more],
-            false => [f.at[1], f.at[1]],
+        // Use the same rounded split of the leading as line layout.
+        // Symmetric half-leading can pull a break backwards into the
+        // preceding block when the first line starts between dots.
+        let (above, below) = text::around(&*self.fonts, look, self.dot);
+        let before = above - m.ascent;
+        let after = below - m.descent;
+        move |f: &Fragment| {
+            let y = axes.offset(f.at, f.size[block]);
+            if f.size[block] > 0.0 {
+                [y - before, y + f.size[block] + after]
+            } else {
+                [y, y]
+            }
         }
     }
     /// All that is to be moved, each after what it is measured from, and the
     /// pieces that stay whole, as where each begins and ends.
-    fn parts(&mut self, run: &Run, before: usize) -> (Vec<Part>, Vec<[f32; 2]>) {
+    fn parts(
+        &mut self,
+        run: &Run,
+        before: usize,
+        limit: Option<f32>,
+        bottom: &mut f32,
+    ) -> (Vec<Part>, Vec<[f32; 2]>) {
         let block = run.mode.block();
-        let part = |id: Id, up: Option<usize>, from: f32| Part {
+        let part = |id: Id, up: Option<usize>, from: f32, parallel: bool| Part {
+            parallel,
             id,
             up,
             from,
@@ -393,26 +588,77 @@ impl Flow {
             lined: false,
         };
         let all = run.placed[before..].iter();
-        let mut parts: Vec<Part> = all.map(|&id| part(id, None, 0.0)).collect();
+        let mut parts: Vec<Part> = all.map(|&id| part(id, None, 0.0, false)).collect();
         let mut rows: Vec<[f32; 2]> = Vec::new();
         let mut next = 0;
         while next < parts.len() {
-            let Part { id, from, .. } = parts[next];
+            let Part { id, from, up, .. } = parts[next];
+            let axes = up.map_or_else(Axes::default, |i| {
+                Axes::in_box(run.mode, self.node(parts[i].id).place.size)
+            });
             next += 1;
             let p = &self.node(id).place;
             if self.is_in_lines(id) {
                 // Those that fill a block have been taken with it.
                 if parts[next - 1].up.is_none_or(|u| !parts[u].lined) {
-                    rows.extend(p.fragments.iter().map(self.around(id, block)));
+                    let line = self.around(id, block, axes);
+                    rows.extend(p.fragments.iter().map(|f| line(f).map(|v| v + from)));
                 }
                 continue;
             }
             if self.node(id).look.is_out() {
                 continue;
             }
-            let at = from + p.at[1];
+            // A fragment already placed in an inner column set still
+            // carries its unsplit size. Its outer container accounts for
+            // that set's occupied space, so do not charge it twice.
+            if up.is_some()
+                && self
+                    .node(id)
+                    .rare
+                    .as_ref()
+                    .is_some_and(|r| r.column_slice.is_some())
+            {
+                continue;
+            }
+            let at = from + axes.offset(p.at, p.size[block]);
             let whole = [at, at + p.size[block]];
-            let divided = self.is_divided(id, run);
+            // Descendants can overflow a definite-height ancestor and
+            // continue in parallel with the following in-flow boxes.
+            *bottom = bottom.max(whole[1]);
+            let divided = self.is_divided(id, run, limit);
+            if divided {
+                // Keep each block border intact. A break through the top
+                // border has to move back to the start of the block.
+                let border = run.mode.sides(p.border);
+                if border.before > 0.0 {
+                    let mut first_end = at + border.before;
+                    let node = self.node(id);
+                    if node.look.clones {
+                        // A break after a cloned border and before the
+                        // first monolithic child would produce a fragment
+                        // of decoration alone, with no space gained.
+                        let first = node.kids.iter().copied().find(|&k| {
+                            let child = self.node(k);
+                            !child.look.is_out()
+                                && child.place.holder == id
+                                && (!self.is_in_lines(k) || !child.place.fragments.is_empty())
+                        });
+                        if let Some(k) =
+                            first.filter(|&k| !self.is_inline(k) && !self.is_divided(k, run, limit))
+                        {
+                            let child = &self.node(k).place;
+                            let axes = Axes::in_box(run.mode, p.size);
+                            let size = child.size[block];
+                            first_end = first_end.max(at + axes.offset(child.at, size) + size);
+                        }
+                    }
+                    rows.push([at, first_end]);
+                }
+                if border.after > 0.0 {
+                    rows.push([whole[1] - border.after, whole[1]]);
+                }
+            }
             let kids = match divided {
                 true => self.held_by(id),
                 false => Vec::new(),
@@ -420,7 +666,12 @@ impl Flow {
             if kids.is_empty() {
                 let up = parts[next - 1].up;
                 let is_taken = up.is_some_and(|u| parts[u].lined);
-                if !is_taken && !divided {
+                // A monolithic child overflowing a previous block or
+                // inside a track cannot move a parallel flow's boundary.
+                let overflow = up.is_some() && at >= from + axes.extent - 0.01;
+                let separate = (overflow || parts[next - 1].parallel)
+                    && self.node(id).look.ignores_contents[block];
+                if !is_taken && !divided && !separate {
                     rows.push(whole);
                 }
                 parts[next - 1].divided = divided;
@@ -429,12 +680,16 @@ impl Flow {
             let in_lines = |k: &Id| self.is_in_lines(*k) || self.is_inline(*k);
             let is_lined = kids.iter().all(in_lines);
             if is_lined {
+                let axes = Axes::in_box(run.mode, self.node(id).place.size);
                 let mut lines: Vec<[f32; 2]> = Vec::new();
                 for &k in &kids {
                     let p = &self.node(k).place;
                     match self.is_in_lines(k) {
-                        true => lines.extend(p.fragments.iter().map(self.around(k, block))),
-                        false => lines.push([p.at[1], p.at[1] + p.size[block]]),
+                        true => lines.extend(p.fragments.iter().map(self.around(k, block, axes))),
+                        false => {
+                            let y = axes.offset(p.at, p.size[block]);
+                            lines.push([y, y + p.size[block]]);
+                        }
                     }
                 }
                 let mut lines = together(lines);
@@ -446,7 +701,16 @@ impl Flow {
                     (0, n) | (n, _) => usize::from(n),
                 });
                 match lines.len() {
-                    n if n < first + last => lines = vec![[0.0, whole[1] - at]],
+                    0 => (),
+                    n if n < first + last => {
+                        // Keep actual lines together. An explicit minimum
+                        // block size can leave divisible space below them.
+                        lines[0][0] = 0.0;
+                        // An over-tall line can overflow its own block,
+                        // but must not tie that block to its next sibling.
+                        lines[0][1] = lines[n - 1][1].min(whole[1] - at);
+                        lines.truncate(1);
+                    }
                     n => {
                         lines[n - last][1] = lines[n - 1][1];
                         lines.truncate(n - last + 1);
@@ -458,28 +722,48 @@ impl Flow {
             }
             parts[next - 1].divided = true;
             parts[next - 1].lined = is_lined;
-            parts.extend(kids.into_iter().map(|k| part(k, Some(next - 1), at)));
+            let display = self.node(id).look.display;
+            let parallel = parts[next - 1].parallel || display.is_flex() || display.is_grid();
+            parts.extend(
+                kids.into_iter()
+                    .map(|k| part(k, Some(next - 1), at, parallel)),
+            );
         }
         (parts, together(rows))
     }
     /// Whether what is in a block may go to more than one column.
-    fn is_divided(&self, id: Id, run: &Run) -> bool {
+    fn is_divided(&self, id: Id, run: &Run, limit: Option<f32>) -> bool {
         let n = self.node(id);
         let look = &n.look;
+        // Table parts use a common physical row origin. Do not
+        // reinterpret it as a vertical progression, or split a cell's
+        // own nested column set a second time.
+        let splittable = match look.display {
+            Display::Block
+            | Display::ListItem
+            | Display::Flex
+            | Display::Grid
+            | Display::FlowRoot => true,
+            Display::Table
+            | Display::RowGroup
+            | Display::HeadGroup
+            | Display::FootGroup
+            | Display::Row
+            | Display::Cell
+            | Display::Caption => !look.mode.vertical && look.columns.is_none(),
+            _ => false,
+        };
         matches!(n.kind, Kind::Box | Kind::Anonymous)
-            && matches!(look.display, Display::Block | Display::ListItem | Display::Flex | Display::Grid | Display::FlowRoot)
+            && splittable
             // A child already split in an inner context retains its own
             // breaks. Spanners and whole children can still break outside.
             && n.rare.as_ref().is_none_or(|r| r.column_slice.is_none())
             && look.overflow == [Overflow::Visible; 2]
             && look.mode == run.mode
-            && !(look.mode.vertical || look.mode.reversed)
-            && !look.unbroken
+            && (!look.unbroken || limit.is_some_and(|h| n.place.size[run.mode.block()] > h))
             // Size containment makes a box monolithic in its block axis.
             // Inline-size containment alone still permits fragmentation.
             && !look.ignores_contents[run.mode.block()]
-            && !look.floats()
-            && !n.kids.iter().any(|&k| self.node(k).look.floats())
     }
     /// What is measured from the corner of a block.
     fn held_by(&mut self, id: Id) -> Vec<Id> {
@@ -492,8 +776,14 @@ impl Flow {
             if n.look.is_out() || (n.place.holder == id && is_there) {
                 out.push(k);
             }
+            // Table sections, rows and cells share the table's origin.
             if self.is_in_lines(k) {
-                work.extend(self.node(k).kids.iter().rev());
+                work.extend(n.kids.iter().rev());
+            } else if n.place.holder == id
+                && (n.look.display.is_group() || n.look.display == Display::Row)
+            {
+                // Include anonymous rows and cells built by table layout.
+                work.extend(self.flow_boxes(k).iter().rev());
             }
         }
         out
@@ -507,6 +797,8 @@ struct Part {
     from: f32,
     /// What is in it goes by itself.
     divided: bool,
+    /// A break in a track does not force the same break in its siblings.
+    parallel: bool,
     /// All that is in it stands on lines.
     lined: bool,
 }

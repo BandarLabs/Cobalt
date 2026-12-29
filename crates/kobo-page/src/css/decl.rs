@@ -182,7 +182,17 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
     Some(set)
 }
 fn read_long(i: u16, toks: &[Tok]) -> Option<Val> {
-    let text = whole(props::grammar_of(props::long(i).name)?, toks)?.text();
+    let name = props::long(i).name;
+    if matches!(name, "column-rule-color" | "row-rule-color")
+        && toks
+            .iter()
+            .filter(|t| matches!(&t.t, Token::Ident(s) if s.eq_ignore_ascii_case("auto")))
+            .nth(1)
+            .is_some()
+    {
+        return None;
+    }
+    let text = whole(props::grammar_of(name)?, toks)?.text();
     Some(Val::Text(tidy(i, text).into()))
 }
 fn whole(g: &'static str, toks: &[Tok]) -> Option<Out> {
@@ -436,7 +446,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             let out = whole(g, toks)?;
             let mut all = given(&out);
             match props::short(s).name {
-                "marker" => {
+                "marker" | "rule-break" => {
                     let v = all[0].1.clone();
                     all = longs.iter().map(|l| (*l, v.clone())).collect();
                 }
@@ -975,8 +985,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             }
         }
         How::By(_) => match props::short(s).name {
-            "marker" if v.iter().any(|x| *x != v[0]) => String::new(),
-            "marker" => v[0].into(),
+            "marker" | "rule-break" if v.iter().any(|x| *x != v[0]) => String::new(),
+            "marker" | "rule-break" => v[0].into(),
             "container" => match v[1] {
                 "normal" => v[0].into(),
                 t => format!("{} / {t}", v[0]),

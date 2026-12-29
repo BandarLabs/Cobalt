@@ -250,6 +250,8 @@ struct Rare {
     /// long it is, from the corner of what is in it.
     between: Vec<[f32; 3]>,
     between_rows: Vec<[f32; 3]>,
+    /// Forced breaks at the first and last flex line or grid row in block order.
+    track_breaks: [bool; 2],
     column_slice: Option<columns::Slice>,
 }
 impl Node {
@@ -285,6 +287,9 @@ type Math = Rc<dyn Fn(f32) -> f32>;
 
 /// A tree of boxes and where they are.
 pub struct Flow {
+    /// Skip flex edge walks until the first forced break appears. A
+    /// removed break may leave this hint set but cannot change layout.
+    has_forced_breaks: bool,
     nodes: store::Store<Node>,
     free: Vec<Id>,
     root: Option<Id>,
@@ -362,6 +367,7 @@ impl std::fmt::Debug for Flow {
 impl Flow {
     pub fn new(fonts: Rc<dyn Fonts>) -> Flow {
         Flow {
+            has_forced_breaks: false,
             nodes: store::Store::default(),
             free: Vec::new(),
             root: None,
@@ -423,6 +429,7 @@ impl Flow {
         self.held.count_pieces(0, less);
     }
     pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+        self.has_forced_breaks |= look.column_breaks != [false; 2];
         let kind = self.fitting(kind);
         let node = Node {
             look,
@@ -560,6 +567,7 @@ impl Flow {
             self.touch(id);
         }
         self.stands.remove(&id);
+        self.has_forced_breaks |= look.column_breaks != [false; 2];
         self.node_mut(id).look = look;
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
@@ -996,6 +1004,7 @@ impl Flow {
         if self.stands.get(&id) == Some(&stand) && self.node(id).look == look {
             return;
         }
+        self.has_forced_breaks |= look.column_breaks != [false; 2];
         self.node_mut(id).look = look;
         self.stands.insert(id, stand);
         self.node_mut(id).done = None;
@@ -1203,8 +1212,10 @@ impl Flow {
                 ]
             } else {
                 let mut bounds = [0.0; 4];
-                for [x, y, h] in pieces {
-                    join(&mut bounds, [x, y, x + p.size[0], y + h]);
+                for [x, y, extent] in pieces {
+                    let mut size = p.size;
+                    size[n.look.mode.block()] = extent;
+                    join(&mut bounds, [x, y, x + size[0], y + size[1]]);
                 }
                 bounds
             };

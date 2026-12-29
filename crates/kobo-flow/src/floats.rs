@@ -1,9 +1,11 @@
 //! Boxes at the side that others go around.
 
 use crate::style::{Clear, Float};
+use crate::Id;
 
 #[derive(Clone, Debug)]
 struct Shape {
+    id: Id,
     top: f32,
     bottom: f32,
     /// How far it reaches in from the side.
@@ -81,11 +83,11 @@ impl Floats {
         (!self.is_empty()).then_some(self.lowest)
     }
     /// Takes all of them away, as columns do with those in them. Gives where the
-    /// lowest one ends after each was moved by what is said for its top.
-    pub fn take(&mut self, by: impl Fn(f32) -> f32) -> Option<f32> {
+    /// lowest one ends after moving each margin box into its column.
+    pub fn take(&mut self, end: impl Fn(Id, f32, f32) -> f32) -> Option<f32> {
         let all = std::mem::take(self);
         let ends = all.left.iter().chain(&all.right);
-        ends.map(|s| s.bottom + by(s.top)).reduce(f32::max)
+        ends.map(|s| end(s.id, s.top, s.bottom)).reduce(f32::max)
     }
     /// What is free between the floats from `y` on for `height`, as where it
     /// begins and where it ends.
@@ -141,6 +143,7 @@ impl Floats {
     /// left upper corner.
     pub fn put(
         &mut self,
+        id: Id,
         side: Float,
         mut y: f32,
         [width, height]: [f32; 2],
@@ -166,6 +169,7 @@ impl Floats {
                             _ => (&mut self.left, x + width),
                         };
                         to.push(Shape {
+                            id,
                             top: y,
                             bottom: y + height,
                             edge,

@@ -1,0 +1,405 @@
+use crate::style::{Clear, Display, Float, Position};
+use crate::{Average, Flow, Id, Kind, Len, Look, Style};
+use std::rc::Rc;
+
+fn block(height: f32) -> Style {
+    Style {
+        display: Display::Block,
+        size: [Len::Auto, Len::Px(height)],
+        ..Style::default()
+    }
+}
+
+fn columns(n: u16, height: Len, fills: bool) -> (Flow, Id) {
+    let mut flow = Flow::new(Rc::new(Average));
+    flow.set_view([300.0, 500.0]);
+    let root = flow.add(
+        Kind::Box,
+        Look::new(Style {
+            columns: Some((Some(n), None)),
+            gap: [Len::ZERO; 2],
+            fills,
+            size: [Len::Px(f32::from(n) * 100.0), height],
+            ..block(0.)
+        }),
+    );
+    flow.set_root(Some(root));
+    (flow, root)
+}
+
+fn add(flow: &mut Flow, parent: Id, style: Style) -> Id {
+    let mut kids = flow.kids(parent).to_vec();
+    let id = flow.add(Kind::Box, Look::new(style));
+    kids.push(id);
+    flow.set_kids(parent, kids);
+    id
+}
+
+#[test]
+fn forced_breaks_can_produce_more_columns_than_requested() {
+    for fills in [false, true] {
+        let (mut f, root) = columns(2, Len::Auto, fills);
+        let mut ids = vec![];
+        for h in [20., 40., 100.] {
+            let text = f.add(Kind::Text("\n ".into()), Look::new(Style::default()));
+            let mut kids = f.kids(root).to_vec();
+            kids.push(text);
+            f.set_kids(root, kids);
+            ids.push(add(
+                &mut f,
+                root,
+                Style {
+                    column_breaks: [true, false],
+                    ..block(h)
+                },
+            ));
+        }
+        f.lay_out();
+        assert_eq!(f.place(root).size[1], 100.);
+        assert_eq!(f.origin(ids[1]), [100., 0.]);
+        assert_eq!(f.origin(ids[2]), [200., 0.]);
+    }
+}
+
+#[test]
+fn float_fragments_leave_space_for_clearing_content() {
+    for (fills, height) in [(true, 100.), (false, 85.)] {
+        let (mut f, root) = columns(3, Len::Px(100.), fills);
+        let wrapper = add(&mut f, root, block(0.));
+        let float = add(
+            &mut f,
+            wrapper,
+            Style {
+                size: [Len::Px(15.), Len::Px(250.)],
+                float: Float::Right,
+                ..block(0.)
+            },
+        );
+        let cleared = add(
+            &mut f,
+            root,
+            Style {
+                clear: Clear {
+                    left: false,
+                    right: true,
+                },
+                ..block(0.)
+            },
+        );
+        let bar = add(&mut f, cleared, block(5.));
+        f.lay_out();
+        let tail = 250. - 2. * height;
+        assert_eq!(
+            f.column_pieces(float),
+            [[0., 0., height], [100., 0., height], [200., 0., tail]]
+        );
+        assert_eq!(f.origin(bar), [200., tail]);
+    }
+}
+
+#[test]
+fn clearance_of_a_monolithic_overflowing_child_can_exceed_the_ancestor_height() {
+    let (mut f, root) = columns(2, Len::Px(60.), true);
+    let wrapper = add(&mut f, root, block(100.));
+    let contained = |h| Style {
+        ignores_contents: [true; 2],
+        ..block(h)
+    };
+    add(&mut f, wrapper, contained(300.));
+    let second = add(&mut f, wrapper, contained(100.));
+    f.lay_out();
+    assert!(f.column_pieces(wrapper).is_empty());
+    assert_eq!(f.origin(second), [100., 0.]);
+}
+
+#[test]
+fn absolute_overflow_extends_its_holders_column_series() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let holder = add(
+        &mut f,
+        root,
+        Style {
+            position: Position::Relative,
+            ..block(160.)
+        },
+    );
+    let absolute = add(
+        &mut f,
+        holder,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::ZERO; 4],
+            ..block(400.)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.column_pieces(holder).len(), 2);
+    assert_eq!(
+        f.column_pieces(absolute),
+        [
+            [0., 0., 100.],
+            [100., 0., 100.],
+            [200., 0., 100.],
+            [300., 0., 100.]
+        ]
+    );
+}
+
+#[test]
+fn a_column_break_moves_before_the_border() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    add(&mut f, root, block(95.));
+    let second = add(
+        &mut f,
+        root,
+        Style {
+            border: [10.; 4],
+            ..block(80.)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.origin(second), [100., 0.]);
+    assert!(f.column_pieces(second).is_empty());
+}
+
+#[test]
+fn a_break_discards_the_collapsed_margin_before_an_empty_sibling() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let mut first = block(100.);
+    first.margin[2] = Len::Px(50.);
+    add(&mut f, root, first);
+    add(
+        &mut f,
+        root,
+        Style {
+            column_breaks: [false, true],
+            ..block(0.)
+        },
+    );
+    let last = add(&mut f, root, block(100.));
+    f.lay_out();
+    assert_eq!(f.origin(last), [100., 0.]);
+}
+
+#[test]
+fn the_only_content_of_nested_blocks_can_span_all_columns() {
+    let (mut f, root) = columns(3, Len::Auto, false);
+    let auto = Style {
+        display: Display::Block,
+        ..Style::default()
+    };
+    let wrapper = add(&mut f, root, auto.clone());
+    let inner = add(&mut f, wrapper, auto);
+    let span = add(
+        &mut f,
+        inner,
+        Style {
+            column_span_all: true,
+            ..block(100.)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.place(span).size, [300., 100.]);
+    assert_eq!(f.place(root).size[1], 100.);
+}
+
+#[test]
+fn avoiding_a_break_preserves_a_minimum_size_taller_than_the_column() {
+    for vertical in [false, true] {
+        let mode = crate::style::Mode {
+            vertical,
+            from_right: vertical,
+            reversed: false,
+        };
+        let (mut f, root) = columns(3, Len::Px(30.0), true);
+        let mut root_style = f.look(root).style.clone();
+        root_style.mode = mode;
+        if vertical {
+            root_style.size.swap(0, 1);
+        }
+        f.set_look(root, Look::new(root_style));
+        let mut style = Style {
+            mode,
+            display: Display::Block,
+            unbroken: true,
+            ..Style::default()
+        };
+        style.min[mode.block()] = Len::Px(40.0);
+        let first = add(&mut f, root, style.clone());
+        let second = add(&mut f, root, style);
+        f.lay_out();
+        let expected = if vertical {
+            [[10.0, 0.0, 30.0], [30.0, 100.0, 10.0]]
+        } else {
+            [[0.0, 0.0, 30.0], [100.0, 0.0, 10.0]]
+        };
+        assert_eq!(f.column_pieces(first), expected);
+        assert_eq!(f.column_pieces(second), expected);
+        assert_eq!(f.origin(second)[mode.line()], 200.0);
+    }
+}
+
+#[test]
+fn a_collapsed_trailing_margin_can_leave_an_avoid_block_in_the_first_column() {
+    let (mut f, root) = columns(2, Len::Px(100.0), true);
+    add(&mut f, root, block(50.0));
+    let parent = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Block,
+            unbroken: true,
+            ..Style::default()
+        },
+    );
+    let mut child = block(50.0);
+    child.margin[2] = Len::Px(10.0);
+    add(&mut f, parent, child);
+    add(&mut f, parent, block(0.0));
+    let last = add(&mut f, root, block(100.0));
+    f.lay_out();
+    assert_eq!(f.origin(parent), [0.0, 50.0]);
+    assert_eq!(f.origin(last), [100.0, 0.0]);
+}
+
+#[test]
+fn a_parallel_flow_continues_even_when_the_in_flow_cursor_stops_early() {
+    let (mut f, root) = columns(2, Len::Px(100.0), true);
+    let wrapper = add(&mut f, root, block(0.0));
+    add(&mut f, wrapper, block(100.0));
+    let second = add(&mut f, wrapper, block(100.0));
+    let last = add(&mut f, root, block(75.0));
+    f.lay_out();
+    assert_eq!(f.origin(second), [100.0, 0.0]);
+    assert_eq!(f.origin(last), [0.0, 0.0]);
+}
+
+#[test]
+fn inner_fragments_do_not_force_a_break_in_the_outer_column() {
+    let (mut f, root) = columns(2, Len::Px(120.0), true);
+    let nested = add(
+        &mut f,
+        root,
+        Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: true,
+            padding: [Len::Px(10.0); 4],
+            ..block(100.0)
+        },
+    );
+    let content = add(&mut f, nested, block(400.0));
+    f.lay_out();
+    assert_eq!(f.origin(content), [10.0, 10.0]);
+    assert_eq!(f.column_pieces(content).len(), 4);
+    assert!(f.between_columns(root).is_empty());
+}
+
+#[test]
+fn a_transform_keeps_the_spanner_inside_the_column_flow() {
+    let (mut f, root) = columns(2, Len::Px(100.0), true);
+    let wrapper = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Block,
+            holds_fixed: true,
+            ..Style::default()
+        },
+    );
+    let child = add(
+        &mut f,
+        wrapper,
+        Style {
+            column_span_all: true,
+            ..block(200.0)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.place(child).size, [100.0, 200.0]);
+    assert_eq!(
+        f.column_pieces(child),
+        [[0.0, 0.0, 100.0], [100.0, 0.0, 100.0]]
+    );
+}
+
+#[test]
+fn the_last_column_rule_extends_beyond_its_balanced_content() {
+    let (mut f, root) = columns(2, Len::Px(160.0), false);
+    add(&mut f, root, block(100.0));
+    add(
+        &mut f,
+        root,
+        Style {
+            column_span_all: true,
+            ..block(20.0)
+        },
+    );
+    let last = add(&mut f, root, block(100.0));
+    f.lay_out();
+    assert_eq!(f.origin(last), [0.0, 70.0]);
+    assert_eq!(
+        f.between_columns(root),
+        [[100.0, 0.0, 50.0], [100.0, 70.0, 90.0]]
+    );
+}
+
+#[test]
+fn a_cloned_border_stays_with_the_first_monolithic_child() {
+    for float in [Float::None, Float::Left] {
+        let (mut f, root) = columns(1, Len::Px(100.0), true);
+        let holder = add(
+            &mut f,
+            root,
+            Style {
+                display: Display::FlowRoot,
+                clones: true,
+                border: [20.0; 4],
+                ..Style::default()
+            },
+        );
+        let child = add(
+            &mut f,
+            holder,
+            Style {
+                float,
+                ignores_contents: [true; 2],
+                ..block(100.0)
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.origin(child), [20.0, 20.0]);
+    }
+}
+
+#[test]
+fn a_tall_line_does_not_override_a_break_after_its_containing_block() {
+    let (mut f, root) = columns(2, Len::Px(50.0), true);
+    let first = add(
+        &mut f,
+        root,
+        Style {
+            line_height: Some(200.0),
+            ..block(100.0)
+        },
+    );
+    let line = f.add(
+        Kind::Break,
+        Look::new(Style {
+            line_height: Some(200.0),
+            ..Style::default()
+        }),
+    );
+    f.set_kids(first, vec![line]);
+    let last = add(
+        &mut f,
+        root,
+        Style {
+            column_breaks: [true, false],
+            ..block(100.0)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.origin(last), [100.0, 0.0]);
+    assert!(f.column_pieces(first).is_empty());
+}
