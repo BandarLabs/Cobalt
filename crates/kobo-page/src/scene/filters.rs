@@ -36,19 +36,17 @@ pub(super) fn of(vm: &mut Vm, n: NodeId, t: &str) -> Option<Filters> {
     let mut c = Cur::new(&toks);
     while !c.done() {
         if let Some(Token::Url(u)) = c.peek() {
-            let name = u.split_once('#').map(|x| x.1.to_string());
+            let address = u.to_string();
             c.next();
-            drawn(vm, n, name, &mut out, &mut steps, &mut all);
+            drawn(vm, n, &address, &mut out, &mut steps, &mut all);
             continue;
         }
         let Some(name) = c.function() else { break };
         let Some(mut inner) = c.enter() else { break };
         if name == "url" {
-            let name = match inner.next() {
-                Some(Token::Str(u)) => u.split_once('#').map(|x| x.1.to_string()),
-                _ => None,
-            };
-            drawn(vm, n, name, &mut out, &mut steps, &mut all);
+            if let Some(Token::Str(u)) = inner.next() {
+                drawn(vm, n, u, &mut out, &mut steps, &mut all);
+            }
             continue;
         }
         let much = amount(&name, &mut inner);
@@ -105,25 +103,23 @@ pub fn steps(vm: &mut Vm, n: NodeId, t: &str) -> Vec<Step> {
     while !c.done() && out.len() < MOST_STEPS {
         let named = match c.peek() {
             Some(Token::Url(u)) => {
-                let name = u.split_once('#').map(|x| x.1.to_string());
+                let address = u.to_string();
                 c.next();
-                Some(name)
+                Some(address)
             }
             _ => None,
         };
-        if let Some(name) = named {
-            told(vm, n, name, &mut out);
+        if let Some(address) = named {
+            told(vm, n, &address, &mut out);
             continue;
         }
         let Some(name) = c.function() else { break };
         let Some(mut inner) = c.enter() else { break };
         match &*name {
             "url" => {
-                let name = match inner.next() {
-                    Some(Token::Str(u)) => u.split_once('#').map(|x| x.1.to_string()),
-                    _ => None,
-                };
-                told(vm, n, name, &mut out);
+                if let Some(Token::Str(u)) = inner.next() {
+                    told(vm, n, u, &mut out);
+                }
             }
             "blur" => {
                 let sigma = read::read_size(&mut inner).map_or(0.0, |s| s.of(0.0));
@@ -167,8 +163,8 @@ pub fn steps(vm: &mut Vm, n: NodeId, t: &str) -> Vec<Step> {
 }
 /// More filters than this in one list are not looked at.
 const MOST_STEPS: usize = 64;
-/// One that stands in a drawing, by its name.
-fn told(vm: &mut Vm, n: NodeId, name: Option<String>, out: &mut Vec<Step>) {
+/// One that stands in a drawing, by its address.
+fn told(vm: &mut Vm, n: NodeId, address: &str, out: &mut Vec<Step>) {
     let mut f = Filters {
         amounts: PLAIN,
         opacity: 1.0,
@@ -177,12 +173,31 @@ fn told(vm: &mut Vm, n: NodeId, name: Option<String>, out: &mut Vec<Step>) {
         tint: None,
     };
     let (mut steps, mut all) = (Vec::new(), Vec::new());
-    drawn(vm, n, name, &mut f, &mut steps, &mut all);
+    drawn(vm, n, address, &mut f, &mut steps, &mut all);
     out.extend(all.into_iter().map(Step::Tint));
     if f.blur > 0.0 {
         out.push(Step::Blur(f.blur));
     }
     out.extend(f.shadow.map(Step::Shadow));
+}
+/// Leaves only so much of all that is there.
+pub(super) fn faded(part: f32) -> Tint {
+    let mut m = mix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    m[18] = part;
+    Tint {
+        steps: vec![TintStep::Mix(m)],
+        linear: false,
+    }
+}
+/// Covers as much as the colors are bright, which wants something that covers
+/// all of it.
+pub(super) fn bright() -> Tint {
+    let mut m = [0.0; 20];
+    m[15..18].copy_from_slice(&LIGHT);
+    Tint {
+        steps: vec![TintStep::Mix(m)],
+        linear: false,
+    }
 }
 /// Puts away the steps so far, which are all worked out in the same way.
 fn close(steps: &mut Vec<TintStep>, linear: bool, all: &mut Vec<Tint>) {
@@ -234,13 +249,20 @@ fn turned(degrees: f32) -> [f32; 20] {
 fn drawn(
     vm: &mut Vm,
     n: NodeId,
-    name: Option<String>,
+    address: &str,
     out: &mut Filters,
     steps: &mut Vec<TintStep>,
     all: &mut Vec<Tint>,
 ) {
+    let found = match super::others::split(vm, n, address) {
+        Some((file, name)) => super::others::document(vm, &file).map(|doc| (doc, name)),
+        None => {
+            let name = address.split_once('#').map(|x| x.1.to_string());
+            name.map(|name| (page(vm).dom.root(n), name))
+        }
+    };
     let dom = &page(vm).dom;
-    let found = name.and_then(|name| dom.by_id(dom.root(n), &name.as_str().into()));
+    let found = found.and_then(|(tree, name)| dom.by_id(tree, &name.as_str().into()));
     let Some(f) = found.filter(|f| dom.local(*f).is_some_and(|l| &**l == "filter")) else {
         return;
     };

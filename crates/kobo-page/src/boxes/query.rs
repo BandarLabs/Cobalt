@@ -235,7 +235,7 @@ impl Boxes {
             Some(m) => m,
             None => {
                 let turn = self.worn(d, id)?.turn.as_ref()?;
-                turn.matrix(wide(d.flow.place(id).size), || around(d, id))
+                turn.of(d.flow.place(id), || around(d, id))
             }
         };
         Some([t[0], t[1], t[4], t[5], t[12], t[13]])
@@ -351,7 +351,7 @@ impl Boxes {
             if d.flow.look(at).holds {
                 let turn = Self::in_drawing(d, at).or_else(|| {
                     let turn = self.worn(d, at)?.turn.as_ref()?;
-                    Some(turn.matrix(wide(place.size), || around(d, at)))
+                    Some(turn.of(place, || around(d, at)))
                 });
                 if let Some(t) = turn {
                     if deep.is_some() || !crate::css::matrix::is_flat(&t) {

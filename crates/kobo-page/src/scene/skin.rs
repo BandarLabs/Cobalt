@@ -6,6 +6,7 @@ use crate::css::matrix::{self, M};
 use crate::css::value::{tokens, Cur};
 use crate::css::{compute, grammar, props};
 use kobo_dom::token::Token;
+use kobo_flow::style::Radius;
 use kobo_js::Vm;
 use kobo_paint::raster::Blend;
 use kobo_paint::scene::{Bend, Color, DropShadow, LineStyle, Tint};
@@ -96,6 +97,7 @@ names! {
     MaskRepeat "mask-repeat"
     MaskOrigin "mask-origin"
     MaskClip "mask-clip"
+    MaskMode "mask-mode"
     MixBlendMode "mix-blend-mode"
     ObjectFit "object-fit"
     ObjectPosition "object-position"
@@ -156,6 +158,8 @@ pub enum Area {
     Content,
     /// Only where there are letters.
     Text,
+    /// Everywhere, also beside the box.
+    Everywhere,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
@@ -188,8 +192,8 @@ pub struct Layer {
     pub still: bool,
     /// How it is mixed with those under it.
     pub blend: Blend,
-    /// Those under it are taken from it, and not the other way round.
-    pub less: bool,
+    /// As a mask it lets through as much as it is bright.
+    pub by_light: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outline {
@@ -202,11 +206,44 @@ pub struct Outline {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cut {
     Inset([Size; 4], [[Size; 2]; 4]),
-    /// Radii and the middle, or how far to the nearest side.
-    Ellipse([Option<Size>; 2], [Size; 2], bool),
-    Polygon(Vec<[Size; 2]>),
-    /// A `path()` or a `shape()` as it was written.
-    Line(Box<str>),
+    /// The radii, the middle, and whether it is a circle.
+    Ellipse([Wide; 2], [Size; 2], bool),
+    /// The corners, and whether what they go around twice is left out.
+    Polygon(Vec<[Size; 2]>, bool),
+    /// A `path()` or a `shape()` as it was written, and how much larger the
+    /// numbers of a path are.
+    Line(Box<str>, f32),
+}
+/// How far a circle or an ellipse goes, before the size of the box is known.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wide {
+    Of(Size),
+    /// To a side or a corner.
+    To(Radius),
+}
+impl Wide {
+    pub fn within(&self, whole: f32) -> Radius {
+        match self {
+            Wide::Of(s) => Radius::Is([s.of(whole), 0.0]),
+            Wide::To(r) => *r,
+        }
+    }
+}
+/// The part of a box that a shape is measured by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Within {
+    Margin,
+    #[default]
+    Border,
+    Padding,
+    Content,
+}
+/// What a `clip-path` leaves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clipping {
+    /// `None` for the box itself, with its round corners.
+    pub shape: Option<Cut>,
+    pub within: Within,
 }
 /// How far the parts of a border picture reach into the box.
 #[derive(Clone, Debug, PartialEq)]
@@ -247,11 +284,17 @@ pub struct Effects {
     /// How soft it is.
     pub blur: f32,
     /// How soft what is behind it is seen through it, and with which colors.
-    pub glass: Option<(f32, [f32; 4])>,
+    pub glass: Option<Glass>,
     pub shadow: Option<DropShadow>,
-    pub cut: Option<Cut>,
+    pub cut: Option<Clipping>,
     pub blend: Blend,
     pub turned: Option<Turned>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glass {
+    pub blur: f32,
+    pub amounts: [f32; 4],
+    pub tint: Option<Rc<[Tint]>>,
 }
 /// How a box stands in space, or lets others stand there.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -262,11 +305,18 @@ pub struct Turned {
     pub seen_from: Option<(f32, [Size; 2])>,
     /// It is not seen from behind.
     pub no_back: bool,
+    /// A page has said that it will be moved, so it already has a plane of its
+    /// own among others in one space.
+    pub alone: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moves {
     pub origin: [Size; 2],
-    pub translate: Option<[Size; 2]>,
+    /// How far that place is in front of the page.
+    pub deep: f32,
+    /// Shares are of the box without its padding and its border.
+    pub by_content: bool,
+    pub translate: Option<[Size; 3]>,
     pub rotate: Rc<str>,
     pub scale: Rc<str>,
     pub transform: Rc<str>,
@@ -291,6 +341,9 @@ pub struct Skin {
     pub shadows: Vec<Shadow>,
     pub outline: Option<Outline>,
     pub effects: Option<Effects>,
+    /// What the older `clip` leaves of it and of what is in it. It does not
+    /// keep that together as the effects do.
+    pub clip: Option<Cut>,
     /// `None` for `auto`.
     pub z: Option<i32>,
     /// Something keeps what is in it together, apart from its position.
@@ -300,7 +353,8 @@ pub struct Skin {
     pub stencil: Option<Stencil>,
 }
 /// Elements of a drawing in the page, by their names, that say which parts of
-/// a box are seen: a `mask` and a `clipPath`.
+/// a box are seen: a `mask` and a `clipPath`. One in another file has the whole
+/// address.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stencil {
     pub mask: Option<Rc<str>>,
@@ -324,6 +378,7 @@ impl Skin {
             shadows: Vec::new(),
             outline: None,
             effects: None,
+            clip: None,
             z: None,
             isolated: false,
             mask: Vec::new(),
@@ -358,7 +413,9 @@ fn area(t: Option<&str>, or: Area) -> Area {
     match t {
         Some("border-box") => Area::Border,
         Some("padding-box") => Area::Padding,
-        Some("content-box") => Area::Content,
+        Some("content-box" | "fill-box") => Area::Content,
+        Some("stroke-box" | "view-box") => Area::Border,
+        Some("no-clip") => Area::Everywhere,
         Some("text") => Area::Text,
         _ => or,
     }
@@ -388,6 +445,7 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         shadows: own(vm, P::BoxShadow).map_or(Vec::new(), |t| read::shadows(&t)),
         outline: None,
         effects: None,
+        clip: None,
         z: own(vm, P::ZIndex).and_then(|t| t.parse().ok()),
         isolated: own(vm, P::Isolation).is_some_and(|t| &*t == "isolate"),
         mask: Vec::new(),
@@ -412,19 +470,21 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         d.mask = layers(vm, k, MASK).0;
         if let Some(t) = own(vm, P::MaskComposite).filter(|_| d.mask.len() > 1) {
             let all: Vec<&str> = t.split(", ").collect();
+            // Each is put together with all of those that are under it.
             let last = d.mask.len() - 1;
-            for (i, l) in d.mask.iter_mut().enumerate() {
-                let word = all[l.nth % all.len()];
-                l.less = matches!(word, "subtract" | "source-out");
-                l.blend = match word {
-                    _ if i == last => Blend::Normal,
-                    "exclude" | "xor" => Blend::Erase,
+            for l in &mut d.mask[..last] {
+                l.blend = match all[l.nth % all.len()] {
+                    "subtract" | "source-out" => Blend::Beyond,
+                    "exclude" | "xor" => Blend::Either,
                     "intersect" | "source-in" => Blend::Keep,
                     _ => Blend::Normal,
                 };
             }
-            if d.mask.len() == 2 && d.mask[0].less {
-                d.mask[1].blend = Blend::Erase;
+        }
+        if let Some(t) = own(vm, P::MaskMode) {
+            let all: Vec<&str> = t.split(", ").collect();
+            for l in &mut d.mask {
+                l.by_light = all[l.nth % all.len()] == "luminance";
             }
         }
         // One that names an element of the page is no picture to be fetched.
@@ -437,7 +497,8 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         });
     }
     if is(P::ClipPath) {
-        if let Some(name) = named_here(&get(vm, k, P::ClipPath)) {
+        let t = get(vm, k, P::ClipPath);
+        if let Some(name) = named_here(&t).or_else(|| named_there(&t)) {
             d.stencil.get_or_insert_with(Stencil::default).clip = Some(name.into());
         }
     }
@@ -504,12 +565,24 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         d.outline = (o.width > 0.0 && !is_clear(o.color)).then_some(o);
     }
     d.effects = effects(vm, k, &set);
+    // Links to skip a menu are hidden with it. It only counts for what is
+    // placed on its own.
+    if let Some(t) = own(vm, P::Clip).filter(|t| &**t != "auto") {
+        if matches!(&*get(vm, k, P::Position), "absolute" | "fixed") {
+            d.clip = cut(&t, 1.0);
+        }
+    }
     d
 }
 /// The name in `url("#name")`.
 fn named_here(t: &str) -> Option<&str> {
     let name = t.strip_prefix("url(\"#")?;
     Some(&name[..name.find('"')?])
+}
+/// The address in `url("file#name")`.
+fn named_there(t: &str) -> Option<&str> {
+    let address = t.strip_prefix("url(\"")?.split('"').next()?;
+    address.contains('#').then_some(address)
 }
 /// The values for all sides from those for one to four.
 fn sides<T: Clone>(all: &[T]) -> Option<[T; 4]> {
@@ -622,8 +695,11 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
     let word = |c: Cur| c.word().map(|w| w.to_string());
     let mut out = Vec::new();
     let count = pictures.len();
+    // Of masks that are put together each counts, also one that lets nothing
+    // through.
+    let keeps_all = both && pictures.iter().any(|p| *p != Picture::None);
     for (i, picture) in pictures.into_iter().enumerate() {
-        if picture == Picture::None {
+        if picture == Picture::None && !keeps_all {
             continue;
         }
         let one = |l: usize| read::read_size(&mut nth(l, i)).unwrap_or(read::NONE);
@@ -678,7 +754,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
             clip: area(word(nth(5, i)).as_deref(), Area::Border),
             still: false,
             blend: Blend::Normal,
-            less: false,
+            by_light: false,
         });
     }
     (out, count)
@@ -716,14 +792,19 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         let mut c = Cur::new(&toks);
         let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
         let origin = [one(), one()];
+        let deep = read::read_size(&mut c).map_or(0.0, |s| s.of(0.0));
+        let which = own(vm, P::TransformBox);
+        let by_content = matches!(which.as_deref(), Some("content-box" | "fill-box"));
         let translate = translate.map(|t| {
             let toks = tokens(&t);
             let mut c = Cur::new(&toks);
             let mut one = || read::read_size(&mut c).unwrap_or(read::NONE);
-            [one(), one()]
+            [one(), one(), one()]
         });
         e.transform = Some(Rc::new(Moves {
             origin,
+            deep,
+            by_content,
             translate,
             rotate: rotate.unwrap_or(none.clone()),
             scale: scale.unwrap_or(none.clone()),
@@ -740,18 +821,27 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         e.filter = (f.amounts != PLAIN).then_some(f.amounts);
     }
     if let Some(t) = own(vm, P::BackdropFilter) {
-        let f = filter(&t);
-        e.glass = (f.blur > 0.0 || f.amounts != PLAIN).then_some((f.blur, f.amounts));
+        let f = super::filters::of(vm, k.0, &t).unwrap_or_else(|| filter(&t));
+        let mut tint = f.tint;
+        if f.opacity < 1.0 {
+            let faint = super::filters::faded(f.opacity);
+            let all = tint.iter().flat_map(|t| t.iter().cloned());
+            tint = Some(all.chain([faint]).collect());
+        }
+        let is_plain = f.blur <= 0.0 && f.amounts == PLAIN && tint.is_none();
+        e.glass = (!is_plain).then_some(Glass {
+            blur: f.blur,
+            amounts: f.amounts,
+            tint,
+        });
     }
     if let Some(t) = own(vm, P::ClipPath) {
-        e.cut = cut(&t);
-    }
-    // The older way, which only counts for what is placed on its own. Links to
-    // skip a menu are hidden with it.
-    if let Some(t) = own(vm, P::Clip).filter(|_| e.cut.is_none()) {
-        if matches!(&*get(vm, k, P::Position), "absolute" | "fixed") {
-            e.cut = cut(&t);
-        }
+        // Only the numbers of a path do not say what they are.
+        let zoom = match t.contains("path(") {
+            true => cascade::base(vm, k).zoom as f32,
+            false => 1.0,
+        };
+        e.cut = clipping(&t, zoom);
     }
     if let Some(t) = own(vm, P::MixBlendMode) {
         e.blend = Blend::named(&t).unwrap_or_default();
@@ -761,6 +851,14 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
             && (e.transform.is_some() || super::depth::is_kept(vm, k.0)),
         ..Turned::default()
     };
+    if e.transform.is_none() && set.has(id(P::WillChange)) {
+        let said = get(vm, k, P::WillChange);
+        let moves = |x: &str| {
+            let all = ["transform", "translate", "rotate", "scale", "perspective"];
+            all.contains(&x.trim())
+        };
+        t.alone = said.split(',').any(moves) && super::depth::is_kept(vm, k.0);
+    }
     if let Some(far) = own(vm, P::Perspective).and_then(|t| compute::pixels(&t)) {
         let origin = get(vm, k, P::PerspectiveOrigin);
         let toks = tokens(&origin);
@@ -852,71 +950,33 @@ pub(super) fn filter(t: &str) -> Filters {
         tint: None,
     }
 }
-/// What lines go around at the side of a float, from `shape-outside`.
-pub fn around_of(
-    t: &str,
-    margin: f32,
-    corners: &mut dyn FnMut() -> [String; 4],
-) -> Option<kobo_flow::style::Around> {
-    use kobo_flow::style::{Around, AroundShape};
-    if t == "none" || t.contains("url(") || t.contains("gradient(") {
-        return None;
+/// What a `clip-path` leaves: a shape, the name of a part of the box, or both.
+fn clipping(t: &str, zoom: f32) -> Option<Clipping> {
+    let (from, to) = match (t.find('('), t.rfind(')')) {
+        (Some(i), Some(end)) if i < end => (t[..i].rfind(' ').map_or(0, |i| i + 1), end + 1),
+        _ => (t.len(), t.len()),
+    };
+    let named = format!("{} {}", &t[..from], &t[to..]);
+    let mut within = None;
+    for w in named.split_ascii_whitespace() {
+        within = Some(match w {
+            "margin-box" => Within::Margin,
+            "padding-box" => Within::Padding,
+            "content-box" | "fill-box" => Within::Content,
+            _ => Within::Border,
+        });
     }
-    let within = match t {
-        t if t.contains("content-box") => 3,
-        t if t.contains("padding-box") => 2,
-        t if t.contains("border-box") => 1,
-        _ => 0,
+    let shape = match from < to {
+        true => Some(cut(&t[from..to], zoom)?),
+        false => None,
     };
-    // The name of the box may stand before the shape too.
-    let from = t
-        .find('(')
-        .map_or(0, |i| t[..i].rfind(' ').map_or(0, |i| i + 1));
-    let one = |s: &Size| match s {
-        Size::Sum(a, b) => [*a, *b],
-        _ => [0.0; 2],
-    };
-    let mut round = None;
-    let shape = match cut(&t[from..]) {
-        None if t.contains('(') => return None,
-        None => {
-            let all = corners().map(|t| {
-                let toks = tokens(&t);
-                let mut c = Cur::new(&toks);
-                let across = read::read_size(&mut c).unwrap_or(read::NONE);
-                let down = read::read_size(&mut c).unwrap_or(across.clone());
-                [one(&across), one(&down)]
-            });
-            round = Some(all);
-            AroundShape::Box
-        }
-        Some(Cut::Inset(s, r)) => {
-            round = Some(r.map(|r| [one(&r[0]), one(&r[1])]));
-            AroundShape::Inset([0, 1, 2, 3].map(|i| one(&s[i])))
-        }
-        Some(Cut::Polygon(p)) => {
-            AroundShape::Polygon(p.iter().map(|[x, y]| [one(x), one(y)]).collect())
-        }
-        // One that hangs on the size of the box is not followed.
-        Some(Cut::Line(t)) if t.contains('%') => return None,
-        Some(Cut::Line(t)) => {
-            let line = crate::boxes::along::ring(&t, [0.0; 2])?;
-            let one = |[x, y]: [f32; 2]| [[x, 0.0], [y, 0.0]];
-            AroundShape::Polygon(line.into_iter().map(one).collect())
-        }
-        Some(Cut::Ellipse(r, at, circle)) => {
-            let r = [0, 1].map(|i| r[i].as_ref().map(one));
-            AroundShape::Ellipse(r, [one(&at[0]), one(&at[1])], circle)
-        }
-    };
-    Some(Around {
+    (shape.is_some() || within.is_some()).then(|| Clipping {
         shape,
-        within,
-        margin,
-        round: round.filter(|r| *r != [[[0.0; 2]; 2]; 4]),
+        within: within.unwrap_or_default(),
     })
 }
-fn cut(t: &str) -> Option<Cut> {
+/// `zoom` is for the numbers of a path that is written out.
+pub(crate) fn cut(t: &str, zoom: f32) -> Option<Cut> {
     let toks = tokens(t);
     let mut c = Cur::new(&toks);
     let name = c.function()?;
@@ -980,35 +1040,50 @@ fn cut(t: &str) -> Option<Cut> {
             Some(Cut::Inset(sides, radii))
         }
         "circle" | "ellipse" => {
-            let mut radii = [None, None];
+            let near = Wide::To(Radius::NEAR);
+            let mut radii = [near.clone(), near];
             let mut n = 0;
             let mut at = [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)];
             while !c.done() {
                 if c.take_word("at") {
                     at = read::read_place(&mut c)?;
-                } else if let Some(s) = read::read_size(&mut c) {
-                    if n < 2 {
-                        radii[n] = Some(s);
-                    }
-                    n += 1;
-                } else {
-                    c.next();
-                    n += 1;
+                    continue;
                 }
+                let r = match read::read_size(&mut c) {
+                    Some(s) => Wide::Of(s),
+                    None => {
+                        let word = c.word();
+                        c.next();
+                        Wide::To(match word.as_deref() {
+                            Some("farthest-side") => Radius::Side { far: true },
+                            Some("closest-corner") => Radius::Corner { far: false },
+                            Some("farthest-corner") => Radius::Corner { far: true },
+                            _ => Radius::NEAR,
+                        })
+                    }
+                };
+                if let Some(at) = radii.get_mut(n) {
+                    *at = r;
+                }
+                n += 1;
             }
             Some(Cut::Ellipse(radii, at, name == "circle"))
         }
         "polygon" => {
             let mut all = Vec::new();
+            let mut is_odd = false;
             for mut p in parts(c.toks) {
-                if matches!(p.word().as_deref(), Some("nonzero" | "evenodd" | "round")) {
+                let word = p.word();
+                if matches!(word.as_deref(), Some("nonzero" | "evenodd" | "round")) {
+                    is_odd |= word.as_deref() == Some("evenodd");
                     continue;
                 }
                 all.push([read::read_size(&mut p)?, read::read_size(&mut p)?]);
             }
-            Some(Cut::Polygon(all))
+            Some(Cut::Polygon(all, is_odd))
         }
-        "path" | "shape" => Some(Cut::Line(t.into())),
+        "path" => Some(Cut::Line(t.into(), zoom)),
+        "shape" => Some(Cut::Line(t.into(), 1.0)),
         _ => None,
     }
 }
@@ -1024,6 +1099,20 @@ fn around(n: &[Size]) -> Option<[Size; 4]> {
     })
 }
 
+impl Effects {
+    /// Whether it only says where a box goes, which means nothing for what
+    /// runs along lines.
+    pub fn is_only_moved(&self) -> bool {
+        self.opacity == 1.0
+            && self.filter.is_none()
+            && self.tint.is_none()
+            && self.blur == 0.0
+            && self.glass.is_none()
+            && self.shadow.is_none()
+            && self.cut.is_none()
+            && self.blend == Blend::Normal
+    }
+}
 impl Moves {
     /// The matrix about the corner of the page, for a border box there.
     pub fn matrix(&self, at: [f32; 2], size: [f32; 2]) -> Option<[f32; 6]> {
@@ -1044,8 +1133,8 @@ impl Moves {
             matrix::read(&in_pixels(t, size)).map(|m| m.0)
         };
         let mut m = matrix::ONE;
-        if let Some([x, y]) = &self.translate {
-            (m[12], m[13]) = (f64::from(x.of(w)), f64::from(y.of(h)));
+        if let Some([x, y, z]) = &self.translate {
+            m[12..15].copy_from_slice(&[x.of(w), y.of(h), z.of(0.0)].map(f64::from));
         }
         if &*self.rotate != "none" {
             if let Some(r) = one(&turned(&self.rotate)) {
@@ -1070,7 +1159,7 @@ impl Moves {
             m = matrix::times(&m, &t);
         }
         let o = [at[0] + self.origin[0].of(w), at[1] + self.origin[1].of(h)];
-        super::depth::about(o.map(f64::from), &m)
+        super::depth::about_in([o[0], o[1], self.deep].map(f64::from), &m)
     }
 }
 const STILL: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -1148,6 +1237,8 @@ mod tests {
     fn a_box_moved_by_half_of_itself_stays_in_the_middle() {
         let m = Moves {
             origin: [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)],
+            deep: 0.0,
+            by_content: false,
             translate: None,
             rotate: "none".into(),
             scale: "none".into(),
@@ -1161,6 +1252,8 @@ mod tests {
     fn a_box_grows_about_its_middle() {
         let m = Moves {
             origin: [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)],
+            deep: 0.0,
+            by_content: false,
             translate: None,
             rotate: "none".into(),
             scale: "2".into(),
@@ -1179,7 +1272,7 @@ mod tests {
     }
     #[test]
     fn a_cut_from_the_sides_has_round_corners() {
-        let Some(Cut::Inset(sides, radii)) = cut("inset(10px 20% round 4px)") else {
+        let Some(Cut::Inset(sides, radii)) = cut("inset(10px 20% round 4px)", 1.0) else {
             panic!("no inset")
         };
         assert_eq!(sides[1], Size::Sum(0.0, 0.2));

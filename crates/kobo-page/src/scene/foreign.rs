@@ -102,6 +102,8 @@ impl Painter<'_, '_> {
         let none: Rc<str> = "none".into();
         let moves = Moves {
             origin: [read::NONE; 2],
+            deep: 0.0,
+            by_content: false,
             translate: None,
             rotate: none.clone(),
             scale: none.clone(),

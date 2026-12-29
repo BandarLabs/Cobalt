@@ -807,116 +807,90 @@ pub struct Around {
     /// and down, as shares of the box inside its border's outer edge or, of
     /// one that is set in, as shares of that which it is set into.
     pub round: Option<[[[f32; 2]; 2]; 4]>,
+    /// How the corners of the box itself are bent, where 1 is part of an
+    /// ellipse, 0 a straight line and what is less goes inwards.
+    pub bends: [f32; 4],
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum AroundShape {
     Box,
     /// So far from the top, the right, the bottom and the left.
     Inset([[f32; 2]; 4]),
-    /// The radii, `None` for as far as the nearest side, and the middle.
-    Ellipse([Option<[f32; 2]>; 2], [[f32; 2]; 2], bool),
+    /// The radii, the middle, and whether it is a circle.
+    Ellipse([Radius; 2], [[f32; 2]; 2], bool),
     Polygon(Vec<[[f32; 2]; 2]>),
+    /// A line with bends.
+    Line(Traced),
+    /// What is seen of a picture.
+    Rows(Traced),
 }
-impl Around {
-    /// Where its corners are for a box that is that large with its margin.
-    pub(crate) fn form(&self, whole: [f32; 2], edges: [[f32; 4]; 3]) -> crate::floats::Form {
-        let mut inner = [0.0; 4];
-        for e in &edges[..self.within.min(3)] {
-            for (i, x) in inner.iter_mut().enumerate() {
-                *x += e[i];
-            }
-        }
-        let [x, y] = [inner[3], inner[0]];
-        let w = (whole[0] - inner[1] - inner[3]).max(0.0);
-        let h = (whole[1] - inner[0] - inner[2]).max(0.0);
-        let of = |l: &[f32; 2], whole: f32| l[0] + l[1] * whole;
-        let is_box = self.shape == AroundShape::Box;
-        let square = |[t, r, b, l]: [f32; 4]| {
-            let (r, b) = ((w - r).max(l), (h - b).max(t));
-            let Some(round) = &self.round else {
-                return vec![[l, t], [r, t], [r, b], [l, b]];
+/// How round a corner is so far out from one of a box. Outside of a sharp one
+/// stands a sharp one.
+pub fn round_with(r: f32, more: f32) -> f32 {
+    match more > r {
+        true => r + more * (1.0 + (r / more - 1.0).powi(3)),
+        false => (r + more).max(0.0),
+    }
+}
+/// How far a circle or an ellipse goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Radius {
+    /// So many pixels and a share of the whole.
+    Is([f32; 2]),
+    /// To the nearest side or to the one that is furthest away.
+    Side {
+        far: bool,
+    },
+    Corner {
+        far: bool,
+    },
+}
+impl Radius {
+    pub const NEAR: Radius = Radius::Side { far: false };
+    /// Across and down, for one with its middle there in a box of some size.
+    pub fn both(r: &[Radius; 2], c: [f32; 2], size: [f32; 2], is_circle: bool) -> [f32; 2] {
+        let pick = |far: bool, a: f32, b: f32| if far { a.max(b) } else { a.min(b) };
+        let side = |far: bool, i: usize| pick(far, c[i].abs(), (size[i] - c[i]).abs());
+        if is_circle {
+            let across = size[0].hypot(size[1]) / std::f32::consts::SQRT_2;
+            let r = match r[0] {
+                Radius::Is([px, part]) => px + part * across,
+                Radius::Side { far } => pick(far, side(far, 0), side(far, 1)),
+                Radius::Corner { far } => side(far, 0).hypot(side(far, 1)),
             };
-            let m = &edges[0];
-            let size = match is_box {
-                true => [whole[0] - m[1] - m[3], whole[1] - m[0] - m[2]],
-                false => [r - l, b - t],
-            };
-            let share = if is_box { size } else { [w, h] };
-            let mut radii = round.map(|c| [0, 1].map(|i| of(&c[i], share[i]).max(0.0)));
-            // Those that do not go beside each other all shrink alike.
-            let beside = [(0, 1, 0), (1, 2, 1), (2, 3, 0), (3, 0, 1)];
-            let fits = |(a, b, i): (usize, usize, usize)| {
-                size[i].max(0.0) / (radii[a][i] + radii[b][i]).max(size[i]).max(0.001)
-            };
-            let by = beside.map(fits).into_iter().fold(1.0, f32::min);
-            let sides = [[3, 0], [1, 0], [1, 2], [3, 2]];
-            for (r, sides) in radii.iter_mut().zip(sides) {
-                for i in 0..2 {
-                    r[i] *= by;
-                    if !is_box {
-                        continue;
-                    }
-                    let more = m[sides[i]];
-                    r[i] = match self.within {
-                        // Outside of a sharp corner stands a sharp one.
-                        0 if r[i] >= more => r[i] + more,
-                        0 => r[i] + more * (1.0 + (r[i] / more - 1.0).powi(3)),
-                        _ => {
-                            let less = edges[1..self.within.min(3)].iter();
-                            (r[i] - less.map(|e| e[sides[i]]).sum::<f32>()).max(0.0)
-                        }
-                    };
-                }
-            }
-            // So many parts of a corner look round to lines of text.
-            const PARTS: usize = 8;
-            let turns = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
-            let ends = [[l, t], [r, t], [r, b], [l, b]];
-            let mut out = Vec::with_capacity(4 * PARTS + 4);
-            for i in 0..4 {
-                for n in 0..=PARTS {
-                    let a = n as f32 / PARTS as f32 * std::f32::consts::FRAC_PI_2;
-                    let a = if i % 2 == 0 {
-                        a
-                    } else {
-                        std::f32::consts::FRAC_PI_2 - a
-                    };
-                    let from = [1.0 - a.cos(), 1.0 - a.sin()];
-                    out.push([0, 1].map(|k| ends[i][k] + turns[i][k] * radii[i][k] * from[k]));
-                }
-            }
-            out
-        };
-        let mut corners = match &self.shape {
-            AroundShape::Box => square([0.0; 4]),
-            AroundShape::Inset(s) => {
-                square([of(&s[0], h), of(&s[1], w), of(&s[2], h), of(&s[3], w)])
-            }
-            AroundShape::Polygon(p) => p.iter().map(|p| [of(&p[0], w), of(&p[1], h)]).collect(),
-            AroundShape::Ellipse(radii, at, is_circle) => {
-                let c = [of(&at[0], w), of(&at[1], h)];
-                let near = [c[0].min(w - c[0]).abs(), c[1].min(h - c[1]).abs()];
-                let both = w.hypot(h) / std::f32::consts::SQRT_2;
-                let r: [f32; 2] = match is_circle {
-                    true => [radii[0].map_or(near[0].min(near[1]), |r| of(&r, both)); 2],
-                    false => [0, 1].map(|i| radii[i].map_or(near[i], |r| of(&r, [w, h][i]))),
-                };
-                // So many corners look round to lines of text.
-                const CORNERS: usize = 32;
-                let one = |i: usize| {
-                    let (s, k) = (i as f32 * std::f32::consts::TAU / CORNERS as f32).sin_cos();
-                    [c[0] + r[0] * k, c[1] + r[1] * s]
-                };
-                (0..CORNERS).map(one).collect()
-            }
-        };
-        for c in &mut corners {
-            *c = [c[0] + x, c[1] + y];
+            return [r.max(0.0); 2];
         }
-        crate::floats::Form {
-            corners,
-            margin: self.margin,
-        }
+        std::array::from_fn(|i| {
+            let r = match r[i] {
+                Radius::Is([px, part]) => px + part * size[i],
+                Radius::Side { far } => side(far, i),
+                // It keeps the shape it has with the sides.
+                Radius::Corner { far } => side(far, i) * std::f32::consts::SQRT_2,
+            };
+            r.max(0.0)
+        })
+    }
+}
+/// What whoever styles a page has to work out for a shape once the size of the
+/// box around it is known.
+pub trait Traces: std::fmt::Debug {
+    /// All it hangs on but the size. Two that say the same are the same.
+    fn said(&self) -> &str;
+    /// The corners of a line, one after another.
+    fn corners(&self, _size: [f32; 2]) -> Vec<[f32; 2]> {
+        Vec::new()
+    }
+    /// From where to where something is seen in each row of a picture, or in
+    /// each column of it, and how high such a row is.
+    fn rows(&self, _size: [f32; 2], _columns: bool) -> (Vec<Option<[f32; 2]>>, f32) {
+        (Vec::new(), 1.0)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Traced(pub Rc<dyn Traces>);
+impl PartialEq for Traced {
+    fn eq(&self, other: &Traced) -> bool {
+        self.0.said() == other.0.said()
     }
 }
 /// Where lines end, among the places where they may.

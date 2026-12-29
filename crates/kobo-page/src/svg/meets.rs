@@ -129,15 +129,16 @@ fn cut(vm: &mut Vm, svg: NodeId, n: NodeId, back: &M, room: &mut Sides) -> bool 
             .and_then(|c| named_by(vm, e, &c))
         {
             let mut m = times(back, &to_screen(vm, e, true));
+            // It is moved in the units of what it cuts, not in shares of the box.
+            if let Some(own) = moved_by(vm, by) {
+                m = times(&m, &own);
+            }
             let of_box = page(vm).dom.attr(by, &LocalName::from("clipPathUnits"));
             if of_box.is_some_and(|u| &*u.to_str() == "objectBoundingBox") {
                 let Some(r) = shape::bounds(vm, e) else {
                     return false;
                 };
                 m = times(&m, &plane([r.width, 0.0, 0.0, r.height, r.x, r.y]));
-            }
-            if let Some(own) = moved_by(vm, by) {
-                m = times(&m, &own);
             }
             let kids: Vec<NodeId> = page(vm).dom.children(by).take(1000).collect();
             let mut seen: Option<Sides> = None;

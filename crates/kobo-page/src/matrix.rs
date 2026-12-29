@@ -4,6 +4,7 @@
 use crate::cloning::{Cloner, Packed};
 use crate::conv;
 use crate::css::matrix::{self, about, times, M, ONE};
+use crate::css::props;
 use crate::error::dom_error;
 use crate::idl::{construct, illegal_this, new_object, op, ro, rw, Attr, Interface, INTERFACE};
 use crate::rect::{self, Rect};
@@ -55,6 +56,11 @@ pub static CLONER: Cloner = Cloner {
             Some(r)
         } else if let Some(x) = vm.host_data::<Matrix>(v) {
             let mut all = x.m.to_vec();
+            if x.flat {
+                // What is not in the plane is not copied, not even which side
+                // of nothing it is on.
+                [2, 3, 6, 7, 8, 9, 11, 14].map(|i| all[i] = 0.0);
+            }
             all.push(f64::from(u8::from(x.flat)));
             Some((x.is, all))
         } else {
@@ -438,7 +444,7 @@ pub static DOM_MATRIX_READ_ONLY: Interface = Interface {
     methods: &[
         op("translate", 0, change).with(TRANSLATE),
         op("scale", 0, change).with(SCALE),
-        op("scaleNonUniform", 0, change).with(SCALE),
+        op("scaleNonUniform", 0, change).with(SCALE_SIDES),
         op("scale3d", 0, change).with(SCALE_3D),
         op("rotate", 0, change).with(ROTATE),
         op("rotateFromVector", 0, change).with(ROTATE_VECTOR),
@@ -465,14 +471,6 @@ pub static DOM_MATRIX_READ_ONLY: Interface = Interface {
             all.push(("isIdentity", Value::bool(m == ONE)));
             Ok(conv::dict(vm, &all).into())
         }),
-        op("toString", 0, |vm, c| {
-            let (m, flat) = this(vm, c)?;
-            if m.iter().any(|n| !n.is_finite()) {
-                let why = "A matrix with numbers that are not finite has no text.";
-                return Err(dom_error(vm, "InvalidStateError", why));
-            }
-            Ok(vm.new_str(&matrix::write(&m, flat)))
-        }),
     ],
     statics: &[
         op("fromMatrix", 0, |vm, c| {
@@ -491,6 +489,10 @@ pub static DOM_MATRIX_READ_ONLY: Interface = Interface {
             ro("isIdentity", |vm, c| Ok(Value::bool(this(vm, c)?.0 == ONE))),
         ];
         crate::idl::members(vm, proto, &more, &[]);
+        // There is nothing in a worker that reads or writes styles.
+        if !crate::workers::is_worker(vm) {
+            crate::idl::members(vm, proto, &[], &[op("toString", 0, to_string)]);
+        }
     }),
     ..INTERFACE
 };
@@ -511,14 +513,20 @@ pub static DOM_MATRIX: Interface = Interface {
         op("skewXSelf", 0, change).with(SKEW_X | ITSELF),
         op("skewYSelf", 0, change).with(SKEW_Y | ITSELF),
         op("invertSelf", 0, change).with(INVERT | ITSELF),
-        op("setMatrixValue", 1, |vm, c| {
+    ],
+    later: Some(|vm, _, proto| {
+        if crate::workers::is_worker(vm) {
+            return;
+        }
+        let set = op("setMatrixValue", 1, |vm, c| {
             this(vm, c)?;
             let v = c.arg(vm, 0);
             let text = vm.to_text(v)?;
             let (m, flat) = read(vm, &text)?;
             put(vm, c.this, m, flat)
-        }),
-    ],
+        });
+        crate::idl::members(vm, proto, &[], &[set]);
+    }),
     statics: &[
         op("fromMatrix", 0, |vm, c| from_matrix(vm, c, &DOM_MATRIX)),
         op("fromFloat32Array", 1, |vm, c| {
@@ -558,6 +566,16 @@ fn in_plane(m: &M) -> bool {
     rest.iter().all(|&i| m[i] == 0.0) && m[10] == 1.0 && m[15] == 1.0
 }
 pub fn invert(m: &M) -> Option<M> {
+    if in_plane(m) {
+        // Done with its six numbers alone, it stays there.
+        let [a, b, c, d, e, f] = [m[0], m[1], m[4], m[5], m[12], m[13]];
+        let much = a * d - b * c;
+        if much == 0.0 || !much.is_finite() {
+            return None;
+        }
+        let all = [d, -b, -c, a, c * f - d * e, b * e - a * f];
+        return Some(plane(all.map(|n| n / much + 0.0)));
+    }
     // Each column of the identity is solved for, taking the largest number
     // left as the pivot.
     let mut a: [[f64; 8]; 4] = std::array::from_fn(|row| {
@@ -624,10 +642,71 @@ fn put(vm: &mut Vm, on: Value, m: M, flat: bool) -> Res<Value> {
 }
 
 fn read(vm: &mut Vm, text: &str) -> Res<(M, bool)> {
-    if matches!(text.trim(), "" | "none") {
-        return Ok((ONE, true));
+    told(text).ok_or_else(|| dom_error(vm, "SyntaxError", "This is not a transformation."))
+}
+/// The matrix of a list of functions as styles have it, with no length in it
+/// that hangs on anything else.
+fn told(text: &str) -> Option<(M, bool)> {
+    use crate::css::value::{self, Env, Letters};
+    use kobo_dom::token::Token;
+    if text.is_empty() {
+        return Some((ONE, true));
     }
-    matrix::read(text).ok_or_else(|| dom_error(vm, "SyntaxError", "This is not a transformation."))
+    let all = value::tokens(text);
+    let mut is_plain = true;
+    for t in &all {
+        match &t.t {
+            Token::Dimension(_, u) => {
+                let unit = value::unit(u)?.0;
+                if !matches!(value::canonical(unit).0, "px" | "deg") {
+                    return None;
+                }
+                is_plain &= matches!(unit, "px" | "deg");
+            }
+            Token::Function(f) => is_plain &= !value::is_math(&f.to_ascii_lowercase()),
+            _ => {}
+        }
+    }
+    let p = props::Prop::Long(props::id("transform"));
+    crate::css::decl::parse(p, text)?;
+    if let [t] = &all[..] {
+        let is_none = matches!(&t.t, Token::Ident(w) if w.eq_ignore_ascii_case("none"));
+        return is_none.then_some((ONE, true));
+    }
+    if is_plain {
+        // The numbers keep all of their digits.
+        return matrix::read(text);
+    }
+    let nothing = Env {
+        em: 0.0,
+        rem: 0.0,
+        lh: 0.0,
+        rlh: 0.0,
+        width: 0.0,
+        height: 0.0,
+        letters: Letters::default(),
+        root_letters: Letters::default(),
+        around: [0.0; 2],
+        vertical: false,
+    };
+    matrix::read(&crate::css::grammar::resolve_math(text, &nothing))
+}
+/// The matrix as text, with all digits of its numbers.
+fn to_string(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let (m, flat) = this(vm, c)?;
+    if m.iter().any(|n| !n.is_finite()) {
+        let why = "A matrix with numbers that are not finite has no text.";
+        return Err(dom_error(vm, "InvalidStateError", why));
+    }
+    let (name, all) = match flat {
+        true => ("matrix", vec![m[0], m[1], m[4], m[5], m[12], m[13]]),
+        false => ("matrix3d", m.to_vec()),
+    };
+    let mut out = Vec::with_capacity(all.len());
+    for n in all {
+        out.push(vm.to_text(Value::num(n))?);
+    }
+    Ok(vm.new_str(&format!("{name}({})", out.join(", "))))
 }
 fn free(m: M, flat: bool, is: &'static Interface) -> Matrix {
     let of = Value::UNDEFINED;
@@ -642,6 +721,9 @@ fn make(vm: &mut Vm, c: &Call, i: &'static Interface) -> Res<Value> {
         of_numbers(vm, &all)?
     } else {
         let text = vm.to_text(v)?;
+        if crate::workers::is_worker(vm) {
+            return Err(vm.type_error("There is no text of a matrix in a worker."));
+        }
         read(vm, &text)?
     };
     construct(vm, c, i, free(m, flat, i))
@@ -722,6 +804,8 @@ const PRE_MULTIPLY: u32 = 9;
 const FLIP_X: u32 = 10;
 const FLIP_Y: u32 = 11;
 const INVERT: u32 = 12;
+/// Along x and y alone, where what is not said of one leaves it as it is.
+const SCALE_SIDES: u32 = 13;
 /// The matrix changes itself, where the others give a new one.
 const ITSELF: u32 = 32;
 
@@ -786,6 +870,7 @@ fn made(step: u32, n: [Option<f64>; 6]) -> (M, bool) {
             by = around(by, [at(3), at(4), at(5)]);
             flat = z == 1.0 && at(5) == 0.0;
         }
+        SCALE_SIDES => (by[0], by[5]) = (n[0].unwrap_or(1.0), n[1].unwrap_or(1.0)),
         SCALE_3D => {
             let x = n[0].unwrap_or(1.0);
             (by[0], by[5], by[10]) = (x, x, x);
@@ -812,4 +897,34 @@ fn made(step: u32, n: [Option<f64>; 6]) -> (M, bool) {
         _ => by[5] = -1.0,
     }
     (by, flat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{invert, plane, told, ONE};
+
+    #[test]
+    fn text_of_a_matrix_holds_only_lengths_that_hang_on_nothing() {
+        let at = |t: &str| told(t).map(|(m, flat)| (m[12], m[13], flat));
+        assert_eq!(at(""), Some((0.0, 0.0, true)));
+        assert_eq!(at(" NONE "), Some((0.0, 0.0, true)));
+        assert_eq!(at("translate(1in, 2px)"), Some((96.0, 2.0, true)));
+        assert_eq!(at("translate(calc(1px + 2px))"), Some((3.0, 0.0, true)));
+        for wrong in [
+            " ",
+            "inherit",
+            "translate(1em)",
+            "translate(10%)",
+            "none none",
+        ] {
+            assert_eq!(at(wrong), None, "{wrong}");
+        }
+    }
+    #[test]
+    fn a_matrix_of_the_plane_is_turned_back_within_it() {
+        let m = plane([2.0, 0.0, 0.0, 4.0, 10.0, 20.0]);
+        assert_eq!(invert(&m), Some(plane([0.5, 0.0, 0.0, 0.25, -5.0, -5.0])));
+        assert_eq!(invert(&ONE), Some(ONE));
+        assert_eq!(invert(&plane([0.0; 6])), None);
+    }
 }

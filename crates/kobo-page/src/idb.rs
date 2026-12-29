@@ -525,8 +525,8 @@ static KEY_RANGE: Interface = Interface {
     attrs: &[
         ro("lower", bound).with(0),
         ro("upper", bound).with(1),
-        ro("lowerOpen", is_open).with(0),
-        ro("upperOpen", is_open).with(1),
+        ro("lowerOpen", leaves_out_end).with(0),
+        ro("upperOpen", leaves_out_end).with(1),
     ],
     methods: &[op("includes", 1, |vm, c| {
         let r = range(vm, c)?.clone();
@@ -606,7 +606,7 @@ fn bound(vm: &mut Vm, c: &Call) -> Res<Value> {
         Ok(end.map_or(Value::UNDEFINED, |e| e.0.value(vm)))
     })
 }
-fn is_open(vm: &mut Vm, c: &Call) -> Res<Value> {
+fn leaves_out_end(vm: &mut Vm, c: &Call) -> Res<Value> {
     // A side without an end counts as open.
     Ok(Value::bool(end_of(vm, c)?.is_none_or(|e| e.1)))
 }
