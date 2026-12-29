@@ -695,6 +695,9 @@ pub struct Style {
     pub ratio: Option<(f32, bool)>,
     /// Sides go top, right, bottom, left.
     pub margin: [Len; 4],
+    /// What comes first in it has no margin above, and what comes last none
+    /// below, as far as those touch its own edges.
+    pub trims: [bool; 2],
     pub padding: [Len; 4],
     pub border: [f32; 4],
     pub inset: [Len; 4],
@@ -963,6 +966,7 @@ impl Default for Style {
             border_box: false,
             ratio: None,
             margin: [Len::ZERO; 4],
+            trims: [false; 2],
             padding: [Len::ZERO; 4],
             border: [0.0; 4],
             inset: [Len::Auto; 4],

@@ -665,7 +665,12 @@ impl Boxes {
         let i = ["-top", "-right", "-bottom", "-left"]
             .iter()
             .position(is_side)?;
-        Some((f64::from(all[i]) * 64.0).round() / 64.0)
+        // One that `margin-trim` took away is still what the style asks for.
+        let own = name
+            .starts_with("margin")
+            .then(|| d.flow.trimmed_margin(id, i));
+        let edge = own.flatten().unwrap_or(all[i]);
+        Some((f64::from(edge) * 64.0).round() / 64.0)
     }
     /// How far the margins of an element are from the sides of the box it is
     /// placed in, as top, right, bottom and left, and how large that is: with

@@ -150,6 +150,7 @@ const MOVING: &[&str] = &[
     "row-rule-style",
     "ruby-overhang",
     "scale",
+    "margin-trim",
     "table-layout",
     "hyphenate-character",
     "hyphenate-limit-chars",

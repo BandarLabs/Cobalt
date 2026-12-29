@@ -214,3 +214,70 @@ fn items_below_each_other_stand_on_a_line_that_runs_down_the_page() {
     let b = p.add(f, s);
     assert_eq!((p.at(a)[0], p.at(b)[0]), (7.0, 7.0));
 }
+
+fn trims(ends: [bool; 2]) -> Style {
+    Style {
+        trims: ends,
+        ..block()
+    }
+}
+fn with_margins(high: f32, above: f32, below: f32) -> Style {
+    Style {
+        margin: [Len::Px(above), Len::ZERO, Len::Px(below), Len::ZERO],
+        ..sized(50.0, high)
+    }
+}
+
+#[test]
+fn a_box_that_trims_lets_go_of_the_margins_at_its_ends_and_keeps_those_between() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, trims([true, true]));
+    let a = p.add(outer, with_margins(10.0, 7.0, 5.0));
+    let b = p.add(outer, with_margins(10.0, 3.0, 9.0));
+    let next = p.add(p.root, with_margins(10.0, 0.0, 0.0));
+    assert_eq!(p.at(a)[1], 0.0);
+    assert_eq!(p.at(b)[1], 15.0);
+    assert_eq!(p.at(next)[1], 25.0);
+    assert_eq!(p.flow.trimmed_margin(a, 0), Some(7.0));
+    assert_eq!(p.flow.trimmed_margin(b, 0), None);
+    // One that comes after it is the last from then on.
+    let c = p.add(outer, with_margins(10.0, 0.0, 4.0));
+    assert_eq!(p.at(c)[1], 34.0);
+    assert_eq!(p.at(next)[1], 44.0);
+    p.flow.set_look(outer, Look::new(block()));
+    assert_eq!(p.at(a)[1], 7.0);
+    assert_eq!(p.at(next)[1], 55.0);
+}
+
+#[test]
+fn boxes_without_room_at_the_end_of_one_that_trims_stand_right_after_what_is_before() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, trims([false, true]));
+    let a = p.add(outer, with_margins(10.0, 0.0, 40.0));
+    let mut empty = with_margins(0.0, 50.0, 30.0);
+    empty.size[1] = Len::Auto;
+    let b = p.add(outer, empty.clone());
+    let c = p.add(b, empty);
+    let next = p.add(p.root, with_margins(10.0, 0.0, 0.0));
+    for id in [a, b, c, next] {
+        assert_eq!(p.at(id)[1], if id == a { 0.0 } else { 10.0 });
+    }
+}
+
+#[test]
+fn margins_are_trimmed_through_boxes_along_lines_and_up_to_an_edge() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, trims([true, true]));
+    let span = p.add(outer, along());
+    let a = p.add(span, with_margins(10.0, 30.0, 30.0));
+    let mut framed = block();
+    framed.border = [2.0; 4];
+    framed.margin = [Len::Px(6.0); 4];
+    let framed = p.add(outer, framed);
+    let within = p.add(framed, with_margins(10.0, 8.0, 8.0));
+    assert_eq!(p.at(a)[1], 0.0);
+    // The margin inside of the last border stays.
+    assert_eq!(p.at(framed), [6.0, 40.0, 88.0, 30.0]);
+    assert_eq!(p.at(within)[1], 50.0);
+    assert_eq!(p.at(outer)[3], 70.0);
+}

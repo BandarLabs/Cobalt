@@ -248,7 +248,7 @@ const LONG: &[Long] = longs! {
     "margin-left" "" "0px" "<margin>";
     "margin-right" "" "0px" "<margin>";
     "margin-top" "" "0px" "<margin>";
-    "margin-trim" "" "none" "none | block | block-start | block-end | inline | inline-start | inline-end";
+    "margin-trim" "" "none" "none | <block-ends>";
     "marker-end" "i" "none" "none | <url>";
     "marker-mid" "i" "none" "none | <url>";
     "marker-start" "i" "none" "none | <url>";

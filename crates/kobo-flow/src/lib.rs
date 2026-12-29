@@ -28,6 +28,7 @@ mod syllables;
 mod table;
 pub mod text;
 mod tracks;
+mod trims;
 mod wide;
 mod words;
 
@@ -350,6 +351,9 @@ pub struct Flow {
     /// Boxes whose lines go the other way than those around them. They have as
     /// much room as the window.
     turned: HashSet<Id>,
+    /// Boxes that ask those in them to do without margins, and which ones do.
+    trims: HashSet<Id>,
+    trimmed: trims::Trimmed,
     fonts: Rc<dyn Fonts>,
     /// Where words can be parted.
     syllables: syllables::Syllables,
@@ -425,6 +429,8 @@ impl Flow {
             followed: 0,
             view: [0.0; 2],
             turned: HashSet::new(),
+            trims: HashSet::new(),
+            trimmed: trims::Trimmed::new(),
             fonts,
             syllables: syllables::Syllables::default(),
             math: Vec::new(),
@@ -480,6 +486,7 @@ impl Flow {
     }
     pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        let trims = look.trims != [false; 2];
         let kind = self.fitting(kind);
         let node = Node {
             look,
@@ -498,7 +505,7 @@ impl Flow {
             place: Place::default(),
             is_free: false,
         };
-        match self.free.pop() {
+        let id = match self.free.pop() {
             Some(i) => {
                 self.nodes[i as usize] = node;
                 i
@@ -507,7 +514,11 @@ impl Flow {
                 self.nodes.push(node);
                 self.nodes.len() as Id - 1
             }
+        };
+        if trims {
+            self.trims.insert(id);
         }
+        id
     }
     /// Takes one box away. Those within stay, for whoever has another place
     /// for them.
@@ -523,6 +534,8 @@ impl Flow {
         self.grids.remove(&id);
         self.given.remove(&id);
         self.stands.remove(&id);
+        self.trims.remove(&id);
+        self.trimmed.remove(&id);
         self.drop_text(id);
         let n = self.node_mut(id);
         n.is_free = true;
@@ -639,6 +652,9 @@ impl Flow {
         }
         self.stands.remove(&id);
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        if look.trims != [false; 2] {
+            self.trims.insert(id);
+        }
         self.node_mut(id).look = look;
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
@@ -860,6 +876,11 @@ impl Flow {
             e.margin[i] = self.len(look.margin[i], whole).unwrap_or(0.0);
             e.padding[i] = self.len(look.padding[i], whole).unwrap_or(0.0).max(0.0);
             e.border[i] = look.border[i].clamp(0.0, FAR);
+        }
+        if let Some(t) = self.trimmed.get(&id) {
+            for i in (0..4).filter(|&i| t[i]) {
+                (e.margin[i], e.auto[i]) = (0.0, false);
+            }
         }
         match look.display {
             // Neighbors share their borders.
@@ -1169,6 +1190,8 @@ impl Flow {
         self.depth = 0;
         self.through = 0;
         let Some(root) = self.root else { return };
+        self.trim_margins();
+        self.stale = false;
         self.gave_up = false;
         self.most = self.work + 20_000 + 200 * self.nodes.len() as u64;
         self.root_block(root);

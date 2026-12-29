@@ -790,6 +790,11 @@ fn make(
                 contains = true;
             }
             "container-name" => contains = true,
+            "margin-trim" => {
+                let t = c.text(name);
+                let whole = &*t == "block";
+                s.trims = [whole || &*t == "block-start", whole || &*t == "block-end"];
+            }
             "overflow-anchor" => no_anchor = &*c.text(name) == "none",
             "content-visibility" => {
                 let t = c.text(name);
