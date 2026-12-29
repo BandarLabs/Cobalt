@@ -351,10 +351,39 @@ fn sides_of_two_colors_meet_on_a_slant_and_sides_of_one_leave_no_trace() {
     assert_eq!(r[4][1], 100);
     assert_eq!(r[1][0], 100);
     assert_eq!(r[4][4], 255);
+    // Nothing of the page is seen between them.
+    assert!((0..3).all(|i| r[i][i] <= 60 && r[7 - i][i] <= 60), "{r:?}");
     let r = rows(8, 8, vec![border([BLACK; 4], LineStyle::Double)]);
     assert_eq!(r[0], [0; 8]);
     assert_eq!(r[1], [0, 255, 255, 255, 255, 255, 255, 0]);
     assert_eq!(r[2], [0, 255, 0, 0, 0, 0, 255, 0]);
+}
+#[test]
+fn a_border_ends_where_what_is_in_it_begins_however_large_its_layer_is() {
+    for i in 0..20 {
+        let from = 1.0 + i as f32 * 0.07;
+        let border = Item::Border {
+            shape: at(from, from, 20.0, 20.0),
+            widths: [4.0; 4],
+            styles: [LineStyle::Solid; 4],
+            colors: [BLACK; 4],
+        };
+        let ground = box_of(at(from + 4.0, from + 4.0, 12.0, 12.0), grey(100));
+        let l = Layer {
+            matrix: Some([1.13, 0.0, 0.0, 1.13, 0.0, 0.0]),
+            ..Layer::default()
+        };
+        let r = rows(32, 32, layer(l, vec![ground, border]));
+        let row: Vec<u8> = r[14].iter().copied().filter(|v| *v < 255).collect();
+        assert!((22..=23).contains(&row.len()), "{from}: {row:?}");
+        assert!(
+            r[14]
+                .windows(2)
+                .filter(|p| (p[0] == 255) != (p[1] == 255))
+                .count()
+                == 2
+        );
+    }
 }
 #[test]
 fn dashes_begin_and_end_with_a_dash() {

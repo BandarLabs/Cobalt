@@ -10,6 +10,7 @@
 use crate::css::cascade::{self, Key};
 use crate::css::compute::share;
 use crate::css::decl::{commas, words};
+use crate::css::grammar;
 use crate::css::matrix::{self, M};
 use crate::css::props;
 use crate::css::value::Env;
@@ -17,6 +18,7 @@ use crate::page::page;
 use crate::svg::shape::{self, Outline};
 use kobo_dom::token::{Token, Tokenizer};
 use kobo_js::Vm;
+use kobo_paint::scene::Bend;
 use std::rc::Rc;
 
 type P = [f64; 2];
@@ -70,7 +72,7 @@ enum Line {
     /// A shape, still in words as it goes by the size of the box.
     Shape(String),
     /// The edge of the box, with how round its corners are.
-    Edge([String; 4]),
+    Edge([String; 4], [f64; 4]),
 }
 #[derive(Clone, PartialEq, Debug)]
 enum From {
@@ -124,7 +126,10 @@ pub fn read(vm: &mut Vm, k: Key) -> Option<Along> {
     }
     let line = match line {
         Some(l) => l,
-        None => Line::Edge(corners(vm, k)),
+        None => {
+            let (round, bent) = corners(vm, k);
+            Line::Edge(round, bent)
+        }
     };
     let turned = cascade::named(vm, k, "offset-rotate");
     let (mut turns, mut angle) = (false, 0.0);
@@ -237,8 +242,9 @@ fn drawn(vm: &mut Vm, k: Key, address: &str) -> Outline {
         None => nowhere(),
     }
 }
-/// How round the corners of the box around an element are.
-fn corners(vm: &mut Vm, k: Key) -> [String; 4] {
+/// How round the corners of the box around an element are, and how they are
+/// bent: see [`grammar::bend`].
+fn corners(vm: &mut Vm, k: Key) -> ([String; 4], [f64; 4]) {
     let position = cascade::named(vm, k, "position");
     let is_out = matches!(&*position, "absolute" | "fixed");
     let mut at = cascade::above(vm, k);
@@ -258,12 +264,15 @@ fn corners(vm: &mut Vm, k: Key) -> [String; 4] {
         "border-bottom-right-radius",
         "border-bottom-left-radius",
     ];
-    names.map(|n| match at {
+    let mut said = |n: &str| match at {
         Some(up) if cascade::names(vm, up).has(props::id(n)) => {
-            cascade::named(vm, up, n).to_string()
+            Some(cascade::named(vm, up, n).to_string())
         }
-        _ => "0px".into(),
-    })
+        _ => None,
+    };
+    let round = names.map(|n| said(n).unwrap_or_else(|| "0px".into()));
+    let bent = super::shapes::BENT.map(|n| said(n).map_or(1.0, |t| grammar::bend(&t)));
+    (round, bent)
 }
 
 /// Works out shares of a box of some size.
@@ -420,12 +429,16 @@ impl Along {
                 (at, angle - 90.0)
             }
             Line::Shape(t) => along(&outline(t, &room, start)?, &self.distance, env)?,
-            Line::Edge(round) => {
+            Line::Edge(round, bent) => {
                 let mut radii = [[0.0; 2]; 4];
-                for (r, t) in radii.iter_mut().zip(round) {
-                    *r = round_of(&words(t), &room)?;
+                for ((r, t), bent) in radii.iter_mut().zip(round).zip(bent) {
+                    *r = match *bent == f64::INFINITY {
+                        // The corner itself.
+                        true => [0.0; 2],
+                        false => round_of(&words(t), &room)?,
+                    };
                 }
-                let edge = rounded([0.0, 0.0, size[0], size[1]], radii);
+                let edge = bent_box([0.0, 0.0, size[0], size[1]], radii, bent);
                 along(&edge, &self.distance, env)?
             }
             Line::Own(_) => return None,
@@ -530,7 +543,11 @@ fn round_of(w: &[String], room: &Room) -> Option<P> {
     Some([room.x(w.first()?)?.max(0.0), room.y(y)?.max(0.0)])
 }
 /// A box with round corners, from the end of the first corner on.
-fn rounded([x, y, w, h]: [f64; 4], mut radii: [P; 4]) -> Outline {
+fn rounded(place: [f64; 4], radii: [P; 4]) -> Outline {
+    bent_box(place, radii, &[1.0; 4])
+}
+/// The same with corners that need not be parts of ellipses.
+fn bent_box([x, y, w, h]: [f64; 4], mut radii: [P; 4], bent: &[f64; 4]) -> Outline {
     // Two that do not have room beside each other all get smaller.
     let [a, b, c, d] = radii;
     let fits = |whole: f64, both: f64| if both > whole { whole / both } else { 1.0 };
@@ -541,16 +558,38 @@ fn rounded([x, y, w, h]: [f64; 4], mut radii: [P; 4]) -> Outline {
     radii.iter_mut().flatten().for_each(|r| *r *= by);
     let [a, b, c, d] = radii;
     let (far, low) = (x + w, y + h);
-    let arc = |r: P, to: P| format!("A{} {} 0 0 1 {} {}", r[0], r[1], to[0], to[1]);
+    let arc = |n: usize, r: P, to: P| {
+        if bent[n] == 1.0 || r[0] == 0.0 || r[1] == 0.0 {
+            return format!("A{} {} 0 0 1 {} {}", r[0], r[1], to[0], to[1]);
+        }
+        // A straight one has no points on the way, and the others have one
+        // where those that go to a corner turn.
+        const MANY: usize = 32;
+        let many = if bent[n] == 0.0 { 1 } else { MANY };
+        let bend = Bend::new(bent[n] as f32);
+        let corner = [[x, y], [far, y], [far, low], [x, low]][n];
+        let middle = [
+            corner[0] + if n == 0 || n == 3 { r[0] } else { -r[0] },
+            corner[1] + if n < 2 { r[1] } else { -r[1] },
+        ];
+        let mut out = String::new();
+        for i in 1..=many {
+            let part = i as f32 / many as f32;
+            let at = bend.at(if n % 2 == 0 { part } else { 1.0 - part });
+            let p = [0, 1].map(|k| middle[k] + (corner[k] - middle[k]) * f64::from(at[k]));
+            out += &format!("L{} {}", p[0], p[1]);
+        }
+        out
+    };
     let path = [
         format!("M{} {}H{}", x + a[0], y, far - b[0]),
-        arc(b, [far, y + b[1]]),
+        arc(1, b, [far, y + b[1]]),
         format!("V{}", low - c[1]),
-        arc(c, [far - c[0], low]),
+        arc(2, c, [far - c[0], low]),
         format!("H{}", x + d[0]),
-        arc(d, [x, low - d[1]]),
+        arc(3, d, [x, low - d[1]]),
         format!("V{}", y + a[1]),
-        arc(a, [x + a[0], y]),
+        arc(0, a, [x + a[0], y]),
         "Z".into(),
     ];
     Outline::of_path(&path.concat())
@@ -849,6 +888,17 @@ mod tests {
         assert!((bend("") - 20.0).abs() < 0.5, "{}", bend(""));
         assert!((bend("from end") - 20.0).abs() < 0.5);
         assert!((bend("from origin") - 15.0).abs() < 0.5);
+    }
+    #[test]
+    fn the_edge_of_a_box_goes_along_its_corners_as_they_are_bent() {
+        let long = |bent: f64| {
+            let place = [0.0, 0.0, 100.0, 100.0];
+            super::bent_box(place, [[50.0; 2]; 4], &[bent; 4]).length()
+        };
+        assert!((long(0.0) - 200.0 * std::f64::consts::SQRT_2).abs() < 0.01);
+        assert!((long(f64::NEG_INFINITY) - 400.0).abs() < 0.01);
+        // One that goes inwards is as long as the usual one.
+        assert!((long(-1.0) - long(1.0)).abs() < 0.5);
     }
     #[test]
     fn a_path_begins_at_the_corner_of_what_goes_along_it() {

@@ -3,7 +3,7 @@
 use super::area::{whole, Area, Space};
 use super::cover::Cover;
 use super::outline::Round;
-use crate::scene::{Color, LineStyle, Shape};
+use crate::scene::{Color, LineStyle, Rect, Shape};
 
 /// What of a border is painted at once with one color.
 pub struct Part {
@@ -15,15 +15,32 @@ pub enum What {
     Cover(Cover),
 }
 
-/// How thick a line is in pixels. What is there at all takes at least one,
-/// and none gets thicker than it was asked to be.
-pub fn thick(width: f32, scale: f32) -> i32 {
-    let w = width * scale;
-    if w > 0.0 {
-        whole((w + 0.01).floor()).max(1)
-    } else {
-        0
-    }
+/// How thick the lines at the sides of a box are in pixels. What is there at
+/// all takes at least one.
+///
+/// One that is no whole number of pixels, as in a layer that is made larger,
+/// ends at the pixel that [`Space::snap`] has what is within it begin at.
+/// Nothing of what is behind is seen between the two then.
+pub fn thick(rect: &Rect, widths: &[f32; 4], space: &Space) -> [i32; 4] {
+    let ([x, y], [wide, high]) = (rect.at, rect.size);
+    let ends = [y, x + wide, y + high, x];
+    std::array::from_fn(|i| {
+        let k = 1 - i % 2;
+        let w = widths[i] * space.scale[k];
+        if w <= 0.0 || w.is_nan() {
+            return 0;
+        }
+        let near = w.round();
+        if w <= 1.0 || (w - near).abs() < 0.02 {
+            return whole(near).max(1);
+        }
+        let pixel = |v: f32| (v * space.scale[k] + space.moved[k]).round();
+        let inner = match i {
+            1 | 2 => ends[i] - widths[i],
+            _ => ends[i] + widths[i],
+        };
+        whole((pixel(inner) - pixel(ends[i])).abs()).max(1)
+    })
 }
 
 /// The darker and the lighter shade of a side that looks raised or sunken. As
@@ -58,10 +75,11 @@ impl With for [u8; 3] {
 }
 
 /// How wide each side is in pixels.
-fn wide(space: &Space, widths: &[f32; 4], styles: &[LineStyle; 4]) -> [i32; 4] {
+fn wide(rect: &Rect, space: &Space, widths: &[f32; 4], styles: &[LineStyle; 4]) -> [i32; 4] {
+    let all = thick(rect, widths, space);
     std::array::from_fn(|i| match styles[i] {
         LineStyle::None => 0,
-        _ => thick(widths[i], space.scale[1 - i % 2]),
+        _ => all[i],
     })
 }
 /// The four sides, where they are plain ones of one color around a box with
@@ -101,7 +119,8 @@ pub fn lines(
     colors: &[Color; 4],
 ) -> Option<[Area; 4]> {
     let round = Round::new(shape, space);
-    straight(&round, wide(space, widths, styles), styles, colors)
+    let wide = wide(&shape.rect, space, widths, styles);
+    straight(&round, wide, styles, colors)
 }
 
 pub fn parts(
@@ -119,7 +138,7 @@ pub fn parts(
     if within.is_empty() {
         return out;
     }
-    let wide = wide(space, widths, styles);
+    let wide = wide(&shape.rect, space, widths, styles);
     let seen = |i: usize| wide[i] > 0 && colors[i].0[3] > 0;
     let square = round.is_square();
     let mut sides: Vec<usize> = (0..4).filter(|&i| seen(i)).collect();
@@ -152,6 +171,29 @@ pub fn parts(
         let mut back = round.inside(w.map(|w| w * to)).side(i, &parts);
         back.reverse();
         points.append(&mut back);
+        c.polygon(&points);
+    };
+    // Two sides of different colors each cover a part of the pixels along their
+    // slant, and the parts add up to less than all. So the first of them goes a
+    // little way on under the other, if that hides it.
+    let hides = |i: usize| {
+        let is_full = matches!(
+            styles[i],
+            LineStyle::Solid
+                | LineStyle::Inset
+                | LineStyle::Outset
+                | LineStyle::Groove
+                | LineStyle::Ridge
+        );
+        is_full && colors[i].0[3] == 255
+    };
+    let lap = |c: &mut Cover, n: usize, on: bool, from: f32, to: f32| {
+        let past = |by: f32| {
+            let edge = round.inside(w.map(|w| w * by));
+            edge.past(n, parts[n], on, LAP)
+        };
+        let mut points = past(from);
+        points.extend(past(to).into_iter().rev());
         c.polygon(&points);
     };
     let is_broken = matches!(styles[any], LineStyle::Dashed | LineStyle::Dotted);
@@ -187,6 +229,17 @@ pub fn parts(
         };
         let own = tones(first);
         let (now, later): (Vec<usize>, Vec<usize>) = sides.iter().partition(|&&i| tones(i) == own);
+        let band = |c: &mut Cover, i: usize, from: f32, to: f32| {
+            band(c, i, from, to);
+            let next = (i + 1) % 4;
+            if later.contains(&next) && hides(next) {
+                lap(c, next, true, from, to);
+            }
+            let before = (i + 3) % 4;
+            if later.contains(&before) && hides(before) {
+                lap(c, i, false, from, to);
+            }
+        };
         for half in 0..2 {
             let mut c = Cover::new(within);
             for &i in &now {
@@ -195,7 +248,12 @@ pub fn parts(
                     LineStyle::Groove | LineStyle::Ridge if w[i] > 1.0 => {
                         let middle = (w[i] / 2.0).round() / w[i];
                         let ends = [0.0, middle, 1.0];
-                        band(&mut c, i, ends[half], ends[half + 1]);
+                        // The same where the two halves meet on a bow.
+                        let on = match half == 0 && !square && hides(i) {
+                            true => LAP / w[i],
+                            false => 0.0,
+                        };
+                        band(&mut c, i, ends[half], (ends[half + 1] + on).min(1.0));
                     }
                     _ if half == 1 => {}
                     LineStyle::Double if w[i] > 2.0 => {
@@ -226,6 +284,9 @@ pub fn parts(
     }
     out
 }
+
+/// So many pixels of a side are under the next one.
+const LAP: f32 = 1.5;
 
 /// How a way of dashes begins and ends.
 #[derive(Clone, Copy, PartialEq)]
