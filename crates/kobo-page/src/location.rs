@@ -495,7 +495,7 @@ fn travel_as(vm: &mut Vm, by: i32, asked: Asked) -> Res<Option<i32>> {
     }
     // A page in a sandbox does not get to move those around it.
     let p = page(vm);
-    if goals.iter().any(|g| !crate::frame::may_send(p, from, g.0)) {
+    if goals.iter().any(|g| !crate::frame::may_step(p, from, g.0)) {
         return Ok(None);
     }
     // Only the page itself can refuse, so it is asked before its frames.

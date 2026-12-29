@@ -1116,3 +1116,36 @@ fn a_window_opens_for_any_words_that_do_not_mean_it_is_to_be_alone() {
         assert_eq!(ask(&mut p, &script), is, "{words}");
     }
 }
+
+#[test]
+fn a_form_in_a_sandbox_is_sent_only_where_that_is_allowed() {
+    for (words, is) in [
+        ("allow-same-origin", "0"),
+        ("allow-same-origin allow-forms", "1"),
+    ] {
+        let body = format!("<iframe id=a sandbox='{words}' src=/near></iframe>");
+        let form = "<form action=/sent><input name=q value=1></form>";
+        let (mut p, _) = shown_with(with_windows(0), &body, form);
+        ask(&mut p, "a.contentDocument.forms[0].submit(); ''");
+        settle(&mut p);
+        let script = "String(Number(a.contentDocument.URL.endsWith('/sent?q=1')))";
+        assert_eq!(ask(&mut p, script), is, "{words}");
+    }
+}
+
+#[test]
+fn a_tap_on_the_page_does_not_let_a_strange_frame_send_the_reader_away() {
+    const LEAVES: &str = "<script>onmessage = () => {
+        try { top.location = '/gone'; said = 'sent' } catch (e) { said = e.name }
+        top.postMessage(said, '*') }</script>";
+    let body = "<p id=t>text</p><iframe id=a src=https://ads.example/></iframe>
+        <script>got = []; onmessage = e => got.push(e.data)</script>";
+    let (mut p, _) = shown_with(with_windows(0), body, LEAVES);
+    p.act(|vm| {
+        crate::ui::touch_now(vm);
+        Ok(())
+    });
+    ask(&mut p, "a.contentWindow.postMessage('go', '*')");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "got.join()"), "SecurityError");
+}

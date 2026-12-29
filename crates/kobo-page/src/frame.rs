@@ -62,6 +62,10 @@ struct Rules {
     escapes: bool,
     /// `document.domain` can be changed.
     domain: bool,
+    /// Its forms can be sent.
+    submits: bool,
+    /// Its links can have something saved.
+    saves: bool,
     /// Something in it may fill the whole screen.
     fills: Fills,
 }
@@ -84,6 +88,8 @@ impl Rules {
         opens: true,
         escapes: true,
         domain: true,
+        submits: true,
+        saves: true,
         fills: Fills::Any,
     };
     /// The same for a page that nobody around it is to know anything of.
@@ -103,6 +109,8 @@ impl Rules {
         self.opens &= has("allow-popups");
         self.escapes &= has("allow-popups-to-escape-sandbox");
         self.domain = false;
+        self.submits &= has("allow-forms");
+        self.saves &= has("allow-downloads");
     }
     /// What is left of them for a page whose server asks for a sandbox itself.
     fn within_own(mut self, headers: &[(String, String)]) -> Rules {
@@ -875,9 +883,29 @@ pub fn main_begins(vm: &mut Vm) {
 }
 /// The header with which a page asks for that.
 const KEEP_APART: &str = "origin-agent-cluster";
-/// Whether the sandbox of a window lets it send another one elsewhere. `None`
-/// is the page.
+/// Whether a window may send another one elsewhere. `None` is the page.
 pub fn may_send(p: &mut Page, from: RealmId, to: Option<NodeId>) -> bool {
+    if !may_step(p, from, to) {
+        return false;
+    }
+    let (Some(own), Some(to)) = (frame_at(p, from), to) else {
+        return true;
+    };
+    let top = popup::top_of(p, Some(to));
+    let is_opened = top.and_then(|n| popup::of(p, n));
+    if top == Some(to) || is_opened.is_some_and(|w| w.maker == Some(own)) {
+        return true;
+    }
+    // A frame belongs to the page that it is in. One from elsewhere that could
+    // send it away might put a page of its own into the midst of that.
+    let mine = p.origin_of(from);
+    let around = |n: &NodeId| up(p, *n);
+    std::iter::successors(Some(to), around)
+        .any(|n| n == own || origin_of_frame(p, n) == mine || origin_at(p, n) == mine)
+}
+/// Whether the sandbox of a window lets it send another one elsewhere, be it
+/// only by a step through the history that both share.
+pub fn may_step(p: &mut Page, from: RealmId, to: Option<NodeId>) -> bool {
     let Some(own) = frame_at(p, from) else {
         return true;
     };
@@ -892,30 +920,19 @@ pub fn may_send(p: &mut Page, from: RealmId, to: Option<NodeId>) -> bool {
         let alike = around
             .zip(p.origin_of(from))
             .is_some_and(|(a, b)| a.text() == b.text());
-        let (ever, now) = crate::ui::activation(p);
+        // What counts is a tap on that page, not on the one around it.
+        let doc = p.doc_of(from);
+        let (ever, now) = doc.map_or((false, false), |d| crate::ui::activation_of(p, d));
         if rules.others {
             return alike || ever;
         }
         return rules.top || rules.top_if_touched && now;
     };
     let around = |n: &NodeId| up(p, *n);
-    // Those that it opened itself are its own to send, and what is in it.
-    if popup::of(p, to).is_some_and(|w| w.maker == Some(own))
+    // Those that it opened itself are its own to send.
+    rules.others
+        || popup::of(p, to).is_some_and(|w| w.maker == Some(own))
         || std::iter::successors(Some(to), around).any(|n| n == own)
-    {
-        return true;
-    }
-    if !rules.others {
-        return false;
-    }
-    // A frame belongs to the page that it is in. One from elsewhere that could
-    // send it away might put a page of its own into the midst of that.
-    let mine = p.origin_of(from);
-    let is_mine = |n: NodeId| origin_of_frame(p, n) == mine || origin_at(p, n) == mine;
-    let holder = popup::top_of(p, Some(to)).and_then(|n| popup::of(p, n));
-    popup::of(p, to).is_some()
-        || holder.is_some_and(|w| w.maker == Some(own))
-        || std::iter::successors(Some(to), around).any(is_mine)
 }
 /// Whether the sandbox of a window lets it open another.
 pub fn may_open(p: &Page, from: RealmId) -> bool {
@@ -923,6 +940,11 @@ pub fn may_open(p: &Page, from: RealmId) -> bool {
         return false;
     }
     rules_of(p, frame_at(p, from)).opens
+}
+/// Whether the sandbox around a form lets it be sent. That goes for `dialog`
+/// forms too, which only close what they are in.
+pub fn may_submit(p: &Page, form: NodeId) -> bool {
+    rules_of(p, frame_of(p, p.dom.node(form).doc)).submits
 }
 /// One that nothing else has.
 pub fn new_origin(vm: &mut Vm) -> Origin {
@@ -2532,6 +2554,9 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
         _ => None,
     };
     if let Some(name) = &to.download {
+        if !rules_of(p, own).saves {
+            return Ok(());
+        }
         // The page that the link is on hears of it, as it stays.
         let m = Move {
             source: Some(from),

@@ -213,7 +213,12 @@ fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
 /// Whether the person has touched the page of the running window at all, and
 /// whether just now.
 pub fn activation(p: &mut Page) -> (bool, bool) {
-    let (now, doc) = (p.tasks.now(), p.doc());
+    let doc = p.doc();
+    activation_of(p, doc)
+}
+/// The same for the page with this document.
+pub fn activation_of(p: &mut Page, doc: NodeId) -> (bool, bool) {
+    let now = p.tasks.now();
     let at = p.part::<Ui>().touched.get(&doc).copied();
     let is_new = |t: Instant| now.saturating_duration_since(t) < ACTIVE;
     (at.is_some(), at.flatten().is_some_and(is_new))

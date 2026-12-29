@@ -708,12 +708,7 @@ pub static PERFORMANCE_NAVIGATION_TIMING: Interface = Interface {
         ro("loadEventStart", moment).with(4),
         ro("loadEventEnd", moment).with(5),
         ro("type", |vm, _| {
-            use crate::navigation::Kind;
-            let kind = match crate::location::came_from(vm).2 {
-                Kind::Reload => "reload",
-                Kind::Traverse => "back_forward",
-                Kind::Push | Kind::Replace => "navigate",
-            };
+            let kind = ["navigate", "reload", "back_forward"][way_here(vm)];
             Ok(vm.new_str(kind))
         }),
         ro("redirectCount", zero),
@@ -754,6 +749,17 @@ pub static PERFORMANCE_TIMING: Interface = Interface {
     })],
     ..INTERFACE
 };
+/// How the page of the running window came there: by a link or an address, once
+/// more, or by a step through the history, in the numbers that the old
+/// interface has for them.
+fn way_here(vm: &mut Vm) -> usize {
+    use crate::navigation::Kind;
+    match crate::location::came_from(vm).2 {
+        Kind::Push | Kind::Replace => 0,
+        Kind::Reload => 1,
+        Kind::Traverse => 2,
+    }
+}
 pub static PERFORMANCE_NAVIGATION: Interface = Interface {
     name: "PerformanceNavigation",
     consts: &[
@@ -762,7 +768,10 @@ pub static PERFORMANCE_NAVIGATION: Interface = Interface {
         ("TYPE_BACK_FORWARD", 2),
         ("TYPE_RESERVED", 255),
     ],
-    attrs: &[ro("type", zero), ro("redirectCount", zero)],
+    attrs: &[
+        ro("type", |vm, _| Ok(Value::num(way_here(vm) as f64))),
+        ro("redirectCount", zero),
+    ],
     methods: &[op("toJSON", 0, |vm, c| {
         json(vm, c.this, &["type", "redirectCount"])
     })],

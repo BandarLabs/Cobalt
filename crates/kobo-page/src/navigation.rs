@@ -1180,8 +1180,18 @@ fn traverse(vm: &mut Vm, c: &Call) -> Res<Value> {
         p.key.clone_from(&e.key);
         let both = (p.committed, p.finished);
         nav(vm).coming.push(p);
+        // One that is asked for while the page hears of another move comes after
+        // everybody has heard how that one went.
+        let waits = nav(vm).going.is_some();
         let key = vm.new_str(&e.key);
-        crate::task::queue(vm, step, key);
+        let mut run: fn(&mut Vm, Value) -> Res<()> = step;
+        if waits {
+            run = |vm, key| {
+                crate::task::queue(vm, step, key);
+                Ok(())
+            };
+        }
+        crate::task::queue(vm, run, key);
         Ok(both)
     })
 }
