@@ -1,13 +1,18 @@
 //! `navigator.clipboard`. Text can be put there while the reader is tapping
-//! something, as with `execCommand`. No page may read what is on it.
+//! something, as with `execCommand`. No page may read what is on it, unless the
+//! program around it lets pages do that: see
+//! [`Shell::may_read_clipboard`](crate::shell::Shell::may_read_clipboard).
 
-use crate::ask::{ask, Ask};
+mod board;
+
+pub(crate) use board::put;
+
 use crate::conv;
 use crate::error::dom_error;
 use crate::event::EVENT_TARGET;
 use crate::fetch::mime::Mime;
 use crate::idl::{need, op, ro, this_single, Interface, INTERFACE};
-use crate::page::page;
+use crate::shell::Leave;
 use crate::streams::{as_promise, host_data, illegal_promise, react_then};
 use kobo_js::{Call, Obj, Res, Value, Vm};
 
@@ -15,8 +20,8 @@ pub static CLIPBOARD: Interface = Interface {
     name: "Clipboard",
     parent: Some(&EVENT_TARGET),
     methods: &[
-        op("read", 0, refuse),
-        op("readText", 0, refuse),
+        op("read", 0, take).with(0),
+        op("readText", 0, take).with(1),
         op("write", 1, write),
         op("writeText", 1, write_text),
     ],
@@ -27,11 +32,14 @@ fn not_allowed(vm: &mut Vm) -> Res<Value> {
     let why = "This page may not use the clipboard now.";
     Err(dom_error(vm, "NotAllowedError", why))
 }
-fn refuse(vm: &mut Vm, c: &Call) -> Res<Value> {
+fn take(vm: &mut Vm, c: &Call) -> Res<Value> {
     if this_single(vm, c, &CLIPBOARD).is_err() {
         return illegal_promise(vm);
     }
-    let r = not_allowed(vm);
+    let r = match c.data {
+        0 => board::read(vm, c),
+        _ => board::read_text(vm),
+    };
     as_promise(vm, r).map(Value::from)
 }
 fn write_text(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -45,10 +53,10 @@ fn copy(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let text = c.arg(vm, 0);
     let text = conv::text(vm, text)?;
-    if !crate::ui::activation(page(vm)).0 {
+    if !board::may_write(vm) {
         return not_allowed(vm);
     }
-    ask(vm, Ask::Copy(text.to_str()));
+    put(vm, Some(text), None, Vec::new());
     Ok(Value::UNDEFINED)
 }
 
@@ -58,6 +66,9 @@ fn copy(vm: &mut Vm, c: &Call) -> Res<Value> {
 struct Item {
     all: Vec<Shape>,
     style: &'static str,
+    /// What the clipboard held when this was read from it. It is of no use any
+    /// more once something else is there.
+    of: Option<u64>,
 }
 struct Shape {
     /// The type without "web " before it, which marks those that only pages
@@ -157,7 +168,16 @@ fn make_item(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
         }
     };
-    crate::idl::construct(vm, c, &CLIPBOARD_ITEM, Item { all, style })
+    crate::idl::construct(
+        vm,
+        c,
+        &CLIPBOARD_ITEM,
+        Item {
+            all,
+            style,
+            of: None,
+        },
+    )
 }
 fn get_type(vm: &mut Vm, c: &Call) -> Res<Value> {
     item(vm, c)?;
@@ -173,6 +193,11 @@ fn get_type(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some((data, name)) = found else {
         return Err(dom_error(vm, "NotFoundError", "It is not there as that."));
     };
+    let of = item(vm, c)?.of;
+    if of.is_some_and(|of| of != board::times(vm)) {
+        let why = "Something else is on the clipboard by now.";
+        return Err(dom_error(vm, "InvalidStateError", why));
+    }
     let name = vm.new_str(&name);
     let as_blob = |vm: &mut Vm, c: &Call| {
         let v = c.arg(vm, 0);
@@ -204,10 +229,14 @@ fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
             let is_text = |s: &&Shape| !s.web && s.kind.essence() == "text/plain";
             text = text.or(i.all.iter().find(is_text).map(|s| s.data));
         }
+        // Where pages can read, all that they put there is of use.
+        if crate::shell::shell(vm).may_read_clipboard() != Leave::Never {
+            return board::write(vm, &all);
+        }
         let Some(text) = text.filter(|_| all.len() == 1) else {
             return not_allowed(vm);
         };
-        if !crate::ui::activation(page(vm)).0 {
+        if !board::may_write(vm) {
             return not_allowed(vm);
         }
         let put = |vm: &mut Vm, c: &Call| {
@@ -216,7 +245,7 @@ fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
                 Some(b) => String::from_utf8_lossy(b.data.get()).into_owned(),
                 None => conv::text(vm, v)?.to_str(),
             };
-            ask(vm, Ask::Copy(text));
+            put(vm, Some(text.into()), None, Vec::new());
             Ok(Value::UNDEFINED)
         };
         let failed = |vm: &mut Vm, _: &Call| not_allowed(vm);

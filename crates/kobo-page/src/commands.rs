@@ -477,9 +477,10 @@ pub fn clip(vm: &mut Vm, kind: &str) -> Res<bool> {
     let transfer = crate::transfer::empty(vm);
     if !clip_event(vm, kind, transfer.into())? {
         // The page brings something of its own.
-        if let Some(t) = crate::transfer::text_in(vm, transfer, "text/plain") {
-            let html = crate::transfer::text_in(vm, transfer, "text/html");
-            keep(vm, t, html);
+        let t = crate::transfer::text_in(vm, transfer, "text/plain");
+        let html = crate::transfer::text_in(vm, transfer, "text/html");
+        if t.is_some() || html.is_some() {
+            crate::clipboard::put(vm, t, html, Vec::new());
         }
         return Ok(true);
     }
@@ -531,8 +532,7 @@ pub(crate) fn marked_html(vm: &mut Vm) -> Option<Text> {
     })
 }
 fn keep(vm: &mut Vm, t: Text, html: Option<Text>) {
-    page(vm).part::<Ui>().clipboard = (t.clone(), html);
-    crate::ask::ask(vm, crate::ask::Ask::Copy(t.to_str()));
+    crate::clipboard::put(vm, Some(t), html, Vec::new());
 }
 /// The person puts in what is on the clipboard.
 pub fn paste(vm: &mut Vm, t: &Text) -> Res<bool> {

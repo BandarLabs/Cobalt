@@ -68,6 +68,22 @@ pub trait Shell {
     /// room does so here. [`crate::whole::leave_all`] is the way back.
     fn fill(&mut self, _on: bool) {}
 
+    /// Whether a page may put something on the clipboard. What it puts there
+    /// comes with [`crate::ask::Ask::Copy`].
+    fn may_write_clipboard(&mut self) -> Leave {
+        Leave::AfterTouch
+    }
+    /// Whether a page may read what is on the clipboard, which is often not
+    /// meant for it.
+    fn may_read_clipboard(&mut self) -> Leave {
+        Leave::Never
+    }
+    /// The text that is on the clipboard now, for a page that may read it. None
+    /// when it is still what a page put there last.
+    fn clipboard(&mut self) -> Option<String> {
+        None
+    }
+
     /// Whether something of a page may have the mouse to itself, so that nothing
     /// else can be pointed at. That is refused unless a program says that there
     /// is a way out of it. With `unadjusted` the page wants to hear how far the
@@ -104,6 +120,21 @@ pub trait Shell {
     /// What a transaction has changed: all of it is to be kept, or none.
     fn keep(&mut self, _origin: &str, _database: &Text, _changes: &[Change]) -> Kept {
         Kept::No
+    }
+}
+/// What a program says to a page that wants to do something.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leave {
+    Never,
+    /// While the person is doing something on the page.
+    #[default]
+    AfterTouch,
+    /// The person has said yes to it for good.
+    Always,
+}
+impl Leave {
+    pub fn holds(self, touched: bool) -> bool {
+        self == Leave::Always || self == Leave::AfterTouch && touched
     }
 }
 /// A step in what is kept of a database. The steps come in their order.

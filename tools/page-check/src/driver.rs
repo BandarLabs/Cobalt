@@ -7,7 +7,7 @@ use kobo_page::conv;
 use kobo_page::cookies::{Jar, SameSite};
 use kobo_page::page::{page, Part};
 use kobo_page::pan;
-use kobo_page::shell::{set_shell, Change, Kept, Memory, Shell};
+use kobo_page::shell::{set_shell, Change, Kept, Leave, Memory, Shell};
 use kobo_page::typing;
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 /// Served in the place of `/resources/testdriver-vendor.js`.
 pub const SCRIPT: &str = include_str!("driver.js");
 
-/// The cookies of a test, which its requests and its scripts share, and what it
-/// keeps in databases.
-struct Around(Arc<Mutex<Jar>>, Memory);
+/// The cookies of a test, which its requests and its scripts share, what it
+/// keeps in databases, and what it says of reading and writing the clipboard.
+struct Around(Arc<Mutex<Jar>>, Memory, Arc<Mutex<[Leave; 2]>>);
 impl Shell for Around {
     fn databases(&mut self, origin: &str) -> Vec<(Text, Vec<u8>)> {
         self.1.databases(origin)
@@ -46,6 +46,12 @@ impl Shell for Around {
     fn may_fill(&mut self) -> bool {
         true
     }
+    fn may_read_clipboard(&mut self) -> Leave {
+        self.2.lock().expect("no thread panics")[0]
+    }
+    fn may_write_clipboard(&mut self) -> Leave {
+        self.2.lock().expect("no thread panics")[1]
+    }
     // What a test says of the mouse is how far it went.
     fn may_lock(&mut self, _unadjusted: bool) -> bool {
         true
@@ -59,6 +65,17 @@ impl Default for Cookies {
     }
 }
 impl Part for Cookies {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+/// What a person would have said to a page that asks for the clipboard.
+#[derive(Default)]
+struct Leaves(Arc<Mutex<[Leave; 2]>>);
+impl Part for Leaves {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -102,7 +119,8 @@ fn all_cookies(vm: &mut Vm) -> Value {
 }
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
     page(vm).part::<Cookies>().0 = jar.clone();
-    set_shell(vm, Box::new(Around(jar, Memory::default())));
+    let leaves = page(vm).part::<Leaves>().0.clone();
+    set_shell(vm, Box::new(Around(jar, Memory::default(), leaves)));
 }
 
 /// `__act(what, ...)`: does something once the script is done, as a person can
@@ -243,6 +261,20 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
         }
         "cookies" => {
             return Ok(all_cookies(vm));
+        }
+        "permission" => {
+            let which = match &*vm.to_text(arg(1))? {
+                "clipboard-read" => 0,
+                "clipboard-write" => 1,
+                _ => return Err(vm.type_error("Nobody is asked for this permission.")),
+            };
+            let leave = match &*vm.to_text(arg(2))? {
+                "granted" => Leave::Always,
+                "denied" => Leave::Never,
+                _ => Leave::AfterTouch,
+            };
+            let leaves = page(vm).part::<Leaves>().0.clone();
+            leaves.lock().expect("no thread panics")[which] = leave;
         }
         "wheel" => {
             let n = conv::element(vm, arg(1))?;
