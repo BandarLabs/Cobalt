@@ -294,6 +294,7 @@ const LONG: &[Long] = longs! {
     "overflow-wrap" "i" "normal" "normal | break-word | anywhere";
     "overflow-x" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
     "overflow-y" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
+    "overlay" "" "none" "none | auto";
     "overscroll-behavior-block" "" "auto" "contain | none | auto | chain";
     "overscroll-behavior-inline" "" "auto" "contain | none | auto | chain";
     "overscroll-behavior-x" "" "auto" "contain | none | auto | chain";

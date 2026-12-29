@@ -478,6 +478,8 @@ enum Past {
     /// A box that is ticked or not. Menus without scripts hang on one, and
     /// scripts put them away once they have moved out.
     Ticked(bool),
+    /// As what it lay over the page.
+    Raised(crate::popover::Raised),
 }
 impl Past {
     /// Has an element be as it was, and keeps what it is.
@@ -485,6 +487,7 @@ impl Past {
         match self {
             Past::Attrs(all) => p.dom.swap_attrs(n, all),
             Past::Ticked(on) => crate::forms::swap_tick(p, n, on),
+            Past::Raised(was) => crate::popover::swap_raised(p, n, was),
         }
     }
 }
@@ -759,6 +762,36 @@ pub fn ticked(p: &mut Page, n: NodeId, was: bool) {
     if is_there && m.has_room(|b| b.of == n && matches!(b.was, Past::Ticked(_))) {
         let was = Past::Ticked(was);
         m.before.push(Before { of: n, was });
+    }
+}
+/// Keeps whether something lay over the page before it opens or closes.
+pub fn raised(p: &mut Page, n: NodeId) {
+    let is_there = p.dom.node(n).connected;
+    let was = Past::Raised(crate::popover::raised_as(p, n));
+    let m = p.part::<Motions>();
+    if is_there && m.has_room(|b| b.of == n && matches!(b.was, Past::Raised(_))) {
+        m.before.push(Before { of: n, was });
+    }
+}
+/// Whether something that was closed is still to lie over the page, as its
+/// style has it take time to leave that place.
+pub fn stays_over(p: &Page, n: NodeId) -> bool {
+    p.part_ref::<Motions>().is_some_and(|m| {
+        !m.transitions.is_empty() && {
+            let name = Name::Long(props::id("overlay"));
+            let under = m.transitions.get(&((n, 0), name));
+            let between = under.and_then(|u| u.between.as_ref());
+            between.is_some_and(|[from, to]| &**from == "auto" && &**to == "none")
+        }
+    })
+}
+/// What lies over the page is another now if it was `overlay` that began or
+/// ceased to change.
+fn tell_overlay(vm: &mut Vm, name: &str) {
+    if name == "overlay" {
+        let p = page(vm);
+        p.states += 1;
+        p.dom.version += 1;
     }
 }
 
@@ -1081,7 +1114,7 @@ fn ways(vm: &mut Vm, k: Key) -> Vec<Way> {
             // What no rule speaks of does not change by itself.
             let names = cascade::names(vm, k);
             (0..props::count())
-                .filter(|p| names.has(*p))
+                .filter(|p| names.has(*p) && props::long(*p).name != "overlay")
                 .for_each(|p| one(Name::Long(super::style::physical_of(vm, k, p))));
             for name in cascade::typed_names(vm, k) {
                 one(Name::Custom(name));
@@ -1245,6 +1278,7 @@ fn start(vm: &mut Vm, k: Key, way: &Way, was: &Going, now: &Going) {
         under.timers.push(plan(vm, k, kind, &name, elapsed, after));
     }
     motions(vm).transitions.insert((k, p), under);
+    tell_overlay(vm, &name);
 }
 /// Has an event sent in so many milliseconds.
 pub(super) fn plan(
@@ -1293,6 +1327,7 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
     if c.kind == "transitionend" {
         let p = Name::of(&c.name);
         if let Some(u) = motions(vm).transitions.remove(&(c.target, p)) {
+            tell_overlay(vm, &c.name);
             if let Some(o) = u.object {
                 crate::animation::is_done(vm, o);
             }
@@ -1323,6 +1358,7 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
 }
 pub(super) fn call_off(vm: &mut Vm, of: Key, u: Under, kind: &'static str) {
     followed::let_go(vm, &u);
+    tell_overlay(vm, &u.name);
     for t in u.timers {
         crate::task::cancel(vm, t);
     }

@@ -85,10 +85,36 @@ pub fn source(p: &Page, n: NodeId) -> Option<NodeId> {
     s.open.get(&n)?;
     s.sources.get(&n).copied()
 }
-/// Whether an element lies over the page: an open popover or modal dialog, or
-/// what fills the screen.
+/// Whether an element lies over the page: what is open there, and what was
+/// closed but takes its time to go.
 pub fn in_top_layer(p: &Page, n: NodeId) -> bool {
+    is_raised(p, n) || crate::css::motion::stays_over(p, n)
+}
+/// Whether an element is an open popover or modal dialog, or fills the screen.
+pub fn is_raised(p: &Page, n: NodeId) -> bool {
     is_open(p, n) || dialog::is_modal(p, n) || crate::whole::is_whole(p, n)
+}
+/// The kind a popover is open as, and which of all modal dialogs one is.
+pub type Raised = (Option<&'static str>, Option<usize>);
+pub fn raised_as(p: &Page, n: NodeId) -> Raised {
+    let s = p.part_ref::<Popovers>();
+    let kind = s.and_then(|s| s.open.get(&n).copied());
+    (kind, dialog::modals(p).iter().position(|&x| x == n))
+}
+/// Has something lie over the page as it did, or not, for a moment, and gives
+/// back what it was.
+pub fn swap_raised(p: &mut Page, n: NodeId, was: &mut Raised) {
+    let now = raised_as(p, n);
+    let open = &mut p.part::<Popovers>().open;
+    match was.0 {
+        Some(kind) => open.insert(n, kind),
+        None => open.remove(&n),
+    };
+    if now.1.is_some() != was.1.is_some() {
+        dialog::set_modal(p, n, was.1);
+    }
+    p.dom.version += 1;
+    *was = now;
 }
 pub fn kind(dom: &Dom, n: NodeId) -> Option<&'static str> {
     POPOVER.say(dom.attr(n, &local_name!("popover")))
@@ -346,6 +372,7 @@ fn show_inside(
     }
     let focused = dialog::focused(vm);
     state(vm).before.remove(&n);
+    crate::css::motion::raised(page(vm), n);
     state(vm).open.insert(n, what);
     raise(page(vm), n);
     match source {
@@ -420,6 +447,7 @@ fn hide_inside(vm: &mut Vm, n: NodeId, with: Hiding, source: Option<NodeId>) -> 
             return Ok(());
         }
     }
+    crate::css::motion::raised(page(vm), n);
     let s = state(vm);
     s.open.remove(&n);
     s.auto.retain(|&x| x != n);

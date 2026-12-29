@@ -409,6 +409,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 return "absolute".into();
             }
         }
+        // Only what opens something over the page can say this, and no style.
+        "overlay" => {
+            let is_over = k.1 == 0 && crate::popover::is_raised(page(vm), k.0);
+            return if is_over { "auto" } else { "none" }.into();
+        }
         "float" if t != "none" => {
             if matches!(&*sibling(vm, k, "position"), "absolute" | "fixed") {
                 return "none".into();
@@ -1014,6 +1019,10 @@ pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> R
     }
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),
+        "overlay" => {
+            let b = cascade::base(vm, k);
+            value(vm, k, p, "none", "", &b).into()
+        }
         "font-size" | "color" | "font-weight" => outer,
         "line-height" => {
             // A number is taken over as such, and only then becomes a length.

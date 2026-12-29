@@ -931,6 +931,42 @@ fn a_corner_may_be_bent_in_another_way_than_round() {
     );
 }
 #[test]
+fn only_what_is_open_over_the_page_says_that_it_is_there() {
+    all_say(
+        "<div id=t popover style='overlay: auto'><i id=i style='overlay: inherit'></i></div>",
+        &[
+            ("t.style.overlay + ' ' + cs.overlay", "auto none"),
+            ("t.showPopover(); cs.overlay", "auto"),
+            ("t.showPopover(); getComputedStyle(i).overlay", "none"),
+            ("t.showPopover(); t.hidePopover(); cs.overlay", "none"),
+        ],
+    );
+    let style = "display: block; transition: overlay 60s step-end allow-discrete";
+    all_say(
+        &format!("<div id=t popover style='{style}'></div>"),
+        &[
+            ("cs.overlay; t.showPopover(); cs.overlay", "none"),
+            // It takes its time to go as well.
+            (
+                "t.style.transition = 'none'; t.showPopover(); const all = [cs.overlay];
+                 t.style.transition = ''; t.style.transition = 'overlay 60s allow-discrete';
+                 all.push(cs.overlay); t.hidePopover(); all.push(cs.overlay); all.join()",
+                "auto,auto,auto",
+            ),
+        ],
+    );
+}
+#[test]
+fn sides_that_are_added_to_keep_their_shares() {
+    let script = "const a = t.animate({ top: ['100px', '20%'], left: ['100px', '20%'] },
+            { duration: 100, composite: 'add' });
+        a.pause(); a.currentTime = 50; cs.top + ' ' + cs.left";
+    all_say(
+        "<div id=t style='top: 10%; left: 10%'></div>",
+        &[(script, "calc(20% + 50px) calc(20% + 50px)")],
+    );
+}
+#[test]
 fn text_whose_lines_go_another_way_stands_in_a_box_of_its_own() {
     all_say(
         "<div><span id=t></span></div>",
