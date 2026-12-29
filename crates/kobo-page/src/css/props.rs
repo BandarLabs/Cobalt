@@ -39,7 +39,7 @@ const LONG: &[Long] = longs! {
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
     "animation-delay" "" "0s" "<time>#";
     "animation-direction" "" "normal" "[ normal | reverse | alternate | alternate-reverse ]#";
-    "animation-duration" "" "0s" "[ auto | <time+> ]#";
+    "animation-duration" "" "auto" "[ auto | <time+> ]#";
     "animation-fill-mode" "" "none" "[ none | forwards | backwards | both ]#";
     "animation-iteration-count" "" "1" "[ infinite | <number+> ]#";
     "animation-name" "" "none" "[ none | <frames-name> ]#";

@@ -707,7 +707,7 @@ impl Reader<'_> {
                     prefix = Some(s.to_string());
                     c.at += 1;
                 }
-                let uri = address(&mut c)?;
+                let (uri, _) = address(&mut c)?;
                 if !c.done() {
                     return None;
                 }

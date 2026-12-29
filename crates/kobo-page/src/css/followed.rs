@@ -16,7 +16,7 @@ use super::style::camel;
 use crate::animation::{self, Frame, Model, OfSheet};
 use crate::page::{moment, page};
 use kobo_dom::NodeId;
-use kobo_js::Vm;
+use kobo_js::{Obj, Vm};
 
 /// What a script has made of a movement.
 pub struct Steer {
@@ -88,6 +88,7 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
     let (Some(a), Some(between)) = (u.by.clone(), u.between.clone()) else {
         return;
     };
+    let easing = u.easing.as_deref().unwrap_or("ease").to_string();
     let of = OfSheet {
         key: k.0,
         name: u.name.clone(),
@@ -106,7 +107,7 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
         says: vec![(name.clone(), between[at as usize].to_string())],
     });
     let mut model = model(&a);
-    model.easing = easing_of(vm, k.0, &k.1);
+    model.easing = easing;
     let o = animation::of_sheet(vm, of, model, &frames, [start, now], false);
     motions(vm)
         .transitions
@@ -117,9 +118,14 @@ fn meet_transition(vm: &mut Vm, k: (Key, Name)) {
 /// How a transition of this property goes along, by the last name in the list
 /// that speaks of it.
 pub(super) fn easing_of(vm: &mut Vm, k: Key, p: &Name) -> String {
-    let names = cascade::named(vm, k, "transition-property");
     let ways = cascade::named(vm, k, "transition-timing-function");
     let ways = list(&ways);
+    let at = place_of(vm, k, p).unwrap_or(0);
+    ways[at % ways.len()].to_string()
+}
+/// The last place in the list of what takes time that speaks of a property.
+pub(super) fn place_of(vm: &mut Vm, k: Key, p: &Name) -> Option<usize> {
+    let names = cascade::named(vm, k, "transition-property");
     let is_it = |name: &&str| {
         *name == "all"
             || match props::find(name) {

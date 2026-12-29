@@ -370,6 +370,12 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             };
         }
         "word-spacing" if t == "normal" => return "0px".into(),
+        // As long as time tells how far it is, that is as good as nothing.
+        "animation-duration" if t.contains("auto") => {
+            if &*sibling(vm, k, "animation-timeline") == "auto" {
+                return t.replace("auto", "0s");
+            }
+        }
         "letter-spacing" if matches!(t, "0px" | "0") => return "normal".into(),
         "font-stretch" => {
             let known = [

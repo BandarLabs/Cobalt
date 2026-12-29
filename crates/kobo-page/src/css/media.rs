@@ -1197,6 +1197,13 @@ mod tests {
         assert_eq!(s("not (color: red)"), Some(false));
         assert_eq!(s("selector(a > b)"), Some(true));
         assert_eq!(s("selector(a >)"), Some(false));
+        assert_eq!(s("selector(::-webkit-scrollbar)"), Some(true));
+        assert_eq!(s("selector(::-webkit-nothing-of-ours)"), Some(false));
+        assert_eq!(s("selector(:is())"), Some(false));
+        assert_eq!(s("at-rule( @media )"), Some(true));
+        assert_eq!(s("at-rule(@nothing) or font-format(woff2)"), Some(true));
+        assert_eq!(s("at-rule(@charset)"), Some(false));
+        assert_eq!(s("font-format(opentype, truetype)"), Some(false));
         assert_eq!(s("(--a: )"), Some(true));
         assert_eq!(s("color: red"), None);
         assert_eq!(s("(color: red) and"), None);

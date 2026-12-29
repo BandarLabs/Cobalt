@@ -99,6 +99,15 @@ const NAMED: &[(&str, &str)] = &[
         "line-style",
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
+    // Palettes of a font, and what lies between some of them.
+    (
+        "palette",
+        "normal | light | dark | <dashed> | <palette-mix>",
+    ),
+    (
+        "palette-mix",
+        "palette-mix( <between> , [ <palette> && <share>? ]# )",
+    ),
     ("line-width", "<length+> | thin | medium | thick"),
     // The lines in gaps, one after the other. Only one part of the list may be
     // said again until there is one for each gap.

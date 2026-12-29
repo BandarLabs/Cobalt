@@ -1672,17 +1672,21 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
             at(i),
             "background-color" | "animation-range-start" | "animation-range-end"
         );
+        // No list of movements says what these go by.
+        let alone = alone || at(i) == "animation-timeline" && v[i] == "auto";
         if !alone && l.len() != count {
             return String::new();
         }
-        if at(i).starts_with("animation-range") && v[i] != "normal" {
+        if at(i).starts_with("animation-range") && l.iter().any(|x| *x != "normal") {
             return String::new();
         }
     }
     for k in 0..count {
-        let get = |n: &str| long(n).map_or("", |i| lists[i][k]);
+        let get = |n: &str| long(n).map_or("", |i| lists[i].get(k).unwrap_or(&lists[i][0]));
         let start = |n: &str| long(n).map_or("", |i| props::long(longs[i]).initial);
-        let said = |n: &str| get(n) != start(n);
+        // No length and none said come to the same.
+        let is_none = |n: &str| n == "animation-duration" && get(n) == "0s";
+        let said = |n: &str| get(n) != start(n) && !is_none(n);
         let mut w: Vec<String> = Vec::new();
         match name {
             "background" | "mask" => {

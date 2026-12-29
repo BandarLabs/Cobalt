@@ -949,7 +949,8 @@ impl<'s> Filler<'s> {
         let toks = kobo_dom::token::all(want);
         let inner = self.inner(want, &toks, depth);
         let want: Option<Rc<str>> = match self.part(inner)? {
-            None => return Ok(false),
+            // It is as if nothing had been said, which is like nothing.
+            None => None,
             Some((t, _)) => {
                 let (start, inherits) = self.src.start(name);
                 match t.trim().to_ascii_lowercase().as_str() {

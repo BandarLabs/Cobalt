@@ -94,6 +94,114 @@ impl Times {
     }
 }
 
+/// The same as [`now`], where also what moves further out and what else moves
+/// in the element has a say: a length in the size of a font that is growing, or
+/// a color that a custom property holds.
+pub fn read(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
+    let all = movers(vm, k, p);
+    let Some(first) = all.first().map(|m| m.0) else {
+        return now(vm, k, p);
+    };
+    let mut line = vec![k];
+    while let Some(u) = line.last().copied().filter(|u| *u != first) {
+        line.extend(cascade::above(vm, u));
+    }
+    line.reverse();
+    let end = value(vm, k, p);
+    let old = cascade::put_aside(vm, &line);
+    for (u, names) in all {
+        // They may go by each other.
+        for _ in 0..names.len().min(2) {
+            let told = |n: &Name| now(vm, u, n).map(|v| (n.clone(), v));
+            let told: Vec<_> = names.iter().filter_map(told).collect();
+            cascade::say_instead(vm, u, told);
+        }
+    }
+    let mut out = now(vm, k, p);
+    if out.is_none() {
+        // Where it comes to the same the layout knows more of it.
+        out = Some(value(vm, k, p)).filter(|v| *v != end);
+    }
+    cascade::put_back(vm, old);
+    out
+}
+fn value(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
+    match p {
+        Name::Long(p) => cascade::value(vm, k, *p),
+        Name::Custom(n) => cascade::custom_shown(vm, k, n).into(),
+    }
+}
+/// The elements from the outermost one on with what moves in them, where others
+/// may go by it.
+fn movers(vm: &mut Vm, k: Key, p: &Name) -> Vec<(Key, Vec<Name>)> {
+    let mut out = Vec::new();
+    let mut at = Some(k);
+    while let Some(u) = at {
+        let mut names = moving_in(vm, u);
+        names.retain(|n| match n {
+            Name::Custom(_) => u != k || n != p,
+            Name::Long(l) if u == k => {
+                let own = ["font-size", "font-family", "line-height", "color", "zoom"];
+                n != p && own.contains(&props::long(*l).name)
+            }
+            Name::Long(l) => props::long(*l).inherited(),
+        });
+        if !names.is_empty() {
+            out.push((u, names));
+        }
+        at = cascade::above(vm, u);
+    }
+    out.reverse();
+    out
+}
+/// What the movements of an element are about.
+fn moving_in(vm: &mut Vm, k: Key) -> Vec<Name> {
+    let mut out: Vec<Name> = Vec::new();
+    let of_block = |b: &super::decl::Block, out: &mut Vec<Name>| {
+        for d in &b.list {
+            if !out.contains(&d.name) {
+                out.push(d.name.clone());
+            }
+        }
+    };
+    let m = motions(vm);
+    out.extend(
+        m.transitions
+            .keys()
+            .filter(|t| t.0 == k)
+            .map(|t| t.1.clone()),
+    );
+    let named: Vec<Rc<str>> = m.animations.get(&k).map_or(Vec::new(), |all| {
+        all.iter().map(|u| u.name.clone()).collect()
+    });
+    for name in named {
+        let Some(rule) = matching::frames(vm, k.0, &name) else {
+            continue;
+        };
+        let What::Keyframes { rules, .. } = &rule.what else {
+            continue;
+        };
+        for r in rules.borrow().iter() {
+            if let What::Keyframe { body, .. } = &r.what {
+                of_block(&body.get(), &mut out);
+            }
+        }
+    }
+    for e in crate::animation::effects_on(vm, k) {
+        for s in e.steps.iter() {
+            s.says.with(|b| of_block(b, &mut out));
+        }
+    }
+    // Logical names are about one of the sides.
+    out.iter_mut().for_each(|n| {
+        if let Name::Long(l) = n {
+            *l = super::style::physical_of(vm, k, *l);
+        }
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
+}
 /// The value of a longhand or a custom property now, where a movement has a say
 /// in it.
 pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
@@ -131,12 +239,12 @@ pub struct Effect {
 pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let u = motions(vm).transitions.get(&(k, p.clone()))?;
     let object = u.object;
+    let way = u.easing.clone()?;
     let (by, [from, to]) = (u.by.clone()?, u.between.clone()?);
     let times = times(&by);
     let (began, held) = (u.began, u.held);
     let time = time_of(vm, began, held, object, &by);
     let (part, is_before) = times.progress(time?, false)?;
-    let way = easing_of(vm, k, p);
     let part = Easing::read(&way).map_or(part, |e| e.at(part, is_before));
     let value = mixed(vm, k, p, &from, &to, part);
     Some(finished(vm, k, p, &value))
@@ -180,7 +288,7 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
     let named = list(&named);
     let mut out = Vec::new();
     for (i, name) in named.iter().enumerate() {
-        let name = name.trim_matches(['"', '\'']);
+        let name = &*motion::called(name);
         let Some(u) = all.iter().find(|u| &*u.name == name) else {
             continue;
         };

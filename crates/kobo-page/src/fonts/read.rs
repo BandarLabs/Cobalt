@@ -467,7 +467,7 @@ mod tests {
                  url('b.ttf' cross-origin(anonymous))";
         let all = sources(t, "https://a.org/");
         let want = [
-            "https://a.org/a.ttf\0referrer-policy=no-referrer\0integrity=sha256-x",
+            "https://a.org/a.ttf\0integrity=sha256-x\0referrer-policy=no-referrer",
             "https://a.org/b.ttf\0cross-origin=anonymous",
         ];
         assert_eq!(all, want.map(|u| Source::Url(u.into())));
