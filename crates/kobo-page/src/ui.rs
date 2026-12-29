@@ -1913,7 +1913,12 @@ fn window_scroll(vm: &mut Vm) -> (f64, f64) {
     crate::boxes::scroll::position(p, Pane::Window(doc))
 }
 fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let s = window_scroll(vm);
+    let mut s = window_scroll(vm);
+    if s != (0.0, 0.0) {
+        // What has changed above it may move it.
+        crate::layout::refresh_for_script(vm);
+        s = window_scroll(vm);
+    }
     Ok(Value::num(if c.data == 0 { s.0 } else { s.1 }))
 }
 pub static WINDOW_METHODS: &[Method] = &[

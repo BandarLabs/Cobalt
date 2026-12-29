@@ -72,11 +72,16 @@ impl Boxes {
             Pane::Window(doc) => {
                 let root = p.dom.document_element(doc)?;
                 let mut r = self.reach(p, root);
+                let flow = &self.docs.get(&doc)?.flow;
+                // Where a page goes to the left, or up, nothing lies the other way.
+                let back = flow.root().map_or([false; 2], |id| flow.goes_back(id));
                 if let Some(ui) = p.part_ref::<Ui>().filter(|_| doc == p.main_doc()) {
-                    r[2] = r[2].max(ui.page_size.0);
-                    r[3] = r[3].max(ui.page_size.1);
+                    let told = [ui.page_size.0, ui.page_size.1];
+                    for i in (0..2).filter(|i| !back[*i]) {
+                        r[i + 2] = r[i + 2].max(told[i]);
+                    }
                 }
-                let [w, h] = self.docs.get(&doc)?.flow.view().map(f64::from);
+                let [w, h] = flow.view().map(f64::from);
                 Some([
                     (r[0].min(0.0), (r[2] - w).max(0.0)),
                     (r[1].min(0.0), (r[3] - h).max(0.0)),
@@ -206,7 +211,7 @@ pub(super) fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f
     Some((fit(to.0, x), fit(to.1, y)))
 }
 /// Has a pane scrolled so far.
-pub(super) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
+pub(crate) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
     let p = page(vm);
     let Some(to) = fitted(p, pane, to) else {
         return false;
@@ -228,6 +233,7 @@ pub(super) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
         },
         Pane::Element(n) => n,
     };
+    crate::keeping::let_go_in(p, pane);
     let b = p.part::<Boxes>();
     if to == (0.0, 0.0) {
         b.scrolls.remove(&n);
@@ -572,7 +578,7 @@ fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
 }
 impl Boxes {
     /// What scrolls around an element in its own document, the nearest first.
-    pub(super) fn panes_around(&self, p: &Page, n: NodeId) -> Vec<Pane> {
+    pub(crate) fn panes_around(&self, p: &Page, n: NodeId) -> Vec<Pane> {
         let b = self;
         let mut panes = Vec::new();
         let doc = p.dom.node(n).doc;
@@ -669,7 +675,7 @@ pub fn stuck_at(p: &Page, pane: Pane, n: NodeId, axis: usize, to: f64) -> f64 {
     all.map(|id| b.stuck(d, id, |_| to)[axis]).sum()
 }
 /// Where one sees into an element: its padding box in the window.
-fn view_in(b: &Boxes, p: &Page, e: NodeId) -> Option<[f64; 4]> {
+pub(crate) fn view_in(b: &Boxes, p: &Page, e: NodeId) -> Option<[f64; 4]> {
     let o = b.border(p, e)?;
     let [l, t, w, h] = b.client(p, e);
     Some([o.x + l, o.y + t, w, h])

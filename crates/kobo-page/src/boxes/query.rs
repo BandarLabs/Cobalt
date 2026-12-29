@@ -2,6 +2,7 @@
 //! window counted in, be it scrolled, moved, turned or stuck to an edge.
 
 use super::along::Around;
+use super::scroll::Pane;
 use super::{Boxes, Doc};
 use crate::css::matrix::{times, M};
 use crate::layout::{Clip, ElementBox};
@@ -527,6 +528,37 @@ impl Boxes {
         self.find(p, n)?;
         let all = self.rects(p, n);
         Some(joined(&all))
+    }
+    /// The same with all that is seen of what is in it, as far as it reaches out
+    /// to the right and down.
+    pub(crate) fn extent(&self, p: &Page, n: NodeId) -> Option<Rect> {
+        let r = self.border(p, n)?;
+        let (d, id) = self.find(p, n)?;
+        let shows = |i: usize| d.flow.look(id).overflow[i] == Overflow::Visible;
+        if d.flow.is_in_lines(id) || !(shows(0) && shows(1)) {
+            return Some(r);
+        }
+        let all = d.flow.reach(id, &|i| self.turned(d, i)).map(f64::from);
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        let [x, y] = [all[0].min(0.0), all[1].min(0.0)];
+        let whole = way.rect([x, y, all[2] - x, all[3] - y]);
+        Some(joined(&[r, whole]))
+    }
+    /// The panes that are scrolled just now, those in others first. The window of
+    /// the page itself is none of them.
+    pub(crate) fn scrolled_panes(&self, p: &Page) -> Vec<Pane> {
+        let deep = |n: NodeId| p.dom.ancestors(n).count();
+        let is_there = |n: &&NodeId| p.dom.node(**n).connected && self.has_box(**n);
+        let mut all: Vec<NodeId> = self.scrolls.keys().filter(is_there).copied().collect();
+        all.sort_by_cached_key(|&n| (std::cmp::Reverse(deep(n)), n));
+        let pane = |n: NodeId| {
+            let doc = p.dom.node(n).doc;
+            match p.dom.document_element(doc) == Some(n) {
+                true => Pane::Window(doc),
+                false => Pane::Element(n),
+            }
+        };
+        all.into_iter().map(pane).collect()
     }
     /// The same for any box of a document.
     pub(super) fn border_of(&self, p: &Page, doc: NodeId, id: Id) -> Option<Rect> {

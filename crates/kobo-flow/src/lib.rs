@@ -1425,6 +1425,10 @@ impl Flow {
         // What takes up room in a box that scrolls can be seen with the margins
         // around it, and with the padding of the box after that.
         let mut filled: HashMap<Id, [f32; 4]> = HashMap::new();
+        // A page that goes to the left shows what is out there, and nothing
+        // that lies beyond its right edge.
+        let page_back = self.root.map_or([false; 2], |r| self.goes_back(r));
+        let page_end = self.view;
         fn join(t: &mut [f32; 4], r: [f32; 4]) {
             t[0] = t[0].min(r[0]);
             t[1] = t[1].min(r[1]);
@@ -1521,7 +1525,7 @@ impl Flow {
             // Nor does one that is shown where nothing can be scrolled to.
             let is_lost = scrolls && {
                 let (back, end, border) = match p.holder {
-                    PAGE => ([false; 2], [f32::MAX; 2], [0.0; 4]),
+                    PAGE => (page_back, page_end, [0.0; 4]),
                     h => (self.goes_back(h), self.place(h).size, self.place(h).border),
                 };
                 let first = [border[3], border[0]];

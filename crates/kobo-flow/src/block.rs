@@ -1,6 +1,7 @@
 //! Blocks: one below the other, their margins falling together, around
 //! floats.
 
+use crate::clamp;
 use crate::floats::Floats;
 use crate::style::{
     AlignContent, AlignItems, Clear, Display, Edge, Mode, Overflow, Stands, TextAlign, Which,

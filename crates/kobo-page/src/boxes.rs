@@ -162,6 +162,9 @@ pub struct Boxes {
     half_done: bool,
     /// What was left of looking at the elements when that was broken off.
     walk: Option<Box<Walk>>,
+    /// Elements that stand in line with others now or no longer do, since the
+    /// last time that all were in their places.
+    pub(crate) shifted: Vec<NodeId>,
     /// How far the texts with counters in them are written.
     counts: QuickMap<NodeId, counters::Count>,
     /// Elements with buttons or marks that scroll something.
@@ -211,6 +214,7 @@ impl Part for Boxes {
             w.left.retain(|s| !is_gone(s));
             w.then = w.then.take().filter(|t| !gone(t.0));
         }
+        self.shifted.retain(|n| !gone(*n));
         self.pictured.retain(|n| !gone(*n));
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(n.0));
@@ -639,7 +643,7 @@ pub fn fonts_changed(p: &mut Page) {
         if crate::css::value::has_shares_of_letters() {
             cascade::forget_values(p);
         }
-        crate::keeping::before(p);
+        crate::keeping::before_fonts(p);
         let b = p.part::<Boxes>();
         // The looks keep what they have been told of their fonts.
         b.docs.clear();
@@ -694,6 +698,8 @@ struct Work<'a> {
     filled: HashMap<(NodeId, Id), [f32; 4]>,
 }
 pub type Over = Rc<dyn Fn() -> bool>;
+/// So many elements that leave the line of the others are remembered.
+const SHIFTED: usize = 64;
 /// So many elements are looked at between two such questions, and so many
 /// boxes laid out.
 const EVERY: [u32; 2] = if cfg!(test) { [1, 1] } else { [8, 128] };
@@ -742,8 +748,8 @@ pub fn refresh(vm: &mut Vm) {
         }
         return;
     }
-    crate::keeping::before(p);
-    let b = std::mem::take(p.part::<Boxes>());
+    crate::keeping::before(vm);
+    let b = std::mem::take(page(vm).part::<Boxes>());
     let beside = vm.heap.beside.saturating_sub(b.weigh());
     b.held.set_budget(crate::budget::for_text(beside));
     vm.heap.worked_long();
@@ -1438,6 +1444,10 @@ impl Work<'_> {
             && !dress.look.skips_contents
             && dress.look.display != Display::Column;
         let was_open = self.b.rec(n).is_some_and(|r| r.open);
+        let was_out = old.as_ref().map(|o| o.look.is_out());
+        if was_out.is_some_and(|o| o != dress.look.is_out()) && self.b.shifted.len() < SHIFTED {
+            self.b.shifted.push(n);
+        }
         let r = self.b.rec_mut(n);
         r.dress = Some(dress.clone());
         r.id = id;
