@@ -2015,17 +2015,6 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let doc = make(vm, n, &url, shown, None);
     crate::csp::given(page(vm), doc, &url, head);
     let origin = origin_for(vm, n, &url, None, rules);
-    if !contact::page_comes(vm, n, &url, &origin, head) {
-        enough(vm, id);
-        show_nothing(vm, n, &url, rules.of_nobody());
-        return;
-    }
-    keep_apart(vm, Some(n), &origin, head.header(KEEP_APART));
-    if plain {
-        if let Some(d) = page(vm).dom.document_mut(doc) {
-            d.html = true;
-        }
-    }
     // A server that has sent it on elsewhere may have been told more than who is
     // there now.
     let from = frames(vm).coming.get(&id).map(|c| {
@@ -2037,6 +2026,18 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         }
         .unwrap_or_default()
     });
+    let told = from.clone().unwrap_or_default();
+    if !contact::page_comes(vm, n, (&asked, &url), &origin, head, &told) {
+        enough(vm, id);
+        show_nothing(vm, n, &url, rules.of_nobody());
+        return;
+    }
+    keep_apart(vm, Some(n), &origin, head.header(KEEP_APART));
+    if plain {
+        if let Some(d) = page(vm).dom.document_mut(doc) {
+            d.html = true;
+        }
+    }
     #[cfg(feature = "offline")]
     let from = {
         let wire = page(vm).wire.borrow();
