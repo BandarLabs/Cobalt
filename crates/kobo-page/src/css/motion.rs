@@ -200,7 +200,15 @@ fn time(text: &str) -> f64 {
     let of = |unit: &str| text.strip_suffix(unit)?.trim().parse::<f64>().ok();
     match of("ms").or_else(|| of("s").map(|s| s * 1e3)) {
         Some(t) => t,
-        None => super::value::single(text).map_or(0.0, |(n, u)| if u == "s" { n * 1e3 } else { n }),
+        None => {
+            let toks = super::value::tokens(text);
+            let sum = super::value::Calc::read(&mut super::value::Cur::new(&toks), None);
+            match sum {
+                Some((super::value::Calc::Num(n, "s"), _)) => n * 1e3,
+                Some((super::value::Calc::Num(n, "ms"), _)) => n,
+                _ => 0.0,
+            }
+        }
     }
 }
 /// The name that a word or a string of a style stands for.
@@ -298,6 +306,7 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
     }
     note(vm, k);
     let mut out = Vec::new();
+    let mut is_own = false;
     for a in all {
         if followed::is_off(vm, k, &a.name) {
             continue;
@@ -313,7 +322,14 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             // One that goes with scrolling shows the most when it is in view.
             clearest(&frames)
         } else if a.is_paused {
-            (a.delay <= 0.0 || a.fills[0]).then(|| a.turned(0.0, 0.0))
+            if let Some(rule) = super::moving::held(vm, k, &a, &names) {
+                is_own = true;
+                out.push(rule);
+                continue;
+            }
+            super::moving::times(&a)
+                .progress(0.0, false)
+                .map(|p| p.0 * 100.0)
         } else if a.count.is_finite() {
             a.fills[1].then(|| a.end())
         } else {
@@ -331,7 +347,8 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             }
         }
     }
-    (out, true)
+    // What lies between two keyframes goes by the size of its own letters.
+    (out, !is_own)
 }
 fn keys(frame: &Rule) -> impl Iterator<Item = f64> {
     let all = match &frame.what {

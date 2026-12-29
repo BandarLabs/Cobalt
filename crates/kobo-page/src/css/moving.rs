@@ -12,7 +12,7 @@ use super::easing::Easing;
 use super::matching::{self, Source};
 use super::motion::{self, list, motions, Animation, Under};
 use super::props;
-use super::rules::What;
+use super::rules::{Rule, What};
 use crate::page::{moment, page};
 use kobo_js::Vm;
 use std::rc::Rc;
@@ -249,7 +249,7 @@ pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let value = mixed(vm, k, p, &from, &to, part);
     Some(finished(vm, k, p, &value))
 }
-fn times(a: &Animation) -> Times {
+pub(super) fn times(a: &Animation) -> Times {
     Times {
         delay: a.delay,
         duration: a.duration,
@@ -306,6 +306,63 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
         });
     }
     out
+}
+/// What an animation comes to that is held between two of its keyframes, as if
+/// it was a keyframe of its own. Pages show how far something has come this
+/// way. One that is held at its beginning needs none of that, unless it starts
+/// with a step.
+pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc<Rule>> {
+    let i = list(names)
+        .iter()
+        .rposition(|n| motion::called(n) == a.name)?;
+    let is_stepped = |vm: &mut Vm| {
+        let ways = cascade::named(vm, k, "animation-timing-function");
+        ways.contains("step")
+    };
+    if a.delay == 0.0 && !is_stepped(vm) || cascade::base(vm, k).zoom != 1.0 {
+        return None;
+    }
+    let (progress, _) = times(a).progress(0.0, false)?;
+    let rule = matching::frames(vm, k.0, &a.name)?;
+    let What::Keyframes { rules, .. } = &rule.what else {
+        return None;
+    };
+    let mut about: Vec<Name> = Vec::new();
+    for r in rules.borrow().iter() {
+        let Some(body) = r.what.body() else { continue };
+        for d in &body.get().list {
+            let name = d.name.text();
+            if !name.starts_with("animation") && !name.starts_with("transition") {
+                about.push(d.name.clone());
+            }
+        }
+    }
+    for p in &mut about {
+        if let Name::Long(l) = p {
+            *l = super::style::physical_of(vm, k, *l);
+        }
+    }
+    about.sort_unstable();
+    about.dedup();
+    let mut block = super::decl::Block::new(super::decl::Holds::Keyframe);
+    for p in about {
+        let e = Effect {
+            steps: Rc::new(steps_of(vm, k, &a.name, i, &p)),
+            progress,
+        };
+        let names = all_names(vm, k, &p);
+        let under = cascade::as_if(vm, k, &p, None);
+        let v = come_to(vm, k, &p, &names, &e, &under);
+        block.list.push(super::decl::Decl {
+            val: Val::Text(finished(vm, k, &p, &v)),
+            name: p,
+            important: false,
+        });
+    }
+    Some(super::rules::new_rule(What::Keyframe {
+        keys: std::cell::RefCell::new(vec![progress * 100.0]),
+        body: super::rules::Body::ready(block),
+    }))
 }
 /// The keyframes of an animation that say something of a property.
 fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize, p: &Name) -> Vec<Step> {
