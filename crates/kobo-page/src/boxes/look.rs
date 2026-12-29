@@ -267,6 +267,8 @@ pub struct Dress {
     pub shaped: Option<Rc<Shaped>>,
     /// `overflow` as it was before the window took it over.
     pub overflow: [Overflow; 2],
+    /// Where what is in it is cut off, if that is not at its padding.
+    pub clip_margin: Option<(super::clips::Edge, f32)>,
     pub list: ListStyle,
     pub case: Case,
     /// Styles in it may ask how large it is.
@@ -636,6 +638,7 @@ fn make(
         turn: None,
         shaped: None,
         overflow: [Overflow::Visible; 2],
+        clip_margin: None,
         list: up.map_or_else(
             || ListStyle {
                 kind: "disc".into(),
@@ -830,6 +833,7 @@ fn make(
                     _ => Overflow::Scroll,
                 };
             }
+            "overflow-clip-margin" => d.clip_margin = Some(super::clips::margin(&c.text(name))),
             "font-family" => {
                 let mark = marked(&font.family).to_string();
                 font.family = (c.text(name).to_ascii_lowercase() + &mark).into();
@@ -1412,11 +1416,10 @@ fn make(
     d.items = s.display.is_flex()
         || s.display.is_grid()
         || (d.shows == Shows::Contents && up.is_some_and(|u| u.items));
-    // What scrolls one way is cut off the other way too.
+    // What scrolls one way does so the other way too, unless it is cut off there.
     if s.overflow.iter().any(|o| o.scrolls()) {
         s.overflow = s.overflow.map(|o| match o {
             Overflow::Visible => Overflow::Scroll,
-            Overflow::Clip => Overflow::Hidden,
             o => o,
         });
     }
@@ -1428,11 +1431,17 @@ fn make(
             o => o,
         });
     }
+    let is_body = matches!(trade, Trade::Body | Trade::OldBody);
+    let is_kept = is_body
+        && names.iter().any(|&p| props::long(p).name == "contain")
+        && &*c.text("contain") != "none";
     match trade {
         // The window shows what would be cut off here.
         Trade::Root => s.overflow = [Overflow::Visible; 2],
         Trade::Body | Trade::OldBody
-            if up.is_some_and(|u| u.overflow == [Overflow::Visible; 2]) =>
+            // A body that is contained in any way keeps it for itself.
+            if up.is_some_and(|u| u.overflow == [Overflow::Visible; 2])
+                && !is_kept =>
         {
             s.overflow = [Overflow::Visible; 2];
         }

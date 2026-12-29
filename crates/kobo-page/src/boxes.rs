@@ -11,6 +11,7 @@ pub mod counters;
 pub mod emphasis;
 mod formulas;
 pub use formulas::{is_in as is_in_formula, leaning};
+pub mod clips;
 pub mod glide;
 pub mod grid;
 mod initials;

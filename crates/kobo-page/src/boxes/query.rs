@@ -594,7 +594,7 @@ impl Boxes {
     }
     /// Its padding box, from the corner of its border box, and the size of
     /// its border box.
-    fn inner(d: &Doc, id: Id) -> ([f64; 4], [f64; 2]) {
+    pub(super) fn inner(d: &Doc, id: Id) -> ([f64; 4], [f64; 2]) {
         let p = d.flow.place(id);
         let [w, h] = wide(p.size);
         let look = d.flow.look(id);
@@ -761,7 +761,7 @@ impl Boxes {
                 scrolls: false,
             })
         } else {
-            let mut r = [x, y, w, h];
+            let mut r = self.shows(d, id);
             // An axis that is not cut off goes on as far as one likes.
             for i in 0..2 {
                 if look.overflow[i] == Overflow::Visible {
@@ -1090,7 +1090,7 @@ impl Boxes {
             steps += 1;
             let look = d.flow.look(at);
             if look.overflow != [Overflow::Visible; 2] {
-                let ([x, y, w, h], _) = Boxes::inner(d, at);
+                let [x, y, w, h] = self.shows(d, at);
                 let Some((a, b)) = self.way(p, d, doc, at, false).back(point) else {
                     return false;
                 };

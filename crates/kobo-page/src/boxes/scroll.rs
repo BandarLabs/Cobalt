@@ -89,10 +89,17 @@ impl Boxes {
                 }
                 let r = self.reach(p, n);
                 let [_, _, w, h] = self.client(p, n);
-                Some([
+                let mut room = [
                     (r[0].min(0.0), (r[2] - w).max(0.0)),
                     (r[1].min(0.0), (r[3] - h).max(0.0)),
-                ])
+                ];
+                // One that scrolls one way only stays where it is the other way.
+                for (room, own) in room.iter_mut().zip(look.overflow) {
+                    if own == Overflow::Clip {
+                        *room = (0.0, 0.0);
+                    }
+                }
+                Some(room)
             }
         }
     }

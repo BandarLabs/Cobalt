@@ -289,7 +289,7 @@ const LONG: &[Long] = longs! {
     "outline-width" "" "medium" "<line-width>";
     "overflow-anchor" "" "auto" "auto | none";
     "overflow-block" "" "visible" "visible | hidden | clip | scroll | auto";
-    "overflow-clip-margin" "" "0px" "<box> || <length+>";
+    "overflow-clip-margin" "" "0px" "<box> || <length>";
     "overflow-inline" "" "visible" "visible | hidden | clip | scroll | auto";
     "overflow-wrap" "i" "normal" "normal | break-word | anywhere";
     "overflow-x" "" "visible" "visible | hidden | clip | scroll | auto | overlay";

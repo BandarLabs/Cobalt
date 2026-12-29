@@ -422,25 +422,27 @@ impl<'a, 'v> Painter<'a, 'v> {
         }
         let skin = self.skin(id);
         let f = self.frame(id);
-        let mut area = skin::Area::Padding;
-        let mut margin = 0.0;
+        let mut shape = f.shape(&skin, skin::Area::Padding);
         if shown.contains(&kobo_flow::style::Overflow::Clip) {
             if let Some(k) = self.d.key(self.vm, id) {
+                use crate::boxes::clips::{margin, Edge};
                 let t = crate::css::cascade::named(self.vm, k, "overflow-clip-margin");
-                for part in t.split_ascii_whitespace() {
-                    match part {
-                        "content-box" => area = skin::Area::Content,
-                        "border-box" => area = skin::Area::Border,
-                        "padding-box" => area = skin::Area::Padding,
-                        _ => {
-                            margin =
-                                crate::css::compute::pixels(part).unwrap_or(0.0).max(0.0) as f32
-                        }
-                    }
+                let (from, by) = margin(&t);
+                let area = match from {
+                    Edge::Border => skin::Area::Border,
+                    Edge::Padding => skin::Area::Padding,
+                    Edge::Content => skin::Area::Content,
+                };
+                let inner = shape.rect;
+                shape = boxes::swollen(f.shape(&skin, area), by);
+                // The way it scrolls it ends at its padding.
+                for i in (0..2).filter(|i| shown[*i].scrolls()) {
+                    shape = plain(shape.rect);
+                    shape.rect.at[i] = inner.at[i];
+                    shape.rect.size[i] = inner.size[i];
                 }
             }
         }
-        let mut shape = boxes::grown(f.shape(&skin, area), margin);
         const FAR: f32 = 1.0e5;
         for (i, o) in shown.iter().enumerate() {
             if *o == Visible {

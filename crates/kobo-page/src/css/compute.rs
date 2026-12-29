@@ -408,16 +408,17 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             }
         }
         "overflow-x" | "overflow-y" => {
-            // One that scrolls makes the other one scroll as well.
+            // One that scrolls makes the other one scroll as well, if that is
+            // not told to cut off.
             let other = if name == "overflow-x" {
                 "overflow-y"
             } else {
                 "overflow-x"
             };
-            if matches!(t, "visible" | "clip") {
+            if t == "visible" {
                 let other = given_word(vm, k, other);
                 if !matches!(&*other, "visible" | "clip") {
-                    return if t == "visible" { "auto" } else { "hidden" }.into();
+                    return "auto".into();
                 }
             }
         }
