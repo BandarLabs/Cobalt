@@ -1110,6 +1110,10 @@ impl Reader {
         }
         self.picture_index.take();
         self.chapter_starts.clear();
+        // advance_by appends to the current batch. A fresh layout (for
+        // example after typesetting a formula) must start without old pages.
+        self.pages.clear();
+        self.page = 0;
         let at = index_of(self.memory.at);
         // A saved block and its byte offset are independent of page numbers.
         // Start there even if it is the last chapter of a very long book.
@@ -6997,6 +7001,7 @@ fn block_emphasis(rich: &kobo_doc::RichBlock, faces: &BookFaces) -> Vec<kobo_ui:
             || span.style.subscript
             || span.style.small_caps
             || span.style.code
+            || span.style.task.is_some()
             || rich.style.font_family.is_some()
         {
             let first = runs.len();
@@ -7056,6 +7061,13 @@ impl BookFaces {
                 run.book_font = slots[0];
             }
         }
+        // Normalized spans carry the gap before the first word. Keep that
+        // gap in prose so it gets neither a code cell nor a strike through it.
+        let from = if (style.code || style.strikethrough) && text[from..to].starts_with(' ') {
+            from + 1
+        } else {
+            from
+        };
         let mut start = from;
         if style.small_caps {
             for (offset, ch) in text[from..to].char_indices() {
@@ -7548,6 +7560,23 @@ mod tests {
         }
         r.act(action::GO_TO, &panel());
         assert_eq!(r.chrome(), Chrome::GoTo, "once counted, Go to opens");
+    }
+
+    #[test]
+    fn a_late_formula_replaces_the_first_layout_without_repeating_the_page() {
+        let doc = kobo_doc::markdown::parse("# Soundings\n\nThe formula is $d = vt / 2$.");
+        let mut reader =
+            Reader::open_incremental(doc, Memory::default(), &panel(), BTreeMap::new());
+        let name = reader.pictures_wanted()[0].to_owned();
+        let tile = kobo_ui::TilePicture::new(kobo_ui::PictureHandle(1), 140, 44);
+        for _ in 0..2 {
+            reader.set_pictures_incremental(BTreeMap::from([(name.clone(), tile)]), &panel());
+            while reader.layout_pending() {
+                reader.advance_layout();
+            }
+            assert_eq!(reader.page_count(), 1);
+            assert!(!reader.forward());
+        }
     }
 
     #[test]

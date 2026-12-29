@@ -8580,6 +8580,15 @@ const fn run_size(size: FontSize, styled: TextPresentation) -> FontSize {
 /// twice. The line is still broken by the full width, which only ever asks
 /// for a little more room than the line then takes.
 fn measure_run_in(run: &str, size: FontSize, face: Face, styled: TextPresentation) -> i32 {
+    if styled.task.is_some() {
+        // One square and the same gap for both [ ] and [x]. A line break
+        // candidate can split the empty marker at its internal space.
+        return if run.starts_with('[') {
+            size.line_height_in(face).max(1) * 2 / 3
+        } else {
+            0
+        };
+    }
     if let Some(font) = styled.book_font {
         return with_reading_font(Some(font), || {
             measure_run_in(
@@ -8611,6 +8620,18 @@ fn measure_run_in(run: &str, size: FontSize, face: Face, styled: TextPresentatio
     }
 }
 
+// Inline code follows the paragraph's size. The mono face normally
+// follows the interface, which would leave it unchanged as the book grows.
+fn with_run_face<T>(prose: Face, code: bool, body: impl FnOnce(Face) -> T) -> T {
+    if !code {
+        body(prose)
+    } else if prose == Face::Reading {
+        with_text_scale(reading_scale(), || body(Face::Mono))
+    } else {
+        body(Face::Mono)
+    }
+}
+
 /// The width of `text[from..to]` as a styled paragraph sets it: each run in
 /// its own cut, a formula as its picture.
 ///
@@ -8638,6 +8659,7 @@ fn measure_rich_range(
     // drawn in.
     let code_inside = spans.iter().take(MAX_RICH_TEXT_SPANS).any(|span| {
         (span.presentation.code
+            || span.presentation.task.is_some()
             || span.presentation.small_caps
             || span.presentation.superscript
             || span.presentation.subscript
@@ -8658,14 +8680,15 @@ fn measure_rich_range(
                 .nth(1)
                 .map_or(to, |(offset, _)| cursor + offset);
         }
-        let run_face = if styled.code { Face::Mono } else { face };
-        total = total.saturating_add(if styled.small_caps || styled.book_font.is_some() {
-            measure_run_in(&text[cursor..end], size, run_face, styled)
-        } else if styled.emphasis {
-            measure_italic_range(text, cursor, end, size, run_face, formulae, line_height)
-        } else {
-            measure_range_in(text, cursor, end, size, run_face, formulae, line_height)
-        });
+        total = total.saturating_add(with_run_face(face, styled.code, |run_face| {
+            if styled.task.is_some() || styled.small_caps || styled.book_font.is_some() {
+                measure_run_in(&text[cursor..end], size, run_face, styled)
+            } else if styled.emphasis {
+                measure_italic_range(text, cursor, end, size, run_face, formulae, line_height)
+            } else {
+                measure_range_in(text, cursor, end, size, run_face, formulae, line_height)
+            }
+        }));
         cursor = end;
     }
     total
@@ -8771,19 +8794,15 @@ fn placed_x(text: &str, placed: &[PlacedRun], line_x: i32, offset: usize, face: 
             // face, so measuring its prefix in prose put the end of every
             // target after it in the wrong place: a link inside inline code
             // underlined a span that started and ended somewhere else.
-            let face = if styled.code { Face::Mono } else { face };
             run.x
                 .saturating_add(word_shift(
                     &text[run.start..run.end],
                     offset - run.start,
                     run.extra,
                 ))
-                .saturating_add(measure_run_in(
-                    &text[run.start..offset],
-                    FontSize::Body,
-                    face,
-                    styled,
-                ))
+                .saturating_add(with_run_face(face, styled.code, |run_face| {
+                    measure_run_in(&text[run.start..offset], FontSize::Body, run_face, styled)
+                }))
         }
         _ => run.x,
     }
@@ -8942,7 +8961,7 @@ fn rich_text_lines(
             return (ranges, initial);
         }
     }
-    let ranges = match initial {
+    let ranges = with_run_face(prose, presentation.monospaced, |prose| match initial {
         Some(initial) => wrap_ranges_from(
             text,
             initial.end,
@@ -8970,7 +8989,7 @@ fn rich_text_lines(
             formulae,
             line_height,
         ),
-    };
+    });
     (ranges, initial)
 }
 
@@ -9231,8 +9250,9 @@ fn layout_table_cell(
                 run_end = *end;
             }
             let run = &text[cursor..run_end];
-            let run_face = if styled.code { Face::Mono } else { face };
-            let width = measure_run_in(run, size, run_face, styled);
+            let width = with_run_face(face, styled.code, |run_face| {
+                measure_run_in(run, size, run_face, styled)
+            });
             layout.nodes.push(LayoutNode {
                 id,
                 rect: Rect {
@@ -9500,23 +9520,13 @@ fn layout_node(
             let rich_text_limit = MAX_LAYOUT_NODES.saturating_sub(1);
             let (line_height, before, after, indent) = rich_text_spacing(*presentation, prose);
             let block = block_indent(*presentation, prose);
-            // A monospaced paragraph is wrapped in the face its runs are
-            // drawn in, not in the prose face. Wrapping in one face and
-            // drawing in another is how a code block ends up a line longer or
-            // shorter than the page it was fitted to: the two cannot disagree
-            // if the wrap is done in the face that draws.
-            let wrap_face = if presentation.monospaced {
-                Face::Mono
-            } else {
-                prose
-            };
             let (ranges, initial) = rich_text_lines(
                 text,
                 spans,
                 formulae,
                 *presentation,
                 width,
-                wrap_face,
+                prose,
                 line_height,
                 indent,
             );
@@ -9769,9 +9779,10 @@ fn layout_node(
                     if presentation.monospaced {
                         styled.code = true;
                     }
-                    let run_face = if styled.code { Face::Mono } else { prose };
                     let run = &text[cursor..end];
-                    let run_width = measure_run_in(run, FontSize::Body, run_face, styled);
+                    let run_width = with_run_face(prose, styled.code, |run_face| {
+                        measure_run_in(run, FontSize::Body, run_face, styled)
+                    });
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
@@ -10147,16 +10158,20 @@ fn layout_node(
                 0
             };
             let text_width = max(1, full_width - mark - 2 * inset);
-            let lines = if matches!(role, QuoteRole::Command | QuoteRole::Listing(_)) {
-                wrap_command(text, text_width, size)
-            } else {
-                wrap_text_in(text, text_width, size, face)
-            };
+            let code = matches!(role, QuoteRole::Command | QuoteRole::Listing(_));
+            let (lines, line_height) = with_run_face(prose, code, |_| {
+                let lines = if code {
+                    wrap_command(text, text_width, size)
+                } else {
+                    wrap_text_in(text, text_width, size, face)
+                };
+                (lines, size.line_height_in(face))
+            });
             // A byline is one short line and is allowed to be shorter than a
             // finger: it is not a control, and forcing it to the minimum text
             // height is what put a comment's author a whole blank line away
             // from the comment.
-            let measured = lines.len() as i32 * size.line_height_in(face);
+            let measured = lines.len() as i32 * line_height;
             let height = match role {
                 QuoteRole::Body => max(MIN_TEXT_HEIGHT, measured),
                 QuoteRole::Byline => byline_height(measured, metrics),
@@ -21415,27 +21430,30 @@ fn paint_layout(
                     }
                     QuoteRole::Body => (0, 0),
                 };
-                if let QuoteRole::Listing(syntax) = role {
-                    listing::draw(
-                        surface,
-                        &node.text_lines,
-                        node.rect.x + left,
-                        node.rect.y + top,
-                        syntax,
-                        clip,
-                    );
-                } else {
-                    draw_lines_in(
-                        surface,
-                        &node.text_lines,
-                        node.rect.x + left,
-                        node.rect.y + top,
-                        role.size(),
-                        role.face(prose),
-                        role.tone(),
-                        clip,
-                    );
-                }
+                let code = matches!(role, QuoteRole::Command | QuoteRole::Listing(_));
+                with_run_face(prose, code, |_| {
+                    if let QuoteRole::Listing(syntax) = role {
+                        listing::draw(
+                            surface,
+                            &node.text_lines,
+                            node.rect.x + left,
+                            node.rect.y + top,
+                            syntax,
+                            clip,
+                        );
+                    } else {
+                        draw_lines_in(
+                            surface,
+                            &node.text_lines,
+                            node.rect.x + left,
+                            node.rect.y + top,
+                            role.size(),
+                            role.face(prose),
+                            role.tone(),
+                            clip,
+                        );
+                    }
+                });
             }
             // The face the layout wrapped these lines in, never a default.
             // Measuring in one face and drawing in another is what puts a line
@@ -21630,20 +21648,32 @@ fn paint_layout(
                     if let Some(wash) = presentation.background {
                         fill_colour_clipped(surface, node.rect, wash, clip);
                     }
-                    draw_rich_text(
-                        surface,
-                        text,
-                        node.rect,
-                        FontSize::Body,
-                        if presentation.code { Face::Mono } else { prose },
-                        presentation,
-                        if presentation.muted {
-                            tone::MUTED
-                        } else {
-                            tone::INK
-                        },
-                        clip,
-                    );
+                    with_run_face(prose, presentation.code, |face| {
+                        let size = FontSize::Body;
+                        let mut rect = node.rect;
+                        // Keep the selection band on the full line. Align only the ink.
+                        if face != prose {
+                            if let (Some(base), Some(run)) =
+                                (size.ascent_in(prose), size.ascent_in(face))
+                            {
+                                rect.y = rect.y.saturating_add(base - run);
+                            }
+                        }
+                        draw_rich_text(
+                            surface,
+                            text,
+                            rect,
+                            size,
+                            face,
+                            presentation,
+                            if presentation.muted {
+                                tone::MUTED
+                            } else {
+                                tone::INK
+                            },
+                            clip,
+                        );
+                    });
                 }
             }
             // The bars themselves are only a background. Drawing them as
@@ -23652,17 +23682,19 @@ pub fn byline_block_height(lines: usize, face: Face, metrics: &DisplayMetrics) -
 pub fn command_lines(text: &str, width: i32, metrics: &DisplayMetrics) -> Vec<String> {
     let (_, full_width) = quote_offsets(metrics, width, 0);
     let inset = command_inset(metrics).0;
-    wrap_command(
-        text,
-        max(1, full_width - 2 * inset),
-        QuoteRole::Command.size(),
-    )
+    with_text_scale(metrics.text_scale, || {
+        wrap_command(
+            text,
+            max(1, full_width - 2 * inset),
+            QuoteRole::Command.size(),
+        )
+    })
 }
 
 /// The most lines of a command whose panel is no taller than `room`.
 #[must_use]
 pub fn command_lines_within(room: i32, metrics: &DisplayMetrics) -> usize {
-    let line = QuoteRole::Command.size().line_height_in(Face::Mono).max(1);
+    let line = command_line_height(metrics);
     let (_, above) = command_inset(metrics);
     if room < MIN_TEXT_HEIGHT {
         return 0;
@@ -23673,11 +23705,16 @@ pub fn command_lines_within(room: i32, metrics: &DisplayMetrics) -> usize {
 /// How tall a command's panel is drawn, given how many lines it holds.
 #[must_use]
 pub fn command_block_height(lines: usize, metrics: &DisplayMetrics) -> i32 {
-    let size = QuoteRole::Command.size();
     let measured = i32::try_from(lines)
         .unwrap_or(i32::MAX)
-        .saturating_mul(size.line_height_in(Face::Mono));
+        .saturating_mul(command_line_height(metrics));
     command_height(measured, metrics)
+}
+
+fn command_line_height(metrics: &DisplayMetrics) -> i32 {
+    with_text_scale(metrics.text_scale, || {
+        QuoteRole::Command.size().line_height_in(Face::Mono).max(1)
+    })
 }
 
 /// The paper between a command's panel and its words: beside them, and
