@@ -251,9 +251,15 @@ impl Request {
             ..Head::default()
         })
     }
-    /// Makes it the one that goes to where a server has sent it on, with this
-    /// status. The address itself is left as the page wrote it.
-    pub fn is_sent_on(&mut self, status: u16, last: &Url, next: &Url) {
+    /// Makes it the one that goes to where a server has sent it on with this
+    /// answer. The address itself is left as the page wrote it.
+    pub fn is_sent_on(&mut self, answer: &Head, last: &Url, next: &Url) {
+        let status = answer.status;
+        // The one that sends it on may say how much the next is told of where
+        // it comes from.
+        if let Some(policy) = crate::fetch::policy::of_answer(&answer.headers) {
+            self.policy = policy;
+        }
         // A form that was taken is followed by a page to look at.
         if (matches!(status, 301 | 302) && self.method == "POST")
             || (status == 303 && self.method != "HEAD")
@@ -1116,19 +1122,57 @@ mod tests {
             format!("{} {} {}", r.method, r.body.len(), all.join(" "))
         };
         let mut r = asks(Step::No);
-        r.is_sent_on(302, &last, &next);
+        r.is_sent_on(&sent_on(302, None), &last, &next);
         let told = "Origin=null Referer=https://a.example/";
         let said = "Sec-Fetch-Dest=empty Sec-Fetch-Mode=no-cors Sec-Fetch-Site=cross-site";
         assert_eq!(read(&r), format!("GET 0 {told} {said}"));
         let mut r = asks(Step::Page);
-        r.is_sent_on(303, &last, &next);
+        r.is_sent_on(&sent_on(303, None), &last, &next);
         assert_eq!(read(&r), format!("GET 0 Referer=https://a.example/ {said}"));
         // The same thing asked again, on the same site: all of it goes along.
         let mut r = asks(Step::No);
-        r.is_sent_on(307, &last, &url("https://a.example/else"));
+        r.is_sent_on(&sent_on(307, None), &last, &url("https://a.example/else"));
         let kept = "Content-Type=text/plain Authorization=Bearer x Origin=https://c.example";
         let told = "Referer=https://a.example/form?secret";
         assert_eq!(read(&r), format!("POST 1 {kept} {told} {said}"));
+    }
+
+    /// The answer of a server that sends one on, with its `Referrer-Policy`.
+    fn sent_on(status: u16, policy: Option<&str>) -> Head {
+        let policy = policy.map(|p| ("Referrer-Policy".into(), p.into()));
+        Head {
+            status,
+            headers: policy.into_iter().collect(),
+            ..Head::default()
+        }
+    }
+    #[test]
+    fn a_server_that_sends_one_on_says_how_much_the_next_is_told() {
+        let url = |s: &str| Url::parse(s, None).unwrap();
+        let (from, own) = ("https://a.example/page?q", url("https://a.example/one"));
+        let (other, third) = (url("https://b.example/two"), url("https://c.example/"));
+        let told = |steps: &[Option<&str>]| {
+            let mut r = Request {
+                policy: "unsafe-url",
+                told: from.into(),
+                ..Request::get("https://a.example/one")
+            };
+            r.say_from(&own);
+            for (policy, next) in steps.iter().zip([&other, &third]) {
+                r.is_sent_on(&sent_on(302, *policy), &own, next);
+            }
+            r.referrer().map(str::to_string)
+        };
+        assert_eq!(told(&[None]).as_deref(), Some(from));
+        assert_eq!(
+            told(&[Some("origin")]).as_deref(),
+            Some("https://a.example/")
+        );
+        assert_eq!(told(&[Some("no-referrer")]), None);
+        // What is not known says nothing, and what was once left out does not
+        // come back.
+        assert_eq!(told(&[Some("whatever")]).as_deref(), Some(from));
+        assert_eq!(told(&[Some("no-referrer"), Some("unsafe-url")]), None);
     }
 
     fn asks(mode: Mode, url: &str) -> Request {
@@ -1162,9 +1206,9 @@ mod tests {
         // Once it was with another site it stays one that came from there.
         let url = |s: &str| Url::parse(s, None).unwrap();
         let (own, other) = (url("https://a.example/x"), url("https://b.example/x"));
-        r.is_sent_on(302, &own, &other);
+        r.is_sent_on(&sent_on(302, None), &own, &other);
         assert_eq!(said(&r), "empty cors cross-site");
-        r.is_sent_on(302, &other, &own);
+        r.is_sent_on(&sent_on(302, None), &other, &own);
         assert_eq!(said(&r), "empty cors cross-site");
         assert_eq!(said(&asks(Mode::NoCors, "http://b.example/x")), "");
     }
@@ -1179,9 +1223,9 @@ mod tests {
         };
         let mut r = asks(Mode::Cors, "https://a.example/x");
         assert_eq!(origin(&r), None);
-        r.is_sent_on(302, &own, &other);
+        r.is_sent_on(&sent_on(302, None), &own, &other);
         assert_eq!(origin(&r).as_deref(), Some("https://a.example"));
-        r.is_sent_on(302, &other, &third);
+        r.is_sent_on(&sent_on(302, None), &other, &third);
         assert_eq!(origin(&r).as_deref(), Some("null"));
     }
     #[test]

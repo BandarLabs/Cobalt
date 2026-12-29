@@ -473,8 +473,11 @@ pub fn call(vm: &mut Vm, o: Obj, callback: Value, e: Obj) -> Res<Value> {
     crate::rest::then(vm, ours, &[e.into()], run, move |vm, answer, _| {
         let answer = answer?;
         if name == "beforeunload" {
+            // Whatever a handler gives is meant for the reader to be asked, and
+            // only the event of a page that is left does that.
             if !answer.is_nullish() {
-                data(vm, e).cancel();
+                let text = Value::string(vm.to_string(answer)?);
+                crate::event::Event::refuse_to_leave(vm, e, text);
             }
         } else if (is_error && answer == Value::TRUE) || (!is_error && answer == Value::FALSE) {
             data(vm, e).cancel();

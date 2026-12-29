@@ -54,7 +54,7 @@ pub use program::Making;
 pub use realm::RealmId;
 pub use value::{Obj, Res, Throw, Value};
 pub use vm::{
-    Call, Desc, Host, HostClass, Import, Limits, Loaded, ModuleKind, Phase, PromiseState, Prop,
-    Script, Vm,
+    Call, Desc, Host, HostClass, Import, Limits, Loaded, ModuleKind, Phase, Places, PromiseState,
+    Prop, Script, Vm,
 };
 pub use watch::Ended;

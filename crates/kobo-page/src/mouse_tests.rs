@@ -197,6 +197,26 @@ fn the_wheel_and_the_mouse_reach_into_a_frame() {
     assert_eq!(say(&mut p, "said.join()"), "wheel in 5,click in 5");
 }
 #[test]
+fn the_wheel_moves_what_is_around_a_box_at_its_end_unless_that_keeps_it_there() {
+    let rest = |style: &str| {
+        let mut p = page_of(&format!(
+            "<style>#out {{ height: 100px; overflow: auto }}
+             #in {{ height: 50px; overflow: auto; {style} }} p {{ margin: 0; height: 400px }}</style>
+             <div id=out><div id=in><p id=a></p></div><p></p></div><script>
+             document.getElementById('in').scrollTop = 1000</script>"
+        ));
+        p.act(|vm| {
+            let n = crate::geometry::hit(vm, None, (5.0, 10.0)).expect("a box");
+            crate::boxes::scroll::by_wheel(vm, n, (0.0, 30.0));
+            Ok(())
+        });
+        say(&mut p, "document.getElementById('out').scrollTop")
+    };
+    assert_eq!(rest(""), "30");
+    assert_eq!(rest("overscroll-behavior: contain"), "0");
+    assert_eq!(rest("overscroll-behavior-x: none"), "30");
+}
+#[test]
 fn the_click_of_a_label_says_what_made_it() {
     let mut p = page_of(
         "<label style='display:block'>text<input type=checkbox id=c style='display:none'>\

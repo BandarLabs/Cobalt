@@ -7,6 +7,11 @@ use std::rc::Rc;
 
 /// A page in a window of 500 by 600, without the margins of its body.
 fn page(html: &str) -> LivePage {
+    page_as_is(&format!(
+        "<!DOCTYPE html><style>body {{ margin: 0 }}</style>{html}"
+    ))
+}
+fn page_as_is(html: &str) -> LivePage {
     let options = Options {
         width: 500,
         height: 600,
@@ -15,9 +20,7 @@ fn page(html: &str) -> LivePage {
     };
     let net = Box::new(crate::net::Offline::new());
     let mut p = LivePage::new("https://a.test/page", options, net);
-    p.read(&format!(
-        "<!DOCTYPE html><style>body {{ margin: 0 }}</style>{html}"
-    ));
+    p.read(html);
     p.end();
     p.scene();
     p.asks();
@@ -584,8 +587,67 @@ fn going_back_within_a_page_leads_to_where_the_reader_was() {
     assert_eq!(says(&mut p, "heard"), (far + 200.0).to_string());
     p.act(|vm| crate::location::travel(vm, 1));
     assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
-    // A page may see to it by itself.
+    // A page may see to it by itself, for each place that it says so in.
     says(&mut p, "history.scrollRestoration = 'manual'");
     p.act(|vm| crate::location::travel(vm, -1));
-    assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
+    let now = "[scrollY, history.scrollRestoration].join()";
+    assert_eq!(says(&mut p, now), "700,auto");
+    p.act(|vm| crate::location::travel(vm, 1));
+    assert_eq!(says(&mut p, now), "700,manual");
+}
+
+#[test]
+fn a_box_that_was_scrolled_rests_at_a_place_its_page_names_and_stays_there() {
+    let mut p = page(
+        "<style>#d { width: 100px; height: 100px; overflow: auto; scroll-snap-type: y mandatory }
+         i { display: block; height: 100px; scroll-snap-align: start }</style>
+         <div id=d><i id=a></i><i></i><i></i><i></i></div>",
+    );
+    assert_eq!(says(&mut p, "d.scrollTop = 70; d.scrollTop + ''"), "100");
+    // However small a step is, it leads on.
+    assert_eq!(says(&mut p, "d.scrollBy(0, 5); d.scrollTop + ''"), "200");
+    // What it rests at moves along.
+    says(&mut p, "a.style.height = '150px'");
+    p.scene();
+    assert_eq!(says(&mut p, "d.scrollTop + ''"), "250");
+}
+#[test]
+fn only_pages_from_before_the_standards_may_leave_out_units() {
+    let body = "<style>#a { width: 50; color: a1b2c3 } @media all {}</style>
+        <p id=a style='height: 20'></p><script>
+        const s = document.styleSheets[document.styleSheets.length - 1];
+        s.insertRule('#a { padding-left: 7 }', 0);
+        s.cssRules[s.cssRules.length - 1].insertRule('#a { padding-right: 9 }', 0);
+        const c = getComputedStyle(a);
+        var all = [c.width, c.color, c.height, c.paddingLeft, c.paddingRight].join(' ');
+        </script>";
+    let mut old = page_as_is(body);
+    let all = "50px rgb(161, 178, 195) 20px 7px 9px";
+    assert_eq!(says(&mut old, "all"), all);
+    let mut new = page(body);
+    assert_eq!(says(&mut new, "all"), "500px rgb(0, 0, 0) 0px 0px 0px");
+}
+#[test]
+fn a_page_is_dark_when_a_meta_element_says_so_and_as_long_as_it_is_there() {
+    let mut p = page(
+        "<meta id=m name=color-scheme content=dark>
+         <p id=a style='color: light-dark(rgb(1, 1, 1), rgb(2, 2, 2))'></p>",
+    );
+    let color = "getComputedStyle(a).color";
+    assert_eq!(says(&mut p, color), "rgb(2, 2, 2)");
+    says(&mut p, "m.content = 'light'");
+    assert_eq!(says(&mut p, color), "rgb(1, 1, 1)");
+    says(&mut p, "m.content = 'dark'; m.remove()");
+    assert_eq!(says(&mut p, color), "rgb(1, 1, 1)");
+}
+#[test]
+fn a_page_learns_when_something_of_it_was_drawn_first() {
+    let script = "performance.getEntriesByType('paint').map(e => e.name).join()";
+    let mut p = page("<p>a</p>");
+    p.run(std::time::Duration::from_millis(100));
+    let all = "first-paint,first-contentful-paint";
+    assert_eq!(says(&mut p, script), all);
+    let mut empty = page("<p></p>");
+    empty.run(std::time::Duration::from_millis(100));
+    assert_eq!(says(&mut empty, script), "");
 }

@@ -14,6 +14,7 @@ pub use crate::net::Mode;
 use crate::net::{Arrival, Head, Rank, Request as Exchange, Site};
 use crate::page::{page, Part};
 use crate::url::Url;
+use kobo_dom::Text;
 use kobo_js::{Marker, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
@@ -79,6 +80,20 @@ impl Ask {
             rank: Rank::Usual,
             initiator: "fetch",
         }
+    }
+    /// What an element asks for, going by its `crossorigin`. Without that it
+    /// is asked for in the way of `usual`.
+    pub fn of_element(url: Url, crossorigin: Option<&Text>, usual: Mode) -> Ask {
+        let mut ask = Ask::get(url);
+        match crate::reflect::CROSS_ORIGIN.say(crossorigin) {
+            None => {
+                ask.mode = usual;
+                ask.credentials = Credentials::Include;
+            }
+            Some("use-credentials") => ask.credentials = Credentials::Include,
+            Some(_) => {}
+        }
+        ask
     }
 }
 
@@ -319,6 +334,7 @@ impl Load {
         let sent_on = self.urls.len() > 1;
         let what = match self.ask.initiator {
             "css" => crate::csp::What::Font,
+            "track" => crate::csp::What::Media,
             _ => crate::csp::What::Connect,
         };
         let allowed = match self.urls.first().filter(|_| sent_on) {
@@ -452,10 +468,10 @@ impl Load {
             report: self.ask.keepalive,
             initiator: self.ask.initiator,
             mode: self.ask.mode,
-            dest: if self.ask.initiator == "css" {
-                "font"
-            } else {
-                ""
+            dest: match self.ask.initiator {
+                "css" => "font",
+                "track" => "track",
+                _ => "",
             },
             site: self.farthest(),
             is_own_affair: true,

@@ -62,6 +62,7 @@ pub mod forms;
 #[cfg(test)]
 mod frame_tests;
 pub mod handler;
+pub mod held;
 pub mod highlights;
 pub mod html;
 pub mod idb;

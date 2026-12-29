@@ -237,25 +237,38 @@ impl Boxes {
     /// The way from the corner of a box to what is seen; `None` stands for
     /// the way from within the page itself.
     fn way(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, from_within: bool) -> Way {
-        match self.plain_way(d, id, from_within) {
-            Some(([x, y], true)) => Way::HERE.then_by(x, y),
-            Some(([x, y], false)) => {
-                let by = self.window_scroll(p, doc);
-                Way::HERE.then_by(x - by.0, y - by.1)
-            }
-            None => self.way_in_space(p, d, doc, id, from_within, &mut None),
+        let (m, fixed) = self.way_to(p, d, doc, id, from_within, PAGE);
+        if fixed {
+            return m;
+        }
+        let (x, y) = self.window_scroll(p, doc);
+        m.then_by(-x, -y)
+    }
+    /// The way from there to the corner of another box around it, or of the
+    /// page, and whether the last box on it is fixed to the window.
+    fn way_to(
+        &self,
+        p: &Page,
+        d: &Doc,
+        doc: NodeId,
+        id: Id,
+        from_within: bool,
+        end: Id,
+    ) -> (Way, bool) {
+        match self.plain_way(d, id, from_within, end) {
+            Some(([x, y], fixed)) => (Way::HERE.then_by(x, y), fixed),
+            None => self.way_in_space(p, d, doc, id, from_within, end, &mut None),
         }
     }
-    /// How far a box is from the corner of the page, or of the window where it
-    /// stays there. `None` where anything around it is turned or sticks: nearly
-    /// nothing is, and a sum is all that the rest needs.
-    fn plain_way(&self, d: &Doc, id: Id, from_within: bool) -> Option<([f64; 2], bool)> {
+    /// The same where nothing on the way is turned or sticks, and `None`
+    /// elsewhere: nearly nothing is, and a sum is all that the rest needs.
+    fn plain_way(&self, d: &Doc, id: Id, from_within: bool, end: Id) -> Option<([f64; 2], bool)> {
         let mut sum = [0.0; 2];
         let mut is_fixed = false;
         let mut within = from_within;
         let mut at = id;
         let mut steps = 0;
-        while at != PAGE && steps < 100_000 {
+        while at != PAGE && at != end && steps < 100_000 {
             steps += 1;
             let look = d.flow.look(at);
             if look.position == Position::Sticky
@@ -275,8 +288,9 @@ impl Boxes {
         }
         Some((sum, is_fixed))
     }
-    /// The same. `stand` is asked for with something in it, and then tells how
-    /// the box stands in the space it is in.
+    /// The same wherever it leads. `stand` is asked for with something in it,
+    /// and then tells how the box stands in the space it is in.
+    #[allow(clippy::too_many_arguments)]
     fn way_in_space(
         &self,
         p: &Page,
@@ -284,8 +298,9 @@ impl Boxes {
         doc: NodeId,
         id: Id,
         from_within: bool,
+        end: Id,
         stand: &mut Option<Stand>,
-    ) -> Way {
+    ) -> (Way, bool) {
         let mut m = Way::HERE;
         // As long as boxes share a space with what is around them, and stand
         // up in it.
@@ -295,7 +310,7 @@ impl Boxes {
         let mut within = from_within;
         let mut fixed = false;
         let mut steps = 0;
-        while at != PAGE && steps < 100_000 {
+        while at != PAGE && at != end && steps < 100_000 {
             steps += 1;
             let mut by = [0.0; 2];
             if within {
@@ -374,11 +389,28 @@ impl Boxes {
         if let Some(own) = deep {
             m = Way::flat(&own);
         }
-        if !fixed {
-            let (x, y) = self.window_scroll(p, doc);
-            m = m.then_by(-x, -y);
+        (m, fixed)
+    }
+    /// Where a box is in all that another one scrolls, or the window, from the
+    /// corner where that begins.
+    pub(super) fn within(&self, p: &Page, n: NodeId, up: Option<NodeId>) -> Option<Rect> {
+        let (d, id) = self.find(p, n)?;
+        let end = match up {
+            Some(u) => self.rec(u)?.id?,
+            None => PAGE,
+        };
+        let (from, within, all) = Boxes::parts(d, id);
+        let (way, _) = self.way_to(p, d, p.dom.node(n).doc, from, within, end);
+        let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
+        let mut r = joined(&all);
+        if let Some(u) = up {
+            let [x, y, _, _] = self.client(p, u);
+            (r.x, r.y) = (r.x - x, r.y - y);
         }
-        m
+        Some(r)
+    }
+    pub(super) fn snap(&self, n: NodeId) -> Option<&super::snap::Snap> {
+        self.dress(n)?.snap.as_deref()
     }
     /// The room within the border of a box as it is seen, with what it holds
     /// scrolled.
@@ -761,7 +793,11 @@ impl Boxes {
                     by: LEVEL,
                     is_away: false,
                 });
-                let way = self.way_in_space(p, d, doc, id, false, &mut stand);
+                let (mut way, fixed) = self.way_in_space(p, d, doc, id, false, PAGE, &mut stand);
+                if !fixed {
+                    let (x, y) = self.window_scroll(p, doc);
+                    way = way.then_by(-x, -y);
+                }
                 let is_away = stand.is_some_and(|s| s.is_away);
                 // The boxes in a space that goes on show their own backs.
                 let is_hidden = shaped.is_some_and(|s| s.has_no_back) && is_away;

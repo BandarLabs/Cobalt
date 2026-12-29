@@ -190,6 +190,12 @@ pub fn base_href(vm: &mut Vm, n: NodeId) -> Res<Value> {
         None => conv::value(vm, &t.well_formed()),
     })
 }
+/// Whether a node belongs to a page that was written before the standards, by
+/// how it begins. Such a page keeps some of its old rules.
+pub fn is_old(dom: &kobo_dom::Dom, n: NodeId) -> bool {
+    dom.document(dom.node(n).doc)
+        .is_some_and(|d| d.quirks == Quirks::Quirks)
+}
 pub fn base_url(vm: &mut Vm, doc: NodeId) -> String {
     let dom = &page(vm).dom;
     let base = dom.base_of(doc).map(Text::to_str);
@@ -200,7 +206,8 @@ pub fn base_url(vm: &mut Vm, doc: NodeId) -> String {
     let own = dom.document(doc).map(|d| d.url.clone());
     let own = own.filter(|u| !u.starts_with("about:"));
     let own = own.unwrap_or_else(|| fallback.clone());
-    let base = base.and_then(|b| crate::url::resolve(&own, &b));
+    let encoding = crate::location::encoding_of(vm, doc);
+    let base = base.and_then(|b| crate::url::resolve_in(&own, &b, encoding));
     base.filter(usable)
         .filter(|b| crate::csp::may_use(vm, doc, crate::csp::What::Base, b))
         .unwrap_or(fallback)
@@ -240,13 +247,8 @@ fn info(vm: &mut Vm, c: &Call) -> Res<Value> {
         4 if main => p.ready_state.into(),
         4 => "complete".into(),
         5 => crate::frame::referrer_of(p, doc),
-        7 => {
-            // Whatever a script makes has the origin of its page.
-            let d = p.document.and_then(|n| p.dom.document(n)).unwrap_or(d);
-            let o = crate::url::origin(&d.url);
-            let host = o.split("://").nth(1).unwrap_or("");
-            host.split(':').next().unwrap_or("").into()
-        }
+        // Whatever a script makes has the origin of its page.
+        7 => p.origin.host(),
         _ => String::new(),
     };
     Ok(vm.new_str(&s))
@@ -768,7 +770,11 @@ fn make_document(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     let proto = page(vm).proto_for(c, &DOCUMENT).resolve(vm)?;
     let n = page(vm).dom.make_document(blank_xml("about:blank"));
-    Ok(crate::page::wrap_with(vm, n, proto))
+    let made = crate::page::wrap_with(vm, n, proto);
+    if let Some(o) = made.as_object() {
+        crate::location::on_made(vm, o);
+    }
+    Ok(made)
 }
 fn create_document(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_impl(vm, c)?;

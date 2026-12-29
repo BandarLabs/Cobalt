@@ -4,20 +4,29 @@ use crate::frame_tests::shown_with;
 use crate::shell::{set_shell, Shell};
 use crate::typing::{key_down, Key};
 use crate::{LivePage, Options};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// A program that has a way back from the whole screen.
-struct WithAWayBack;
+#[derive(Default)]
+struct WithAWayBack {
+    /// What it was told of the screen.
+    told: Rc<RefCell<Vec<bool>>>,
+}
 impl Shell for WithAWayBack {
     fn may_fill(&mut self) -> bool {
         true
+    }
+    fn fill(&mut self, on: bool) {
+        self.told.borrow_mut().push(on);
     }
 }
 /// A page where a touch of the paragraph runs `script`, and what it says.
 fn touched(script: &str) -> LivePage {
     let html = "<div id=box><p id=p>text</p></div><div id=out></div>";
     let mut p = shown_with(Options::default(), html, "").0;
-    set_shell(&mut p.vm, Box::new(WithAWayBack));
+    set_shell(&mut p.vm, Box::<WithAWayBack>::default());
     let whole = format!(
         "const said = []; const say = (...a) => said.push(...a); \
          const drawn = () => new Promise(done => requestAnimationFrame(() => done())); \
@@ -89,4 +98,22 @@ fn the_reader_leaves_with_a_key_that_the_page_never_hears_of() {
     p.run(Duration::from_millis(100));
     assert_eq!(p.eval("document.fullscreenElement").as_deref(), Ok("null"));
     assert!(!said(&mut p).contains("Escape"));
+}
+
+#[test]
+fn a_program_hears_of_the_screen_only_when_something_has_filled_it() {
+    let mut p = touched("await box.requestFullscreen(); await drawn()");
+    let shell = WithAWayBack::default();
+    let told = shell.told.clone();
+    set_shell(&mut p.vm, Box::new(shell));
+    let mut run = |script: &str| {
+        p.eval(script).expect("the script runs");
+        told.take()
+    };
+    assert_eq!(
+        run("document.body.append(document.createElement('i')); 1"),
+        []
+    );
+    assert_eq!(run("document.querySelector('i').remove(); 1"), []);
+    assert_eq!(run("box.remove(); 1"), [false]);
 }

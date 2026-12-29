@@ -1,0 +1,446 @@
+//! Places where what scrolls comes to rest, by `scroll-snap-type` and
+//! `scroll-snap-align`.
+//!
+//! A pane is asked for them after it was scrolled, and again after each layout
+//! that may have moved what it rests at. Pages without such panes pay for
+//! none of this.
+
+use super::scroll::{self, length, Pane, SIDES};
+use super::Boxes;
+use crate::page::{page, Page};
+use kobo_dom::NodeId;
+use kobo_js::Vm;
+use std::rc::Rc;
+
+/// What the styles of an element say about this.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Snap {
+    /// `scroll-snap-type`, empty for `none`.
+    pub kind: Rc<str>,
+    /// `scroll-snap-align`, empty for `none`.
+    pub align: Rc<str>,
+    /// A scroll along may not go past it.
+    pub always: bool,
+}
+/// What a pane rests at, and where that was.
+#[derive(Default)]
+pub struct Rests {
+    at: (f64, f64),
+    /// The elements across and down, and where they began.
+    on: [Vec<(NodeId, f64)>; 2],
+}
+impl Rests {
+    pub fn forget(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.on.iter_mut().for_each(|l| l.retain(|n| !gone(n.0)));
+    }
+}
+/// Going a pane was scrolled.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Going {
+    /// To a place.
+    To,
+    /// So far from where it was: it is to go on, and not back.
+    By,
+}
+impl Going {
+    pub fn of(by: bool) -> Going {
+        if by {
+            Going::By
+        } else {
+            Going::To
+        }
+    }
+}
+/// So many elements of a pane are places to rest at.
+const MOST: usize = 500;
+/// So many of them are kept in mind as those that it rests at.
+const KEPT: usize = 32;
+
+/// Something a pane may come to rest at.
+struct Area {
+    n: NodeId,
+    /// From where to where it goes in all that the pane has, across and down.
+    parts: [(f64, f64); 2],
+    /// Going far the pane is scrolled when it rests there.
+    stops: [Option<f64>; 2],
+    always: bool,
+}
+/// All about a pane that is needed to find its places.
+struct Sight {
+    areas: Vec<Area>,
+    on: [bool; 2],
+    must: bool,
+    /// The way in which the lines of the pane follow each other.
+    block: usize,
+    /// Going much is seen of what the pane has, and how much of that at each end
+    /// does not count.
+    size: [f64; 2],
+    pads: [(f64, f64); 2],
+}
+type Found = Option<(f64, usize)>;
+
+/// The element whose styles count for a pane.
+fn holder(p: &Page, pane: Pane) -> Option<NodeId> {
+    match pane {
+        Pane::Window(doc) => p.dom.document_element(doc),
+        Pane::Element(n) => Some(n),
+    }
+}
+fn look(vm: &mut Vm, pane: Pane) -> Option<Sight> {
+    let p = page(vm);
+    let h = holder(p, pane)?;
+    let b = p.part_ref::<Boxes>()?;
+    let kind = b.snap(h)?.kind.clone();
+    if kind.is_empty() {
+        return None;
+    }
+    // The lines of a page go as those of its body do.
+    let body = match pane {
+        Pane::Window(doc) => p.dom.body(doc),
+        Pane::Element(_) => None,
+    };
+    let mode = b.dress(body.unwrap_or(h)).or_else(|| b.dress(h))?.look.mode;
+    let mut words = kind.split(' ');
+    let on = match words.next().unwrap_or("") {
+        "both" => [true, true],
+        "x" => [true, false],
+        "y" => [false, true],
+        "inline" => [!mode.vertical, mode.vertical],
+        _ => [mode.vertical, !mode.vertical],
+    };
+    let must = words.next() == Some("mandatory");
+    let room = scroll::room(p, pane)?;
+    let size = scroll::room_of(p, pane);
+    // From first to last in the order of the tree.
+    let mut found = Vec::new();
+    let mut at = p.dom.following_composed(h, h);
+    let b = p.part_ref::<Boxes>()?;
+    while let Some(n) = at.filter(|_| found.len() < MOST) {
+        at = p.dom.following_composed(n, h);
+        // A text has the styles of what it is in.
+        if p.dom.is_element(n)
+            && b.snap(n).is_some_and(|s| !s.align.is_empty())
+            && scroll::pane_around(p, n) == Some(pane)
+        {
+            found.push(n);
+        }
+    }
+    let pad = SIDES.map(|s| {
+        let all = size[usize::from(matches!(s, "top" | "bottom"))];
+        length(vm, h, &format!("scroll-padding-{s}"), all)
+    });
+    let pads = [(pad[3], pad[1]), (pad[0], pad[2])];
+    let mut areas = Vec::with_capacity(found.len());
+    for n in found {
+        let more = SIDES.map(|s| length(vm, n, &format!("scroll-margin-{s}"), 0.0));
+        let p = page(vm);
+        let b = p.part_ref::<Boxes>()?;
+        let up = matches!(pane, Pane::Element(_)).then_some(h);
+        let (Some(r), Some(s), Some(d)) = (b.within(p, n, up), b.snap(n), b.dress(n)) else {
+            continue;
+        };
+        let parts = [
+            (r.x - more[3], r.x + r.width + more[1]),
+            (r.y - more[0], r.y + r.height + more[2]),
+        ];
+        let mut words = s.align.split(' ');
+        let block = words.next().unwrap_or("none");
+        let along = words.next().unwrap_or(block);
+        let stop = |i: usize| {
+            let (from, end) = parts[i];
+            let (first, last) = (pads[i].0, size[i] - pads[i].1);
+            // What is larger than the pane is read from its own beginning.
+            let mode = if end - from > last - first {
+                d.look.mode
+            } else {
+                mode
+            };
+            let is_block = mode.vertical == (i == 0);
+            let back = match is_block {
+                true => mode.from_right,
+                false => mode.reversed,
+            };
+            let to = match (if is_block { block } else { along }, back) {
+                ("start", false) | ("end", true) => from - first,
+                ("end", false) | ("start", true) => end - last,
+                ("center", _) => (from + end - first - last) / 2.0,
+                _ => return None,
+            };
+            Some(to.max(room[i].0).min(room[i].1))
+        };
+        areas.push(Area {
+            n,
+            parts,
+            stops: [stop(0), stop(1)],
+            always: s.always,
+        });
+    }
+    Some(Sight {
+        areas,
+        on,
+        must,
+        block: usize::from(!mode.vertical),
+        size,
+        pads,
+    })
+}
+impl Sight {
+    /// Going long the part is in which things come to rest.
+    fn port(&self, i: usize) -> f64 {
+        self.size[i] - self.pads[i].0 - self.pads[i].1
+    }
+    fn is_seen(&self, a: &Area, i: usize, at: f64) -> bool {
+        let (from, end) = a.parts[i];
+        // What only touches the edge counts, as it may have no size at all.
+        from <= at + self.size[i] - self.pads[i].1 && end >= at + self.pads[i].0
+    }
+    /// The place nearest to one where nothing but a part of this is seen, for
+    /// what is larger than the pane: there one can stay and read.
+    fn inside(&self, k: usize, i: usize, to: f64) -> Option<f64> {
+        let (from, end) = self.areas[k].parts[i];
+        let port = self.port(i);
+        if end - from <= port {
+            return None;
+        }
+        let first = to + self.pads[i].0;
+        let (mut low, mut high) = (from, end);
+        for (o, a) in self.areas.iter().enumerate() {
+            let (f, e) = a.parts[i];
+            if o == k || a.stops[i].is_none() || (f <= from && e >= end) {
+                continue;
+            }
+            if f < first {
+                low = low.max(e);
+            } else {
+                high = high.min(f);
+            }
+        }
+        // Where two others are so near that one of them is always seen, the
+        // pane begins where the first is over.
+        let at = first.min(high - port).max(low);
+        (at >= from && at + port <= end).then_some(at - self.pads[i].0)
+    }
+    /// The place nearest to one, across or down. `other` is where the pane is
+    /// the other way; `with` has to stay in sight. `from` is where a scroll
+    /// begins that is to go on.
+    fn nearest(
+        &self,
+        i: usize,
+        to: f64,
+        other: f64,
+        with: Option<usize>,
+        from: Option<f64>,
+    ) -> Found {
+        let mut best: Found = None;
+        let mut held: Found = None;
+        for (k, a) in self.areas.iter().enumerate() {
+            let Some(stop) = a.stops[i] else { continue };
+            if !self.is_seen(a, 1 - i, other) {
+                continue;
+            }
+            let fits = |s: f64| with.is_none_or(|w| self.is_seen(&self.areas[w], i, s));
+            let ahead = |s: f64| from.is_none_or(|f| (s - f) * (to - f) > 0.0);
+            let near = |s: f64| self.must || (s - to).abs() < self.size[i] / 3.0;
+            if let Some(f) = from.filter(|_| a.always && ahead(stop) && fits(stop)) {
+                let far = |s: f64| (s - f).abs();
+                if far(stop) < far(to) && held.is_none_or(|h| far(stop) < far(h.0)) {
+                    held = Some((stop, k));
+                }
+            }
+            let way = |s: f64| (s - to).abs();
+            for at in [Some(stop), self.inside(k, i, to)].into_iter().flatten() {
+                if !ahead(at) || !fits(at) || !near(at) {
+                    continue;
+                }
+                let closer =
+                    |b: (f64, usize)| way(at) < way(b.0) || (way(at) == way(b.0) && at < b.0);
+                if best.is_none_or(closer) {
+                    best = Some((at, k));
+                }
+            }
+        }
+        held.or(best)
+    }
+    /// Where to come to rest both ways.
+    fn rest(&self, to: [f64; 2], from: Option<[f64; 2]>) -> [f64; 2] {
+        let goes = |i: usize| self.on[i] && from.is_none_or(|f| f[i] != to[i]);
+        let ask = |i: usize, other: f64, with: Option<usize>| {
+            if !goes(i) {
+                return None;
+            }
+            let on = self.nearest(i, to[i], other, with, from.map(|f| f[i]));
+            // Past the last one it goes back to that.
+            on.or_else(|| self.nearest(i, to[i], other, with, None))
+        };
+        self.both(to, [ask(0, to[1], None), ask(1, to[0], None)], None, ask)
+    }
+    /// Two places that go together: what the pane rests at across has to be in
+    /// sight down there, and the other way round.
+    fn both(
+        &self,
+        to: [f64; 2],
+        found: [Found; 2],
+        first: Option<usize>,
+        ask: impl Fn(usize, f64, Option<usize>) -> Found,
+    ) -> [f64; 2] {
+        let at = |f: Found, i: usize| f.map_or(to[i], |f| f.0);
+        if let [Some(x), Some(y)] = found {
+            let (a, b) = (&self.areas[x.1], &self.areas[y.1]);
+            if !(self.is_seen(a, 1, y.0) && self.is_seen(b, 0, x.0)) {
+                // The one that is nearer stays, if nobody knows better.
+                let nearer = usize::from((y.0 - to[1]).abs() < (x.0 - to[0]).abs());
+                let i = first.unwrap_or(nearer);
+                let first = [x, y][i];
+                let second = at(ask(1 - i, first.0, Some(first.1)), 1 - i);
+                return if i == 0 {
+                    [first.0, second]
+                } else {
+                    [second, first.0]
+                };
+            }
+        }
+        [at(found[0], 0), at(found[1], 1)]
+    }
+    /// Where to go after a layout, for one that rested at something: it goes
+    /// after that as long as it is there, across and down on its own.
+    fn again(&self, p: &mut Page, now: [f64; 2], was: &Rests) -> [f64; 2] {
+        let old = |i: usize, k: usize| was.on[i].iter().find(|o| o.0 == self.areas[k].n);
+        let still = |i: usize, k: usize| {
+            let a = &self.areas[k];
+            let there = self.on[i] && a.stops[i].is_some() && self.is_seen(a, 1 - i, now[1 - i]);
+            there && old(i, k).is_some()
+        };
+        let mut words = [(false, false); 2];
+        let found = [0, 1].map(|i| {
+            let all: Vec<usize> = (0..self.areas.len()).filter(|&k| still(i, k)).collect();
+            let (word, k) = self.lead(p, &all, |k| still(0, k) && still(1, k))?;
+            words[i] = word;
+            // One that has not moved may be read on where it is.
+            let has_moved = old(i, k).is_none_or(|o| o.1 != self.areas[k].parts[i].0);
+            let stays = !has_moved && self.inside(k, i, now[i]) == Some(now[i]);
+            let to = if stays {
+                now[i]
+            } else {
+                self.areas[k].stops[i]?
+            };
+            let near = self.must || (to - now[i]).abs() < self.size[i] / 3.0;
+            near.then_some((to, k))
+        });
+        let ask = |i: usize, other: f64, with: Option<usize>| {
+            let on = self.on[i];
+            on.then(|| self.nearest(i, now[i], other, with, None))?
+        };
+        let [x, y] = found;
+        let x = x.or_else(|| ask(0, y.map_or(now[1], |f| f.0), y.map(|f| f.1)));
+        let y = y.or_else(|| ask(1, x.map_or(now[0], |f| f.0), x.map(|f| f.1)));
+        let first = match words[0] == words[1] {
+            true => self.block,
+            false => usize::from(words[1] > words[0]),
+        };
+        self.both(now, [x, y], Some(first), ask)
+    }
+    /// The one of several things a pane rests at that it follows: what the
+    /// reader is in, then what the address points at, then what lies in the
+    /// others, then what stands in place both ways.
+    /// Also says whether it is one of the first two.
+    fn lead(
+        &self,
+        p: &mut Page,
+        all: &[usize],
+        both: impl Fn(usize) -> bool,
+    ) -> Option<((bool, bool), usize)> {
+        let focus = crate::focus::focused(p);
+        let dom = &p.dom;
+        let holds = |up: NodeId, n: NodeId| dom.ancestors(n).any(|a| a == up);
+        let mut best: Option<((bool, bool, bool, bool), usize)> = None;
+        for &k in all {
+            let n = self.areas[k].n;
+            let key = (
+                focus.is_some_and(|f| f == n || holds(n, f)),
+                crate::select::is_target(dom, n),
+                !all.iter().any(|&o| o != k && holds(n, self.areas[o].n)),
+                both(k),
+            );
+            if best.is_none_or(|b| key > b.0) {
+                best = Some((key, k));
+            }
+        }
+        best.map(|(key, k)| ((key.0, key.1), k))
+    }
+    /// What it rests at here. What comes to stand there only by a layout does
+    /// not count beside what was there before.
+    fn rests(&self, at: (f64, f64), was: Option<&Rests>) -> Rests {
+        let now = [at.0, at.1];
+        let on = [0, 1].map(|i| {
+            let here = |a: &&Area| {
+                let stands = a.stops[i].is_some_and(|s| (s - now[i]).abs() < 1.0);
+                self.on[i] && stands && self.is_seen(a, 1 - i, now[1 - i])
+            };
+            let all = self.areas.iter().filter(here).take(KEPT);
+            let all: Vec<_> = all.map(|a| (a.n, a.parts[i].0)).collect();
+            let old = |n: NodeId| was.is_some_and(|w| w.on[i].iter().any(|o| o.0 == n));
+            match all.iter().any(|a| old(a.0)) {
+                true => all.into_iter().filter(|a| old(a.0)).collect(),
+                false => all,
+            }
+        });
+        Rests { at, on }
+    }
+}
+/// Scrolls a pane to where it comes to rest when it is to go to a place. True
+/// if anything has moved, `None` for one that rests anywhere.
+pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> Option<bool> {
+    let sight = look(vm, pane)?;
+    let now = scroll::position(page(vm), pane);
+    let from = (how == Going::By).then_some([now.0, now.1]);
+    let [x, y] = sight.rest([to.0, to.1], from);
+    let moved = scroll::put(vm, pane, (x, y));
+    let p = page(vm);
+    let (h, at) = (holder(p, pane)?, scroll::position(p, pane));
+    let rests = sight.rests(at, None);
+    p.part::<Boxes>().rests.insert(h, rests);
+    Some(moved)
+}
+/// After a layout, each pane that rested at something goes after it.
+pub fn follow(vm: &mut Vm) {
+    let Some(b) = page(vm).part_ref::<Boxes>() else {
+        return;
+    };
+    if b.snaps.is_empty() {
+        return;
+    }
+    let mut all: Vec<NodeId> = b.snaps.iter().copied().collect();
+    all.sort_unstable();
+    for h in all {
+        let p = page(vm);
+        let doc = p.dom.node(h).doc;
+        let pane = match p.dom.document_element(doc) == Some(h) {
+            true => Pane::Window(doc),
+            false => Pane::Element(h),
+        };
+        let connected = p.dom.node(h).connected;
+        let Some(sight) = connected.then(|| look(vm, pane)).flatten() else {
+            let b = page(vm).part::<Boxes>();
+            if !b.snap(h).is_some_and(|s| !s.kind.is_empty()) {
+                b.snaps.remove(&h);
+                b.rests.remove(&h);
+            }
+            continue;
+        };
+        let p = page(vm);
+        let now = scroll::position(p, pane);
+        let was = p.part::<Boxes>().rests.remove(&h);
+        // The reader goes through the page on their own, and is not to be
+        // taken back whenever something in it changes.
+        let at = was.as_ref().map_or((0.0, 0.0), |w| w.at);
+        if pane != Pane::Window(p.main_doc()) || at == now {
+            let none = Rests::default();
+            let [x, y] = sight.again(p, [now.0, now.1], was.as_ref().unwrap_or(&none));
+            scroll::put(vm, pane, (x, y));
+        }
+        let p = page(vm);
+        let at = scroll::position(p, pane);
+        let rests = sight.rests(at, was.as_ref());
+        p.part::<Boxes>().rests.insert(h, rests);
+    }
+}

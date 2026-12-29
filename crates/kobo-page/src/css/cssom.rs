@@ -1,5 +1,6 @@
 //! `document.styleSheets` and all that is in it, as objects.
 
+use super::decl::Holds;
 use super::media;
 use super::objects::{in_rules, item, make, thing, this, Thing};
 use super::rules::{self, Place, Refused, Rule, Sheet, What};
@@ -666,7 +667,9 @@ fn insert_into_sheet(vm: &mut Vm, s: &Rc<Sheet>, text: &str, i: usize) -> Res<us
     }
     drop(s.rules());
     page(vm).charge(400 + text.len() * 4);
-    let r = rules::single(text, &s.names, Place::Top).map_err(|e| refused(vm, e))?;
+    let holds = Holds::of_page(s.is_old);
+    let r = rules::single_in(text, &s.names, holds, Place::Top, 0);
+    let r = r.map_err(|e| refused(vm, e))?;
     let is_import = matches!(r.what, What::Import { .. });
     if is_import && s.made_in.is_some() {
         return Err(refused(vm, Refused::Syntax));
@@ -685,15 +688,17 @@ fn insert_into_rule(vm: &mut Vm, r: &Rc<Rule>, text: &str, i: usize) -> Res<usiz
         return Err(past_end(vm));
     }
     page(vm).charge(400 + text.len() * 4);
-    let names = r.home().map(|s| s.names.borrow().clone());
+    let home = r.home();
+    let holds = Holds::of_page(home.as_ref().is_some_and(|s| s.is_old));
+    let names = home.map(|s| s.names.borrow().clone());
     let names = std::cell::RefCell::new(names.unwrap_or_default());
     let place = r.place();
     let around = std::iter::successors(r.above(), |r| r.above()).count() + 1;
-    let new = match rules::single_in(text, &names, place, around) {
+    let new = match rules::single_in(text, &names, holds, place, around) {
         Ok(new) => new,
         // Declarations alone may stand between nested rules.
         Err(Refused::Syntax) if matches!(place, Place::InStyle | Place::InScope) => {
-            match rules::loose(text) {
+            match rules::loose(text, holds) {
                 Some(new) => new,
                 None => return Err(refused(vm, Refused::Syntax)),
             }

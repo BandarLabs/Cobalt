@@ -248,6 +248,32 @@ pub fn end(vm: &mut Vm, doc: NodeId) {
     }
 }
 
+/// The document of the running window is as complete as it will ever be, as a
+/// script has told it to stop. Nobody hears that it has loaded.
+pub fn give_up(vm: &mut Vm) -> Res<()> {
+    let doc = page(vm).doc();
+    let was = stage(vm);
+    if was == Stage::Loaded {
+        return Ok(());
+    }
+    readers(vm).stage = Stage::Loaded;
+    if let Some(at) = readers(vm).list.iter().position(|r| r.doc == doc) {
+        let reader = readers(vm).list.remove(at);
+        if let Some(mut p) = reader.parser {
+            p.end(&mut page(vm).dom);
+        }
+    }
+    let p = page(vm);
+    p.scripts.drop_parsed();
+    p.settled = true;
+    p.content_told = true;
+    if was == Stage::Reading {
+        p.ready_state = "complete";
+        return crate::css::sheets::from_parser(vm);
+    }
+    ready(vm, "complete")
+}
+
 /// Reads a little further: up to the end of the next script, or to the end of
 /// a piece. False when there is nothing to read, or a script to wait for.
 pub fn advance(vm: &mut Vm, doc: NodeId) -> Res<bool> {
@@ -314,7 +340,7 @@ fn advance_xml(vm: &mut Vm, doc: NodeId) -> Res<bool> {
     }
     match step {
         Ok(XmlStep::Script(n)) => {
-            let done = crate::changes::settle(vm);
+            let done = crate::css::sheets::from_parser(vm);
             script(vm, doc, done, n, line)?;
         }
         Ok(XmlStep::Done) => finish(vm, doc)?,
@@ -396,6 +422,8 @@ fn script(vm: &mut Vm, doc: NodeId, done: Res<()>, n: NodeId, line: u32) -> Res<
         let ours = rest::takes(vm);
         page(vm).held.truncate(keep);
         let before = lines_before(vm, n, line);
+        // What the page waits for may be there now and not for long.
+        crate::held::settle(vm);
         let Some(r) = reader(vm, doc) else {
             return done;
         };
@@ -404,7 +432,11 @@ fn script(vm: &mut Vm, doc: NodeId, done: Res<()>, n: NodeId, line: u32) -> Res<
             return done;
         }
         let id = r.id;
-        let run = |vm: &mut Vm| crate::script::from_parser(vm, n, before);
+        let run = |vm: &mut Vm| {
+            let done = crate::script::from_parser(vm, n, before);
+            crate::held::look(vm, n);
+            done
+        };
         rest::nothing(rest::opened(vm, ours, |vm| around_script(vm, id, run)))
     });
     done.map(|_| ())
@@ -466,7 +498,8 @@ pub fn finish_loading(vm: &mut Vm) -> Res<bool> {
         Stage::Waiting => {
             let p = page(vm);
             let is_late = until(p).is_some_and(|t| p.tasks.now() >= t);
-            let waits = p.scripts.waiting() || p.scripts.sheets > 0 || readers(vm).holds > 0;
+            let waits = p.scripts.waiting() || p.scripts.sheets > 0;
+            let waits = waits || crate::frame::has_plan(p) || readers(vm).holds > 0;
             if waits && !is_late {
                 return Ok(false);
             }
