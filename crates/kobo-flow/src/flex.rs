@@ -42,8 +42,9 @@ struct Bar {
     ends: [Way; 2],
     /// The room within, as far as it is known.
     inner: [Option<f32>; 2],
-    /// Whether shares of the height of the box are of something.
-    holds: bool,
+    /// Whether shares of the size of the box along each side of the page are of
+    /// something.
+    holds: [bool; 2],
     gap: [f32; 2],
     /// Over how many lines the room across is shared out from the start.
     count: usize,
@@ -73,8 +74,8 @@ impl Bar {
         for i in 0..2 {
             whole[self.ways[i]] = self.inner[i];
         }
-        if !self.holds {
-            whole[1] = None;
+        for (whole, holds) in whole.iter_mut().zip(self.holds) {
+            *whole = whole.filter(|_| holds);
         }
         whole
     }
@@ -128,7 +129,7 @@ impl Flow {
             turned,
             ends: [0, 1].map(|i| Way::new(look, ways[i], turned[i])),
             inner: [None; 2],
-            holds: false,
+            holds: [true, false],
             gap: [0.0; 2],
             count: 1,
             tracks,
@@ -136,7 +137,7 @@ impl Flow {
     }
     fn gaps_of(&self, look: &Look, whole: [Option<f32>; 2], ways: [usize; 2]) -> [f32; 2] {
         ways.map(|axis| {
-            let l = look.gap[1 - axis];
+            let l = look.gap[usize::from(axis == look.mode.line())];
             self.len(l, whole[axis]).unwrap_or(0.0).max(0.0)
         })
     }
@@ -314,7 +315,7 @@ impl Flow {
                 (l, _) => self.named(id, l, across, ask.whole[across], &e),
             };
         }
-        let holds = named.is_some() && !(ask.loose && ask.known[1].is_some());
+        let holds = named.is_some() && !(ask.loose && ask.known[across].is_some());
         let mut by_shape = false;
         if let (None, Some(r), true) = (
             named,
@@ -342,12 +343,10 @@ impl Flow {
             true => [Some(room), high],
             false => [high, Some(room)],
         };
-        bar.holds = match look.mode.vertical {
-            true => true,
-            false => holds || by_shape,
-        };
+        bar.holds = [true; 2];
+        bar.holds[across] = holds || by_shape;
         let mut whole = [None; 2];
-        (whole[along], whole[across]) = (Some(room), high);
+        (whole[along], whole[across]) = (Some(room), high.filter(|_| holds));
         bar.gap = self.gaps_of(&look, whole, bar.ways);
 
         let mut all: Vec<Item> = Vec::with_capacity(items.len());
@@ -1012,8 +1011,8 @@ impl Flow {
         // Whether the height that is given here counts for the shares in it:
         // one that the item begins with does, and so do one that comes from a
         // column of a known height and one from the line it is stretched over.
-        let is_firm = main != 1 || bar.holds || i.is_named;
-        ask.loose = ask.known[1].is_some() && !is_firm;
+        let is_firm = main != i.look.mode.block() || bar.holds[main] || i.is_named;
+        ask.loose = ask.known[main].is_some() && !is_firm;
         ask
     }
 }

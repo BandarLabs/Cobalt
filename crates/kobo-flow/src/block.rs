@@ -704,15 +704,28 @@ impl Flow {
             run.high = run.high.min(y);
             if run.floats.reaches(run.top + y) {
                 run.mixed = true;
-                let is_auto = look.size[l].is_auto()
+                let fills = |x: Len| x == Len::Stretch;
+                // One whose limit is all the room has that beside the floats
+                // as well.
+                let all = run.line - m.along() + 0.01;
+                let by_limit = fills(look.max[l]) || (fills(look.min[l]) && size <= all);
+                let is_auto = (look.size[l].is_auto() || fills(look.size[l]) || by_limit)
                     && !look.display.is_table()
-                    && !matches!(self.node(id).kind, Kind::Replaced(_));
+                    && !matches!(self.node(id).kind, Kind::Replaced(_))
+                    // As wide as its height and its shape say.
+                    && (by_limit || self.shaped(id, l, base, &e).is_none());
+                let shape = look.ratio.filter(|_| is_auto && look.size[b].is_auto());
                 loop {
                     let (from, to) = run.free(y, 0.01);
-                    let room = to - from - m.along().max(0.0);
+                    // Margins go under the floats on their side.
+                    let left = if from > 0.0 { from.max(m.start) } else { m.start };
+                    let end = run.line - m.end;
+                    let right = if to < run.line { to.min(end) } else { end };
+                    let room = right - left;
                     // A word that is too long does not send it down: it reaches
                     // out of the box, or is cut off by it.
                     let need = match is_auto {
+                        true if fills(look.min[l]) => e.inner_along(l).min(size),
                         true => self.bounds(id, l, Some(run.line), &e).0.min(size),
                         false => size,
                     };
@@ -721,10 +734,21 @@ impl Flow {
                         y = next;
                         continue;
                     }
+                    // The wider one with a shape is the higher it is, and may
+                    // so come upon floats further down.
+                    if let (Some(r), Some(next)) = (shape, next) {
+                        let wide = size.min(room.max(need));
+                        let high = across_ratio(wide, r.0, b, look.border_box && !r.1, &e);
+                        let (from, to) = run.free(y, high.clamp(0.01, crate::FAR));
+                        if to - from < wide - 0.01 {
+                            y = next;
+                            continue;
+                        }
+                    }
                     if is_auto && size > room {
                         size = room.max(need);
                     }
-                    start = start.max(from + m.start.max(0.0).min(from.max(m.start)));
+                    start = start.max(left);
                     if from > 0.0 && start < from {
                         start = from;
                     }
@@ -748,18 +772,29 @@ impl Flow {
                 self.turned.insert(id);
                 room[b] = self.orthogonal_room(id, b, run.base, &e);
             }
-            let ask = Ask {
+            let mut ask = Ask {
                 known,
                 room,
                 whole,
                 own: true,
                 lift: 0.0,
-                loose: false,
+                // How far lines that go the other way come is a size that comes
+                // from what is in them.
+                loose: look.mode.vertical != mode.vertical && look.size[l].is_auto(),
             };
             if look.columns.is_some() {
                 self.set_outer_columns(id, run, y);
             }
-            let got = self.by_itself(id, ask);
+            let mut got = self.by_itself(id, ask);
+            let is_plain = look.size[b].is_auto() && !look.is_resized(Which::Own, b);
+            if self.reaching && look.sheds && is_plain && self.root == Some(run.owner) {
+                // The body is as high as the page.
+                let high = run.far.map(|h| h - m.across());
+                if let Some(high) = high.filter(|h| *h > got.size[b]) {
+                    ask.known[b] = Some(high);
+                    got = self.by_itself(id, ask);
+                }
+            }
             let [first, mut last] = self.lines_from(id, &got, mode);
             // Blocks that scroll have always stood on their lower margin.
             let is_plain = !(display.is_flex() || display.is_grid() || display.is_table());
@@ -1393,7 +1428,7 @@ impl Flow {
             false => (inner.across(), f32::INFINITY),
         };
         let base = named
-            .filter(|_| !(ask.loose && b == 1 && ask.known[b].is_some()))
+            .filter(|_| !(ask.loose && ask.known[b].is_some()))
             .map(|h| (h.min(most).max(least) - inner.across()).max(0.0));
         let mut far = None;
         let is_plain = !look.is_out() && !look.is_resized(Which::Own, b);
