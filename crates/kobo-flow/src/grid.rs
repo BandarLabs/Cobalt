@@ -1366,10 +1366,18 @@ impl Flow {
         let given = self.given(id);
         let mut f = self.frame(id, rooms, &given);
         let (mut named, mut high) = (named, high);
-        if is_bare && named.is_none() && f.plan.stack.is_none() {
+        if is_bare && named.is_none() {
             f.bare = true;
-            self.size_columns(&mut f, goal, false);
-            let tall = self.size_rows(&mut f, None, limits) + edge;
+            let tall = match f.plan.stack {
+                // Nothing follows anything along the lanes then.
+                Some(1) => limits[0],
+                Some(_) => self.size_rows(&mut f, None, limits),
+                None => {
+                    self.size_columns(&mut f, goal, false);
+                    self.size_rows(&mut f, None, limits)
+                }
+            };
+            let tall = tall + edge;
             named = Some(tall.min(bounds.1).max(bounds.0));
             high = named.map(|h| (h - edge).max(0.0));
             f = self.frame(id, rooms, &given);
