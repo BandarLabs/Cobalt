@@ -8,6 +8,7 @@
 use super::*;
 use crate::animation;
 use crate::css::between::{self, Op};
+use crate::css::cascade::Mode;
 use crate::css::compute;
 use crate::css::decl::{Decl, Holds};
 use crate::css::easing::Easing;
@@ -118,6 +119,9 @@ type Made = (usize, (u64, u32, u32), u64, [u128; 2], [Rc<str>; 2]);
 /// Blocks to lay over an element or a part of it, and whether transitions made
 /// them.
 type Shown = Vec<(u16, SharedBlock, bool)>;
+/// What takes time by the rules, the custom properties and the way letters go.
+/// The rules are held, so that others do not come to their place.
+type Ways = QuickMap<(usize, [u128; 2], Mode), (Rc<dyn Any>, Rc<Vec<Way>>)>;
 #[derive(Default)]
 pub(super) struct Moving {
     watched: QuickMap<Key, Option<Seen>>,
@@ -126,6 +130,7 @@ pub(super) struct Moving {
     passing: QuickMap<Key, Vec<Passing>>,
     shown: QuickMap<NodeId, Shown>,
     stops: QuickMap<Key, Vec<(Rc<str>, Made, Rc<Stops>)>>,
+    ways: ((u64, u32, u32), Ways),
     /// The state of the page that changes were looked for in last.
     compared: Option<(u64, u64, (u64, u32, u32))>,
     /// Something in view is on its way.
@@ -250,9 +255,29 @@ pub fn remember(vm: &mut Vm) {
     page(vm).over = over;
     motions(vm).is_looking = false;
 }
+/// What takes time to change on an element. Many are ruled by the same, and most
+/// stay so when something else about them changes.
+fn ways_of(vm: &mut Vm, k: Key) -> Rc<Vec<Way>> {
+    let Some((group, marks)) = cascade::ruled_by(vm, k) else {
+        return Rc::new(ways(vm, k));
+    };
+    let mode = cascade::base(vm, k).mode;
+    let by = (Rc::as_ptr(&group).cast::<()>() as usize, marks, mode);
+    let sheets = cascade::sheets_now(vm);
+    let known = &mut all(vm).ways;
+    if known.0 != sheets || known.1.len() >= WATCHED {
+        *known = (sheets, QuickMap::default());
+    }
+    if let Some((_, ways)) = known.1.get(&by) {
+        return ways.clone();
+    }
+    let ways = Rc::new(ways(vm, k));
+    all(vm).ways.1.insert(by, (group, ways.clone()));
+    ways
+}
 /// Keeps what an element is at now, and gives what it was at before.
-fn see(vm: &mut Vm, k: Key) -> (Vec<Way>, Values, Option<Seen>) {
-    let slow = ways(vm, k);
+fn see(vm: &mut Vm, k: Key) -> (Rc<Vec<Way>>, Values, Option<Seen>) {
+    let slow = ways_of(vm, k);
     let values: Values = slow
         .iter()
         .map(|s| (s.0.clone(), cascade::to_go_by(vm, k, &s.0)))
@@ -287,12 +312,12 @@ fn compare(vm: &mut Vm) -> bool {
         let (slow, values, was) = see(vm, k);
         has_begun |= stop(vm, k, |p| slow.iter().all(|s| s.0 != *p));
         let Some(was) = was else { continue };
-        for (s, (p, (to, by_letters))) in slow.into_iter().zip(values) {
+        for (s, (p, (to, by_letters))) in slow.iter().zip(values) {
             let old = was.values.iter().find(|v| v.0 == p).map(|v| v.1.clone());
             // Nothing was said of it before.
             let (old, went_by_them) = old.unwrap_or_else(|| (unsaid(vm, k, &p), false));
             if old != to && !(by_letters && went_by_them) {
-                pass(vm, k, s, old, to, now);
+                pass(vm, k, s.clone(), old, to, now);
                 has_begun = true;
             }
         }

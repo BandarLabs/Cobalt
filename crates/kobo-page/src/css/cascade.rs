@@ -84,7 +84,7 @@ enum Size {
     Fixed,
 }
 /// Which way lines and letters go.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Mode {
     pub vertical: bool,
     /// Lines begin at the right, for vertical ones.
