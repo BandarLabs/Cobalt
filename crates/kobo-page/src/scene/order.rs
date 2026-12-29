@@ -32,6 +32,9 @@ pub enum Work {
     /// What there is within a box that is not made of others: text, pictures
     /// and controls.
     Front(Id),
+    /// The shapes of a drawing between two boxes that stand in it, or all of
+    /// them. See [`super::foreign`].
+    Piece(Id, Option<usize>),
     Mark(Id),
     /// The edges that the cells of a table share.
     Edges(Id),
@@ -141,6 +144,11 @@ impl Painter<'_, '_> {
                     Kind::Text(_) => self.text(id),
                     _ => self.content(id),
                 }
+            }
+            Work::Piece(id, part) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                self.piece(id, part);
             }
             Work::Edges(id) => {
                 let c = self.clip_of(id);
@@ -452,7 +460,8 @@ impl Painter<'_, '_> {
         let mut out = Vec::new();
         let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
         while let Some(i) = work.pop() {
-            if matches!(self.d.kind(i), Kind::Text(_)) {
+            // What stands in a drawing is painted with that.
+            if matches!(self.d.kind(i), Kind::Text(_)) || self.d.is_foreign(i) {
                 continue;
             }
             let r = self.rank(i);
@@ -936,33 +945,7 @@ impl Painter<'_, '_> {
             return;
         };
         match &*tag {
-            "svg" => {
-                let mut room = room;
-                let size = room.rect.size;
-                let mut svg = super::drawing::write(self.vm, n, size);
-                if svg.is_empty() {
-                    return;
-                }
-                let over = super::drawing::beyond(self.vm, n, size);
-                if over != [0.0; 4] {
-                    svg = super::drawing::widened(&svg, size, over);
-                    let [t, r, b, l] = over;
-                    room = Shape {
-                        rect: Rect {
-                            at: [room.rect.at[0] - l, room.rect.at[1] - t],
-                            size: [size[0] + l + r, size[1] + t + b],
-                        },
-                        ..Shape::default()
-                    };
-                }
-                let svg = self.keep_text(svg);
-                self.keep_whole(room.rect);
-                self.push(Item::Drawing {
-                    svg,
-                    to: room.rect,
-                    shown: room,
-                });
-            }
+            "svg" => self.drawing(id, n, room),
             "img" => self.picture(n, room),
             "video" => self.film(n, room),
             "input" if is_picture(page(self.vm), n) => self.picture(n, room),

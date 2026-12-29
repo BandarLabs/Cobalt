@@ -409,6 +409,10 @@ impl Doc {
         self.foreign.remove(&id);
         self.flow.remove(id);
     }
+    /// Whether a box stands in a drawing, see [`foreign`].
+    pub fn is_foreign(&self, id: Id) -> bool {
+        !self.foreign.is_empty() && self.foreign.contains_key(&id)
+    }
     /// The node a box is for, and which of its boxes it is.
     pub fn of(&self, id: Id) -> Option<(NodeId, u8)> {
         *self.owners.get(id as usize)?

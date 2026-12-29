@@ -114,7 +114,10 @@ pub(super) fn fit(s: &mut Style, d: &mut Dress) {
 }
 /// How large one is, and the way from its corner to the room of the drawing.
 fn stand_of(vm: &mut Vm, n: NodeId) -> ([f32; 2], M) {
-    let mut of = |name: &str| shape::length(vm, n, name).unwrap_or(0.0);
+    let mut of = |name: &str| {
+        let v = shape::length(vm, n, name);
+        v.filter(|v| v.is_finite()).unwrap_or(0.0)
+    };
     let [x, y, w, h] = ["x", "y", "width", "height"].map(&mut of);
     let size = [w, h].map(|v| v.clamp(0.0, look::FAR) as f32);
     let m = crate::svg::to_whole(vm, n);

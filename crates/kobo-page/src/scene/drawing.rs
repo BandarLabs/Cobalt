@@ -13,7 +13,7 @@ use super::skin::{get, id as number_of, Moves, Stencil, P};
 use crate::css::{cascade, hints, props};
 use crate::page::page;
 use kobo_dom::tree::Data;
-use kobo_dom::{ns, LocalName, NodeId};
+use kobo_dom::{ns, Dom, LocalName, NodeId};
 use kobo_js::Vm;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -60,9 +60,91 @@ enum Work {
 /// Nobody draws icons with more than this.
 const MOST: usize = 4 << 20;
 
+/// What of a drawing is written: all of it, except for what the page has boxes
+/// for, or only the shapes between two of those. Shapes that are left out are
+/// still there for others to use.
+#[derive(Default)]
+pub struct Share {
+    boxed: HashSet<NodeId>,
+    /// What those stand in, up to the drawing itself.
+    around: HashSet<NodeId>,
+    part: Option<usize>,
+    passed: usize,
+}
+impl Share {
+    pub fn new(dom: &Dom, svg: NodeId, boxed: Vec<NodeId>, part: Option<usize>) -> Share {
+        Share {
+            around: around(dom, svg, &boxed),
+            boxed: boxed.into_iter().collect(),
+            part,
+            passed: 0,
+        }
+    }
+    /// Whether an element stands where another was chosen of which there is a
+    /// box.
+    fn is_not_chosen(&self, dom: &Dom, n: NodeId) -> bool {
+        let up = dom.parent(n).filter(|u| self.around.contains(u));
+        !self.around.contains(&n) && up.is_some_and(|u| is_switch(dom, u))
+    }
+    /// Whether an element with all in it belongs to another piece.
+    fn is_elsewhere(&self, dom: &Dom, n: NodeId) -> bool {
+        self.part.is_some_and(|p| p != self.passed)
+            && !self.around.contains(&n)
+            && dom.parent(n).is_some_and(|u| self.around.contains(&u))
+    }
+}
+fn is_switch(dom: &Dom, n: NodeId) -> bool {
+    dom.local(n).is_some_and(|l| &**l == "switch")
+}
+fn around(dom: &Dom, svg: NodeId, boxed: &[NodeId]) -> HashSet<NodeId> {
+    let mut out = HashSet::from([svg]);
+    for &b in boxed {
+        let mut at = b;
+        while let Some(up) = dom.parent(at).filter(|u| out.insert(*u)) {
+            at = up;
+        }
+    }
+    out
+}
+/// Whether there are shapes before the first of these boxes in a drawing, and
+/// after each of them.
+pub fn pieces(dom: &Dom, svg: NodeId, boxed: &[NodeId]) -> Vec<bool> {
+    let around = around(dom, svg, boxed);
+    let boxed: HashSet<NodeId> = boxed.iter().copied().collect();
+    let mut out = vec![false];
+    let mut work = vec![svg];
+    while let Some(n) = work.pop() {
+        if boxed.contains(&n) {
+            out.push(false);
+        } else if around.contains(&n) {
+            let from = work.len();
+            let is_choice = is_switch(dom, n);
+            let counts = |k: &NodeId| !is_choice || around.contains(k) || boxed.contains(k);
+            work.extend(dom.children(n).filter(counts));
+            work[from..].reverse();
+        } else if let Some(e) = dom.element(n).filter(|e| e.name.ns == ns!(svg)) {
+            let tag = &*e.name.local;
+            let shows = !crate::svg::shape::is_never_drawn(tag)
+                && !matches!(tag, "script" | "style" | "set")
+                && !tag.starts_with("animate");
+            if let Some(last) = out.last_mut().filter(|_| shows) {
+                *last = true;
+            }
+        }
+    }
+    out
+}
+
 /// An `svg` element as a file, drawn that large.
-pub fn write(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> String {
-    whole(vm, vec![Work::Node(root, true)], size, "", Vec::new())
+pub fn write(vm: &mut Vm, root: NodeId, size: [f32; 2], share: &mut Share) -> String {
+    whole(
+        vm,
+        vec![Work::Node(root, true)],
+        size,
+        "",
+        Vec::new(),
+        share,
+    )
 }
 /// How far what is in a drawing goes over the edges of its room of that size,
 /// from the upper one on, where its style lets that be seen. Lines that are
@@ -123,12 +205,23 @@ pub fn stencil(vm: &mut Vm, from: NodeId, s: &Stencil, size: [f32; 2]) -> Option
         return None;
     }
     let [w, h] = size;
+    // Within a drawing a box is cut by what is measured as the drawing is.
+    let [x, y] = match crate::boxes::foreign::is_one(&page(vm).dom, from) {
+        true => ["x", "y"].map(|a| crate::svg::shape::length(vm, from, a).unwrap_or(0.0)),
+        false => [0.0; 2],
+    };
+    let mut place = String::new();
+    if [x, y] != [0.0; 2] && w > 0.0 && h > 0.0 {
+        looks.push_str(&format!(" x=\"{x}\" y=\"{y}\""));
+        place = format!(" viewBox=\"{x} {y} {w} {h}\"");
+    }
     let cover = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" \
-         xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\">\
+         xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\"{place}>\
          <rect width=\"{w}\" height=\"{h}\" fill=\"#fff\"{looks}/>{END}"
     );
-    Some(whole(vm, Vec::new(), size, &cover, named)).filter(|t| !t.is_empty())
+    let share = &mut Share::default();
+    Some(whole(vm, Vec::new(), size, &cover, named, share)).filter(|t| !t.is_empty())
 }
 /// Writes elements, and after them whatever they name, after what is there.
 fn whole(
@@ -138,6 +231,7 @@ fn whole(
     before: &str,
     // Everything that is named and not in here, each once.
     mut named: Vec<(NodeId, String)>,
+    share: &mut Share,
 ) -> String {
     let moving = match work.first() {
         Some(Work::Node(root, _)) => ended::named(&page(vm).dom, *root),
@@ -162,6 +256,7 @@ fn whole(
                         &mut work,
                         &mut named,
                         &moving,
+                        share,
                     );
                 }
             }
@@ -169,7 +264,9 @@ fn whole(
                 return String::new();
             }
         }
-        // What was written is the drawing first and then what it needs.
+        // What was written is the drawing first and then what it needs, which
+        // is not cut into pieces.
+        share.part = None;
         let Some((from, name)) = named.get(next).cloned() else {
             more.push_str(&out);
             break;
@@ -245,6 +342,7 @@ fn first_end(s: &str) -> usize {
 }
 const END: &str = "</svg>\n";
 
+#[allow(clippy::too_many_arguments)]
 fn node(
     vm: &mut Vm,
     n: NodeId,
@@ -253,6 +351,7 @@ fn node(
     work: &mut Vec<Work>,
     named: &mut Vec<(NodeId, String)>,
     moving: &ended::Named,
+    share: &mut Share,
 ) {
     let p = page(vm);
     let e = match &p.dom.node(n).data {
@@ -274,6 +373,23 @@ fn node(
     {
         return;
     }
+    let mut is_elsewhere = false;
+    let mut tag = tag;
+    if !share.boxed.is_empty() {
+        if share.boxed.contains(&n) {
+            share.passed += 1;
+            return;
+        }
+        if share.is_not_chosen(&p.dom, n) {
+            return;
+        }
+        is_elsewhere = share.is_elsewhere(&p.dom, n) && !crate::svg::shape::is_never_drawn(&tag);
+        if tag == "switch" && share.around.contains(&n) {
+            // What was chosen is no longer in it.
+            tag = "g".into();
+        }
+    }
+    let tag = tag;
     let is_foreign = tag == "foreignObject";
     let attrs: Vec<(String, String)> = e
         .attrs
@@ -304,6 +420,9 @@ fn node(
         Some(Steady::Redrawn { path, back }) => Some((path, back)),
         _ => None,
     };
+    if is_elsewhere {
+        out.push_str("<defs>");
+    }
     out.push('<');
     out.push_str(match () {
         () if is_foreign => "g",
@@ -479,11 +598,12 @@ fn node(
     out.push('>');
     if is_foreign {
         foreign::write(vm, n, out);
-        out.push_str("</g>");
+        out.push_str(if is_elsewhere { "</g></defs>" } else { "</g>" });
         return;
     }
     let end = match size {
         Some(_) => format!("</{tag}>\n"),
+        None if is_elsewhere => format!("</{tag}></defs>"),
         None => format!("</{tag}>"),
     };
     work.push(Work::End(end));

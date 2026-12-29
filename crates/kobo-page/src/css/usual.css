@@ -82,6 +82,7 @@ input:is([type=button i], [type=submit i], [type=reset i]) { white-space: pre; }
 button, select, textarea, meter, progress, input:not([type=file i], [type=image i], [type=hidden i]) { appearance: auto; }
 button:disabled, select:disabled, input:is([type=button i], [type=submit i], [type=reset i]):disabled { color: rgba(16, 16, 16, 0.3); }
 img, video, audio, canvas, iframe, embed, object, svg { overflow: clip; }
+foreignObject { display: block; overflow: hidden; }
 iframe { border: 2px inset; }
 fieldset { margin-inline: 2px; border: 2px groove threedface; padding: 0.35em 0.75em 0.625em; min-inline-size: min-content; }
 legend { padding-inline: 2px; }

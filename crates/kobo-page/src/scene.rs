@@ -12,6 +12,7 @@ pub mod drawing;
 #[cfg(test)]
 mod extreme;
 pub mod filters;
+mod foreign;
 mod gaps;
 #[cfg(any(test, feature = "helpers"))]
 pub mod helpers;
@@ -223,7 +224,10 @@ impl<'a, 'v> Painter<'a, 'v> {
         }
         let s = match self.d.key(self.vm, id) {
             Some(k) => {
-                let own = skin::skin(self.vm, k);
+                let mut own = skin::skin(self.vm, k);
+                if self.d.is_foreign(id) {
+                    own = self.skin_in_drawing(id, own);
+                }
                 // Rows and cells of a table mostly look like those before them.
                 match self.latest.iter().find(|s| ***s == own) {
                     Some(s) => s.clone(),
