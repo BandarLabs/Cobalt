@@ -71,6 +71,10 @@ fn wide(a: [f32; 2]) -> [f64; 2] {
 }
 
 impl Hold {
+    /// The size of what its edges are a share of.
+    pub fn room(&self) -> [f64; 2] {
+        self.room
+    }
     /// `None` for a box that names no edge to stay at.
     fn of(flow: &Flow, id: Id, turns: Turns) -> Option<Hold> {
         let place = flow.place(id);

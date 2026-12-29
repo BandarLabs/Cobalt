@@ -676,8 +676,36 @@ impl Boxes {
     }
     pub(super) fn insets_of(&self, d: &Doc, id: Id) -> Option<([f64; 4], [f64; 2])> {
         let place = d.flow.place(id);
-        let is_out = d.flow.look(id).is_out();
+        let look = d.flow.look(id);
+        let is_out = look.is_out();
+        if look.position == Position::Sticky {
+            // It stays within what scrolls and not within what is around it.
+            if let Some(hold) = self.held(d, id) {
+                return Some(([0.0; 4], hold.room()));
+            }
+        }
+        let by = d.flow.holder(id);
         let ([x, y, w, h], pad) = match place.holder {
+            // The box around all pieces of an element in lines.
+            up if is_out && by != up && by != PAGE && d.flow.is_in_lines(by) => {
+                let all = d.flow.line_boxes(by);
+                let first = *all.first()?;
+                let [l, t, r, b] = all.iter().fold(
+                    [first[0], first[1], first[0] + first[2], first[1] + first[3]],
+                    |a, x| {
+                        [
+                            a[0].min(x[0]),
+                            a[1].min(x[1]),
+                            a[2].max(x[0] + x[2]),
+                            a[3].max(x[1] + x[3]),
+                        ]
+                    },
+                );
+                let [top, right, bottom, left] = d.flow.place(by).border;
+                let size = [r - l - left - right, b - t - top - bottom].map(|s| s.max(0.0));
+                let [x, y, w, h] = [l + left, t + top, size[0], size[1]].map(f64::from);
+                ([x, y, w, h], [0.0; 4])
+            }
             PAGE => {
                 let [w, h] = wide(d.flow.view());
                 ([0.0, 0.0, w, h], [0.0; 4])
@@ -689,6 +717,11 @@ impl Boxes {
             let [t, r, b, l] = pad.map(f64::from);
             return Some(([0.0; 4], [(w - l - r).max(0.0), (h - t - b).max(0.0)]));
         }
+        // In a grid it goes by the area that its style names.
+        let [x, y, w, h] = match d.flow.area_of(id, by).map(|a| a.map(f64::from)) {
+            Some([left, top, wide, high]) => [x + left, y + top, wide, high],
+            None => [x, y, w, h],
+        };
         let ([left, top], [wide, high]) = (wide(place.at), wide(place.size));
         let [t, r, b, l] = place.margin.map(f64::from);
         let (left, top) = (left - x - l, top - y - t);
