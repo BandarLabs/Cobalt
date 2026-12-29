@@ -201,12 +201,12 @@ fn source(vm: &mut Vm, v: Value) -> Res<Option<From>> {
         return Ok(b.map(From::Bits));
     }
     if let Some(d) = vm.host_data::<ImageData>(v) {
-        let (size, data, space) = ([d.width, d.height], d.data, d.space);
+        let (size, data, how) = ([d.width, d.height], d.data, d.numbers);
         let bytes = data.as_object().and_then(|o| vm.buffer_bytes(o));
         // Its buffer may have been handed over since.
-        let all = size[0] as usize * size[1] as usize * 4;
-        let bytes = bytes.filter(|b| b.len() >= all).map(<[u8]>::to_vec);
-        return Ok(bytes.map(|b| From::Points(b, size, space)));
+        let all = size[0] as usize * size[1] as usize * how.bytes();
+        let bytes = bytes.filter(|b| b.len() >= all).map(|b| how.whole(b));
+        return Ok(bytes.map(|b| From::Points(b, size, how.space)));
     }
     if let Some(b) = crate::blob::contents(vm, v) {
         return Ok(Some(From::File(b.data)));

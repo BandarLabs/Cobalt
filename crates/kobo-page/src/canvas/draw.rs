@@ -3,6 +3,7 @@
 use super::bitmap::{self, Bits};
 use super::path::{flat, Trace};
 use super::pixels::Print;
+use super::spaces::Numbers;
 use super::{
     image_data, letters, numbers, offscreen, pixels, side, spaces, this, ImageData, Shades, State,
     Tiles, PATTERN, STATE,
@@ -593,26 +594,26 @@ pub fn read(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     let [x, y, w, h] = n;
     let how = c.arg(vm, 4);
-    let asked = spaces::member(vm, how, "colorSpace")?;
     let node = this(vm, c)?.node;
+    let settings = pixels::settings(vm, node);
+    let numbers = Numbers::read(vm, how, settings.space)?;
     if w == 0 || h == 0 {
         let words = "A picture has a width and a height.";
         return Err(dom_error(vm, "IndexSizeError", words));
     }
     may_be_read(vm, node)?;
-    let settings = pixels::settings(vm, node);
     let own = settings.held();
-    let space = asked.unwrap_or(settings.space);
     let size = [w, h].map(|x| x.unsigned_abs() as u32);
     let at = [x.min(x + w), y.min(y + h)];
-    let out = image_data(vm, size[0], size[1], space)?;
+    let out = image_data(vm, size[0], size[1], numbers)?;
     let mark = vm.mark();
     vm.root(out);
     let mut bytes = vec![0; size[0] as usize * size[1] as usize * 4];
     if let Some(canvas) = pixels::of(vm, node) {
         canvas.read(at, size, &mut bytes);
     }
-    spaces::turn(&mut bytes, own, space);
+    spaces::turn(&mut bytes, own, numbers.space);
+    let bytes = numbers.told(bytes);
     let data = vm.host_data::<ImageData>(out).map(|d| d.data);
     if let Some(o) = data.and_then(|d| d.as_object()) {
         vm.write_bytes(o, &bytes);
@@ -628,7 +629,7 @@ pub fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(d) = vm.host_data::<ImageData>(v) else {
         return Err(vm.type_error("This is not the data of a picture."));
     };
-    let (width, height, data, from) = (d.width, d.height, d.data, d.space);
+    let (width, height, data, from) = (d.width, d.height, d.data, d.numbers);
     let mut n = [0.0, 0.0, 0.0, 0.0, f64::from(width), f64::from(height)];
     let many = if c.argc >= 7 { 6 } else { 2 };
     for (i, n) in n.iter_mut().enumerate().take(many) {
@@ -639,8 +640,8 @@ pub fn write(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(bytes) = data.as_object().and_then(|o| vm.buffer_bytes(o)) else {
         return Ok(Value::UNDEFINED);
     };
-    let mut bytes = bytes.to_vec();
-    spaces::turn(&mut bytes, from, pixels::settings(vm, node).held());
+    let mut bytes = from.whole(bytes);
+    spaces::turn(&mut bytes, from.space, pixels::settings(vm, node).held());
     let [x, y, left, top, w, h] = n;
     let cut = |from: f64, size: f64, all: u32| {
         let (a, b) = (from.min(from + size), from.max(from + size));

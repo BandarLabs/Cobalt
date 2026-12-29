@@ -34,7 +34,7 @@ use kobo_paint::scene::Color as Seen;
 use letters::Metrics;
 use path::{Trace, PATH};
 use pixels::Print;
-use spaces::Settings;
+use spaces::{Numbers, Settings};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -381,18 +381,16 @@ const DRAWS: Interface = Interface {
             this(vm, c)?;
             let v = c.arg(vm, 0);
             let known = vm.host_data::<ImageData>(v);
-            if let Some((w, h, space)) = known.map(|d| (d.width, d.height, d.space)) {
-                return image_data(vm, w, h, space);
+            if let Some((w, h, how)) = known.map(|d| (d.width, d.height, d.numbers)) {
+                return image_data(vm, w, h, how);
             }
             need(vm, c, 2)?;
             let (w, h, how) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
             let [w, h] = [side(vm, w)?, side(vm, h)?];
             let n = this(vm, c)?.node;
-            let space = match spaces::member(vm, how, "colorSpace")? {
-                Some(s) => s,
-                None => pixels::settings(vm, n).space,
-            };
-            image_data(vm, w.unsigned_abs(), h.unsigned_abs(), space)
+            let own = pixels::settings(vm, n).space;
+            let how = Numbers::read(vm, how, own)?;
+            image_data(vm, w.unsigned_abs(), h.unsigned_abs(), how)
         }),
         op("getImageData", 4, draw::read),
         op("putImageData", 3, draw::write),
@@ -701,7 +699,7 @@ struct ImageData {
     width: u32,
     height: u32,
     data: Value,
-    space: Space,
+    numbers: Numbers,
 }
 impl HostData for ImageData {
     fn as_any(&self) -> &dyn Any {
@@ -714,7 +712,7 @@ impl HostData for ImageData {
         m.value(self.data);
     }
 }
-fn points(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<ImageData> {
+fn points(vm: &mut Vm, width: u32, height: u32, numbers: Numbers) -> Res<ImageData> {
     if width == 0 || height == 0 {
         return Err(dom_error(
             vm,
@@ -725,21 +723,21 @@ fn points(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<ImageData> 
     let many = (width as usize)
         .saturating_mul(height as usize)
         .saturating_mul(4);
-    let data = vm.new_typed(ElemKind::U8Clamped, many)?.into();
+    let data = vm.new_typed(numbers.kind(), many)?.into();
     vm.root(data);
     Ok(ImageData {
         width,
         height,
         data,
-        space,
+        numbers,
     })
 }
 /// One side of a picture made of points, which may be told backwards.
 fn side(vm: &mut Vm, v: Value) -> Res<i32> {
     Ok(conv::enforce(vm, v, f64::from(i32::MIN), f64::from(i32::MAX))? as i32)
 }
-fn image_data(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<Value> {
-    let d = points(vm, width, height, space)?;
+fn image_data(vm: &mut Vm, width: u32, height: u32, numbers: Numbers) -> Res<Value> {
+    let d = points(vm, width, height, numbers)?;
     Ok(new_object(vm, &IMAGE_DATA, d).into())
 }
 fn this_data<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut ImageData> {
@@ -749,25 +747,25 @@ fn this_data<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut ImageData> {
     Ok(vm.host_data_mut::<ImageData>(c.this).expect("just looked"))
 }
 /// The points of a picture in a message, by its width.
-struct PackedPoints(u32, Vec<u8>, Space);
+struct PackedPoints(u32, Vec<u8>, Numbers);
 pub static CLONER: Cloner = Cloner {
     pack: |vm, o| {
         let Some(d) = vm.host_data::<ImageData>(o.into()) else {
             return Ok(None);
         };
-        let (width, data, space) = (d.width, d.data, d.space);
+        let (width, data, how) = (d.width, d.data, d.numbers);
         let Some(bytes) = data.as_object().and_then(|o| vm.buffer_bytes(o)) else {
             return Ok(None);
         };
-        let p: Packed = Rc::new(PackedPoints(width, bytes.to_vec(), space));
+        let p: Packed = Rc::new(PackedPoints(width, bytes.to_vec(), how));
         Ok(Some(p))
     },
     unpack: |vm, p| {
-        let Some(PackedPoints(width, bytes, space)) = p.downcast_ref::<PackedPoints>() else {
+        let Some(PackedPoints(width, bytes, how)) = p.downcast_ref::<PackedPoints>() else {
             return Ok(None);
         };
-        let height = (bytes.len() / 4) as u32 / width;
-        let v = image_data(vm, *width, height, *space)?;
+        let height = (bytes.len() / how.bytes()) as u32 / width;
+        let v = image_data(vm, *width, height, *how)?;
         vm.root(v);
         let data = vm.host_data::<ImageData>(v).map(|d| d.data);
         if let Some(o) = data.and_then(|d| d.as_object()) {
@@ -776,11 +774,11 @@ pub static CLONER: Cloner = Cloner {
         Ok(Some(v))
     },
 };
-fn given_space(vm: &mut Vm, how: Value) -> Res<Space> {
+fn given(vm: &mut Vm, how: Value) -> Res<Numbers> {
     if !how.is_object() && !how.is_undefined() && !how.is_null() {
         return Err(vm.type_error("The settings are no object."));
     }
-    Ok(spaces::member(vm, how, "colorSpace")?.unwrap_or(Space::Srgb))
+    Numbers::read(vm, how, Space::Srgb)
 }
 pub static IMAGE_DATA: Interface = Interface {
     name: "ImageData",
@@ -788,15 +786,23 @@ pub static IMAGE_DATA: Interface = Interface {
         need(vm, c, 2)?;
         let (first, second, third) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
         let given = first.as_object().map(|o| &vm.heap.head(o).kind);
-        let clamped = matches!(given, Some(Kind::Typed(t)) if t.kind == ElemKind::U8Clamped);
-        let data = if clamped {
+        let half = match given {
+            Some(Kind::Typed(t)) if t.kind == ElemKind::U8Clamped => Some(false),
+            Some(Kind::Typed(t)) if t.kind == ElemKind::F16 => Some(true),
+            _ => None,
+        };
+        let data = if let Some(half) = half {
             let key = vm.intern("length");
             let long = vm.get(first.as_object().expect("an array"), key)?;
             let long = long.as_num().unwrap_or(0.0) as u32;
             let width = conv::unsigned_long(vm, second)?;
             let height = long / 4 / width.max(1);
             let how = c.arg(vm, 3);
-            let space = given_space(vm, how)?;
+            let numbers = given(vm, how)?;
+            if numbers.half != half {
+                let words = "The numbers are not of the kind that was told.";
+                return Err(dom_error(vm, "InvalidStateError", words));
+            }
             if long == 0 || long % 4 != 0 {
                 return Err(dom_error(
                     vm,
@@ -819,13 +825,13 @@ pub static IMAGE_DATA: Interface = Interface {
                 width,
                 height,
                 data: first,
-                space,
+                numbers,
             }
         } else {
             let width = conv::unsigned_long(vm, first)?;
             let height = conv::unsigned_long(vm, second)?;
-            let space = given_space(vm, third)?;
-            points(vm, width, height, space)?
+            let numbers = given(vm, third)?;
+            points(vm, width, height, numbers)?
         };
         construct(vm, c, &IMAGE_DATA, data)
     })),
@@ -838,8 +844,12 @@ pub static IMAGE_DATA: Interface = Interface {
         }),
         ro("data", |vm, c| Ok(this_data(vm, c)?.data)),
         ro("colorSpace", |vm, c| {
-            let space = this_data(vm, c)?.space;
+            let space = this_data(vm, c)?.numbers.space;
             Ok(vm.new_str(spaces::name_of(space)))
+        }),
+        ro("pixelFormat", |vm, c| {
+            let name = this_data(vm, c)?.numbers.name();
+            Ok(vm.new_str(name))
         }),
     ],
     ..INTERFACE
@@ -1128,6 +1138,23 @@ mod tests {
             a.focus(); x.globalAlpha = 0; x.drawFocusIfNeeded(a);
             [before, at(20, 10), fails(() => x.drawFocusIfNeeded('a'))].join(' ')",
             "0,0,0,0 0,95,204,255 TypeError",
+        );
+    }
+    #[test]
+    fn points_are_told_as_fractions_when_a_script_asks_for_them() {
+        let mut is = page();
+        is(
+            "x.fillStyle = '#ff8000'; x.fillRect(0, 0, 9, 9);
+            var d = x.getImageData(0, 0, 1, 1, {pixelFormat: 'rgba-float16'});
+            [d.pixelFormat, d.data instanceof Float16Array, d.data[0], d.data[1].toFixed(2),
+             x.getImageData(0, 0, 1, 1).pixelFormat].join()",
+            "rgba-float16,true,1,0.50,rgba-unorm8",
+        );
+        is(
+            "d.data.set([0, 7, 0, 1]); x.putImageData(d, 3, 3);
+            [at(3, 3), fails(() => new ImageData(d.data, 1)),
+             new ImageData(d.data, 1, 1, {pixelFormat: 'rgba-float16'}).data === d.data].join(' ')",
+            "0,255,0,255 InvalidStateError true",
         );
     }
     #[test]
