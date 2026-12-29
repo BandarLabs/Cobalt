@@ -46,6 +46,9 @@ shot browser-links-page-2
 tap-id return
 tap-id back
 tap-id edit-address
+expect All selected
+wait-for-id url-clear
+tap-id edit-address
 expect browse.invalid/|
 clean
 shot browser-address

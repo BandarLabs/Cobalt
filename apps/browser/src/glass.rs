@@ -317,7 +317,9 @@ impl Glass {
     }
 
     fn links(&self, height: u32) -> Vec<PictureLink> {
-        let mut links: Vec<PictureLink> = Vec::new();
+        use kobo_paint::scene::TargetKind;
+
+        let mut visible = Vec::new();
         for (target, [left, top, right, bottom]) in self.on_screen() {
             let (x, y) = (left as u32, top as u32);
             let right = (right.ceil() as u32).min(self.room.0);
@@ -325,19 +327,44 @@ impl Glass {
             if right <= x || bottom <= y {
                 continue;
             }
-            links.push(PictureLink {
-                action: target_action(target.node),
-                x,
-                y,
-                width: right - x,
-                height: bottom - y,
-            });
+            visible.push((
+                target.kind,
+                PictureLink {
+                    action: target_action(target.node),
+                    x,
+                    y,
+                    width: right - x,
+                    height: bottom - y,
+                },
+            ));
         }
         // The smallest last, as a finger hits the last of those that lie on
         // each other: a button within a card that can be tapped as a whole is
         // what was meant then, and so is a field within its label.
-        links.sort_by_key(|link| std::cmp::Reverse(link.width * link.height));
-        links.drain(..links.len().saturating_sub(kobo_ui::MAX_PICTURE_LINKS));
+        visible.sort_by_key(|(_, link)| std::cmp::Reverse(link.width * link.height));
+        // A page full of small links should not make its wide search field
+        // or submit button untappable. Drop the largest in each group first
+        // without changing which of two overlapping targets wins.
+        let mut excess = visible.len().saturating_sub(kobo_ui::MAX_PICTURE_LINKS);
+        for kind in [
+            TargetKind::Link,
+            TargetKind::Press,
+            TargetKind::Choice,
+            TargetKind::Entry,
+        ] {
+            if excess == 0 {
+                break;
+            }
+            visible.retain(|(k, _)| {
+                if *k == kind && excess > 0 {
+                    excess -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let mut links: Vec<_> = visible.into_iter().map(|(_, link)| link).collect();
         pad_link_targets(
             &mut links,
             self.room.0,
@@ -732,6 +759,40 @@ mod tests {
         // One that shrinks shows its end.
         glass.change(Rc::new(page(700.0, 20.0)), None);
         assert_eq!(glass.screen, glass.screens() - 1);
+    }
+
+    #[test]
+    fn a_crowded_screen_keeps_its_fields_and_buttons_tappable() {
+        let mut scene = page(600.0, 20.0);
+        let at = |node, kind, x, y, width| Target {
+            rect: Rect {
+                at: [x, y],
+                size: [width, 20.0],
+            },
+            node,
+            kind,
+            fixed: false,
+            stick: None,
+        };
+        scene.targets = vec![
+            at(1, TargetKind::Entry, 10.0, 5.0, 300.0),
+            at(2, TargetKind::Press, 330.0, 5.0, 80.0),
+            at(3, TargetKind::Choice, 430.0, 5.0, 80.0),
+        ];
+        for i in 0..u16::try_from(kobo_ui::MAX_PICTURE_LINKS).unwrap() {
+            let x = 10.0 + f32::from(i % 16) * 30.0;
+            let y = 55.0 + f32::from(i / 16) * 30.0;
+            scene
+                .targets
+                .push(at(100 + u32::from(i), TargetKind::Link, x, y, 18.0));
+        }
+        let glass = glass(scene);
+        let links = glass.links(glass.room.1);
+        assert_eq!(links.len(), kobo_ui::MAX_PICTURE_LINKS);
+        assert!(links.iter().all(|link| link.fits(glass.room)));
+        for node in [1, 2, 3, 105] {
+            assert_eq!(glass.finger_on(node), Some(node));
+        }
     }
 
     #[test]

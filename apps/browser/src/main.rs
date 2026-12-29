@@ -54,6 +54,7 @@ mod hn_tests;
 mod image_supply;
 mod inline_field;
 mod jar;
+mod keys;
 mod left;
 mod left_out;
 mod listening;
@@ -3928,6 +3929,7 @@ impl Browser {
         {
             self.editing = Some((form, field));
             self.form_entry.open_with(value);
+            self.form_entry.select_all();
             self.show(context);
         }
         true
@@ -4139,59 +4141,42 @@ impl Browser {
                     })
             })
             .unwrap_or("Text");
+        let mut panel = ScreenBuilder::new("browser-form-entry")
+            .top_bar(label)
+            .top_bar_action("kb.cancel", "Cancel");
         if self.editing_multiline() {
-            // Keep a bounded preview above the keyboard. The full value is
-            // retained; long content must not push Save/Cancel off the panel.
-            let lines: Vec<_> = self.form_entry.text().split('\n').collect();
-            let start = lines.len().saturating_sub(3);
-            let preview = lines[start..]
-                .iter()
-                .map(|line| {
-                    let chars: Vec<_> = line.chars().collect();
-                    let start = chars.len().saturating_sub(36);
-                    format!(
-                        "{}{}",
-                        if start > 0 { "..." } else { "" },
-                        chars[start..].iter().collect::<String>()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            ScreenBuilder::new("browser-form-entry")
-                .top_bar(label)
-                .top_bar_action("form-newline", "New line")
-                .text(if self.form_entry.text().is_empty() {
-                    "Empty"
-                } else {
-                    &preview
-                })
-                .secondary(self.editing_maxlength().map_or_else(
-                    || "Last lines shown. Save keeps the full text.".to_owned(),
-                    |limit| format!("Last lines shown. Limit: {limit} UTF-16 units."),
-                ))
-                .keyboard(self.form_entry.keyboard(), "Save")
-                .button("kb.cancel", "Cancel")
-        } else {
-            // One line, so the editor shows the end of the value the way the
-            // address bar does: a long answer is edited at its tail, and the
-            // whole of it is still what Save keeps.
-            let chars: Vec<_> = self.form_entry.text().chars().collect();
-            let start = chars.len().saturating_sub(36);
-            let shown: String = chars[start..].iter().collect();
-            ScreenBuilder::new("browser-form-entry")
-                .top_bar(label)
-                .text(if shown.is_empty() {
-                    "Empty".to_owned()
-                } else {
-                    format!("{}{shown}", if start > 0 { "..." } else { "" })
-                })
-                .secondary(self.editing_maxlength().map_or_else(
-                    || "Save keeps the full text.".to_owned(),
-                    |limit| format!("Limit: {limit} UTF-16 units."),
-                ))
-                .keyboard(self.form_entry.keyboard(), "Save")
-                .button("kb.cancel", "Cancel")
+            panel = panel.top_bar_action("form-newline", "New line");
         }
+        if let Some(limit) = self.editing_maxlength() {
+            panel = panel.secondary(format!(
+                "{} / {limit} UTF-16 units",
+                self.form_entry.text().encode_utf16().count()
+            ));
+        }
+        let entry = &self.form_entry;
+        let preview = if entry.text().is_empty() {
+            String::new()
+        } else {
+            // Keep line breaks visible within the single-line editing window.
+            // Save always reads the original characters, including whitespace.
+            address_with_caret(entry).replace('\n', "↵")
+        };
+        panel
+            .fill()
+            .field("form-value", preview, "Type here")
+            .field_clear("form-clear")
+            .grid(
+                5,
+                false,
+                [
+                    ("kb.select-all", "Select all"),
+                    ("kb.home", "|<"),
+                    ("kb.left", "<"),
+                    ("kb.right", ">"),
+                    ("kb.end", ">|"),
+                ],
+            )
+            .keyboard(entry.keyboard(), "Save")
     }
 
     fn editing_multiline(&self) -> bool {
@@ -4216,12 +4201,47 @@ impl Browser {
         }
     }
 
-    fn handle_form_entry(&mut self, context: &mut Context, action: ActionId) {
+    fn editing_query(&self) -> bool {
+        self.view == View::Page
+            && self.editing.is_some()
+            && self.panel.as_ref().and_then(search::Panel::editor) == self.editing
+    }
+
+    fn handle_form_entry(&mut self, context: &mut Context, action: ActionId, text: Option<&str>) {
+        if text.is_none() {
+            let query = self.editing_query();
+            if action == action_id(if query { "query-clear" } else { "form-clear" }) {
+                self.form_entry.clear();
+            } else if query && action == action_id("query-select") {
+                self.form_entry.select_all();
+            } else if action == action_id(if query { search::QUERY } else { "form-value" }) {
+                self.form_entry.put_caret(usize::MAX);
+            } else if query
+                && action == action_id("kb.enter")
+                && self.form_entry.text().trim().is_empty()
+            {
+                // Keep the keyboard and the current page on an empty search.
+                return;
+            } else {
+                return self.edit_form_value(context, action, None);
+            }
+            self.show(context);
+            return;
+        }
+        self.edit_form_value(context, action, text);
+    }
+
+    fn edit_form_value(&mut self, context: &mut Context, action: ActionId, text: Option<&str>) {
         let before = self.form_entry.clone();
         let before_units = before.text().encode_utf16().count();
         let max = self.editing_maxlength();
         if action == action_id("form-newline") && self.editing_multiline() {
-            if max.is_none_or(|limit| before_units < limit) {
+            let kept = if before.selection().is_some() {
+                0
+            } else {
+                before_units
+            };
+            if max.is_none_or(|limit| kept < limit) {
                 // A textarea's line break is the one character this app adds
                 // itself, because the keyboard has no key for it. It goes in
                 // where the caret is, like every other character.
@@ -4232,7 +4252,12 @@ impl Browser {
         }
         // Form values are data, not address/search queries. Save whitespace
         // verbatim, including empty text when the reader clears a field.
-        let typing = self.form_entry.press_verbatim(action);
+        let typing = if let Some(text) = text {
+            self.form_entry.insert(text);
+            Some(Typing::Changed)
+        } else {
+            self.form_entry.press_verbatim(action)
+        };
         let mut edited = None;
         match typing {
             Some(Typing::Submitted(value)) => {
@@ -4510,6 +4535,7 @@ impl Browser {
                 self.displayed_address()
             };
             self.address.open_with(value);
+            self.address.select_all();
             if let Some(page) = &mut self.scripted {
                 page.hears_a_key();
             }
@@ -4527,6 +4553,18 @@ impl Browser {
         if self.address.is_open() {
             if let Some(page) = &mut self.scripted {
                 page.hears_a_key();
+            }
+            if action == action_id("url-clear") {
+                self.address.clear();
+                self.show(context);
+                return true;
+            }
+            if action == action_id("edit-address") || action == action_id("address") {
+                // A field tap has no x coordinate on the reader. Collapse to
+                // the end and leave the arrow keys available for fine moves.
+                self.address.put_caret(usize::MAX);
+                self.show(context);
+                return true;
             }
             // The keys that stand for a character or two rather than a whole
             // address. They type where the caret is, like every other key, so
@@ -5074,6 +5112,11 @@ impl Browser {
 
     fn browser_screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         let mut builder = self.browser_content(metrics);
+        // The editor has its own Cancel action. Replacing its top bar with
+        // page navigation would close the browser instead of the keyboard.
+        if self.form_entry.is_open() {
+            return builder;
+        }
         if self.address.is_open() {
             builder = builder.top_bar(
                 self.loaded
@@ -5081,14 +5124,8 @@ impl Browser {
                     .filter(|_| !matches!(self.view, View::Start))
                     .map_or("Browse", |loaded| loaded.title.as_str()),
             );
-            browser_chrome::address_keys(
-                browser_chrome::toolbar(builder, self.zoom, true).top_bar_glyph(
-                    "kb.cancel",
-                    "Close keyboard",
-                    Glyph::Close,
-                ),
-            )
-            .keyboard(self.address.keyboard(), "Go")
+            browser_chrome::address_keys(browser_chrome::toolbar(builder, self.zoom, true))
+                .keyboard(self.address.keyboard(), "Go")
         } else if matches!(
             self.view,
             View::Page | View::Loading(_) | View::Failed(..) | View::Unsupported(..)
@@ -5219,8 +5256,7 @@ impl Browser {
                 metrics,
                 Some(&self.displayed_address()),
             )
-            .top_bar("Browse")
-            .top_bar_glyph("kb.cancel", "Close keyboard", Glyph::Close);
+            .top_bar("Browse");
             browser_chrome::fits(
                 browser_chrome::address_keys(browser_chrome::toolbar(builder, self.zoom, true))
                     .keyboard(self.address.keyboard(), "Go"),
@@ -5233,7 +5269,7 @@ impl Browser {
 
     fn displayed_address(&self) -> String {
         if self.address.is_open() {
-            address_with_caret(&self.address)
+            address_preview(&self.address)
         } else if let View::Loading(url) | View::Failed(url, _) | View::Unsupported(url, _) =
             &self.view
         {
@@ -5253,29 +5289,8 @@ impl Browser {
     )]
     fn browser_content(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         if self.form_entry.is_open() {
-            if self.view == View::Page
-                && self
-                    .panel
-                    .as_ref()
-                    .and_then(search::Panel::editor)
-                    .is_some()
-            {
-                return ScreenBuilder::new("browser-search-entry")
-                    .top_bar("Search")
-                    .top_bar_glyph("kb.cancel", "Close keyboard", Glyph::Close)
-                    .field(
-                        "edit-address",
-                        self.displayed_address(),
-                        "Search or enter address",
-                    )
-                    .heading(self.loaded.as_ref().map_or("Search", |l| l.title.as_str()))
-                    .field(
-                        search::QUERY,
-                        address_with_caret(&self.form_entry),
-                        "Search the web",
-                    )
-                    .fill()
-                    .keyboard(self.form_entry.keyboard(), "Search");
+            if self.editing_query() {
+                return search::editor(&self.form_entry);
             }
             return self.form_entry_screen();
         }
@@ -5301,7 +5316,7 @@ impl Browser {
                 .field(
                     "edit-address",
                     if self.address.is_open() {
-                        address_with_caret(&self.address)
+                        address_preview(&self.address)
                     } else {
                         url.to_string()
                     },
@@ -5475,6 +5490,7 @@ impl KoboApp for Browser {
     }
 
     fn on_start(&mut self, context: &mut Context) {
+        context.listen_for_keys(true);
         Saved::start(context);
         context.store().load("browser-library");
         context.store().load("browser-home");
@@ -5492,6 +5508,10 @@ impl KoboApp for Browser {
         self.optional_font = Some(font);
         shelved::Shelved::start(context);
         self.show(context);
+    }
+
+    fn on_key(&mut self, context: &mut Context, press: kobo_sdk::KeyPress) {
+        self.browser_key(context, press);
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
@@ -5785,7 +5805,7 @@ impl KoboApp for Browser {
             return;
         }
         if self.form_entry.is_open() {
-            self.handle_form_entry(context, action);
+            self.handle_form_entry(context, action, None);
             return;
         }
         if self.address.is_open()
@@ -6864,17 +6884,36 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
     (paginator, lead)
 }
 
-/// The address text with a caret after it.
-///
-/// The shared keyboard appends and has no cursor on purpose, so the caret is
-/// this application's: the last nineteen characters and a bar, which is what a
-/// URL being edited needs on a panel this narrow. The base field draws the
-/// caret itself; this base does not, and a URL field with no caret at all is
-/// miserable to edit with a keyboard.
+/// Leave room for the host next to the selection label. The second tap
+/// exposes the original URL for editing, including its scheme.
+fn address_preview(entry: &InlineField) -> String {
+    if entry.selection().is_some() {
+        if let Some(rest) = entry.text().strip_prefix("https://") {
+            return selected_preview(rest);
+        }
+    }
+    address_with_caret(entry)
+}
+
+fn selected_preview(text: &str) -> String {
+    let mut shown = String::from("All selected · ");
+    let mut characters = text.chars();
+    shown.extend(characters.by_ref().take(19));
+    if characters.next().is_some() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// A compact preview of the active selection or insertion point. The field
+/// on the reader draws plain text, so keep these marks out of the edit buffer.
 fn address_with_caret(entry: &InlineField) -> String {
     // Keep the insertion point on screen, including when editing a long URL.
     const VISIBLE: usize = 19;
     let len = entry.text().chars().count();
+    if entry.selection().is_some() {
+        return selected_preview(entry.text());
+    }
     let cursor = entry.caret().min(len);
     let start = cursor
         .saturating_sub(VISIBLE / 2)

@@ -13,20 +13,25 @@ pub(crate) fn toolbar(builder: ScreenBuilder, _zoom: u16, typing: bool) -> Scree
 }
 
 pub(crate) fn address_keys(builder: ScreenBuilder) -> ScreenBuilder {
-    builder.fill().grid(
-        8,
-        false,
-        [
-            ("url-slash", "/"),
-            ("url-dot", "."),
-            ("url-com", ".com"),
-            ("url-colon", ":"),
-            ("kb.home", "|<"),
-            ("kb.left", "<"),
-            ("kb.right", ">"),
-            ("kb.end", ">|"),
-        ],
-    )
+    builder
+        .top_bar_action("url-clear", "Clear")
+        .top_bar_glyph("kb.cancel", "Close keyboard", kobo_sdk::Glyph::Close)
+        .fill()
+        .grid(
+            9,
+            false,
+            [
+                ("kb.select-all", "All"),
+                ("url-slash", "/"),
+                ("url-dot", "."),
+                ("url-com", ".com"),
+                ("url-colon", ":"),
+                ("kb.home", "|<"),
+                ("kb.left", "<"),
+                ("kb.right", ">"),
+                ("kb.end", ">|"),
+            ],
+        )
 }
 
 pub(crate) fn fits(
