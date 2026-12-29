@@ -135,13 +135,23 @@ pub struct Place {
     pub fragments: Vec<Fragment>,
     /// How far from where it would be it has been moved, by `relative`.
     pub moved: [f32; 2],
-    /// The room that a title on the upper border takes beyond it.
+    /// The room that a title on the border before what is in it takes beyond
+    /// that, see [`Place::frame`].
     sunk: f32,
     /// Where a box placed by hand would be if it were not.
     still: [f32; 2],
     still_in: Id,
 }
 impl Place {
+    /// Its borders with the room that a title on one of them takes, for a box
+    /// whose lines go like that.
+    fn frame(&self, mode: style::Mode) -> [f32; 4] {
+        let mut all = self.border;
+        if self.sunk != 0.0 {
+            all[mode.side_before()] += self.sunk;
+        }
+        all
+    }
     /// Most have one piece only, and a list makes room for four.
     fn add(&mut self, f: Fragment) {
         if self.fragments.is_empty() {
@@ -828,8 +838,8 @@ struct Edges {
     auto: [bool; 4],
     padding: [f32; 4],
     border: [f32; 4],
-    /// How much of the upper border is there for a title only.
-    sunk: f32,
+    /// How much of the borders along each axis is there for a title only.
+    sunk: [f32; 2],
 }
 impl Edges {
     /// Borders and padding together.
@@ -901,8 +911,11 @@ impl Flow {
             }
             _ => {}
         }
-        e.sunk = self.node(id).place.sunk;
-        e.border[0] += e.sunk;
+        let sunk = self.node(id).place.sunk;
+        if sunk != 0.0 {
+            e.sunk[look.mode.block()] = sunk;
+            e.border[look.mode.side_before()] += sunk;
+        }
         if look.display == Display::Cell {
             e.margin = [0.0; 4];
             e.auto = [false; 4];
@@ -935,8 +948,7 @@ impl Flow {
         Some(match self.node(id).look.border_box {
             true => x.max(inner),
             // The title on a border goes into the height that is named.
-            false if axis == 1 => x + inner - e.sunk,
-            false => x + inner,
+            false => x + inner - e.sunk[axis],
         })
     }
     /// The same for its own size, which may be worked out from another one.
@@ -972,8 +984,7 @@ impl Flow {
         let inner = e.inner_along(axis);
         let edge = match look.border_box {
             true => 0.0,
-            false if axis == 1 => inner - e.sunk,
-            false => inner,
+            false => inner - e.sunk[axis],
         };
         (self.resize(by, size - edge, whole) + edge).max(inner)
     }
@@ -1632,11 +1643,9 @@ impl Flow {
             return;
         }
         let inner = {
-            let p = &self.node(owner).place;
-            [
-                p.border[3] + p.padding[3],
-                p.border[0] + p.sunk + p.padding[0],
-            ]
+            let n = self.node(owner);
+            let (p, frame) = (&n.place, n.place.frame(n.look.mode));
+            [frame[3] + p.padding[3], frame[0] + p.padding[0]]
         };
         let (l, b) = (mode.line(), mode.block());
         let flip = |at: &mut [f32; 2], size: [f32; 2], moved: [f32; 2]| {

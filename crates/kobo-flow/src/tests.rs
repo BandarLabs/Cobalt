@@ -2255,3 +2255,38 @@ fn a_cell_over_rows_leaves_those_that_are_told_their_height() {
     assert_eq!(p.at(row)[3], 20.0);
     assert_eq!(p.at(next)[3], 40.0);
 }
+
+#[test]
+fn a_title_stands_where_the_first_line_is_in_vertical_writing_too() {
+    for from_right in [false, true] {
+        let mode = Mode {
+            vertical: true,
+            from_right,
+            reversed: false,
+        };
+        let mut p = Page::new(block());
+        let mut frame = sized(60.0, 50.0);
+        frame.mode = mode;
+        frame.border = [4.0; 4];
+        frame.framed = true;
+        let f = p.add(p.root, frame);
+        let mut title = sized(14.0, 20.0);
+        title.mode = mode;
+        title.title = true;
+        let title = p.add(f, title);
+        let mut one = sized(10.0, 10.0);
+        one.mode = mode;
+        let one = p.add(f, one);
+        let [wide, ..] = {
+            let [_, _, w, h] = p.at(f);
+            [w, h]
+        };
+        let (at, next) = (p.at(title), p.at(one));
+        let left = |r: [f32; 4]| match from_right {
+            true => wide - r[0] - r[2],
+            false => r[0],
+        };
+        assert_eq!((left(at), at[1]), (0.0, 4.0), "{from_right}");
+        assert_eq!((left(next), next[1]), (14.0, 4.0), "{from_right}");
+    }
+}

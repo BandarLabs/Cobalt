@@ -893,26 +893,39 @@ impl Painter<'_, '_> {
         if look.is_out() || look.floats() {
             return false;
         }
-        let l = self.frame(legend).border;
+        // The gap stays where the legend would be without being moved.
+        let moved = self.d.place(legend).moved;
+        let mut l = self.frame(legend).border;
+        l.at = [l.at[0] - moved[0], l.at[1] - moved[1]];
+        let mode = self.d.look(id).mode;
+        let (along, across) = (mode.line(), mode.block());
+        let side = mode.side_before();
+        let is_right = side == 1;
         let mut f = self.frame(id);
-        let down = ((l.size[1] - f.widths[0]) / 2.0).max(0.0);
-        f.border.at[1] += down;
-        f.border.size[1] -= down;
+        let down = ((l.size[across] - f.widths[side]) / 2.0).max(0.0);
+        if !is_right {
+            f.border.at[across] += down;
+        }
+        f.border.size[across] -= down;
         let mut of = Of(self.vm);
         let sink = &mut self.sinks[self.on];
         boxes::grounds(sink, skin, &f, None, &mut of);
         let edge = f.shape(skin, Area::Border);
-        let [x, y] = f.border.at;
-        let [w, h] = f.border.size;
-        let end = l.at[1] + l.size[1];
-        let part = |x0: f32, y0: f32, x1: f32, y1: f32| Rect {
-            at: [x0, y0],
-            size: [(x1 - x0).max(0.0), (y1 - y0).max(0.0)],
+        let ends = |i: usize, r: &Rect| [r.at[i], r.at[i] + r.size[i]];
+        let (line, deep) = (ends(along, &f.border), ends(across, &f.border));
+        let (gap, high) = (ends(along, &l), ends(across, &l));
+        let (strip, rest) = match is_right {
+            true => ([high[0], deep[1]], [deep[0], high[0]]),
+            false => ([deep[0], high[1]], [high[1], deep[1]]),
+        };
+        let part = |x: [f32; 2], y: [f32; 2]| Rect {
+            at: mode.of(x[0], y[0]),
+            size: mode.of((x[1] - x[0]).max(0.0), (y[1] - y[0]).max(0.0)),
         };
         let rooms = [
-            part(x, y, l.at[0], end),
-            part(l.at[0] + l.size[0], y, x + w, end),
-            part(x, end, x + w, y + h),
+            part([line[0], gap[0]], strip),
+            part([gap[1], line[1]], strip),
+            part(line, rest),
         ];
         for r in rooms {
             sink.push(Item::layer(Layer {

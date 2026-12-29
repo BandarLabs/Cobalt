@@ -187,6 +187,11 @@ impl Mode {
     pub fn block(self) -> usize {
         usize::from(!self.vertical)
     }
+    /// The side of a box that its first line is at, of top, right, bottom and
+    /// left.
+    pub fn side_before(self) -> usize {
+        self.sides([0, 1, 2, 3]).before
+    }
     /// Something for the direction of the lines, and something for the other.
     pub fn of<T>(self, line: T, block: T) -> [T; 2] {
         match self.vertical {

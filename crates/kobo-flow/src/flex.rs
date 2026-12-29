@@ -252,7 +252,7 @@ impl Flow {
         let mut e = self.edges_in(id, ask.whole);
         let line = self.first_size(id, &ask, along, &e);
         if look.framed {
-            self.title(id, Some(line - e.inner_along(0)), &e);
+            self.title(id, Some(line - e.inner_along(along)), &ask, &e);
             e = self.edges_in(id, ask.whole);
         }
         let mut named = ask.known[across];
@@ -446,6 +446,7 @@ impl Flow {
         }
         self.store_edges(id, &e);
         self.node_mut(id).place.size = size;
+        self.place_title(id, size[0]);
         let mut whole = [None; 2];
         (whole[along], whole[across]) = (Some(room), Some(high));
         for i in &all {

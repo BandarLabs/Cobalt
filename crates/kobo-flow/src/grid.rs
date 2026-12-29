@@ -1151,8 +1151,8 @@ impl Flow {
             goal = Goal::Is((w - e.inner_along(along)).max(0.0));
         }
         if look.framed {
-            let room = line.map(|w| w - e.inner_along(0));
-            self.title(id, room, &e);
+            let room = line.map(|w| w - e.inner_along(along));
+            self.title(id, room, &ask, &e);
             e = self.edges_in(id, ask.whole);
         }
         let mut named = ask.known[across];
@@ -1256,6 +1256,7 @@ impl Flow {
         if keeps {
             self.store_edges(id, &e);
             self.node_mut(id).place.size = size;
+            self.place_title(id, size[0]);
         }
         for (n, &(k, spans)) in f.plan.items.iter().enumerate() {
             let here = (spans[1].at, shims[1][n].is_none(), spans[0].at);
@@ -1594,13 +1595,14 @@ impl Flow {
         let ways = Self::ways(&n.look);
         let turned = Self::turned(&n.look);
         let p = &n.place;
+        let frame = p.frame(n.look.mode);
         let mut area = [0.0; 4];
         for i in 0..2 {
             let axis = ways[i];
             let whole = p.size[axis]
                 - match axis {
-                    0 => p.border[1] + p.border[3],
-                    _ => p.border[0] + p.border[2] + p.sunk,
+                    0 => frame[1] + frame[3],
+                    _ => frame[0] + frame[2],
                 };
             let end = |t: usize| kept.at[i][t] + kept.sizes[i][t];
             let line = |l: usize, is_end: bool| {

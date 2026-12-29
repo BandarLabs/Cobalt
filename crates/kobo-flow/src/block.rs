@@ -1194,10 +1194,13 @@ impl Flow {
         [up.unwrap_or(0.0), cut.unwrap_or(0.0)]
     }
     pub(crate) fn store_edges(&mut self, id: Id, e: &Edges) {
+        let before = self.node(id).look.mode.side_before();
         let p = &mut self.node_mut(id).place;
         p.padding = e.padding;
         p.border = e.border;
-        p.border[0] -= p.sunk;
+        if p.sunk != 0.0 {
+            p.border[before] -= p.sunk;
+        }
         p.margin = e.margin;
     }
 
@@ -1473,7 +1476,7 @@ impl Flow {
         let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
         let line_size = self.first_size(id, &ask, l, &e);
-        self.title(id, Some(line_size - inner.along()), &e);
+        self.title(id, Some(line_size - inner.along()), &ask, &e);
         let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
         let mut named = ask.known[b];
@@ -1608,6 +1611,7 @@ impl Flow {
         whole[l] = line_size;
         whole[b] = size;
         self.node_mut(id).place.size = whole;
+        self.place_title(id, whole[0]);
         let base = |y: Option<f32>| y.map(|y| y + inner.before + lift);
         Got {
             size: whole,
@@ -1837,10 +1841,11 @@ impl Flow {
 
     // ---- Titles on a border ----
 
-    /// The title that stands on the upper border of a box.
+    /// The title that stands on the border before what is in a box, which is
+    /// the upper one in most writing.
     pub(crate) fn title_of(&self, id: Id) -> Option<Id> {
         let n = self.node(id);
-        if !n.look.framed || n.look.mode.vertical {
+        if !n.look.framed {
             return None;
         }
         n.kids.iter().copied().find(|&k| {
@@ -1852,52 +1857,75 @@ impl Flow {
         let n = self.node(id);
         n.look.title && n.parent != PAGE && self.title_of(n.parent) == Some(id)
     }
-    /// Lays out the title of a box whose contents are so wide, if it has one,
-    /// and makes room for it.
-    pub(crate) fn title(&mut self, id: Id, line: Option<f32>, e: &Edges) {
+    /// Lays out the title of a box whose contents are so long, if it has one,
+    /// and makes room for it. `ask` is what is asked of the box.
+    pub(crate) fn title(&mut self, id: Id, line: Option<f32>, ask: &Ask, e: &Edges) {
         let title = self.title_of(id);
+        let look = self.node(id).look.clone();
+        let mode = look.mode;
+        let (l, b) = (mode.line(), mode.block());
         let p = &mut self.node_mut(id).place;
-        let border = e.border[0] - p.sunk;
+        let border = mode.sides(e.border).before - p.sunk;
         p.sunk = 0.0;
         let Some(k) = title else { return };
-        let line = line.unwrap_or_else(|| self.wide(k, 0)[1]).max(0.0);
-        let look = self.node(k).look.clone();
-        let mode = look.mode;
+        let line = line.unwrap_or_else(|| self.wide(k, l)[1]).max(0.0);
+        // What the style of the box says of its height counts for shares of it,
+        // without the room that the title is about to take from the contents.
+        let named = ask.known[b].or_else(|| self.named_own(id, b, ask.whole[b], e));
+        let base = named.map(|h| (h - e.inner_along(b) + e.sunk[b]).max(0.0));
+        let own = self.node(k).look.clone();
         let ke = self.edges(k, Some(line));
-        let (size, start) = self.line_size(k, mode, line, None, &ke);
-        let left = (line - size - ke.margin_along(0)).max(0.0);
-        let start = match look.tracks.as_ref().and_then(|t| t.justify_self) {
-            _ if ke.auto[1] || ke.auto[3] => start,
+        let (size, start) = self.line_size(k, mode, line, base, &ke);
+        let left = (line - size - ke.margin_along(l)).max(0.0);
+        let is_back = mode.reversed;
+        let start = match own.tracks.as_ref().and_then(|t| t.justify_self) {
+            _ if mode.sides(ke.auto).start || mode.sides(ke.auto).end => start,
             Some(AlignItems::Center) => start + left / 2.0,
-            Some(
-                AlignItems::End | AlignItems::FlexEnd | AlignItems::SelfEnd | AlignItems::Right,
-            ) => start + left,
+            Some(AlignItems::End | AlignItems::FlexEnd | AlignItems::SelfEnd) => start + left,
+            Some(AlignItems::Right) if !is_back => start + left,
+            Some(AlignItems::Left) if is_back => start + left,
             _ => start,
         };
+        let whole = mode.of(Some(line), base);
         let ask = Ask {
-            known: [Some(size), None],
-            room: [Room::Is(size), Room::Most],
-            whole: [Some(line), None],
+            known: mode.of(Some(size), None),
+            room: mode.of(Room::Is(size), Room::Most),
+            whole,
             own: true,
             lift: 0.0,
             loose: false,
         };
-        let high = self.by_itself(k, ask).size[1];
-        let moved = self.moved(k, [Some(line), None]);
+        let high = self.by_itself(k, ask).size[b];
+        let moved = self.moved(k, whole);
         // Its middle is that of the border.
         let top = ((border - high) / 2.0).max(0.0);
-        let from = e.inner()[3];
-        let mut x = from + start;
-        if self.node(id).look.mode.reversed {
-            x = from + line - start - size;
-        }
+        let inner = e.inner();
+        let from = [inner[3], inner[0]][l];
+        let along = match is_back {
+            true => from + line - start - size,
+            false => from + start,
+        };
+        let at = mode.of(along, top);
         let p = &mut self.node_mut(k).place;
         p.holder = id;
-        p.at = [x + moved[0], top + moved[1]];
+        p.at = [at[0] + moved[0], at[1] + moved[1]];
         p.moved = moved;
         p.margin = ke.margin;
-        let p = &mut self.node_mut(id).place;
-        p.sunk = (top + high + ke.margin[2] - border).max(0.0);
+        let after = mode.sides(ke.margin).after;
+        self.node_mut(id).place.sunk = (top + high + after - border).max(0.0);
+    }
+    /// Takes the title of a box to its right side once it is known how wide the
+    /// box is, where the first line is there.
+    pub(crate) fn place_title(&mut self, id: Id, wide: f32) {
+        let look = &self.node(id).look;
+        if !(look.framed && look.mode.vertical && look.mode.from_right) {
+            return;
+        }
+        let Some(k) = self.title_of(id) else { return };
+        let border = self.node(id).place.border[1];
+        let p = &mut self.node_mut(k).place;
+        let top = ((border - p.size[0]) / 2.0).max(0.0);
+        p.at[0] = wide - top - p.size[0] + p.moved[0];
     }
 }
 
@@ -1906,8 +1934,10 @@ pub(crate) fn across_ratio(other: f32, ratio: f32, axis: usize, whole: bool, e: 
     let (mine, others) = match whole {
         true => (0.0, 0.0),
         // The title on a border goes into the height, as in one that is named.
-        false if axis == 0 => (e.inner_along(0), e.inner_along(1) - e.sunk),
-        false => (e.inner_along(1) - e.sunk, e.inner_along(0)),
+        false => {
+            let edge = |i: usize| e.inner_along(i) - e.sunk[i];
+            (edge(axis), edge(1 - axis))
+        }
     };
     let other = (other - others).max(0.0);
     let r = if axis == 0 {

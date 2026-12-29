@@ -94,8 +94,9 @@ impl Flow {
         let from = match self.holder(id) {
             PAGE => [0.0; 2],
             h if h == p.holder => {
-                let q = &self.node(h).place;
-                [q.border[3], q.border[0] + q.sunk]
+                let n = self.node(h);
+                let frame = n.place.frame(n.look.mode);
+                [frame[3], frame[0]]
             }
             _ => [0.0; 2],
         };
@@ -125,10 +126,11 @@ impl Flow {
                 ([0.0, 0.0, w, h], [0.0; 2], [0.0; 4], back)
             }
             _ => {
-                let p = &self.node(id).place;
-                let [t, r, b, l] = p.border;
-                let from = [l, t + p.sunk];
-                let size = [p.size[0] - l - r, p.size[1] - t - b - p.sunk];
+                let n = self.node(id);
+                let p = &n.place;
+                let [t, r, b, l] = p.frame(n.look.mode);
+                let from = [l, t];
+                let size = [p.size[0] - l - r, p.size[1] - t - b];
                 let out = [0.0, 0.0, size[0], size[1]];
                 (out, from, p.padding, self.goes_back(id))
             }
@@ -197,9 +199,9 @@ impl Flow {
         let (from, corner, size) = if holder == PAGE {
             (PAGE, [0.0; 2], self.view)
         } else {
-            let p = &self.node(holder).place;
-            let [mut top, right, bottom, left] = p.border;
-            top += p.sunk;
+            let n = self.node(holder);
+            let p = &n.place;
+            let [top, right, bottom, left] = p.frame(n.look.mode);
             if self.is_in_lines(holder) {
                 let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
                 for f in &p.fragments {
@@ -319,11 +321,11 @@ impl Flow {
                     (still, still_room) = ([0.0; 2], size);
                 } else {
                     let p = &n.place;
+                    let frame = p.frame(n.look.mode);
                     for (i, room) in still_room.iter_mut().enumerate() {
                         let (a, b) = [(3, 1), (0, 2)][i];
-                        let sunk = if i == 1 { p.sunk } else { 0.0 };
-                        let edge = p.border[a] + p.border[b] + p.padding[a] + p.padding[b];
-                        *room = (p.size[i] - edge - sunk).max(0.0);
+                        let edge = frame[a] + frame[b] + p.padding[a] + p.padding[b];
+                        *room = (p.size[i] - edge).max(0.0);
                     }
                 }
             } else {
