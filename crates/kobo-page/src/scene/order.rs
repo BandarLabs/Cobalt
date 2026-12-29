@@ -743,12 +743,22 @@ impl Painter<'_, '_> {
                 } else {
                     self.d.between_rows(id)
                 };
+                if gaps.is_empty() {
+                    continue;
+                }
                 let colors = read::rule_colors(&text, gaps.len(), fallback);
-                let pieces = if i == 0 && (look.columns.is_some() || look.display.is_flex()) {
+                let mut pieces = if i == 0 && (look.columns.is_some() || look.display.is_flex()) {
                     self.d.column_pieces(id)
                 } else {
                     Vec::new()
                 };
+                // Index the ends in place. Repeated rules in late rows
+                // can skip earlier fragments, even for gaps out of order.
+                let mut end = 0.0;
+                for piece in &mut pieces {
+                    end += piece[2];
+                    piece[2] = end;
+                }
                 for (&[x, y, length], color) in gaps.iter().zip(colors) {
                     if pieces.is_empty() {
                         draw(self, [content.at[0] + x, content.at[1] + y], length, color);
@@ -756,18 +766,19 @@ impl Painter<'_, '_> {
                     }
                     // The rule belongs to its row of inner columns. Map
                     // only the portion inside each outer continuation.
-                    let mut start = 0.0;
                     let block = mode.block();
                     let offset = [x, y][block];
-                    for &[dx, dy, extent] in &pieces {
+                    let first = pieces.partition_point(|p| p[2] <= offset);
+                    let mut start = pieces[..first].last().map_or(0.0, |p| p[2]);
+                    for &[dx, dy, end] in &pieces[first..] {
                         let mut at = [content.at[0] + x + dx, content.at[1] + y + dy];
                         let low = offset.max(start);
-                        let high = (offset + length).min(start + extent);
+                        let high = (offset + length).min(end);
                         if high > low {
                             at[block] += low - start - offset;
                             draw(self, at, high - low, color);
                         }
-                        start += extent;
+                        start = end;
                         if start >= offset + length {
                             break;
                         }

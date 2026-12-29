@@ -272,6 +272,23 @@ impl Node {
     fn rare(&mut self) -> &mut Rare {
         self.rare.get_or_insert_with(Box::default)
     }
+    /// A flex or grid parent can ask for a child's size directly, without
+    /// entering block layout to replace its old column constraints.
+    fn leave_columns(&mut self) {
+        if self
+            .rare
+            .as_ref()
+            .is_some_and(|r| r.outer_columns.is_some() || r.column_slice.is_some())
+        {
+            self.forget();
+        }
+    }
+    fn reparent(&mut self, parent: Id) {
+        if self.parent != parent {
+            self.leave_columns();
+            self.parent = parent;
+        }
+    }
     /// Its size has to be worked out again.
     fn forget(&mut self) {
         self.done = None;
@@ -487,12 +504,15 @@ impl Flow {
         // Its number will be that of another box.
         for &k in kids.iter() {
             if self.node(k).parent == id {
-                self.node_mut(k).parent = PAGE;
+                self.node_mut(k).reparent(PAGE);
             }
         }
     }
     pub fn set_root(&mut self, id: Option<Id>) {
         if self.root != id {
+            if let Some(root) = id {
+                self.node_mut(root).leave_columns();
+            }
             self.root = id;
             self.stale = true;
         }
@@ -538,7 +558,7 @@ impl Flow {
         }
         for &k in &kids {
             debug_assert!(!self.node(k).is_free, "box {k} has gone");
-            self.node_mut(k).parent = id;
+            self.node_mut(k).reparent(id);
         }
         self.node_mut(id).kids = kids.into();
         self.unmake(id);
@@ -564,6 +584,14 @@ impl Flow {
             return;
         }
         if old.style != look.style {
+            if old.columns.is_some() && (look.columns.is_none() || old.display != look.display) {
+                for &kid in self.node(id).kids.clone().iter() {
+                    let child = self.node_mut(kid);
+                    if child.parent == id {
+                        child.leave_columns();
+                    }
+                }
+            }
             self.drop_pieces(id);
             self.unmake_around(id);
             self.unmake(id);
@@ -692,14 +720,14 @@ impl Flow {
             }
         }
         for k in kids {
-            self.node_mut(k).parent = id;
+            self.node_mut(k).reparent(id);
         }
     }
     /// Puts some boxes into one made for the purpose.
     fn wrap(&mut self, owner: Id, look: Rc<Look>, kids: &[Id]) -> Id {
         let id = self.add(Kind::Anonymous, look);
         for &k in kids {
-            self.node_mut(k).parent = id;
+            self.node_mut(k).reparent(id);
         }
         let n = self.node_mut(id);
         n.kids = kids.into();

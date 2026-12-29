@@ -204,6 +204,55 @@ mod tests {
     }
 
     #[test]
+    fn moving_to_flex_discards_the_old_outer_column_height() {
+        let (mut f, root) = outer(0.);
+        let before = add(&mut f, root, block(Len::Px(70.)));
+        let inner = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                gap: [Len::ZERO; 2],
+                fills: true,
+                size: [Len::Px(50.), Len::Auto],
+                ..block(Len::Auto)
+            },
+        );
+        let child = add(&mut f, inner, block(Len::Px(60.)));
+        f.lay_out();
+        assert_eq!(f.place(inner).size[1], 30.);
+        assert_eq!(f.column_pieces(child).len(), 2);
+
+        let flex = || {
+            Look::new(Style {
+                display: Display::Flex,
+                size: [Len::Px(50.), Len::Auto],
+                tracks: Some(Rc::new(crate::style::Tracks::default())),
+                ..Style::default()
+            })
+        };
+        f.set_kids(root, vec![before]);
+        let new = f.add(Kind::Box, flex());
+        f.set_kids(new, vec![inner]);
+        f.set_root(Some(new));
+        f.lay_out();
+        assert_eq!(f.place(inner).size[1], 60.);
+        assert!(f.column_pieces(child).is_empty());
+
+        f.set_kids(new, Vec::new());
+        f.set_kids(root, vec![before, inner]);
+        f.set_root(Some(root));
+        f.lay_out();
+        assert_eq!(f.place(inner).size[1], 30.);
+        // A change in display can leave the same node as parent.
+        f.set_kids(root, vec![inner]);
+        f.set_look(root, flex());
+        f.lay_out();
+        assert_eq!(f.place(inner).size[1], 60.);
+        assert!(f.column_pieces(child).is_empty());
+    }
+
+    #[test]
     fn an_intact_child_can_wait_for_a_full_column_unless_its_parent_stays() {
         let (mut f, root) = outer(0.);
         add(&mut f, root, block(Len::Px(50.)));

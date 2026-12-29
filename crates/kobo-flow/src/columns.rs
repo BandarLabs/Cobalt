@@ -984,6 +984,13 @@ impl Flow {
             kept_lines: false,
             expanded_rows: false,
         };
+        // Expanding a row in place is safe only when no later sibling
+        // depends on the flex container's unfragmented bottom edge.
+        let last_block = run.placed[before..]
+            .iter()
+            .rev()
+            .find(|&&id| !self.is_in_lines(id) || !self.node(id).place.fragments.is_empty())
+            .copied();
         let all = run.placed[before..].iter();
         let mut parts: Vec<Part> = all.map(|&id| part(id, None, 0.0, false)).collect();
         let mut rows: Vec<[f32; 2]> = Vec::new();
@@ -1190,7 +1197,10 @@ impl Flow {
                     })
                     .and_then(|height| {
                         let remaining = height - at.rem_euclid(height);
-                        (lines.first()?[1] > remaining && remaining < height).then_some(remaining)
+                        (whole[1] - whole[0] <= height
+                            && lines.first()?[1] > remaining
+                            && remaining < height)
+                            .then_some(remaining)
                     });
                 if let Some(delta) = float_push {
                     let old = self.node(id).place.at;
@@ -1262,6 +1272,7 @@ impl Flow {
                     }
                     if let Some(h) = limit.filter(|_| {
                         up.is_none()
+                            && last_block == Some(id)
                             && at == 0.0
                             && gap == 0.0
                             && !run.mode.vertical
