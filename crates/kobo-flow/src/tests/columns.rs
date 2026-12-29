@@ -403,3 +403,117 @@ fn a_tall_line_does_not_override_a_break_after_its_containing_block() {
     assert_eq!(f.origin(last), [100.0, 0.0]);
     assert!(f.column_pieces(first).is_empty());
 }
+
+#[test]
+fn a_pushed_item_displaces_the_following_items_in_its_track() {
+    use crate::style::{FlexDirection, Tracks};
+    for (display, direction) in [
+        (Display::Grid, FlexDirection::Column),
+        (Display::Flex, FlexDirection::Column),
+        (Display::Flex, FlexDirection::ColumnReverse),
+    ] {
+        let (mut f, root) = columns(2, Len::Px(100.0), true);
+        let parent = add(
+            &mut f,
+            root,
+            Style {
+                display,
+                tracks: Some(Rc::new(Tracks {
+                    direction,
+                    ..Tracks::default()
+                })),
+                ..Style::default()
+            },
+        );
+        let item = |h| Style {
+            ignores_contents: [true; 2],
+            ..block(h)
+        };
+        let first = add(&mut f, parent, item(80.0));
+        let pushed = add(&mut f, parent, item(40.0));
+        let last = add(&mut f, parent, item(20.0));
+        if direction == FlexDirection::ColumnReverse {
+            f.set_kids(parent, vec![last, pushed, first]);
+        }
+        f.lay_out();
+        assert_eq!(f.origin(pushed), [100.0, 0.0], "{display:?}");
+        assert_eq!(f.origin(last), [100.0, 40.0], "{display:?}");
+    }
+}
+
+#[test]
+fn positioned_fragments_follow_the_column_set_direction() {
+    for reversed in [false, true] {
+        let (mut f, root) = columns(2, Len::Px(100.0), true);
+        let mut root_style = f.look(root).style.clone();
+        root_style.mode.reversed = reversed;
+        let mode = root_style.mode;
+        f.set_look(root, Look::new(root_style));
+        let holder = add(
+            &mut f,
+            root,
+            Style {
+                mode,
+                position: Position::Relative,
+                ..block(160.0)
+            },
+        );
+        let child = add(
+            &mut f,
+            holder,
+            Style {
+                mode: crate::style::Mode {
+                    reversed: !reversed,
+                    ..mode
+                },
+                position: Position::Absolute,
+                inset: [Len::ZERO; 4],
+                ..block(160.0)
+            },
+        );
+        f.lay_out();
+        let dx = if reversed { -100.0 } else { 100.0 };
+        assert_eq!(f.column_pieces(child), [[0.0, 0.0, 100.0], [dx, 0.0, 60.0]]);
+    }
+}
+
+#[test]
+fn preserved_newlines_prevent_promoting_a_wrapper_to_a_spanner() {
+    for (collapse, keep_breaks, expected) in [
+        (true, false, 200.0),
+        (false, true, 100.0),
+        (true, true, 100.0),
+    ] {
+        let (mut f, root) = columns(2, Len::Px(100.0), true);
+        let wrapper = add(
+            &mut f,
+            root,
+            Style {
+                display: Display::Block,
+                ..Style::default()
+            },
+        );
+        let newline = f.add(
+            Kind::Text("\n".into()),
+            Look::new(Style {
+                space: crate::style::Space {
+                    collapse,
+                    keep_breaks,
+                    ..Default::default()
+                },
+                ..Style::default()
+            }),
+        );
+        f.set_kids(wrapper, vec![newline]);
+        add(
+            &mut f,
+            wrapper,
+            Style {
+                column_span_all: true,
+                ..block(30.0)
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.place(wrapper).size[0], expected);
+    }
+}

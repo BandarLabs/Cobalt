@@ -1,10 +1,11 @@
 //! Text in columns, in a simple form: what is in it is laid out as one long
 //! column, which is then cut between blocks and lines.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::block::Run;
-use crate::style::{Display, Mode, Overflow};
+use crate::style::{Display, FlexDirection, FlexWrap, Mode, Overflow};
 use crate::{text, Done, Flow, Fragment, Id, Kind};
 
 /// All boxes in a column set share a single list of breaks. Keeping the
@@ -14,6 +15,9 @@ use crate::{text, Done, Flow, Fragment, Id, Kind};
 pub(super) struct Slice {
     breaks: Rc<[[f32; 3]]>,
     start: f32,
+    // Continuations follow the column set even if a positioned child
+    // changes its own inline text direction.
+    mode: Mode,
     // Inline step and fragmentainer height for overflow columns.
     continuation: Option<[f32; 2]>,
 }
@@ -59,7 +63,7 @@ impl Flow {
         let Some(slice) = node.rare.as_ref().and_then(|r| r.column_slice.as_ref()) else {
             return Vec::new();
         };
-        let axes = Axes::in_box(node.look.mode, node.place.size);
+        let axes = Axes::in_box(slice.mode, node.place.size);
         let end = slice.start + axes.extent;
         let first = slice
             .breaks
@@ -92,8 +96,12 @@ impl Flow {
             .rare
             .as_ref()
             .and_then(|r| r.column_slice.as_ref());
-        let mode = self.node(holder).look.mode;
-        if let Some(area) = area.filter(|_| self.node(id).look.mode == mode) {
+        let child = self.node(id).look.mode;
+        if let Some(area) = area.filter(|area| {
+            child.vertical == area.mode.vertical
+                && (!child.vertical || child.from_right == area.mode.from_right)
+        }) {
+            let mode = area.mode;
             let axes = Axes::in_box(mode, self.node(holder).place.size);
             let size = p.size[mode.block()];
             let start = area.start + axes.offset(p.at, size);
@@ -123,6 +131,7 @@ impl Flow {
             let [_, dx, dy] = breaks[index(start)];
             let slice = Slice {
                 breaks,
+                mode,
                 start,
                 continuation: area.continuation,
             };
@@ -181,9 +190,9 @@ impl Flow {
                     {
                         return false;
                     }
-                    let mut children = node.kids.iter().copied().filter(|&kid| {
-                        !matches!(&self.node(kid).kind, Kind::Text(t) if t.bytes().all(|b| b.is_ascii_whitespace()))
-                    });
+                    let mut children = node.kids.iter().copied().filter(
+                        |&kid| !matches!(&self.node(kid).kind, Kind::Text(_) if self.is_blank(kid)),
+                    );
                     let Some(only) = children.next() else {
                         return false;
                     };
@@ -405,15 +414,18 @@ impl Flow {
             [breaks[c][1], breaks[c][2]]
         };
         let mut end = top;
-        // How far each part has gone, for those that are measured from it.
-        let mut gone: Vec<[f32; 2]> = Vec::with_capacity(parts.len());
+        // The column shift and any extra block space consumed by
+        // pushing a preceding item on the same track to a fresh column.
+        let mut gone: Vec<([f32; 2], f32)> = Vec::with_capacity(parts.len());
+        let mut pushed = HashMap::new();
         // Those in which something was moved. Another time they are to be laid
         // out anew and not taken as they are.
         let mut stirred = vec![false; parts.len()];
         for (i, part) in parts.iter().enumerate() {
             let id = part.id;
             let mut moved = [0.0; 2];
-            let up = part.up.map_or([0.0; 2], |i| gone[i]);
+            let (up, inherited) = part.up.map_or(([0.0; 2], 0.0), |i| gone[i]);
+            let from = part.from + inherited;
             let axes = part.up.map_or_else(Axes::default, |i| {
                 Axes::in_box(run.mode, self.node(parts[i].id).place.size)
             });
@@ -422,9 +434,38 @@ impl Flow {
             let inset = run.mode.sides(self.node(id).look.inset);
             let positioned = !inset.before.is_auto() || !inset.after.is_auto();
             let by = |y: f32| {
-                let [a, b] = shift(part.from + y);
+                let [a, b] = shift(from + y);
                 axes.delta(a - up[0], b - up[1])
             };
+            let mut advance = inherited;
+            let track = part
+                .up
+                .filter(|_| part.parallel && !is_out && line.is_none())
+                .map(|i| {
+                    let parent_id = parts[i].id;
+                    let parent = &self.node(parent_id).look;
+                    // In a single track, different inline alignment
+                    // does not make the next item an independent flow.
+                    let single = (parent.display.is_grid()
+                        && self
+                            .grid_lines(parent_id)
+                            .is_some_and(|g| g.at[0].len() == 1))
+                        || parent.display.is_flex()
+                            && parent.tracks.as_ref().is_some_and(|t| {
+                                matches!(
+                                    t.direction,
+                                    FlexDirection::Column | FlexDirection::ColumnReverse
+                                ) && t.wrap == FlexWrap::NoWrap
+                            });
+                    let p = &self.node(id).place;
+                    let axis = run.mode.line();
+                    let x = if single {
+                        0.0
+                    } else {
+                        p.at[axis] - p.moved[axis]
+                    };
+                    (i, x.to_bits())
+                });
             let p = &mut self.node_mut(id).place;
             let mut own = up;
             if let Some(line) = line {
@@ -435,7 +476,7 @@ impl Flow {
                     moved = [moved[0] + x.abs(), moved[1] + y.abs()];
                     f.at = [f.at[0] + x, f.at[1] + y];
                     f.base += [x, y][axes.mode.block()];
-                    end = end.max(part.from + up[1] + line(f)[1]);
+                    end = end.max(from + up[1] + line(f)[1]);
                 }
             } else if is_out {
                 // It is put where it goes later on.
@@ -451,20 +492,30 @@ impl Flow {
                 p.still = [p.still[0] + x, p.still[1] + y];
             } else {
                 let offset = axes.offset(p.at, p.size[block]);
-                let at = part.from + offset;
+                let at = from + offset;
                 let mut placement = at;
+                if let Some(&(previous_end, extra)) = track.and_then(|key| pushed.get(&key)) {
+                    // Do not move intentionally overlapping grid items.
+                    if at >= previous_end - 0.01 {
+                        placement += extra;
+                    }
+                }
                 if part.parallel && !part.divided {
                     // Push the indivisible item itself, leaving the
                     // container and items on other tracks in place.
-                    let next = starts.partition_point(|&s| s <= at + 0.01);
+                    let next = starts.partition_point(|&s| s <= placement + 0.01);
                     if let Some(&edge) = starts.get(next) {
                         if next != 0
-                            && at > starts[next - 1] + 0.01
-                            && edge < at + p.size[block] - 0.01
+                            && placement > starts[next - 1] + 0.01
+                            && edge < placement + p.size[block] - 0.01
                         {
                             placement = edge;
                         }
                     }
+                }
+                if let Some(key) = track.filter(|_| placement > at) {
+                    advance += placement - at;
+                    pushed.insert(key, (at + p.size[block], placement - at));
                 }
                 own = shift(placement);
                 let [x, y] = axes.delta(own[0] - up[0], own[1] - up[1] + placement - at);
@@ -472,11 +523,12 @@ impl Flow {
                 p.at = [p.at[0] + x, p.at[1] + y];
                 let size = p.size[block];
                 end = end.max(placement + own[1] + size);
-                let next = starts.get(starts.partition_point(|s| *s <= at + 0.01));
-                if part.divided && next.is_some_and(|s| *s < at + size - 0.01) {
+                let next = starts.get(starts.partition_point(|s| *s <= placement + 0.01));
+                if part.divided && next.is_some_and(|s| *s < placement + size - 0.01) {
                     self.node_mut(id).rare().column_slice = Some(Slice {
                         breaks: breaks.clone(),
-                        start: at,
+                        mode: run.mode,
+                        start: placement,
                         continuation: (!wrap).then_some([each + gap, high]),
                     });
                     stirred[i] = true;
@@ -485,7 +537,7 @@ impl Flow {
             if let Some(up) = part.up.filter(|_| moved != [0.0; 2]) {
                 stirred[up] = true;
             }
-            gone.push(own);
+            gone.push((own, advance));
         }
         // Each is in one that comes before it here.
         for (i, part) in parts.iter().enumerate().rev() {
@@ -659,7 +711,7 @@ impl Flow {
                     rows.push([whole[1] - border.after, whole[1]]);
                 }
             }
-            let kids = match divided {
+            let mut kids = match divided {
                 true => self.held_by(id),
                 false => Vec::new(),
             };
@@ -732,6 +784,16 @@ impl Flow {
                         .filter(|&&k| !self.node(k).look.is_out())
                         .nth(1)
                         .is_some());
+            if parallel && (display.is_flex() || display.is_grid()) {
+                // Layout order can differ from source order. Process a
+                // displaced item before the siblings that follow it.
+                let axes = Axes::in_box(run.mode, self.node(id).place.size);
+                let offset = |&k: &Id| {
+                    let p = &self.node(k).place;
+                    axes.offset(p.at, p.size[block])
+                };
+                kids.sort_by(|a, b| offset(a).total_cmp(&offset(b)));
+            }
             parts.extend(
                 kids.into_iter()
                     .map(|k| part(k, Some(next - 1), at, parallel)),
