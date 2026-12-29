@@ -797,3 +797,21 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
         more(); n > 0 && n < 100";
     assert_eq!(ask(&mut p, script), "true");
 }
+
+#[test]
+fn the_body_of_an_answer_from_another_window_is_of_that_windows_kinds() {
+    let options = Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    let (mut p, _) = shown_with(options, "<iframe id=f></iframe>", "<p>");
+    p.eval(
+        "const w = f.contentWindow; heard = ''; for (const as of ['arrayBuffer', 'json', 'blob']) {
+            const kind = {arrayBuffer: 'ArrayBuffer', json: 'Object', blob: 'Blob'}[as];
+            Response.prototype[as].call(new w.Response('{}')).then(
+                v => heard += [v instanceof w[kind], v instanceof window[kind]] + ' ') }",
+    )
+    .unwrap();
+    p.run(Duration::from_millis(100));
+    assert_eq!(ask(&mut p, "heard"), "true,false true,false true,false ");
+}
