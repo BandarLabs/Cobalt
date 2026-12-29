@@ -2150,6 +2150,11 @@ fn go_back(all: &mut Vec<Found>, word: &str) {
     let layer = |f: &Found| (f.author, f.inline, f.layer, f.depth);
     match word {
         "revert" => all.retain(|x| f.author && !x.author),
+        // What is important in a layer comes before all that later ones say,
+        // so those are gone back over with it.
+        "revert-layer" if f.weight.0 => all.retain(|x| {
+            (x.author, x.depth) != (f.author, f.depth) || (x.inline, x.layer) < (f.inline, f.layer)
+        }),
         "revert-layer" => all.retain(|x| layer(x) != layer(&f)),
         _ => all.retain(|x| match (&x.source, &f.source) {
             (Source::Rule(a, x), Source::Rule(b, y)) => {

@@ -121,10 +121,12 @@ struct Cut {
     /// Those that have had their dots.
     done: RefCell<Vec<i32>>,
 }
-/// Whether a text has letters and all of them go to the right by themselves.
+/// Whether a text has letters or numbers and all of them go to the right by
+/// themselves.
 fn is_rightward(text: &str) -> bool {
     let latin = |c: char| c.is_alphabetic() && u32::from(c) < 0x590;
-    text.chars().any(latin) && text.chars().all(|c| !c.is_alphabetic() || latin(c))
+    text.chars().any(|c| latin(c) || c.is_ascii_digit())
+        && text.chars().all(|c| !c.is_alphabetic() || latin(c))
 }
 fn halves(y: f32) -> i32 {
     (y * 2.0).round() as i32
