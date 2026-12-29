@@ -426,7 +426,8 @@ impl Pages {
         let from = outer.box_at;
         let [border, before] = edges;
         let end = self.start(outer.page + 1);
-        let has_room = outer.page >= outer.last
+        let has_room = border <= 0.0
+            || outer.page >= outer.last
             || from + border <= end + SLACK
             || border > self.height
             || outer.fresh
