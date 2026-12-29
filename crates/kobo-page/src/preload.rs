@@ -43,6 +43,15 @@ struct Wish {
     /// Of a header. An element has its own.
     nonce: String,
 }
+impl Wish {
+    /// Whether nothing has to be fetched for this one after the other. For the
+    /// page that comes next, only another address is another file: how it is
+    /// asked for is up to that page.
+    fn is_met_by(&self, old: &Wish) -> bool {
+        let is_later = self.how == How::Prefetch && old.how == How::Prefetch;
+        self == old || is_later && self.url == old.url
+    }
+}
 struct Waiting {
     n: NodeId,
     integrity: String,
@@ -112,7 +121,12 @@ pub fn link(vm: &mut Vm, n: NodeId) {
             Some(w) => part(vm).last.insert(n, w.clone()),
             None => part(vm).last.remove(&n),
         };
-        if old == wish {
+        let is_same = match (&old, &wish) {
+            (Some(old), Some(new)) => new.is_met_by(old),
+            (None, None) => true,
+            _ => false,
+        };
+        if is_same {
             return;
         }
         give_up(vm, n);
