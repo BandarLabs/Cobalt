@@ -105,7 +105,11 @@ fn with_level_lines(
         return match &*tag {
             "svg" => {
                 let kind = drawing(vm, n, d.look.style.font.size);
-                (enlarged(vm, n, kind), Inside::Nothing)
+                let inside = match super::foreign::is_around_some(&page(vm).dom, n) {
+                    true => Inside::Kids,
+                    false => Inside::Nothing,
+                };
+                (enlarged(vm, n, kind), inside)
             }
             _ => kids,
         };

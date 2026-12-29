@@ -535,12 +535,45 @@ fn in_drawings(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
     while i < all.len() {
         if is_one(vm, all[i]) {
             let parts = crate::svg::hit::under(vm, all[i], at);
+            if page(vm).dom.foreign {
+                i = among_shapes(page(vm), all, i, parts) + 1;
+                continue;
+            }
             let many = parts.len();
             all.splice(i..i, parts);
             i += many;
         }
         i += 1;
     }
+}
+/// Puts the shapes that were met in a drawing before it, and the boxes in it to
+/// where those they are in stand among the shapes. Tells where the drawing is
+/// then.
+fn among_shapes(p: &Page, all: &mut Vec<NodeId>, svg: usize, parts: Vec<NodeId>) -> usize {
+    let drawing = all[svg];
+    let holder = |n: NodeId| {
+        flat_ancestors(p, n)
+            .find(|&a| crate::boxes::foreign::drawing_of(&p.dom, a) == Some(drawing))
+    };
+    let mut from = svg;
+    let mut boxes: Vec<(NodeId, NodeId)> = Vec::new();
+    while let Some(h) = from.checked_sub(1).and_then(|i| holder(all[i])) {
+        from -= 1;
+        boxes.push((h, all[from]));
+    }
+    boxes.reverse();
+    let mut sorted = Vec::with_capacity(boxes.len() + parts.len());
+    // What reaches out of the one it is in has no place among the shapes there.
+    let (inside, beyond): (Vec<_>, Vec<_>) = boxes.iter().partition(|b| parts.contains(&b.0));
+    sorted.extend(beyond.iter().map(|b| b.1));
+    for n in parts {
+        let own = inside.iter().filter(|b| b.0 == n).map(|b| b.1);
+        sorted.extend(own.filter(|&b| b != n));
+        sorted.push(n);
+    }
+    let many = sorted.len();
+    all.splice(from..svg, sorted);
+    from + many
 }
 fn has_backdrop(vm: &mut Vm, n: NodeId) -> bool {
     let name = kobo_dom::select::PseudoElement {

@@ -9,6 +9,7 @@ pub mod along;
 pub mod anchors;
 pub mod counters;
 pub mod emphasis;
+pub(crate) mod foreign;
 pub mod formulas;
 pub use formulas::{is_in as is_in_formula, leaning};
 pub mod glide;
@@ -32,6 +33,7 @@ pub mod unseen;
 use crate::css::cascade;
 use crate::css::containers;
 use crate::css::matching;
+use crate::css::matrix::M;
 use crate::page::{page, Page, Part};
 use kobo_dom::{local_name, ns, Change, Data, Dom, LocalName, NodeId, SlotAssignment};
 use kobo_flow::style::Display;
@@ -60,6 +62,9 @@ pub struct Doc {
     pub signs: QuickMap<NodeId, lists::Sign>,
     /// The styles of the boxes made before and after what is in an element.
     made: QuickMap<Id, Rc<Dress>>,
+    /// Boxes that stand in a drawing, and the way from the corner of each to
+    /// the room of the drawing.
+    foreign: QuickMap<Id, M>,
 }
 /// What there is of a node.
 #[derive(Default)]
@@ -372,6 +377,7 @@ impl Doc {
             initials: QuickMap::default(),
             signs: QuickMap::default(),
             made: HashMap::default(),
+            foreign: HashMap::default(),
         }
     }
     fn add(&mut self, kind: Kind, look: Rc<kobo_flow::style::Look>, of: (NodeId, u8)) -> Id {
@@ -400,6 +406,7 @@ impl Doc {
             *o = None;
         }
         self.made.remove(&id);
+        self.foreign.remove(&id);
         self.flow.remove(id);
     }
     /// The node a box is for, and which of its boxes it is.
@@ -677,6 +684,8 @@ struct Work<'a> {
     refits: QuickSet<NodeId>,
     /// What does not show what is in it, as far as somebody went up through it.
     closed: QuickSet<NodeId>,
+    /// What has changed in drawings, for each of those. See [`foreign`].
+    drawn: QuickMap<NodeId, QuickMap<NodeId, u8>>,
     /// How far what is in a box reaches that others are placed in.
     filled: HashMap<(NodeId, Id), [f32; 4]>,
 }
@@ -751,6 +760,7 @@ pub fn refresh(vm: &mut Vm) {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        drawn: HashMap::default(),
         filled: HashMap::new(),
     };
     w.catch_up(now);
@@ -869,6 +879,7 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) -> bool {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        drawn: HashMap::default(),
         filled: HashMap::new(),
     };
     w.place_by_others();
@@ -982,6 +993,7 @@ impl Work<'_> {
             self.b.order.clear();
             self.b.walk = None;
             self.refits.clear();
+            self.drawn.clear();
             self.b.all = false;
             self.all = true;
             self.document(main, true);
@@ -1010,6 +1022,9 @@ impl Work<'_> {
                 true => self.b.mark(n, mark::SIZE),
                 false => self.refit(n),
             }
+        }
+        if !self.drawn.is_empty() {
+            self.look_at_drawings();
         }
         if !self.cut {
             self.document(main, false);
@@ -1057,6 +1072,12 @@ impl Work<'_> {
     }
     /// The element a node is laid out in: `None` for the outermost.
     fn around(&mut self, n: NodeId) -> Option<NodeId> {
+        let dom = &page(self.vm).dom;
+        if dom.foreign {
+            if let Some(svg) = foreign::drawing_of(dom, n) {
+                return Some(svg);
+            }
+        }
         cascade::above(self.vm, (n, 0)).map(|k| k.0)
     }
     fn look_at(&mut self, n: NodeId, mut bits: u8) {
@@ -1086,6 +1107,9 @@ impl Work<'_> {
         }
         if !has_place(&page(self.vm).dom, n) {
             return self.drop_all(n);
+        }
+        if self.is_in_drawing(n, bits) {
+            return;
         }
         if let Some(up) = self.around(n) {
             if !self.b.rec(up).is_some_and(|r| r.open) {
@@ -1332,6 +1356,10 @@ impl Work<'_> {
         }
         let p = page(self.vm);
         let trade = trade_of(p, n, up);
+        let outer = match (trade, up, outer) {
+            (Trade::Foreign, Some(svg), Some(o)) => Some(self.passed_on(n, svg, o)),
+            (_, _, outer) => outer,
+        };
         let rules = cascade::moving(self.vm, (n, 0));
         let old = self.b.rec(n).and_then(|r| r.dress.clone());
         let doc = page(self.vm).dom.node(n).doc;
@@ -1360,7 +1388,9 @@ impl Work<'_> {
         let display = Some(dress.look.display);
         let nowhere = outer.is_some_and(|o| is_in_columns(&o, display))
             // What a page opens over itself is not seen where it is left out.
-            || trade == Trade::Top && unseen::is_left_out(page(vm), n);
+            || trade == Trade::Top && unseen::is_left_out(page(vm), n)
+            // Something around it in the drawing may not be drawn.
+            || trade == Trade::Foreign && !crate::svg::shape::is_drawn(vm, n);
         if dress.shows == Shows::None || nowhere {
             self.b.docs.insert(doc, d);
             self.drop_all(n);
@@ -1373,7 +1403,9 @@ impl Work<'_> {
             // Boxes made for it have rules of their own. Where nothing in it is
             // shown, as in a field, there are none.
             let r = self.b.rec(n).filter(|r| r.open);
-            if r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 3]) {
+            if trade != Trade::Drawing
+                && r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 3])
+            {
                 self.made(n, rules.made, &dress);
                 work.push(Step::Leave(n));
             }
@@ -1402,6 +1434,11 @@ impl Work<'_> {
         };
         if let Some(id) = id {
             d.flow.set_spans(id, sizes::spans(page(vm), n));
+            if trade == Trade::Foreign {
+                d.foreign.entry(id).or_insert(crate::css::matrix::ONE);
+            } else if !d.foreign.is_empty() {
+                d.foreign.remove(&id);
+            }
             if formulas::is_in(&page(vm).dom, n) {
                 let base = cascade::base(vm, (n, 0));
                 let shift = cascade::named(vm, (n, 0), "math-shift");
@@ -1450,10 +1487,13 @@ impl Work<'_> {
             }
             return;
         }
-        self.made(n, rules.made, &dress);
+        // A drawing is no box that something could be put before or after.
+        if trade != Trade::Drawing {
+            self.made(n, rules.made, &dress);
+        }
         work.push(Step::Leave(n));
         let deep = deep || customs;
-        for k in flat_kids(&page(self.vm).dom, n) {
+        for k in boxed_kids(&page(self.vm).dom, n) {
             if deep || !same || self.b.rec(k).is_none() {
                 work.push(Step::Enter(k, deep));
             }
@@ -1672,7 +1712,7 @@ impl Work<'_> {
                 _ if r.open => {
                     let made = r.made();
                     work.push(One::Made(made[1]));
-                    work.extend(flat_kids(dom, n).into_iter().rev().map(One::Of));
+                    work.extend(boxed_kids(dom, n).into_iter().rev().map(One::Of));
                     work.push(One::Made(made[0]));
                     work.push(One::Made(made[2]));
                 }
@@ -1715,7 +1755,7 @@ impl Work<'_> {
         if !self.b.rec(n).is_some_and(|r| r.open) {
             return;
         }
-        let new: Vec<NodeId> = flat_kids(&page(self.vm).dom, n)
+        let new: Vec<NodeId> = boxed_kids(&page(self.vm).dom, n)
             .into_iter()
             .filter(|k| self.b.rec(*k).is_none())
             .collect();
@@ -1805,11 +1845,11 @@ impl Work<'_> {
     }
     /// Takes away all boxes within an element.
     fn drop_kids(&mut self, n: NodeId) {
-        let mut work = flat_kids(&page(self.vm).dom, n);
+        let mut work = boxed_kids(&page(self.vm).dom, n);
         while let Some(k) = work.pop() {
             if self.b.rec(k).is_some() {
                 self.b.forget(k);
-                work.extend(flat_kids(&page(self.vm).dom, k));
+                work.extend(boxed_kids(&page(self.vm).dom, k));
             }
         }
         let rec = self.b.rec_mut(n);
@@ -1838,6 +1878,9 @@ impl Work<'_> {
             Some(o) => self.cut = !d.flow.lay_out_unless(o, EVERY[1]),
             None if self.cut => {}
             None => d.flow.lay_out(),
+        }
+        if !self.cut {
+            self.place_foreign(doc);
         }
     }
     /// Lays out all documents that are shown, each frame after the page it is
@@ -1962,6 +2005,9 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
     if e.is_some_and(|e| e.name.ns == ns!(svg) && &*e.name.local == "svg") {
         return Trade::Drawing;
     }
+    if p.dom.foreign && foreign::drawing_of(&p.dom, n).is_some() {
+        return Trade::Foreign;
+    }
     let Some(e) = e.filter(|e| e.name.ns == ns!(html)) else {
         return Trade::Plain;
     };
@@ -2014,6 +2060,15 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
         "br" | "wbr" => Trade::LineEnd,
         _ if crate::global::own_editable(&p.dom, n).is_some_and(|w| w != "false") => Trade::Written,
         _ => Trade::Plain,
+    }
+}
+/// The same of those that have boxes. Of what is in a drawing only a
+/// `foreignObject` has one.
+pub(crate) fn boxed_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let is_drawing = |e: &kobo_dom::Element| e.name.ns == ns!(svg) && &*e.name.local == "svg";
+    match dom.foreign && dom.element(n).is_some_and(is_drawing) {
+        true => foreign::within(dom, n),
+        false => flat_kids(dom, n),
     }
 }
 /// What is laid out in an element: what is in its shadow tree, what goes into

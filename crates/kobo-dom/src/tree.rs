@@ -446,6 +446,8 @@ pub struct Dom {
     pub manual_nodes: HashMap<NodeId, Vec<NodeId>>,
     /// There is a shadow tree somewhere, so slots have to be thought of.
     pub shadows: bool,
+    /// Whether a part of a page was ever made to stand in a drawing.
+    pub foreign: bool,
     /// There may be a `selectedcontent` somewhere, which hardly any page has.
     shows_options: bool,
     /// The slots of the shadow trees, except those just changed.
@@ -532,6 +534,7 @@ impl Dom {
             manual_slots: HashMap::new(),
             manual_nodes: HashMap::new(),
             shadows: false,
+            foreign: false,
             shows_options: false,
             slot_maps: RefCell::default(),
             old_slot_maps: Vec::new(),
@@ -562,6 +565,8 @@ impl Dom {
         let is_mark = matches!(data, Data::Instruction(_));
         self.shows_options |=
             matches!(&data, Data::Element(e) if e.name.local == local_name!("selectedcontent"));
+        self.foreign |= matches!(&data, Data::Element(e)
+            if e.name.local == local_name!("foreignObject") && e.name.ns == ns!(svg));
         self.nodes[at as usize] = Node {
             parent: None,
             prev: None,

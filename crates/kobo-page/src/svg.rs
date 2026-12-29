@@ -1095,6 +1095,14 @@ fn place(vm: &mut Vm, n: NodeId, screen: bool) -> Value {
     matrix::object(vm, m, Value::UNDEFINED)
 }
 pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
+    climb(vm, n, screen, true)
+}
+/// The way from the room of an element to that within the box of the whole
+/// drawing, wherever this is seen.
+pub fn to_whole(vm: &mut Vm, n: NodeId) -> M {
+    climb(vm, n, true, false)
+}
+fn climb(vm: &mut Vm, n: NodeId, screen: bool, is_seen: bool) -> M {
     let mut out = ONE;
     let mut at = Some(n);
     while let Some(e) = at {
@@ -1112,7 +1120,9 @@ pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
         }
         if is_outer {
             // Its own moves are those of a box, and in what is around it.
-            out = times(&seen(vm, e), &out);
+            if is_seen {
+                out = times(&seen(vm, e), &out);
+            }
             break;
         }
         if let Some(m) = shape::moved_by(vm, e) {

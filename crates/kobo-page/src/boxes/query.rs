@@ -210,15 +210,32 @@ impl Boxes {
         let own = || self.rec(d.owner(id)?)?.dress.as_ref();
         made.or_else(own).map(|x| &**x)
     }
-    /// What an `offset-path` does to a box, about its corner.
+    /// The way that a box in a drawing has from its corner to the room of the
+    /// drawing, which stands for all that its styles would do to it.
+    fn in_drawing(d: &Doc, id: Id) -> Option<M> {
+        match d.foreign.is_empty() {
+            true => None,
+            false => d.foreign.get(&id).copied(),
+        }
+    }
+    /// What an `offset-path` does to a box, about its corner, or the drawing it
+    /// stands in.
     pub(crate) fn along(&self, d: &Doc, id: Id) -> Option<M> {
+        if let Some(m) = Self::in_drawing(d, id) {
+            return Some(m);
+        }
         let turn = self.worn(d, id)?.turn.as_ref()?;
         turn.along(wide(d.flow.place(id).size), || around(d, id))
     }
     /// The part of how a box is turned that stays on the page, about its corner.
     fn flat(&self, d: &Doc, id: Id) -> Option<[f64; 6]> {
-        let turn = self.worn(d, id)?.turn.as_ref()?;
-        let t = turn.matrix(wide(d.flow.place(id).size), || around(d, id));
+        let t = match Self::in_drawing(d, id) {
+            Some(m) => m,
+            None => {
+                let turn = self.worn(d, id)?.turn.as_ref()?;
+                turn.matrix(wide(d.flow.place(id).size), || around(d, id))
+            }
+        };
         Some([t[0], t[1], t[4], t[5], t[12], t[13]])
     }
     pub(super) fn turned(&self, d: &Doc, id: Id) -> Option<[f32; 6]> {
@@ -280,7 +297,9 @@ impl Boxes {
             steps += 1;
             let look = d.flow.look(at);
             if look.position == Position::Sticky
-                || look.holds && self.worn(d, at).is_some_and(|x| x.turn.is_some())
+                || look.holds
+                    && (self.worn(d, at).is_some_and(|x| x.turn.is_some())
+                        || Self::in_drawing(d, at).is_some())
             {
                 return None;
             }
@@ -328,9 +347,11 @@ impl Boxes {
             within = true;
             let place = d.flow.place(at);
             if d.flow.look(at).holds {
-                let turn = self.worn(d, at).and_then(|x| x.turn.as_ref());
+                let turn = Self::in_drawing(d, at).or_else(|| {
+                    let turn = self.worn(d, at)?.turn.as_ref()?;
+                    Some(turn.matrix(wide(place.size), || around(d, at)))
+                });
                 if let Some(t) = turn {
-                    let t = t.matrix(wide(place.size), || around(d, at));
                     if deep.is_some() || !crate::css::matrix::is_flat(&t) {
                         let own = deep.unwrap_or_else(|| m.in_space());
                         deep = Some(times(&times(&t, &moved(by)), &own));
@@ -1005,7 +1026,13 @@ impl Boxes {
             // One that is only placed by hand does not keep others that are
             // placed in it from lying over what is around it.
             let is_whole = apart || stays || level.is_some() || around.space.is_some();
+            // What stands in a drawing lies among its shapes, wherever that is.
+            let is_drawn_in = !d.foreign.is_empty() && matches!(d.flow.kind(id), Kind::Replaced(_));
             let (inner, holds) = match (is_lifted || around.space.is_some(), is_whole) {
+                _ if is_drawn_in => {
+                    let k = Rc::new(key.clone());
+                    (k.clone(), k)
+                }
                 (true, true) => {
                     let k = Rc::new(key.clone());
                     (k.clone(), k)

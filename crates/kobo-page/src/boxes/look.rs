@@ -40,6 +40,8 @@ pub enum Trade {
     Plain,
     /// A drawing that is part of the page.
     Drawing,
+    /// A part of the page that stands in a drawing.
+    Foreign,
     /// The outermost element.
     Root,
     /// The body of a page, whose overflow may be that of the window.
@@ -1466,6 +1468,9 @@ fn make(
             clear: s.clear,
             ..s.anonymous(Display::Inline)
         };
+    }
+    if trade == Trade::Foreign {
+        super::foreign::fit(&mut s, &mut d);
     }
     // Text may take over that of the parent when it looks the same.
     let text = s.anonymous(Display::Inline);
