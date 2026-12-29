@@ -1,0 +1,41 @@
+# A writer starts a book directly from the first page, then another
+# from the library. Neither chapter is renamed or copied to change books.
+wait-for New book
+clean
+shot first
+tap-id new-book
+wait-for Chapter 1
+keys The summer began with an empty house.
+key escape
+wait-for New chapter
+tap-id new-chapter
+wait-for Chapter 2
+keys The next day we found the key.
+key escape
+wait-for Chapter 2
+clean
+shot chapters
+tap Back
+wait-for 2 chapters
+tap-id new-menu
+wait-for New book
+clean
+shot new
+tap-id new-book
+wait-for Chapter 1
+keys We took the train south.
+key escape
+wait-for Book 2
+tap Back
+wait-for Book 1
+expect Book 2
+clean
+shot library
+tap-id book-0
+wait-for Chapter 2
+tap-id open-1
+wait-for The next day
+restart
+wait-for The next day
+key escape
+wait-for Chapter 2

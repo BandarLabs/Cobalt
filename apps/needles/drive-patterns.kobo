@@ -28,10 +28,14 @@ wait-idle
 expect-missing A top-down triangle
 tap-at 536,724
 wait-for Page 3 of
+tap Layout
+wait-for Text size
 expect 100%
 # The plus end of the text size stepper; its action names the size it goes to.
 tap-id reader-size-5
 wait-for 110%
+tap Reading controls
+wait-for Bookmark
 tap Bookmark
 wait-for Bookmarked
 clean

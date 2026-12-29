@@ -72,7 +72,7 @@ one script, as the text around them has its own.
 | CobaltEmoji.woff2 | NotoEmoji | 1489 | 827668 | 459896 | 4e6b63eca3c8b3b0289e1dcd2312a0e199136d546b52cd24bea0c465830fbd3d |
 | CobaltEthiopic.woff2 | NotoSansEthiopic | 569 | 107096 | 22060 | 89056d7d298af3270ef5390da9cb98df5d735eacbe46f4cf2fe29b671f9127b7 |
 | CobaltHangul.woff2 | NotoSansKR | 11746 | 2713964 | 625216 | fdd085f5a23dcc467028bde4b5842fd5566ea9d8f2b4cd46e9a24b5a0f45657b |
-| CobaltHanzi.woff2 | NotoSansTC | 2789 | 989944 | 447096 | 678327d8618bb1c73e18b0a82462e663b80355087a2e3f0808f3e0ee13212ab0 |
+| CobaltHanzi.woff2 | NotoSansTC | 4385 | 1579624 | 706024 | 29c65721b37202c7f42d64d74a76575b9fcec95d40e8e2098a6800a0c7d064a1 |
 | CobaltKhmer.woff2 | NotoSansKhmer | 193 | 73732 | 18032 | 0b3388653db5b60fb836c319356bde548dfacf2536ae0e6642a0f69ab923533a |
 | CobaltMaths.woff2 | NotoSansMath | 2319 | 273160 | 116892 | ecfd8da9d88983256e59cf5bb9a74de4ab7d6bb385bd1c84b60cb1cca31eea5f |
 | CobaltMyanmar.woff2 | NotoSansMyanmar | 271 | 148064 | 46376 | 0493ef31d2e1855575636fe329b74a230fc8654eff976e685fa3c01c5576d879 |
@@ -96,10 +96,10 @@ one script, as the text around them has its own.
   letters in circles, which books of all of East Asia count with. The 2,350 of
   KS X 1001 alone take 159 kB in place of 616 kB. The old syllables that are
   not in Unicode as one character are not joined.
-- Hanzi: the 2,165 characters of the first level of Big5 that Cobalt Han lacks,
-  Bopomofo, circled and squared signs and units. Not in it: the rest of the
-  second level of Big5 (7,425 characters, 1.4 MB packed), and what is missing
-  of the second levels of GB 2312 and JIS X 0208 (1,891 more, 0.39 MB packed).
+- Hanzi covers the first level of Big5 and Japanese JIS X 0213 plane 1
+  kanji through U+9FFF available in the source and missing from Cobalt Han.
+  It also supplies Bopomofo, circled and squared signs and units. Coverage
+  of rarer characters outside these sets remains incomplete.
 - Maths and Signs: U+2070 to U+2BFF, mathematical alphabets, Braille, chess,
   cards, tiles and arrows, as far as the sources have them.
 - Ethiopic, Khmer, Myanmar, Odia, Sinhala, Syriac, Thai, Tibetan: all of each.

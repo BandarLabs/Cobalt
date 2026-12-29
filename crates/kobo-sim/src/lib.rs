@@ -2369,9 +2369,7 @@ impl AppState {
 
     fn set_screen(&mut self, mut screen: Screen) {
         self.input.set_pinch_steps(screen.tracks_picture());
-        screen.reading_font = screen
-            .reading_font
-            .and_then(|local| self.fonts.resolve(local));
+        self.fonts.resolve_screen(&mut screen);
         self.back_offer.answer(1);
         // Background callbacks can repaint the same page while a reader
         // reaches for Back. Only a different screen dismisses its bar.

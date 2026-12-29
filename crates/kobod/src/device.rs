@@ -1727,6 +1727,8 @@ pub fn present(
     thread::spawn(|| crate::app_store::installed(Path::new(COBALT_ROOT)));
     // Browse or Cobalt may have been removed by a computer since last time.
     crate::finish_removal(Path::new(COBALT_ROOT));
+    // Before the launcher asks whether to welcome a new owner.
+    crate::earlier_owner::settle(Path::new(COBALT_ROOT));
 
     // Owner-installed trust roots, before the first request could build the
     // TLS configuration without them. Zero on almost every reader.
@@ -6611,9 +6613,7 @@ fn host_applications(
                             }
                         }
                         Message::SetScreen(mut screen) => {
-                            if let Some(local) = screen.reading_font {
-                                screen.reading_font = apps[index].fonts.resolve(local);
-                            }
+                            apps[index].fonts.resolve_screen(&mut screen);
                             let is_front = id == front;
                             // App repainting is not owner activity and cannot
                             // renew an idle session indefinitely.

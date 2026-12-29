@@ -28,7 +28,7 @@ expect-missing reading marker 1.
 # The middle of the page holds the size, the bookmark and the notes.
 tap-id reader-controls
 wait-for Page 3 of
-expect 100%
+expect Layout
 clean
 shot reading-controls
 tap-id reader-bookmark
@@ -48,6 +48,8 @@ tap-id reader-controls
 wait-for Page 3 of
 expect Bookmarked
 # A larger size repaginates the same book.
+tap Layout
+expect 100%
 tap-id reader-size-5
 wait-for 110%
 clean
@@ -71,8 +73,9 @@ wait-for-id reader-forward
 wait-idle
 expect-missing reading marker 1.
 tap-id reader-controls
+wait-for Page 3 of
+tap Layout
 wait-for 110%
-expect Page 3 of
 tap-id reader-controls
 wait-idle
 # Read to the end. The sample is 40 markers; at 110% it is 14 pages.
@@ -101,7 +104,7 @@ wait-idle
 tap-id reader-forward
 wait-idle
 expect End of the sample walk.
-expect This is the end
+expect-missing This is the end
 clean
 shot reading-end
 # The notes list goes back to the bookmark made earlier, and it comes off.

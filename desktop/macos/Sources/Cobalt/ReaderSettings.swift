@@ -705,6 +705,9 @@ private struct BackupSection: View {
                     }
                 }
             }
+            Text("The Books and Articles folders on your Kobo drive are outside this backup. Copy them separately.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             PanelJobRow(forBackup: true)
             HStack(spacing: 8) {
                 Spacer(minLength: 0)

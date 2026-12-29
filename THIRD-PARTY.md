@@ -210,7 +210,7 @@ touch.
 
 ## Hyphenation patterns
 
-The runtime (`kobo-ui`) embeds two English hyphenation pattern files from the
+The runtime (`kobo-ui`) embeds six hyphenation pattern files from the
 hyph-utf8 package ([hyphenation.org](http://www.hyphenation.org/tex)), used
 to break long words in books that ask for it. Each file keeps its original
 header with the copyright and licence notice; the notices are also in
@@ -220,10 +220,12 @@ header with the copyright and licence notice; the notices are also in
 | --- | --- | --- | --- |
 | US English | Gerard D.C. Kuiken, 1990, 2004, 2005 | Copying and distribution, with or without modification, permitted provided the copyright notice and the notice are preserved | `crates/kobo-ui/src/hyphenation/en-us.txt` |
 | British English | Dominik Wujastyk, Graham Toal, 1992, 1996, 2005, 2016 | MIT | `crates/kobo-ui/src/hyphenation/en-gb.txt` |
+| French | 1994-2002 Daniel Flipo, Bernard Gaulle, 2016 Arthur Reutenauer | MIT | `crates/kobo-ui/src/hyphenation/fr.txt` |
+| Spanish | 1993, 1997 Javier Bezos, 2001-2019 Javier Bezos, CervanTeX | MIT | `crates/kobo-ui/src/hyphenation/es.txt` |
+| Italian | 2008-2011 Claudio Beccari | MIT | `crates/kobo-ui/src/hyphenation/it.txt` |
+| Portuguese | 1987, 1994, 1996, 2015 Pedro J. de Rezende, 1996, 2015 J. Joao Dias Almeida, 2024 Leonardo Araujo and Aline Benevides | BSD-3-Clause | `crates/kobo-ui/src/hyphenation/pt.txt` |
 
-Patterns for other languages are not included. Several are under terms that
-need separate review, and those languages fall back to choosing whole-word
-line breaks without hyphens.
+French, Spanish, Italian and Portuguese use the [upstream TeX patterns](https://github.com/hyphenation/tex-hyphen/tree/5684c0f51c0b81133db2efbe60a408b4155a3ff5/hyph-utf8/tex/generic/hyph-utf8/patterns/tex) with one entry per line.
 
 ## Fonts and locale data of Browse
 

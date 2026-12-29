@@ -11,7 +11,7 @@
 //!
 //! # What it does not do
 //!
-//! No Zip64, no encryption, no multi-disk archives, no data descriptors, no
+//! Single-disk classic ZIP and ZIP64 v1. No encryption, no split archives, no
 //! compression method but *stored* and *deflate*. An EPUB is a zip written by
 //! a tool from a specification that requires exactly those two methods, and
 //! everything else is refused rather than half-supported.
@@ -181,8 +181,7 @@ impl<'a> Archive<'a> {
     /// inside the file.
     pub fn open(bytes: &'a [u8]) -> Result<Self, Fault> {
         let end = find_end_of_directory(bytes).ok_or(Fault::NotAnArchive)?;
-        let count = u16_at(bytes, end + 10).ok_or(Fault::Damaged)? as usize;
-        let mut at = u32_at(bytes, end + 16).ok_or(Fault::Damaged)? as usize;
+        let (count, mut at) = directory(bytes, end)?;
 
         let mut entries = BTreeMap::new();
         for _ in 0..count.min(MAX_ENTRIES) {
@@ -192,6 +191,11 @@ impl<'a> Archive<'a> {
                 // read before it, which is how a truncated download still
                 // yields the chapters that did arrive.
                 break;
+            }
+            if u16_at(bytes, at + 8).ok_or(Fault::Damaged)? & 1 != 0
+                || u16_at(bytes, at + 34) != Some(0)
+            {
+                return Err(Fault::Unsupported);
             }
             let method = u16_at(bytes, at + 10).ok_or(Fault::Damaged)?;
             let packed = u32_at(bytes, at + 20).ok_or(Fault::Damaged)? as usize;
@@ -208,6 +212,11 @@ impl<'a> Archive<'a> {
             // A member name is text in the archive's own encoding. It is only
             // ever compared against names from the archive's own manifest, so
             // an unrepresentable byte matters less than refusing the book.
+            let extra_at = name_at + name_len;
+            let extra = bytes
+                .get(extra_at..extra_at + extra_len)
+                .ok_or(Fault::Damaged)?;
+            let [unpacked, packed, offset] = entry_sizes(extra, [unpacked, packed, offset])?;
             let name = String::from_utf8_lossy(name).into_owned();
             entries.insert(
                 normalise(&name),
@@ -238,7 +247,7 @@ impl<'a> Archive<'a> {
     /// `MAX_UNPACKED`.
     pub fn read(&self, name: &str) -> Result<Vec<u8>, Fault> {
         let entry = *self.entries.get(&normalise(name)).ok_or(Fault::Damaged)?;
-        if entry.unpacked > MAX_UNPACKED {
+        if entry.unpacked > MAX_UNPACKED || entry.packed > MAX_UNPACKED {
             return Err(Fault::TooLarge);
         }
         // The local header repeats the name and the extra field, and its
@@ -247,6 +256,9 @@ impl<'a> Archive<'a> {
         // lengths cannot be used to find the data.
         if u32_at(self.bytes, entry.at) != Some(LOCAL_HEADER) {
             return Err(Fault::Damaged);
+        }
+        if u16_at(self.bytes, entry.at + 6).ok_or(Fault::Damaged)? & 1 != 0 {
+            return Err(Fault::Unsupported);
         }
         let name_len = u16_at(self.bytes, entry.at + 26).ok_or(Fault::Damaged)? as usize;
         let extra_len = u16_at(self.bytes, entry.at + 28).ok_or(Fault::Damaged)? as usize;
@@ -271,6 +283,70 @@ impl<'a> Archive<'a> {
     }
 }
 
+fn wide(bytes: &[u8], at: usize) -> Result<usize, Fault> {
+    let field = bytes
+        .get(at..at.checked_add(8).ok_or(Fault::Damaged)?)
+        .ok_or(Fault::Damaged)?;
+    usize::try_from(u64::from_le_bytes(
+        field.try_into().map_err(|_| Fault::Damaged)?,
+    ))
+    .map_err(|_| Fault::TooLarge)
+}
+
+fn directory(bytes: &[u8], end: usize) -> Result<(usize, usize), Fault> {
+    if u32_at(bytes, end + 4) != Some(0) {
+        return Err(Fault::Unsupported);
+    }
+    let count = u16_at(bytes, end + 10).ok_or(Fault::Damaged)?;
+    let offset = u32_at(bytes, end + 16).ok_or(Fault::Damaged)?;
+    let size = u32_at(bytes, end + 12).ok_or(Fault::Damaged)?;
+    if count != u16::MAX && offset != u32::MAX && size != u32::MAX {
+        return Ok((usize::from(count), offset as usize));
+    }
+    let locator = end.checked_sub(20).ok_or(Fault::Damaged)?;
+    if u32_at(bytes, locator) != Some(0x0706_4b50) {
+        return Err(Fault::Damaged);
+    }
+    if u32_at(bytes, locator + 4) != Some(0) || u32_at(bytes, locator + 16) != Some(1) {
+        return Err(Fault::Unsupported);
+    }
+    let record = wide(bytes, locator + 8)?;
+    if record.checked_add(56).is_none_or(|n| n > locator)
+        || u32_at(bytes, record) != Some(0x0606_4b50)
+        || wide(bytes, record + 4)? < 44
+    {
+        return Err(Fault::Damaged);
+    }
+    if wide(bytes, record + 16)? != 0 {
+        return Err(Fault::Unsupported);
+    }
+    Ok((wide(bytes, record + 32)?, wide(bytes, record + 48)?))
+}
+
+// Only fields replaced by a sentinel occur in the ZIP64 extra record,
+// in uncompressed length, compressed length, local offset order.
+fn entry_sizes(mut extra: &[u8], mut fields: [usize; 3]) -> Result<[usize; 3], Fault> {
+    if !fields.contains(&(u32::MAX as usize)) {
+        return Ok(fields);
+    }
+    while extra.len() >= 4 {
+        let length = usize::from(u16_at(extra, 2).ok_or(Fault::Damaged)?);
+        let data = extra.get(4..4 + length).ok_or(Fault::Damaged)?;
+        if u16_at(extra, 0) == Some(1) {
+            let mut cursor = 0;
+            for field in &mut fields {
+                if *field == u32::MAX as usize {
+                    *field = wide(data, cursor)?;
+                    cursor += 8;
+                }
+            }
+            return Ok(fields);
+        }
+        extra = &extra[4 + length..];
+    }
+    Err(Fault::Damaged)
+}
+
 /// Puts a member name into the one form used for lookups.
 ///
 /// Separators are folded because an archive written on Windows may use
@@ -278,9 +354,20 @@ impl<'a> Archive<'a> {
 /// disagrees with the archive about it. Both are wrong strictly, and both are
 /// the difference between a book opening and not.
 fn normalise(name: &str) -> String {
-    name.replace('\\', "/")
+    canonical_path(name.replace('\\', "/"))
         .trim_start_matches("./")
         .to_ascii_lowercase()
+}
+
+/// A manifest URL and a member name can spell the same accented
+/// character with different sequences of Unicode code points.
+pub(crate) fn canonical_path(path: String) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    if path.is_ascii() {
+        path
+    } else {
+        path.nfc().collect()
+    }
 }
 
 /// Finds the end-of-directory record, searching back from the end.
@@ -374,6 +461,36 @@ pub(crate) mod tests {
         out.extend_from_slice(&directory_at.to_le_bytes()); // 16
         out.extend_from_slice(&0u16.to_le_bytes()); // 20 comment length
         out
+    }
+
+    #[test]
+    fn zip64_directory_and_partial_wide_fields_are_bounded() {
+        let mut bytes = archive(&[("chapter", b"Hello")]);
+        let mut end = bytes.split_off(bytes.len() - 22);
+        let offset = usize::try_from(u32_at(&end, 16).unwrap()).unwrap();
+        bytes[offset + 24..offset + 28].fill(255);
+        bytes[offset + 30..offset + 32].copy_from_slice(&12u16.to_le_bytes());
+        bytes.extend([1, 0, 8, 0]);
+        bytes.extend(5u64.to_le_bytes());
+        let record = bytes.len();
+        bytes.extend(0x0606_4b50u32.to_le_bytes());
+        bytes.extend(44u64.to_le_bytes());
+        bytes.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for value in [1, 1, record - offset, offset] {
+            bytes.extend((value as u64).to_le_bytes());
+        }
+        bytes.extend(0x0706_4b50u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend((record as u64).to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        end[8..20].fill(255);
+        bytes.extend(end);
+        assert_eq!(
+            Archive::open(&bytes).unwrap().read("chapter").unwrap(),
+            b"Hello"
+        );
+        bytes[record + 64..record + 72].fill(255);
+        assert!(Archive::open(&bytes).is_err());
     }
 
     #[test]

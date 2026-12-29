@@ -1,9 +1,8 @@
 //! Where each page of a draft begins.
 //!
-//! Nothing on this panel scrolls, so a draft is a run of pages and the one
-//! being written is the last. When it fills, the next word opens a new page,
-//! which is one clean refresh for a page of writing instead of a repaint of
-//! everything on the panel for every line.
+//! With the panel keys hidden, the final page follows the caret. Earlier
+//! pages end at the first visible line. With the panel keys shown, the
+//! writing area is shorter and fills one page at a time.
 //!
 //! Only where pages start is kept, as a paragraph and a place within it. What
 //! is on a page is set again from its start whenever it is wanted, by the
@@ -44,6 +43,81 @@ where
     fn set(&self, paragraphs: &[(u32, &str)]) -> Vec<Vec<(u32, String)>> {
         self(paragraphs)
     }
+}
+
+/// A typewriter follows the last line once it reaches 45% of the panel.
+/// Measure whole lines, including the paragraph gaps, so ordinary keystrokes
+/// leave the lines above the caret in exactly the same pixels.
+pub fn typewriter(
+    paragraphs: &[(u32, &str)],
+    metrics: kobo_ui::DisplayMetrics,
+    scale: Option<kobo_ui::TextScale>,
+) -> Vec<Vec<(u32, String)>> {
+    use kobo_ui::{with_reading_scale, with_text_scale, wrap_ranges, Face, FontSize};
+
+    with_text_scale(metrics.text_scale, || {
+        with_reading_scale(scale.unwrap_or(metrics.text_scale), || {
+            let area = metrics.prose_area_in(false, false, Face::Reading);
+            let line = FontSize::Body.line_height_in(area.face);
+            let mut lines = Vec::new();
+            for &(tag, text) in paragraphs {
+                let text = text.trim();
+                for (start, end) in wrap_ranges(text, area.width, FontSize::Body, area.face) {
+                    lines.push((tag, text, start, end));
+                }
+            }
+            // Choose the closest line centre, rather than always rounding down.
+            let target = metrics.height * 45 / 100 - metrics.screen_margin() + line / 2;
+            let mut first = lines.len();
+            let mut used = 0;
+            while first > 0 {
+                let gap = if first < lines.len() && lines[first].0 != lines[first - 1].0 {
+                    area.gap
+                } else {
+                    0
+                };
+                if used > 0 && used + (line + gap) / 2 > target {
+                    break;
+                }
+                used += line + gap;
+                first -= 1;
+            }
+
+            // Page the earlier lines normally. The last reading page ends
+            // exactly where the writing window starts, even mid-paragraph.
+            let room = area.height - FontSize::Note.line_height() - 2 * area.gap;
+            let mut result = Vec::new();
+            let mut page = Vec::new();
+            let mut from = 0;
+            used = 0;
+            for (i, &(tag, text, start, end)) in lines.iter().enumerate() {
+                let begins = i == 0 || lines[i - 1].0 != tag;
+                let gap = if begins { area.gap } else { 0 };
+                let turn = i == first || used + gap + line > room;
+                if i > 0 && (turn || begins) {
+                    let (previous, source, _, to) = lines[i - 1];
+                    page.push((previous, source[from..to].to_owned()));
+                    if turn {
+                        result.push(std::mem::take(&mut page));
+                        used = 0;
+                    } else {
+                        used += gap;
+                    }
+                }
+                if begins || turn {
+                    from = start;
+                }
+                used += line;
+                if i + 1 == lines.len() {
+                    page.push((tag, text[from..end].to_owned()));
+                }
+            }
+            if !page.is_empty() {
+                result.push(page);
+            }
+            result
+        })
+    })
 }
 
 /// The pages of one draft.

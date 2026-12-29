@@ -125,7 +125,7 @@ pub(super) fn ranges(
             .map(|&(end, _)| Break {
                 end: start + text[start..end].trim_end().len(),
                 next: skip_soft_whitespace(text, end),
-                hyphen: false,
+                hyphen: text[..end].ends_with('\u{ad}'),
             })
             .collect();
         if let Some(language) = language {
@@ -389,10 +389,13 @@ fn word_breaks(
 /// Whether a line ending at `end` broke a word there by hyphenation, so that
 /// it is drawn with a hyphen after its last letter.
 pub(super) fn hyphenated_at(text: &str, end: usize, language: Option<Hyphenation>) -> bool {
-    let Some(language) = language else {
+    let (Some(head), Some(tail)) = (text.get(..end), text.get(end..)) else {
         return false;
     };
-    let (Some(head), Some(tail)) = (text.get(..end), text.get(end..)) else {
+    if head.ends_with('\u{ad}') {
+        return !tail.is_empty();
+    }
+    let Some(language) = language else {
         return false;
     };
     if !head.chars().next_back().is_some_and(char::is_alphabetic)
@@ -412,4 +415,12 @@ pub(super) fn hyphenated_at(text: &str, end: usize, language: Option<Hyphenation
             .find(|(_, character)| !character.is_alphabetic())
             .map_or(tail.len(), |(offset, _)| offset);
     hyphenate::breaks(&text[from..to], language).contains(&(end - from))
+}
+
+#[test]
+fn discretionary_hyphen_needs_no_dictionary_and_only_marks_a_break() {
+    let word = "ex\u{ad}ample";
+    assert!(hyphenated_at(word, "ex\u{ad}".len(), None));
+    assert!(!hyphenated_at(word, 2, None));
+    assert!(!hyphenated_at(word, word.len(), None));
 }
