@@ -7,6 +7,7 @@
 
 use super::events::Event;
 use super::jobs::Queue;
+use super::router::{self, Routes};
 use super::shelf;
 use crate::asker;
 use crate::cloning::bytes::{In, Out};
@@ -136,6 +137,8 @@ pub struct Version {
     pub rest: Option<u32>,
     /// How many bytes its scripts take of what the site may keep.
     pub size: usize,
+    /// Which requests do without it.
+    pub routes: Routes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -214,8 +217,8 @@ impl Part for Registry {
     }
     fn weigh(&self) -> usize {
         let scripts = self.versions.iter().map(|v| match &v.script {
-            Some(_) => 500 + v.size,
-            None => 500,
+            Some(_) => 500 + v.size + v.routes.len() * 300,
+            None => 500 + v.routes.len() * 300,
         });
         scripts.sum::<usize>()
             + self.all.len() * 500
@@ -355,9 +358,13 @@ pub fn site_of(p: &Page, version: u32) -> Option<String> {
     Some(crate::url::origin(&r.scope))
 }
 /// Whether a worker is to be asked for something, or is known not to listen.
+/// One that does not may still have rules for where answers come from.
 pub fn answers(p: &Page, version: u32) -> bool {
     let v = known(p).and_then(|a| a.see(version));
-    v.is_some_and(|v| v.listens != Some(false) && v.state != State::Redundant)
+    v.is_some_and(|v| {
+        let is_asked = v.listens != Some(false) || !v.routes.is_empty();
+        is_asked && v.state != State::Redundant
+    })
 }
 /// Which worker is asked first for what a window or worker wants.
 pub fn asked_first(p: &Page, r: RealmId, request: &Request) -> Option<By> {
@@ -643,16 +650,25 @@ pub fn know(vm: &mut Vm, key: &str) {
     let Some(plan) = shelf::take_other(vm, key, &kept_as()) else {
         return;
     };
-    if read(registry(page(vm)), key, &plan).is_none() {
+    let Some(ruled) = read(registry(page(vm)), key, &plan) else {
         page(vm)
             .console
             .push("What was kept of the site's workers cannot be read.".into());
+        return;
+    };
+    for (version, rules) in ruled {
+        let routes = router::read(vm, &rules);
+        if let (Some(v), Some(routes)) = (registry(page(vm)).version(version), routes) {
+            v.routes = routes;
+        }
     }
 }
 /// One worker of a plan: its number there, its script's address, and whether
 /// that is a module and hears of requests.
 type Kin = (u32, String, bool, u8, usize);
-fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<()> {
+/// Reads a plan, and gives what stands in it of rules with the numbers of the
+/// workers that have them.
+fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
     let mut i = In(plan);
     let string = |i: &mut In| String::from_utf8(i.bytes()?.to_vec()).ok();
     let kin = |i: &mut In| -> Option<Vec<Kin>> {
@@ -689,6 +705,7 @@ fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<()> {
                     .flatten(),
                 rest: None,
                 size,
+                routes: Routes::default(),
             });
             Some(own)
         };
@@ -708,7 +725,14 @@ fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<()> {
             preload_header,
         });
     }
-    Some(())
+    // One that was written before there were rules ends here.
+    if i.0.is_empty() {
+        return Some(Vec::new());
+    }
+    i.list(|i| {
+        let id = u32::try_from(i.count()?).ok()?;
+        Some((id, i.bytes()?.to_vec()))
+    })
 }
 fn plan(all: &Registry, key: &str) -> (Vec<u8>, bool) {
     let mut o = Out::default();
@@ -732,6 +756,16 @@ fn plan(all: &Registry, key: &str) -> (Vec<u8>, bool) {
                 o.byte(v.listens.map_or(0, |l| 1 + u8::from(l)));
                 o.count(v.size);
             }
+        }
+    }
+    let kept = own.iter().flat_map(|r| [r.active, r.waiting]);
+    let ruled = kept.flatten().filter_map(|v| all.see(v));
+    let ruled: Vec<_> = ruled.filter(|v| !v.routes.is_empty()).collect();
+    if !ruled.is_empty() {
+        o.count(ruled.len());
+        for v in ruled {
+            o.count(v.id as usize);
+            o.bytes(&router::write(&v.routes));
         }
     }
     (o.0, own.is_empty())

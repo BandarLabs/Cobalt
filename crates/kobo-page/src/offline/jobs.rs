@@ -503,6 +503,7 @@ fn try_new(vm: &mut Vm, id: u32) {
         listens: None,
         rest: None,
         size,
+        routes: Default::default(),
     });
     if let Some(q) = queue(page(vm), id) {
         q.under.version = Some(version);

@@ -540,3 +540,94 @@ fn a_worker_of_a_frame_from_elsewhere_has_no_cookies_as_the_frame_has_none() {
         document.body.append(f); say((await new Promise(y => onmessage = y)).data)";
     assert_eq!(heard(&mut p, script), "|SecurityError||object");
 }
+
+/// What a frame at an address shows, and how often the worker was asked.
+const SHOWN: &str = "const shown = async url => {
+        const f = document.createElement('iframe'); f.src = url;
+        await new Promise(y => { f.onload = y; document.body.append(f); });
+        return f.contentDocument.body.textContent; };
+    const read = async (url, how) => (await fetch(url, how)).text();";
+
+#[test]
+fn the_rules_of_a_worker_say_which_requests_do_without_it() {
+    let worker = "oninstall = e => { e.waitUntil(caches.open('a').then(c =>
+            c.put('/kept', new Response('kept', { headers: { 'content-type': 'text/html' } }))));
+            e.addRoutes([
+                { condition: { urlPattern: '/*.txt', requestMethod: 'get' }, source: 'network' },
+                { condition: { urlPattern: new URLPattern({ pathname: '/kept' }) }, source: 'cache' },
+                { condition: { or: [{ urlPattern: '/b' }, { not: { requestMode: 'cors' } }] },
+                    source: { cacheName: 'none' } }]); };
+        onfetch = e => e.respondWith(new Response('worker'));";
+    let files = [
+        ("https://example.com/a.txt", TEXT, "network"),
+        ("https://example.com/b", TEXT, "network b"),
+    ];
+    let (w, mut p) = served(worker, &files);
+    let script = format!(
+        "{SHOWN} say(await read('/a.txt'), await read('/a.txt', {{ method: 'POST' }}));
+        say(await read('/kept'), await shown('/kept'), await read('/b'), await read('/c'))"
+    );
+    let want = "network worker; kept kept network b worker";
+    assert_eq!(heard(&mut p, &script), want);
+    assert_eq!(
+        w.urls(),
+        ["https://example.com/a.txt", "https://example.com/b"]
+    );
+}
+#[test]
+fn a_worker_that_does_not_listen_still_has_its_rules_on_the_next_page() {
+    let worker = "oninstall = e => { e.waitUntil(caches.open('a').then(c =>
+            c.put('/kept', new Response('kept'))));
+            e.addRoutes({ condition: { urlPattern: '/kept' }, source: 'cache' }); };";
+    let worker = leaked(format!("{CLAIMS}{worker}"));
+    let mut w = World::new(&[("https://example.com/w.js", JS, worker)]);
+    w.disk = Some(Disk::default());
+    let mut p = w.open(SITE);
+    let script = format!("{SERVED}{SHOWN} say(await read('/kept'))");
+    assert_eq!(heard(&mut p, &script), "kept");
+    drop(p);
+    let mut p = w.open(SITE);
+    let script = format!("{SHOWN} say(await read('/kept'))");
+    assert_eq!(heard(&mut p, &script), "kept");
+}
+#[test]
+fn rules_that_say_nothing_or_too_much_are_refused() {
+    let worker = "const all = [{ source: 'network' }, { condition: { requestMode: 'cors' } },
+            { condition: {}, source: 'network' },
+            { condition: { requestMethod: 'connect' }, source: 'network' },
+            { condition: { or: [], requestMode: 'cors' }, source: 'network' },
+            { condition: { urlPattern: '/a' }, source: 'fetch-event' },
+            { condition: { urlPattern: '/(a|b)' }, source: 'network' },
+            Array(1025).fill({ condition: { urlPattern: '/a' }, source: 'network' })];
+        let said = '', old;
+        oninstall = e => { old = e; e.waitUntil((async () => {
+            for (const r of all) said += await e.addRoutes(r).then(() => 1, x => x.name[0]);
+        })()); };
+        onmessage = async e => e.source.postMessage(
+            said + ' ' + await old.addRoutes(all[1]).catch(x => x.name));";
+    let (_, mut p) = served(worker, &[]);
+    let script = "w.controller.postMessage(1);
+        say(await new Promise(y => w.onmessage = e => y(e.data)))";
+    let script = format!("const w = navigator.serviceWorker; {script}");
+    assert_eq!(heard(&mut p, &script), "TTTTTTTT InvalidStateError");
+}
+#[test]
+fn the_network_and_a_worker_can_be_asked_at_once() {
+    let worker = "oninstall = e => e.addRoutes({ condition: { urlPattern: '/*' },
+            source: 'race-network-and-fetch-handler' });
+        onfetch = e => { const u = e.request.url;
+            if (u.endsWith('quick')) e.respondWith(new Promise(() => {}));
+            if (u.endsWith('none')) e.respondWith(new Response('worker')); };";
+    let files = [
+        ("https://example.com/quick", TEXT, "network"),
+        ("https://example.com/silent", TEXT, "silent"),
+    ];
+    let (w, mut p) = served(worker, &files);
+    let script = format!(
+        "{SHOWN} say(await read('/quick'), await read('/none'), await read('/silent'),
+            (await fetch('/lost')).status)"
+    );
+    assert_eq!(heard(&mut p, &script), "network worker silent 404");
+    // None of them is sent twice.
+    assert_eq!(w.urls().len(), 4);
+}

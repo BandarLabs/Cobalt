@@ -20,6 +20,7 @@ pub mod events;
 pub mod jobs;
 pub mod objects;
 pub mod registry;
+pub mod router;
 pub mod serving;
 pub mod shelf;
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub static SERVICE_NAMES: &[&str] = &[
     "ExtendableEvent",
     "ExtendableMessageEvent",
     "FetchEvent",
+    "InstallEvent",
     "ServiceWorkerGlobalScope",
     "WindowClient",
 ];
@@ -184,6 +186,7 @@ pub fn install_service(vm: &mut Vm) {
         &clients::WINDOW_CLIENT,
         &clients::CLIENTS,
         &events::EXTENDABLE,
+        &events::INSTALL,
         &events::MESSAGE,
         &events::FETCH,
     ];
