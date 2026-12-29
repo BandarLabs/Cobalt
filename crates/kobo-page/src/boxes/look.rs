@@ -1080,6 +1080,10 @@ fn make(
                     _ => FlexWrap::NoWrap,
                 };
             }
+            // Pages name both the old and the new way, and mean the one that
+            // the box is laid out in.
+            "-webkit-box-flex" if !is_in_old_box(c.vm, c.k) => {}
+            "-webkit-box-align" | "-webkit-box-pack" if !is_old_box(c.vm, c.k) => {}
             "flex-grow" | "-webkit-box-flex" => tracks!().grow = c.number(name).max(0.0),
             "flex-shrink" => tracks!().shrink = c.number(name).max(0.0),
             "flex-basis" => {
@@ -1232,10 +1236,26 @@ fn make(
         }
         // Only the old way to put boxes below each other ends after so many
         // lines.
-        if cascade::given(c.vm, c.k, props::id("display")).starts_with("-webkit-")
-            && matches!(s.display, Display::FlowRoot | Display::InlineBlock)
-        {
-            s.clamp = clamp;
+        if is_old_box(c.vm, c.k) {
+            if s.display.is_flex() {
+                let down = matches!(&*c.text("-webkit-box-orient"), "vertical" | "block-axis");
+                let back = &*c.text("-webkit-box-direction") == "reverse";
+                tracks!().direction = match (down, back) {
+                    (false, false) => FlexDirection::Row,
+                    (false, true) => FlexDirection::RowReverse,
+                    (true, false) => FlexDirection::Column,
+                    (true, true) => FlexDirection::ColumnReverse,
+                };
+            } else {
+                s.clamp = clamp;
+            }
+        }
+        // Among those what may grow may also get as small as there is room.
+        let grows = is_item && tracks.as_ref().is_some_and(|t| t.grow > 0.0);
+        if grows && is_in_old_box(c.vm, c.k) {
+            for m in s.min.iter_mut().filter(|m| m.is_auto()) {
+                *m = Len::Px(0.0);
+            }
         }
     }
     s.folded = folds && s.display.is_table_part();
@@ -1409,6 +1429,14 @@ fn side(name: &str, start: &str) -> Option<usize> {
     let rest = name.strip_prefix(start)?;
     SIDES.iter().position(|s| rest.starts_with(s))
 }
+/// Whether a box is laid out in the way that was there before `flex`. That has
+/// properties of its own, which mean nothing in any other box.
+fn is_old_box(vm: &mut Vm, k: Key) -> bool {
+    cascade::given(vm, k, props::id("display")).starts_with("-webkit-")
+}
+fn is_in_old_box(vm: &mut Vm, k: Key) -> bool {
+    cascade::above(vm, k).is_some_and(|up| is_old_box(vm, up))
+}
 fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
     s.display = match t {
         "none" => {
@@ -1439,10 +1467,12 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
         "table-column" => Display::Column,
         "table-caption" => Display::Caption,
         "ruby-text" => Display::RubyText,
-        // Its old form: with everything one below the other it is a block.
+        // Its old form. With everything one below the other it is a block that
+        // ends after so many lines, if it is to.
         "-webkit-box" | "-webkit-inline-box" => {
-            let down = &*c.text("-webkit-box-orient") == "vertical";
-            match (down, t == "-webkit-box") {
+            let down = matches!(&*c.text("-webkit-box-orient"), "vertical" | "block-axis");
+            let ends = down && &*c.text("line-clamp") != "none";
+            match (ends, t == "-webkit-box") {
                 (true, true) => Display::FlowRoot,
                 (true, false) => Display::InlineBlock,
                 (false, true) => Display::Flex,

@@ -1926,6 +1926,44 @@ impl<'a> Compiler<'a> {
         }
         Ok(r)
     }
+    /// The value a pattern takes apart. In `({ a: x, b: y } = x)` the first
+    /// part goes where the whole still is, so the rest has to be read from a
+    /// copy.
+    fn apart(&mut self, value: NodeId, pattern: NodeId) -> Done<R> {
+        let r = self.any(value)?;
+        if let Node::Ident(name) = self.unwrap(value) {
+            if self.local(name, u32::MAX) == Some(r) && self.fills(pattern, name, &mut 200) {
+                let t = self.temp()?;
+                self.emit(Op::Move { dst: t, src: r });
+                return Ok(t);
+            }
+        }
+        Ok(r)
+    }
+    /// Whether taking a value apart into a pattern can assign to a register
+    /// variable: as one of its targets, or in a key or a default.
+    fn fills(&self, pattern: NodeId, name: Atom, budget: &mut u32) -> bool {
+        if *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        let ast = self.ast;
+        match ast.node(pattern) {
+            Node::Ident(n) => n == name,
+            Node::Hole => false,
+            Node::Paren(e) | Node::Rest(e) => self.fills(e, name, budget),
+            Node::AssignPattern { target, default } => {
+                self.fills(target, name, budget) || self.writes_within(default, name, budget)
+            }
+            Node::PatProp { key, value } => {
+                self.writes_within(key, name, budget) || self.fills(value, name, budget)
+            }
+            Node::ArrayPattern(l) | Node::ObjectPattern(l) => {
+                ast.items(l).any(|n| self.fills(n, name, budget))
+            }
+            _ => self.writes_within(pattern, name, budget),
+        }
+    }
     fn unwrap(&self, mut node: NodeId) -> Node {
         while let Node::Paren(inner) = self.ast.node(node) {
             node = inner;
@@ -3346,6 +3384,7 @@ impl<'a> Compiler<'a> {
                         self.named(value, v, Name::Known(n))?;
                         v
                     }
+                    None if matches!(target_ref, Ref::Pattern(_)) => self.apart(value, target)?,
                     None => self.last(value)?,
                 };
                 self.f.last_pos = u32::MAX;
@@ -4860,7 +4899,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
             } else {
-                let r = self.any(init)?;
+                let r = self.apart(init, target)?;
                 self.bind(target, r, mode)?;
             }
             self.free_to(level);
@@ -5696,6 +5735,22 @@ mod tests {
         );
         assert_eq!(run("(() => { let { n } = n; return n })()"), early);
         assert_eq!(run("(() => { for (let [n] of [n]) return n })()"), early);
+    }
+
+    #[test]
+    fn a_value_may_be_taken_apart_into_the_variable_that_holds_it() {
+        for (body, wanted) in [
+            ("var x = { a: 1, b: 2 }, y; ({ a: x, b: y } = x); return x + ',' + y", "1,2"),
+            ("let x = { a: null, b: 2 }, y; ({ a: x, b: y } = x); return x + ',' + y", "null,2"),
+            ("var x = { a: 1, b: 2 }; var { a: x, b: y } = x; return x + ',' + y", "1,2"),
+            ("let x = { a: 1, b: 2 }, y; ({ a: [x], b: y } = (x.a = [3], x)); return x + ',' + y", "3,2"),
+            ("let x = { b: 2 }, y; ({ [x = 'b']: y } = x); return x + ',' + y", "b,2"),
+            ("let x = { b: 2 }, y, z; ({ a: z = x = 5, b: y } = x); return x + ',' + y", "5,2"),
+            ("let x, y; ({ a: x, b: y } = x = { a: 1, b: 2 }); return x + ',' + y", "1,2"),
+            ("let x = { a: 1, b: 2 }, o = x; return ({ a: x } = x) === o", "true"),
+        ] {
+            assert_eq!(run(&format!("(() => {{ {body} }})()")), wanted, "{body}");
+        }
     }
 
     /// Each text gives one string, the same every time it runs: by the book at

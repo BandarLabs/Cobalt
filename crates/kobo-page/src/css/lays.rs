@@ -187,6 +187,7 @@ const MOVING: &[&str] = &[
     "writing-mode",
     "zoom",
     "z-index",
+    "-webkit-box-direction",
     "-webkit-box-orient",
     "-webkit-box-pack",
     "-webkit-box-align",
