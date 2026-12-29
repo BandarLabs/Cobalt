@@ -24,6 +24,8 @@ pub mod serving;
 pub mod shelf;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod worker_tests;
 
 use crate::error::dom_error;
 use crate::handler::on;
