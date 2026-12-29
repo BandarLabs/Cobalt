@@ -1,5 +1,6 @@
 //! Media queries, and the conditions of `@supports`.
 
+use super::decl::Holds;
 use super::grammar::{escaped, plain, resolve_one, sound};
 use super::props;
 use super::value::{self, Cur, Env, Kind};
@@ -824,7 +825,7 @@ pub fn uses_custom(list: &[Query]) -> bool {
 // ---- @supports ----
 
 /// Whether a condition of `@supports` holds, `None` if it is not one.
-pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
+pub fn supports(text: &str, names: &kobo_dom::select::Names, holds: Holds) -> Option<bool> {
     let toks = super::value::tokens(text);
     if !sound(&toks) {
         return None;
@@ -874,7 +875,7 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
             // Only a custom property may have nothing at all.
             _ => return yes(name.starts_with("--")),
         };
-        yes(declaration(name, &text[a..b]))
+        yes(said_in(holds, name, &text[a..b]))
     };
     let mut cur = Cur::new(&toks);
     let c = condition(&mut cur, true, &leaf)?;
@@ -889,8 +890,11 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names) -> Option<bool> {
 }
 /// Whether a declaration would say something, and something that is heard.
 pub fn declaration(name: &str, value: &str) -> bool {
+    said_in(Holds::Properties, name, value)
+}
+fn said_in(holds: Holds, name: &str, value: &str) -> bool {
     let toks = kobo_dom::token::all(value);
-    super::decl::Block::default().read(name, value, &toks)
+    super::decl::Block::new(holds).read(name, value, &toks)
         && !props::find(name).is_some_and(|p| props::is_idle(p, value))
 }
 
@@ -997,7 +1001,7 @@ mod tests {
 
     #[test]
     fn support_is_told_by_what_the_parser_takes() {
-        let s = |t| supports(t, &kobo_dom::select::Names::default());
+        let s = |t| supports(t, &kobo_dom::select::Names::default(), Holds::Properties);
         assert_eq!(s("(color: red)"), Some(true));
         assert_eq!(s("(color: 1px) or (display: grid)"), Some(true));
         assert_eq!(s("not (color: red)"), Some(false));

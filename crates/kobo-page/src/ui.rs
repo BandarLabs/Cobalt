@@ -5,6 +5,7 @@
 //! its own accord unless a listener said no.
 
 use crate::boxes::scroll::Pane;
+use crate::boxes::snap::Going;
 use crate::conv::{self, this_element};
 use crate::error::dom_error;
 use crate::event::{dispatch, field_of, fire, trusted, How, Target};
@@ -1517,7 +1518,8 @@ fn follow(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     let mut go = crate::ask::Navigation::get("");
     let says = |word: &str| rel.split_ascii_whitespace().any(|r| r == word);
     go.referrer = !says("noreferrer");
-    go.target = a(&local_name!("target")).unwrap_or_default();
+    let own = a(&local_name!("target")).unwrap_or_default();
+    go.target = crate::submit::target_of(&p.dom, n, own);
     go.alone = says("noopener")
         || !go.referrer
         || go.target.eq_ignore_ascii_case("_blank") && !says("opener");
@@ -1912,7 +1914,7 @@ pub fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
 pub fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let old = window_scroll(vm);
     let to = crate::boxes::scroll::wanted(vm, c, old, c.data == 1)?;
-    scroll_by_script(vm, to);
+    scroll_as(vm, to, Going::of(c.data == 1));
     Ok(())
 }
 /// Whether the page is not scrolled at all, as far as it was told.
@@ -1920,12 +1922,14 @@ pub fn is_at_top(vm: &mut Vm) -> bool {
     ui(vm).scroll == (0.0, 0.0)
 }
 /// The page scrolls itself, and asks the program to follow.
-pub fn scroll_by_script(vm: &mut Vm, (x, y): (f64, f64)) {
+pub fn scroll_by_script(vm: &mut Vm, to: (f64, f64)) {
+    scroll_as(vm, to, Going::To);
+}
+fn scroll_as(vm: &mut Vm, (x, y): (f64, f64), how: Going) {
     let to = (x.max(0.0), y.max(0.0));
-    if vm.realm() != MAIN {
-        // The program knows nothing of what is in a frame.
+    if vm.realm() != MAIN || crate::boxes::is_on(page(vm)) {
         let pane = Pane::Window(page(vm).doc());
-        crate::boxes::scroll::go(vm, pane, to);
+        crate::boxes::scroll::go_as(vm, pane, to, how);
         return;
     }
     if to != ui(vm).scroll {

@@ -41,6 +41,10 @@ pub mod flag {
     pub const MASQUERADES: u16 = 512;
     /// Something of the class kind: calling without `new` throws.
     pub const CLASS: u16 = 1024;
+    /// The same on what cannot be called: a host's object that is never closed
+    /// to new properties. When it is the global object of its realm it also has
+    /// numbered places of its own; see [`crate::vm::Vm::places`].
+    pub const OPEN_ENDED: u16 = CLASS;
     /// The prototype cannot be changed.
     pub const FIXED_PROTO: u16 = 2048;
     /// A list without named properties whose elements, up to

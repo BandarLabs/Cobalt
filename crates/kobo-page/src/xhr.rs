@@ -910,7 +910,7 @@ fn document(vm: &mut Vm, o: Obj) -> Res<Value> {
     let kind = final_mime(x);
     let html = kind.is_html();
     let right = kind.is_xml() || (html && x.wanted == Wanted::Document);
-    if !right || x.body.is_empty() {
+    if !right {
         return Ok(Value::NULL);
     }
     let encoding = match final_charset(x) {

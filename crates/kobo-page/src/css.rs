@@ -22,6 +22,7 @@ pub mod objects;
 pub mod props;
 pub mod registry;
 pub mod rules;
+pub mod scheme;
 pub mod sheets;
 pub mod speaks;
 pub mod style;
@@ -113,9 +114,9 @@ fn supports(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(media::declaration(&a, &v).into());
     }
     let names = Names::default();
-    let yes = media::supports(&a, &names)
+    let yes = media::supports(&a, &names, decl::Holds::Properties)
         // A declaration or a function may also stand without its brackets.
-        .or_else(|| media::supports(&format!("({a})"), &names))
+        .or_else(|| media::supports(&format!("({a})"), &names, decl::Holds::Properties))
         .unwrap_or(false);
     Ok(yes.into())
 }

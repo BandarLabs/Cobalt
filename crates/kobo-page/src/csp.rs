@@ -432,6 +432,10 @@ pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
         policies(p).told.insert(doc, told);
     }
 }
+/// Forgets the rules for what a document may bring in.
+pub fn lift(p: &mut Page, doc: NodeId) {
+    policies(p).of.remove(&doc);
+}
 /// A worker goes by what came with its script. One that the page has made of
 /// its own text has no server, and goes by the rules of whoever made it.
 pub fn worker(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head, maker: NodeId) {

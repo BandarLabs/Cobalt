@@ -528,8 +528,15 @@ impl TreeSink for Sink {
             true => QuirksMode::Quirks,
             false => mode,
         };
+        let bare = !dom
+            .children(self.page)
+            .any(|c| matches!(dom.node(c).data, Data::Doctype(_)));
         if let Some(d) = dom.document_mut(self.page) {
+            // Text and pictures, and pages that stand in an attribute, are not
+            // from the old days for saying nothing about it.
+            let made = d.content_type != "text/html" || d.url == "about:srcdoc";
             d.quirks = match mode {
+                _ if bare && made => Quirks::No,
                 QuirksMode::NoQuirks => Quirks::No,
                 QuirksMode::LimitedQuirks => Quirks::Limited,
                 QuirksMode::Quirks => Quirks::Quirks,
