@@ -135,6 +135,7 @@ fn what_an_opaque_box_covers_is_not_painted_and_nobody_sees_that() {
         shape: at(0.0, 0.0, 50.0, 12.0),
         blur: 4.0,
         filter: [0.0, 1.0, 1.0, 0.0],
+        tint: None,
         through: false,
     };
     let behind = |last: Vec<Item>| {
@@ -425,6 +426,8 @@ fn masks_are_taken_from_each_other_and_cut_by_each_other() {
     for (blend, want) in [
         (Blend::Erase, [0, 255, 0, 255]),
         (Blend::Keep, [255, 0, 255, 255]),
+        (Blend::Beyond, [255; 4]),
+        (Blend::Either, [0, 255, 0, 255]),
     ] {
         let l = Layer {
             blend,
@@ -439,6 +442,44 @@ fn masks_are_taken_from_each_other_and_cut_by_each_other() {
         let wide = vec![box_of(at(0.0, 0.0, 9.0, 9.0), BLACK)];
         assert_eq!(rows(4, 1, layer(l, wide)), [want], "{blend:?}");
     }
+}
+#[test]
+fn a_mask_beyond_another_is_left_only_where_that_one_is_not() {
+    let l = Layer {
+        blend: Blend::Beyond,
+        ..Layer::default()
+    };
+    let mut mask = vec![box_of(at(0.0, 0.0, 2.0, 1.0), WHITE)];
+    mask.extend(layer(l, vec![box_of(at(1.0, 0.0, 2.0, 1.0), WHITE)]));
+    let l = Layer {
+        mask: Some(mask.into()),
+        ..Layer::default()
+    };
+    let wide = vec![box_of(at(0.0, 0.0, 9.0, 9.0), BLACK)];
+    assert_eq!(rows(4, 1, layer(l, wide)), [[255, 255, 0, 255]]);
+}
+#[test]
+fn a_shadow_falls_far_from_what_is_beside_the_page() {
+    let l = Layer {
+        shadow: Some(DropShadow {
+            offset: [1001.0, 0.0],
+            sigma: 0.0,
+            color: grey(100),
+        }),
+        ..Layer::default()
+    };
+    let one = vec![box_of(at(-1000.0, 0.0, 2.0, 1.0), grey(40))];
+    assert_eq!(rows(4, 1, layer(l, one)), [[255, 100, 100, 255]]);
+}
+#[test]
+fn a_quarter_turn_keeps_edges_sharp_however_flat_it_is() {
+    let l = Layer {
+        matrix: Some([0.0, 0.5, -1.0, 0.0, 3.0, 0.0]),
+        ..Layer::default()
+    };
+    let one = vec![box_of(at(0.0, 0.0, 4.0, 1.0), BLACK)];
+    let r = rows(4, 3, layer(l, one));
+    assert_eq!(r, [[255, 255, 0, 255], [255, 255, 0, 255], [255; 4]]);
 }
 #[test]
 fn what_is_in_a_layer_casts_its_shadow_where_nothing_covers_it() {
@@ -465,6 +506,7 @@ fn what_is_behind_glass_is_soft_and_what_is_beside_it_is_not() {
             shape: at(2.0, 0.0, 8.0, 3.0),
             blur: 1.0,
             filter: [0.0, 1.0, 1.0, 0.0],
+            tint: None,
             through: false,
         },
     ];
@@ -486,6 +528,7 @@ fn glass_under_a_mask_is_seen_only_where_the_mask_is() {
             shape: at(0.0, 0.0, 12.0, 3.0),
             blur: 0.0,
             filter: [0.0, 1.0, 1.0, 1.0],
+            tint: None,
             through: true,
         },
         Item::Pop,

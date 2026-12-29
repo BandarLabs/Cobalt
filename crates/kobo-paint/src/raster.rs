@@ -337,6 +337,8 @@ const FINE: f32 = 2.0;
 /// What is further than this many pixels from the screen has no part in what
 /// spreads into it.
 const FAR: i32 = 400;
+/// The same for what casts a shadow somewhere else.
+const AWAY: i32 = 1 << 14;
 /// Tiles and masks further inside of each other than this are left out.
 const DEEP: usize = 8;
 
@@ -523,7 +525,9 @@ impl<const N: usize> Job<'_, N> {
             if let Some(s) = space.with(m).filter(|_| layer.lean.is_none()) {
                 next = s;
             } else {
-                let (s, t, area) = own_space(m, layer.lean.as_ref(), space, &clip.area)?;
+                // What spreads does so as far to all sides.
+                let is_even = layer.blur > 0.0 || layer.shadow.is_some();
+                let (s, t, area) = own_space(m, layer.lean.as_ref(), is_even, space, &clip.area)?;
                 let lean = layer.lean.map(|l| l.times(s.scale));
                 (next, turn) = (s, Some((t, lean)));
                 inner = Clip {
@@ -564,22 +568,28 @@ impl<const N: usize> Job<'_, N> {
         // What spreads is not cut before it has, and what is next to the area
         // reaches into it.
         let mut far = 0;
+        // Where a shadow falls, which may be far from what casts it.
+        let mut falls = [0; 2];
         if layer.blur > 0.0 {
             far = shadow::reach(layer.blur * next.even()) + 1;
         }
         if let Some(s) = &layer.shadow {
             let s = Fallen::new(s, &next);
-            let by = s.by[0].saturating_abs().max(s.by[1].saturating_abs());
-            far = far
-                .saturating_add(shadow::reach(s.sigma))
-                .saturating_add(by);
+            far = far.saturating_add(shadow::reach(s.sigma));
+            // All between the two takes room, unless it is known where the
+            // things are.
+            let is_known = extent(within.iter().copied(), &next, false).is_some();
+            let most = if is_known { AWAY } else { FAR };
+            falls = s.by.map(|by| by.clamp(-most, most));
         }
         // Not further than this, as nobody would see it.
         let far = far.min(FAR);
-        if far > 0 {
+        if far > 0 || falls != [0; 2] {
+            let [x, y] = falls;
+            let from = |a: Area| a.with(&a.moved(-x, -y)).grown(far);
             inner = Clip {
-                area: inner.area.grown(far),
-                all: inner.all.grown(far),
+                area: from(inner.area),
+                all: from(inner.all),
                 shapes: Vec::new(),
             };
         }
@@ -594,6 +604,9 @@ impl<const N: usize> Job<'_, N> {
         }
         if let Some(points) = &layer.corners {
             let mut c = Cover::new(inner.area);
+            if layer.is_odd {
+                c.count_rounds();
+            }
             let points: Vec<_> = points.iter().map(|&p| next.point(p)).collect();
             c.polygon(&points);
             inner.cut(c.spans());
@@ -606,7 +619,10 @@ impl<const N: usize> Job<'_, N> {
             // Most layers are small, and the pixels of the rest of the screen
             // would be cleared and laid for nothing.
             if let Some(area) = extent(within.iter().copied(), &next, is_enough) {
-                let area = area.grown(far);
+                let area = match area.is_empty() {
+                    true => area,
+                    false => area.with(&area.moved(falls[0], falls[1])).grown(far),
+                };
                 inner.area = inner.area.and(&area);
                 inner.all = inner.all.and(&area);
                 if inner.area.is_empty() {
@@ -634,7 +650,7 @@ impl<const N: usize> Job<'_, N> {
         let layer = end.layer;
         // A page may have thousands of layers with nothing in them on this
         // screen, and each would be gone through pixel by pixel.
-        if top.laid.is_empty() && layer.blend != Blend::Keep {
+        if top.laid.is_empty() && !matches!(layer.blend, Blend::Keep | Blend::Beyond) {
             return;
         }
         if let Some(f) = &layer.filter {
@@ -693,7 +709,7 @@ impl<const N: usize> Job<'_, N> {
             seen = top.area;
         }
         if layer.blend.is_of_masks() {
-            return self.sheet().thinned(&top, layer.blend == Blend::Keep);
+            return self.sheet().thinned(&top, layer.blend);
         }
         let opacity = layer.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
         let amount = (opacity * 255.0 + 0.5) as u8;
@@ -715,6 +731,10 @@ impl<const N: usize> Job<'_, N> {
             let left = seen.left + from as i32;
             let alpha = top.alpha.as_ref().map(|a| &a[at..at + count]);
             let color = &mut top.color[at..at + count];
+            if layer.blend == Blend::PlusLighter {
+                under.add(clip, [left, y], amount, color, alpha);
+                continue;
+            }
             if layer.blend != Blend::Normal && y >= under.area.top && y < under.area.bottom {
                 // Most pixels are as the one before them, and the sums are long.
                 let mut last = ([0; N], 0, [0; N], 0);
@@ -807,8 +827,16 @@ impl<const N: usize> Job<'_, N> {
                 shape,
                 blur,
                 filter,
+                tint,
                 through,
-            } => self.glass(shape, *blur, filter, *through, space, clip),
+            } => self.glass(
+                shape,
+                *blur,
+                (filter, tint.as_deref()),
+                *through,
+                space,
+                clip,
+            ),
             Item::Text(run) => self.text(&run.letters(), space, clip),
             Item::Lines(all) => {
                 let sheet = self.sheet();
@@ -881,7 +909,7 @@ impl<const N: usize> Job<'_, N> {
             }
             return;
         }
-        let Some(g) = Gradient::<N>::new(brush, *space) else {
+        let Some(mut g) = Gradient::<N>::new(brush, *space) else {
             return;
         };
         let within = inside_of(&round, clip).within(near);
@@ -946,7 +974,7 @@ impl<const N: usize> Job<'_, N> {
         &mut self,
         shape: &Shape,
         sigma: f32,
-        amounts: &[f32; 4],
+        (amounts, tint): (&[f32; 4], Option<&[Tint]>),
         through: bool,
         space: &Space,
         clip: &Clip,
@@ -970,6 +998,10 @@ impl<const N: usize> Job<'_, N> {
         self.looked_at(&area, SOFT);
         let mut seen = blurred(&self.sheets[behind], area, sigma * space.even(), true);
         filter(&mut seen, amounts);
+        if let Some(t) = tint.filter(|t| tints::<N>(t)) {
+            self.looked_at(&area, SOFT);
+            tinted(&mut seen, t);
+        }
         let wide = area.width();
         for (n, y) in (area.top..area.bottom).enumerate() {
             let row = n * wide..(n + 1) * wide;
@@ -1549,25 +1581,36 @@ impl Clip {
 }
 
 impl<const N: usize> Surface<N> {
-    /// Leaves of what is here only as much as another one covers, or as much
-    /// as it does not.
-    fn thinned(&mut self, by: &Surface<N>, keeps: bool) {
+    /// Puts a mask together with the one that is here. Beside it the other one
+    /// covers nothing.
+    fn thinned(&mut self, by: &Surface<N>, how: Blend) {
+        if matches!(how, Blend::Beyond | Blend::Either) {
+            self.laid = match self.laid.is_empty() {
+                true => by.laid.and(&self.area),
+                false => self.laid.with(&by.laid).and(&self.area),
+            };
+        }
         for y in self.area.top..self.area.bottom {
             for x in self.area.left..self.area.right {
                 let is_in = x >= by.area.left
                     && x < by.area.right
                     && y >= by.area.top
                     && y < by.area.bottom;
-                let covered = match (&by.alpha, is_in) {
-                    (_, false) => 0,
-                    (Some(a), true) => a[by.at(x, y)],
-                    (None, true) => 255,
+                let at = is_in.then(|| by.at(x, y));
+                let covered = match (&by.alpha, at) {
+                    (_, None) => 0,
+                    (Some(a), Some(at)) => a[at],
+                    (None, Some(_)) => 255,
                 };
-                let left = if keeps { covered } else { 255 - covered };
                 let n = self.at(x, y);
-                self.color[n] = self.color[n].map(|c| of(c, left));
+                let back = self.alpha.as_ref().map_or(255, |a| a[n]);
+                let [stays, comes] = how.shares(covered, back);
+                let more = at.filter(|_| comes > 0).map_or([0; N], |at| by.color[at]);
+                self.color[n] = std::array::from_fn(|k| {
+                    of(self.color[n][k], stays).saturating_add(of(more[k], comes))
+                });
                 if let Some(a) = &mut self.alpha {
-                    a[n] = of(a[n], left);
+                    a[n] = of(a[n], stays).saturating_add(of(covered, comes));
                 }
             }
         }
@@ -1592,6 +1635,7 @@ impl<const N: usize> Surface<N> {
 fn own_space(
     m: &[f32; 6],
     lean: Option<&Lean>,
+    is_even: bool,
     space: &Space,
     area: &Area,
 ) -> Option<(Space, [f32; 6], Area)> {
@@ -1599,7 +1643,19 @@ fn own_space(
     if !(1e-3..1e4).contains(&grows) {
         return None;
     }
-    let scale = [space.scale[0] * grows, space.scale[1] * grows];
+    let mut scale = [space.scale[0] * grows, space.scale[1] * grows];
+    if !is_even {
+        // As large along each side as it is seen, so that what is only turned
+        // by a quarter keeps its sharp edges, however flat it is.
+        let [sx, sy] = space.scale;
+        let sides = [
+            (m[0] * sx).hypot(m[1] * sy) / sx.abs().max(1e-9),
+            (m[2] * sx).hypot(m[3] * sy) / sy.abs().max(1e-9),
+        ];
+        if sides.iter().all(|s| (1e-3..1e4).contains(s)) {
+            scale = [sx * sides[0], sy * sides[1]];
+        }
+    }
     if !scale.iter().all(|s| s.is_finite()) {
         return None;
     }
@@ -1982,7 +2038,11 @@ fn filter<const N: usize>(s: &mut Surface<N>, [grayscale, bright, contrast, inve
             continue;
         }
         let alone = c.map(|v| (u32::from(v) * 255 / u32::from(a)).min(255) as u8);
-        let l = f32::from(light(alone));
+        // These are the weights that all filters use, and not those of a panel.
+        let l = match alone[..] {
+            [r, g, b] => 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b),
+            _ => f32::from(light(alone)),
+        };
         *c = alone.map(|v| {
             let v = f32::from(v);
             of(table[(v + (l - v) * toward + 0.5) as usize], a)
