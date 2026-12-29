@@ -1513,6 +1513,7 @@ pub fn hangs_on_a_frame(vm: &mut Vm, n: NodeId) -> bool {
         return false;
     }
     let root = p.dom.root(n);
+    fresh(vm);
     rules_of(vm, root).iter().any(|r| r.sized)
 }
 
