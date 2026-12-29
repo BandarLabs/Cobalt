@@ -402,7 +402,25 @@ fn finish_navigation(
     starts: &[(String, usize)],
     anchors: &BTreeMap<String, usize>,
 ) {
-    let (contents, landmarks, print_pages) = contents_of(archive, package, base, starts, anchors);
+    let (mut contents, landmarks, print_pages) =
+        contents_of(archive, package, base, starts, anchors);
+    // A generated label can include the plate caption that the converter
+    // nested inside the heading. Keep the destination above the caption,
+    // but use the chapter name in the reading controls and saved passages.
+    for entry in &mut contents {
+        if let Some([Block::Caption(caption), Block::Heading { text, .. }, ..]) =
+            builder.blocks().get(entry.block..)
+        {
+            if entry
+                .title
+                .strip_prefix(caption)
+                .and_then(|s| s.strip_prefix(' '))
+                == Some(text.as_str())
+            {
+                entry.title.clone_from(text);
+            }
+        }
+    }
     builder.set_contents(contents);
     builder.document.landmarks = landmarks;
     builder.document.print_pages = print_pages;
@@ -2584,6 +2602,32 @@ mod tests {
   <spine>{spine}</spine>
 </package>"#
         )
+    }
+
+    #[test]
+    fn only_a_repeated_caption_is_removed_from_a_chapter_label() {
+        let package = opf(
+            r#"<itemref idref="chapter"/>"#,
+            r#"<item id="chapter" href="c.xhtml"/><item id="n" properties="nav" href="nav.xhtml"/>"#,
+        );
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            (
+                "OEBPS/c.xhtml",
+                br#"<h2 id="a"><span class="caption">Home.</span><br/>Chapter I</h2>
+                <h2 id="b"><span class="caption">Away.</span><br/>Chapter II</h2>"#,
+            ),
+            (
+                "OEBPS/nav.xhtml",
+                br#"<nav epub:type="toc"><a href="c.xhtml#a">Home. Chapter I</a>
+                <a href="c.xhtml#b">Away. A new voyage</a></nav>"#,
+            ),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.contents[0].title, "Chapter I");
+        assert_eq!(doc.contents[0].block, 0);
+        assert_eq!(doc.contents[1].title, "Away. A new voyage");
     }
 
     #[test]

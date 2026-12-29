@@ -5950,10 +5950,12 @@ fn paginate(
             force_page_break(&mut pages, &mut page, &mut used);
         }
         let kind = if document.is_epub
-            && page.is_empty()
             && matches!(kind, Kind::Heading(_))
-            && (opens_chapter.contains(&index_of(index))
-                || rich.is_some_and(|r| r.style.page_break_before))
+            && ((page.is_empty()
+                && (opens_chapter.contains(&index_of(index))
+                    || rich.is_some_and(|r| r.style.page_break_before)))
+                || matches!(page.as_slice(), [caption] if caption.kind == Kind::Caption
+                    && opens_chapter.contains(&index_of(caption.block))))
         {
             Kind::Heading(1)
         } else {
@@ -8731,6 +8733,22 @@ mod tests {
         );
         assert_eq!(reader.page_count(), 2);
         assert_eq!(first_words_of_page(&reader, 1), "Chapter Two");
+    }
+
+    #[test]
+    fn a_chapter_opening_on_a_caption_keeps_its_display_heading() {
+        let mut doc = kobo_doc::html::parse(
+            r#"<h2><span class="caption">A pier.</span><br/>Chapter III</h2><p>The sea.</p>"#,
+        );
+        doc.is_epub = true;
+        doc.contents.push(kobo_doc::Contents {
+            block: 0,
+            title: "Chapter III".into(),
+            depth: 0,
+        });
+        let reader = Reader::open(doc, Memory::default(), &panel());
+        assert_eq!(reader.page()[0].kind, Kind::Caption);
+        assert_eq!(reader.page()[1].kind, Kind::Heading(1));
     }
 
     #[test]
