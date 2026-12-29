@@ -1049,6 +1049,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_size_from_before_is_forgotten_once_nobody_asks_for_it() {
+        let mut p = page_of(
+            "<!DOCTYPE html><div id=d style='float: left; contain-intrinsic-size: auto 5px'>
+             <p style='width: 30px; height: 20px; margin: 0'></p></div><script>
+             const size = () => d.offsetWidth + 'x' + d.offsetHeight</script>",
+        );
+        p.run(std::time::Duration::from_millis(50));
+        let hidden = "d.style.contentVisibility = 'hidden'; size()";
+        assert_eq!(p.eval(hidden).unwrap(), "30x20");
+        // Along the lines it is as long as it was, whichever way they go.
+        let turned = "d.style.writingMode = 'vertical-rl'; size()";
+        assert_eq!(p.eval(turned).unwrap(), "20x30");
+        p.eval("d.style.writingMode = ''").unwrap();
+        let plain = "d.style.containIntrinsicSize = '5px'; size()";
+        assert_eq!(p.eval(plain).unwrap(), "5x5");
+        let again = "d.style.containIntrinsicSize = 'auto 5px'; size()";
+        assert_eq!(p.eval(again).unwrap(), "5x5");
+    }
+
+    #[test]
     fn what_is_shown_in_a_frame_scrolls_the_page_around_it_too() {
         let mut p = page_of(
             "<!DOCTYPE html><style>* { margin: 0 }</style><div style='height: 3000px'></div>

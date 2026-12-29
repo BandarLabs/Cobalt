@@ -3,8 +3,9 @@
 
 use super::look::{word, FAR};
 use super::Boxes;
+use crate::css::compute;
 use crate::css::sized::{come_to, Basis, Resized, OPENS};
-use crate::css::value::Calc;
+use crate::css::value::{Calc, Env};
 use crate::layout::ElementBox;
 use crate::page::{page, Page};
 use kobo_dom::NodeId;
@@ -69,10 +70,11 @@ pub fn alone(t: &str, whole: f64) -> Option<f32> {
 /// size across or down. The page is laid out for how it is in the end, and what
 /// a word comes to on the way there is nothing that it has seen.
 pub fn as_if(vm: &mut Vm, n: NodeId, axis: usize, t: &str) -> Option<ElementBox> {
+    let env = crate::css::cascade::base(vm, (n, 0)).env;
     let p = page(vm);
     let doc = p.dom.node(n).doc;
     let mut b = std::mem::take(p.part::<Boxes>());
-    let found = look_at(&mut b, p, (doc, n), axis, t);
+    let found = look_at(&mut b, p, (doc, n), axis, (t, env));
     *p.part::<Boxes>() = b;
     found
 }
@@ -81,7 +83,7 @@ fn look_at(
     p: &Page,
     (doc, n): (NodeId, NodeId),
     axis: usize,
-    t: &str,
+    (t, env): (&str, Env),
 ) -> Option<ElementBox> {
     if b.placed.contains_key(&(n, 0)) {
         // One that goes by another box has been put there by hand.
@@ -90,9 +92,15 @@ fn look_at(
     let id = b.rec(n)?.id?;
     let flow = &mut b.docs.get_mut(&doc)?.flow;
     let sums = flow.sums();
-    let (l, by) = match t.starts_with(OPENS) {
-        true => read(flow, t)?,
-        false => (word(t)?, None),
+    let (l, by) = match word(t) {
+        Some(l) => (l, None),
+        None if t.starts_with(OPENS) => read(flow, t)?,
+        None => {
+            compute::share(t, &env, 100.0)?;
+            let t = t.to_string();
+            let sum = move |whole: f32| near(compute::share(&t, &env, whole.into()).unwrap_or(0.0));
+            (flow.math(Rc::new(sum)), None)
+        }
     };
     let old = flow.look(id).clone();
     let mut style: Style = old.style.clone();

@@ -460,7 +460,8 @@ impl Painter<'_, '_> {
     /// what is in line with it.
     fn lifted(&mut self, id: Id) -> Vec<(i32, Id, bool)> {
         let mut out = Vec::new();
-        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
+        let mut work: Vec<Id> = Vec::new();
+        self.kids_backwards(id, &mut work, |k| k);
         while let Some(i) = work.pop() {
             if matches!(self.d.kind(i), Kind::Text(_)) {
                 continue;
@@ -470,10 +471,31 @@ impl Painter<'_, '_> {
                 out.push((r.z, i, r.whole));
             }
             if !r.whole {
-                work.extend(self.d.kids(i).iter().rev());
+                self.kids_backwards(i, &mut work, |k| k);
             }
         }
         out
+    }
+    /// Puts what is in a box on a list, the last one first. The items of a
+    /// flexible box or a grid are painted in the order they stand in.
+    fn kids_backwards<T>(&self, id: Id, work: &mut Vec<T>, f: impl Fn(Id) -> T) {
+        let kids = self.d.kids(id);
+        let display = self.d.look(id).display;
+        let order = |k: Id| {
+            let look = self.d.look(k);
+            match look.is_out() {
+                true => 0,
+                false => look.tracks.as_ref().map_or(0, |t| t.order),
+            }
+        };
+        let has_items = display.is_flex() || display.is_grid();
+        if has_items && kids.iter().any(|&k| order(k) != 0) {
+            let mut kids = kids.to_vec();
+            kids.sort_by_key(|&k| order(k));
+            work.extend(kids.into_iter().rev().map(f));
+        } else {
+            work.extend(kids.iter().rev().copied().map(f));
+        }
     }
     fn in_flow(&mut self, id: Id) -> InFlow {
         let mut out = InFlow::default();
@@ -511,7 +533,7 @@ impl Painter<'_, '_> {
                 }
             }
             if self.sort_in(i, &mut out, i == id, &mut work) {
-                work.extend(self.d.kids(i).iter().rev().copied().map(Block::Back));
+                self.kids_backwards(i, &mut work, Block::Back);
             }
         }
         out

@@ -836,7 +836,8 @@ impl Flow {
                 _ => (e.auto[0], e.auto[2]),
             };
             let stretches = match sides[i] {
-                _ if has_shape => {
+                // One that its style stretches takes no notice of that.
+                _ if has_shape && sides[i] != Some(AlignItems::Stretch) => {
                     shaped[i] && crate::block::acts_auto(look.size[1 - axis], area[1 - i])
                 }
                 Some(AlignItems::Stretch) => true,
@@ -1329,6 +1330,8 @@ impl Flow {
             e = self.edges_in(id, ask.whole);
         }
         let mut named = ask.known[across];
+        // Whether it is as high as its shape says, or as its rows if those are
+        // higher.
         let mut by_shape = false;
         if named.is_none() && ask.own {
             named = match (look.size[across], ask.room[across]) {
@@ -1338,8 +1341,9 @@ impl Flow {
             if let (None, Some(r), Some(w), true) =
                 (named, look.ratio, line, look.size[across].is_auto())
             {
-                let whole = look.border_box && !r.1;
-                named = Some(crate::block::across_ratio(w, r.0, across, whole, &e));
+                let is_whole = look.border_box && !r.1;
+                let h = crate::block::across_ratio(w, r.0, across, is_whole, &e);
+                named = Some(h);
                 by_shape = crate::block::grows_past_shape(&look, across);
             }
         }

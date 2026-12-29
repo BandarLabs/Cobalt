@@ -5,6 +5,7 @@
 //! like, and boxes far around ask for the margins of those within before any of
 //! them is laid out. So all are found beforehand.
 
+use crate::block::Hollow;
 use crate::style::{Display, Len, Mode};
 use crate::{Flow, Id, Kind};
 use std::collections::HashMap;
@@ -127,7 +128,7 @@ impl Flow {
             if in_columns && !look.column_span_all {
                 return false;
             }
-            if self.is_hollow(k, end.mode) {
+            if self.hollowness(k, end.mode) == Hollow::Yes {
                 self.trim_all(k, end, out);
                 continue;
             }

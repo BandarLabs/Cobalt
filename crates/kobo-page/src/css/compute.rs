@@ -482,10 +482,21 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 up = up.and_then(|u| above(vm, u));
                 display = up.map(|u| given_word(vm, u, "display"));
             }
-            let keeps = display.is_some_and(|d| has_items(&d));
+            let is_item = !matches!(&*sibling(vm, k, "position"), "absolute" | "fixed")
+                && !matches!(&*sibling(vm, k, "display"), "contents" | "none");
+            let keeps = is_item && display.is_some_and(|d| has_items(&d));
             let keeps =
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
+        }
+        // What may be left out while nobody sees it keeps the size it had.
+        "contain-intrinsic-width"
+        | "contain-intrinsic-height"
+        | "contain-intrinsic-block-size"
+        | "contain-intrinsic-inline-size"
+            if !t.starts_with("auto") && &*sibling(vm, k, "content-visibility") == "auto" =>
+        {
+            return format!("auto {}", in_range(p, resolve_math(t, &b.env)));
         }
         // The short words for them all.
         "contain" => {
@@ -610,7 +621,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 _ => usual.into(),
             }
         }
-        "text-decoration-thickness" | "text-underline-offset" => {
+        "text-decoration-thickness" | "text-underline-offset" | "flex-basis" => {
             let share = t
                 .strip_prefix("calc(")
                 .and_then(|t| t.strip_suffix("% + 0px)"));

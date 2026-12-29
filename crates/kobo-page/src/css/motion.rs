@@ -1179,6 +1179,7 @@ fn moves(p: &Name) -> bool {
         "widows",
         "clip",
         "column-count",
+        "flex-line-count",
         "tab-size",
         "zoom",
         "object-view-box",

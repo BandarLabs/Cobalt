@@ -240,6 +240,10 @@ pub struct Dress {
     items: bool,
     /// Its width and its height are kept for when what is in it is left out.
     pub remembers: [bool; 2],
+    /// That is also so while nobody can see it.
+    pub is_lazy: bool,
+    /// Its size does not go by what is in it.
+    pub is_sized: bool,
     /// What is in it is left out, unless a script asks where it is.
     pub skips: bool,
     /// The place in the page is not kept by where this is.
@@ -516,10 +520,13 @@ impl Maker<'_> {
     }
     fn number(&mut self, name: &str) -> f32 {
         let t = self.text(name);
-        t.parse::<f32>()
+        // One without end is as large as they come.
+        let bare = t.strip_prefix("calc(").and_then(|t| t.strip_suffix(')'));
+        bare.unwrap_or(&t)
+            .parse::<f32>()
             .ok()
-            .filter(|x| x.is_finite())
-            .unwrap_or(0.0)
+            .filter(|x| !x.is_nan())
+            .map_or(0.0, |x| x.clamp(f32::MIN, f32::MAX))
     }
 }
 
@@ -583,10 +590,8 @@ fn language(vm: &mut Vm, k: Key) -> Option<(&'static str, Rc<str>)> {
 }
 /// Keeps what others have to know of an element with these looks.
 fn note(p: &mut Page, k: Key, d: &Dress) {
-    if d.remembers != [false; 2] {
-        super::remembered::watch(p, k.0);
-    }
     if k.1 == 0 {
+        super::remembered::note(p, k.0, d);
         super::unseen::note(p, k.0, d.skips);
     }
 }
@@ -621,6 +626,8 @@ fn make(
         shows: Shows::Box,
         items: false,
         remembers: [false; 2],
+        is_lazy: false,
+        is_sized: false,
         skips: false,
         no_anchor: false,
         visible: up.is_none_or(|u| u.visible),
@@ -694,6 +701,8 @@ fn make(
     let mut display = false;
     let mut contains = false;
     let mut skips = false;
+    // Whether a size is told for when what is in it does not count.
+    let mut told = [false; 2];
     let mut no_anchor = false;
     // Nothing in it has to do with how things around it are laid out.
     let mut alone = false;
@@ -812,6 +821,7 @@ fn make(
                 let t = c.text(name);
                 s.skips_contents = &*t == "hidden";
                 skips = s.skips_contents;
+                d.is_lazy = &*t == "auto" && k.1 == 0;
                 if &*t != "visible" {
                     (s.holds, s.holds_fixed, s.apart) = (true, true, true);
                     (display, cuts) = (true, true);
@@ -824,6 +834,7 @@ fn make(
                 let own = own.and_then(|t| t.parse().ok()).unwrap_or(0.0);
                 let i = usize::from(name.ends_with("height"));
                 s.instead[i] = own;
+                told[i] = &*t != "none";
                 d.remembers[i] = k.1 == 0 && t.starts_with("auto");
             }
             "overflow-x" | "overflow-y" => {
@@ -1148,23 +1159,33 @@ fn make(
                 };
             }
             "flex-wrap" => {
-                tracks!().wrap = match &*c.text(name) {
-                    "wrap" => FlexWrap::Wrap,
-                    "wrap-reverse" => FlexWrap::WrapReverse,
+                let t = c.text(name);
+                let g = tracks!();
+                g.balances = t.ends_with("balance");
+                g.wrap = match &*t {
+                    "wrap" | "balance" => FlexWrap::Wrap,
+                    "wrap-reverse" | "wrap-reverse balance" => FlexWrap::WrapReverse,
                     _ => FlexWrap::NoWrap,
                 };
+            }
+            "flex-line-count" => {
+                tracks!().line_count = c.text(name).parse().unwrap_or(1).max(1);
             }
             // Pages name both the old and the new way, and mean the one that
             // the box is laid out in.
             "-webkit-box-flex" if !is_in_old_box(c.vm, c.k) => {}
             "-webkit-box-align" | "-webkit-box-pack" if !is_old_box(c.vm, c.k) => {}
+            // The old way has no word for one item alone.
+            "align-self" if is_in_old_box(c.vm, c.k) => {}
             "flex-grow" | "-webkit-box-flex" => tracks!().grow = c.number(name).max(0.0),
             "flex-shrink" => tracks!().shrink = c.number(name).max(0.0),
             "flex-basis" => {
                 let t = c.text(name);
                 let is_content = &*t == "content" || t.starts_with("calc-size(content,");
                 let (l, by) = c.size(name);
-                tracks!().basis = if is_content { Len::MaxContent } else { l };
+                let g = tracks!();
+                g.basis = if is_content { Len::MaxContent } else { l };
+                g.by_content = is_content;
                 s.resizes(Which::Basis, 0, by);
             }
             "order" => tracks!().order = c.text(name).parse().unwrap_or(0),
@@ -1399,13 +1420,20 @@ fn make(
     s.skips_contents &= skippable && !s.unseen;
     if skips {
         s.ignores_contents = [true; 2];
-        let last = super::remembered::size(page(c.vm), k.0);
+    }
+    d.is_sized = s.ignores_contents != [false; 2];
+    if skips || (d.is_lazy && d.is_sized && super::remembered::is_away(page(c.vm), k.0)) {
+        let last = super::remembered::size(page(c.vm), k.0, s.mode.vertical);
         for i in (0..2).filter(|i| d.remembers[*i]) {
             s.instead[i] = last[i].unwrap_or(s.instead[i]);
         }
     }
     if !sizable {
         s.ignores_contents = [false; 2];
+    }
+    if s.ignores_contents != [false; 2] && k.1 == 0 {
+        let is_choice = page(c.vm).dom.is_html(k.0, &local_name!("select"));
+        s.keeps_natural = told.map(|t| is_choice && !t);
     }
     if contained && s.display == Display::Block {
         s.display = Display::FlowRoot;

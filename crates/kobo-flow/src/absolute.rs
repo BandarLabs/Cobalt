@@ -316,6 +316,9 @@ impl Flow {
             let n = self.node(parent);
             if n.look.display.is_flex() || n.look.display.is_grid() {
                 stances = self.still_in_tracks(parent, id);
+                if n.look.mode.vertical != around.mode.vertical {
+                    Stance::trade_safety(&mut stances, back);
+                }
                 if parent == holder && n.look.display.is_grid() && stand.is_none() {
                     // That is what it is measured from.
                     (still, still_room) = ([0.0; 2], size);
@@ -390,7 +393,9 @@ impl Flow {
                 if both && known == [None; 2] && look.size == [Len::Auto; 2] {
                     if let Room::Is(r) = room[i] {
                         let r = self.resized(id, Which::Own, i, r, whole[i], &e);
-                        let (least, most) = self.bounds(id, i, whole[i], &e);
+                        let limits = self.bounds(id, i, whole[i], &e);
+                        let wholes = [whole[i], whole[1 - i]];
+                        let (least, most) = self.carried(id, i, limits, wholes, &e);
                         known[i] = Some(r.min(most).max(least));
                     }
                 }
@@ -479,8 +484,8 @@ impl Flow {
                 (Some(n), None) => n + m0,
                 (None, Some(f)) => size[i] - f - m1 - got.size[i],
                 (None, None) => {
-                    let left = still_room[i] - got.size[i] - m0 - m1;
-                    still[i] + m0 + stances[i].by(left)
+                    let (from, to) = (still[i], still[i] + still_room[i]);
+                    m0 + stances[i].within(from, to, size[i], got.size[i] + m0 + m1)
                 }
             };
         }

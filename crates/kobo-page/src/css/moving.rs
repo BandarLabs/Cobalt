@@ -578,9 +578,9 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
         .collect();
     let usual = e.steps.first().map(|s| &*s.easing);
     let (from, to, part) = leg(&places, e.progress, usual);
-    // What is told as nothing may be a word, which a page can want mixed.
-    let is_least = matches!(p, Name::Long(p) if props::long(*p).name.starts_with("min-"));
-    let keeps_words = is_least && mixes_words(vm, k);
+    // What is told as nothing may be a word, which a page can want mixed
+    // and otherwise is nothing that lies on the way to a length.
+    let keeps_words = matches!(p, Name::Long(p) if props::long(*p).name.starts_with("min-"));
     let mut value = |place: &Place| -> Rc<str> {
         let Some((s, val)) = &place.1 else {
             if keeps_words && &**under == "0px" {
