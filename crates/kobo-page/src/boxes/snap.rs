@@ -7,9 +7,10 @@
 
 use super::scroll::{self, length, Pane, SIDES};
 use super::Boxes;
+use crate::layout;
 use crate::page::{page, Page};
 use kobo_dom::NodeId;
-use kobo_js::Vm;
+use kobo_js::{Res, Value, Vm};
 use std::rc::Rc;
 
 /// What the styles of an element say about this.
@@ -51,6 +52,19 @@ impl Going {
         }
     }
 }
+/// A pane that a wheel moves. It goes as far as the wheel says and comes to
+/// rest when that stands still: a turn is told in many small steps, and each
+/// of them would have to lead back to where it began or on to the next place.
+pub struct Turn {
+    /// The element whose styles count for it.
+    pub holder: NodeId,
+    pane: Pane,
+    /// Where it was when the turn began.
+    from: (f64, f64),
+    timer: u32,
+}
+/// A wheel that says nothing for so many milliseconds stands still.
+const STILL: f64 = 150.0;
 /// So many elements of a pane are places to rest at.
 const MOST: usize = 500;
 /// So many of them are kept in mind as those that it rests at.
@@ -387,13 +401,66 @@ impl Sight {
         Rests { at, on }
     }
 }
+/// Moves a pane as a wheel says. True if it has moved.
+pub fn turned(vm: &mut Vm, pane: Pane, by: (f64, f64)) -> bool {
+    let p = page(vm);
+    let holder = holder(p, pane).filter(|h| {
+        let b = p.part_ref::<Boxes>();
+        b.is_some_and(|b| b.snaps.contains(h))
+    });
+    let Some(holder) = holder else {
+        return scroll::go_by(vm, pane, by);
+    };
+    let from = scroll::position(p, pane);
+    let to = (from.0 + by.0, from.1 + by.1);
+    if !scroll::put(vm, pane, to) {
+        return false;
+    }
+    let last = page(vm).part::<Boxes>().turn.take();
+    if let Some(last) = &last {
+        crate::task::cancel(vm, last.timer);
+    }
+    let from = match last {
+        Some(t) if t.pane == pane => t.from,
+        Some(t) => {
+            settle(vm, &t);
+            from
+        }
+        None => from,
+    };
+    let timer = crate::task::after(vm, STILL, is_still, Value::UNDEFINED);
+    page(vm).part::<Boxes>().turn = Some(Turn {
+        holder,
+        pane,
+        from,
+        timer,
+    });
+    true
+}
+fn is_still(vm: &mut Vm, _: Value) -> Res<()> {
+    if let Some(t) = page(vm).part::<Boxes>().turn.take() {
+        layout::refresh_for_script(vm);
+        settle(vm, &t);
+    }
+    Ok(())
+}
+/// Has what a wheel has moved come to rest, further on than where it began.
+fn settle(vm: &mut Vm, t: &Turn) {
+    let to = scroll::position(page(vm), t.pane);
+    rest_at(vm, t.pane, to, Some(t.from));
+}
 /// Scrolls a pane to where it comes to rest when it is to go to a place. True
 /// if anything has moved, `None` for one that rests anywhere.
 pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> Option<bool> {
+    let p = page(vm);
+    let now = scroll::position(p, pane);
+    // Whoever says where it is to go has the last word.
+    p.part::<Boxes>().turn.take_if(|t| t.pane == pane);
+    rest_at(vm, pane, to, (how == Going::By).then_some(now))
+}
+fn rest_at(vm: &mut Vm, pane: Pane, to: (f64, f64), from: Option<(f64, f64)>) -> Option<bool> {
     let sight = look(vm, pane)?;
-    let now = scroll::position(page(vm), pane);
-    let from = (how == Going::By).then_some([now.0, now.1]);
-    let [x, y] = sight.rest([to.0, to.1], from);
+    let [x, y] = sight.rest([to.0, to.1], from.map(|f| [f.0, f.1]));
     let moved = scroll::put(vm, pane, (x, y));
     let p = page(vm);
     let (h, at) = (holder(p, pane)?, scroll::position(p, pane));
@@ -409,7 +476,10 @@ pub fn follow(vm: &mut Vm) {
     if b.snaps.is_empty() {
         return;
     }
+    // What moves just now comes to rest when it has moved.
+    let moves = b.turn.as_ref().map(|t| t.holder);
     let mut all: Vec<NodeId> = b.snaps.iter().copied().collect();
+    all.retain(|n| Some(*n) != moves);
     all.sort_unstable();
     for h in all {
         let p = page(vm);
