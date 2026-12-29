@@ -22,6 +22,8 @@ pub const ORIGIN: &str = "http://web-platform.test:8000";
 /// goes to the server's first port, as nobody can listen on the way to it.
 pub const SAFE_ORIGIN: &str = "https://web-platform.test:8443";
 
+/// What the tests of names and roles bring in.
+const NAMES: &str = "/wai-aria/scripts/aria-utils.js";
 /// What the tests' driver asks for in any window to have all cookies forgotten.
 const FORGET: &str = "/resources/testdriver-vendor.js?forget";
 
@@ -155,6 +157,10 @@ impl Files {
         }
         if path == "/resources/testdriver-vendor.js" {
             return Some((crate::driver::SCRIPT.into(), kind("text/javascript")));
+        }
+        // Not every copy of the suite has it, and the tests of names need it.
+        if path == NAMES && !self.suite.join(&path[1..]).exists() {
+            return Some((include_str!("aloud.js").into(), kind("text/javascript")));
         }
         // The suite's own server gives this file under a shorter name.
         let path = if path == "/resources/WebIDLParser.js" {

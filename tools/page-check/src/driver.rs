@@ -196,6 +196,14 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let n = hit(vm, Some(n), at).unwrap_or(n);
             ui::click(vm, n, at)?;
         }
+        "label" | "role" => {
+            let n = conv::element(vm, arg(1))?;
+            let text = match &*what {
+                "role" => kobo_page::aloud::role(vm, n).to_string(),
+                _ => kobo_page::aloud::name(vm, n),
+            };
+            return Ok(vm.new_str(&text));
+        }
         "focus" => {
             let n = conv::element(vm, arg(1))?;
             kobo_page::focus::focus(vm, n, true)?;
