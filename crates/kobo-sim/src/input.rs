@@ -35,6 +35,10 @@ impl Replay {
             dropping: false,
         }
     }
+    pub fn set_pinch_steps(&mut self, enabled: bool) {
+        self.decoder.set_pinch_steps(enabled);
+    }
+
     pub fn touch(
         &mut self,
         source: &str,
@@ -49,10 +53,11 @@ impl Replay {
                 next.raw_events = next.raw_events.saturating_add(1);
                 let event = next.decoder.push(*event, pose)?;
                 let held = next.holds.observe(event, millis);
-                let ended = matches!(
-                    event,
-                    TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
-                );
+                let ended = match event {
+                    TouchEvent::Up { .. } | TouchEvent::Cancel => true,
+                    TouchEvent::Pinch { .. } => next.decoder.is_quiescent(),
+                    _ => false,
+                };
                 next.finger_down = !ended;
                 if next.dropping {
                     next.dropping = !ended;

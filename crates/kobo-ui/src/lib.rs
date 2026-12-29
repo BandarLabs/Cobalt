@@ -1190,6 +1190,19 @@ impl ActionId {
     /// Opt in on a full-size picture link to receive the release position
     /// relative to its drawn rectangle. Both coordinates fit in 12 bits.
     pub const PICTURE_POINT: Self = Self(0x6dff_ffff);
+    const PICTURE_PAN: Self = Self(0x6cff_ffff);
+    // A six-bit tag leaves thirteen bits for each signed displacement.
+    const PAN_TAG: u32 = 0x7000_0000;
+
+    /// Signed drag in logical display pixels, up to one panel on each axis.
+    #[must_use]
+    pub fn picture_pan(self) -> Option<(i32, i32)> {
+        if self.0 & 0xfc00_0000 != Self::PAN_TAG {
+            return None;
+        }
+        let component = |bits: u32| i32::try_from(bits & 8191).ok().map(|v| v - 4096);
+        Some((component(self.0 >> 13)?, component(self.0)?))
+    }
 
     #[must_use]
     pub const fn picture_point(self) -> Option<(u32, u32)> {
@@ -2577,6 +2590,27 @@ impl Screen {
     pub const fn with_pinch_zoom(mut self, zoom_in: ActionId, zoom_out: ActionId) -> Self {
         self.pinch = Some(PinchActions { zoom_in, zoom_out });
         self
+    }
+
+    /// Report the pinch midpoint relative to the picture under the fingers.
+    /// Taps still reach links, page turns and the reading menu as usual.
+    #[must_use]
+    pub const fn with_picture_pinch(self, pan: bool) -> Self {
+        let action = if pan {
+            ActionId::PICTURE_PAN
+        } else {
+            ActionId::PICTURE_POINT
+        };
+        self.with_pinch_zoom(action, action)
+    }
+
+    /// Only an opted-in picture follows intermediate zoom steps.
+    #[must_use]
+    pub fn tracks_picture(&self) -> bool {
+        self.overlay.is_none()
+            && self.pinch.is_some_and(|a| {
+                matches!(a.zoom_in, ActionId::PICTURE_POINT | ActionId::PICTURE_PAN)
+            })
     }
 
     /// Sends `action` when a finger is held still on the content area.
@@ -7882,32 +7916,83 @@ impl Layout {
         self.hit_page_turn(x, y)
     }
 
-    /// A pinch never activates a link, page turn, keyboard key or menu.
-    #[must_use]
-    pub fn hit_pinch(&self, x: i32, y: i32, zoom_in: bool) -> Option<ActionId> {
-        if !self.content.contains(x, y)
-            || self.overlay_exit.is_some()
-            || self
+    fn gesture_allowed(&self, x: i32, y: i32) -> bool {
+        self.content.contains(x, y)
+            && self.overlay_exit.is_none()
+            && !self
                 .nodes
                 .iter()
                 .any(|n| matches!(n.kind, LayoutKind::Scrim { .. }))
-        {
+    }
+
+    fn picture_at(&self, x: i32, y: i32) -> Option<Rect> {
+        self.nodes
+            .iter()
+            .rev()
+            .find(|node| {
+                matches!(
+                    node.kind,
+                    LayoutKind::Picture(_) | LayoutKind::FramedPicture(_)
+                ) && node.rect.contains(x, y)
+            })
+            .map(|node| node.rect)
+    }
+
+    /// Swipes on an enlarged picture must never turn a page, even at the edge.
+    #[must_use]
+    pub fn pans_picture(&self) -> bool {
+        self.pinch
+            .is_some_and(|a| a.zoom_in == ActionId::PICTURE_PAN)
+    }
+
+    /// Encode a drag in the same coordinate system as a picture pinch.
+    #[must_use]
+    pub fn hit_pan(&self, from: (i32, i32), to: (i32, i32)) -> Option<ActionId> {
+        if !self.pans_picture() || from == to || !self.gesture_allowed(from.0, from.1) {
             return None;
         }
-        if let Some(rect) = self.rect_of_action(ActionId::PICTURE_POINT) {
+        self.picture_at(from.0, from.1)?;
+        let delta = |a: i32, b: i32| {
+            u32::try_from(b.checked_sub(a)?.checked_add(4096)?)
+                .ok()
+                .filter(|&n| n < 8192)
+        };
+        Some(ActionId(
+            ActionId::PAN_TAG | (delta(from.0, to.0)? << 13) | delta(from.1, to.1)?,
+        ))
+    }
+
+    /// A pinch never activates a link, page turn, keyboard key or menu.
+    #[must_use]
+    pub fn hit_pinch(&self, x: i32, y: i32, zoom_in: bool) -> Option<ActionId> {
+        if !self.gesture_allowed(x, y) {
+            return None;
+        }
+        let (dx, dy) = if let Some(rect) = self.rect_of_action(ActionId::PICTURE_POINT) {
             if !rect.contains(x, y) {
                 return None;
             }
-            let (dx, dy) = self.hit_control(x, y)?.picture_point()?;
-            let tag = if zoom_in { 0x6e00_0000 } else { 0x6f00_0000 };
-            return Some(ActionId(tag | (dx << 12) | dy));
-        }
-        let actions = self.pinch?;
-        Some(if zoom_in {
-            actions.zoom_in
+            self.hit_control(x, y)?.picture_point()?
         } else {
-            actions.zoom_out
-        })
+            let actions = self.pinch?;
+            let action = if zoom_in {
+                actions.zoom_in
+            } else {
+                actions.zoom_out
+            };
+            if !matches!(action, ActionId::PICTURE_POINT | ActionId::PICTURE_PAN) {
+                return Some(action);
+            }
+            let rect = self.picture_at(x, y)?;
+            let dx = u32::try_from(x.checked_sub(rect.x)?).ok()?;
+            let dy = u32::try_from(y.checked_sub(rect.y)?).ok()?;
+            if dx > 4095 || dy > 4095 {
+                return None;
+            }
+            (dx, dy)
+        };
+        let tag = if zoom_in { 0x6e00_0000 } else { 0x6f00_0000 };
+        Some(ActionId(tag | (dx << 12) | dy))
     }
 
     /// What a finger held on empty content means, if any.
