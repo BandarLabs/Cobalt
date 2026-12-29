@@ -144,6 +144,18 @@ enum Checks {
             // What a keyboard sends with the keys that write nothing.
             let says = ["Escape": "\u{1b}", "Return": "\r", "Down": "\u{F701}", "Up": "\u{F700}", "Backspace": "\u{7f}", "Tab": "\t"][w[1]] ?? w[1]
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods(w.count > 3 ? w[3] : ""), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, characters: says, charactersIgnoringModifiers: says, isARepeat: false, keyCode: UInt16(n(2)))!
+            // In the background AppKit can consume an editing shortcut with
+            // no key window and no action target. For this event only, give
+            // the menu the responder of the window that received the key.
+            var bound: NSMenuItem?
+            if !NSApp.isActive, NSApp.keyWindow == nil, let first = win.firstResponder,
+               let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { $0.title == "Edit" }),
+               let item = edit.items.first(where: { $0.keyEquivalent == says && $0.keyEquivalentModifierMask == e.modifierFlags }),
+               item.target == nil, let action = item.action, first.responds(to: action), NSApp.target(forAction: action) == nil {
+                item.target = first
+                bound = item
+            }
+            defer { bound?.target = nil }
             let isTaken = e.modifierFlags.contains(.command) && (win.performKeyEquivalent(with: e) || NSApp.mainMenu?.performKeyEquivalent(with: e) == true)
             if !isTaken { win.sendEvent(e) }
             then(isTaken ? "taken" : "ok")
