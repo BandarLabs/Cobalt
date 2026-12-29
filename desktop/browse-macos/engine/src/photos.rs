@@ -291,7 +291,7 @@ mod tests {
                 to,
                 shown: Shape {
                     rect: to,
-                    radii: Default::default(),
+                    ..Shape::default()
                 },
                 repeats: [false; 2],
                 pixelated: false,
