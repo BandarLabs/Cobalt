@@ -384,3 +384,99 @@ fn a_page_in_xml_has_the_handlers_that_its_attributes_say() {
     let script = "const a = document.getElementById('a'); a.click(); a.title";
     assert_eq!(say(&mut p, script), "click");
 }
+#[test]
+fn an_old_page_reads_from_a_mouse_event_what_was_left_and_what_was_entered() {
+    let mut p = page_of(
+        "<div id=a>a</div><div id=b>b</div><script>for (const k of ['mouseout', 'mouseover', \
+         'pointerover']) addEventListener(k, e => said.push([k, (e.fromElement || '').id, \
+         (e.toElement || '').id].join(' ')))</script>",
+    );
+    drag(&mut p, &[(5.0, 10.0)]);
+    say(&mut p, "said.length = 0");
+    drag(&mut p, &[(5.0, 30.0)]);
+    let want = "pointerover  ,mouseout a b,mouseover a b";
+    assert_eq!(say(&mut p, "said.join()"), want);
+}
+#[test]
+fn every_move_is_told_at_once_to_whoever_asks_for_that() {
+    let mut p = page_of(
+        "<div id=a>a</div><script>for (const k of ['rawupdate', 'move', 'down', 'up']) \
+         a.addEventListener('pointer' + k, say); a.onpointerrawupdate = e => \
+         said.push(e.bubbles, e.cancelable, e.getCoalescedEvents().length)</script>",
+    );
+    drag(&mut p, &[(5.0, 10.0)]);
+    assert_eq!(
+        say(&mut p, "said.join()"),
+        "pointerrawupdate,true,false,1,pointermove,pointerdown,pointerup"
+    );
+}
+const FRAMED: &str = "<div id=a>a</div><iframe id=f srcdoc='<html id=all><body \
+     style=\"margin:0\"><p id=in style=\"margin:0;height:50px\">x' \
+     style='border:0;display:block'></iframe>";
+/// Writes down in both windows what is told of a pointer, and of whom.
+const BOTH: &str =
+    "const w = f.contentWindow; for (const [t, win] of [['out', window], ['in', w]]) \
+     for (const k of ['over', 'out', 'enter', 'leave', 'up', 'down']) win.addEventListener( \
+     'pointer' + k, e => said.push([t, k, e.target.id, e.relatedTarget && e.relatedTarget.id] \
+     .join(' ')))";
+#[test]
+fn a_page_is_told_that_the_pointer_went_into_a_frame_but_not_to_what_is_in_it() {
+    let mut p = page_of(FRAMED);
+    p.run(Duration::from_millis(200));
+    drag(&mut p, &[(5.0, 10.0)]);
+    say(&mut p, BOTH);
+    drag(&mut p, &[(5.0, 30.0)]);
+    let told = say(&mut p, "said.join()");
+    assert!(
+        told.starts_with("out out a f,out over f a,in over in "),
+        "{told}"
+    );
+}
+#[test]
+fn a_mouse_that_was_pressed_in_a_frame_stays_with_it_until_it_is_let_go_of() {
+    let mut p = page_of(FRAMED);
+    p.run(Duration::from_millis(200));
+    say(&mut p, BOTH);
+    drag(&mut p, &[(5.0, 30.0), (5.0, 10.0)]);
+    assert_eq!(
+        say(&mut p, "said.filter(s => / up /.test(s)).join()"),
+        "in up all "
+    );
+}
+#[test]
+fn only_the_document_that_was_pressed_gets_a_pointer_to_itself() {
+    let mut p = page_of(FRAMED);
+    p.run(Duration::from_millis(200));
+    say(
+        &mut p,
+        "f.contentWindow.onpointerdown = e => a.setPointerCapture(e.pointerId); \
+         a.ongotpointercapture = say",
+    );
+    drag(&mut p, &[(5.0, 30.0), (5.0, 35.0)]);
+    assert_eq!(say(&mut p, "said.length"), "0");
+}
+#[test]
+fn a_page_hears_first_that_the_pointer_was_taken_away_and_then_that_it_left() {
+    let mut p = page_of(
+        "<div id=a>a</div><script>for (const k of ['down', 'cancel', 'out', 'leave']) \
+         a.addEventListener('pointer' + k, say); a.onlostpointercapture = say; \
+         a.onpointercancel = e => said.push(e.clientX)</script>",
+    );
+    p.act(|vm| {
+        let id = ui::new_pointer(vm, PointerKind::Touch);
+        let under = crate::geometry::hit(vm, None, (5.0, 10.0));
+        ui::pointer_move(vm, id, under, (5.0, 10.0))?;
+        ui::pointer_down(vm, id, 0)?;
+        ui::pointer_cancel(vm, id)
+    });
+    assert_eq!(
+        say(&mut p, "said.join()"),
+        "pointerdown,pointercancel,0,lostpointercapture,pointerout,pointerleave"
+    );
+}
+#[test]
+fn a_link_in_text_that_is_written_leads_nowhere_when_it_is_pressed() {
+    let mut p = page_of("<div contenteditable><a href='javascript:said.push(1)'>link</a></div>");
+    drag(&mut p, &[(5.0, 10.0)]);
+    assert_eq!(say(&mut p, "said.length"), "0");
+}
