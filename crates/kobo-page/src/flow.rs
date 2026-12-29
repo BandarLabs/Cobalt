@@ -192,7 +192,16 @@ impl<'a> Shown<'a> {
                 Source::Before(_) => "before",
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
-                Source::Text(_) | Source::Marker(_) | Source::Own(_) => continue,
+                Source::Text(n) => {
+                    // An element without a box of its own still has a say in how
+                    // the text in it looks.
+                    let around = cascade::above(vm, (n, 0));
+                    if let Some(k) = around.filter(|k| !self.has_box(k.0, at)) {
+                        return Some(k);
+                    }
+                    continue;
+                }
+                Source::Marker(_) | Source::Own(_) => continue,
             };
             let which = kobo_dom::select::PseudoElement {
                 name: which.into(),
@@ -202,6 +211,16 @@ impl<'a> Shown<'a> {
             return Some((n, cascade::pseudo(vm, &Rc::new(which))));
         }
         None
+    }
+    /// Whether the first box of an element or of a part of one around a text
+    /// is of this element.
+    fn has_box(self, n: NodeId, text: Id) -> bool {
+        let mut up = self.d.flow.above(text).filter_map(|i| self.source(i));
+        match up.next() {
+            Some(Source::Element(m)) => m == n,
+            // Parts of elements have styles of their own.
+            _ => true,
+        }
     }
     /// What the layout knows of its style: font, alignment, how it is placed.
     pub fn look(self, id: Id) -> &'a Rc<Look> {

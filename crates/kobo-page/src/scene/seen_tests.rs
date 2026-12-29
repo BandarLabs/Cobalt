@@ -1165,3 +1165,10 @@ fn a_box_of_the_old_kind_has_one_line_whose_boxes_keep_their_size() {
     let back = page("width:100px;-webkit-box-direction:reverse;-webkit-box-pack:end");
     assert_eq!(back.ink([0, 0, 60, 10]), 600);
 }
+#[test]
+fn text_in_an_element_without_a_box_has_the_color_of_that_element() {
+    let seen = Seen::of(
+        "<div style='color:#000'><span style='display:contents;color:#fff'>word</span></div>",
+    );
+    assert_eq!(seen.ink([0, 0, 60, 40]), 0);
+}

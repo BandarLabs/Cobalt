@@ -110,7 +110,7 @@ impl Trade {
             (Trade::Button, _) if is_part => Display::InlineBlock,
             (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
             // With a title it can only be a block around that.
-            (Trade::Fieldset, Display::InlineTable) => Display::InlineBlock,
+            (Trade::Fieldset, Display::Inline | Display::InlineTable) => Display::InlineBlock,
             (Trade::Fieldset, d) if is_part || d.is_table() => Display::FlowRoot,
             _ => display,
         }
@@ -1582,7 +1582,10 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
         }
         t if t.contains("list-item") => match t.contains("inline") {
             true => Display::Inline,
-            false => Display::ListItem,
+            false => {
+                s.closed = t.contains("flow-root");
+                Display::ListItem
+            }
         },
         // It never goes into the block after it, and stands before that as one.
         "run-in" | "run-in ruby" => Display::Block,

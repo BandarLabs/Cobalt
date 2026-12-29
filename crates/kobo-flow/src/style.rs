@@ -749,6 +749,9 @@ pub struct Style {
     /// Columns of text: how many, and how wide.
     pub columns: Option<(Option<u16>, Option<f32>)>,
     pub column_span_all: bool,
+    /// Floats and margins stay in it, although it is laid out as a block that
+    /// has a mark.
+    pub closed: bool,
     /// There are lines in the gaps between what is in it.
     pub has_lines: bool,
     /// Forced column boundaries before and after the box.
@@ -1001,6 +1004,7 @@ impl Default for Style {
             caption_below: false,
             columns: None,
             column_span_all: false,
+            closed: false,
             has_lines: false,
             column_breaks: [false; 2],
             avoid_column_before: false,

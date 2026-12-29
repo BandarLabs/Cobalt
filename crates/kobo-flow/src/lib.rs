@@ -1692,7 +1692,17 @@ impl Flow {
                 _ => 0.0,
             }
         };
-        let far = !look.mode.vertical && look.mode.reversed;
+        // Which side counts where both are said is up to the way of the block it
+        // is in, and not to its own.
+        let mut up = self.node(id).parent;
+        while up != PAGE && self.is_in_lines(up) {
+            up = self.node(up).parent;
+        }
+        let mode = match self.nodes.get(up as usize) {
+            Some(n) => n.look.mode,
+            None => look.mode,
+        };
+        let far = !mode.vertical && mode.reversed;
         [
             one(left, right, whole[0], far),
             one(top, bottom, whole[1], false),

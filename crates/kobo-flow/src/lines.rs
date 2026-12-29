@@ -4,7 +4,7 @@ use crate::block::{shows_all, Ended, Run, Strut};
 use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
-use crate::style::{Baseline, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign};
+use crate::style::{Baseline, Breaks, Display, Justify, Stands, TextAlign, VerticalAlign};
 use crate::text::{self, Kind as Piece_, Piece};
 use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
 use std::rc::Rc;
@@ -1509,6 +1509,20 @@ impl Flow {
                 continue;
             };
             let look = &self.node(p.id).look;
+            // An element that has no box itself may give its text a font that
+            // nothing around it has.
+            let around = match p.inside {
+                Some(b) => &self.node(line.boxes[b].id).look,
+                None => &owner,
+            };
+            let is_same = Rc::ptr_eq(&look.font, &around.font) || look.font == around.font;
+            if !is_same || look.line_height != around.line_height {
+                let (up, down) = half(look);
+                let s = p.inside.map_or(Stand::default(), |b| stands[b]);
+                let g = &mut groups[s.loose.map_or(0, |l| l.0)];
+                g.0 = g.0.max(up - s.shift);
+                g.1 = g.1.max(down + s.shift);
+            }
             // Small text and what it stands above are as near as they can.
             let is_above = owner.display == Display::RubyText || owner.align == TextAlign::Around;
             if text.is_ascii() || look.line_height.is_some() || is_above {

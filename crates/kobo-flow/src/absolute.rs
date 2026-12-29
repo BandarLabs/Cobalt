@@ -297,6 +297,14 @@ impl Flow {
             [o[0] + at[0] - corner[0], o[1] + at[1] - corner[1]]
         };
         let parent = self.node(id).parent;
+        // What it stands in along lines may have been moved, and it would have
+        // gone with that.
+        let still = match self.nodes.get(parent as usize) {
+            Some(n) if self.is_in_lines(parent) => {
+                [still[0] + n.place.moved[0], still[1] + n.place.moved[1]]
+            }
+            _ => still,
+        };
         // The room it would have there, from where that begins, and how it
         // stands in it. Among blocks and in lines that is only a corner.
         let mut still_room = [0.0; 2];

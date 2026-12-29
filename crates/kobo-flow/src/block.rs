@@ -3,7 +3,7 @@
 
 use crate::floats::Floats;
 use crate::style::{
-    AlignContent, AlignItems, Clear, Display, Edge, Mode, Overflow, Stands, TextAlign, Which,
+    AlignContent, AlignItems, Clear, Display, Edge, Float, Mode, Overflow, Stands, TextAlign, Which,
 };
 use crate::tracks::Way;
 use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
@@ -236,6 +236,7 @@ impl Flow {
             || s.overflow.iter().any(|o| o.scrolls())
             || s.columns.is_some()
             || s.column_span_all
+            || s.closed
             || s.ignores_contents != [false; 2]
             || s.skips_contents
             || s.framed
@@ -1609,7 +1610,23 @@ impl Flow {
         let e = self.edges(id, Some(view[0]));
         let mut known = [None; 2];
         let mut at = [e.margin[3], e.margin[0]];
-        if !look.is_out() {
+        // One that is placed by hand is measured from the window as well.
+        let [top, right, bottom, left] = look.inset;
+        let inset = |len: Len, i: usize| self.len(len, Some(view[i]));
+        let near = [inset(left, 0), inset(top, 1)];
+        let far = [inset(right, 0), inset(bottom, 1)];
+        let mut room = view;
+        if look.is_out() {
+            for i in 0..2 {
+                let used = near[i].unwrap_or(0.0) + far[i].unwrap_or(0.0) + e.margin_along(i);
+                room[i] = (view[i] - used).max(0.0);
+                let both = near[i].is_some() && far[i].is_some();
+                if both && look.size[i].is_auto() && !look.display.is_table() {
+                    let (least, most) = self.bounds(id, i, Some(view[i]), &e);
+                    known[i] = Some(room[i].min(most).max(least));
+                }
+            }
+        } else if !look.floats() {
             let (size, start) = self.line_size(id, mode, view[l], Some(view[b]), &e);
             known[l] = Some(size);
             at[l] = match mode.reversed {
@@ -1619,7 +1636,7 @@ impl Flow {
         }
         let ask = Ask {
             known,
-            room: view.map(Room::Is),
+            room: room.map(Room::Is),
             whole: view.map(Some),
             own: true,
             lift: 0.0,
@@ -1627,6 +1644,17 @@ impl Flow {
         };
         let got = self.by_itself(id, ask);
         if mode.vertical && mode.from_right {
+            at[0] = view[0] - got.size[0] - e.margin[1];
+        }
+        if look.is_out() {
+            for (i, end) in [(0, e.margin[1]), (1, e.margin[2])] {
+                match (near[i], far[i]) {
+                    (Some(near), _) => at[i] += near,
+                    (None, Some(far)) => at[i] = view[i] - far - end - got.size[i],
+                    _ => {}
+                }
+            }
+        } else if look.float == Float::Right && l == 0 {
             at[0] = view[0] - got.size[0] - e.margin[1];
         }
         let moved = self.moved(id, view.map(Some));
