@@ -777,3 +777,21 @@ fn a_worker_may_ask_what_it_may_do() {
     let said = talk(LISTEN, worker);
     assert!(said.iter().any(|l| l.ends_with(" x function")), "{said:?}");
 }
+#[test]
+fn a_page_that_always_asks_for_idle_moments_leaves_time_to_its_workers() {
+    let said = talk(
+        &format!(
+            "{LISTEN} var n = 0, others = 0, from = performance.now();
+             requestIdleCallback(function again(d) {{
+                 if (++n < 5) return requestIdleCallback(again);
+                 // Each came in a period of its own, which has fifty
+                 // milliseconds when nothing else is to come.
+                 console.log(others, performance.now() - from >= 150);
+             }});
+             requestIdleCallback(() => others++);
+             cancelIdleCallback(requestIdleCallback(() => others++))"
+        ),
+        "postMessage('from the worker')",
+    );
+    assert_eq!(said, ["from the worker", "1 true"]);
+}
