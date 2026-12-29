@@ -281,6 +281,22 @@ fn no_window_opens_while_a_page_is_being_left() {
 }
 
 #[test]
+fn a_page_that_is_left_is_told_that_it_is_no_longer_seen() {
+    let mut p = opening(
+        "said = [];
+        const w = a.contentWindow, d = a.contentDocument;
+        const hear = e => said.push(e.type + ' ' + d.visibilityState + ' ' + d.hidden);
+        for (const [on, kind] of [[w, 'unload'], [d, 'visibilitychange'], [w, 'pagehide']])
+            on.addEventListener(kind, hear);
+        a.src = '/next'",
+    );
+    assert_eq!(
+        ask(&mut p, "said.join()"),
+        "pagehide visible false,visibilitychange hidden true,unload hidden true"
+    );
+}
+
+#[test]
 fn a_document_is_not_begun_anew_while_its_page_is_being_left() {
     let mut p = opening(
         "a.contentWindow.onpagehide = () => {

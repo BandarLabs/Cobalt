@@ -204,6 +204,10 @@ pub fn scrolled(p: &mut Page) -> (f64, f64) {
 pub fn is_hidden(p: &mut Page) -> bool {
     p.part::<Ui>().hidden
 }
+/// The same for one document: it may be on its way out, or be shown nowhere.
+fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
+    doc != p.doc() || is_hidden(p) || p.part::<crate::reader::Readers>().unseen.contains(&doc)
+}
 /// Whether the person has touched the page of the running window at all, and
 /// whether just now.
 pub fn activation(p: &mut Page) -> (bool, bool) {
@@ -1860,13 +1864,11 @@ pub fn install(vm: &mut Vm) {
     });
     let hidden = ro("hidden", |vm, c| {
         let doc = conv::this_document(vm, c)?;
-        let p = page(vm);
-        Ok(Value::bool(doc != p.doc() || is_hidden(p)))
+        Ok(Value::bool(is_unseen(page(vm), doc)))
     });
     let state = ro("visibilityState", |vm, c| {
         let doc = conv::this_document(vm, c)?;
-        let p = page(vm);
-        let hidden = doc != p.doc() || is_hidden(p);
+        let hidden = is_unseen(page(vm), doc);
         Ok(vm.new_str(if hidden { "hidden" } else { "visible" }))
     });
     crate::idl::members(vm, document, &[focus::ACTIVE, hidden, state], &[has_focus]);

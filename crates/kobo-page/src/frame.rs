@@ -1161,15 +1161,21 @@ fn leave(vm: &mut Vm, r: RealmId) {
             vm,
             &crate::event::PAGE_TRANSITION_EVENT,
             "pagehide",
-            QUIET,
+            crate::event::TRANSITION,
             &[("persisted", Value::FALSE)],
         );
         let told = crate::event::dispatch_shown(vm, window, doc, e);
+        // From here on nobody sees it.
+        page(vm).part::<reader::Readers>().unseen.push(own);
+        let how = crate::event::BUBBLES;
+        let told = told.and_then(|_| crate::event::fire(vm, doc, "visibilitychange", how));
         if told.is_ok() {
             let e = crate::event::trusted(vm, &crate::event::EVENT, "unload", QUIET, &[]);
             let _ = crate::event::dispatch_shown(vm, window, doc, e);
         }
-        page(vm).part::<reader::Readers>().leaving.pop();
+        let readers = page(vm).part::<reader::Readers>();
+        readers.leaving.pop();
+        readers.unseen.pop();
     });
     frames(vm).goodbyes -= 1;
 }
