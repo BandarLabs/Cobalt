@@ -1648,6 +1648,9 @@ impl<'a> Catch<'a> {
                 self.questions_of(n, |a| a == About::Language);
             }
         }
+        if crate::boxes::is_in_formula(&self.page().dom, parent) {
+            self.by_place(parent);
+        }
         let beside = runs.iter().any(|r| r.speaks.has_beside);
         let kids: Vec<NodeId> = self.page().dom.child_elements(parent).collect();
         for &k in &kids {
@@ -1676,6 +1679,11 @@ impl<'a> Catch<'a> {
                 self.beside(runs, k, &names, |s| &s.later);
             }
         }
+    }
+    /// The parts of a formula are what they are by their place in it.
+    fn by_place(&mut self, parent: NodeId) {
+        let kids: Vec<NodeId> = self.page().dom.child_elements(parent).take(20).collect();
+        kids.into_iter().for_each(|k| self.suspect(k));
     }
     fn beside(
         &mut self,
@@ -1777,7 +1785,11 @@ impl<'a> Catch<'a> {
                 quiet |= NO_STATE.contains(&x);
                 let of_cells = matches!(x, "cellpadding" | "border" | "rules");
                 let dom = &self.page().dom;
-                if of_cells && dom.is_html(n, &local_name!("table")) {
+                let is_mark =
+                    matches!(x, "accent" | "accentunder") && crate::boxes::is_in_formula(dom, n);
+                if is_mark {
+                    self.by_place(n);
+                } else if of_cells && dom.is_html(n, &local_name!("table")) {
                     let all: Vec<NodeId> = dom.descendants(n).collect();
                     all.into_iter().for_each(|c| self.suspect(c));
                 }

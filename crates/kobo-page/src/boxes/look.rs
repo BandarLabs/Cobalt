@@ -286,6 +286,8 @@ pub enum Case {
     Lower,
     /// The first letter of each word is a capital.
     Words,
+    /// One letter alone leans, as a name in a formula does.
+    Name,
     /// Nobody is to read it over somebody's shoulder.
     Hidden,
 }
@@ -293,7 +295,7 @@ impl Case {
     /// The text as it is shown. Places in it have to stay those of the text of
     /// the page, so a letter that would become longer is left as it is.
     pub fn of(self, t: &str) -> std::borrow::Cow<'_, str> {
-        if self == Case::AsIs {
+        if matches!(self, Case::AsIs | Case::Name) {
             return t.into();
         }
         if self == Case::Hidden {
@@ -1010,6 +1012,7 @@ fn make(
                     "uppercase" => Case::Upper,
                     "lowercase" => Case::Lower,
                     "capitalize" => Case::Words,
+                    "math-auto" => Case::Name,
                     _ => Case::AsIs,
                 }
             }
