@@ -9,7 +9,6 @@ use super::between::{both, Op};
 use super::cascade::{self, Key};
 use super::decl::{Name, Val};
 use super::easing::Easing;
-use super::followed::easing_of;
 use super::matching::{self, Source};
 use super::motion::{self, list, motions, Animation, Under};
 use super::props;

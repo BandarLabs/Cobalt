@@ -2537,8 +2537,13 @@ pub(super) fn is_firm(vm: &mut Vm, k: Key, names: &[Name]) -> bool {
 pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) -> Rc<str> {
     fresh(vm);
     let mut hits: Vec<Hit> = {
-        let group = group(vm, k);
-        group.hits.iter().filter(|h| !h.moved).cloned().collect()
+        let group = done(vm, k).group.clone();
+        // What else moves here is where it is, see [`say_instead`].
+        let is_other =
+            |h: &Hit| h.steps == INSTEAD && h.source.with(|b| b.list.iter().all(|d| d.name != *p));
+        let mut all = group.hits.iter();
+        let all = all.by_ref().filter(|h| !h.moved || is_other(h));
+        all.cloned().collect()
     };
     let p = match p {
         Name::Long(p) => *p,
@@ -2573,6 +2578,67 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
     }
     let said = raw_of(vm, k, p, &names, &mut all);
     come_to(vm, k, p, said)
+}
+/// What is known of some elements, put aside so that they can have other values
+/// for a moment.
+pub(super) struct Aside(Vec<(Key, Rc<Done>)>);
+/// The mark of what is said instead for a moment, in [`Hit::steps`].
+const INSTEAD: u32 = u32::MAX;
+/// Has the values of these elements worked out anew when somebody asks for them,
+/// from the outermost one on. [`put_back`] has to follow.
+pub(super) fn put_aside(vm: &mut Vm, all: &[Key]) -> Aside {
+    let old: Vec<(Key, Rc<Done>)> = all.iter().map(|k| (*k, done(vm, *k))).collect();
+    for (k, d) in &old {
+        let new = Done {
+            group: d.group.clone(),
+            ..Done::default()
+        };
+        set_done(vm, *k, Rc::new(new));
+    }
+    Aside(old)
+}
+pub(super) fn put_back(vm: &mut Vm, old: Aside) {
+    for (k, d) in old.0 {
+        set_done(vm, k, d);
+    }
+}
+/// An element that was put aside says this too, above all else.
+pub(super) fn say_instead(vm: &mut Vm, k: Key, all: Vec<(Name, Rc<str>)>) {
+    let old = done(vm, k).group.clone();
+    let mut group = Group::default();
+    let own = old.hits.iter().filter(|h| h.steps != INSTEAD);
+    group.hits.extend(own.cloned());
+    group.hits.extend(all.into_iter().map(|(name, text)| {
+        let list = vec![Decl {
+            name,
+            val: Val::Text(text),
+            important: true,
+        }];
+        let block = decl::Block {
+            list,
+            ..decl::Block::default()
+        };
+        Hit {
+            source: Source::Inline(Rc::new(RefCell::new(block))),
+            author: true,
+            depth: 0,
+            inline: true,
+            moved: true,
+            steps: INSTEAD,
+        }
+    }));
+    let new = Done {
+        group: Rc::new(group),
+        ..Done::default()
+    };
+    set_done(vm, k, Rc::new(new));
+}
+fn set_done(vm: &mut Vm, k: Key, new: Rc<Done>) {
+    let connected = page(vm).dom.node(k.0).connected;
+    let kept = styles(vm).kept_of(connected).get_mut(&k.0);
+    if let Some(d) = kept.and_then(|e| e.done.iter_mut().find(|d| d.0 == k.1)) {
+        d.1 = new;
+    }
 }
 /// The value of a longhand as a transition goes by it, and whether that is the
 /// color of the letters, whichever it is.
@@ -2613,7 +2679,13 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
     let b = base(vm, k);
     let (up, outer) = outer_env(vm, k);
     match name {
-        "font-size" => (super::value::number(compute::font_size(&t, &outer)) + "px").into(),
+        "font-size" => {
+            // As in [`own_font`].
+            let mut plain = outer;
+            plain.em /= up.map_or(1.0, |b| b.zoom);
+            let size = compute::font_size(&t, &plain) * b.zoom;
+            (super::value::number(size) + "px").into()
+        }
         "font-weight" => {
             let t = super::grammar::resolve_math(&t, &outer);
             let outer = up.map_or(400.0, |b| b.weight);

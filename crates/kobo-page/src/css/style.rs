@@ -420,6 +420,9 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     let Thing::Computed(n, Some(which)) = *t else {
         return Ok(());
     };
+    if cascade::hangs_on_a_frame(vm, n) {
+        wait_for(vm, What::Boxes)?;
+    }
     wait_for(vm, What::Styles)?;
     super::moving::heed(vm);
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
@@ -472,7 +475,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let k = (*n, which);
     if name.starts_with("--") {
         let now = match super::moving::is_any(vm) {
-            true => super::moving::now(vm, k, &Name::Custom(name.into())),
+            true => super::moving::read(vm, k, &Name::Custom(name.into())),
             false => None,
         };
         return match now {
@@ -510,7 +513,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             let i = physical_of(vm, k, i);
             let old = name;
             let name = props::long(i).name;
-            let v = match super::moving::now(vm, k, &Name::Long(i)) {
+            let v = match super::moving::read(vm, k, &Name::Long(i)) {
                 // The layout has only seen where it ends, but knows best what
                 // a word comes to.
                 Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
