@@ -139,6 +139,27 @@ fn the_mark_of_an_item_has_its_own_color_size_and_words() {
     assert!(list("li::marker{color:#fff}").ink([100, 0, 60, 20]) > 0);
 }
 #[test]
+fn a_first_letter_may_differ_in_its_color_alone() {
+    let ink = |css: &str| {
+        let s = Seen::of(&format!(
+            "<style>div{{font:20px/24px serif}} {css}</style><div><b>MW</b></div>"
+        ));
+        s.ink([0, 0, 100, 24])
+    };
+    let whole = ink("");
+    let rest = ink("div::first-letter{color:#fff}");
+    assert!(rest > 0 && rest < whole, "{rest} of {whole}");
+}
+#[test]
+fn the_first_line_of_a_block_is_that_of_the_first_one_in_it() {
+    let s = Seen::of(
+        "<style>#a{font:20px/24px serif}#a::first-line{color:#fff}</style>
+         <div id=a><p style='position:absolute'><br></p><div><div>MW<br>MW</div></div></div>",
+    );
+    assert_eq!(s.ink([0, 0, 100, 24]), 0);
+    assert!(s.ink([0, 24, 100, 24]) > 0);
+}
+#[test]
 fn spaces_can_fill_and_then_break_a_line_inside_an_inline_box() {
     let lines = |rule: &str, text: &str| {
         Seen::of(&format!(

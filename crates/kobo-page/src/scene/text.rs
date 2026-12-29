@@ -1189,34 +1189,88 @@ impl Painter<'_, '_> {
         if let Some(f) = self.texts.firsts.get(&holder) {
             return *f;
         }
-        let n = self.element(holder);
-        let k = n.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
-        let first = k.and_then(|k| {
-            let behind = self.color_of(k, P::BackgroundColor);
-            let behind = behind.filter(|c| !is_clear(*c));
-            // One that is meant for a picture behind it could not be seen.
-            let is_sure =
-                behind.is_some() || !cascade::names(self.vm, k).has(skin::id(P::BackgroundImage));
-            let color = self.color_of(k, P::Color).filter(|_| is_sure);
-            let mut work = self.d.kids(holder).to_vec();
-            let mut base: Option<f32> = None;
-            while let Some(i) = work.pop() {
-                if self.d.place(i).holder != holder {
-                    continue;
-                }
-                if let Some(f) = self.d.place(i).fragments.first() {
-                    base = Some(base.map_or(f.base, |b| b.min(f.base)));
-                }
-                work.extend(self.d.kids(i));
+        let mut first: Option<First> = None;
+        let mut i = holder;
+        // The first line of a block is that of those around it too, where
+        // nothing is before it. What the innermost says counts most.
+        for _ in 0..100 {
+            let n = self.element(i);
+            let k = n.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
+            if let Some(own) = k.and_then(|k| self.first_line_of(i, k, holder)) {
+                let f = first.get_or_insert(First {
+                    color: None,
+                    behind: None,
+                    ..own
+                });
+                f.color = f.color.or(own.color);
+                f.behind = f.behind.or(own.behind);
             }
-            Some(First {
-                base: base?,
-                color,
-                behind,
-            })
-        });
+            let up = self.d.parent(i);
+            let goes_on = {
+                use kobo_flow::style::Display::*;
+                n.is_none() || matches!(self.d.look(i).display, Block | ListItem | FlowRoot)
+            };
+            if up == PAGE || !goes_on {
+                break;
+            }
+            if n.is_some() {
+                let is_flowing = |k: &&Id| {
+                    let l = self.d.look(**k);
+                    !l.is_out() && !l.floats()
+                };
+                if self.d.kids(up).iter().find(is_flowing) != Some(&i) {
+                    break;
+                }
+            }
+            i = up;
+        }
         self.texts.firsts.insert(holder, first);
         first
+    }
+    /// The first line of a block by its rule `k`, if that is one in `holder`.
+    fn first_line_of(&mut self, block: Id, k: cascade::Key, holder: Id) -> Option<First> {
+        use kobo_flow::style::Display::*;
+        let behind = self.color_of(k, P::BackgroundColor);
+        let behind = behind.filter(|c| !is_clear(*c));
+        // One that is meant for a picture behind it could not be seen.
+        let is_sure =
+            behind.is_some() || !cascade::names(self.vm, k).has(skin::id(P::BackgroundImage));
+        let color = self.color_of(k, P::Color).filter(|_| is_sure);
+        let mut work: Vec<Id> = self.d.kids(block).iter().rev().copied().collect();
+        for _ in 0..1000 {
+            let i = work.pop()?;
+            let look = self.d.look(i);
+            if look.is_out() || look.floats() {
+                continue;
+            }
+            // A line with nothing on it is the first one all the same.
+            let is_empty = match self.d.kind(i) {
+                Kind::Text(t) => look.space.keep_breaks && t.starts_with('\n'),
+                Kind::Break => true,
+                _ => false,
+            };
+            if is_empty {
+                return None;
+            }
+            let place = self.d.place(i);
+            if let Some(f) = place.fragments.first() {
+                // What stands on a line is on the first one, whatever it is.
+                let base = f.base;
+                return (place.holder == holder).then_some(First {
+                    base,
+                    color,
+                    behind,
+                });
+            }
+            match look.display {
+                Block | ListItem | FlowRoot | Inline => {
+                    work.extend(self.d.kids(i).iter().rev());
+                }
+                InlineBlock => {}
+                _ => return None,
+            }
+        }
+        None
     }
     /// The picture that a list has in place of a mark. `false` without one, or
     /// while it is still to come.
