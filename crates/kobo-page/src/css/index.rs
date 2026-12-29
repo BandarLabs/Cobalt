@@ -417,6 +417,8 @@ impl Builder<'_> {
                             above = a.above();
                         }
                     }
+                    // Nor does it bring a layer where it does not count.
+                    What::Import { media, .. } if !self.holds(media) => {}
                     What::Import {
                         layer: name,
                         sheet,
