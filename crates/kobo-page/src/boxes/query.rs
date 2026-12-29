@@ -4,6 +4,7 @@
 pub mod typed;
 
 use super::along::Around;
+use super::scroll::Pane;
 use super::{Boxes, Doc};
 use crate::css::matrix::{times, M};
 use crate::layout::{Clip, ElementBox};
@@ -157,6 +158,8 @@ pub struct Found {
     pub node: NodeId,
     /// One that is not is a drawing, and what is in it may be all the same.
     pub is_touched: bool,
+    /// Which box of the element it is, if it is one that scrolls something.
+    pub part: Option<u8>,
 }
 /// A box as it is without what moves it, and a place in it.
 pub struct Spot {
@@ -605,6 +608,37 @@ impl Boxes {
         let all = self.rects(p, n);
         Some(joined(&all))
     }
+    /// The same with all that is seen of what is in it, as far as it reaches out
+    /// to the right and down.
+    pub(crate) fn extent(&self, p: &Page, n: NodeId) -> Option<Rect> {
+        let r = self.border(p, n)?;
+        let (d, id) = self.find(p, n)?;
+        let shows = |i: usize| d.flow.look(id).overflow[i] == Overflow::Visible;
+        if d.flow.is_in_lines(id) || !(shows(0) && shows(1)) {
+            return Some(r);
+        }
+        let all = d.flow.reach(id, &|i| self.turned(d, i)).map(f64::from);
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        let [x, y] = [all[0].min(0.0), all[1].min(0.0)];
+        let whole = way.rect([x, y, all[2] - x, all[3] - y]);
+        Some(joined(&[r, whole]))
+    }
+    /// The panes that are scrolled just now, those in others first. The window of
+    /// the page itself is none of them.
+    pub(crate) fn scrolled_panes(&self, p: &Page) -> Vec<Pane> {
+        let deep = |n: NodeId| p.dom.ancestors(n).count();
+        let is_there = |n: &&NodeId| p.dom.node(**n).connected && self.has_box(**n);
+        let mut all: Vec<NodeId> = self.scrolls.keys().filter(is_there).copied().collect();
+        all.sort_by_cached_key(|&n| (std::cmp::Reverse(deep(n)), n));
+        let pane = |n: NodeId| {
+            let doc = p.dom.node(n).doc;
+            match p.dom.document_element(doc) == Some(n) {
+                true => Pane::Window(doc),
+                false => Pane::Element(n),
+            }
+        };
+        all.into_iter().map(pane).collect()
+    }
     /// The same for any box of a document.
     pub(super) fn border_of(&self, p: &Page, doc: NodeId, id: Id) -> Option<Rect> {
         let d = self.docs.get(&doc)?;
@@ -715,7 +749,7 @@ impl Boxes {
     }
     /// Its padding box, from the corner of its border box, and the size of
     /// its border box.
-    fn inner(d: &Doc, id: Id) -> ([f64; 4], [f64; 2]) {
+    pub(super) fn inner(d: &Doc, id: Id) -> ([f64; 4], [f64; 2]) {
         let p = d.flow.place(id);
         let [w, h] = wide(p.size);
         let look = d.flow.look(id);
@@ -900,7 +934,7 @@ impl Boxes {
                 scrolls: false,
             })
         } else {
-            let mut r = [x, y, w, h];
+            let mut r = self.shows(d, id);
             // An axis that is not cut off goes on as far as one likes.
             for i in 0..2 {
                 if look.overflow[i] == Overflow::Visible {
@@ -1186,15 +1220,20 @@ impl Boxes {
                         .iter()
                         .any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
                     if is_in && self.is_shown_at(p, d, doc, id, point) {
+                        let part = d.of(id).map(|o| o.1);
                         let one = |node| Found {
                             node,
                             is_touched: is_seen,
+                            part: part.filter(|i| *i >= super::markers::GROUP),
                         };
                         found.extend(owner.map(|n| (key, one(n))));
                     }
                 }
             }
             for &k in d.flow.shown_kids(id).iter().rev() {
+                if d.flow.is_hidden(k) {
+                    continue;
+                }
                 // Words that stand in a slot for want of anything else are in
                 // no box of their own element: a slot has none.
                 let slot = match d.flow.kind(k) {
@@ -1203,7 +1242,7 @@ impl Boxes {
                 };
                 let slot = slot.and_then(|t| p.dom.parent(t));
                 if let Some(slot) = slot.filter(|&s| p.dom.is_slot(s)) {
-                    let (from, inside, parts) = Boxes::parts(d, k);
+                    let (from, inside, parts) = self.parts_seen(p, d, doc, k);
                     let way = self.way(p, d, doc, from, inside);
                     let is_in = way.back(point).is_some_and(|(x, y)| {
                         let holds = |r: &[f64; 4]| {
@@ -1218,6 +1257,7 @@ impl Boxes {
                         let found_there = Found {
                             node: slot,
                             is_touched: true,
+                            part: None,
                         };
                         found.push((key, found_there));
                     }
@@ -1264,7 +1304,7 @@ impl Boxes {
             steps += 1;
             let look = d.flow.look(at);
             if look.overflow != [Overflow::Visible; 2] {
-                let ([x, y, w, h], _) = Boxes::inner(d, at);
+                let [x, y, w, h] = self.shows(d, at);
                 let Some((a, b)) = self.way(p, d, doc, at, false).back(point) else {
                     return false;
                 };

@@ -1196,6 +1196,64 @@ fn split_table_backgrounds_skip_spacing_and_keep_the_gradient_origin() {
         assert_eq!(page.grey(20, 70), 255, "{part}");
     }
 }
+
+#[test]
+fn what_stands_for_the_rest_of_a_line_looks_like_the_text_of_the_block() {
+    let line = |css: &str, dir: &str| {
+        Seen::of(&format!(
+            "<div dir={dir} style='width:100px;overflow:hidden;white-space:nowrap;
+                text-overflow:{css}'><span style='color:#fff'>many words that go on</span></div>"
+        ))
+    };
+    let at_end = line("ellipsis", "ltr");
+    assert!(at_end.ink([60, 0, 40, 20]) > 0);
+    assert_eq!(at_end.ink([0, 0, 50, 20]), 0);
+    let at_start = line("\"###\"", "rtl");
+    assert!(at_start.ink([0, 0, 50, 20]) > 0);
+    assert_eq!(at_start.ink([60, 0, 40, 20]), 0);
+    assert_eq!(line("clip", "ltr").ink([0, 0, 100, 20]), 0);
+}
+#[test]
+fn a_line_beside_a_float_breaks_off_before_it() {
+    let page = Seen::of(
+        "<div style='width:200px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>
+            <i style='float:right;width:100px;height:20px'></i><span style='color:#fff'>
+            many words that go on and on and on</span></div>",
+    );
+    assert!(page.ink([60, 0, 40, 20]) > 0);
+    assert_eq!(page.ink([101, 0, 99, 20]), 0);
+}
+#[test]
+fn a_field_says_that_there_is_more_than_it_shows() {
+    for field in [
+        "<input value='wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww' style='color:#ccc;",
+        "<textarea wrap=off style='color:#ccc;",
+    ] {
+        let end = match field.starts_with("<input") {
+            true => "'>",
+            false => "'>wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww</textarea>",
+        };
+        let of = |css: &str| Seen::of(&format!("{field}width:100px;{css}{end}")).0;
+        assert_ne!(of("text-overflow:ellipsis"), of(""), "{field}");
+    }
+}
+#[test]
+fn a_block_shows_so_many_lines_and_nothing_of_what_comes_after_them() {
+    let of = |how: &str| {
+        Seen::of(&format!(
+            "<div style='{how};font:20px/20px Arial;color:#fff'>a<br>b<br>c
+             <p style='margin:0;height:40px;background:#000'>d</div>"
+        ))
+    };
+    let all = of("");
+    assert_eq!(all.grey(150, 80), 0);
+    let two = of("line-clamp:2");
+    assert_eq!(two.grey(150, 80), 255);
+    // The old words for it only count in an old box.
+    let none = of("-webkit-line-clamp:2");
+    assert_eq!(none.grey(150, 80), 0);
+}
+
 #[test]
 fn a_box_that_is_about_to_change_keeps_what_is_behind_it_in_front_of_its_ground() {
     let page = |words: &str| {
@@ -1352,4 +1410,15 @@ fn the_head_of_a_column_goes_where_the_table_says_and_else_to_the_middle() {
     };
     assert_eq!(head(""), 0);
     assert!(head("text-align:left") > 0);
+}
+#[test]
+fn each_piece_of_a_box_in_columns_shows_as_much_around_it_as_the_margin_says() {
+    let page = Seen::of(
+        "<div style='width:100px;columns:2;column-gap:0'>
+         <div style='height:100px;overflow:clip;overflow-clip-margin:10px'>
+         <div style='width:100px;height:100px;background:#000'></div></div></div>",
+    );
+    assert_eq!(page.grey(105, 25), 0);
+    assert_eq!(page.grey(115, 25), 255);
+    assert_eq!(page.grey(105, 65), 255);
 }

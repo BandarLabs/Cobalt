@@ -30,8 +30,10 @@ pub enum Source {
     /// The text that a control or a pseudo-element shows, which is no part of
     /// the tree. It is in the box of whatever shows it.
     Own(NodeId),
-    /// The tick before an option or the arrow of a control to choose by, with
-    /// which of the two it is, see [`crate::boxes::EXTRAS`].
+    /// A button or a mark that scrolls something, or the group of the marks,
+    /// with its number among the boxes of the element. Below those numbers it is
+    /// the tick before an option or the arrow of a control to choose by, see
+    /// [`crate::boxes::EXTRAS`].
     Part(NodeId, u8),
 }
 
@@ -184,8 +186,8 @@ impl<'a> Shown<'a> {
             2 => Source::After(n),
             3 => Source::Marker(n),
             4 => Source::Initial(n),
-            5 | 6 => Source::Part(n, which),
             9 => Source::Own(n),
+            5 | 6 | boxes::markers::GROUP.. => Source::Part(n, which),
             _ if matches!(self.d.flow.kind(id), Kind::Text(_)) => Source::Text(n),
             _ => Source::Element(n),
         })
@@ -203,7 +205,9 @@ impl<'a> Shown<'a> {
                 Source::Before(_) => "before",
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
-                Source::Part(_, i) => boxes::EXTRAS[usize::from(i).saturating_sub(2).min(4)],
+                Source::Part(_, i) if i < boxes::markers::GROUP => {
+                    boxes::EXTRAS[usize::from(i).saturating_sub(2).min(4)]
+                }
                 Source::Text(n) => {
                     // An element without a box of its own still has a say in how
                     // the text in it looks.
@@ -214,6 +218,11 @@ impl<'a> Shown<'a> {
                     continue;
                 }
                 Source::Marker(_) | Source::Own(_) => continue,
+                Source::Part(n, i) => {
+                    let which = self.boxes.which_of(n, i)?;
+                    let name = crate::css::steers::name_of(which);
+                    return Some((n, cascade::pseudo(vm, &Rc::new(name))));
+                }
             };
             let which = kobo_dom::select::PseudoElement {
                 name: which.into(),
@@ -297,6 +306,15 @@ impl<'a> Shown<'a> {
     /// How far a box that scrolls by itself is scrolled.
     pub fn scrolled(self, n: NodeId) -> [f32; 2] {
         self.boxes.scrolled_by(n)
+    }
+    /// What stands at the end of the last line in a block that does not show
+    /// all of them.
+    pub fn end_mark(self, id: Id) -> Option<&'a kobo_flow::EndMark> {
+        self.d.flow.end_mark(id)
+    }
+    /// Whether a box comes after the last line that is shown.
+    pub fn is_hidden(self, id: Id) -> bool {
+        self.d.flow.is_hidden(id)
     }
     /// The mark beside an item of a list, if there is one.
     pub fn mark(self, vm: &mut Vm, id: Id) -> Option<Mark> {

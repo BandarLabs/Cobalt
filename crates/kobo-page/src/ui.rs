@@ -5,6 +5,7 @@
 //! its own accord unless a listener said no.
 
 use crate::boxes::glide::Pace;
+use crate::boxes::markers;
 use crate::boxes::scroll::Pane;
 use crate::boxes::snap::Going;
 use crate::conv::{self, this_element};
@@ -1265,6 +1266,10 @@ fn mouse_up(
         send(vm, &POINTER_EVENT, "auxclick", n, s)?;
         return Ok(());
     }
+    let steers = markers::under(vm, n, s.at);
+    if steers.is_some() {
+        markers::press(page(vm), true);
+    }
     let click = |vm: &mut Vm| {
         ui(vm).click = Some(s);
         let went = send(vm, &POINTER_EVENT, "click", n, s);
@@ -1272,6 +1277,12 @@ fn mouse_up(
         went.map(Value::bool)
     };
     let done = rest::then(vm, ours, &[], click, move |vm, done, _| {
+        if let Some(one) = steers {
+            markers::press(page(vm), false);
+            if matches!(&done, Ok(v) if vm.truthy(*v)) {
+                markers::follow(vm, one);
+            }
+        }
         done?;
         match connected(vm, Some(n)) {
             Some(n) if count % 2 == 0 => send(vm, &MOUSE_EVENT, "dblclick", n, s).map(Value::bool),
@@ -1666,6 +1677,7 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
     crate::boxes::glide::step(vm);
     let has_scrolled = !std::mem::replace(&mut ui(vm).scroll_told, true);
     crate::boxes::scroll::tell(vm, has_scrolled)?;
+    crate::boxes::markers::in_frame(vm);
     crate::driven::in_frame(vm, false)?;
     crate::whole::tell(vm)
 }
@@ -2223,7 +2235,12 @@ fn window_scroll(vm: &mut Vm) -> (f64, f64) {
     crate::boxes::scroll::position(p, Pane::Window(doc))
 }
 fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let s = window_scroll(vm);
+    let mut s = window_scroll(vm);
+    if s != (0.0, 0.0) {
+        // What has changed above it may move it.
+        crate::layout::refresh_for_script(vm);
+        s = window_scroll(vm);
+    }
     Ok(Value::num(if c.data == 0 { s.0 } else { s.1 }))
 }
 pub static WINDOW_METHODS: &[Method] = &[

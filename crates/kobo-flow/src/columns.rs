@@ -1353,6 +1353,7 @@ impl Flow {
             lined: false,
             kept_lines: false,
             expanded_rows: false,
+            seen: f32::INFINITY,
         };
         // Expanding a row in place is safe only when no later sibling
         // depends on the flex container's unfragmented bottom edge.
@@ -1367,7 +1368,9 @@ impl Flow {
         let mut avoid_captions = Vec::new();
         let mut next = 0;
         while next < parts.len() {
-            let Part { id, from, up, .. } = parts[next];
+            let Part {
+                id, from, up, seen, ..
+            } = parts[next];
             let axes = up.map_or_else(Axes::default, |i| {
                 Axes::in_box(run.mode, self.node(parts[i].id).place.size)
             });
@@ -1377,7 +1380,8 @@ impl Flow {
                 // Those that fill a block have been taken with it.
                 if parts[next - 1].up.is_none_or(|u| !parts[u].lined) {
                     let line = self.around(id, block, axes);
-                    rows.extend(p.fragments.iter().map(|f| line(f).map(|v| v + from)));
+                    let all = p.fragments.iter().map(|f| line(f).map(|v| v + from));
+                    rows.extend(all.filter(|r| r[0] < seen).map(|r| r.map(|v| v.min(seen))));
                 }
                 continue;
             }
@@ -1397,7 +1401,11 @@ impl Flow {
                 continue;
             }
             let at = from + axes.in_flow(p.at, p.moved, p.size[block]);
-            let whole = [at, at + p.size[block]];
+            if at >= seen {
+                // It is cut off, and asks for no column.
+                continue;
+            }
+            let whole = [at, (at + p.size[block]).min(seen)];
             // A forced break inside an ordinary block belongs to the
             // enclosing column set. Track items, floats and inner column
             // sets decide their own breaks. Top-level breaks are handled
@@ -1606,7 +1614,8 @@ impl Flow {
                     parts[next - 1].divided = false;
                     continue;
                 }
-                rows.extend(lines.iter().map(|l| [at + l[0], at + l[1]]));
+                let all = lines.iter().map(|l| [at + l[0], at + l[1]]);
+                rows.extend(all.filter(|r| r[0] < seen).map(|r| [r[0], r[1].min(seen)]));
             }
             parts[next - 1].divided = true;
             parts[next - 1].lined = is_lined;
@@ -1670,10 +1679,16 @@ impl Flow {
                     }
                 }
             }
-            parts.extend(
-                kids.into_iter()
-                    .map(|k| part(k, Some(next - 1), at, parallel)),
-            );
+            // Nothing of a box that hides what reaches out of it is seen after
+            // its end.
+            let seen = match self.node(id).look.overflow[block] {
+                Overflow::Clip => whole[1],
+                _ => seen,
+            };
+            parts.extend(kids.into_iter().map(|k| Part {
+                seen,
+                ..part(k, Some(next - 1), at, parallel)
+            }));
         }
         let mut rows = together(rows);
         if let Some(height) = limit.filter(|_| !avoid_captions.is_empty()) {
@@ -1785,7 +1800,7 @@ impl Flow {
             // A child already split in an inner context retains its own
             // breaks. Spanners and whole children can still break outside.
             && n.rare.as_ref().is_none_or(|r| r.column_slice.is_none())
-            && look.overflow == [Overflow::Visible; 2]
+            && crate::block::shows_all(look.overflow)
             && look.mode == run.mode
             && (!look.unbroken || limit.is_some_and(|h| n.place.size[run.mode.block()] > h))
             // Size containment makes a box monolithic in its block axis.
@@ -1833,6 +1848,8 @@ struct Part {
     kept_lines: bool,
     /// Stretch and following row positions already account for pushed items.
     expanded_rows: bool,
+    /// So far down is it seen, where a box around it hides the rest.
+    seen: f32,
 }
 /// Pieces side by side go together.
 fn together(mut pieces: Vec<[f32; 2]>) -> Vec<[f32; 2]> {

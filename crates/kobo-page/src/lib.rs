@@ -94,6 +94,8 @@ pub mod lists;
 pub mod live;
 pub mod location;
 mod locks;
+#[cfg(test)]
+mod marker_tests;
 pub mod memo;
 mod mending;
 pub mod messaging;

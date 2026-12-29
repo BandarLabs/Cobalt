@@ -7,6 +7,7 @@
 
 pub mod boxes;
 pub mod controls;
+mod cuts;
 pub mod depth;
 pub mod drawing;
 #[cfg(test)]
@@ -328,14 +329,18 @@ impl<'a, 'v> Painter<'a, 'v> {
     }
     /// Where the pieces of what runs along lines are measured from.
     pub fn line_corner(&mut self, id: Id) -> [f32; 2] {
-        let holder = self.d.place(id).holder;
-        let mut at = self.at(holder);
+        let at = self.corner_of_lines(self.d.place(id).holder);
         let mut by = self.moved_in_lines(id);
         if self.d.look(id).position == Position::Sticky {
             let own = self.stuck_within(id);
             by = [by[0] + own[0], by[1] + own[1]];
         }
-        at = [at[0] + by[0], at[1] + by[1]];
+        [at[0] + by[0], at[1] + by[1]]
+    }
+    /// The same for what is on the lines of a block, without what moves only a
+    /// part of them.
+    pub fn corner_of_lines(&mut self, holder: Id) -> [f32; 2] {
+        let at = self.at(holder);
         match self.element(holder) {
             Some(n) => {
                 let by = self.d.scrolled(n);
@@ -531,27 +536,31 @@ impl<'a, 'v> Painter<'a, 'v> {
             false => vec![self.frame(id)],
         };
         let mut area = skin::Area::Padding;
-        let mut margin = 0.0;
+        let mut by = 0.0;
         if shown.contains(&kobo_flow::style::Overflow::Clip) {
             if let Some(k) = self.d.key(self.vm, id) {
+                use crate::boxes::clips::{margin, Edge};
                 let t = crate::css::cascade::named(self.vm, k, "overflow-clip-margin");
-                for part in t.split_ascii_whitespace() {
-                    match part {
-                        "content-box" => area = skin::Area::Content,
-                        "border-box" => area = skin::Area::Border,
-                        "padding-box" => area = skin::Area::Padding,
-                        _ => {
-                            margin =
-                                crate::css::compute::pixels(part).unwrap_or(0.0).max(0.0) as f32
-                        }
-                    }
-                }
+                let (from, more) = margin(&t);
+                area = match from {
+                    Edge::Border => skin::Area::Border,
+                    Edge::Padding => skin::Area::Padding,
+                    Edge::Content => skin::Area::Content,
+                };
+                by = more;
             }
         }
         const FAR: f32 = 1.0e5;
         let one = |f: &Frame| {
-            let mut shape = boxes::grown(f.shape(&skin, area), margin);
+            let mut shape = boxes::swollen(f.shape(&skin, area), by);
+            let inner = f.area(skin::Area::Padding);
             for (i, o) in shown.iter().enumerate() {
+                // The way it scrolls it ends at its padding.
+                if o.scrolls() && (area != skin::Area::Padding || by != 0.0) {
+                    shape = plain(shape.rect);
+                    shape.rect.at[i] = inner.at[i];
+                    shape.rect.size[i] = inner.size[i];
+                }
                 if *o == Visible {
                     shape = plain(shape.rect);
                     shape.rect.at[i] -= FAR;

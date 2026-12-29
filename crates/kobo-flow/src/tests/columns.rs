@@ -1,4 +1,4 @@
-use crate::style::{Clear, Display, Float, Position};
+use crate::style::{Clear, Display, Float, Overflow, Position};
 use crate::{Average, Flow, Id, Kind, Len, Look, Style};
 use std::rc::Rc;
 
@@ -1176,4 +1176,34 @@ fn columns_filled_one_after_the_other_have_gaps_to_the_end_of_their_box() {
     let gaps = &pieces[0].0;
     assert_eq!(gaps.len(), 1);
     assert_eq!([gaps[0].parts[0].from, gaps[0].parts[0].to], [0., 100.]);
+}
+
+fn clipped(height: f32) -> Style {
+    Style {
+        overflow: [Overflow::Clip; 2],
+        ..block(height)
+    }
+}
+
+#[test]
+fn a_box_that_cuts_off_but_never_scrolls_goes_on_in_the_next_column() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let outer = add(&mut f, root, clipped(100.));
+    add(&mut f, outer, block(50.));
+    let second = add(&mut f, outer, block(50.));
+    f.lay_out();
+    assert_eq!(f.column_pieces(outer).len(), 2);
+    assert_eq!(f.origin(second), [100., 0.]);
+}
+
+#[test]
+fn what_a_box_cuts_off_at_its_end_asks_for_no_column() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let outer = add(&mut f, root, clipped(40.));
+    add(&mut f, outer, block(40.));
+    add(&mut f, outer, block(200.));
+    let next = add(&mut f, root, block(40.));
+    f.lay_out();
+    assert!(f.column_pieces(outer).is_empty());
+    assert_eq!(f.origin(next), [100., 0.]);
 }

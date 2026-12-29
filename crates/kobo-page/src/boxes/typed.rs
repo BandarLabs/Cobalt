@@ -8,6 +8,7 @@ use crate::page::{page, Page};
 use kobo_dom::NodeId;
 use kobo_flow::style::{Font, TextAlign};
 use kobo_flow::text::{line_height, Fonts};
+use kobo_flow::Style;
 use kobo_js::Vm;
 
 impl Boxes {
@@ -49,18 +50,17 @@ impl Boxes {
         let (x, y, wide) = (x as f32, y as f32, wide as f32);
         let share = share_before(look.align, look.mode.reversed);
         if field::is_area(p, n) {
-            let down = self.scrolls.get(&n).map_or(0.0, |s| s.1 as f32);
-            let lines = wrapped(fonts, font, shown, wide);
+            let (aside, down) = self.scrolls.get(&n).copied().unwrap_or_default();
+            let (aside, down) = (aside as f32, down as f32);
+            let room = if look.space.wrap { wide } else { f32::INFINITY };
+            let lines = wrapped(fonts, font, shown, room);
             let line = line_height(fonts, look).max(1.0);
             let i = ((y + down) / line).max(0.0) as usize;
             let &(from, to) = lines.get(i).or(lines.last())?;
             let line = &shown[from..to];
             let long = fonts.width(font, line);
-            let x = x - (wide - long).max(0.0) * share;
-            let along = match look.mode.reversed {
-                true => long - x,
-                false => x,
-            };
+            let x = x + aside - start(look, wide - long);
+            let along = if look.mode.reversed { long - x } else { x };
             return Some(from + nearest(fonts, font, line, along));
         }
         // A line stands where it is drawn, see the scene of a field.
@@ -91,7 +91,15 @@ pub fn share_before(align: TextAlign, reversed: bool) -> f32 {
         _ => f32::from(u8::from(reversed)),
     }
 }
-
+/// How far from the left a line of a long text begins that leaves so much of
+/// the room free. What there is no room for goes beyond the end of the line.
+pub fn start(look: &Style, free: f32) -> f32 {
+    let is_back = look.mode.reversed;
+    if free < 0.0 {
+        return if is_back { free } else { 0.0 };
+    }
+    free * share_before(look.align, is_back)
+}
 /// The place between two letters of a line that is nearest to one so far along.
 fn nearest(fonts: &dyn Fonts, font: &Font, line: &str, x: f32) -> usize {
     let stops: Vec<usize> = line
@@ -249,6 +257,20 @@ mod tests {
         let mut p = page_of("<textarea rows=5 style='text-align: right'>ii\niiii</textarea>");
         let all = letters(&mut p, &[(100.0, 5.0), (199.5, 5.0), (100.0, 25.0)]);
         assert_eq!(all, [Some(0), Some(2), Some(3)]);
+    }
+    #[test]
+    fn a_line_that_is_not_broken_goes_beyond_the_end_of_the_room() {
+        let long = "W".repeat(60);
+        let mut p = page_of(&format!(
+            "<textarea rows=5 style='white-space: pre'>{long}\nii</textarea>"
+        ));
+        let all = letters(&mut p, &[(0.0, 5.0), (190.0, 25.0)]);
+        assert_eq!(all, [Some(0), Some(63)]);
+        let long = "\u{5d0}".repeat(60);
+        let mut p = page_of(&format!(
+            "<textarea rows=5 style='white-space: pre; direction: rtl'>{long}</textarea>"
+        ));
+        assert_eq!(letters(&mut p, &[(200.0, 5.0)]), [Some(0)]);
     }
     #[test]
     fn what_a_password_hides_is_counted_as_it_is_and_not_as_it_looks() {

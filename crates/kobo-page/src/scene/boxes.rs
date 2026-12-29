@@ -198,6 +198,23 @@ pub fn grown(s: Shape, by: f32) -> Shape {
         bends: s.bends,
     }
 }
+/// The same with round corners that keep more of their looks.
+pub fn swollen(s: Shape, by: f32) -> Shape {
+    let grown = grown(s, by);
+    let size = s.rect.size;
+    let one = |r: [f32; 2]| match r[0] > 0.0 && r[1] > 0.0 {
+        true => {
+            let share = |i: usize| 2.0 * r[i] / size[i].max(1.0);
+            let covers = share(0).min(share(1));
+            r.map(|x| crate::boxes::clips::corner(x, by, covers))
+        }
+        false => r,
+    };
+    Shape {
+        radii: s.radii.map(one),
+        ..grown
+    }
+}
 
 /// The background of a box with the shadows under it and on it.
 pub fn grounds(

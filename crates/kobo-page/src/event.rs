@@ -1193,7 +1193,9 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
         mouse && vm.heap.atoms.is_named(kind, "click")
     };
     let mut activation = None;
-    if is_click {
+    // A click on a mark of a link goes where the mark leads.
+    let is_own = data(vm, e).trusted && crate::boxes::markers::is_pressed(page(vm));
+    if is_click && !is_own {
         let bubbles = data(vm, e).bubbles;
         let p = page(vm);
         let mut all = path

@@ -502,6 +502,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             return format!("path(\"{}\")", crate::svg::shape::joined(&all));
         }
         "display" => return display(vm, k, t),
+        "scroll-marker-group" if matches!(t, "before" | "after") => return format!("{t} links"),
         "position" if !matches!(t, "absolute" | "fixed") && k.1 == 0 => {
             // What lies over the page is not in line with anything in it.
             if crate::popover::in_top_layer(page(vm), k.0) {
@@ -525,16 +526,17 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             }
         }
         "overflow-x" | "overflow-y" => {
-            // One that scrolls makes the other one scroll as well.
+            // One that scrolls makes the other one scroll as well, if that is
+            // not told to cut off.
             let other = if name == "overflow-x" {
                 "overflow-y"
             } else {
                 "overflow-x"
             };
-            if matches!(t, "visible" | "clip") {
+            if t == "visible" {
                 let other = given_word(vm, k, other);
                 if !matches!(&*other, "visible" | "clip") {
-                    return if t == "visible" { "auto" } else { "hidden" }.into();
+                    return "auto".into();
                 }
             }
         }
@@ -1068,7 +1070,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "block math" if !is_math(vm) => "block",
         "-webkit-box" | "-webkit-inline-box"
             if &*given_word(vm, k, "-webkit-box-orient") == "vertical"
-                && &*given_word(vm, k, "line-clamp") != "none" =>
+                && &*given_word(vm, k, "continue") != "normal" =>
         {
             match t {
                 "-webkit-box" => "flow-root",
@@ -1094,6 +1096,11 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
     }
     let mut up = above(vm, k);
     let is_root = up.is_none() && page(vm).dom.is_element(k.0);
+    if k.1 != 0 && cascade::pseudo_name(vm, k.1).is_some_and(|w| w.steers()) {
+        // The box it goes into is not that of its element, and only the layout
+        // knows which one it is.
+        up = None;
+    }
     let mut block = is_root
         || matches!(&*sibling(vm, k, "position"), "absolute" | "fixed")
         || &*sibling(vm, k, "float") != "none";
@@ -1115,6 +1122,10 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         }
         .into();
     }
+    as_block(t).into()
+}
+/// The `display` of something that has a line of its own.
+pub fn as_block(t: &str) -> &str {
     match t {
         "inline"
         | "inline-block"
@@ -1130,15 +1141,15 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         | "ruby-base"
         | "ruby-text"
         | "ruby-base-container"
-        | "ruby-text-container" => "block".into(),
-        "inline-table" => "table".into(),
-        "inline-flex" => "flex".into(),
-        "inline-grid" => "grid".into(),
-        "inline-grid-lanes" => "grid-lanes".into(),
-        "-webkit-inline-box" => "-webkit-box".into(),
-        "ruby" => "block ruby".into(),
-        "math" => "block math".into(),
-        t => t.into(),
+        | "ruby-text-container" => "block",
+        "inline-table" => "table",
+        "inline-flex" => "flex",
+        "inline-grid" => "grid",
+        "inline-grid-lanes" => "grid-lanes",
+        "-webkit-inline-box" => "-webkit-box",
+        "ruby" => "block ruby",
+        "math" => "block math",
+        t => t,
     }
 }
 /// Whether an element says of itself that its lines go another way than those

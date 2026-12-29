@@ -340,6 +340,9 @@ pub fn number(all: &mut Vec<Rc<PseudoElement>>, p: &Rc<PseudoElement>) -> u16 {
         "-webkit-input-placeholder" => Some("placeholder"),
         _ => None,
     };
+    if p.steers() {
+        super::steers::begin();
+    }
     let p = &match newer {
         Some(name) => Rc::new(PseudoElement {
             name: name.into(),

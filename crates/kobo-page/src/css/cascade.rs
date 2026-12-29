@@ -191,6 +191,8 @@ pub struct Styles {
     pub(super) trees: QuickMap<NodeId, Tree>,
     pub(super) usual: Option<Rc<Index>>,
     pub(super) in_quirks: Option<Rc<Index>>,
+    /// Those for the buttons and marks that scroll something.
+    pub(super) steering: Option<Rc<Index>>,
     /// Rules for single sites, by their numbers in [`crate::mending`].
     pub(super) mended: Vec<(usize, Rc<Index>)>,
     /// What is known of the elements that are in a document.

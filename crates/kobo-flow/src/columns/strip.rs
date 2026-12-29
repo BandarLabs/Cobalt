@@ -527,6 +527,7 @@ impl Flow {
             lined: false,
             kept_lines: false,
             expanded_rows: false,
+            seen: f32::INFINITY,
         };
         let parts = cuts.iter().map(part).collect();
         let repeated = cuts.iter().map(|c| [-c.room.before, -c.room.after, 0.0]);

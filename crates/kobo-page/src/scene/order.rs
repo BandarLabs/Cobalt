@@ -41,6 +41,8 @@ pub enum Work {
     /// them. See [`super::foreign`].
     Piece(Id, Option<usize>),
     Mark(Id),
+    /// What stands at the end of its last line, where there is more.
+    Ending(Id),
     /// The edges that the cells of a table share.
     Edges(Id),
     Outline(Id),
@@ -187,6 +189,11 @@ impl Painter<'_, '_> {
                 };
                 self.go_to(c);
                 self.mark(id);
+            }
+            Work::Ending(id) => {
+                let c = self.clip_in(id);
+                self.go_to(c);
+                self.end_mark(id);
             }
             Work::Outline(id) => {
                 let c = self.clip_of(id);
@@ -623,7 +630,8 @@ impl Painter<'_, '_> {
         self.kids_backwards(id, &mut work, |k| k);
         while let Some(i) = work.pop() {
             // What stands in a drawing is painted with that.
-            if matches!(self.d.kind(i), Kind::Text(_)) || self.d.is_foreign(i) {
+            let is_apart = self.d.is_foreign(i) || self.d.is_hidden(i);
+            if matches!(self.d.kind(i), Kind::Text(_)) || is_apart {
                 continue;
             }
             let r = self.rank(i);
@@ -673,6 +681,9 @@ impl Painter<'_, '_> {
                 }
             };
             if i != id {
+                if self.d.is_hidden(i) {
+                    continue;
+                }
                 if matches!(self.d.kind(i), Kind::Text(_)) {
                     out.lines.push(Work::Front(i));
                     continue;
@@ -755,7 +766,9 @@ impl Painter<'_, '_> {
                 p.is_flex() || p.is_grid()
             };
             if !in_lines && (look.display.is_inline() || is_item) {
-                out.lines.push(Work::Context(i, false));
+                if is_item || !self.is_cut_away(i) {
+                    out.lines.push(Work::Context(i, false));
+                }
                 return false;
             }
             match in_lines {
@@ -781,6 +794,9 @@ impl Painter<'_, '_> {
         }
         if look.display == Display::ListItem {
             out.lines.push(Work::Mark(i));
+        }
+        if self.d.end_mark(i).is_some() {
+            out.lines.push(Work::Ending(i));
         }
         if self.has_content(i) {
             out.lines.push(Work::Front(i));

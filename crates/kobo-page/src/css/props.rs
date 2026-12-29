@@ -64,6 +64,7 @@ const LONG: &[Long] = longs! {
     "background-size" "" "auto" "[ cover | contain | [ <lp+> | auto ]{1,2} ]#";
     "baseline-shift" "" "0px" "<lp> | sub | super | top | center | bottom";
     "baseline-source" "" "auto" "auto | first | last";
+    "block-ellipsis" "" "no-ellipsis" "no-ellipsis | ellipsis | <string>";
     "block-size" "" "auto" "<size>";
     "border-block-end-color" "c" "currentcolor" "<color>";
     "border-block-end-style" "" "none" "<line-style>";
@@ -144,6 +145,7 @@ const LONG: &[Long] = longs! {
     "contain-intrinsic-width" "" "none" "auto? [ none | <length+> ]";
     "container-name" "" "none" "none | <container-name>+";
     "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state || anchored ]";
+    "continue" "" "normal" "normal | discard | collapse | -webkit-legacy";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
     "corner-bottom-left-shape" "" "round" "<corner-shape>";
@@ -238,7 +240,6 @@ const LONG: &[Long] = longs! {
     "letter-spacing" "i" "normal" "normal | <lp>";
     "lighting-color" "c" "rgb(255, 255, 255)" "<color>";
     "line-break" "i" "auto" "auto | loose | normal | strict | anywhere";
-    "line-clamp" "" "none" "none | <integer1>";
     "line-height" "i" "normal" "normal | <lnp+>";
     "list-style-image" "ic" "none" "none | <image>";
     "list-style-position" "i" "outside" "inside | outside";
@@ -270,6 +271,7 @@ const LONG: &[Long] = longs! {
     "max-block-size" "" "none" "<max-size>";
     "max-height" "" "none" "<max-size>";
     "max-inline-size" "" "none" "<max-size>";
+    "max-lines" "" "auto" "<integer1> || auto";
     "max-width" "" "none" "<max-size>";
     "min-block-size" "" "0px" "<size>";
     "min-height" "" "auto" "<size>";
@@ -293,7 +295,7 @@ const LONG: &[Long] = longs! {
     "outline-width" "" "medium" "<line-width>";
     "overflow-anchor" "" "auto" "auto | none";
     "overflow-block" "" "visible" "visible | hidden | clip | scroll | auto";
-    "overflow-clip-margin" "" "0px" "<box> || <length+>";
+    "overflow-clip-margin" "" "0px" "<box> || <length>";
     "overflow-inline" "" "visible" "visible | hidden | clip | scroll | auto";
     "overflow-wrap" "i" "normal" "normal | break-word | anywhere";
     "overflow-x" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
@@ -348,6 +350,7 @@ const LONG: &[Long] = longs! {
     "ry" "" "auto" "auto | <lp+>";
     "scale" "" "none" "none | <np>{1,3}";
     "scroll-behavior" "" "auto" "auto | smooth";
+    "scroll-initial-target" "" "none" "none | nearest";
     "scroll-margin-block-end" "" "0px" "<length>";
     "scroll-margin-block-start" "" "0px" "<length>";
     "scroll-margin-bottom" "" "0px" "<length>";
@@ -356,6 +359,7 @@ const LONG: &[Long] = longs! {
     "scroll-margin-left" "" "0px" "<length>";
     "scroll-margin-right" "" "0px" "<length>";
     "scroll-margin-top" "" "0px" "<length>";
+    "scroll-marker-group" "" "none" "none | [ [ before | after ] [ links | tabs ]? ]";
     "scroll-padding-block-end" "" "auto" "auto | <lp+>";
     "scroll-padding-block-start" "" "auto" "auto | <lp+>";
     "scroll-padding-bottom" "" "auto" "auto | <lp+>";
@@ -367,6 +371,7 @@ const LONG: &[Long] = longs! {
     "scroll-snap-align" "" "none" "[ none | start | end | center ]{1,2}";
     "scroll-snap-stop" "" "normal" "normal | always";
     "scroll-snap-type" "" "none" "none | [ [ x | y | block | inline | both ] [ mandatory | proximity ]? ]";
+    "scroll-target-group" "" "none" "none | auto";
     "scroll-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "scroll-timeline-name" "" "none" "[ none | <dashed> ]#";
     "scrollbar-color" "ic" "auto" "auto | <color>{2}";
@@ -548,6 +553,9 @@ pub enum How {
     ListStyle,
     Place(&'static str),
     WhiteSpace,
+    /// How many lines are shown, and what stands at the end of them. True for the
+    /// old property that only knows the number.
+    Clamp(bool),
     All,
 }
 pub struct Short {
@@ -645,6 +653,8 @@ const SHORT: &[Short] = shorts! {
     "inset" Sides, "top" "right" "bottom" "left";
     "inset-block" Pair, "inset-block-start" "inset-block-end";
     "inset-inline" Pair, "inset-inline-start" "inset-inline-end";
+    "line-clamp" Clamp(false), "max-lines" "block-ellipsis" "continue";
+    "-webkit-line-clamp" Clamp(true), "max-lines" "block-ellipsis" "continue";
     "list-style" ListStyle, "list-style-position" "list-style-image" "list-style-type";
     "margin" Sides, "margin-top" "margin-right" "margin-bottom" "margin-left";
     "margin-block" Pair, "margin-block-start" "margin-block-end";
@@ -696,7 +706,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("-webkit-column-break-before", "break-before"),
     ("-webkit-column-break-inside", "break-inside"),
     ("font-width", "font-stretch"),
-    ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-align-content", "align-content"),
     ("-webkit-align-items", "align-items"),
     ("-webkit-align-self", "align-self"),

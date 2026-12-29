@@ -32,6 +32,7 @@ pub mod sheets;
 mod shorter;
 pub mod sized;
 pub mod speaks;
+pub mod steers;
 pub mod style;
 #[cfg(test)]
 mod tests;

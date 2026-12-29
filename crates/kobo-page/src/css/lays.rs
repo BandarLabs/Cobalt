@@ -61,6 +61,8 @@ const MOVING: &[&str] = &[
     "corner-top-left-shape",
     "corner-top-right-shape",
     "overflow-anchor",
+    "overflow-clip-margin",
+    "scroll-initial-target",
     "direction",
     "display",
     "field-sizing",
@@ -167,10 +169,14 @@ const MOVING: &[&str] = &[
     "hyphenate-character",
     "hyphenate-limit-chars",
     "hyphens",
-    "line-clamp",
+    "max-lines",
+    "block-ellipsis",
+    "continue",
     "orphans",
     "shape-image-threshold",
     "shape-margin",
+    "scroll-marker-group",
+    "scroll-target-group",
     "scroll-snap-align",
     "scroll-snap-stop",
     "scroll-snap-type",
@@ -216,6 +222,9 @@ const MOVING: &[&str] = &[
     "-webkit-box-align",
     "-webkit-box-flex",
 ];
+
+/// What [`made_by`] says of the buttons and marks that scroll something.
+pub const STEERS: u8 = 64;
 
 /// Whether a longhand is one of them.
 pub fn moves(long: u16) -> bool {
@@ -267,9 +276,11 @@ pub fn is_moving(b: &Block) -> bool {
 }
 
 /// `::before` is 1 and `::after` 2; those made of parts of a box have the bits
-/// after these, and any other one has none.
+/// after these, then come those that scroll something, and any other one has
+/// none.
 pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
     match p {
+        Some(p) if p.steers() => STEERS,
         Some(p) if p.arg.is_none() => match &*p.name {
             "before" => 1,
             "after" => 2,
@@ -286,6 +297,27 @@ pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_kind_of_made_box_is_told_apart_from_the_others() {
+        let names = [
+            "before",
+            "after",
+            "first-letter",
+            "marker",
+            "checkmark",
+            "picker-icon",
+            "scroll-marker",
+        ];
+        let mut seen = 0;
+        for name in names {
+            let one = made_by(Some(&std::rc::Rc::new(PseudoElement {
+                name: name.into(),
+                arg: None,
+            })));
+            assert!(one != 0 && seen & one == 0, "{name}");
+            seen |= one;
+        }
+    }
     #[test]
     fn the_names_that_move_boxes_are_known() {
         for n in MOVING {

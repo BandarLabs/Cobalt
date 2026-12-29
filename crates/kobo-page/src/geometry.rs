@@ -622,7 +622,7 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
     if layout::own(p).is_some() {
         let mut found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
         let mut shapes = crate::boxes::shapes::Shapes::default();
-        found.retain(|f| shapes.leave(vm, f.node, (x, y)));
+        found.retain(|f| f.part.is_some() || shapes.leave(vm, f.node, (x, y)));
         let mut all: Vec<NodeId> = found.iter().map(|f| f.node).collect();
         // Drawings that let touches through themselves, but maybe not what is
         // in them.
