@@ -466,6 +466,19 @@ pub fn create_uninitialized(vm: &mut Vm, interface: &'static Interface) -> Obj {
     o
 }
 
+/// Keeps an event from all who have not heard of it yet.
+#[cfg(feature = "offline")]
+pub fn stop_now(vm: &mut Vm, o: Obj) {
+    let e = data(vm, o);
+    (e.stopped, e.stopped_now) = (true, true);
+}
+/// Whether a script listens for this at an object.
+#[cfg(feature = "offline")]
+pub fn is_heard_at(vm: &mut Vm, o: Obj, kind: &str) -> bool {
+    let kind = vm.intern(kind);
+    let all = page(vm).listeners.get(&o);
+    all.is_some_and(|l| l.iter().any(|x| x.kind == kind))
+}
 pub fn data(vm: &mut Vm, o: Obj) -> &mut Event {
     vm.host_data_mut::<Event>(o.into())
         .expect("only called with an event")

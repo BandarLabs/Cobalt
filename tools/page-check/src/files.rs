@@ -256,6 +256,8 @@ impl Files {
                 ".any.sharedworker-module.html",
                 "new SharedWorker(\"JS\", {type: \"module\"})",
             ),
+            (".any.serviceworker.html", "REGISTER"),
+            (".any.serviceworker-module.html", "REGISTER"),
             (".worker.html", "new Worker(\"JS\")"),
         ] {
             let Some(base) = path.strip_suffix(end) else {
@@ -272,10 +274,18 @@ impl Files {
                 &format!("{base}.any.js")
             };
             let (_, long) = around(&read(own)?);
+            const REGISTER: &str = "await (async () => {\n\
+                const scope = \"does/not/exist\", at = navigator.serviceWorker;\n\
+                const old = await at.getRegistration(scope);\n\
+                if (old) await old.unregister();\n\
+                const type = \"TYPE\";\n\
+                return (await at.register(\"JS\", {scope, type})).installing;\n})()";
+            let kind = ["classic", "module"][usize::from(end.contains("module"))];
+            let make = make.replace("REGISTER", REGISTER).replace("TYPE", kind);
             let make = make.replace("JS", &format!("{js}{query}"));
             let page = format!(
                 "<!doctype html>\n<meta charset=utf-8>\n{long}{HARNESS}<div id=log></div>\n\
-                <script>\nfetch_tests_from_worker({make});\n</script>\n"
+                <script>\n(async () => fetch_tests_from_worker({make}))();\n</script>\n"
             );
             return Some((page, false));
         }

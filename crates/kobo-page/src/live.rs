@@ -336,6 +336,8 @@ pub fn install(vm: &mut Vm) {
     crate::sanitizer::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
+    #[cfg(feature = "offline")]
+    crate::offline::install(vm);
     crate::window::note_open(vm);
     hide_shared_memory(vm);
 }
@@ -636,6 +638,8 @@ impl LivePage {
         self.page().aside = None;
         self.due.clear();
         workers::end_all(self.page(), "the page's scripts are off");
+        #[cfg(feature = "offline")]
+        self.page().wire.borrow_mut().pass_all();
         reader::go_silent(&mut self.vm);
         let sheets = crate::css::sheets::asked(&mut self.vm);
         self.page().wire.borrow_mut().keep_only(&sheets);
@@ -831,6 +835,8 @@ impl LivePage {
 
     /// Does one thing that is due, or waits for the network up to `wait`.
     pub fn step(&mut self, wait: Duration) -> Status {
+        #[cfg(feature = "offline")]
+        crate::offline::look(&mut self.vm);
         if self.stopped {
             // Its pictures and styles still come: it is there to be read.
             return match () {
@@ -970,6 +976,10 @@ impl LivePage {
             self.heard = Some(self.now());
         }
         let Some((id, what)) = got else { return false };
+        #[cfg(feature = "offline")]
+        if crate::offline::serving::sent_on(&mut self.vm, id, &what) {
+            return true;
+        }
         let whose = wire.borrow().whose(id);
         let trip = wire.borrow_mut().went(id, &what);
         if let Some(t) = trip {
@@ -979,6 +989,10 @@ impl LivePage {
             wire.borrow_mut().over(id);
         }
         if workers::arrived(&mut self.vm, id, &what) {
+            return true;
+        }
+        #[cfg(feature = "offline")]
+        if crate::offline::jobs::arrived(&mut self.vm, id, &what) {
             return true;
         }
         let Some(what) = workers::keep(self.page(), whose, id, what) else {

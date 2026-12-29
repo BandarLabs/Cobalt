@@ -259,7 +259,9 @@ pub fn is_secure(vm: &mut Vm) -> bool {
         return secure;
     }
     let url = windows::address(vm);
-    let Some(u) = Url::parse(&url, None) else {
+    // What a page has made is as safe as the page.
+    let url = url.strip_prefix("blob:").unwrap_or(&url);
+    let Some(u) = Url::parse(url, None) else {
         return false;
     };
     let host = u.hostname();
