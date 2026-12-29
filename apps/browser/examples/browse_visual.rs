@@ -1,4 +1,4 @@
-//! Paint static WPT pages using the same LivePage and rasterizer as Browse.
+//! Paint static WPT pages using the same `LivePage` and rasterizer as Browse.
 //! The benchmark driver sends length-prefixed documents, never filesystem paths.
 use kobo_page::{net::Offline, LivePage, Options, Status};
 use kobo_paint::raster::{Bands, Painter, Window};
