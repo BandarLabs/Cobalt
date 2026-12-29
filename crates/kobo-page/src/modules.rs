@@ -64,6 +64,14 @@ enum Entry {
     Ready(ModuleId),
 }
 
+/// Which servers are to know who asks.
+#[cfg(feature = "sound")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    None,
+    Own,
+    All,
+}
 /// Whose wish a graph is.
 #[derive(Clone, Copy)]
 pub enum For {
@@ -75,7 +83,7 @@ pub enum For {
     Worker,
     /// That of a scope which makes sound, by the number of its job.
     #[cfg(feature = "sound")]
-    Worklet(u32),
+    Worklet(u32, Known),
 }
 /// `None` when something could not be fetched, `Err` when something could not
 /// be read.
@@ -271,6 +279,9 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
         Some(Entry::Fetching) => {
             graph(vm, g).waiting.insert(key);
         }
+        // To a worklet it is one that did not come.
+        #[cfg(feature = "sound")]
+        None if !allowed && matches!(whose, For::Worklet(..)) => graph(vm, g).failed = true,
         None if !allowed => {
             let e = vm.type_error("The page's own rules do not allow this module");
             modules(vm).map.insert(key, Entry::Wrong(e.value()));
@@ -300,6 +311,11 @@ fn ask_for(vm: &mut Vm, key: &Key, whose: For) {
     request.rank = Rank::Later;
     request.headers.push(("Accept".into(), "*/*".into()));
     request.across("");
+    #[cfg(feature = "sound")]
+    if let For::Worklet(_, known) = whose {
+        request.credentials = known != Known::None;
+        request.includes = known == Known::All;
+    }
     #[cfg(feature = "offline")]
     if crate::workers::is_service(vm) {
         // What it has had before is there without the network.
@@ -314,7 +330,7 @@ fn ask_for(vm: &mut Vm, key: &Key, whose: For) {
     }
     request.dest = match key.1 {
         #[cfg(feature = "sound")]
-        Type::JavaScript if matches!(whose, For::Worklet(_)) => "audioworklet",
+        Type::JavaScript if matches!(whose, For::Worklet(..)) => "audioworklet",
         Type::JavaScript => "script",
         Type::Css => "style",
         Type::Json => "json",
@@ -516,7 +532,7 @@ fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
             match whose {
                 For::Script(job) => crate::script::module_ready(vm, job, found),
                 #[cfg(feature = "sound")]
-                For::Worklet(job) => crate::audio::module_ready(vm, job, found),
+                For::Worklet(job, _) => crate::audio::module_ready(vm, job, found),
                 _ => crate::workers::module_ready(vm, found),
             }
         }

@@ -645,7 +645,13 @@ fn told_of(address: &str) -> String {
     (url.username, url.password) = Default::default();
     url.href()
 }
-fn tell_later(vm: &mut Vm, r: Refusal) {
+#[cfg_attr(not(feature = "sound"), allow(unused_mut))]
+fn tell_later(vm: &mut Vm, mut r: Refusal) {
+    // A scope that makes sound has no document to tell, but its window has.
+    #[cfg(feature = "sound")]
+    if let Some(doc) = crate::audio::owner_doc(page(vm), r.doc) {
+        r.doc = doc;
+    }
     let doc = r.doc;
     let untold = &mut policies(page(vm)).untold;
     if untold.len() >= WAITING {

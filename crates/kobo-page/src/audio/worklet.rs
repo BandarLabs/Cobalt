@@ -8,7 +8,7 @@ use super::block::Block;
 use super::graph::{self, At, Graph, Host, Input, Kind, Node, Turner};
 use super::node::{self, knob_of, New, Tag};
 use super::param::{Param, Spec};
-use super::{audio, bad_state, buffer, ctx, dom_error, not_supported, word_member};
+use super::{audio, bad_state, buffer, ctx, dom_error, not_supported, promised, word_member};
 use crate::cloning::{self, Message, Packed};
 use crate::conv;
 use crate::error::exception;
@@ -18,10 +18,11 @@ use crate::idl::{
     construct, illegal_this, members, need, new_object, op, ro, Interface, INTERFACE,
 };
 use crate::messaging;
-use crate::modules::{self, For, Found};
+use crate::modules::{self, For, Found, Known};
 use crate::page::{page, Page, Part};
-use crate::streams::{as_promise, host_data};
+use crate::streams::host_data;
 use crate::task;
+use kobo_dom::NodeId;
 use kobo_js::builtins::collections as sets;
 use kobo_js::data::{ElemKind, IterKind};
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
@@ -104,6 +105,11 @@ impl Scope {
         self.made.retain(|id, _| is_there(id));
     }
 }
+/// Whether the running realm is such a scope, which has few of the page's
+/// interfaces.
+pub(crate) fn is_here(vm: &mut Vm) -> bool {
+    page(vm).part_ref::<Own>().is_some()
+}
 /// Which context the running scope is of.
 #[derive(Default)]
 struct Own(u32);
@@ -136,6 +142,17 @@ pub(crate) fn is_live(p: &Page, r: RealmId) -> bool {
     let mut all = a.all.values().filter_map(|c| c.scope.as_ref());
     all.any(|s| s.realm == r)
 }
+/// The window that a scope works for.
+pub(crate) fn owner_of(p: &Page, r: RealmId) -> Option<RealmId> {
+    let all = p.part_ref::<super::Audio>()?.all.values();
+    let is_it = |c: &&super::Ctx| c.scope.as_ref().is_some_and(|s| s.realm == r);
+    all.into_iter().find(is_it).map(|c| c.realm)
+}
+/// The document of that window, by the one that the scope has for its rules.
+pub(crate) fn owner_doc(p: &Page, doc: NodeId) -> Option<NodeId> {
+    p.part_ref::<super::Audio>()?;
+    p.doc_of(owner_of(p, p.realm_of_doc(doc))?)
+}
 /// Nothing more happens in a scope.
 pub(super) fn leave(p: &mut Page, r: RealmId) {
     p.tasks.forget(r);
@@ -160,7 +177,7 @@ static WORKLET: Interface = Interface {
     name: "Worklet",
     methods: &[op("addModule", 1, |vm, c| {
         let r = add_module(vm, c);
-        as_promise(vm, r).map(Value::from)
+        promised(vm, r)
     })],
     ..INTERFACE
 };
@@ -197,12 +214,12 @@ fn add_module(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let (url, options) = (c.arg(vm, 0), c.arg(vm, 1));
     let url = conv::usv(vm, url)?;
-    word_member(
-        vm,
-        options,
-        "credentials",
-        &["omit", "same-origin", "include"],
-    )?;
+    let words = ["omit", "same-origin", "include"];
+    let known = match word_member(vm, options, "credentials", &words)? {
+        Some(0) => Known::None,
+        Some(2) => Known::All,
+        _ => Known::Own,
+    };
     let Some(url) = crate::url_class::found(vm, &url) else {
         let why = "The address of the module cannot be read.";
         return Err(dom_error(vm, "SyntaxError", why));
@@ -220,7 +237,7 @@ fn add_module(vm: &mut Vm, c: &Call) -> Res<Value> {
     s.jobs.insert(job, p);
     vm.in_realm(r, |vm| {
         let kind = modules::Type::JavaScript;
-        modules::fetch(vm, &url, kind, "", For::Worklet(job));
+        modules::fetch(vm, &url, kind, "", For::Worklet(job, known));
     });
     Ok(p.into())
 }
@@ -259,7 +276,16 @@ fn settle(vm: &mut Vm, state: Value) -> Res<()> {
     };
     match how.as_num() {
         Some(0.0) => vm.resolve_promise(p, Value::UNDEFINED),
-        Some(1.0) => vm.reject_promise(p, v),
+        Some(1.0) => {
+            // It is one of the scope, and is to be one of this window.
+            let text = vm.describe(v);
+            let v = match text.split_once(": ") {
+                Some(("SyntaxError", why)) => vm.syntax_error(why).value(),
+                Some(("TypeError", why)) => vm.type_error(why).value(),
+                _ => v,
+            };
+            vm.reject_promise(p, v);
+        }
         _ => {
             let e = exception(vm, "AbortError", "The module could not be loaded.");
             vm.reject_promise(p, e);
@@ -448,9 +474,13 @@ fn descriptor(vm: &mut Vm, v: Value) -> Res<(String, Spec)> {
     };
     Ok((conv::text(vm, name)?.to_str().to_string(), spec))
 }
-struct Base(Obj);
+struct Base {
+    port: Obj,
+    /// It is the processor of a node, and cannot be that of another one.
+    taken: bool,
+}
 host_data!(Base, |b, m| {
-    m.object(b.0);
+    m.object(b.port);
 });
 static PROCESSOR: Interface = Interface {
     name: "AudioWorkletProcessor",
@@ -460,10 +490,10 @@ static PROCESSOR: Interface = Interface {
         let Some(port) = scope(vm, id)?.pending.take() else {
             return Err(vm.type_error("A processor is made for a node."));
         };
-        construct(vm, c, &PROCESSOR, Base(port))
+        construct(vm, c, &PROCESSOR, Base { port, taken: false })
     })),
     attrs: &[ro("port", |vm, c| match vm.host_data::<Base>(c.this) {
-        Some(b) => Ok(b.0.into()),
+        Some(b) => Ok(b.port.into()),
         None => illegal_this(vm),
     })],
     ..INTERFACE
@@ -700,15 +730,26 @@ fn build(vm: &mut Vm, id: Value) -> Res<()> {
         all.push(("parameterData", o.into()));
     }
     if let Some(m) = &mut w.options {
-        let (v, _) = cloning::read(vm, m)?;
-        vm.root(v);
-        all.push(("processorOptions", v));
+        match cloning::read(vm, m) {
+            Ok((v, _)) => all.push(("processorOptions", vm.root(v))),
+            Err(t) if t.is_stopped() => return Err(t),
+            Err(t) => return fail(vm, id, w.node, t.value()),
+        }
     }
     let options = conv::dict(vm, &all);
     vm.root(options.into());
     scope(vm, id)?.pending = Some(port);
     let made = crate::rest::closed(vm, |vm| vm.construct(make, &[options.into()], make));
-    scope(vm, id)?.pending = None;
+    // One that has made a processor and gives back another one has none. One
+    // that has made none may give what it has.
+    let has_made = scope(vm, id)?.pending.take().is_none();
+    let made = made.and_then(|v| {
+        let own = vm.host_data_mut::<Base>(v);
+        match own.is_some_and(|b| std::mem::replace(&mut b.taken, true)) {
+            true if has_made => Err(vm.type_error("The processor is that of another node.")),
+            _ => Ok(v),
+        }
+    });
     match made {
         Ok(v) => {
             if let Some(object) = v.as_object() {
@@ -788,6 +829,8 @@ fn tell_error(vm: &mut Vm, state: Value) -> Res<()> {
 pub(super) struct Turn<'a> {
     vm: &'a mut Vm,
     id: u32,
+    /// The scope, once one of its scripts has run.
+    ran: Option<RealmId>,
     /// What failed, that not even a script may catch.
     done: Res<()>,
     /// Nodes that have failed. Their graph is not to be had just now.
@@ -798,12 +841,18 @@ impl Turn<'_> {
         Turn {
             vm,
             id,
+            ran: None,
             done: Ok(()),
             failed: Vec::new(),
         }
     }
+    /// The block is done, and what the scripts have left for afterwards runs.
     pub fn end(self) -> (Res<()>, Vec<(u32, Value)>) {
-        (self.done, self.failed)
+        let mut done = self.done;
+        if let (Ok(()), Some(r)) = (&done, self.ran) {
+            done = self.vm.in_realm(r, crate::script::checkpoint);
+        }
+        (done, self.failed)
     }
 }
 /// Tells of what has failed, once the graph is back.
@@ -835,16 +884,15 @@ impl Host for Turn<'_> {
             return false;
         };
         let mark = vm.mark();
-        let done = vm.in_realm(r, |vm| {
-            let done = run(vm, id, node, object, at, ins, outs, params);
-            match done {
-                Err(t) if t.is_stopped() => Err(t),
-                done => crate::script::checkpoint(vm).map(|()| done),
-            }
-        });
+        self.ran = Some(r);
+        let done = vm.in_realm(r, |vm| run(vm, id, node, object, at, ins, outs, params));
         let goes_on = match done {
-            Ok(Ok(goes_on)) => goes_on,
-            Ok(Err(t)) => {
+            Ok(goes_on) => goes_on,
+            Err(t) if t.is_stopped() => {
+                self.done = Err(t);
+                false
+            }
+            Err(t) => {
                 // It is read again only when the graph is back, and has to be
                 // there then.
                 let v = t.value();
@@ -852,10 +900,6 @@ impl Host for Turn<'_> {
                 vm.release(mark);
                 vm.root(v);
                 return false;
-            }
-            Err(t) => {
-                self.done = Err(t);
-                false
             }
         };
         vm.release(mark);

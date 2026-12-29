@@ -74,6 +74,10 @@ fn outside(p: &Page, r: RealmId) -> Result<Option<RealmId>, ()> {
     if let Some(maker) = crate::workers::maker_of(p, r) {
         return Ok(Some(maker));
     }
+    #[cfg(feature = "sound")]
+    if let Some(owner) = crate::audio::owner_of(p, r) {
+        return Ok(Some(owner));
+    }
     match crate::frame::frame_at(p, r) {
         _ if r == MAIN => Ok(None),
         Some(n) if crate::frame::popup::of(p, n).is_some() => Ok(None),

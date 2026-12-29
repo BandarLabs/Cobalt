@@ -367,6 +367,9 @@ pub fn asked_first(p: &Page, r: RealmId, request: &Request) -> Option<By> {
     {
         return None;
     }
+    // A scope that makes sound is a part of its window.
+    #[cfg(feature = "sound")]
+    let r = crate::audio::owner_of(p, r).unwrap_or(r);
     // The script of a worker is the worker's own affair, and it is served by
     // whoever its address belongs to.
     let version = match request.dest {

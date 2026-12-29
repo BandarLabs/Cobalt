@@ -354,6 +354,69 @@ fn a_script_that_never_ends_is_ended_with_the_page_s_scripts() {
     assert!(out.iter().all(|v| *v == 0.0));
 }
 #[test]
+fn a_node_whose_script_cannot_be_made_is_told_so_and_silent() {
+    let mut p = open("");
+    let script = "const code = `let one; const Own = class extends AudioWorkletProcessor {
+            constructor() { super(); one ??= this; return one; }
+            process(i, o) { o[0][0].fill(1); return true; } };
+        registerProcessor('own', Own); registerProcessor('fine', class extends AudioWorkletProcessor {
+            process(i, o) { o[0][0].fill(1); return true; } });`;
+        const loud = async (kind, options) => {
+            const c = new OfflineAudioContext(1, 128, 8000); let n;
+            await c.audioWorklet.addModule(module(code));
+            const made = () => { n = new AudioWorkletNode(c, kind, options)
+                n.onprocessorerror = e => say(e.type); n.connect(c.destination); };
+            made(); if (kind == 'own') { n.disconnect(); made(); }
+            const b = await c.startRendering(); await new Promise(r => setTimeout(r))
+            return b.getChannelData(0)[0]; };
+        say(await loud('fine', {processorOptions: {a: 1}}));
+        say(await loud('fine', {processorOptions: {a: new Blob(['x'])}}));
+        say(await loud('own'))";
+    assert_eq!(
+        heard(&mut p, script),
+        "1; processorerror; 0; processorerror; 0"
+    );
+}
+#[test]
+fn what_is_wrong_with_a_module_is_an_error_of_the_window() {
+    let mut p = open("");
+    let script = "const c = new OfflineAudioContext(1, 128, 8000);
+        const of = s => c.audioWorklet.addModule(module(s)).catch(e => e);
+        say(await of('let let') instanceof SyntaxError, await of('import \"bare\"') instanceof TypeError)";
+    assert_eq!(heard(&mut p, script), "true true");
+}
+#[test]
+fn the_window_hears_what_its_rules_have_kept_from_its_worklet() {
+    let net = Box::new(Offline::new());
+    let mut p = LivePage::new("https://example.org/", Options::default(), net);
+    p.read(
+        "<!DOCTYPE html><meta http-equiv=content-security-policy content=\"script-src 'unsafe-inline'\">
+        <script>document.title = ''; addEventListener('securitypolicyviolation', e =>
+            document.title += e.blockedURI + ' ' + e.effectiveDirective);
+        new OfflineAudioContext(1, 128, 8000).audioWorklet.addModule('https://example.com/a.js')
+            .catch(e => document.title += ' ' + e.name)</script>",
+    );
+    p.end();
+    p.run(Duration::from_secs(5));
+    let got = p.eval("document.title").unwrap();
+    assert!(got.contains("https://example.com/a.js script-src"), "{got}");
+    assert!(got.contains("AbortError"), "{got}");
+}
+#[test]
+fn what_a_worklet_asks_for_counts_as_asked_for_by_its_window() {
+    let mut p = open("");
+    let script = "window.c = new OfflineAudioContext(1, 128, 8000);
+        await c.audioWorklet.addModule(module(''))";
+    heard(&mut p, script);
+    p.act(|vm| {
+        let all = super::audio(vm).all.values();
+        let r = all.filter_map(|c| Some(c.scope.as_ref()?.realm)).next();
+        let front = crate::asker::front(crate::page::page(vm), r.expect("there is a scope"));
+        assert_eq!(front, "https://example.org");
+        Ok(())
+    });
+}
+#[test]
 fn a_context_does_what_it_is_told_in_that_order() {
     let mut p = with_speaker(true);
     let script = "const c = new AudioContext(); c.onstatechange = () => say(c.state);

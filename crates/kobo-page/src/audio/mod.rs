@@ -43,7 +43,7 @@ pub(crate) use decode::set_decoder;
 pub use decode::{Decoded, Decoder};
 pub use play::Means;
 pub(crate) use play::{plays, pull, set_means, touched, wakes};
-pub(crate) use worklet::{is_live, module_ready};
+pub(crate) use worklet::{is_here, is_live, module_ready, owner_doc, owner_of};
 
 use crate::error::dom_error;
 use crate::page::{page, Page, Part};
