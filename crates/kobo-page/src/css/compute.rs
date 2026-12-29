@@ -76,9 +76,7 @@ pub fn unzoomed(name: &str, t: &str, by: f64) -> String {
         return zoomed(t, 1.0 / by);
     };
     let mut m = m;
-    for i in 12..15 {
-        m[i] /= by;
-    }
+    m[12..15].iter_mut().for_each(|x| *x /= by);
     for i in [3, 7, 11] {
         m[i] *= by;
     }
