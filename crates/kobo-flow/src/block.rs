@@ -675,6 +675,31 @@ impl Flow {
         }
         size.max(e.inner_along(mode.block()))
     }
+    /// Limits of a block across lines, of which one that is all the room there
+    /// is means as much as a block that fills it would take.
+    fn filled_limits(
+        &mut self,
+        id: Id,
+        (owner, base): (Id, Option<f32>),
+        mode: Mode,
+        e: &Edges,
+    ) -> (f32, f32) {
+        let b = mode.block();
+        let (mut least, mut most) = self.bounds(id, b, base, e);
+        let look = &self.node(id).look;
+        let fills = [look.min[b], look.max[b]].map(|l| l == Len::Stretch);
+        let (Some(whole), true) = (base, owner != PAGE && fills != [false; 2]) else {
+            return (least, most);
+        };
+        let all = self.filled(owner, whole, mode, e);
+        if fills[1] {
+            most = self.resized(id, Which::Most, b, all, base, e);
+        }
+        if fills[0] {
+            least = self.resized(id, Which::Least, b, all, base, e);
+        }
+        (least, most.max(least))
+    }
     /// Puts one block below what is there.
     pub(crate) fn block(&mut self, run: &mut Run, id: Id) {
         let mode = run.mode;
@@ -816,7 +841,7 @@ impl Flow {
             let mut whole = [Some(run.line); 2];
             whole[b] = base;
             known[b] = filled.map(|f| {
-                let (least, most) = self.bounds(id, b, run.base, &e);
+                let (least, most) = self.filled_limits(id, (run.owner, run.base), mode, &e);
                 f.min(most).max(least)
             });
             let mut room = [Room::Most; 2];
@@ -845,6 +870,18 @@ impl Flow {
                 let high = run.far.map(|h| h - m.across());
                 if let Some(high) = high.filter(|h| *h > got.size[b]) {
                     ask.known[b] = Some(high);
+                    got = self.by_itself(id, ask);
+                }
+            }
+            if [look.min[b], look.max[b]].contains(&Len::Stretch) && run.base.is_some() {
+                // Beside its margins it may have more room than it knows of.
+                let old = self.bounds(id, b, run.base, &e).1;
+                let (least, most) = self.filled_limits(id, (run.owner, run.base), mode, &e);
+                let is_held = got.size[b] >= old - 0.01;
+                let own = if is_held { most } else { got.size[b] };
+                let size = own.min(most).max(least);
+                if size != got.size[b] {
+                    ask.known[b] = Some(size);
                     got = self.by_itself(id, ask);
                 }
             }
@@ -943,10 +980,10 @@ impl Flow {
                 let h = across_ratio(told.line, r.0, b, look.border_box && !r.1, &e);
                 named = Some(flow.resized(id, Which::Own, b, h, told.base, &e));
             }
-            let (mut least, most) = flow.bounds(id, b, told.base, &e);
+            let up = flow.node(id).parent;
+            let (mut least, most) = flow.filled_limits(id, (up, told.base), mode, &e);
             let base = named.map(|h| (h.min(most).max(least) - inner.across()).max(0.0));
             let mut far = told.far.filter(|_| flow.reaching && base.is_none());
-            let up = flow.node(id).parent;
             let is_plain = !look.is_resized(Which::Own, b);
             if let (Some(h), true) = (far, is_plain && look.sheds && flow.root == Some(up)) {
                 // The body is as high as the page.
