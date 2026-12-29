@@ -1064,11 +1064,11 @@ fn fact(vm: &mut Vm, c: &Call) -> Res<Value> {
             NAME,
             What::Layer { name, .. }
             | What::FontPalette { name, .. }
-            | What::PositionTry { name, .. }
             | What::Function { name, .. }
             | What::Property { name, .. }
             | What::CustomMedia { name, .. },
         ) => Some(name.clone()),
+        (NAME, What::PositionTry { name, .. }) => Some(super::grammar::escaped(name)),
         (NAME, What::Margin { name, .. }) => Some(name.to_string()),
         (SELECTOR, What::Style { selectors, .. }) => {
             let default = r.home().and_then(|s| s.names.borrow().default.clone());

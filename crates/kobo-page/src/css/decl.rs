@@ -2338,6 +2338,12 @@ impl Block {
         }
     }
     /// The name a declaration goes by here, for one that is not a property.
+    /// Whether a custom property of this name may be told here.
+    fn names_well(&self, name: &str) -> bool {
+        self.holds != Holds::Place
+            && name.len() != 2
+            && !name.contains(|c: char| c.is_ascii_whitespace())
+    }
     fn own(&self, name: &str) -> Option<Name> {
         if name.starts_with("--") {
             return Some(Name::Custom(name.into()));
@@ -2379,7 +2385,7 @@ impl Block {
         }
         let name = if self.is_result(name) { RESULT } else { name };
         if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
-            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+            if !self.names_well(name) {
                 return false;
             }
             let Some(v) = custom(src, toks) else {
@@ -2508,7 +2514,7 @@ impl Block {
         }
         let name = if self.is_result(name) { RESULT } else { name };
         if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
-            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+            if !self.names_well(name) {
                 return false;
             }
             let Some(v) = custom(value, &toks) else {
