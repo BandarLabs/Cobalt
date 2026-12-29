@@ -2,7 +2,11 @@
 //! with it.
 
 mod inputs;
+mod long;
 mod painted;
+mod paints;
+mod shifts;
+mod shown;
 
 use crate::as_owner;
 use crate::conv;
@@ -21,6 +25,7 @@ use kobo_dom::Text;
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use painted::Painted;
+pub use shown::changed;
 use std::any::Any;
 use std::time::Instant;
 
@@ -33,6 +38,24 @@ struct Entry {
     trip: Option<Box<Trip>>,
     /// For an event that a person has brought about.
     timed: Option<Box<inputs::Timed>>,
+    /// What an entry of one of the newer kinds says, in the order of its
+    /// interface.
+    more: Vec<Value>,
+}
+impl Entry {
+    /// One that says no more than its times.
+    fn plain(kind: &'static str, name: Text, start: f64, duration: f64) -> Entry {
+        Entry {
+            kind,
+            name,
+            start,
+            duration,
+            detail: Value::NULL,
+            trip: None,
+            timed: None,
+            more: Vec::new(),
+        }
+    }
 }
 impl HostData for Entry {
     fn as_any(&self) -> &dyn Any {
@@ -43,6 +66,7 @@ impl HostData for Entry {
     }
     fn trace(&self, m: &mut Marker) {
         m.value(self.detail);
+        m.values(&self.more);
     }
 }
 /// What `getEntries` was asked of: the page's entries or an observer's.
@@ -66,9 +90,13 @@ struct Observer {
     single: Option<bool>,
     kinds: Vec<String>,
     waiting: Vec<Obj>,
-    /// Whether it has yet to hear how many entries were not kept. None ever
-    /// are.
+    /// Whether it has yet to hear how many entries were not kept, and whether
+    /// it is to hear that even if there is nothing else to tell.
     first: bool,
+    owed: bool,
+    /// Which of the kinds that are found by looking at the page it asked for,
+    /// when, and whether it wants what was before.
+    asked: Vec<(usize, f64, bool)>,
     /// How many milliseconds an event takes at least that it hears of.
     least: f64,
 }
@@ -111,6 +139,10 @@ struct Timeline {
     made: usize,
     /// Those that there was no room for, until the page has been told.
     late: Vec<Obj>,
+    /// How many there never was any room for.
+    dropped: usize,
+    /// Tells this visit to a page from others. A worker has none.
+    visit: u64,
     /// Whether the page is about to be told that there is no room.
     is_full: bool,
     /// Whether the observers are about to be told.
@@ -158,16 +190,22 @@ pub fn loaded_at(vm: &mut Vm) -> Option<f64> {
 }
 
 const KINDS: &[&str] = &[
+    "container",
+    "element",
     "event",
     "first-input",
+    "largest-contentful-paint",
+    "layout-shift",
+    "long-animation-frame",
+    "longtask",
     "mark",
     "measure",
     "navigation",
     "paint",
     "resource",
 ];
-/// Those of windows alone.
-const OF_WINDOWS: &[&str] = &["event", "first-input", "paint"];
+/// Those of workers too.
+const OF_WORKERS: &[&str] = &["mark", "measure", "resource"];
 /// So many things that were loaded are kept for a page that has not said how
 /// many it wants.
 const TRIPS: usize = 250;
@@ -180,39 +218,65 @@ pub fn drew(vm: &mut Vm) {
         // Without boxes nothing is drawn, and nobody has asked for styles.
         return;
     }
+    let all = crate::frame::windows(p);
     let waits = |r: &RealmId| p.part_of::<Timeline>(*r).is_some_and(|t| t.looks < LOOKS);
-    let mut all = crate::frame::windows(p);
-    all.retain(waits);
-    if all.is_empty() && is_awaited(p) {
-        p.part::<Awaited>().0 = false;
+    if !all.iter().any(waits) && is_awaited(p) {
+        p.part::<Awaited>().paint = false;
     }
+    let now = p.time();
     for r in all {
-        vm.in_realm(r, note_drawn);
+        let p = page(vm);
+        let waits = p.part_of::<Timeline>(r).is_some_and(|t| t.looks < LOOKS);
+        if !waits && !shown::is_due(p, r) {
+            continue;
+        }
+        vm.in_realm(r, |vm| {
+            // Nothing is seen of a page that still waits for its styles.
+            if crate::held::holds(vm) {
+                return;
+            }
+            if waits {
+                note_drawn(vm, now);
+            }
+            shown::drew(vm, now);
+        });
     }
 }
-fn note_drawn(vm: &mut Vm) {
-    if crate::held::holds(vm) {
-        return;
+/// When the first text or picture of this window was painted.
+fn first_content(vm: &mut Vm) -> Option<f64> {
+    let all = part(vm).entries.clone();
+    let vm = &*vm;
+    let mut all = all
+        .into_iter()
+        .filter_map(|o| vm.host_data::<Entry>(o.into()));
+    let first = all.find(|e| e.kind == "paint" && e.name == Text::from("first-contentful-paint"));
+    first.map(|e| e.start)
+}
+/// When a file was there that this window asked for, and how large it is.
+fn came(vm: &mut Vm, url: &str) -> Option<(f64, usize)> {
+    let of = |t: &Trip, end: f64| (t.url == url).then_some((end, t.size));
+    if let Some(found) = part(vm).trips.iter().rev().find_map(|t| of(&t.0, t.2)) {
+        return Some(found);
     }
+    let all = part(vm).entries.clone();
+    let vm = &*vm;
+    let mut all = all.into_iter().rev();
+    all.find_map(|o| {
+        let e = vm.host_data::<Entry>(o.into())?;
+        of(e.trip.as_deref()?, e.start + e.duration)
+    })
+}
+fn note_drawn(vm: &mut Vm, start: f64) {
     part(vm).looks += 1;
     let Some(doc) = page(vm).document else { return };
     let now = painted::look(vm, doc);
     let was = std::mem::replace(&mut part(vm).painted, now);
-    let start = page(vm).time();
     let kinds = [
         (Painted::Something, "first-paint"),
         (Painted::Content, "first-contentful-paint"),
     ];
     for (_, name) in kinds.into_iter().filter(|k| was < k.0 && k.0 <= now) {
-        let e = Entry {
-            kind: "paint",
-            name: name.into(),
-            start,
-            duration: 0.0,
-            detail: Value::NULL,
-            trip: None,
-            timed: None,
-        };
+        let e = Entry::plain("paint", name.into(), start, 0.0);
         let o = new_object(vm, &PERFORMANCE_PAINT_TIMING, e);
         _ = add(vm, o);
     }
@@ -222,9 +286,16 @@ fn note_drawn(vm: &mut Vm) {
         _ => part(vm).painted = was.max(now),
     }
 }
-/// Whether a script of the page waits to hear of the first paint in some window.
+/// What the scripts of the page wait to hear of its frames.
 #[derive(Default)]
-struct Awaited(bool);
+struct Awaited {
+    /// The first paint in some window.
+    paint: bool,
+    /// Whatever it shows.
+    shown: bool,
+    /// How many files there were that may be painted.
+    news: u32,
+}
 impl Part for Awaited {
     fn as_any(&self) -> &dyn Any {
         self
@@ -237,24 +308,39 @@ impl Part for Awaited {
 /// Whether frames are to be made for those who wait to hear of the first one
 /// that shows something.
 pub fn is_awaited(p: &Page) -> bool {
-    p.part_ref::<Awaited>().is_some_and(|a| a.0)
+    p.part_ref::<Awaited>().is_some_and(|a| a.paint || a.shown)
 }
 fn await_paint(vm: &mut Vm) {
     if part(vm).looks < LOOKS && !crate::workers::is_worker(vm) {
         let p = page(vm);
-        p.part::<Awaited>().0 = true;
+        p.part::<Awaited>().paint = true;
         p.tasks.draw();
     }
 }
 /// So many frames are looked at. A page that shows nothing by then is hardly
 /// one to be read.
 const LOOKS: u8 = 100;
+/// There is a new file, so that a frame may show something else than before
+/// though the page has not changed.
+pub fn news(p: &mut Page) {
+    let a = p.part::<Awaited>();
+    a.news = a.news.wrapping_add(1);
+    if a.paint || a.shown {
+        p.tasks.draw();
+    }
+}
+/// The window with this document was scrolled.
+pub fn scrolled(vm: &mut Vm, doc: kobo_dom::NodeId) {
+    let r = page(vm).realm_of_doc(doc);
+    vm.in_realm(r, |vm| shown::input(vm, true));
+}
 /// Something that the page asked for is there.
 pub fn went(vm: &mut Vm, t: Trip) {
     vm.in_realm(t.realm, |vm| {
         if page(vm).document.is_none() && !crate::workers::is_worker(vm) {
             return;
         }
+        news(page(vm));
         let end = page(vm).time();
         let took = kobo_js::clock::now().saturating_duration_since(t.start);
         let start = (end - took.as_secs_f64() * 1e3).max(0.0);
@@ -285,6 +371,7 @@ pub fn went(vm: &mut Vm, t: Trip) {
             return;
         }
         p.late.push(o);
+        p.dropped += 1;
         if !std::mem::replace(&mut p.is_full, true) {
             crate::task::queue(vm, full, Value::UNDEFINED);
         }
@@ -324,6 +411,7 @@ fn full(vm: &mut Vm, _: Value) -> Res<()> {
         let n = room.min(p.late.len());
         p.entries.extend(p.late.drain(..n));
         p.made += n;
+        p.dropped = p.dropped.saturating_sub(n);
         if before <= p.late.len() {
             p.late.clear();
         }
@@ -332,15 +420,9 @@ fn full(vm: &mut Vm, _: Value) -> Res<()> {
     Ok(())
 }
 fn made_of(vm: &mut Vm, (t, start, end): (Trip, f64, f64)) -> Obj {
-    let e = Entry {
-        kind: "resource",
-        name: conv::from_utf8(t.url.as_bytes()),
-        start,
-        duration: end - start,
-        detail: Value::NULL,
-        trip: Some(Box::new(t)),
-        timed: None,
-    };
+    let name = conv::from_utf8(t.url.as_bytes());
+    let mut e = Entry::plain("resource", name, start, end - start);
+    e.trip = Some(Box::new(t));
     new_object(vm, &PERFORMANCE_RESOURCE_TIMING, e)
 }
 fn make_trips(vm: &mut Vm) {
@@ -611,6 +693,10 @@ pub static PERFORMANCE_ENTRY: Interface = Interface {
         ro("entryType", entry).with(1),
         ro("startTime", entry).with(2),
         ro("duration", entry).with(3),
+        ro("navigationId", |vm, c| {
+            entry_of(vm, c.this)?;
+            Ok(Value::num(part(vm).visit as f64))
+        }),
     ],
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
@@ -639,6 +725,7 @@ pub static PERFORMANCE_PAINT_TIMING: Interface = Interface {
     parent: Some(&PERFORMANCE_ENTRY),
     attrs: &[
         ro("paintTime", entry).with(2),
+        ro("renderTime", entry).with(2),
         // Nobody says when a frame has reached the eye.
         ro("presentationTime", |vm, c| {
             entry_of(vm, c.this).map(|_| Value::NULL)
@@ -772,9 +859,12 @@ pub static PERFORMANCE_OBSERVER: Interface = Interface {
             let o = observer(vm, c.this)?;
             o.waiting.clear();
             o.kinds.clear();
+            o.asked.clear();
+            o.owed = false;
             o.single = None;
             let this = c.this.as_object();
             part(vm).observers.retain(|&o| Some(o) != this);
+            shown::asked(vm);
             Ok(Value::UNDEFINED)
         }),
         op("takeRecords", 0, |vm, c| {
@@ -856,7 +946,7 @@ fn entry(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn entry_json(vm: &mut Vm, c: &Call) -> Res<Value> {
     let kind = entry_of(vm, c.this)?.kind;
-    let mut names = vec!["name", "entryType", "startTime", "duration"];
+    let mut names = vec!["name", "entryType", "startTime", "duration", "navigationId"];
     if kind == "navigation" {
         let more = [&PERFORMANCE_RESOURCE_TIMING, &PERFORMANCE_NAVIGATION_TIMING];
         names.extend(more.iter().flat_map(|i| i.attrs).map(|a| a.name));
@@ -1000,15 +1090,9 @@ fn read_mark(vm: &mut Vm, c: &Call) -> Res<Entry> {
         None => Value::NULL,
     };
     vm.root(detail);
-    Ok(Entry {
-        kind: "mark",
-        name,
-        start,
-        duration: 0.0,
-        detail,
-        trip: None,
-        timed: None,
-    })
+    let mut e = Entry::plain("mark", name, start, 0.0);
+    e.detail = detail;
+    Ok(e)
 }
 /// The start or end of a measure: a time, or the name of a mark or of one of
 /// the moments of `performance.timing`.
@@ -1129,15 +1213,8 @@ fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
         Some(_) => detail(vm, second)?,
         None => Value::NULL,
     };
-    let e = Entry {
-        kind: "measure",
-        name,
-        start: from,
-        duration: to - from,
-        detail,
-        trip: None,
-        timed: None,
-    };
+    let mut e = Entry::plain("measure", name, from, to - from);
+    e.detail = detail;
     let o = new_object(vm, &PERFORMANCE_MEASURE, e);
     add(vm, o)?;
     Ok(o.into())
@@ -1191,11 +1268,7 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     o.first = true;
     let mut kinds = many.into_iter().flatten().chain(one).collect::<Vec<_>>();
-    let known = if crate::workers::is_worker(vm) {
-        &KINDS[2..]
-    } else {
-        KINDS
-    };
+    let known = kinds_of(vm);
     kinds.retain(|k| known.contains(&&**k));
     if kinds.is_empty() {
         return Ok(Value::UNDEFINED);
@@ -1218,16 +1291,33 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     if kinds.iter().any(|k| k == "paint") {
         await_paint(vm);
     }
+    let buffered = buffered.is_some_and(|v| vm.truthy(v));
+    let now = page(vm).time();
+    let o = observer(vm, c.this)?;
+    if !single {
+        o.asked.clear();
+    }
+    for k in kinds.iter().filter_map(|k| shown::which(k)) {
+        // One that asks twice for the past has got it.
+        o.asked.retain(|a| a.0 != k);
+        o.asked.push((k, now, buffered));
+    }
     let this = c.this.as_object().expect("just looked");
     let list = &mut part(vm).observers;
     if !list.contains(&this) {
         list.push(this);
     }
-    if buffered.is_some_and(|v| vm.truthy(v)) {
-        let list = match &*kinds[0] {
-            "event" => inputs::kept(vm),
+    shown::asked(vm);
+    if buffered {
+        let list = match (&*kinds[0], shown::which(&kinds[0])) {
+            (_, Some(k)) => shown::kept(vm, k),
+            ("event", _) => inputs::kept(vm),
             _ => part(vm).entries.clone(),
         };
+        if dropped(vm, &kinds[0]) > 0 {
+            observer(vm, c.this)?.owed = true;
+            tell_soon(vm);
+        }
         for o in list {
             if entry_of(vm, o.into())?.kind == kinds[0] {
                 observer(vm, c.this)?.waiting.push(o);
@@ -1236,6 +1326,22 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
     }
     Ok(Value::UNDEFINED)
+}
+/// How many entries of a kind there was no room for.
+fn dropped(vm: &mut Vm, kind: &str) -> usize {
+    match (kind, shown::which(kind)) {
+        (_, Some(k)) => shown::dropped(vm, k),
+        ("resource", _) => part(vm).dropped,
+        ("event", _) => inputs::dropped(vm),
+        _ => 0,
+    }
+}
+/// The kinds of entries there are in this window or worker.
+fn kinds_of(vm: &mut Vm) -> &'static [&'static str] {
+    match crate::workers::is_worker(vm) {
+        true => OF_WORKERS,
+        false => KINDS,
+    }
 }
 fn tell_soon(vm: &mut Vm) {
     if !std::mem::replace(&mut part(vm).telling, true) {
@@ -1254,14 +1360,16 @@ fn tell_all(vm: &mut Vm) -> Res<()> {
     for o in part(vm).observers.clone() {
         vm.root(o.into());
         let w = observer(vm, o.into())?;
-        if w.waiting.is_empty() {
+        if !std::mem::take(&mut w.owed) && w.waiting.is_empty() {
             continue;
         }
         let list = std::mem::take(&mut w.waiting);
         let (f, first) = (w.callback, std::mem::take(&mut w.first));
+        let kinds = if first { w.kinds.clone() } else { Vec::new() };
         let list = new_object(vm, &OBSERVER_ENTRY_LIST, Entries(list));
-        let dropped = [("droppedEntriesCount", Value::ZERO)];
-        let options = conv::dict(vm, if first { &dropped } else { &[] });
+        let count = kinds.iter().map(|k| dropped(vm, k)).sum();
+        let count = [("droppedEntriesCount", Value::from_usize(count))];
+        let options = conv::dict(vm, if first { &count } else { &[] });
         vm.root(options.into());
         match vm.call(f, o.into(), &[list.into(), o.into(), options.into()]) {
             Err(t) if t.is_stopped() => return Err(t),
@@ -1295,9 +1403,7 @@ pub fn install(vm: &mut Vm) {
             false => single(vm, i).into(),
         });
     }
-    let kinds = KINDS.iter();
-    let kinds = kinds.filter(|k| !of_worker || !OF_WINDOWS.contains(k));
-    let kinds = kinds.map(|k| vm.new_str(k)).collect();
+    let kinds = kinds_of(vm).iter().map(|k| vm.new_str(k)).collect();
     singles.push(conv::frozen(vm, kinds).unwrap_or(Value::UNDEFINED));
     part(vm).singles = singles;
     let g = vm.global;
@@ -1308,17 +1414,14 @@ pub fn install(vm: &mut Vm) {
     }
     crate::idl::install(vm, &PERFORMANCE_PAINT_TIMING);
     inputs::install(vm);
+    shown::install(vm);
+    shifts::install(vm);
+    long::install(vm);
+    // Not a count of the pages before, which is nobody's business.
+    part(vm).visit = 100 + (origin.max(0.0) as u64) % 9901;
     let url = crate::handler::page_url(vm);
     let name = conv::from_utf8(url.as_bytes());
-    let e = Entry {
-        kind: "navigation",
-        name,
-        start: 0.0,
-        duration: 0.0,
-        detail: Value::NULL,
-        trip: None,
-        timed: None,
-    };
+    let e = Entry::plain("navigation", name, 0.0, 0.0);
     let e = new_object(vm, &PERFORMANCE_NAVIGATION_TIMING, e);
     part(vm).entries.push(e);
 }

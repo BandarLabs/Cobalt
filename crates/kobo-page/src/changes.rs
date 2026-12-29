@@ -19,6 +19,7 @@ static WATCHERS: &[Watcher] = &[
     crate::ui::changed,
     crate::boxes::changed,
     crate::css::motion::changed,
+    crate::performance::changed,
 ];
 
 fn own(vm: &mut Vm, change: &Change) -> Res<()> {

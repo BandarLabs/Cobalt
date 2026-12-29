@@ -101,6 +101,7 @@ pub struct Inputs {
     /// Whether there was an entry for the very first one.
     first: bool,
     kept: Vec<Obj>,
+    dropped: usize,
 }
 impl Part for Inputs {
     fn per_window() -> bool {
@@ -172,6 +173,9 @@ pub fn begins(vm: &mut Vm, e: Obj) -> Option<Seen> {
     let kind = COUNTED.iter().find(|&&k| *k == *name)?;
     let r = vm.realm_of(e);
     vm.in_realm(r, |vm| {
+        if matches!(*kind, "click" | "keydown" | "mousedown" | "pointerdown") {
+            super::shown::input(vm, false);
+        }
         let began = page(vm).time();
         let of = belongs(vm, e, kind);
         Some(Seen {
@@ -316,10 +320,14 @@ fn tell(vm: &mut Vm, _: Value) -> Res<()> {
 /// Tells the observers that want to hear of so slow an event.
 fn slow(vm: &mut Vm, s: &Seen) -> Res<()> {
     let mut made = None;
-    if s.took >= USUAL && inputs(vm).kept.len() < KEPT {
-        let o = make(vm, s, "event");
-        inputs(vm).kept.push(o);
-        made = Some(o);
+    if s.took >= USUAL {
+        if inputs(vm).kept.len() < KEPT {
+            let o = make(vm, s, "event");
+            inputs(vm).kept.push(o);
+            made = Some(o);
+        } else {
+            inputs(vm).dropped += 1;
+        }
     }
     for w in part(vm).observers.clone() {
         let wants = {
@@ -340,21 +348,15 @@ fn slow(vm: &mut Vm, s: &Seen) -> Res<()> {
 }
 fn make(vm: &mut Vm, s: &Seen, kind: &'static str) -> Obj {
     let target = wrap_or_null(vm, s.target);
-    let e = Entry {
-        kind,
-        name: Text::from(s.kind),
-        start: s.start,
-        duration: s.took,
-        detail: target,
-        trip: None,
-        timed: Some(Box::new(Timed {
-            began: s.began,
-            ended: s.ended,
-            cancelable: s.cancelable,
-            of: s.of,
-            selector: s.target.map(|n| selector(vm, n)).unwrap_or_default(),
-        })),
-    };
+    let mut e = Entry::plain(kind, Text::from(s.kind), s.start, s.took);
+    e.detail = target;
+    e.timed = Some(Box::new(Timed {
+        began: s.began,
+        ended: s.ended,
+        cancelable: s.cancelable,
+        of: s.of,
+        selector: s.target.map(|n| selector(vm, n)).unwrap_or_default(),
+    }));
     let o = crate::idl::new_object(vm, &PERFORMANCE_EVENT_TIMING, e);
     vm.root(o.into());
     o
@@ -381,6 +383,9 @@ fn selector(vm: &mut Vm, n: NodeId) -> String {
 pub fn kept(vm: &mut Vm) -> Vec<Obj> {
     inputs(vm).kept.clone()
 }
+pub fn dropped(vm: &mut Vm) -> usize {
+    inputs(vm).dropped
+}
 /// From how many milliseconds on an observer hears of an event.
 pub fn least(asked: Option<f64>) -> f64 {
     asked.unwrap_or(USUAL).max(LEAST)
@@ -400,7 +405,7 @@ pub static PERFORMANCE_EVENT_TIMING: Interface = Interface {
     methods: &[op("toJSON", 0, |vm, c| {
         timed(vm, c)?;
         let own = PERFORMANCE_EVENT_TIMING.attrs.iter().map(|a| a.name);
-        let mut names = vec!["name", "entryType", "startTime", "duration"];
+        let mut names = vec!["name", "entryType", "startTime", "duration", "navigationId"];
         names.extend(own.filter(|&n| n != "target"));
         json(vm, c.this, &names)
     })],

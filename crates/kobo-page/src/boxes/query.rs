@@ -584,6 +584,34 @@ impl Boxes {
         }
         self.border(p, n)
     }
+    /// Where a box is seen that was made for an element: the one before what is
+    /// in it, the one after, or the mark of an item of a list.
+    pub fn made_border(&self, p: &Page, n: NodeId, i: usize) -> Option<Rect> {
+        let id = (*self.rec(n)?.made().get(i)?)?;
+        self.border_of(p, p.dom.node(n).doc, id)
+    }
+    /// A number that is another one once anything has been laid out anew or
+    /// scrolled.
+    pub fn stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.seen.hash(&mut h);
+        // They are in no order, so that each counts by itself.
+        let one = |(n, (x, y)): (&NodeId, &(f64, f64))| {
+            let mut h = std::hash::DefaultHasher::new();
+            (n, x.to_bits(), y.to_bits()).hash(&mut h);
+            h.finish()
+        };
+        let all = self.scrolls.iter().map(one);
+        all.fold(h.finish(), u64::wrapping_add)
+    }
+    /// How wide the border and the padding of an element are, each from the
+    /// upper side on.
+    pub fn edges(&self, p: &Page, n: NodeId) -> Option<[[f64; 4]; 2]> {
+        let (d, id) = self.find(p, n)?;
+        let place = d.flow.place(id);
+        Some([place.border.map(f64::from), place.padding.map(f64::from)])
+    }
     pub fn has_box(&self, n: NodeId) -> bool {
         self.rec(n).is_some_and(|r| r.id.is_some())
     }
