@@ -1,0 +1,53 @@
+de||CH LI|de
+%locale
+decimal .
+group '
+percent #%
+money ¤ #;¤-#
+signs EUR=EUR AUD=AU$ PHP=PHP THB=฿
+%units
+
+
+
+
+
+
+
+
+
+# Fuss;# ft
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# Prozent;#%
+
+
+
+
+
+
+
+
+

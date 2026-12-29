@@ -1,0 +1,161 @@
+lv||LV|
+%locale
+decimal ,
+group  
+least 2
+money # ¤
+signs AUD=AU$ PHP=PHP THB=฿ LVL=Ls
+compact 3=~tūkst. 6=~milj. 9=~mljrd. 12=~trilj.
+compact-long 3=1_tūkstotis|5_tūkstoši 6=1_miljons|5_miljoni 9=1_miljards|5_miljardi 12=1_triljons|5_triljoni
+nan NS
+am priekšpusdienā
+pm pēcpusdienā
+single y. 'g'.|L|d
+dates d.MM.y.|MM.y.|dd.MM.|y. 'g'. d. MMM|y. 'g'. MMM|d. MMM|y. 'gada' d. MMMM|y. 'g'. MMMM|d. MMMM|EEEE, y. 'gada' d. MMMM|y. 'gada' d. MMM|dd.MM.yy
+weekday E, @^s3L=E, y. 'gada' d. MMM^d=E, d.
+two-digits dd.MM.y|MM.y.|dd.MM.
+join _
+months janvāris,februāris,marts,aprīlis,maijs,jūnijs,jūlijs,augusts,septembris,oktobris,novembris,decembris
+short-months janv.,febr.,marts,apr.,maijs,jūn.,jūl.,aug.,sept.,okt.,nov.,dec.
+narrow-months J,F,M,A,M,J,J,A,S,O,N,D
+days svētdiena,pirmdiena,otrdiena,trešdiena,ceturtdiena,piektdiena,sestdiena
+short-days svētd.,pirmd.,otrd.,trešd.,ceturtd.,piektd.,sestd.
+days-alone Svētdiena,Pirmdiena,Otrdiena,Trešdiena,Ceturtdiena,Piektdiena,Sestdiena
+short-days-alone Svētd.,Pirmd.,Otrd.,Trešd.,Ceturtd.,Piektd.,Sestd.
+%lists
+_un_;_un_;,_
+=
+=
+_vai_;_vai_;,_
+=
+=
+_un_;_un_;,_
+=
+_;_;_
+%relative
+0=tagad;1pēc # sekundes|5pēc # sekundēm;1pirms # sekundes|5pirms # sekundēm
+0=tagad;pēc # sek.;pirms # sek.
+0=tagad;pēc # s;1pirms # s|5pirms # s
+0=šajā minūtē;1pēc # minūtes|5pēc # minūtēm;1pirms # minūtes|5pirms # minūtēm
+0=šajā minūtē;pēc # min.;pirms # min.
+0=šajā minūtē;1pēc # min|5pēc # min;pirms # min
+0=šajā stundā;1pēc # stundas|5pēc # stundām;1pirms # stundas|5pirms # stundām
+0=šajā stundā;pēc # st.;pirms # st.
+0=šajā stundā;pēc # h;pirms # h
+-2=aizvakar|-1=vakar|0=šodien|1=rīt|2=parīt;1pēc # dienas|5pēc # dienām;1pirms # dienas|5pirms # dienām
+-2=aizvakar|-1=vakar|0=šodien|1=rīt|2=parīt;1pēc # d.|5pēc # d.;1pirms # d.|5pirms # d.
+-2=aizvakar|-1=vakar|0=šodien|1=rīt|2=parīt;1pēc # d.|5pēc # d.;1pirms # d.|5pirms # d.
+-1=pagājušajā nedēļā|0=šajā nedēļā|1=nākamajā nedēļā;1pēc # nedēļas|5pēc # nedēļām;1pirms # nedēļas|5pirms # nedēļām
+-1=pag. ned.|0=šajā ned.|1=nāk. ned.;pēc # ned.;pirms # ned.
+-1=pag. ned.|0=šajā ned.|1=nāk. ned.;pēc # ned.;pirms # ned.
+-1=pagājušajā mēnesī|0=šajā mēnesī|1=nākamajā mēnesī;1pēc # mēneša|5pēc # mēnešiem;1pirms # mēneša|5pirms # mēnešiem
+-1=pag. mēn.|0=šajā mēn.|1=nāk. mēn.;pēc # mēn.;pirms # mēn.
+-1=pag. mēn.|0=šajā mēn.|1=nāk. mēn.;pēc # mēn.;pirms # mēn.
+-1=pēdējais ceturksnis|0=šis ceturksnis|1=nākamais ceturksnis;1pēc # ceturkšņa|5pēc # ceturkšņiem;1pirms # ceturkšņa|5pirms # ceturkšņiem
+-1=pēdējais ceturksnis|0=šis ceturksnis|1=nākamais ceturksnis;pēc # cet.;pirms # cet.
+-1=pēdējais ceturksnis|0=šis ceturksnis|1=nākamais ceturksnis;pēc # cet.;pirms # cet.
+-1=pagājušajā gadā|0=šajā gadā|1=nākamajā gadā;1pēc # gada|5pēc # gadiem;1pirms # gada|5pirms # gadiem
+-1=pag. gadā|0=šajā g.|1=nāk. gadā;pēc # g.;pirms # g.
+-1=pag. gadā|0=šajā g.|1=nāk. gadā;pēc # g.;pirms # g.
+%units
+0# akru|1# akrs|5# akri;# ac;#ac
+0# bitu|1# bits|5# biti;# b
+0# baitu|1# baits|5# baiti;# B
+0# Celsija grādu|1# Celsija grāds|5# Celsija grādi;# °C
+0# centimetru|1# centimetrs|5# centimetri;# cm;1#cm|5# cm
+0# dienu|1# diena|5# dienas;# d.
+0# grādu|1# grāds|5# grādi;#°
+0# Fārenheita grādu|1# Fārenheita grāds|5# Fārenheita grādi;# °F;#°F
+0# šķidruma unču|1# šķidruma unce|5# šķidruma unces;# fl oz
+0# pēdu|1# pēda|5# pēdas;# ft;#ft
+0# galonu|1# galons|5# galoni;# gal
+0# gigabitu|1# gigabits|5# gigabiti;# Gb
+0# gigabaitu|1# gigabaits|5# gigabaiti;# GB
+0# gramu|1# grams|5# grami;# g
+0# hektāru|1# hektārs|5# hektāri;# ha;#ha
+0# stundu|1# stunda|5# stundas;# st.;# h
+0# collu|1# colla|5# collas;# in;#in
+0# kilobitu|1# kilobits|5# kilobiti;# kb
+0# kilobaitu|1# kilobaits|5# kilobaiti;# kB
+0# kilogramu|1# kilograms|5# kilogrami;# kg
+0# kilometru|1# kilometrs|5# kilometri;# km
+0# litru|1# litrs|5# litri;# l
+0# megabitu|1# megabits|5# megabiti;# Mb
+0# megabaitu|5# megabaits;# MB
+0# metru|1# metrs|5# metri;# m
+0# mikrosekunžu|1# mikrosekunde|5# mikrosekundes;# μs
+0# jūdžu|1# jūdze|5# jūdzes;1# jūdze|5# jūdzes;#mi
+0# skandināvu jūdžu|1# skandināvu jūdze|5# skandināvu jūdzes;1# skandināvu jūdze|5# skandināvu jūdzes;0# sk.j.|5# sk.j.
+0# mililitru|1# mililitrs|5# mililitri;# ml
+0# milimetru|1# milimetrs|5# milimetri;# mm
+0# milisekunžu|1# milisekunde|5# milisekundes;# ms
+0# minūšu|1# minūte|5# minūtes;# min
+0# mēnešu|1# mēnesis|5# mēneši;# mēn.;# m.
+0# nanosekunžu|1# nanosekunde|5# nanosekundes;# ns
+0# unču|1# unce|5# unces;0# unču|1# unce|5# unces;#oz
+0# procentu|1# procents|5# procenti;#%
+0# petabaitu|1# petabaits|5# petabaiti;# PB
+0# mārciņu|1# mārciņa|5# mārciņas;# lb;#lb
+0# sekunžu|1# sekunde|5# sekundes;# sek.;# s
+0# stounu|1# stouns|5# stouni;0# stounu|1# stouns|5# stouni;0# st.|5# st.
+0# terabitu|1# terabits|5# terabiti;# Tb
+0# terabaitu|1# terabaits|5# terabaiti;# TB
+0# nedēļu|1# nedēļa|5# nedēļas;# ned.;# n.
+0# jardu|1# jards|5# jardi;1# jards|5# jardi;#yd
+0# gadu|1# gads|5# gadi;# g.
+%per
+@ uz 
+@/akrs;=;=
+@/bits;=;=
+@/baits;=;=
+@/Celsija grāds;=;=
+@ centimetrā;=;=
+@ dienā;=;=
+@/grāds;=;=
+@/Fārenheita grāds;=;=
+@/šķidruma unce;=;=
+@ pēdā;=;@/pēda
+=;@/gal.;@/gal.
+@/gigabits;=;=
+@/gigabaits;=;=
+=
+@/hektārs;=;=
+@ stundā;@/h;=
+@ collā;=;@/colla
+@/kilobits;=;=
+@/kilobaits;=;=
+=
+@ kilometrā;=;=
+=
+@/megabits;=;=
+@/megabaits;=;=
+@ metrā;=;=
+@/mikrosekunde;=;=
+@/jūdze;@/jūdze;=
+@/skandināvu jūdze;@/skandināvu jūdze;=
+@/mililitrs;=;=
+@/milimetrs;=;=
+@/milisekunde;=;=
+@ minūtē;=;=
+@ mēnesī;=;=
+@/nanosekunde;=;=
+@ uz unci;@/unce;@/unce
+@/procents;=;=
+@/petabaits;=;=
+=;=;@/mārc.
+@ sekundē;=;=
+@/stouns;@/stouns;=
+@/terabits;=;=
+@/terabaits;=;=
+@ nedēļā;=;=
+@/jards;@/jards;=
+@ gadā;=;=
+%speeds
+0# kilometru stundā|1# kilometrs stundā|5# kilometri stundā;# km/st.;# km/h
+0# litru uz kilometru|1# litrs uz kilometru|5# litri uz kilometru;# l/km
+0# metru sekundē|1# metrs sekundē|5# metri sekundē;# m/s;#m/s
+0# jūdžu uz galonu|1# jūdze uz galonu|5# jūdzes uz galonu;# mpg
+0# jūdžu stundā|1# jūdze stundā|5# jūdzes stundā;# mi/h;#mi/h
+%dates
+ce=mūsu ērā/m.ē.
+bce=pirms mūsu ēras/p.m.ē.

@@ -1,3 +1,33 @@
+nl||NL SR CW|
+%locale
+decimal ,
+group .
+money ¤ #;¤ -#
+accounts ¤ #;(¤ #)
+signs USD=US$ JPY=JP¥ AUD=AU$ CAD=C$ PHP=PHP XPF=XPF THB=฿
+compact 3=K 6=~mln. 9=~mld. 12=~bln.
+compact-long 3=_duizend 6=_miljoen 9=_miljard 12=_biljoen
+am a.m.
+pm p.m.
+dates d-M-y|M-y|d-M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE d MMMM y|d MMM y|dd-MM-y
+weekday E @
+join-long _om_
+months januari,februari,maart,april,mei,juni,juli,augustus,september,oktober,november,december
+short-months jan,feb,mrt,apr,mei,jun,jul,aug,sep,okt,nov,dec
+narrow-months J,F,M,A,M,J,J,A,S,O,N,D
+days zondag,maandag,dinsdag,woensdag,donderdag,vrijdag,zaterdag
+short-days zo,ma,di,wo,do,vr,za
+narrow-days Z,M,D,W,D,V,Z
+%lists
+_en_;_en_;,_
+_&_;_&_;,_
+,_;,_;,_
+_of_;_of_;,_
+=
+=
+_en_;_en_;,_
+,_;,_;,_
+=
 %relative
 0=nu;1over # seconde|5over # seconden;1# seconde geleden|5# seconden geleden
 0=nu;over # sec.;# sec. geleden
@@ -27,11 +57,11 @@
 1# acre|5# acres
 1# bit|5# bits
 # byte
-1# graad Celsius|5# graden Celsius;# °C;#°
+1# graad Celsius|5# graden Celsius;#°C;#°
 # centimeter;# cm
-1# dag|5# dagen;1# dag|5# dagen;# d
+1# dag|5# dagen;;# d
 1# booggraad|5# booggraden;#°
-1# graad Fahrenheit|5# graden Fahrenheit;# °F;#°F
+1# graad Fahrenheit|5# graden Fahrenheit;#°F
 # fluid ounce;# fl oz
 # voet;# ft
 # gallon;# gal
@@ -39,7 +69,7 @@
 # gigabyte;# GB
 # gram;# g
 # hectare;# ha
-# uur;# uur;# u
+# uur;;# u
 1# inch|5# inches;# in;#″
 1# kilobit|5# kilobits;# kb
 # kilobyte;# kB

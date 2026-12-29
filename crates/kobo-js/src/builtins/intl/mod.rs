@@ -42,7 +42,7 @@ use crate::data::{HostData, Kind};
 use crate::shape::attr;
 use crate::value::{Obj, Res, Value};
 use crate::vm::{Call, HostClass, Intrinsics, NativeFn, Vm};
-use data::Locale;
+use data::{Entry, Locale};
 use std::any::Any;
 use std::rc::Rc;
 use tag::Tag;
@@ -686,10 +686,8 @@ fn read_locale(vm: &mut Vm, v: Value) -> Res<Tag> {
 /// The reader's own language as far as the table has it, else English.
 #[inline(never)]
 fn usual(vm: &Vm) -> (&'static Locale, Tag) {
-    let read = |text: &str| Tag::parse(text).and_then(|t| data::best(&t));
-    read(&vm.locale)
-        .or_else(|| read("en-US"))
-        .expect("English is in the table")
+    let own = Tag::parse(&vm.locale).and_then(|t| data::best(&t));
+    own.map_or_else(|| (data::english(), english()), |(e, t)| (e.locale(), t))
 }
 
 /// The language a request ends up with.
@@ -726,16 +724,16 @@ enum Reach {
 impl Reach {
     /// The longest beginning of a tag the service has.
     #[inline(never)]
-    fn best(self, tag: &Tag) -> Option<(&'static Locale, Tag)> {
+    fn best(self, tag: &Tag) -> Option<(&'static Entry, Tag)> {
         if let Some(found) = data::best(tag) {
-            return Some(found).filter(|(l, _)| self != Reach::English || l.is_english());
+            return Some(found).filter(|(e, _)| self != Reach::English || e.language == "en");
         }
         let more = match self {
             Reach::Counted => plural::MORE.split(' ').any(|l| l == tag.language),
             Reach::Known => tag::lookup(tags::LANGUAGES, &tag.language).is_some(),
             _ => false,
         };
-        more.then(|| (&data::LOCALES[0], Tag::of(&tag.language, "", "")))
+        more.then(|| (data::english_entry(), Tag::of(&tag.language, "", "")))
     }
 }
 
@@ -748,11 +746,11 @@ fn resolve(vm: &Vm, requested: &[Tag], keys: &[Key<'_>]) -> Found {
 fn resolve_among(vm: &Vm, requested: &[Tag], keys: &[Key<'_>], reach: Reach) -> Found {
     let hit = requested.iter().find_map(|t| Some((reach.best(t)?, t)));
     let ((data, mut tag), asked) = match hit {
-        Some((found, asked)) => (found, Some(asked)),
+        Some(((entry, tag), asked)) => ((entry.locale(), tag), Some(asked)),
         None => {
             let own = usual(vm);
             let own = Some(own).filter(|(l, _)| reach != Reach::English || l.is_english());
-            (own.unwrap_or_else(|| (&data::LOCALES[0], english())), None)
+            (own.unwrap_or_else(|| (data::english(), english())), None)
         }
     };
     let mut values = Vec::with_capacity(keys.len());
@@ -1002,7 +1000,8 @@ mod tests {
         check(&[
             (
                 "new Intl.DateTimeFormat('en-u-ca-hebrew', {timeZone: 'UTC'}).format(0) + '|' +
-                 new Intl.DateTimeFormat('ar-SA', {timeZone: 'UTC', dateStyle: 'long'}).format(0) +
+                 new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura',
+                                         {timeZone: 'UTC', dateStyle: 'long'}).format(0) +
                  '|' + new Intl.DateTimeFormat('fa', {timeZone: 'UTC'}).format(0)",
                 "23 Tevet 5730|٢٢ شوال ١٣٨٩ هـ|۱۳۴۸/۱۰/۱۱",
             ),
@@ -1013,7 +1012,7 @@ mod tests {
             (
                 "new Intl.NumberFormat('ja', {style: 'unit', unit: 'kilometer-per-hour',
                                              unitDisplay: 'long'}).format(3)",
-                "時速3キロメートル",
+                "時速 3 キロメートル",
             ),
             (
                 "new Intl.RelativeTimeFormat('pl').format(3, 'month')",
@@ -1078,5 +1077,96 @@ mod tests {
             ),
             ("typeof Intl.DateTimeFormat().format(0)", "string"),
         ]);
+    }
+
+    #[test]
+    fn a_short_number_takes_the_word_and_the_count_of_its_language() {
+        check(&[
+            (
+                "const short = (l, n, d) =>
+                     new Intl.NumberFormat(l, {notation: 'compact', compactDisplay: d}).format(n);
+                 ['en-GB', 'en-IN', 'es', 'de', 'bn'].map(l => short(l, 2e8)).join()",
+                "200m,20Cr,200\u{a0}M,200\u{a0}Mio.,২০\u{a0}কো",
+            ),
+            (
+                "[1e6, 2e6].map(n => short('ca', n, 'long')).join()",
+                "1 milió,2 milions",
+            ),
+            ("short('az', 3e9)", "3G"),
+        ]);
+    }
+
+    #[test]
+    fn a_region_writes_money_and_dates_in_its_own_way() {
+        check(&[
+            (
+                "const at = new Date(Date.UTC(2026, 8, 5, 15, 4, 9));
+                 const day = (l, o) =>
+                     new Intl.DateTimeFormat(l, {timeZone: 'UTC', ...o}).format(at);
+                 ['en-US', 'en-GB', 'en-CA', 'en-NZ', 'es-CL', 'fr-CA'].map(l => day(l)).join()",
+                "9/5/2026,05/09/2026,2026-09-05,5/09/2026,05-09-2026,2026-09-05",
+            ),
+            (
+                "const money = (l, c) =>
+                     new Intl.NumberFormat(l, {style: 'currency', currency: c}).format(-1234.5);
+                 ['de', 'de-AT', 'de-CH'].map(l => money(l, 'EUR')).join('|')",
+                "-1.234,50\u{a0}€|-€\u{a0}1.234,50|EUR-1'234.50",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_weekday_stands_where_the_language_puts_it() {
+        check(&[
+            (
+                "const at = new Date(Date.UTC(2026, 8, 5, 15, 4, 9));
+                 const day = (l, o) =>
+                     new Intl.DateTimeFormat(l, {timeZone: 'UTC', ...o}).format(at);
+                 const full = {dateStyle: 'full'};
+                 ['ur', 'fa', 'vi', 'lt'].map(l => day(l, full)).join('|')",
+                "ہفتہ، 5 ستمبر، 2026|۱۴۰۵ شهریور ۱۴, شنبه|Thứ Bảy, 5 tháng 9, 2026|\
+                 2026 m. rugsėjo 5 d., šeštadienis",
+            ),
+            ("day('en', {weekday: 'short', day: 'numeric'})", "5 Sat"),
+        ]);
+    }
+
+    #[test]
+    fn a_date_and_a_time_are_joined_with_the_words_of_the_language() {
+        check(&[(
+            "const at = new Date(Date.UTC(2026, 8, 5, 15, 4, 9));
+                 const both = l => new Intl.DateTimeFormat(l,
+                     {timeZone: 'UTC', dateStyle: 'long', timeStyle: 'short'}).format(at);
+                 ['en', 'de', 'vi', 'hi'].map(both).join('|')",
+            "September 5, 2026 at 3:04 PM|5. September 2026 um 15:04|\
+                 lúc 15:04 5 tháng 9, 2026|5 सितंबर 2026 को 3:04 pm बजे",
+        )]);
+    }
+
+    #[test]
+    fn a_sign_keeps_its_mark_of_direction_and_two_digits_their_pattern() {
+        check(&[
+            (
+                "const plus = l => new Intl.NumberFormat(l, {signDisplay: 'always'}).format(5);
+                 [plus('he'), plus('de'), plus('fa')].join()",
+                "\u{200e}+5,+5,\u{200e}+۵",
+            ),
+            (
+                "const two = l => new Intl.DateTimeFormat(l,
+                     {month: '2-digit', day: '2-digit', timeZone: 'UTC'}).format(0);
+                 ['es', 'en-ZA', 'tr', 'de'].map(two).join()",
+                "1/1,01/01,01/01,01.01.",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_language_with_two_scripts_is_written_in_the_one_asked_for() {
+        check(&[(
+            "const long = l => new Intl.DateTimeFormat(l,
+                 {dateStyle: 'long', timeZone: 'UTC'}).format(0);
+             [long('sr'), long('sr-Latn')].join()",
+            "1. јануар 1970.,1. januar 1970.",
+        )]);
     }
 }

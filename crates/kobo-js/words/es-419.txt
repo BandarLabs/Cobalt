@@ -1,0 +1,134 @@
+es||419 BO BR BZ CR CU DO EC GT HN NI PA PY UY VE|es
+%locale
+decimal .
+group ,
+least 1
+percent #%
+money ¤#
+signs * XPF=CFPF
+compact 3=~K 4:3=~k 6=~M 10:9=k~M 12=~B
+twelve yes
+time HH:mm:ss
+hour HH
+am a.m.
+pm p.m.
+weekday E, @^n3=E @^s3L=E, d 'de' MMM 'de' y^d=E d
+narrow-days D,L,M,M,J,V,S
+%relative
+
+
+
+
+
+
+
+
+
+
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;1dentro de # día|5dentro de # días;1hace # día|5hace # días
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;1dentro de # día|5dentro de # días;1hace # día|5hace # días
+
+-1=sem. pas.|0=esta sem.|1=próx. sem.;dentro de # sem.;hace # sem.
+-1=sem. pas.|0=esta sem.|1=próx. sem.;dentro de # sem.;hace # sem.
+
+
+
+
+
+
+
+
+
+%units
+
+
+1# byte|5# bytes;# byte;#B
+
+
+1# día|5# días;1# d.|5# dd.;1#d.|5#dd.
+
+
+1# onza fluida|5# onzas fluidas;# fl oz;#fl oz
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1# milla escandinava|5# millas escandinavas;# mi esc.;#mi esc.
+1# mililitro|5# mililitros;# ml;#ml
+
+
+
+1# mes|5# meses;1# m.|5# mm.;1#m.|5#mm.
+
+
+# por ciento;#%
+
+
+
+
+
+
+1# semana|5# semanas;1# sem.|5# sems.;1#sem.|5#sems.
+
+1# año|5# años;1# a.|5# aa.;1#a.|5#aa.
+%per
+
+
+
+
+
+
+=;@/d.;@/d.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=;@/m.;@/m.
+
+
+
+
+
+
+
+
+
+=;@/sem.;@/sem.
+
+=;@/a.;@/a.

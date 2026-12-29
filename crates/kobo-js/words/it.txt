@@ -1,74 +1,102 @@
+it||IT SM VA|
+%locale
+decimal ,
+group .
+least 2
+money # ¤
+signs USD=USD INR=INR JPY=JPY MXN=MXN HKD=HKD TWD=TWD KRW=KRW BRL=BRL VND=VND THB=฿
+compact 3=K 6=~Mln 9=~Mld 12=~Bln
+compact-long 3=9!mille|5_mila 6=1_milione|5_milioni 9=1_miliardo|5_miliardi 12=1_mille_miliardi|5_mila_miliardi
+dates dd/MM/y|MM/y|dd/MM|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE d MMMM y|d MMM y|dd/MM/yy
+weekday E @
+join-long _alle_ore_
+months gennaio,febbraio,marzo,aprile,maggio,giugno,luglio,agosto,settembre,ottobre,novembre,dicembre
+short-months gen,feb,mar,apr,mag,giu,lug,ago,set,ott,nov,dic
+narrow-months G,F,M,A,M,G,L,A,S,O,N,D
+days domenica,lunedì,martedì,mercoledì,giovedì,venerdì,sabato
+short-days dom,lun,mar,mer,gio,ven,sab
+narrow-days D,L,M,M,G,V,S
+%lists
+_e_;_e_;,_
+=
+=
+_o_;_o_;,_
+=
+=
+_e_;_e_;,_
+=
+_;_;_
 %relative
-0=ora;1tra # secondo|4tra # secondi|5tra # secondi;1# secondo fa|4# secondi fa|5# secondi fa
+0=ora;1tra # secondo|5tra # secondi;1# secondo fa|5# secondi fa
 0=ora;tra # sec.;# sec. fa
 0=ora;tra # s;# s fa
-0=questo minuto;1tra # minuto|4tra # minuti|5tra # minuti;1# minuto fa|4# minuti fa|5# minuti fa
+0=questo minuto;1tra # minuto|5tra # minuti;1# minuto fa|5# minuti fa
 0=questo minuto;tra # min;# min fa
 0=questo minuto;tra # min;# min fa
-0=quest'ora;1tra # ora|4tra # ore|5tra # ore;1# ora fa|4# ore fa|5# ore fa
-0=quest'ora;tra # h;# h fa
-0=quest'ora;tra # h;# h fa
--2=l'altro ieri|-1=ieri|0=oggi|1=domani|2=dopodomani;1tra # giorno|4tra # giorni|5tra # giorni;1# giorno fa|4# giorni fa|5# giorni fa
--2=l'altro ieri|-1=ieri|0=oggi|1=domani|2=dopodomani;1tra # g|4tra # gg|5tra # gg;1# g fa|4# gg fa|5# gg fa
--2=l'altro ieri|-1=ieri|0=oggi|1=domani|2=dopodomani;1tra # g|4tra # gg|5tra # gg;1# g fa|4# gg fa|5# gg fa
--1=settimana scorsa|0=questa settimana|1=settimana prossima;1tra # settimana|4tra # settimane|5tra # settimane;1# settimana fa|4# settimane fa|5# settimane fa
+0=quest’ora;1tra # ora|5tra # ore;1# ora fa|5# ore fa
+0=quest’ora;tra # h;# h fa
+0=quest’ora;tra # h;# h fa
+-2=l’altro ieri|-1=ieri|0=oggi|1=domani|2=dopodomani;1tra # giorno|5tra # giorni;1# giorno fa|5# giorni fa
+-2=l’altro ieri|-1=ieri|0=oggi|1=domani|2=dopodomani;1tra # g|5tra # gg;1# g fa|5# gg fa
+-2=l’altro ieri|-1=ieri|0=oggi|1=domani|2=dopodomani;1tra # g|5tra # gg;1# g fa|5# gg fa
+-1=settimana scorsa|0=questa settimana|1=settimana prossima;1tra # settimana|5tra # settimane;1# settimana fa|5# settimane fa
 -1=sett. scorsa|0=questa sett.|1=sett. prossima;tra # sett.;# sett. fa
 -1=sett. scorsa|0=questa sett.|1=sett. prossima;tra # sett.;# sett. fa
--1=mese scorso|0=questo mese|1=mese prossimo;1tra # mese|4tra # mesi|5tra # mesi;1# mese fa|4# mesi fa|5# mesi fa
--1=mese scorso|0=questo mese|1=mese prossimo;1tra # mese|4tra # mesi|5tra # mesi;1# mese fa|4# mesi fa|5# mesi fa
--1=mese scorso|0=questo mese|1=mese prossimo;1tra # mese|4tra # mesi|5tra # mesi;1# mese fa|4# mesi fa|5# mesi fa
--1=trimestre scorso|0=questo trimestre|1=trimestre prossimo;1tra # trimestre|4tra # trimestri|5tra # trimestri;1# trimestre fa|4# trimestri fa|5# trimestri fa
+-1=mese scorso|0=questo mese|1=mese prossimo;1tra # mese|5tra # mesi;1# mese fa|5# mesi fa
+-1=mese scorso|0=questo mese|1=mese prossimo;1tra # mese|5tra # mesi;1# mese fa|5# mesi fa
+-1=mese scorso|0=questo mese|1=mese prossimo;1tra # mese|5tra # mesi;1# mese fa|5# mesi fa
+-1=trimestre scorso|0=questo trimestre|1=trimestre prossimo;1tra # trimestre|5tra # trimestri;1# trimestre fa|5# trimestri fa
 -1=trim. scorso|0=questo trim.|1=trim. prossimo;tra # trim.;# trim. fa
 -1=trim. scorso|0=questo trim.|1=trim. prossimo;tra # trim.;# trim. fa
--1=anno scorso|0=quest'anno|1=anno prossimo;1tra # anno|4tra # anni|5tra # anni;1# anno fa|4# anni fa|5# anni fa
--1=anno scorso|0=quest'anno|1=anno prossimo;1tra # anno|4tra # anni|5tra # anni;1# anno fa|4# anni fa|5# anni fa
--1=anno scorso|0=quest'anno|1=anno prossimo;1tra # anno|4tra # anni|5tra # anni;1# anno fa|4# anni fa|5# anni fa
+-1=anno scorso|0=quest’anno|1=anno prossimo;1tra # anno|5tra # anni;1# anno fa|5# anni fa
+-1=anno scorso|0=quest’anno|1=anno prossimo;1tra # anno|5tra # anni;1# anno fa|5# anni fa
+-1=anno scorso|0=quest’anno|1=anno prossimo;1tra # anno|5tra # anni;1# anno fa|5# anni fa
 %units
-1# acro|4# acri|5# acri;# ac;#ac
-# bit;# bit;#bit
-# byte;# byte;#B
-1# grado Celsius|4# gradi Celsius|5# gradi Celsius;# °C
-1# centimetro|4# centimetri|5# centimetri;# cm;#cm
-1# giorno|4# giorni|5# giorni;1# giorno|4# giorni|5# giorni;# g
-1# grado|4# gradi|5# gradi;#°
-1# grado Fahrenheit|4# gradi Fahrenheit|5# gradi Fahrenheit;# °F;#°F
-1# oncia liquida|4# once liquide|5# once liquide;# fl oz;#fl oz
-1# piede|4# piedi|5# piedi;# ft;#ft
-1# gallone|4# galloni|5# galloni;# gal;#gal
+1# acro|5# acri;# ac;#ac
+# bit;;#bit
+# byte;;#B
+1# grado Celsius|5# gradi Celsius;# °C;#°C
+1# centimetro|5# centimetri;# cm;#cm
+1# giorno|5# giorni;;1#g|5#gg
+1# grado|5# gradi;#°
+1# grado Fahrenheit|5# gradi Fahrenheit;# °F;#°F
+1# oncia liquida|5# once liquide;# fl oz;#fl oz
+1# piede|5# piedi;# ft;#ft
+1# gallone|5# galloni;# gal;#gal
 # gigabit;# Gb;#Gb
 # gigabyte;# GB;#GB
-1# grammo|4# grammi|5# grammi;# g;#g
-1# ettaro|4# ettari|5# ettari;# ha;#ha
-1# ora|4# ore|5# ore;# h
-1# pollice|4# pollici|5# pollici;# in;#″
+1# grammo|5# grammi;# g;#g
+1# ettaro|5# ettari;# ha;#ha
+1# ora|5# ore;# h;#h
+1# pollice|5# pollici;# in;#″
 # kilobit;# kb;#kb
 # kilobyte;# kB;#kB
-1# chilogrammo|4# chilogrammi|5# chilogrammi;# kg;#kg
-1# chilometro|4# chilometri|5# chilometri;# km;#km
-1# litro|4# litri|5# litri;# l;#l
+1# chilogrammo|5# chilogrammi;# kg;#kg
+1# chilometro|5# chilometri;# km;#km
+1# litro|5# litri;# l;#l
 # megabit;# Mb;#Mb
 # megabyte;# MB;#MB
-1# metro|4# metri|5# metri;# m;#m
-1# microsecondo|4# microsecondi|5# microsecondi;# μs;#μs
-1# miglio|4# miglia|5# miglia;# mi;#mi
-1# miglio scandinavo|4# miglia scandinave|5# miglia scandinave;# smi;#smi
-1# millilitro|4# millilitri|5# millilitri;# ml;#ml
-1# millimetro|4# millimetri|5# millimetri;# mm;#mm
-1# millisecondo|4# millisecondi|5# millisecondi;# ms
-1# minuto|4# minuti|5# minuti;# min
-1# mese|4# mesi|5# mesi
-1# nanosecondo|4# nanosecondi|5# nanosecondi;# ns;#ns
-1# oncia|4# once|5# once;# oz;#oz
+1# metro|5# metri;# m;#m
+1# microsecondo|5# microsecondi;# μs;#μs
+1# miglio|5# miglia;# mi;#mi
+1# miglio scandinavo|5# miglia scandinave;# smi;#smi
+1# millilitro|5# millilitri;# ml;#ml
+1# millimetro|5# millimetri;# mm;#mm
+1# millisecondo|5# millisecondi;# ms;#ms
+1# minuto|5# minuti;# min;#min
+1# mese|5# mesi
+1# nanosecondo|5# nanosecondi;# ns;#ns
+1# oncia|5# once;# oz;#oz
 # percento;#%
 # petabyte;# PB;#PB
-1# libbra|4# libbre|5# libbre;# lb;#lb
-1# secondo|4# secondi|5# secondi;# s
+1# libbra|5# libbre;# lb;#lb
+1# secondo|5# secondi;# s;#s
 # stone;# st;#st
 # terabit;# Tb;#Tb
 # terabyte;# TB;#TB
-1# settimana|4# settimane|5# settimane;# sett.
-1# iarda|4# iarde|5# iarde;# yd;#yd
-1# anno|4# anni|5# anni
+1# settimana|5# settimane;# sett.;#sett.
+1# iarda|5# iarde;# yd;#yd
+1# anno|5# anni;;1#anno|5#anni
 %per
 @ al 
 =
@@ -76,7 +104,7 @@
 =
 =
 @ per centimetro;=;=
-=;@/giorno;@/giorno
+=;@/giorno;@/g
 =
 =
 =
@@ -86,7 +114,7 @@
 =
 @ per grammo;=;=
 =
-@ all'ora;=;=
+@ all’ora;=;=
 @ per pollice;=;@/in
 =
 =
@@ -115,13 +143,13 @@
 =
 @ alla settimana;@/settimana;=
 =
-@ all'anno;@/anno;@/anno
+@ all’anno;@/anno;@/anno
 %speeds
-1# chilometro orario|4# chilometri orari|5# chilometri orari;# km/h;#km/h
-1# litro per chilometro|4# litri per chilometro|5# litri per chilometro;# L/km;#L/km
-1# metro al secondo|4# metri al secondo|5# metri al secondo;# m/s;#m/s
-1# miglio per gallone|4# miglia per gallone|5# miglia per gallone;# mpg;#mpg
-1# miglio all'ora|4# miglia all'ora|5# miglia all'ora;# mi/h;#mi/h
+1# chilometro orario|5# chilometri orari;# km/h;#km/h
+1# litro per chilometro|5# litri per chilometro;# L/km;#L/km
+1# metro al secondo|5# metri al secondo;# m/s;#m/s
+1# miglio per gallone|5# miglia per gallone;# mpg;#mpg
+1# miglio all’ora|5# miglia all’ora;# mi/h;#mi/h
 %dates
 ce=dopo Cristo/d.C./dC
 bce=avanti Cristo/a.C./aC

@@ -61,7 +61,7 @@ impl Relative {
         let digits = Digits::fraction(0, 3);
         let amount = Decimal::from_f64(x.abs());
         let count = Operands::of(&digits.show(&amount), 0);
-        let portugal = self.data.regions.starts_with("PT");
+        let portugal = self.data.is_portugal();
         let category = cardinal(self.data.language, portugal, &count);
         let past = x.is_sign_negative();
         let text = words::relative(self.data, unit, self.style, past, category);

@@ -299,7 +299,7 @@ impl DateFormat {
                 return Err(vm.type_error("This method cannot show the style asked for"));
             }
         }
-        let own_cycle = if data.h12 { "h12" } else { "h23" };
+        let own_cycle = if data.twelve == "yes" { "h12" } else { "h23" };
         let cycle = match h12 {
             Some(true) if data.language == "ja" => "h11",
             Some(true) => "h12",
@@ -357,16 +357,26 @@ impl DateFormat {
 
     /// The pattern for `dateStyle` and `timeStyle`.
     fn styled(&self) -> Vec<Item> {
+        self.styles_joined(true)
+    }
+    #[inline(never)]
+    fn styles_joined(&self, with_zone: bool) -> Vec<Item> {
         let date = self.date_style.map(|style| self.styled_date(style));
-        let time = self.time_style.map(|style| self.styled_time(style, true));
-        let long = matches!(self.date_style, Some("full" | "long"));
-        self.joined(date.unwrap_or_default(), time.unwrap_or_default(), long)
+        let time = self
+            .time_style
+            .map(|style| self.styled_time(style, with_zone));
+        let between = match self.date_style {
+            Some("full" | "long") => self.data.join_long,
+            Some("medium") => self.data.join_name,
+            _ => self.data.join,
+        };
+        joined(date.unwrap_or_default(), time.unwrap_or_default(), between)
     }
     #[inline(never)]
     fn styled_date(&self, style: &str) -> Vec<Item> {
         let which = match style {
             "full" => place::FULL,
-            "long" => place::LONG_NAME,
+            "long" => place::LONG,
             "medium" => place::MEDIUM,
             _ => place::SHORT,
         };
@@ -374,7 +384,7 @@ impl DateFormat {
     }
     #[inline(never)]
     fn styled_time(&self, style: &str, with_zone: bool) -> Vec<Item> {
-        self.time_pattern(&Asked {
+        let asked = Asked {
             hour: Some("numeric"),
             minute: Some("numeric"),
             second: (style != "short").then_some("numeric"),
@@ -384,15 +394,21 @@ impl DateFormat {
                 _ => None,
             },
             ..Asked::default()
-        })
+        };
+        self.time_pattern(&asked, self.data.styled12)
     }
 
     /// The pattern for single parts.
     #[inline(never)]
     fn composed(&self, asked: &Asked) -> Vec<Item> {
         let date = self.date_pattern(asked);
-        let time = self.time_pattern(asked);
-        self.joined(date, time, asked.month == Some("long"))
+        let time = self.time_pattern(asked, self.data.time12);
+        let between = match asked.month {
+            Some("long") => self.data.join_long,
+            Some("short" | "narrow") => self.data.join_name,
+            _ => self.data.join,
+        };
+        joined(date, time, between)
     }
 
     /// The pattern for objects of a class, which may lack parts that were
@@ -424,12 +440,7 @@ impl DateFormat {
         match class {
             Class::Time => Some(self.styled_time(self.time_style?, false)),
             Class::Date => Some(self.styled_date(self.date_style?)),
-            Class::DateTime => {
-                let date = self.date_style.map(|style| self.styled_date(style));
-                let time = self.time_style.map(|style| self.styled_time(style, false));
-                let long = matches!(self.date_style, Some("full" | "long"));
-                Some(self.joined(date.unwrap_or_default(), time.unwrap_or_default(), long))
-            }
+            Class::DateTime => Some(self.styles_joined(false)),
             Class::YearMonth | Class::MonthDay => {
                 // The same widths, less the parts it does not have.
                 let mut like = Asked::default();
@@ -453,28 +464,6 @@ impl DateFormat {
         }
     }
 
-    #[inline(never)]
-    fn joined(&self, date: Vec<Item>, time: Vec<Item>, long: bool) -> Vec<Item> {
-        if date.is_empty() {
-            return time;
-        }
-        if time.is_empty() {
-            return date;
-        }
-        let between = if long {
-            self.data.join_long
-        } else {
-            self.data.join
-        };
-        let (mut first, between, second) = match between.strip_prefix('<') {
-            Some(between) => (time, between, date),
-            None => (date, between, time),
-        };
-        push_text(&mut first, between);
-        append(&mut first, second);
-        first
-    }
-
     fn date_pattern(&self, asked: &Asked) -> Vec<Item> {
         let named = matches!(asked.month, Some("short" | "long" | "narrow"));
         let base = match asked.month {
@@ -482,73 +471,56 @@ impl DateFormat {
             _ if named => place::SHORT_NAME,
             _ => place::NUMERIC,
         };
-        let (year_word, month_word, day_word) = match self.data.language {
-            "ja" | "zh" => ("年", "月", "日"),
-            "ko" => ("년", "월", "일"),
-            _ => ("", "", ""),
-        };
-        let alone = |pattern: String| {
+        let single = |which| self.data.single.split('|').nth(which).unwrap_or("y");
+        let alone = |pattern: &str| {
             let era = asked.era.map(text_width);
-            calendars::with_era(self.data, self.calendar, read(&pattern), true, era)
+            calendars::with_era(self.data, self.calendar, read(pattern), true, era)
         };
-        let mut items = match (
+        let parts = (
             asked.year.is_some(),
             asked.month.is_some(),
             asked.day.is_some(),
-        ) {
+        );
+        let place = match parts {
+            (true, true, true) => 0,
+            (true, true, false) => 1,
+            (_, true, true) => 2,
+            _ => 3,
+        };
+        let mut two = self.data.two_digits.split('|');
+        let all_two = asked.month == Some("2-digit") && asked.day != Some("numeric");
+        let two = two.nth(place).filter(|p| all_two && !p.is_empty());
+        let mut items = match parts {
+            (_, true, _) if two.is_some() => alone(two.unwrap_or_default()),
             (true, true, true) => self.date(base, asked),
             (true, true, false) => self.date(base + 1, asked),
             (false, true, true) => self.date(base + 2, asked),
-            (true, false, true) => alone(format!("d{day_word} y{year_word}")),
-            (true, false, false) => alone(format!("y{year_word}")),
+            (true, false, true) => alone(&format!("{} {}", single(2), single(0))),
+            (true, false, false) => alone(single(0)),
+            (false, true, false) if asked.month == Some("long") => read("LLLL"),
             (false, true, false) if named => read("LLL"),
-            (false, true, false) => read(&format!("L{month_word}")),
-            (false, false, true) => read(&format!("d{day_word}")),
+            (false, true, false) => read(single(1)),
+            (false, false, true) => read(single(2)),
             (false, false, false) => Vec::new(),
         };
+        if let Some(width) = asked.weekday {
+            items = self.with_weekday(items, asked, width);
+        }
+        let common = calendars::is_common(self.calendar);
         for item in &mut items {
             let Item::Field(letter, n) = item else {
                 continue;
             };
             *n = match (*letter, asked.month) {
                 ('y', _) if asked.year == Some("2-digit") => 2,
+                ('d' | 'M' | 'L', _) if two.is_some() => *n,
                 ('d', _) if asked.day == Some("2-digit") => 2,
                 ('M' | 'L', Some("2-digit")) if *n < 3 => 2,
-                ('M' | 'L', Some("long")) if *n > 2 => 4,
-                ('M' | 'L', Some("short")) if *n > 2 => 3,
                 ('M' | 'L', Some("narrow")) if *n > 2 => 5,
+                // What a calendar spells out in full stays short here.
+                ('M' | 'L', Some("short")) if *n > 3 && !common => 3,
                 _ => *n,
             };
-        }
-        if let Some(width) = asked.weekday {
-            let n = text_width(width);
-            if items.is_empty() {
-                items.push(Item::Field('c', n));
-            } else if self.data.is_english() && asked.month.is_none() && asked.year.is_none() {
-                push_text(&mut items, " ");
-                items.push(Item::Field('E', n));
-            } else {
-                let around = self.data.date(place::WEEKDAY);
-                let (short, long) = around.split_once('^').unwrap_or((around, around));
-                let around = if named || width == "long" {
-                    long
-                } else {
-                    short
-                };
-                let (before, after) = around.split_once('@').unwrap_or((around, ""));
-                let wide = |mut side: Vec<Item>| {
-                    for item in &mut side {
-                        if let Item::Field('E', width) = item {
-                            *width = n;
-                        }
-                    }
-                    side
-                };
-                let mut all = wide(read(before));
-                append(&mut all, items);
-                append(&mut all, wide(read(after)));
-                items = all;
-            }
         }
         // An era that has no year to stand beside goes to the end.
         let told = items
@@ -561,21 +533,71 @@ impl DateFormat {
         items
     }
 
+    /// Puts the day of the week beside a date, by the last pattern of the
+    /// language that fits. In front of its `=` a pattern says what it is for:
+    /// months in digits `n`, by a short name `s` or a long one `l`; dates with
+    /// a year `3` and without `2`; short days `S` and long ones `L`; and `d`
+    /// for a day of no month. The date itself is `@`, where it does not change.
+    fn with_weekday(&self, items: Vec<Item>, asked: &Asked, width: &str) -> Vec<Item> {
+        let n = text_width(width);
+        if items.is_empty() {
+            return vec![Item::Field('c', n)];
+        }
+        let month = match asked.month {
+            Some("long") => 'l',
+            Some("short" | "narrow") => 's',
+            Some(_) => 'n',
+            None => 'd',
+        };
+        let year = if asked.year.is_some() { '3' } else { '2' };
+        let day = if width == "long" { 'L' } else { 'S' };
+        let fits = |what: &str| {
+            let one_of =
+                |all: &str, own: char| !what.contains(|c| all.contains(c)) || what.contains(own);
+            (month != 'd' || what.contains('d'))
+                && one_of("nsld", month)
+                && one_of("32", year)
+                && one_of("SL", day)
+        };
+        let mut patterns = self.data.weekday.split('^');
+        let usual = patterns.next().unwrap_or("E, @");
+        let own = patterns.filter_map(|p| p.split_once('=').filter(|(what, _)| fits(what)));
+        let pattern = own.last().map_or(usual, |(_, pattern)| pattern);
+        let mut out = match pattern.split_once('@') {
+            Some((before, after)) => {
+                let mut out = read(before);
+                append(&mut out, items);
+                append(&mut out, read(after));
+                out
+            }
+            None => {
+                let era = asked.era.map(text_width);
+                calendars::with_era(self.data, self.calendar, read(pattern), true, era)
+            }
+        };
+        for item in &mut out {
+            if let Item::Field('E', width @ 1) = item {
+                *width = n;
+            }
+        }
+        out
+    }
+
+    /// `time12` is the pattern for a clock of twelve hours.
     #[inline(never)]
-    fn time_pattern(&self, asked: &Asked) -> Vec<Item> {
+    fn time_pattern(&self, asked: &Asked, time12: &'static str) -> Vec<Item> {
         let parts = (
             asked.hour.is_some(),
             asked.minute.is_some(),
             asked.second.is_some(),
         );
         let mut items = match parts {
-            (true, false, false) if !self.h12() => read(self.data.hour),
+            (true, false, false) if self.h12() => read(self.data.hour12),
+            (true, false, false) => read(self.data.hour),
             (true, ..) => {
-                let whole = read(if self.h12() {
-                    self.data.time12
-                } else {
-                    self.data.time
-                });
+                let whole = if self.h12() { time12 } else { self.data.time };
+                let (whole, short) = whole.split_once('|').unwrap_or((whole, whole));
+                let whole = read(if parts.2 { whole } else { short });
                 let mut kept: Vec<Item> = Vec::new();
                 for item in whole {
                     let unwanted = matches!(item, Item::Field('m', _)) && !parts.1
@@ -596,8 +618,15 @@ impl DateFormat {
             (false, false, true) => read("s"),
             (false, false, false) => Vec::new(),
         };
+        // A clock of 24 hours that is not asked for by its own pattern drops the
+        // nought in front of the hour.
+        let bare = self.data.twelve != "yes"
+            && (asked.minute == Some("2-digit") || asked.second == Some("2-digit"));
         for item in &mut items {
             if let Item::Field(letter, n) = item {
+                if *letter == 'H' && bare {
+                    *n = 1;
+                }
                 let wide = match letter {
                     'h' | 'H' => asked.hour,
                     'm' => asked.minute,
@@ -652,6 +681,34 @@ impl DateFormat {
         }
         items
     }
+}
+
+/// A date and a time with text between them, see [`Locale::join`].
+#[inline(never)]
+fn joined(date: Vec<Item>, time: Vec<Item>, between: &str) -> Vec<Item> {
+    if date.is_empty() {
+        return time;
+    }
+    if time.is_empty() {
+        return date;
+    }
+    let between = data::spaces(between);
+    let mut out = Vec::new();
+    // Where a text has a `#` the time stands there, whichever comes first.
+    if let Some(text) = between.strip_prefix('<') {
+        let (before, between) = text.split_once('#').unwrap_or(("", text));
+        push_text(&mut out, before);
+        append(&mut out, time);
+        push_text(&mut out, between);
+        append(&mut out, date);
+    } else {
+        let (between, behind) = between.split_once('#').unwrap_or((&between, ""));
+        append(&mut out, date);
+        push_text(&mut out, between);
+        append(&mut out, time);
+        push_text(&mut out, behind);
+    }
+    out
 }
 
 /// How many letters stand for a width in a pattern.
@@ -796,7 +853,14 @@ impl DateFormat {
         let f = &m.clock;
         let digits = |x: u32| data::with_digits(format!("{x:0n$}"), &self.numbering);
         let long_digits = |x: i64| data::with_digits(format!("{x:0n$}"), &self.numbering);
-        let words = self.data.words;
+        let names = self.data;
+        let narrow = |own: &'static str, usual: &'static str, i| {
+            if own.is_empty() {
+                first_letter(nth(usual, i))
+            } else {
+                nth(own, i).to_owned()
+            }
+        };
         match letter {
             'G' => {
                 let era = calendars::era(self.data, m.date.era, n);
@@ -820,15 +884,13 @@ impl DateFormat {
             }
             'M' | 'L' => {
                 let month = m.date.name;
-                let alone = letter == 'L';
-                let pick = |own: &'static str, usual: &'static str| {
-                    nth(if alone && !own.is_empty() { own } else { usual }, month).to_owned()
-                };
-                let text = match n {
-                    1 | 2 => digits(f.month + 1),
-                    3 => pick(words.short_alone, words.short_months),
-                    4 => pick(words.alone, words.months),
-                    _ => first_letter(&pick(words.alone, words.months)),
+                let text = match (n, letter) {
+                    (1 | 2, _) => digits(f.month + 1),
+                    (3, 'L') => nth(names.short_alone, month).to_owned(),
+                    (3, _) => nth(names.short_months, month).to_owned(),
+                    (4, 'L') => nth(names.alone, month).to_owned(),
+                    (4, _) => nth(names.months, month).to_owned(),
+                    _ => narrow(names.narrow_months, names.alone, month),
                 };
                 ("month", text)
             }
@@ -836,25 +898,12 @@ impl DateFormat {
             'D' => ("day", calendars::chinese_day(m.date.day)),
             'E' | 'c' => {
                 let day = f.week_day as usize;
-                let text = match n {
-                    4 => nth(words.days, day).to_owned(),
-                    3 => {
-                        let short = nth(words.short_days, day);
-                        let bare = letter == 'c' && self.data.language == "de";
-                        if bare {
-                            short.trim_end_matches('.')
-                        } else {
-                            short
-                        }
-                        .to_owned()
-                    }
-                    _ if matches!(self.data.language, "ja" | "ko") => {
-                        nth(words.short_days, day).to_owned()
-                    }
-                    _ if self.data.language == "zh" => {
-                        nth(words.short_days, day).chars().skip(1).collect()
-                    }
-                    _ => first_letter(nth(words.short_days, day)),
+                let text = match (n, letter) {
+                    (4, 'c') => nth(names.days_alone, day).to_owned(),
+                    (4, _) => nth(names.days, day).to_owned(),
+                    (3, 'c') => nth(names.short_days_alone, day).to_owned(),
+                    (3, _) => nth(names.short_days, day).to_owned(),
+                    _ => narrow(names.narrow_days, names.short_days_alone, day),
                 };
                 ("weekday", text)
             }
@@ -1054,9 +1103,7 @@ fn shows(items: &[Item], letters: &[char]) -> bool {
 
 #[inline(never)]
 fn first_letter(word: &str) -> String {
-    word.chars()
-        .next()
-        .map_or_else(String::new, |c| c.to_uppercase().collect())
+    word.chars().take(1).collect()
 }
 
 // ---- The object ----

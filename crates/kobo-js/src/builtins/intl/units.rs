@@ -93,21 +93,21 @@ pub fn around(data: &Locale, unit: &str, style: &str, category: &str) -> (String
 
 #[cfg(test)]
 mod tests {
-    use super::super::data::LOCALES;
+    use super::super::data::english;
     use super::*;
 
     #[test]
     fn units_are_put_together() {
         assert!(NAMES.is_sorted());
-        let english = |unit, style, category| {
-            let (before, behind) = around(&LOCALES[0], unit, style, category);
+        let shown = |unit, style, category| {
+            let (before, behind) = around(english(), unit, style, category);
             format!("{before}#{}", behind.unwrap_or_default())
         };
         let long = "kilometer-per-hour";
-        assert_eq!(english(long, "long", "other"), "# kilometers per hour");
-        assert_eq!(english("mile", "long", "one"), "# mile");
-        assert_eq!(english(long, "narrow", "other"), "#km/h");
-        assert_eq!(english("liter-per-day", "short", "other"), "# L/d");
+        assert_eq!(shown(long, "long", "other"), "# kilometers per hour");
+        assert_eq!(shown("mile", "long", "one"), "# mile");
+        assert_eq!(shown(long, "narrow", "other"), "#km/h");
+        assert_eq!(shown("liter-per-day", "short", "other"), "# L/d");
         assert!(is_unit("meter-per-second") && !is_unit("furlong") && !is_unit("per-hour"));
     }
 }

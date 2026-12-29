@@ -1,0 +1,153 @@
+fil||PH|
+%locale
+accounts ¤#;(¤#)
+signs THB=฿
+compact 3=K 6=M 9=B 12=T
+compact-long 3=1_libo|5_na_libo 6=1_milyon|5_na_milyon 9=1_bilyon|5_na_bilyon 12=1_trilyon|5_na_trilyon
+twelve yes
+dates M/d/y|M/y|M/d|MMM d, y|MMM y|MMM d|MMMM d, y|MMMM y|MMMM d|EEEE, MMMM d, y|MMM d, y|M/d/yy
+weekday E, @^d=d E
+join-long _nang_
+months Enero,Pebrero,Marso,Abril,Mayo,Hunyo,Hulyo,Agosto,Setyembre,Oktubre,Nobyembre,Disyembre
+short-months Ene,Peb,Mar,Abr,May,Hun,Hul,Ago,Set,Okt,Nob,Dis
+narrow-months E,P,M,A,M,Hun,Hul,Ago,Set,Okt,Nob,Dis
+days Linggo,Lunes,Martes,Miyerkules,Huwebes,Biyernes,Sabado
+short-days Lin,Lun,Mar,Miy,Huw,Biy,Sab
+narrow-days Lin,Lun,Mar,Miy,Huw,Biy,Sab
+%lists
+_at_;,_at_;,_
+=
+,_;,_;,_
+_o_;,_o_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
+%relative
+0=ngayon;sa # segundo;# segundo ang nakalipas
+0=ngayon;sa # seg.;# seg. ang nakalipas
+0=ngayon;sa # seg.;# seg. ang nakalipas
+0=sa minutong ito;sa # minuto;# minuto ang nakalipas
+0=sa minutong ito;sa # min.;# min. ang nakalipas
+0=sa minutong ito;sa # min.;# min. ang nakalipas
+0=ngayong oras;sa # oras;# oras ang nakalipas
+0=ngayong oras;1sa # oras|5sa # (na) oras;# oras ang nakalipas
+0=ngayong oras;sa # oras;# oras ang nakalipas
+-2=Araw bago ang kahapon|-1=kahapon|0=ngayong araw|1=bukas|2=Samakalawa;sa # araw;# araw ang nakalipas
+-2=Araw bago ang kahapon|-1=kahapon|0=ngayong araw|1=bukas|2=Samakalawa;1sa # (na) araw|5sa # araw;1# araw ang nakalipas|5# (na) araw ang nakalipas
+-2=Araw bago ang kahapon|-1=kahapon|0=ngayong araw|1=bukas|2=Samakalawa;sa # araw;# araw ang nakalipas
+-1=nakalipas na linggo|0=sa linggong ito|1=susunod na linggo;sa # linggo;# linggo ang nakalipas
+-1=nakaraang linggo|0=ngayong linggo|1=susunod na linggo;sa # linggo;1# linggo ang nakalipas|5# (na) linggo ang nakalipas
+-1=nakaraang linggo|0=ngayong linggo|1=susunod na linggo;sa # linggo;# linggo ang nakalipas
+-1=nakaraang buwan|0=ngayong buwan|1=susunod na buwan;sa # buwan;# buwan ang nakalipas
+-1=nakaraang buwan|0=ngayong buwan|1=susunod na buwan;sa # buwan;# buwan ang nakalipas
+-1=nakaraang buwan|0=ngayong buwan|1=susunod na buwan;sa # buwan;# buwan ang nakalipas
+-1=nakaraang quarter|0=ngayong quarter|1=susunod na quarter;sa # quarter;# quarter ang nakalipas
+-1=nakaraang quarter|0=ngayong quarter|1=susunod na quarter;sa # quarter;# quarter ang nakalipas
+-1=nakaraang quarter|0=ngayong quarter|1=susunod na quarter;sa # quarter;# quarter ang nakalipas
+-1=nakaraang taon|0=ngayong taon|1=susunod na taon;sa # taon;# taon ang nakalipas
+-1=nakaraang taon|0=ngayong taon|1=susunod na taon;sa # taon;# taon ang nakalipas
+-1=nakaraang taon|0=ngayong taon|1=susunod na taon;sa # taon;# taon ang nakalipas
+%units
+1# acre|5# acres;# ac;#ac
+1# bit|5# na bit;# bit
+1# byte|5# na byte;# byte;# B
+1# degree Celsius|5# degrees Celsius;#°C
+# sentimetro;# cm;#cm
+1# araw|5# na araw;# araw;1# araw|5# na araw
+1# degree|5# na degree;1# deg|5# na deg
+1# degree Fahrenheit|5# degrees Fahrenheit;#°F
+1# fluid ounce|5# na fluid ounce;# fl oz
+1# talampakan|5# na talampakan;# ft;#′
+1# galon|5# na galon;1# gal|5# na gal
+1# gigabit|5# na gigabit;# Gb
+1# gigabyte|5# na gigabyte;# GB
+1# gramo|5# na gramo;# g;#g
+1# hektarya|5# na hektarya;# ha;#ha
+1# oras|5# na oras;;# oras
+1# pulgada|5# na pulgada;# in;#″
+1# kilobit|5# na kilobit;# kb
+1# kilobyte|5# na kilobyte;# kB
+# kilo;# kg;#kg
+1# kilometro|5# na kilometro;# km;#km
+1# litro|5# na litro;# L;#L
+1# megabit|5# na megabit;# Mb
+1# megabyte|5# na megabyte;# MB
+1# metro|5# na metro;# m;#m
+# mikrosegundo;# μs
+1# milya|5# na milya;# mi;#mi
+1# milya-scandinavian|5# na milya-scandinavian;# smi;#smi
+# mililitro;# mL
+1# milimetro|5# na milimetro;# mm;#mm
+# milisegundo;# ms;#ms
+1# minuto|5# na minuto;# min.;#m
+# buwan;;1#buwan|5# buwan
+# nanosegundo;# ns
+1# onsa|5# na onsa;# oz;#oz
+1# porsyento|5# na porsyento;#%
+1# petabyte|5# petabytes;# PB
+1# libra|5# na libra;1# lb|5# lbs;##
+1# segundo|5# na segundo;# seg.;#s
+1# stone|5# stones;# st;#st
+1# terabit|5# na terabit;# Tb
+1# terabyte|5# na terabyte;# TB
+1# linggo|5# na linggo;;#linggo
+1# yarda|5# na yarda;1# yd|5# na yd;#yd
+1# taon|5# na taon;# taon;#taon
+%per
+@ kada 
+=
+=
+=
+=
+=
+=;=;@/araw
+=;@/deg;@/deg
+=
+=
+=;=;@/ft
+=;@/gal;@/gal
+=
+=
+=
+=
+=;@ kada oras;=
+=;=;@/in
+=
+=
+=
+=
+=;@/l;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/min;@/min
+=
+=
+=
+=
+=
+=;@/lb;@/lb
+=;@/s;=
+=
+=
+=
+=;@/linggo;=
+=;@/yd;=
+=
+%speeds
+1# kilometro kada oras|5# na kilometro kada oras;# kph;#kph
+# litro kada kilometro;# L/km
+# metro kada segundo;# m/s;#m/s
+1# milya kada galon|5# na milya kada galon;1# mpg|5# na mpg;1# mpg|5#mpg
+# milya kada oras;# mph;#mph
+%dates
+ce=Anno Domini/AD
+bce=Before Christ/BC

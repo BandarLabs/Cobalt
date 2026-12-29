@@ -1,0 +1,150 @@
+sw||TZ KE UG|
+%locale
+money ¤ #
+signs USD=US$ JPY=JP¥ PHP=PHP THB=฿ KES=Ksh TZS=TSh
+compact 3=elfu~# 6=M 9=B 12=T
+compact-long 3=elfu_# 6=milioni_# 9=bilioni_# 12=trilioni_#
+dates d/M/y|M/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|dd/MM/y
+weekday E, @^d=E d
+months Januari,Februari,Machi,Aprili,Mei,Juni,Julai,Agosti,Septemba,Oktoba,Novemba,Desemba
+short-months Jan,Feb,Mac,Apr,Mei,Jun,Jul,Ago,Sep,Okt,Nov,Des
+days Jumapili,Jumatatu,Jumanne,Jumatano,Alhamisi,Ijumaa,Jumamosi
+short-days Jumapili,Jumatatu,Jumanne,Jumatano,Alhamisi,Ijumaa,Jumamosi
+narrow-days S,M,T,W,T,F,S
+%lists
+_na_;_na_;,_
+=
+,_;_na_;,_
+_au_;_au_;,_
+_au_;,_au_;,_
+=
+_na_;_na_;,_
+=
+=
+%relative
+0=sasa hivi;baada ya sekunde #;1Sekunde # iliyopita|5Sekunde # zilizopita
+0=sasa hivi;baada ya sekunde #;1sekunde # iliyopita|5sekunde # zilizopita
+0=sasa hivi;baada ya sekunde #;1sekunde # iliyopita|5sekunde # zilizopita
+0=dakika hii;baada ya dakika #;1dakika # iliyopita|5dakika # zilizopita
+0=dakika hii;baada ya dakika #;1dakika # iliyopita|5dakika # zilizopita
+0=dakika hii;baada ya dakika #;1dakika # iliyopita|5dakika # zilizopita
+0=saa hii;baada ya saa #;1saa # iliyopita|5saa # zilizopita
+0=saa hii;baada ya saa #;1saa # iliyopita|5saa # zilizopita
+0=saa hii;baada ya saa #;1Saa # iliyopita|5Saa # zilizopita
+-2=juzi|-1=jana|0=leo|1=kesho|2=kesho kutwa;baada ya siku #;1siku # iliyopita|5siku # zilizopita
+-2=juzi|-1=jana|0=leo|1=kesho|2=kesho kutwa;baada ya siku #;1siku # iliyopita|5siku # zilizopita
+-2=juzi|-1=jana|0=leo|1=kesho|2=kesho kutwa;baada ya siku #;1siku # iliyopita|5siku # zilizopita
+-1=wiki iliyopita|0=wiki hii|1=wiki ijayo;baada ya wiki #;1wiki # iliyopita|5wiki # zilizopita
+-1=wiki iliyopita|0=wiki hii|1=wiki ijayo;baada ya wiki #;1wiki # iliyopita|5wiki # zilizopita
+-1=wiki iliyopita|0=wiki hii|1=wiki ijayo;baada ya wiki #;1wiki # iliyopita|5wiki # zilizopita
+-1=mwezi uliopita|0=mwezi huu|1=mwezi ujao;1baada ya mwezi #|5baada ya miezi #;1mwezi # uliopita|5miezi # iliyopita
+-1=mwezi uliopita|0=mwezi huu|1=mwezi ujao;1baada ya mwezi #|5baada ya miezi #;1mwezi # uliopita|5miezi # iliyopita
+-1=mwezi uliopita|0=mwezi huu|1=mwezi ujao;1baada ya mwezi #|5baada ya miezi #;1mwezi # uliopita|5miezi # iliyopita
+-1=robo ya mwaka iliyopita|0=robo hii ya mwaka|1=robo ya mwaka inayofuata;baada ya robo #;1robo # iliyopita|5robo # zilizopita
+-1=robo ya mwaka iliyopita|0=robo hii ya mwaka|1=robo ya mwaka inayofuata;baada ya robo #;1robo # iliyopita|5robo # zilizopita
+-1=robo ya mwaka iliyopita|0=robo hii ya mwaka|1=robo ya mwaka inayofuata;baada ya robo #;1robo # iliyopita|5robo # zilizopita
+-1=mwaka uliopita|0=mwaka huu|1=mwaka ujao;1baada ya mwaka #|5baada ya miaka #;1mwaka # uliopita|5miaka # iliyopita
+-1=mwaka uliopita|0=mwaka huu|1=mwaka ujao;1baada ya mwaka #|5baada ya miaka #;1mwaka # uliopita|5miaka # iliyopita
+-1=mwaka uliopita|0=mwaka huu|1=mwaka ujao;1baada ya mwaka #|5baada ya miaka #;1mwaka # uliopita|5miaka # iliyopita
+%units
+ekari #;;Ekari #
+biti #
+baiti #
+nyuzi #;#°C
+sentimita #;;cm #
+siku #
+digrii #;;#°
+nyuzi za farenheiti #;#°F
+1aunsi # ya ujazo|5aunsi # za ujazo;fl oz #
+futi #
+galoni #
+gigabiti #
+gigabaiti #;GB #
+gramu #
+hekta #;;ha #
+saa #
+inchi #
+kilobiti #
+kilobaiti #
+kilogramu #;kg #
+kilomita #;km #
+lita #
+megabiti #
+megabaiti #;MB #
+mita #
+mikrosekunde #
+maili #
+1maili # ya skandinavia|5maili # za skandinavia;smi #
+mililita #
+milimita #;;mm #
+millisekunde #;ms #
+dakika #;;dak #
+1mwezi #|5miezi #
+nanosekunde #
+aunsi #;;Aunsi #
+asilimia #;#%
+petabaiti #;PB #
+ratili #;;Ratili #
+sekunde #;;sek #
+1jiwe #|5mawe #;st #
+terabiti #
+terabaiti #
+wiki #
+yadi #
+1mwaka #|5miaka #
+%per
+@ kwa kila 
+=
+=
+=
+=
+=;@ kwa kila sentimita;@ kwa kila sentimita
+@ kwa siku;@ kwa siku;@ kwa siku
+=
+=
+=
+=;@ kwa kila futi;@ kwa kila futi
+=;@/gal;@/gal
+=
+=
+=;@ kwa kila gramu;@ kwa kila gramu
+=
+@ kwa saa;@ kwa saa;@ kwa saa
+=;@ kwa kila inchi;@ kwa kila inchi
+=
+=
+=
+=;@ kwa kila kilomita;@ kwa kila kilomita
+=;@ kwa kila lita;@ kwa kila lita
+=
+=
+=;@ kwa kila mita;@ kwa kila mita
+=
+=
+=
+=
+=
+=
+=;@ kwa kila dakika;@ kwa kila dakika
+@ kwa mwezi;@ kwa mwezi;@ kwa mwezi
+=
+=;@/oz;@/oz
+=;@/asilimia;@/asilimia
+=
+=;@/lb;@/lb
+=;@ kwa kila sekunde;@ kwa kila sek
+=
+=
+=
+@ kwa wiki;@ kwa wiki;@ kwa wiki
+=
+@ kwa mwaka;@ kwa mwaka;@ kwa mwaka
+%speeds
+kilomita # kwa saa;km #/saa
+lita # kwa kilomita
+mita # kwa sekunde;m/s #;m #/s
+maili # kwa kila galoni;mpg #
+maili # kwa saa;mph #;mi #/saa
+%dates
+ce=Baada ya Kristo/BK
+bce=Kabla ya Kristo/KK

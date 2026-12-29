@@ -58,8 +58,7 @@ pub const CATEGORIES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"]
 
 /// Languages whose way of counting is known although their words are not.
 pub const MORE: &str = "\
-    af am az be bn bs cy et eu fil ga gl gu gv is ka kk km kn lo lt lv mk ml mr ms mt my pa sl sq sw \
-    ta te ur uz";
+    be cy eu ga gl gv is ka km lo mk mt my sq";
 
 /// The form for a count.
 #[inline(never)]
@@ -248,7 +247,7 @@ pub fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
     let more = MORE.split(' ').find(|l| Some(*l) == own);
     let rules = Rules {
         language: more.unwrap_or(found.data.language),
-        portugal: found.data.regions.starts_with("PT"),
+        portugal: found.data.is_portugal(),
         locale: found.locale,
         by_place,
         notation,

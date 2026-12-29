@@ -1,0 +1,155 @@
+af||ZA NA|
+%locale
+decimal ,
+group  
+accounts ¤#;(¤#)
+signs USD=USD JPY=JP¥ CAD=CAD MXN=MXN PHP=PHP ZAR=R THB=฿
+compact 3=~k 6=~m 9=~mjd 12=~bn
+compact-long 3=_duisend 6=_miljoen 9=_miljard 12=_biljoen
+am vm.
+pm nm.
+dates y-MM-dd|MM-y|dd-MM|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE dd MMMM y|dd MMM y|y-MM-dd|dd MMMM y
+weekday E @^n2=E d/M
+join _
+join-long _om_
+months Januarie,Februarie,Maart,April,Mei,Junie,Julie,Augustus,September,Oktober,November,Desember
+short-months Jan.,Feb.,Mrt.,Apr.,Mei,Jun.,Jul.,Aug.,Sep.,Okt.,Nov.,Des.
+days Sondag,Maandag,Dinsdag,Woensdag,Donderdag,Vrydag,Saterdag
+short-days So.,Ma.,Di.,Wo.,Do.,Vr.,Sa.
+%lists
+_en_;_en_;,_
+=
+_en_;,_;,_
+_of_;_of_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
+%relative
+0=nou;1oor # sekonde|5oor # sekondes;1# sekonde gelede|5# sekondes gelede
+0=nou;oor # s.;# s. gelede
+0=nou;oor # s.;# s. gelede
+0=hierdie minuut;1oor # minuut|5oor # minute;1# minuut gelede|5# minute gelede
+0=hierdie minuut;oor # min.;# min. gelede
+0=hierdie minuut;oor # min.;# min. gelede
+0=hierdie uur;oor # uur;# uur gelede
+0=hierdie uur;oor # u.;# u. gelede
+0=hierdie uur;oor # u.;# u. gelede
+-2=eergister|-1=gister|0=vandag|1=môre|2=oormôre;1oor # dag|5oor # dae;1# dag gelede|5# dae gelede
+-2=eergister|-1=gister|0=vandag|1=môre|2=oormôre;1oor # dag|5oor # dae;1# dag gelede|5# dae gelede
+-2=eergister|-1=gister|0=vandag|1=môre|2=oormôre;1oor # dag|5oor # dae;1# dag gelede|5# dae gelede
+-1=verlede week|0=hierdie week|1=volgende week;1oor # week|5oor # weke;1# week gelede|5# weke gelede
+-1=verlede w.|0=hierdie w.|1=volgende w.;oor # w.;# w. gelede
+-1=verlede w.|0=hierdie w.|1=volgende w.;oor # w.;# w. gelede
+-1=verlede maand|0=vandeesmaand|1=volgende maand;1oor # maand|5oor # maande;1# maand gelede|5# maande gelede
+-1=verlede md.|0=hierdie md.|1=volgende md.;oor # md.;# md. gelede
+-1=verlede md.|0=hierdie md.|1=volgende md.;oor # md.;# md. gelede
+-1=verlede kwartaal|0=hierdie kwartaal|1=volgende kwartaal;1oor # kwartaal|5oor # kwartale;1# kwartaal gelede|5# kwartale gelede
+-1=verlede kwartaal|0=hierdie kwartaal|1=volgende kwartaal;oor # kw.;# kw. gelede
+-1=verlede kwartaal|0=hierdie kwartaal|1=volgende kwartaal;oor # kw.;# kw. gelede
+-1=verlede jaar|0=hierdie jaar|1=volgende jaar;oor # jaar;# jaar gelede
+-1=verlede j.|0=hierdie j.|1=volgende j.;oor # j.;# j. gelede
+-1=verlede j.|0=hierdie j.|1=volgende j.;oor # j.;# j. gelede
+%units
+# acre;;#ac
+# bis;;#bis
+# greep;;#greep
+1# graad Celsius|5# grade Celsius;# °C
+# sentimeter;# cm
+1# dag|5# dae;;# d.
+1# graad|5# grade;# gr.;#°
+1# graad Fahrenheit|5# grade Fahrenheit;# °F;#°
+# vloeistofons;# vl.oz.;#vl.oz.
+# voet;# vt.;#vt.
+# gelling;# gell.;#gell.
+# gigabis;# Gb;#Gb
+# gigagreep;# GB;#GB
+# gram;# g;#g
+# hektaar;# ha;#ha
+# uur;# u.
+# duim;;#″
+# kilobis;# kb;#kb
+# kilogreep;# kB;#kB
+# kilogram;# kg;#kg
+# kilometer;# km
+1# liter|5# liters;# l;#l
+# megabis;# Mb;#Mb
+# megagreep;# MB;#MB
+# meter;# m
+1# mikrosekonde|5# mikrosekondes;# μs.;#μs.
+# myl;;#myl
+# Skandinawiese myl;# smi;#smi
+# milliliter;# ml;#ml
+# millimeter;# mm
+1# millisekonde|5# millisekondes;1# ms.|5# ms;# ms.
+1# minuut|5# minute;# min.
+1# maand|5# maande;# md.
+1# nanosekonde|5# nanosekondes;# ns.;#ns.
+1# ons|5# onse;# ons.;#ons.
+# persent;#%
+# petagreep;# PB;#PB
+# pond;# lb.;##
+1# sekonde|5# sekondes;# s.
+# stone;# st;#st
+# terabis;# Tb;#Tb
+# teragreep;# TB;#TB
+1# week|5# weke;# w.
+# jaart;# jt.;#jt.
+# jaar;# j.
+%per
+@ per 
+=
+=
+=
+=
+=
+=;@/d.;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/h;@/h
+=;=;@/duim
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/ms.;=
+=
+@/maand;=;=
+=
+=
+=
+=
+=;=;@/lb.
+=
+=
+=
+=
+=
+=
+=
+%speeds
+# kilometer per uur;# km/h
+# liter per kilometer;# l/km;#l/km
+# meter per sekonde;# m/s.;#m/s.
+# myl per VSA-gelling;# m.p.VSA-g.;#m.p.g.
+# myl per uur;# myl/h;#mph
+%dates
+ce=ná Christus/n.C.
+bce=voor Christus/v.C.

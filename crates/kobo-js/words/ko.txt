@@ -1,3 +1,34 @@
+ko||KR KP|
+%locale
+accounts ¤#;(¤#)
+signs USD=US$ JPY=JP¥ AUD=AU$ PHP=PHP
+compact 3=천 4=만 8=억 12=조
+twelve yes
+time12 a h:mm:ss
+hour H시
+hour12 a h시
+am 오전
+pm 오후
+single y년|L월|d일
+dates y. M. d.|y. M.|M. d.|y년 MMMM d일|y년 MMMM|MMMM d일|y년 MMMM d일|y년 MMMM|MMMM d일|y년 MMMM d일 EEEE|y. M. d.|yy. M. d.
+weekday @ E^nsS=@ (E)^l2S=@ (E)^d=d일 E^dS=d일 (E)
+two-digits y. MM. dd.|y. M.|MM. dd.
+join _
+months 1월,2월,3월,4월,5월,6월,7월,8월,9월,10월,11월,12월
+short-months 1월,2월,3월,4월,5월,6월,7월,8월,9월,10월,11월,12월
+narrow-months 1월,2월,3월,4월,5월,6월,7월,8월,9월,10월,11월,12월
+days 일요일,월요일,화요일,수요일,목요일,금요일,토요일
+short-days 일,월,화,수,목,금,토
+%lists
+_및_;_및_;,_
+=
+=
+_또는_;_또는_;,_
+=
+=
+_;_;_
+=
+=
 %relative
 0=지금;#초 후;#초 전
 0=지금;#초 후;#초 전
@@ -70,7 +101,7 @@
 #야드;#yd
 #년
 %per
-
+@/
 에이커당 @;=;=
 비트당 @;=;=
 바이트당 @;=;=

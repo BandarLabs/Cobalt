@@ -1,0 +1,9 @@
+en||ZA|en-001
+%locale
+decimal ,
+group  
+accounts ¤#;(¤#)
+signs USD=US$ JPY=JP¥ ZAR=R
+dates y/MM/dd|MM/y|MM/dd|dd MMM y|MMM y|dd MMM|d MMMM y|MMMM y|d MMMM|EEEE, dd MMMM y|dd MMM y|y/MM/dd|dd MMMM y
+weekday E, @^l3S=E, dd MMMM y^l2=E, dd MMMM^d=E d
+two-digits y/MM/dd|MM/y|dd/MM

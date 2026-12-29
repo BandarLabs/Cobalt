@@ -1,3 +1,37 @@
+vi||VN|
+%locale
+decimal ,
+group .
+money # ¤
+signs USD=US$ AUD=AU$ PHP=PHP THB=฿
+compact 3=~N 6=~Tr 9=~T 12=~NT
+compact-long 3=_nghìn 6=_triệu 9=_tỷ 12=_nghìn_tỷ
+hour HH 'gi'ờ
+am SA
+pm CH
+dates d/M/y|M/y|d/M|d MMM, y|MMM y|d MMM|d MMMM, y|MMMM 'n'ă'm' y|d MMMM|EEEE, d MMMM, y|d MMM, y|d/M/yy
+weekday E, @^d=E, 'ng'à'y' d
+two-digits dd/MM/y|'th'á'ng' MM, y|dd-MM
+join <_
+join-long <lúc_#_
+months tháng 1,tháng 2,tháng 3,tháng 4,tháng 5,tháng 6,tháng 7,tháng 8,tháng 9,tháng 10,tháng 11,tháng 12
+short-months thg 1,thg 2,thg 3,thg 4,thg 5,thg 6,thg 7,thg 8,thg 9,thg 10,thg 11,thg 12
+months-alone Tháng 1,Tháng 2,Tháng 3,Tháng 4,Tháng 5,Tháng 6,Tháng 7,Tháng 8,Tháng 9,Tháng 10,Tháng 11,Tháng 12
+short-alone Tháng 1,Tháng 2,Tháng 3,Tháng 4,Tháng 5,Tháng 6,Tháng 7,Tháng 8,Tháng 9,Tháng 10,Tháng 11,Tháng 12
+narrow-months 1,2,3,4,5,6,7,8,9,10,11,12
+days Chủ Nhật,Thứ Hai,Thứ Ba,Thứ Tư,Thứ Năm,Thứ Sáu,Thứ Bảy
+short-days CN,Thứ 2,Thứ 3,Thứ 4,Thứ 5,Thứ 6,Thứ 7
+narrow-days CN,T2,T3,T4,T5,T6,T7
+%lists
+_và_;_và_;,_
+=
+,_;,_;,_
+_hoặc_;_hoặc_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
 %relative
 0=bây giờ;sau # giây nữa;# giây trước
 0=bây giờ;sau # giây nữa;# giây trước
@@ -26,10 +60,10 @@
 %units
 # mẫu
 # bit
-# byte;# byte;# B
+# byte;;# B
 # độ C;#°C
 # xentimét;# cm;#cm
-# ngày;# ngày;#ngày
+# ngày
 # độ;#°
 # độ F;#°F
 # aoxơ chất lỏng;# fl oz
@@ -39,8 +73,8 @@
 # gigabyte;# GB
 # gam;# g
 # héc-ta;# ha;#ha
-# giờ;# giờ;#g
-# inch;# inch;#"
+# giờ
+# inch;;#"
 # kilobit;# kb
 # kilobyte;# kB
 # kilôgam;# kg
@@ -54,21 +88,21 @@
 # dặm scandinavia;# smi
 # mililít;# mL
 # milimét;# mm;#mm
-# mili giây
-# phút;# phút;#ph
-# tháng;# tháng;#tháng
+# mili giây;;#miligiây
+# phút
+# tháng
 # nano giây
 # aoxơ;# oz
 #%
-# PB
+# petabyte;# PB
 # pao;# lb;#lb
-# giây;# giây;#gi
+# giây
 # st
 # terabit;# Tb
 # terabyte;# TB
-# tuần;# tuần;#tuần
+# tuần
 # yard;# yd;#yd
-# năm;# năm;#năm
+# năm
 %per
 @/
 =
@@ -81,12 +115,12 @@
 =
 =
 @/ft;=;@/ft
-@/gal;=;=
+@/gal;@/gal Mỹ;=
 =
 =
 =
 =
-=;=;@/giờ
+=
 =;@/in;@/in
 =
 =
@@ -102,14 +136,14 @@
 =
 =
 =
-=;=;@/phút
+=
 =
 =
 =
 =
 =
 @/lb;=;=
-=;=;@/giây
+=
 =
 =
 =

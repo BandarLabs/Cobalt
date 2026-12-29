@@ -72,10 +72,11 @@ fn sign(list: &'static str, code: &str) -> Option<&'static str> {
 #[inline(never)]
 pub fn symbol(data: &Locale, code: &str, narrow: bool) -> String {
     let own = sign(data.symbols, code);
-    let found = if narrow {
-        sign(NARROW, code).or(own)
-    } else {
-        own
+    let found = match (narrow, own) {
+        (true, own) => sign(NARROW, code).or(own),
+        // Some languages have signs for few, and write the others as codes.
+        (false, None) if data.symbols.starts_with('*') => Some(code),
+        (false, own) => own,
     };
     found
         .or_else(|| sign(SIGNS, code))
@@ -152,7 +153,7 @@ mod tests {
             title("BAM").as_deref(),
             Some("Bosnia-Herzegovina Convertible Mark")
         );
-        let english = &super::super::data::LOCALES[0];
+        let english = super::super::data::english();
         assert_eq!(symbol(english, "CAD", false), "CA$");
         assert_eq!(symbol(english, "CAD", true), "$");
         assert_eq!(symbol(english, "CHF", false), "CHF");

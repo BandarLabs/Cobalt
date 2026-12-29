@@ -1,0 +1,135 @@
+es||US PR|es-419
+%locale
+signs * USD=$ JPY=¥ XPF=CFPF
+compact 3=~K 6=~M 10:9=k~M 12=~B
+dates d/M/y|M/y|d/M|d MMM y|MMM y|d MMM|d 'de' MMMM 'de' y|MMMM 'de' y|d 'de' MMMM|EEEE, d 'de' MMMM 'de' y|d MMM y|d/M/y
+weekday E, @^s3=E, d 'de' MMM 'de' y^s2=E, d 'de' MMM^d=E d
+two-digits 
+%lists
+_y_;_y_;,_
+=
+=
+_o_;_o_;,_
+=
+=
+_y_;_y_;,_
+=
+_;_;_
+%relative
+
+
+
+
+
+
+
+
+
+
+
+
+
+-1=sem. pasada|0=esta sem.|1=próxima sem.;dentro de # sem.;hace # sem.
+-1=sem. pasada|0=esta sem.|1=próxima sem.;dentro de # sem.;hace # sem.
+
+
+
+
+
+
+
+
+
+%units
+
+
+
+
+
+1# día|5# días;;#d
+
+1# grado Fahrenheit|5# grados Fahrenheit;# °F;#°
+
+
+
+
+
+
+
+
+
+
+
+
+1# kilómetro|5# kilómetros;# km;1# km|5#km
+
+
+
+
+
+
+1# milla escandinava|5# millas escandinavas;# mil;#mil
+
+1# milímetro|5# milímetros;# mm;1# mm|5#mm
+
+
+1# mes|5# meses;1# m|5# mm.;#m
+
+
+
+
+
+
+
+
+
+
+
+1# año|5# años;1# a|5# aa.;#a
+%per
+
+
+
+
+
+
+=;@/d;=
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=;@/a;=

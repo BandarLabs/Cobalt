@@ -1,3 +1,41 @@
+fi||FI|
+%locale
+decimal ,
+group  
+minus −
+percent # %
+money # ¤
+signs * USD=$ EUR=€ GBP=£ JPY=¥ XAF=FCFA XOF=F CFA
+compact 3=~t. 6=~milj. 9=~mrd. 12=~bilj.
+compact-long 3=1_tuhat|5_tuhatta 6=1_miljoona|5_miljoonaa 9=1_miljardi|5_miljardia 12=1_biljoona|5_biljoonaa
+nan epäluku
+time H.mm.ss
+time12 h.mm.ss a
+hour H
+am ap.
+pm ip.
+dates d.M.y|M.y|d.M.|d.M.y|LLL y|d.M.|d. MMMM y|LLLL y|d. MMMM|cccc d. MMMM y|d.M.y|d.M.y
+weekday E @^d=E d.
+two-digits dd.MM.y|M.y|dd.MM.
+join _klo_
+months tammikuuta,helmikuuta,maaliskuuta,huhtikuuta,toukokuuta,kesäkuuta,heinäkuuta,elokuuta,syyskuuta,lokakuuta,marraskuuta,joulukuuta
+short-months tammi,helmi,maalis,huhti,touko,kesä,heinä,elo,syys,loka,marras,joulu
+months-alone tammikuu,helmikuu,maaliskuu,huhtikuu,toukokuu,kesäkuu,heinäkuu,elokuu,syyskuu,lokakuu,marraskuu,joulukuu
+narrow-months T,H,M,H,T,K,H,E,S,L,M,J
+days sunnuntaina,maanantaina,tiistaina,keskiviikkona,torstaina,perjantaina,lauantaina
+short-days su,ma,ti,ke,to,pe,la
+days-alone sunnuntai,maanantai,tiistai,keskiviikko,torstai,perjantai,lauantai
+narrow-days S,M,T,K,T,P,L
+%lists
+_ja_;_ja_;,_
+=
+=
+_tai_;_tai_;,_
+=
+=
+_ja_;_ja_;,_
+,_;,_;,_
+_;_;_
 %relative
 0=nyt;# sekunnin päästä;1# sekunti sitten|5# sekuntia sitten
 0=nyt;# s päästä;# s sitten
@@ -6,8 +44,8 @@
 0=minuutin sisällä;# min päästä;# min sitten
 0=minuutin sisällä;# min päästä;# min sitten
 0=tämän tunnin aikana;# tunnin päästä;1# tunti sitten|5# tuntia sitten
-0=tunnin sisällä;# h päästä;# h sitten
-0=tunnin sisällä;# h päästä;# h sitten
+0=tunnin sisällä;# t päästä;# t sitten
+0=tunnin sisällä;# t päästä;# t sitten
 -2=toissa päivänä|-1=eilen|0=tänään|1=huomenna|2=ylihuomenna;# päivän päästä;1# päivä sitten|5# päivää sitten
 -2=toissap.|-1=eilen|0=tänään|1=huom.|2=ylihuom.;# pv päästä;# pv sitten
 -2=toissap.|-1=eilen|0=tänään|1=huom.|2=ylihuom.;# pv päästä;# pv sitten
@@ -24,51 +62,51 @@
 -1=viime v|0=tänä v|1=ensi v;# v päästä;# v sitten
 -1=viime v|0=tänä v|1=ensi v;# v päästä;# v sitten
 %units
-1# eekkeri|5# eekkeriä;# ac;# ac
-1# bitti|5# bittiä;# b;# b
-1# tavu|5# tavua;# t;# t
-1# celsiusaste|5# celsiusastetta;# °C;#°
-1# senttimetri|5# senttimetriä;# cm;# cm
-1# päivä|5# päivää;# pv
+1# eekkeri|5# eekkeriä;# ac;#ac
+1# bitti|5# bittiä;# b;#b
+1# tavu|5# tavua;# t;#t
+1# celsiusaste|5# celsiusastetta;# °C;#°
+1# senttimetri|5# senttimetriä;# cm;#cm
+1# päivä|5# päivää;# pv;#pv
 1# aste|5# astetta;#°
-1# fahrenheitaste|5# fahrenheitastetta;# °F;#°F
-1# nesteunssi|5# nesteunssia;# fl oz;# fl oz
+1# fahrenheitaste|5# fahrenheitastetta;# °F;#°F
+1# nesteunssi|5# nesteunssia;# fl oz;#fl oz
 1# jalka|5# jalkaa;# ft;#′
-1# am. gallona|5# am. gallonaa;# am. gal;# am.gal
-1# gigabitti|5# gigabittiä;# Gb;# Gb
-1# gigatavu|5# gigatavua;# Gt;# Gt
-1# gramma|5# grammaa;# g;# g
-1# hehtaari|5# hehtaaria;# ha;# ha
-1# tunti|5# tuntia;# h
+1# am. gallona|5# am. gallonaa;# am. gal;#am.gal
+1# gigabitti|5# gigabittiä;# Gb;#Gb
+1# gigatavu|5# gigatavua;# Gt;#Gt
+1# gramma|5# grammaa;# g;#g
+1# hehtaari|5# hehtaaria;# ha;#ha
+1# tunti|5# tuntia;# t;#t
 1# tuuma|5# tuumaa;# in;#″
-1# kilobitti|5# kilobittiä;# kb;# kb
-1# kilotavu|5# kilotavua;# kt;# kt
-1# kilogramma|5# kilogrammaa;# kg;# kg
-1# kilometri|5# kilometriä;# km;# km
-1# litra|5# litraa;# l;# l
-1# megabitti|5# megabittiä;# Mb;# Mb
-1# megatavu|5# megatavua;# Mt;# Mt
-1# metri|5# metriä;# m;# m
-1# mikrosekunti|5# mikrosekuntia;# μs
-1# maili|5# mailia;# mi;# mi
-1# peninkulma|5# peninkulmaa;# pnk;# pnk
-1# millilitra|5# millilitraa;# ml;# ml
-1# millimetri|5# millimetriä;# mm;# mm
-1# millisekunti|5# millisekuntia;# ms
-1# minuutti|5# minuuttia;# min
-1# kuukausi|5# kuukautta;# kk
-1# nanosekunti|5# nanosekuntia;# ns
-1# unssi|5# unssia;# oz;# oz
+1# kilobitti|5# kilobittiä;# kb;#kb
+1# kilotavu|5# kilotavua;# kt;#kt
+1# kilogramma|5# kilogrammaa;# kg;#kg
+1# kilometri|5# kilometriä;# km;#km
+1# litra|5# litraa;# l;#l
+1# megabitti|5# megabittiä;# Mb;#Mb
+1# megatavu|5# megatavua;# Mt;#Mt
+1# metri|5# metriä;# m;#m
+1# mikrosekunti|5# mikrosekuntia;# μs;#μs
+1# maili|5# mailia;# mi;#mi
+1# peninkulma|5# peninkulmaa;# pnk;#pnk
+1# millilitra|5# millilitraa;# ml;#ml
+1# millimetri|5# millimetriä;# mm;#mm
+1# millisekunti|5# millisekuntia;# ms;#ms
+1# minuutti|5# minuuttia;# min;#min
+1# kuukausi|5# kuukautta;# kk;#kk
+1# nanosekunti|5# nanosekuntia;# ns;#ns
+1# unssi|5# unssia;# oz;#oz
 1# prosentti|5# prosenttia;# %
-1# petatavu|5# petatavua;# Pt;# Pt
-1# pauna|5# paunaa;# lb;# lb
-1# sekunti|5# sekuntia;# s
-1# stone|5# stonea;# st;# st
-1# terabitti|5# terabittiä;# Tb;# Tb
-1# teratavu|5# teratavua;# Tt;# Tt
-1# viikko|5# viikkoa;# vk
-1# jaardi|5# jaardia;# yd;# yd
-1# vuosi|5# vuotta;# v
+1# petatavu|5# petatavua;# Pt;#Pt
+1# pauna|5# paunaa;# lb;#lb
+1# sekunti|5# sekuntia;# s;#s
+1# stone|5# stonea;# st;#st
+1# terabitti|5# terabittiä;# Tb;#Tb
+1# teratavu|5# teratavua;# Tt;#Tt
+1# viikko|5# viikkoa;# vk;#vk
+1# jaardi|5# jaardia;# yd;#yd
+1# vuosi|5# vuotta;# v;#v
 %per
 @/
 =
@@ -117,11 +155,11 @@
 =
 @ / vuosi;=;=
 %speeds
-1# kilometri tunnissa|5# kilometriä tunnissa;# km/h;# km/h
-1# litra / kilometri|5# litraa / kilometri;# l/km;# l/km
-1# metri sekunnissa|5# metriä sekunnissa;# m/s;# m/s
-1# maili / am. gallona|5# mailia / am. gallona;# mpg-am;# mpg-am
-1# maili tunnissa|5# mailia tunnissa;# mi/h;# mi/h
+1# kilometri tunnissa|5# kilometriä tunnissa;# km/h;#km/h
+1# litra / kilometri|5# litraa / kilometri;# l/km;#l/km
+1# metri sekunnissa|5# metriä sekunnissa;# m/s;#m/s
+1# maili / am. gallona|5# mailia / am. gallona;# mpg-am;#mpg-am
+1# maili tunnissa|5# mailia tunnissa;# mi/h;#mi/h
 %dates
 ce=jälkeen Kristuksen syntymän/jKr./jKr
 bce=ennen Kristuksen syntymää/eKr./eKr

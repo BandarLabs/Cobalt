@@ -1,0 +1,160 @@
+sl||SI|
+%locale
+decimal ,
+group .
+minus −
+least 2
+percent # %
+money # ¤
+accounts # ¤;(# ¤)
+signs GBP=GBP AUD=AUD CAD=CAD NZD=NZD MXN=MXN TWD=TWD BRL=BRL PHP=PHP XCD=XCD
+compact 3=~tis. 6=~mio. 9=~mrd. 12=~bil.
+compact-long 3=_tisoč 6=1_milijon|2_milijona|3_milijone|5_milijonov 7:6=1_milijon|3_milijoni|5_milijonov 9=1_milijarda|2_milijardi|3_milijarde|5_milijard 12=1_bilijon|2_bilijona|3_bilijoni|5_bilijonov
+hour HH'h'
+am dop.
+pm pop.
+single y|L|d.
+dates d. M. y|M/y|d. M.|d. MMM y|MMM y|d. MMM|d. MMMM y|MMMM y|d. MMMM|EEEE, d. MMMM y|d. MMM y|d. M. y
+weekday E, @
+join-long _ob_
+months januar,februar,marec,april,maj,junij,julij,avgust,september,oktober,november,december
+short-months jan.,feb.,mar.,apr.,maj,jun.,jul.,avg.,sep.,okt.,nov.,dec.
+days nedelja,ponedeljek,torek,sreda,četrtek,petek,sobota
+short-days ned.,pon.,tor.,sre.,čet.,pet.,sob.
+%lists
+_in_;_in_;,_
+=
+=
+_ali_;_ali_;,_
+=
+=
+_in_;_in_;,_
+=
+=
+%relative
+0=zdaj;1čez # sekundo|2čez # sekundi|3čez # sekunde|5čez # sekund;1pred # sekundo|2pred # sekundama|5pred # sekundami
+0=zdaj;čez # s;pred # s
+0=zdaj;čez # s;pred # s
+0=to minuto;1čez # minuto|2čez # minuti|3čez # minute|5čez # minut;1pred # minuto|2pred # minutama|5pred # minutami
+0=to minuto;čez # min.;pred # min.
+0=to minuto;čez # min;pred # min
+0=v tej uri;1čez # uro|2čez # uri|3čez # ure|5čez # ur;1pred # uro|2pred # urama|5pred # urami
+0=v tej uri;1čez # uro|2čez # uri|3čez # ure|5čez # ur;1pred # uro|2pred # urama|5pred # urami
+0=v tej uri;čez # h;pred # h
+-2=predvčerajšnjim|-1=včeraj|0=danes|1=jutri|2=pojutrišnjem;1čez # dan|2čez # dneva|5čez # dni;1pred # dnevom|2pred # dnevoma|5pred # dnevi
+-2=predvčerajšnjim|-1=včeraj|0=danes|1=jutri|2=pojutrišnjem;1čez # dan|2čez # dneva|5čez # dni;1pred # dnevom|2pred # dnevoma|5pred # dnevi
+-2=predvčerajšnjim|-1=včeraj|0=danes|1=jutri|2=pojutrišnjem;1čez # dan|2čez # dneva|5čez # dni;1pred # dnevom|2pred # dnevoma|5pred # dnevi
+-1=prejšnji teden|0=ta teden|1=naslednji teden;1čez # teden|2čez # tedna|3čez # tedne|5čez # tednov;1pred # tednom|2pred # tednoma|5pred # tedni
+-1=prejšnji ted.|0=ta ted.|1=naslednji ted.;čez # ted.;pred # ted.
+-1=prej. ted.|0=ta ted.|1=nasl. ted.;čez # ted.;pred # ted.
+-1=prejšnji mesec|0=ta mesec|1=naslednji mesec;1čez # mesec|2čez # meseca|3čez # mesece|5čez # mesecev;1pred # mesecem|2pred # mesecema|5pred # meseci
+-1=prejšnji mes.|0=ta mes.|1=naslednji mes.;čez # mes.;pred # mes.
+-1=prej. mes.|0=ta mes.|1=nasl. mes.;čez # mes.;pred # mes.
+-1=zadnje četrtletje|0=to četrtletje|1=naslednje četrtletje;1čez # četrtletje|2čez # četrtletji|3čez # četrtletja|5čez # četrtletij;1pred # četrtletjem|2pred # četrtletjema|5pred # četrtletji
+-1=zadnje četrtletje|0=to četrtletje|1=naslednje četrtletje;čez # četrtl.;pred # četrtl.
+-1=zadnje četrtletje|0=to četrtletje|1=naslednje četrtletje;čez # četr.;pred # četr.
+-1=lani|0=letos|1=naslednje leto;1čez # leto|2čez # leti|3čez # leta|5čez # let;1pred # letom|2pred # letoma|5pred # leti
+-1=lani|0=letos|1=naslednje leto;1čez # leto|2čez # leti|3čez # leta|5čez # let;1pred # letom|2pred # letoma|5pred # leti
+-1=lani|0=letos|1=naslednje leto;1čez # leto|2čez # leti|3čez # leta|5čez # let;1pred # letom|2pred # letoma|5pred # leti
+%units
+1# aker|2# akra|3# akri|5# akrov;# ac
+1# bit|2# bita|3# biti|5# bitov
+1# bajt|2# bajta|3# bajti|5# bajtov;;1# bajt|2# bajta|3# bajti|5# B
+1# stopinja Celzija|2# stopinji Celzija|3# stopinje Celzija|5# stopinj Celzija;# °C;# °
+1# centimeter|2# centimetra|3# centimetri|5# centimetrov;# cm
+1# dan|2# dneva|5# dni;# d
+1# stopinja|2# stopinji|3# stopinje|5# stopinj;# °
+1# stopinja Farenheita|2# stopinji Farenheita|3# stopinje Farenheita|5# stopinj Farenheita;# °F
+1# tekoča unča|2# tekoči unči|3# tekoče unče|5# tekočih unč;# fl oz
+1# čevelj|2# čevlja|3# čevlji|5# čevljev;# ft
+1# galona|2# galoni|3# galone|5# galon;# gal
+1# gigabit|2# gigabita|3# gigabiti|5# gigabitov;# Gb
+1# gigabajt|2# gigabajta|3# gigabajti|5# gigabajtov;# GB
+1# gram|2# grama|3# grami|5# gramov;# g
+1# hektar|2# hektara|3# hektari|5# hektarov;# ha
+1# ura|2# uri|3# ure|5# ur;# h
+1# palec|2# palca|3# palci|5# palcev;# in
+1# kilobit|2# kilobita|3# kilobiti|5# kilobitov;# kb
+1# kilobajt|2# kilobajta|3# kilobajti|5# kilobajtov;# kB
+1# kilogram|2# kilograma|3# kilogrami|5# kilogramov;# kg
+1# kilometer|2# kilometra|3# kilometri|5# kilometrov;# km
+1# liter|2# litra|3# litri|5# litrov;# l
+1# megabit|2# megabita|3# megabiti|5# megabitov;# Mb
+1# megabajt|2# megabajta|3# megabajti|5# megabajtov;# MB
+1# meter|2# metra|3# metri|5# metrov;# m
+1# mikrosekunda|2# mikrosekundi|3# mikrosekunde|5# mikrosekund;# μs
+1# milja|2# milji|3# milje|5# milj;# mi
+1# skandinavska milja|2# skandinavski milji|3# skandinavske milje|5# skandinavskih milj;# smi
+1# mililiter|2# mililitra|3# mililitri|5# militrov;# ml
+1# milimeter|2# milimetra|3# milimetri|5# milimetrov;# mm
+1# milisekunda|2# millisekundi|3# milisekunde|5# milisekund;# ms
+1# minuta|2# minuti|3# minute|5# minut;# min
+1# mesec|2# meseca|3# meseci|5# mesecev;# m
+1# nanosekunda|2# nanosekundi|3# nanosekunde|5# nanosekund;# ns
+1# unča|2# unči|3# unče|5# unč;# oz
+1# odstotek|2# odstotka|3# odstotki|5# odstotkov;# %
+1# petabajt|2# petabajta|3# petabajti|5# petabajtov;# PB
+1# funt|2# funta|3# funti|5# funtov;# lb
+1# sekunda|2# sekundi|3# sekunde|5# sekund;# sek.;# s
+1# stone|2# stona|3# stoni|5# stonov;# st
+1# terabit|2# terabita|3# terabiti|5# terabitov;# Tb
+1# terabajt|2# terabajta|3# terabajti|5# terabajtov;# TB
+1# teden|2# tedna|3# tedni|5# tednov;# t
+1# jard|2# jarda|3# jardi|5# jardov;# yd
+1# leto|2# leti|5# let;# l
+%per
+@/
+=
+=;@/bit;@/bit
+=;@/bajt;@/bajt
+=
+@ na centimeter;=;=
+@ na dan;@ na dan;@/dan.
+=
+=
+=
+@ na čevelj;=;=
+@ na galono;=;=
+=
+=
+@ na gram;=;=
+=
+@ na uro;=;=
+@ na palec;=;=
+=
+=
+@ na kilogram;=;=
+@ na kilometer;=;=
+@ na liter;=;=
+=
+=
+@ na meter;=;=
+=
+=
+=
+=
+=
+=
+@ na minuto;=;=
+@ na mesec;=;=
+=
+@ na unčo;=;=
+=
+=
+@ na funt;=;=
+@ na sekundo;@/s;=
+=
+=
+=
+@ na teden;=;=
+=
+@ na leto;=;=
+%speeds
+1# kilometer na uro|2# kilometra na uro|3# kilometri na uro|5# kilometrov na uro;# km/h
+1# liter na kilometer|2# litra na kilometer|3# litri na kilometer|5# litrov na kilometer;# l/km
+1# meter na sekundo|2# metra na sekundo|3# metri na sekundo|5# metrov na sekundo;# m/s
+1# milja na galono|2# milji na galono|3# milje na galono|5# milj na galono;# mpg
+1# milja na uro|2# milji na uro|3# milje na uro|5# milj na uro;# mi/h
+%dates
+ce=po Kristusu/po Kr.
+bce=pred Kristusom/pr. Kr.

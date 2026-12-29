@@ -1,0 +1,4 @@
+pa||IN PK|root
+%locale
+twelve yes
+styled12 hh:mm:ss a

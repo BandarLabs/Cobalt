@@ -1,3 +1,32 @@
+de||DE BE IT LU|
+%locale
+decimal ,
+group .
+percent # %
+money # ¤
+signs AUD=AU$ PHP=PHP THB=฿
+compact 6=~Mio. 9=~Mrd. 12=~Bio.
+compact-long 3=_Tausend 6=1_Million|5_Millionen 9=1_Milliarde|5_Milliarden 12=1_Billion|5_Billionen
+hour HH 'Uhr'
+dates d.M.y|M.y|d.M.|d. MMM y|MMM y|d. MMM|d. MMMM y|MMMM y|d. MMMM|EEEE, d. MMMM y|dd.MM.y|dd.MM.yy
+weekday E, @^d=E, d.
+join-long _um_
+months Januar,Februar,März,April,Mai,Juni,Juli,August,September,Oktober,November,Dezember
+short-months Jan.,Feb.,März,Apr.,Mai,Juni,Juli,Aug.,Sept.,Okt.,Nov.,Dez.
+short-alone Jan,Feb,Mär,Apr,Mai,Jun,Jul,Aug,Sep,Okt,Nov,Dez
+days Sonntag,Montag,Dienstag,Mittwoch,Donnerstag,Freitag,Samstag
+short-days So.,Mo.,Di.,Mi.,Do.,Fr.,Sa.
+short-days-alone So,Mo,Di,Mi,Do,Fr,Sa
+%lists
+_und_;_und_;,_
+=
+=
+_oder_;_oder_;,_
+=
+=
+,_;_und_;,_
+=
+=
 %relative
 0=jetzt;1in # Sekunde|5in # Sekunden;1vor # Sekunde|5vor # Sekunden
 0=jetzt;in # Sek.;vor # Sek.
@@ -25,22 +54,22 @@
 -1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr;1in # Jahr|5in # Jahren;1vor # Jahr|5vor # Jahren
 %units
 1# Acre|5# Acres;# ac
-1# Bit|5# Bit;1# Bit|5# Bit;# b
-1# Byte|5# Byte;1# Byte|5# Byte;# B
+1# Bit|5# Bit;;# b
+1# Byte|5# Byte;;# B
 # Grad Celsius;# °C
 # Zentimeter;# cm
-1# Tag|5# Tage;# Tg.;#d
+1# Tag|5# Tage;# Tg.;# T
 # Grad;#°
 # Grad Fahrenheit;# °F;#°F
-1# Flüssigunze|5# Flüssigunzen;1# fl.oz.|5# fl oz
+1# Flüssigunze|5# Flüssigunzen;# fl oz
 # Fuß;# ft
 1# Gallone|5# Gallonen;# gal
 1# Gigabit|5# Gigabit;# Gb
 1# Gigabyte|5# Gigabyte;# GB
 # Gramm;# g
 # Hektar;# ha
-1# Stunde|5# Stunden;# Std.;#h
-# Zoll
+1# Stunde|5# Stunden;# Std.
+# Zoll;1# in|5# in
 1# Kilobit|5# Kilobit;# kb
 1# Kilobyte|5# Kilobyte;# kB
 # Kilogramm;# kg
@@ -49,26 +78,26 @@
 1# Megabit|5# Megabit;# Mb
 1# Megabyte|5# Megabyte;# MB
 # Meter;# m
-1# Mikrosekunde|5# Mikrosekunden;# μs;#μs
+1# Mikrosekunde|5# Mikrosekunden;# μs
 1# Meile|5# Meilen;# mi
 1# skandinavische Meile|5# skandinavische Meilen;# smi;#smi
 # Milliliter;# ml
 # Millimeter;# mm
-1# Millisekunde|5# Millisekunden;# ms;#ms
-1# Minute|5# Minuten;# Min.;#min
-1# Monat|5# Monate;# Mon.;#M
-1# Nanosekunde|5# Nanosekunden;# ns;#ns
+1# Millisekunde|5# Millisekunden;# ms
+1# Minute|5# Minuten;# Min.
+1# Monat|5# Monate;# Mon.;# M
+1# Nanosekunde|5# Nanosekunden;# ns
 1# Unze|5# Unzen;# oz
 # Prozent;# %
 # Petabyte;# PB
 # Pfund;# lb
-1# Sekunde|5# Sekunden;# Sek.;#s
+1# Sekunde|5# Sekunden;# Sek.
 1# Stone|5# Stones;# st
 1# Terabit|5# Terabit;# Tb
 1# Terabyte|5# Terabyte;# TB
-1# Woche|5# Wochen;# Wo.;#W
+1# Woche|5# Wochen;# Wo.;# W
 1# Yard|5# Yards;# yd
-1# Jahr|5# Jahre;# J;#J
+1# Jahr|5# Jahre;# J
 %per
 @ pro 
 =
@@ -76,11 +105,7 @@
 =
 =
 =
-=
-=
-=
-=;@/fl.oz.;@/fl.oz.
-=
+=;@/T;=
 =
 =
 =
@@ -90,7 +115,7 @@
 =
 =
 =
-=
+=;@/h;@/h
 =
 =
 =
@@ -106,10 +131,14 @@
 =
 =
 =
+=;@/min;@/min
+=;@/M;=
 =
 =
 =
 =
+=
+=;@/s;@/s
 =
 =
 =

@@ -110,7 +110,7 @@ pub fn of(vm: &mut Vm, c: &Call) -> Res<Value> {
             let name = match f.style {
                 "long" => currency::title(&code),
                 style => {
-                    let sign = currency::symbol(&data::LOCALES[0], &code, style == "narrow");
+                    let sign = currency::symbol(data::english(), &code, style == "narrow");
                     (sign != code).then_some(sign)
                 }
             };

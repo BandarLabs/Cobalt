@@ -1,74 +1,111 @@
+ca||ES AD FR IT|
+%locale
+decimal ,
+group .
+percent # %
+money # ¤
+accounts # ¤;(# ¤)
+signs USD=USD CNY=CNY AUD=AU$ CAD=CAD MXN=MXN BRL=BRL PHP=PHP XCD=XCD THB=฿
+compact 3=~k 6=~M 10:9=~kM 12=~B
+compact-long 3=1_miler|5_milers 6=1_milió|5_milions 9=1_miler_de_milions|5_milers_de_milions 12=1_bilió|5_bilions
+time H:mm:ss
+hour H
+am a. m.
+pm p. m.
+dates d/M/y|M/y|d/M|d MMM y|LLL y|d MMM|d MMMM 'del' y|LLLL 'del' y|d MMMM|EEEE, d MMMM 'del' y|d MMM y|d/M/yy
+weekday E, @^n2=E @^s3L=E, d MMM 'del' y^d=E d
+join _
+join-name ,_
+join-long _a_les_
+months de gener,de febrer,de març,d’abril,de maig,de juny,de juliol,d’agost,de setembre,d’octubre,de novembre,de desembre
+short-months de gen.,de febr.,de març,d’abr.,de maig,de juny,de jul.,d’ag.,de set.,d’oct.,de nov.,de des.
+months-alone gener,febrer,març,abril,maig,juny,juliol,agost,setembre,octubre,novembre,desembre
+short-alone gen.,febr.,març,abr.,maig,juny,jul.,ag.,set.,oct.,nov.,des.
+narrow-months GN,FB,MÇ,AB,MG,JN,JL,AG,ST,OC,NV,DS
+days diumenge,dilluns,dimarts,dimecres,dijous,divendres,dissabte
+short-days dg.,dl.,dt.,dc.,dj.,dv.,ds.
+narrow-days dg.,dl.,dt.,dc.,dj.,dv.,ds.
+%lists
+_i_;_i_;,_
+=
+=
+_o_;_o_;,_
+=
+=
+_i_;_i_;,_
+=
+=
 %relative
-0=ara;1d’aquí a # segon|4d’aquí a # segons|5d’aquí a # segons;1fa # segon|4fa # segons|5fa # segons
+0=ara;1d’aquí a # segon|5d’aquí a # segons;1fa # segon|5fa # segons
 0=ara;d’aquí a # s;fa # s
 0=ara;d’aquí a # s;fa # s
-0=aquest minut;1d’aquí a # minut|4d’aquí a # minuts|5d’aquí a # minuts;1fa # minut|4fa # minuts|5fa # minuts
+0=aquest minut;1d’aquí a # minut|5d’aquí a # minuts;1fa # minut|5fa # minuts
 0=aquest minut;d’aquí a # min;fa # min
 0=aquest minut;d’aquí a # min;fa # min
-0=aquesta hora;1d’aquí a # hora|4d’aquí a # hores|5d’aquí a # hores;1fa # hora|4fa # hores|5fa # hores
+0=aquesta hora;1d’aquí a # hora|5d’aquí a # hores;1fa # hora|5fa # hores
 0=aquesta hora;d’aquí a # h;fa # h
 0=aquesta hora;d‘aquí a # h;fa # h
--2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|4d’aquí a # dies|5d’aquí a # dies;1fa # dia|4fa # dies|5fa # dies
--2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|4d’aquí a # dies|5d’aquí a # dies;1fa # dia|4fa # dies|5fa # dies
--2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|4d’aquí a # dies|5d’aquí a # dies;1fa # dia|4fa # dies|5fa # dies
--1=la setmana passada|0=aquesta setmana|1=la setmana que ve;1d’aquí a # setmana|4d’aquí a # setmanes|5d’aquí a # setmanes;1fa # setmana|4fa # setmanes|5fa # setmanes
+-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|5d’aquí a # dies;1fa # dia|5fa # dies
+-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|5d’aquí a # dies;1fa # dia|5fa # dies
+-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat;1d’aquí a # dia|5d’aquí a # dies;1fa # dia|5fa # dies
+-1=la setmana passada|0=aquesta setmana|1=la setmana que ve;1d’aquí a # setmana|5d’aquí a # setmanes;1fa # setmana|5fa # setmanes
 -1=la setm. passada|0=aquesta setm.|1=la setm. que ve;d’aquí a # setm.;fa # setm.
 -1=la setm. passada|0=aquesta setm.|1=la setm. que ve;d’aquí a # setm.;fa # setm.
--1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|4d’aquí a # mesos|5d’aquí a # mesos;1fa # mes|4fa # mesos|5fa # mesos
--1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|4d’aquí a # mesos|5d’aquí a # mesos;1fa # mes|4fa # mesos|5fa # mesos
--1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|4d’aquí a # mesos|5d’aquí a # mesos;1fa # mes|4fa # mesos|5fa # mesos
--1=el trimestre passat|0=aquest trimestre|1=el trimestre que ve;1d’aquí a # trimestre|4d’aquí a # trimestres|5d’aquí a # trimestres;1fa # trimestre|4fa # trimestres|5fa # trimestres
+-1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|5d’aquí a # mesos;1fa # mes|5fa # mesos
+-1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|5d’aquí a # mesos;1fa # mes|5fa # mesos
+-1=el mes passat|0=aquest mes|1=el mes que ve;1d’aquí a # mes|5d’aquí a # mesos;1fa # mes|5fa # mesos
+-1=el trimestre passat|0=aquest trimestre|1=el trimestre que ve;1d’aquí a # trimestre|5d’aquí a # trimestres;1fa # trimestre|5fa # trimestres
 -1=el trim. passat|0=aquest trim.|1=el trim. que ve;d’aquí a # trim.;fa # trim.
 -1=trim. passat|0=aquest trim.|1=trim. vinent;d’aquí a # trim.;fa # trim.
--1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|4d’aquí a # anys|5d’aquí a # anys;1fa # any|4fa # anys|5fa # anys
--1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|4d’aquí a # anys|5d’aquí a # anys;1fa # any|4fa # anys|5fa # anys
--1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|4d’aquí a # anys|5d’aquí a # anys;1fa # any|4fa # anys|5fa # anys
+-1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|5d’aquí a # anys;1fa # any|5fa # anys
+-1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|5d’aquí a # anys;1fa # any|5fa # anys
+-1=l’any passat|0=enguany|1=l’any que ve;1d’aquí a # any|5d’aquí a # anys;1fa # any|5fa # anys
 %units
-1# acre|4# acres|5# acres;# ac
-1# bit|4# bits|5# bits
-1# byte|4# bytes|5# bytes;# B
-1# grau Celsius|4# graus Celsius|5# graus Celsius;# °C
-1# centímetre|4# centímetres|5# centímetres;# cm;#cm
-1# dia|4# dies|5# dies;1# dia|4# dies|5# dies;# d
-1# grau|4# graus|5# graus;#°
-1# grau Fahrenheit|4# graus Fahrenheit|5# graus Fahrenheit;# °F;#°F
-1# unça líquida|4# unces líquides|5# unces líquides;# fl oz
-1# peu|4# peus|5# peus;# ft;#ft
-1# galó|4# galons|5# galons;# gal
-1# gigabit|4# gigabits|5# gigabits;# Gb
-1# gigabyte|4# gigabytes|5# gigabytes;# GB
-1# gram|4# grams|5# grams;# g
-1# hectàrea|4# hectàrees|5# hectàrees;# ha
-1# hora|4# hores|5# hores;# h
-1# polzada|4# polzades|5# polzades;# in;#in
-1# kilobit|4# kilobits|5# kilobits;# kb
-1# kilobyte|4# kilobytes|5# kilobytes;# kB
-1# quilogram|4# quilograms|5# quilograms;# kg
-1# quilòmetre|4# quilòmetres|5# quilòmetres;# km;#km
-1# litre|4# litres|5# litres;# l
-1# megabit|4# megabits|5# megabits;# Mbit
-1# megabyte|4# megabytes|5# megabytes;# MB
-1# metre|4# metres|5# metres;# m;#m
-1# microsegon|4# microsegons|5# microsegons;# μs
-1# milla|4# milles|5# milles;# mi;#mi
-1# milla escandinava|4# milles escandinaves|5# milles escandinaves;# smi
-1# mil·lilitre|4# mil·lilitres|5# mil·lilitres;# ml
-1# mil·límetre|4# mil·límetres|5# mil·límetres;# mm;#mm
-1# mil·lisegon|4# mil·lisegons|5# mil·lisegons;# ms
-1# minut|4# minuts|5# minuts;# min
-1# mes|4# mesos|5# mesos;1# mes|4# m|5# m;# m
-1# nanosegon|4# nanosegons|5# nanosegons;# ns
-1# unça|4# unces|5# unces;# oz
+1# acre|5# acres;# ac
+1# bit|5# bits
+1# byte|5# bytes;# B
+1# grau Celsius|5# graus Celsius;# °C
+1# centímetre|5# centímetres;# cm
+1# dia|5# dies;;# d
+1# grau|5# graus;#°
+1# grau Fahrenheit|5# graus Fahrenheit;# °F;#°F
+1# unça líquida|5# unces líquides;# fl oz
+1# peu|5# peus;# ft
+1# galó|5# galons;# gal
+1# gigabit|5# gigabits;# Gb
+1# gigabyte|5# gigabytes;# GB
+1# gram|5# grams;# g
+1# hectàrea|5# hectàrees;# ha
+1# hora|5# hores;# h
+1# polzada|5# polzades;# in
+1# kilobit|5# kilobits;# kb
+1# kilobyte|5# kilobytes;# kB
+1# quilogram|5# quilograms;# kg
+1# quilòmetre|5# quilòmetres;# km
+1# litre|5# litres;# l
+1# megabit|5# megabits;# Mbit
+1# megabyte|5# megabytes;# MB
+1# metre|5# metres;# m
+1# microsegon|5# microsegons;# μs
+1# milla|5# milles;# mi
+1# milla escandinava|5# milles escandinaves;# smi
+1# mil·lilitre|5# mil·lilitres;# ml
+1# mil·límetre|5# mil·límetres;# mm
+1# mil·lisegon|5# mil·lisegons;# ms
+1# minut|5# minuts;# min
+1# mes|5# mesos;1# mes|5# m;# m
+1# nanosegon|5# nanosegons;# ns
+1# unça|5# unces;# oz
 # per cent;# %
-1# petabyte|4# petabytes|5# petabytes;# PB
-1# lliura|4# lliures|5# lliures;# lb
-1# segon|4# segons|5# segons;# s
-1# pedra|4# pedres|5# pedres;# st
-1# terabit|4# terabits|5# terabits;# Tb
-1# terabyte|4# terabytes|5# terabytes;# TB
-1# setmana|4# setmanes|5# setmanes;# setm.;#setm
-1# iarda|4# iardes|5# iardes;# yd;#yd
-1# any|4# anys|5# anys;1# any|4# anys|5# anys;1#any|4#anys|5#anys
+1# petabyte|5# petabytes;# PB
+1# lliura|5# lliures;# lb
+1# segon|5# segons;# s
+1# pedra|5# pedres;# st
+1# terabit|5# terabits;# Tb
+1# terabyte|5# terabytes;# TB
+1# setmana|5# setmanes;# setm.
+1# iarda|5# iardes;# yd
+1# any|5# anys
 %per
 @ per 
 =
@@ -117,11 +154,11 @@
 =
 =;@/a;@/any
 %speeds
-1# quilòmetre per hora|4# quilòmetres per hora|5# quilòmetres per hora;# km/h
-1# litre per quilòmetre|4# litres per quilòmetre|5# litres per quilòmetre;# l/km
-1# metre per segon|4# metres per segon|5# metres per segon;# m/s;#m/s
-1# milla per galó|4# milles per galó|5# milles per galó;# mi/gal
-1# milla per hora|4# milles per hora|5# milles per hora;# mi/h;#mi/h
+1# quilòmetre per hora|5# quilòmetres per hora;# km/h
+1# litre per quilòmetre|5# litres per quilòmetre;# l/km
+1# metre per segon|5# metres per segon;# m/s
+1# milla per galó|5# milles per galó;# mi/gal
+1# milla per hora|5# milles per hora;# mi/h
 %dates
 ce=després de Crist/dC/dC
 bce=abans de Crist/aC/aC

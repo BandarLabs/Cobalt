@@ -1,0 +1,40 @@
+||ZZ|en
+%locale
+money ¤ #
+accounts ¤ #
+compact 3=K 6=M 9=G 12=T
+compact-long 3=K 6=M 9=G 12=T
+twelve no
+dates y-MM-dd|y-MM|MM-dd|y MMM d|y MMM|MMM d|y MMMM d|y MMMM|MMMM d|y MMMM d, EEEE|y MMM d|y-MM-dd
+weekday @, E^d=d, E
+join _
+join-long _
+months M01,M02,M03,M04,M05,M06,M07,M08,M09,M10,M11,M12
+short-months M01,M02,M03,M04,M05,M06,M07,M08,M09,M10,M11,M12
+narrow-months 1,2,3,4,5,6,7,8,9,10,11,12
+days Sun,Mon,Tue,Wed,Thu,Fri,Sat
+%relative
+0=now;+# s;-# s
+0=now;+# s;-# s
+0=now;+# s;-# s
+0=this minute;+# min;-# min
+0=this minute;+# min;-# min
+0=this minute;+# min;-# min
+0=this hour;+# h;-# h
+0=this hour;+# h;-# h
+0=this hour;+# h;-# h
+-1=yesterday|0=today|1=tomorrow;+# d;-# d
+-1=yesterday|0=today|1=tomorrow;+# d;-# d
+-1=yesterday|0=today|1=tomorrow;+# d;-# d
+-1=last week|0=this week|1=next week;+# w;-# w
+-1=last week|0=this week|1=next week;+# w;-# w
+-1=last week|0=this week|1=next week;+# w;-# w
+-1=last month|0=this month|1=next month;+# m;-# m
+-1=last month|0=this month|1=next month;+# m;-# m
+-1=last month|0=this month|1=next month;+# m;-# m
+-1=last quarter|0=this quarter|1=next quarter;+# Q;-# Q
+-1=last quarter|0=this quarter|1=next quarter;+# Q;-# Q
+-1=last quarter|0=this quarter|1=next quarter;+# Q;-# Q
+-1=last year|0=this year|1=next year;+# y;-# y
+-1=last year|0=this year|1=next year;+# y;-# y
+-1=last year|0=this year|1=next year;+# y;-# y

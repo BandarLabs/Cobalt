@@ -1,3 +1,34 @@
+tr||TR CY|
+%locale
+decimal ,
+group .
+percent %#
+accounts ¤#;(¤#)
+signs AUD=AU$ PHP=PHP TRY=₺ THB=฿
+compact 3=~B 6=~Mn 9=~Mr 12=~Tn
+compact-long 3=_bin 6=_milyon 9=_milyar 12=_trilyon
+time12 a h:mm:ss
+hour12 a h
+am ÖÖ
+pm ÖS
+dates dd.MM.y|MM/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|d MMMM y EEEE|d MMM y|d.MM.y
+weekday @ E^n3=d.M.y E^n2=d/MM E
+two-digits dd.MM.y|MM.y|dd/MM
+join _
+months Ocak,Şubat,Mart,Nisan,Mayıs,Haziran,Temmuz,Ağustos,Eylül,Ekim,Kasım,Aralık
+short-months Oca,Şub,Mar,Nis,May,Haz,Tem,Ağu,Eyl,Eki,Kas,Ara
+days Pazar,Pazartesi,Salı,Çarşamba,Perşembe,Cuma,Cumartesi
+short-days Paz,Pzt,Sal,Çar,Per,Cum,Cmt
+%lists
+_ve_;_ve_;,_
+=
+,_;,_;,_
+_veya_;_veya_;,_
+=
+=
+_;_;_
+=
+=
 %relative
 0=şimdi;# saniye sonra;# saniye önce
 0=şimdi;# sn. sonra;# sn. önce
@@ -29,18 +60,18 @@
 # bayt
 # santigrat derece;1# °C|5#°C;1#°C|5# °C
 # santimetre;# cm
-# gün;# gün;#g
+# gün;;#g
 # derece;#°
 # fahrenhayt derece;1# °F|5#°F;# °F
 # sıvı ons
-# fit;# fit;#′
+# fit;;#′
 # galon;# gal;# galon
 # gigabit;# Gb
 # gigabayt;# GB
 # gram;# g
 # hektar;# ha
-# saat;# sa.;#sa
-# inç;# inç;#″
+# saat;# sa.;1# sa|5#s
+# inç;;#″
 # kilobit;# kb
 # kilobayt;# kB
 # kilogram;# kg
@@ -49,26 +80,26 @@
 # megabit;# Mb
 # megabayt;# MB
 # metre;# m
-# mikrosaniye;# μsn
+# mikrosaniye;# μsn
 # mil
 # smi
 # mililitre;# ml
 # milimetre;# mm
-# milisaniye;# msn;#msn
-# dakika;# dk.;#d
-# ay;# ay;#a
-# nanosaniye;# nsn
+# milisaniye;# msn;#msn
+# dakika;# dk.;#d
+# ay;;#a
+# nanosaniye;# nsn
 # ons;# oz
 yüzde #;%#
 # petabayt;# PB
 # libre;# lb
-# saniye;# sn.;#sn
+# saniye;# sn.;#sn
 # stone;# st
 # terabit;# Tb
 # terabayt;# TB
-# hafta;# hf.;#h
+# hafta;# hf.;#h
 # yarda;# yd
-# yıl;# yıl;#y
+# yıl;;#y
 %per
 @/
 =
@@ -86,7 +117,7 @@ yüzde #;%#
 =
 =
 =
-=;@/sa;=
+=;@/sa;@/sa
 =;@/in;@/in
 =
 =

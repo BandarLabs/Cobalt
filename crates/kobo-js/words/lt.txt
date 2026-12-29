@@ -1,0 +1,163 @@
+lt||LT|
+%locale
+decimal ,
+group  
+minus −
+percent # %
+money # ¤
+signs * EUR=€
+compact 3=~tūkst. 6=~mln. 9=~mlrd. 12=~trln.
+compact-long 3=1_tūkstantis|3_tūkstančiai|4_tūkstančio|5_tūkstančių 6=1_milijonas|3_milijonai|4_milijono|5_milijonų 9=1_milijardas|3_milijardai|4_milijardo|5_milijardų 12=1_trilijonas|3_trilijonai|4_trilijono|5_trilijonų
+time12 hh:mm:ss a
+hour12 hh a
+am priešpiet
+pm popiet
+single y|LL|dd
+dates y-MM-dd|y-MM|MM-d|y-MM-dd|y-MM|MM-dd|y 'm'. MMMM d 'd'.|y 'm'. LLLL|MMMM d 'd'.|y 'm'. MMMM d 'd'., EEEE|y-MM-dd|y-MM-dd
+weekday @, E^n2=MM-dd, E^s3L=y 'm'. MMM d 'd'., E^d=d, E
+join _
+months sausio,vasario,kovo,balandžio,gegužės,birželio,liepos,rugpjūčio,rugsėjo,spalio,lapkričio,gruodžio
+short-months saus.,vas.,kov.,bal.,geg.,birž.,liep.,rugp.,rugs.,spal.,lapkr.,gruod.
+months-alone sausis,vasaris,kovas,balandis,gegužė,birželis,liepa,rugpjūtis,rugsėjis,spalis,lapkritis,gruodis
+short-alone 01,02,03,04,05,06,07,08,09,10,11,12
+narrow-months 01,02,03,04,05,06,07,08,09,10,11,12
+days sekmadienis,pirmadienis,antradienis,trečiadienis,ketvirtadienis,penktadienis,šeštadienis
+short-days sk,pr,an,tr,kt,pn,št
+narrow-days S,P,A,T,K,P,Š
+%lists
+_ir_;_ir_;,_
+=
+=
+_ar_;_ar_;,_
+=
+=
+_ir_;_ir_;_
+_;_;_
+=
+%relative
+0=dabar;1po # sekundės|4po # sekundės|5po # sekundžių;1prieš # sekundę|3prieš # sekundes|4prieš # sekundės|5prieš # sekundžių
+0=dabar;po # sek.;prieš # sek.
+0=dabar;po # s;prieš # s
+0=šią minutę;1po # minutės|4po # minutės|5po # minučių;1prieš # minutę|3prieš # minutes|4prieš # minutės|5prieš # minučių
+0=šią minutę;po # min.;prieš # min.
+0=šią minutę;po # min.;prieš # min.
+0=šią valandą;1po # valandos|4po # valandos|5po # valandų;1prieš # valandą|3prieš # valandas|4prieš # valandos|5prieš # valandų
+0=šią valandą;po # val.;prieš # val.
+0=šią valandą;po # val.;prieš # val.
+-2=užvakar|-1=vakar|0=šiandien|1=rytoj|2=poryt;1po # dienos|4po # dienos|5po # dienų;1prieš # dieną|3prieš # dienas|4prieš # dienos|5prieš # dienų
+-2=užvakar|-1=vakar|0=šiandien|1=rytoj|2=poryt;po # d.;prieš # d.
+-2=užvakar|-1=vakar|0=šiandien|1=rytoj|2=poryt;po # d.;prieš # d.
+-1=praėjusią savaitę|0=šią savaitę|1=kitą savaitę;1po # savaitės|4po # savaitės|5po # savaičių;1prieš # savaitę|3prieš # savaites|4prieš # savaitės|5prieš # savaičių
+-1=praėjusią savaitę|0=šią savaitę|1=kitą savaitę;po # sav.;prieš # sav.
+-1=praėjusią savaitę|0=šią savaitę|1=kitą savaitę;po # sav.;prieš # sav.
+-1=praėjusį mėnesį|0=šį mėnesį|1=kitą mėnesį;1po # mėnesio|4po # mėnesio|5po # mėnesių;1prieš # mėnesį|3prieš # mėnesius|4prieš # mėnesio|5prieš # mėnesių
+-1=praėjusį mėnesį|0=šį mėnesį|1=kitą mėnesį;po # mėn.;prieš # mėn.
+-1=praėjusį mėnesį|0=šį mėnesį|1=kitą mėnesį;po # mėn.;prieš # mėn.
+-1=praėjęs ketvirtis|0=šis ketvirtis|1=kitas ketvirtis;1po # ketvirčio|4po # ketvirčio|5po # ketvirčių;1prieš # ketvirtį|3prieš # ketvirčius|4prieš # ketvirčio|5prieš # ketvirčių
+-1=praėjęs ketvirtis|0=šis ketvirtis|1=kitas ketvirtis;po # ketv.;prieš # ketv.
+-1=praėjęs ketvirtis|0=šis ketvirtis|1=kitas ketvirtis;po # ketv.;prieš # ketv.
+-1=praėjusiais metais|0=šiais metais|1=kitais metais;po # metų;1prieš # metus|3prieš # metus|5prieš # metų
+-1=praėjusiais metais|0=šiais metais|1=kitais metais;po # m.;prieš # m.
+-1=praėjusiais metais|0=šiais metais|1=kitais metais;po # m.;prieš # m.
+%units
+1# akras|3# akrai|4# akro|5# akrų;# akr.;# ak
+1# bitas|3# bitai|4# bito|5# bitų;# b
+1# baitas|3# baitai|4# baito|5# baitų;# B
+1# Celsijaus laipsnis|3# Celsijaus laipsniai|4# Celsijaus laipsnio|5# Celsijaus laipsnių;#°C;#°
+1# centimetras|3# centimetrai|4# centimetro|5# centimetrų;# cm
+1# diena|3# dienos|4# dienos|5# dienų;# d.
+1# laipsnis|3# laipsniai|4# laipsnio|5# laipsnių;#°
+1# Farenheito laipsnis|3# Farenheito laipsniai|4# Farenheito laipsnio|5# Farenheito laipsnių;#°F
+1# skysčio uncija|3# skysčio uncijos|4# skysčio uncijos|5# skysčio uncijų;# skysčio oz;# fl oz
+1# pėda|3# pėdos|4# pėdos|5# pėdų;# ft
+1# galonas|3# galonai|4# galono|5# galonų;# gal
+1# gigabitas|3# gigabitai|4# gigabito|5# gigabitų;# Gb
+1# gigabaitas|3# gigabaitai|4# gigabaito|5# gigabaitų;# GB
+1# gramas|3# gramai|4# gramo|5# gramų;# g
+1# hektaras|3# hektarai|4# hektaro|5# hektarų;# ha
+1# valanda|3# valandos|4# valandos|5# valandų;# val.;# h
+1# colis|3# coliai|4# colio|5# colių;# in
+1# kilobitas|3# kilobitai|4# kilobito|5# kilobitų;# kb
+1# kilobaitas|3# kilobaitai|4# kilobaito|5# kilobaitų;# kB
+1# kilogramas|3# kilogramai|4# kilogramo|5# kilogramų;# kg
+1# kilometras|3# kilometrai|4# kilometro|5# kilometrų;# km
+1# litras|3# litrai|4# litro|5# litrų;# l
+1# megabitas|3# megabitai|4# megabito|5# megabitų;# Mb
+1# megabaitas|3# megabaitai|4# megabaito|5# megabaitų;# MB
+1# metras|3# metrai|4# metro|5# metrų;# m
+1# mikrosekundė|3# mikrosekundės|4# mikrosekundės|5# mikrosekundžių;# μs
+1# mylia|3# mylios|4# mylios|5# mylių;# mi
+1# ilgoji mylia|3# ilgosios mylios|4# ilgosios mylios|5# ilgųjų mylių;# IM
+1# mililitras|3# mililitrai|4# mililitro|5# mililitrų;# ml
+1# milimetras|3# milimetrai|4# milimetro|5# milimetrų;# mm
+1# milisekundė|3# milisekundės|4# milisekundės|5# milisekundžių;# ms
+1# minutė|3# minutės|4# minutės|5# minučių;# min.
+1# mėnuo|3# mėnesiai|4# mėnesio|5# mėnesių;# mėn.
+1# nanosekundė|3# nanosekundės|4# nanosekundės|5# nanosekundžių;# ns
+1# uncija|3# uncijos|4# uncijos|5# uncijų;# oz
+3# procentai|4# procento|5# procentas;# %
+1# pentabaitas|3# PB|4# PB|5# pentabaitų;# PB
+1# svaras|3# svarai|4# svaro|5# svarų;# lb
+1# sekundė|3# sekundės|4# sekundės|5# sekundžių;# sek.;# s
+1# stonas|3# stonai|4# stono|5# stonų;# st
+1# terabitas|3# terabitai|4# terabito|5# terabitų;# Tb
+1# terabaitas|3# terabaitai|4# terabaito|5# terabaitų;# TB
+1# savaitė|3# savaitės|4# savaitės|5# savaičių;# sav.
+1# jardas|3# jardai|4# jardo|5# jardų;# yd
+1# metai|3# metai|5# metų;# m.
+%per
+@/
+=
+=
+=
+=
+@/cm;=;=
+@ per dieną;=;=
+=
+=
+=
+@/ft;=;=
+@/gal;=;=
+=
+=
+@/g;=;=
+=
+@/h;@/h;=
+@/in;=;=
+=
+=
+@/kg;=;=
+@/km;=;=
+@/l;=;=
+=
+=
+@/m;=;=
+=
+=
+=
+=
+=
+=
+@ per minutę;=;=
+@ per mėnesį;=;=
+=
+@/oz;=;=
+@/procentas;=;=
+=
+@/lb;=;=
+@/s;@/s;=
+=
+=
+=
+@ per savaitę;=;=
+=
+@ per metus;=;=
+%speeds
+1# kilometras per valandą|3# kilometrai per valandą|4# kilometro per valandą|5# kilometrų per valandą;# km/val.;# km/h
+1# litras kilometrui|3# litrai kilometrui|4# litro kilometrui|5# litrų kilometrui;# l/km
+1# metras per sekundę|3# metrai per sekundę|4# metro per sekundę|5# metrų per sekundę;# m/sek.;# m/s
+1# mylia už galoną|3# mylios už galoną|4# mylios už galoną|5# mylių už galoną;# my/gal;# mi/gal
+1# mylia per valandą|3# mylios per valandą|4# mylios per valandą|5# mylių per valandą;# mi/h
+%dates
+ce=po Kristaus/po Kr.
+bce=prieš Kristų/pr. Kr.

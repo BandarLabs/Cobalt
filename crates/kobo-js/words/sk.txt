@@ -1,37 +1,70 @@
+sk||SK|
+%locale
+decimal ,
+group  
+percent # %
+money # ¤
+accounts # ¤;(# ¤)
+signs * EUR=€ MXN=MX$ ILS=NIS XAF=FCFA XCD=EC$ XOF=F CFA XPF=CFPF
+compact 3=~tis. 6=~mil. 9=~mld. 12=~bil.
+compact-long 3=3_tisíce|4_tisíca|5_tisíc 6=1_milión|3_milióny|4_milióna|5_miliónov 9=1_miliarda|3_miliardy|4_miliardy|5_miliárd 12=1_bilión|3_bilióny|4_bilióna|5_biliónov
+time H:mm:ss
+hour H
+single y|L.|d.
+dates d. M. y|M/y|d. M.|d. M. y|M/y|d. M.|d. MMMM y|LLLL y|d. MMMM|EEEE d. MMMM y|d. M. y|d. M. y
+weekday E @^s3L=E d. LLL y
+join _
+join-name ,_
+join-long _o_
+months januára,februára,marca,apríla,mája,júna,júla,augusta,septembra,októbra,novembra,decembra
+short-months jan,feb,mar,apr,máj,jún,júl,aug,sep,okt,nov,dec
+months-alone január,február,marec,apríl,máj,jún,júl,august,september,október,november,december
+days nedeľa,pondelok,utorok,streda,štvrtok,piatok,sobota
+short-days ne,po,ut,st,št,pi,so
+%lists
+_a ;_a_;,_
+=
+=
+_alebo_;_alebo_;,_
+=
+=
+,_;,_;,_
+=
+=
 %relative
-0=teraz;1o # sekundu|3o # sekundy|4o # sekundy|5o # sekúnd;1pred # sekundou|3pred # sekundami|4pred # sekundy|5pred # sekundami
+0=teraz;1o # sekundu|3o # sekundy|4o # sekundy|5o # sekúnd;1pred # sekundou|4pred # sekundy|5pred # sekundami
 0=teraz;o # s;pred # s
 0=teraz;o # s;pred # s
-0=v tejto minúte;1o # minútu|3o # minúty|4o # minúty|5o # minút;1pred # minútou|3pred # minútami|4pred # minúty|5pred # minútami
+0=v tejto minúte;1o # minútu|3o # minúty|4o # minúty|5o # minút;1pred # minútou|4pred # minúty|5pred # minútami
 0=v tejto minúte;o # min;pred # min
 0=v tejto minúte;o # min;pred # min
-0=v tejto hodine;1o # hodinu|3o # hodiny|4o # hodiny|5o # hodín;1pred # hodinou|3pred # hodinami|4pred # hodinou|5pred # hodinami
+0=v tejto hodine;1o # hodinu|3o # hodiny|4o # hodiny|5o # hodín;1pred # hodinou|4pred # hodinou|5pred # hodinami
 0=v tejto hodine;o # h;pred # h
 0=v tejto hodine;o # h;pred # h
--2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra;1o # deň|3o # dni|4o # dňa|5o # dní;1pred # dňom|3pred # dňami|4pred # dňa|5pred # dňami
+-2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra;1o # deň|3o # dni|4o # dňa|5o # dní;1pred # dňom|4pred # dňa|5pred # dňami
 -2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra;o # d.;pred # d.
 -2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra;o # d.;pred # d.
--1=minulý týždeň|0=tento týždeň|1=budúci týždeň;1o # týždeň|3o # týždne|4o # týždňa|5o # týždňov;1pred # týždňom|3pred # týždňami|4pred # týždňa|5pred # týždňami
+-1=minulý týždeň|0=tento týždeň|1=budúci týždeň;1o # týždeň|3o # týždne|4o # týždňa|5o # týždňov;1pred # týždňom|4pred # týždňa|5pred # týždňami
 -1=minulý týž.|0=tento týž.|1=budúci týž.;o # týž.;pred # týž.
 -1=minulý týž.|0=tento týž.|1=budúci týž.;o # týž.;pred # týž.
--1=minulý mesiac|0=tento mesiac|1=budúci mesiac;1o # mesiac|3o # mesiace|4o # mesiaca|5o # mesiacov;1pred # mesiacom|3pred # mesiacmi|4pred # mesiaca|5pred # mesiacmi
+-1=minulý mesiac|0=tento mesiac|1=budúci mesiac;1o # mesiac|3o # mesiace|4o # mesiaca|5o # mesiacov;1pred # mesiacom|4pred # mesiaca|5pred # mesiacmi
 -1=minulý mes.|0=tento mes.|1=budúci mes.;o # mes.;pred # mes.
 -1=minulý mes.|0=tento mes.|1=budúci mes.;o # mes.;pred # mes.
--1=minulý štvrťrok|0=tento štvrťrok|1=budúci štvrťrok;1o # štvrťrok|3o # štvrťroky|4o # štvrťroka|5o # štvrťrokov;1pred # štvrťrokom|3pred # štvrťrokmi|4pred # štvrťroka|5pred # štvrťrokmi
+-1=minulý štvrťrok|0=tento štvrťrok|1=budúci štvrťrok;1o # štvrťrok|3o # štvrťroky|4o # štvrťroka|5o # štvrťrokov;1pred # štvrťrokom|4pred # štvrťroka|5pred # štvrťrokmi
 -1=minulý štvrťr.|0=tento štvrťr.|1=budúci štvrťr.;o # štvrťr.;pred # štvrťr.
 -1=minulý štvrťr.|0=tento štvrťr.|1=budúci štvrťr.;o # štvrťr.;pred # štvrťr.
--1=minulý rok|0=tento rok|1=budúci rok;1o # rok|3o # roky|4o # roka|5o # rokov;1pred # rokom|3pred # rokmi|4pred # roka|5pred # rokmi
+-1=minulý rok|0=tento rok|1=budúci rok;1o # rok|3o # roky|4o # roka|5o # rokov;1pred # rokom|4pred # roka|5pred # rokmi
 -1=minulý rok|0=tento rok|1=budúci rok;o # r.;pred # r.
 -1=minulý rok|0=tento rok|1=budúci rok;o # r.;pred # r.
 %units
 1# aker|3# akre|4# akra|5# akrov;# ac
 1# bit|3# bity|4# bitu|5# bitov;# b
 1# bajt|3# bajty|4# bajtu|5# bajtov;# B
-1# stupeň Celzia|3# stupne Celzia|4# stupňa Celzia|5# stupňov Celzia;# °C
+1# stupeň Celzia|3# stupne Celzia|4# stupňa Celzia|5# stupňov Celzia;# °C
 1# centimeter|3# centimetre|4# centimetra|5# centimetrov;# cm
-1# deň|3# dni|4# dňa|5# dní;1# deň|3# dni|4# dňa|5# dní;# d.
+1# deň|3# dni|4# dňa|5# dní;;# d.
 1# stupeň|3# stupne|4# stupňa|5# stupňov;#°
-1# stupeň Fahrenheita|3# stupne Fahrenheita|4# stupňa Fahrenheita|5# stupňov Fahrenheita;# °F
+1# stupeň Fahrenheita|3# stupne Fahrenheita|4# stupňa Fahrenheita|5# stupňov Fahrenheita;# °F
 1# tekutá unca|3# tekuté unce|4# tekutej unce|5# tekutých uncí;# fl oz
 1# stopa|3# stopy|4# stopy|5# stôp;# ft;#′
 1# galón|3# galóny|4# galónu|5# galónov;# gal
