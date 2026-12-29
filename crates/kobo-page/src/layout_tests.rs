@@ -375,7 +375,7 @@ fn shares_of_a_height_reach_further_in_documents_of_old() {
 
 #[test]
 fn the_old_names_of_breaks_tell_pages_from_columns() {
-    let html = "<p id=a style='page-break-before:always'>
+    let html = "<p id=a style='page-break-before: always '>
         <p id=b style='-webkit-column-break-after:always'>
         <p id=c style='page-break-before:column'><p id=d style='page-break-inside:avoid'>";
     let ask = "[a.style.breakBefore, a.style.pageBreakBefore, b.style.breakAfter,

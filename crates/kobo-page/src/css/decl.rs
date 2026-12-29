@@ -1825,11 +1825,9 @@ impl Block {
         let Some(p) = props::find(name).filter(|p| self.holds.takes(props::name(*p))) else {
             return false;
         };
-        let word = match toks {
-            [one] => match &one.t {
-                Token::Ident(w) => &**w,
-                _ => "",
-            },
+        let mut said = toks.iter().filter(|t| !matches!(t.t, Token::White));
+        let word = match (said.next().map(|t| &t.t), said.next()) {
+            (Some(Token::Ident(w)), None) => &**w,
             _ => "",
         };
         let Some(now) = props::from_old(name, word) else {
