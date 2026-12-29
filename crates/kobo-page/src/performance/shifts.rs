@@ -67,6 +67,12 @@ impl Part for Shifts {
 fn shifts(vm: &mut Vm) -> &mut Shifts {
     page(vm).part()
 }
+/// Another document is in the window.
+pub fn renew(vm: &mut Vm) {
+    if page(vm).part_ref::<Shifts>().is_some() {
+        *shifts(vm) = Shifts::default();
+    }
+}
 /// An observer has begun to wait for this, or the last one has stopped.
 pub fn asked(vm: &mut Vm, asks: bool) {
     if !asks && page(vm).part_ref::<Shifts>().is_some() {

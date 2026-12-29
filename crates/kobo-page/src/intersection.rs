@@ -589,7 +589,7 @@ fn entry(vm: &mut Vm, now: f64, s: &Sight, shared: Rect, how: (f64, bool), n: No
         vm.root(*v);
     }
     let all = [
-        Value::num(now),
+        Value::num(crate::performance::own(page(vm), now)),
         rects[0],
         rects[1],
         rects[2],

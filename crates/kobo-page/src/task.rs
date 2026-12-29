@@ -513,7 +513,12 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     while let Some((_, f, r)) = page(vm).tasks.drawing.pop_front() {
         vm.root(f);
         page(vm).ran_in = r;
-        let run = |vm: &mut Vm| vm.in_realm(r, |vm| call_back(vm, f, &[Value::num(now)]));
+        let run = |vm: &mut Vm| {
+            vm.in_realm(r, |vm| {
+                let now = crate::performance::own(page(vm), now);
+                call_back(vm, f, &[Value::num(now)])
+            })
+        };
         let done = rest::opened(vm, ours, run);
         if vm.is_parked() {
             rest::later(vm, &[], move |vm, done, _| {

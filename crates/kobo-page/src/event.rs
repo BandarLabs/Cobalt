@@ -513,7 +513,10 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
         7 => Value::bool(!e.canceled),
         8 => Value::bool(e.canceled),
         9 => Value::bool(e.composed),
-        _ => Value::num(e.time),
+        _ => {
+            let at = e.time;
+            Value::num(crate::performance::own(page(vm), at))
+        }
     })
 }
 fn set(vm: &mut Vm, c: &Call) -> Res<Value> {

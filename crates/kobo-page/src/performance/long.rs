@@ -89,7 +89,7 @@ pub fn catch_up(vm: &mut Vm) {
     let all = t.gone + t.all.len();
     let from = std::mem::replace(&mut p.part::<Told>().0, all);
     let me = vm.realm();
-    let now = page(vm).time();
+    let now = super::now(page(vm));
     for i in from..all {
         let p = page(vm);
         let t = p.part::<Tasks>();
@@ -97,6 +97,11 @@ pub fn catch_up(vm: &mut Vm) {
             continue;
         };
         let (start, took, of) = (l.start, l.took, l.of);
+        if start + took <= p.part::<super::Timeline>().zero {
+            // That was before this window had its document.
+            continue;
+        }
+        let start = super::own(p, start);
         let name = relation(p, me, of);
         let holder = holder(p, me, of);
         let by = new_object(vm, &TASK_ATTRIBUTION_TIMING, By(holder));

@@ -200,6 +200,8 @@ pub struct Trip {
     pub readable: bool,
     /// It came over a line that nobody else can read.
     pub is_safe: bool,
+    /// Nothing is painted before it is there.
+    pub blocks: bool,
     from: String,
     follow: bool,
 }
@@ -226,6 +228,7 @@ impl Trip {
             open: true,
             readable: true,
             is_safe: url.starts_with("https:"),
+            blocks: false,
             from,
             follow: true,
         }

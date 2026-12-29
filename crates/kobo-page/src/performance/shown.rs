@@ -125,6 +125,15 @@ impl Shown {
 pub fn shown(vm: &mut Vm) -> &mut Shown {
     page(vm).part()
 }
+/// Another document is in the window. Those who wait still do.
+pub fn renew(vm: &mut Vm) {
+    let s = shown(vm);
+    let asks = s.asks;
+    *s = Shown {
+        asks,
+        ..Shown::default()
+    };
+}
 pub fn which(kind: &str) -> Option<usize> {
     KEPT.iter().position(|k| k.0 == kind)
 }
@@ -587,7 +596,7 @@ pub fn changed(vm: &mut Vm, change: &Change) -> Res<()> {
 /// A person has done something in this window. What is painted from here on is
 /// not what the page had to show by itself.
 pub fn input(vm: &mut Vm, is_scroll: bool) {
-    let now = page(vm).time();
+    let now = super::now(page(vm));
     let s = shown(vm);
     s.last_input = Some(now);
     if !is_scroll {

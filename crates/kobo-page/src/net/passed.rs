@@ -137,6 +137,13 @@ impl Trip {
             .iter()
             .all(|h| h.lets(who) || h.from == who && h.to == who)
     }
+    /// Leaves nothing of the way but its last step, as if that were the first.
+    pub fn forget_way(&mut self) {
+        if let Some(at) = self.turned.take() {
+            self.start = at;
+        }
+        self.road.hops.clear();
+    }
     /// Whether it never left this site.
     pub fn stayed_at(&self, who: &str) -> bool {
         self.road.hops.iter().all(|h| h.from == who && h.to == who)

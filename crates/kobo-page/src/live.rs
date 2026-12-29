@@ -720,6 +720,7 @@ impl LivePage {
     pub fn read(&mut self, html: &str) {
         let doc = self.page().doc();
         crate::ahead::look(&mut self.vm, html);
+        crate::performance::page_came(&mut self.vm, html.len(), false);
         reader::push(&mut self.vm, doc, html);
         self.read_on();
     }
@@ -748,6 +749,7 @@ impl LivePage {
         self.read_on();
     }
     fn take_bytes(&mut self, bytes: &[u8], last: bool) {
+        crate::performance::page_came(&mut self.vm, bytes.len(), last);
         let (text, found) = self.bytes.read(bytes, last);
         let p = self.page();
         let doc = p.doc();

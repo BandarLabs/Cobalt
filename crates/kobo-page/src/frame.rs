@@ -1157,7 +1157,11 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (old, old_doc) = (f.realm, f.doc);
     let scripting = rules.scripts && shown <= MOST_WINDOWS;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
+    // The empty page of a new frame is not one that somebody went away from.
+    let was_ours = !f.first && f.origin == origin;
     leave_marked(vm, n, true);
+    let left = old.filter(|_| was_ours);
+    let left = left.and_then(|r| crate::performance::left_at(page(vm), r));
     for inner in frames_in(page(vm), old_doc) {
         remove(vm, inner);
     }
@@ -1197,6 +1201,9 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (realm, step) = (f.realm, !f.replaces);
     let url = page_url_of(page(vm), doc).unwrap_or_default();
     crate::location::document_came(vm, n, realm, &url, step);
+    if let Some(r) = realm {
+        vm.in_realm(r, |vm| crate::performance::document_began(vm, left));
+    }
     realm.filter(|_| scripting)
 }
 /// Tells the scripts of a window that its page is being left, or only that it is
@@ -1225,7 +1232,9 @@ fn leave(vm: &mut Vm, r: RealmId, is_told: bool) {
         let told = told.and_then(|_| crate::event::fire(vm, doc, "visibilitychange", how));
         if is_told && told.is_ok() {
             let e = crate::event::trusted(vm, &crate::event::EVENT, "unload", QUIET, &[]);
+            crate::performance::leaves(vm, false);
             let _ = crate::event::dispatch_shown(vm, window, doc, e);
+            crate::performance::leaves(vm, true);
         }
         let readers = page(vm).part::<reader::Readers>();
         readers.leaving.pop();
@@ -2067,6 +2076,11 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
     }
+    let trip = page(vm).wire.borrow().trip(id).cloned();
+    let is_hidden = frames(vm)
+        .coming
+        .get(&id)
+        .is_some_and(|c| c.policy == "no-referrer");
     let shown = if html { "text/html" } else { &*kind };
     let doc = make(vm, n, &url, shown, None);
     crate::csp::given(page(vm), doc, &url, head);
@@ -2109,6 +2123,9 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         let realm = page(vm).realm_of_node(doc);
         if vm.has_realm(realm) {
             vm.in_realm(realm, |vm| {
+                if let Some(t) = trip {
+                    crate::performance::document_is_fetched(vm, t, is_hidden);
+                }
                 crate::preload::of_headers(vm, doc, &url, &head.headers)
             });
         }
@@ -2117,6 +2134,9 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let realm = put(vm, n, doc, terms);
     if let Some(r) = realm {
         vm.in_realm(r, |vm| {
+            if let Some(t) = trip {
+                crate::performance::document_is_fetched(vm, t, is_hidden);
+            }
             crate::preload::of_headers(vm, doc, &url, &head.headers)
         });
     }

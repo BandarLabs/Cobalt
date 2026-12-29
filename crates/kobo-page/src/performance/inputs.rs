@@ -157,6 +157,16 @@ impl Inputs {
         }
     }
 }
+/// Another document is in the window, with another clock.
+pub fn renew(vm: &mut Vm) {
+    if page(vm).part_ref::<Inputs>().is_some() {
+        let i = inputs(vm);
+        i.over.clear();
+        i.down.clear();
+        i.kept.clear();
+        i.dropped = 0;
+    }
+}
 fn inputs(vm: &mut Vm) -> &mut Inputs {
     page(vm).part()
 }
@@ -176,11 +186,11 @@ pub fn begins(vm: &mut Vm, e: Obj) -> Option<Seen> {
         if matches!(*kind, "click" | "keydown" | "mousedown" | "pointerdown") {
             super::shown::input(vm, false);
         }
-        let began = page(vm).time();
+        let began = super::now(page(vm));
         let of = belongs(vm, e, kind);
         Some(Seen {
             kind,
-            start: start.min(began),
+            start: super::own(page(vm), start).min(began),
             began,
             ended: began,
             took: 0.0,
@@ -259,7 +269,7 @@ fn number(vm: &mut Vm, e: Obj, name: &str) -> Option<f64> {
 pub fn ends(vm: &mut Vm, e: Obj, mut s: Seen, target: Value) {
     let r = vm.realm_of(e);
     vm.in_realm(r, |vm| {
-        s.ended = page(vm).time().max(s.began);
+        s.ended = super::now(page(vm)).max(s.began);
         s.target = crate::conv::as_node(vm, target);
         let id = match s.kind {
             "pointerdown" => number(vm, e, "pointerId").map(|n| n as i32),
@@ -293,7 +303,7 @@ fn took(s: &Seen, now: f64) -> f64 {
 }
 /// The page has had its turn since, and what these events changed can be seen.
 fn tell(vm: &mut Vm, _: Value) -> Res<()> {
-    let now = page(vm).time();
+    let now = super::now(page(vm));
     let i = inputs(vm);
     i.soon = false;
     let waits = i.down.iter().any(|d| d.1.is_some());

@@ -7,12 +7,13 @@ mod painted;
 mod paints;
 mod shifts;
 mod shown;
+mod visit;
+mod way;
 
 use crate::as_owner;
 use crate::conv;
 use crate::error::dom_error;
 use crate::event::{dispatch, trusted, Target, EVENT_TARGET, QUIET};
-use crate::fetch::mime::Mime;
 use crate::handler::on;
 use crate::idl::{
     construct, illegal_this, members, need, new_object, op, ro, single, this_single, Interface,
@@ -28,7 +29,12 @@ pub use long::ran;
 use painted::Painted;
 pub use shown::changed;
 use std::any::Any;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+pub use visit::{
+    begins as document_began, came as page_came, is_fetched as document_is_fetched, leaves,
+    left_at, now, own,
+};
+use visit::{since_1970, tenths};
 
 struct Entry {
     kind: &'static str,
@@ -126,8 +132,21 @@ pub enum Moment {
 }
 #[derive(Default)]
 struct Timeline {
-    /// Milliseconds since 1970 when the page's clock stood at zero.
+    /// Milliseconds since 1970 when the clock that all windows share stood at
+    /// zero, and what that said when the document of this one began.
     origin: f64,
+    zero: f64,
+    /// The entry of the document itself, whether it was loaded again (1) or
+    /// gone back to (2), and the number of the request it comes with.
+    own: Option<Obj>,
+    came_by: u8,
+    way: u64,
+    /// When all of it was there.
+    way_end: f64,
+    /// When the page before it was told to go, if that is known here, and when
+    /// this one was.
+    left: Option<[f64; 2]>,
+    leaving: Option<[f64; 2]>,
     moments: [f64; 6],
     entries: Vec<Obj>,
     observers: Vec<Obj>,
@@ -169,6 +188,7 @@ impl Part for Timeline {
         self.entries.iter().for_each(|&o| m.object(o));
         self.late.iter().for_each(|&o| m.object(o));
         self.observers.iter().for_each(|&o| m.object(o));
+        self.own.iter().for_each(|&o| m.object(o));
         m.values(&self.singles);
     }
 }
@@ -177,17 +197,29 @@ fn part(vm: &mut Vm) -> &mut Timeline {
 }
 /// Notes when something happened, the first time it does.
 pub fn note(vm: &mut Vm, what: Moment) {
-    let now = page(vm).time();
-    let at = &mut part(vm).moments[what as usize];
-    if *at == 0.0 {
-        *at = now;
+    let now = now(page(vm)).max(STEP);
+    let t = part(vm);
+    let at = &mut t.moments[what as usize];
+    if *at != 0.0 {
+        return;
+    }
+    *at = now;
+    match what {
+        // Nobody waits for more of it, whatever became of that.
+        Moment::LoadStart if t.way_end == 0.0 => t.way_end = now,
+        Moment::LoadEnd => visit::is_loaded(vm),
+        _ => {}
     }
 }
+/// Zero stands for what has not happened. So whatever happens in the first
+/// moment is said to have been at its end.
+const STEP: f64 = 0.1;
 
-/// When `load` was told, or is about to be.
+/// When `load` was told, or is about to be, on the clock of all windows.
 pub fn loaded_at(vm: &mut Vm) -> Option<f64> {
-    let at = part(vm).moments[Moment::LoadStart as usize];
-    (at > 0.0).then_some(at)
+    let t = part(vm);
+    let at = t.moments[Moment::LoadStart as usize];
+    (at > 0.0).then_some(at + t.zero)
 }
 
 const KINDS: &[&str] = &[
@@ -239,6 +271,7 @@ pub fn drew(vm: &mut Vm) {
             if crate::held::holds(vm) {
                 return;
             }
+            let now = own(page(vm), now).max(STEP);
             if waits {
                 note_drawn(vm, now);
             }
@@ -299,6 +332,8 @@ struct Awaited {
     shown: bool,
     /// How many files there were that may be painted.
     news: u32,
+    /// See [`Timeline::origin`].
+    origin: Option<f64>,
 }
 impl Part for Awaited {
     fn as_any(&self) -> &dyn Any {
@@ -340,12 +375,15 @@ pub fn scrolled(vm: &mut Vm, doc: kobo_dom::NodeId) {
 }
 /// Something that the page asked for is there.
 pub fn went(vm: &mut Vm, t: Trip) {
+    if t.is_page {
+        visit::is_over(vm, &t);
+    }
     vm.in_realm(t.realm, |vm| {
         if page(vm).document.is_none() && !crate::workers::is_worker(vm) {
             return;
         }
         news(page(vm));
-        let end = page(vm).time();
+        let end = now(page(vm));
         let took = kobo_js::clock::now().saturating_duration_since(t.start);
         let start = (end - took.as_secs_f64() * 1e3).max(0.0);
         let p = part(vm);
@@ -435,78 +473,6 @@ fn make_trips(vm: &mut Vm) {
         part(vm).entries.push(o);
         part(vm).made += 1;
     }
-}
-/// What there is to say of how something was loaded. All moments before the
-/// answer are the first one: the network is another program's work.
-fn trip(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let e = entry_of(vm, c.this)?;
-    let (start, end) = (e.start, e.start + e.duration);
-    let Some(t) = &e.trip else {
-        let line = match c.data {
-            15 => own_server_timing(vm),
-            _ => String::new(),
-        };
-        return Ok(match c.data {
-            10 => vm.new_str("navigation"),
-            11..=13 => vm.new_str(""),
-            14 => vm.new_str("non-blocking"),
-            15 => all_served(vm, &line)?,
-            _ => Value::ZERO,
-        });
-    };
-    let after = |at: Instant| {
-        let at = start + at.saturating_duration_since(t.start).as_secs_f64() * 1e3;
-        // Whole tenths, as all times here.
-        ((at * 10.0).floor() / 10.0).clamp(start, end)
-    };
-    // What happened on the way is for those who may know of all of it.
-    let turned = t.turned.filter(|_| t.open).map(after);
-    let size = |more: usize| if t.open { (t.size + more) as f64 } else { 0.0 };
-    let text = match c.data {
-        0 => return Ok(Value::ZERO),
-        1 => return Ok(Value::num(turned.unwrap_or(start))),
-        2 | 16 if !t.open || c.data == 16 && !t.is_safe => return Ok(Value::ZERO),
-        2 | 16 => return Ok(Value::num(turned.unwrap_or(start))),
-        3 => {
-            let at = t.head.filter(|_| t.open).map_or(0.0, after);
-            return Ok(Value::num(at));
-        }
-        4 => return Ok(Value::num(end)),
-        // The size of the head is said to be this, as nobody is to learn it.
-        5 => return Ok(Value::num(if t.head.is_some() { size(300) } else { 0.0 })),
-        6 => return Ok(Value::num(size(0))),
-        7 => {
-            return Ok(Value::from_u32(if t.readable {
-                t.status.into()
-            } else {
-                0
-            }))
-        }
-        8 => return Ok(Value::num(turned.map_or(0.0, |_| start))),
-        9 => return Ok(Value::num(turned.unwrap_or(0.0))),
-        10 => t.initiator.to_string(),
-        13 => {
-            let kind = t.kind.as_deref().and_then(Mime::parse);
-            kind.map_or(String::new(), |k| k.minimal())
-        }
-        14 => "non-blocking".into(),
-        15 => {
-            let line = t.server.clone().unwrap_or_default();
-            return all_served(vm, &line);
-        }
-        _ => String::new(),
-    };
-    Ok(vm.new_str(&text))
-}
-/// What the server of the page in front has said.
-fn own_server_timing(vm: &mut Vm) -> String {
-    if vm.realm() != crate::windows::MAIN {
-        return String::new();
-    }
-    let all = page(vm).options.headers.iter();
-    let all = all.filter(|h| h.0.eq_ignore_ascii_case("server-timing"));
-    let all: Vec<&str> = all.map(|h| &*h.1).collect();
-    all.join(",")
 }
 fn all_served(vm: &mut Vm, line: &str) -> Res<Value> {
     let all = server_timing(line).into_iter().map(|s| {
@@ -607,7 +573,8 @@ pub static PERFORMANCE: Interface = Interface {
             "timeOrigin",
             as_owner!(|vm, c| {
                 this_single(vm, c, &PERFORMANCE)?;
-                Ok(Value::num(part(vm).origin))
+                let t = part(vm);
+                Ok(Value::num(((t.origin + t.zero) * 10.0).round() / 10.0))
             }),
         ),
         ro(
@@ -631,7 +598,7 @@ pub static PERFORMANCE: Interface = Interface {
             0,
             as_owner!(|vm, c| {
                 this_single(vm, c, &PERFORMANCE)?;
-                Ok(Value::num(page(vm).time()))
+                Ok(Value::num(now(page(vm))))
             }),
         ),
         op("getEntries", 0, as_owner!(entries)).with(0),
@@ -743,28 +710,31 @@ pub static PERFORMANCE_RESOURCE_TIMING: Interface = Interface {
     name: "PerformanceResourceTiming",
     parent: Some(&PERFORMANCE_ENTRY),
     attrs: &[
-        ro("initiatorType", trip).with(10),
-        ro("deliveryType", trip).with(11),
-        ro("nextHopProtocol", trip).with(12),
-        ro("renderBlockingStatus", trip).with(14),
-        ro("workerStart", trip).with(0),
-        ro("redirectStart", trip).with(8),
-        ro("redirectEnd", trip).with(9),
-        ro("fetchStart", trip).with(1),
-        ro("domainLookupStart", trip).with(2),
-        ro("domainLookupEnd", trip).with(2),
-        ro("connectStart", trip).with(2),
-        ro("connectEnd", trip).with(2),
-        ro("secureConnectionStart", trip).with(16),
-        ro("requestStart", trip).with(2),
-        ro("responseStart", trip).with(3),
-        ro("responseEnd", trip).with(4),
-        ro("transferSize", trip).with(5),
-        ro("encodedBodySize", trip).with(6),
-        ro("decodedBodySize", trip).with(6),
-        ro("responseStatus", trip).with(7),
-        ro("contentType", trip).with(13),
-        ro("serverTiming", trip).with(15),
+        ro("initiatorType", way::get).with(way::INITIATOR),
+        ro("deliveryType", way::get).with(way::DELIVERY),
+        ro("nextHopProtocol", way::get).with(way::PROTOCOL),
+        ro("renderBlockingStatus", way::get).with(way::BLOCKING),
+        ro("workerStart", way::get).with(way::WORKER),
+        ro("redirectStart", way::get).with(way::TURN_START),
+        ro("redirectEnd", way::get).with(way::TURN_END),
+        ro("fetchStart", way::get).with(way::FETCH),
+        ro("domainLookupStart", way::get).with(way::LINE),
+        ro("domainLookupEnd", way::get).with(way::LINE),
+        ro("connectStart", way::get).with(way::LINE),
+        ro("connectEnd", way::get).with(way::READY),
+        ro("secureConnectionStart", way::get).with(way::SAFE),
+        ro("requestStart", way::get).with(way::ASKED),
+        ro("firstInterimResponseStart", way::get).with(way::EARLY),
+        ro("responseStart", way::get).with(way::FIRST),
+        ro("finalResponseHeadersStart", way::get).with(way::HEAD),
+        ro("responseEnd", way::get).with(way::END),
+        ro("transferSize", way::get).with(way::TRANSFER),
+        ro("encodedBodySize", way::get).with(way::ENCODED),
+        ro("decodedBodySize", way::get).with(way::DECODED),
+        ro("responseStatus", way::get).with(way::STATUS),
+        ro("contentType", way::get).with(way::TYPE),
+        ro("contentEncoding", way::get).with(way::PACKING),
+        ro("serverTiming", way::get).with(way::SERVER),
     ],
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
@@ -773,16 +743,18 @@ pub static PERFORMANCE_NAVIGATION_TIMING: Interface = Interface {
     name: "PerformanceNavigationTiming",
     parent: Some(&PERFORMANCE_RESOURCE_TIMING),
     attrs: &[
-        ro("unloadEventStart", zero),
-        ro("unloadEventEnd", zero),
-        ro("domInteractive", moment).with(0),
-        ro("domContentLoadedEventStart", moment).with(1),
-        ro("domContentLoadedEventEnd", moment).with(2),
-        ro("domComplete", moment).with(3),
-        ro("loadEventStart", moment).with(4),
-        ro("loadEventEnd", moment).with(5),
-        ro("type", |vm, _| Ok(vm.new_str("navigate"))),
-        ro("redirectCount", zero),
+        ro("unloadEventStart", visit::entry_moment).with(visit::LEFT_START),
+        ro("unloadEventEnd", visit::entry_moment).with(visit::LEFT_END),
+        ro("domInteractive", visit::entry_moment).with(0),
+        ro("domContentLoadedEventStart", visit::entry_moment).with(1),
+        ro("domContentLoadedEventEnd", visit::entry_moment).with(2),
+        ro("domComplete", visit::entry_moment).with(3),
+        ro("loadEventStart", visit::entry_moment).with(4),
+        ro("loadEventEnd", visit::entry_moment).with(5),
+        ro("type", visit::entry_type),
+        ro("redirectCount", visit::entry_turns),
+        // No page is made ready before somebody goes there.
+        ro("activationStart", zero),
     ],
     methods: &[op("toJSON", 0, entry_json)],
     ..INTERFACE
@@ -791,27 +763,27 @@ pub static PERFORMANCE_NAVIGATION_TIMING: Interface = Interface {
 pub static PERFORMANCE_TIMING: Interface = Interface {
     name: "PerformanceTiming",
     attrs: &[
-        ro("navigationStart", timing).with(6),
-        ro("unloadEventStart", zero),
-        ro("unloadEventEnd", zero),
-        ro("redirectStart", zero),
-        ro("redirectEnd", zero),
-        ro("fetchStart", timing).with(6),
-        ro("domainLookupStart", timing).with(6),
-        ro("domainLookupEnd", timing).with(6),
-        ro("connectStart", timing).with(6),
-        ro("connectEnd", timing).with(6),
-        ro("secureConnectionStart", zero),
-        ro("requestStart", timing).with(6),
-        ro("responseStart", timing).with(6),
-        ro("responseEnd", timing).with(6),
-        ro("domLoading", timing).with(6),
-        ro("domInteractive", timing).with(0),
-        ro("domContentLoadedEventStart", timing).with(1),
-        ro("domContentLoadedEventEnd", timing).with(2),
-        ro("domComplete", timing).with(3),
-        ro("loadEventStart", timing).with(4),
-        ro("loadEventEnd", timing).with(5),
+        ro("navigationStart", visit::timing).with(visit::START),
+        ro("unloadEventStart", visit::timing).with(visit::LEFT_START),
+        ro("unloadEventEnd", visit::timing).with(visit::LEFT_END),
+        ro("redirectStart", visit::timing).with(visit::WAY + way::TURN_START),
+        ro("redirectEnd", visit::timing).with(visit::WAY + way::TURN_END),
+        ro("fetchStart", visit::timing).with(visit::WAY + way::FETCH),
+        ro("domainLookupStart", visit::timing).with(visit::WAY + way::LINE),
+        ro("domainLookupEnd", visit::timing).with(visit::WAY + way::LINE),
+        ro("connectStart", visit::timing).with(visit::WAY + way::LINE),
+        ro("connectEnd", visit::timing).with(visit::WAY + way::READY),
+        ro("secureConnectionStart", visit::timing).with(visit::WAY + way::SAFE),
+        ro("requestStart", visit::timing).with(visit::WAY + way::ASKED),
+        ro("responseStart", visit::timing).with(visit::WAY + way::FIRST),
+        ro("responseEnd", visit::timing).with(visit::WAY + way::END),
+        ro("domLoading", visit::timing).with(visit::WAY + way::HEAD),
+        ro("domInteractive", visit::timing).with(0),
+        ro("domContentLoadedEventStart", visit::timing).with(1),
+        ro("domContentLoadedEventEnd", visit::timing).with(2),
+        ro("domComplete", visit::timing).with(3),
+        ro("loadEventStart", visit::timing).with(4),
+        ro("loadEventEnd", visit::timing).with(5),
     ],
     methods: &[op("toJSON", 0, |vm, c| {
         this_single(vm, c, &PERFORMANCE_TIMING)?;
@@ -828,7 +800,10 @@ pub static PERFORMANCE_NAVIGATION: Interface = Interface {
         ("TYPE_BACK_FORWARD", 2),
         ("TYPE_RESERVED", 255),
     ],
-    attrs: &[ro("type", zero), ro("redirectCount", zero)],
+    attrs: &[
+        ro("type", visit::old_type),
+        ro("redirectCount", visit::old_turns),
+    ],
     methods: &[op("toJSON", 0, |vm, c| {
         json(vm, c.this, &["type", "redirectCount"])
     })],
@@ -886,21 +861,6 @@ pub static PERFORMANCE_OBSERVER: Interface = Interface {
 
 fn zero(_: &mut Vm, _: &Call) -> Res<Value> {
     Ok(Value::ZERO)
-}
-fn moment(vm: &mut Vm, c: &Call) -> Res<Value> {
-    Ok(Value::num(part(vm).moments[c.data as usize]))
-}
-fn since_1970(vm: &mut Vm, which: usize) -> f64 {
-    let p = part(vm);
-    match p.moments.get(which) {
-        Some(&0.0) => 0.0,
-        Some(&at) => (p.origin + at).round(),
-        None => p.origin.round(),
-    }
-}
-fn timing(vm: &mut Vm, c: &Call) -> Res<Value> {
-    this_single(vm, c, &PERFORMANCE_TIMING)?;
-    Ok(Value::num(since_1970(vm, c.data as usize)))
 }
 /// `[Default] toJSON`: a plain object with the values of these attributes.
 fn json(vm: &mut Vm, this: Value, names: &[&str]) -> Res<Value> {
@@ -1084,7 +1044,7 @@ fn read_mark(vm: &mut Vm, c: &Call) -> Res<Entry> {
     }
     let start = match start {
         Some(t) => negative(vm, t)?,
-        None => page(vm).time(),
+        None => now(page(vm)),
     };
     let detail = match given {
         Some(v) => {
@@ -1124,12 +1084,7 @@ fn time_of(vm: &mut Vm, p: Point) -> Res<f64> {
         if text == "navigationStart" {
             return Ok(0.0);
         }
-        let known = std::ptr::fn_addr_eq(a.get, timing as kobo_js::vm::NativeFn);
-        let at = if known {
-            since_1970(vm, a.data as usize)
-        } else {
-            0.0
-        };
+        let at = since_1970(vm, a.data);
         if at == 0.0 {
             return Err(dom_error(
                 vm,
@@ -1137,7 +1092,7 @@ fn time_of(vm: &mut Vm, p: Point) -> Res<f64> {
                 "That has not happened yet.",
             ));
         }
-        return Ok(at - since_1970(vm, 6));
+        return Ok(at - since_1970(vm, visit::START));
     }
     for i in (0..part(vm).entries.len()).rev() {
         let o = part(vm).entries[i];
@@ -1205,7 +1160,7 @@ fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
             from = Some(t);
             t + negative(vm, n)?
         }
-        (None, None) => page(vm).time(),
+        (None, None) => now(page(vm)),
     };
     let from = match (from, start, length) {
         (Some(t), ..) => t,
@@ -1300,7 +1255,7 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
         long::catch_up(vm);
     }
     let buffered = buffered.is_some_and(|v| vm.truthy(v));
-    let now = page(vm).time();
+    let now = now(page(vm));
     let o = observer(vm, c.this)?;
     if !single {
         o.asked.clear();
@@ -1320,6 +1275,8 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
         let list = match (&*kinds[0], shown::which(&kinds[0])) {
             (_, Some(k)) => shown::kept(vm, k),
             ("event", _) => inputs::kept(vm),
+            // It is told of once all of it is known.
+            ("navigation", _) if !visit::has_loaded(vm) => Vec::new(),
             _ => part(vm).entries.clone(),
         };
         if dropped(vm, &kinds[0]) > 0 {
@@ -1402,8 +1359,6 @@ pub fn install(vm: &mut Vm) {
         crate::idl::install(vm, i);
     }
     let of_worker = crate::workers::is_worker(vm);
-    let origin = (vm.clock)() - page(vm).time();
-    part(vm).origin = (origin * 10.0).round() / 10.0;
     let mut singles: Vec<Value> = Vec::new();
     singles.push(single(vm, &PERFORMANCE).into());
     // A worker is not a page that was gone to.
@@ -1420,18 +1375,12 @@ pub fn install(vm: &mut Vm) {
     let attr = ro("performance", |vm, _| Ok(part(vm).singles[0])).replaceable();
     members(vm, g, &[attr], &[]);
     if of_worker {
-        return;
+        return visit::begins_alone(vm);
     }
     crate::idl::install(vm, &PERFORMANCE_PAINT_TIMING);
     inputs::install(vm);
     shown::install(vm);
     shifts::install(vm);
     long::install(vm);
-    // Not a count of the pages before, which is nobody's business.
-    part(vm).visit = 100 + (origin.max(0.0) as u64) % 9901;
-    let url = crate::handler::page_url(vm);
-    let name = conv::from_utf8(url.as_bytes());
-    let e = Entry::plain("navigation", name, 0.0, 0.0);
-    let e = new_object(vm, &PERFORMANCE_NAVIGATION_TIMING, e);
-    part(vm).entries.push(e);
+    visit::begins(vm, None);
 }
