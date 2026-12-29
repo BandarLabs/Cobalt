@@ -1721,8 +1721,17 @@ impl Flow {
         let bounds: [(f32, f32); 2] = std::array::from_fn(|i| match ask.own {
             true => {
                 let by_itself = || {
-                    let other = size[1 - i].and_then(|o| by_ratio(o, i));
-                    other.or(natural.size[i].map(|n| n + edge[i]))
+                    // It goes by the other side, which has limits as well.
+                    let o = 1 - i;
+                    let by_nature = natural.size[o].map(|n| n + edge[o]);
+                    let (least, most) = self.firm_limits(id, o, ask.whole[o], &e);
+                    let held = size[o].or(by_nature).map(|x| x.min(most).max(least));
+                    let own = natural.size[i].map(|n| n + edge[i]);
+                    let is_plain = size[o].is_none() && held == by_nature;
+                    match is_plain && own.is_some() {
+                        true => own,
+                        false => held.and_then(|x| by_ratio(x, i)).or(own),
+                    }
                 };
                 let one = |l: Len, which: Which, none: f32| {
                     let x = match l {

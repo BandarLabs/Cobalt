@@ -76,8 +76,11 @@ impl Flow {
             }
             // Limits on the height count as well: a logo of 600 pixels that may
             // be 140 high does not ask for the width of the whole file.
-            let [low, high] = [look.min[other], look.max[other]]
-                .map(|l| self.named(id, l, other, whole, &e).unwrap_or(f32::NAN));
+            let [low, high] =
+                [look.min[other], look.max[other]].map(|l| match crate::block::is_by_contents(l) {
+                    true => self.replaced(id, ask(Room::Most)).size[other],
+                    false => self.named(id, l, other, whole, &e).unwrap_or(f32::NAN),
+                });
             let held = size[other].min(high).max(low);
             if held != size[other] {
                 a.known[other] = Some(held);

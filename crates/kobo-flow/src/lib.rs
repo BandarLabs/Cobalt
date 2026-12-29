@@ -1018,8 +1018,11 @@ impl Flow {
         };
         let find = |flow: &mut Flow, l: Len| match l {
             l if shape.is_some() && block::is_by_contents(l) => shape,
-            Len::MinContent => Some(flow.wide(id, axis)[0]),
-            Len::MaxContent => Some(flow.wide(id, axis)[1]),
+            // A picture is no narrower for a share of what is not known.
+            Len::MinContent if !matches!(flow.node(id).kind, Kind::Replaced(_)) => {
+                Some(flow.wide(id, axis)[0])
+            }
+            Len::MinContent | Len::MaxContent => Some(flow.wide(id, axis)[1]),
             Len::FitContent => {
                 let [least, most] = flow.wide(id, axis);
                 let room = whole.map(|w| w - e.margin_along(axis));
