@@ -18,6 +18,7 @@ pub mod numerals;
 pub mod query;
 pub mod remembered;
 pub mod scroll;
+pub mod shapes;
 pub mod sizes;
 pub mod snap;
 pub mod steps;

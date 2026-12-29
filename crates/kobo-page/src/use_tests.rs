@@ -37,6 +37,19 @@ fn node(p: &mut LivePage, id: &str) -> u32 {
 }
 
 #[test]
+fn a_document_that_is_a_drawing_is_as_large_as_its_window_and_touched_in_all_of_it() {
+    let mut p = page(
+        "<iframe id=f style='width:400px;height:300px;border:0'></iframe><script>
+         const drawing = `<svg xmlns='http://www.w3.org/2000/svg'>
+             <rect id='r' x='285' y='185' width='30' height='30'/></svg>`;
+         f.src = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }))</script>",
+    );
+    p.run(std::time::Duration::from_millis(300));
+    let size = "const d = f.contentDocument, b = d.documentElement.getBoundingClientRect();
+         [b.width, b.height, d.elementFromPoint(300, 200).id].join()";
+    assert_eq!(says(&mut p, size), "400,300,r");
+}
+#[test]
 fn a_page_that_scrolls_itself_tells_the_program_where_to() {
     let mut p = page("<div style='height:5000px'></div>");
     says(&mut p, "scrollTo(0, 700)");
@@ -156,6 +169,55 @@ fn what_is_in_a_float_or_a_line_lies_over_the_box_it_is_in() {
     };
     assert_eq!(says(&mut p, &at("h")), "h");
     assert_eq!(says(&mut p, &at("d")), "d");
+}
+#[test]
+fn a_touch_finds_the_shape_of_a_drawing_that_is_there() {
+    let mut p = page(
+        "<svg id=s style='display:block' width=100 height=100 viewBox='0 0 50 50'>
+         <defs><clipPath id=c><rect width=5 height=50 /></clipPath></defs>
+         <circle id=o cx=10 cy=10 r=10 />
+         <rect id=r x=30 width=20 height=20 clip-path='url(#c)' />
+         <path id=l d='M0 40H50' stroke=red stroke-width=4 />
+         <path id=q d='M25 25h20v10z' pointer-events=none /></svg>",
+    );
+    let at = "[[20, 20], [39, 1], [70, 10], [50, 83], [50, 90], [80, 55]]
+        .map(p => document.elementFromPoint(...p).id).join()";
+    // The clip path leaves none of the rectangle.
+    assert_eq!(says(&mut p, at), "o,s,s,l,s,s");
+}
+#[test]
+fn a_touch_goes_past_what_is_cut_off_a_box() {
+    let mut p = page(
+        "<style>div { position: absolute; width: 100px; height: 100px }</style>
+         <div id=under style='width:400px'></div>
+         <div id=round style='border-radius:50%'></div>
+         <div id=cut style='left:100px;clip-path:polygon(0 0, 100% 0, 0 100%)'></div>
+         <div style='left:200px;border-radius:50%;overflow:hidden'>
+         <div id=inner></div></div>",
+    );
+    let at = "[[50, 50], [5, 5], [110, 10], [190, 90], [250, 50], [205, 5]]
+        .map(p => document.elementFromPoint(...p).id).join()";
+    assert_eq!(says(&mut p, at), "round,under,cut,under,inner,under");
+}
+#[test]
+fn a_card_that_is_turned_around_is_touched_on_its_back() {
+    let mut p = page(
+        "<style>body { perspective: 500px } div { position: absolute; width: 100px;
+         height: 100px } .side { backface-visibility: hidden }</style>
+         <div id=card style='transform-style:preserve-3d;transform:rotateY(180deg)'>
+         <div class=side id=back style='transform:rotateY(180deg)'></div>
+         <div class=side id=front></div></div>
+         <div id=far style='left:200px;transform:translateZ(-500px)'></div>",
+    );
+    assert_eq!(says(&mut p, "document.elementFromPoint(50, 50).id"), "back");
+    says(&mut p, "card.style.transform = 'none'");
+    assert_eq!(
+        says(&mut p, "document.elementFromPoint(50, 50).id"),
+        "front"
+    );
+    // Twice as far away it is half as large, and nearer to the middle.
+    let wide = "far.getBoundingClientRect().width + ''";
+    assert_eq!(says(&mut p, wide), "50");
 }
 #[test]
 fn a_text_that_is_entered_at_once_comes_with_a_key() {

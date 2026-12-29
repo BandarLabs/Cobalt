@@ -35,11 +35,6 @@ fn field(w: f32, h: f32) -> Kind {
         is_field: true,
     })
 }
-fn number(p: &Page, n: NodeId, name: &str) -> Option<f32> {
-    let t = p.dom.attr(n, &LocalName::from(name))?;
-    let (x, is_share) = crate::css::hints::amount(&t.to_str())?;
-    Some(x as f32).filter(|x| x.is_finite() && !is_share)
-}
 /// What an attribute with a count says, if it is one.
 fn count(p: &Page, n: NodeId, name: &str, usual: u32, most: u32) -> u32 {
     let t = p.dom.attr(n, &LocalName::from(name));
@@ -124,10 +119,7 @@ fn with_level_lines(
             None => picture(vm, n),
         },
         "canvas" => {
-            let size = [
-                number(p, n, "width").unwrap_or(300.0),
-                number(p, n, "height").unwrap_or(150.0),
-            ];
+            let size = crate::canvas::pixels::size(p, n).map(|x| x as f32);
             Kind::Replaced(Natural {
                 size: size.map(Some),
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
@@ -418,23 +410,22 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     }
 }
 fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
-    let p = page(vm);
-    let attr = |name: &str| {
-        p.dom
-            .attr(n, &LocalName::from(name))
-            .map(|t| t.to_str().to_string())
+    let attr = |vm: &mut Vm, name: &str| {
+        let own = page(vm).dom.attr(n, &LocalName::from(name));
+        own.map(|t| t.to_str().to_string())
     };
-    let one = |name: &str| {
-        let t = attr(name)?;
+    let mut one = |name: &str| {
+        let t = attr(vm, name)?;
         let (x, unit) = crate::svg::shape::number(&t)?;
-        let unit = unit.trim();
-        if unit == "%" {
-            return None;
-        }
-        Some((x * crate::svg::shape::dots(unit, f64::from(em), 0.0)?) as f32)
+        let each = match unit.trim() {
+            "%" => return None,
+            "em" => f64::from(em),
+            unit => crate::svg::shape::dots(vm, Some(n), unit, 0.0)?,
+        };
+        Some((x * each) as f32)
     };
     let (w, h) = (one("width"), one("height"));
-    let frame = attr("viewBox").map(|t| crate::svg::numbers(&t));
+    let frame = attr(vm, "viewBox").map(|t| crate::svg::numbers(&t));
     let ratio = match (w, h, frame.as_deref()) {
         (Some(w), Some(h), _) if w > 0.0 && h > 0.0 => Some(w / h),
         (_, _, Some(&[_, _, w, h])) if w > 0.0 && h > 0.0 => Some((w / h) as f32),

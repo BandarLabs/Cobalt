@@ -57,7 +57,7 @@ fn tangent(p: &Plane, at: [f64; 2]) -> ([f32; 6], Option<Lean>) {
 pub fn flat(m: &M, at: [f64; 2]) -> [f32; 6] {
     tangent(&plane(m), at).0
 }
-fn turned_away(m: &M) -> bool {
+pub fn turned_away(m: &M) -> bool {
     size(&plane(m)) < 0.0
 }
 /// One after the way back from another.
@@ -216,6 +216,35 @@ pub fn about(at: [f64; 2], m: &M) -> M {
     times(&times(&there, m), &home)
 }
 
+/// Whether an element keeps what is in it in one space with itself. What is
+/// painted as one, or cut off, is flat, whatever it says.
+pub(crate) fn keeps_space(vm: &mut kobo_js::Vm, k: crate::css::cascade::Key) -> bool {
+    use crate::css::{cascade, props};
+    let names = cascade::names(vm, k);
+    if !names.has(props::id("transform-style"))
+        || &*cascade::named(vm, k, "transform-style") != "preserve-3d"
+    {
+        return false;
+    }
+    const FLAT: [(&str, &str); 9] = [
+        ("opacity", "1"),
+        ("filter", "none"),
+        ("backdrop-filter", "none"),
+        ("clip", "auto"),
+        ("clip-path", "none"),
+        ("mask-image", "none"),
+        ("mix-blend-mode", "normal"),
+        ("isolation", "auto"),
+        ("overflow-x", "visible"),
+    ];
+    let mut all = FLAT.iter();
+    all.all(|(name, usual)| {
+        !names.has(props::id(name)) || {
+            let v = cascade::named(vm, k, name);
+            &*v == *usual || *name == "overflow-x" && &*v == "clip"
+        }
+    })
+}
 /// Whether the space of the element around one goes on in it.
 pub(super) fn is_kept(vm: &mut kobo_js::Vm, n: NodeId) -> bool {
     use crate::css::cascade;

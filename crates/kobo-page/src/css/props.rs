@@ -202,7 +202,7 @@ const LONG: &[Long] = longs! {
     "hyphenate-character" "i" "auto" "auto | <string>";
     "hyphenate-limit-chars" "i" "auto" "[ auto | <integer> ]{1,3}";
     "hyphens" "i" "manual" "none | manual | auto";
-    "image-orientation" "i" "from-image" "from-image | none | [ <angle> || flip ]";
+    "image-orientation" "i" "from-image" "from-image | none";
     "image-rendering" "i" "auto" "auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast | optimizespeed | optimizequality";
     "initial-letter" "" "normal" "normal | [ <number1> <integer1>? ]";
     "inline-size" "" "auto" "<size>";
@@ -291,7 +291,7 @@ const LONG: &[Long] = longs! {
     "padding-right" "" "0px" "<lp+>";
     "padding-top" "" "0px" "<lp+>";
     "page" "" "auto" "auto | <ident>";
-    "paint-order" "i" "normal" "normal | [ fill || stroke || markers ]";
+    "paint-order" "i" "normal" "normal | fill [ stroke markers? | markers stroke? ]? | stroke [ fill markers? | markers fill? ]? | markers [ fill stroke? | stroke fill? ]?";
     "perspective" "" "none" "none | <length+>";
     "perspective-origin" "" "50% 50%" "<position>";
     "pointer-events" "i" "auto" "auto | none | visiblepainted | visiblefill | visiblestroke | visible | painted | fill | stroke | bounding-box | all";
@@ -346,8 +346,8 @@ const LONG: &[Long] = longs! {
     "stop-color" "c" "rgb(0, 0, 0)" "<color>";
     "stop-opacity" "" "1" "<opacity>";
     "stroke" "ic" "none" "<paint>";
-    "stroke-dasharray" "i" "none" "none | <any>";
-    "stroke-dashoffset" "i" "0px" "<lp> | <number>";
+    "stroke-dasharray" "i" "none" "none | <dashes>";
+    "stroke-dashoffset" "i" "0px" "<lnp>";
     "stroke-linecap" "i" "butt" "butt | round | square";
     "stroke-linejoin" "i" "miter" "miter | miter-clip | round | bevel | arcs";
     "stroke-miterlimit" "i" "4" "<number+>";
@@ -387,7 +387,7 @@ const LONG: &[Long] = longs! {
     "touch-action" "" "auto" "auto | none | manipulation | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ]";
     "transform" "" "none" "none | <transform>+";
     "transform-box" "" "view-box" "content-box | border-box | fill-box | stroke-box | view-box";
-    "transform-origin" "" "50% 50%" "[ <position> <length>? ]";
+    "transform-origin" "" "50% 50%" "<origin>";
     "transform-style" "" "flat" "flat | preserve-3d";
     "transition-behavior" "" "normal" "[ normal | allow-discrete ]#";
     "transition-delay" "" "0s" "<time>#";
@@ -416,7 +416,7 @@ const LONG: &[Long] = longs! {
     "x" "" "0px" "<lp>";
     "y" "" "0px" "<lp>";
     "z-index" "" "auto" "auto | <integer>";
-    "zoom" "" "1" "normal | reset | <np+>";
+    "zoom" "" "1" "normal | <np+>";
     "-webkit-box-align" "" "stretch" "stretch | start | end | center | baseline";
     "-webkit-box-direction" "" "normal" "normal | reverse";
     "-webkit-box-flex" "" "0" "<number>";

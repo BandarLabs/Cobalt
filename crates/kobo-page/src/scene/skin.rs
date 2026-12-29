@@ -739,15 +739,7 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
         t.seen_from = Some((far as f32, [one(), one()]));
     }
-    // What is painted as one is flat, whatever it says.
-    t.keeps = own(vm, P::TransformStyle).is_some_and(|t| &*t == "preserve-3d")
-        && e.opacity == 1.0
-        && e.filter.is_none()
-        && e.blur == 0.0
-        && e.shadow.is_none()
-        && e.cut.is_none()
-        && e.blend == Blend::Normal
-        && own(vm, P::OverflowX).is_none_or(|t| &*t == "visible");
+    t.keeps = own(vm, P::TransformStyle).is_some() && super::depth::keeps_space(vm, k);
     e.turned = (t != Turned::default()).then_some(t);
     let plain = e.opacity == 1.0
         && e.turned.is_none()

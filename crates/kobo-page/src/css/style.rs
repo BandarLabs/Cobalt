@@ -476,6 +476,12 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     match props::find(name) {
         None => String::new(),
         Some(Property::Long(i)) => {
+            if let Some(v) = (which == 0)
+                .then(|| crate::svg::moves::style(vm, *n, props::long(i).name))
+                .flatten()
+            {
+                return v;
+            }
             let v = cascade::value(vm, k, i).to_string();
             if !knew && super::value::has_shares_of_containers() {
                 // The first share of a container there is, which nobody has
@@ -485,16 +491,27 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             if let Some(old) = props::to_old(name, &v) {
                 return old.into();
             }
-            used(vm, k, props::long(i).name, &v).unwrap_or(v)
+            let name = props::long(i).name;
+            let v = used(vm, k, name, &v).unwrap_or(v);
+            match cascade::zoom(vm, k) {
+                1.0 => v,
+                by => super::compute::unzoomed(name, &v, by),
+            }
         }
         Some(Property::Short(i)) => {
             let longs = props::longs_of(i).iter();
             let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
+            let by = cascade::zoom(vm, k);
             let vals: Vec<Val> = longs
                 .map(|l| {
                     let v = cascade::value(vm, k, *l);
-                    let as_laid = is_edge.then(|| used(vm, k, props::long(*l).name, &v));
-                    Val::Text(as_laid.flatten().map_or(v, |v| v.into()))
+                    let name = props::long(*l).name;
+                    let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
+                    let v = as_laid.map_or(v, |v| v.into());
+                    Val::Text(match by == 1.0 {
+                        true => v,
+                        false => super::compute::unzoomed(name, &v, by).into(),
+                    })
                 })
                 .collect();
             let vals: Vec<&Val> = vals.iter().collect();
@@ -514,7 +531,10 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let is_auto = v == "auto" && name.starts_with("margin-");
     let open = edge && (is_auto || v.contains('%') || v.contains("calc("));
     let tracks = matches!(name, "grid-template-columns" | "grid-template-rows");
-    if k.1 != 0 || !(size || open || tracks) || !crate::layout::is_there(page(vm)) {
+    let is_spot = matches!(name, "transform-origin" | "perspective-origin");
+    let is_shared = name == "transform" && v.contains('%');
+    let is_asked = size || open || tracks || is_spot || is_shared;
+    if k.1 != 0 || !is_asked || !crate::layout::is_there(page(vm)) {
         return None;
     }
     let display = cascade::named(vm, k, "display");
@@ -531,6 +551,22 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         return p.part_ref::<crate::boxes::Boxes>()?.tracks_of(p, k.0, i);
     }
     crate::layout::refresh_for_script(vm);
+    if is_spot || is_shared {
+        let env = cascade::base(vm, k).env;
+        let room = room_of(vm, k.0)?;
+        if is_shared {
+            let whole = |t: &str, i: usize| super::compute::share(t, &env, room[i]);
+            return super::matrix::of(&crate::boxes::look::with_shares(v, &whole));
+        }
+        let mut all = super::decl::words(v);
+        for (w, whole) in all.iter_mut().zip(room) {
+            *w = number(super::compute::share(w, &env, whole)?) + "px";
+        }
+        if all.get(2).is_some_and(|w| w == "0px") {
+            all.pop();
+        }
+        return Some(all.join(" "));
+    }
     let b = crate::layout::element(page(vm), k.0)?;
     if open {
         let m = cascade::base(vm, k).mode;
@@ -593,6 +629,14 @@ fn used_inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<Strin
         _ => px(v)?,
     };
     Some(number(n) + "px")
+}
+/// The room that shares in a transform are of: that within the border of a
+/// box, and for a part of a drawing the box around it or the drawing.
+fn room_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    if let Some(size) = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n))) {
+        return size;
+    }
+    crate::svg::shape::moving_room(vm, n)
 }
 fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {
     let tag = page(vm).dom.local(n);

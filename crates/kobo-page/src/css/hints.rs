@@ -2,10 +2,12 @@
 //! `width`, `bgcolor`, `align` and, in drawings, one for each property.
 
 use super::decl::{Block, Holds};
+use super::props;
 use crate::page::Page;
 use kobo_dom::{local_name, ns, Dom, LocalName, NodeId};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 /// Those that drawings take as attributes of the same name.
 pub const DRAWN: &[&str] = &[
@@ -59,6 +61,7 @@ pub const DRAWN: &[&str] = &[
     "stroke-width",
     "text-anchor",
     "text-decoration",
+    "text-overflow",
     "text-rendering",
     "transform-origin",
     "unicode-bidi",
@@ -96,7 +99,12 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
         b.set("text-align", "-webkit-center", false);
     }
     if e.name.ns == ns!(svg) {
+        // How something moves is told by an attribute of the same name.
+        let moves = matches!(&*e.name.local, "set") || e.name.local.starts_with("animate");
         for a in &e.attrs {
+            if moves && &*a.name.local == "fill" {
+                continue;
+            }
             if a.name.ns == ns!() && DRAWN.binary_search(&&*a.name.local).is_ok() {
                 // Lengths need no unit here.
                 let v = a.value.to_str();
@@ -144,6 +152,66 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
     }
     (!b.list.is_empty()).then(|| Rc::new(RefCell::new(b)))
 }
+/// The properties that [`of_shape`] knows, by their numbers.
+pub fn is_of_shape(p: u16) -> bool {
+    const ALL: [&str; 11] = [
+        "x",
+        "y",
+        "width",
+        "height",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "d",
+        "transform",
+    ];
+    static IDS: LazyLock<[u16; 11]> = LazyLock::new(|| ALL.map(props::id));
+    IDS.contains(&p)
+}
+/// What an attribute of a drawing says of where a shape is and how it is moved,
+/// when no rule says anything. Charts have thousands of elements and each its
+/// own numbers, so these are only read when somebody asks, and never kept as
+/// declarations like the others.
+pub fn of_shape(p: &Page, n: NodeId, name: &'static str) -> Option<Rc<str>> {
+    let e = p.dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
+    let tag = &*e.name.local;
+    let is_in = |all: &[&str]| all.contains(&tag);
+    let attr = match name {
+        "x" | "y" if is_in(&["rect", "image", "foreignObject", "svg", "use"]) => name,
+        "width" | "height" if is_in(&["rect", "image", "foreignObject"]) => name,
+        "cx" | "cy" if is_in(&["circle", "ellipse"]) => name,
+        "r" if tag == "circle" => name,
+        "rx" | "ry" if is_in(&["ellipse", "rect"]) => name,
+        "d" if tag == "path" => name,
+        "transform" => match tag {
+            "pattern" => "patternTransform",
+            "linearGradient" | "radialGradient" => "gradientTransform",
+            _ => name,
+        },
+        _ => return None,
+    };
+    let own = p.dom.attr(n, &LocalName::from(attr))?.to_str();
+    let own = own.trim();
+    match name {
+        "d" => {
+            let own = crate::svg::shape::as_far(own);
+            return (!own.is_empty()).then(|| format!("path(\"{own}\")").into());
+        }
+        "transform" => {
+            let all = crate::svg::shape::functions(own);
+            let all: Vec<String> = all.iter().map(|f| f.in_style()).collect();
+            return (!all.is_empty()).then(|| all.join(" ").into());
+        }
+        _ => {}
+    }
+    let mut b = Block::new(Holds::Properties);
+    if !b.set(name, own, false) && !b.set(name, &format!("{own}px"), false) {
+        return None;
+    }
+    b.list.first().map(|d| d.val.shown().into())
+}
 /// How large a drawing is that stands in a page, which is more than the size
 /// it has by nature: a box that stretches what is in it leaves it alone.
 fn sizes(b: &mut Block, dom: &Dom, n: NodeId) {
@@ -152,8 +220,13 @@ fn sizes(b: &mut Block, dom: &Dom, n: NodeId) {
     if !is_whole || dom.node(n).parent.is_some_and(is_drawn) {
         return;
     }
+    let is_page = dom.parent(n) == Some(dom.node(n).doc);
     for name in [local_name!("width"), local_name!("height")] {
         let Some(v) = dom.attr(n, &name) else {
+            // One that is the whole document has the whole window.
+            if is_page {
+                b.set(&name, "100%", false);
+            }
             continue;
         };
         let v = v.to_str();

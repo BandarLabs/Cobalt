@@ -530,7 +530,7 @@ fn in_drawings(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
     let mut i = 0;
     while i < all.len() {
         if is_one(vm, all[i]) {
-            let parts = crate::svg::touch::at(vm, all[i], at);
+            let parts = crate::svg::hit::under(vm, all[i], at);
             let many = parts.len();
             all.splice(i..i, parts);
             i += many;
@@ -555,10 +555,17 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         return Vec::new();
     }
     if layout::own(p).is_some() {
-        let mut all = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let mut found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let mut shapes = crate::boxes::shapes::Shapes::default();
+        found.retain(|f| shapes.leave(vm, f.node, (x, y)));
+        let mut all: Vec<NodeId> = found.iter().map(|f| f.node).collect();
+        // Drawings that let touches through themselves, but maybe not what is
+        // in them.
+        let passed = found.iter().filter(|f| !f.is_touched).map(|f| f.node);
+        let passed: Vec<NodeId> = passed.collect();
         backdrops(vm, doc, &mut all);
         in_drawings(vm, &mut all, (x, y));
-        all.retain(|&n| !crate::focus::is_inert(page(vm), n));
+        all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
             all.extend(root);

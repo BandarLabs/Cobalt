@@ -188,11 +188,11 @@ fn words(vm: &mut Vm, n: NodeId) -> Vec<Word> {
                 if out.len() >= MOST {
                     return out;
                 }
-                let width = crate::fonts::measure(vm, &look.font, word);
+                let width = crate::fonts::width(vm, &look.font, word);
                 out.push(Word {
                     text: word.to_string(),
                     look: look.clone(),
-                    width: width.map_or(look.size * 0.5 * word.len() as f32, |w| w[0] as f32),
+                    width: width.map_or(look.size * 0.5 * word.len() as f32, |w| w as f32),
                     apart: apart && !first,
                     first,
                 });

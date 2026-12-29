@@ -369,6 +369,10 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::css::scheme::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
+    if name.ns == ns!(svg) {
+        crate::svg::moves::connected(vm, n);
+    }
+    let p = page(vm);
     crate::forms::placed(p, n);
     let picture = crate::image::connected(vm, n);
     crate::media::connected(vm, n);
@@ -405,6 +409,12 @@ pub fn attribute_changed(
     if !p.dom.element(n).is_some_and(|e| e.name.ns == ns!(html)) {
         crate::global::attribute_changed(vm, n, name);
         crate::reflect::attribute_changed(vm, n, name);
+        crate::image::attribute_changed(vm, n, name, [old, new])?;
+        let says_more = matches!(&**name, "media" | "type") && old != new;
+        if says_more && page(vm).dom.is_style(n) {
+            crate::css::sheets::attribute_changed(vm, n, name)?;
+        }
+        crate::svg::moves::attribute_changed(vm, n);
         return Ok(());
     }
     crate::global::attribute_changed(vm, n, name);

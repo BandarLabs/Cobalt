@@ -332,6 +332,11 @@ pub fn stands(c: char) -> bool {
         || matches!(c, '\u{a9}' | '\u{ae}' | '\u{2160}'..='\u{2188}' | '\u{2460}'..='\u{24ff}'
         | '\u{25a0}'..='\u{27bf}' | '\u{203b}' | '\u{2042}' | '\u{2051}')
 }
+/// The pieces of a line as they stand from left to right, and which of them are
+/// read to the left.
+pub fn directions(text: &str, leftward: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+    crate::order::directions(text, leftward)
+}
 /// How wide a text is, all in one line.
 pub fn width(fonts: &dyn Fonts, font: &Font, text: &str) -> f32 {
     if font.details.is_some() {
