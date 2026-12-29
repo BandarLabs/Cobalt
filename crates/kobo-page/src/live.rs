@@ -596,6 +596,7 @@ impl LivePage {
             crate::cut::tidy(&mut self.vm);
         }
         self.vm.set_deadline(None);
+        crate::performance::ran(&mut self.vm, clock::now() - start);
         self.vm.release(mark);
         self.cut = ended.is_some();
         if aside.is_some() && ended.is_none() {
@@ -821,7 +822,10 @@ impl LivePage {
         let all = crate::frame::windows(self.page());
         all.into_iter().any(|r| {
             let live = crate::frame::is_live(self.page(), r);
-            live && self.did(|vm| vm.in_realm(r, &what))
+            live && self.did(|vm| {
+                page(vm).ran_in = r;
+                vm.in_realm(r, &what)
+            })
         })
     }
     /// Whether a script waits for its turn that could have it at once.
@@ -1053,7 +1057,10 @@ impl LivePage {
         let Some(what) = workers::keep(self.page(), whose, id, what) else {
             return true;
         };
-        let take = |vm: &mut Vm| vm.in_realm(whose, |vm| take(vm, id, &what));
+        let take = |vm: &mut Vm| {
+            page(vm).ran_in = whose;
+            vm.in_realm(whose, |vm| take(vm, id, &what))
+        };
         if self.stopped {
             _ = self.silently(take);
         } else {

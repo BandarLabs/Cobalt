@@ -24,6 +24,7 @@ pub use inputs::{begins, ends, Seen};
 use kobo_dom::Text;
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
+pub use long::ran;
 use painted::Painted;
 pub use shown::changed;
 use std::any::Any;
@@ -196,7 +197,6 @@ const KINDS: &[&str] = &[
     "first-input",
     "largest-contentful-paint",
     "layout-shift",
-    "long-animation-frame",
     "longtask",
     "mark",
     "measure",
@@ -208,7 +208,7 @@ const KINDS: &[&str] = &[
 const OF_WORKERS: &[&str] = &["mark", "measure", "resource"];
 /// Those that ask for work with every frame. A screen that shows but a few in a
 /// second is no place to find out how smoothly a page moves.
-const OF_QUICK: &[&str] = &["layout-shift", "long-animation-frame"];
+const OF_QUICK: &[&str] = &["layout-shift"];
 const QUICK: Duration = Duration::from_millis(50);
 /// So many things that were loaded are kept for a page that has not said how
 /// many it wants.
@@ -1294,6 +1294,10 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     if kinds.iter().any(|k| k == "paint") {
         await_paint(vm);
+    }
+    if kinds.iter().any(|k| k == "longtask") {
+        // Those of before are not news for this one.
+        long::catch_up(vm);
     }
     let buffered = buffered.is_some_and(|v| vm.truthy(v));
     let now = page(vm).time();

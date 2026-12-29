@@ -341,6 +341,7 @@ fn ready_in(vm: &mut Vm, whose: RealmId) -> Res<bool> {
         return Ok(false);
     };
     vm.root(v);
+    page(vm).ran_in = realm;
     rest::offered(vm, ours, |vm| vm.in_realm(realm, |vm| run(vm, v)))?;
     Ok(true)
 }
@@ -363,6 +364,7 @@ fn run_timer_before(vm: &mut Vm, whose: RealmId, turn: u64) -> Res<bool> {
         return Ok(false);
     };
     tasks.timer_places.remove(&timer.id);
+    page(vm).ran_in = timer.realm;
     vm.in_realm(timer.realm, |vm| run_one(vm, timer))?;
     Ok(true)
 }
@@ -510,6 +512,7 @@ fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
 fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     while let Some((_, f, r)) = page(vm).tasks.drawing.pop_front() {
         vm.root(f);
+        page(vm).ran_in = r;
         let run = |vm: &mut Vm| vm.in_realm(r, |vm| call_back(vm, f, &[Value::num(now)]));
         let done = rest::opened(vm, ours, run);
         if vm.is_parked() {

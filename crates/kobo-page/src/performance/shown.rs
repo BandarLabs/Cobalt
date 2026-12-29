@@ -19,20 +19,18 @@ use std::collections::HashSet;
 
 /// The kinds of entries that are kept apart from those that `getEntries`
 /// gives, each with how many are kept for observers that come later.
-const KEPT: [(&str, usize); 6] = [
+const KEPT: [(&str, usize); 5] = [
     ("largest-contentful-paint", 150),
     ("element", 150),
     ("container", 150),
     ("layout-shift", 150),
     ("longtask", 200),
-    ("long-animation-frame", 200),
 ];
 pub const LARGEST: usize = 0;
 pub const ELEMENT: usize = 1;
 pub const CONTAINER: usize = 2;
 pub const SHIFT: usize = 3;
 pub const TASK: usize = 4;
-pub const FRAME: usize = 5;
 /// Those for which a document has to be looked through.
 const PAINTS: u8 = 1 << LARGEST | 1 << ELEMENT | 1 << CONTAINER;
 
@@ -150,7 +148,6 @@ pub fn asked(vm: &mut Vm) {
         s.follows = false;
     }
     super::shifts::asked(vm, asks & 1 << SHIFT != 0);
-    super::long::asked(vm, asks & (1 << TASK | 1 << FRAME) != 0);
     let is_busy = shown(vm).is_busy();
     settle(vm);
     if is_busy {
@@ -294,8 +291,7 @@ pub fn make(vm: &mut Vm, k: usize, name: &str, times: [f64; 2], more: Vec<Value>
         ELEMENT => &PERFORMANCE_ELEMENT_TIMING,
         CONTAINER => &PERFORMANCE_CONTAINER_TIMING,
         SHIFT => &super::shifts::LAYOUT_SHIFT,
-        TASK => &super::long::PERFORMANCE_LONG_TASK_TIMING,
-        _ => &super::long::PERFORMANCE_LONG_ANIMATION_FRAME_TIMING,
+        _ => &super::long::PERFORMANCE_LONG_TASK_TIMING,
     };
     let mut e = Entry::plain(KEPT[k].0, name.into(), times[0], times[1]);
     e.more = more;
