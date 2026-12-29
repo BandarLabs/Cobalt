@@ -262,6 +262,20 @@ pub(super) fn addresses(t: &str, base: &str) -> String {
     })
 }
 
+/// What `justify-items` comes to where only `legacy` is said of it: what the
+/// element around it says, if that is for all in it as `<center>` is.
+fn outer_legacy(vm: &mut Vm, k: Key) -> String {
+    let mut up = above(vm, k);
+    while let Some(u) = up {
+        let t = given_word(vm, u, "justify-items");
+        match &*t {
+            "legacy" => up = above(vm, u),
+            t if t.starts_with("legacy ") => return t.into(),
+            _ => break,
+        }
+    }
+    "normal".into()
+}
 fn sibling(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
     cascade::value(vm, k, props::id(name))
 }
@@ -395,6 +409,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 return "absolute".into();
             }
         }
+        // Only what opens something over the page can say this, and no style.
+        "overlay" => {
+            let is_over = k.1 == 0 && crate::popover::is_raised(page(vm), k.0);
+            return if is_over { "auto" } else { "none" }.into();
+        }
         "float" if t != "none" => {
             if matches!(&*sibling(vm, k, "position"), "absolute" | "fixed") {
                 return "none".into();
@@ -445,6 +464,15 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 ("start" | "end", _) => "left".into(),
                 (a, _) => a.into(),
             };
+        }
+        "justify-items" if t == "legacy" => return outer_legacy(vm, k),
+        // The newer words for the same two sides, which say that these are not
+        // only for flexible boxes.
+        "align-content" | "align-items" | "align-self" | "justify-content" | "justify-items"
+        | "justify-self"
+            if t.contains("flex-") =>
+        {
+            return t.replace("flex-", "flow-");
         }
         "word-spacing" if t == "normal" => return "0px".into(),
         _ if name.starts_with("corner-") => {
@@ -940,7 +968,12 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         break;
     }
     if !block {
-        return t.into();
+        // Lines that go another way cannot be a part of the one around them.
+        return match up {
+            Some(u) if t == "inline" && has_other_lines(vm, k, u) => "inline-block",
+            _ => t,
+        }
+        .into();
     }
     match t {
         "inline"
@@ -967,6 +1000,19 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "math" => "block math".into(),
         t => t.into(),
     }
+}
+/// Whether an element says of itself that its lines go another way than those
+/// of the one around it.
+fn has_other_lines(vm: &mut Vm, k: Key, up: Key) -> bool {
+    if cascade::is_taken_over(vm, k, props::id("writing-mode")) {
+        return false;
+    }
+    let e = page(vm).dom.element(k.0);
+    if e.is_some_and(|e| e.name.ns == ns!(svg)) {
+        return false;
+    }
+    let way = |b: Rc<Base>| (b.mode.vertical, b.mode.block_from_far, b.mode.upward);
+    way(cascade::base(vm, k)) != way(cascade::base(vm, up))
 }
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
@@ -999,6 +1045,10 @@ pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> R
     }
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),
+        "overlay" => {
+            let b = cascade::base(vm, k);
+            value(vm, k, p, "none", "", &b).into()
+        }
         "font-size" | "color" | "font-weight" => outer,
         "line-height" => {
             // A number is taken over as such, and only then becomes a length.

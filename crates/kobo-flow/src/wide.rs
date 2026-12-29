@@ -106,6 +106,18 @@ impl Flow {
             }
             return [inner + look.instead[axis]; 2];
         }
+        // Lines that go the other way than those around are as long as they
+        // will be, or it would be asked how wide it is with all in one line.
+        let mut lined = [None; 2];
+        let up = self.node(id).parent;
+        if look.mode.line() != axis && up != PAGE && self.node(up).look.mode.line() == axis {
+            let whole = self.known_height(id, 1 - axis);
+            lined[1 - axis] = Some(self.length_across(id, 1 - axis, whole));
+        }
+        let ask = |room: Room| Ask {
+            known: lined,
+            ..ask(room)
+        };
         if look.display.is_table() && axis == look.mode.line() {
             return self.table_wide(id);
         }
@@ -188,6 +200,10 @@ impl Flow {
             // A block within a box of a line has its share of what is around that.
             let is_passed = matches!(n.kind, Kind::Anonymous)
                 || (matches!(n.kind, Kind::Box) && n.look.display == Display::Inline);
+            let told = self.told.get(&at).and_then(|t| t[axis]);
+            if let Some(h) = told {
+                break h - self.edges(at, None).inner_along(axis);
+            }
             if !is_passed {
                 // How far a box goes along its lines is up to more than styles.
                 if axis == 0 && !n.look.mode.vertical {
@@ -233,6 +249,47 @@ impl Flow {
         let look = &self.node(id).look;
         !look.is_resized(Which::Own, axis)
             && (look.size[axis] == Len::Stretch || self.is_stretched(id, axis))
+    }
+    /// Keeps how large its place makes a box that is placed by hand, for shares
+    /// of that further in.
+    pub(crate) fn tell(&mut self, id: Id, told: [Option<f32>; 2]) {
+        let old = self.told.get(&id).copied();
+        if old == Some(told) || (old.is_none() && told == [None; 2]) {
+            return;
+        }
+        // Whoever goes by it has to be measured anew, and all up to here.
+        let mut going = Vec::new();
+        let mut work = vec![id];
+        let mut left = self.nodes.len();
+        while let Some(at) = work.pop() {
+            let n = self.node(at);
+            for &k in n.boxes.as_ref().unwrap_or(&n.kids).iter() {
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                let kid = self.node(k);
+                let look = &kid.look;
+                let is_passed = matches!(kid.kind, Kind::Anonymous)
+                    || (matches!(kid.kind, Kind::Box) && look.display == Display::Inline);
+                let has_share = look.size.iter().chain(&look.min).chain(&look.max);
+                let goes = has_share.copied().any(is_share)
+                    || (matches!(kid.kind, Kind::Replaced(_)) && self.is_stretched(k, 1));
+                if !look.is_out() && (is_passed || goes) {
+                    going.push((k, goes));
+                    work.push(k);
+                }
+            }
+        }
+        if !going.iter().any(|g| g.1) {
+            self.told.remove(&id);
+            return;
+        }
+        for (k, _) in going {
+            self.node_mut(k).forget();
+        }
+        self.node_mut(id).forget();
+        self.told.insert(id, told);
     }
     /// Whether an item is as high as the row it stands in.
     fn is_stretched(&self, id: Id, axis: usize) -> bool {

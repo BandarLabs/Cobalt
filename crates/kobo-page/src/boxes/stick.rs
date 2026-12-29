@@ -29,6 +29,21 @@ pub struct Hold {
 /// Sticky boxes within each other that are looked at together.
 const NESTED: usize = 16;
 
+/// The sticky boxes along lines that a box stands in, the nearest first. Those
+/// are in none of the boxes that hold it, but it goes along with them.
+pub fn in_lines_around(flow: &Flow, id: Id) -> impl Iterator<Item = Id> + '_ {
+    let up = move |&at: &Id| {
+        let up = flow.parent(at);
+        (up != PAGE && flow.is_in_lines(up)).then_some(up)
+    };
+    let is_held = flow.place(id).holder != PAGE;
+    std::iter::successors(up(&id).filter(|_| is_held), up)
+        .take(DEEP)
+        .filter(move |&i| flow.look(i).position == Position::Sticky)
+}
+/// More boxes along lines within each other than any page that is read has.
+const DEEP: usize = 1000;
+
 /// How far a sticky box is from its place when what is around it is scrolled as
 /// far as `scrolled` says. One that is in another one goes along with that, and
 /// has less of its own way to go.
@@ -36,21 +51,42 @@ fn stuck(flow: &Flow, id: Id, turns: Turns, scrolled: impl Fn(Id) -> (f64, f64))
     let Some(hold) = Hold::of(flow, id, turns) else {
         return [0.0; 2];
     };
-    let mut all = vec![hold];
-    let mut at = flow.place(id).holder;
-    while at != PAGE && at != all[0].around && all.len() < NESTED {
-        if flow.look(at).position == Position::Sticky {
-            all.extend(Hold::of(flow, at, turns));
+    let around = hold.around;
+    let mut all = vec![(id, hold)];
+    let mut at = id;
+    while all.len() < NESTED {
+        for i in in_lines_around(flow, at).take(NESTED) {
+            all.extend(Hold::of(flow, i, turns).map(|h| (i, h)));
         }
         at = flow.place(at).holder;
+        if at == PAGE || at == around {
+            break;
+        }
+        if flow.look(at).position == Position::Sticky {
+            all.extend(Hold::of(flow, at, turns).map(|h| (at, h)));
+        }
     }
-    let by = scrolled(all[0].around);
+    let by = scrolled(around);
     let mut sum = [0.0; 2];
     let mut own = [0.0; 2];
-    for mut hold in all.into_iter().rev() {
+    // How far boxes along lines have come in one that did not go with them, so
+    // that what is in them has less of its way left there.
+    let mut gone = (PAGE, [0.0; 2]);
+    for (i, mut hold) in all.into_iter().rev() {
+        let holder = flow.place(i).holder;
+        if gone.0 != holder {
+            gone = (holder, [0.0; 2]);
+        }
         hold.at = [hold.at[0] + sum[0], hold.at[1] + sum[1]];
+        for axis in 0..2 {
+            hold.least[axis] = (hold.least[axis] - gone.1[axis]).min(0.0);
+            hold.most[axis] = (hold.most[axis] - gone.1[axis]).max(0.0);
+        }
         own = hold.moved(by);
         sum = [sum[0] + own[0], sum[1] + own[1]];
+        if flow.is_in_lines(i) {
+            gone.1 = [gone.1[0] + own[0], gone.1[1] + own[1]];
+        }
     }
     own
 }
@@ -139,7 +175,11 @@ impl Hold {
             let e = |i: usize| f64::from(q.border[i] + q.padding[i]);
             ([e(3), e(0)], [w - e(1) - e(3), h - e(0) - e(2)])
         };
-        let margin = place.margin.map(f64::from);
+        // Margins that take what room is left give way.
+        let margin: [f64; 4] = std::array::from_fn(|i| match look.margin[i].is_auto() {
+            true => 0.0,
+            false => f64::from(place.margin[i]),
+        });
         let [top, right, bottom, left] = look.inset;
         let length = |l, i: usize| flow.length(l, Some(room[i] as f32)).map(f64::from);
         let (mut least, mut most) = ([f64::MIN; 2], [f64::MAX; 2]);

@@ -418,6 +418,33 @@ pub(crate) fn around(fonts: &dyn Fonts, look: &Look, dot: f32) -> (f32, f32) {
     (m.ascent + above, m.descent + more - above)
 }
 
+/// Letters that stand side by side in the room of one, spaces and all. White
+/// space alone does so only where it is said of nothing else, as there is also
+/// some between blocks.
+pub(crate) fn as_one(
+    fonts: &dyn Fonts,
+    style: &Style,
+    text: &str,
+    is_apart: bool,
+) -> Option<Piece> {
+    let font = &*style.font;
+    if font.turned() != Turned::Together || text.is_empty() {
+        return None;
+    }
+    let space = &style.space;
+    let ends = |c: char| matches!(c, '\n' | '\r') && (space.keep_breaks || !space.collapse);
+    if text.contains(ends) || (space.collapse && !is_apart && text.trim().is_empty()) {
+        return None;
+    }
+    Some(Piece {
+        kind: Kind::Word,
+        from: 0,
+        to: text.len() as u32,
+        width: width(fonts, font, text),
+        splits: false,
+    })
+}
+
 /// Not more than `most` of them, and nothing of the text after these.
 pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -> Vec<Piece> {
     let mut out = Vec::new();

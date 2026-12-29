@@ -563,18 +563,62 @@ impl Flow {
         }
     }
 
-    // A definite maximum constrains the fallback inline size without
-    // becoming a definite percentage base. Apply it on both layout passes.
-    fn orthogonal_room(&self, id: Id, axis: usize, base: Option<f32>, e: &Edges) -> Room {
-        let parent = self.node(id).parent;
-        let available = base.unwrap_or_else(|| {
-            let limit = self
-                .nodes
-                .get(parent as usize)
-                .and_then(|n| self.len(n.look.max[axis], None));
-            limit.map_or(self.view[axis], |h| h.min(self.view[axis]))
-        });
-        Room::Is((available - e.margin_along(axis)).max(0.0))
+    /// How long the lines of a box may get that go the other way than those
+    /// around it. What it is in has no end that way unless it is told, so the
+    /// limits of that count, and at last the window does.
+    fn across_room(&self, id: Id, axis: usize, base: Option<f32>) -> f32 {
+        let view = self.view[axis];
+        base.unwrap_or_else(|| {
+            let is_passed = |up: Id| {
+                let n = self.node(up);
+                matches!(n.kind, Kind::Anonymous) || n.look.display == Display::Inline
+            };
+            let Some(up) = self.above(id).find(|&up| !is_passed(up)) else {
+                return view;
+            };
+            let n = self.node(up);
+            let edge = match n.look.border_box {
+                true => self.edges(up, None).inner_along(axis),
+                false => 0.0,
+            };
+            let px = |l: Len| self.len(l, None).map(|l| (l - edge).max(0.0));
+            let least = px(n.look.min[axis]).unwrap_or(0.0);
+            if let Some(size) = px(n.look.size[axis]) {
+                let most = px(n.look.max[axis]).unwrap_or(f32::INFINITY);
+                return size.min(most).max(least);
+            }
+            // No less than that box is itself, and never past the window.
+            px(n.look.max[axis]).map_or(view, |most| most.max(least).min(view))
+        })
+    }
+    /// Whether the lines in a box go the other way than those around it.
+    pub(crate) fn lies_across(&self, id: Id, mode: Mode) -> bool {
+        let n = self.node(id);
+        n.look.mode.vertical != mode.vertical && !matches!(n.kind, Kind::Replaced(_))
+    }
+    /// Asks a box for lines that go the other way than those around it, where
+    /// `axis` is the way they go: shares of that have to be of something, too.
+    pub(crate) fn turn(&mut self, id: Id, axis: usize, e: &Edges, ask: &mut Ask) {
+        let room = self.across_room(id, axis, ask.whole[axis]);
+        self.turned.insert(id);
+        ask.whole[axis] = Some(room);
+        ask.room[axis] = Room::Is((room - e.margin_along(axis)).max(0.0));
+    }
+    /// How long the lines of a box are that go the other way than those around
+    /// it, where only its size across them is asked for.
+    pub(crate) fn length_across(&mut self, id: Id, axis: usize, whole: Option<f32>) -> f32 {
+        let e = self.edges(id, None);
+        let mut ask = Ask {
+            known: [None; 2],
+            room: [Room::Most; 2],
+            whole: [None; 2],
+            own: true,
+            lift: 0.0,
+            loose: false,
+        };
+        ask.whole[axis] = whole;
+        self.turn(id, axis, &e, &mut ask);
+        self.first_size(id, &ask, axis, &e)
     }
 
     /// Room for a box along lines, its margins and its place, for a box that
@@ -596,25 +640,25 @@ impl Flow {
             || matches!(self.node(id).kind, Kind::Replaced(_))
             || look.stands == Stands::Middle
             || self.stands_on_border(id);
-        let side = self.side_of(id);
+        let (side, fills) = self.side_of(id);
         // Whether it has been asked as a whole, with all that its style says.
         let mut is_done = false;
         let named = match look.size[axis] {
+            // It is told to, whatever it is.
+            Len::Auto if fills => Some(room.max(0.0)),
             // Lines that go the other way fill it as far as they come.
             Len::Auto if look.mode.vertical != mode.vertical => {
                 let mut whole = [Some(line); 2];
                 whole[1 - axis] = base;
-                let mut rooms = [Room::Most; 2];
-                rooms[1 - axis] = self.orthogonal_room(id, 1 - axis, base, e);
-                self.turned.insert(id);
-                let ask = Ask {
+                let mut ask = Ask {
                     known: [None; 2],
-                    room: rooms,
+                    room: [Room::Most; 2],
                     whole,
                     own: true,
                     lift: 0.0,
                     loose: false,
                 };
+                self.turn(id, 1 - axis, e, &mut ask);
                 is_done = true;
                 Some(self.by_itself(id, ask).size[axis])
             }
@@ -675,29 +719,42 @@ impl Flow {
                 Some(part) => left * part,
                 None => self.pushed(id, mode, left),
             },
+            // Out where its line begins, if it is said not to care.
+            (false, false) => match (side, &look.tracks) {
+                (Some(part), Some(t)) if t.safe.own_unsafe[0] => left * part,
+                _ => 0.0,
+            },
             _ => 0.0,
         };
         (size, m.start + start)
     }
 
     /// Where a block stands that is put to one side of its room instead of
-    /// filling it, as a share of what is left.
-    fn side_of(&self, id: Id) -> Option<f32> {
+    /// filling it, as a share of what is left, and whether it is told to fill
+    /// it even if it would not by itself.
+    fn side_of(&self, id: Id) -> (Option<f32>, bool) {
         use crate::style::AlignItems as A;
         let n = self.node(id);
+        if n.parent == PAGE {
+            return (None, false);
+        }
         let own = n.look.tracks.as_ref().and_then(|t| t.justify_self);
-        let up = || {
-            let up = self.nodes.get(n.parent as usize)?;
-            up.look.tracks.as_ref()?.justify_items
+        let around = &self.node(n.parent).look;
+        // What runs along lines has no items.
+        let all = match around.display == Display::Inline {
+            true => None,
+            false => around.tracks.as_ref().and_then(|t| t.justify_items),
         };
-        let side = A::of(own, up())?;
-        let around = &self.nodes.get(n.parent as usize)?.look;
+        let Some(side) = A::of(own, all) else {
+            return (None, false);
+        };
         let way = Way::of(around, around.mode.line());
-        match way.stance(Some(side), false, Self::turned(&n.look)).side? {
-            A::Center => Some(0.5),
-            A::Start => Some(0.0),
-            A::End => Some(1.0),
-            _ => None,
+        match way.stance(Some(side), false, Self::turned(&n.look)).side {
+            Some(A::Center) => (Some(0.5), false),
+            Some(A::Start) => (Some(0.0), false),
+            Some(A::End) => (Some(1.0), false),
+            Some(A::Stretch) => (None, true),
+            _ => (None, false),
         }
     }
     /// How far a block goes to the side since lines around it do.
@@ -998,10 +1055,6 @@ impl Flow {
                 f.min(most).max(least)
             });
             let mut room = [Room::Most; 2];
-            if look.mode.vertical != mode.vertical {
-                self.turned.insert(id);
-                room[b] = self.orthogonal_room(id, b, run.base, &e);
-            }
             // How high it is comes out only once it is laid out, and then
             // another float further down may stand in its way.
             let mut tries = if is_beside { TRIES } else { 0 };
@@ -1010,7 +1063,7 @@ impl Flow {
                 known[l] = Some(size);
                 known[b] = known_block;
                 room[l] = Room::Is(size);
-                let ask = Ask {
+                let mut ask = Ask {
                     known,
                     room,
                     whole,
@@ -1020,6 +1073,9 @@ impl Flow {
                     // comes from what is in them.
                     loose: look.mode.vertical != mode.vertical && look.size[l].is_auto(),
                 };
+                if look.mode.vertical != mode.vertical {
+                    self.turn(id, b, &e, &mut ask);
+                }
                 if look.columns.is_some() {
                     self.set_outer_columns(id, run, y);
                 }
@@ -1059,7 +1115,8 @@ impl Flow {
             let [first, mut last] = self.lines_from(id, &got, mode);
             // Blocks that scroll have always stood on their lower margin.
             let is_plain = !(display.is_flex() || display.is_grid() || display.is_table());
-            if is_plain && !shows_all(look.overflow) && !look.apart {
+            let goes_along = look.mode.vertical == mode.vertical;
+            if is_plain && goes_along && !shows_all(look.overflow) && !look.apart {
                 last = Some(got.size[b] + m.after);
             }
             Out {
@@ -1317,7 +1374,7 @@ impl Flow {
         whole[b] = self.base_for(run, id);
         let mut room = [Room::Most; 2];
         room[l] = Room::Is((run.line - m.along()).max(0.0));
-        let ask = Ask {
+        let mut ask = Ask {
             known: [None; 2],
             room,
             whole,
@@ -1325,6 +1382,9 @@ impl Flow {
             lift: 0.0,
             loose: false,
         };
+        if self.lies_across(id, mode) {
+            self.turn(id, b, &e, &mut ask);
+        }
         let got = self.by_itself(id, ask);
         let look = self.node(id).look.clone();
         let mut from = run.top + y;
@@ -1763,6 +1823,8 @@ impl Flow {
         }
         let [up, cut] = self.trims(&look, [first, last], content);
         content = (content - up - cut).max(0.0);
+        // It is still there to be put somewhere if it has no say in the size.
+        let held = content;
         if look.ignores_contents[b] {
             // The title on a border is part of what is within.
             content = (look.instead[b] - e.sunk[b]).max(0.0);
@@ -1787,14 +1849,19 @@ impl Flow {
             false => (least, most),
         };
         let size = size.min(most).max(least);
-        let free = size - inner.across() - content;
+        let free = size - inner.across() - held;
         // What does not fit goes out at the end, unless it is said not to care.
         let free = match &look.tracks {
             Some(t) if t.safe.content_unsafe => free,
             _ => free.max(0.0),
         };
         let lift = ask.lift - up
-            + match look.tracks.as_ref().and_then(|t| t.align_content) {
+            + match look
+                .tracks
+                .as_ref()
+                .filter(|_| look.display != Display::RubyText)
+                .and_then(|t| t.align_content)
+            {
                 Some(AlignContent::Center) => free / 2.0,
                 Some(AlignContent::SpaceAround | AlignContent::SpaceEvenly) => free.max(0.0) / 2.0,
                 Some(AlignContent::End | AlignContent::FlexEnd) => free,
@@ -2044,7 +2111,17 @@ impl Flow {
             Stands::Middle => Some(text(room)),
             Stands::Top => Some(text(natural.size[1].unwrap_or(room))),
         };
-        let last = last.filter(|_| !look.mode.vertical);
+        let last = match look.mode.vertical {
+            false => last,
+            // Beside letters that lie on their side it stands as beside those
+            // that stand up, and what is below them is on the side they lie on.
+            true if look.stands == Stands::Border && crate::tracks::made_below(&look) == 0.0 => {
+                let is_after =
+                    look.mode.from_right || look.font.turned() == crate::style::Turned::Upward;
+                Some(if is_after { size[0] } else { 0.0 })
+            }
+            true => None,
+        };
         Got {
             size,
             first: last,

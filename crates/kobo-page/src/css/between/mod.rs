@@ -54,7 +54,9 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let halves = |a: &str, b: &str| zip(a, b, op, whole(name));
     match name {
-        "visibility" | "content-visibility" | "display" => return shown(name, a, b, op),
+        "visibility" | "content-visibility" | "display" | "overlay" => {
+            return shown(name, a, b, op)
+        }
         "transform" => return turns::functions(a, b, op),
         "rotate" => return turns::rotate(a, b, op),
         "scale" => return scale(a, b, op),
@@ -203,7 +205,7 @@ fn shown(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
     let Op::Mix(t) = op else { return None };
     let is_there = |v: &str| match name {
         "visibility" => v == "visible",
-        "display" => v != "none",
+        "display" | "overlay" => v != "none",
         _ => v != "hidden",
     };
     let there = match (is_there(a), is_there(b)) {

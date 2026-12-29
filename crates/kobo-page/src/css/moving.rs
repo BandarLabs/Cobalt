@@ -669,7 +669,7 @@ fn finished(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>) -> Rc<str> {
             Some((n, _)) => super::value::number(n.clamp(1.0, 1000.0)).into(),
             None => v.clone(),
         },
-        "display" | "color" | "math-depth" | "line-height" | "zoom" => v.clone(),
+        "display" | "overlay" | "color" | "math-depth" | "line-height" | "zoom" => v.clone(),
         "font-size" if v.starts_with('-') => "0px".into(),
         "font-size" => v.clone(),
         _ => cascade::written(vm, k, p, v),

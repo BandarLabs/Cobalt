@@ -1563,12 +1563,13 @@ fn make(
 fn turned(c: &mut Maker, font: &mut Font, vertical: bool) {
     let way = if !vertical {
         Turned::Mixed
-    } else if &*c.text("text-combine-upright") == "all" {
-        Turned::Together
     } else {
+        // Where all is on its side, nothing stands, and so nothing together.
         match (&*c.text("writing-mode"), &*c.text("text-orientation")) {
             ("sideways-lr", _) => Turned::Upward,
-            ("sideways-rl", _) | (_, "sideways" | "sideways-right") => Turned::Sideways,
+            ("sideways-rl", _) => Turned::Sideways,
+            _ if &*c.text("text-combine-upright") == "all" => Turned::Together,
+            (_, "sideways" | "sideways-right") => Turned::Sideways,
             (_, "upright") => Turned::Upright,
             _ => Turned::Mixed,
         }
@@ -1682,6 +1683,8 @@ fn read_safe<T>(t: &str, read: fn(&str) -> Option<T>) -> (Option<T>, bool) {
 fn align_self(t: &str) -> Option<AlignItems> {
     match t.rsplit(' ').next() {
         Some("normal") => Some(AlignItems::Normal),
+        // Without an anchor it stands in the middle of the room it has.
+        Some("anchor-center") => Some(AlignItems::Center),
         _ => align_items(t),
     }
 }
@@ -1696,8 +1699,8 @@ pub(super) fn align_items(t: &str) -> Option<AlignItems> {
         "self-end" => AlignItems::SelfEnd,
         "left" => AlignItems::Left,
         "right" => AlignItems::Right,
-        "flex-start" => AlignItems::FlexStart,
-        "flex-end" => AlignItems::FlexEnd,
+        "flow-start" | "flex-start" => AlignItems::FlexStart,
+        "flow-end" | "flex-end" => AlignItems::FlexEnd,
         "center" => AlignItems::Center,
         "baseline" if t.starts_with("last") => AlignItems::LastBaseline,
         "baseline" => AlignItems::Baseline,
@@ -1712,8 +1715,8 @@ fn align_content(t: &str) -> Option<AlignContent> {
         "end" => AlignContent::End,
         "left" => AlignContent::Left,
         "right" => AlignContent::Right,
-        "flex-start" => AlignContent::FlexStart,
-        "flex-end" => AlignContent::FlexEnd,
+        "flow-start" | "flex-start" => AlignContent::FlexStart,
+        "flow-end" | "flex-end" => AlignContent::FlexEnd,
         "center" => AlignContent::Center,
         "stretch" => AlignContent::Stretch,
         "space-between" | "justify" => AlignContent::SpaceBetween,

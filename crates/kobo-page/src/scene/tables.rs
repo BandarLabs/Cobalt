@@ -1,14 +1,15 @@
 //! The edges of tables whose cells share them.
 //!
 //! Every edge between two cells is wished for by both of them, by their rows
-//! and by the table, and one wins. All wishes are put on a net of lines through
-//! the corners of all cells, so that cells over several rows need no care.
+//! and columns and by the table, and one wins. All wishes are put on a net of
+//! lines through the corners of all cells, so that cells over several rows need
+//! no care.
 
 use super::boxes::{plain, Frame};
 use super::read::{is_clear, px, CLEAR};
 use super::skin::{get, Area, P};
 use super::Painter;
-use kobo_flow::style::Display;
+use kobo_flow::style::{Display, Mode};
 use kobo_flow::Id;
 use kobo_paint::scene::{Brush, Color, Item, LineStyle, Rect};
 use std::cmp::Ordering;
@@ -67,6 +68,12 @@ impl Edge {
     }
 }
 
+/// Which sides of a cell are those where it ends, in a table that goes this
+/// way. What comes first in the table is the one that ends at an edge.
+fn ends_in(mode: Mode) -> [bool; 4] {
+    let sides = mode.sides([0, 1, 2, 3]);
+    std::array::from_fn(|i| i == sides.after || i == sides.end)
+}
 /// The places of the lines, close ones as one.
 fn places(mut all: Vec<f32>) -> Vec<f32> {
     all.sort_by(f32::total_cmp);
@@ -87,8 +94,11 @@ impl Painter<'_, '_> {
             if look.display != Display::Caption || look.is_out() {
                 continue;
             }
-            let margin = self.d.place(k).margin;
-            let r = self.frame(k).border;
+            let place = self.d.place(k);
+            let (margin, moved) = (place.margin, place.moved);
+            let mut r = self.frame(k).border;
+            // Where it was moved to makes no difference to the table.
+            r.at[1] -= moved[1];
             let end = f.border.at[1] + f.border.size[1];
             if look.caption_below {
                 let to = (r.at[1] - margin[0]).max(f.border.at[1]).min(end);
@@ -111,10 +121,11 @@ impl Painter<'_, '_> {
                 Display::Table | Display::InlineTable | Display::Cell | Display::Row
             ) || d.is_group())
     }
-    fn sides(&mut self, id: Id, rank: u8) -> Option<[Edge; 4]> {
+    /// What a part of a table that goes that way wants its edges to be.
+    fn sides(&mut self, id: Id, mode: Mode, rank: u8) -> Option<[Edge; 4]> {
         let skin = self.skin(id);
         let look = self.d.look(id);
-        let (hushed, reversed) = (look.hushed, look.mode.reversed);
+        let (hushed, ends) = (look.hushed, ends_in(mode));
         if skin.border_styles == [LineStyle::None; 4] && hushed == [false; 4] {
             return None;
         }
@@ -139,18 +150,14 @@ impl Painter<'_, '_> {
                     false => CLEAR,
                 },
                 rank,
-                ends: match i {
-                    0 => false,
-                    1 => !reversed,
-                    2 => true,
-                    _ => reversed,
-                },
+                ends: ends[i],
             },
         }))
     }
     pub(super) fn edges(&mut self, table: Id) {
         let mut cells: Vec<(Id, Rect)> = Vec::new();
         let mut rows: Vec<(Id, Rect, u8)> = Vec::new();
+        let mode = self.d.look(table).mode;
         let mut work: Vec<Id> = self.d.kids(table).to_vec();
         work.extend(self.d.made(table));
         while let Some(i) = work.pop() {
@@ -224,16 +231,16 @@ impl Painter<'_, '_> {
             }
         };
         for (id, r) in &cells {
-            if let Some(s) = self.sides(*id, OF_CELL) {
+            if let Some(s) = self.sides(*id, mode, OF_CELL) {
                 wish(*r, s);
             }
         }
         for (id, r, rank) in &rows {
-            if let Some(s) = self.sides(*id, *rank) {
+            if let Some(s) = self.sides(*id, mode, *rank) {
                 wish(*r, s);
             }
         }
-        if let Some(s) = self.sides(table, OF_TABLE) {
+        if let Some(s) = self.sides(table, mode, OF_TABLE) {
             let all = Rect {
                 at: [xs[0], ys[0]],
                 size: [xs[w - 1] - xs[0], ys[h - 1] - ys[0]],
@@ -339,6 +346,18 @@ impl Painter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_cell_where_a_table_begins_comes_first_whichever_way_it_goes() {
+        // The sides are the upper, the right, the lower and the left one.
+        let mut mode = Mode::default();
+        assert_eq!(ends_in(mode), [false, true, true, false]);
+        mode.reversed = true;
+        assert_eq!(ends_in(mode), [false, false, true, true]);
+        (mode.vertical, mode.from_right) = (true, true);
+        assert_eq!(ends_in(mode), [true, false, false, true]);
+        mode.reversed = false;
+        assert_eq!(ends_in(mode), [false, false, true, true]);
+    }
     #[test]
     fn the_wider_edge_wins_and_among_equals_that_of_the_cell() {
         let black = Color([0, 0, 0, 255]);

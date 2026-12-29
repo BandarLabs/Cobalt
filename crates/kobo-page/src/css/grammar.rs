@@ -191,11 +191,11 @@ const NAMED: &[(&str, &str)] = &[
     ("margin", "auto | <lp>"),
     (
         "content-position",
-        "center | start | end | flex-start | flex-end",
+        "center | start | end | flow-start | flow-end | flex-start | flex-end",
     ),
     (
         "self-place",
-        "center | start | end | self-start | self-end | flex-start | flex-end",
+        "center | start | end | self-start | self-end | flow-start | flow-end | flex-start | flex-end",
     ),
     (
         "self-position",

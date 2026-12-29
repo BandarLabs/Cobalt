@@ -269,6 +269,8 @@ impl<'a, 'v> Painter<'a, 'v> {
                 let by = self.stuck_within(i);
                 at = [at[0] + by[0], at[1] + by[1]];
             }
+            let by = self.moved_in_lines(i);
+            at = [at[0] + by[0], at[1] + by[1]];
             self.places.insert(i, at);
         }
         at
@@ -286,10 +288,25 @@ impl<'a, 'v> Painter<'a, 'v> {
         });
         by.map(|x| x as f32)
     }
+    /// The same for all the boxes along lines that something is in.
+    fn moved_in_lines(&self, id: Id) -> [f32; 2] {
+        let mut sum = [0.0; 2];
+        for i in self.d.sticky_around(id) {
+            let by = self.stuck_within(i);
+            sum = [sum[0] + by[0], sum[1] + by[1]];
+        }
+        sum
+    }
     /// Where the pieces of what runs along lines are measured from.
     pub fn line_corner(&mut self, id: Id) -> [f32; 2] {
         let holder = self.d.place(id).holder;
-        let at = self.at(holder);
+        let mut at = self.at(holder);
+        let mut by = self.moved_in_lines(id);
+        if self.d.look(id).position == Position::Sticky {
+            let own = self.stuck_within(id);
+            by = [by[0] + own[0], by[1] + own[1]];
+        }
+        at = [at[0] + by[0], at[1] + by[1]];
         match self.element(holder) {
             Some(n) => {
                 let by = self.d.scrolled(n);

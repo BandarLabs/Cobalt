@@ -213,6 +213,19 @@ impl Flow {
                 if p.fragments.is_empty() {
                     r = [0.0; 4];
                 }
+                // Where blocks stand in it, it goes from where its first line
+                // begins to where its last one ends.
+                if self.node(holder).parted && self.column_owner(holder).is_none() {
+                    let all = self.line_boxes(holder);
+                    if let (Some(a), Some(z)) = (all.first(), all.last()) {
+                        let back = Self::turned(&self.node(holder).look);
+                        for i in 0..2 {
+                            let (low, high) = if back[i] { (z, a) } else { (a, z) };
+                            r[i] = low[i];
+                            r[i + 2] = high[i] + high[i + 2];
+                        }
+                    }
+                }
                 // An inline interrupted by a block can have only its empty
                 // closing fragment. Its start is in the first fragment of
                 // the intervening block, possibly several columns earlier.
@@ -274,8 +287,19 @@ impl Flow {
         let e = self.edges(id, Some(size[lines]));
         let [top, right, bottom, left] = look.inset;
         let whole = size.map(Some);
-        let near = [self.len(left, whole[0]), self.len(top, whole[1])];
-        let far = [self.len(right, whole[0]), self.len(bottom, whole[1])];
+        let mut near = [self.len(left, whole[0]), self.len(top, whole[1])];
+        let mut far = [self.len(right, whole[0]), self.len(bottom, whole[1])];
+        for i in 0..2 {
+            // Sides that leave less than nothing between them leave nothing,
+            // and the one where things begin is where it was told to be.
+            if let (Some(n), Some(f)) = (near[i], far[i]) {
+                match n + f > size[i] {
+                    true if back[i] => near[i] = Some(size[i] - f),
+                    true => far[i] = Some(size[i] - n),
+                    false => {}
+                }
+            }
+        }
         let block = look.mode.block();
         let positioned = near[block].is_some() || far[block].is_some();
         let fixed = look.position == Position::Fixed;
@@ -337,13 +361,23 @@ impl Flow {
                     true => Stance::default().mirrored(),
                     false => Stance::default(),
                 });
+                if !look.was_inline && !self.is_in_lines(parent) {
+                    if let Some((axis, by, line)) = self.still_in_blocks(id, &mut stances) {
+                        still[axis] += by;
+                        still_room[axis] = line;
+                    }
+                }
             }
         }
-        let stretches =
-            !look.display.is_table() && !matches!(self.node(id).kind, Kind::Replaced(_));
+        // A field goes from one side to the other as a box does, where a picture
+        // keeps its size.
+        let stretches = !look.display.is_table()
+            && (!matches!(self.node(id).kind, Kind::Replaced(_)) || self.is_field(id));
         // Between two sides it may stand at one of them, or in the middle.
         let mut align = [None; 2];
         let mut keeps = [false; 2];
+        // Or it is told to fill what is between them, whatever it is.
+        let mut told = [false; 2];
         if let Some(t) = &look.tracks {
             for i in 0..2 {
                 let n = usize::from(i != lines);
@@ -354,6 +388,7 @@ impl Flow {
                 align[i] = own
                     .filter(|a| is_between && *a != AlignItems::Stretch)
                     .map(|a| way.stance(Some(a), t.safe.own[n], Self::turned(&look)));
+                told[i] = is_between && own == Some(AlignItems::Stretch);
                 keeps[i] = !t.safe.own[n] && !t.safe.own_unsafe[n];
             }
         }
@@ -378,18 +413,22 @@ impl Flow {
             room[i] = Room::Is(left.max(0.0));
             let both = near[i].is_some() && far[i].is_some();
             let both = both && align[i].is_none() && center[i].is_none();
-            if (both && look.size[i].is_auto() && stretches && look.ratio.is_none())
-                || look.size[i] == Len::Stretch
-            {
+            let is_filled = told[i] || (stretches && look.ratio.is_none());
+            if (both && look.size[i].is_auto() && is_filled) || look.size[i] == Len::Stretch {
                 let left = self.resized(id, Which::Own, i, left.max(0.0), whole[i], &e);
                 let (least, most) = self.bounds(id, i, whole[i], &e);
-                known[i] = Some(left.min(most).max(least));
+                let mut left = left.min(most).max(least);
+                if look.display.is_table() && i == look.mode.line() {
+                    // It is never narrower than its columns can be.
+                    left = left.max(self.wide(id, i)[0]);
+                }
+                known[i] = Some(left);
             }
         }
         if look.ratio.is_some() && stretches {
             // One side by the place, and the other one by the ratio.
             for i in 0..2 {
-                let both = near[i].is_some() && far[i].is_some();
+                let both = near[i].is_some() && far[i].is_some() && align[i].is_none();
                 if both && known == [None; 2] && look.size == [Len::Auto; 2] {
                     if let Room::Is(r) = room[i] {
                         let r = self.resized(id, Which::Own, i, r, whole[i], &e);
@@ -401,6 +440,9 @@ impl Flow {
                 }
             }
         }
+        // Shares of its size count for how wide its contents are.
+        let named = [0, 1].map(|i| known[i].or_else(|| self.named_own(id, i, whole[i], &e)));
+        self.tell(id, named);
         let ask = Ask {
             known,
             room,
@@ -430,6 +472,7 @@ impl Flow {
                 }
             }
         }
+        let scrolls = holder != PAGE && around.overflow.iter().all(|o| o.scrolls());
         let mut at = [0.0; 2];
         let mut margin = e.margin;
         for i in 0..2 {
@@ -444,7 +487,11 @@ impl Flow {
                     // there is, and at least where that begins.
                     let first = -(n + spare[i][0]).max(0.0);
                     let last = left + (f + spare[i][1]).max(0.0);
+                    // Where all of it can be scrolled to, it only has to stay
+                    // within that on the side where nothing can be.
                     let within = |by: f32, back: bool| match back {
+                        true if scrolls => by.min(last),
+                        false if scrolls => by.max(first),
                         true => by.max(first).min(last),
                         false => by.min(last).max(first),
                     };

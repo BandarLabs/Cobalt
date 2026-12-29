@@ -68,14 +68,14 @@ button, input, meter, progress, select, textarea, marquee { display: inline-bloc
 button, input, select, textarea { font: 13.3333px Arial; letter-spacing: normal; word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none; text-align: start; cursor: text; margin: 0; border: 2px inset buttonborder; background-color: field; color: fieldtext; }
 button, select, meter, progress, input:is([type=search i], [type=checkbox i], [type=radio i], [type=button i], [type=submit i], [type=reset i], [type=color i]) { box-sizing: border-box; }
 meter, progress { vertical-align: -0.2em; }
-input { padding: 1px 2px; }
+input { padding-block: 1px; padding-inline: 2px; }
 textarea { padding: 2px; }
 input:is([type=checkbox i], [type=radio i], [type=range i], [type=file i]) { border: none; background-color: transparent; padding: 0; }
 textarea { font-family: monospace; border: 1px solid buttonborder; }
 select { border: 1px solid buttonborder; }
 input:is([type=date i], [type=time i], [type=month i], [type=week i], [type=datetime-local i]) { font-family: monospace; }
 button, select, input:is([type=button i], [type=submit i], [type=reset i], [type=checkbox i], [type=radio i], [type=image i], [type=color i], [type=range i], [type=file i]) { cursor: default; }
-button, input:is([type=button i], [type=submit i], [type=reset i]) { text-align: center; padding: 1px 6px; background-color: buttonface; color: buttontext; }
+button, input:is([type=button i], [type=submit i], [type=reset i]) { text-align: center; padding-block: 1px; padding-inline: 6px; background-color: buttonface; color: buttontext; }
 input:is([type=checkbox i], [type=radio i]) { margin: 3px 3px 3px 4px; }
 input[type=radio i] { margin: 3px 3px 0 5px; }
 input[type=range i] { margin: 2px; }

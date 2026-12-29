@@ -533,7 +533,13 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
                     laid.or_else(|| share_of_around(vm, k, name, &v))
                         .unwrap_or(v.to_string())
                 }
-                Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
+                // How far a side is from its place only tells something of a
+                // box that is moved, and is worked out as at any other time.
+                Some(v)
+                    if is_size(name)
+                        && !is_inset(name)
+                        && v.contains(|c: char| c.is_ascii_digit()) =>
+                {
                     share_of_around(vm, k, name, &v).unwrap_or(v.to_string())
                 }
                 now => {

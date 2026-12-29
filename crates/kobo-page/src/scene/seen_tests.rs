@@ -263,6 +263,15 @@ fn the_collapsed_borders_belong_to_the_table_before_the_next_block() {
     assert_eq!(s.grey(70, 10), 0);
 }
 #[test]
+fn a_column_has_an_edge_where_borders_are_shared() {
+    let s = Seen::of(
+        "<table style='border-collapse:collapse'><col><col style='border-left:10px solid #000'>
+            <tr><td style='width:30px;height:30px;padding:0'><td style='width:30px;padding:0'>
+         </table>",
+    );
+    assert_eq!((s.grey(30, 15), s.grey(10, 15)), (0, 255));
+}
+#[test]
 fn a_zoomed_filter_is_the_same_when_inherited() {
     let painted = |effect: &str| {
         Seen::of(&format!(

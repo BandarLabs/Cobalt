@@ -97,6 +97,29 @@ fn a_sticky_box_in_another_one_goes_only_as_far_as_that_has_not_taken_it() {
 }
 
 #[test]
+fn what_stands_in_sticky_words_goes_along_with_them_before_it_sticks_itself() {
+    let html = "<div id=s style='width:200px;height:200px;overflow:hidden'>
+        <div style='height:500px'><div style='height:100px'></div><div style='height:300px'>
+        <span id=a style='position:sticky;top:50px'><i id=b
+            style='display:block;position:sticky;top:60px;width:100px;height:50px'></i></span>
+        </div></div></div>";
+    let ask = "let y = e => e.getBoundingClientRect().top - s.getBoundingClientRect().top,
+        all = () => y(a) + ' ' + y(b);
+        [0, 200, 330].map(to => { s.scrollTop = to; return all() }).join()";
+    // Both end where the box around them does.
+    assert_eq!(told(html, ask), "100 100,50 60,20 20");
+}
+
+#[test]
+fn a_margin_that_takes_what_room_is_left_does_not_hold_a_sticky_box() {
+    let html = "<div id=s style='width:100px;height:100px;overflow:hidden'>
+        <div style='display:flex;flex-direction:column;height:500px'>
+        <div id=d style='height:100px;margin-top:auto;position:sticky;bottom:0'></div></div></div>";
+    let ask = "'' + (d.getBoundingClientRect().top - s.getBoundingClientRect().top)";
+    assert_eq!(told(html, ask), "0");
+}
+
+#[test]
 fn what_is_moved_or_made_larger_by_a_transform_can_be_scrolled_to_where_it_is_shown() {
     let html = "<div id=s style='width:100px;height:100px;overflow:auto'>
         <div id=d style='width:50px;height:50px;transform:translate(200px,300px)'></div></div>";
@@ -478,4 +501,81 @@ fn the_old_names_of_breaks_tell_pages_from_columns() {
     let ask = "[a.style.breakBefore, a.style.pageBreakBefore, b.style.breakAfter,
         c.style.breakBefore, d.style.breakInside, getComputedStyle(a).pageBreakBefore].join()";
     assert_eq!(told(html, ask), "page,always,column,,avoid,always");
+}
+
+#[test]
+fn a_cell_without_a_line_does_not_push_down_those_that_have_one() {
+    let html = "<style>td{padding:0}</style><table cellspacing=0><tr>
+        <td style='padding:50px 0 30px'></td><td><p id=p style='margin:0'>x</p></td></tr></table>";
+    assert_eq!(told(html, "'' + p.offsetTop"), "0");
+}
+
+#[test]
+fn a_table_without_a_line_stands_on_what_its_cells_have_room_for() {
+    let html = "<div style='font-size:0'><i id=a
+        style='display:inline-block;width:9px;height:100px'></i><table id=b cellspacing=0
+        style='display:inline-table;height:100px'><td style='padding:0;width:9px'></td></table></div>";
+    let ask = "'' + (a.getBoundingClientRect().top - b.getBoundingClientRect().top)";
+    assert_eq!(told(html, ask), "0");
+}
+
+#[test]
+fn a_field_that_is_held_on_all_sides_is_as_large_as_that_makes_it() {
+    let html = "<div style='position:relative;width:300px;height:100px'><input id=a
+        style='position:absolute;inset:10px;box-sizing:border-box;margin:0'><input id=b type=checkbox
+        style='position:absolute;inset:10px;margin:0'></div>";
+    let ask = "[a, b].map(e => e.offsetWidth + ' ' + e.offsetHeight).join()";
+    assert_eq!(told(html, ask), "280 80,13 13");
+}
+
+#[test]
+fn a_tick_stands_on_the_line_of_letters_that_lie_on_their_side() {
+    let html = |mode: &str| {
+        format!(
+            "<div style='writing-mode:{mode};text-orientation:sideways'><input type=checkbox id=a
+            ><i id=b style='display:inline-block;width:20px;height:9px'></i></div>"
+        )
+    };
+    // What is below such letters is to their left.
+    let ask = "'' + (a.getBoundingClientRect().left - b.getBoundingClientRect().left)";
+    assert_eq!(told(&html("vertical-lr"), ask), "0");
+    assert_eq!(told(&html("vertical-rl"), ask), "0");
+}
+
+#[test]
+fn the_lines_of_a_page_go_as_those_of_its_body_do() {
+    let html = "<style>body{margin:0;direction:rtl}</style><body><i id=a
+        style='display:block;width:3000px;height:10px'></i>";
+    let ask = "let d = document.documentElement, all = [];
+        for (let to of [-100, 100]) { d.scrollLeft = to; all.push(d.scrollLeft) }
+        document.body.style.contain = 'layout';
+        for (let to of [-100, 100]) { d.scrollLeft = to; all.push(d.scrollLeft) }
+        getComputedStyle(d).direction + ' ' + all.join()";
+    assert_eq!(told(html, ask), "ltr -100,0,0,0");
+}
+
+#[test]
+fn a_body_that_is_put_away_does_not_say_how_the_lines_of_a_page_go() {
+    let html = "<style>#a{display:inline;direction:rtl}</style><body id=a>x";
+    let ask = "let d = document.documentElement, b = document.createElement('body');
+        let y = (e, s) => e.getBoundingClientRect()[s];
+        let first = y(a, 'right') == y(d, 'right');
+        b.style.direction = 'ltr'; b.style.display = 'none'; a.before(b);
+        let second = y(a, 'right') == y(d, 'right');
+        b.style.display = 'block';
+        [first, second, y(a, 'left') == y(d, 'left')].join()";
+    assert_eq!(told(html, ask), "true,true,true");
+}
+
+#[test]
+fn a_field_whose_lines_go_down_is_as_thick_as_one_whose_lines_go_across() {
+    let html = "<input id=a><input id=b style='writing-mode:vertical-rl'>";
+    assert_eq!(told(html, "'' + (a.offsetHeight == b.offsetWidth)"), "true");
+}
+
+#[test]
+fn a_cell_goes_by_the_height_that_it_is_told_and_not_by_limits() {
+    let html = "<div style='display:table'><div id=a style='display:table-cell;width:9px;
+        height:40px;min-height:50px'></div></div>";
+    assert_eq!(told(html, "'' + a.offsetHeight"), "40");
 }
