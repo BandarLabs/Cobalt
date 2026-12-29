@@ -15,6 +15,7 @@ mod ink;
 mod letters;
 pub mod matching;
 pub mod pictures;
+mod said;
 mod shape;
 mod signs;
 pub mod web;
@@ -22,12 +23,13 @@ pub use kobo_faces::{brotli, woff};
 
 use crate::scene::{Color, Glyph, Run};
 use kobo_flow::style::{Font, FontDetails, Letters};
+use kobo_flow::sums::Shares;
 use kobo_flow::text::Grown;
 use kobo_flow::{Fonts, Metrics};
 use matching::{holds, Request, Slope, Span, BOLD};
 use rustybuzz::ttf_parser::{self, GlyphId, Tag};
 use shape::{Shaper, Word};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering::Equal;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -210,6 +212,17 @@ struct Candidate {
     hides: bool,
 }
 
+impl Candidate {
+    /// Whether the page wants this letter from it.
+    fn is_for(&self, letter: u32) -> bool {
+        self.only.as_deref().is_none_or(|o| holds(o, letter))
+    }
+    /// Whether it says how high lines are, once those before it do not.
+    fn is_first(&self) -> bool {
+        self.waits.is_none() && self.is_for(0x20)
+    }
+}
+
 /// Everything about a style that does not depend on the text.
 struct Style {
     /// One that has faces of its own, or nothing.
@@ -233,6 +246,9 @@ struct Style {
     space_kerns: bool,
     /// Signs may come from the family of the interface.
     interface: bool,
+    /// What its first face says of formulas, once somebody has asked: nothing
+    /// if formulas in books have it.
+    formula: OnceCell<Option<Box<Shares>>>,
 }
 impl Style {
     fn waits_for(&self, url: &str) -> bool {
@@ -327,6 +343,60 @@ struct Shelf {
     /// See [`FontBook::set_density`]. Nobody has said it while it is 0.
     density: f32,
     lent: pictures::Lent,
+}
+impl Shelf {
+    /// How far the parts of a formula stand from each other in a font.
+    fn shares(&mut self, font: &Font) -> Option<Shares> {
+        let n = self.style(font);
+        let style = self.styles[n].clone();
+        let shares = style.formula.get_or_init(|| {
+            let first = style.candidates.iter().find(|c| c.is_first())?;
+            if self.is_of_formulas(first.file) {
+                return None;
+            }
+            let x = style.height.x_height;
+            self.parsed(first, |face| Box::new(said::shares(face, x)))
+        });
+        shares.as_deref().copied()
+    }
+    fn is_of_formulas(&self, file: usize) -> bool {
+        formula::files().any(|n| self.bundled.get(&n) == Some(&file))
+    }
+    fn parsed<T>(&self, c: &Candidate, f: impl FnOnce(&ttf_parser::Face) -> T) -> Option<T> {
+        let bytes = self.files.get(c.file)?.bytes.get();
+        let mut face = ttf_parser::Face::parse(bytes, 0).ok()?;
+        for (tag, v) in &self.faces.get(usize::from(c.face.0))?.axes {
+            face.set_variation(Tag::from_bytes(tag), *v);
+        }
+        Some(f(&face))
+    }
+    /// A sign that has grown, in units of the em, and the face that the letter
+    /// is from. A font that knows how its signs grow is asked first.
+    fn grown(
+        &mut self,
+        font: &Font,
+        sign: char,
+        upright: bool,
+        size: f32,
+    ) -> Option<(Grown, Vec<formula::Piece>, FaceId)> {
+        let n = self.style(font);
+        let style = self.styles[n].clone();
+        let has = |c: &&Candidate| {
+            let letter = sign.into();
+            c.waits.is_none() && c.is_for(letter) && holds(&self.files[c.file].letters, letter)
+        };
+        let own = style.candidates.iter().find(has);
+        if let Some(c) = own.filter(|c| !self.is_of_formulas(c.file)) {
+            let grown = |face: &ttf_parser::Face| {
+                said::has_signs(face).then(|| said::grown(face, sign, upright, size))
+            };
+            if let Some(grown) = self.parsed(c, grown).flatten() {
+                return grown.map(|(g, all)| (g, all, c.face));
+            }
+        }
+        let (g, all) = formula::grown(sign, upright, size)?;
+        Some((g, all, FaceId::default()))
+    }
 }
 /// Whether small letters, and capitals, are shown as small capitals.
 fn small_capitals(details: &FontDetails) -> [bool; 2] {
@@ -553,14 +623,20 @@ impl FontBook {
         at: [f32; 2],
         color: Color,
     ) -> Vec<Run> {
-        let Some((_, pieces)) = formula::grown(sign, upright, size / font.size) else {
+        let mut shelf = self.shelf.borrow_mut();
+        let Some((_, pieces, own)) = shelf.grown(font, sign, upright, size / font.size) else {
             return Vec::new();
         };
-        let mut shelf = self.shelf.borrow_mut();
         let one = |p: formula::Piece| {
-            let file = shelf.bundled(p.file);
+            let face = match p.from {
+                formula::From::Own => own,
+                formula::From::File(n) => {
+                    let file = shelf.bundled(n);
+                    shelf.face(file, Vec::new())
+                }
+            };
             Run {
-                face: shelf.face(file, Vec::new()),
+                face,
                 size: font.size * p.scale,
                 at: [at[0] + p.at[0] * font.size, at[1] + p.at[1] * font.size],
                 glyphs: [Glyph {
@@ -746,13 +822,17 @@ impl Fonts for FontBook {
         sum
     }
     fn grown(&self, font: &Font, sign: char, upright: bool, size: f32) -> Option<Grown> {
-        let (g, _) = formula::grown(sign, upright, size / font.size)?;
+        let mut shelf = self.shelf.borrow_mut();
+        let (g, ..) = shelf.grown(font, sign, upright, size / font.size)?;
         Some(Grown {
             wide: g.wide * font.size,
             high: g.high * font.size,
             up: g.up * font.size,
             lean: g.lean * font.size,
         })
+    }
+    fn formula(&self, font: &Font) -> Option<Shares> {
+        self.shelf.borrow_mut().shares(font)
     }
     fn ink(&self, font: &Font, text: &str) -> Option<[f32; 2]> {
         // No mark stands on a long text, and each letter has to be looked at.
@@ -984,15 +1064,13 @@ impl Shelf {
             2.0
         };
         let letters = |c: &Candidate| &self.files[c.file].letters;
-        let is_for = |c: &Candidate, l| c.only.as_deref().is_none_or(|o| holds(o, l));
-        let is_there = |c: &&Candidate| c.waits.is_none() && is_for(c, 0x20);
-        let first = candidates.iter().find(is_there);
+        let first = candidates.iter().find(|c| c.is_first());
         let height = first.map_or(Height::default(), |c| c.height);
         let mut ascii = 0x20..0x7f_u32;
-        let any = |c: &Candidate| ascii.clone().any(|l| is_for(c, l));
+        let any = |c: &Candidate| ascii.clone().any(|l| c.is_for(l));
         let plain = candidates.iter().position(any).filter(|&n| {
             let c = &candidates[n];
-            c.waits.is_none() && ascii.all(|l| is_for(c, l) && holds(letters(c), l))
+            c.waits.is_none() && ascii.all(|l| c.is_for(l) && holds(letters(c), l))
         });
         let of_interface = |c: &Candidate| c.room.as_ref().is_some_and(|r| r.is_interface);
         let interface = candidates.iter().any(of_interface);
@@ -1008,6 +1086,7 @@ impl Shelf {
             candidates,
             space: 0.0,
             space_kerns: false,
+            formula: OnceCell::new(),
             interface,
         }
     }

@@ -1268,6 +1268,7 @@ impl Painter<'_, '_> {
         let shape = kobo_paint::scene::Shape {
             rect,
             radii: [[r; 2]; 4],
+            bends: Default::default(),
         };
         if kind == "circle" {
             self.push(Item::Border {

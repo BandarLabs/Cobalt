@@ -78,6 +78,8 @@ pub struct Readers {
     /// Documents that are just being told that their page is being left. They
     /// cannot be begun anew then.
     pub leaving: Vec<NodeId>,
+    /// Those of them whose scripts have been told that nobody sees them.
+    pub unseen: Vec<NodeId>,
     /// The page's scripts are off, so whatever is one is passed over.
     is_silent: bool,
 }
@@ -569,6 +571,7 @@ fn send_load(vm: &mut Vm, _: Value) -> Res<()> {
     let window = Target::Obj(vm.global);
     note(vm, Moment::LoadStart);
     crate::svg::moves::started(vm);
+    crate::css::motion::shown(vm);
     let tell = |vm: &mut Vm| crate::event::dispatch_shown(vm, window, doc, e).map(Value::bool);
     after(vm, ours, tell, show_page)
 }
@@ -581,10 +584,7 @@ fn show_page(vm: &mut Vm, _: Value) -> Res<()> {
         vm,
         &crate::event::PAGE_TRANSITION_EVENT,
         "pageshow",
-        crate::event::How {
-            cancelable: true,
-            ..BUBBLES
-        },
+        crate::event::TRANSITION,
         &[("persisted", Value::FALSE)],
     );
     let doc = Target::Node(page(vm).doc());

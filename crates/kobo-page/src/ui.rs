@@ -4,6 +4,7 @@
 //! expects in the order it expects them, and then does what the page does of
 //! its own accord unless a listener said no.
 
+use crate::boxes::glide::Pace;
 use crate::boxes::scroll::Pane;
 use crate::boxes::snap::Going;
 use crate::conv::{self, this_element};
@@ -206,6 +207,10 @@ pub fn scrolled(p: &mut Page) -> (f64, f64) {
 }
 pub fn is_hidden(p: &mut Page) -> bool {
     p.part::<Ui>().hidden
+}
+/// The same for one document: it may be on its way out, or be shown nowhere.
+fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
+    doc != p.doc() || is_hidden(p) || p.part::<crate::reader::Readers>().unseen.contains(&doc)
 }
 /// Whether the person has touched the page of the running window at all, and
 /// whether just now.
@@ -1288,7 +1293,18 @@ fn made_click(vm: &mut Vm, n: NodeId, by_person: bool, s: Shot) -> Res<bool> {
 
 // ---- Scrolling, resizing, coming and going ----
 
-/// The program has scrolled the page.
+/// The program has scrolled the page, as its reader wants or as it was asked.
+pub fn scrolled_by_program(vm: &mut Vm, x: f64, y: f64) {
+    if crate::boxes::glide::is_answer(vm, (x, y)) {
+        return;
+    }
+    let pane = Pane::Window(page(vm).main_doc());
+    if ui(vm).scroll != (x, y) {
+        crate::boxes::glide::stop(vm, pane);
+    }
+    scrolled_to(vm, x, y);
+}
+/// The page is scrolled to here from now on.
 pub fn scrolled_to(vm: &mut Vm, x: f64, y: f64) {
     if ui(vm).scroll != (x, y) {
         crate::keeping::let_go(page(vm));
@@ -1375,13 +1391,11 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
     if !views.is_empty() {
         crate::css::resized(vm)?;
     }
-    if !std::mem::replace(&mut ui(vm).scroll_told, true) {
-        let doc = page(vm).doc();
-        fire(vm, Target::Node(doc), "scroll", BUBBLES)?;
-        fire(vm, Target::Node(doc), "scrollend", BUBBLES)?;
-    }
-    crate::whole::tell(vm)?;
-    crate::boxes::scroll::tell(vm)
+    crate::boxes::glide::step(vm);
+    let has_scrolled = !std::mem::replace(&mut ui(vm).scroll_told, true);
+    crate::boxes::scroll::tell(vm, has_scrolled)?;
+    crate::driven::in_frame(vm, false)?;
+    crate::whole::tell(vm)
 }
 /// And what it ends with.
 pub fn after_frame(vm: &mut Vm) -> Res<()> {
@@ -1867,13 +1881,11 @@ pub fn install(vm: &mut Vm) {
     });
     let hidden = ro("hidden", |vm, c| {
         let doc = conv::this_document(vm, c)?;
-        let p = page(vm);
-        Ok(Value::bool(doc != p.doc() || is_hidden(p)))
+        Ok(Value::bool(is_unseen(page(vm), doc)))
     });
     let state = ro("visibilityState", |vm, c| {
         let doc = conv::this_document(vm, c)?;
-        let p = page(vm);
-        let hidden = doc != p.doc() || is_hidden(p);
+        let hidden = is_unseen(page(vm), doc);
         Ok(vm.new_str(if hidden { "hidden" } else { "visible" }))
     });
     crate::idl::members(vm, document, &[focus::ACTIVE, hidden, state], &[has_focus]);
@@ -1908,15 +1920,13 @@ pub static WINDOW_METHODS: &[Method] = &[
     op("scrollBy", 0, scroll).with(1),
 ];
 pub fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
-    crate::idl::promised(vm, |vm| {
-        scroll_now(vm, c)?;
-        Ok(crate::boxes::scroll::done(vm))
-    })
+    let run = |vm: &mut Vm| scroll_now(vm, c);
+    crate::idl::promised(vm, |vm| crate::boxes::glide::promised(vm, run))
 }
 pub fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     let old = window_scroll(vm);
-    let to = crate::boxes::scroll::wanted(vm, c, old, c.data == 1)?;
-    scroll_as(vm, to, Going::of(c.data == 1));
+    let (to, pace) = crate::boxes::scroll::wanted(vm, c, old, c.data == 1)?;
+    scroll_as(vm, to, Going::of(c.data == 1), pace);
     Ok(())
 }
 /// Whether the page is not scrolled at all, as far as it was told.
@@ -1925,13 +1935,13 @@ pub fn is_at_top(vm: &mut Vm) -> bool {
 }
 /// The page scrolls itself, and asks the program to follow.
 pub fn scroll_by_script(vm: &mut Vm, to: (f64, f64)) {
-    scroll_as(vm, to, Going::To);
+    scroll_as(vm, to, Going::To, Pace::Auto);
 }
-fn scroll_as(vm: &mut Vm, (x, y): (f64, f64), how: Going) {
+fn scroll_as(vm: &mut Vm, (x, y): (f64, f64), how: Going, pace: Pace) {
     let to = (x.max(0.0), y.max(0.0));
     if vm.realm() != MAIN || crate::boxes::is_on(page(vm)) {
         let pane = Pane::Window(page(vm).doc());
-        crate::boxes::scroll::go_as(vm, pane, to, how);
+        crate::boxes::scroll::go_as(vm, pane, to, how, pace);
         return;
     }
     if to != ui(vm).scroll {

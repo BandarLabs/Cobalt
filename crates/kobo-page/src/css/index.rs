@@ -202,6 +202,9 @@ pub struct Index {
     pub functions: HashMap<String, Vec<Rc<Function>>>,
     /// Some of the rules are in `@container`.
     pub asks: bool,
+    /// Some hang on how large the window is. The one of a frame is as large as
+    /// the page around it has made that.
+    pub sized: bool,
     pub speaks: Speaks,
     /// Its place among those of the same tree; the greater wins.
     pub place: Cell<u32>,
@@ -234,6 +237,7 @@ impl Default for Index {
             speaks: Speaks::default(),
             place: Cell::new(0),
             ranks: RefCell::new(Rc::new([])),
+            sized: false,
             leads: false,
             bytes: 0,
         }
@@ -378,9 +382,11 @@ struct Builder<'a> {
     pseudos: &'a mut Vec<Rc<PseudoElement>>,
 }
 impl Builder<'_> {
-    fn holds(&self, m: &super::rules::Media) -> bool {
+    fn holds(&mut self, m: &super::rules::Media) -> bool {
         let named = |n: &str| self.named.get(n).cloned();
-        media::matches(&m.borrow(), self.screen, &named)
+        let m = m.borrow();
+        self.index.sized |= m.iter().any(media::Query::asks_size);
+        media::matches(&m, self.screen, &named)
     }
     fn sheet(&mut self, s: &Rc<Sheet>, layer: usize, scopes: &Scopes, depth: u32) {
         if s.disabled.get() || depth > 32 || !self.holds(&s.media) {
@@ -411,6 +417,8 @@ impl Builder<'_> {
                             above = a.above();
                         }
                     }
+                    // Nor does it bring a layer where it does not count.
+                    What::Import { media, .. } if !self.holds(media) => {}
                     What::Import {
                         layer: name,
                         sheet,
@@ -479,11 +487,13 @@ impl Builder<'_> {
                         inherits,
                         initial,
                     } => {
+                        let base = r.sheet.borrow().upgrade().map(|s| s.base.clone());
                         let own = Registered {
                             name: name.clone(),
                             syntax: syntax.clone(),
                             inherits: *inherits,
                             initial: initial.clone(),
+                            base: base.unwrap_or_default(),
                         };
                         self.index.registered.push((layer as u32, own));
                     }

@@ -10,6 +10,8 @@ mod anchors;
 pub mod counters;
 pub mod emphasis;
 mod formulas;
+pub use formulas::{is_in as is_in_formula, leaning};
+pub mod glide;
 pub mod grid;
 mod initials;
 pub mod lists;
@@ -19,6 +21,7 @@ pub mod query;
 pub mod remembered;
 pub mod scroll;
 pub mod shapes;
+mod signs;
 pub mod sizes;
 pub mod snap;
 pub mod steps;
@@ -115,6 +118,8 @@ pub struct Boxes {
     still: Option<Now>,
     /// How far elements are scrolled that are not the window.
     scrolls: QuickMap<NodeId, (f64, f64)>,
+    /// How far others were scrolled when their styles last had them do so.
+    unscrolled: QuickMap<NodeId, (f64, f64)>,
     /// Those that come to rest only at certain things, and at what each does.
     snaps: QuickSet<NodeId>,
     rests: QuickMap<NodeId, snap::Rests>,
@@ -130,6 +135,8 @@ pub struct Boxes {
     pictured: QuickSet<NodeId>,
     /// Those that a `scroll` event is still to be sent to.
     scrolled: Vec<NodeId>,
+    /// Those that were told so and move on. They hear of their end later.
+    ending: Vec<NodeId>,
     /// The sides to which elements were last scrolled from where they were, for
     /// styles that ask. The root element stands for the window.
     went: QuickMap<NodeId, [bool; 4]>,
@@ -174,7 +181,7 @@ impl Part for Boxes {
         self
     }
     fn nodes(&self) -> Vec<NodeId> {
-        self.scrolled.clone()
+        [&self.scrolled[..], &self.ending].concat()
     }
     fn weigh(&self) -> usize {
         crate::budget::of_text(self.held.takes())
@@ -195,6 +202,7 @@ impl Part for Boxes {
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(*n));
         self.scrolls.retain(|n, _| !gone(*n));
+        self.unscrolled.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
@@ -762,7 +770,7 @@ pub fn refresh(vm: &mut Vm) {
     b.rounds = 0;
     b.hold(page(vm));
     *page(vm).part::<Boxes>() = b;
-    crate::fonts::fetch(vm);
+    crate::fonts::laid_out(vm);
     crate::keeping::after(vm);
     snap::follow(vm);
 }
@@ -801,11 +809,16 @@ pub fn try_to_break_off(vm: &mut Vm, after: Rc<std::cell::Cell<u32>>) {
 /// Tells the styles how containers stand to what is scrolled by now. Where
 /// they ask for that, the boxes in them are looked at again.
 pub fn look_at_scrolling(vm: &mut Vm) {
-    let asks = |p: &Page| containers::sized(p).iter().any(|c| c.1);
-    if !asks(page(vm)) {
-        return;
+    if asks_scrolling(page(vm)) {
+        crate::layout::refresh_for_script(vm);
+        tell_scrolling(vm);
     }
-    crate::layout::refresh_for_script(vm);
+}
+/// Whether there are containers that can be asked how they are scrolled.
+fn asks_scrolling(p: &Page) -> bool {
+    containers::sized(p).iter().any(|c| c.1)
+}
+fn tell_scrolling(vm: &mut Vm) {
     if !is_on(page(vm)) || is_half_done(page(vm)) {
         return;
     }
@@ -1278,6 +1291,8 @@ impl Work<'_> {
                 self.b.marks.remove(&n);
                 let unseen = up.is_some_and(|u| !formulas::shows_text(&p.dom, u));
                 let shaped = up.and_then(|u| formulas::shaped(&p.dom, u, &t));
+                let is_name = outer.case == look::Case::Name;
+                let shaped = shaped.or_else(|| is_name.then(|| leaning(&t))?);
                 let t = shaped.unwrap_or(t);
                 if hidden || unseen || is_in_columns(&outer, None) {
                     return self.b.forget(n);
@@ -1385,6 +1400,7 @@ impl Work<'_> {
         self.b.docs.insert(doc, d);
         let customs = old.as_ref().is_none_or(|o| !o.same_customs(&dress));
         let open = matches!(inside, Inside::Kids)
+            && !formulas::is_empty(&page(vm).dom, n)
             && !dress.look.skips_contents
             && dress.look.display != Display::Column;
         let was_open = self.b.rec(n).is_some_and(|r| r.open);
@@ -1977,7 +1993,7 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
 }
 /// What is laid out in an element: what is in its shadow tree, what goes into
 /// a slot, or its own children.
-fn flat_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+pub(crate) fn flat_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
     let Some(e) = dom.element(n) else {
         return Vec::new();
     };

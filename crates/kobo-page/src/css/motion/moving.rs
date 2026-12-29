@@ -570,8 +570,11 @@ pub fn sample(vm: &mut Vm) {
     keys.sort_unstable();
     for k in keys {
         let own = motions(vm).animations.get(&k);
-        // One that a script has taken into its own hands is among its own.
-        let own = own.into_iter().flatten().filter(|u| !u.is_steered);
+        // One that a script has taken into its own hands is among its own, and
+        // those that go by scrolling are seen to in [`crate::driven`].
+        let is_driven = |u: &Under| u.by.as_ref().is_some_and(|a| a.is_driven());
+        let own = own.into_iter().flatten();
+        let own = own.filter(|u| !u.is_steered && !is_driven(u));
         let own = own.filter_map(|u| {
             let a = u.by.clone()?;
             Some((a, u.held.unwrap_or(now - u.began), u.held.is_some()))

@@ -627,6 +627,7 @@ mod tests {
                     size: [self.upto(100), self.upto(high)],
                 },
                 radii: [[round; 2]; 4],
+                bends: Default::default(),
             }
         }
         fn image(&mut self) -> Item {
@@ -910,6 +911,7 @@ mod tests {
                     size: [100.0, 40.0],
                 },
                 radii: [[0.0; 2]; 4],
+                bends: Default::default(),
             },
             brush: Brush::Solid(color),
         };
@@ -977,6 +979,7 @@ mod tests {
                     size: [200.0, 200.0],
                 },
                 radii: [[0.0; 2]; 4],
+                bends: Default::default(),
             },
             brush: Brush::Solid(Color([0, 0, 0, 2])),
         };
@@ -1010,6 +1013,7 @@ mod tests {
         let shape = |at: [f32; 2], size: [f32; 2]| Shape {
             rect: Rect { at, size },
             radii: [[6.0; 2]; 4],
+            bends: Default::default(),
         };
         let board = shape([20.0, 20.0], [300.0, 160.0]);
         let scene = |long: f32| {
@@ -1074,6 +1078,7 @@ mod tests {
             shape: Shape {
                 rect: Rect { at, size },
                 radii: [[0.0; 2]; 4],
+                bends: Default::default(),
             },
             brush: Brush::Solid(Color(color)),
         };

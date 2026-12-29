@@ -1,5 +1,6 @@
 //! Style sheets, `element.style` and `getComputedStyle`.
 
+pub mod asking;
 pub mod between;
 pub mod cascade;
 pub mod color;
@@ -102,11 +103,14 @@ fn register(vm: &mut Vm, c: &Call) -> Res<Value> {
         let m = "The syntax and the initial value of the property do not fit.";
         return Err(dom_error(vm, "SyntaxError", m));
     }
+    let doc = page(vm).doc();
+    let base = crate::document::base_url(vm, doc).into();
     cascade::styles(vm).registered.push(registry::Registered {
         name,
         syntax,
         inherits,
         initial,
+        base,
     });
     sheets::changed(vm);
     Ok(Value::UNDEFINED)

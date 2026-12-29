@@ -290,3 +290,29 @@ fn a_list_opens_for_a_mouse_and_for_keys_but_a_reader_shows_it_by_itself() {
         assert_eq!(is_asked(&mut p, a), desk);
     }
 }
+
+#[test]
+fn where_a_script_puts_the_focus_after_a_press_is_not_drawn() {
+    let mut p = page_of(
+        "<input id=in><p id=to tabindex=0>x</p><script>in_ = document.getElementById('in');
+         in_.onclick = () => to.focus()</script>",
+    );
+    let b = node(&mut p, "in");
+    p.tap(b);
+    let look = "[to.matches(':focus'), to.matches(':focus-visible')].join()";
+    assert_eq!(p.eval(look).as_deref(), Ok("true,false"));
+    // Whoever writes sees where that goes.
+    _ = p.eval("in_.focus()");
+    assert_eq!(
+        p.eval("in_.matches(':focus-visible')").as_deref(),
+        Ok("true")
+    );
+}
+
+#[test]
+fn what_is_put_into_another_place_loses_the_focus() {
+    let mut p = page_of("<div id=a><input id=in><input id=other></div><div id=b></div>");
+    let look = "const e = document.getElementById('in'), now = () => document.activeElement.id;
+        e.focus(); b.append(other); const was = now(); b.append(e); [was, now()].join()";
+    assert_eq!(p.eval(look).as_deref(), Ok("in,"));
+}

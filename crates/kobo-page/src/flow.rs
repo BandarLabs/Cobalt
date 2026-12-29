@@ -112,6 +112,10 @@ impl<'a> Shown<'a> {
     pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
         self.d.flow.between_columns(id)
     }
+    /// The gaps in a grid or a flexible box that lines are drawn in.
+    pub fn gaps(self, id: Id) -> &'a [kobo_flow::gaps::Gap] {
+        self.d.flow.gaps(id)
+    }
     /// What an `offset-path` does to a box, about its corner.
     pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
         self.boxes.along(self.d, id)

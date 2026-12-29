@@ -557,6 +557,7 @@ fn write(
         for (k, v) in pairs {
             s.push_str(&format!("{k}={v}\r\n"));
         }
+        let s = crate::url::without_shifts(&s, encoding);
         return ("text/plain".into(), encoding.encode(&s).0.into_owned());
     }
     let body = crate::url::write_form(&pairs, encoding).into_bytes();

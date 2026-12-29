@@ -174,6 +174,22 @@ pub fn install(vm: &mut Vm, i: &'static Interface) -> Obj {
     proto
 }
 
+/// The prototype of what `for await` walks something with. No script finds it by
+/// a name.
+pub fn async_iterator(vm: &mut Vm, i: &'static Interface) -> Res<Obj> {
+    if let Some(proto) = page(vm).proto(i) {
+        return Ok(proto);
+    }
+    let proto = install(vm, i);
+    let parent = vm.intr.async_iterator_proto;
+    vm.set_proto(proto, Some(parent))?;
+    vm.delete(proto, Atom::CONSTRUCTOR)?;
+    // Installing made it global, and it is not.
+    let name = vm.intern(i.name);
+    vm.delete(vm.global, name)?;
+    Ok(proto)
+}
+
 /// An object of functions that is no class, such as `CSS`. It is filled when
 /// something first looks at it, as prototypes are.
 pub fn namespace(vm: &mut Vm, i: &'static Interface) -> Obj {

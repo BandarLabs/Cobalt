@@ -4,6 +4,7 @@
 
 use super::{Item, Message, Packed, Val, ERRORS};
 use crate::blob::{Blob, Bytes};
+use crate::files::Sent;
 use crate::matrix::Shape;
 use kobo_dom::Text;
 use kobo_js::atom::View;
@@ -296,6 +297,9 @@ fn write_item(o: &mut Out, item: &Item, others: &mut Vec<Packed>) {
                 o.byte(*which);
                 o.count(n.len());
                 n.iter().for_each(|&n| o.number(n));
+            } else if let Some(f) = p.downcast_ref::<Sent>() {
+                o.byte(18);
+                o.bytes(&f.path);
             } else {
                 o.byte(15);
                 o.count(others.len());
@@ -356,6 +360,7 @@ fn read_item(i: &mut In, others: &[Packed]) -> Option<Item> {
             let which = i.byte()?;
             Item::Packed(Rc::new(Shape(which, i.list(|i| i.number())?)))
         }
+        18 => Item::Packed(Rc::new(Sent::kept(i.bytes()?.to_vec()))),
         _ => return None,
     })
 }

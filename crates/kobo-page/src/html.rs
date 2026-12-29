@@ -32,6 +32,12 @@ pub static MATHML_ELEMENT: Interface = Interface {
     later: Some(|vm, _, proto| crate::handler::install(vm, proto, crate::handler::GLOBAL)),
     ..INTERFACE
 };
+/// A link within a formula.
+pub static MATHML_ANCHOR: Interface = Interface {
+    name: "MathMLAnchorElement",
+    parent: Some(&MATHML_ELEMENT),
+    ..INTERFACE
+};
 
 /// The interfaces that add nothing yet, and the tags each is for.
 macro_rules! plain {
@@ -198,6 +204,7 @@ pub fn install(vm: &mut Vm) {
         &HTML_UNKNOWN_ELEMENT,
         &SVG_ELEMENT,
         &MATHML_ELEMENT,
+        &MATHML_ANCHOR,
     ] {
         crate::idl::install(vm, i);
     }
@@ -245,7 +252,10 @@ pub fn interface_of(dom: &Dom, n: NodeId) -> &'static Interface {
         Data::Attr { .. } => &crate::element::ATTR,
         Data::Element(e) if e.name.ns == ns!(html) => for_tag(&e.name.local),
         Data::Element(e) if e.name.ns == ns!(svg) => crate::svg::for_tag(&e.name.local),
-        Data::Element(e) if e.name.ns == ns!(mathml) => &MATHML_ELEMENT,
+        Data::Element(e) if e.name.ns == ns!(mathml) => match &*e.name.local {
+            "a" => &MATHML_ANCHOR,
+            _ => &MATHML_ELEMENT,
+        },
         Data::Element(_) | Data::Free(_) => &ELEMENT,
     }
 }
@@ -281,6 +291,7 @@ pub fn supported_tokens(tag: &str, attr: &LocalName) -> Option<&'static [&'stati
             "icon",
             "preload",
             "modulepreload",
+            "prefetch",
         ]),
         ("link" | "script" | "style", "blocking") => Some(&["render"]),
         ("iframe", "sandbox") => Some(&["allow-scripts", "allow-same-origin", "allow-forms"]),
@@ -297,7 +308,7 @@ pub fn address(vm: &mut Vm, n: NodeId, t: &Text) -> Option<String> {
     let doc = page(vm).dom.node(n).doc;
     let base = crate::document::base_url(vm, doc);
     let t = t.to_str();
-    if t.is_ascii() {
+    if t.is_ascii() && !t.contains(crate::url::SHIFTS) {
         return crate::url::resolve(&base, &t);
     }
     let dom = &page(vm).dom;
@@ -442,7 +453,8 @@ pub fn attribute_changed(
         }
         "popover" => crate::popover::attribute_changed(vm, n)?,
         "open" => crate::dialog::open_changed(vm, n),
-        "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" => {
+        "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" | "crossorigin"
+        | "imagesrcset" | "imagesizes" => {
             if &**name == "disabled" && new.is_none() {
                 crate::choice::enabled(p, n);
             }

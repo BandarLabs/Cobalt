@@ -404,6 +404,39 @@ mod tests {
         );
     }
     #[test]
+    fn a_server_is_told_whether_somebody_has_pressed_what_sends_a_form() {
+        let web = Web::default();
+        let asked = web.asked.clone();
+        let options = Options {
+            frames: Frames::All,
+            ..Options::default()
+        };
+        let mut p = LivePage::new(HOME, options, Box::new(web));
+        let form = |to: &str| format!("<form target=f action={to}><button></button></form>");
+        p.read(&format!(
+            "<iframe name=f></iframe>{}{}",
+            form("by-script"),
+            form("by-hand")
+        ));
+        p.end();
+        p.eval("document.forms[0][0].click()").unwrap();
+        p.run(Duration::from_secs(1));
+        let doc = crate::page::page(&mut p.vm).doc();
+        let dom = &crate::page::page(&mut p.vm).dom;
+        let button = kobo_dom::local_name!("button");
+        let button = dom.descendants(doc).filter(|&n| dom.is_html(n, &button));
+        let button = button.last().unwrap();
+        crate::ui::click(&mut p.vm, button, (0.0, 0.0)).unwrap();
+        p.run(Duration::from_secs(1));
+        let asked = asked.borrow();
+        let is_by_reader = |name: &str| {
+            let r = asked.iter().find(|r| r.url.contains(name));
+            r.map(|r| r.by_reader)
+        };
+        assert_eq!(is_by_reader("by-script"), Some(false));
+        assert_eq!(is_by_reader("by-hand"), Some(true));
+    }
+    #[test]
     fn a_server_is_told_which_page_its_files_are_for() {
         let told = |html: &str| {
             let web = Web::default();

@@ -55,6 +55,8 @@ pub enum Ty {
     Fonts,
     /// A `TouchList`.
     Touches,
+    /// A frozen list of cookies, each a name and a value.
+    Cookies,
     /// How a move through the history is made; "push" when missing.
     Way,
     /// The same or null.
@@ -257,9 +259,11 @@ events! {
     COMMAND_EVENT "CommandEvent": EVENT NEW [("source", Ty::Element), ("command", Ty::Text)]
     ANIMATION_EVENT "AnimationEvent": EVENT NEW [
         ("animationName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),
+        ("animation", Ty::Of("Animation")),
     ]
     TRANSITION_EVENT "TransitionEvent": EVENT NEW [
         ("propertyName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),
+        ("animation", Ty::Of("Animation")),
     ]
     MEDIA_ENCRYPTED_EVENT "MediaEncryptedEvent": EVENT NEW [
         ("initDataType", Ty::Text), ("initData", Ty::Any),
@@ -274,7 +278,7 @@ events! {
         attrs: &[rw("returnValue", unload_text, set_unload_text)],
     }
     COOKIE_CHANGE_EVENT "CookieChangeEvent": EVENT NEW [
-        ("changed", Ty::Any), ("deleted", Ty::Any),
+        ("changed", Ty::Cookies), ("deleted", Ty::Cookies),
     ]
     TRACK_EVENT "TrackEvent": EVENT NEW [("track", Ty::Any)]
     TASK_PRIORITY_CHANGE_EVENT "TaskPriorityChangeEvent": EVENT NEW_WITH [
@@ -439,6 +443,13 @@ pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
             }
             vm.new_str(&word)
         }
+        Ty::Cookies => {
+            let mut list = conv::sequence(vm, v)?;
+            for x in &mut list {
+                *x = crate::cookie_store::copied(vm, *x)?;
+            }
+            conv::frozen(vm, list)?
+        }
         Ty::Touches => {
             let list = conv::sequence(vm, v)?;
             for &t in &list {
@@ -477,7 +488,7 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
         Ty::Way => vm.new_str("push"),
         Ty::WayOrNull => Value::NULL,
         Ty::Force => vm.new_str("enforce"),
-        Ty::Ports | Ty::Fonts => conv::frozen(vm, Vec::new())?,
+        Ty::Ports | Ty::Fonts | Ty::Cookies => conv::frozen(vm, Vec::new())?,
         Ty::Touches => crate::transfer::touch_list(vm, Vec::new()),
         Ty::List(_) => vm.new_array(Vec::new()).into(),
         #[cfg(feature = "offline")]

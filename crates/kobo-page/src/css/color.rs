@@ -1,6 +1,6 @@
 //! Colors: reading, mixing and writing them.
 
-use super::value::{is_math, number, Calc, Cur, Env, Kind, COLOR_PARTS, PART};
+use super::value::{is_math, number, Calc, Cur, Env, Kind, COLOR_PARTS, MOST, PART};
 use kobo_dom::token::{Num, Tok, Token};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -292,12 +292,18 @@ const NAMES: &[(&str, u32)] = &[
     ("yellow", 0xFFFF00),
     ("yellowgreen", 0x9ACD32),
 ];
+/// Whether a color is the same wherever it is used: nothing in it hangs on the
+/// color of the text or on what the system chose.
+pub fn is_fixed(text: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    words.all(|w| !matches!(w, "currentcolor" | "light-dark") && SYSTEM.iter().all(|s| s.0 != w))
+}
 /// The colors a system chooses, in light and in dark.
 const SYSTEM: &[(&str, u32, u32)] = &[
     ("accentcolor", 0x000000, 0xFFFFFF),
     ("accentcolortext", 0xFFFFFF, 0x000000),
     ("activetext", 0xFF0000, 0xFF9E9E),
-    ("buttonborder", 0x000000, 0xFFFFFF),
+    ("buttonborder", 0x767676, 0x767676),
     ("buttonface", 0xEFEFEF, 0x6B6B6B),
     ("buttontext", 0x000000, 0xFFFFFF),
     ("canvas", 0xFFFFFF, 0x121212),
@@ -314,14 +320,14 @@ const SYSTEM: &[(&str, u32, u32)] = &[
     ("selecteditemtext", 0xFFFFFF, 0x000000),
     ("visitedtext", 0x551A8B, 0xD0ADF0),
     // The names before these, which stand for them.
-    ("activeborder", 0x000000, 0xFFFFFF),
+    ("activeborder", 0x767676, 0x767676),
     ("activecaption", 0xFFFFFF, 0x121212),
     ("appworkspace", 0xFFFFFF, 0x121212),
     ("background", 0xFFFFFF, 0x121212),
     ("buttonhighlight", 0xEFEFEF, 0x6B6B6B),
     ("buttonshadow", 0xEFEFEF, 0x6B6B6B),
     ("captiontext", 0x000000, 0xFFFFFF),
-    ("inactiveborder", 0x000000, 0xFFFFFF),
+    ("inactiveborder", 0x767676, 0x767676),
     ("inactivecaption", 0xFFFFFF, 0x121212),
     ("inactivecaptiontext", 0x808080, 0x808080),
     ("infobackground", 0xFFFFFF, 0x121212),
@@ -329,13 +335,13 @@ const SYSTEM: &[(&str, u32, u32)] = &[
     ("menu", 0xFFFFFF, 0x121212),
     ("menutext", 0x000000, 0xFFFFFF),
     ("scrollbar", 0xFFFFFF, 0x121212),
-    ("threeddarkshadow", 0x000000, 0xFFFFFF),
+    ("threeddarkshadow", 0x767676, 0x767676),
     ("threedface", 0xEFEFEF, 0x6B6B6B),
-    ("threedhighlight", 0x000000, 0xFFFFFF),
-    ("threedlightshadow", 0x000000, 0xFFFFFF),
-    ("threedshadow", 0x000000, 0xFFFFFF),
+    ("threedhighlight", 0x767676, 0x767676),
+    ("threedlightshadow", 0x767676, 0x767676),
+    ("threedshadow", 0x767676, 0x767676),
     ("window", 0xFFFFFF, 0x121212),
-    ("windowframe", 0x000000, 0xFFFFFF),
+    ("windowframe", 0x767676, 0x767676),
     ("windowtext", 0x000000, 0xFFFFFF),
 ];
 
@@ -611,6 +617,13 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
         Lch | Oklch => i == 2,
         _ => false,
     };
+    // What there is no more or less of.
+    let within = |i: usize, n: f64| match (space, i) {
+        (Lab | Lch, 0) => n.clamp(0.0, 100.0),
+        (Oklab | Oklch, 0) => n.clamp(0.0, 1.0),
+        (Hsl | Lch | Oklch, 1) => n.max(0.0),
+        _ => n,
+    };
     let mut parts = [None; 3];
     let mut commas = false;
     let mut later = false;
@@ -659,13 +672,14 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
         };
         if is_hue(i) {
             *slot = slot.map(|h| {
-                if h.is_finite() {
-                    h.rem_euclid(360.0)
-                } else {
-                    0.0
+                // Without an end it goes nowhere in particular.
+                match h.abs() < MOST {
+                    true => h.rem_euclid(360.0),
+                    false => 0.0,
                 }
             });
         }
+        *slot = slot.map(|n| within(i, n));
         let shown = slot.map(|n| match space {
             Rgb => n.clamp(0.0, 255.0).round(),
             _ => n,
@@ -744,18 +758,6 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
             parts = parts.map(|p| p.map(|p| p.clamp(0.0, 255.0) / 255.0));
         }
         Rgb => parts = parts.map(|p| p.map(|p| p.clamp(0.0, 255.0))),
-        Hsl => parts[1] = parts[1].map(|s| s.max(0.0)),
-        Lab | Oklab | Lch | Oklch => {
-            let top = if matches!(space, Lab | Lch) {
-                100.0
-            } else {
-                1.0
-            };
-            parts[0] = parts[0].map(|l| l.clamp(0.0, top));
-            if matches!(space, Lch | Oklch) {
-                parts[1] = parts[1].map(|c| c.max(0.0));
-            }
-        }
         _ => {}
     }
     let c = Rgba {
@@ -773,9 +775,11 @@ fn known(name: &str, mut cur: Cur, base: Option<&Rgba>) -> Option<Color> {
         }
         return Some(Color::Known(Rgba {
             space: Rgb,
-            parts: to
-                .parts
-                .map(|p| Some(p.unwrap_or(0.0).clamp(0.0, 1.0) * 255.0)),
+            // A half that sums have made a hair less is still a half.
+            parts: to.parts.map(|p| {
+                let p = p.unwrap_or(0.0).clamp(0.0, 1.0);
+                Some((p * 255.0 * 1e9).round() / 1e9)
+            }),
             alpha: Some(alpha.unwrap_or(0.0)),
         }));
     }
@@ -816,6 +820,12 @@ fn from_other(name: &str, mut cur: Cur) -> Option<Color> {
     made_from(name, BLACK, rest)?;
     // In sums the names of parts have their place like any number.
     let mut rest = rest.to_vec();
+    // One space has two names, and only the longer one is written.
+    if let ("color", Some(Token::Ident(s))) = (name, rest.first().map(|t| &t.t)) {
+        if s.eq_ignore_ascii_case("xyz") {
+            rest[0].t = Token::Ident("xyz-d65".into());
+        }
+    }
     for t in &mut rest {
         let named = match &t.t {
             Token::Ident(w) => COLOR_PARTS.iter().find(|p| w.eq_ignore_ascii_case(p)),
@@ -1447,7 +1457,7 @@ impl Rgba {
         let shown: Vec<String> = self
             .parts
             .iter()
-            .map(|p| p.map_or("none".into(), number))
+            .map(|p| p.map_or("none".into(), short))
             .collect();
         let tail = match alpha {
             None => " / none".into(),
@@ -1480,6 +1490,19 @@ impl Rgba {
     }
 }
 /// Lightness, chroma and hue to lightness and two axes, and back.
+/// A part as it is written: six digits tell it well enough.
+fn short(n: f64) -> String {
+    if n.abs() >= MOST {
+        let sign = if n < 0.0 { "-" } else { "" };
+        return format!("calc({sign}infinity)");
+    }
+    let before = n.abs().max(1.0).log10().floor() as i32;
+    let digits = 10f64.powi((5 - before).max(0));
+    number(match before {
+        0 => n,
+        _ => (n * digits).round() / digits,
+    })
+}
 fn straight([l, c, h]: [f64; 3]) -> [f64; 3] {
     let h = h.to_radians();
     [l, c * h.cos(), c * h.sin()]
@@ -1529,6 +1552,18 @@ mod tests {
             "hwb(0 0% 0%)",
         ] {
             assert_eq!(shown(s), "rgb(255, 0, 0)", "{s}");
+        }
+        for (s, is) in [
+            ("hwb(120 30% 50%)", "rgb(77, 128, 77)"),
+            ("lch(10 20 1.28rad)", "lch(10 20 73.3386)"),
+            ("lch(200 calc(50%) .5)", "lch(100 calc(50%) 0.5)"),
+            ("lch(50 33554400 33554400)", "lch(50 calc(infinity) 0)"),
+            (
+                "color(from red xyz calc(x) y calc(z + 1))",
+                "color(from red xyz-d65 calc(x) y calc(1 + z))",
+            ),
+        ] {
+            assert_eq!(shown(s), is, "{s}");
         }
         assert_eq!(shown("Red"), "red");
         assert_eq!(shown("rgba(1,2,3,.5)"), "rgba(1, 2, 3, 0.5)");

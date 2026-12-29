@@ -3,6 +3,8 @@
 //! numbers; anything else is as wide as letters are on average.
 
 use kobo_flow::style::Font;
+use kobo_flow::sums::Shares;
+use kobo_flow::text::Grown;
 use kobo_flow::{Average, Fonts, Metrics};
 use kobo_paint::FontBook;
 use std::rc::Rc;
@@ -85,5 +87,20 @@ impl Fonts for Squares {
             .chars()
             .filter(|c| !matches!(c, '\u{200b}' | '\u{feff}'));
         all.count() as f32 * font.size
+    }
+    // What grows in a formula is drawn from files in every font, as nobody else
+    // knows how large it comes out.
+    fn grown(&self, font: &Font, sign: char, upright: bool, size: f32) -> Option<Grown> {
+        self.book.as_ref()?.grown(font, sign, upright, size)
+    }
+    fn formula(&self, font: &Font) -> Option<Shares> {
+        // The squares say how letters are raised and lowered, and no more.
+        if is_squares(font) {
+            return Some(Shares::of_text(0.8, 0.02, [0.143, 0.453]));
+        }
+        self.own(font, "x")?.formula(font)
+    }
+    fn ink(&self, font: &Font, text: &str) -> Option<[f32; 2]> {
+        Fonts::ink(self.own(font, text)?, font, text)
     }
 }

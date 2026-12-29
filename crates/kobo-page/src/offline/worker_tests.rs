@@ -503,3 +503,40 @@ fn whoever_waits_for_a_window_that_has_gone_hears_so() {
         f.remove(); say(await name(() => wish))";
     assert_eq!(heard(&mut p, script), "InvalidStateError");
 }
+/// Sets a cookie, and says which it and the page know of.
+const COOKIES: &str = "onmessage = e => e.waitUntil((async () => {
+        const known = async () => (await cookieStore.getAll()).map(c => c.name + c.value) + '';
+        const was = await known();
+        const set = await cookieStore.set('b', '2').then(() => 'set', e => e.name);
+        e.source.postMessage([was, set, await known(), typeof cookieStore].join('|')); })());";
+#[test]
+fn a_worker_has_the_cookies_of_its_pages_and_these_hear_of_what_it_changes() {
+    let (_w, mut p) = served(COOKIES, &[]);
+    let script = "document.cookie = 'a=1';
+        cookieStore.onchange = e => say('changed', e.changed.map(c => c.name));
+        w.controller.postMessage(0);
+        await new Promise(y => w.onmessage = e => y(say(e.data)));
+        await new Promise(y => setTimeout(y, 50)); say(document.cookie)";
+    let script = format!("const w = navigator.serviceWorker; {script}");
+    let said = heard(&mut p, &script);
+    assert!(said.contains("a1|set|a1,b2|object"), "{said}");
+    assert!(said.contains("changed b"), "{said}");
+    assert!(said.ends_with("a=1; b=2"), "{said}");
+}
+#[test]
+fn a_worker_of_a_frame_from_elsewhere_has_no_cookies_as_the_frame_has_none() {
+    let worker = leaked(format!("{CLAIMS}{COOKIES}"));
+    let frame = "<script>(async () => { const w = navigator.serviceWorker;
+            const served = new Promise(y => w.oncontrollerchange = y);
+            await w.register('/w.js'); await served;
+            w.onmessage = e => parent.postMessage(e.data, '*'); w.controller.postMessage(0);
+        })()</script>";
+    let w = World::new(&[
+        ("https://example.org/w.js", JS, worker),
+        ("https://example.org/in", HTML, frame),
+    ]);
+    let mut p = w.open(SITE);
+    let script = "const f = document.createElement('iframe'); f.src = 'https://example.org/in';
+        document.body.append(f); say((await new Promise(y => onmessage = y)).data)";
+    assert_eq!(heard(&mut p, script), "|SecurityError||object");
+}

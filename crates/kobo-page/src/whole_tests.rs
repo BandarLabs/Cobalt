@@ -49,13 +49,13 @@ fn said(p: &mut LivePage) -> String {
 fn an_element_fills_the_screen_after_a_touch_and_goes_back() {
     let mut p = touched(
         "await box.requestFullscreen(); say(document.fullscreenElement.id); await drawn(); \
-         say(box.matches(':fullscreen'), getComputedStyle(box).position); \
+         say(box.matches(':fullscreen'), getComputedStyle(box).position, box.matches(':modal')); \
          await document.exitFullscreen(); say(document.fullscreenElement); await drawn(); \
          say(getComputedStyle(box).position)",
     );
     assert_eq!(
         said(&mut p),
-        "box fullscreenchange:box true fixed  fullscreenchange:box static"
+        "box fullscreenchange:box true fixed true  fullscreenchange:box static"
     );
 }
 #[test]

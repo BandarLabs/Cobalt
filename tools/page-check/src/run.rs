@@ -9,6 +9,7 @@ use kobo_page::ask::Ask;
 use kobo_page::cookies::Why;
 use kobo_page::page::page as state;
 use kobo_page::{LivePage, Options, Status};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -17,6 +18,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+thread_local! {
+    /// How far the clock of the page is ahead, which its dates are to show too.
+    static SKIPPED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
 const MARK: &str = "\x1dreport\x1d";
 /// How long to wait for a connection before looking at the page again.
 const MOMENT: Duration = Duration::from_millis(20);
@@ -128,6 +133,8 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         width: 800,
         height: 600,
         frame: Duration::from_millis(16),
+        glides: true,
+        preloads: true,
         slice: s.slice,
         headers,
         fonts: Some(std::rc::Rc::new(squares)),
@@ -147,6 +154,8 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     crate::driver::share_cookies(&mut p.vm, jar.clone());
     let mut lines = Lines::new(port(), jar);
     let global = p.vm.global;
+    SKIPPED.set(Duration::ZERO);
+    p.vm.clock = || kobo_js::clock::date() + SKIPPED.get().as_millis() as f64;
     p.vm.def_fn(global, "__report", 1, report);
     p.vm.def_fn(global, "__act", 1, crate::driver::act);
     let tools = p.vm.new_object();
@@ -221,6 +230,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
                 let next = [timer, clock.next.get()].into_iter().flatten().min();
                 if let Some(t) = next {
                     p.page().tasks.skip_to(t);
+                    SKIPPED.set(p.page().tasks.ahead());
                 }
             }
             _ => {}

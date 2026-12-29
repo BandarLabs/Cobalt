@@ -9,8 +9,8 @@ use crate::error::dom_error;
 use crate::html::*;
 use crate::idl::{illegal_this, Attr, Interface};
 use crate::number;
-use crate::page::{page, Part};
-use kobo_dom::{ns, LocalName, NodeId, Text};
+use crate::page::{page, Page, Part};
+use kobo_dom::{ns, Dom, LocalName, NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
@@ -94,7 +94,7 @@ static PRIORITY: Words = words!("high", "low", "auto"; Some("auto"), "auto");
 static DECODING: Words = words!("async", "sync", "auto"; Some("auto"), "auto");
 static LINK_AS: Words = words!("fetch", "audio", "document", "embed", "font", "image", "manifest",
     "object", "report", "script", "sharedworker", "style", "track", "video", "worker", "xslt",
-    "json"; Some(""), "");
+    "json", "text"; Some(""), "");
 static ON_OFF: Words = words!("on", "off"; Some("on"), "on");
 pub static ENCODING: Words = words!("application/x-www-form-urlencoded", "multipart/form-data",
     "text/plain"; Some("application/x-www-form-urlencoded"), "application/x-www-form-urlencoded");
@@ -255,6 +255,7 @@ static MEMBERS: &[(&Interface, &[Member])] = &[
     (&MATHML_ELEMENT, &[
         ("autofocus", "", F),
     ]),
+    (&MATHML_ANCHOR, &[("target", "", T), ("hreflang", "", T), ("type", "", T)]),
     (&ANCHOR, &[
         ("target", "", T), ("download", "", T), ("ping", "", As::Usv), ("rel", "", T),
         ("relList", "rel", As::Tokens), ("hreflang", "", T), ("type", "", T),
@@ -757,8 +758,7 @@ impl Part for References {
 
 /// Whether `other` is in the tree of `n` or in one around it, which are the
 /// trees `n` may point into.
-fn in_scope(vm: &mut Vm, n: NodeId, other: NodeId) -> bool {
-    let dom = &page(vm).dom;
+fn in_scope(dom: &Dom, n: NodeId, other: NodeId) -> bool {
     let root = dom.root(other);
     let mut at = n;
     loop {
@@ -777,26 +777,29 @@ pub fn element(vm: &mut Vm, n: NodeId, name: &LocalName) -> Option<NodeId> {
     let key = (n, name.clone());
     if let Some(e) = page(vm).part::<References>().set.get(&key) {
         let e = e.first().copied();
-        return e.filter(|&e| in_scope(vm, n, e));
+        return e.filter(|&e| in_scope(&page(vm).dom, n, e));
     }
     let dom = &page(vm).dom;
     let id = dom.attr(n, name)?;
     dom.by_id(dom.root(n), id)
 }
+/// The elements that an attribute leads to, by their ids or as a script has set
+/// them. `None` when there is no such attribute.
+pub fn referred(p: &Page, n: NodeId, name: &LocalName) -> Option<Vec<NodeId>> {
+    let dom = &p.dom;
+    let set = p.part_ref::<References>();
+    if let Some(all) = set.and_then(|r| r.set.get(&(n, name.clone()))) {
+        let all = all.iter().copied();
+        return Some(all.filter(|&e| in_scope(dom, n, e)).collect());
+    }
+    let root = dom.root(n);
+    let ids = dom.attr(n, name)?.words();
+    Some(ids.iter().filter_map(|id| dom.by_id(root, id)).collect())
+}
 fn elements(vm: &mut Vm, n: NodeId, name: &LocalName) -> Res<Value> {
     let key = (n, name.clone());
-    let set = page(vm).part::<References>().set.get(&key).cloned();
-    let found: Vec<NodeId> = match set {
-        Some(all) => all.into_iter().filter(|&e| in_scope(vm, n, e)).collect(),
-        None => {
-            let dom = &page(vm).dom;
-            let Some(ids) = dom.attr(n, name) else {
-                return Ok(Value::NULL);
-            };
-            let root = dom.root(n);
-            let ids = ids.words();
-            ids.iter().filter_map(|id| dom.by_id(root, id)).collect()
-        }
+    let Some(found) = referred(page(vm), n, name) else {
+        return Ok(Value::NULL);
     };
     if let Some((old, v)) = page(vm).part::<References>().given.get(&key) {
         if *old == found {

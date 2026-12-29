@@ -311,7 +311,8 @@ impl View {
             if let Some(n) = up.filter(|&n| page(vm).dom.is_element(n)) {
                 kobo_page::reveal::reveal(vm, n)?;
                 let rest = [kobo_page::boxes::scroll::Rest::CenterIfHidden; 2];
-                kobo_page::boxes::scroll::into_view(vm, n, rest, false);
+                let pace = kobo_page::boxes::glide::Pace::AtOnce;
+                kobo_page::boxes::scroll::into_view(vm, n, rest, false, pace);
             }
             Ok(kobo_page::geometry::marked(vm).first().copied())
         });

@@ -7,9 +7,9 @@
 //! an answer has become another is what is in it looked at once more.
 
 use super::cascade::{self, Key};
-use super::media::{Cond, Extent};
+use super::media::{self, Cond, Extent};
 use super::rules::{Rule, What};
-use super::value::Env;
+use super::value::{self, Env};
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
 use kobo_js::shape::QuickMap;
@@ -188,6 +188,17 @@ impl Kind {
 }
 /// What a container says to a condition, which is written down.
 fn answer(vm: &mut Vm, r: &Rc<Rule>, i: usize, cond: &Cond, k: Key) -> bool {
+    // It may ask for the place of the container among its siblings.
+    let is_counted = |t: &str| t.contains("sibling-");
+    let counted = match &r.what {
+        What::Container { conditions, .. } => {
+            conditions.get(i).map(|c| &c.1).filter(|t| is_counted(t))
+        }
+        _ => None,
+    };
+    let counted = counted.map(|t| cascade::with_places(vm, k, t.clone()));
+    let counted = counted.and_then(|t| media::of_container(&t, &value::tokens(&t)));
+    let cond = counted.as_ref().unwrap_or(cond);
     let base = cascade::base(vm, k);
     let env = base.env;
     let key = (Rc::as_ptr(r) as usize, i);
@@ -410,6 +421,49 @@ mod tests {
         );
         assert_eq!(said(&mut p, "[c.offsetWidth, i.offsetHeight]"), "50,3");
         assert_eq!(said(&mut p, "getComputedStyle(i).height"), "2.5px");
+    }
+    #[test]
+    fn a_question_about_a_container_may_count_its_siblings_and_name_what_is_missing() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>
+             @property --c { syntax: '<color>'; inherits: false; initial-value: red }
+             div{container-type:inline-size;width:200px;--c:light-dark(white, black)}
+             p{--a:0;--b:0;--d:0}
+             @container (width = calc(100px * sibling-index())){p{--a:1}}
+             @container style(--no: var(--nothing)){p{--b:1}}
+             @container style(--c: white){p{--d:1}}
+             @container not print{p{--a:2}}</style>
+             <div><p id=i>a</p></div><div><p id=j>a</p></div>",
+        );
+        let ask = "[i, j].map(e => ['--a', '--b', '--d'].map(
+            n => getComputedStyle(e).getPropertyValue(n)).join('')).join()";
+        assert_eq!(said(&mut p, ask), "011,111");
+    }
+    #[test]
+    fn a_container_that_rests_where_it_snaps_can_be_asked_for_that() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>body{margin:0} #s{overflow:auto;height:100px;
+             scroll-snap-type:y mandatory;container:s / scroll-state}
+             #s div{container-type:scroll-state;height:100px;scroll-snap-align:start}
+             p{margin:0;--a:no;--m:no} @container scroll-state(snapped: y){p{--a:yes}}
+             @container s scroll-state(scrollable: bottom){p{--m:yes}}</style>
+             <div id=s><div><p id=i></p></div><div><p id=j></p></div></div>",
+        );
+        let ask = "[i, j].map(e => ['--a', '--m'].map(
+            n => getComputedStyle(e).getPropertyValue(n)).join(' ')).join()";
+        let frames = "requestAnimationFrame(() => requestAnimationFrame(() => 0))";
+        said(&mut p, frames);
+        p.run(std::time::Duration::from_millis(600));
+        assert_eq!(said(&mut p, ask), "yes yes,no yes");
+        said(&mut p, &format!("s.scrollTop = 90; {frames}"));
+        p.run(std::time::Duration::from_millis(600));
+        assert_eq!(said(&mut p, ask), "no no,yes no");
+        said(
+            &mut p,
+            &format!("s.scrollTop = 0; s.style.overflow = 'hidden'; {frames}"),
+        );
+        p.run(std::time::Duration::from_millis(600));
+        assert_eq!(said(&mut p, ask), "yes no,no no");
     }
     #[test]
     fn a_name_picks_the_container_further_out() {

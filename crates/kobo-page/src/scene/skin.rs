@@ -4,11 +4,11 @@ use super::read::{self, color, is_clear, number, parts, px, size, Picture, Shado
 use crate::css::cascade::{self, Key, Names};
 use crate::css::matrix::{self, M};
 use crate::css::value::{tokens, Cur};
-use crate::css::{compute, props};
+use crate::css::{compute, grammar, props};
 use kobo_dom::token::Token;
 use kobo_js::Vm;
 use kobo_paint::raster::Blend;
-use kobo_paint::scene::{Color, DropShadow, LineStyle, Tint};
+use kobo_paint::scene::{Bend, Color, DropShadow, LineStyle, Tint};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -52,6 +52,10 @@ names! {
     BorderTopRight "border-top-right-radius"
     BorderBottomRight "border-bottom-right-radius"
     BorderBottomLeft "border-bottom-left-radius"
+    BendTopLeft "corner-top-left-shape"
+    BendTopRight "corner-top-right-shape"
+    BendBottomRight "corner-bottom-right-shape"
+    BendBottomLeft "corner-bottom-left-shape"
     BorderCollapse "border-collapse"
     BorderImageSource "border-image-source"
     BorderImageSlice "border-image-slice"
@@ -278,6 +282,7 @@ pub struct Skin {
     pub border_styles: [LineStyle; 4],
     pub border_picture: Option<Rc<BorderPicture>>,
     pub radii: Option<[[Size; 2]; 4]>,
+    pub bends: [Bend; 4],
     pub shadows: Vec<Shadow>,
     pub outline: Option<Outline>,
     pub effects: Option<Effects>,
@@ -310,6 +315,7 @@ impl Skin {
             border_styles: [LineStyle::None; 4],
             border_picture: None,
             radii: None,
+            bends: Default::default(),
             shadows: Vec::new(),
             outline: None,
             effects: None,
@@ -373,6 +379,7 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         border_styles: [LineStyle::None; 4],
         border_picture: None,
         radii: None,
+        bends: Default::default(),
         shadows: own(vm, P::BoxShadow).map_or(Vec::new(), |t| read::shadows(&t)),
         outline: None,
         effects: None,
@@ -457,6 +464,18 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         let all = corners.map(|c| radius(&get(vm, k, c)));
         if all.iter().flatten().any(|s| *s != read::NONE) {
             d.radii = Some(all);
+            let bends = [
+                P::BendTopLeft,
+                P::BendTopRight,
+                P::BendBottomRight,
+                P::BendBottomLeft,
+            ];
+            for (i, p) in bends.into_iter().enumerate().filter(|b| is(b.1)) {
+                d.bends[i] = Bend::new(grammar::bend(&get(vm, k, p)) as f32);
+                if let (true, Some(r)) = (d.bends[i].is_square(), &mut d.radii) {
+                    r[i] = [read::NONE; 2];
+                }
+            }
         }
     }
     if is(P::BorderImageSource) {

@@ -400,11 +400,13 @@ pub fn source(vm: &mut Vm, v: Value) -> Res<Source> {
         None => Err(vm.type_error("This is not a picture.")),
     }
 }
-/// The size of what an element shows, `None` for one that shows nothing yet.
+/// The size of what an element shows, `None` for one that shows nothing yet, or
+/// something that it was told to replace.
 pub fn size_of(vm: &mut Vm, n: NodeId) -> Option<[u32; 2]> {
     let p = page(vm);
     match p.dom.is_html(n, &kobo_dom::local_name!("canvas")) {
         true => Some(pixels::size(p, n)),
+        false if !crate::image::is_complete(p, n) => None,
         false => crate::image::natural_size(p, n).map(|s| s.0),
     }
 }
@@ -502,7 +504,11 @@ pub fn pattern(vm: &mut Vm, c: &Call) -> Res<Value> {
             return Err(dom_error(vm, "SyntaxError", words));
         }
     };
-    let Some(print) = print(vm, &from, [1.0; 2]) else {
+    let is_there = match &from {
+        Source::Node(n) => size_of(vm, *n).is_some(),
+        Source::Bits(_) => true,
+    };
+    let Some(print) = print(vm, &from, [1.0; 2]).filter(|_| is_there) else {
         return Ok(Value::NULL);
     };
     let tiles = Tiles {

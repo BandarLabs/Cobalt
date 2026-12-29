@@ -1,13 +1,18 @@
 //! What the elements of a formula are to the layout: which part each one is,
 //! and what is known of the signs between them.
 
+use super::signs::{is_flat, known, Form};
 use crate::css::value;
 use kobo_dom::{ns, Dom, LocalName, NodeId};
-use kobo_flow::sums::{Part, Sign, Sum};
+use kobo_flow::sums::{Far, Part, Sign, Sum};
 
 /// Whether an element belongs to a formula.
 pub fn is_in(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| e.name.ns == ns!(mathml))
+}
+/// Whether an element of a formula shows nothing, whatever is in it.
+pub fn is_empty(dom: &Dom, n: NodeId) -> bool {
+    is_in(dom, n) && dom.local(n).is_some_and(|t| &**t == "mspace")
 }
 /// The formula that an element is in.
 pub fn whole(dom: &Dom, n: NodeId) -> Option<NodeId> {
@@ -85,6 +90,21 @@ impl Said {
         };
         Some((n as f32 * by).clamp(-1e5, 1e5))
     }
+    /// The same for one that may tell a share of what is usual. A number alone
+    /// is one too.
+    fn far(&self, t: &str) -> Option<Far> {
+        let t = t.trim();
+        let (n, by) = match t.strip_suffix('%') {
+            Some(n) => (n, 0.01),
+            None => (t, 1.0),
+        };
+        match n.parse::<f32>() {
+            Ok(x) if x.is_finite() => Some(Far::Share((x * by).clamp(-1e4, 1e4))),
+            // Names of spaces are for spaces.
+            _ if t.ends_with("mathspace") => None,
+            _ => self.len(t).map(Far::Px),
+        }
+    }
 }
 
 /// The part that an element of a formula is, `None` for what is laid out like
@@ -95,10 +115,11 @@ pub fn part_of(dom: &Dom, n: NodeId, said: &Said) -> Option<Sum> {
     }
     let len = |name: &str| attr(dom, n, name).and_then(|t| said.len(&t));
     let tag = dom.local(n)?;
-    let count = kids(dom, n).len();
     let part = match &**tag {
         "math" => Part::Whole,
-        "mi" | "mn" | "mtext" | "ms" => Part::Letters,
+        "mi" | "mn" | "ms" => Part::Letters,
+        "mtext" => Part::Words,
+        "mtd" => Part::Cell,
         // What stands in an annotation is a page of its own.
         "annotation" | "annotation-xml" | "mtable" | "mtr" => return None,
         "mo" => match sign(dom, n, said) {
@@ -113,25 +134,19 @@ pub fn part_of(dom: &Dom, n: NodeId, said: &Said) -> Option<Sum> {
         "mfrac" => {
             let line = attr(dom, n, "linethickness");
             Part::Fraction(line.and_then(|t| match &*t {
-                "thin" => Some(0.02 * said.em),
-                "thick" => Some(0.08 * said.em),
-                t => said.len(t),
+                "thin" => Some(Far::Px(0.02 * said.em)),
+                "thick" => Some(Far::Px(0.08 * said.em)),
+                t => said.far(t),
             }))
         }
         "msqrt" => Part::Root(false),
         "mroot" => Part::Root(true),
-        "msub" if count == 2 => Part::Scripts([true, false]),
-        "msup" if count == 2 => Part::Scripts([false, true]),
-        "msubsup" if count == 3 => Part::Scripts([true, true]),
-        "mmultiscripts" => {
-            let all = kids(dom, n);
-            let is_mark = |k: &NodeId| dom.local(*k).is_some_and(|t| &**t == "mprescripts");
-            // The mark itself is none of the pairs.
-            Part::Many(all.iter().position(is_mark).map(|n| n as u16))
-        }
-        "munder" | "mover" | "munderover"
-            if count == if &**tag == "munderover" { 3 } else { 2 } =>
-        {
+        "msub" => Part::Scripts([true, false]),
+        "msup" => Part::Scripts([false, true]),
+        "msubsup" => Part::Scripts([true, true]),
+        "mmultiscripts" => Part::Many,
+        "mprescripts" => Part::Mark,
+        "munder" | "mover" | "munderover" => {
             let has = [&**tag != "mover", &**tag != "munder"];
             Part::Limits(has, [under_mark(dom, n), over_mark(dom, n)])
         }
@@ -184,24 +199,30 @@ pub fn over_mark(dom: &Dom, n: NodeId) -> bool {
         }
     })
 }
-/// The one letter in an element, if there is no more.
+/// The one letter in an element, if there is no more. A line through it does
+/// not count, and neither does what asks for a plain letter.
 fn letter(dom: &Dom, n: NodeId) -> Option<char> {
     let text = dom.text_of(n).to_str();
     let mut all = text
         .trim()
         .chars()
-        .filter(|c| !matches!(c, '\u{fe0e}' | '\u{338}'));
+        .filter(|c| !matches!(c, '\u{fe0e}' | '\u{338}' | '\u{20d2}'));
     let c = all.next()?;
     all.next().is_none().then_some(c)
 }
-
-/// Where a sign stands to what is around it.
-#[derive(Clone, Copy, PartialEq)]
-enum Form {
-    Before,
-    Between,
-    After,
+/// Whether there is nothing but room and words in an element. A sign beside it
+/// does not stand beside a part of the formula.
+fn is_room(dom: &Dom, n: NodeId, depth: u32) -> bool {
+    dom.local(n).is_some_and(|t| match &**t {
+        "mspace" | "mtext" => true,
+        "mrow" | "mstyle" | "mphantom" | "mpadded" | "merror" => {
+            let mut kids = dom.children(n).filter(|k| dom.element(*k).is_some());
+            depth > 0 && kids.all(|k| is_room(dom, k, depth - 1))
+        }
+        _ => false,
+    })
 }
+
 fn form(dom: &Dom, n: NodeId) -> Form {
     if let Some(f) = attr(dom, n, "form") {
         match &*f.trim().to_ascii_lowercase() {
@@ -222,8 +243,7 @@ fn form(dom: &Dom, n: NodeId) -> Form {
         let beside = |go: fn(&Dom, NodeId) -> Option<NodeId>, rooms_too: bool| {
             let mut k = go(dom, at);
             while let Some(n) = k {
-                let is_room = dom.local(n).is_some_and(|t| &**t == "mspace");
-                if dom.element(n).is_some() && (rooms_too || !is_room) {
+                if dom.element(n).is_some() && (rooms_too || !is_room(dom, n, 4)) {
                     return true;
                 }
                 k = go(dom, n);
@@ -247,7 +267,11 @@ fn form(dom: &Dom, n: NodeId) -> Form {
         );
         if !is_row {
             if beside(before, true) {
-                return Form::Between;
+                // What stands above, below or beside another one belongs to it.
+                return match &*tag {
+                    "mfrac" | "mroot" => Form::Between,
+                    _ => Form::After,
+                };
             }
             at = up;
             continue;
@@ -264,266 +288,18 @@ fn form(dom: &Dom, n: NodeId) -> Form {
     }
     Form::Between
 }
-
-/// What is known of a sign: the room around it in parts of 18 to the em, and
-/// how it grows.
-#[derive(Clone, Copy, Default)]
-struct Known {
-    apart: [u8; 2],
-    grows: bool,
-    even: bool,
-    large: bool,
-    moves: bool,
-}
-fn known(c: char, form: Form) -> Option<Known> {
-    use Form::{After, Before, Between};
-    let n = u32::from(c);
-    let apart = |a, b| Known {
-        apart: [a, b],
-        ..Known::default()
-    };
-    let grows = |k: Known, even| Known {
-        grows: true,
-        even,
-        ..k
-    };
-    let opens = matches!(
-        n,
-        0x28 | 0x5b
-            | 0x7b
-            | 0x2308
-            | 0x230a
-            | 0x2329
-            | 0x2772
-            | 0x27e6
-            | 0x27e8
-            | 0x27ea
-            | 0x27ec
-            | 0x27ee
-            | 0x2983
-            | 0x2985
-            | 0x2997
-            | 0x3008
-            | 0x23b0
-    );
-    let closes = matches!(
-        n,
-        0x29 | 0x5d
-            | 0x7d
-            | 0x2309
-            | 0x230b
-            | 0x232a
-            | 0x2773
-            | 0x27e7
-            | 0x27e9
-            | 0x27eb
-            | 0x27ed
-            | 0x27ef
-            | 0x2984
-            | 0x2986
-            | 0x2998
-            | 0x3009
-            | 0x23b1
-    );
-    let bars = matches!(n, 0x7c | 0x2016 | 0x2223 | 0x2225 | 0x2980);
-    let sums = matches!(
-        n,
-        0x220f..=0x2211 | 0x22c0..=0x22c3 | 0x2140 | 0x2a00..=0x2a0a | 0x2a1d | 0x2a1e | 0x2afc | 0x2aff
-    );
-    let integrals = matches!(n, 0x222b..=0x2233 | 0x2a0b..=0x2a1c);
-    Some(match form {
-        Before => match n {
-            _ if opens || bars => grows(apart(0, 0), true),
-            _ if sums => Known {
-                even: true,
-                large: true,
-                moves: true,
-                ..apart(3, 3)
-            },
-            _ if integrals => Known {
-                even: true,
-                large: true,
-                ..apart(3, 3)
-            },
-            0x221a..=0x221c => grows(apart(3, 0), true),
-            0x2145 | 0x2146 | 0x2202 | 0x2207 => apart(3, 0),
-            0x21
-            | 0x2b
-            | 0x2d
-            | 0xac
-            | 0xb1
-            | 0x2018
-            | 0x201c
-            | 0x2200
-            | 0x2201
-            | 0x2203
-            | 0x2204
-            | 0x2212
-            | 0x2213
-            | 0x221f..=0x2222
-            | 0x2234
-            | 0x2235
-            | 0x223c
-            | 0x2310
-            | 0x2319
-            | 0x2795
-            | 0x2796
-            | 0x2aec
-            | 0x2aed => apart(0, 0),
-            _ => return None,
-        },
-        After => match n {
-            _ if closes || bars => grows(apart(0, 0), true),
-            0x5e
-            | 0x5f
-            | 0x7e
-            | 0xaf
-            | 0x2c6
-            | 0x2c7
-            | 0x2c9
-            | 0x2cd
-            | 0x2dc
-            | 0x302
-            | 0x303
-            | 0x304
-            | 0x305
-            | 0x332
-            | 0x203e
-            | 0x23b4
-            | 0x23b5
-            | 0x23dc..=0x23e1 => grows(apart(0, 0), false),
-            0x21
-            | 0x22
-            | 0x25
-            | 0x26
-            | 0x27
-            | 0x60
-            | 0xa8
-            | 0xb0
-            | 0xb2..=0xb4
-            | 0xb8
-            | 0xb9
-            | 0x2ca
-            | 0x2cb
-            | 0x2d8..=0x2da
-            | 0x2dd
-            | 0x311
-            | 0x2019
-            | 0x201a
-            | 0x201b
-            | 0x201d
-            | 0x201e
-            | 0x201f
-            | 0x2032..=0x2037
-            | 0x2057
-            | 0x20db
-            | 0x20dc => apart(0, 0),
-            _ => return None,
-        },
-        Between => match n {
-            0x2061..=0x2064 => apart(0, 0),
-            0x2c | 0x3b => apart(0, 3),
-            0x3a => apart(0, 3),
-            0x5c | 0x5f if form == Between => apart(0, 0),
-            _ if bars => grows(apart(5, 5), true),
-            0x2190..=0x21ff | 0x27f0..=0x27ff | 0x2900..=0x297f => grows(apart(5, 5), false),
-            0x2b
-            | 0x2d
-            | 0xb1
-            | 0x2212..=0x2214
-            | 0x2216
-            | 0x2227..=0x222a
-            | 0x2238
-            | 0x228c..=0x228e
-            | 0x2293..=0x2296
-            | 0x229d..=0x229f
-            | 0x22bb..=0x22bd
-            | 0x22ce
-            | 0x22cf
-            | 0x22d2
-            | 0x22d3
-            | 0x2795
-            | 0x2796 => apart(4, 4),
-            0x2f => apart(0, 0),
-            0x25
-            | 0x2a
-            | 0x2e
-            | 0xb7
-            | 0xd7
-            | 0xf7
-            | 0x2022
-            | 0x2043
-            | 0x2044
-            | 0x2206
-            | 0x2215
-            | 0x2217..=0x2219
-            | 0x2240
-            | 0x2297..=0x229b
-            | 0x22a0
-            | 0x22a1
-            | 0x22a4
-            | 0x22ba
-            | 0x22c4..=0x22c7
-            | 0x22c9..=0x22cc
-            | 0x2305
-            | 0x2306
-            | 0x25cb
-            | 0x2a1d
-            | 0x2a2f
-            | 0x2a3f => apart(3, 3),
-            0x3c..=0x3e
-            | 0x2208..=0x220d
-            | 0x221d
-            | 0x2224
-            | 0x2226
-            | 0x2236
-            | 0x2237
-            | 0x2239
-            | 0x223a..=0x223f
-            | 0x2241..=0x228b
-            | 0x228f..=0x2292
-            | 0x22a2
-            | 0x22a3
-            | 0x22a5..=0x22b8
-            | 0x22c8
-            | 0x22cd
-            | 0x22d0
-            | 0x22d1
-            | 0x22d4..=0x22ff
-            | 0x25b2..=0x25c3
-            | 0x2a66..=0x2adf => apart(5, 5),
-            _ => return None,
-        },
-    })
-}
 fn sign(dom: &Dom, n: NodeId, said: &Said) -> Option<Sign> {
     let c = letter(dom, n);
-    let f = form(dom, n);
-    let usual = Known {
-        apart: [5, 5],
-        ..Known::default()
-    };
-    let known = |c: char| {
-        let all = [f, Form::Between, Form::After, Form::Before];
-        all.into_iter().find_map(|f| known(c, f))
-    };
-    let k = c.and_then(known).unwrap_or(usual);
+    let k = known(dom.text_of(n).to_str().trim(), form(dom, n));
     let is_it = |name, usual| is(dom, n, name).unwrap_or(usual);
-    let len = |name: &str| attr(dom, n, name);
     let apart = |name: &str, usual: u8| {
-        let own = len(name).and_then(|t| said.len(&t));
+        let own = attr(dom, n, name).and_then(|t| said.len(&t));
         own.unwrap_or(f32::from(usual) / 18.0 * said.em)
     };
-    let bound = |name: &str, usual: f32| {
-        let Some(t) = len(name) else { return usual };
-        // Without a unit it is as many times as large as the letters are.
-        match (t.trim().parse::<f32>(), t.trim().strip_suffix('%')) {
-            (Ok(x), _) if x.is_finite() => x * said.em,
-            (_, Some(x)) => x.parse::<f32>().map_or(usual, |x| x / 100.0 * said.em),
-            _ => said.len(&t).unwrap_or(usual),
-        }
+    let bound = |name: &str, usual: Far| {
+        let own = attr(dom, n, name).and_then(|t| said.far(&t));
+        own.unwrap_or(usual)
     };
-    let large = is_it("largeop", k.large);
     Some(Sign {
         // Several letters never grow, though they may have room around them.
         letter: match c {
@@ -531,25 +307,32 @@ fn sign(dom: &Dom, n: NodeId, said: &Said) -> Option<Sign> {
             c => c.unwrap_or('\0'),
         },
         apart: [apart("lspace", k.apart[0]), apart("rspace", k.apart[1])],
-        grows: c.is_some() && is_it("stretchy", k.grows),
-        even: is_it("symmetric", k.even),
-        large: c.is_some() && large,
-        moves: is_it("movablelimits", k.moves),
-        bounds: [bound("minsize", 0.0), bound("maxsize", 1e6)],
+        grows: c.is_some() && is_it("stretchy", k.grows()),
+        flat: c.is_some_and(is_flat),
+        even: is_it("symmetric", k.even()),
+        large: c.is_some() && is_it("largeop", k.large()),
+        moves: is_it("movablelimits", k.moves()),
+        bounds: [
+            bound("minsize", Far::Share(1.0)),
+            bound("maxsize", Far::Px(1e6)),
+        ],
     })
 }
 
-/// The letters of a text as they are drawn in a formula: a name of one letter
-/// leans, and some attributes ask for letters of another shape.
+/// The one letter of a name as it is written in a formula. Longer names stand
+/// upright, as they are words.
+pub fn leaning(text: &str) -> Option<String> {
+    let mut all = text.trim().chars();
+    let c = all.next()?;
+    all.next().is_none().then(|| other_shape(c, 1).to_string())
+}
+/// The letters of a text as they are drawn in a formula, where its attributes
+/// ask for letters of another shape.
 pub fn shaped(dom: &Dom, n: NodeId, text: &str) -> Option<String> {
     if !is_in(dom, n) {
         return None;
     }
     let tag = dom.local(n)?;
-    let one = || {
-        let mut all = text.trim().chars();
-        all.next().is_some() && all.next().is_none()
-    };
     let asked = attr(dom, n, "mathvariant").map(|v| v.trim().to_ascii_lowercase());
     let shape = match (&**tag, asked.as_deref()) {
         ("mo", _) if text.trim() == "-" => return Some(text.replace('-', "\u{2212}")),
@@ -566,7 +349,6 @@ pub fn shaped(dom: &Dom, n: NodeId, text: &str) -> Option<String> {
             "monospace" => 13,
             _ => return None,
         },
-        ("mi", None) if one() => 1,
         _ => return None,
     };
     Some(text.chars().map(|c| other_shape(c, shape)).collect())
@@ -581,9 +363,14 @@ fn other_shape(c: char, shape: u32) -> char {
         '\u{391}'..='\u{3a9}'
         | '\u{3b1}'..='\u{3c9}'
         | '\u{2202}'
+        | '\u{2207}'
+        | '\u{3d1}'
         | '\u{3d5}'
-        | '\u{3f5}'
-        | '\u{3d1}' => {
+        | '\u{3d6}'
+        | '\u{3f0}'
+        | '\u{3f1}'
+        | '\u{3f4}'
+        | '\u{3f5}' => {
             let base = match shape {
                 0 => 0x1d6a8,
                 1 => 0x1d6e2,
@@ -593,15 +380,23 @@ fn other_shape(c: char, shape: u32) -> char {
             // Capitals of a name stand upright in most formulas, as those
             // that write them say when they do not.
             let at = match n {
+                0x3f4 => 17,
+                0x2207 => 25,
                 0x2202 => 51,
                 0x3f5 => 52,
                 0x3d1 => 53,
+                0x3f0 => 54,
                 0x3d5 => 55,
+                0x3f1 => 56,
+                0x3d6 => 57,
                 0x3b1.. => n - 0x3b1 + 26,
                 _ => n - 0x391,
             };
             return char::from_u32(base + at).unwrap_or(c);
         }
+        // Without their dots, as marks take the place of those.
+        '\u{131}' if shape == 1 => return '\u{1d6a4}',
+        '\u{237}' if shape == 1 => return '\u{1d6a5}',
         '0'..='9' => {
             let base = match shape {
                 0 => 0x1d7ce,
@@ -870,5 +665,112 @@ mod tests {
             })
             .collect();
         assert_eq!(colors, [[0x12, 0x34, 0x56, 0xff]]);
+    }
+    #[test]
+    fn a_part_with_too_many_or_too_few_in_it_is_a_row() {
+        let mut p = page_of(
+            "<math><msub><mi id=a>a</mi><mi id=b>b</mi><mi id=c>c</mi></msub>
+             <mfrac><mi id=d>d</mi></mfrac></math>",
+        );
+        let all = ["a", "b", "c", "d"].map(|e| sides(&mut p, e));
+        assert!(all.windows(2).all(|w| w[0][2] <= w[1][0] + 0.1), "{all:?}");
+        assert!(is_near(all[1][3], all[2][3]), "{all:?}");
+    }
+    #[test]
+    fn a_bracket_grows_with_what_is_nothing_but_room_beside_it() {
+        let mut p = page_of(
+            "<math><mrow><mo id=a>(</mo><mspace height=60px /></mrow></math>
+             <math><mrow><mo id=b>(</mo><mspace height=5px /></mrow></math>",
+        );
+        let [a, b] = ["a", "b"].map(|e| sides(&mut p, e));
+        assert!(a[3] - a[1] > 50.0 && b[3] - b[1] < 40.0, "{a:?} {b:?}");
+    }
+    #[test]
+    fn a_part_that_is_wider_than_it_has_to_be_keeps_what_is_above_in_the_middle() {
+        let mut p = page_of(
+            "<math><mfrac id=f style='width:200px'><mi id=n>a</mi><mi>b</mi></mfrac></math>
+             <math><mrow id=r style='min-width:90px'><mi>x</mi></mrow></math>
+             <math dir=rtl><mrow id=o><mi id=x>x</mi><mi id=y
+             style='margin-left:7px;margin-right:20px'>y</mi></mrow></math>",
+        );
+        let [f, n, r] = ["f", "n", "r"].map(|e| sides(&mut p, e));
+        assert!(is_near(f[0] + f[2], n[0] + n[2]) && f[2] - f[0] >= 200.0);
+        assert!(is_near(r[2] - r[0], 90.0), "{r:?}");
+        // From the right to the left the room at each side stays there.
+        let [o, x, y] = ["o", "x", "y"].map(|e| sides(&mut p, e));
+        assert!(is_near(x[0] - y[2], 20.0) && is_near(y[0] - o[0], 7.0));
+        assert!(is_near(o[2], x[2]), "{o:?} {x:?} {y:?}");
+    }
+    #[test]
+    fn what_an_element_of_a_formula_says_counts_more_than_its_place() {
+        let mut p = page_of(
+            "<math><mfrac><mi id=a displaystyle=true>a</mi><mi id=b scriptlevel='+-1'>b</mi>
+             </mfrac><mover id=o accent=true><mi id=c>c</mi><mo id=d>x</mo></mover></math>",
+        );
+        let of = "((e,n)=>getComputedStyle(document.getElementById(e))[n])";
+        let said = format!(
+            "[{of}('a','mathStyle'),{of}('b','mathDepth'),{of}('c','mathShift'),\
+             {of}('d','mathDepth'),(o.removeAttribute('accent'),{of}('d','mathDepth')),\
+             (o.prepend(document.createElementNS(o.namespaceURI,'mi')),{of}('c','mathDepth')),\
+             CSS.supports('math-style','compact')].join()"
+        );
+        let got = p.eval(&said);
+        assert_eq!(got.as_deref(), Ok("normal,1,compact,0,1,1,true"));
+    }
+    #[test]
+    fn elements_of_formulas_that_nobody_knows_are_rows_and_none_stands_upright() {
+        let mut p = page_of(
+            "<math id=m style='writing-mode:vertical-rl'><a id=a href='#x'><mi id=x>x</mi>
+             <mi id=y>y</mi></a><mrow id=r style='display:contents'><mi>z</mi></mrow>
+             <mspace id=s><mi id=i>i</mi></mspace></math>",
+        );
+        let [x, y] = ["x", "y"].map(|e| sides(&mut p, e));
+        assert!(x[2] <= y[0] + 0.1 && is_near(x[3], y[3]), "{x:?} {y:?}");
+        let said = "[getComputedStyle(m).writingMode,getComputedStyle(a).display,\
+                    getComputedStyle(r).display,i.getClientRects().length].join()";
+        assert_eq!(
+            p.eval(said).as_deref(),
+            Ok("horizontal-tb,block math,none,0")
+        );
+    }
+    #[test]
+    fn a_link_in_a_formula_is_one_like_any_other() {
+        let mut p = page_of(
+            "<style>:link{color:rgb(1,2,3)}</style><math><a id=a href='/b?c#d' hreflang=en>
+             <mi>x</mi></a><a id=n><mi>y</mi></a></math>",
+        );
+        let said = "[a.href,a.hash,a.search,a.hreflang,a.tabIndex,n.tabIndex,\
+                    getComputedStyle(a).color,a,(a.focus(),document.activeElement===a),\
+                    (n.focus(),document.activeElement===a)].join(' ')";
+        assert_eq!(
+            p.eval(said).as_deref(),
+            Ok("https://a.test/b?c#d #d ?c en 0 0 rgb(1, 2, 3) \
+                [object MathMLAnchorElement] true true")
+        );
+    }
+    #[test]
+    fn a_name_of_one_letter_leans_unless_somebody_minds() {
+        let mut p = page_of(
+            "<math><mi id=a>x</mi><mi id=b>sin</mi><mi id=c mathvariant=normal>x</mi>
+             <mi id=d style='text-transform:none'>x</mi></math>",
+        );
+        let said = "[a,b,c,d].map(e=>(getSelection().selectAllChildren(e),\
+                    getSelection().toString())).join()";
+        assert_eq!(p.eval(said).as_deref(), Ok("\u{1d465},sin,x,x"));
+    }
+    #[test]
+    fn a_line_is_as_thick_as_a_share_or_a_length_says_and_names_of_spaces_are_none() {
+        let mut p = page_of(
+            "<math><mfrac id=a><mi>a</mi><mi>b</mi></mfrac>
+             <mfrac id=b linethickness=veryverythickmathspace><mi>a</mi><mi>b</mi></mfrac>
+             <mfrac id=c linethickness=1000%><mi>a</mi><mi>b</mi></mfrac>
+             <mfrac id=d linethickness=30px><mi>a</mi><mi>b</mi></mfrac></math>",
+        );
+        let high = |p: &mut Page, e| {
+            let s = sides(p, e);
+            s[3] - s[1]
+        };
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|e| high(&mut p, e));
+        assert!(a == b && c > a + 5.0 && d > a + 25.0, "{a} {b} {c} {d}");
     }
 }

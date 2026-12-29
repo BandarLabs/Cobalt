@@ -9,7 +9,10 @@ mod ciphers;
 mod curve;
 mod der;
 mod given;
+mod known;
 mod odd;
+#[cfg(feature = "rare-keys")]
+mod rare;
 mod rsa;
 #[cfg(test)]
 mod tests;
@@ -24,6 +27,7 @@ use crate::idl::{illegal_this, new_object, ro, Interface, INTERFACE};
 use crate::streams::as_promise;
 use curve::Curve;
 use given::*;
+pub use known::supports;
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use rsa::{Private, Public, Search};
@@ -40,7 +44,12 @@ enum Alg {
     Ctr,
     Gcm,
     Wrap,
+    Ocb,
+    /// ChaCha20-Poly1305
+    ChaCha,
     Hmac(Sha),
+    /// With its safety in bits.
+    Kmac(usize),
     Pbkdf2,
     Hkdf,
     Ecdsa(Curve),
@@ -128,6 +137,10 @@ impl Alg {
             Alg::Ctr => "AES-CTR",
             Alg::Gcm => "AES-GCM",
             Alg::Wrap => "AES-KW",
+            Alg::Ocb => "AES-OCB",
+            Alg::ChaCha => "ChaCha20-Poly1305",
+            Alg::Kmac(128) => "KMAC128",
+            Alg::Kmac(_) => "KMAC256",
             Alg::Hmac(_) => "HMAC",
             Alg::Pbkdf2 => "PBKDF2",
             Alg::Hkdf => "HKDF",
@@ -139,8 +152,41 @@ impl Alg {
             Alg::Oaep(_) => "RSA-OAEP",
         }
     }
+    /// The one with this name in capital letters, for any curve or digest.
+    fn named(name: &str) -> Option<Alg> {
+        let (sha, curve) = (Sha::S256, Curve::P256);
+        let all = [
+            Alg::Cbc,
+            Alg::Ctr,
+            Alg::Gcm,
+            Alg::Wrap,
+            Alg::Hmac(sha),
+            Alg::Pbkdf2,
+            Alg::Hkdf,
+            Alg::Ecdsa(curve),
+            Alg::Ecdh(curve),
+            Alg::Twist(Twist::Ed),
+            Alg::Twist(Twist::X),
+            Alg::Rsa(sha),
+            Alg::Pss(sha),
+            Alg::Oaep(sha),
+        ];
+        let rare = [Alg::Ocb, Alg::ChaCha, Alg::Kmac(128), Alg::Kmac(256)];
+        { all }
+            .into_iter()
+            .chain(rare.into_iter().filter(|_| RARE))
+            .find(|a| a.name().eq_ignore_ascii_case(name))
+    }
     fn is_aes(self) -> bool {
-        matches!(self, Alg::Cbc | Alg::Ctr | Alg::Gcm | Alg::Wrap)
+        matches!(self, Alg::Cbc | Alg::Ctr | Alg::Gcm | Alg::Wrap | Alg::Ocb)
+    }
+    /// Keys that prove something with a secret, which may be of any length.
+    fn has_any_length(self) -> bool {
+        matches!(self, Alg::Hmac(_) | Alg::Kmac(_))
+    }
+    /// Keys that both sides have.
+    fn is_shared(self) -> bool {
+        self.is_aes() || self.has_any_length() || self == Alg::ChaCha
     }
     fn curve(self) -> Option<Curve> {
         match self {
@@ -152,8 +198,9 @@ impl Alg {
     fn uses(self, public: bool) -> u16 {
         match (self, public) {
             (Alg::Cbc | Alg::Ctr | Alg::Gcm, _) => ENCRYPT | DECRYPT | WRAP | UNWRAP,
+            (Alg::Ocb | Alg::ChaCha, _) => ENCRYPT | DECRYPT | WRAP | UNWRAP,
             (Alg::Wrap, _) => WRAP | UNWRAP,
-            (Alg::Hmac(_), _) => SIGN | VERIFY,
+            (Alg::Hmac(_) | Alg::Kmac(_), _) => SIGN | VERIFY,
             (Alg::Pbkdf2 | Alg::Hkdf, _) => DERIVE_KEY | DERIVE_BITS,
             (Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Twist(Twist::Ed), true) => VERIFY,
             (Alg::Ecdsa(_) | Alg::Rsa(_) | Alg::Pss(_) | Alg::Twist(Twist::Ed), false) => SIGN,
@@ -202,7 +249,7 @@ fn new_key(vm: &mut Vm, k: Raw) -> Res<Value> {
         _ => None,
     };
     match &k.stuff {
-        Stuff::Bytes(_, bits) if !k.alg.only_derives() => {
+        Stuff::Bytes(_, bits) if !k.alg.only_derives() && k.alg != Alg::ChaCha => {
             all.push(("length", Value::from_usize(*bits)));
         }
         _ => {}
@@ -263,12 +310,17 @@ const MOST_BITS: u32 = 1 << 20;
 /// How many bits a key has that is made or derived. `None` when it does not
 /// matter.
 fn length(w: &Wanted) -> Result<Option<u32>, Fault> {
+    let whole = matches!(w.alg, Alg::Kmac(_));
     match (w.alg, w.bits) {
         (Alg::Hmac(sha), None) => Ok(Some(sha.sizes().1 as u32)),
-        (Alg::Hmac(_), Some(b)) if b == 0 || b > MOST_BITS => {
-            Err(("OperationError", "A key cannot be so long or so short."))
+        (Alg::Kmac(half), None) => Ok(Some(half as u32)),
+        (a, Some(b)) if a.has_any_length() => {
+            if b == 0 || b > MOST_BITS || whole && b % 8 != 0 {
+                return Err(("OperationError", "A key cannot be so long or so short."));
+            }
+            Ok(w.bits)
         }
-        (Alg::Hmac(_), b) => Ok(b),
+        (Alg::ChaCha, _) => Ok(Some(256)),
         (a, b) if a.is_aes() => match b {
             Some(128 | 192 | 256) => Ok(b),
             _ => Err(("OperationError", "A key has 128, 192 or 256 bits.")),
@@ -467,7 +519,7 @@ fn import(vm: &mut Vm, c: &Call) -> Res<Value> {
     let key = told(vm, key)?;
     new_key(vm, key)
 }
-fn write(format: &str, k: &Raw) -> Result<Written, Fault> {
+fn write(format: &'static str, k: &Raw) -> Result<Written, Fault> {
     if k.alg.only_derives() {
         return Err(("NotSupportedError", "Such a key cannot be taken out."));
     }
@@ -488,6 +540,10 @@ fn export(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 // ---- What is done with them ----
 
+/// Bits that can prove what was sealed.
+const TAGS: [u32; 7] = [32, 64, 96, 104, 112, 120, 128];
+const OCB_TAGS: [u32; 3] = [64, 96, 128];
+const BAD_TAG: Fault = ("OperationError", "The tag has a wrong length.");
 /// Seals or opens.
 fn cipher(how: &How, k: &Raw, data: &[u8], seals: bool) -> Result<Vec<u8>, Fault> {
     let out = match (how, &k.stuff, k.alg) {
@@ -500,10 +556,24 @@ fn cipher(how: &How, k: &Raw, data: &[u8], seals: bool) -> Result<Vec<u8>, Fault
             start.and_then(|s| ciphers::ctr(key, s, *bits, data))
         }
         (How::Gcm { iv, beside, tag }, Stuff::Bytes(key, _), _) => {
-            if !matches!(tag, 32 | 64 | 96 | 104 | 112 | 120 | 128) {
-                return Err(("OperationError", "The tag has a wrong length."));
+            if !TAGS.contains(tag) {
+                return Err(BAD_TAG);
             }
             ciphers::gcm(key, iv, beside, *tag as usize / 8, data, seals)
+        }
+        #[cfg(feature = "rare-keys")]
+        (How::Ocb { iv, beside, tag }, Stuff::Bytes(key, _), _) => {
+            if !OCB_TAGS.contains(tag) {
+                return Err(BAD_TAG);
+            }
+            rare::ocb(key, iv, beside, *tag as usize / 8, data, seals)
+        }
+        #[cfg(feature = "rare-keys")]
+        (How::ChaCha { iv, beside, tag }, Stuff::Bytes(key, _), _) => {
+            if *tag != 128 {
+                return Err(BAD_TAG);
+            }
+            rare::chacha(key, iv, beside, data, seals)
         }
         (How::Wrap, Stuff::Bytes(key, _), _) => ciphers::wrap(key, data, seals),
         (How::Oaep(label), Stuff::Rsa(p), Alg::Oaep(sha)) if seals => {
@@ -540,6 +610,10 @@ fn decrypt(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn sign_with(how: &How, k: &Raw, data: &[u8]) -> Result<Vec<u8>, Fault> {
     let out = match (how, k.alg, &k.stuff) {
         (How::Hmac, Alg::Hmac(sha), Stuff::Bytes(b, _)) => ciphers::mac(sha, b, data),
+        #[cfg(feature = "rare-keys")]
+        (How::Kmac { half, custom, size }, _, Stuff::Bytes(b, _)) => {
+            Some(rare::kmac(*half, b, custom, data, *size))
+        }
         (How::Ecdsa(sha), Alg::Ecdsa(curve), Stuff::Secret(s, _)) => {
             curve.sign(s, &crate::digest::digest(*sha, data))
         }
@@ -559,6 +633,11 @@ fn is_signed(how: &How, k: &Raw, given: &[u8], data: &[u8]) -> Result<bool, Faul
     Ok(match (how, k.alg, &k.stuff) {
         (How::Hmac, Alg::Hmac(sha), Stuff::Bytes(b, _)) => {
             ciphers::mac(sha, b, data).is_some_and(|own| ciphers::same(&own, given))
+        }
+        #[cfg(feature = "rare-keys")]
+        (How::Kmac { half, custom, size }, _, Stuff::Bytes(b, _)) => {
+            // One of another length than was asked for proves nothing.
+            given.len() == *size && ciphers::same(&rare::kmac(*half, b, custom, data, *size), given)
         }
         (How::Ecdsa(sha), Alg::Ecdsa(curve), Stuff::Point(p)) => {
             curve.signed(p, &crate::digest::digest(*sha, data), given)
@@ -672,7 +751,7 @@ fn derive_key(vm: &mut Vm, c: &Call) -> Res<Value> {
         allow(&key, &how, DERIVE_KEY)?;
         let bits = length(&measured)?;
         let out = Written::Bytes(derive(&how, &key, bits)?);
-        written::read("raw", &out, &read, extractable, uses)
+        written::read("raw-secret", &out, &read, extractable, uses)
     };
     let made = told(vm, made())?;
     new_key(vm, made)
@@ -736,19 +815,49 @@ fn unwrap(vm: &mut Vm, c: &Call) -> Res<Value> {
     new_key(vm, key)
 }
 
+/// The public key that belongs to a private one.
+fn public(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let (key, uses) = (c.arg(vm, 0), c.arg(vm, 1));
+    let k = given::key(vm, key)?;
+    let uses = given::uses(vm, uses)?;
+    let stuff = match &k.stuff {
+        Stuff::Bytes(..) => Err(("NotSupportedError", "Such a key has no public one.")),
+        Stuff::Point(_) | Stuff::Rsa(_) => Err(("InvalidAccessError", "The key is public.")),
+        Stuff::Secret(_, p) => Ok(Stuff::Point(p.clone())),
+        Stuff::RsaSecret(k) => Ok(Stuff::Rsa(k.open.clone())),
+    };
+    let stuff = told(vm, stuff)?;
+    if uses & !k.alg.uses(true) != 0 {
+        return told(vm, Err(written::MISUSED));
+    }
+    let open = Raw {
+        stuff,
+        extractable: true,
+        uses,
+        ..k
+    };
+    new_key(vm, open)
+}
 fn digest(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (alg, data) = (c.arg(vm, 0), c.arg(vm, 1));
     let alg = given(vm, alg)?;
     let data = buffer(vm, data)?;
-    let sha = given::digest(vm, &alg)?;
+    let kind = any_digest(vm, &alg)?;
     let data = source(vm, data)?;
-    Ok(vm.new_buffer(crate::digest::digest(sha, &data)).into())
+    let out = match kind {
+        Digest::Sha(sha) => crate::digest::digest(sha, &data),
+        #[cfg(feature = "rare-keys")]
+        Digest::Sponge(kind) => rare::digest(&kind, &data),
+        #[cfg(not(feature = "rare-keys"))]
+        Digest::Sponge(_) => return no_digest(vm),
+    };
+    Ok(vm.new_buffer(out).into())
 }
 
 /// Each of them by the number that stands with it in the list of methods. All
 /// is told by a promise, also what is wrong with the arguments.
 pub fn run(vm: &mut Vm, c: &Call) -> Res<Value> {
-    const ALL: [(usize, fn(&mut Vm, &Call) -> Res<Value>); 12] = [
+    const ALL: [(usize, fn(&mut Vm, &Call) -> Res<Value>); 13] = [
         (3, encrypt),
         (3, decrypt),
         (3, sign),
@@ -761,6 +870,7 @@ pub fn run(vm: &mut Vm, c: &Call) -> Res<Value> {
         (4, wrap),
         (7, unwrap),
         (2, digest),
+        (2, public),
     ];
     let (least, run) = ALL[c.data as usize];
     let r = crate::idl::this_single(vm, c, &crate::misc::SUBTLE_CRYPTO)

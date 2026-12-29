@@ -98,9 +98,10 @@ static STORAGE_MANAGER: Interface = Interface {
         op("estimate", 0, |vm, c| {
             promised(vm, |vm| {
                 this_single(vm, c, &STORAGE_MANAGER)?;
+                let usage = crate::idb::usage(vm);
                 let all = [
                     ("quota", Value::num(crate::idb::QUOTA as f64)),
-                    ("usage", Value::ZERO),
+                    ("usage", Value::from_usize(usage)),
                 ];
                 let all = conv::dict(vm, &all);
                 Ok(streams::resolved(vm, all.into()).into())
@@ -111,8 +112,7 @@ static STORAGE_MANAGER: Interface = Interface {
         op("getDirectory", 0, |vm, c| {
             promised(vm, |vm| {
                 this_single(vm, c, &STORAGE_MANAGER)?;
-                let why = "A page has no files here.";
-                Err(dom_error(vm, "SecurityError", why))
+                crate::files::root(vm)
             })
         }),
     ],
@@ -231,6 +231,7 @@ pub fn install_common(vm: &mut Vm) {
             Ok(the_one(vm, &STORAGE_MANAGER).into())
         });
         members(vm, nav, &[storage], &[]);
+        crate::files::install(vm);
     }
 }
 pub fn install(vm: &mut Vm) {

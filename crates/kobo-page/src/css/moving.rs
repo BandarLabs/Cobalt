@@ -9,12 +9,12 @@ use super::between::{both, Op};
 use super::cascade::{self, Key};
 use super::decl::{Name, Val};
 use super::easing::Easing;
-use super::followed::easing_of;
 use super::matching::{self, Source};
 use super::motion::{self, list, motions, Animation, Under};
 use super::props;
-use super::rules::What;
+use super::rules::{Rule, What};
 use crate::page::{moment, page};
+use crate::timelines::Place;
 use kobo_js::Vm;
 use std::rc::Rc;
 
@@ -26,6 +26,13 @@ pub enum Joins {
     Accumulate,
 }
 impl Joins {
+    pub fn name(self) -> &'static str {
+        match self {
+            Joins::Replace => "replace",
+            Joins::Add => "add",
+            Joins::Accumulate => "accumulate",
+        }
+    }
     pub fn read(text: &str) -> Option<Joins> {
         Some(match text {
             "replace" => Joins::Replace,
@@ -40,67 +47,250 @@ impl Joins {
 pub struct Step {
     /// From 0 to 1.
     pub at: f64,
+    /// The place on a timeline that it names in place of that.
+    pub place: Option<Place>,
     pub easing: Rc<Easing>,
     pub joins: Joins,
     pub says: Source,
 }
-/// When a movement is where, in milliseconds.
+/// When a movement is where: in milliseconds, or in hundredths of the way where
+/// it goes by scrolling.
 #[derive(Clone)]
 pub struct Times {
     pub delay: f64,
     pub duration: f64,
+    /// For how long it is not over yet when it has come to its last keyframe.
+    pub after: f64,
+    /// Where in its rounds it begins, and how many there are.
+    pub first: f64,
     pub count: f64,
     pub direction: String,
     /// It has an effect before it begins, and when it is over.
     pub fills: [bool; 2],
+    /// It is still under way at the very ends of its way.
+    pub is_open: bool,
+}
+/// Where a movement is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Before,
+    On,
+    After,
+}
+/// So many rounds of a length, none of either being nothing at all.
+pub fn length(duration: f64, count: f64) -> f64 {
+    match duration == 0.0 || count == 0.0 {
+        true => 0.0,
+        false => duration * count,
+    }
 }
 impl Times {
-    /// How far it is between its first and its last keyframe so long after its
-    /// start, and whether it has not begun. `None` where nothing is to be seen
-    /// of it.
-    pub fn progress(&self, time: f64, goes_back: bool) -> Option<(f64, bool)> {
-        let long = match self.duration == 0.0 || self.count == 0.0 {
-            true => 0.0,
-            false => self.duration * self.count,
-        };
-        let end = (self.delay + long).max(0.0);
+    /// How long it is under way.
+    pub fn length(&self) -> f64 {
+        length(self.duration, self.count)
+    }
+    pub fn end(&self) -> f64 {
+        (self.delay + self.length() + self.after).max(0.0)
+    }
+    fn phase(&self, time: f64, goes_back: bool) -> Phase {
+        let end = self.end();
         let from = self.delay.clamp(0.0, end);
-        let is_before = time < from || goes_back && time == from;
-        let is_after = !is_before && (time > end || !goes_back && time == end);
-        let on = match (is_before, is_after) {
-            (true, _) if self.fills[0] => 0.0,
-            (_, true) if self.fills[1] => (time - self.delay).clamp(0.0, long),
-            (false, false) => time - self.delay,
+        let to = (self.delay + self.length()).clamp(0.0, end);
+        let closed = !self.is_open;
+        if time < from || goes_back && closed && time == from {
+            Phase::Before
+        } else if time > to || !goes_back && closed && time == to {
+            Phase::After
+        } else {
+            Phase::On
+        }
+    }
+    /// Which phase of three it is in, for those who tell of its beginning and
+    /// its end: not begun, under way, over.
+    pub fn stage(&self, time: f64, goes_back: bool) -> i8 {
+        match self.phase(time, goes_back) {
+            Phase::Before => -1,
+            Phase::On => 0,
+            Phase::After => 1,
+        }
+    }
+    /// The round it is in and how far in that.
+    fn place(&self, time: f64, goes_back: bool) -> Option<(f64, f64, Phase)> {
+        let long = self.length();
+        let phase = self.phase(time, goes_back);
+        let on = match phase {
+            Phase::Before if self.fills[0] => (time - self.delay).max(0.0),
+            Phase::After if self.fills[1] => (time - self.delay).clamp(0.0, long),
+            Phase::On => time - self.delay,
             _ => return None,
         };
-        let rounds = match self.duration == 0.0 {
-            true if is_before => 0.0,
-            true => self.count,
-            false => on / self.duration,
-        };
-        let at_end = is_after && rounds > 0.0 && rounds.fract() == 0.0;
+        let is_before = phase == Phase::Before;
+        // The end of its last round is not the beginning of another one. So many
+        // parts of a whole do not always come to all of it again.
+        let is_whole = on == long || long.is_finite() && (on - long).abs() <= long * 1e-12;
+        let at_end = !is_before && is_whole && self.count > 0.0;
+        let rounds = self.first
+            + match self.duration == 0.0 {
+                true if is_before => 0.0,
+                true => self.count,
+                false if at_end => self.count,
+                false => on / self.duration,
+            };
         let (round, part) = match rounds {
-            r if r.is_infinite() => (0.0, 1.0),
-            r if at_end => (r - 1.0, 1.0),
+            r if r.is_infinite() => {
+                let part = self.first.fract();
+                (r, if part == 0.0 { 1.0 } else { part })
+            }
+            r if at_end && r > 0.0 && r.fract() == 0.0 => (r - 1.0, 1.0),
             r => (r.floor(), r.fract()),
         };
-        let is_odd = round % 2.0 == 1.0;
+        Some((round, part, phase))
+    }
+    /// The round it is in, counted from 0.
+    pub fn round(&self, time: f64, goes_back: bool) -> Option<f64> {
+        self.place(time, goes_back).map(|p| p.0)
+    }
+    /// How far it is between its first and its last keyframe so long after its
+    /// start, and whether an easing with steps has not taken the first yet that
+    /// it is at. `None` where nothing is to be seen of it.
+    pub fn progress(&self, time: f64, goes_back: bool) -> Option<(f64, bool)> {
+        let (round, part, phase) = self.place(time, goes_back)?;
+        let is_odd = round.is_finite() && round % 2.0 == 1.0;
         let back = match &*self.direction {
             "reverse" => true,
             "alternate" => is_odd,
             "alternate-reverse" => !is_odd,
             _ => false,
         };
-        Some((if back { 1.0 - part } else { part }, is_before))
+        Some(match back {
+            true => (1.0 - part, phase == Phase::After),
+            false => (part, phase == Phase::Before),
+        })
     }
 }
 
+/// The same as [`now`], where also what moves further out and what else moves
+/// in the element has a say: a length in the size of a font that is growing, or
+/// a color that a custom property holds.
+pub fn read(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
+    let all = movers(vm, k, p);
+    let Some(first) = all.first().map(|m| m.0) else {
+        return now(vm, k, p);
+    };
+    let mut line = vec![k];
+    while let Some(u) = line.last().copied().filter(|u| *u != first) {
+        line.extend(cascade::above(vm, u));
+    }
+    line.reverse();
+    let end = value(vm, k, p);
+    let old = cascade::put_aside(vm, &line);
+    for (u, names) in all {
+        // They may go by each other.
+        for _ in 0..names.len().min(2) {
+            let told = |n: &Name| now(vm, u, n).map(|v| (n.clone(), v));
+            let told: Vec<_> = names.iter().filter_map(told).collect();
+            cascade::say_instead(vm, u, told);
+        }
+    }
+    let mut out = now(vm, k, p);
+    if out.is_none() {
+        // Where it comes to the same the layout knows more of it.
+        out = Some(value(vm, k, p)).filter(|v| *v != end);
+    }
+    cascade::put_back(vm, old);
+    out
+}
+fn value(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
+    match p {
+        Name::Long(p) => cascade::value(vm, k, *p),
+        Name::Custom(n) => cascade::custom_shown(vm, k, n).into(),
+    }
+}
+/// The elements from the outermost one on with what moves in them, where others
+/// may go by it.
+fn movers(vm: &mut Vm, k: Key, p: &Name) -> Vec<(Key, Vec<Name>)> {
+    let mut out = Vec::new();
+    let mut at = Some(k);
+    while let Some(u) = at {
+        let mut names = moving_in(vm, u);
+        names.retain(|n| match n {
+            Name::Custom(_) => u != k || n != p,
+            Name::Long(l) if u == k => {
+                let own = ["font-size", "font-family", "line-height", "color", "zoom"];
+                n != p && own.contains(&props::long(*l).name)
+            }
+            Name::Long(l) => props::long(*l).inherited(),
+        });
+        if !names.is_empty() {
+            out.push((u, names));
+        }
+        at = cascade::above(vm, u);
+    }
+    out.reverse();
+    out
+}
+/// What the movements of an element are about.
+fn moving_in(vm: &mut Vm, k: Key) -> Vec<Name> {
+    let mut out: Vec<Name> = Vec::new();
+    let of_block = |b: &super::decl::Block, out: &mut Vec<Name>| {
+        for d in &b.list {
+            if !out.contains(&d.name) {
+                out.push(d.name.clone());
+            }
+        }
+    };
+    let m = motions(vm);
+    out.extend(
+        m.transitions
+            .keys()
+            .filter(|t| t.0 == k)
+            .map(|t| t.1.clone()),
+    );
+    let named: Vec<Rc<str>> = m.animations.get(&k).map_or(Vec::new(), |all| {
+        all.iter().map(|u| u.name.clone()).collect()
+    });
+    for name in named {
+        let Some(rule) = matching::frames(vm, k.0, &name) else {
+            continue;
+        };
+        let What::Keyframes { rules, .. } = &rule.what else {
+            continue;
+        };
+        for r in rules.borrow().iter() {
+            if let What::Keyframe { body, .. } = &r.what {
+                of_block(&body.get(), &mut out);
+            }
+        }
+    }
+    for e in crate::animation::effects_on(vm, k) {
+        for s in e.steps.iter() {
+            s.says.with(|b| of_block(b, &mut out));
+        }
+    }
+    // Logical names are about one of the sides.
+    out.iter_mut().for_each(|n| {
+        if let Name::Long(l) = n {
+            *l = super::style::physical_of(vm, k, *l);
+        }
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
+}
 /// The value of a longhand or a custom property now, where a movement has a say
 /// in it.
 pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
+    let v = so_far(vm, k, p)?;
+    Some(finished(vm, k, p, &v))
+}
+/// The same as a style would say it, and not as scripts are told it.
+pub fn so_far(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let so_far = in_transition(vm, k, p);
     let name = p.text();
     if name.starts_with("animation") || name.starts_with("transition") {
+        return None;
+    }
+    if matches!(p, Name::Long(i) if k.1 != 0 && !cascade::takes(vm, k.1, *i)) {
         return None;
     }
     let mut all = of_sheets(vm, k, p);
@@ -121,7 +311,12 @@ pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     for e in &all {
         value = come_to(vm, k, p, &names, e, &value);
     }
-    Some(finished(vm, k, p, &value))
+    Some(value)
+}
+/// What a property is without its animations, as scripts are told it.
+pub fn without(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
+    let v = cascade::as_if(vm, k, p, None);
+    finished(vm, k, p, &v)
 }
 /// An effect at one moment.
 pub struct Effect {
@@ -132,12 +327,12 @@ pub struct Effect {
 pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let u = motions(vm).transitions.get(&(k, p.clone()))?;
     let object = u.object;
+    let way = u.easing.clone()?;
     let (by, [from, to]) = (u.by.clone()?, u.between.clone()?);
     let times = times(&by);
     let (began, held) = (u.began, u.held);
     let time = time_of(vm, began, held, object, &by);
     let (part, is_before) = times.progress(time?, false)?;
-    let way = easing_of(vm, k, p);
     let part = Easing::read(&way).map_or(part, |e| e.at(part, is_before));
     let value = mixed(vm, k, p, &from, &to, part);
     Some(finished(vm, k, p, &value))
@@ -147,8 +342,11 @@ pub(super) fn times(a: &Animation) -> Times {
         delay: a.delay,
         duration: a.duration,
         count: a.count,
+        after: 0.0,
+        first: 0.0,
         direction: a.direction.clone(),
         fills: a.fills,
+        is_open: false,
     }
 }
 /// How long ago a movement started, its delay counted.
@@ -182,28 +380,93 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
     let names = all_names(vm, k, p);
     let mut out = Vec::new();
     for (i, name) in named.iter().enumerate() {
-        let name = name.trim_matches(['"', '\'']);
+        let name = &*motion::called(name);
         let Some(u) = all.iter().find(|u| &*u.name == name) else {
             continue;
         };
         let Some(by) = &u.by else { continue };
-        let Some(time) = time_of(vm, u.began, u.held, u.object, by) else {
-            continue;
+        let progress = match u.object {
+            Some(o) => crate::animation::eased(vm, o),
+            None => {
+                let time = time_of(vm, u.began, u.held, None, by);
+                let part = time.and_then(|t| times(by).progress(t, false));
+                part.map(|p| p.0)
+            }
         };
-        let Some((progress, _)) = times(by).progress(time, false) else {
-            continue;
-        };
-        let mut steps = steps_of(vm, k, name, i);
-        steps.retain(|s| {
-            s.says
-                .with(|b| b.list.iter().any(|d| names.contains(&d.name)))
+        let Some(progress) = progress else { continue };
+        let given = u.object.and_then(|o| crate::animation::given_steps(vm, o));
+        let steps = given.unwrap_or_else(|| {
+            let mut steps = steps_of(vm, k, name, i);
+            steps.retain(|s| {
+                s.says
+                    .with(|b| b.list.iter().any(|d| names.contains(&d.name)))
+            });
+            Rc::new(steps)
         });
-        out.push(Effect {
-            steps: Rc::new(steps),
-            progress,
-        });
+        let steps = crate::animation::placed(vm, u.object, steps);
+        out.push(Effect { steps, progress });
     }
     out
+}
+/// What an animation comes to that is held between two of its keyframes, as if
+/// it was a keyframe of its own. Pages show how far something has come this
+/// way. One that is held at its beginning needs none of that, unless it starts
+/// with a step.
+pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc<Rule>> {
+    let i = list(names)
+        .iter()
+        .rposition(|n| motion::called(n) == a.name)?;
+    let is_stepped = |vm: &mut Vm| {
+        let ways = cascade::named(vm, k, "animation-timing-function");
+        ways.contains("step")
+    };
+    if a.delay == 0.0 && !is_stepped(vm) || cascade::base(vm, k).zoom != 1.0 {
+        return None;
+    }
+    let (progress, _) = times(a).progress(0.0, false)?;
+    let rule = matching::frames(vm, k.0, &a.name)?;
+    let What::Keyframes { rules, .. } = &rule.what else {
+        return None;
+    };
+    let mut about: Vec<Name> = Vec::new();
+    for r in rules.borrow().iter() {
+        let Some(body) = r.what.body() else { continue };
+        for d in &body.get().list {
+            let name = d.name.text();
+            if !name.starts_with("animation") && !name.starts_with("transition") {
+                about.push(d.name.clone());
+            }
+        }
+    }
+    for p in &mut about {
+        if let Name::Long(l) = p {
+            *l = super::style::physical_of(vm, k, *l);
+        }
+    }
+    about.sort_unstable();
+    about.dedup();
+    let mut block = super::decl::Block::new(super::decl::Holds::Keyframe);
+    let e = Effect {
+        steps: Rc::new(steps_of(vm, k, &a.name, i)),
+        progress,
+    };
+    for p in about {
+        let names = all_names(vm, k, &p);
+        let under = cascade::as_if(vm, k, &p, None);
+        let v = come_to(vm, k, &p, &names, &e, &under);
+        block.list.push(super::decl::Decl {
+            val: Val::Text(finished(vm, k, &p, &v)),
+            name: p,
+            important: false,
+        });
+    }
+    Some(super::rules::new_rule(What::Keyframe {
+        keys: std::cell::RefCell::new(vec![super::rules::KeyAt {
+            on: None,
+            at: progress * 100.0,
+        }]),
+        body: super::rules::Body::ready(block),
+    }))
 }
 /// The keyframes of the animation that is the `i`th an element names.
 pub(super) fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Step> {
@@ -234,9 +497,10 @@ pub(super) fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Step> {
         let easing = own("animation-timing-function").unwrap_or(way.clone());
         let easing = Rc::new(Easing::read(&easing).unwrap_or(Easing::LINEAR));
         let joins = own("animation-composition").unwrap_or(joins.clone());
-        for at in keys.borrow().iter() {
+        for key in keys.borrow().iter() {
             out.push(Step {
-                at: at / 100.0,
+                place: key.place(),
+                at: key.at / 100.0,
                 easing: easing.clone(),
                 joins: Joins::read(&joins).unwrap_or(Joins::Replace),
                 says: Source::Frame(rule.clone(), rule.stamp.get()),
@@ -386,7 +650,10 @@ fn finished(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>) -> Rc<str> {
 /// before the page is laid out, which has them forgotten unless somebody waits.
 pub fn heed(vm: &mut Vm) {
     let unseen = motion::unseen(page(vm));
-    if unseen.into_iter().any(|n| cascade::takes_time(vm, n)) {
+    if unseen
+        .into_iter()
+        .any(|n| !cascade::that_take_time(vm, n).is_empty())
+    {
         motion::listened(vm, "transition");
     }
 }
@@ -401,6 +668,7 @@ pub fn asked(vm: &mut Vm, k: Key) {
             motion::follow(vm, true);
         }
     }
+    crate::driven::catch_up(vm);
 }
 /// Whether there is any movement in the page that [`now`] could tell of.
 pub fn is_any(vm: &mut Vm) -> bool {

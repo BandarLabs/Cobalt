@@ -241,6 +241,30 @@ pub struct Selector {
 pub struct SelectorList {
     pub all: Vec<Selector>,
 }
+/// Whether nobody has a pseudo-element of this name. Those with the prefix that
+/// one browser gave its own are never wrong, so that a list with one of them
+/// still counts.
+fn is_let_pass(name: &str) -> bool {
+    const KNOWN: [&str; 15] = [
+        "scrollbar",
+        "resizer",
+        "input-placeholder",
+        "search-",
+        "slider-",
+        "inner-spin-button",
+        "outer-spin-button",
+        "file-upload-button",
+        "meter-",
+        "progress-",
+        "details-marker",
+        "calendar-picker-indicator",
+        "date-and-time-value",
+        "datetime-edit",
+        "color-swatch",
+    ];
+    let own = name.strip_prefix("-webkit-");
+    own.is_some_and(|own| !KNOWN.iter().any(|k| own.starts_with(k)))
+}
 impl SelectorList {
     /// Roughly how many bytes it takes.
     pub fn weigh(&self) -> usize {
@@ -369,9 +393,10 @@ impl SelectorList {
     pub fn forgave(&self) -> bool {
         self.all.iter().any(|s| {
             s.is_invalid()
-                || s.parts
-                    .iter()
-                    .any(|p| p.lists().is_some_and(|l| l.forgave()))
+                || s.parts.iter().any(|p| match p {
+                    Part::Element(e) => is_let_pass(&e.name),
+                    p => p.lists().is_some_and(|l| l.all.is_empty() || l.forgave()),
+                })
         })
     }
     pub fn has_nest(&self) -> bool {
@@ -802,8 +827,19 @@ impl<'a, 'b> Parser<'a, 'b> {
                         }
                     }
                     // A highlight is no box, so nobody can point at it.
-                    let is_highlight =
-                        |p: &Part| matches!(p, Part::Element(e) if &*e.name == "highlight");
+                    let is_highlight = |p: &Part| {
+                        let Part::Element(e) = p else {
+                            return false;
+                        };
+                        matches!(
+                            &*e.name,
+                            "highlight"
+                                | "selection"
+                                | "target-text"
+                                | "spelling-error"
+                                | "grammar-error"
+                        )
+                    };
                     if parts.last().is_some_and(is_highlight) {
                         return Err(Invalid);
                     }
@@ -1939,8 +1975,7 @@ impl<'a> Matcher<'a> {
         self.run(&s.parts, n)
     }
     /// The element further out, stepping from a shadow tree to its host when
-    /// the rule was written in there. A fragment that is asked itself counts,
-    /// so that `:scope > a` finds its children.
+    /// the rule was written in there.
     fn up(&self, n: NodeId) -> Option<NodeId> {
         // Nothing outside the host is to be seen from within its tree.
         if self.host == Some(n) {
@@ -1955,8 +1990,7 @@ impl<'a> Matcher<'a> {
                 return Some(h);
             }
         }
-        let asked = matches!(self.dom.node(p).data, Data::Fragment(_)) && self.scope == Some(p);
-        asked.then_some(p)
+        None
     }
     fn before(&self, n: NodeId) -> Option<NodeId> {
         if self.host == Some(n) {
@@ -2098,14 +2132,7 @@ impl<'a> Matcher<'a> {
         if self.host == Some(n) {
             return self.host_compound(parts, n) == Host::Yes;
         }
-        if !self.dom.is_element(n) {
-            // The fragment itself, which is nothing but the scope.
-            return parts
-                .iter()
-                .all(|p| matches!(p, Part::Scope | Part::Anchor))
-                && !parts.is_empty();
-        }
-        parts.iter().all(|p| self.part(p, n))
+        self.dom.is_element(n) && parts.iter().all(|p| self.part(p, n))
     }
     fn host_compound(&self, parts: &[Part], n: NodeId) -> Host {
         let mut out = Host::Never;
@@ -2278,6 +2305,9 @@ impl<'a> Matcher<'a> {
                     || (e.name.ns == ns!(svg)
                         && e.name.local == local_name!("a")
                         && e.attrs.iter().any(|a| a.name.local == local_name!("href")))
+                    || (e.name.ns == ns!(mathml)
+                        && e.name.local == local_name!("a")
+                        && dom.has_attr(n, &local_name!("href")))
             }
             Part::Visited | Part::Never(_) | Part::OddDir(_) | Part::Comb(_) => false,
             Part::Lang(ranges) => self.language(ranges, n),

@@ -145,6 +145,8 @@ pub struct Page {
     pub(crate) realm: RealmId,
     /// Microtasks are being run, or have to wait for something.
     pub no_checkpoint: bool,
+    /// The time of the frame that is being made.
+    pub frame_time: Option<f64>,
     /// See [`moment`].
     moment: Option<f64>,
     /// What is still to be done in the turn that is running, and the turn that
@@ -309,6 +311,7 @@ impl Page {
             windows: Vec::new(),
             realm: 0,
             no_checkpoint: false,
+            frame_time: None,
             moment: None,
             rest: Default::default(),
             aside: None,
@@ -736,6 +739,10 @@ impl Host for Page {
 pub fn moment(vm: &mut Vm) -> f64 {
     let is_running = vm.is_running();
     let p = page(vm);
+    // All of a frame is at one time, whatever runs in it.
+    if let Some(t) = p.frame_time {
+        return t;
+    }
     if !is_running && !p.no_checkpoint {
         p.moment = None;
         return p.time();

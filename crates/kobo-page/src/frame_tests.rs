@@ -281,6 +281,51 @@ fn no_window_opens_while_a_page_is_being_left() {
 }
 
 #[test]
+fn a_page_that_is_left_is_told_that_it_is_no_longer_seen() {
+    let mut p = opening(
+        "said = [];
+        const w = a.contentWindow, d = a.contentDocument;
+        const hear = e => said.push(e.type + ' ' + d.visibilityState + ' ' + d.hidden);
+        for (const [on, kind] of [[w, 'unload'], [d, 'visibilitychange'], [w, 'pagehide']])
+            on.addEventListener(kind, hear);
+        a.src = '/next'",
+    );
+    assert_eq!(
+        ask(&mut p, "said.join()"),
+        "pagehide visible false,visibilitychange hidden true,unload hidden true"
+    );
+}
+
+#[test]
+fn a_frame_that_is_taken_out_hears_that_nobody_sees_it() {
+    let mut p = opening(
+        "said = [];
+        const f = a;
+        f.contentWindow.onpagehide = f.contentWindow.onunload = () => said.push('left');
+        f.contentDocument.onvisibilitychange = () => {
+            said.push(f.isConnected);
+            document.body.append(f);
+        };
+        f.remove();
+        said.push(f.isConnected, 'after')",
+    );
+    assert_eq!(ask(&mut p, "said.join()"), "false,true,after");
+}
+
+#[test]
+fn a_frame_that_is_not_shown_for_a_while_is_where_it_was_afterwards() {
+    let inner = "<div style='height: 9000px'></div>";
+    let frames = Frames::All;
+    let (mut p, _) = shown(frames, "<iframe id=a src=x></iframe>", inner);
+    let script = "const w = a.contentWindow, out = []; w.scrollTo(0, 500);
+        for (const how of ['', 'none', '']) {
+            a.style.display = how; w.scrollY; a.offsetTop;
+        }
+        out.push(w.scrollY); out.join()";
+    assert_eq!(ask(&mut p, script), "500");
+}
+
+#[test]
 fn a_document_is_not_begun_anew_while_its_page_is_being_left() {
     let mut p = opening(
         "a.contentWindow.onpagehide = () => {
@@ -737,4 +782,81 @@ fn a_frame_may_fill_the_screen_as_its_element_said_when_it_was_sent_there() {
     let itself = "allow=fullscreen src=\"data:text/html,<script>onmessage = () => \
         parent.postMessage(document.fullscreenEnabled, '*')</script>\"";
     assert_eq!(may(itself, ""), "true");
+}
+
+#[test]
+fn a_page_is_only_as_safe_as_the_pages_that_it_is_in() {
+    let hears = "<script>onmessage = e => { heard = e.data }; heard = ''</script>";
+    let inner =
+        "<script>top.postMessage(isSecureContext + ' ' + typeof crypto.subtle, '*')</script>";
+    let made = "<iframe id=f></iframe><script>
+        const inner = '<script>top.postMessage(isSecureContext, \"*\")</' + 'script>';
+        f.src = URL.createObjectURL(new Blob([inner], { type: 'text/html' }))</script>";
+    let (mut p, _) = shown(Frames::All, &format!("{hears}{made}"), "");
+    assert_eq!(ask(&mut p, "heard"), "true");
+
+    let net = Answers {
+        page: inner,
+        ..Answers::default()
+    };
+    let options = Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("http://example.com/", options, Box::new(net));
+    p.read(&format!(
+        "{hears}<iframe src=https://example.org/></iframe>"
+    ));
+    p.end();
+    p.run(Duration::from_millis(500));
+    assert_eq!(ask(&mut p, "heard"), "false undefined");
+}
+
+#[test]
+fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
+    let (mut p, asked) = shown_with(
+        Options {
+            frames: Frames::All,
+            ..Options::default()
+        },
+        "<iframe id=f src=/near></iframe><script>onmessage = e => heard = e.data; onload = () => {
+            const w = f.contentWindow;
+            w.onpagehide = () => {
+                w.fetch('/kept', { keepalive: true });
+                w.fetch('/dropped');
+                parent.postMessage('gone', '*');
+            };
+            f.remove() }</script>",
+        "<p>",
+    );
+    assert_eq!(ask(&mut p, "heard"), "gone");
+    assert!(
+        asked.contains(&"https://example.com/kept".to_string()),
+        "{asked:?}"
+    );
+    // One that takes out its like for each that is taken out comes to an end.
+    let script = "let n = 0; const more = () => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.contentWindow.onunload = () => { n++; more() };
+            f.remove() };
+        more(); n > 0 && n < 100";
+    assert_eq!(ask(&mut p, script), "true");
+}
+
+#[test]
+fn the_body_of_an_answer_from_another_window_is_of_that_windows_kinds() {
+    let options = Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    let (mut p, _) = shown_with(options, "<iframe id=f></iframe>", "<p>");
+    p.eval(
+        "const w = f.contentWindow; heard = ''; for (const as of ['arrayBuffer', 'json', 'blob']) {
+            const kind = {arrayBuffer: 'ArrayBuffer', json: 'Object', blob: 'Blob'}[as];
+            Response.prototype[as].call(new w.Response('{}')).then(
+                v => heard += [v instanceof w[kind], v instanceof window[kind]] + ' ') }",
+    )
+    .unwrap();
+    p.run(Duration::from_millis(100));
+    assert_eq!(ask(&mut p, "heard"), "true,false true,false true,false ");
 }

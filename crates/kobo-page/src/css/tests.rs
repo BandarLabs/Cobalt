@@ -19,6 +19,12 @@ impl Net for Nothing {
 /// What a script says in a page with this in it. `t` is the element with that
 /// name and `cs` its computed style.
 fn says(body: &str, script: &str) -> String {
+    let start = "var t = document.getElementById('t'), cs = t && getComputedStyle(t);
+        var error = f => { try { f(); return 'none' } catch (e) { return e.name } };";
+    let told = page_of(body).eval(&format!("{start}{script}"));
+    told.unwrap_or_else(|e| format!("{e:?}"))
+}
+fn page_of(body: &str) -> LivePage {
     let options = Options {
         fonts: Some(Rc::new(kobo_flow::Average)),
         ..Options::default()
@@ -27,10 +33,7 @@ fn says(body: &str, script: &str) -> String {
     p.read(&format!("<!doctype html><body>{body}"));
     p.end();
     p.run(Duration::from_millis(50));
-    let start = "var t = document.getElementById('t'), cs = t && getComputedStyle(t);
-        var error = f => { try { f(); return 'none' } catch (e) { return e.name } };";
-    p.eval(&format!("{start}{script}"))
-        .unwrap_or_else(|e| format!("{e:?}"))
+    p
 }
 fn all_say(body: &str, cases: &[(&str, &str)]) {
     for (script, want) in cases {
@@ -646,6 +649,55 @@ fn the_first_change_of_a_height_takes_its_time_too() {
     all_say(page, &[(look, "0px,50px")]);
 }
 #[test]
+fn a_change_that_is_held_at_once_is_told_all_the_same() {
+    let mut p = page_of("<p id=t></p>");
+    p.eval(
+        "var all = []; getComputedStyle(t).opacity;
+         for (const k of ['run', 'start', 'end']) t.addEventListener('transition' + k, () => all.push(k));
+         t.style.transition = 'opacity 1s -500ms linear'; t.style.opacity = 0; t.getAnimations()[0].pause()",
+    )
+    .expect("nothing is wrong with it");
+    p.run(Duration::from_millis(50));
+    assert_eq!(p.eval("all.join()").as_deref(), Ok("run,start"));
+}
+#[test]
+fn a_change_long_before_anybody_looks_takes_its_time() {
+    let look = "cs.opacity; t.style.transition = 'opacity 100s -50s linear'; t.style.opacity = 0;
+        const end = performance.now() + 150; while (performance.now() < end); cs.opacity";
+    all_say("<p id=t></p>", &[(look, "0.5")]);
+}
+#[test]
+fn a_frame_has_the_size_that_the_page_around_it_gives_it_before_its_styles_are_read() {
+    let page = "<iframe id=t style='width: 100px'></iframe>";
+    let look = "const d = t.contentDocument; d.open();
+        d.write('<style>@media (min-width: 101px) { body { z-index: 7 } }</style><body>'); d.close();
+        const at = () => getComputedStyle(d.body).zIndex, was = at();
+        document.body.offsetTop;
+        t.style.width = '200px'; [was, at(), t.contentWindow.innerWidth].join()";
+    all_say(page, &[(look, "auto,7,200")]);
+}
+#[test]
+fn letters_that_grow_in_something_enlarged_are_as_large_as_they_are_said_to_be() {
+    let page = "<div style='zoom: 2'><p id=t style='font-size: 10px'>x</p></div>";
+    let look = "const a = t.animate([{fontSize: '10px'}, {fontSize: '20px'}], 1000);
+        a.pause(); a.currentTime = 300; cs.fontSize";
+    all_say(page, &[(look, "13px")]);
+}
+#[test]
+fn what_goes_by_something_that_moves_is_where_that_is() {
+    let page = "<style>@property --l { syntax: '<length>'; inherits: true; initial-value: 0px }
+        #b { margin-left: var(--l); padding-left: 1em; color: inherit }</style>
+        <p id=t style='font-size: 10px; color: rgb(0, 0, 0)'><i id=b>x</i></p>";
+    let look = "const b = document.getElementById('b'), c = getComputedStyle(b);
+        const all = [{'--l': '100px'}, {fontSize: '20px'}, {color: 'rgb(200, 0, 0)'}].map(
+            to => t.animate(to, 1000));
+        for (const a of all) { a.pause(); a.currentTime = 500; }
+        const at = () => [c.marginLeft, c.paddingLeft, c.color].join(), was = at();
+        all.forEach(a => a.cancel()); was + ' ' + at()";
+    let want = "50px,15px,rgb(100, 0, 0) 0px,10px,rgb(0, 0, 0)";
+    all_say(page, &[(look, want)]);
+}
+#[test]
 fn how_a_change_goes_along_is_no_name_of_a_property() {
     let look = "t.style.transition = 'linear 100s -50s'; t.style.opacity = 0;
         [cs.transitionProperty, cs.transitionTimingFunction, cs.opacity].join()";
@@ -842,4 +894,280 @@ fn what_is_cut_off_a_drawing_is_not_there_to_be_touched() {
     let look = "[[5, 5], [50, 30], [20, 80], [80, 80]]
         .map(at => document.elementFromPoint(...at).id || 'none').join()";
     all_say(page, &[(look, "none,t,u,none")]);
+}
+#[test]
+fn a_corner_may_be_bent_in_another_way_than_round() {
+    let page = "<style>#t { width: 100px; height: 100px; border-radius: 40px;
+            corner-shape: bevel round squircle superellipse(-infinity) }
+            body { margin: 0 }</style><div id=t></div>";
+    let hit = |x: u32, y: u32| format!("document.elementFromPoint({x}, {y}) == t");
+    all_say(
+        page,
+        &[
+            (
+                "cs.cornerShape",
+                "superellipse(0) superellipse(1) superellipse(2) superellipse(-infinity)",
+            ),
+            ("t.style.cornerShape = 'scoop round scoop round'; t.style.cornerShape", "scoop round"),
+            (
+                "t.style.cornerShape = ''; t.style.cornerInlineStartShape = 'notch';
+                 [cs.cornerTopLeftShape, cs.cornerLeftShape].join()",
+                "superellipse(-infinity),superellipse(-infinity)",
+            ),
+            (
+                "const a = t.animate([{cornerTopRightShape: 'round'}, {cornerTopRightShape: 'bevel'}], 10);
+                 a.pause(); a.currentTime = 6; cs.cornerTopRightShape.slice(0, 17)",
+                "superellipse(0.36",
+            ),
+            // The straight one, the round one, the fuller one and the hole.
+            (&hit(18, 18), "false"),
+            (&hit(22, 22), "true"),
+            (&hit(87, 13), "true"),
+            (&hit(90, 10), "false"),
+            (&hit(92, 92), "true"),
+            (&hit(35, 65), "false"),
+            (&hit(45, 65), "true"),
+        ],
+    );
+}
+#[test]
+fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
+    let page = "<p id=t style='color: rgb(0, 0, 255)'>x</p>";
+    let of = |name: &str, given: &str| format!("t.style.{name} = '{given}'; cs.{name}");
+    for (name, given, want) in [
+        ("colorScheme", "only light dark", "light dark only"),
+        ("textEmphasis", "currentcolor", "none rgb(0, 0, 255)"),
+        ("textEmphasisStyle", "open", "open circle"),
+        ("textDecoration", "currentcolor", "none"),
+        (
+            "textDecoration",
+            "underline red",
+            "underline rgb(255, 0, 0)",
+        ),
+        ("textDecorationThickness", "calc(200% - 0px)", "200%"),
+        ("caretColor", "auto", "rgb(0, 0, 255)"),
+        ("outlineWidth", "2.5px", "2px"),
+        ("fontSizeAdjust", "cap-height calc(-0.5)", "cap-height 0"),
+        (
+            "textShadow",
+            "1px 1px calc(-5em)",
+            "rgb(0, 0, 255) 1px 1px 0px",
+        ),
+        (
+            "animationTimingFunction",
+            "linear(0, 0.5 25% 75%, 1), steps(calc(1), jump-none)",
+            "linear(0 0%, 0.5 25%, 0.5 75%, 1 100%), steps(2, jump-none)",
+        ),
+        (
+            "transitionTimingFunction",
+            "cubic-bezier(calc(-2), 0.5, 1, 2)",
+            "cubic-bezier(0, 0.5, 1, 2)",
+        ),
+    ] {
+        all_say(page, &[(&of(name, given), want)]);
+    }
+}
+#[test]
+fn what_makes_no_sense_is_left_out_of_a_style() {
+    for (name, given) in [
+        ("colorScheme", "only normal"),
+        ("colorScheme", "light only dark"),
+        ("animationTimingFunction", "linear(0)"),
+        ("animationTimingFunction", "steps(1, jump-none)"),
+        ("backgroundImage", "radial-gradient(circle 10%, red, blue)"),
+        (
+            "backgroundImage",
+            "radial-gradient(ellipse 10px, red, blue)",
+        ),
+        ("backgroundImage", "cross-fade(101% red, green)"),
+        ("transitionDelay", "calc(sign(50%) * 1s)"),
+        ("transform", "rotate(calc(sign(50%) * 1deg))"),
+    ] {
+        let look = format!("t.style.{name} = '{given}'; t.style.{name}");
+        all_say("<p id=t></p>", &[(&look, "")]);
+    }
+    let good = "radial-gradient(closest-side circle at 0% 0%, red, blue)";
+    let look = format!("t.style.backgroundImage = '{good}'; t.style.backgroundImage != ''");
+    all_say("<p id=t></p>", &[(&look, "true")]);
+}
+#[test]
+fn a_question_about_what_is_not_there_is_answered_with_no() {
+    let page = "<style>#t { --a: if(style(--no: var(--no)): 1; else: 2) }</style><p id=t></p>";
+    all_say(page, &[("cs.getPropertyValue('--a')", "2")]);
+}
+#[test]
+fn a_part_of_a_text_only_takes_what_makes_sense_there() {
+    let page = "<style>
+        #t { list-style: inside } #u { margin: 1px }
+        #t::marker { display: none; position: absolute; color: rgb(1, 2, 3) }
+        #u::first-line { margin: 3px; opacity: .5 }
+        #u::first-letter { margin: 3px; transform: scale(2) }
+        </style><ul><li id=t>x<li id=o>y</ul><p id=u>z</p>";
+    let of = |e: &str, part: &str, name: &str| format!("getComputedStyle({e}, '::{part}').{name}");
+    all_say(
+        page,
+        &[
+            (&of("t", "marker", "display"), "inline"),
+            (&of("o", "marker", "display"), "block"),
+            (&of("t", "marker", "position"), "static"),
+            (&of("t", "marker", "color"), "rgb(1, 2, 3)"),
+            (&of("t", "marker", "unicodeBidi"), "isolate"),
+            (&of("u", "first-line", "marginTop"), "0px"),
+            (&of("u", "first-line", "opacity"), "0.5"),
+            (&of("u", "first-letter", "marginTop"), "3px"),
+            (&of("u", "first-letter", "transform"), "none"),
+        ],
+    );
+}
+#[test]
+fn a_question_is_about_what_a_script_says_now_and_not_about_a_fragment() {
+    let page = "<video id=t muted></video><p id=p></p>";
+    let muted = "t.muted = false; const a = t.matches(':muted'); t.muted = true;
+        [a, t.matches(':muted')].join()";
+    let scope =
+        "const f = new DocumentFragment; f.append(p); f.querySelectorAll(':scope > p').length";
+    all_say(page, &[(muted, "false,true"), (scope, "0")]);
+    all_say(
+        page,
+        &[("CSS.supports('selector(::selection:hover)')", "false")],
+    );
+}
+#[test]
+fn what_is_held_between_two_keyframes_is_laid_out_there() {
+    let page = "<style>
+        @keyframes a { from { width: 0 } to { width: 90px } }
+        @keyframes b { 50% { --w: initial } to { --w: 9px } }
+        p { width: 10px; animation: a 3s linear paused; animation-delay: calc(var(--at) * -1s) }
+        #u { animation-timing-function: steps(3, jump-start) }
+        #o { --w: 5px; width: var(--w); animation: b 100s linear -75s paused }
+        </style><p id=t style='--at: 1'></p><p id=u style='--at: 0'></p>
+        <p id=v style='--at: 3'></p><p id=o></p>";
+    all_say(
+        page,
+        &[("[t, u, v, o].map(e => e.offsetWidth).join()", "30,30,10,9")],
+    );
+}
+#[test]
+fn links_and_buttons_have_the_colors_that_the_system_says() {
+    let page =
+        "<style>:root { color-scheme: dark } i { color: linktext; border: 1px solid buttonborder }
+        </style><a id=t href=x>x</a><i id=i>x</i><button id=b>x</button>";
+    let same = "[getComputedStyle(i).color == cs.color, cs.color != 'rgb(0, 0, 238)',
+        getComputedStyle(i).borderTopColor == getComputedStyle(b).borderTopColor].join()";
+    all_say(page, &[(same, "true,true,true")]);
+}
+#[test]
+fn what_the_end_of_a_sheet_cuts_off_is_closed() {
+    let of = |css: &str| {
+        format!(
+            "const s = document.createElement('style'); s.textContent = '{css}';
+             document.head.append(s); s.sheet.cssRules[0].style.getPropertyValue('--a')"
+        )
+    };
+    for (css, want) in [
+        ("p { --a: foo\\\\", "foo\u{fffd}"),
+        ("p { --a: url(foo\\\\", "url(foo\u{fffd})"),
+        ("p { --a: \"foo\\\\", "\"foo\""),
+    ] {
+        all_say("<p id=t></p>", &[(&of(css), want)]);
+    }
+}
+#[test]
+fn an_address_that_a_property_starts_with_is_whole() {
+    let look = "CSS.registerProperty({ name: '--a', syntax: '<url>', inherits: false,
+        initialValue: 'url(x.png)' }); cs.getPropertyValue('--a').endsWith('/x.png\")')
+        && cs.getPropertyValue('--a').length > 14";
+    all_say(
+        "<base href='https://a.example/b/'><p id=t></p>",
+        &[(look, "true")],
+    );
+}
+#[test]
+fn an_import_that_does_not_count_brings_no_layer() {
+    let page = "<style>
+        @import url(data:text/css,) layer(b) (min-width: 1px);
+        @import url(data:text/css,) layer(a);
+        @import url(data:text/css,) layer(b) (max-width: 1px);
+        @layer a { #t { color: rgb(1, 1, 1) } } @layer b { #t { color: rgb(2, 2, 2) } }
+        </style><p id=t>x</p>";
+    all_say(page, &[("cs.color", "rgb(1, 1, 1)")]);
+    let other = page.replace("(min-width: 1px)", "(max-width: 1px)");
+    all_say(&other, &[("cs.color", "rgb(2, 2, 2)")]);
+}
+#[test]
+fn a_shadow_root_leaves_its_sheets_behind_but_not_for_a_template() {
+    let page = "<div id=t></div><template id=p></template>";
+    let look = "const r = t.attachShadow({ mode: 'open' }), s = new CSSStyleSheet;
+        r.adoptedStyleSheets = [s]; const all = r.adoptedStyleSheets, was = [];
+        p.content.append(t); was.push(all.length);
+        document.implementation.createHTMLDocument().body.append(t); was.push(all.length);
+        was.join()";
+    all_say(page, &[(look, "1,0")]);
+}
+#[test]
+fn how_something_moves_is_not_itself_moved() {
+    let look = "t.animate([{ transitionDuration: '1s', color: 'red' }, { transitionDuration: '2s',
+        color: 'red' }], { duration: 9, fill: 'both' }); cs.transitionDuration + cs.color";
+    all_say("<p id=t>x</p>", &[(look, "0srgb(255, 0, 0)")]);
+}
+#[test]
+fn what_an_animation_takes_from_further_out_is_not_what_it_has_come_to() {
+    let page = "<style>
+        @keyframes a { from { line-height: inherit; border-left-width: inherit } to { line-height: 20px; border-left-width: 10px } }
+        div { line-height: 100px; border: 30px solid }
+        p { border: 2px solid; animation: a 4s linear -2s paused }
+        </style><div><p id=t>x</p></div>";
+    all_say(page, &[("cs.lineHeight + cs.borderLeftWidth", "60px20px")]);
+}
+#[test]
+fn a_frame_whose_sheets_come_to_ask_for_its_size_is_told_it() {
+    let page = "<iframe id=t width=500 srcdoc='<style>p { color: rgb(1, 1, 1) }</style>
+        <style id=s media=print>p { color: rgb(2, 2, 2) }</style><p>x</p>'></iframe>";
+    let look = "const w = t.contentWindow, d = w.document, p = d.querySelector('p');
+        const was = [w.getComputedStyle(p).color, w.innerWidth > 450];
+        t.width = 400; d.getElementById('s').media = '(max-width: 450px)';
+        [...was, w.getComputedStyle(p).color].join()";
+    all_say(page, &[(look, "rgb(1, 1, 1),true,rgb(2, 2, 2)")]);
+}
+#[test]
+fn a_marker_goes_back_to_what_is_usual_for_it() {
+    let page =
+        "<style>li::marker { font-variant-numeric: revert; text-transform: unset; color: red }
+        ul { text-transform: uppercase }</style><ul><li id=t>x</ul>";
+    let of = |name: &str| format!("getComputedStyle(t, '::marker').{name}");
+    let numbers = of("fontVariantNumeric");
+    all_say(
+        page,
+        &[
+            (&numbers, "tabular-nums"),
+            (&of("textTransform"), "uppercase"),
+        ],
+    );
+}
+#[test]
+fn an_animation_is_held_between_what_functions_of_the_page_say() {
+    let page = "<style>@function --a() { result: 0px } @function --b() { result: 100px }
+        @keyframes k { from { width: --a() } to { width: --b() } }
+        p { animation: k 10s linear -4s paused }</style><p id=t>x</p>";
+    all_say(page, &[("cs.width", "40px")]);
+}
+#[test]
+fn what_is_counted_is_not_asked_for_with_a_fraction() {
+    let of = |q: &str| format!("matchMedia('({q}), not all and ({q})').matches");
+    all_say(
+        "<p id=t>x",
+        &[
+            (&of("color: 1"), "true"),
+            (&of("color: 1.0"), "false"),
+            (&of("min-monochrome: 1.0"), "false"),
+            (&of("width: 1.5px"), "true"),
+            ("matchMedia('(scan)').matches", "false"),
+        ],
+    );
+}
+#[test]
+fn features_of_a_font_are_told_in_the_shortest_way_in_a_rule_for_it() {
+    let page = "<style>@font-face { font-family: a; src: url(a); font-feature-settings: 'smcp' off, 'liga' 1 }</style><p id=t>x";
+    let said = "[...document.fonts][0].featureSettings";
+    all_say(page, &[(said, "\"smcp\" 0, \"liga\"")]);
 }

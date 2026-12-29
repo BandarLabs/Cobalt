@@ -11,7 +11,7 @@ use super::headers::{self, List};
 use super::{data, policy};
 use crate::cookies::Owner;
 pub use crate::net::Mode;
-use crate::net::{Arrival, Head, Rank, Request as Exchange, Site};
+use crate::net::{Arrival, Head, Rank, Request as Exchange, Site, Trip};
 use crate::page::{page, Part};
 use crate::url::Url;
 use kobo_dom::Text;
@@ -618,6 +618,7 @@ impl Load {
             report: self.ask.keepalive,
             initiator: self.ask.initiator,
             mode: self.ask.mode,
+            includes: self.ask.credentials == Credentials::Include,
             dest: match self.ask.initiator {
                 "css" => "font",
                 "track" => "track",
@@ -813,6 +814,7 @@ impl Load {
     // ---- What comes back ----
 
     fn heard(&mut self, vm: &mut Vm, head: Head) -> Result<Verdict, String> {
+        crate::cookie_store::look(vm);
         #[cfg(feature = "offline")]
         if matches!(self.worker, Turn::Now) {
             return self.heard_worker(vm, &head);
@@ -1026,6 +1028,8 @@ struct Running {
     owner: Value,
     /// Its number on the wire while an exchange is going on.
     wire: Option<u64>,
+    /// How it went up to the address that it was sent on from.
+    led: Option<Box<Trip>>,
     /// What came of it without the network, until it can be told.
     known: Option<Result<Next, String>>,
     answered: bool,
@@ -1069,6 +1073,31 @@ impl Part for Loads {
 /// Starts to load something. `tell` hears of it later, never from in here. The
 /// request itself goes out at once, so that the network is not idle while the
 /// script goes on.
+/// The first exchange for something that a page wants to have early, in the
+/// words in which it is asked for later. `kind` is what it is going to be.
+pub fn early(vm: &mut Vm, url: Url, across: Option<&str>, kind: &str) -> Option<Exchange> {
+    let is_own = url.origin() == crate::handler::page_origin(vm);
+    // A film's text is only for its own site, unless another one lends it.
+    let usual = match kind == "track" && is_own {
+        true => Mode::SameOrigin,
+        false => Mode::NoCors,
+    };
+    let across: Option<Text> = across.map(Text::from);
+    let mut ask = Ask::of_element(url, across.as_ref(), usual);
+    match kind {
+        "font" => (ask.initiator, ask.rank) = ("css", Rank::Font),
+        "track" => ask.initiator = "track",
+        _ => {}
+    }
+    match Load::new(vm, ask).next(vm) {
+        Ok(Next::Send(mut x)) => {
+            // Nobody is there yet to look at the answer.
+            x.is_own_affair = false;
+            Some(x)
+        }
+        _ => None,
+    }
+}
 pub fn start(vm: &mut Vm, ask: Ask, tell: Tell, owner: Value) -> u64 {
     let mut load = Load::new(vm, ask);
     let mut wire = None;
@@ -1091,6 +1120,7 @@ pub fn start(vm: &mut Vm, ask: Ask, tell: Tell, owner: Value) -> u64 {
             tell,
             owner,
             wire,
+            led: None,
             known,
             answered: false,
             stopped: false,
@@ -1162,6 +1192,11 @@ fn go_on(vm: &mut Vm, id: u64, mut r: Running) -> Res<()> {
         Ok(Next::Send(x)) => {
             let x = r.load.signed(vm, x);
             let wire = page(vm).wire.borrow_mut().start(x);
+            if !r.load.asking {
+                if let Some(led) = r.led.take() {
+                    page(vm).wire.borrow_mut().comes_from(wire, *led);
+                }
+            }
             r.wire = Some(wire);
             let loads = page(vm).part::<Loads>();
             loads.on_wire.insert(wire, id);
@@ -1206,9 +1241,14 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
         }
         Arrival::Head(head) => {
             let mut r = loads.running.remove(&id).expect("just seen");
+            let steps = r.load.urls.len();
             match r.load.heard(vm, head.clone()) {
                 Ok(Verdict::Again) => {
                     page(vm).part::<Loads>().on_wire.remove(&wire);
+                    if r.load.urls.len() > steps {
+                        let led = page(vm).wire.borrow_mut().leads_on(wire);
+                        r.led = led.map(Box::new);
+                    }
                     page(vm).wire.borrow_mut().cancel(wire);
                     r.wire = None;
                     go_on(vm, id, r)?;
@@ -1296,6 +1336,7 @@ pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Ve
     }
     let end = Instant::now() + limit.unwrap_or(Duration::from_secs(60));
     let mut load = Load::new(vm, ask);
+    let mut led = None;
     // No worker has a turn while everything stands still.
     #[cfg(feature = "offline")]
     {
@@ -1308,8 +1349,16 @@ pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Ve
                 let left = end.saturating_duration_since(Instant::now());
                 let wire = page(vm).wire.clone();
                 let x = load.signed(vm, x);
-                let (head, body) = wire.borrow_mut().fetch_now(x, left)?;
-                if let Verdict::Take(answer) = load.heard(vm, head)? {
+                let before = if load.asking { None } else { led.take() };
+                let (head, body, trip) = wire.borrow_mut().fetch_now(x, left, before)?;
+                let steps = load.urls.len();
+                let verdict = load.heard(vm, head)?;
+                if load.urls.len() > steps {
+                    led = trip;
+                } else if let Some(trip) = trip {
+                    crate::performance::went(vm, trip);
+                }
+                if let Verdict::Take(answer) = verdict {
                     let expected = load.body_expected(&answer);
                     return Ok((answer, if expected { body } else { Vec::new() }));
                 }

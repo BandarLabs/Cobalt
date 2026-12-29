@@ -27,6 +27,8 @@ gl = []
 # `caches` and service workers, for a program that can afford a page more
 # scripts than those it shows. Without this a page finds neither.
 offline = []
+# Ciphers and digests of `crypto.subtle` that few pages ask for yet.
+rare-keys = ["dep:chacha20", "dep:keccak"]
 
 [dependencies]
 kobo-avif = { path = "../kobo-avif" }
@@ -46,6 +48,7 @@ unicode-normalization = "0.1"
 aes = { version = "0.8", default-features = false }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 aes-kw = { version = "0.2", default-features = false, features = ["alloc"] }
+chacha20 = { version = "0.10", default-features = false, features = ["cipher"], optional = true }
 cbc = { version = "0.1", default-features = false, features = ["alloc", "block-padding"] }
 curve25519-dalek = { version = "5.1", default-features = false }
 ed25519-dalek = { version = "3", default-features = false }
@@ -53,6 +56,7 @@ getrandom = "0.2"
 ghash = { version = "0.5", default-features = false }
 hkdf = { version = "0.12", default-features = false }
 hmac = { version = "0.12", default-features = false }
+keccak = { version = "0.2", default-features = false, optional = true }
 p256 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh"] }
 p384 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh"] }
 p521 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "ecdh", "getrandom"] }

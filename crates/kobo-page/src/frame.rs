@@ -27,7 +27,7 @@ use crate::windows::{in_realm_of, realm_around, Origin, MAIN};
 use kobo_dom::{local_name, DocumentData, Dom, LocalName, NodeId, Text};
 use kobo_js::{Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A page inside the page may be so large, in bytes.
@@ -35,6 +35,9 @@ const LARGEST: usize = 2 << 20;
 /// More frames than this with scripts of their own would leave the page no
 /// memory for itself.
 const MOST_WINDOWS: usize = 40;
+/// Frames that are taken out by one that is told of being taken out, and so on:
+/// from here on nobody is told any more.
+const DEEPEST_GOODBYE: u32 = 4;
 /// So many frames of a page may show what is from other sites, where they are
 /// not all wanted. Those that lie furthest up have it.
 const MOST_APART: usize = 6;
@@ -544,6 +547,11 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
             .filter(|&n| p.dom.holds(top, n))
             .collect();
     for n in gone {
+        // Its scripts may want to keep something, as when it goes elsewhere. One
+        // that takes out more of them on that is not asked without end.
+        if frames(vm).goodbyes < DEEPEST_GOODBYE {
+            leave_marked(vm, n, true);
+        }
         release(vm, n);
         remove(vm, n);
     }
@@ -1132,14 +1140,7 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (old, old_doc) = (f.realm, f.doc);
     let scripting = rules.scripts && shown <= MOST_WINDOWS;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
-    let mark = |vm: &mut Vm, on: bool| {
-        if let Some(f) = frames(vm).of.get_mut(&n) {
-            f.leaving = on;
-        }
-    };
-    mark(vm, true);
-    leave_all(vm, n);
-    mark(vm, false);
+    leave_marked(vm, n, true);
     for inner in frames_in(page(vm), old_doc) {
         remove(vm, inner);
     }
@@ -1180,46 +1181,69 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     crate::location::document_came(vm, n, realm, &url, step);
     realm.filter(|_| scripting)
 }
-/// Tells the scripts of a window that its page is being left.
-fn leave(vm: &mut Vm, r: RealmId) {
+/// Tells the scripts of a window that its page is being left, or only that it is
+/// no longer seen.
+fn leave(vm: &mut Vm, r: RealmId, is_told: bool) {
     frames(vm).goodbyes += 1;
     vm.in_realm(r, |vm| {
         let window = Target::Obj(vm.global);
         let own = page(vm).doc();
         let doc = Target::Node(own);
         page(vm).part::<reader::Readers>().leaving.push(own);
-        let e = crate::event::trusted(
-            vm,
-            &crate::event::PAGE_TRANSITION_EVENT,
-            "pagehide",
-            QUIET,
-            &[("persisted", Value::FALSE)],
-        );
-        let told = crate::event::dispatch_shown(vm, window, doc, e);
-        if told.is_ok() {
+        let mut told = Ok(true);
+        if is_told {
+            let e = crate::event::trusted(
+                vm,
+                &crate::event::PAGE_TRANSITION_EVENT,
+                "pagehide",
+                crate::event::TRANSITION,
+                &[("persisted", Value::FALSE)],
+            );
+            told = crate::event::dispatch_shown(vm, window, doc, e);
+        }
+        // From here on nobody sees it.
+        page(vm).part::<reader::Readers>().unseen.push(own);
+        let how = crate::event::BUBBLES;
+        let told = told.and_then(|_| crate::event::fire(vm, doc, "visibilitychange", how));
+        if is_told && told.is_ok() {
             let e = crate::event::trusted(vm, &crate::event::EVENT, "unload", QUIET, &[]);
             let _ = crate::event::dispatch_shown(vm, window, doc, e);
         }
-        page(vm).part::<reader::Readers>().leaving.pop();
+        let readers = page(vm).part::<reader::Readers>();
+        readers.leaving.pop();
+        readers.unseen.pop();
     });
     frames(vm).goodbyes -= 1;
 }
-/// The windows of a frame and of all the frames in it.
+/// The windows of a frame and of all the frames in it. A script can have put a
+/// frame into its own page, so none is looked into twice.
 fn all_within(p: &Page, n: NodeId) -> Vec<RealmId> {
     let mut all = Vec::new();
+    let mut seen = HashSet::new();
     let mut look = vec![n];
     while let Some(n) = look.pop() {
-        if let Some(f) = frame(p, n) {
+        if let Some(f) = frame(p, n).filter(|_| seen.insert(n)) {
             all.extend(f.realm);
             look.extend(frames_in(p, f.doc));
         }
     }
     all
 }
-fn leave_all(vm: &mut Vm, n: NodeId) {
+/// The same with a mark on the frame, which goes nowhere else meanwhile.
+fn leave_marked(vm: &mut Vm, n: NodeId, is_told: bool) {
+    let mark = |vm: &mut Vm, on: bool| {
+        if let Some(f) = frames(vm).of.get_mut(&n) {
+            f.leaving = on;
+        }
+    };
+    mark(vm, true);
+    leave_all(vm, n, is_told);
+    mark(vm, false);
+}
+fn leave_all(vm: &mut Vm, n: NodeId, is_told: bool) {
     for r in all_within(page(vm), n) {
         if is_live(page(vm), r) {
-            leave(vm, r);
+            leave(vm, r, is_told);
         }
     }
 }
@@ -1667,6 +1691,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     }
     request.rank = Rank::Later;
     request.initiator = "iframe";
+    request.by_reader = to.by_reader;
     request.method = to.method;
     request.body = to.body;
     if let Some(kind) = to.content_type {
@@ -2059,9 +2084,20 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         crate::csp::lift(page(vm), doc);
         enough(vm, id);
         show_text(vm, n, doc, terms, &html);
+        let realm = page(vm).realm_of_node(doc);
+        if vm.has_realm(realm) {
+            vm.in_realm(realm, |vm| {
+                crate::preload::of_headers(vm, doc, &url, &head.headers)
+            });
+        }
         return;
     }
     let realm = put(vm, n, doc, terms);
+    if let Some(r) = realm {
+        vm.in_realm(r, |vm| {
+            crate::preload::of_headers(vm, doc, &url, &head.headers)
+        });
+    }
     if let Some(f) = frames(vm).of.get_mut(&n) {
         f.refresh = head.header("refresh").map(str::to_string);
     }
@@ -2084,11 +2120,8 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
 /// arrived all the same.
 fn enough(vm: &mut Vm, id: u64) {
     frames(vm).coming.remove(&id);
-    let trip = page(vm).wire.borrow_mut().went(id, &Arrival::Done);
+    crate::performance::is_there(vm, id);
     page(vm).wire.borrow_mut().cancel(id);
-    if let Some(trip) = trip {
-        crate::performance::went(vm, trip);
-    }
 }
 /// The page around a picture or a film that a frame was sent to: nothing but
 /// the thing itself.
@@ -2296,6 +2329,8 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
     let p = page(vm);
     to.from = crate::asker::origin(p, realm_around(p, from));
     to.policy = crate::fetch::policy::of_element(p, from);
+    to.by_reader = in_realm_of(vm, from, |vm| crate::ui::activation(page(vm)).1);
+    let p = page(vm);
     let own = frame_of(p, p.dom.node(from).doc);
     let target = Text::from(&*to.target);
     let goal = goal_in(p, own, &target);
@@ -2412,10 +2447,11 @@ fn leads_nowhere(p: &Page, from: NodeId, to: &str) -> bool {
 }
 /// A script says where a frame is to go, which is right whatever a form had in
 /// mind.
-pub fn sent(vm: &mut Vm, n: NodeId, to: Navigation, from: RealmId) {
+pub fn sent(vm: &mut Vm, n: NodeId, mut to: Navigation, from: RealmId) {
     if !may_send(page(vm), from, Some(n)) {
         return;
     }
+    to.by_reader = vm.in_realm(from, |vm| crate::ui::activation(page(vm)).1);
     frames(vm).planned.retain(|p| p.into != n);
     go(vm, n, to, Some(from));
 }

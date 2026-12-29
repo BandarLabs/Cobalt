@@ -467,6 +467,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         closes_ads: headers.iter().any(|h| h.0 == crate::broker::WITHOUT_ADS),
         shows_windows: true,
         moves: headers.iter().all(|h| h.0 != crate::broker::STILL),
+        glides: headers.iter().all(|h| h.0 != crate::broker::STILL),
+        preloads: true,
         keeps_scripts: true,
         headers: headers.clone(),
         ..Options::default()

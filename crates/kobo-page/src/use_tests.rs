@@ -651,3 +651,44 @@ fn a_page_learns_when_something_of_it_was_drawn_first() {
     empty.run(std::time::Duration::from_millis(100));
     assert_eq!(says(&mut empty, script), "");
 }
+#[test]
+fn colours_are_the_first_paint_and_only_what_can_be_seen_is_content() {
+    use crate::glide_tests::page_of as drawn;
+    let script = "performance.getEntriesByType('paint').map(e => e.name).join()";
+    let wait = "new PerformanceObserver(() => 0).observe({type: 'paint'})";
+    let after = |p: &mut LivePage, change: &str| {
+        says(p, wait);
+        says(p, change);
+        p.run(std::time::Duration::from_millis(100));
+        says(p, script)
+    };
+    let mut p = drawn(
+        "<style>p { width: 9px; height: 9px } #c { background: red }
+        .out { position: absolute; left: -99px } .off { opacity: 0 }</style>
+        <p id=a class=out>a</p><div class=off><p>b</p></div><p id=c hidden></p>
+        <svg><defs><rect id=r width=9 height=9 /></defs></svg>",
+        true,
+    );
+    assert_eq!(after(&mut p, "0"), "");
+    assert_eq!(after(&mut p, "c.hidden = false"), "first-paint");
+    let both = "first-paint,first-contentful-paint";
+    assert_eq!(after(&mut p, "a.className = ''"), both);
+    let ways = [
+        "document.querySelector('.off').className = ''",
+        "document.querySelector('defs').after(r)",
+        "document.querySelector('input').value = 'x'",
+        "document.head.insertAdjacentHTML('beforeend', '<style>#c::after { content: \"x\" }</style>');
+         c.hidden = false",
+    ];
+    for way in ways {
+        let mut p = drawn(
+            "<style>p { width: 9px; height: 9px } .off { opacity: 0 }</style>
+            <div class=off><p>b</p></div><p id=c hidden></p>
+            <svg width=9 height=9><defs><rect id=r width=9 height=9 /></defs></svg><input>",
+            true,
+        );
+        // The field itself is there to be seen, and has nothing in it.
+        assert_eq!(after(&mut p, "0"), "first-paint", "{way}");
+        assert_eq!(after(&mut p, way), both, "{way}");
+    }
+}

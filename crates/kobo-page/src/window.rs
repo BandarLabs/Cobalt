@@ -235,6 +235,9 @@ pub fn open_member(vm: &mut Vm, name: &str, args: &[Value]) -> Res<Value> {
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
     let p = page(vm);
     if let Some(doc) = p.document.filter(|_| p.realm != MAIN && c.data < 2) {
+        // How large the frame is hangs on the page around it.
+        crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
         let s = crate::css::watch::screen_of(vm, doc);
         let side = if c.data == 0 { s.width } else { s.height };
         return Ok(Value::num(side.round()));
@@ -253,19 +256,30 @@ fn message(vm: &mut Vm, c: &Call, i: usize) -> Res<String> {
     }
     Ok(vm.to_text(v)?.to_string())
 }
-/// Whether nobody between here and the page's server can have changed it.
+/// Whether nobody between here and the page's server can have changed it, or a
+/// page that it is in.
 pub fn is_secure(vm: &mut Vm) -> bool {
     if let Some(secure) = crate::workers::is_secure(vm) {
         return secure;
     }
-    let url = windows::address(vm);
-    // What a page has made is as safe as the page.
-    let url = url.strip_prefix("blob:").unwrap_or(&url);
+    let p = page(vm);
+    let mut doc = p.document;
+    while let Some(d) = doc {
+        if !comes_safely(&windows::address_of(p, d)) {
+            return false;
+        }
+        doc = crate::frame::around(p, d).map(|n| p.dom.node(n).doc);
+    }
+    p.document.is_some()
+}
+fn comes_safely(url: &str) -> bool {
+    // What a page has made itself is as safe as that page.
+    let url = url.strip_prefix("blob:").unwrap_or(url);
     let Some(u) = Url::parse(url, None) else {
         return false;
     };
     let host = u.hostname();
-    matches!(&*u.scheme, "https" | "wss" | "file")
+    matches!(&*u.scheme, "https" | "wss" | "file" | "data")
         || host == "localhost"
         || host.ends_with(".localhost")
         || host == "[::1]"

@@ -18,6 +18,9 @@ use kobo_js::data::{ElemKind, Kind};
 use kobo_js::{Res, Value, Vm};
 use std::collections::HashSet;
 
+/// Whether the program has the algorithms that few ask for.
+pub const RARE: bool = cfg!(feature = "rare-keys");
+
 pub fn wrong<T>(vm: &mut Vm, name: &str, why: &str) -> Res<T> {
     Err(dom_error(vm, name, why))
 }
@@ -43,7 +46,7 @@ pub fn given(vm: &mut Vm, v: Value) -> Res<Given> {
 }
 impl Given {
     /// Its name in capital letters.
-    fn name(&self, vm: &mut Vm) -> Res<String> {
+    pub fn name(&self, vm: &mut Vm) -> Res<String> {
         let name = match &self.name {
             Some(n) => n.clone(),
             None => {
@@ -105,7 +108,7 @@ pub fn uses(vm: &mut Vm, v: Value) -> Res<u16> {
     }
     Ok(all)
 }
-const FORMATS: [&str; 4] = ["raw", "pkcs8", "spki", "jwk"];
+const FORMATS: [&str; 6] = ["raw", "raw-secret", "raw-public", "pkcs8", "spki", "jwk"];
 pub fn format(vm: &mut Vm, v: Value) -> Res<&'static str> {
     let f = vm.to_text(v)?;
     match FORMATS.iter().find(|x| **x == &*f) {
@@ -236,12 +239,77 @@ impl Hash {
         digest(vm, &self.0)
     }
 }
-pub fn digest(vm: &mut Vm, given: &Given) -> Res<Sha> {
+fn digest(vm: &mut Vm, given: &Given) -> Res<Sha> {
     let name = given.name(vm)?;
     match Sha::named(&name) {
         Some(sha) => Ok(sha),
-        None => wrong(vm, "NotSupportedError", "There is no such digest here."),
+        None => no_digest(vm),
     }
+}
+pub fn no_digest<T>(vm: &mut Vm) -> Res<T> {
+    wrong(vm, "NotSupportedError", "There is no such digest here.")
+}
+/// What a page may have a digest made with. Only the first kind also stands
+/// inside of other algorithms.
+pub enum Digest {
+    Sha(Sha),
+    #[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
+    Sponge(Sponge),
+}
+/// A function of the family of SHA-3.
+#[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
+pub enum Sponge {
+    /// With this many bits.
+    Fixed(usize),
+    /// With as many as are wanted, and words that set it apart from others.
+    Named {
+        /// Its safety in bits.
+        half: usize,
+        /// Bytes that are wanted.
+        size: usize,
+        function: Vec<u8>,
+        custom: Vec<u8>,
+    },
+}
+pub fn any_digest(vm: &mut Vm, given: &Given) -> Res<Digest> {
+    let name = given.name(vm)?;
+    if let Some(sha) = Sha::named(&name) {
+        return Ok(Digest::Sha(sha));
+    }
+    Ok(Digest::Sponge(match &*name {
+        "SHA3-256" if RARE => Sponge::Fixed(256),
+        "SHA3-384" if RARE => Sponge::Fixed(384),
+        "SHA3-512" if RARE => Sponge::Fixed(512),
+        "CSHAKE128" | "CSHAKE256" if RARE => {
+            let custom = buffer_or_none(vm, given.of, "customization")?;
+            let function = buffer_or_none(vm, given.of, "functionName")?;
+            Sponge::Named {
+                half: if name.ends_with("128") { 128 } else { 256 },
+                size: size_in(vm, given.of, "outputLength")?,
+                function,
+                custom,
+            }
+        }
+        _ => return no_digest(vm),
+    }))
+}
+/// Bytes that may be given beside the rest. None at all are as good as none.
+fn buffer_or_none(vm: &mut Vm, v: Value, name: &str) -> Res<Vec<u8>> {
+    match conv::member(vm, v, name)? {
+        Some(b) => source(vm, b),
+        None => Ok(Vec::new()),
+    }
+}
+/// The most bytes of a digest that a page may have. Nobody needs more, and all
+/// of them are made in one go.
+const MOST: usize = 16 << 20;
+/// A length in bits as a number of bytes.
+fn size_in(vm: &mut Vm, v: Value, name: &str) -> Res<usize> {
+    let bits = number(vm, v, name, u32::MAX)? as usize;
+    if bits % 8 == 0 && bits / 8 <= MOST {
+        return Ok(bits / 8);
+    }
+    wrong(vm, "OperationError", "A digest cannot have such a length.")
 }
 
 // ---- What is done with a key ----
@@ -257,9 +325,29 @@ pub enum How {
         /// Bits of the proof.
         tag: u32,
     },
+    /// The same with another way to prove it.
+    #[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
+    Ocb {
+        iv: Vec<u8>,
+        beside: Vec<u8>,
+        tag: u32,
+    },
+    #[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
+    ChaCha {
+        iv: Vec<u8>,
+        beside: Vec<u8>,
+        tag: u32,
+    },
     Wrap,
     Oaep(Vec<u8>),
     Hmac,
+    /// With how many bytes the proof has.
+    #[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
+    Kmac {
+        half: usize,
+        custom: Vec<u8>,
+        size: usize,
+    },
     Rsa,
     /// With the length of the salt.
     Pss(u32),
@@ -285,6 +373,9 @@ impl How {
             How::Cbc(_) => alg == Alg::Cbc,
             How::Ctr(..) => alg == Alg::Ctr,
             How::Gcm { .. } => alg == Alg::Gcm,
+            How::Ocb { .. } => alg == Alg::Ocb,
+            How::ChaCha { .. } => alg == Alg::ChaCha,
+            How::Kmac { half, .. } => alg == Alg::Kmac(*half),
             How::Wrap => alg == Alg::Wrap,
             How::Oaep(_) => matches!(alg, Alg::Oaep(_)),
             How::Hmac => matches!(alg, Alg::Hmac(_)),
@@ -308,6 +399,22 @@ pub enum For {
     Signing,
     Deriving,
 }
+/// What a cipher needs that also proves what it hides: its start, what goes with
+/// it in the open, and how many bits the proof has.
+fn proving(vm: &mut Vm, v: Value) -> Res<(Vec<u8>, Vec<u8>, u32)> {
+    let beside = match conv::member(vm, v, "additionalData")? {
+        Some(b) => {
+            vm.root(b);
+            Some(buffer(vm, b)?)
+        }
+        None => None,
+    };
+    let iv = buffer_in(vm, v, "iv")?;
+    let tag = number_or_none(vm, v, "tagLength", OCTET)?.unwrap_or(128);
+    let iv = source(vm, iv)?;
+    let beside = beside.map_or(Ok(Vec::new()), |b| source(vm, b))?;
+    Ok((iv, beside, tag))
+}
 pub fn how(vm: &mut Vm, alg: &Given, what: For) -> Res<How> {
     let name = alg.name(vm)?;
     let v = alg.of;
@@ -324,27 +431,30 @@ pub fn how(vm: &mut Vm, alg: &Given, what: For) -> Res<How> {
             How::Ctr(source(vm, start)?, bits)
         }
         "AES-GCM" if seals => {
-            let beside = match conv::member(vm, v, "additionalData")? {
-                Some(b) => {
-                    vm.root(b);
-                    Some(buffer(vm, b)?)
-                }
-                None => None,
-            };
-            let iv = buffer_in(vm, v, "iv")?;
-            let tag = number_or_none(vm, v, "tagLength", OCTET)?.unwrap_or(128);
-            How::Gcm {
-                iv: source(vm, iv)?,
-                beside: beside.map_or(Ok(Vec::new()), |b| source(vm, b))?,
-                tag,
-            }
+            let (iv, beside, tag) = proving(vm, v)?;
+            How::Gcm { iv, beside, tag }
+        }
+        "AES-OCB" if RARE && seals => {
+            let (iv, beside, tag) = proving(vm, v)?;
+            How::Ocb { iv, beside, tag }
+        }
+        "CHACHA20-POLY1305" if RARE && seals => {
+            let (iv, beside, tag) = proving(vm, v)?;
+            How::ChaCha { iv, beside, tag }
         }
         "AES-KW" if what == For::Wrapping => How::Wrap,
-        "RSA-OAEP" if seals => How::Oaep(match conv::member(vm, v, "label")? {
-            Some(b) => source(vm, b)?,
-            None => Vec::new(),
-        }),
+        "RSA-OAEP" if seals => How::Oaep(buffer_or_none(vm, v, "label")?),
         "HMAC" if signs => How::Hmac,
+        "KMAC128" | "KMAC256" if RARE && signs => {
+            let custom = buffer_or_none(vm, v, "customization")?;
+            let size = size_in(vm, v, "outputLength")?;
+            if size == 0 {
+                // Anybody could have made that.
+                return wrong(vm, "OperationError", "A proof cannot be empty.");
+            }
+            let half = if name.ends_with("128") { 128 } else { 256 };
+            How::Kmac { half, custom, size }
+        }
         "RSASSA-PKCS1-V1_5" if signs => How::Rsa,
         "RSA-PSS" if signs => How::Pss(number(vm, v, "saltLength", u32::MAX)?),
         "ECDSA" if signs => {
@@ -424,6 +534,12 @@ pub fn wanted(vm: &mut Vm, alg: &Given, to: To) -> Res<Wanted> {
         "AES-CTR" => Alg::Ctr,
         "AES-GCM" => Alg::Gcm,
         "AES-KW" => Alg::Wrap,
+        "AES-OCB" if RARE => Alg::Ocb,
+        "CHACHA20-POLY1305" if RARE => Alg::ChaCha,
+        "KMAC128" | "KMAC256" if RARE => {
+            out.bits = number_or_none(vm, v, "length", u32::MAX)?;
+            Alg::Kmac(if name.ends_with("128") { 128 } else { 256 })
+        }
         "HMAC" => {
             let sha = hash_in(vm, v)?;
             out.bits = number_or_none(vm, v, "length", u32::MAX)?;

@@ -90,6 +90,7 @@ impl Hit {
             more(motion::names_one(b), MOVES);
             more(motion::takes_time(b), SLOW);
             more(cascade::is_personal(b), OWN);
+            more(motion::names_timeline(b), LINES);
             all
         };
         match &self.source {
@@ -152,6 +153,8 @@ pub const SLOW: u8 = 32;
 /// What it comes to hangs on more than what is further out: on attributes of
 /// the element, or on its place among others.
 pub const OWN: u8 = 64;
+/// It gives a timeline a name, or says who may use one.
+pub const LINES: u8 = 128;
 
 /// The rules for an element or one of its pseudo-elements.
 #[derive(Default)]
@@ -567,7 +570,9 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     let mut groups = if found.late.is_empty() {
         let groups = sorted(vm, std::mem::take(&mut found.all));
         let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
-        if motion::shown(page(vm), n).is_empty() && !groups.iter().any(moves) {
+        let p = page(vm);
+        let is_shown = !motion::laid_over(p, n).is_empty() || !crate::driven::seen(p, n).is_empty();
+        if !is_shown && !groups.iter().any(moves) {
             return groups;
         }
         let hits = |g: &(u16, Rc<Group>)| {
@@ -592,9 +597,10 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         }
         groups = sorted(vm, found.all.clone());
     }
-    let shown = motion::shown(page(vm), n);
+    let shown = motion::laid_over(page(vm), n);
+    let seen = crate::driven::seen(page(vm), n);
     let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
-    if shown.is_empty() && !groups.iter().any(moves) {
+    if shown.is_empty() && seen.is_empty() && !groups.iter().any(moves) {
         return groups;
     }
     // Which animations it has, and which keyframe is seen, hangs on values it
@@ -636,6 +642,9 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     }
     for (which, b, is_passing) in shown {
         add(which, Source::Inline(b), is_passing);
+    }
+    for (which, b) in seen {
+        add(which, Source::Inline(b), false);
     }
     sorted(vm, found.all)
 }
@@ -1674,6 +1683,9 @@ impl<'a> Catch<'a> {
                 self.questions_of(n, |a| a == About::Language);
             }
         }
+        if crate::boxes::is_in_formula(&self.page().dom, parent) {
+            self.by_place(parent);
+        }
         let beside = runs.iter().any(|r| r.speaks.has_beside);
         let kids: Vec<NodeId> = self.page().dom.child_elements(parent).collect();
         for &k in &kids {
@@ -1702,6 +1714,11 @@ impl<'a> Catch<'a> {
                 self.beside(runs, k, &names, |s| &s.later);
             }
         }
+    }
+    /// The parts of a formula are what they are by their place in it.
+    fn by_place(&mut self, parent: NodeId) {
+        let kids: Vec<NodeId> = self.page().dom.child_elements(parent).take(20).collect();
+        kids.into_iter().for_each(|k| self.suspect(k));
     }
     fn beside(
         &mut self,
@@ -1803,7 +1820,11 @@ impl<'a> Catch<'a> {
                 quiet |= NO_STATE.contains(&x);
                 let of_cells = matches!(x, "cellpadding" | "border" | "rules");
                 let dom = &self.page().dom;
-                if of_cells && dom.is_html(n, &local_name!("table")) {
+                let is_mark =
+                    matches!(x, "accent" | "accentunder") && crate::boxes::is_in_formula(dom, n);
+                if is_mark {
+                    self.by_place(n);
+                } else if of_cells && dom.is_html(n, &local_name!("table")) {
                     let all: Vec<NodeId> = dom.descendants(n).collect();
                     all.into_iter().for_each(|c| self.suspect(c));
                 }

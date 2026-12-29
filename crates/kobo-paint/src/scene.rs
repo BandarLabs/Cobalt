@@ -21,6 +21,66 @@ pub struct Rect {
 pub struct Shape {
     pub rect: Rect,
     pub radii: [[f32; 2]; 4],
+    pub bends: [Bend; 4],
+}
+
+/// How a corner goes from one side to the other within its two radii.
+///
+/// Its curve is `x^k + y^k = 1` where `k` is two to the power of some number: 1
+/// is part of an ellipse, 0 a straight line, and less than that goes inwards
+/// just as far. That number is kept in sixteenths and without the 1, so that
+/// nothing at all is the usual corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bend(i8);
+impl Bend {
+    pub fn new(power: f32) -> Self {
+        // As far as this counts as going to the corner itself.
+        Bend(((power - 1.0) * 16.0).round().clamp(-127.0, 127.0) as i8)
+    }
+    fn power(self) -> f32 {
+        1.0 + f32::from(self.0) / 16.0
+    }
+    /// Whether it leaves nothing out.
+    pub fn is_square(self) -> bool {
+        self.0 == i8::MAX
+    }
+    /// How much smaller its radii get for each step that its sides go in, for
+    /// an edge that is as wide there as beside it.
+    pub fn shrinks(self) -> f32 {
+        // What the line between two sides loses of its length.
+        let line = 2.0 - std::f32::consts::SQRT_2;
+        match self.power() {
+            p if p >= 1.0 => 1.0,
+            p if p >= 0.0 => line + (1.0 - line) * p,
+            p => line * (1.0 + p).max(0.0),
+        }
+    }
+    /// A place on its curve, `part` of the way along, seen from the middle of
+    /// the ellipse it would be. Each side of it is at 1.
+    pub fn at(self, part: f32) -> [f32; 2] {
+        let a = part * std::f32::consts::FRAC_PI_2;
+        let [x, y] = [a.cos().max(0.0), a.sin().max(0.0)];
+        if self.0 == 0 {
+            return [x, y];
+        }
+        let p = self.power();
+        if self.is_square() {
+            let far = (x.max(y)).max(f32::MIN_POSITIVE);
+            return [x / far, y / far];
+        }
+        // Even steps in the angle of the ellipse, then bent. The other half of
+        // the curves is this one turned over.
+        let k = p.abs().exp2();
+        let one = |v: f32| (v * v).powf(1.0 / k);
+        match p < 0.0 {
+            true if self.0 == -i8::MAX => {
+                let far = (x.max(y)).max(f32::MIN_POSITIVE);
+                [1.0 - y / far, 1.0 - x / far]
+            }
+            true => [1.0 - one(y), 1.0 - one(x)],
+            false => [one(x), one(y)],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
