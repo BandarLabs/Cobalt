@@ -712,7 +712,7 @@ impl Names {
         };
         // Which side a logical one is about hangs on the direction of text.
         match props::group(p) {
-            Some(g) => group_members(g.name).iter().for_each(|i| one(*i)),
+            Some(_) => props::members(p).iter().for_each(|i| one(*i)),
             None => one(p),
         }
     }
@@ -1024,20 +1024,6 @@ fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
     let from_far = m.right_to_left != m.upward;
     let all = props::same_side(p, m.vertical, m.block_from_far, from_far);
     all.iter().map(|i| Name::Long(*i)).collect()
-}
-fn group_members(name: &'static str) -> Rc<[u16]> {
-    thread_local! {
-        static ALL: RefCell<HashMap<&'static str, Rc<[u16]>>> = RefCell::default();
-    }
-    ALL.with(|a| {
-        let mut a = a.borrow_mut();
-        let list = a.entry(name).or_insert_with(|| {
-            let all = 0..props::count();
-            all.filter(|i| props::group(*i).is_some_and(|g| g.name == name))
-                .collect()
-        });
-        list.clone()
-    })
 }
 
 // ---- Custom properties ----

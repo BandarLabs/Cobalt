@@ -2,7 +2,7 @@
 //! short way of saying several others.
 
 use super::grammar::is_wide;
-use std::collections::HashMap;
+use kobo_js::shape::QuickMap;
 use std::sync::{LazyLock, OnceLock};
 
 /// A property that stands for itself.
@@ -723,7 +723,7 @@ pub enum Prop {
 }
 
 struct Tables {
-    names: HashMap<&'static str, Prop>,
+    names: QuickMap<&'static str, Prop>,
     /// The longhands of each shorthand.
     longs: Vec<Vec<u16>>,
     /// The shorthands of each longhand, those that say most first.
@@ -732,7 +732,7 @@ struct Tables {
     groups: Vec<Option<Group>>,
 }
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
-    let mut names = HashMap::new();
+    let mut names = QuickMap::default();
     for (i, l) in LONG.iter().enumerate() {
         names.insert(l.name, Prop::Long(i as u16));
     }
@@ -907,6 +907,19 @@ fn group_of(name: &'static str) -> Option<Group> {
 
 pub fn group(long: u16) -> Option<Group> {
     TABLES.groups[long as usize]
+}
+/// All longhands of the group of one, physical and logical.
+pub fn members(long: u16) -> &'static [u16] {
+    static ALL: LazyLock<Vec<Box<[u16]>>> = LazyLock::new(|| {
+        let same = |p: u16| match group(p) {
+            None => [p].into(),
+            Some(g) => (0..count())
+                .filter(|&i| group(i).is_some_and(|x| x.name == g.name))
+                .collect(),
+        };
+        (0..count()).map(same).collect()
+    });
+    &ALL[long as usize]
 }
 /// The longhand that a logical one stands for, by where the block and the
 /// inline start.
