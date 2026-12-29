@@ -484,10 +484,12 @@ impl Flow {
             || matches!(self.node(id).kind, Kind::Replaced(_))
             || look.stands == Stands::Middle
             || self.stands_on_border(id);
-        let side = self.side_of(id);
+        let (side, fills) = self.side_of(id);
         // Whether it has been asked as a whole, with all that its style says.
         let mut is_done = false;
         let named = match look.size[axis] {
+            // It is told to, whatever it is.
+            Len::Auto if fills => Some(room.max(0.0)),
             // Lines that go the other way fill it as far as they come.
             Len::Auto if look.mode.vertical != mode.vertical => {
                 let mut whole = [Some(line); 2];
@@ -563,29 +565,42 @@ impl Flow {
                 Some(part) => left * part,
                 None => self.pushed(id, mode, left),
             },
+            // Out where its line begins, if it is said not to care.
+            (false, false) => match (side, &look.tracks) {
+                (Some(part), Some(t)) if t.safe.own_unsafe[0] => left * part,
+                _ => 0.0,
+            },
             _ => 0.0,
         };
         (size, m.start + start)
     }
 
     /// Where a block stands that is put to one side of its room instead of
-    /// filling it, as a share of what is left.
-    fn side_of(&self, id: Id) -> Option<f32> {
+    /// filling it, as a share of what is left, and whether it is told to fill
+    /// it even if it would not by itself.
+    fn side_of(&self, id: Id) -> (Option<f32>, bool) {
         use crate::style::AlignItems as A;
         let n = self.node(id);
+        if n.parent == PAGE {
+            return (None, false);
+        }
         let own = n.look.tracks.as_ref().and_then(|t| t.justify_self);
-        let up = || {
-            let up = self.nodes.get(n.parent as usize)?;
-            up.look.tracks.as_ref()?.justify_items
+        let around = &self.node(n.parent).look;
+        // What runs along lines has no items.
+        let all = match around.display == Display::Inline {
+            true => None,
+            false => around.tracks.as_ref().and_then(|t| t.justify_items),
         };
-        let side = A::of(own, up())?;
-        let around = &self.nodes.get(n.parent as usize)?.look;
+        let Some(side) = A::of(own, all) else {
+            return (None, false);
+        };
         let way = Way::of(around, around.mode.line());
-        match way.stance(Some(side), false, Self::turned(&n.look)).side? {
-            A::Center => Some(0.5),
-            A::Start => Some(0.0),
-            A::End => Some(1.0),
-            _ => None,
+        match way.stance(Some(side), false, Self::turned(&n.look)).side {
+            Some(A::Center) => (Some(0.5), false),
+            Some(A::Start) => (Some(0.0), false),
+            Some(A::End) => (Some(1.0), false),
+            Some(A::Stretch) => (None, true),
+            _ => (None, false),
         }
     }
     /// How far a block goes to the side since lines around it do.

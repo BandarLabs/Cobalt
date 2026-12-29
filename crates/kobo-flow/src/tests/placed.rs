@@ -173,3 +173,33 @@ fn contents_without_a_say_in_the_size_of_a_box_are_put_in_its_middle_all_the_sam
     let inner = p.add(outer, sized(10.0, 10.0));
     assert_eq!(p.at(inner)[1], 15.0);
 }
+#[test]
+fn a_block_goes_out_where_its_line_begins_only_if_it_is_said_not_to_care() {
+    for (is_unsafe, left) in [(true, -10.0), (false, 0.0)] {
+        let mut p = Page::new(block());
+        let outer = p.add(p.root, sized(40.0, 40.0));
+        let mut tracks = stands(AlignItems::End, AlignItems::Start);
+        tracks.safe.own_unsafe[0] = is_unsafe;
+        let style = Style {
+            tracks: Some(Rc::new(tracks)),
+            ..sized(50.0, 10.0)
+        };
+        let a = p.add(outer, style);
+        assert_eq!(p.at(a)[0], left);
+    }
+}
+#[test]
+fn a_block_whose_lines_go_the_other_way_fills_the_line_if_it_is_told_to() {
+    for (side, wide) in [(AlignItems::Stretch, 40.0), (AlignItems::Start, 10.0)] {
+        let mut p = Page::new(block());
+        let outer = p.add(p.root, sized(40.0, 40.0));
+        let mut style = Style {
+            tracks: Some(Rc::new(stands(side, side))),
+            ..block()
+        };
+        style.mode.vertical = true;
+        let a = p.add(outer, style);
+        p.add(a, sized(10.0, 10.0));
+        assert_eq!(p.at(a)[2], wide, "{side:?}");
+    }
+}
