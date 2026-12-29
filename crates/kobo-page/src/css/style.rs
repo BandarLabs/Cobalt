@@ -421,6 +421,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         return Ok(());
     };
     wait_for(vm, What::Styles)?;
+    super::moving::heed(vm);
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
     let is_placed = is_inset(name) && &*cascade::named(vm, (n, which), "position") != "static";
     let is_share = |vm: &mut Vm, name: &str| {
@@ -595,7 +596,15 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
         _ => around.width,
     };
     let env = cascade::base(vm, k).env;
-    super::compute::share(v, &env, whole).map(|n| number(n) + "px")
+    let n = super::compute::share(v, &env, whole)?;
+    // Edges are told in the steps that the layout has for them.
+    let is_edge = name.starts_with("margin-") || name.starts_with("padding-");
+    let n = if is_edge {
+        (n * 64.0).round() / 64.0
+    } else {
+        n
+    };
+    Some(number(n) + "px")
 }
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.

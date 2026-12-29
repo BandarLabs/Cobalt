@@ -640,6 +640,12 @@ fn a_held_transition_of_a_variable_is_where_it_is_held() {
     assert_eq!(says("<p id=t></p>", look), "1,150,0,150");
 }
 #[test]
+fn the_first_change_of_a_height_takes_its_time_too() {
+    let page = "<p id=t style='transition: height 100s -50s linear; height: 0px'></p>";
+    let look = "const was = cs.height; t.style.height = '100px'; [was, cs.height].join()";
+    all_say(page, &[(look, "0px,50px")]);
+}
+#[test]
 fn how_a_change_goes_along_is_no_name_of_a_property() {
     let look = "t.style.transition = 'linear 100s -50s'; t.style.opacity = 0;
         [cs.transitionProperty, cs.transitionTimingFunction, cs.opacity].join()";

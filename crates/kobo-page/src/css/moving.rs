@@ -366,13 +366,18 @@ fn finished(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>) -> Rc<str> {
     }
 }
 
-/// A script reads the styles of an element, so the movements it has are to be
-/// known from here on.
-pub fn asked(vm: &mut Vm, k: Key) {
+/// Whether changes since somebody last looked take time. This is to be asked
+/// before the page is laid out, which has them forgotten unless somebody waits.
+pub fn heed(vm: &mut Vm) {
     let unseen = motion::unseen(page(vm));
     if unseen.into_iter().any(|n| cascade::takes_time(vm, n)) {
         motion::listened(vm, "transition");
     }
+}
+/// A script reads the styles of an element, so the movements it has are to be
+/// known from here on.
+pub fn asked(vm: &mut Vm, k: Key) {
+    heed(vm);
     motion::look(vm);
     if &*cascade::named(vm, k, "animation-name") != "none" {
         motion::listened(vm, "animation");
