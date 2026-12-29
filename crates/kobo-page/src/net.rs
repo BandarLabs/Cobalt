@@ -106,6 +106,9 @@ pub struct Request {
     /// Whether the last server that sent it on named an open line, which gave
     /// way to a safe one. What is on its way and what waits for it share it.
     pub led_open: Option<Arc<AtomicBool>>,
+    /// Whether it has ever been with another site, for whoever wants to know
+    /// that of a file that came from its own in the end.
+    pub strayed: Option<Arc<AtomicBool>>,
 }
 /// Whose rules something is fetched by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -292,6 +295,11 @@ impl Request {
             });
         }
         let is_other = next.origin() != last.origin();
+        if let Some(strayed) = &self.strayed {
+            if last.origin() != self.from || next.origin() != self.from {
+                strayed.store(true, Ordering::Relaxed);
+            }
+        }
         if is_other {
             // It was meant for the site before.
             { &mut self.headers }.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
@@ -818,6 +826,10 @@ impl Wire {
             let id = a.id;
             if a.asked_in.replace(realm).is_none() {
                 let began = a.began;
+                let request = Request {
+                    strayed: a.request.strayed.clone(),
+                    ..request
+                };
                 self.whose.insert(id, realm);
                 self.set_out(id, &request, began);
                 // What has come of it so far is looked at now.
@@ -961,6 +973,10 @@ impl Wire {
                 self.net.hurry(a.id, request.rank);
             } else {
                 self.note(a.id, a.request.rank);
+                let request = Request {
+                    strayed: a.request.strayed.clone(),
+                    ..request
+                };
                 self.set_out(a.id, &request, a.began);
             }
             for x in a.got.into_iter().rev() {
@@ -1044,6 +1060,12 @@ impl Wire {
     /// it named.
     pub fn was_named_open(&self, url: &str) -> bool {
         self.named_open.iter().any(|named| named == url)
+    }
+    /// Whether a request that is under way has been with another site before it
+    /// was answered. Only those are watched that say so.
+    pub fn has_strayed(&self, id: u64) -> bool {
+        let strayed = self.asked.get(&id).and_then(|r| r.strayed.as_ref());
+        strayed.is_some_and(|s| s.load(Ordering::Relaxed))
     }
     /// Notes what has arrived. The trip of a request that is over, if a page
     /// is told of it.

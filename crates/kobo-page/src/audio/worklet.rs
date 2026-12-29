@@ -18,7 +18,7 @@ use crate::idl::{
     construct, illegal_this, members, need, new_object, op, ro, Interface, INTERFACE,
 };
 use crate::messaging;
-use crate::modules::{self, For, Found, Known};
+use crate::modules::{self, Asker, For, Found, How, Known};
 use crate::page::{page, Page, Part};
 use crate::streams::host_data;
 use crate::task;
@@ -237,7 +237,15 @@ fn add_module(vm: &mut Vm, c: &Call) -> Res<Value> {
     s.jobs.insert(job, p);
     vm.in_realm(r, |vm| {
         let kind = modules::Type::JavaScript;
-        modules::fetch(vm, &url, kind, "", For::Worklet(job, known));
+        let how = How {
+            known,
+            ..How::default()
+        };
+        let by = Asker {
+            how,
+            ..Asker::default()
+        };
+        modules::fetch(vm, (&url, kind), "", &by, For::Worklet(job));
     });
     Ok(p.into())
 }

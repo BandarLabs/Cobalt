@@ -4,7 +4,7 @@ use crate::conv;
 use crate::csp::What;
 use crate::event::{fire, Target, ERROR_EVENT, PROMISE_REJECTION_EVENT, QUIET};
 use crate::idl::{op, rw, Attr, Method};
-use crate::modules::{Found, Type};
+use crate::modules::{Asker, Found, How, Type};
 use crate::net::{Arrival, Head, Rank, Request};
 use crate::page::page;
 use crate::rest;
@@ -195,6 +195,8 @@ struct Job {
     integrity: String,
     /// The address of its file, before a server sends it on.
     asked: String,
+    /// How it and all that it imports are asked for.
+    how: How,
     made: Option<Made>,
     /// Another script has put it there.
     is_added: bool,
@@ -227,6 +229,8 @@ struct Loading {
     what: Coming,
     head: Head,
     body: Vec<u8>,
+    /// It has been with another site on its way.
+    strayed: bool,
 }
 
 #[derive(Default)]
@@ -311,6 +315,7 @@ impl Scripts {
                 what,
                 head: Head::default(),
                 body: Vec::new(),
+                strayed: false,
             },
         );
     }
@@ -460,8 +465,8 @@ pub fn prepare(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     start(vm, n, None, None)
 }
-/// What a change of an attribute means to a script: only an address where there
-/// was none lets it start.
+/// What a change of an attribute means to a script: an address lets it start,
+/// if it has not. In SVG that has to be one where there was none.
 pub fn attribute_changed(
     vm: &mut Vm,
     n: NodeId,
@@ -481,7 +486,7 @@ pub fn attribute_changed(
         true => local_name!("src"),
         false => local_name!("href"),
     };
-    if is_new && *name == where_text_is && page(vm).dom.node(n).connected {
+    if (is_new || html) && *name == where_text_is && page(vm).dom.node(n).connected {
         return prepare(vm, n);
     }
     Ok(())
@@ -526,8 +531,9 @@ pub fn request(url: &str, across: Option<&str>) -> Request {
     let mut request = Request::get(url);
     request.initiator = "script";
     request.dest = "script";
-    if let Some(how) = across {
-        request.across(how);
+    match across {
+        Some(how) => request.across(how),
+        None => request.strayed = Some(Default::default()),
     }
     request
 }
@@ -583,6 +589,7 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         .unwrap_or_default();
     let integrity = p.dom.attr(n, &local_name!("integrity")).map(Text::to_str);
     let integrity = integrity.unwrap_or_default();
+    let how = How::of_element(p, n);
     p.scripts.last += 1;
     let id = p.scripts.last;
     let mut job = Job {
@@ -596,6 +603,7 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         charset,
         integrity: integrity.clone(),
         asked: String::new(),
+        how,
         made: None,
     };
     let base = crate::document::base_url(vm, doc);
@@ -622,6 +630,7 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
                 name: &name,
                 base: Some(&base),
                 start: (parsed.unwrap_or(0), 0),
+                by: how.number(),
             };
             return crate::modules::inline(vm, script, crate::modules::For::Script(id));
         }
@@ -665,7 +674,12 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     }
     if sort == Sort::Module {
         let whose = crate::modules::For::Script(id);
-        crate::modules::fetch(vm, &url, Type::JavaScript, &integrity, whose);
+        let by = Asker {
+            how,
+            ..Asker::default()
+        };
+        let file = (&*url, Type::JavaScript);
+        crate::modules::fetch(vm, file, &integrity, &by, whose);
         return Ok(());
     }
     let across = page(vm).dom.attr(n, &local_name!("crossorigin"));
@@ -727,14 +741,15 @@ pub fn decode(body: &[u8], content_type: Option<&str>) -> String {
 
 /// Something arrived. True when it was for a script.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
-    let scripts = &mut page(vm).scripts;
-    let Some(l) = scripts.loading.get_mut(&id) else {
+    let p = page(vm);
+    let Some(l) = p.scripts.loading.get_mut(&id) else {
         return Ok(false);
     };
     let failed = match what {
         Arrival::Sent(_) | Arrival::Picture(..) => return Ok(true),
         Arrival::Head(h) => {
             l.head = h.clone();
+            l.strayed = p.wire.borrow().has_strayed(id);
             return Ok(true);
         }
         Arrival::Data(d) => {
@@ -744,7 +759,8 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
         Arrival::Done => None,
         Arrival::Failed(why) => Some(why.clone()),
     };
-    let l = scripts.loading.remove(&id).expect("just seen");
+    let l = p.scripts.loading.remove(&id).expect("just seen");
+    let strayed = l.strayed;
     let got = match failed {
         None => Ok((l.head, l.body)),
         Some(why) => Err(why),
@@ -752,7 +768,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     match l.what {
         Coming::Module(url, kind) => crate::modules::arrived(vm, (url, kind), got)?,
         Coming::Script(id) => {
-            let made = made(vm, id, got);
+            let made = made(vm, id, got, strayed);
             ready(vm, id, made);
         }
     }
@@ -770,7 +786,7 @@ pub fn says_nosniff(head: &Head) -> bool {
     let first = first.trim_matches([' ', '\t', '\r', '\n']);
     first.eq_ignore_ascii_case("nosniff")
 }
-fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
+fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>, strayed: bool) -> Made {
     let Ok((head, body)) = got else {
         return Made::Nothing;
     };
@@ -800,7 +816,9 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
         return Made::Nothing;
     }
     let own = crate::handler::page_origin(vm);
-    if head.is_foreign_to(&own) && !page(vm).dom.has_attr(n, &local_name!("crossorigin")) {
+    let is_foreign = strayed || head.is_foreign_to(&own);
+    let is_muted = is_foreign && !page(vm).dom.has_attr(n, &local_name!("crossorigin"));
+    if is_muted {
         // Nobody may find out what is in it by guessing.
         if !integrity.is_empty() {
             return Made::Nothing;
@@ -811,7 +829,13 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
         return Made::Nothing;
     }
     let text = decode_as(&body, kind.as_deref(), &charset);
-    Made::Text(text, url.clone(), url)
+    // What it imports by a name that is no whole address would tell the page
+    // where the file is from.
+    let base = match is_muted {
+        true => "about:blank".into(),
+        false => url.clone(),
+    };
+    Made::Text(text, url, base)
 }
 /// A module script has all it needs, or never will.
 pub fn module_ready(vm: &mut Vm, id: u64, found: Found) {
@@ -955,6 +979,7 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
                 name: &name,
                 base: Some(&base),
                 start: (job.line, 0),
+                by: job.how.number(),
             };
             run_classic(vm, job.node, script)
         }

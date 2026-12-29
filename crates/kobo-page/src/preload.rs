@@ -446,7 +446,11 @@ fn module(vm: &mut Vm, wish: &Wish, n: Option<NodeId>) {
     if !may(vm, wish, n, what) {
         return later(vm, n, false);
     }
-    match crate::modules::early(vm, &wish.url, kind, &wish.integrity) {
+    let how = crate::modules::How {
+        known: crate::modules::Known::of(wish.across.as_deref()),
+        policy: wish.policy,
+    };
+    match crate::modules::early(vm, &wish.url, kind, &wish.integrity, how) {
         Some(is_good) => later(vm, n, is_good),
         None => {
             if let Some(n) = n {

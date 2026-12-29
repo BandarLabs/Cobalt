@@ -438,6 +438,9 @@ pub struct Script<'a> {
     pub base: Option<&'a str>,
     /// Lines and columns before it, when it is part of a file.
     pub start: (u32, u32),
+    /// Whatever the host wants to know when the script calls `import()`; see
+    /// [`Import::by`].
+    pub by: u32,
 }
 impl<'a> Script<'a> {
     pub fn new(text: impl Into<Cow<'a, str>>, name: &'a str) -> Script<'a> {
@@ -446,6 +449,7 @@ impl<'a> Script<'a> {
             name,
             base: None,
             start: (0, 0),
+            by: 0,
         }
     }
     pub(crate) fn source(self, module: Option<u32>) -> crate::code::Source {
@@ -455,6 +459,7 @@ impl<'a> Script<'a> {
             module,
             from: self.base.map(Rc::from),
             start: self.start,
+            by: self.by,
             lines: Default::default(),
         }
     }
@@ -465,6 +470,9 @@ impl<'a> Script<'a> {
 pub struct Import {
     /// What the specifier is resolved against.
     pub referrer: String,
+    /// What the host has said of the script in [`Script::by`]. Text that a
+    /// script makes up goes by what was said of that one.
+    pub by: u32,
     pub specifier: String,
     pub attributes: Vec<(String, String)>,
     /// To be handed back to [`Vm::finish_import`].

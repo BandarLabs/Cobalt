@@ -27,7 +27,7 @@ use crate::event::{trusted, Target, CANCELABLE, ERROR_EVENT, EVENT_TARGET, QUIET
 use crate::fetch::load::{Answer, Ask, Awaited, Stage};
 use crate::handler::on;
 use crate::idl::{construct, illegal_this, need, op, plain_data, ro, Interface, INTERFACE};
-use crate::modules::{For, Found};
+use crate::modules::{For, Found, How, Known};
 use crate::net::{Arrival, Head, Mode, Request};
 use crate::page::{page, Page, Part};
 use crate::rest::{opened, Aside};
@@ -1431,7 +1431,8 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
         *p.part::<Scope>() = scope;
         vm.natives_again(natives, scope::install)
     });
-    let module = workers(page(vm)).get(id).is_some_and(|w| w.module);
+    let asked = workers(page(vm)).get(id).map(|w| (w.module, w.credentials));
+    let (module, credentials) = asked.unwrap_or((false, SAME_SITE));
     let p = page(vm);
     p.tasks.add_worker(r);
     // Whoever can wait for an answer never has to begin again, nor does a
@@ -1458,7 +1459,15 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     };
     vm.in_realm(r, |vm| {
         if module {
-            crate::modules::given(vm, &url, Ok((head, body)), For::Worker)?;
+            let how = How {
+                known: match credentials {
+                    0 => Known::None,
+                    2 => Known::All,
+                    _ => Known::Own,
+                },
+                ..How::default()
+            };
+            crate::modules::given(vm, &url, Ok((head, body)), how, For::Worker)?;
         } else {
             let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
             let done = match vm.ready_part(Script::new(text, &url)) {
@@ -1869,7 +1878,12 @@ fn run_file(vm: &mut Vm, url: &str) -> Res<Value> {
     if muted {
         page(vm).scripts.muted.insert(from.clone());
     }
-    vm.eval_part(Script::new(&*text, &from))
+    // Its imports would tell others where it is from.
+    let base = muted.then_some("about:blank");
+    vm.eval_part(Script {
+        base,
+        ..Script::new(&*text, &from)
+    })
 }
 /// Waits for the answer to a request that a script wants to have before it goes
 /// on. An error of the engine means that it is given later.

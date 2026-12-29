@@ -25,6 +25,8 @@ enum What {
         every: Option<f64>,
         /// What the imports of a text go by: that of the script that set it.
         base: Option<Rc<str>>,
+        /// How they are asked for, see [`crate::modules::How`].
+        by: u32,
     },
 }
 struct Timer {
@@ -270,6 +272,7 @@ pub fn frame_of_worker(vm: &mut Vm, c: &Call) -> Res<Value> {
         args: vec![Value::num(time)],
         every: None,
         base: None,
+        by: 0,
     };
     Ok(Value::from_u32(set_timer(vm, ms, what)))
 }
@@ -378,6 +381,7 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
             args,
             every,
             base,
+            by,
         } => {
             vm.root(code);
             args.iter().for_each(|&a| {
@@ -394,6 +398,7 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                         args: args.clone(),
                         every,
                         base: base.clone(),
+                        by,
                     },
                 );
                 let tasks = &mut page(vm).tasks;
@@ -414,6 +419,7 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                 let url = crate::handler::page_url(vm);
                 let script = kobo_js::Script {
                     base: Some(base.as_deref().unwrap_or("")),
+                    by,
                     ..kobo_js::Script::new(text, &url)
                 };
                 rest::script(vm, ours, |vm| vm.eval_part(script))
@@ -671,6 +677,7 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     let base = (!vm.is_callable(code))
         .then(|| vm.running_script())
         .flatten();
+    let by = vm.running_by();
     let id = set_timer(
         vm,
         ms,
@@ -679,6 +686,7 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
             args,
             every,
             base,
+            by,
         },
     );
     Ok(Value::from_u32(id))
