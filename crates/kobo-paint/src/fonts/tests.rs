@@ -767,4 +767,6 @@ fn a_font_of_the_page_stands_for_a_kind_of_fonts_only_in_quotes() {
     b.set_rules(vec![rule("serif", url("a"))]);
     assert_eq!(b.rules_for(&font("serif", 18.0), "a"), [0; 0]);
     assert_eq!(b.rules_for(&font("\"Serif\"", 18.0), "a"), [0]);
+    b.set_rules(vec![rule("generic(kai)", url("a"))]);
+    assert_eq!(b.rules_for(&font("generic(kai)", 18.0), "a"), [0; 0]);
 }

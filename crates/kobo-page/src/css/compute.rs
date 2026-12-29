@@ -423,7 +423,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "scale" if t != "none" => {
             let t = resolve_math(t, &b.env);
             let one = |w: &String| match v::single(w) {
-                Some((n, u)) if u == "%" => number(n / 100.0),
+                // What has no end is the largest number as it is written, and
+                // not a share of it.
+                Some((n, u)) if u == "%" && n.abs() < LARGEST * 0.99 => number(n / 100.0),
+                Some((n, u)) if u == "%" => number(n),
                 _ => w.clone(),
             };
             let all: Vec<String> = super::decl::words(&t).iter().map(one).collect();

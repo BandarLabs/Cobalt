@@ -133,7 +133,7 @@ pub fn families(list: &str) -> impl Iterator<Item = (String, bool)> + '_ {
         let is_quoted = bare.len() < name.len();
         let words: Vec<&str> = bare.split_whitespace().collect();
         let name = words.join(" ").to_lowercase();
-        let is_kind = !is_quoted && KINDS.contains(&&*name);
+        let is_kind = !is_quoted && (KINDS.contains(&&*name) || name.starts_with("generic("));
         Some((name, is_kind))
     })
     .filter(|f| !f.0.is_empty())

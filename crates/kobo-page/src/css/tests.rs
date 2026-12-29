@@ -640,6 +640,23 @@ fn a_held_transition_of_a_variable_is_where_it_is_held() {
     assert_eq!(says("<p id=t></p>", look), "1,150,0,150");
 }
 #[test]
+fn how_a_change_goes_along_is_no_name_of_a_property() {
+    let look = "t.style.transition = 'linear 100s -50s'; t.style.opacity = 0;
+        [cs.transitionProperty, cs.transitionTimingFunction, cs.opacity].join()";
+    all_say(
+        "<p id=t></p>",
+        &[("cs.opacity", "1"), (look, "all,linear,0.5")],
+    );
+}
+#[test]
+fn a_scale_without_end_is_the_largest_number() {
+    let look = "t.style.scale = 'calc(infinity * 100%)'; cs.scale > 1e6";
+    all_say(
+        "<p id=t></p>",
+        &[(look, "true"), ("t.style.scale = '50%'; cs.scale", "0.5")],
+    );
+}
+#[test]
 fn one_size_of_a_background_is_one_number_for_scripts() {
     let look = "const m = t.attributeStyleMap; m.set('background-size', CSS.px(3));
         [t.style.backgroundSize, m.get('background-size').value].join()";
