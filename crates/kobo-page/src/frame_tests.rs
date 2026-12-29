@@ -297,7 +297,7 @@ fn a_page_that_is_left_is_told_that_it_is_no_longer_seen() {
 }
 
 #[test]
-fn a_frame_that_is_taken_out_hears_that_nobody_sees_it() {
+fn a_frame_that_is_taken_out_hears_that_it_is_left_and_that_nobody_sees_it() {
     let mut p = opening(
         "said = [];
         const f = a;
@@ -309,7 +309,7 @@ fn a_frame_that_is_taken_out_hears_that_nobody_sees_it() {
         f.remove();
         said.push(f.isConnected, 'after')",
     );
-    assert_eq!(ask(&mut p, "said.join()"), "false,true,after");
+    assert_eq!(ask(&mut p, "said.join()"), "left,false,left,true,after");
 }
 
 #[test]
