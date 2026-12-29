@@ -228,6 +228,7 @@ pub fn install(vm: &mut Vm) {
     crate::legacy::install(vm);
     crate::named::install(vm);
     crate::media::install(vm);
+    crate::media_session::install(vm);
     crate::tracks::install(vm);
     crate::matrix::install(vm);
     crate::svg::install(vm);
@@ -403,6 +404,7 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
     crate::media::disconnected(vm, top);
+    crate::image::disconnected(vm);
     crate::whole::removed(vm, top);
     crate::popover::removed(vm, top)
 }

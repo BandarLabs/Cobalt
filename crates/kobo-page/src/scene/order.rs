@@ -951,7 +951,13 @@ impl Painter<'_, '_> {
             "input" if is_picture(page(self.vm), n) => self.picture(n, room),
             "canvas" => self.sketch(n, room),
             "audio" => self.player(id, n, room.rect),
-            "iframe" | "object" | "embed" => self.document(n, f),
+            "iframe" | "object" | "embed" => {
+                let picture = crate::frame::picture_in(page(self.vm), n);
+                match picture.map(|p| p.0.to_string()) {
+                    Some(address) => self.picture_at(n, room, Some(address)),
+                    None => self.document(n, f),
+                }
+            }
             _ => self.control(id, n, skin, f),
         }
     }

@@ -144,10 +144,23 @@ fn with_level_lines(
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
             let shown = crate::frame::shown_in(p, n);
             let root = shown.and_then(|doc| p.dom.document_element(doc));
+            if let Some((_, size)) = crate::frame::picture_in(p, n) {
+                let [w, h] = size.map(|x| x as f32);
+                return (
+                    Kind::Replaced(Natural {
+                        size: [Some(w), Some(h)],
+                        ratio: (w > 0.0 && h > 0.0).then(|| w / h),
+                        is_field: false,
+                    }),
+                    Inside::Nothing,
+                );
+            }
             match (shown, root) {
                 // It is as large as the drawing that it shows, like a picture.
                 (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
                 (Some(_), _) if has("data") => fixed(300.0, 150.0),
+                // One that names nothing stands for nothing.
+                _ if &*tag == "embed" && !has("src") && !has("type") => fixed(0.0, 0.0),
                 _ if &*tag == "embed" => fixed(300.0, 150.0),
                 _ => return kids,
             }

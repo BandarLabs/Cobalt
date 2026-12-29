@@ -418,6 +418,17 @@ pub fn mark_of(language: &str) -> &'static str {
     let is = |k: &&(&str, &str)| k.0.eq_ignore_ascii_case(first.trim());
     known.iter().find(is).map_or("", |k| k.1)
 }
+/// The languages for which a font may draw a few letters in another way than
+/// for all others, or keep two apart that it would else put together.
+pub fn forms_of(language: &str) -> &'static str {
+    let first = language.split(['-', '_']).next().unwrap_or("").trim();
+    let known = [
+        "tr", "az", "tt", "ba", "kk", "crh", "ro", "mo", "sr", "mk", "bg", "nl", "ca", "pl", "lt",
+        "mt", "se", "mr", "ne", "fa", "sd", "ks",
+    ];
+    let own = known.iter().find(|k| k.eq_ignore_ascii_case(first));
+    own.copied().unwrap_or("")
+}
 /// The mark that a list ends with.
 pub fn marked(family: &str) -> &str {
     family.rfind(",:").map_or("", |at| &family[at..])

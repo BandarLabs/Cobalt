@@ -5,7 +5,7 @@
 //! program that fetches it says the size itself with [`Arrival::Picture`].
 
 use crate::conv;
-use crate::css::watch::screen;
+use crate::css::watch::screen_of;
 use crate::error::dom_error;
 use crate::event::{fire, Target, QUIET};
 use crate::global::this_is;
@@ -18,7 +18,7 @@ use crate::number;
 use crate::page::{page, wrap, Page, Part};
 use crate::picture_size::{look, Look};
 use crate::reflect::{CROSS_ORIGIN, REFERRER};
-use crate::srcset::{measured_by, select};
+use crate::srcset::{asks_for_its_width, chooses, measured_by, select};
 use crate::url::Url;
 use kobo_dom::{local_name, ns, Dom, LocalName, NodeId, Text};
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
@@ -85,6 +85,16 @@ struct Image {
     is_filing: bool,
     /// What it shows until the next one is there.
     before: Option<(String, f64, Size)>,
+    /// What it goes back to when the file cannot be had that it would rather
+    /// show now that there is more or less room.
+    back: Option<Box<Image>>,
+    /// The `load` of the window does not wait for it, as it has waited itself
+    /// for somebody to come near.
+    is_free: bool,
+    /// What was chosen for it while it waits.
+    picked: Option<(String, f64)>,
+    /// How wide it was drawn last, if it asks for that.
+    drawn: Option<f64>,
 }
 impl Image {
     /// What is to be seen of it now: its address, density and size. It stays when the address changes, as the
@@ -143,6 +153,8 @@ struct Images {
     waiting: Vec<NodeId>,
     /// Those whose size is said by a source of their `picture`.
     measured: HashMap<NodeId, NodeId>,
+    /// Those that go by how wide they are drawn.
+    by_width: HashSet<NodeId>,
 }
 impl Part for Images {
     fn weigh(&self) -> usize {
@@ -174,6 +186,7 @@ impl Part for Images {
         self.all.retain(|&n, _| !gone(n));
         self.waiting.retain(|&n| !gone(n));
         self.measured.retain(|&n, &mut s| !gone(n) && !gone(s));
+        self.by_width.retain(|&n| !gone(n));
     }
 }
 fn images(vm: &mut Vm) -> &mut Images {
@@ -199,7 +212,6 @@ fn is_button(dom: &Dom, n: NodeId) -> bool {
 }
 /// The address to show and its density.
 fn chosen(vm: &mut Vm, n: NodeId) -> Option<(String, f64)> {
-    let room = screen(vm);
     let p = page(vm);
     if is_button(&p.dom, n) {
         let src = p.dom.attr(n, &local_name!("src"));
@@ -208,8 +220,40 @@ fn chosen(vm: &mut Vm, n: NodeId) -> Option<(String, f64)> {
     if is_drawn(&p.dom, n) {
         return crate::svg::written(&p.dom, n, "href").map(|t| (t.trim().into(), 1.0));
     }
-    let drawn = crate::layout::element(p, n).map(|b| b.content.width);
-    select(&p.dom, n, drawn, &room)
+    if !chooses(&p.dom, n) {
+        let src = p.dom.attr(n, &local_name!("src"));
+        let src = src.map(|t| t.to_str()).filter(|t| !t.is_empty());
+        return src.map(|t| (t, 1.0));
+    }
+    let doc = p.dom.node(n).doc;
+    if crate::frame::frame_of(p, doc).is_some() {
+        // Another file may do once the frame has another size.
+        crate::boxes::watch_views(p);
+    }
+    let how = How::of(&p.dom, n);
+    let drawn = match asks_for_its_width(&p.dom, n) {
+        true => {
+            let now = crate::layout::element(p, n).map(|b| b.content.width);
+            let s = images(vm);
+            s.by_width.insert(n);
+            let i = s.all.entry(n).or_default();
+            i.drawn = now.or(i.drawn);
+            i.drawn
+        }
+        false => None,
+    };
+    let room = screen_of(vm, doc);
+    let base = crate::document::base_url(vm, doc);
+    let p: &Page = page(vm);
+    let seen = p.part_ref::<Images>().map(|i| &i.seen);
+    let is_there = |address: &str| {
+        address.starts_with("data:")
+            || crate::url::resolve(&base, address).is_some_and(|full| {
+                crate::scene::pictures::has_come(p, &full)
+                    || seen.is_some_and(|s| s.contains_key(&(full, how)))
+            })
+    };
+    select(&p.dom, n, drawn, &room, &is_there)
 }
 
 pub fn install(vm: &mut Vm) {
@@ -227,17 +271,16 @@ pub fn install(vm: &mut Vm) {
             ro("currentSrc", |vm, c| {
                 let n = this_is(vm, c, &IMAGE)?;
                 let i = images(vm).all.get(&n);
-                let url = i.map(|i| real(i.shown().map_or(&*i.url, |s| s.0)).to_string());
+                let own = |i: &Image| match (i.shown(), &i.back) {
+                    (Some(s), _) => real(s.0).to_string(),
+                    (None, Some(back)) => real(&back.url).to_string(),
+                    (None, None) => real(&i.url).to_string(),
+                };
+                let url = i.map(own);
                 Ok(vm.new_str(&url.unwrap_or_default()))
             }),
-            ro("x", |vm, c| {
-                this_is(vm, c, &IMAGE)?;
-                Ok(Value::ZERO)
-            }),
-            ro("y", |vm, c| {
-                this_is(vm, c, &IMAGE)?;
-                Ok(Value::ZERO)
-            }),
+            ro("x", |vm, c| place(vm, c, 0)),
+            ro("y", |vm, c| place(vm, c, 1)),
         ],
         &[op("decode", 0, decode)],
     );
@@ -382,9 +425,47 @@ fn natural(vm: &mut Vm, c: &Call, side: u8) -> Res<Value> {
     let (w, h) = size_of(page(vm), n);
     Ok(Value::from_u32(if side == 0 { w } else { h }))
 }
-/// `width` and `height`: what the attribute says, then what the other one and
-/// the shape of the picture make of it, then the picture itself.
+/// `x` and `y`: where its border box is on the page.
+fn place(vm: &mut Vm, c: &Call, side: usize) -> Res<Value> {
+    use crate::layout::{wait_for, What};
+    let n = this_is(vm, c, &IMAGE)?;
+    wait_for(vm, What::Boxes)?;
+    let at = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.between(p, n, None)));
+    let at = at.flatten().unwrap_or_default();
+    Ok(Value::num(at[side].round()))
+}
+/// How large an image is drawn, if it is, whatever its styles do to it after
+/// that.
+fn drawn_size(vm: &mut Vm, n: NodeId) -> Res<Option<[f64; 2]>> {
+    use crate::layout::{wait_for, What};
+    if !page(vm).dom.node(n).connected || !crate::layout::is_there(page(vm)) {
+        return Ok(None);
+    }
+    wait_for(vm, What::Boxes)?;
+    if crate::boxes::unseen::ask(vm, n) {
+        wait_for(vm, What::Boxes)?;
+    }
+    crate::layout::refresh_for_script(vm);
+    let p = page(vm);
+    let Some(own) = crate::layout::element(p, n) else {
+        return Ok(None);
+    };
+    if own.content.width > 0.0 || own.content.height > 0.0 {
+        return Ok(Some([own.content.width, own.content.height]));
+    }
+    // The words in its place are no box of their own, but have a size.
+    let has_words = words_for(p, n).is_some();
+    let words = || crate::geometry::ask(vm, |b, p| b.offset_size(p, n));
+    let words = has_words.then(words).flatten();
+    Ok(Some(words.unwrap_or_default()))
+}
+/// `width` and `height`: how large it is drawn. For one that is not, what the
+/// attribute says, then what the other one and the shape of the picture make of
+/// it, then the picture itself.
 fn shown(vm: &mut Vm, n: NodeId, name: &str, other: &str, side: u8) -> Res<Value> {
+    if let Some(size) = drawn_size(vm, n)? {
+        return Ok(Value::num(size[usize::from(side)].round()));
+    }
     let p = page(vm);
     let read = |name: &str| {
         p.dom
@@ -452,9 +533,16 @@ pub fn attribute_changed(
             }
             _ => false,
         };
-        if matters {
-            update(vm, n)?;
+        if !matters {
+            return Ok(());
         }
+        if &**name == "loading" {
+            // It shows what was chosen while it waited.
+            let i = images(vm).all.entry(n).or_default();
+            let picked = i.picked.take();
+            return load(vm, n, picked);
+        }
+        update(vm, n)?;
     } else if dom.is_html(n, &local_name!("source"))
         && matches!(&**name, "srcset" | "sizes" | "media" | "type")
     {
@@ -527,6 +615,111 @@ pub fn children_changed(
     }
     let first = first.filter(|&n| page(vm).dom.parent(n) == Some(picture));
     source_changed(vm, picture, first)
+}
+/// Elements have left the document. An image that comes back later may be drawn
+/// as wide as anything.
+pub fn disconnected(vm: &mut Vm) {
+    let Some(s) = page(vm).part_ref::<Images>() else {
+        return;
+    };
+    if s.by_width.is_empty() {
+        return;
+    }
+    let all: Vec<NodeId> = s.by_width.iter().copied().collect();
+    for n in all {
+        if !page(vm).dom.node(n).connected {
+            if let Some(i) = images(vm).all.get_mut(&n) {
+                i.drawn = None;
+            }
+        }
+    }
+}
+/// There is more or less room for the page, or for a frame in it: images that
+/// have several files to choose from may take another one.
+pub fn room_changed(vm: &mut Vm) -> Res<()> {
+    let Some(s) = page(vm).part_ref::<Images>() else {
+        return Ok(());
+    };
+    let mut all: Vec<NodeId> = s.all.keys().copied().collect();
+    all.retain(|&n| chooses(&page(vm).dom, n));
+    page(vm).dom.sort(&mut all, |&n| n);
+    for n in all {
+        crate::windows::in_realm_of(vm, n, |vm| choose_again(vm, n))?;
+    }
+    Ok(())
+}
+/// Takes another file if another one fits better by now. What is shown stays
+/// until that has come, and also when it never does.
+fn choose_again(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    if is_button(&p.dom, n) || !crate::legacy::is_seen(p, p.dom.node(n).doc) {
+        return Ok(());
+    }
+    let Some(phase) = image_of(p, n).map(|i| i.phase) else {
+        return Ok(());
+    };
+    match phase {
+        Phase::Done | Phase::Broken => {}
+        Phase::Waiting => {
+            let picked = chosen(vm, n);
+            images(vm).all.entry(n).or_default().picked = picked;
+            return Ok(());
+        }
+        // The next look is still to come, or something is on its way already.
+        Phase::Empty | Phase::Looking | Phase::Loading => return Ok(()),
+    }
+    measure(vm, n, false);
+    let Some((url, density)) = chosen(vm, n).filter(|c| !c.0.is_empty()) else {
+        return Ok(());
+    };
+    let Some(address) = full(vm, n, &url) else {
+        return Ok(());
+    };
+    let address = name_for(page(vm), address);
+    let i = images(vm).all.entry(n).or_default();
+    if i.url == address {
+        if i.density != density {
+            i.density = density;
+            crate::boxes::resized(page(vm), n);
+        }
+        return Ok(());
+    }
+    let shown = i.shown().map(|(url, d, size)| (url.to_string(), d, size));
+    let back = Image {
+        phase,
+        url: i.url.clone(),
+        how: i.how,
+        density: i.density,
+        size: i.size,
+        ..Image::default()
+    };
+    i.back = Some(Box::new(back));
+    i.before = shown;
+    i.is_filing = false;
+    i.is_free = true;
+    i.turn += 1;
+    release(vm, n);
+    load(vm, n, Some((url, density)))
+}
+/// A picture will not come. False if the element has something to go back to,
+/// or had none before, of which nobody is told.
+fn is_told_of_loss(vm: &mut Vm, n: NodeId) -> bool {
+    let Some(i) = images(vm).all.get_mut(&n) else {
+        return true;
+    };
+    let Some(back) = i.back.take() else {
+        return true;
+    };
+    i.before = None;
+    if back.phase == Phase::Done {
+        (i.phase, i.url, i.how) = (back.phase, back.url, back.how);
+        (i.density, i.size) = (back.density, back.size);
+    } else {
+        i.phase = Phase::Broken;
+    }
+    crate::boxes::resized(page(vm), n);
+    settle_decoding(vm, n);
+    false
 }
 /// Images that come from a document nobody sees start to load.
 pub fn adopted(vm: &mut Vm, top: NodeId, old: NodeId) -> Res<()> {
@@ -647,6 +840,8 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
             (i.phase, i.url, i.size, i.density) = (Phase::Done, url, size, density);
             i.how = how;
             i.before = None;
+            i.back = None;
+            i.is_free = false;
             release(vm, n);
             tell_later(vm, n, true);
             return Ok(());
@@ -662,7 +857,13 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     // Without an address there is nothing to wait for.
     let before = i.shown().filter(|_| has_next);
     i.before = before.map(|(url, d, size)| (url.to_string(), d, size));
+    i.back = None;
+    i.is_free = false;
     i.phase = Phase::Looking;
+    if !has_next {
+        // Nobody sees what was there from now on.
+        i.url.clear();
+    }
     hold(vm, n);
     // Register with an in-flight request immediately, before attachment
     // can change the selected source. Use the usual lazy and policy checks.
@@ -677,11 +878,14 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
 /// Finds out whose attributes tell the size of an image. `changed` is for when
 /// those of a source are others now.
 fn measure(vm: &mut Vm, n: NodeId, changed: bool) {
-    let room = screen(vm);
-    let p = page(vm);
-    let by = match is_button(&p.dom, n) {
+    let dom = &page(vm).dom;
+    let by = match is_button(dom, n) || !chooses(dom, n) {
         true => n,
-        false => measured_by(&p.dom, n, &room),
+        false => {
+            let doc = dom.node(n).doc;
+            let room = screen_of(vm, doc);
+            measured_by(&page(vm).dom, n, &room)
+        }
     };
     let all = &mut images(vm).measured;
     let old = match by == n {
@@ -721,11 +925,16 @@ pub fn without_scripts(vm: &mut Vm) {
 fn begin(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     // Before there are boxes nobody can tell what is near. When this one has
-    // been in sight there is no use in waiting for the next frame.
-    let is_far = is_lazy(&p.dom, n) && p.dom.node(n).connected && !is_near(p, n, 0.0);
+    // been in sight there is no use in waiting for the next frame. One that is
+    // not in the document is never near.
+    let is_far = is_lazy(&p.dom, n) && !is_near(p, n, 0.0);
     if is_far && crate::layout::is_there(p) {
+        let picked = chosen(vm, n);
         let s = images(vm);
-        s.all.entry(n).or_default().phase = Phase::Waiting;
+        let i = s.all.entry(n).or_default();
+        i.phase = Phase::Waiting;
+        i.is_free = true;
+        i.picked = picked;
         if !s.waiting.contains(&n) {
             s.waiting.push(n);
         }
@@ -733,21 +942,31 @@ fn begin(vm: &mut Vm, n: NodeId) -> Res<()> {
         page(vm).tasks.draw();
         return Ok(());
     }
-    load(vm, n)
+    load(vm, n, None)
 }
-fn is_lazy(dom: &Dom, n: NodeId) -> bool {
+/// Whether the `media` attribute of something in the document of `n` fits the
+/// window that is shown in.
+pub fn media_fits(vm: &mut Vm, n: NodeId, media: &str) -> bool {
+    let doc = page(vm).dom.node(n).doc;
+    let room = screen_of(vm, doc);
+    crate::srcset::media_fits(media, &room)
+}
+pub fn is_lazy(dom: &Dom, n: NodeId) -> bool {
     let t = dom.attr(n, &local_name!("loading"));
     t.is_some_and(|t| t.eq_ignore_case("lazy"))
 }
-/// Whether there are images that wait until they are near what is in sight.
+/// Whether there are images or players that wait until they are near what is in
+/// sight.
 pub fn is_waiting(p: &Page) -> bool {
     p.part_ref::<Images>()
-        .is_some_and(|i| !i.waiting.is_empty())
+        .is_some_and(|i| !i.waiting.is_empty() || !i.by_width.is_empty())
+        || crate::media::is_waiting(p)
 }
 /// Fetches those that have come near, in a frame that has the boxes up to
 /// date. How wide one is drawn is known by now, which says which of its files
 /// will do.
 pub fn look_near(vm: &mut Vm) -> Res<()> {
+    crate::media::look_near(vm)?;
     let all = std::mem::take(&mut images(vm).waiting);
     let mut left = Vec::new();
     for n in all {
@@ -758,11 +977,33 @@ pub fn look_near(vm: &mut Vm) -> Res<()> {
         let p = page(vm);
         let far = crate::intersection::ahead(p).max(2.0);
         match is_near(p, n, far) {
-            true => crate::windows::in_realm_of(vm, n, |vm| load(vm, n))?,
+            true => crate::windows::in_realm_of(vm, n, |vm| load(vm, n, None))?,
             false => left.push(n),
         }
     }
     images(vm).waiting.append(&mut left);
+    look_at_widths(vm)
+}
+/// An image that goes by how wide it is drawn may want another file when that is
+/// not what it was.
+fn look_at_widths(vm: &mut Vm) -> Res<()> {
+    if images(vm).by_width.is_empty() {
+        return Ok(());
+    }
+    let mut all: Vec<NodeId> = images(vm).by_width.iter().copied().collect();
+    all.sort_unstable();
+    for n in all {
+        let p = page(vm);
+        if !asks_for_its_width(&p.dom, n) {
+            images(vm).by_width.remove(&n);
+            continue;
+        }
+        let now = crate::layout::element(p, n).map(|b| b.content.width);
+        let was = image_of(p, n).and_then(|i| i.drawn);
+        if now.is_some() && now != was {
+            crate::windows::in_realm_of(vm, n, |vm| choose_again(vm, n))?;
+        }
+    }
     Ok(())
 }
 /// Somebody sees this part of the page now: pictures that are on it are fetched
@@ -839,12 +1080,17 @@ pub fn is_near(p: &Page, n: NodeId, far: f64) -> bool {
         && r.x < view.width + across
         && r.x + r.width >= -across
 }
-/// Decides on a file and fetches it.
-fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
-    let found = chosen(vm, n).filter(|c| !c.0.is_empty());
+/// Decides on a file, unless one has been picked, and fetches it.
+fn load(vm: &mut Vm, n: NodeId, picked: Option<(String, f64)>) -> Res<()> {
+    let found = picked.or_else(|| chosen(vm, n));
+    let found = found.filter(|c| !c.0.is_empty());
     let Some((url, density)) = found else {
-        // An empty address is a mistake; no address at all is not.
-        let wrong = is_named(&page(vm).dom, n);
+        // An empty address is a mistake; no address at all is not, and neither
+        // is a list of files with nothing in it.
+        let dom = &page(vm).dom;
+        let set = dom.attr(n, &local_name!("srcset"));
+        let is_empty_set = set.is_some_and(|t| t.to_str().trim().is_empty());
+        let wrong = is_named(dom, n) && (!is_empty_set || dom.has_attr(n, &local_name!("src")));
         let i = images(vm).all.entry(n).or_default();
         i.url.clear();
         i.phase = if wrong { Phase::Broken } else { Phase::Empty };
@@ -865,16 +1111,28 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
         i.phase = Phase::Broken;
         crate::boxes::resized(page(vm), n);
         release(vm, n);
-        tell_later(vm, n, false);
+        if is_told_of_loss(vm, n) {
+            tell_later(vm, n, false);
+        }
         return Ok(());
     };
     let lazy = is_lazy(&page(vm).dom, n);
     let how = How::of(&page(vm).dom, n);
     let full = name_for(page(vm), full);
+    let known = images(vm).seen.get(&(full.clone(), how)).copied();
     let i = images(vm).all.entry(n).or_default();
     (i.url, i.how) = (full.clone(), how);
     i.density = density;
     i.phase = Phase::Loading;
+    i.picked = None;
+    if let Some(size) = known.filter(|_| i.back.is_some()) {
+        // Nothing has to come for this one to take the place of the other.
+        (i.phase, i.size) = (Phase::Done, size);
+        (i.before, i.back) = (None, None);
+        crate::boxes::resized(page(vm), n);
+        tell_later(vm, n, true);
+        return Ok(());
+    }
     if lazy {
         release(vm, n);
     }
@@ -931,7 +1189,7 @@ fn release(vm: &mut Vm, n: NodeId) {
 fn hold(vm: &mut Vm, n: NodeId) {
     let r = vm.realm();
     if let Some(i) = images(vm).all.get_mut(&n) {
-        if i.holds.is_none() {
+        if i.holds.is_none() && !i.is_free {
             i.holds = Some(r);
             crate::reader::hold_for_picture(vm, true);
         }
@@ -1054,6 +1312,9 @@ fn arrived_at(vm: &mut Vm, url: &str, how: How, size: Option<Size>) {
     let dom = &page(vm).dom;
     dom.sort(&mut all, |&n| n);
     for n in all {
+        if size.is_none() && !crate::windows::in_realm_of(vm, n, |vm| is_told_of_loss(vm, n)) {
+            continue;
+        }
         if let Some(i) = images(vm).all.get_mut(&n) {
             i.phase = if size.is_some() {
                 Phase::Done
@@ -1061,7 +1322,7 @@ fn arrived_at(vm: &mut Vm, url: &str, how: How, size: Option<Size>) {
                 Phase::Broken
             };
             i.size = size.unwrap_or_default();
-            i.before = None;
+            (i.before, i.back) = (None, None);
         }
         crate::windows::in_realm_of(vm, n, |vm| {
             crate::boxes::resized(page(vm), n);
@@ -1544,6 +1805,91 @@ mod tests {
         assert_eq!(said(ask), "mtrue,mtrue,false");
         said("c.loading = 'eager'");
         assert_eq!(said(ask), "mtrue,mtrue,ltrue");
+    }
+    /// Every address is that of a picture.
+    #[derive(Default)]
+    struct Always(Vec<u64>);
+    impl Net for Always {
+        fn start(&mut self, id: u64, _: Request) {
+            self.0.push(id);
+        }
+        fn cancel(&mut self, id: u64) {
+            self.0.retain(|&x| x != id);
+        }
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            self.0.pop().map(|id| (id, Arrival::Picture(40, 20)))
+        }
+        fn busy(&self) -> bool {
+            !self.0.is_empty()
+        }
+    }
+    /// A page that is laid out, with everything it asks for there at once.
+    fn quick(html: &str) -> LivePage {
+        let options = Options {
+            width: 600,
+            height: 400,
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(Always::default());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(html);
+        p.end();
+        p.run(Duration::from_millis(200));
+        p
+    }
+    #[test]
+    fn an_image_in_a_frame_chooses_by_the_room_there_and_again_when_that_changes() {
+        let mut p = quick(
+            "<!DOCTYPE html><iframe id=f style='width:100px' srcdoc=\"
+             <img srcset='/s 100w, /l 500w' sizes=100vw>\"></iframe>",
+        );
+        let ask = "f.contentDocument.images[0].currentSrc.split('/').pop()";
+        assert_eq!(p.eval(ask).unwrap(), "s");
+        p.eval(
+            "var loads = 0; f.contentDocument.images[0].onload = () => loads++;
+                f.style.width = '500px'",
+        )
+        .unwrap();
+        p.run(Duration::from_millis(200));
+        assert_eq!(p.eval(&format!("{ask} + loads")).unwrap(), "l1");
+    }
+    #[test]
+    fn an_image_that_goes_by_its_width_keeps_that_while_it_is_hidden() {
+        let img = "loading=lazy sizes=auto style='width:50px;height:9px'";
+        let mut p = quick(&format!(
+            "<!DOCTYPE html><img id=a {img} srcset='/s 50w, /l 500w'>
+             <picture><source srcset='/t 50w, /m 500w'><img id=b {img}></picture>"
+        ));
+        let ask = "[a, b].map(i => i.currentSrc.split('/').pop()).join()";
+        assert_eq!(p.eval(ask).unwrap(), "s,t");
+        p.eval("a.style.display = 'none'; a.offsetWidth; a.srcset = '/s2 50w, /l2 500w'")
+            .unwrap();
+        p.run(Duration::from_millis(200));
+        p.eval("a.loading = 'eager'; b.style.width = '400px'")
+            .unwrap();
+        p.run(Duration::from_millis(200));
+        assert_eq!(p.eval(ask).unwrap(), "s2,m");
+    }
+    #[test]
+    fn an_image_without_an_address_shows_nothing_at_once_and_an_empty_list_is_no_mistake() {
+        let mut p = quick(
+            "<!DOCTYPE html><script>var bad = [];</script>
+             <img id=a src=/one><img id=b srcset='' onerror='bad.push(1)'>
+             <img src='' onerror='bad.push(2)'>",
+        );
+        let ask = "a.removeAttribute('src'); [a.currentSrc, a.width, a.complete, bad].join()";
+        assert_eq!(p.eval(ask).unwrap(), ",0,true,2");
+    }
+    #[test]
+    fn the_size_of_an_image_is_that_at_which_it_is_drawn() {
+        let mut p = quick(
+            "<!DOCTYPE html><style>#b { width: auto; height: auto }</style>
+             <img id=a src=/one width=9 style='width:200px;height:90px;border:2px solid;scale:.5'>
+             <img id=b src=/one width=9><img id=c src=/one width=9 style='display:none'>",
+        );
+        let ask = "[a.width, a.height, b.width === b.naturalWidth, c.width].join()";
+        assert_eq!(p.eval(ask).unwrap(), "200,90,true,9");
     }
     #[test]
     fn a_picture_that_was_never_named_is_as_wide_as_its_words_and_one_on_its_way_is_not() {

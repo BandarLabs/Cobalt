@@ -236,6 +236,8 @@ struct Style {
     after_signs: usize,
     height: Height,
     features: Vec<rustybuzz::Feature>,
+    /// The language whose forms of the letters are wanted.
+    forms: Option<rustybuzz::Language>,
     /// Small letters, and capitals, are shown as small capitals.
     small: [bool; 2],
     /// How large those are, compared to the others.
@@ -1082,6 +1084,7 @@ impl Shelf {
             after_signs,
             height,
             features,
+            forms: details.forms.parse().ok(),
             small: small_capitals(details),
             small_by: shape::small_by(font.size, density),
             candidates,

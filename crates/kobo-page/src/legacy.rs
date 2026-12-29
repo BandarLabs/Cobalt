@@ -241,7 +241,10 @@ static CANVAS_METHODS: &[Method] = &[
             vm,
             |vm, both| {
                 let all = conv::sequence(vm, both)?;
-                vm.call(all[0], Value::UNDEFINED, &[all[1]]).map(|_| ())
+                match vm.call(all[0], Value::UNDEFINED, &[all[1]]) {
+                    Err(t) if !t.is_stopped() => crate::script::report_of(vm, all[0], t.value()),
+                    r => r.map(|_| ()),
+                }
             },
             both,
         );
