@@ -451,6 +451,15 @@ pub fn revive(vm: &mut Vm, fragment: NodeId) {
             }
         }
     }
+    // Whoever let the markup in with its scripts has let their texts in too.
+    if crate::csp::is_ruled(vm, fragment) {
+        let p = page(vm);
+        let all = p.dom.composed_subtree(fragment);
+        let all: Vec<NodeId> = all.filter(|&n| is_script(p, n)).collect();
+        for n in all {
+            crate::trusted::vouch(vm, n);
+        }
+    }
 }
 
 /// A script came into a document, or got its text or address there.
@@ -500,6 +509,7 @@ pub fn from_stream(vm: &mut Vm, n: NodeId, line: u32, stream: u32) -> Res<()> {
     if flags(vm, n) & script_flag::STARTED != 0 {
         return Ok(());
     }
+    crate::trusted::vouch(vm, n);
     start(vm, n, Some(line), Some(stream))
 }
 /// Keeps a script from running, now and later.
