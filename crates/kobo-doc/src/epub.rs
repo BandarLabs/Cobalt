@@ -379,10 +379,10 @@ fn parse_spine(
     if parts == 0 {
         return Err(Fault::NotABook);
     }
-    finish_navigation(&mut builder, &archive, &package, &base, &starts, &anchors);
     name_the_files(&mut anchors, &mut links, &starts);
-    builder.set_anchors(anchors);
     builder.set_links(links);
+    finish_navigation(&mut builder, &archive, &package, &base, &starts, &anchors);
+    builder.set_anchors(anchors);
     builder.set_outside(outside);
     builder.document.plate_art = plates.art.layers;
     builder.set_images(plates.images);
@@ -422,9 +422,75 @@ fn finish_navigation(
             }
         }
     }
+    separate_heading_numbers(&mut builder.document, &mut contents, anchors);
     builder.set_contents(contents);
     builder.document.landmarks = landmarks;
     builder.document.print_pages = print_pages;
+}
+
+// Some exports fuse a heading and its number even in the navigation.
+// Require a matching, separated anchor at the same location before
+// inserting a space. Leave multi-run headings and links alone.
+fn separate_heading_numbers(
+    book: &mut Document,
+    contents: &mut [Contents],
+    anchors: &BTreeMap<String, usize>,
+) {
+    let mut boundaries = BTreeMap::new();
+    for (target, &block) in anchors {
+        let Some((_, id)) = target.rsplit_once('#') else {
+            continue;
+        };
+        let Some((label, n)) = id.split_once(['_', '-']) else {
+            continue;
+        };
+        if !(3..=32).contains(&label.len())
+            || !label.chars().all(char::is_alphabetic)
+            || n.is_empty()
+            || n.len() > 12
+            || !(n.bytes().all(|v| v.is_ascii_digit()) || n.chars().all(|c| "IVXLCDM".contains(c)))
+        {
+            continue;
+        }
+        boundaries.insert(
+            (block, format!("{label}{n}").to_ascii_lowercase()),
+            label.len(),
+        );
+    }
+    for entry in contents {
+        let Some(&split) = boundaries.get(&(
+            entry.block,
+            entry.title.trim_end_matches('.').to_ascii_lowercase(),
+        )) else {
+            continue;
+        };
+        let at = entry.block
+            + usize::from(matches!(
+                book.blocks.get(entry.block),
+                Some(Block::Caption(_))
+            ));
+        let Some(Block::Heading { text, .. }) = book.blocks.get_mut(at) else {
+            continue;
+        };
+        if *text != entry.title
+            || !text.is_char_boundary(split)
+            || book.links.iter().any(|l| l.block == at)
+        {
+            continue;
+        }
+        if let Some(rich) = book.rich.get_mut(&at) {
+            if let [span] = rich.spans.as_mut_slice() {
+                if span.text != *text || span.formula.is_some() {
+                    continue;
+                }
+                span.text.insert(split, ' ');
+            } else if !rich.spans.is_empty() {
+                continue;
+            }
+        }
+        text.insert(split, ' ');
+        entry.title.clone_from(text);
+    }
 }
 
 fn index_anchors(
@@ -2635,18 +2701,25 @@ mod tests {
             (
                 "OEBPS/c.xhtml",
                 br#"<h2 id="a"><span class="caption">Home.</span><br/>Chapter I</h2>
-                <h2 id="b"><span class="caption">Away.</span><br/>Chapter II</h2>"#,
+                <h2 id="b"><span class="caption">Away.</span><br/>Chapter II</h2>
+                <h2 id="c"><a id="PART_XIV"/><span class="caption">Return.</span><br/>PARTXIV.</h2>
+                <h2 id="d">PARTXV.</h2>"#,
             ),
             (
                 "OEBPS/nav.xhtml",
                 br#"<nav epub:type="toc"><a href="c.xhtml#a">Home. Chapter I</a>
-                <a href="c.xhtml#b">Away. A new voyage</a></nav>"#,
+                <a href="c.xhtml#b">Away. A new voyage</a>
+                <a href="c.xhtml#c">Return. PARTXIV.</a>
+                <a href="c.xhtml#d">PARTXV.</a></nav>"#,
             ),
         ]);
         let doc = parse(&bytes).unwrap();
         assert_eq!(doc.contents[0].title, "Chapter I");
         assert_eq!(doc.contents[0].block, 0);
         assert_eq!(doc.contents[1].title, "Away. A new voyage");
+        assert_eq!(doc.contents[2].title, "PART XIV.");
+        assert_eq!(doc.blocks[5].text(), Some("PART XIV."));
+        assert_eq!(doc.contents[3].title, "PARTXV.");
     }
 
     #[test]

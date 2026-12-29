@@ -2782,7 +2782,7 @@ impl Reader {
                     {
                         screen = screen.spacer(kobo_ui::Space::Large);
                     }
-                    screen.heading_at_level(level, piece.text.clone())
+                    self.display_heading(screen, piece, level, at == 1)
                 }
                 Kind::Subhead => self
                     .subhead(screen, piece)
@@ -4319,6 +4319,35 @@ impl Reader {
     #[must_use]
     pub fn picture_named(&self, name: &str) -> Option<kobo_ui::TilePicture> {
         self.pictures.get(name).copied()
+    }
+
+    fn display_heading(
+        &self,
+        screen: kobo_sdk::ScreenBuilder,
+        piece: &Piece,
+        level: u8,
+        opening: bool,
+    ) -> kobo_sdk::ScreenBuilder {
+        let authored = self
+            .document
+            .rich
+            .get(&index_of(piece.block))
+            .is_some_and(|r| r.style.authored_alignment);
+        let styled = authored
+            || piece
+                .spans
+                .iter()
+                .any(|s| s.presentation.book_font.is_some());
+        if !self.document.is_epub || !styled || piece.spans.is_empty() {
+            return screen.heading_at_level(level, piece.text.clone());
+        }
+        let mut spans = piece.spans.clone();
+        spans[0].presentation.cell_alignment = if !authored && opening {
+            kobo_ui::ParagraphAlignment::Center
+        } else {
+            piece.presentation.alignment
+        };
+        screen.coloured_heading_at_level(level, piece.text.clone(), spans)
     }
 
     /// A heading of the third level or below, at the size of the text and
@@ -6539,9 +6568,16 @@ fn paginate(
         // And in the cut each run is drawn in: a passage in italic sets
         // narrower than the same words upright.
         let lines = match rich
-            .filter(|_| rich_layout.is_some() || matches!(kind, Kind::Item | Kind::Subhead))
+            .filter(|_| {
+                heading && document.is_epub
+                    || rich_layout.is_some()
+                    || matches!(kind, Kind::Item | Kind::Subhead)
+            })
             .map(|rich| (block_formulae(rich, pictures), block_emphasis(rich, faces)))
         {
+            Some((_, emphasis)) if heading => {
+                kobo_ui::wrap_rich_text(text, &emphasis, width, wrap_size, wrap_face, &[], height)
+            }
             Some((formulae, emphasis))
                 if formulae.is_empty()
                     && kind == Kind::Body
@@ -8757,6 +8793,27 @@ mod tests {
         );
         assert_eq!(reader.page_count(), 2);
         assert_eq!(first_words_of_page(&reader, 1), "Chapter Two");
+    }
+
+    #[test]
+    fn centered_epub_headings_keep_their_alignment_inside_a_page() {
+        let mut doc = kobo_doc::html::parse(
+            r#"<p>The tide rose.</p><h2 style="text-align:center">Water</h2><p>Night fell.</p>"#,
+        );
+        doc.is_epub = true;
+        let reader = Reader::open(doc, Memory::default(), &panel());
+        let screen = reader.screen("A book");
+        let layout = screen.layout_for(&panel());
+        let line = layout
+            .nodes
+            .iter()
+            .find(|node| node.text_lines == ["Water"])
+            .expect("heading line");
+        assert!(
+            (line.rect.x * 2 + line.rect.width - panel().width).abs() <= 2,
+            "{:?}",
+            line.rect
+        );
     }
 
     #[test]

@@ -4805,7 +4805,7 @@ pub const MAX_RICH_TEXT_SPANS: usize = 256;
 pub struct TextPresentation {
     pub strikethrough: bool,
     pub task: Option<bool>,
-    /// Horizontal position of a table cell's lines, taken from its first run.
+    /// Horizontal position of a heading or table cell, taken from its first run.
     pub cell_alignment: ParagraphAlignment,
     /// Synthetic small capitals. The source stays intact for selection.
     pub small_caps: bool,
@@ -9137,7 +9137,16 @@ fn push_coloured_runs(
     kind: impl Fn(TextPresentation) -> LayoutKind,
 ) {
     let line = size.line_height_in(face).max(1);
-    for (index, (start, end)) in wrap_ranges(text, width, size, face).into_iter().enumerate() {
+    let ranges = wrap_ranges_with(text, width, size, face, runs, &[], line);
+    for (index, (start, end)) in ranges.into_iter().enumerate() {
+        let measure = |to| measure_rich_range(text, start, to, size, face, runs, &[], line);
+        let x = x.saturating_add(
+            match runs.first().map(|span| span.presentation.cell_alignment) {
+                Some(ParagraphAlignment::Center) => width.saturating_sub(measure(end)).max(0) / 2,
+                Some(ParagraphAlignment::End) => width.saturating_sub(measure(end)).max(0),
+                _ => 0,
+            },
+        );
         let line_y = y.saturating_add(
             i32::try_from(index)
                 .unwrap_or(i32::MAX)
@@ -9152,8 +9161,8 @@ fn push_coloured_runs(
             if run_end <= cursor || run_end > end || !text.is_char_boundary(run_end) {
                 run_end = end;
             }
-            let before = measure_text_in(&text[start..cursor], size, face).0;
-            let through = measure_text_in(&text[start..run_end], size, face).0;
+            let before = measure(cursor);
+            let through = measure(run_end);
             layout.nodes.push(LayoutNode {
                 id,
                 rect: Rect {
@@ -9400,9 +9409,17 @@ fn layout_node(
                 *level
             };
             let size = FontSize::for_heading_level(level);
-            let lines = wrap_text(text, width, size);
-            let height = max(36, lines.len() as i32 * size.line_height());
             let runs = layout.runs.get(id).cloned().unwrap_or_default();
+            let lines = wrap_rich_text(
+                text,
+                &runs,
+                width,
+                size,
+                Face::Text,
+                &[],
+                size.line_height(),
+            );
+            let height = max(36, lines.len() as i32 * size.line_height());
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
