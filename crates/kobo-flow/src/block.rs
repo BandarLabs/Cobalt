@@ -422,12 +422,13 @@ impl Flow {
     /// Puts boxes into the one around them, one after the other.
     pub(crate) fn flow(&mut self, run: &mut Run, kids: &[Id]) {
         let mut i = 0;
-        while i < kids.len() {
+        while i < kids.len() && !self.turns_back() {
             let k = kids[i];
             let look = &self.node(k).look;
             if look.is_out() && !look.was_inline {
                 let y = run.next_y();
                 self.node_mut(k).place.still = [0.0, y];
+                self.stands_in_page(k, y);
                 run.placed.push(k);
             } else if look.floats() {
                 let y = run.next_y();
@@ -441,11 +442,11 @@ impl Flow {
                 while end < kids.len() && goes(self, kids[end]) {
                     end += 1;
                 }
-                self.lines(run, &kids[i..end]);
+                self.lines_in_page(run, &kids[i..end]);
                 i = end;
                 continue;
             } else {
-                self.block(run, k);
+                self.block_in_page(run, k);
             }
             i += 1;
         }
@@ -656,6 +657,7 @@ impl Flow {
         let is_first = run.y == 0.0 && run.first.is_none();
         let sheds = is_first && self.node(run.owner).look.sheds;
         let soft = look.soft[1];
+        let mut is_cleared = false;
         if !run.lead && !is_moved {
             let ended = self.leading(id, &above, &mut strut, &mut Clear::default(), sheds);
             y += strut.sum();
@@ -675,6 +677,7 @@ impl Flow {
                 run.mixed = true;
                 let below = below - run.top;
                 if below > y || is_moved {
+                    is_cleared = true;
                     strut = Strut::default();
                     if hollow {
                         self.leading(id, &above, &mut strut, &mut Clear::default(), sheds);
@@ -693,6 +696,10 @@ impl Flow {
                 }
             }
         }
+        match hollow {
+            true => self.hollow_in_page(y),
+            false => y = self.start_in_page(run, id, y, is_cleared),
+        }
         let base = self.base_for(run, id);
         let (mut size, mut start) = self.line_size(id, mode, run.line, base, &e);
         let filled = match (look.size[b], run.base) {
@@ -703,7 +710,7 @@ impl Flow {
             _ => None,
         };
         let display = look.display;
-        let out = if self.is_closed(id, mode) {
+        let mut out = if self.is_closed(id, mode) {
             // It stands beside floats and not around them.
             run.high = run.high.min(y);
             if run.floats.reaches(run.top + y) {
@@ -738,6 +745,7 @@ impl Flow {
                     break;
                 }
             }
+            y = self.lower_in_page(id, y);
             let mut known = [None; 2];
             known[l] = Some(size);
             let mut whole = [Some(run.line); 2];
@@ -763,7 +771,8 @@ impl Flow {
             if look.columns.is_some() {
                 self.set_outer_columns(id, run, y);
             }
-            let got = self.by_itself(id, ask);
+            let got = self.closed_in_page(id, mode, ask);
+            let got = got.unwrap_or_else(|| self.by_itself(id, ask));
             let [first, mut last] = self.lines_from(id, &got, mode);
             // Blocks that scroll have always stood on their lower margin.
             let is_plain = !(display.is_flex() || display.is_grid() || display.is_table());
@@ -800,6 +809,7 @@ impl Flow {
             run.high = run.high.min(y + out.high);
             out
         };
+        out.block = self.end_in_page(id, mode, out.block, hollow && !out.settled);
         let mut at = [0.0; 2];
         at[0] = start;
         at[1] = y;
@@ -897,6 +907,8 @@ impl Flow {
                 ends: Vec::new(),
                 lined: 0.0,
             };
+            let known = base.map(|h| h + inner.across());
+            let spot = flow.enter_page(id, &e, known, most);
             flow.flow(&mut run, &kids);
             let mark = flow.room_for_mark(id, run.first);
             if run.y < mark {
@@ -913,7 +925,11 @@ impl Flow {
             let (placed, lined) = (run.placed, run.lined);
             let high = (run.high + inner.before).min(0.0);
             let own = mode.sides(e.margin).after;
-            let content = if is_open { y } else { y + strut.sum() };
+            let below = if is_open { 0.0 } else { strut.sum() };
+            let ends = mode.sides(e.padding).after;
+            let ends = [ends, inner.after - ends];
+            let ends = Some(ends).filter(|_| named.is_none());
+            let content = flow.leave_page(spot, y, below, ends);
             let [up, cut] = flow.trims(&look, [first, last], content);
             first = first.map(|y| y - up);
             last = last.map(|y| y - up);
@@ -946,6 +962,8 @@ impl Flow {
             let n = flow.node_mut(id);
             n.place.size = whole;
             let reaches_out = floats.reaches(top + size);
+            // The next time it may begin elsewhere in a column.
+            let mixed = mixed || flow.pages.is_some();
             let out = Out {
                 block: size,
                 trail,
@@ -1013,6 +1031,9 @@ impl Flow {
 
     /// Puts a float as high as it may go, no higher than `y`.
     pub(crate) fn float(&mut self, run: &mut Run, id: Id, y: f32) {
+        if self.pages.is_some() {
+            return self.float_in_page(run, id, y);
+        }
         run.mixed = true;
         if run.lead {
             run.near.add(self.node(id).look.float);
@@ -1082,6 +1103,12 @@ impl Flow {
 
     /// Lays out a box that nothing around it reaches into.
     pub(crate) fn by_itself(&mut self, id: Id, ask: Ask) -> Got {
+        if let Some(pages) = self.pages.take() {
+            // The columns around it are nothing to what is in it.
+            let got = self.by_itself(id, ask);
+            self.pages = Some(pages);
+            return got;
+        }
         if let Some(Done::ByItself(a, got)) = self.node(id).done() {
             if a == ask {
                 return got;
@@ -1114,6 +1141,30 @@ impl Flow {
             self.gain();
         }
         got
+    }
+    /// The same for a box whose contents go on from column to column. How it comes
+    /// out is up to where it begins, so it is not kept for another time.
+    pub(crate) fn by_columns(&mut self, id: Id, ask: Ask) -> Got {
+        self.work += 1;
+        self.start(id);
+        let by = 1 + 2 * u32::from(self.node(id).look.floats());
+        let got = self.deeper(by, |flow| flow.closed_block(id, ask));
+        if let Some(r) = &mut self.node_mut(id).rare {
+            r.column_slice = None;
+        }
+        self.lines_seen(id, got)
+    }
+    /// The margins above a block and above the first ones in it, together.
+    pub(crate) fn own_lead(&mut self, run: &Run, id: Id) -> f32 {
+        let above = Above {
+            mode: run.mode,
+            line: run.line,
+            top: run.top + run.y,
+            floats: &*run.floats,
+        };
+        let mut strut = Strut::default();
+        self.leading(id, &above, &mut strut, &mut Clear::default(), false);
+        strut.sum()
     }
     /// Whether others can stand on the lines in a box depends on the box too:
     /// not on those of one that keeps to itself, and what is scrolled out of
@@ -1350,6 +1401,8 @@ impl Flow {
             ends: Vec::new(),
             lined: 0.0,
         };
+        let known = base.map(|h| h + inner.across());
+        let spot = self.enter_page(id, &e, known, most);
         if self.is_formula(id) {
             self.formula_in(&mut run, id);
         } else if look.columns.is_some() {
@@ -1359,7 +1412,11 @@ impl Flow {
         }
         let mark = self.room_for_mark(id, run.first);
         run.strut = run.strut.at_end(&look);
-        let mut content = run.next_y().max(mark);
+        let edge = mode.sides(e.padding).after;
+        let ends = Some([edge, inner.after - edge]).filter(|_| named.is_none());
+        let mut content = self
+            .leave_page(spot, run.y, run.strut.sum(), ends)
+            .max(mark);
         let (first, last, placed) = (run.first, run.last, run.placed);
         let mut lined = run.lined;
         content = content.max(floats.bottom().unwrap_or(0.0));

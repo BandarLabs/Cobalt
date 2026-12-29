@@ -6,8 +6,10 @@ mod decoration;
 mod flex;
 mod kept;
 mod nested;
+pub(crate) mod pages;
 pub(crate) mod rules;
 pub(crate) mod sets;
+mod spread;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -367,7 +369,10 @@ impl Flow {
             node.place.at[0] += left;
             node.place.at[1] += top;
             node.rare().column_slice = Some(slice);
-            self.positioned_blocks(id);
+            // Those that are laid out by columns find their breaks in that.
+            if self.own_columns(id).is_none() {
+                self.positioned_blocks(id);
+            }
         } else if let Some(r) = self.node_mut(id).rare.as_mut() {
             r.column_slice = None;
         }
@@ -482,12 +487,27 @@ impl Flow {
         if kids.is_empty() {
             return;
         }
+        let deep = self.spanners_in(kids, run.mode);
+        // Only the last ones are filled one after the other. Those before
+        // something that goes over all columns are not.
+        if last && deep.is_empty() {
+            if let Some(filled) = self.fill_columns(run, kids, each, gap) {
+                self.keep_filled(run.owner, filled, each + gap, gap);
+                let row = rules::Row {
+                    top: filled.top,
+                    bottom: filled.bottom,
+                    used: filled.used,
+                    ..rules::Row::default()
+                };
+                self.keep_row(run.owner, row);
+                return;
+            }
+        }
         let whole = std::mem::replace(&mut run.line, each);
         run.y = run.next_y();
         run.strut = Default::default();
         let (top, before) = (run.y, run.placed.len());
         let lines_before = (run.first.take(), run.last.take());
-        let deep = self.spanners_in(kids, run.mode);
         let around = self.span(deep.clone(), [whole, each], run.left);
         self.flow(run, kids);
         self.spanning = around;

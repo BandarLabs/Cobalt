@@ -50,6 +50,20 @@ struct Clip {
     /// The one it is in, by its number and one more; 0 for none.
     up: u32,
     shape: Shape,
+    /// The outline of all its pieces, if it goes over several columns.
+    corners: Option<Rc<[[f32; 2]]>>,
+}
+
+/// One line around several rectangles. It goes back to where it began after each
+/// of them, so the ways between them cancel each other out.
+fn outline_of(rects: &[Rect]) -> Rc<[[f32; 2]]> {
+    let mut out = Vec::with_capacity(rects.len() * 6);
+    let base = rects.first().map_or([0.0; 2], |r| r.at);
+    for r in rects {
+        let ([x, y], [w, h]) = (r.at, r.size);
+        out.extend([[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y], base]);
+    }
+    out.into()
 }
 
 /// Paints one document. What is worked out for a box is kept until the end,
@@ -401,8 +415,12 @@ impl<'a, 'v> Painter<'a, 'v> {
             i = self.d.place(i).holder;
         };
         while let Some(i) = way.pop() {
-            if let Some(shape) = self.own_clip(i) {
-                self.clips.push(Clip { up: c, shape });
+            if let Some((shape, corners)) = self.own_clip(i) {
+                self.clips.push(Clip {
+                    up: c,
+                    shape,
+                    corners,
+                });
                 c = self.clips.len() as u32;
             }
             self.inside.insert(i, c);
@@ -413,14 +431,18 @@ impl<'a, 'v> Painter<'a, 'v> {
         let holder = self.d.place(id).holder;
         self.clip_in(holder)
     }
-    fn own_clip(&mut self, id: Id) -> Option<Shape> {
+    fn own_clip(&mut self, id: Id) -> Option<(Shape, Option<Rc<[[f32; 2]]>>)> {
         use kobo_flow::style::Overflow::Visible;
         let shown = self.d.look(id).overflow;
         if shown == [Visible; 2] || self.d.is_in_lines(id) {
             return None;
         }
         let skin = self.skin(id);
-        let f = self.frame(id);
+        // What only scrolls out of sight is in a box that is never divided.
+        let frames = match shown.contains(&kobo_flow::style::Overflow::Clip) {
+            true => self.frames(id),
+            false => vec![self.frame(id)],
+        };
         let mut area = skin::Area::Padding;
         let mut margin = 0.0;
         if shown.contains(&kobo_flow::style::Overflow::Clip) {
@@ -439,16 +461,25 @@ impl<'a, 'v> Painter<'a, 'v> {
                 }
             }
         }
-        let mut shape = boxes::grown(f.shape(&skin, area), margin);
         const FAR: f32 = 1.0e5;
-        for (i, o) in shown.iter().enumerate() {
-            if *o == Visible {
-                shape = plain(shape.rect);
-                shape.rect.at[i] -= FAR;
-                shape.rect.size[i] += 2.0 * FAR;
+        let one = |f: &Frame| {
+            let mut shape = boxes::grown(f.shape(&skin, area), margin);
+            for (i, o) in shown.iter().enumerate() {
+                if *o == Visible {
+                    shape = plain(shape.rect);
+                    shape.rect.at[i] -= FAR;
+                    shape.rect.size[i] += 2.0 * FAR;
+                }
             }
+            shape
+        };
+        if let [f] = frames[..] {
+            return Some((one(&f), None));
         }
-        Some(shape)
+        // What is in it is seen in each of its pieces, and not between them.
+        let rects: Vec<Rect> = frames.iter().map(|f| one(f).rect).collect();
+        let all = rects.iter().copied().reduce(boxes::around)?;
+        Some((plain(all), Some(outline_of(&rects))))
     }
     /// Brings the clips in force to those of what is painted next.
     pub fn go_to(&mut self, clip: u32) {
@@ -469,9 +500,11 @@ impl<'a, 'v> Painter<'a, 'v> {
         for c in chain {
             if !self.open.contains(&c) {
                 self.open.push(c);
-                let shape = self.clips[c as usize - 1].shape;
+                let clip = &self.clips[c as usize - 1];
+                let (shape, corners) = (clip.shape, clip.corners.clone());
                 self.push(Item::layer(Layer {
                     clip: Some(shape),
+                    corners,
                     ..Layer::default()
                 }));
             }

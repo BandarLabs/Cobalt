@@ -262,6 +262,8 @@ struct Rare {
     column_slice: Option<columns::Slice>,
     /// Its rows of columns, if lines are drawn in the gaps of these.
     column_rows: Option<Box<columns::rules::Rows>>,
+    /// The columns from where a box out of the flow would stand in it on.
+    stood_slice: Option<columns::Slice>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
 }
@@ -392,6 +394,8 @@ pub struct Flow {
     /// What goes over all columns from within a block in one of them, while
     /// these are laid out.
     spanning: Option<Box<columns::sets::Spanning>>,
+    /// The columns that are being filled one after the other.
+    pages: Option<Box<columns::pages::Pages>>,
 }
 /// Sees to it that a layout which is broken off again and again ends all the
 /// same: each time has to finish something that stays.
@@ -452,6 +456,7 @@ impl Flow {
             pace: Pace::default(),
             halfway: None,
             spanning: None,
+            pages: None,
         }
     }
     /// The text in this counts together with that of the others that have the
@@ -1649,6 +1654,9 @@ impl Flow {
                 }
             } else if n.look.is_out() {
                 p.still_in = owner;
+                if let Some(r) = &mut n.rare {
+                    r.stood_slice = None;
+                }
                 flip(&mut p.still, [0.0; 2], [0.0; 2]);
             } else {
                 flip(&mut p.at, p.size, p.moved);

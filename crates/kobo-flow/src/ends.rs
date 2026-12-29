@@ -51,6 +51,8 @@ impl Flow {
         if wanted == Ends::Full
             || !items.iter().all(is_plain)
             || run.floats.reaches(run.top + run.next_y())
+            // Where columns end decides on the lines there.
+            || self.pages.is_some()
         {
             return self.fill(run, &items, Limit::None);
         }
