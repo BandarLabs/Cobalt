@@ -649,6 +649,54 @@ fn the_first_change_of_a_height_takes_its_time_too() {
     all_say(page, &[(look, "0px,50px")]);
 }
 #[test]
+fn a_change_that_is_held_at_once_is_told_all_the_same() {
+    let mut p = page_of("<p id=t></p>");
+    p.eval(
+        "var all = []; getComputedStyle(t).opacity;
+         for (const k of ['run', 'start', 'end']) t.addEventListener('transition' + k, () => all.push(k));
+         t.style.transition = 'opacity 1s -500ms linear'; t.style.opacity = 0; t.getAnimations()[0].pause()",
+    )
+    .expect("nothing is wrong with it");
+    p.run(Duration::from_millis(50));
+    assert_eq!(p.eval("all.join()").as_deref(), Ok("run,start"));
+}
+#[test]
+fn a_change_long_before_anybody_looks_takes_its_time() {
+    let look = "cs.opacity; t.style.transition = 'opacity 100s -50s linear'; t.style.opacity = 0;
+        const end = performance.now() + 150; while (performance.now() < end); cs.opacity";
+    all_say("<p id=t></p>", &[(look, "0.5")]);
+}
+#[test]
+fn a_frame_has_the_size_that_the_page_around_it_gives_it_before_its_styles_are_read() {
+    let page = "<iframe id=t style='width: 100px'></iframe>";
+    let look = "const d = t.contentDocument; d.open();
+        d.write('<style>@media (min-width: 101px) { body { z-index: 7 } }</style><body>'); d.close();
+        const at = () => getComputedStyle(d.body).zIndex, was = at();
+        t.style.width = '200px'; [was, at()].join()";
+    all_say(page, &[(look, "auto,7")]);
+}
+#[test]
+fn letters_that_grow_in_something_enlarged_are_as_large_as_they_are_said_to_be() {
+    let page = "<div style='zoom: 2'><p id=t style='font-size: 10px'>x</p></div>";
+    let look = "const a = t.animate([{fontSize: '10px'}, {fontSize: '20px'}], 1000);
+        a.pause(); a.currentTime = 300; cs.fontSize";
+    all_say(page, &[(look, "13px")]);
+}
+#[test]
+fn what_goes_by_something_that_moves_is_where_that_is() {
+    let page = "<style>@property --l { syntax: '<length>'; inherits: true; initial-value: 0px }
+        #b { margin-left: var(--l); padding-left: 1em; color: inherit }</style>
+        <p id=t style='font-size: 10px; color: rgb(0, 0, 0)'><i id=b>x</i></p>";
+    let look = "const b = document.getElementById('b'), c = getComputedStyle(b);
+        const all = [{'--l': '100px'}, {fontSize: '20px'}, {color: 'rgb(200, 0, 0)'}].map(
+            to => t.animate(to, 1000));
+        for (const a of all) { a.pause(); a.currentTime = 500; }
+        const at = () => [c.marginLeft, c.paddingLeft, c.color].join(), was = at();
+        all.forEach(a => a.cancel()); was + ' ' + at()";
+    let want = "50px,15px,rgb(100, 0, 0) 0px,10px,rgb(0, 0, 0)";
+    all_say(page, &[(look, want)]);
+}
+#[test]
 fn how_a_change_goes_along_is_no_name_of_a_property() {
     let look = "t.style.transition = 'linear 100s -50s'; t.style.opacity = 0;
         [cs.transitionProperty, cs.transitionTimingFunction, cs.opacity].join()";

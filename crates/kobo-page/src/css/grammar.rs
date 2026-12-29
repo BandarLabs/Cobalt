@@ -870,10 +870,7 @@ fn url(cur: &mut Cur) -> Option<String> {
                 return None;
             };
             write_string(&mut out, s);
-            if !inner.done() {
-                out.push(' ');
-                out.push_str(&plain(&inner.toks[inner.at..]));
-            }
+            out.push_str(&super::asking::Asking::read(&mut inner)?.text());
         }
         _ => return None,
     }
@@ -1122,7 +1119,12 @@ pub fn plain(toks: &[Tok]) -> String {
             if is_math(&f) {
                 let mut c = cur;
                 if let Some((v, _)) = Calc::read(&mut c, Some(Kind::Length)) {
-                    out.push_str(&v.write());
+                    let s = v.write();
+                    // One part of a color, for which a page wrote a sum.
+                    match value::COLOR_PARTS.contains(&&*s) {
+                        true => out += &format!("calc({s})"),
+                        false => out += &s,
+                    }
                     cur = c;
                     continue;
                 }
