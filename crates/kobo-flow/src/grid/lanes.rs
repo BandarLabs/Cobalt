@@ -201,7 +201,35 @@ impl Flow {
             false => (ends - gap).max(0.0),
         };
         f.sizes[stack] = vec![whole];
+        if by_words.is_none() {
+            Self::give_room(f, across, whole);
+        }
         whole
+    }
+    /// What has nothing right after it in its lanes, as something over several
+    /// of them comes next or nothing at all, may stand anywhere up to there.
+    fn give_room(f: &mut Frame, across: usize, whole: f32) {
+        let gap = f.gap[1 - across];
+        let mut lanes: Vec<Vec<(f32, usize)>> = vec![Vec::new(); f.plan.empty[across].len()];
+        for (n, (_, spans)) in f.plan.items.iter().enumerate() {
+            let from = f.at_in_stack.get(n).map_or(0.0, |a| a[0]);
+            for t in spans[across].range() {
+                if let Some(l) = lanes.get_mut(t) {
+                    l.push((from, n));
+                }
+            }
+        }
+        let mut ends = vec![whole; f.plan.items.len()];
+        for l in &mut lanes {
+            l.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for two in l.windows(2) {
+                let end = &mut ends[two[0].1];
+                *end = end.min(two[1].0 - gap);
+            }
+        }
+        for (place, end) in f.at_in_stack.iter_mut().zip(ends) {
+            place[1] = place[1].max(end - place[0]);
+        }
     }
     /// The length of an item that has got its lanes.
     fn length_at(&mut self, f: &Frame, n: usize, by_words: Option<usize>) -> f32 {

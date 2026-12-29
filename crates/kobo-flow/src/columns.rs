@@ -1,9 +1,11 @@
 //! Text in columns, in a simple form: what is in it is laid out as one long
 //! column, which is then cut between blocks and lines.
 
+pub(crate) mod cuts;
 mod decoration;
 mod flex;
 mod nested;
+pub(crate) mod rules;
 
 use std::collections::HashMap;
 use std::rc::Rc;

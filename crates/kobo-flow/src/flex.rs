@@ -115,8 +115,9 @@ impl Flow {
         }
     }
     fn gaps_of(&self, look: &Look, whole: [Option<f32>; 2], ways: [usize; 2]) -> [f32; 2] {
+        // Gaps between columns are along the lines, whichever way these run.
         ways.map(|axis| {
-            let l = look.gap[1 - axis];
+            let l = look.gap[usize::from(axis == look.mode.line())];
             self.len(l, whole[axis]).unwrap_or(0.0).max(0.0)
         })
     }
@@ -374,7 +375,9 @@ impl Flow {
                 let m = i.edges.margin;
                 [i.at[0] - m[a], i.at[0] + i.size[0] + m[b]]
             });
-            let gaps = crate::gaps::of_lines(&rows, inner[0], bar.is_row, bar.ways, ways);
+            let page = Self::turned(&look);
+            let turned = [0, 1].map(|n| bar.turned[n] != page[bar.ways[n]]);
+            let gaps = crate::gaps::of_lines(&rows, inner[0], bar.is_row, bar.ways, ways, turned);
             self.node_mut(id).rare().gaps = gaps;
         }
         for i in &mut all {

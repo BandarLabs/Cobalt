@@ -1257,6 +1257,7 @@ impl Flow {
             self.store_edges(id, &e);
             self.node_mut(id).place.size = size;
         }
+        let mut stood = Vec::new();
         for (n, &(k, spans)) in f.plan.items.iter().enumerate() {
             let here = (spans[1].at, shims[1][n].is_none(), spans[0].at);
             let there = (spans[1].end(), shims[1][n].is_some(), spans[0].end());
@@ -1288,6 +1289,7 @@ impl Flow {
             let own = kid.stands_at();
             let safe = kid.tracks.as_ref().map_or([false; 2], |t| t.safe.own);
             let follows = self.follows(k);
+            let mut own_place = [[0.0; 2]; 2];
             for i in 0..2 {
                 let axis = ways[i];
                 let (mut a, mut b) = if axis == 0 { (3, 1) } else { (0, 2) };
@@ -1313,10 +1315,26 @@ impl Flow {
                     Some((true, by)) => left - by,
                     None => way.stance(side, is_safe, Self::turned(&kid)).by(left),
                 };
+                own_place[i] = [area[i][0] + by, m.margin[a]];
                 place[axis] = begin(i) + area[i][0] + m.margin[a] + by;
                 if turned[axis] {
                     place[axis] = size[axis] - place[axis] - got.size[axis];
                 }
+            }
+            if let (Some(stack), true) = (f.plan.stack, keeps && look.has_lines) {
+                let filled = f.at_in_stack.get(n).map_or(0.0, |a| a[0]);
+                let mut s = crate::gaps::lanes::Stood::new(spans[1 - stack], filled);
+                let whole = |i: usize| {
+                    let from = own_place[i][0];
+                    [from, from + got.size[ways[i]] + m.margin_along(ways[i])]
+                };
+                let bare = |i: usize| {
+                    let from = own_place[i][0] + own_place[i][1];
+                    [from, from + got.size[ways[i]]]
+                };
+                s.room = [area[stack][0], area[stack][0] + area[stack][1]];
+                (s.outer, s.body, s.across) = (whole(stack), bare(stack), bare(1 - stack));
+                stood.push(s);
             }
             if ends[0] {
                 first_at = here;
@@ -1369,7 +1387,33 @@ impl Flow {
                     false => ends,
                 }
             });
-            let gaps = crate::gaps::of_grid(&f, &at, ways, [way(0), way(1)], room);
+            let places = [way(0), way(1)];
+            let gaps = match f.plan.stack {
+                Some(stack) => {
+                    // What is not put anywhere has all the room there is.
+                    let from = at[stack].first().copied().unwrap_or(0.0);
+                    let long = f.sizes[stack].first().copied().unwrap_or(0.0);
+                    let bounds = match sides[stack] {
+                        None | Some(AlignContent::Stretch) => {
+                            [from.min(0.0), rooms[stack].max(from + long)]
+                        }
+                        _ => [from, from + long],
+                    };
+                    let lanes = crate::gaps::lanes::Lanes {
+                        stack,
+                        at: &at[1 - stack],
+                        sizes: &f.sizes[1 - stack],
+                        empty: &f.plan.empty[1 - stack],
+                        items: &stood,
+                        gap: f.gap[stack],
+                        bounds,
+                        axes: ways,
+                        ways: places,
+                    };
+                    lanes.gaps()
+                }
+                None => crate::gaps::of_grid(&f, &at, ways, places, room),
+            };
             self.node_mut(id).rare().gaps = gaps;
         }
         self.keep_lines(&mut f, at, &e, from);
