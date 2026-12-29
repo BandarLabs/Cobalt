@@ -23,7 +23,39 @@ fn byte_at(text: &str, units: u32) -> usize {
     text.len()
 }
 
+/// How far the text of a field is moved to the left: as far as it is scrolled,
+/// but so that the place that is typed at, `far` in the text, is to be seen.
+pub fn moved_by(scrolled: f32, far: Option<f32>, room: f32) -> f32 {
+    match far {
+        Some(far) => scrolled.max(far - (room - 1.0)).min(far.max(0.0)).max(0.0),
+        None => scrolled,
+    }
+}
+
 impl Boxes {
+    /// Whether an element is a field with a single line that is typed in.
+    pub fn is_line_field(&self, p: &Page, n: NodeId) -> bool {
+        !forms::is_text_area(&p.dom, n)
+            && crate::field::is_field(p, n)
+            && !forms::input_type(&p.dom, n).is_temporal()
+    }
+    /// How much wider the text of such a field is than what it shows.
+    pub fn typed_beyond(&self, p: &Page, n: NodeId) -> Option<f32> {
+        let (d, id) = self.find(p, n)?;
+        let fonts = self.fonts.as_deref()?;
+        let (look, place) = (d.flow.look(id), d.flow.place(id));
+        let sides = [1, 3].map(|i| place.border[i] + place.padding[i]);
+        let room = place.size[0] - sides[0] - sides[1];
+        let text = forms::value_of(p, n).to_str();
+        let whole = match forms::input_type(&p.dom, n) {
+            Type::Password => {
+                let dots = "\u{2022}".repeat(text.chars().count());
+                fonts.width(&look.font, &dots)
+            }
+            _ => fonts.width(&look.font, &text),
+        };
+        Some((whole - room).ceil().max(0.0))
+    }
     /// The boxes of a stretch of what is typed in a field, one for each line. A
     /// place between two letters has one that is as wide as nothing. A field
     /// that is not shown has none.
@@ -79,15 +111,14 @@ impl Boxes {
                 _ => 0.0,
             };
             // The place that is typed at is always to be seen.
-            let mut shift = 0.0;
             let mut start = ((room[0] - whole) * align).max(0.0);
-            if crate::focus::now(p) == Some(n) {
+            let far = (crate::focus::now(p) == Some(n)).then(|| {
                 let (_, end, _) = forms::selection_of(p, n);
-                let far = wide(&text[..byte_at(&text, end)]);
-                shift = (far - (room[0] - 1.0)).max(0.0);
-                if shift > 0.0 {
-                    start = 0.0;
-                }
+                wide(&text[..byte_at(&text, end)])
+            });
+            let shift = moved_by(self.scrolled_by(n)[0], far, room[0]);
+            if shift > 0.0 {
+                start = 0.0;
             }
             let y = (room[1] - line) / 2.0;
             let (x, w) = match back {
@@ -127,7 +158,15 @@ impl Boxes {
 
 #[cfg(test)]
 mod tests {
-    use super::byte_at;
+    use super::{byte_at, moved_by};
+
+    #[test]
+    fn a_field_stays_where_it_is_scrolled_as_long_as_the_caret_is_seen() {
+        assert_eq!(moved_by(10.0, None, 100.0), 10.0);
+        assert_eq!(moved_by(10.0, Some(50.0), 100.0), 10.0);
+        assert_eq!(moved_by(0.0, Some(150.0), 100.0), 51.0);
+        assert_eq!(moved_by(60.0, Some(20.0), 100.0), 20.0);
+    }
 
     #[test]
     fn a_place_within_a_character_is_the_end_of_it() {

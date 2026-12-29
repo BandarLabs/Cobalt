@@ -82,6 +82,10 @@ impl Boxes {
                     (r[1].min(0.0), (r[3] - h).max(0.0)),
                 ])
             }
+            Pane::Element(n) if self.is_line_field(p, n) => {
+                let most = f64::from(self.typed_beyond(p, n)?);
+                Some([(0.0, most), (0.0, 0.0)])
+            }
             Pane::Element(n) => {
                 let look = self.dress(n)?.look.clone();
                 if !look.overflow.iter().any(|o| o.scrolls()) || self.is_plain_inline(p, n) {

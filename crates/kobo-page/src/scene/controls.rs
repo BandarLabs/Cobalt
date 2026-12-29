@@ -463,17 +463,20 @@ impl Painter<'_, '_> {
             let text = text.replace(['\n', '\r'], " ");
             // The place that is typed at is always to be seen.
             let mut room = room;
-            if let Some(c) = &caret {
+            let scrolled = self.d.scrolled(n)[0];
+            if caret.is_some() || scrolled > 0.0 {
                 let font = self.font(id);
-                let far = self.fonts.width(&font, c);
+                let far = caret.as_ref().map(|c| self.fonts.width(&font, c));
                 let whole = self.fonts.width(&font, &text);
                 let slack = room.size[0] - 1.0;
-                let shift = (far - slack).max(0.0);
-                let x = room.at[0] + ((slack - whole) * align).max(0.0) + far - shift;
-                let (line, _) = self.line_of(id);
-                let y = room.at[1] + (room.size[1] - line) / 2.0;
-                let ink = self.caret_color(n, skin.color);
-                self.fill(plain(rect(x, y, 1.0, line)), ink);
+                let shift = crate::boxes::query::typed::moved_by(scrolled, far, room.size[0]);
+                if let Some(far) = far {
+                    let x = room.at[0] + ((slack - whole) * align).max(0.0) + far - shift;
+                    let (line, _) = self.line_of(id);
+                    let y = room.at[1] + (room.size[1] - line) / 2.0;
+                    let ink = self.caret_color(n, skin.color);
+                    self.fill(plain(rect(x, y, 1.0, line)), ink);
+                }
                 if shift > 0.0 {
                     self.push(Item::layer(Layer {
                         clip: Some(plain(room)),
