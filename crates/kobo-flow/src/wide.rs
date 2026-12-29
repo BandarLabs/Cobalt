@@ -326,7 +326,13 @@ impl Flow {
             [least, most] = [least, most].map(|w| self.resized(id, Which::Own, axis, w, None, &e));
             (least, most) = (least.min(most), most.max(least));
         }
-        let limits = self.bounds(id, axis, None, &e);
+        let mut limits = self.bounds(id, axis, None, &e);
+        if is_share(look.min[axis]) {
+            // Of a least size only the share is nothing, not what is added to it.
+            let least = self.named(id, look.min[axis], axis, Some(0.0), &e);
+            limits.0 = limits.0.max(least.unwrap_or(0.0));
+            limits.1 = limits.1.max(limits.0);
+        }
         let (low, high) = match look.ratio.is_some() {
             true => {
                 let whole = self.known_height(id, 1 - axis);

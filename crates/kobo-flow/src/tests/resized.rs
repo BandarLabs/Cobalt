@@ -183,3 +183,15 @@ fn a_field_is_wider_than_its_shape_where_its_words_are_unless_it_may_be_less() {
     assert_eq!(wide(Len::Auto), 70.0);
     assert_eq!(wide(Len::ZERO), 50.0);
 }
+#[test]
+fn what_is_added_to_a_share_counts_for_how_wide_a_box_around_is() {
+    let mut p = Page::new(block());
+    let mut float = block();
+    float.float = Float::Left;
+    let float = p.add(p.root, float);
+    let mut s = block();
+    s.min[0] = p.flow.math(Rc::new(|whole| 60.0 + whole * 0.0));
+    let inner = p.add(float, s);
+    p.add(inner, sized(10.0, 10.0));
+    assert_eq!(p.at(float)[2], 60.0);
+}
