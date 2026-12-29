@@ -2052,6 +2052,14 @@ mod tests {
         }
     }
     #[test]
+    fn a_thick_line_is_thicker_where_all_is_larger() {
+        let mut p = read("<b id=a style='zoom:2;border:solid'>x</b>");
+        let a = by_id(&mut p, "a");
+        assert_eq!(&*value(&mut p.vm, a, "border-top-width"), "6px");
+        let told = p.eval("getComputedStyle(document.querySelector('b')).borderTopWidth");
+        assert_eq!(told.expect("it is told"), "3px");
+    }
+    #[test]
     fn elements_that_say_the_same_of_themselves_share_what_was_read_until_one_changes() {
         let mut p = read("<p id=a style='color:red'>x<p id=b style='color:red'>y<p id=c>z");
         let [a, b, c] = ["a", "b", "c"].map(|id| by_id(&mut p, id));

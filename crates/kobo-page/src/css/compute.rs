@@ -332,13 +332,14 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         if matches!(&*style, "none" | "hidden") && !name.starts_with("outline") {
             return "0px".into();
         }
-        let t = match t {
-            "thin" => "1px",
-            "medium" => "3px",
-            "thick" => "5px",
-            t => t,
+        // These are no lengths that `zoom` has been at yet.
+        let word = match t {
+            "thin" => 1.0,
+            "medium" => 3.0,
+            "thick" => 5.0,
+            t => return resolve_math(t, &b.env),
         };
-        return resolve_math(t, &b.env);
+        return number(word * b.zoom) + "px";
     }
     let t = if t.bytes().any(|c| c.is_ascii_digit()) || t.contains("calc(") {
         resolve_math(t, &b.env)
