@@ -3,6 +3,7 @@ use crate::style::*;
 
 mod changes;
 mod columns;
+mod edges;
 mod flexes;
 mod formulas;
 mod grids;
