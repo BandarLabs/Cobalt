@@ -1021,7 +1021,9 @@ pub fn synthetic_click(vm: &mut Vm, n: NodeId, by_person: bool) -> Res<bool> {
         primary: false,
     };
     let e = mouse_event(vm, &POINTER_EVENT, "click", how, s, &[]);
-    crate::event::data(vm, e).trusted = by_person;
+    let click = crate::event::data(vm, e);
+    click.trusted = by_person;
+    click.click_without_position = true;
     dispatch(vm, Target::Node(n), e)
 }
 

@@ -77,6 +77,8 @@ pub struct Event {
     pub cancelable: bool,
     pub composed: bool,
     pub trusted: bool,
+    /// A click from a key, label or click() has no pointer position.
+    pub click_without_position: bool,
     pub canceled: bool,
     stopped: bool,
     stopped_now: bool,
@@ -243,6 +245,7 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         cancelable: false,
         composed: false,
         trusted: false,
+        click_without_position: false,
         canceled: false,
         stopped: false,
         stopped_now: false,
@@ -501,6 +504,7 @@ impl Event {
         self.stopped_now = false;
         self.canceled = false;
         self.trusted = false;
+        self.click_without_position = false;
         self.target = Value::NULL;
         self.shown = None;
         self.kind = kind;

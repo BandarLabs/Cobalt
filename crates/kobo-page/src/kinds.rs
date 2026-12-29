@@ -674,6 +674,11 @@ fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
         vm.to_number(v)
     };
     if matches!(c.data, 4 | 5) {
+        // Activating a button without a pointer does not mean a click
+        // at the top left of the viewport. Image submitters send (0, 0).
+        if event.click_without_position {
+            return Ok(Value::ZERO);
+        }
         // Scripts may read a retained event after dispatch, when
         // currentTarget is already null but target is still available.
         let point = (client(vm, "clientX")?, client(vm, "clientY")?);
@@ -683,7 +688,11 @@ fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
         } else {
             None
         };
-        let (x, y) = local.unwrap_or(point);
+        // Until there is a target box, offsets are page coordinates.
+        let (x, y) = local.unwrap_or_else(|| {
+            let scroll = crate::ui::scrolled(page(vm));
+            (point.0 + scroll.0, point.1 + scroll.1)
+        });
         let v = if c.data == 4 { x } else { y };
         return Ok(Value::num(if fine { v } else { v.round() + 0.0 }));
     }
@@ -813,8 +822,7 @@ mod tests {
 mod mouse_tests {
     use crate::{LivePage, Options};
 
-    #[test]
-    fn offsets_use_the_targets_padding_edge_even_after_dispatch() {
+    fn page_with(html: &str) -> LivePage {
         let options = Options {
             fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
             ..Options::default()
@@ -824,8 +832,74 @@ mod mouse_tests {
             options,
             Box::new(crate::net::Offline::new()),
         );
-        p.read("<body><canvas id=plot style='position:absolute;left:8px;top:46.5px;border:3px solid;padding:5px'></canvas>");
+        p.read(html);
         p.end();
+        p
+    }
+
+    #[test]
+    fn offsets_follow_page_scroll_before_dispatch() {
+        let mut p = page_with("<div style='width:4000px;height:10000px'></div>");
+        let script = "
+            const mouse = new MouseEvent('mousedown', {clientX:10, clientY:20});
+            const point = () => [mouse.pageX, mouse.pageY, mouse.offsetX, mouse.offsetY];
+            const first = point();
+            scrollBy(100, 5000);
+            first.concat(point()).join()
+        ";
+        let result = p.eval(script).unwrap();
+        assert_eq!(result, "10,20,10,20,110,5020,110,5020");
+    }
+
+    #[test]
+    fn clicking_an_image_without_a_pointer_sends_zero_coordinates() {
+        for method in ["get", "post"] {
+            let mut p = page_with(&format!(
+                "<form method={method} action=/send>
+                 <input type=image name=other>
+                 <input type=image name=pic id=photo value=ignored
+                        style='position:absolute;left:80px;top:60px;border:none'>
+                 </form>"
+            ));
+            let script = "
+                const seen = [];
+                photo.onclick = e => seen.push(e.offsetX, e.offsetY);
+                photo.click();
+                seen.join()
+            ";
+            let result = p.eval(script).unwrap();
+            assert_eq!(result, "0,0");
+            let asks = p.asks();
+            let sent = asks
+                .iter()
+                .find_map(|ask| match ask {
+                    crate::ask::Ask::Go(to) => Some(to),
+                    _ => None,
+                })
+                .expect("the image submitted the form");
+            if method == "get" {
+                assert_eq!(sent.url, "https://a.test/send?pic.x=0&pic.y=0");
+            } else {
+                assert_eq!(sent.body.as_slice(), b"pic.x=0&pic.y=0");
+            }
+        }
+
+        // A script can supply the same pointerId with an actual position.
+        let mut p = page_with(
+            "<input id=photo type=image style='position:absolute;left:80px;top:60px;border:none'>",
+        );
+        let script = "
+            const click = new PointerEvent('click', {pointerId:-1,clientX:82,clientY:66});
+            photo.dispatchEvent(click);
+            [click.offsetX, click.offsetY].join()
+        ";
+        let result = p.eval(script).unwrap();
+        assert_eq!(result, "2,6");
+    }
+
+    #[test]
+    fn offsets_use_the_targets_padding_edge_even_after_dispatch() {
+        let mut p = page_with("<body><canvas id=plot style='position:absolute;left:8px;top:46.5px;border:3px solid;padding:5px'></canvas>");
         let result = p.eval("
             const seen = [];
             const event = new MouseEvent('mousemove', {clientX:142.875, clientY:138.125, bubbles:true});
