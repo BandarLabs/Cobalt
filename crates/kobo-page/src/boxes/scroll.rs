@@ -274,7 +274,7 @@ impl Rest {
             _ => return None,
         })
     }
-    /// Going far to go for what is from `a` to `b` in a view so long.
+    /// How far to go for what is from `a` to `b` in a view so long.
     fn by(self, a: f64, b: f64, view: f64) -> f64 {
         match self {
             Rest::Start => a,
@@ -337,7 +337,7 @@ pub(super) fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
         None => v.strip_suffix("px").and_then(number).unwrap_or(0.0),
     }
 }
-/// Going much of what is in a pane is seen at once.
+/// How much of what is in a pane is seen at once.
 pub fn room_of(p: &Page, pane: Pane) -> [f64; 2] {
     let b = p.part_ref::<Boxes>();
     let size = b.and_then(|b| match pane {
@@ -530,7 +530,7 @@ fn keeps_rest(vm: &mut Vm, e: NodeId, pane: Pane) -> [bool; 2] {
     let mut says = |i: usize| scrolls[i] && crate::css::value(vm, e, names[i]) != "auto";
     [says(0), says(1)]
 }
-/// Going large all of the page is, as far as anybody knows.
+/// How large all of the page is, as far as anybody knows.
 pub fn page_size(p: &mut Page) -> (f64, f64) {
     let told = p.part::<Ui>().page_size;
     let root = p.dom.document_element(p.main_doc());

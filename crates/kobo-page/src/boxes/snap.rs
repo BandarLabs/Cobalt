@@ -34,7 +34,7 @@ impl Rests {
         self.on.iter_mut().for_each(|l| l.retain(|n| !gone(n.0)));
     }
 }
-/// Going a pane was scrolled.
+/// How a pane was scrolled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Going {
     /// To a place.
@@ -61,7 +61,7 @@ struct Area {
     n: NodeId,
     /// From where to where it goes in all that the pane has, across and down.
     parts: [(f64, f64); 2],
-    /// Going far the pane is scrolled when it rests there.
+    /// How far the pane is scrolled when it rests there.
     stops: [Option<f64>; 2],
     always: bool,
 }
@@ -72,7 +72,7 @@ struct Sight {
     must: bool,
     /// The way in which the lines of the pane follow each other.
     block: usize,
-    /// Going much is seen of what the pane has, and how much of that at each end
+    /// How much is seen of what the pane has, and how much of that at each end
     /// does not count.
     size: [f64; 2],
     pads: [(f64, f64); 2],
@@ -185,7 +185,7 @@ fn look(vm: &mut Vm, pane: Pane) -> Option<Sight> {
     })
 }
 impl Sight {
-    /// Going long the part is in which things come to rest.
+    /// How long the part is in which things come to rest.
     fn port(&self, i: usize) -> f64 {
         self.size[i] - self.pads[i].0 - self.pads[i].1
     }
