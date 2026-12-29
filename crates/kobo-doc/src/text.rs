@@ -36,13 +36,96 @@ const MAX_ASIDE_GROUPS: usize = 16;
 /// Reads a plain text file.
 #[must_use]
 pub fn parse(source: &str) -> Document {
-    let source = normalise_breaks(source);
+    let source = normalise_breaks(source.trim_start_matches('\u{feff}'));
     let mut builder = Builder::new();
     let body = read_gutenberg_header(&source, &mut builder);
-    for group in asides(paragraphs(body)) {
-        push_group(&mut builder, &group);
+    let groups = asides(paragraphs(body));
+    for (i, group) in groups.iter().enumerate() {
+        // Some plain editions start with a placeholder for the missing
+        // cover. Keep actual descriptions and all in-text illustrations.
+        if matches!(group.as_slice(), [line] if line.trim() == "[Illustration]")
+            && i > 0
+            && groups[i - 1][0].starts_with(GUTENBERG_START)
+            && groups.get(i + 1).is_some_and(|next| {
+                matches!(next.as_slice(), [title] if title_matches(&builder.document, title))
+            })
+        {
+            continue;
+        }
+        push_group(&mut builder, group);
     }
-    builder.finish().text_book()
+    let mut document = builder.finish().text_book();
+    mark_title(&mut document);
+    link_contents(&mut document);
+    document
+}
+
+fn mark_title(document: &mut Document) {
+    let [first, second, ..] = &document.blocks[..] else {
+        return;
+    };
+    let (Some(title), Some(credit), Some(author)) =
+        (first.text(), second.text(), document.author.as_deref())
+    else {
+        return;
+    };
+    if !title_matches(document, title)
+        || !credit
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(&format!("by {author}"))
+    {
+        return;
+    }
+    // Keep an edition statement with the title and the byline.
+    let edition = matches!(document.blocks.get(2), Some(Block::Heading {text, ..})
+        if text.split_whitespace().any(|w| w.eq_ignore_ascii_case("edition")));
+    let end = if edition { 3 } else { 2 };
+    document.title_page = Some(0..end);
+    document
+        .rich
+        .entry(end - 1)
+        .or_default()
+        .style
+        .page_break_after = true;
+    document.contents.retain(|entry| entry.block >= end);
+}
+
+fn title_matches(document: &Document, line: &str) -> bool {
+    document.title.as_deref().is_some_and(|title| {
+        title
+            .replace('’', "'")
+            .eq_ignore_ascii_case(&line.trim().replace('’', "'"))
+    })
+}
+
+/// Link only complete labels with one unambiguous destination later in
+/// the book. A printed index may name a chapter the file doesn't contain.
+fn link_contents(document: &mut Document) {
+    let mut targets = std::collections::BTreeMap::new();
+    for entry in &document.contents {
+        targets
+            .entry(entry.title.as_str())
+            .and_modify(|at| *at = None)
+            .or_insert(Some(entry.block));
+    }
+    for (&block, rich) in &document.rich {
+        if !rich.style.contents_entry || document.links.len() >= crate::MAX_LINKS {
+            continue;
+        }
+        let Some(text) = document.blocks[block].text() else {
+            continue;
+        };
+        if let Some(&Some(at)) = targets.get(text).filter(|at| at.is_some_and(|n| n > block)) {
+            let target = format!("chapter-{at}");
+            document.anchors.insert(target.clone(), at);
+            document.links.push(crate::Link {
+                block,
+                text: text.to_owned(),
+                at: Some(0),
+                target,
+            });
+        }
+    }
 }
 
 /// Reads the header of a Gutenberg file, and hands back the rest.
@@ -165,6 +248,26 @@ fn unmark(text: &str) -> String {
     if !text.contains('_') {
         return text.to_owned();
     }
+    text.split_inclusive(char::is_whitespace)
+        .map(|word| {
+            // A leading underscore in a file name is part of its spelling.
+            if word.starts_with('_')
+                && word
+                    .trim_end()
+                    .trim_end_matches(['.', ','])
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| {
+                        !ext.is_empty() && ext.chars().all(char::is_alphanumeric)
+                    })
+            {
+                return word.to_owned();
+            }
+            unmark_word(word)
+        })
+        .collect()
+}
+
+fn unmark_word(text: &str) -> String {
     let characters: Vec<char> = text.chars().collect();
     characters
         .iter()
@@ -182,8 +285,98 @@ fn unmark(text: &str) -> String {
         .collect()
 }
 
+fn numbered_chapter(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("chapter"))
+        && words.next().is_some_and(|n| {
+            let n = n.trim_end_matches(['.', ':']);
+            !n.is_empty()
+                && (n.bytes().all(|b| b.is_ascii_digit())
+                    || n.chars().all(|c| "IVXLCDM".contains(c)))
+        })
+}
+
+/// Multiple spaces or tabs can delimit data columns. Require repeated
+/// structure and numeric data to avoid turning indented verse into a grid.
+fn columns(group: &[&str]) -> Option<Vec<Vec<String>>> {
+    if group.len() < 3 || !(group[0].trim().contains("  ") || group[0].trim().contains('\t')) {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut width = None;
+    for line in group {
+        let cells: Vec<_> = line
+            .trim()
+            .split('\t')
+            .flat_map(|s| s.split("  "))
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .take(crate::MAX_ROW_CELLS + 1)
+            .map(str::to_owned)
+            .collect();
+        if !(3..=crate::MAX_ROW_CELLS).contains(&cells.len())
+            || cells.len() != *width.get_or_insert(cells.len())
+            || (!rows.is_empty() && !line.bytes().any(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        rows.push(cells);
+    }
+    Some(rows)
+}
+
 /// Decides what one group of lines is, and adds it.
 fn push_group(builder: &mut Builder, group: &[&str]) {
+    if let [label, title] = group {
+        if numbered_chapter(label)
+            && label.split_whitespace().count() == 2
+            && title.chars().count() <= HEADING_WIDTH
+            && !numbered_chapter(title)
+            && !title.ends_with('.')
+        {
+            builder.push(Block::Heading {
+                level: 1,
+                text: unmark(&group.join(" ")),
+            });
+            return;
+        }
+    }
+    if group.len() >= 2
+        && builder
+            .blocks()
+            .last()
+            .and_then(Block::text)
+            .is_some_and(|s| {
+                s.eq_ignore_ascii_case("contents") || s.eq_ignore_ascii_case("table of contents")
+            })
+        && group.iter().all(|line| numbered_chapter(line))
+    {
+        for line in group {
+            let at = builder.len();
+            builder.push(Block::Paragraph(unmark(line)));
+            if builder.len() > at {
+                builder
+                    .document
+                    .rich
+                    .entry(at)
+                    .or_default()
+                    .style
+                    .contents_entry = true;
+            }
+        }
+        return;
+    }
+    if let Some(rows) = columns(group) {
+        for (i, cells) in rows.into_iter().enumerate() {
+            builder.push(Block::Row {
+                header: i == 0 && !group[0].bytes().any(|b| b.is_ascii_digit()),
+                cells,
+            });
+        }
+        return;
+    }
     if let Some(rule) = is_a_rule(group) {
         builder.push(rule);
         return;
@@ -262,7 +455,10 @@ fn is_a_heading(group: &[&str]) -> Option<Block> {
         .chars()
         .filter(|character| character.is_alphabetic())
         .all(char::is_uppercase);
-    if shouted {
+    if shouted
+        || line.eq_ignore_ascii_case("contents")
+        || line.eq_ignore_ascii_case("table of contents")
+    {
         return Some(Block::Heading {
             level: 1,
             text: line.to_owned(),
@@ -376,6 +572,42 @@ fn is_verse(group: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_matching_title_keeps_its_credits_and_the_index_links_to_split_chapters() {
+        let doc = parse(&a_gutenberg_file(
+            "[Illustration]\n\nSomething\n\nby A Person\n\nFIRST EDITION\n\nContents\n\n CHAPTER I.    Where?\n CHAPTER II.   Home\n\nCHAPTER I.\nWhere?\n\n[Illustration: A map]\n\nCHAPTER II.\nHome\n\nAt last.\n",
+        ));
+        assert_eq!(doc.title_page, Some(0..3));
+        assert_eq!(doc.contents.len(), 3);
+        assert_eq!(doc.links.len(), 2);
+        for link in &doc.links {
+            let at = doc.destination(link).unwrap();
+            assert!(matches!(&doc.blocks[at], Block::Heading { text, .. } if *text == link.text));
+        }
+        assert!(doc
+            .blocks
+            .iter()
+            .any(|b| b.text() == Some("[Illustration: A map]")));
+    }
+
+    #[test]
+    fn missing_and_repeated_titles_do_not_create_guessed_links() {
+        let doc =
+            parse("Contents\n\nChapter 1 One\nChapter 2 Two\n\nChapter 1\nOne\n\nChapter 1\nOne");
+        assert!(doc.links.is_empty());
+    }
+
+    #[test]
+    fn a_log_preserves_its_data_columns_and_file_names() {
+        let doc = parse("\u{feff}LOG\r\n\r\nPort  Time  Tide\r\nBay  07:30  +2\r\nCape  08:45  +3\r\n\r\nSee _log.txt and _map.csv.");
+        assert_eq!(doc.blocks[0].text(), Some("LOG"));
+        assert!(matches!(&doc.blocks[1], Block::Row {header: true, cells} if cells.len() == 3));
+        assert!(
+            matches!(&doc.blocks[2], Block::Row {header: false, cells} if cells == &["Bay","07:30","+2"])
+        );
+        assert_eq!(doc.blocks[4].text(), Some("See _log.txt and _map.csv."));
+    }
 
     #[test]
     fn a_wrapped_paragraph_becomes_one_paragraph() {

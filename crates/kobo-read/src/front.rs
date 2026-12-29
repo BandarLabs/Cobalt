@@ -118,7 +118,7 @@ pub(super) fn contents_rows(
     document: &Document,
     chapters: &BTreeSet<usize>,
 ) -> BTreeMap<usize, ContentsRow> {
-    if !document.is_epub || document.links.is_empty() {
+    if !(document.is_epub || document.is_text_book) || document.links.is_empty() {
         return BTreeMap::new();
     }
     let mut rows = BTreeMap::new();
