@@ -502,6 +502,7 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             t.replace("from-font", &number(share))
         }
         "letter-spacing" if t == "0px" => "normal".into(),
+        "animation-range-start" | "animation-range-end" => super::decl::range(name, &t),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }

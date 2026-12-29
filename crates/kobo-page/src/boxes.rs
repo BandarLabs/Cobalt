@@ -1957,7 +1957,7 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
 }
 /// What is laid out in an element: what is in its shadow tree, what goes into
 /// a slot, or its own children.
-fn flat_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+pub(crate) fn flat_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
     let Some(e) = dom.element(n) else {
         return Vec::new();
     };

@@ -1373,6 +1373,7 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
     crate::boxes::glide::step(vm);
     let has_scrolled = !std::mem::replace(&mut ui(vm).scroll_told, true);
     crate::boxes::scroll::tell(vm, has_scrolled)?;
+    crate::driven::in_frame(vm, false)?;
     crate::whole::tell(vm)
 }
 /// And what it ends with.

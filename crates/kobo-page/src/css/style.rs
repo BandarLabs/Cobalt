@@ -273,6 +273,16 @@ fn by_script_name(name: &str) -> Option<Property> {
     (out.starts_with('-') == (name.starts_with("webkit") || name.starts_with("Webkit")))
         .then_some(p)
 }
+/// The name that scripts have for a property.
+pub fn name_in_script(name: &Name) -> String {
+    match name {
+        Name::Custom(name) => name.to_string(),
+        Name::Long(p) => match props::long(*p).name {
+            "float" => "cssFloat".into(),
+            x => camel(x),
+        },
+    }
+}
 pub(super) fn camel(name: &str) -> String {
     let mut out = String::new();
     let mut up = false;
@@ -530,7 +540,7 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     }
 }
 /// The longhand for a side of the box that a logical one is about.
-pub(super) fn physical_of(vm: &mut Vm, k: cascade::Key, p: u16) -> u16 {
+pub fn physical_of(vm: &mut Vm, k: cascade::Key, p: u16) -> u16 {
     let m = cascade::base(vm, k).mode;
     let from_far = m.right_to_left != m.upward;
     props::physical(p, m.vertical, m.block_from_far, from_far)
@@ -611,6 +621,12 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     if is_inset(name) {
         return used_inset(vm, k, name, v);
+    }
+    if name == "animation-duration" && v.contains("auto") {
+        // One that goes by the clock is over at once if nobody says how long it
+        // is, and that is what scripts were told before there were others.
+        let by_clock = &*cascade::named(vm, k, "animation-timeline") == "auto";
+        return by_clock.then(|| v.replace("auto", "0s"));
     }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");

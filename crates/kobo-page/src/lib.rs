@@ -44,6 +44,9 @@ pub mod digest;
 pub mod document;
 #[cfg(test)]
 mod dom_tests;
+pub mod driven;
+#[cfg(test)]
+mod driven_tests;
 pub mod editing;
 pub mod element;
 #[cfg(test)]
@@ -127,6 +130,7 @@ pub mod streaming;
 pub mod streams;
 pub mod suffixes;
 pub mod task;
+pub mod timelines;
 pub mod tokens;
 pub mod transfer;
 pub mod traversal;

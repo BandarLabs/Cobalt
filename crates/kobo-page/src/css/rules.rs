@@ -9,6 +9,7 @@ use super::fill::{self, Taken};
 use super::grammar::{self, escaped, is_wide};
 use super::media::{self, Query};
 use super::value::{self, Cur, Nest};
+use crate::timelines::{self, Stretch};
 use kobo_dom::select::{self, Names, SelectorList};
 use kobo_dom::token::{write_ident, write_string, Tok, Token, Tokenizer};
 use kobo_dom::{Namespace, NodeId};
@@ -118,7 +119,7 @@ pub enum What {
         rules: RefCell<Rules>,
     },
     Keyframe {
-        keys: RefCell<Vec<f64>>,
+        keys: RefCell<Vec<KeyAt>>,
         body: Body,
     },
     FontFace(Body),
@@ -1080,8 +1081,22 @@ fn containers(src: &str, toks: &[Tok]) -> Option<Conditions> {
     }
     Some((out, asks))
 }
-/// Where in an animation a frame is, in parts of a hundred.
-pub fn keys(toks: &[Tok]) -> Option<Vec<f64>> {
+/// Where in an animation a keyframe is, in parts of a hundred: of all of it, or
+/// of a part of the way of its timeline that has a name.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct KeyAt {
+    pub on: Option<Stretch>,
+    pub at: f64,
+}
+impl KeyAt {
+    /// What it says where it is not a part of all of the animation.
+    pub fn place(&self) -> Option<timelines::Place> {
+        let far = format!("{}%", self.at).into();
+        let on = Some(self.on?);
+        Some(timelines::Place { on, far })
+    }
+}
+pub fn keys(toks: &[Tok]) -> Option<Vec<KeyAt>> {
     let toks: Vec<Tok> = toks
         .iter()
         .filter(|t| t.t != Token::White)
@@ -1089,19 +1104,30 @@ pub fn keys(toks: &[Tok]) -> Option<Vec<f64>> {
         .collect();
     let mut out = Vec::new();
     for part in toks.split(|t| t.t == Token::Comma) {
+        let share = |t: &Tok| match &t.t {
+            Token::Percent(n) => Some(n.value),
+            _ => None,
+        };
+        let plain = |at: f64| KeyAt { on: None, at };
         out.push(match part {
-            [t] if t.t.is_ident("from") => 0.0,
-            [t] if t.t.is_ident("to") => 100.0,
-            [Tok {
-                t: Token::Percent(n),
-                ..
-            }] if (0.0..=100.0).contains(&n.value) => n.value,
+            [t] if t.t.is_ident("from") => plain(0.0),
+            [t] if t.t.is_ident("to") => plain(100.0),
+            [t] => plain(share(t).filter(|n| (0.0..=100.0).contains(n))?),
+            [t, far] => {
+                let Token::Ident(name) = &t.t else {
+                    return None;
+                };
+                KeyAt {
+                    on: Some(Stretch::read(name)?),
+                    at: share(far)?,
+                }
+            }
             _ => return None,
         });
     }
     Some(out)
 }
-pub fn keys_of(text: &str) -> Option<Vec<f64>> {
+pub fn keys_of(text: &str) -> Option<Vec<KeyAt>> {
     let toks = kobo_dom::token::all(text);
     keys(&toks)
 }
@@ -1844,8 +1870,12 @@ fn indented(out: &mut String, text: &str) {
         out.push('\n');
     }
 }
-pub fn key_text(keys: &[f64]) -> String {
-    let all: Vec<String> = keys.iter().map(|k| value::number(*k) + "%").collect();
+pub fn key_text(keys: &[KeyAt]) -> String {
+    let text = |k: &KeyAt| match k.on {
+        Some(on) => format!("{} {}%", on.name(), value::number(k.at)),
+        None => value::number(k.at) + "%",
+    };
+    let all: Vec<String> = keys.iter().map(text).collect();
     all.join(", ")
 }
 impl What {

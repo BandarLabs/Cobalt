@@ -39,7 +39,7 @@ const LONG: &[Long] = longs! {
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
     "animation-delay" "" "0s" "<time>#";
     "animation-direction" "" "normal" "[ normal | reverse | alternate | alternate-reverse ]#";
-    "animation-duration" "" "0s" "[ auto | <time+> ]#";
+    "animation-duration" "" "auto" "[ auto | <time+> ]#";
     "animation-fill-mode" "" "none" "[ none | forwards | backwards | both ]#";
     "animation-iteration-count" "" "1" "[ infinite | <number+> ]#";
     "animation-name" "" "none" "[ none | <string> | <name> ]#";
@@ -400,6 +400,7 @@ const LONG: &[Long] = longs! {
     "text-underline-position" "i" "auto" "auto | [ [ under | from-font ] || [ left | right ] ]";
     "text-wrap-mode" "i" "wrap" "wrap | nowrap";
     "text-wrap-style" "i" "auto" "auto | balance | stable | pretty";
+    "timeline-scope" "" "none" "none | all | <dashed>#";
     "top" "" "auto" "<inset>";
     "touch-action" "" "auto" "auto | none | manipulation | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ]";
     "transform" "" "none" "none | <transform>+";
@@ -559,7 +560,7 @@ macro_rules! shorts {
 }
 use How::*;
 const SHORT: &[Short] = shorts! {
-    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'> || <'animation-timeline'>"),
+    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'>"),
         "animation-duration" "animation-timing-function" "animation-delay" "animation-iteration-count" "animation-direction" "animation-fill-mode" "animation-play-state" "animation-name" "animation-timeline" "animation-range-start" "animation-range-end";
     "animation-range" By("<'animation-range-start'> <'animation-range-end'>?"), "animation-range-start" "animation-range-end";
     "background" Layers("<'background-image'> || [ <'background-position'> [ / <'background-size'> ]? ] || <'background-repeat'> || <'background-attachment'> || <'background-origin'> || <'background-clip'> || <'background-color'>"),

@@ -425,21 +425,25 @@ fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
     }))
 }
 
-const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
-    let doc = this_document(vm, c)?;
+/// The element that scripts scroll a document by.
+pub fn scroller(vm: &mut Vm, doc: NodeId) -> Option<NodeId> {
     let dom = &page(vm).dom;
     let is_old = crate::document::is_old(dom, doc);
     let n = match is_old {
         true => dom.body(doc),
         false => dom.document_element(doc),
-    };
-    if let Some(n) = n.filter(|_| is_old && layout::is_there(page(vm))) {
+    }?;
+    if is_old && layout::is_there(page(vm)) {
         // A body that scrolls by itself does not stand for the page.
         layout::refresh_for_script(vm);
         let pane = scroll::pane_of(page(vm), n);
-        let n = matches!(pane, Some(Pane::Window(_))).then_some(n);
-        return Ok(wrap_or_null(vm, n));
+        return matches!(pane, Some(Pane::Window(_))).then_some(n);
     }
+    Some(n)
+}
+const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
+    let doc = this_document(vm, c)?;
+    let n = scroller(vm, doc);
     Ok(wrap_or_null(vm, n))
 })];
 /// What is at a place in view, which documents and shadow roots tell.

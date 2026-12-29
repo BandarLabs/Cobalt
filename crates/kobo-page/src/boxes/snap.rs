@@ -120,7 +120,7 @@ struct Sight {
 type Found = Option<(f64, usize)>;
 
 /// The element whose styles count for a pane.
-pub(super) fn holder(p: &Page, pane: Pane) -> Option<NodeId> {
+pub fn holder(p: &Page, pane: Pane) -> Option<NodeId> {
     match pane {
         Pane::Window(doc) => p.dom.document_element(doc),
         Pane::Element(n) => Some(n),

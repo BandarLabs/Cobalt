@@ -13,7 +13,7 @@ use crate::rect::Rect;
 use crate::ui::{self, Ui};
 use kobo_dom::NodeId;
 use kobo_flow::style::{Overflow, Position};
-use kobo_flow::PAGE;
+use kobo_flow::{Id, PAGE};
 use kobo_js::{Call, Res, Value, Vm};
 
 /// What is scrolled: the window of a document, or an element in it.
@@ -54,7 +54,7 @@ pub fn position(p: &Page, pane: Pane) -> (f64, f64) {
 }
 /// How far it can go: the least and the most to the right, and down. `None`
 /// for what does not scroll.
-pub(super) fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
+pub fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
     if !super::is_on(p) {
         // Nobody knows how long the page is.
         let far = (0.0, f64::from(i32::MAX));
@@ -423,7 +423,7 @@ pub fn wanted_rest(vm: &mut Vm, c: &Call) -> Res<([Rest; 2], bool, Pace)> {
 }
 pub(super) const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// A length of an element's style in dots, a share being one of `all`.
-pub(super) fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
+pub fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
     let v = crate::css::value(vm, n, name);
     let number = |t: &str| t.trim().parse::<f64>().ok();
     match v.strip_suffix('%') {
@@ -454,13 +454,10 @@ pub fn into_view(
         return;
     };
     let p = page(vm);
-    let Some(b) = p.part_ref::<Boxes>() else {
+    let Some(holder) = boxed(p, n) else {
         return;
     };
-    let Some(holder) = std::iter::once(n)
-        .chain(p.dom.ancestors(n))
-        .find(|&a| b.has_box(a))
-    else {
+    let Some(b) = p.part_ref::<Boxes>() else {
         return;
     };
     let vertical = b.dress(n).is_some_and(|d| d.look.mode.vertical);
@@ -502,8 +499,15 @@ pub fn into_view(
     }
 }
 /// The nearest pane around an element in its own document.
-pub(super) fn pane_around(p: &Page, n: NodeId) -> Option<Pane> {
+pub fn pane_around(p: &Page, n: NodeId) -> Option<Pane> {
     panes_around(p, n).into_iter().next()
+}
+/// The element that has the box in which something is: itself, or what is around
+/// it.
+pub fn boxed(p: &Page, n: NodeId) -> Option<NodeId> {
+    let b = p.part_ref::<Boxes>()?;
+    let mut all = std::iter::once(n).chain(p.dom.ancestors(n));
+    all.find(|&a| b.has_box(a))
 }
 /// What scrolls around an element in its own document, the nearest first.
 fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
@@ -531,6 +535,77 @@ fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
         }
     }
     panes
+}
+/// The element whose styles say how a pane scrolls.
+pub use super::snap::holder;
+/// Whether paragraphs in a pane follow each other sideways, and whether it is
+/// scrolled backwards, across and down.
+pub fn flows(p: &Page, pane: Pane) -> Option<(bool, [bool; 2])> {
+    let b = p.part_ref::<Boxes>()?;
+    let h = holder(p, pane)?;
+    // The lines of a page go as those of its body do.
+    let body = match pane {
+        Pane::Window(doc) => p.dom.body(doc),
+        Pane::Element(_) => None,
+    };
+    let mode = b.dress(body.unwrap_or(h)).or_else(|| b.dress(h))?.look.mode;
+    let back = match pane {
+        Pane::Window(_) => [false; 2],
+        Pane::Element(n) => b.doc(p, n)?.flow.goes_back(b.rec(n)?.id?),
+    };
+    Some((mode.vertical, back))
+}
+/// Where an element is in what its pane scrolls, and how large, across and
+/// down, as if nothing were turned and nothing stuck.
+pub fn place_in(p: &Page, pane: Pane, n: NodeId) -> Option<[(f64, f64); 2]> {
+    let b = p.part_ref::<Boxes>()?;
+    let up = match pane {
+        Pane::Window(_) => None,
+        Pane::Element(e) => Some(e),
+    };
+    let [x, y] = b.between(p, n, up);
+    let [w, h] = b.offset_size(p, n);
+    let [dx, dy] = b.moved_by_sticking(p, n);
+    Some([(x - dx, w), (y - dy, h)])
+}
+/// The boxes from an element to its pane that stick somewhere.
+fn sticky(b: &Boxes, p: &Page, pane: Pane, n: NodeId) -> Vec<Id> {
+    let mut out = Vec::new();
+    let end = match pane {
+        Pane::Element(e) => b.rec(e).and_then(|r| r.id),
+        Pane::Window(_) => None,
+    };
+    if let (Some(d), Some(id)) = (b.doc(p, n), b.rec(n).and_then(|r| r.id)) {
+        let mut at = id;
+        let mut steps = 0;
+        while at != PAGE && Some(at) != end && steps < 100_000 {
+            steps += 1;
+            if d.flow.look(at).position == Position::Sticky {
+                out.push(at);
+            }
+            at = d.flow.place(at).holder;
+        }
+    }
+    out
+}
+/// Whether an element sticks somewhere on its way through a pane.
+pub fn sticks(p: &Page, pane: Pane, n: NodeId) -> bool {
+    let b = p.part_ref::<Boxes>();
+    b.is_some_and(|b| !sticky(b, p, pane, n).is_empty())
+}
+/// How far it is from its own place along an axis when its pane is scrolled to
+/// some place.
+pub fn stuck_at(p: &Page, pane: Pane, n: NodeId, axis: usize, to: f64) -> f64 {
+    let now = position(p, pane);
+    let to = match axis {
+        0 => (to, now.1),
+        _ => (now.0, to),
+    };
+    let Some((b, d)) = p.part_ref::<Boxes>().and_then(|b| Some((b, b.doc(p, n)?))) else {
+        return 0.0;
+    };
+    let all = sticky(b, p, pane, n).into_iter();
+    all.map(|id| b.stuck(d, id, |_| to)[axis]).sum()
 }
 /// Where one sees into an element: its padding box in the window.
 fn view_in(b: &Boxes, p: &Page, e: NodeId) -> Option<[f64; 4]> {

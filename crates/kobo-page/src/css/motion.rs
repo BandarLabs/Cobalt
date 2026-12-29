@@ -48,6 +48,8 @@ fn ids<R>(f: impl FnOnce(&Ids) -> R) -> R {
                 "animation-fill-mode",
                 "animation-play-state",
                 "animation-timeline",
+                "animation-range-start",
+                "animation-range-end",
             ]),
             transition: longs(&[
                 "transition-property",
@@ -106,6 +108,16 @@ pub fn has_a_say(b: &Block) -> bool {
 fn counts(p: u16) -> bool {
     ids(|i| p == i.name || i.animation.contains(&p) || p == i.opacity || p == i.visibility)
 }
+/// Whether declarations give a timeline a name, or say who may use one.
+pub fn names_timeline(b: &Block) -> bool {
+    thread_local! {
+        static ALL: Vec<u16> = longs(&["scroll-timeline-name", "view-timeline-name", "timeline-scope"]);
+    }
+    ALL.with(|all| {
+        let is_it = |d: &super::decl::Decl| matches!(d.name, Name::Long(p) if all.contains(&p));
+        b.list.iter().any(is_it)
+    })
+}
 /// Whether declarations make changes take time.
 pub fn takes_time(b: &Block) -> bool {
     ids(|i| {
@@ -129,9 +141,17 @@ pub(super) struct Animation {
     /// It has its first keyframe before it begins, its last one when it is over.
     pub fills: [bool; 2],
     pub is_paused: bool,
-    timeline: String,
+    /// It is as long as its timeline.
+    pub is_auto: bool,
+    pub timeline: String,
+    /// Where on that it begins and ends.
+    pub range: [String; 2],
 }
 impl Animation {
+    /// Whether it goes by something else than the clock.
+    pub fn is_driven(&self) -> bool {
+        self.timeline != "auto"
+    }
     /// How far it is at the end, in hundredths, with the way it goes heeded.
     fn end(&self) -> f64 {
         let part = self.count.fract();
@@ -228,7 +248,9 @@ fn read(names: &str, mut text: impl FnMut(u16) -> Rc<str>) -> Vec<Animation> {
                 matches!(fill, "forwards" | "both"),
             ],
             is_paused: of(5) == "paused",
+            is_auto: of(1) == "auto",
             timeline: of(6).into(),
+            range: [of(7).into(), of(8).into()],
         });
     }
     out
@@ -295,7 +317,12 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             continue;
         };
         let frames = rules.borrow().clone();
-        let at = if a.timeline != "auto" {
+        let at = if a.is_driven() {
+            crate::driven::wanted(vm);
+            if a.timeline == "none" || page(vm).options.glides {
+                // It is seen where it is: see [`crate::driven`].
+                continue;
+            }
             // One that goes with scrolling shows the most when it is in view.
             clearest(&frames)
         } else if a.is_paused {
@@ -324,7 +351,8 @@ fn keys(frame: &Rule) -> impl Iterator<Item = f64> {
         What::Keyframe { keys, .. } => keys.borrow().clone(),
         _ => Vec::new(),
     };
-    all.into_iter()
+    // Where the others are only shows while something is scrolled.
+    all.into_iter().filter(|k| k.on.is_none()).map(|k| k.at)
 }
 /// Where the most is to be seen, unless it is the same everywhere. Of places
 /// that are alike the last one counts.
@@ -938,7 +966,9 @@ fn start(vm: &mut Vm, k: Key, way: &Way, from: &str, to: &str) {
             direction: "normal".into(),
             fills: [true, false],
             is_paused: false,
+            is_auto: false,
             timeline: "auto".into(),
+            range: ["normal".into(), "normal".into()],
         }),
         between: Some([from.into(), to.into()]),
         batch: page(vm).dom.version,
@@ -1140,11 +1170,18 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
         }
         let mut old = motions(vm).animations.remove(&k).unwrap_or_default();
         let mut new = Vec::new();
+        // Those that go by scrolling, or did, with what they went by.
+        let mut drives: Vec<(usize, Option<Animation>)> = Vec::new();
         for a in now {
             if let Some(i) = old.iter().position(|u| *u.name == *a.name) {
                 let u = old.remove(i);
                 if u.by.as_ref() == Some(&a) {
                     new.push(u);
+                    continue;
+                }
+                if a.is_driven() || u.by.as_ref().is_some_and(|b| b.is_driven()) {
+                    drives.push((new.len(), u.by));
+                    new.push(Under { by: Some(a), ..u });
                     continue;
                 }
                 let has_other_times = u.by.as_ref().is_some_and(|b| !b.keeps_time_of(&a));
@@ -1157,7 +1194,10 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
                 };
                 followed::retimed(vm, &u);
                 new.push(u);
-            } else if a.timeline == "auto" && matching::frames(vm, k.0, &a.name).is_some() {
+            } else if matching::frames(vm, k.0, &a.name).is_some() {
+                if a.is_driven() {
+                    drives.push((new.len(), None));
+                }
                 new.push(begin_animation(vm, k, &a, since));
             }
         }
@@ -1169,6 +1209,9 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
         }
         if !new.is_empty() {
             motions(vm).animations.insert(k, new);
+        }
+        for (i, was) in drives {
+            followed::drive(vm, k, i, was);
         }
         if let Some(at) = motions(vm).met.get_mut(&k) {
             // Any that comes later begins then.
@@ -1182,7 +1225,7 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
     let heard = motions(vm).heard[0].unwrap_or(now);
     // What was over before anybody listened is not told late.
     let is_told = began + a.length() >= heard;
-    let timers = match is_told && !a.is_paused {
+    let timers = match is_told && !a.is_paused && !a.is_driven() {
         true => plan_all(vm, k, a, began, None),
         false => Vec::new(),
     };
@@ -1201,10 +1244,40 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
         owes: [a.is_paused; 2],
     }
 }
+/// The same as [`follow`] for all of them, unless nothing has changed.
+pub fn follow_all(vm: &mut Vm) {
+    look(vm);
+    if motions(vm).seen != page(vm).dom.version {
+        follow(vm, true);
+    }
+}
+/// Whether any animation of a style goes by something else than the clock.
+pub fn has_driven(vm: &mut Vm) -> bool {
+    let mut all = motions(vm).animations.values().flatten();
+    all.any(|u| u.by.as_ref().is_some_and(|a| a.is_driven()))
+}
+/// These, with what their styles have them go by.
+pub fn driven(vm: &mut Vm) -> Vec<(Key, Obj, String)> {
+    let mut out = Vec::new();
+    for (k, all) in &motions(vm).animations {
+        for u in all {
+            if let (Some(a), Some(o)) = (u.by.as_ref().filter(|a| a.is_driven()), u.object) {
+                out.push((*k, o, a.timeline.clone()));
+            }
+        }
+    }
+    out.sort_by_key(|x| x.0);
+    out
+}
+/// Has an event of an animation sent as soon as the script is done.
+pub fn plan_now(vm: &mut Vm, k: Key, kind: &'static str, name: &Rc<str>, elapsed: f64) {
+    plan(vm, k, kind, name, elapsed, 0.0);
+}
 /// Whether nothing is to be seen or heard of a movement any more.
 pub(super) fn is_over(u: &Under, now: f64) -> bool {
-    u.by.as_ref()
-        .is_none_or(|a| !a.is_paused && !a.fills[1] && u.began + a.length() <= now)
+    u.by.as_ref().is_none_or(|a| {
+        !a.is_driven() && !a.is_paused && !a.fills[1] && u.began + a.length() <= now
+    })
 }
 /// A script has given an animation other times while it is on. It has begun when
 /// it had, so with a shorter delay it is further on.

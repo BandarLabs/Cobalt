@@ -11,7 +11,7 @@ const BOX: &str = "<style>body { margin: 0 } #s { height: 100px; overflow: auto 
     <script>const told = []; for (const k of ['scroll', 'scrollend']) s.addEventListener(k,
         () => told.at(-1) !== k && told.push(k))</script>";
 
-fn page_of(html: &str, glides: bool) -> LivePage {
+pub fn page_of(html: &str, glides: bool) -> LivePage {
     let options = Options {
         book: Some(Rc::new(kobo_paint::FontBook::new())),
         frame: Duration::from_millis(5),
@@ -25,7 +25,7 @@ fn page_of(html: &str, glides: bool) -> LivePage {
     p.run(Duration::from_millis(50));
     p
 }
-fn say(p: &mut LivePage, script: &str) -> String {
+pub fn say(p: &mut LivePage, script: &str) -> String {
     p.eval(script).unwrap_or_else(|e| e)
 }
 fn settle(p: &mut LivePage) {

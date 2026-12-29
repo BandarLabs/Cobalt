@@ -100,6 +100,7 @@ pub(crate) fn is_watched(p: &Page) -> bool {
         || crate::boxes::is_watching_views(p)
         || crate::boxes::remembered::is_any(p)
         || crate::boxes::snap::is_any(p)
+        || crate::driven::is_any(p)
 }
 /// Whether somebody waits to hear of boxes that a change to the tree may have
 /// moved.

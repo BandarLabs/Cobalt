@@ -15,6 +15,7 @@ use super::motion::{self, list, motions, Animation, Under};
 use super::props;
 use super::rules::What;
 use crate::page::{moment, page};
+use crate::timelines::Place;
 use kobo_js::Vm;
 use std::rc::Rc;
 
@@ -26,6 +27,13 @@ pub enum Joins {
     Accumulate,
 }
 impl Joins {
+    pub fn name(self) -> &'static str {
+        match self {
+            Joins::Replace => "replace",
+            Joins::Add => "add",
+            Joins::Accumulate => "accumulate",
+        }
+    }
     pub fn read(text: &str) -> Option<Joins> {
         Some(match text {
             "replace" => Joins::Replace,
@@ -40,64 +48,136 @@ impl Joins {
 pub struct Step {
     /// From 0 to 1.
     pub at: f64,
+    /// The place on a timeline that it names in place of that.
+    pub place: Option<Place>,
     pub easing: Rc<Easing>,
     pub joins: Joins,
     pub says: Source,
 }
-/// When a movement is where, in milliseconds.
+/// When a movement is where: in milliseconds, or in hundredths of the way where
+/// it goes by scrolling.
 #[derive(Clone)]
 pub struct Times {
     pub delay: f64,
     pub duration: f64,
+    /// For how long it is not over yet when it has come to its last keyframe.
+    pub after: f64,
+    /// Where in its rounds it begins, and how many there are.
+    pub first: f64,
     pub count: f64,
     pub direction: String,
     /// It has an effect before it begins, and when it is over.
     pub fills: [bool; 2],
+    /// It is still under way at the very ends of its way.
+    pub is_open: bool,
+}
+/// Where a movement is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Before,
+    On,
+    After,
+}
+/// So many rounds of a length, none of either being nothing at all.
+pub fn length(duration: f64, count: f64) -> f64 {
+    match duration == 0.0 || count == 0.0 {
+        true => 0.0,
+        false => duration * count,
+    }
 }
 impl Times {
-    /// How far it is between its first and its last keyframe so long after its
-    /// start, and whether it has not begun. `None` where nothing is to be seen
-    /// of it.
-    pub fn progress(&self, time: f64, goes_back: bool) -> Option<(f64, bool)> {
-        let long = match self.duration == 0.0 || self.count == 0.0 {
-            true => 0.0,
-            false => self.duration * self.count,
-        };
-        let end = (self.delay + long).max(0.0);
+    /// How long it is under way.
+    pub fn length(&self) -> f64 {
+        length(self.duration, self.count)
+    }
+    pub fn end(&self) -> f64 {
+        (self.delay + self.length() + self.after).max(0.0)
+    }
+    fn phase(&self, time: f64, goes_back: bool) -> Phase {
+        let end = self.end();
         let from = self.delay.clamp(0.0, end);
-        let is_before = time < from || goes_back && time == from;
-        let is_after = !is_before && (time > end || !goes_back && time == end);
-        let on = match (is_before, is_after) {
-            (true, _) if self.fills[0] => 0.0,
-            (_, true) if self.fills[1] => (time - self.delay).clamp(0.0, long),
-            (false, false) => time - self.delay,
+        let to = (self.delay + self.length()).clamp(0.0, end);
+        let closed = !self.is_open;
+        if time < from || goes_back && closed && time == from {
+            Phase::Before
+        } else if time > to || !goes_back && closed && time == to {
+            Phase::After
+        } else {
+            Phase::On
+        }
+    }
+    /// Which phase of three it is in, for those who tell of its beginning and
+    /// its end: not begun, under way, over.
+    pub fn stage(&self, time: f64, goes_back: bool) -> i8 {
+        match self.phase(time, goes_back) {
+            Phase::Before => -1,
+            Phase::On => 0,
+            Phase::After => 1,
+        }
+    }
+    /// The round it is in and how far in that.
+    fn place(&self, time: f64, goes_back: bool) -> Option<(f64, f64, Phase)> {
+        let long = self.length();
+        let phase = self.phase(time, goes_back);
+        let on = match phase {
+            Phase::Before if self.fills[0] => (time - self.delay).max(0.0),
+            Phase::After if self.fills[1] => (time - self.delay).clamp(0.0, long),
+            Phase::On => time - self.delay,
             _ => return None,
         };
-        let rounds = match self.duration == 0.0 {
-            true if is_before => 0.0,
-            true => self.count,
-            false => on / self.duration,
-        };
-        let at_end = is_after && rounds > 0.0 && rounds.fract() == 0.0;
+        let is_before = phase == Phase::Before;
+        // The end of its last round is not the beginning of another one. So many
+        // parts of a whole do not always come to all of it again.
+        let is_whole = on == long || long.is_finite() && (on - long).abs() <= long * 1e-12;
+        let at_end = !is_before && is_whole && self.count > 0.0;
+        let rounds = self.first
+            + match self.duration == 0.0 {
+                true if is_before => 0.0,
+                true => self.count,
+                false if at_end => self.count,
+                false => on / self.duration,
+            };
         let (round, part) = match rounds {
-            r if r.is_infinite() => (0.0, 1.0),
-            r if at_end => (r - 1.0, 1.0),
+            r if r.is_infinite() => {
+                let part = self.first.fract();
+                (r, if part == 0.0 { 1.0 } else { part })
+            }
+            r if at_end && r > 0.0 && r.fract() == 0.0 => (r - 1.0, 1.0),
             r => (r.floor(), r.fract()),
         };
-        let is_odd = round % 2.0 == 1.0;
+        Some((round, part, phase))
+    }
+    /// The round it is in, counted from 0.
+    pub fn round(&self, time: f64, goes_back: bool) -> Option<f64> {
+        self.place(time, goes_back).map(|p| p.0)
+    }
+    /// How far it is between its first and its last keyframe so long after its
+    /// start, and whether an easing with steps has not taken the first yet that
+    /// it is at. `None` where nothing is to be seen of it.
+    pub fn progress(&self, time: f64, goes_back: bool) -> Option<(f64, bool)> {
+        let (round, part, phase) = self.place(time, goes_back)?;
+        let is_odd = round.is_finite() && round % 2.0 == 1.0;
         let back = match &*self.direction {
             "reverse" => true,
             "alternate" => is_odd,
             "alternate-reverse" => !is_odd,
             _ => false,
         };
-        Some((if back { 1.0 - part } else { part }, is_before))
+        Some(match back {
+            true => (1.0 - part, phase == Phase::After),
+            false => (part, phase == Phase::Before),
+        })
     }
 }
 
 /// The value of a longhand or a custom property now, where a movement has a say
 /// in it.
 pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
+    let v = so_far(vm, k, p)?;
+    Some(finished(vm, k, p, &v))
+}
+/// The same as a style would say it, and not as scripts are told it.
+pub fn so_far(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let so_far = in_transition(vm, k, p);
     let name = p.text();
     if name.starts_with("animation") || name.starts_with("transition") {
@@ -121,7 +201,12 @@ pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     for e in &all {
         value = come_to(vm, k, p, &names, e, &value);
     }
-    Some(finished(vm, k, p, &value))
+    Some(value)
+}
+/// What a property is without its animations, as scripts are told it.
+pub fn without(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
+    let v = cascade::as_if(vm, k, p, None);
+    finished(vm, k, p, &v)
 }
 /// An effect at one moment.
 pub struct Effect {
@@ -147,8 +232,11 @@ fn times(a: &Animation) -> Times {
         delay: a.delay,
         duration: a.duration,
         count: a.count,
+        after: 0.0,
+        first: 0.0,
         direction: a.direction.clone(),
         fills: a.fills,
+        is_open: false,
     }
 }
 /// How long ago a movement started, its delay counted.
@@ -186,17 +274,19 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
             continue;
         };
         let Some(by) = &u.by else { continue };
-        let Some(time) = time_of(vm, u.began, u.held, u.object, by) else {
-            continue;
+        let progress = match u.object {
+            Some(o) => crate::animation::eased(vm, o),
+            None => {
+                let time = time_of(vm, u.began, u.held, None, by);
+                let part = time.and_then(|t| times(by).progress(t, false));
+                part.map(|p| p.0)
+            }
         };
-        let Some((progress, _)) = times(by).progress(time, false) else {
-            continue;
-        };
-        let steps = steps_of(vm, k, name, i, p);
-        out.push(Effect {
-            steps: Rc::new(steps),
-            progress,
-        });
+        let Some(progress) = progress else { continue };
+        let given = u.object.and_then(|o| crate::animation::given_steps(vm, o));
+        let steps = given.unwrap_or_else(|| Rc::new(steps_of(vm, k, name, i, p)));
+        let steps = crate::animation::placed(vm, u.object, steps);
+        out.push(Effect { steps, progress });
     }
     out
 }
@@ -233,9 +323,10 @@ fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize, p: &Name) -> Vec<Step> {
         let easing = own("animation-timing-function").unwrap_or(way.clone());
         let easing = Rc::new(Easing::read(&easing).unwrap_or(Easing::LINEAR));
         let joins = own("animation-composition").unwrap_or(joins.clone());
-        for at in keys.borrow().iter() {
+        for key in keys.borrow().iter() {
             out.push(Step {
-                at: at / 100.0,
+                place: key.place(),
+                at: key.at / 100.0,
                 easing: easing.clone(),
                 joins: Joins::read(&joins).unwrap_or(Joins::Replace),
                 says: Source::Frame(rule.clone(), rule.stamp.get()),
@@ -396,6 +487,7 @@ pub fn asked(vm: &mut Vm, k: Key) {
             motion::follow(vm, true);
         }
     }
+    crate::driven::catch_up(vm);
 }
 /// Whether there is any movement in the page that [`now`] could tell of.
 pub fn is_any(vm: &mut Vm) -> bool {
