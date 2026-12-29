@@ -696,7 +696,7 @@ fn quiet(vm: &mut Vm, _: Value) -> Res<()> {
             return Ok(());
         }
     }
-    if !is_worker && (known(vm).ready.is_object() || known(vm).told) {
+    if !is_worker && is_watched(vm) {
         crate::layout::refresh_for_script(vm);
         if !known(vm).of_sheets.is_empty() {
             crate::svg::ask_fonts(vm);
@@ -724,9 +724,15 @@ fn quiet(vm: &mut Vm, _: Value) -> Res<()> {
     }
     Ok(())
 }
+/// Whether a script may hear of what becomes of fonts, and so of those that only
+/// the text of the page asks for.
+fn is_watched(vm: &mut Vm) -> bool {
+    let k = known(vm);
+    k.set.is_object() || k.told
+}
 /// The document has been read, or has loaded.
 pub fn look(vm: &mut Vm) {
-    if known(vm).ready.is_object() || known(vm).told {
+    if is_watched(vm) {
         task::queue(vm, quiet, Value::NULL);
     }
 }

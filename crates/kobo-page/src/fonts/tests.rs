@@ -171,6 +171,16 @@ fn a_script_loads_fonts_of_its_own_and_hears_of_those_that_fail() {
 }
 
 #[test]
+fn a_font_only_the_text_asks_for_tells_its_script_that_it_is_not_there() {
+    let (mut p, _) = open(
+        "<script>var said = '', f = new FontFace('Own', 'local(\"nobody has this\")');
+         document.fonts.add(f); f.loaded.catch(e => said = e.name)</script>
+         <p style='font-family: Own'>a</p>",
+    );
+    settle(&mut p);
+    assert_eq!(value(&mut p, "said"), "NetworkError");
+}
+#[test]
 fn a_page_that_waits_for_its_fonts_goes_on_without_any() {
     let net = Box::new(Offline::new());
     let mut p = LivePage::new("https://example.org/", Options::default(), net);
