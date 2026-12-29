@@ -298,7 +298,7 @@ fn state_set(vm: &mut Vm, n: NodeId) -> Res<Obj> {
     all(vm).objects.insert((n, PLAIN), (o, owner));
     Ok(o)
 }
-fn on_set(vm: &mut Vm, set: Obj, name: &str, args: &[Value]) -> Res<Value> {
+pub(crate) fn on_set(vm: &mut Vm, set: Obj, name: &str, args: &[Value]) -> Res<Value> {
     let key = vm.intern(name);
     let f = page(vm).part::<SetFunctions>().0.get(name).copied();
     let f = match f {

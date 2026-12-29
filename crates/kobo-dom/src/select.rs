@@ -2850,6 +2850,36 @@ mod tests {
     use super::*;
     use crate::parse::HtmlParser;
 
+    #[test]
+    fn a_part_of_a_passing_view_may_be_asked_whether_it_is_alone_and_nothing_else() {
+        let read = |s: &str| parse(s, &Default::default());
+        for s in [
+            "::view-transition",
+            "::view-transition-group(*)",
+            r"::view-transition-group(\*.a.b):only-child",
+            ".a::view-transition-old(it):only-child",
+        ] {
+            assert_eq!(read(s).map(|l| l.to_string()).ok().as_deref(), Some(s));
+        }
+        for s in [
+            "::view-transition:only-child",
+            "::view-transition-group",
+            "::view-transition-group(unset)",
+            "::view-transition-group(a b)",
+            "::view-transition-new(a):hover",
+            "::view-transition-new(a):only-child:only-child",
+        ] {
+            assert!(read(s).is_err(), "{s}");
+        }
+        let weight = |s: &str| read(s).map(|l| l.all[0].specificity()).ok();
+        assert_eq!(weight("::view-transition-group(*)"), Some(0));
+        assert_eq!(weight("::view-transition-group(*.a)"), Some(TYPE));
+        assert_eq!(
+            weight("::view-transition-group(a):only-child"),
+            Some(TYPE + CLASS)
+        );
+    }
+
     fn page(html: &str) -> (Dom, NodeId) {
         let mut dom = Dom::new();
         let doc = dom.make_document(crate::DocumentData {

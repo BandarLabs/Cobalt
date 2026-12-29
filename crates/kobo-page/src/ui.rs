@@ -207,7 +207,7 @@ pub fn is_hidden(p: &mut Page) -> bool {
     p.part::<Ui>().hidden
 }
 /// The same for one document: it may be on its way out, or be shown nowhere.
-fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
+pub(crate) fn is_unseen(p: &mut Page, doc: NodeId) -> bool {
     doc != p.doc() || is_hidden(p) || p.part::<crate::reader::Readers>().unseen.contains(&doc)
 }
 /// Whether the person has touched the page of the running window at all, and
@@ -1332,7 +1332,8 @@ pub fn set_hidden(vm: &mut Vm, hidden: bool) -> Res<()> {
     each_window(vm, |vm| {
         let doc = page(vm).doc();
         fire(vm, Target::Node(doc), "visibilitychange", BUBBLES).map(|_| ())
-    })
+    })?;
+    crate::passing::covered(vm)
 }
 /// An element should be brought into view by the program that lays the page
 /// out. Where that is done here, the page has scrolled there already.

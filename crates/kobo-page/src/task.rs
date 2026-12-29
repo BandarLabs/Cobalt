@@ -493,7 +493,7 @@ fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
         let r = f.2;
         let known = held.iter().find(|h| h.0 == r).map(|h| h.1);
         let holds = known.unwrap_or_else(|| {
-            let holds = vm.in_realm(r, crate::held::holds);
+            let holds = vm.in_realm(r, |vm| crate::held::holds(vm) || crate::passing::holds(vm));
             held.push((r, holds));
             holds
         });
@@ -522,7 +522,11 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
         }
         done?;
     }
-    crate::css::motion::in_frame(vm);
+    crate::passing::in_frame(vm)?;
+    // While one view gives way to another nothing begins to move.
+    if !crate::passing::holds_page(vm) {
+        crate::css::motion::in_frame(vm);
+    }
     crate::layout::in_frame(vm, now)?;
     crate::driven::in_frame(vm, true)?;
     crate::boxes::look_at_scrolling(vm);
