@@ -104,7 +104,18 @@ fn walk(vm: &mut Vm, mut work: Vec<Work>, at: P) -> Vec<NodeId> {
             let is_in = back(&m, at).zip(r).is_some_and(|((x, y), r)| {
                 (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
             });
-            out.extend(is_in.then_some(told));
+            if is_in {
+                // Of a text it is the part whose letter is there.
+                let letter = match tag == "text" {
+                    true => back(&m, at).and_then(|p| {
+                        let laid = super::text::of(vm, n);
+                        let i = laid.signs.iter().rposition(|s| s.holds(p))?;
+                        laid.owner(i)
+                    }),
+                    false => None,
+                };
+                out.push(stands_for.or(letter).unwrap_or(n));
+            }
         }
         match &*tag {
             "svg" => {

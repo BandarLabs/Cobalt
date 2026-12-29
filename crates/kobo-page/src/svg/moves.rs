@@ -337,7 +337,8 @@ fn change(vm: &mut Vm, root: NodeId, change: impl FnOnce(&mut Moves)) {
             if was != is {
                 let kinds = [("endEvent", was), ("beginEvent", is)];
                 for (kind, _) in kinds.into_iter().filter(|k| k.1.is_some()) {
-                    say(vm, s.node, kind, 0);
+                    // The script may only ask to hear of it after this.
+                    put_down(vm, s.node, kind, 0);
                 }
             }
         }
@@ -348,9 +349,11 @@ fn change(vm: &mut Vm, root: NodeId, change: impl FnOnce(&mut Moves)) {
     follow(vm);
 }
 fn say(vm: &mut Vm, of: NodeId, kind: &'static str, detail: u32) {
-    if !crate::event::listens(vm, of, kind) {
-        return;
+    if crate::event::listens(vm, of, kind) {
+        put_down(vm, of, kind, detail);
     }
+}
+fn put_down(vm: &mut Vm, of: NodeId, kind: &'static str, detail: u32) {
     let m = page(vm).part::<Moves>();
     if m.coming.is_empty() {
         crate::task::queue(vm, tell, Value::UNDEFINED);
@@ -361,6 +364,9 @@ fn say(vm: &mut Vm, of: NodeId, kind: &'static str, detail: u32) {
 fn tell(vm: &mut Vm, _: Value) -> Res<()> {
     let all = std::mem::take(&mut page(vm).part::<Moves>().coming);
     for one in all {
+        if !crate::event::listens(vm, one.of, one.kind) {
+            continue;
+        }
         let view = Value::from(vm.global);
         let fields = [("detail", Value::from_u32(one.detail)), ("view", view)];
         let e = crate::event::trusted(vm, &crate::kinds::TIME_EVENT, one.kind, QUIET, &fields);

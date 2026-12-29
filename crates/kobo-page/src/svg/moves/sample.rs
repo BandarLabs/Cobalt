@@ -848,6 +848,18 @@ mod tests {
         assert_eq!(said(&mut p, "log.join()"), "beginEvent,1,endEvent");
     }
     #[test]
+    fn who_starts_a_movement_may_ask_to_hear_of_it_afterwards() {
+        let mut p = page(
+            "<rect><set id=a begin=indefinite attributeName=x to=20 dur=5s /></rect>
+             <script>const log = []</script>",
+        );
+        let code = "a.beginElement(); a.addEventListener('beginEvent', e => log.push(e.type)); \
+                    log.length";
+        assert_eq!(said(&mut p, code), "0");
+        p.run(std::time::Duration::from_millis(50));
+        assert_eq!(said(&mut p, "log.join()"), "beginEvent");
+    }
+    #[test]
     fn an_element_goes_along_a_path_and_looks_the_way_it_goes() {
         let mut p = page(
             "<rect id=r width=10 height=10>
