@@ -31,7 +31,7 @@ pub enum Source {
     /// the tree. It is in the box of whatever shows it.
     Own(NodeId),
     /// The tick before an option or the arrow of a control to choose by, with
-    /// which of the two it is, see [`crate::boxes::MADE`].
+    /// which of the two it is, see [`crate::boxes::EXTRAS`].
     Part(NodeId, u8),
 }
 
