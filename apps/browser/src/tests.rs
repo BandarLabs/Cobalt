@@ -7921,6 +7921,63 @@ fn launch_opens_the_saved_home_or_bing_unless_a_link_arrives_first() {
     }
 }
 
+/// The choice is of a site, so the page Home opens and the place the address
+/// bar searches change together, now and after a restart.
+#[test]
+fn choosing_a_start_page_changes_home_and_the_address_bar_for_good() {
+    let mut store = Store::default();
+    let mut runner = runner_with(&mut store);
+    for action in ["browser-more", "settings", "start-duckduckgo"] {
+        let commands = runner.action(action_id(action));
+        store.pump(&mut runner, commands);
+    }
+    assert_eq!(runner.app().view, View::Settings, "the choice stays in view");
+    let again = runner_with(&mut store);
+    for app in [runner.app(), again.app()] {
+        assert_eq!(
+            app.home_page.as_ref().unwrap().to_string(),
+            "https://duckduckgo.com/"
+        );
+        assert_eq!(app.searches.search, "https://duckduckgo.com/?q=");
+    }
+}
+
+/// "Set as home" is still the way to open on a page of one's own. Settings
+/// names that page rather than marking a site that is not what opens.
+#[test]
+fn settings_marks_the_page_that_opens_whoever_chose_it() {
+    for (home, marked) in [
+        (None, "Bing"),
+        (Some("https://kagi.com/"), "Kagi"),
+        (Some("https://example.org/news"), "example.org"),
+    ] {
+        let app = Browser {
+            home_page: home.map(|url| Url::parse(url).unwrap()),
+            ..Browser::default()
+        };
+        let screen = app.settings_screen().build();
+        let (options, selected) = screen
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                kobo_ui::Node::Choice {
+                    options, selected, ..
+                } => Some((options, selected.expect("one is marked"))),
+                _ => None,
+            })
+            .expect("the start pages");
+        assert_eq!(options[usize::from(selected)].label, marked);
+        for scale in kobo_ui::TextScale::STEPS {
+            let metrics = kobo_ui::DisplayMetrics {
+                text_scale: scale,
+                ..kobo_ui::CLARA_BW_METRICS
+            };
+            let issues = screen.validate(&metrics);
+            assert!(issues.is_empty(), "{marked} at {scale:?}: {issues:?}");
+        }
+    }
+}
+
 #[test]
 fn reader_skips_decorative_sprite_sheets_but_keeps_content() {
     let doc = kobo_web_document::parse_document(

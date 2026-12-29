@@ -15,7 +15,7 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 
 ## Reading and navigation
 
-Browse opens Bing unless you choose **Set as home** on another page. Words typed in the address bar search Bing. Open **More → Page tools** for Bookmarks, History and Downloads.
+Browse opens Bing. Choose Google, DuckDuckGo or Kagi under **Settings → Start page**, or **Set as home** on any other page. Words typed in the address bar are searched on the site chosen in Settings. Open **More → Page tools** for Bookmarks, History and Downloads.
 
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that

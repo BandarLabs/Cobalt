@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use kobo_browser_core::address::{self, DEFAULT_SEARCH};
+use kobo_browser_core::address;
 use kobo_browser_core::fetch::{self, Failure, Kind};
 use kobo_browser_core::library::{Library, Place};
 use kobo_browser_core::{Go, History};
@@ -78,6 +78,7 @@ mod sheet_supply;
 mod shelved;
 mod sites;
 mod sockets;
+mod start_page;
 mod svg_image;
 mod who;
 mod wikipedia;
@@ -472,6 +473,8 @@ struct Browser {
     menu_open: bool,
     zoom_panel: bool,
     home_page: Option<Url>,
+    /// Where words typed in the address bar are searched.
+    searches: &'static start_page::Site,
     /// Whether pages go without advertising and tracking. The page in front
     /// has it too, so that what it asks for next follows the switch.
     blocks_ads: std::rc::Rc<std::cell::Cell<bool>>,
@@ -591,6 +594,7 @@ impl Default for Browser {
             menu_open: false,
             zoom_panel: false,
             home_page: None,
+            searches: &start_page::SITES[0],
             blocks_ads: std::rc::Rc::new(std::cell::Cell::new(true)),
             page_blocks_ads: true,
             guards_page: false,
@@ -2066,13 +2070,17 @@ impl Browser {
                         .and_then(|v| std::str::from_utf8(v).ok())
                         .and_then(|v| Url::parse(v).ok())
                         .filter(|url| samples_enabled() || !sample_address(url))
-                        .or_else(|| Url::parse("https://www.bing.com/").ok());
+                        .or_else(|| Url::parse(start_page::SITES[0].home).ok());
                 }
                 if std::mem::take(&mut self.opening_home) {
                     if let Some(url) = self.home_page.clone() {
                         self.open_by_hand(context, &url);
                     }
                 }
+                return;
+            }
+            if key == start_page::SEARCHES {
+                self.searches = start_page::kept(value.as_deref());
                 return;
             }
             if key == BLOCKS_ADS {
@@ -4547,7 +4555,7 @@ impl Browser {
         }
         match self.address.press(action) {
             Some(Typing::Submitted(typed)) => {
-                if let Some(to) = address::resolve(&typed, DEFAULT_SEARCH) {
+                if let Some(to) = address::resolve(&typed, self.searches.search) {
                     self.open_by_hand(context, to.url());
                 } else {
                     self.show(context);
@@ -4633,7 +4641,9 @@ impl Browser {
                 "Block ads and trackers",
                 "If a site doesn't work, try turning this off.",
                 self.blocks_ads.get(),
-            );
+            )
+            .divider();
+        let screen = self.start_page_choice(screen);
         // Without them there is nothing to be signed out of.
         if !self.kept.cookies().are_sent() {
             return screen;
@@ -4674,6 +4684,8 @@ impl Browser {
             self.blocks_ads.set(on);
             let word: &[u8] = if on { b"on" } else { b"off" };
             context.store().save(BLOCKS_ADS, word.to_vec());
+        } else if self.choose_start_page(context, action) {
+            // Shown below, with the mark on the new line.
         } else if action == action_id("clear-cookies") && self.kept.cookies().are_sent() {
             self.asks_to_clear = true;
         } else if action == action_id("back") || action == action_id("return") {
@@ -5478,6 +5490,7 @@ impl KoboApp for Browser {
         Saved::start(context);
         context.store().load("browser-library");
         context.store().load("browser-home");
+        context.store().load(start_page::SEARCHES);
         context.store().load(BLOCKS_ADS);
         context.store().load(kobo_browser_core::chromium::KEY);
         if jar::are_on() {
