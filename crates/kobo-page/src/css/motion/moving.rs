@@ -7,8 +7,12 @@
 
 use super::*;
 use crate::animation;
-use crate::css::between::{self, Easing};
+use crate::css::between::{self, Op};
+use crate::css::compute;
 use crate::css::decl::{Decl, Holds};
+use crate::css::easing::Easing;
+use crate::css::matching::Source;
+use crate::css::moving::{self, Joins, Step};
 use crate::css::objects::SharedBlock;
 use std::cell::RefCell;
 
@@ -21,7 +25,9 @@ const REST: f64 = 200.0;
 
 /// One property on its way from one value to another.
 struct Passing {
-    p: u16,
+    p: Name,
+    /// The longhand whose values are like these: see [`moving::kind`].
+    kind: Option<&'static str>,
     from: Rc<str>,
     to: Rc<str>,
     /// Without the delay.
@@ -38,7 +44,7 @@ impl Passing {
         match self.long > 0.0 {
             true => self
                 .easing
-                .at(((now - self.began) / self.long).clamp(0.0, 1.0)),
+                .at(((now - self.began) / self.long).clamp(0.0, 1.0), false),
             false => 1.0,
         }
     }
@@ -52,12 +58,18 @@ impl Passing {
         if self.is_over(now) {
             return self.to.clone();
         }
-        between_or_one(self.p, &self.from, &self.to, self.part(now))
+        let part = self.part(now);
+        let kind = self.kind;
+        match kind.and_then(|k| between::both(k, &self.from, &self.to, Op::Mix(part))) {
+            Some(v) => within(&self.p, v.into()),
+            None if part < 0.5 => self.from.clone(),
+            None => self.to.clone(),
+        }
     }
     /// Whether this one is at the same place at any time.
     fn goes_with(&self, o: &Passing) -> bool {
         let same = |a: &Rc<str>, b: &Rc<str>| Rc::ptr_eq(a, b) || a == b;
-        (self.p, self.began, self.long) == (o.p, o.began, o.long)
+        (&self.p, self.kind, self.began, self.long) == (&o.p, o.kind, o.began, o.long)
             && same(&self.from, &o.from)
             && same(&self.to, &o.to)
             && self.easing == o.easing
@@ -79,38 +91,29 @@ impl<'a> Together<'a> {
         value
     }
 }
-fn between_or_one(p: u16, a: &Rc<str>, b: &Rc<str>, t: f64) -> Rc<str> {
-    match between::at(p, a, b, t) {
-        Some(v) => v.into(),
-        None if t < 0.5 => a.clone(),
-        None => b.clone(),
+/// A value within what the property takes, as some movements swing beyond it.
+fn within(p: &Name, v: Rc<str>) -> Rc<str> {
+    match p {
+        Name::Long(p) => compute::within(*p, &v).into(),
+        Name::Custom(_) => v,
     }
 }
 /// What an element was at when somebody looked last.
 struct Seen {
     held: Rc<dyn Any>,
-    values: Vec<(u16, Rc<str>)>,
-}
-/// A longhand that takes time to change on some element.
-struct Slow {
-    p: u16,
-    delay: f64,
-    long: f64,
-    easing: Easing,
-    /// Even where there is nothing between two values.
-    any: bool,
+    values: Values,
 }
 /// One keyframe with what it says, as this element has it.
 struct Stop {
     at: f64,
-    easing: Easing,
+    easing: Rc<Easing>,
+    joins: Joins,
     says: Vec<(Name, Rc<str>)>,
 }
 /// Keyframes in the order they come.
-#[derive(Default)]
 pub struct Stops(Vec<Stop>);
 /// What keyframes are worked out from.
-type Made = (usize, (u64, u32, u32), u64, [u128; 2]);
+type Made = (usize, (u64, u32, u32), u64, [u128; 2], [Rc<str>; 2]);
 
 /// Blocks to lay over an element or a part of it, and whether transitions made
 /// them.
@@ -248,11 +251,11 @@ pub fn remember(vm: &mut Vm) {
     motions(vm).is_looking = false;
 }
 /// Keeps what an element is at now, and gives what it was at before.
-fn see(vm: &mut Vm, k: Key) -> (Vec<Slow>, Vec<(u16, Rc<str>)>, Option<Seen>) {
-    let slow = slow(vm, k);
-    let values: Vec<_> = slow
+fn see(vm: &mut Vm, k: Key) -> (Vec<Way>, Values, Option<Seen>) {
+    let slow = ways(vm, k);
+    let values: Values = slow
         .iter()
-        .map(|s| (s.p, cascade::apart(vm, k, s.p)))
+        .map(|s| (s.0.clone(), cascade::to_go_by(vm, k, &s.0)))
         .collect();
     let held = cascade::held(vm, k);
     let seen = Seen {
@@ -282,13 +285,13 @@ fn compare(vm: &mut Vm) -> bool {
             continue;
         }
         let (slow, values, was) = see(vm, k);
-        has_begun |= stop(vm, k, |p| slow.iter().all(|s| s.p != p));
+        has_begun |= stop(vm, k, |p| slow.iter().all(|s| s.0 != *p));
         let Some(was) = was else { continue };
-        for (s, (p, to)) in slow.into_iter().zip(values) {
+        for (s, (p, (to, by_letters))) in slow.into_iter().zip(values) {
             let old = was.values.iter().find(|v| v.0 == p).map(|v| v.1.clone());
             // Nothing was said of it before.
-            let old = old.unwrap_or_else(|| unsaid(vm, k, p));
-            if old != to {
+            let (old, went_by_them) = old.unwrap_or_else(|| (unsaid(vm, k, &p), false));
+            if old != to && !(by_letters && went_by_them) {
                 pass(vm, k, s, old, to, now);
                 has_begun = true;
             }
@@ -296,25 +299,30 @@ fn compare(vm: &mut Vm) -> bool {
     }
     has_begun
 }
-fn unsaid(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
+fn unsaid(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
     let word = Val::Text("unset".into());
-    cascade::stated(vm, k, p, &word, "").unwrap_or_else(|| props::long(p).initial.into())
+    let says = shared(vec![Decl {
+        name: p.clone(),
+        val: word.clone(),
+        important: false,
+    }]);
+    cascade::as_if(vm, k, p, Some((word, Source::Inline(says))))
 }
 /// Ends the transitions of some properties at once.
-fn stop(vm: &mut Vm, k: Key, is_it: impl Fn(u16) -> bool) -> bool {
+fn stop(vm: &mut Vm, k: Key, is_it: impl Fn(&Name) -> bool) -> bool {
     // Those that a script steers are not among the others here.
     let known = motions(vm).transitions.iter();
     let steered = known.filter(|(x, u)| x.0 == k && u.is_steered);
-    let mut gone: Vec<u16> = steered.map(|(x, _)| x.1).filter(|p| is_it(*p)).collect();
+    let mut gone: Vec<Name> = steered.map(|(x, _)| x.1.clone()).filter(&is_it).collect();
     if let Some(mut own) = all(vm).passing.remove(&k) {
-        gone.extend(own.iter().map(|o| o.p).filter(|p| is_it(*p)));
-        own.retain(|o| !is_it(o.p));
+        gone.extend(own.iter().map(|o| o.p.clone()).filter(&is_it));
+        own.retain(|o| !is_it(&o.p));
         if !own.is_empty() {
             all(vm).passing.insert(k, own);
         }
     }
     for p in &gone {
-        if let Some(u) = motions(vm).transitions.remove(&(k, *p)) {
+        if let Some(u) = motions(vm).transitions.remove(&(k, p.clone())) {
             call_off(vm, k, u, "transitioncancel");
         }
     }
@@ -322,113 +330,81 @@ fn stop(vm: &mut Vm, k: Key, is_it: impl Fn(u16) -> bool) -> bool {
 }
 /// A script has taken a transition into its own hands, and says from now on
 /// where it is.
-pub fn hand_over(vm: &mut Vm, k: Key, p: u16) {
+pub fn hand_over(vm: &mut Vm, k: Key, p: &Name) {
     if let Some(own) = all(vm).passing.get_mut(&k) {
-        own.retain(|o| o.p != p);
+        own.retain(|o| o.p != *p);
     }
 }
 /// Has one property go from what it was to what it is to be.
-fn pass(vm: &mut Vm, k: Key, s: Slow, was: Rc<str>, to: Rc<str>, now: f64) {
+fn pass(vm: &mut Vm, k: Key, way: Way, was: Rc<str>, to: Rc<str>, now: f64) {
+    let (p, delay, long, flips) = way;
     let own = all(vm).passing.entry(k).or_default();
-    let old = own.iter().position(|o| o.p == s.p).map(|i| own.remove(i));
+    let old = own.iter().position(|o| o.p == p).map(|i| own.remove(i));
     let from = old.as_ref().map_or(was, |o| o.at(now));
-    let (mut long, mut delay, mut share, mut back) = (s.long, s.delay, 1.0, from.clone());
+    let (mut long, mut delay, mut share, mut back) = (long, delay, 1.0, from.clone());
     if let Some(o) = old.filter(|o| *o.back == *to) {
         share = (o.part(now) * o.share + 1.0 - o.share).abs().min(1.0);
         long *= share;
         delay = if delay < 0.0 { delay * share } else { delay };
         back = o.to;
     }
-    let has_way = s.any || between::at(s.p, &from, &to, 0.5).is_some();
-    let is_told = from != to && has_way && start(vm, k, (s.p, delay, long), &from, &to);
-    if !is_told {
-        if let Some(u) = motions(vm).transitions.remove(&(k, s.p)) {
+    let of = (p.clone(), delay, long, flips);
+    if from == to || !start(vm, k, &of, &from, &to) {
+        if let Some(u) = motions(vm).transitions.remove(&(k, p)) {
             call_off(vm, k, u, "transitioncancel");
         }
         return;
     }
+    let easing = crate::css::followed::easing_of(vm, k, &p);
+    let easing = Easing::read(&easing).unwrap_or(Easing::LINEAR);
+    let kind = moving::kind(vm, k, &p);
     all(vm).passing.entry(k).or_default().push(Passing {
-        p: s.p,
+        p,
+        kind,
         from,
         to,
         began: now + delay,
         long,
-        easing: s.easing,
+        easing,
         back,
         share,
     });
 }
-/// What takes time to change on an element.
-fn slow(vm: &mut Vm, k: Key) -> Vec<Slow> {
-    let mut ask = ids(|i| i.transition.clone());
-    ask.push(ids(|i| i.pace));
-    let texts: Vec<Rc<str>> = ask.into_iter().map(|p| cascade::value(vm, k, p)).collect();
-    let lists: Vec<Vec<&str>> = texts.iter().map(|t| list(t)).collect();
-    let mut out: Vec<Slow> = Vec::new();
-    for (i, name) in lists[0].iter().enumerate() {
-        let at = |n: usize| lists[n][i % lists[n].len()];
-        let (long, delay) = (time(at(1)).max(0.0), time(at(2)));
-        let (any, easing) = (at(3) == "allow-discrete", Easing::read(at(4)));
-        let mut one = |p: u16| {
-            out.retain(|s| s.p != p);
-            if long + delay > 0.0 && (moves(p) || any) {
-                out.push(Slow {
-                    p,
-                    delay,
-                    long,
-                    easing: easing.clone(),
-                    any,
-                });
-            }
-        };
-        if *name == "all" {
-            let names = cascade::names(vm, k);
-            (0..props::count())
-                .filter(|p| names.has(*p))
-                .for_each(&mut one);
-            continue;
-        }
-        match props::find(name) {
-            Some(Prop::Long(p)) => one(props::physical(p, false, false, false)),
-            Some(Prop::Short(s)) => props::longs_of(s).iter().copied().for_each(&mut one),
-            None => {}
-        }
-    }
-    out
-}
-
 // ---- Keyframes ----
 
 impl Stops {
-    /// One more, which says what these declarations do on an element.
-    pub fn add(&mut self, vm: &mut Vm, k: Key, at: f64, easing: Easing, b: &[Decl], base: &str) {
-        let pace = ids(|i| i.own_pace);
-        let mut stop = Stop {
-            at,
-            easing,
-            says: Vec::new(),
-        };
-        for d in b.iter().filter(|d| !d.important) {
-            let (name, v) = match &d.name {
-                Name::Long(p) if *p == pace => {
-                    stop.easing = Easing::read(d.val.shown());
-                    continue;
-                }
-                Name::Long(p) => {
-                    let p = props::physical(*p, false, false, false);
-                    let Some(v) = cascade::stated(vm, k, p, &d.val, base) else {
-                        continue;
-                    };
-                    (Name::Long(p), v)
-                }
-                name => (name.clone(), d.val.shown().into()),
-            };
-            stop.says.retain(|s| s.0 != name);
-            stop.says.push((name, v));
+    /// The keyframes as an element has them.
+    pub fn of(vm: &mut Vm, k: Key, steps: &[Step]) -> Stops {
+        let mut all = Vec::new();
+        for s in steps {
+            let own = s.says.with(|b| {
+                let own = b.list.iter().filter(|d| !d.important);
+                let own = own.map(|d| (d.name.clone(), d.val.clone()));
+                own.collect::<Vec<(Name, Val)>>()
+            });
+            let mut says: Vec<(Name, Rc<str>)> = Vec::new();
+            for (name, val) in own {
+                let name = match name {
+                    // These say how it moves, and do not move themselves.
+                    Name::Long(p) if props::long(p).name.starts_with("animation-") => continue,
+                    Name::Long(p) => Name::Long(crate::css::style::physical_of(vm, k, p)),
+                    name => name,
+                };
+                let v = cascade::as_if(vm, k, &name, Some((val, s.says.clone())));
+                says.retain(|s| s.0 != name);
+                says.push((name, v));
+            }
+            all.push(Stop {
+                at: s.at,
+                easing: s.easing.clone(),
+                joins: s.joins,
+                says,
+            });
         }
-        self.0.push(stop);
+        Stops(all)
     }
-    /// What an element is at after this part of the way.
+    /// What an element is at after this part of the way, `out` being what others
+    /// have made of it before.
     pub fn at(&self, vm: &mut Vm, k: Key, t: f64, out: &mut Vec<Decl>) {
         let mut names: Vec<&Name> = Vec::new();
         for s in self.0.iter().flat_map(|s| &s.says) {
@@ -436,46 +412,58 @@ impl Stops {
                 names.push(&s.0);
             }
         }
+        let usual = self.0.first().map(|s| &*s.easing);
         for name in names {
             let own = self.0.iter().filter_map(|s| {
                 let v = s.says.iter().find(|v| v.0 == *name)?;
-                Some((s.at, &s.easing, v.1.clone()))
+                Some((s.at, Some((s, &v.1))))
             });
-            let own: Vec<(f64, &Easing, Rc<str>)> = own.collect();
-            // The first of those at one place ends the way there, the last one
-            // begins the way on.
-            let before = own.iter().rev().find(|s| s.0 <= t && s.0 < 1.0);
-            let after = own.iter().find(|s| s.0 > t || s.0 >= 1.0);
-            let mut unsaid = || match name {
-                Name::Long(p) => Some(cascade::apart(vm, k, *p)),
-                Name::Custom(_) => None,
-            };
-            let even = self.0.first().map_or(&Easing::Even, |s| &s.easing);
-            let (x, easing, a) = match before {
-                Some((x, e, v)) => (*x, *e, Some(v.clone())),
-                None => (0.0, even, unsaid()),
-            };
-            let (y, b) = match after {
-                Some((y, _, v)) => (*y, Some(v.clone())),
-                None => (1.0, unsaid()),
-            };
-            let part = if y > x { (t - x) / (y - x) } else { 1.0 };
-            let part = easing.at(part);
-            let value = match (a, b, name) {
-                (Some(a), Some(b), Name::Long(p)) => between_or_one(*p, &a, &b, part),
-                (Some(a), Some(b), Name::Custom(n)) => {
-                    let way = cascade::is_registered(vm, k, n);
-                    let way = way.then(|| between::plain(&a, &b, part)).flatten();
-                    way.map_or(if part < 0.5 { a } else { b }, Into::into)
+            let mut own: Vec<(f64, Option<(&Stop, &Rc<str>)>)> = own.collect();
+            if own.first().is_none_or(|s| s.0 > 0.0) {
+                own.insert(0, (0.0, None));
+            }
+            if own.last().is_none_or(|s| s.0 < 1.0) {
+                own.push((1.0, None));
+            }
+            let places: Vec<_> = own
+                .iter()
+                .map(|s| (s.0, s.1.map(|s| &*s.0.easing)))
+                .collect();
+            let (from, to, part) = moving::leg(&places, t, usual);
+            let was = out.iter().position(|d| d.name == *name);
+            let was = was.map(|i| out.remove(i).val.shown().into());
+            let mut under: Option<Rc<str>> = was;
+            let mut value = |vm: &mut Vm, i: usize| {
+                let own = own[i].1;
+                if let Some((_, v)) = own.filter(|s| s.0.joins == Joins::Replace) {
+                    return v.clone();
                 }
-                (a, b, _) => match a.or(b) {
-                    Some(v) => v,
-                    None => continue,
-                },
+                let under = under.get_or_insert_with(|| cascade::apart(vm, k, name));
+                let Some((s, v)) = own else {
+                    return under.clone();
+                };
+                let op = match s.joins {
+                    Joins::Accumulate => Op::Accumulate,
+                    _ => Op::Add,
+                };
+                let both = moving::between(vm, k, name, under, v, op);
+                both.map_or(v.clone(), Into::into)
             };
+            let a = value(vm, from);
+            let v = match from == to {
+                true => a,
+                false => {
+                    let b = value(vm, to);
+                    moving::mixed(vm, k, name, &a, &b, part)
+                }
+            };
+            let v = within(name, v);
+            if v.is_empty() && matches!(name, Name::Custom(_)) {
+                continue;
+            }
             out.push(Decl {
                 name: name.clone(),
-                val: Val::Text(value),
+                val: Val::Text(v),
                 important: false,
             });
         }
@@ -484,11 +472,13 @@ impl Stops {
 /// The keyframes of an animation as an element has them.
 fn stops_of(vm: &mut Vm, k: Key, a: &Animation) -> Option<Rc<Stops>> {
     let rule = matching::frames(vm, k.0, &a.name)?;
+    let ways = ["animation-timing-function", "animation-composition"];
     let made = (
         Rc::as_ptr(&rule) as usize,
         cascade::sheets_now(vm),
         cascade::em(vm, k).to_bits(),
         cascade::marks(vm, k),
+        ways.map(|name| cascade::named(vm, k, name)),
     );
     let known = all(vm).stops.entry(k).or_default();
     if let Some(i) = known.iter().position(|s| *s.0 == *a.name) {
@@ -497,22 +487,11 @@ fn stops_of(vm: &mut Vm, k: Key, a: &Animation) -> Option<Rc<Stops>> {
         }
         known.remove(i);
     }
-    let What::Keyframes { rules, .. } = &rule.what else {
-        return None;
-    };
-    let mut frames: Vec<(f64, Rc<Rule>)> = Vec::new();
-    for f in rules.borrow().iter() {
-        frames.extend(keys(f).map(|at| (at, f.clone())));
-    }
-    frames.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut stops = Stops::default();
-    for (at, f) in frames {
-        let Some(body) = f.what.body() else { continue };
-        let says = body.get().list.clone();
-        let base = f.home().map(|s| s.base.to_string()).unwrap_or_default();
-        stops.add(vm, k, at / 100.0, a.easing.clone(), &says, &base);
-    }
-    let stops = Rc::new(stops);
+    let named = cascade::named(vm, k, "animation-name");
+    let is_it = |n: &&str| n.trim_matches(['"', '\'']) == a.name;
+    let i = list(&named).iter().position(is_it).unwrap_or(0);
+    let steps = moving::steps_of(vm, k, &a.name, i);
+    let stops = Rc::new(Stops::of(vm, k, &steps));
     let known = all(vm).stops.entry(k).or_default();
     known.push(((&*a.name).into(), made, stops.clone()));
     Some(stops)
@@ -520,15 +499,9 @@ fn stops_of(vm: &mut Vm, k: Key, a: &Animation) -> Option<Rc<Stops>> {
 /// Which part of its way an animation is at so long after it began, `None`
 /// where nothing is to be seen of it, and whether that is about to change.
 fn part_of(a: &Animation, since: f64) -> (Option<f64>, bool) {
-    if since < 0.0 {
-        return (a.fills[0].then(|| a.turned(0.0, 0.0) / 100.0), false);
-    }
-    if since >= a.length() {
-        return (a.fills[1].then(|| a.end() / 100.0), false);
-    }
-    let round = a.round(since);
-    let at = (since / a.duration - round) * 100.0;
-    (Some(a.turned(round, at) / 100.0), true)
+    let time = moving::whole_steps(since + a.delay);
+    let at = moving::times(a).progress(time, false);
+    (at.map(|x| x.0), since >= 0.0 && since < a.length())
 }
 // ---- Frames ----
 
@@ -634,7 +607,7 @@ pub fn sample(vm: &mut Vm) {
         let own = &passing[&k];
         is_active |= own.iter().any(|o| now >= o.began);
         let out = own.iter().map(|o| Decl {
-            name: Name::Long(o.p),
+            name: o.p.clone(),
             val: Val::Text(together.at(o, now)),
             important: true,
         });

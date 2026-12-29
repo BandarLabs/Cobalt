@@ -869,6 +869,15 @@ pub fn chosen(vm: &mut Vm, switch: NodeId) -> Option<NodeId> {
 /// Whether an element of a drawing is drawn, as far as styles and what it
 /// stands in can tell.
 pub fn is_drawn(vm: &mut Vm, n: NodeId) -> bool {
+    has_place(vm, n) && cascade::is_shown(vm, n)
+}
+/// Whether scripts may measure it: what a box leaves out for a while is as large
+/// as it will be.
+pub fn is_measured(vm: &mut Vm, n: NodeId) -> bool {
+    has_place(vm, n) && (cascade::is_shown(vm, n) || cascade::would_show(vm, n))
+}
+/// Whether what it stands in is drawn by itself.
+fn has_place(vm: &mut Vm, n: NodeId) -> bool {
     let mut at = Some(n);
     while let Some(e) = at {
         let dom = &page(vm).dom;
@@ -886,7 +895,7 @@ pub fn is_drawn(vm: &mut Vm, n: NodeId) -> bool {
         }
         at = up;
     }
-    cascade::is_shown(vm, n)
+    true
 }
 /// The box around an element and what is in it, in its own coordinates.
 pub fn bounds(vm: &mut Vm, top: NodeId) -> Option<Rect> {

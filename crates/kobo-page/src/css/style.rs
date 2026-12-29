@@ -62,7 +62,9 @@ descriptors! {
     PAGE_DESCRIPTORS "CSSPageDescriptors" 0 PAGE_NAMES;
     FONT_FACE_DESCRIPTORS "CSSFontFaceDescriptors" 1 FONT_FACE_NAMES;
     POSITION_DESCRIPTORS "CSSPositionTryDescriptors" 2 POSITION_NAMES;
+    FUNCTION_DESCRIPTORS "CSSFunctionDescriptors" 3 FUNCTION_NAMES;
 }
+const FUNCTION_NAMES: &[&str] = &[super::decl::RESULT];
 const PAGE_NAMES: &[&str] = &[
     "margin",
     "margin-top",
@@ -151,6 +153,7 @@ pub fn install(vm: &mut Vm) {
         &PAGE_DESCRIPTORS,
         &FONT_FACE_DESCRIPTORS,
         &POSITION_DESCRIPTORS,
+        &FUNCTION_DESCRIPTORS,
     ] {
         crate::idl::install(vm, i);
     }
@@ -303,7 +306,8 @@ fn all_names() -> Vec<String> {
 }
 fn named(data: u32) -> &'static str {
     if data & FEW != 0 {
-        let list = [PAGE_NAMES, FONT_FACE_NAMES, POSITION_NAMES][data as usize >> 8 & 3];
+        let list = [PAGE_NAMES, FONT_FACE_NAMES, POSITION_NAMES, FUNCTION_NAMES];
+        let list = list[data as usize >> 8 & 3];
         return list[data as usize & 0xFF];
     }
     let i = data as u16;
@@ -417,6 +421,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         return Ok(());
     };
     wait_for(vm, What::Styles)?;
+    super::moving::heed(vm);
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
     let is_placed = is_inset(name) && &*cascade::named(vm, (n, which), "position") != "static";
     let is_share = |vm: &mut Vm, name: &str| {
@@ -444,7 +449,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     }
 }
 /// The value of any property, a computed one if that is what was asked for.
-fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
+pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let Thing::Computed(n, which) = t else {
         return read(vm, t, |b| {
             let v = b.value(name);
@@ -459,7 +464,7 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
         return String::new();
     };
-    super::motion::look(vm);
+    super::moving::asked(vm, (*n, which));
     if super::motion::is_on(page(vm)) {
         // Whoever asks for a style has seen the element as it is.
         cascade::held(vm, (*n, which));
@@ -471,58 +476,140 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     }
     let k = (*n, which);
     if name.starts_with("--") {
-        return match cascade::custom(vm, k, name) {
-            Some(v) if v.is_empty() => " ".into(),
+        let now = match super::moving::is_any(vm) {
+            true => super::moving::now(vm, k, &Name::Custom(name.into())),
+            false => None,
+        };
+        return match now {
             Some(v) => v.to_string(),
-            None => String::new(),
+            None => cascade::custom_shown(vm, k, name),
         };
     }
     let knew = super::value::has_shares_of_containers();
+    if let (0, Some(Property::Long(i))) = (which, props::find(name)) {
+        if let Some(v) = crate::svg::moves::style(vm, *n, props::long(i).name) {
+            return v;
+        }
+    }
+    let v = computed(vm, k, name).unwrap_or_default();
+    if !knew && super::value::has_shares_of_containers() {
+        // The first share of a container there is, which nobody has measured
+        // yet.
+        return text_of(vm, t, name);
+    }
+    let by = cascade::zoom(vm, k);
+    let plain = |name: &str, v: String| match by == 1.0 {
+        true => v,
+        false => super::compute::unzoomed(name, &v, by),
+    };
     match props::find(name) {
-        None => String::new(),
-        Some(Property::Long(i)) => {
-            if let Some(v) = (which == 0)
-                .then(|| crate::svg::moves::style(vm, *n, props::long(i).name))
-                .flatten()
-            {
-                return v;
-            }
-            let v = cascade::value(vm, k, i).to_string();
-            if !knew && super::value::has_shares_of_containers() {
-                // The first share of a container there is, which nobody has
-                // measured yet.
-                return text_of(vm, t, name);
-            }
+        Some(Property::Long(i)) if !super::moving::is_any(vm) => {
             if let Some(old) = props::to_old(name, &v) {
                 return old.into();
             }
             let name = props::long(i).name;
             let v = used(vm, k, name, &v).unwrap_or(v);
-            match cascade::zoom(vm, k) {
-                1.0 => v,
-                by => super::compute::unzoomed(name, &v, by),
+            plain(name, v)
+        }
+        Some(Property::Long(i)) => {
+            let i = physical_of(vm, k, i);
+            let old = name;
+            let name = props::long(i).name;
+            let v = match super::moving::now(vm, k, &Name::Long(i)) {
+                // The layout has only seen where it ends, but knows best what
+                // a word comes to.
+                Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
+                    share_of_around(vm, k, name, &v).unwrap_or(v.to_string())
+                }
+                now => {
+                    let v = now.map_or(v, |v| v.to_string());
+                    used(vm, k, name, &v).unwrap_or(v)
+                }
+            };
+            match props::to_old(old, &v) {
+                Some(old) => old.into(),
+                None => plain(name, v),
             }
         }
-        Some(Property::Short(i)) => {
+        _ => v,
+    }
+}
+/// The longhand for a side of the box that a logical one is about.
+pub(super) fn physical_of(vm: &mut Vm, k: cascade::Key, p: u16) -> u16 {
+    let m = cascade::base(vm, k).mode;
+    let from_far = m.right_to_left != m.upward;
+    props::physical(p, m.vertical, m.block_from_far, from_far)
+}
+/// What the styles come to, whatever the layout made of it.
+pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
+    if name.starts_with("--") {
+        return cascade::custom(vm, k, name).map(|v| v.to_string());
+    }
+    Some(match props::find(name)? {
+        Property::Long(i) => cascade::value(vm, k, i).to_string(),
+        Property::Short(i) => {
             let longs = props::longs_of(i).iter();
+            let moves = super::moving::is_any(vm);
             let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
             let by = cascade::zoom(vm, k);
-            let vals: Vec<Val> = longs
-                .map(|l| {
-                    let v = cascade::value(vm, k, *l);
-                    let name = props::long(*l).name;
-                    let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
-                    let v = as_laid.map_or(v, |v| v.into());
-                    Val::Text(match by == 1.0 {
-                        true => v,
-                        false => super::compute::unzoomed(name, &v, by).into(),
-                    })
-                })
-                .collect();
+            let mut one = |l: u16| {
+                let l = if moves { physical_of(vm, k, l) } else { l };
+                let now = match moves {
+                    true => super::moving::now(vm, k, &Name::Long(l)),
+                    false => None,
+                };
+                let v = now.unwrap_or_else(|| cascade::value(vm, k, l));
+                let name = props::long(l).name;
+                let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
+                let v = as_laid.map_or(v, |v| v.into());
+                match by == 1.0 {
+                    true => v,
+                    false => super::compute::unzoomed(name, &v, by).into(),
+                }
+            };
+            let vals: Vec<Val> = longs.map(|l| Val::Text(one(*l))).collect();
             let vals: Vec<&Val> = vals.iter().collect();
             put_together(i, &vals)
         }
+    })
+}
+fn is_size(name: &str) -> bool {
+    matches!(
+        name,
+        "width" | "height" | "left" | "right" | "top" | "bottom"
+    ) || name.starts_with("margin-")
+        || name.starts_with("padding-")
+}
+/// A size with percentages in pixels, by the box around it.
+fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let is_size = matches!(
+        name,
+        "width" | "height" | "left" | "right" | "top" | "bottom"
+    ) || name.starts_with("margin-")
+        || name.starts_with("padding-");
+    if k.1 != 0 || !is_size || !v.contains('%') || !crate::layout::is_there(page(vm)) {
+        return None;
     }
+    crate::layout::refresh_for_script(vm);
+    let b = crate::layout::element(page(vm), k.0)?;
+    let around = match b.container {
+        Some(c) => crate::layout::element(page(vm), c)?.content,
+        None => crate::layout::viewport(page(vm)),
+    };
+    let whole = match name {
+        "height" | "top" | "bottom" => around.height,
+        _ => around.width,
+    };
+    let env = cascade::base(vm, k).env;
+    let n = super::compute::share(v, &env, whole)?;
+    // Edges are told in the steps that the layout has for them.
+    let is_edge = name.starts_with("margin-") || name.starts_with("padding-");
+    let n = if is_edge {
+        (n * 64.0).round() / 64.0
+    } else {
+        n
+    };
+    Some(number(n) + "px")
 }
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.
@@ -676,7 +763,7 @@ pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// Changes a block. `f` says whether it did, and only then does anybody hear
 /// of it.
-fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()> {
+pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()> {
     if let Thing::Style(r) = t {
         if r.what.body().is_some_and(|b| f(&mut b.change())) {
             r.touched();
@@ -739,12 +826,15 @@ pub fn names(vm: &mut Vm, t: &Thing) -> Vec<Rc<str>> {
         let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
             return Vec::new();
         };
-        let known = props::sorted().iter().map(|i| props::long(*i).name.into());
-        let mut all: Vec<Rc<str>> = known.collect();
-        all.extend(cascade::custom_names(vm, (*n, which)));
-        return all;
+        return computed_names(vm, (*n, which));
     }
     read(vm, t, |b| b.list.iter().map(name_of).collect())
+}
+pub(super) fn computed_names(vm: &mut Vm, k: cascade::Key) -> Vec<Rc<str>> {
+    let known = props::sorted().iter().map(|i| props::long(*i).name.into());
+    let mut all: Vec<Rc<str>> = known.collect();
+    all.extend(cascade::custom_names(vm, k));
+    all
 }
 
 fn inline(vm: &mut Vm, c: &Call) -> Res<Value> {

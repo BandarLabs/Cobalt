@@ -12,6 +12,7 @@ use super::read::{self, Size};
 use super::skin::{self, get, Area, Fit, Skin, P};
 use super::Painter;
 use crate::css::cascade;
+use crate::css::decl::for_gaps;
 use crate::flow::Source;
 use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
@@ -567,15 +568,22 @@ impl Painter<'_, '_> {
         let Some(k) = self.d.key(self.vm, id) else {
             return;
         };
-        let style = skin::line_style(&get(self.vm, k, P::ColumnRuleStyle));
-        let width = read::px(&get(self.vm, k, P::ColumnRuleWidth));
-        if style == LineStyle::None || width <= 0.0 {
+        let styles = get(self.vm, k, P::ColumnRuleStyle);
+        let lines = self.d.between_columns(id).to_vec();
+        if lines.is_empty() || &*styles == "none" {
             return;
         }
-        let color = read::color(&get(self.vm, k, P::ColumnRuleColor));
-        let color = color.unwrap_or(self.skin(id).color);
+        let widths = get(self.vm, k, P::ColumnRuleWidth);
+        let colors = get(self.vm, k, P::ColumnRuleColor);
+        let [styles, widths, colors] =
+            [&styles, &widths, &colors].map(|t| for_gaps(t, lines.len()));
         let corner = self.frame(id).area(Area::Content).at;
-        for &[x, y, long] in self.d.between_columns(id) {
+        for (i, &[x, y, long]) in lines.iter().enumerate() {
+            let (style, width) = (skin::line_style(styles[i]), read::px(widths[i]));
+            if style == LineStyle::None || width <= 0.0 {
+                continue;
+            }
+            let color = read::color(colors[i]).unwrap_or(self.skin(id).color);
             let r = Rect {
                 at: [corner[0] + x - width / 2.0, corner[1] + y],
                 size: [width, long],

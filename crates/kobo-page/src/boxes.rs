@@ -129,6 +129,9 @@ pub struct Boxes {
     pictured: HashSet<NodeId>,
     /// Those that a `scroll` event is still to be sent to.
     scrolled: Vec<NodeId>,
+    /// The sides to which elements were last scrolled from where they were, for
+    /// styles that ask. The root element stands for the window.
+    went: HashMap<NodeId, [bool; 4]>,
     /// Elements that are placed by others, those others, and how far things
     /// were scrolled when that was done.
     /// With 1 for the box before what is in the element, and 2 for the one after.
@@ -191,6 +194,7 @@ impl Part for Boxes {
         self.anchored.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(*n));
         self.scrolls.retain(|n, _| !gone(*n));
+        self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
         self.rests.values_mut().for_each(|r| r.forget(&gone));
@@ -793,6 +797,33 @@ pub fn try_to_break_off(vm: &mut Vm, after: Rc<std::cell::Cell<u32>>) {
     page(vm).part::<Boxes>().trial = None;
 }
 
+/// Tells the styles how containers stand to what is scrolled by now. Where
+/// they ask for that, the boxes in them are looked at again.
+pub fn look_at_scrolling(vm: &mut Vm) {
+    let asks = |p: &Page| containers::sized(p).iter().any(|c| c.1);
+    if !asks(page(vm)) {
+        return;
+    }
+    crate::layout::refresh_for_script(vm);
+    if !is_on(page(vm)) || is_half_done(page(vm)) {
+        return;
+    }
+    let mut b = std::mem::take(page(vm).part::<Boxes>());
+    let now = b.measures(page(vm));
+    *page(vm).part::<Boxes>() = b;
+    let all = containers::measured(vm, now);
+    if all.is_empty() {
+        return;
+    }
+    for &n in &all {
+        matching::resized(vm, n);
+        let b = page(vm).part::<Boxes>();
+        b.mark(n, mark::DEEP);
+        b.seen_none();
+    }
+    crate::layout::changed(page(vm));
+}
+
 /// What is placed by another box follows it when that is scrolled.
 fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
     let p = page(vm);
@@ -844,11 +875,7 @@ impl Work<'_> {
                 return;
             }
             self.b.rounds += 1;
-            let p = page(self.vm);
-            let sizes: Vec<_> = containers::sized(p)
-                .into_iter()
-                .map(|n| (n, self.b.content_size(p, n)))
-                .collect();
+            let sizes = self.b.measures(page(self.vm));
             if sizes.is_empty() {
                 return;
             }

@@ -51,6 +51,7 @@ fn around(vm: &mut Vm, element: Option<NodeId>) -> Env {
         letters: Default::default(),
         root_letters: Default::default(),
         around: [f64::from(width), f64::from(height)],
+        vertical: false,
     }
 }
 /// A font as the context tells it, with its size in pixels. `None` for a text
