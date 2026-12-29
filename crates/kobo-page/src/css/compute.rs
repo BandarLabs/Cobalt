@@ -70,6 +70,20 @@ fn zoomed(t: &str, by: f64) -> String {
         _ => None,
     })
 }
+/// What a script is told of a value: as if nothing were zoomed.
+pub fn unzoomed(name: &str, t: &str, by: f64) -> String {
+    let Some((m, is_flat)) = super::matrix::read(t).filter(|_| name == "transform") else {
+        return zoomed(t, 1.0 / by);
+    };
+    let mut m = m;
+    for i in 12..15 {
+        m[i] /= by;
+    }
+    for i in [3, 7, 11] {
+        m[i] *= by;
+    }
+    super::matrix::write(&m, is_flat)
+}
 /// A length with percentages of a whole, in pixels.
 pub fn share(t: &str, env: &Env, whole: f64) -> Option<f64> {
     let t = resolve_math(t, env);
@@ -288,6 +302,23 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             let t = resolve_math(t, &b.env);
             return super::matrix::of(&t).unwrap_or(t);
         }
+        "zoom" => {
+            let t = resolve_math(t, &b.env);
+            return number(match v::single(&t) {
+                Some((n, u)) => n.max(0.0) / if u == "%" { 100.0 } else { 1.0 },
+                None => 1.0,
+            });
+        }
+        "scale" if t != "none" => {
+            let t = resolve_math(t, &b.env);
+            let one = |w: &String| match v::single(w) {
+                Some((n, u)) if u == "%" => number(n / 100.0),
+                _ => w.clone(),
+            };
+            let all: Vec<String> = super::decl::words(&t).iter().map(one).collect();
+            return all.join(" ");
+        }
+        "rotate" if t != "none" => return super::shorter::turn(&resolve_math(t, &b.env)),
         _ => {}
     }
     if name.ends_with("-width")
@@ -325,17 +356,8 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     }
     // What goes without saying is not said.
     let t = match name {
-        "background-image" | "mask-image" | "border-image-source" => t
-            .replace("linear-gradient(to bottom, ", "linear-gradient(")
-            .replace(
-                "radial-gradient(ellipse farthest-corner at ",
-                "radial-gradient(at ",
-            )
-            .replace(
-                "radial-gradient(ellipse farthest-corner, ",
-                "radial-gradient(",
-            ),
-        _ => t,
+        "filter" | "backdrop-filter" => return super::shorter::filters(&t, true),
+        _ => super::shorter::pictures(&t, true),
     };
     match name {
         "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
@@ -356,6 +378,13 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         | "-webkit-mask-position-x"
         | "-webkit-mask-position-y"
         | "mask-position" => places(&t, name),
+        // Lines and shapes of drawings say plain numbers for pixels.
+        "stroke-dashoffset" => as_length(&t, false),
+        "stroke-width" | "r" | "rx" | "ry" | "perspective" => as_length(&t, true),
+        "stroke-dasharray" => {
+            let all: Vec<String> = t.split(", ").map(|d| as_length(d, true)).collect();
+            all.join(", ")
+        }
         "opacity"
         | "flood-opacity"
         | "stop-opacity"
@@ -366,6 +395,15 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             None => t,
         },
         _ => t,
+    }
+}
+/// A plain number as pixels. `is_size` is for what cannot be below nothing.
+fn as_length(t: &str, is_size: bool) -> String {
+    let least = if is_size { 0.0 } else { f64::NEG_INFINITY };
+    match v::single(t) {
+        Some((n, u)) if u.is_empty() => number(n.max(least)) + "px",
+        Some((n, u)) if n < least => number(least) + &u,
+        _ => t.into(),
     }
 }
 /// A word as it was given, without what it comes to because of another one.
@@ -382,14 +420,22 @@ fn shape(t: &str, env: &Env) -> String {
         let args = args.strip_suffix(')').unwrap_or(args);
         let words = super::decl::words(args);
         match name {
-            "ray" | "circle" | "ellipse" => match words.iter().position(|w| w == "at") {
-                Some(i) => {
-                    let at = places(&words[i + 1..].join(" "), "object-position");
-                    let before = words[..=i].join(" ");
-                    format!("{name}({before} {at})")
+            "ray" | "circle" | "ellipse" => {
+                let place = words.iter().position(|w| w == "at");
+                let (size, place) = words.split_at(place.unwrap_or(words.len()));
+                // No circle is smaller than a dot.
+                let is_ray = name == "ray";
+                let size = size.iter().map(|w| match v::single(w) {
+                    Some((n, u)) if n < 0.0 && !is_ray => number(0.0) + &u,
+                    _ => w.clone(),
+                });
+                let mut all: Vec<String> = size.collect();
+                if let [at, place @ ..] = place {
+                    all.push(at.clone());
+                    all.push(places(&place.join(" "), "object-position"));
                 }
-                None => w,
-            },
+                format!("{name}({})", all.join(" "))
+            }
             "xywh" | "rect" => {
                 let end = words.iter().position(|w| w == "round");
                 let (box_, round) = words.split_at(end.unwrap_or(words.len()));
@@ -424,7 +470,7 @@ fn shape(t: &str, env: &Env) -> String {
     all.collect::<Vec<_>>().join(" ")
 }
 /// Words for places as percentages.
-fn places(t: &str, name: &str) -> String {
+pub fn places(t: &str, name: &str) -> String {
     // One of the two sides on its own, or both.
     let is_one = name.ends_with("-x") || name.ends_with("-y");
     let one = |w: &str| match w {
@@ -520,12 +566,28 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
 pub fn inherited(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>) -> Rc<str> {
+    let b = cascade::base(vm, k);
+    let Some(up) = above(vm, k).map(|u| cascade::base(vm, u)) else {
+        return outer;
+    };
+    // The color of the text is taken over as those words, and is that of this
+    // element then.
+    if props::long(p).colored() && up.color != b.color {
+        let given = cascade::given(vm, k, p);
+        if given.contains("currentcolor") {
+            return value(vm, k, p, &given, "", &b).into();
+        }
+    }
+    // Lengths as if there were no zoom are what is taken over.
+    let outer = match b.zoom == up.zoom {
+        true => outer,
+        false => zoomed(&outer, b.zoom / up.zoom).into(),
+    };
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),
         "font-size" | "color" | "font-weight" => outer,
         "line-height" => {
             // A number is taken over as such, and only then becomes a length.
-            let b = cascade::base(vm, k);
             if &*outer == "normal" {
                 return outer;
             }

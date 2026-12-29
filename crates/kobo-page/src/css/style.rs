@@ -451,13 +451,24 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
         None => String::new(),
         Some(Property::Long(i)) => {
             let v = cascade::value(vm, k, i).to_string();
-            used(vm, k, props::long(i).name, &v).unwrap_or(v)
+            let name = props::long(i).name;
+            let v = used(vm, k, name, &v).unwrap_or(v);
+            match cascade::base(vm, k).zoom {
+                1.0 => v,
+                by => super::compute::unzoomed(name, &v, by),
+            }
         }
         Some(Property::Short(i)) => {
+            let by = cascade::base(vm, k).zoom;
             let longs = props::longs_of(i).iter();
-            let vals: Vec<Val> = longs
-                .map(|l| Val::Text(cascade::value(vm, k, *l)))
-                .collect();
+            let vals = longs.map(|l| {
+                let v = cascade::value(vm, k, *l);
+                Val::Text(match by == 1.0 {
+                    true => v,
+                    false => super::compute::unzoomed(props::long(*l).name, &v, by).into(),
+                })
+            });
+            let vals: Vec<Val> = vals.collect();
             let vals: Vec<&Val> = vals.iter().collect();
             put_together(i, &vals)
         }
@@ -470,7 +481,9 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let size = across || matches!(name, "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
     let open = edge && (v.contains('%') || v.contains("calc("));
-    if k.1 != 0 || !(size || open) || !crate::layout::is_there(page(vm)) {
+    let is_spot = matches!(name, "transform-origin" | "perspective-origin");
+    let is_shared = name == "transform" && v.contains('%');
+    if k.1 != 0 || !(size || open || is_spot || is_shared) || !crate::layout::is_there(page(vm)) {
         return None;
     }
     let display = cascade::named(vm, k, "display");
@@ -478,6 +491,22 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         return None;
     }
     crate::layout::refresh_for_script(vm);
+    if is_spot || is_shared {
+        let env = cascade::base(vm, k).env;
+        let room = room_of(vm, k.0)?;
+        if is_shared {
+            let whole = |t: &str, i: usize| super::compute::share(t, &env, room[i]);
+            return super::matrix::of(&crate::boxes::look::with_shares(v, &whole));
+        }
+        let mut all = super::decl::words(v);
+        for (w, whole) in all.iter_mut().zip(room) {
+            *w = number(super::compute::share(w, &env, whole)?) + "px";
+        }
+        if all.get(2).is_some_and(|w| w == "0px") {
+            all.pop();
+        }
+        return Some(all.join(" "));
+    }
     let b = crate::layout::element(page(vm), k.0)?;
     if open {
         // Shares of the width of what is around it.
@@ -497,6 +526,14 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let across = across != (b.vertical && name.ends_with("-size"));
     let n = if across { r.width } else { r.height };
     Some(number(n) + "px")
+}
+/// The room that shares in a transform are of: that within the border of a
+/// box, and for a part of a drawing the box around it or the drawing.
+fn room_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    if let Some(size) = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n))) {
+        return size;
+    }
+    crate::svg::shape::moving_room(vm, n)
 }
 fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {
     let tag = page(vm).dom.local(n);

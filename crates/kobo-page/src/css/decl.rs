@@ -210,6 +210,7 @@ fn tidy(i: u16, text: String) -> String {
         "background-size" | "mask-size" => {
             let one = |l: &str| match l.trim() {
                 "auto auto" => "auto".to_string(),
+                l if name == "mask-size" && is_one_size(l) => format!("{l} auto"),
                 l => l.to_string(),
             };
             commas(&text)
@@ -272,12 +273,29 @@ fn tidy(i: u16, text: String) -> String {
             Some(s) => s.into(),
             None => text,
         },
+        // Whatever is not said comes after it in the usual order.
+        "paint-order" => {
+            let w = words(&text);
+            let usual = ["fill", "stroke", "markers"].into_iter();
+            let rest: Vec<&str> = usual
+                .filter(|u| w.first().is_some_and(|f| f != u))
+                .collect();
+            match w.get(1) {
+                Some(second) if rest.first().is_some_and(|r| r == second) => w[0].clone(),
+                Some(second) => format!("{} {second}", w[0]),
+                None => text,
+            }
+        }
         "text-emphasis-position" => text.trim_end_matches(" right").into(),
         "grid-auto-flow" => match &*text {
             "row dense" => "dense".into(),
             _ => text,
         },
-        "zoom" if text == "reset" => "normal".into(),
+        "rotate" if text != "none" => super::shorter::turn(&text),
+        "filter" | "backdrop-filter" => super::shorter::filters(&text, false),
+        _ if text.contains("-gradient(") || text.contains("image-set(") => {
+            super::shorter::pictures(&text, false)
+        }
         "position" if text == "-webkit-sticky" => "sticky".into(),
         // Written with commas, whichever way it was given.
         "clip" => match text.strip_prefix("rect(").and_then(|t| t.strip_suffix(')')) {
@@ -291,6 +309,10 @@ fn tidy(i: u16, text: String) -> String {
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }
+}
+/// Whether a width is told and no height.
+fn is_one_size(t: &str) -> bool {
+    !matches!(t, "auto" | "cover" | "contain") && words(t).len() == 1
 }
 /// A step of a `shape()` without what goes without saying in it.
 fn step(text: &str) -> String {

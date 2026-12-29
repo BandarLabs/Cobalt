@@ -39,6 +39,12 @@ const NAMED: &[(&str, &str)] = &[
         "position",
         "[ left | center | right | <lp> ] | [ [ left | center | right ] && [ top | center | bottom ] ] | [ left | center | right | <lp> ] [ top | center | bottom | <lp> ] | [ [ left | right ] <lp> ] && [ [ top | bottom ] <lp> ] | top | bottom | center [ left | right ]",
     ),
+    // The middle of a turn has no distances from other sides, but may be told
+    // how near it is.
+    (
+        "origin",
+        "[ left | center | right | top | bottom | <lp> ] | [ [ left | center | right | <lp> ] [ top | center | bottom | <lp> ] | [ left | center | right ] && [ top | center | bottom ] ] <length>?",
+    ),
     // A background may leave out how far it is from one of its two sides.
     (
         "bg-position",
@@ -46,9 +52,20 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "image",
-        "<url> | <gradient> | image-set( [ [ <image> | <string> ] [ <resolution> || type( <string> ) ]? ]# ) | -webkit-image-set( [ [ <image> | <string> ] <resolution>? ]# ) | cross-fade( <any> ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( <any> ) | <color-image>",
+        "<single-image> | image-set( <choice># ) | -webkit-image-set( <choice># )",
     ),
-    ("color-image", "image( <color> )"),
+    (
+        "single-image",
+        "<url> | <gradient> | cross-fade( <faded># ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( [ <url> | <color> ] )",
+    ),
+    (
+        "choice",
+        "[ <single-image> | <string> ] [ <resolution> || type( <string> ) ]?",
+    ),
+    (
+        "faded",
+        "[ <image> | <color> ] && <percent+>?",
+    ),
     (
         "gradient",
         "linear-gradient( <linear> ) | repeating-linear-gradient( <linear> ) | radial-gradient( <radial> ) | repeating-radial-gradient( <radial> ) | conic-gradient( <conic> ) | repeating-conic-gradient( <conic> ) | -webkit-linear-gradient( <any> ) | -webkit-repeating-linear-gradient( <any> ) | -webkit-radial-gradient( <any> ) | -webkit-repeating-radial-gradient( <any> ) | -webkit-gradient( <any> )",
@@ -59,18 +76,25 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "radial",
-        "[ [ [ [ circle | ellipse ] || [ closest-side | farthest-side | closest-corner | farthest-corner | <lp+>{1,2} ] ]? [ at <position> ]? <between>? ] , ]? <stops>",
+        "[ [ [ [ [ circle | ellipse ] || [ closest-side | farthest-side | closest-corner | farthest-corner | <lp+>{1,2} ] ] [ at <position> ]? | at <position> ] || <between> ] , ]? <stops>",
     ),
     (
         "conic",
-        "[ [ [ from <angle0> ]? [ at <position> ]? <between>? ] , ]? <conic-stops>",
+        "[ [ [ from <angle0> [ at <position> ]? | at <position> ] || <between> ] , ]? <conic-stops>",
     ),
     (
         "between",
         "in [ [ hsl | hwb | lch | oklch ] [ [ shorter | longer | increasing | decreasing ] hue ]? | srgb | srgb-linear | display-p3 | a98-rgb | prophoto-rgb | rec2020 | lab | oklab | xyz | xyz-d50 | xyz-d65 ]",
     ),
-    ("stops", "[ [ <color> && <lp>{1,2}? ] | <lp> ]#"),
-    ("conic-stops", "[ [ <color> && <ap>{1,2}? ] | <ap> ]#"),
+    // A place between two colors stands between them, and never at an end.
+    (
+        "stops",
+        "[ <color> && <lp>{1,2}? ] [ , [ <lp> , ]? [ <color> && <lp>{1,2}? ] ]*",
+    ),
+    (
+        "conic-stops",
+        "[ <color> && <ap>{1,2}? ] [ , [ <ap> , ]? [ <color> && <ap>{1,2}? ] ]*",
+    ),
     (
         "line-style",
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
@@ -111,11 +135,11 @@ const NAMED: &[(&str, &str)] = &[
     ("text-shadow", "<color>? && <length>{2,3}"),
     (
         "transform",
-        "matrix( <number># ) | matrix3d( <number># ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np>#{1,2} ) | scaleX( <np> ) | scaleY( <np> ) | scaleZ( <np> ) | scale3d( <np>#{3} ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewX( <angle0> ) | skewY( <angle0> ) | perspective( none | <length+> )",
+        "matrix( <number>#{6} ) | matrix3d( <number>#{16} ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np>#{1,2} ) | scaleX( <np> ) | scaleY( <np> ) | scaleZ( <np> ) | scale3d( <np>#{3} ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewX( <angle0> ) | skewY( <angle0> ) | perspective( none | <length+> )",
     ),
     (
         "filter",
-        "<url> | blur( <length+>? ) | brightness( <np+>? ) | contrast( <np+>? ) | grayscale( <np+>? ) | hue-rotate( <angle0>? ) | invert( <np+>? ) | opacity( <np+>? ) | saturate( <np+>? ) | sepia( <np+>? ) | drop-shadow( <color>? && <length>{2,3} )",
+        "<url> | blur( <length+>? ) | brightness( <np+>? ) | contrast( <np+>? ) | grayscale( <np+>? ) | hue-rotate( <angle0>? ) | invert( <np+>? ) | opacity( <np+>? ) | saturate( <np+>? ) | sepia( <np+>? ) | drop-shadow( <color>? && [ <length>{2} <length+>? ] )",
     ),
     (
         "size",
@@ -604,6 +628,19 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             })
         }
         "lnp+" => numeric(cur, &[Number, Length, Percent], zero, false),
+        "lnp" => numeric(cur, &[Number, Length, Percent], None, false),
+        // The lengths of dashes, with commas between them or without.
+        "dashes" => {
+            let mut all = Vec::new();
+            loop {
+                all.push(numeric(cur, &[Number, Length, Percent], zero, false)?);
+                let has_comma = cur.peek() == Some(&Token::Comma);
+                cur.at += usize::from(has_comma);
+                if !has_comma && cur.done() {
+                    return Some(all.join(", "));
+                }
+            }
+        }
         "ln+" => numeric(cur, &[Number, Length], zero, false),
         "ln" => numeric(cur, &[Number, Length], None, false),
         "angle" => numeric(cur, &[Angle], None, false),

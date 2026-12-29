@@ -821,6 +821,16 @@ pub fn is_shape(dom: &Dom, n: NodeId) -> bool {
 pub fn view_around(vm: &mut Vm, n: NodeId) -> [f64; 2] {
     room_for(vm, n, 0).into()
 }
+/// The size that shares in the transform of an element are of.
+pub fn moving_room(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    page(vm).dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
+    let which = cascade::named(vm, (n, 0), "transform-box");
+    if &*which == "view-box" {
+        return Some(room_for(vm, n, 0).into());
+    }
+    let r = bounds(vm, n)?;
+    Some([r.width, r.height])
+}
 /// Whether an element of a drawing is one of those, or in one.
 pub fn is_apart(dom: &Dom, n: NodeId) -> bool {
     let mut at = Some(n);
