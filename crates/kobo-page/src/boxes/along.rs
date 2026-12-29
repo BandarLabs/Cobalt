@@ -320,7 +320,7 @@ pub fn is_within(clip: &str, zoom: f64, env: &Env, own: &Around, margin: [f64; 4
     let args = shape.split_once('(').map_or("", |a| a.1);
     let odd = args.trim_start().starts_with("evenodd");
     // What we cannot read hides nothing.
-    drawn(&shape, zoom, env, size).is_none_or(|o| o.takes(x, y, odd))
+    outline_of(&shape, zoom, env, size).is_none_or(|o| o.takes(x, y, odd))
 }
 /// The rectangle around all that a `clip-path` leaves, from the corner of the
 /// box: left, top, width and height. `None` for one that we cannot read.
@@ -335,7 +335,7 @@ pub fn bounds(
     let Some(shape) = shape else {
         return Some([from[0], from[1], size[0], size[1]]);
     };
-    let all = drawn(&shape, zoom, env, size)?;
+    let all = outline_of(&shape, zoom, env, size)?;
     let mut out = [
         f64::INFINITY,
         f64::INFINITY,
@@ -376,7 +376,7 @@ fn cut_from(clip: &str, own: &Around, margin: [f64; 4]) -> (P, P, Option<String>
     (from, size, shape.map(|w| w.to_string()))
 }
 /// The outline of a shape in a box of some size.
-fn drawn(shape: &str, zoom: f64, env: &Env, size: P) -> Option<Outline> {
+fn outline_of(shape: &str, zoom: f64, env: &Env, size: P) -> Option<Outline> {
     if let Some(args) = shape.strip_prefix("path(") {
         let d = string(args.strip_suffix(')').unwrap_or(args)).unwrap_or_default();
         let mut line = Outline::of_path(&d);

@@ -916,7 +916,7 @@ fn into_frames(
 /// Where a place is in the page that a frame shows, which may be turned or
 /// enlarged.
 fn within_frame(vm: &mut Vm, frame: NodeId, at: (f64, f64)) -> (f64, f64) {
-    let own = crate::geometry::ask(vm, |b, p| b.within(p, frame, at)).flatten();
+    let own = crate::geometry::ask(vm, |b, p| b.place_within(p, frame, at)).flatten();
     if let Some((there, _)) = own {
         return there;
     }

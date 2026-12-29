@@ -14,7 +14,12 @@ impl Boxes {
     /// How far a place in view is from the first corner of the room that an
     /// element has within its padding, in its own measure, and how large that
     /// room is.
-    pub fn within(&self, p: &Page, n: NodeId, at: (f64, f64)) -> Option<((f64, f64), [f64; 2])> {
+    pub fn place_within(
+        &self,
+        p: &Page,
+        n: NodeId,
+        at: (f64, f64),
+    ) -> Option<((f64, f64), [f64; 2])> {
         let (x, y) = self.event_offset(p, n, at)?;
         let id = self.rec(n)?.id?;
         let place = self.doc(p, n)?.flow.place(id);
@@ -34,7 +39,7 @@ impl Boxes {
         at: (f64, f64),
     ) -> Option<usize> {
         let fonts = self.fonts.as_deref()?;
-        let ((x, y), [wide, _]) = self.within(p, n, at)?;
+        let ((x, y), [wide, _]) = self.place_within(p, n, at)?;
         let id = self.rec(n)?.id?;
         let look = self.doc(p, n)?.flow.look(id);
         if look.mode.vertical {

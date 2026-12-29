@@ -363,7 +363,8 @@ impl Selector {
     }
     /// Whether it is for a box within a pseudo-element, which nothing here has.
     pub fn is_deeper(&self) -> bool {
-        let is_one = |p: &&Part| matches!(p, Part::Element(_));
+        // What is in a picker is named by itself, and the picker does not count.
+        let is_one = |p: &&Part| matches!(p, Part::Element(e) if &*e.name != "picker");
         self.subject().iter().filter(is_one).nth(1).is_some()
     }
     fn weigh(&mut self) {
