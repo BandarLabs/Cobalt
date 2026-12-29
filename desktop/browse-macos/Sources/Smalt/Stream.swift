@@ -342,7 +342,7 @@ final class StreamFilm: Film, InPieces {
             return fail()
         }
         let now = self.now
-        let ends = lanes.values.map { end(of: $0, from: now) }
+        let ends = lanes.values.map { self.end(of: $0, from: now) }
         // Of a film that is whole one track may end before the other.
         let end = (isWhole ? ends.max() : ends.min()) ?? 0
         let left = Double(end - now) / 1e9

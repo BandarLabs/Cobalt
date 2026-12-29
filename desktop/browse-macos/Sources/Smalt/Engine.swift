@@ -189,10 +189,13 @@ final class Engine {
         } else {
             (news, weight) = (.says(m), size)
         }
+        // Only this goes along. The message has the same picture once more, and
+        // would hold as much again for as long as the window is behind.
+        let tab = m.tab
         backlog.add(weight)
         DispatchQueue.main.async {
             defer { backlog.remove(weight) }
-            hear(m.tab, news)
+            hear(tab, news)
         }
         return true
     }
