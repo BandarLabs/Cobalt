@@ -86,6 +86,12 @@ fn pipe(query: &str) -> Option<Pipe> {
                 let words = [",True", ",true", ",1"];
                 let more = words.iter().find_map(|w| v.trim().strip_suffix(w));
                 let value = more.unwrap_or(v).trim();
+                // The server takes what is after another comma for the third of
+                // its words, and falls over it.
+                let mut parts = value.split(',').rev().skip(1);
+                if parts.any(|before| !before.ends_with('\\')) {
+                    return None;
+                }
                 all.headers
                     .push((k.trim().into(), value.into(), more.is_some()));
             }
