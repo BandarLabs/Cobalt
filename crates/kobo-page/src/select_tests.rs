@@ -269,3 +269,45 @@ fn a_letter_chooses_in_a_control_that_the_program_draws() {
     p.act(|vm| typing::press(vm, &Key::letter('b'), false));
     assert_eq!(say(&mut p, "s.value"), "banana");
 }
+#[test]
+fn the_access_key_of_an_option_chooses_it_and_takes_it_back_among_many() {
+    let html = "<select id=s><option>one<option accesskey=b>two</select>
+        <select id=m multiple><option accesskey=e selected>three<option accesskey=f>four</select>";
+    let mut p = page_of(html, false);
+    say(
+        &mut p,
+        "var told = 0; onchange = () => told++;
+         var now = () => [s.value, [...m.selectedOptions].map(o => o.value), told].join()",
+    );
+    p.act(|vm| {
+        for held in ["Alt", "Shift"] {
+            typing::key_down(vm, &Key::named(held), false)?;
+        }
+        Ok(())
+    });
+    assert_eq!(key(&mut p, "b"), "two,three,1");
+    assert_eq!(key(&mut p, "b"), "two,three,1");
+    assert_eq!(key(&mut p, "f"), "two,three,four,2");
+    assert_eq!(key(&mut p, "e"), "two,four,3");
+}
+#[test]
+fn a_form_that_starts_over_leaves_the_caret_as_far_as_there_is_text() {
+    let mut p = page_of("<form id=f><input id=i value=ab></form>", false);
+    let script = "i.value = 'abcdef'; i.setSelectionRange(1, 5); f.reset();
+        [i.value, i.selectionStart, i.selectionEnd].join()";
+    assert_eq!(say(&mut p, script), "ab,1,2");
+}
+#[test]
+fn a_submit_names_its_button_and_stays_in_the_tree_of_that() {
+    let html = "<div id=h><template shadowrootmode=open><form><button>go</button></form>
+        </template></div>";
+    let mut p = page_of(html, false);
+    let script = "let seen = [];
+        const inside = h.shadowRoot, form = inside.querySelector('form');
+        form.addEventListener('submit', e => {
+            e.preventDefault(); seen.push(e.submitter.localName, e.composed);
+        });
+        document.addEventListener('submit', () => seen.push('outside'));
+        inside.querySelector('button').click(); seen.join()";
+    assert_eq!(say(&mut p, script), "button,true");
+}

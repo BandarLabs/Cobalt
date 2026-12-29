@@ -1029,11 +1029,11 @@ pub static METHODS: &[Method] = &[
     op("focus", 0, |vm, c| {
         let mut n = this_element(vm, c)?;
         // A label passes it on to what it is for.
-        let p = page(vm);
         // One that has the focus itself does not, unless nobody can see it.
-        if p.dom.is_html(n, &local_name!("label")) && (tab_index(p, n).is_none() || !is_shown(p, n))
+        if page(vm).dom.is_html(n, &local_name!("label"))
+            && (tab_index(page(vm), n).is_none() || !is_styled_to_show(vm, n))
         {
-            n = crate::forms::controlled(&p.dom, n).unwrap_or(n);
+            n = crate::forms::controlled(&page(vm).dom, n).unwrap_or(n);
         }
         let options = c.arg(vm, 0);
         let still = conv::member_bool(vm, options, "preventScroll", false)?;

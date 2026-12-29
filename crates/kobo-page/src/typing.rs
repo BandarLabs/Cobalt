@@ -378,6 +378,17 @@ fn access(vm: &mut Vm, c: &str) -> Res<()> {
     if focus::is_disabled(p, n) {
         return Ok(());
     }
+    // An option is chosen by its key, which its list has the focus for.
+    let is_option = p.dom.is_html(n, &local_name!("option"));
+    let list = crate::choice::select_of(&p.dom, n).filter(|_| is_option);
+    if let Some(select) = list {
+        let is_multiple = p.dom.has_attr(select, &local_name!("multiple"));
+        focus::focus(vm, select, true)?;
+        return match is_multiple {
+            true => crate::forms::choose_by_user(vm, n),
+            false => crate::forms::choose_alone_by_user(vm, n),
+        };
+    }
     focus::focus(vm, n, true)?;
     synthetic_click(vm, n, true)?;
     Ok(())

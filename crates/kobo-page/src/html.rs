@@ -458,6 +458,8 @@ pub fn attribute_changed(
             crate::forms::renamed(p, [old, new]);
         }
         "popover" => crate::popover::attribute_changed(vm, n)?,
+        // What has the focus may have to give it up, which a frame sees to.
+        "inert" => page(vm).tasks.draw(),
         "open" => crate::dialog::open_changed(vm, n),
         "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" | "crossorigin"
         | "imagesrcset" | "imagesizes" => {

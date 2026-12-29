@@ -278,6 +278,11 @@ pub fn open(vm: &mut Vm, select: NodeId, by_key: bool) -> Res<bool> {
     if !popover::is_open(page(vm), picker) {
         return Ok(false);
     }
+    if !is_own(vm, select) {
+        // Its page wants it otherwise as soon as it is open.
+        popover::shut(vm, picker);
+        return Ok(false);
+    }
     page(vm).part::<Pickers>().typed = None;
     let p = page(vm);
     let has_more = has_more(p, picker);
