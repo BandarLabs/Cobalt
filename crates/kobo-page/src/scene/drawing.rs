@@ -79,7 +79,8 @@ pub fn beyond(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> [f32; 4] {
         return [0.0; 4];
     };
     let m = crate::svg::fit(vm, root);
-    let at = |x: f64, y: f64| (m[0] * x + m[12], m[5] * y + m[13]);
+    let zoom = crate::svg::zoom_of(vm, root);
+    let at = |x: f64, y: f64| (zoom * (m[0] * x + m[12]), zoom * (m[5] * y + m[13]));
     let ((l, t), (r, b)) = (at(r.x, r.y), at(r.x + r.width, r.y + r.height));
     let [w, h] = size.map(f64::from);
     let out = [-t, r - w, b - h, -l];
@@ -129,13 +130,24 @@ pub fn stencil(vm: &mut Vm, from: NodeId, s: &Stencil, size: [f32; 2]) -> Option
     if named.is_empty() {
         return None;
     }
-    let [w, h] = size;
+    let [wide, high] = size;
+    // What cuts a box tells its lengths as if the box were not enlarged.
+    let zoom = cascade::base(vm, (from, 0)).zoom as f32;
+    let [w, h] = size.map(|x| x / zoom);
+    let frame = match zoom == 1.0 {
+        true => String::new(),
+        false => frame_for([w, h]),
+    };
     let cover = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" \
-         xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\">\
+         xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{wide}\" height=\"{high}\"{frame}>\
          <rect width=\"{w}\" height=\"{h}\" fill=\"#fff\"{looks}/>{END}"
     );
     Some(whole(vm, Vec::new(), size, &cover, named)).filter(|t| !t.is_empty())
+}
+/// The attributes that show a room of that size as large as the drawing is.
+fn frame_for([w, h]: [f32; 2]) -> String {
+    format!(" viewBox=\"0 0 {w} {h}\" preserveAspectRatio=\"none\"")
 }
 /// Writes elements, and after them whatever they name, after what is there.
 fn whole(
@@ -311,6 +323,18 @@ fn node(
         Some(Steady::Redrawn { path, back }) => Some((path, back)),
         _ => None,
     };
+    // The drawing itself is larger by a `zoom`, which goes for all in it at
+    // once. A frame of its own does that already.
+    let zoom = match size {
+        Some(_) => cascade::base(vm, k).zoom,
+        None => 1.0,
+    };
+    let framed = match size {
+        Some(size) if zoom != 1.0 && crate::svg::shape::frame_of(vm, n).is_none() => {
+            Some(frame_for(size.map(|x| x / zoom as f32)))
+        }
+        _ => None,
+    };
     out.push('<');
     out.push_str(match () {
         () if is_foreign => "g",
@@ -321,6 +345,7 @@ fn node(
         out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
         out.push_str(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
         out.push_str(&format!(" width=\"{w}\" height=\"{h}\""));
+        out.push_str(framed.as_deref().unwrap_or_default());
     }
     let is_styled = |name: &str| hints::DRAWN.binary_search(&name).is_ok();
     let mut has_address = false;
@@ -337,6 +362,7 @@ fn node(
             || is_ended(name)
             || is_foreign
             || redrawn.is_some()
+            || (framed.is_some() && matches!(&**name, "viewBox" | "preserveAspectRatio"))
             || (size.is_some() && matches!(&**name, "width" | "height" | "x" | "y"));
         if left
             || !name
@@ -390,6 +416,9 @@ fn node(
             continue;
         }
         let mut v = cascade::value(vm, k, i).to_string();
+        if zoom != 1.0 {
+            v = crate::css::compute::unzoomed(name, &v, zoom);
+        }
         if size.is_none() && !thinner {
             // An icon that is used somewhere takes from there what it does not
             // say itself, so here it may not have it from its own place yet.
@@ -523,7 +552,11 @@ enum Steady {
 }
 impl Steady {
     fn of(vm: &mut Vm, n: NodeId) -> Steady {
-        let m = crate::svg::to_screen(vm, n, true);
+        // Such a line does get wider with a `zoom`, so it is as if there were
+        // none until the whole drawing is enlarged.
+        let less = 1.0 / crate::svg::zoom_of(vm, n);
+        let less = crate::matrix::plane([less, 0.0, 0.0, less, 0.0, 0.0]);
+        let m = crate::css::matrix::times(&less, &crate::svg::to_screen(vm, n, true));
         let (across, down) = (m[0].hypot(m[1]), m[4].hypot(m[5]));
         let (across, down) = match (m[0] * m[5] - m[1] * m[4]).abs() {
             x if x > 1e-9 && x.is_finite() => (across, down),

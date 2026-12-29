@@ -475,6 +475,19 @@ fn outer(dom: &Dom, n: NodeId) -> Option<NodeId> {
     }
     None
 }
+/// How many times as large as usual the drawing around a part, or that this is,
+/// is by `zoom`. What is in it tells its lengths as if there were none.
+pub fn zoom_of(vm: &mut Vm, n: NodeId) -> f64 {
+    let dom = &page(vm).dom;
+    if !dom.node(n).connected {
+        return 1.0;
+    }
+    let mut top = n;
+    while let Some(up) = outer(dom, top) {
+        top = up;
+    }
+    crate::css::cascade::base(vm, (top, 0)).zoom
+}
 /// Something that is made once for each element and property.
 fn kept(vm: &mut Vm, c: &Call, name: &str, make: impl FnOnce(&mut Vm) -> Res<Value>) -> Res<Value> {
     let o = c.this.as_object().expect("an element");
@@ -1129,15 +1142,18 @@ pub fn to_screen(vm: &mut Vm, n: NodeId, screen: bool) -> M {
     }
     out
 }
-/// The way from the room within the box of a drawing to what is seen.
+/// The way from the room within the box of a drawing to what is seen, with how
+/// much larger that is by `zoom`.
 fn seen(vm: &mut Vm, svg: NodeId) -> M {
+    let zoom = zoom_of(vm, svg);
+    let larger = plane([zoom, 0.0, 0.0, zoom, 0.0, 0.0]);
     let found = crate::geometry::ask(vm, |b, p| b.content_seen(p, svg)).flatten();
     if let Some((m, _)) = found {
-        return plane(m);
+        return times(&plane(m), &larger);
     }
     let corner = crate::layout::element(page(vm), svg).map(|b| (b.border.x, b.border.y));
     let (x, y) = corner.unwrap_or_default();
-    plane([1.0, 0.0, 0.0, 1.0, x, y])
+    times(&plane([1.0, 0.0, 0.0, 1.0, x, y]), &larger)
 }
 /// Where a part of a drawing is in what is seen, if the drawing has a box and
 /// the part is drawn.
@@ -1167,7 +1183,8 @@ fn around(m: &M, r: Rect) -> Rect {
     Rect::new(l, t, w - l, h - t)
 }
 /// How a drawing puts what its `viewBox` frames into its own room, whole and in
-/// the middle. One in another is also put where it says.
+/// the middle, as if nothing were enlarged by `zoom`. One in another is also put
+/// where it says.
 pub fn fit(vm: &mut Vm, svg: NodeId) -> M {
     let size = shape::size_of(vm, svg);
     let m = framed(vm, svg, size);
@@ -1335,6 +1352,24 @@ mod tests {
         let code = "let wide = () => a.getBBox().width > 0, was = wide(); \
                     t.style = 'display:none'; was + ' ' + wide()";
         assert_eq!(p.eval(code).as_deref(), Ok("true false"));
+    }
+
+    #[test]
+    fn a_drawing_is_enlarged_with_all_that_is_in_it_whether_it_has_a_frame_or_not() {
+        for frame in ["", "viewBox='0 0 200 100'"] {
+            let mut p = page(&format!(
+                "<!DOCTYPE html><style>body{{margin:0}}svg{{display:block;zoom:2}}</style>\
+                 <svg width=200 height=100 {frame}>\
+                 <rect id=r x=50 y=10 width='25%' height=30></rect></svg>"
+            ));
+            let code = "let all = b => [b.x, b.y, b.width, b.height].join(' '); \
+                        all(r.getBoundingClientRect()) + ', ' + all(r.getBBox())";
+            let wanted = "100 20 100 60, 50 10 50 30";
+            assert_eq!(p.eval(code).as_deref(), Ok(wanted), "{frame}");
+            let code = "[[90, 30], [110, 30], [190, 70], [210, 70]] \
+                        .map(([x, y]) => document.elementFromPoint(x, y).tagName).join(' ')";
+            assert_eq!(p.eval(code).as_deref(), Ok("svg rect rect svg"), "{frame}");
+        }
     }
 
     #[test]
