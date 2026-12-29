@@ -3,12 +3,12 @@
 
 use super::{Frame, Goal};
 use crate::places::Span;
-use crate::style::{Lanes, Len, Look, Most, Template};
+use crate::style::{Lanes, Look};
 use crate::{Flow, Id};
 
 /// So many places are looked at for all items together when tracks are sized.
 /// Beyond that those who look at each other are too many to matter.
-const PLACES: usize = 20_000;
+pub(super) const PLACES: usize = 20_000;
 
 /// The gaps that items over several lanes leave behind them, lane by lane.
 type Holes = Vec<Vec<[f32; 2]>>;
@@ -102,39 +102,6 @@ impl Flow {
             (f.plan.items, f.plan.loose) = before.clone();
             self.stack(f, Some(by))
         })
-    }
-    /// The least and the most that items want of tracks which come as often as
-    /// there is room and are as large as what is in them. Only lanes have those.
-    pub(crate) fn wants_of_lanes(
-        &mut self,
-        look: &Look,
-        items: &[Id],
-        tracks: &Template,
-        i: usize,
-    ) -> [f32; 2] {
-        let mut wants = [0.0f32; 2];
-        let is_open = |l: Len| !l.is_number();
-        let mut all = tracks.again.iter().flat_map(|a| &a.list.tracks);
-        let by_contents = all.any(|t| match t.most {
-            Most::Is(l) => is_open(l),
-            Most::Fit(_) => true,
-            Most::Part(_) => is_open(t.least),
-        });
-        if !by_contents || Self::stacks(look) != Some(1 - i) {
-            return wants;
-        }
-        let ways = Self::ways(look);
-        for &id in items {
-            let new = if self.node(id).look.mode.line() == ways[i] {
-                self.wide_outside(id, ways[i])
-            } else {
-                let ask = self.item_ask(id, [None; 2], ways[1]);
-                let margin = self.edges(id, None).margin_along(ways[i]);
-                [self.size_of(id, ask).size[ways[i]] + margin; 2]
-            };
-            wants = [0, 1].map(|n| wants[n].max(new[n]));
-        }
-        wants
     }
     /// How long an item is with its margins the way items follow each other, in
     /// lanes that are so large together. `by_words` asks for the least or the

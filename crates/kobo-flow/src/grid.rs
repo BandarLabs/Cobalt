@@ -13,6 +13,7 @@ use crate::{Ask, Edges, Flow, Got, Id, Kind, Room};
 use std::rc::Rc;
 
 mod lanes;
+mod wants;
 
 /// A track while its size is looked for.
 #[derive(Clone, Copy, Debug)]

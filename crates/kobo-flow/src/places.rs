@@ -274,6 +274,12 @@ impl Lines<'_> {
     }
 }
 
+/// The first line of an item and how many tracks it goes over, as far as its
+/// style says that, among lines with these names.
+pub(crate) fn span_of(spots: &[Spot; 2], names: &[Vec<Ident>]) -> (Option<i32>, usize) {
+    Lines { names }.resolve(spots)
+}
+
 impl Flow {
     /// How often the tracks come that come as often as there is room. The room
     /// is what is within the box, or the least that is within it. Then come the
@@ -288,14 +294,20 @@ impl Flow {
     ) -> usize {
         let Some(a) = &t.again else { return 0 };
         let (room, least) = room;
+        // Where only the least room is known, shares are of that.
+        let whole = room.or((least > 0.0).then_some(least));
         let size = |t: &Track| {
+            let least = self.len(t.least, whole);
             let most = match t.most {
-                Most::Is(Len::MinContent) => narrow,
-                Most::Is(l) => self.len(l, room).unwrap_or(wide),
-                Most::Fit(l) => self.len(l, room).unwrap_or(wide).min(wide),
+                // Its least size counts if only that is a number.
+                Most::Is(l) => match (self.len(l, whole), least) {
+                    (Some(x), _) | (None, Some(x)) => x,
+                    _ if l == Len::MinContent => narrow,
+                    _ => wide,
+                },
+                Most::Fit(l) => self.len(l, whole).unwrap_or(wide).min(wide),
                 Most::Part(_) => 0.0,
             };
-            let least = self.len(t.least, room);
             most.max(least.unwrap_or(narrow)).max(0.0)
         };
         let sum = |l: &List| l.tracks.iter().map(size).sum::<f32>();
@@ -335,7 +347,7 @@ impl Flow {
         let room = (most - inner).max(least);
         let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(0.0).max(0.0);
         let items = self.track_items(id);
-        let wants = self.wants_of_lanes(&look, &items, t, 0);
+        let wants = self.wants_of_lanes(&look, &items, t, 0, gap);
         let few = self.repeats(t, (None, least), gap, wants);
         let many = self.repeats(t, (Some(room), least), gap, wants);
         let size = |t: &Track| {
@@ -382,7 +394,7 @@ impl Flow {
                 list = List::default();
             } else {
                 if let Some(a) = &asked[i].again {
-                    let wants = self.wants_of_lanes(look, items, asked[i], i);
+                    let wants = self.wants_of_lanes(look, items, asked[i], i, gap[i]);
                     let n = self.repeats(asked[i], rooms[i], gap[i], wants);
                     let at = list.tracks.len();
                     plan.times[i] = n;
