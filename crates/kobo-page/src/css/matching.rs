@@ -86,7 +86,19 @@ impl Hit {
             all
         };
         match &self.source {
-            Source::Rule(ix, e) => ix.entries[*e as usize].marks(find),
+            Source::Rule(ix, e) => {
+                let e = &ix.entries[*e as usize];
+                // There is no box for a first letter unless somebody asks for
+                // one, and then a color alone is enough to do so.
+                let is_letter = || {
+                    let part = e.selector().element();
+                    part.is_some_and(|p| &*p.name == "first-letter")
+                };
+                e.marks(|b| match b.list.is_empty() || !is_letter() {
+                    true => find(b),
+                    false => find(b) | LAYS,
+                })
+            }
             // Nothing in it makes another one move.
             Source::Frame(..) => self.source.with(find) & !(MOVES | SLOW),
             Source::Inline(b) if self.moved => find(&b.borrow()) & !(MOVES | SLOW),

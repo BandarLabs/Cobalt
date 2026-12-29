@@ -1120,3 +1120,12 @@ fn the_rules_of_a_table_stand_between_its_groups_or_its_rows() {
     assert_eq!(lines("cols"), [0, 1]);
     assert_eq!(lines("all"), [2, 1]);
 }
+#[test]
+fn a_first_letter_that_only_has_a_color_of_its_own_shows_it() {
+    let page = |style: &str| Seen::of(&format!("<style>p{{margin:0}}{style}</style><p>Ink"));
+    let plain = page("");
+    let pale = page("p::first-letter{color:#fff}");
+    assert!(plain.ink([0, 0, 8, 20]) > 0);
+    assert_eq!(pale.ink([0, 0, 6, 20]), 0);
+    assert!(pale.ink([8, 0, 40, 20]) > 0);
+}
