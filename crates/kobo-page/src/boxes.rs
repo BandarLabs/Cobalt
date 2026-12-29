@@ -128,6 +128,9 @@ pub struct Boxes {
     all: bool,
     /// The tree, the states and the sheets that the boxes are for.
     seen: Option<(u64, u64, (u64, u32, u32))>,
+    /// How often they were brought up to date, for those who want to know
+    /// whether anything can be otherwise than when they looked last.
+    times: u32,
     /// How far elements are scrolled that are not the window.
     scrolls: QuickMap<NodeId, (f64, f64)>,
     /// How far others were scrolled when their styles last had them do so.
@@ -657,6 +660,9 @@ pub fn fonts_changed(p: &mut Page) {
     }
 }
 impl Boxes {
+    pub(crate) fn times(&self) -> u32 {
+        self.times
+    }
     /// What there is has to be looked over again, though the counters may say
     /// that nothing has changed.
     fn seen_none(&mut self) {
@@ -789,6 +795,7 @@ pub fn refresh(vm: &mut Vm) {
     w.place_by_others();
     let mut b = w.b;
     b.half_done = false;
+    b.times = b.times.wrapping_add(1);
     b.anew = None;
     b.rounds = 0;
     b.hold(page(vm));

@@ -136,6 +136,21 @@ mod tests {
         assert_eq!(after(&mut p, higher), "a");
     }
     #[test]
+    fn the_focus_leaves_what_is_hidden_after_many_frames_in_which_nothing_changed() {
+        let mut p = page_of("<style id=s></style><body id=page><button id=a>a</button>");
+        let frame = |p: &mut LivePage, script: &str| {
+            after(p, &format!("{script}; requestAnimationFrame(() => {{}})"));
+            p.run(std::time::Duration::from_millis(100));
+            after(p, "")
+        };
+        assert_eq!(frame(&mut p, "a.focus()"), "a");
+        assert_eq!(frame(&mut p, ""), "a");
+        let hide = "s.sheet.insertRule('button { display: none }')";
+        assert_eq!(frame(&mut p, hide), "page");
+        assert_eq!(frame(&mut p, "s.sheet.deleteRule(0); a.focus()"), "a");
+        assert_eq!(frame(&mut p, "a.hidden = true"), "page");
+    }
+    #[test]
     fn tab_goes_past_what_a_style_sheet_hides() {
         let mut p = page_of(
             "<style>.off{display:none} .out{visibility:hidden}</style>

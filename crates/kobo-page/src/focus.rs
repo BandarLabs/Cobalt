@@ -34,7 +34,13 @@ pub struct Focus {
     wishes: Vec<NodeId>,
     /// The page's one chance to choose the first focus is over.
     settled: bool,
+    /// What the page was like when the element with the focus was last seen to
+    /// be one that can have it.
+    checked: Option<Checked>,
 }
+/// The element, the tree with the states of what is in it, the style sheets,
+/// the size of the window, and how often the page has been laid out.
+type Checked = (NodeId, [u64; 4], (u32, u32), u32);
 impl Part for Focus {
     fn per_window() -> bool {
         true
@@ -654,15 +660,36 @@ pub fn removed(vm: &mut Vm, top: NodeId, parent: NodeId) {
     f.moves += 1;
 }
 /// Takes the focus away from what can no longer have it. Done with each frame,
-/// so that something hidden and shown again in one go keeps it.
+/// so that something hidden and shown again in one go keeps it. A page that
+/// is as it was at the last frame is not looked at again.
 pub fn fix_up(vm: &mut Vm) -> Res<()> {
-    let p = page(vm);
-    if let Some(at) = focused(p) {
-        if !is_focusable(p, at) || !is_styled_to_show(vm, at) {
-            return set(vm, None, false);
-        }
+    let Some(at) = focused(page(vm)) else {
+        return Ok(());
+    };
+    if page(vm).part::<Focus>().checked == Some(as_it_is(vm, at)) {
+        return Ok(());
     }
+    // As long as some rules are not known yet nobody can say what they hide.
+    if !crate::css::matching::is_fresh(vm) {
+        page(vm).tasks.draw();
+        return Ok(());
+    }
+    if !is_focusable(page(vm), at) || !is_styled_to_show(vm, at) {
+        return set(vm, None, false);
+    }
+    // Asking for styles may have brought more of them up to date.
+    let now = as_it_is(vm, at);
+    page(vm).part::<Focus>().checked = Some(now);
     Ok(())
+}
+fn as_it_is(vm: &mut Vm, at: NodeId) -> Checked {
+    let sheets = crate::css::sheets::sheets(vm);
+    let (sheets, whole) = (sheets.version, sheets.whole);
+    let p = page(vm);
+    let laid_out = p.part_ref::<crate::boxes::Boxes>();
+    let laid_out = laid_out.map_or(0, crate::boxes::Boxes::times);
+    let size = (p.options.width, p.options.height);
+    (at, [p.dom.version, p.states, sheets, whole], size, laid_out)
 }
 
 // ---- `autofocus` ----
