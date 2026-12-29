@@ -279,6 +279,42 @@ fn a_form_of_somebody_without_a_name_says_so() {
         }
     });
 }
+/// Servers turn down what another site has started by it.
+#[test]
+fn a_site_hears_whether_its_visitor_came_alone_or_was_led_there_by_another() {
+    with_cookies(true, || {
+        let reader = reader(tests::Store::default());
+        let url = Url::parse(BANK).unwrap();
+        for (led, told) in [
+            (Some(LedBy::Owner), "none"),
+            (
+                Some(LedBy::Site("https://bank.example".into())),
+                "same-origin",
+            ),
+            (
+                Some(LedBy::Site("https://evil.example".into())),
+                "cross-site",
+            ),
+            (None, "cross-site"),
+        ] {
+            let mut browser = Browser {
+                kept: reader.runner.app().kept.clone(),
+                led,
+                ..Browser::default()
+            };
+            let errand = browser.with_cookies(&url, None).expect("an errand");
+            let task = errand.task(&mut browser.kept.cookies(), 9);
+            let Some(Task::Post { body, .. }) = task else {
+                panic!("no task");
+            };
+            let asking = kobo_net::Asking::parse(&body).expect("a frame");
+            let mut said = asking.headers.iter();
+            let said = said.find(|h| h.0 == "Sec-Fetch-Site");
+            assert_eq!(said.map(|h| h.1), Some(told));
+            browser.led = None;
+        }
+    });
+}
 #[test]
 fn clearing_signs_out_at_once_and_after_a_restart() {
     with_cookies(true, || {

@@ -59,6 +59,8 @@ pub enum Ty {
     Way,
     /// The same or null.
     WayOrNull,
+    /// Whether a rule holds or only tells; "enforce" when missing.
+    Force,
     /// A list of objects of an interface that only a method gives away.
     List(&'static str),
 }
@@ -144,7 +146,6 @@ events! {
         ("predictedEvents", Ty::List("PointerEvent")),
     ] {
         methods: &[
-            op("getCoalescedEvents", 0, hidden_list).with(0),
             op("getPredictedEvents", 0, hidden_list).with(1),
         ],
     }
@@ -236,7 +237,7 @@ events! {
         ("documentURI", Ty::Usv), ("referrer", Ty::Usv), ("blockedURI", Ty::Usv),
         ("violatedDirective", Ty::Text), ("effectiveDirective", Ty::Text),
         ("originalPolicy", Ty::Text), ("sourceFile", Ty::Usv), ("sample", Ty::Text),
-        ("disposition", Ty::Text), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
+        ("disposition", Ty::Force), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
         ("columnNumber", Ty::ULong),
     ]
     SUBMIT_EVENT "SubmitEvent": EVENT NEW [("submitter", Ty::Of("HTMLElement"))]
@@ -290,6 +291,11 @@ fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
         let get = vm.new_native_data(label, 0, field, key.0);
         let pair = vm.heap.pair(get.into(), Value::UNDEFINED);
         vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
+    }
+    // A page that anybody on the way may have changed is not to know as much.
+    if std::ptr::eq(i, &POINTER_EVENT) && crate::window::is_secure(vm) {
+        let get = op("getCoalescedEvents", 0, hidden_list).with(0);
+        crate::idl::members(vm, proto, &[], &[get]);
     }
 }
 fn own_fields(i: &'static Interface) -> &'static [(&'static str, Ty)] {
@@ -414,6 +420,14 @@ pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
             }
             vm.new_str(&word)
         }
+        Ty::Force => {
+            let word = vm.to_text(v)?;
+            if !matches!(&*word, "enforce" | "report") {
+                let why = "The provided value is not a SecurityPolicyViolationEventDisposition.";
+                return Err(vm.type_error(why));
+            }
+            vm.new_str(&word)
+        }
         Ty::Touches => {
             let list = conv::sequence(vm, v)?;
             for &t in &list {
@@ -449,6 +463,7 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
         Ty::Undefined => Value::UNDEFINED,
         Ty::Way => vm.new_str("push"),
         Ty::WayOrNull => Value::NULL,
+        Ty::Force => vm.new_str("enforce"),
         Ty::Ports | Ty::Fonts => conv::frozen(vm, Vec::new())?,
         Ty::Touches => crate::transfer::touch_list(vm, Vec::new()),
         Ty::List(_) => vm.new_array(Vec::new()).into(),
@@ -728,6 +743,7 @@ fn hidden_list(vm: &mut Vm, c: &Call) -> Res<Value> {
         return crate::idl::illegal_this(vm);
     }
     let list = match c.this.as_object() {
+        Some(o) if c.data == 0 => crate::event::moves_of(vm, o),
         Some(o) => field_of(vm, o, name),
         None => None,
     };

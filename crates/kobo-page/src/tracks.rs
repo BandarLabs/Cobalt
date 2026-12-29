@@ -540,6 +540,7 @@ fn fetch(vm: &mut Vm, job: Value) -> Res<()> {
     }
     let mut request = Request::get(&url);
     request.initiator = "track";
+    request.dest = "track";
     request.rank = Rank::Later;
     let request = page(vm).sign(request);
     let id = page(vm).wire.borrow_mut().start(request);

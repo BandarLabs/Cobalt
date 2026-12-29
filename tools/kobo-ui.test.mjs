@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import {
   PLACES,
   absence,
+  appTargets,
+  targetKey,
   afterFailure,
   afterwards,
   age,
@@ -21,7 +23,10 @@ import {
   galleryStep,
   installingNeeds,
   keptWaiting,
+  skippedSend,
   lastReached,
+  localZone,
+  zoneLabel,
   linked,
   pictureDue,
   placeFor,
@@ -326,6 +331,12 @@ test("a reader with Cobalt is offered an update only when this computer's releas
   assert.match(ahead.reason, /newer than the 0\.3\.37 on this computer/);
   assert.match(ahead.reason, /kobo update/);
 
+  for (const standing of ["behind", "current", "ahead"]) {
+    const missing = readerStanding(withCobalt("0.3.30", standing), without);
+    assert.equal(missing.primary, null);
+    assert.equal(missing.repair, false);
+    assert.equal(missing.reason, without.release_problem);
+  }
   const unknown = readerStanding(withCobalt("0.3.30", "unknown"), without);
   assert.equal(unknown.primary, null);
   assert.equal(unknown.reason, without.release_problem);
@@ -570,8 +581,9 @@ test("the page draws its pictures from its own server and at widths that keep th
   assert.ok(script.includes("const shotAddress = name => `/api/shot?name=${encodeURIComponent(name)}`;"));
   assert.equal([...script.matchAll(/\.src = /g)].length, 1);
   assert.ok(script.includes("picture.src = shotAddress(name);"));
-  // A quarter and a half of the reader's 1072 pixels, and no other width.
-  assert.match(style, /\.shelf \{[^}]*grid-template-columns: repeat\(auto-fill, 268px\)/);
+  // The shelf uses compact previews, leaving the large pictures for details.
+  assert.match(style, /\.shelf \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(style, /@media \(max-width: 1000px\) \{\s*\.shelf \{ grid-template-columns: minmax\(0, 1fr\)/);
   assert.match(style, /\.gallery figure \{[^}]*flex: 0 0 536px/);
   assert.match(style, /\.shot \{[^}]*aspect-ratio: 1072 \/ 1448/);
   // Nothing moves on its own in the store.
@@ -683,8 +695,8 @@ test("under a waiting thing are the facts that tell it from the next one, and on
 
 test("when the reader was last reached names the reader only when there is more than one", () => {
   const now = 1_000_000_000;
-  assert.equal(lastReached({ reader: "libra", at: 982000 }, 1, now), "Last reached 5 hours ago");
-  assert.equal(lastReached({ reader: "libra", at: 982000 }, 2, now), "“libra” last reached 5 hours ago");
+  assert.equal(lastReached({ reader: "libra", at: 982000 }, 1, now), "Last queued delivery 5 hours ago");
+  assert.equal(lastReached({ reader: "libra", at: 982000 }, 2, now), "Last queued delivery to “libra” 5 hours ago");
 });
 
 test("a send that ended with the thing kept says what waits and why, without the terminal's advice", () => {
@@ -781,4 +793,45 @@ test("the page is styled for paper and for night, and for a narrow window", () =
   }
   assert.match(style, /-apple-system/);
   assert.match(style, /serif/);
+});
+
+test("app scopes intersect search and keep incompatible updates off the update list", () => {
+  const installed = [{id: "one"}, {id: "two"}, {id: "three"}];
+  const catalog = [
+    {id: "one", update_available: true},
+    {id: "two", update_available: true, runs_on_this_reader: false},
+    {id: "three"}, {id: "four"},
+  ];
+  const shelved = (scope, query = "") => storeShelves(null, installed, catalog, query, scope);
+  assert.equal(shelved("all").found, 4);
+  assert.equal(shelved("installed").found, 3);
+  assert.deepEqual(shelved("installed").groups, []);
+  assert.deepEqual(shelved("updates").onReader.map(app => app.id), ["one"]);
+  assert.equal(shelved("updates", "three").found, 0);
+  assert.equal(storeShelves(null, null, null, "", "updates").onReader, null);
+});
+
+test("each app destination is selectable once, including USB and network readers with matching labels", () => {
+  const readers = [{volume: "D:\\", cobalt: {}, saved_as: "Clara"}, {volume: "E:\\", cobalt: null}];
+  const saved = [{name:"Clara", volume:"D:\\"}, {name:"Libra"}, {name:"New", volume:"E:\\"}];
+  assert.deepEqual(appTargets({ readers, saved }).map(targetKey), ["usb:D:\\", "wifi:Libra"]);
+  assert.deepEqual(appTargets(null), []);
+  assert.equal(targetKey(null), "");
+});
+
+test("city matching respects aliases, fractional offsets and unavailable time zones", () => {
+  const zone = { id: "Asia/Kolkata", city: "Kolkata", offset_minutes: 330 };
+  assert.equal(localZone([zone], "Asia/Calcutta"), zone);
+  assert.equal(localZone([zone], "Europe/London"), undefined);
+  assert.equal(zoneLabel(zone), "Kolkata (UTC+05:30)");
+  assert.equal(zoneLabel({ city: "St. John’s", offset_minutes: -210 }), "St. John’s (UTC−03:30)");
+  assert.equal(zoneLabel({ id: "UTC", offset_minutes: null }), "UTC");
+});
+
+test("a local receipt is different from a copy verified on the reader", () => {
+  assert.equal(skippedSend('preparing Book 1.epub for Books\nBook 1.epub is unchanged since it was sent to Books on "Clara BW", so there is nothing to send.\n'), "receipt");
+  assert.equal(skippedSend('Book 1.epub is already in the Books folder on "Clara BW" as Book.epub, so nothing was sent.'), "present");
+  assert.equal(skippedSend("Song.mp3 is already in the Audiobooks folder on the simulator, so nothing was sent."), "present");
+  assert.equal(skippedSend('Sent Book.epub to Books on "Clara BW".'), null);
+  assert.equal(skippedSend("There is nothing to send."), null);
 });

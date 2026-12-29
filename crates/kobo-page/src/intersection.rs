@@ -624,10 +624,10 @@ fn tell_all(vm: &mut Vm, ours: bool, mut list: std::vec::IntoIter<Obj>) -> Res<(
         vm.root(records.into());
         let args = [records.into(), o.into()];
         let call = |vm: &mut Vm| rest::script(vm, ours, |vm| vm.call(f, o.into(), &args));
-        let done = rest::then(vm, ours, &[], call, |vm, r, _| {
+        let done = rest::then(vm, ours, &[f], call, |vm, r, kept| {
             let ours = rest::takes(vm);
             match r {
-                Err(t) if !t.is_stopped() => crate::script::report(vm, t.value())?,
+                Err(t) if !t.is_stopped() => crate::script::report_of(vm, kept[0], t.value())?,
                 r => _ = r?,
             }
             rest::nothing(rest::opened(vm, ours, crate::script::checkpoint))

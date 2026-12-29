@@ -42,6 +42,8 @@ pub enum Trade {
     /// The title of a `fieldset`, which stands on its border.
     Legend,
     Fieldset,
+    /// What a reader may write in.
+    Written,
     /// Fields that show one line of text, in their middle or at the top.
     Field,
     File,
@@ -548,6 +550,7 @@ fn make(
         from_right: m.vertical && m.block_from_far,
         reversed: m.right_to_left != m.upward,
     };
+    s.keeps_line = trade == Trade::Written;
     let mut d = Dress {
         look: Rc::default(),
         text: Rc::default(),

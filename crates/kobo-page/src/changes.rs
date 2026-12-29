@@ -55,6 +55,7 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
         Change::Disconnected(top, _) => crate::html::disconnected(vm, *top),
         Change::Moved(top, _) => {
             crate::forms::taken(page(vm), *top);
+            crate::css::sheets::moved(vm, *top);
             Ok(())
         }
         Change::Adopted(top, old) => crate::image::adopted(vm, *top, *old),
@@ -66,6 +67,7 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             ..
         } => {
             crate::media::children_changed(vm, *target, added, removed);
+            crate::forms::children_changed(page(vm), *target, added, removed);
             crate::image::children_changed(vm, *target, added, removed, *next)
         }
         _ => Ok(()),

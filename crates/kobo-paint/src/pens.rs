@@ -457,14 +457,64 @@ fn with_letters() -> Options<'static> {
 }
 /// The pixels of `part` of a drawing that is `size` large.
 pub fn paint(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
-    or_none(|| painted(tree, size, part))
+    or_none(|| {
+        let more = with_room(tree, size, part);
+        let all = painted(tree, size, more)?;
+        if more == part {
+            return Some(all);
+        }
+        let row = more.width() * 4;
+        let from = (part.left - more.left) as usize * 4;
+        let rows = all.chunks_exact(row).skip((part.top - more.top) as usize);
+        let own = rows
+            .take(part.height())
+            .map(|r| &r[from..from + part.width() * 4]);
+        Some(own.collect::<Vec<_>>().concat())
+    })
+}
+fn at_part(scale: Transform, part: Area) -> Transform {
+    scale.post_translate(-part.left as f32, -part.top as f32)
+}
+/// The part, or a larger one that begins there. The library cuts all layers to
+/// five times what it paints on, and the last few rows of a high drawing would
+/// have none with effects in them that do not stand such a cut.
+fn with_room(tree: &Tree, size: [u32; 2], part: Area) -> Area {
+    let own = tree.size();
+    let [w, h] = size.map(|x| x as f32);
+    let scale = Transform::from_scale(w / own.width(), h / own.height());
+    let agrees = |a: Area| {
+        let size = [a.width() as u32, a.height() as u32];
+        regions_agree(tree, at_part(scale, a), size)
+    };
+    if agrees(part) {
+        return part;
+    }
+    // Two parts before it and three from there on, and some more for what
+    // reaches out of the drawing.
+    let enough = |from: i32, to: i32, all: u32| {
+        let all = i64::from(all);
+        let (before, after) = (i64::from(from).max(0), (all - i64::from(from)).max(0));
+        let least = (before / 2).max(after / 3) + all / 8 + 8;
+        from + i32::try_from(least).unwrap_or(0).max(to - from)
+    };
+    let more = Area::new(
+        part.left,
+        part.top,
+        enough(part.left, part.right, size[0]),
+        enough(part.top, part.bottom, size[1]),
+    );
+    if agrees(more) {
+        more
+    } else {
+        part
+    }
 }
 fn painted(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
     let own = tree.size();
     let [w, h] = size.map(|x| x as f32);
     let scale = Transform::from_scale(w / own.width(), h / own.height());
     let (width, height) = (part.width() as u32, part.height() as u32);
-    let to = scale.post_translate(-part.left as f32, -part.top as f32);
+    let to = at_part(scale, part);
     let canvas = bytes(width as f32, height as f32);
     let mut out = Pixmap::new(width, height)?;
     let soft = softness(tree, scale);
@@ -709,6 +759,29 @@ mod tests {
                  <g filter='url(#s)'><circle cx='5.3' cy='5' r='4.1'/></g>";
         for size in 1..300 {
             assert!(drawn(g, [size, size + 7]).is_some(), "at {size}");
+        }
+    }
+    #[test]
+    fn the_last_rows_of_a_high_drawing_with_effects_are_those_of_the_whole() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'>\
+             <filter id='f' x='3' y='3' width='54' height='54' filterUnits='userSpaceOnUse'>\
+             <feOffset dy='2'/><feGaussianBlur stdDeviation='1'/>\
+             <feComposite in2='SourceAlpha' operator='arithmetic' k2='1' k3='-1'/></filter>\
+             <g filter='url(#f)'><rect x='6' y='6' width='48' height='48'/></g></svg>";
+        let tree = read(svg).unwrap();
+        let whole = paint(&tree, [600, 600], Area::new(0, 0, 600, 600)).unwrap();
+        for (top, bottom) in [(500, 590), (520, 570), (250, 300)] {
+            let part = Area::new(40, top, 440, bottom);
+            let own = paint(&tree, [600, 600], part).expect("it is painted");
+            let rows = whole.chunks_exact(600 * 4).skip(top as usize);
+            let all = rows.take((bottom - top) as usize);
+            let all: Vec<_> = all.flat_map(|r| &r[160..1760]).copied().collect();
+            assert!(all.iter().any(|v| *v > 0));
+            assert_eq!(own.len(), all.len());
+            // The library may round where the effect ends to the row beside it.
+            let far = own.iter().zip(&all).filter(|(a, b)| a.abs_diff(**b) > 2);
+            let row = 400 * 4;
+            assert!(far.count() <= row, "{top}");
         }
     }
     #[test]

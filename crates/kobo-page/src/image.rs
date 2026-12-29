@@ -70,6 +70,7 @@ struct Image {
     phase: Phase,
     /// What it shows, or is about to.
     url: String,
+    how: How,
     density: f64,
     size: Size,
     /// Counts the decisions to look again, of which only the last counts.
@@ -98,8 +99,28 @@ impl Image {
         }
     }
 }
+/// How a picture is asked for, by the `crossorigin` of its element. What came
+/// one way is not known to be allowed another way.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+enum How {
+    #[default]
+    Plain,
+    Allowed,
+    /// With what the reader is known by there.
+    Known,
+}
+impl How {
+    fn of(dom: &Dom, n: NodeId) -> How {
+        match dom.attr(n, &local_name!("crossorigin")) {
+            None => How::Plain,
+            Some(t) if t.to_str().eq_ignore_ascii_case("use-credentials") => How::Known,
+            Some(_) => How::Allowed,
+        }
+    }
+}
 struct Coming {
     url: String,
+    how: How,
     /// What has come of it.
     body: Vec<u8>,
     /// Somebody looks at the place where it goes.
@@ -113,9 +134,9 @@ struct Images {
     /// Files on their way.
     coming: HashMap<u64, Coming>,
     /// Pictures that have been seen, so that a second one is there at once.
-    seen: HashMap<String, Size>,
+    seen: HashMap<(String, How), Size>,
     /// Where files came from in the end, and whom they may be read by.
-    heads: HashMap<String, (String, Option<String>)>,
+    heads: HashMap<(String, How), (String, Option<String>)>,
     /// Those that wait until they are near.
     waiting: Vec<NodeId>,
     /// Those whose size is said by a source of their `picture`.
@@ -324,15 +345,16 @@ pub fn can_be_read(p: &Page, n: NodeId) -> bool {
     if url.starts_with("data:") || url.starts_with("blob:") {
         return true;
     }
-    let head = p.part_ref::<Images>().and_then(|i| i.heads.get(url));
+    let how = image_of(p, n).map_or(How::Plain, |i| i.how);
+    let images = p.part_ref::<Images>();
+    let head = images.and_then(|i| i.heads.get(&(url.to_string(), how)));
     let Some((from, allowed)) = head else {
         // Whoever fetched it did not say.
         return false;
     };
     let same = |a: &str| crate::url::same_origin(a, own);
-    let asked = p.dom.has_attr(n, &local_name!("crossorigin"));
     let is_allowed = |a: &String| a == "*" || *a == crate::url::origin(own);
-    same(url) && same(from) || asked && allowed.as_ref().is_some_and(is_allowed)
+    same(url) && same(from) || how != How::Plain && allowed.as_ref().is_some_and(is_allowed)
 }
 fn natural(vm: &mut Vm, c: &Call, side: u8) -> Res<Value> {
     let n = this_is(vm, c, &IMAGE)?;
@@ -517,16 +539,18 @@ fn update(vm: &mut Vm, n: NodeId) -> Res<()> {
     settle_ready(vm, n);
     drop_decoding(vm, n);
     measure(vm, n, false);
+    let how = How::of(&page(vm).dom, n);
     let next = chosen(vm, n).filter(|c| !c.0.is_empty());
     let has_next = next.is_some();
     let next = next.and_then(|(url, density)| Some((full(vm, n, &url)?, density)));
     if let Some((url, density)) = next {
-        let known = images(vm).seen.get(&url).copied();
+        let known = images(vm).seen.get(&(url.clone(), how)).copied();
         if let Some(size) = known {
             let i = images(vm).all.entry(n).or_default();
             i.turn += 1;
             i.is_filing = false;
             (i.phase, i.url, i.size, i.density) = (Phase::Done, url, size, density);
+            i.how = how;
             i.before = None;
             release(vm, n);
             tell_later(vm, n, true);
@@ -742,8 +766,9 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
         return Ok(());
     };
     let lazy = is_lazy(&page(vm).dom, n);
+    let how = How::of(&page(vm).dom, n);
     let i = images(vm).all.entry(n).or_default();
-    i.url = full.clone();
+    (i.url, i.how) = (full.clone(), how);
     i.density = density;
     i.phase = Phase::Loading;
     if lazy {
@@ -753,10 +778,11 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
         // There is nothing to fetch.
         let file = Url::parse(&full, None).and_then(|u| crate::fetch::data::read(&u));
         let size = file.and_then(|f| Size::seen(look(&f.1)));
-        arrived_at(vm, &full, size);
+        arrived_at(vm, &full, how, size);
         return Ok(());
     }
-    if images(vm).coming.values().any(|c| c.url == full) {
+    let mut coming = images(vm).coming.values();
+    if coming.any(|c| c.url == full && c.how == how) {
         return Ok(());
     }
     let mut request = Request::picture(&full);
@@ -765,14 +791,21 @@ fn load(vm: &mut Vm, n: NodeId) -> Res<()> {
     if is_seen {
         request.rank = Rank::Seen;
     }
-    let own = p.dom.attr(n, &LocalName::from("referrerpolicy"));
-    request.policy = REFERRER.say(own).unwrap_or("");
+    request.policy = crate::fetch::policy::of_element(p, n);
+    if let Some(how) = p.dom.attr(n, &local_name!("crossorigin")) {
+        request.across(&how.to_str());
+    }
+    let is_in_picture = |n| p.dom.is_html(n, &local_name!("picture"));
+    let parent = p.dom.node(n).parent;
+    request.is_choice =
+        p.dom.has_attr(n, &local_name!("srcset")) || parent.is_some_and(is_in_picture);
     let request = p.sign(request);
     let id = page(vm).wire.borrow_mut().start(request);
     // An image of another window may want the same file.
     page(vm).wire.borrow_mut().of_page(id);
     let coming = Coming {
         url: full,
+        how,
         body: Vec::new(),
         is_seen,
     };
@@ -825,7 +858,7 @@ fn may_go_on(vm: &mut Vm, asked: &str, url: &str) -> bool {
 /// Something came from the network. False when it was not for an image.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let i = images(vm);
-    let Some(Coming { url, .. }) = i.coming.get(&id) else {
+    let Some(&Coming { ref url, how, .. }) = i.coming.get(&id) else {
         return false;
     };
     if let Arrival::Head(h) = what {
@@ -833,7 +866,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         if crate::csp::went_on(&asked, &h.url) && !may_go_on(vm, &asked, &h.url) {
             images(vm).coming.remove(&id);
             page(vm).wire.borrow_mut().cancel(id);
-            arrived_at(vm, &asked, None);
+            arrived_at(vm, &asked, how, None);
             return true;
         }
     }
@@ -847,7 +880,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         }
         let allowed = h.header("access-control-allow-origin");
         let from = (h.url.clone(), allowed.map(|a| a.trim().to_string()));
-        i.heads.insert(url.clone(), from);
+        i.heads.insert((url.clone(), how), from);
     }
     let size = match what {
         Arrival::Head(_) | Arrival::Sent(_) => return true,
@@ -861,7 +894,10 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         }
         Arrival::Done | Arrival::Failed(_) => None,
     };
-    let Some(Coming { url, body, is_seen }) = images(vm).coming.remove(&id) else {
+    let Some(Coming {
+        url, body, is_seen, ..
+    }) = images(vm).coming.remove(&id)
+    else {
         return true;
     };
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
@@ -874,22 +910,22 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
             crate::scene::pictures::take_over(vm, id, &url, body);
         }
     }
-    arrived_at(vm, &url, size);
+    arrived_at(vm, &url, how, size);
     images(vm).has_filled |= is_seen;
     true
 }
-fn arrived_at(vm: &mut Vm, url: &str, size: Option<Size>) {
+fn arrived_at(vm: &mut Vm, url: &str, how: How, size: Option<Size>) {
     let s = images(vm);
     if let Some(size) = size {
         if s.seen.len() > 1000 {
             s.seen.clear();
         }
-        s.seen.insert(url.to_string(), size);
+        s.seen.insert((url.to_string(), how), size);
     }
     let mut all: Vec<NodeId> = s
         .all
         .iter()
-        .filter(|(_, i)| i.phase == Phase::Loading && i.url == url)
+        .filter(|(_, i)| i.phase == Phase::Loading && i.url == url && i.how == how)
         .map(|x| *x.0)
         .collect();
     let dom = &page(vm).dom;
@@ -931,7 +967,9 @@ fn tell(vm: &mut Vm, n: NodeId, good: bool) {
 /// sees. Any other is seen as soon as it can be, and a page of a reader does
 /// not wait for the rest of all of them.
 fn awaits_file(vm: &mut Vm, n: NodeId) -> bool {
-    let is_apart = !page(vm).dom.node(n).connected;
+    let dom = &page(vm).dom;
+    // Whoever asks another site for leave to look into it is going to look.
+    let is_apart = !dom.node(n).connected || dom.has_attr(n, &local_name!("crossorigin"));
     let Some(url) = images(vm).all.get(&n).map(|i| i.url.clone()) else {
         return false;
     };

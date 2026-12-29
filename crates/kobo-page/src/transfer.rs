@@ -5,8 +5,8 @@ use crate::conv;
 use crate::event::Target;
 use crate::idl::{illegal_this, need, op, ro, rw, same, Interface, INTERFACE};
 use crate::kinds::{convert, missing, Ty};
-use crate::page::page;
-use kobo_dom::Text;
+use crate::page::{page, wrap};
+use kobo_dom::{NodeId, Text};
 use kobo_js::atom::Atom;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::shape::attr;
@@ -30,11 +30,16 @@ macro_rules! host_data {
 // ---- Fingers ----
 
 /// The members of `TouchInit` by name, as the values of the attributes.
-struct Touch(Vec<(Atom, Value)>);
+struct Touch {
+    fields: Vec<(Atom, Value)>,
+    /// What a finger of the browser's own touched, and the host on the page
+    /// that it is in the tree of. Each listener sees as much as it may.
+    on: Option<(NodeId, Option<NodeId>)>,
+}
 host_data!(
     Touch,
     fn trace(&self, m: &mut Marker) {
-        for v in &self.0 {
+        for v in &self.fields {
             m.value(v.1);
         }
     }
@@ -103,16 +108,24 @@ fn make_touch(vm: &mut Vm, c: &Call) -> Res<Value> {
         fields.push((vm.intern(name), v));
     }
     let proto = page(vm).proto_for(c, &TOUCH).resolve(vm)?;
-    Ok(vm.new_with(proto, Kind::host(Touch(fields))).into())
+    Ok(vm
+        .new_with(proto, Kind::host(Touch { fields, on: None }))
+        .into())
 }
 /// A finger of the browser's own making.
-pub fn new_touch(vm: &mut Vm, target: Target, id: i32, at: (f64, f64), page_at: (f64, f64)) -> Obj {
+pub fn new_touch(
+    vm: &mut Vm,
+    on: (NodeId, Option<NodeId>),
+    id: i32,
+    at: (f64, f64),
+    page_at: (f64, f64),
+) -> Obj {
     let proto = crate::idl::install(vm, &TOUCH);
     let mut fields = Vec::new();
     for &(name, ty) in TOUCH_FIELDS {
         let v = match name {
             "identifier" => Value::int(id),
-            "target" => target.value(vm),
+            "target" => wrap(vm, on.0),
             "clientX" | "screenX" => Value::num(at.0),
             "clientY" | "screenY" => Value::num(at.1),
             "pageX" => Value::num(page_at.0),
@@ -124,14 +137,37 @@ pub fn new_touch(vm: &mut Vm, target: Target, id: i32, at: (f64, f64), page_at: 
         vm.root(v);
         fields.push((vm.intern(name), v));
     }
-    let o = vm.new_with(proto, Kind::host(Touch(fields)));
+    let o = vm.new_with(
+        proto,
+        Kind::host(Touch {
+            fields,
+            on: Some(on),
+        }),
+    );
     vm.root(o.into());
+    page(vm).hold(o, move |v| {
+        v.extend([Some(on.0), on.1].into_iter().flatten())
+    });
     o
 }
+/// What was touched as far as whoever is told of it may see. A piece of a tree
+/// of its own that was taken out of it would show what that is made of.
+fn touched(vm: &mut Vm, (n, host): (NodeId, Option<NodeId>)) -> Value {
+    let Some(host) = host else { return wrap(vm, n) };
+    let to = crate::event::listener(vm);
+    let dom = &page(vm).dom;
+    let seen = match crate::event::retarget(dom, Target::Node(n), to) {
+        Target::Node(seen) if dom.node(seen).connected => seen,
+        _ => host,
+    };
+    wrap(vm, seen)
+}
 fn touch_field(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let target = vm.intern("target");
     match vm.host_data::<Touch>(c.this) {
+        Some(&Touch { on: Some(on), .. }) if Atom(c.data) == target => Ok(touched(vm, on)),
         Some(t) => {
-            let found = t.0.iter().find(|f| f.0 == Atom(c.data));
+            let found = t.fields.iter().find(|f| f.0 == Atom(c.data));
             Ok(found.map_or(Value::UNDEFINED, |f| f.1))
         }
         None => illegal_this(vm),
@@ -186,6 +222,15 @@ struct Item {
     kind: Text,
     data: What,
 }
+impl Item {
+    fn copy(&self) -> Item {
+        Item {
+            id: self.id,
+            kind: self.kind.clone(),
+            data: self.data.clone(),
+        }
+    }
+}
 #[derive(Clone)]
 enum What {
     Text(Text),
@@ -196,13 +241,36 @@ struct Transfer {
     next: u32,
     drop_effect: &'static str,
     effect_allowed: &'static str,
-    /// Only the script that made it, or one that hears of a drag's beginning,
-    /// may put something in.
-    open: bool,
+    hands: Hands,
+    /// The list of its files, once a script has asked for it.
+    files: Option<Obj>,
+}
+/// What a script may do with the data.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Hands {
+    /// Put something in, as the script that made it or one that hears of a
+    /// drag's beginning may.
+    Free,
+    Reading,
+    /// See of what kinds it is, while it is carried over a page.
+    Closed,
+    /// Nothing any more: its event is over.
+    Gone,
+}
+impl Transfer {
+    fn is_open(&self) -> bool {
+        self.hands == Hands::Free
+    }
+    fn can_be_read(&self) -> bool {
+        matches!(self.hands, Hands::Free | Hands::Reading)
+    }
 }
 host_data!(
     Transfer,
     fn trace(&self, m: &mut Marker) {
+        if let Some(o) = self.files {
+            m.object(o);
+        }
         for i in &self.items {
             if let What::File(v) = i.data {
                 m.value(v);
@@ -274,9 +342,9 @@ pub static ITEM_LIST: Interface = Interface {
         op("remove", 1, remove_item),
         op("clear", 0, |vm, c| {
             let t = this_items(vm, c)?;
-            if transfer(vm, t).open {
+            if transfer(vm, t).is_open() && !transfer(vm, t).items.is_empty() {
                 transfer(vm, t).items.clear();
-                show_items(vm, t)?;
+                changed(vm, t)?;
             }
             Ok(Value::UNDEFINED)
         }),
@@ -298,7 +366,7 @@ pub static ITEM: Interface = Interface {
                 return Ok(Value::UNDEFINED);
             }
             let f = conv::callback(vm, f)?;
-            if let Some((_, What::Text(t))) = found {
+            if let Some((_, What::Text(t))) = found.filter(|_| is_readable(vm, c)) {
                 let v = conv::value(vm, &t);
                 let pair = vm.new_array(vec![f, v]);
                 crate::task::queue(
@@ -313,7 +381,7 @@ pub static ITEM: Interface = Interface {
             Ok(Value::UNDEFINED)
         }),
         op("getAsFile", 0, |vm, c| {
-            Ok(match this_item(vm, c)? {
+            Ok(match this_item(vm, c)?.filter(|_| is_readable(vm, c)) {
                 Some((_, What::File(v))) => v,
                 _ => Value::NULL,
             })
@@ -333,15 +401,19 @@ fn make_transfer(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Err(vm.type_error("Constructor DataTransfer requires 'new'"));
     }
     let proto = page(vm).proto_for(c, &DATA_TRANSFER).resolve(vm)?;
-    Ok(new_with(vm, proto, true).into())
+    Ok(new_with(vm, proto, Hands::Free).into())
 }
-fn new_with(vm: &mut Vm, proto: Obj, open: bool) -> Obj {
+fn new_with(vm: &mut Vm, proto: Obj, hands: Hands) -> Obj {
     let t = Transfer {
         items: Vec::new(),
         next: 0,
         drop_effect: "none",
-        effect_allowed: if open { "none" } else { "uninitialized" },
-        open,
+        effect_allowed: match hands {
+            Hands::Free => "none",
+            _ => "uninitialized",
+        },
+        hands,
+        files: None,
     };
     let o = vm.new_with(proto, Kind::host(t));
     vm.root(o.into());
@@ -350,7 +422,7 @@ fn new_with(vm: &mut Vm, proto: Obj, open: bool) -> Obj {
 /// What a script is handed when something is copied: it may put things in.
 pub fn empty(vm: &mut Vm) -> Obj {
     let proto = crate::idl::install(vm, &DATA_TRANSFER);
-    new_with(vm, proto, true)
+    new_with(vm, proto, Hands::Free)
 }
 /// The text of a kind that a script put in, such as `text/plain`.
 pub fn text_in(vm: &mut Vm, o: Obj, kind: &str) -> Option<Text> {
@@ -363,7 +435,7 @@ pub fn text_in(vm: &mut Vm, o: Obj, kind: &str) -> Option<Text> {
 /// What a script is handed for a paste or a drop of some text.
 pub fn with_text(vm: &mut Vm, text: &Text, html: Option<&Text>) -> Obj {
     let proto = crate::idl::install(vm, &DATA_TRANSFER);
-    let o = new_with(vm, proto, false);
+    let o = new_with(vm, proto, Hands::Reading);
     let t = transfer(vm, o);
     let kinds = [("text/plain", Some(text)), ("text/html", html)];
     for (kind, text) in kinds {
@@ -376,6 +448,53 @@ pub fn with_text(vm: &mut Vm, text: &Text, html: Option<&Text>) -> Obj {
         t.next += 1;
     }
     o
+}
+
+/// The data of something that is about to be carried off, with the address when
+/// it is a link or picture.
+pub fn load(vm: &mut Vm, address: Option<&str>) -> Obj {
+    let proto = crate::idl::install(vm, &DATA_TRANSFER);
+    let o = new_with(vm, proto, Hands::Reading);
+    if let Some(a) = address {
+        let t = transfer(vm, o);
+        t.next = 1;
+        t.items.push(Item {
+            id: 0,
+            kind: "text/uri-list".into(),
+            data: What::Text(a.into()),
+        });
+    }
+    o
+}
+/// What one event of it hands to scripts.
+pub fn lend(vm: &mut Vm, from: Obj, hands: Hands, effect: &'static str) -> Obj {
+    let proto = crate::idl::install(vm, &DATA_TRANSFER);
+    let o = new_with(vm, proto, hands);
+    let t = transfer(vm, from);
+    let all: Vec<Item> = t.items.iter().map(Item::copy).collect();
+    let (next, allowed) = (t.next, t.effect_allowed);
+    let t = transfer(vm, o);
+    (t.items, t.next) = (all, next);
+    (t.drop_effect, t.effect_allowed) = (effect, allowed);
+    o
+}
+/// The event is over: what scripts put in is kept, and what they hold of it is
+/// empty from now on. Gives the effect they wished for.
+pub fn take_back(vm: &mut Vm, o: Obj, to: Obj, hands: Hands) -> &'static str {
+    let t = transfer(vm, o);
+    let items = std::mem::take(&mut t.items);
+    t.hands = Hands::Gone;
+    let (next, wish, allowed) = (t.next, t.drop_effect, t.effect_allowed);
+    if hands == Hands::Free {
+        let t = transfer(vm, to);
+        (t.items, t.next, t.effect_allowed) = (items, next, allowed);
+    }
+    // What a script holds of a list shows its items as properties.
+    let _ = changed(vm, o);
+    wish
+}
+pub fn allowed(vm: &mut Vm, o: Obj) -> &'static str {
+    transfer(vm, o).effect_allowed
 }
 
 /// The state of an object that is known to be a `DataTransfer`.
@@ -404,6 +523,11 @@ fn this_item(vm: &mut Vm, c: &Call) -> Res<Option<(Text, What)>> {
     Ok(found.map(|i| (i.kind.clone(), i.data.clone())))
 }
 
+fn is_readable(vm: &mut Vm, c: &Call) -> bool {
+    let of = vm.host_data::<ItemRef>(c.this).map(|i| i.0);
+    of.is_some_and(|o| transfer(vm, o).can_be_read())
+}
+
 fn effect(vm: &mut Vm, c: &Call) -> Res<Value> {
     let o = this_transfer(vm, c)?;
     let t = transfer(vm, o);
@@ -427,7 +551,7 @@ fn set_effect(vm: &mut Vm, c: &Call) -> Res<Value> {
         let t = transfer(vm, o);
         if c.data == 0 {
             t.drop_effect = s;
-        } else if t.open {
+        } else if t.is_open() {
             t.effect_allowed = s;
         }
     }
@@ -449,7 +573,9 @@ fn get_data(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 0);
     let url = vm.to_text(v)?.eq_ignore_ascii_case("url");
     let f = format(vm, v)?;
-    let found = transfer(vm, o).items.iter().find_map(|i| match &i.data {
+    let t = transfer(vm, o);
+    let all: &[Item] = if t.can_be_read() { &t.items } else { &[] };
+    let found = all.iter().find_map(|i| match &i.data {
         What::Text(t) if i.kind == f => Some(t.clone()),
         _ => None,
     });
@@ -469,7 +595,7 @@ fn set_data(vm: &mut Vm, c: &Call) -> Res<Value> {
     let f = format(vm, f)?;
     let data = conv::text(vm, v)?;
     let t = transfer(vm, o);
-    if t.open {
+    if t.is_open() {
         t.items
             .retain(|i| !(matches!(i.data, What::Text(_)) && i.kind == f));
         t.next += 1;
@@ -478,7 +604,7 @@ fn set_data(vm: &mut Vm, c: &Call) -> Res<Value> {
             kind: f,
             data: What::Text(data),
         });
-        show_items(vm, o)?;
+        changed(vm, o)?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -491,13 +617,13 @@ fn clear_data(vm: &mut Vm, c: &Call) -> Res<Value> {
         Some(format(vm, f)?)
     };
     let t = transfer(vm, o);
-    if t.open {
+    if t.is_open() {
         t.items.retain(|i| match (&i.data, &f) {
             (What::File(_), _) => true,
             (What::Text(_), Some(f)) => i.kind != *f,
             (What::Text(_), None) => false,
         });
-        show_items(vm, o)?;
+        changed(vm, o)?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -536,12 +662,32 @@ fn types(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn files(vm: &mut Vm, c: &Call) -> Res<Value> {
     let o = this_transfer(vm, c)?;
-    let files = transfer(vm, o).items.iter().filter_map(|i| match i.data {
+    if let Some(list) = transfer(vm, o).files {
+        return Ok(list.into());
+    }
+    let list = crate::blob::new_file_list(vm, Vec::new());
+    transfer(vm, o).files = Some(list);
+    show_files(vm, o);
+    Ok(list.into())
+}
+/// Something was put in or taken out, which shows in what scripts already hold
+/// of it.
+fn changed(vm: &mut Vm, o: Obj) -> Res<()> {
+    let slot = page(vm).slots.slot_b;
+    vm.delete(o, slot)?;
+    show_files(vm, o);
+    show_items(vm, o)
+}
+fn show_files(vm: &mut Vm, o: Obj) {
+    let t = transfer(vm, o);
+    let Some(list) = t.files else { return };
+    let all: &[Item] = if t.can_be_read() { &t.items } else { &[] };
+    let files = all.iter().filter_map(|i| match i.data {
         What::File(v) => v.as_object(),
         What::Text(_) => None,
     });
     let files = files.collect();
-    Ok(crate::blob::new_file_list(vm, files).into())
+    crate::blob::fill_list(vm, list, files);
 }
 
 fn items(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -563,7 +709,11 @@ fn show_items(vm: &mut Vm, o: Obj) -> Res<()> {
     };
     let ids: Vec<u32> = transfer(vm, o).items.iter().map(|i| i.id).collect();
     let mut old = Vec::new();
-    while let Some(v) = vm.own_data(list, Atom::from_index(old.len() as u32)) {
+    loop {
+        let v = vm.get(list, Atom::from_index(old.len() as u32))?;
+        if v.is_undefined() {
+            break;
+        }
         vm.root(v);
         let id = vm.host_data::<ItemRef>(v).map(|i| i.1);
         old.push((id, v));
@@ -598,7 +748,7 @@ fn add_item(vm: &mut Vm, c: &Call) -> Res<Value> {
         (conv::text(vm, kind)?.to_ascii_lower(), What::Text(text))
     };
     let t = transfer(vm, o);
-    if !t.open {
+    if !t.is_open() {
         return Ok(Value::NULL);
     }
     let is_text = matches!(data, What::Text(_));
@@ -620,11 +770,11 @@ fn add_item(vm: &mut Vm, c: &Call) -> Res<Value> {
         data,
     });
     let last = t.items.len() as u32 - 1;
-    show_items(vm, o)?;
-    let list = c.this.as_object();
-    Ok(list
-        .and_then(|l| vm.own_data(l, Atom::from_index(last)))
-        .unwrap_or(Value::NULL))
+    changed(vm, o)?;
+    let Some(list) = c.this.as_object() else {
+        return Ok(Value::NULL);
+    };
+    vm.get(list, Atom::from_index(last))
 }
 fn remove_item(vm: &mut Vm, c: &Call) -> Res<Value> {
     let o = this_items(vm, c)?;
@@ -632,7 +782,7 @@ fn remove_item(vm: &mut Vm, c: &Call) -> Res<Value> {
     let i = c.arg(vm, 0);
     let i = vm.to_uint32(i)? as usize;
     let t = transfer(vm, o);
-    if !t.open {
+    if !t.is_open() {
         return Err(crate::error::dom_error(
             vm,
             "InvalidStateError",
@@ -641,7 +791,7 @@ fn remove_item(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     if i < t.items.len() {
         t.items.remove(i);
-        show_items(vm, o)?;
+        changed(vm, o)?;
     }
     Ok(Value::UNDEFINED)
 }

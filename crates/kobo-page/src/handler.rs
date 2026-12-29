@@ -72,7 +72,6 @@ pub static GLOBAL: &[&str] = &[
     "onresize",
     "onscroll",
     "onscrollend",
-    "onsearch",
     "onsecuritypolicyviolation",
     "onseeked",
     "onseeking",
@@ -286,6 +285,10 @@ fn store(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
     }
 }
 
+/// Whether an attribute of this name holds a script.
+pub fn is_one(name: &str) -> bool {
+    name.starts_with("on") && (GLOBAL.contains(&name) || WINDOW.contains(&name))
+}
 /// An element came into being with handlers in its attributes.
 pub fn made(vm: &mut Vm, n: NodeId) {
     let Some(e) = page(vm).dom.element(n) else {
@@ -307,7 +310,7 @@ pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName, value: Option
         let e = page(vm).dom.element(n);
         MOVING.contains(&&**name) && e.is_some_and(|e| e.name.ns == ns!(svg))
     };
-    if !GLOBAL.contains(&&**name) && !WINDOW.contains(&&**name) && !of_drawing() {
+    if !is_one(name) && !of_drawing() {
         return;
     }
     let kind = vm.intern(event_of(name));
@@ -329,7 +332,13 @@ pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName, value: Option
     if o == vm.global {
         page(vm).body_handlers.insert(kind, n);
     }
-    store(vm, o, kind, if value.is_some() { RAW } else { Value::NULL });
+    // The page hears of one that it does not allow when it is set, whether or
+    // not anything ever happens there.
+    let is_good = value.is_some_and(|text| {
+        !crate::csp::has_rules(vm, n)
+            || crate::csp::may_run(vm, Some(n), What::Handler, &text.to_str())
+    });
+    store(vm, o, kind, if is_good { RAW } else { Value::NULL });
 }
 
 /// Makes the function an attribute describes. It sees the names of its element,

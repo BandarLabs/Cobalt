@@ -440,7 +440,9 @@ const FILL: &str = "var l = []; for (;;) l.push({ a: [1, 2, 3], b: 'x' + l.lengt
 fn a_worker_that_fills_the_heap_ends_with_an_error_and_the_page_goes_on() {
     let page = format!("{LISTEN} setTimeout(() => console.log('still here'), 50)");
     let (mut p, _) = start(small(), &page, &[("w.js", FILL)]);
-    let all = said(&mut p);
+    // Which of the two comes first depends on how fast the heap fills.
+    let mut all = said(&mut p);
+    all.sort_unstable();
     assert_eq!(
         all,
         [
@@ -741,4 +743,25 @@ fn listeners_hear_of_an_event_in_order_although_the_first_one_takes_long() {
         onmessage = e => { log.push('last'); postMessage(log.join(' ')); };";
     let page = format!("{LISTEN} w.postMessage(1)");
     assert_eq!(talk(&page, worker), ["2 true first job second last"]);
+}
+
+#[test]
+fn a_page_and_its_worker_wait_for_the_same_lock() {
+    let page = "navigator.locks.request('a', l => new Promise(r => {
+            const w = new Worker('w.js');
+            w.onmessage = e => { console.log(e.data); if (e.data == 'asks') setTimeout(() => {
+                console.log('gives'); r() }, 50) } }))";
+    let worker =
+        "postMessage('asks'); navigator.locks.request('a', l => postMessage('has ' + l.name))";
+    let said = talk(page, worker);
+    assert!(said.join("|").contains("asks|gives|has a"), "{said:?}");
+}
+
+#[test]
+fn a_worker_may_ask_what_it_may_do() {
+    let worker = "navigator.permissions.query({ name: 'geolocation' }).then(s => postMessage(
+        s.state + ' ' + new URLPattern({ pathname: '/:a' }).exec('https://a.test/x').pathname.groups.a
+        + ' ' + typeof navigator.storage.estimate))";
+    let said = talk(LISTEN, worker);
+    assert!(said.iter().any(|l| l.ends_with(" x function")), "{said:?}");
 }

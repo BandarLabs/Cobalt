@@ -672,7 +672,7 @@ fn set_base(vm: &mut Vm, c: &Call) -> Res<Value> {
         });
     }
     let text = match what {
-        Words => vm.to_text(v)?.to_string(),
+        Words => crate::trusted::comply_attribute(vm, n, (&ns!(), attr), v)?.to_str(),
         Truth => vm.truthy(v).to_string(),
         Word(words, _) => {
             let i = vm.to_uint32(v)? as usize;

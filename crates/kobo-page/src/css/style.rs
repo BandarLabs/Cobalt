@@ -336,6 +336,13 @@ fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
         _ => illegal_this(vm),
     }
 }
+/// Reads the `style` attribute of an element whose page has rules for them, so
+/// that it hears at once of one that they do not allow.
+pub fn ask_about_inline(vm: &mut Vm, n: NodeId) {
+    if crate::csp::has_rules(vm, n) {
+        inline_block(vm, n);
+    }
+}
 /// Reads all `style` attributes of a document there are so far: a rule that
 /// comes in with the page goes only for what stands after it.
 pub fn read_all_inline(vm: &mut Vm, doc: NodeId) {

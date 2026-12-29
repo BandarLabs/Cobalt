@@ -2183,6 +2183,7 @@ dependencies = [
  "aes",
  "aes-gcm",
  "aes-kw",
+ "brotli-decompressor",
  "cbc",
  "curve25519-dalek",
  "ed25519-dalek",
@@ -2431,6 +2432,7 @@ name = "kobo-settings"
 version = "0.3.92"
 dependencies = [
  "kobo-app-store",
+ "kobo-bundles",
  "kobo-image",
  "kobo-json",
  "kobo-policy",
