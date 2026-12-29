@@ -875,21 +875,26 @@ pub fn zoom(vm: &mut Vm, k: Key) -> f64 {
     }
 }
 /// Whether a sheet or the `style` attribute of the page says something about
-/// one of these, which attributes such as `width` do not count as.
+/// one of these, which attributes such as `width` do not count as. What it has
+/// taken back with `revert` and its like is as if it had never been said.
 pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
     let names = names(vm, k);
     if !all.iter().any(|p| names.has(*p)) {
         return false;
     }
-    group(vm, k).hits.iter().any(|h| {
-        h.author
-            && (h.inline || h.depth != i8::MIN)
-            && h.source.with(|b| {
-                b.list.iter().any(|d| match d.name {
-                    Name::Long(p) => all.contains(&p),
-                    _ => false,
-                })
-            })
+    let group = group(vm, k);
+    all.iter().filter(|p| names.has(**p)).any(|p| {
+        let mut said = found(&group.hits, &[Name::Long(*p)]);
+        while let Some(word) = said.last().and_then(|f| match &f.val {
+            Val::Text(t) if matches!(&**t, "revert" | "revert-layer" | "revert-rule") => {
+                Some(t.clone())
+            }
+            _ => None,
+        }) {
+            go_back(&mut said, &word);
+        }
+        let is_of_page = |f: &Found| f.author && (f.inline || f.depth != i8::MIN);
+        said.iter().any(is_of_page)
     })
 }
 

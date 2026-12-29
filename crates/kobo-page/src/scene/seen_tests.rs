@@ -1110,3 +1110,25 @@ fn a_contained_body_keeps_its_background_to_itself() {
     let page = of("body { background: black; contain: paint }");
     assert_eq!(page.grey(250, 150), 255);
 }
+#[test]
+fn an_outline_far_inside_of_its_box_meets_in_the_middle() {
+    let page = Seen::of(
+        "<div style='width:60px;height:60px;outline:20px solid black;outline-offset:-90px'></div>",
+    );
+    assert_eq!(page.grey(30, 30), 0);
+    assert_eq!(page.grey(5, 30), 255);
+    assert_eq!(page.ink([0, 0, 80, 80]), 1600);
+}
+#[test]
+fn a_control_whose_colors_are_taken_back_looks_as_it_does_by_itself() {
+    let of = |style: &str| {
+        Seen::of(&format!(
+            "<style>input {{ {style} }}</style><input value=a size=5>"
+        ))
+        .0
+    };
+    let own = of("");
+    let red = "background-color: red; border-color: red;";
+    assert!(own != of(red));
+    assert!(own == of(&format!("{red} all: revert")));
+}

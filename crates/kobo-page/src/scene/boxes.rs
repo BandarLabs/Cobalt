@@ -720,8 +720,18 @@ pub fn fitted(
 pub fn outline(out: &mut Sink, skin: &Skin, f: &Frame) {
     let Some(o) = &skin.outline else { return };
     let edge = f.shape(skin, Area::Border);
+    let by = o.offset + o.width;
+    let mut shape = grown(edge, by);
+    // However far inside it is, its two sides meet in the middle at most.
+    for i in 0..2 {
+        let least = 2.0 * o.width;
+        if by < 0.0 && shape.rect.size[i] < least {
+            shape.rect.size[i] = least;
+            shape.rect.at[i] = edge.rect.at[i] + edge.rect.size[i] / 2.0 - o.width;
+        }
+    }
     out.push(Item::Border {
-        shape: grown(edge, o.offset + o.width),
+        shape,
         widths: [o.width; 4],
         styles: [o.style; 4],
         colors: [o.color; 4],
