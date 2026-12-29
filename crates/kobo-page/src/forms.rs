@@ -2140,7 +2140,10 @@ pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
                 };
             }
         }
-        Some("select") => choice::reset(p, n),
+        Some("select") => {
+            choice::reset(p, n);
+            crate::selected::chosen(vm, n)?;
+        }
         Some("output") => {
             if let Some(t) = control(p, n).value.take() {
                 p.dom.set_text(n, t);
@@ -2448,6 +2451,7 @@ pub fn choose_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
         return Ok(());
     }
     if choice::pick(p, select, n) {
+        crate::selected::chosen(vm, select)?;
         changed(vm, select)?;
     }
     Ok(())

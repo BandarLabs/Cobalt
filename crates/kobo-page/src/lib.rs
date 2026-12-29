@@ -126,6 +126,9 @@ pub mod scene;
 pub mod scheduler;
 pub mod script;
 pub mod select;
+#[cfg(test)]
+mod select_tests;
+pub mod selected;
 pub mod selection;
 pub mod shadow;
 pub mod shell;

@@ -63,9 +63,13 @@ pub fn is_select(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, &local_name!("select"))
 }
 /// Elements that end a list of options for everything inside them.
-fn closes(dom: &Dom, n: NodeId) -> bool {
+pub fn closes(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| {
-        e.name.ns == ns!(html) && matches!(&*e.name.local, "datalist" | "hr" | "option" | "select")
+        e.name.ns == ns!(html)
+            && matches!(
+                &*e.name.local,
+                "datalist" | "hr" | "option" | "select" | "selectedcontent"
+            )
     })
 }
 /// The `select` an option is one of.
@@ -143,6 +147,25 @@ fn own(p: &Page, n: NodeId) -> Opt {
         dirty: false,
     })
 }
+/// Which of these options came last, alone or in something that was put into
+/// the `select`. Of those that came at once it is the last in the tree.
+fn last_to_come(dom: &Dom, select: NodeId, came: &[NodeId], options: &[NodeId]) -> Option<NodeId> {
+    if came.is_empty() {
+        return None;
+    }
+    let order: HashMap<NodeId, usize> = came.iter().copied().zip(0..).collect();
+    let when = |&n: &NodeId| {
+        let up = std::iter::once(n).chain(dom.ancestors(n));
+        let up = up.take_while(|&a| a != select);
+        up.filter_map(|a| order.get(&a).copied()).max()
+    };
+    let all = options.iter().filter_map(|n| Some((when(n)?, *n)));
+    all.fold(None, |last: Option<(usize, NodeId)>, x| match last {
+        Some(l) if l.0 > x.0 => Some(l),
+        _ => Some(x),
+    })
+    .map(|x| x.1)
+}
 /// The option a single `select` stands at, worked out anew.
 fn choose(p: &Page, select: NodeId, options: &[NodeId]) -> Option<NodeId> {
     let menu = p.part_ref::<Choices>().and_then(|c| c.menus.get(&select));
@@ -162,7 +185,12 @@ fn choose(p: &Page, select: NodeId, options: &[NodeId]) -> Option<NodeId> {
         .copied()
         .filter(|&n| own(p, n).selected)
         .collect();
-    let newest = if same || selected.len() < 2 {
+    let came = p.dom.arrivals(select);
+    let newest = if selected.len() < 2 {
+        None
+    } else if let Some(n) = last_to_come(&p.dom, select, came, &selected) {
+        Some(n)
+    } else if same {
         None
     } else if menu.is_none() && selected.iter().any(|&n| own(p, n).dirty) {
         // What a script has chosen counts more than what the page says.
@@ -210,6 +238,7 @@ fn settle(p: &mut Page, select: NodeId) -> Rc<Vec<NodeId>> {
         }
         chosen
     };
+    p.dom.forget_arrivals(select);
     let known = Rc::new(options);
     p.part::<Choices>().menus.insert(
         select,
@@ -542,6 +571,7 @@ pub fn install(vm: &mut Vm) {
                     let v = c.arg(vm, 0);
                     let on = vm.truthy(v);
                     set_selected(page(vm), n, on);
+                    crate::selected::option_chosen(vm, n)?;
                     Ok(Value::UNDEFINED)
                 },
             ),
@@ -722,6 +752,7 @@ fn set_index(vm: &mut Vm, c: &Call) -> Res<Value> {
     let p = page(vm);
     let found = u32::try_from(i).ok().and_then(|i| item(p, n, i));
     choose_only(p, n, found);
+    crate::selected::chosen(vm, n)?;
     Ok(Value::UNDEFINED)
 }
 pub fn value_of_select(p: &mut Page, select: NodeId) -> Text {
@@ -742,6 +773,7 @@ fn set_value(vm: &mut Vm, c: &Call) -> Res<Value> {
     let all = settle(p, n);
     let found = all.iter().copied().find(|&n| value_of(&p.dom, n) == t);
     choose_only(p, n, found);
+    crate::selected::chosen(vm, n)?;
     Ok(Value::UNDEFINED)
 }
 fn add(vm: &mut Vm, c: &Call) -> Res<Value> {

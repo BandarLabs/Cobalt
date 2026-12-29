@@ -443,10 +443,12 @@ pub fn attribute_changed(
             if p.dom.is_html(n, &local_name!("option")) && old.is_some() != new.is_some() =>
         {
             crate::choice::selected_changed(p, n, new.is_some());
+            crate::selected::option_chosen(vm, n)?;
         }
         "multiple" | "size" if crate::choice::is_select(&p.dom, n) => {
             let one_now = **name == *"multiple" && new.is_none();
             crate::choice::kind_changed(p, n, one_now);
+            crate::selected::kind_changed(vm, n, one_now)?;
         }
         "id" if p.dom.is_html(n, &local_name!("form")) => {
             crate::forms::renamed(p, [old, new]);
@@ -457,6 +459,7 @@ pub fn attribute_changed(
         | "imagesrcset" | "imagesizes" => {
             if &**name == "disabled" && new.is_none() {
                 crate::choice::enabled(p, n);
+                crate::selected::enabled(vm, n)?;
             }
             // Many pages say what a link is each time it has loaded, and would
             // load it for ever.
