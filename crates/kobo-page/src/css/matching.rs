@@ -2003,16 +2003,29 @@ impl<'a> Catch<'a> {
             let s = styles(self.vm);
             s.kept.values_mut().for_each(|k| k.done.clear());
         }
-        let mut all: Vec<NodeId> = styles(self.vm).asking.keys().copied().collect();
-        all.retain(|n| self.all_undone || self.undone.contains(n));
-        if let Some(g) = &styles(self.vm).glance {
-            // Those of all others are again what they were by the end.
-            all.retain(|n| g.is_asked(*n));
-        }
-        let mut some: Vec<(usize, NodeId)> = Vec::new();
+        // A local edit often invalidates only a handful of the elements
+        // asking about a container. Start with the smaller set. The order is
+        // fixed below by depth and node number.
+        let s = styles(self.vm);
+        let asked = |n: &NodeId| s.glance.as_ref().is_none_or(|g| g.is_asked(*n));
+        let all: Vec<_> = if !self.all_undone && self.undone.len() < s.asking.len() {
+            self.undone
+                .iter()
+                .copied()
+                .filter(|n| s.asking.contains_key(n) && asked(n))
+                .collect()
+        } else {
+            s.asking
+                .keys()
+                .copied()
+                .filter(|n| (self.all_undone || self.undone.contains(n)) && asked(n))
+                .collect()
+        };
+        let mut some = Vec::with_capacity(all.len());
         let mut depths: QuickMap<NodeId, usize> = QuickMap::default();
+        let mut line = Vec::new();
         for n in all {
-            let mut line = Vec::new();
+            line.clear();
             let mut at = Some((n, 0));
             while let Some(k) = at.filter(|k| !depths.contains_key(&k.0)) {
                 line.push(k.0);

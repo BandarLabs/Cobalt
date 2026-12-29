@@ -105,6 +105,17 @@ impl Text {
         out.push(&self.slice(at + count, self.len()));
         *self = out;
     }
+    /// Only ASCII has the same representation in Latin-1 and UTF-8.
+    pub(crate) fn markup(&self) -> std::borrow::Cow<'_, str> {
+        if let Text::Latin1(bytes) = self {
+            if let Ok(s) = std::str::from_utf8(bytes) {
+                if s.is_ascii() {
+                    return std::borrow::Cow::Borrowed(s);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(self.to_str())
+    }
     /// Half pairs become U+FFFD.
     pub fn to_str(&self) -> String {
         let mut out = String::new();
@@ -230,6 +241,14 @@ pub fn is_space(u: u16) -> bool {
     matches!(u, 9 | 10 | 12 | 13 | 32)
 }
 
+impl From<std::borrow::Cow<'_, str>> for Text {
+    fn from(value: std::borrow::Cow<'_, str>) -> Self {
+        match value {
+            std::borrow::Cow::Borrowed(s) => Self::from(s),
+            std::borrow::Cow::Owned(s) => Self::from(s),
+        }
+    }
+}
 impl From<&str> for Text {
     fn from(s: &str) -> Text {
         if s.is_ascii() {
@@ -264,6 +283,16 @@ impl fmt::Debug for Text {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn markup_borrows_only_ascii() {
+        use super::Text;
+        assert!(matches!(
+            Text::from("hi").markup(),
+            std::borrow::Cow::Borrowed("hi")
+        ));
+        assert_eq!(Text::Latin1(vec![0xc3, 0xa9]).markup(), "\u{c3}\u{a9}");
+        assert_eq!(Text::Wide(vec![0xd800, 0x5408]).markup(), "�合");
+    }
     use super::*;
 
     #[test]

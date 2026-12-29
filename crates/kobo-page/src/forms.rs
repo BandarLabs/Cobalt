@@ -222,19 +222,20 @@ impl Type {
 
 /// Elements a form lists among its controls.
 pub fn is_listed(dom: &Dom, n: NodeId) -> bool {
-    dom.element(n).is_some_and(|e| {
-        e.name.ns == ns!(html)
-            && (matches!(
-                e.name.local,
-                local_name!("button")
-                    | local_name!("fieldset")
-                    | local_name!("input")
-                    | local_name!("object")
-                    | local_name!("output")
-                    | local_name!("select")
-                    | local_name!("textarea")
-            ) || is_form_associated(dom, n))
-    })
+    dom.element(n).is_some_and(|e| listed_element(dom, e))
+}
+pub(crate) fn listed_element(dom: &Dom, e: &kobo_dom::Element) -> bool {
+    e.name.ns == ns!(html)
+        && (matches!(
+            e.name.local,
+            local_name!("button")
+                | local_name!("fieldset")
+                | local_name!("input")
+                | local_name!("object")
+                | local_name!("output")
+                | local_name!("select")
+                | local_name!("textarea")
+        ) || associated_element(dom, e))
 }
 pub fn is_labelable(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| {
@@ -2354,11 +2355,13 @@ pub fn choose_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
 
 /// Whether a custom element takes part in forms.
 pub fn is_form_associated(dom: &Dom, n: NodeId) -> bool {
-    dom.element(n)
-        .filter(|e| e.custom == kobo_dom::CustomState::Custom)
-        .and_then(|e| e.definition)
-        .and_then(|i| dom.definitions.get(i as usize))
-        .is_some_and(|d| d.form_associated)
+    dom.element(n).is_some_and(|e| associated_element(dom, e))
+}
+pub(crate) fn associated_element(dom: &Dom, e: &kobo_dom::Element) -> bool {
+    e.custom == kobo_dom::CustomState::Custom
+        && e.definition
+            .and_then(|i| dom.definitions.get(i as usize))
+            .is_some_and(|d| d.form_associated)
 }
 /// What a custom control says is wrong with it.
 pub fn own_problems(p: &Page, n: NodeId) -> u32 {

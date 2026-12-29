@@ -1722,7 +1722,7 @@ type Marked = (NodeId, Option<u128>);
 /// What is known of the classes of the last few elements.
 #[derive(Default)]
 struct Words {
-    marks: Cell<[Option<Marked>; 4]>,
+    marks: [Cell<Option<Marked>>; 4],
     /// All classes of one that has a great many, in small letters if their
     /// size does not count.
     long: RefCell<Option<(NodeId, HashSet<Text>)>>,
@@ -1774,8 +1774,13 @@ impl<'a> Matcher<'a> {
         if long.as_ref().is_none_or(|l| l.0 != n) {
             *long = Some((n, class.words().into_iter().map(plain).collect()));
         }
-        let word = plain(word.clone());
-        long.as_ref().is_some_and(|l| l.1.contains(&word))
+        long.as_ref().is_some_and(|(_, words)| {
+            if self.quirks {
+                words.contains(&word.to_ascii_lower())
+            } else {
+                words.contains(word)
+            }
+        })
     }
     /// Whether a word may be in the class of an element. Pages with hundreds of
     /// rules for each element ask the same long list again and again, and most
@@ -1788,20 +1793,17 @@ impl<'a> Matcher<'a> {
         if w.is_empty() || all.len() < 2 * w.len() {
             return true;
         }
-        let mut known = self.words.marks.get();
-        let at = &mut known[n.raw() as usize % 4];
-        let marks = match at {
-            Some((of, Some(marks))) if *of == n => *marks,
-            Some((of, None)) if *of == n => {
+        let at = &self.words.marks[n.raw() as usize % self.words.marks.len()];
+        let marks = match at.get() {
+            Some((of, Some(marks))) if of == n => marks,
+            Some((of, None)) if of == n => {
                 let words = all.split(|&b| is_space(b.into()));
                 let marks = words.filter(|w| !w.is_empty()).fold(0, |m, w| m | mark(w));
-                *at = Some((n, Some(marks)));
-                self.words.marks.set(known);
+                at.set(Some((n, Some(marks))));
                 marks
             }
             _ => {
-                *at = Some((n, None));
-                self.words.marks.set(known);
+                at.set(Some((n, None)));
                 return true;
             }
         };
@@ -2491,8 +2493,8 @@ pub fn has_word(text: &Text, word: &Text, any_case: bool) -> bool {
         // what is around it is looked at only then.
         let ends = |at: usize| t.get(at).is_none_or(|&b| is_space(b.into()));
         return (0..=len - n).any(|i| {
-            t[i] == w[0] && t[i..i + n] == w[..] && ends(i + n) && (i == 0 || ends(i - 1))
-        });
+            t[i] == w[0] && (i == 0 || ends(i - 1)) && ends(i + n) && t[i..i + n] == w[..]
+        }) && !w.iter().any(|&b| is_space(b.into()));
     }
     let mut i = 0;
     while i + n <= len {
@@ -2589,6 +2591,35 @@ pub fn find(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn class_tokens_match_only_whole_words() {
+        use super::{has_word, Text};
+        for text in [
+            "a b c",
+            "é\tA\r\nb\u{c}c",
+            "ax a\u{b}b",
+            "a b 合",
+            " a  abc  ",
+        ] {
+            for word in ["a b", "b", "", "a", "é", "abc", "合", "a\u{b}b"] {
+                for fold in [false, true] {
+                    let want = text.split([' ', '\n', '\r', '\t', '\u{c}']).any(|s| {
+                        !s.is_empty()
+                            && if fold {
+                                s.eq_ignore_ascii_case(word)
+                            } else {
+                                s == word
+                            }
+                    });
+                    assert_eq!(
+                        has_word(&Text::from(text), &Text::from(word), fold),
+                        want,
+                        "{text:?} {word:?}"
+                    );
+                }
+            }
+        }
+    }
     use super::*;
     use crate::parse::HtmlParser;
 
