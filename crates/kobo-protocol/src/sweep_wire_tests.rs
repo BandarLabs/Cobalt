@@ -235,6 +235,34 @@ fn new_dictionaries_fall_back_to_balanced_whole_words_on_older_readers() {
 }
 
 #[test]
+fn a_publisher_heading_keeps_its_alignment_and_face_on_the_device() {
+    let id = NodeId(5);
+    let plain = Screen::new(
+        1,
+        vec![Node::Heading {
+            id,
+            text: "The sea".into(),
+            level: 2,
+        }],
+    );
+    let mut styled = plain.clone();
+    styled.runs.insert(
+        id,
+        vec![RichTextSpan {
+            start: 0,
+            end: 7,
+            presentation: TextPresentation {
+                cell_alignment: kobo_ui::ParagraphAlignment::Center,
+                book_font: Some(FontHandle(2)),
+                ..Default::default()
+            },
+        }],
+    );
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &styled), styled);
+    assert_eq!(round_trip(BOOK_TYPE_VERSION - 1, &styled), plain);
+}
+
+#[test]
 fn publisher_cuts_and_small_capitals_travel_with_the_selected_words() {
     let original = page(Some(Accent::Amber));
     let mut book = original.clone();

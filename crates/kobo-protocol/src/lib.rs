@@ -5903,6 +5903,14 @@ fn encoded_screen_len(
     }
     for node in &screen.nodes {
         add_encoded_len(&mut length, encoded_node_len(node, depth, count, version)?)?;
+        if version >= BOOK_TYPE_VERSION {
+            if let Node::Heading { id, .. } = node {
+                add_encoded_len(
+                    &mut length,
+                    encoded_spans_len(screen.runs.get(id).map_or(&[], Vec::as_slice), version)?,
+                )?;
+            }
+        }
     }
     // The presence flag, and when there is one: the id, the kind, the anchor a
     // popover names, the title and the count of its nodes.
@@ -7342,6 +7350,18 @@ fn encode_screen(
     );
     for node in &screen.nodes {
         encode_node(output, node, depth, count, version)?;
+        // Book headings keep their level in the node and their publisher
+        // face and alignment in the screen's run map.
+        if version >= BOOK_TYPE_VERSION {
+            if let Node::Heading { id, text, .. } = node {
+                encode_spans(
+                    output,
+                    text,
+                    screen.runs.get(id).map_or(&[], Vec::as_slice),
+                    version,
+                )?;
+            }
+        }
     }
     // Last, and after the node count, so the nodes are read the same way with
     // or without one. An overlay's nodes are counted against the same budget
@@ -9177,8 +9197,18 @@ fn decode_screen(
         return Err(ProtocolError::TooManyNodes);
     }
     let mut nodes = Vec::with_capacity(count_nodes);
+    let mut runs = std::collections::BTreeMap::new();
     for _ in 0..count_nodes {
-        nodes.push(decode_node(reader, depth, count, version)?);
+        let node = decode_node(reader, depth, count, version)?;
+        if version >= BOOK_TYPE_VERSION {
+            if let Node::Heading { id, text, .. } = &node {
+                let spans = decode_spans(reader, text, version)?;
+                if !spans.is_empty() {
+                    runs.insert(*id, spans);
+                }
+            }
+        }
+        nodes.push(node);
     }
     let overlay = match reader.u8()? {
         0 => None,
@@ -9224,6 +9254,7 @@ fn decode_screen(
         None
     };
     let mut screen = Screen::new(id, nodes);
+    screen.runs = runs;
     screen.overlay = overlay;
     screen.accent = kobo_ui::ScreenAccent::decided(accent);
     screen.top_bar = top_bar;
