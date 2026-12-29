@@ -152,11 +152,18 @@ enum Checks {
             // thread needed for each.
             var left = max(Int(n(4)), 1), worst = 0.0, all = 0.0, holes = 0
             let count = Double(left)
+            // An event without a window tells its place on the screen, and one
+            // that nobody has given a time has happened at none.
+            let place = b.page.convert(NSPoint(x: n(1), y: n(2)), to: nil), high = NSScreen.screens.first?.frame.height ?? 0
             func turn() {
                 guard left > 0 else { return then(String(format: "worst %.2f ms, mean %.2f ms, seen without a tile %d", worst, all / count, holes)) }
                 left -= 1
                 let t = CACurrentMediaTime()
-                if let c = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-n(3)), wheel2: 0, wheel3: 0), let e = NSEvent(cgEvent: c) { b.page.wheel(e) }
+                if let c = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-n(3)), wheel2: 0, wheel3: 0) {
+                    c.location = CGPoint(x: place.x, y: high - place.y)
+                    c.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1e9)
+                    if let e = NSEvent(cgEvent: c) { b.page.wheel(e) }
+                }
                 let took = (CACurrentMediaTime() - t) * 1000
                 (worst, all) = (max(worst, took), all + took)
                 holes += b.page.holes > 0 ? 1 : 0
