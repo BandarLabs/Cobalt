@@ -10,6 +10,16 @@ def rows(which, mode):
     assert all('error' not in row and row['mode'] == mode for row in data)
     return data
 
+def show_tooltip(version, row):
+    report = row.get('tooltip')
+    if report is None:
+        print(version, 'Chart.js tooltip NOT CHECKED')
+        return
+    print(version, 'Chart.js tooltip', report['status'], 'vs Chrome', report['chrome'], report.get('reason', ''))
+    state = row['result']['Charts-chartjs'][1][5]
+    print('  offset', state.get('offset'), 'flights', len(state['active']), 'box', state.get('box'),
+          'selected route', state['target'])
+
 manifest = set()
 data = {}
 for version in ['A', 'B']:
@@ -21,6 +31,7 @@ for version in ['A', 'B']:
             manifest.add(row['manifest'])
     assert len(engine) == 1
     print(version,engine.pop())
+    show_tooltip(version, data[version,'audit'][0])
 assert len(manifest) == 1
 print('manifest',next(iter(manifest)))
 a,b = data['A','timing'],data['B','timing']
@@ -69,6 +80,7 @@ if (folder/'C.timing.jsonl').exists():
     assert set(controls[-1]['result']) == names
     assert all(r['rounds'] == len(r['result']) == 3 for r in c)
     assert all(set(t['suites']) == names for r in c for t in r['result'])
+    show_tooltip('Chrome', controls[-1])
     print('Chrome', c[0]['engine'], [round(r['score'],3) for r in c], 'median', round(median(r['score'] for r in c),3))
     print('Workload, patched ms, Chrome ms, ratio (exploratory)')
     def typical(group, name):

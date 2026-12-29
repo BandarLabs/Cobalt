@@ -17,6 +17,22 @@ import wpt
 
 
 class Comparisons(unittest.TestCase):
+    def test_control_uses_only_paired_complete_pixels_and_chrome_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'chrome-version.txt').write_text('test')
+            (root/'eligible.tsv').write_text('a\nb\nc\nd\n')
+            (root/'visual.tsv').write_text(
+                'id\ttest\tbrowse\tchrome\tdifferent_pixels\tcontrol\tcontrol_pixels\n'
+                '0\ta\tPASS\tPASS\t0\tFAIL\t50\n'
+                '1\tb\tFAIL\tPASS\t10\tPASS\t0\n'
+                '2\tc\tPASS\tFAIL\t10\tFAIL\t10\n'
+                '3\td\tPASS\tPASS\t0\tTIMEOUT\t\n')
+            html = dashboard.visuals(root)
+            self.assertIn('Among 3 Chrome passes, 1 mismatches became passes and 1 passes became mismatches', html)
+            self.assertIn('Closer to Chrome', html)
+            self.assertIn('Control', html)
+
     def test_pins(self):
         self.assertEqual({r['browser_name'] for r in wpt.RUNS},
                          {'chrome', 'firefox', 'safari', 'ladybird', 'servo'})

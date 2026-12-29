@@ -1,6 +1,7 @@
 """Run Fetch and XHR twice, with and without WPT's dynamic HTTP handlers."""
 from contextlib import contextmanager
 import csv
+import errno
 from http.client import HTTPConnection
 import json
 import logging
@@ -12,16 +13,18 @@ import wpt
 
 PATHS = ['fetch/api', 'xhr']
 ROOTS = ['fetch', 'xhr', 'common', 'resources', 'images', 'fonts', 'interfaces',
+         'html/semantics/forms/form-submission-0/resources',
+         'html/dom/documents/resource-metadata-management/support',
          'tools/wptserve', 'tools/wpt', 'tools/serve']
 
 
-def probe(port):
+def probe(port, virtual_port=8000):
     for path, method, status in [('/xhr/resources/content.py', 'POST', 200),
                                  ('/fetch/api/resources/status.py?code=201&content=probe', 'GET', 201)]:
         connection = HTTPConnection('127.0.0.1', port, timeout=10)
         try:
             connection.request(method, path, b'probe' if method == 'POST' else None,
-                               headers={'Host':'web-platform.test:8000'})
+                               headers={'Host':f'web-platform.test:{virtual_port}'})
             reply = connection.getresponse()
             if (reply.status != status or reply.read() != b'probe'
                     or reply.getheader('X-Request-Method') != method):
@@ -33,7 +36,7 @@ def probe(port):
 @contextmanager
 def server(root):
     # Only the pinned checkout supplies handler code. The reader's WPT
-    # transport preserves the virtual Host and connects to this one socket.
+    # transport preserves the virtual Host and maps 8001 to the next port.
     old_path = sys.path.copy()
     old_stash = os.environ.get('WPT_STASH_CONFIG')
     sys.path[:0] = [str(root/'tools/wptserve'), str(root)]
@@ -45,14 +48,41 @@ def server(root):
             raise ValueError('Unexpected wptserve installation')
         with ConfigBuilder(logging.getLogger(), browser_host='web-platform.test',
                            subdomains={'www','www1','www2'}, ports={'http':[8000,8001]}) as config, StashServer():
-            http = wptserve.WebTestHttpd(host='127.0.0.1', port=0, doc_root=str(root), config=config)
-            http.start()
+            def bind(port):
+                return wptserve.WebTestHttpd(host='127.0.0.1', port=port, doc_root=str(root), config=config)
+
+            # Bind both sockets before running a test. Never leave the second
+            # origin pointing at an unowned local port. Keep page-check's
+            # existing --server protocol so old binaries can be replayed.
+            for _ in range(16):
+                http = bind(0)
+                if http.port == 65535:
+                    http.httpd.server_close()
+                    continue
+                try:
+                    second = bind(http.port + 1)
+                except OSError as exc:
+                    http.httpd.server_close()
+                    if exc.errno != errno.EADDRINUSE:
+                        raise
+                else:
+                    break
+            else:
+                raise RuntimeError('No adjacent loopback ports for the two WPT origins')
             try:
+                http.start()
+                second.start()
                 probe(http.port)
+                probe(second.port, 8001)
                 yield '127.0.0.1:' + str(http.port)
                 probe(http.port)
+                probe(second.port, 8001)
             finally:
-                http.stop()
+                for listener in (second, http):
+                    if listener.started:
+                        listener.stop()
+                    else:
+                        listener.httpd.server_close()
     finally:
         sys.path[:] = old_path
         if old_stash is None:

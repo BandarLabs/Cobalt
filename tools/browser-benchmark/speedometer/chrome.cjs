@@ -16,6 +16,8 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
 }
 (async () => {
     const mode = process.argv[2] || 'timing';
+    assert(['timing', 'audit', 'tooltip'].includes(mode));
+    const untimed = mode !== 'timing';
     const rounds = mode === 'timing' ? 3 : 1;
     const browser = await chromium.launch({channel:'chrome', headless:true, chromiumSandbox:true});
     try {
@@ -29,18 +31,21 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
             const res = files.get(key);
             if (res) {
                 if (key === home)
-                    return route.fulfill({...res,body:res.body.toString().replace('</body>', '<script>'+(mode === 'audit' ? read('audit.js') : '')+read('report.js')+'</script></body>')});
+                    return route.fulfill({...res,body:res.body.toString().replace('</body>', '<script>'+(untimed ? read('audit.js') : '')+read('report.js')+'</script></body>')});
+                if (untimed && key.endsWith('/charts/dist/assets/chartjs-7fd89fd7.js'))
+                    return route.fulfill({...res, body: res.body.toString() + '\n' + read('chart-probe.js')});
                 return route.fulfill(res);
             }
             absent.add(key);
             return route.abort();
         });
         const date = new Date();
-        await page.goto(home+'?iterationCount='+rounds+'&startAutomatically=true');
+        await page.goto(home+'?iterationCount='+rounds+'&startAutomatically=true'+(mode === 'tooltip' ? '&suite=Charts-chartjs' : ''));
         await page.waitForFunction(() => document.title.startsWith('RESULT '),null,{timeout:90000});
         const result = JSON.parse((await page.title()).slice(7));
         const row = {date,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],errors,result};
         if (mode === 'timing') row.score=result.reduce((s,r) => s+r.score,0)/rounds;
+        if (untimed) row.tooltip = audit.tooltipReport(result, row.manifest);
         console.log(JSON.stringify(row));
         if (mode === 'timing') {
             assert.equal(result.length,rounds);
@@ -49,7 +54,8 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
                 assert(r.score > 0 && Object.values(r.suites).every(t => t>0));
             }
         } else {
-            audit(result);
+            if (mode === 'tooltip') assert.equal(row.tooltip.status, 'PASS', row.tooltip.reason);
+            else audit(result);
         }
         assert.equal(absent.size,0,'Missing requests');
         assert.deepEqual(errors, [], 'Uncaught errors');

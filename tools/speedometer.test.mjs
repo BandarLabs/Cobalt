@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import audit from './browser-benchmark/speedometer/validate.cjs';
 
 // A valid run with synthetic pixel counts. No browser or downloads needed.
@@ -56,5 +58,56 @@ test('a complete timing run can still produce incorrect content', () => {
         const data = example();
         breakOne(data);
         assert.throws(() => audit(data));
+    }
+});
+
+const kit = new URL('./browser-benchmark/speedometer/', import.meta.url);
+const control = JSON.parse(readFileSync(new URL('chart-reference.json', kit)));
+
+test('the tooltip reference uses this manifest and has no missing or failed requests', () => {
+    const manifest = readFileSync(new URL('manifest.json', kit));
+    assert.equal(control.manifest, createHash('sha256').update(manifest).digest('hex'));
+    assert.equal(control.mode, 'tooltip');
+    assert.equal(control.rounds, 1);
+    assert.deepEqual(control.absent, []);
+    assert.deepEqual(control.errors, []);
+    audit.tooltip(control.result);
+});
+
+test('strict tooltip compares the pinned workload and tolerates small raster differences', () => {
+    const data = structuredClone(control.result);
+    const hover = data['Charts-chartjs'][1][5];
+    hover.box[2] -= 2;
+    hover.samples.inside -= 180;
+    hover.samples.text -= 40;
+    assert.equal(audit.tooltipReport(data, control.manifest).status, 'PASS');
+    assert.equal(audit.tooltipReport(data, 'different assets').status, 'FAIL');
+});
+
+test('a changed scatter canvas alone cannot establish tooltip correctness', () => {
+    for (const change of [
+        (s, rows) => { rows[0][5].opacity = 1; },
+        (s, rows) => { rows[2][5].opaque = false; },
+        (s, rows) => { rows[2][5].active.push(2426); },
+        s => { s.event[1] += 50; },
+        s => { s.offset = [142,141]; },
+        s => { s.active = [34,1973,3696]; },
+        s => { s.active[3]++; },
+        s => { s.target = 'wrong route'; },
+        s => { s.label[0] = 'wrong route'; },
+        s => { s.label[2] = 400; },
+        s => { s.lines = 0; },
+        s => { s.chart[2] = 1; },
+        s => { s.caret[1] += 20; },
+        s => { s.box[2] -= 75; },
+        s => { s.samples.inside *= 2; },
+        s => { s.samples.dark = 1; },
+        s => { s.samples.text = 0; }
+    ]) {
+        const data = example();
+        const rows = data['Charts-chartjs'] = structuredClone(control.result['Charts-chartjs']);
+        change(rows[1][5], rows);
+        audit(data); // Keep A/B timings available even when the baseline has this defect.
+        assert.equal(audit.tooltipReport(data, control.manifest).status, 'FAIL', String(change));
     }
 });

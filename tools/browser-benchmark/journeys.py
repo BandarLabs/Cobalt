@@ -1,7 +1,11 @@
 """Compare public GET responses in two clean, offline renderers. Never submit a form."""
+import argparse
 import asyncio
+from collections import Counter
+from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 from urllib.parse import urldefrag
@@ -11,6 +15,7 @@ from run import read_cases
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / 'journey.js'
 LIMIT = 2 << 20
+SCREEN = 635
 # What can be asserted mechanically. The original visual/manual task stays alongside it.
 FEATURE = {
     'headings': '003 005 015 031 047 049 071 072 074 087 088 089',
@@ -104,17 +109,81 @@ async def capture(context, address):
 
 def stats(snapshot, marker):
     allowed = ('characters links scroll height width headings tables code media math fields '
-               'labels footnotes list captions typed').split()
+               'labels footnotes list captions loaded_images canvases consent_ui').split()
     counts = {k: snapshot[k] for k in allowed if isinstance(snapshot.get(k), (int, float))}
     return {**counts, 'marker': marker.casefold() in snapshot['text'].casefold()}
 
 
-async def evaluate(browser, engine, row, url, data):
+def scroll_plan(case, height):
+    if case in ('012', '014'):
+        # Keep Chrome's requested distances fixed across the pair. Record
+        # actual positions too so a page clamped at the bottom cannot pass.
+        start = height // 2 if case == '014' else 0
+        turns = [start + n * SCREEN for n in range(1, 11)]
+        return [start, *turns, start, 0] if start else [*turns, 0]
+    return [SCREEN, 0]
+
+
+def scrolled(plan, actual):
+    if len(plan) == 2:
+        return len(actual) == 2 and actual[0] > 0 and actual[1] == 0
+    return actual == plan
+
+
+def progress(folder):
+    """Durable checkpoints survive a timeout without logging page content."""
+    path = folder / 'frame.progress'
+    if not path.exists():
+        return {}
+    first = {}
+    result = {}
+    for line in path.read_text().splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        frame, stage, at = parts
+        result.update(last_frame=int(frame), last_stage=stage)
+        if frame == '0':
+            first[stage] = float(at)
+    for key, start, end in [('load_ms', 'load', 'loaded'), ('first_frame_ms', 'load', 'encode'),
+                            ('snapshot_ms', 'snapshot', 'observe'), ('observe_ms', 'observe', 'done')]:
+        if start in first and end in first:
+            result[key] = round(first[end] - first[start], 1)
+    return result
+
+
+def tap_outcome(frame, dest):
+    # Only export categories. Page data, selectors and URLs stay local.
+    hit = frame.get('note')
+    if hit in ('missing', 'hidden'):
+        return hit
+    if not hit:
+        return 'no_hit'
+    if hit != dest:
+        return 'other_hit'
+    if 'GET ' + dest in frame['went']:
+        return 'requested'
+    return 'other_navigation' if any(s.startswith('GET ') for s in frame['went']) else 'no_navigation'
+
+
+def replay_flags(snapshot, stats, misses):
+    # Diagnostic only. A banner or navigation to an error page does not
+    # change any denominator, and a string match alone cannot prove failure.
+    text = snapshot['text'].casefold()
+    indicators = ('something went wrong', 'please try reloading', 'unable to load',
+                  'access denied', 'verify you are human', 'enable javascript')
+    return {'missing_requests': misses > 0, 'missing_marker': not stats['marker'],
+            'possible_error_page': any(phrase in text for phrase in indicators),
+            'consent_ui': stats.get('consent_ui', 0) > 0}
+
+
+async def reference(browser, row, url, data):
     context = await browser.new_context(viewport={'width': 536, 'height': 635},
                                         device_scale_factor=2, service_workers='block')
     page = await context.new_page()
 
     destinations = []
+    chrome_misses = Counter()
     tapping = False
 
     async def replay(route):
@@ -128,6 +197,9 @@ async def evaluate(browser, engine, row, url, data):
         if item and route.request.method == 'GET':
             await route.fulfill(content_type=item[0], body=item[1])
         else:
+            request = route.request
+            kind = 'wasm' if request.url.partition('?')[0].lower().endswith('.wasm') else request.resource_type
+            chrome_misses[kind] += 1
             await route.abort()
 
     await context.route_web_socket('**/*', lambda ws: ws.close())
@@ -138,17 +210,21 @@ async def evaluate(browser, engine, row, url, data):
               '025': '.titleline > a', '028': '.next a', '029': '.next a',
               '030': '.next a', '061': '.next a', '062': '.next a'}
     field = 'input.new-todo, input[placeholder]' if row['id'] in ('067','068','069','070') else None
+    entry = 'fill ' + field + ' => browse test' if field else None
     try:
         await page.goto(url, timeout=12000)
         await page.wait_for_timeout(5500 if row['id'] == '063' else 600)
         chrome = json.loads(await page.evaluate(script + '.look()'))
-        distance = {'012':6350, '014':chrome['height']//2}.get(row['id'], 635)
-        chrome_scroll = await page.evaluate("""y => {
-          window.scrollTo({top:y, behavior:'instant'});
-          const down = scrollY;
-          window.scrollTo({top:0, behavior:'instant'});
-          return down > 0 && scrollY === 0;
-        }""", distance)
+        plan = scroll_plan(row['id'], chrome['height'])
+        chrome_positions = await page.evaluate("""async plan => {
+          const positions = [];
+          for (const top of plan) {
+            window.scrollTo({top, behavior:'instant'});
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            positions.push(Math.round(scrollY));
+          }
+          return positions;
+        }""", plan)
         selector = await page.evaluate("""preferred => {
           const links = Array.from(document.querySelectorAll('a[href]'));
           const a = (preferred && document.querySelector(preferred)) || links.find(e => /^https?:/.test(e.href) && e.getClientRects().length &&
@@ -164,8 +240,11 @@ async def evaluate(browser, engine, row, url, data):
         if field and await page.locator(field).count():
             control = page.locator(field).first
             try:
+                await control.click(timeout=2500)
+                before = await control.input_value(timeout=1000)
                 await control.fill('browse test', timeout=2500)
-                chrome_field = (await control.input_value(timeout=1000)) == 'browse test'
+                state = json.loads(await page.evaluate(script + '.look(' + json.dumps(entry) + ')'))
+                chrome_field = before != 'browse test' and state['typed'] and state['focused']
             except Exception:
                 chrome_field = False
         chrome_tap = None
@@ -183,6 +262,11 @@ async def evaluate(browser, engine, row, url, data):
     finally:
         await context.close()
 
+    return chrome, plan, chrome_positions, entry, chrome_field, selector, dest, chrome_tap, chrome_misses
+
+
+async def evaluate(engine, row, url, data, peer_result):
+    chrome, plan, chrome_positions, entry, chrome_field, selector, dest, chrome_tap, chrome_misses = peer_result
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         index = [f'page\tGET\t{url}\t\t']
@@ -192,63 +276,132 @@ async def evaluate(browser, engine, row, url, data):
             index.append(f'200\tGET\t{address}\t{mime}\t{i}')
             (folder / str(i)).write_bytes(body)
         (folder / 'index.tsv').write_text('\n'.join(index) + '\n')
-        steps = [f'scroll {distance}', 'scroll 0']
-        if field:
-            steps.append('type ' + field + ' => browse test')
+        steps = [f'scroll {top}' for top in plan]
+        if entry:
+            steps.append(entry)
         if selector:
             steps.append('tap ' + selector)
         (folder / 'steps').write_text('\n'.join(steps))
+        env = dict(os.environ, PAGE_CHECK_JOURNEY='1')
+        env.pop('PAGE_CHECK_SNAPSHOT', None)
+        if row['id'] == '086':
+            env['PAGE_CHECK_SNAPSHOT'] = '1'
         proc = await asyncio.create_subprocess_exec(
             engine, 'use', '--saved', folder, folder / 'frame', folder / 'steps', SCRIPT,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=env)
         try:
             await asyncio.wait_for(proc.wait(), 60)
         except asyncio.TimeoutError:
-            return {'error': 'BROWSE_TIMEOUT'}
+            return {'error': 'BROWSE_TIMEOUT', **progress(folder)}
         finally:
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+        timings = progress(folder)
         if proc.returncode:
-            return {'error': 'CRASH' if proc.returncode < 0 else 'ENGINE_ERROR'}
+            return {'error': 'CRASH' if proc.returncode < 0 else 'ENGINE_ERROR', **timings}
+        if not timings:
+            return {'error': 'INCOMPATIBLE_PAGE_CHECK'}
+        for i in range(len(steps)+1):
+            if not all((folder / f'frame-{i}.{ext}').is_file() for ext in ('json','png')):
+                return {'error': 'MISSING_FRAME', 'frame': i, **timings}
         frames = [json.loads((folder / f'frame-{i}.json').read_text()) for i in range(len(steps)+1)]
-        start, down, back = frames[:3]
+        start = frames[0]
+        if not isinstance(start.get('text'), str) or any('scroll' not in f for f in frames):
+            return {'error': 'OBSERVATION_FAILED', **timings}
         ours, peer = [stats(f, row['marker']) for f in (start, chrome)]
         feature = FEATURE.get(row['id'])
-        return {'browse': ours, 'chrome': peer, 'feature': feature,
+        positions = [f['scroll'] for f in frames[1:len(plan)+1]]
+        check_scroll = len(plan) > 2 or peer['height'] > SCREEN
+        field_frame = frames[len(plan)+1] if entry else None
+        tap = tap_outcome(frames[-1], dest) if dest else None
+        misses = sum(s.startswith('fetch ') for f in frames for s in f['went'])
+        return {'browse': ours, 'chrome': peer, 'feature': feature, **timings,
                 'feature_present': bool(ours[feature]) if feature else None,
-                'chrome_scroll_return': chrome_scroll if peer['height'] > 635 else None,
-                'scroll_return': down['scroll'] > 0 and back['scroll'] == 0 if peer['height'] > 635 else None,
-                'chrome_field': chrome_field, 'browse_field': frames[3].get('typed', False) if field else None,
-                'chrome_tap': chrome_tap,
-                'tap_destination': ('GET ' + dest in frames[-1]['went']) if dest else None,
+                'nonuniform': start['nonuniform'], 'snapshot_bytes': start.get('snapshot_bytes'),
+                'chrome_misses': sum(chrome_misses.values()), 'chrome_missing_types': dict(chrome_misses),
+                'browse_misses': misses,
+                'browse_flags': replay_flags(start, ours, misses),
+                'chrome_flags': replay_flags(chrome, peer, sum(chrome_misses.values())),
+                'browse_console_count': sum(len(f['wrong']) for f in frames),
+                'scroll_plan': plan, 'chrome_positions': chrome_positions, 'browse_positions': positions,
+                'chrome_scroll_return': scrolled(plan, chrome_positions) if check_scroll else None,
+                'scroll_return': scrolled(plan, positions) if check_scroll else None,
+                'chrome_field': chrome_field,
+                'browse_field': (field_frame.get('typed') is True and field_frame.get('focused') is True
+                                 and field_frame['note'] == 'INPUT') if entry else None,
+                'chrome_tap': chrome_tap, 'tap_outcome': tap,
+                'tap_destination': tap == 'requested' if dest else None,
                 'step_ms': [f['took'] for f in frames[1:]]}
 
 
 async def run(engine, out, jobs, channel, ids=None):
+    await measure([(engine, out)], jobs, channel, ids)
+
+
+async def measure(targets, jobs, channel, ids=None):
+    """One capture and Chrome control per journey, reused for each target."""
     from playwright.async_api import async_playwright
+    probe = hashlib.sha256(SCRIPT.read_bytes() + Path(__file__).read_bytes()).hexdigest()
     rows = [r for r in read_cases() if not ids or r['id'] in ids]
-    if not rows:
-        raise ValueError('No matching journeys')
+    if not rows or (ids and len(rows) != len(set(ids))):
+        raise ValueError('Unknown or missing journey ID')
+    binaries = {engine: hashlib.sha256(Path(engine).read_bytes()).hexdigest()
+                for engine in {target for target, _ in targets}}
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(channel=channel)
         queue = iter(rows)
-        with (out / 'journeys.jsonl').open('w', buffering=1) as log:
+        with ExitStack() as files:
+            logs = []
+            for engine, out in targets:
+                out.mkdir(parents=True, exist_ok=True)
+                log = files.enter_context((out / 'journeys.jsonl').open('w', buffering=1))
+                logs.append((engine, out, log))
+
             async def work():
                 for row in queue:
-                    result = {'id': row['id'], 'task': row['check'], 'reference': browser.version}
+                    common = {'id': row['id'], 'task': row['check'], 'reference': browser.version,
+                              'probe_sha256': probe}
                     stage = 'capture'
+                    control = None
                     try:
                         context = await browser.new_context(service_workers='block', accept_downloads=False,
                                                             viewport={'width':536, 'height':635}, device_scale_factor=2)
                         info, replay = await capture(context, row['url'])
-                        result.update(info)
+                        common.update(info)
                         if replay:
-                            stage = 'replay'
-                            result.update(await evaluate(browser, engine, row, *replay))
+                            stage = 'chrome'
+                            control = await asyncio.wait_for(reference(browser, row, *replay), 60)
                     except Exception as exc:
-                        result['error'] = stage + '_' + type(exc).__name__
-                    print(json.dumps(result), file=log)
-                    print(row['id'], result.get('error', result.get('status')), flush=True)
+                        common['error'] = stage + '_' + type(exc).__name__
+                    # Alternate the first renderer to distribute ordering effects.
+                    for engine, out, log in (logs if int(row['id']) % 2 else reversed(logs)):
+                        result = dict(common, engine_sha256=binaries[engine])
+                        if control:
+                            try:
+                                result.update(await evaluate(engine, row, *replay, control))
+                            except Exception as exc:
+                                result['error'] = 'browse_' + type(exc).__name__
+                        print(json.dumps(result), file=log)
+                        print(out.name, row['id'], result.get('error', result.get('status')), flush=True)
             await asyncio.gather(*(work() for _ in range(jobs)))
         await browser.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Replay the same Chrome capture against two page-check builds.')
+    parser.add_argument('--before', type=Path, required=True)
+    parser.add_argument('--after', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--channel', default='chrome')
+    parser.add_argument('--jobs', type=int, default=3)
+    parser.add_argument('--ids', nargs='+', help='optional list of three-digit case IDs')
+    parser.add_argument('--repeat', type=int, default=1, help='replays per build using one captured response set')
+    args = parser.parse_args()
+    if args.jobs < 1 or args.repeat < 1:
+        parser.error('Positive jobs and repeat required')
+    runs = []
+    for i in range(args.repeat):
+        folder = args.out if not i else args.out / f'repeat-{i+1}'
+        runs.extend([(args.before.resolve(), folder / 'before'), (args.after.resolve(), folder / 'after')])
+    asyncio.run(measure(runs, args.jobs, args.channel, args.ids))

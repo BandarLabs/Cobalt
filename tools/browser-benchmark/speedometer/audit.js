@@ -20,20 +20,37 @@ window.addEventListener('DOMContentLoaded', () => {
         return [total, checked];
     }
 
-    function pixels(canvas) {
+    function pixels(canvas, state) {
         const {width, height} = canvas;
         const bytes = canvas.getContext("2d").getImageData(0, 0, width, height).data;
         // Sample every seventeenth pixel. Different fonts and antialiasing
         // change the sums. Compare transitions within each engine.
         let filled = 0, sum = 0;
+        let inside = 0, dark = 0, white = 0, text = 0;
+        const bounds = state?.box;
+        const scale = state?.chart[2];
+        const label = state?.label;
         for (let i = 0; i < bytes.length; i += 68) {
             if (bytes[i+3]) filled++;
             sum += bytes[i] + bytes[i+1] + bytes[i+2] + bytes[i+3];
+            if (!bounds) continue;
+            const x = (i / 4 % width + 0.5) / scale;
+            const y = (Math.floor(i / 4 / width) + 0.5) / scale;
+            if (x < bounds[0] || y < bounds[1] || x >= bounds[0] + bounds[2] || y >= bounds[1] + bounds[3])
+                continue;
+            inside++;
+            if (bytes[i+3] < 180) continue;
+            if (Math.max(bytes[i], bytes[i+1], bytes[i+2]) < 70) dark++;
+            if (Math.min(bytes[i], bytes[i+1], bytes[i+2]) > 180) {
+                white++;
+                if (label && x >= label[1] && x < label[1] + label[3] && Math.abs(y - label[2]) < 7) text++;
+            }
         }
-        return [width, height, filled, sum];
+        if (bounds) state.samples = {inside, dark, white, text};
+        return state ? [width, height, filled, sum, state] : [width, height, filled, sum];
     }
 
-    function observe(page, name) {
+    function observe(page, name, step) {
         const find = selector => page.querySelector(selector);
         const count = selector => page.querySelectorAll(selector).length;
         if (name.startsWith("TodoMVC-")) return todos(page);
@@ -49,7 +66,7 @@ window.addEventListener('DOMContentLoaded', () => {
         case "React-Stockcharts-SVG":
             return [count("svg rect"), count("svg path")];
         case "Charts-chartjs":
-            return pixels(find("canvas"));
+            return pixels(find("canvas"), page.defaultView.chartAudit(step));
         case "Perf-Dashboard":
             return pixels(page.defaultView.getChartCanvas());
         default:
@@ -62,7 +79,7 @@ window.addEventListener('DOMContentLoaded', () => {
         const rows = seen[suite.name] ??= [];
         try {
             const page = document.querySelector("iframe.test-runner").contentDocument;
-            rows.push([step.name, ...observe(page, suite.name)]);
+            rows.push([step.name, ...observe(page, suite.name, step.name)]);
         } catch (error) {
             rows.push([step.name, "observation failed", String(error)]);
         }

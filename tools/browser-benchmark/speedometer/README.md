@@ -11,11 +11,12 @@ with the companion GPU process. A separate, untimed run checks 58 steps in all 2
 | CodeMirror and TipTap | Substantial text, preserved length and added highlighting |
 | Observable Plot | Expected rectangle and circle counts |
 | React Stockcharts | SVG marks after rendering, panning and zooming |
-| Chart.js and Perf Dashboard | Nonblank, changing canvas samples during interactions |
+| Chart.js | Scatter frames, mouse position, active flights, tooltip geometry, route text and sampled pixels |
+| Perf Dashboard | Nonblank, changing canvas samples during interactions |
 
-Canvas checks sample every seventeenth pixel. A change can pass even if the
-tooltip, selection or shape looks wrong. Use screenshot comparisons to check
-appearance. Pixel readback happens only during the separate audit.
+Canvas checks sample every seventeenth pixel. A shape or selection can still
+look wrong. Use screenshot comparisons to check appearance. Pixel readback
+and chart observation happen only in the untimed modes.
 Run `node --test tools/speedometer.test.mjs` to test the audit itself.
 
 The small style workload toggles 500 checkboxes
@@ -47,6 +48,40 @@ node "$kit/run.mjs" "$engine" audit
 node "$kit/run.mjs" "$engine" timing 3
 ```
 
+### Check the Chart.js tooltip
+
+Run the stock chart workload in isolation to enforce the stricter check.
+The Chrome command needs Playwright (see the installation command below)
+and installed stable Chrome.
+
+```sh
+mkdir -p target
+node "$kit/run.mjs" "$engine" tooltip > target/tooltip-engine.json
+NODE_PATH="$PWD/target/browser-tools/node_modules" node "$kit/chrome.cjs" tooltip > target/tooltip-chrome.json
+```
+
+The probe observes the workload's own mousemove, Chart.js selection and
+`fillText` calls. The pinned control in `chart-reference.json` was recorded
+with Chrome 159.0.8154.113 on macOS at scale 2. The mouse offset must be
+(135, 92) and all 38 selected flight indices must match in order, including
+Indianapolis to Kansas City at index 2426. The chart must paint its route
+label, then reset on opaque redraw. CSS pixel tolerances are 1 for the
+point and caret, 2 for plot bounds and 4 for the tooltip and label.
+The model extends below the canvas. The probe checks only the visible
+intersection for dark background and light text, including the target row.
+These samples cannot prove that every glyph is right. Investigate differences
+in installed fonts before attributing a geometry failure to rendering.
+
+Both `tooltip` and `audit` produce a `tooltip.status` of PASS or FAIL in the
+JSON. The isolated command exits nonzero on a mismatch. The full audit
+reports it separately so a build with the known offset bug can still serve
+as a timing baseline. A failing tooltip disqualifies claims of chart parity.
+Recheck the control against a fresh Chrome run when changing the pinned
+assets, browser, fonts or dimensions. Keep the original observation with
+each comparison.
+
+### Compare builds
+
 For the paired comparison, set `before` and `after` to the absolute paths of
 the two executables. Use a new output directory. Let builds finish first and
 keep the power mode and background load stable. Chrome is optional.
@@ -73,7 +108,7 @@ longest step, peak sampled JS heap and page RSS. These counters cover a
 whole launch. Steps include work besides JavaScript, and CPU buckets can
 overlap. Frames describe page output, not display refresh. Inspect the raw
 status for console output and outstanding requests. Small changes within run-to-run
-variation are inconclusive. Failures in the audit, a missing resource, an
+variation are inconclusive. Failures in the 58-step checks, a missing resource, an
 incomplete run or a timeout stop the comparison. The suite does not run on a
 Kobo and does not estimate e-ink responsiveness.
 

@@ -20,7 +20,7 @@ def available(root, suite, name):
     return (root/name).is_file() and (not (root/stamp).exists() or read(root,stamp)['status']=='COMPLETE')
 
 
-def cases(root):
+def cases(root, *, paired_control=False):
     result = {}
 
     def add(suite, name, status, inputs):
@@ -37,7 +37,14 @@ def cases(root):
             i = int(row['id'])
             if not 0 <= i < len(manifest) or manifest[i][0] != row['test'] or len(manifest[i]) != 5:
                 raise ValueError('Visual results do not match manifest')
-            add('visual', row['test'], row['browse'], (version, manifest[i], row['chrome']))
+            column = 'control' if paired_control else 'browse'
+            if not row.get(column):
+                raise ValueError(f'Missing {column} verdict for {row["test"]}')
+            add('visual', row['test'], row[column], (version, manifest[i], row['chrome']))
+    if paired_control:
+        if not result:
+            raise ValueError('No complete paired visual run')
+        return result
     if available(root, 'wpt', 'wpt.json') and available(root, 'compare', 'wpt.json'):
         meta = read(root, 'wpt.json')
         server = read(root, 'wpt-run.json')['server'] if (root/'wpt-run.json').exists() else meta.get('server')
@@ -53,7 +60,8 @@ def cases(root):
             if 'browse' not in row:
                 add('site',row['id'],str(row.get('error',row.get('status'))), None)
                 continue
-            inputs = row.get('replay_sha256')
+            replay = row.get('replay_sha256')
+            inputs = (replay, row.get('probe_sha256')) if replay else None
             add('site',row['id'],'PASS',inputs)
             for name, ours, peer in [
                 ('marker',row['browse']['marker'],row['chrome']['marker']),
@@ -85,8 +93,12 @@ def classify(old, new):
     return 'CHANGED_FAILURE'
 
 
-def compare(before, after):
+def compare(before, after, *, paired_visual=False):
     a, b = cases(before), cases(after)
+    if paired_visual:
+        if any(suite == 'visual' for suite, _ in a):
+            raise ValueError('Two visual controls supplied. Choose one.')
+        a.update(cases(after, paired_control=True))
     common = a.keys() & b.keys()
     if not common:
         raise ValueError('No common cases')
@@ -105,9 +117,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('before', type=Path)
     parser.add_argument('after', type=Path)
+    parser.add_argument('--paired-visual', action='store_true',
+                        help='use the control column recorded with the candidate screenshots')
     args = parser.parse_args()
     if args.before.resolve() == args.after.resolve():
         parser.error('Choose two separate result directories')
-    for (suite, change), count in sorted(compare(args.before, args.after).items()):
+    for (suite, change), count in sorted(compare(args.before, args.after, paired_visual=args.paired_visual).items()):
         print(suite, change, count)
     print(args.after/'changes.tsv')

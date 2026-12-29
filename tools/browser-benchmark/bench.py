@@ -80,7 +80,7 @@ def exercise(name, args):
                             'kobo-browser', '--example', 'browse_visual'], check=True)
             args.renderer = TARGET / 'debug/examples/browse_visual'
         asyncio.run(visual.measure(args.renderer, root, out, cases[:args.limit or None],
-                                   args.jobs, args.channel, args.resume))
+                                   args.jobs, args.channel, args.resume, args.control_renderer))
     elif name in ('wpt', 'compare'):
         if name == 'wpt':
             wpt.run(args.engine, args.wpt or TARGET / 'browse-wpt', out, args.jobs, args.server)
@@ -122,6 +122,7 @@ def main():
     parser.add_argument('suites', nargs='+', choices=SUITES)
     parser.add_argument('--out', type=Path, default=TARGET / 'browser-report')
     parser.add_argument('--engine', type=Path, help='existing page-check executable')
+    parser.add_argument('--control-renderer', type=Path, help='also score a control build on the same Chrome frames')
     parser.add_argument('--renderer', type=Path, help='existing browse_visual executable')
     parser.add_argument('--mac-source', type=Path, help='desktop/browse-macos tree for native window tests')
     parser.add_argument('--smalt', type=Path, nargs='?', const=MAC, help='include installed Mac page process')
@@ -141,7 +142,7 @@ def main():
         parser.error('--smalt requires fixture or native, macOS and a Smalt page engine')
     if args.jobs < 1 or args.limit < 0 or args.repeat < 1:
         parser.error('Positive jobs and repeat required, limit must be nonnegative')
-    for key in ('out', 'engine', 'renderer', 'wpt', 'test262', 'mac_source', 'smalt'):
+    for key in ('out', 'engine', 'renderer', 'control_renderer', 'wpt', 'test262', 'mac_source', 'smalt'):
         value = getattr(args, key)
         if value:
             setattr(args, key, value.resolve())

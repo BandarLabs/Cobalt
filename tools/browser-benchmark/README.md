@@ -34,7 +34,70 @@ available immediately from [aligned.json](aligned.json). `peers` refreshes
 them in the output directory. The dashboard presents the subsets separately.
 Do not combine their percentages into a single browser score.
 
-## Measure a change
+## Compare two builds on identical inputs
+
+With the Python environment and server dependencies above, use two clean
+worktrees containing this version of the benchmark tools. Run from the
+candidate root. The second argument must be a new directory. The script
+builds checked page engines and visual renderers in separate target trees.
+It runs platform, network and fixture checks for each, then the 100 paired
+journeys, all eligible static reftests, the archived peer comparison and
+the candidate safety and simulator checks. It leaves the control checkout
+untouched. Set `LIMIT=5000` for the holdout or `LIMIT=20` for a visual
+smoke run. The limit affects only the visual population.
+
+```sh
+JOBS=3 sh tools/browser-benchmark/pair.sh ../control target/paired
+```
+
+Open `target/paired/after/index.html` and inspect `after/changes.tsv`.
+The source commit and working tree status for each build sit beside the
+results. The per-suite stamp identifies the driver checkout. Verify binary
+hashes when supplying prebuilt engines. Test262, Speedometer, native windows
+and the physical reader have separate prerequisites and commands.
+
+To rerun individual steps with existing executables, set `A` and `B` to
+the two checked output directories, each containing `page-check` and
+`examples/browse_visual`. Both engines must support the same replay
+commands. A journey reuses one capture across all repeats and alternates
+the order of engines by case. The before and after logs identify the engine,
+probe and replay bytes. No checkout of a different revision is needed
+between browser runs.
+
+```sh
+tools=tools/browser-benchmark
+python "$tools/journeys.py" --before "$A/page-check" --after "$B/page-check" \
+  --out target/paired-books --ids 012 014 086 --repeat 3 --jobs 1
+python "$tools/bench.py" visual visual-peers --limit 0 --out target/paired-books/after \
+  --control-renderer "$A/examples/browse_visual" --renderer "$B/examples/browse_visual"
+python "$tools/changes.py" target/paired-books/before target/paired-books/after --paired-visual
+```
+
+The paired visual run uses one Chrome frame per document for both builds.
+The visual table retains both verdicts and both pixel distances. The
+`--paired-visual` comparison requires an unambiguous control. Resume only
+when the renderer hashes, input manifest, Chrome and driver still match.
+
+### Focused document and resource checks
+
+These drivers use the same pinned WPT revision and local Python handlers.
+Use new output directories. The first command runs 26 documents with and
+without dynamic handlers, including script order, imports and image decode.
+The optional patch profile records separate scaling measurements. The
+second command covers 40 control, DOM, storage and request cases. The
+default and expanded script or memory budgets are recorded separately.
+Use `--standard-only` for an older control or to skip diagnostic budgets.
+The 120-second process timeout on this focused run is longer than the
+10-second broad WPT timeout. Keep the denominators separate.
+
+```sh
+python "$tools/document_wpt.py" --engine "$B/page-check" --wpt target/document-wpt \
+  --out target/documents --profile-patches
+python "$tools/diagnostics.py" --engine "$B/page-check" --wpt target/diagnostic-wpt \
+  --out target/diagnostics
+```
+
+### Compare independently saved runs
 
 Use the same machine, Chrome build and suite options on both commits.
 Use a new result directory for each commit. Save the old one outside any
@@ -81,7 +144,7 @@ Run `wpt` in both directories to include the aligned WPT comparison.
   animation timing and antialiasing can affect results. Check the Chrome
   verdict and both reference images before treating a pixel delta as a bug.
   `eligible.tsv` records both hashes. `visual.tsv` gives IDs and pixel
-  counts. The first 80 cases keep all four screenshots.
+  counts. The first 80 cases keep four screenshots, or six with a control.
 - **Scripts and resources**. The local fixture gives Chrome and the shared
   page engine the same HTML, JS, CSS and SVG at 536 × 635 and scale 2.
   It measures known DOM, layout, script, event and hit-test results. On
@@ -112,10 +175,10 @@ Run `wpt` in both directories to include the aligned WPT comparison.
   The public Chrome run is Canary on Linux. Local screenshots use the
   installed stable browser unless `--channel` overrides it.
 - **Dynamic Fetch and XHR**. `network` checks out the same pinned WPT
-  revision, runs both areas offline, starts its own WPT HTTP server on a
-  free loopback port, and runs the same URLs again with `--server`. Two
-  real handler probes check response bodies, methods and status codes
-  before and after testing. The server and shared WPT stash stop on exit.
+  revision, runs both areas offline, starts local WPT HTTP listeners on
+  adjacent free loopback ports for the two virtual origins, and runs the
+  same URLs again with `--server`. Handler probes check response bodies,
+  methods and status codes on both ports before and after testing. The server and shared WPT stash stop on exit.
   No system hosts or certificate changes are needed. The runner handles
   static resources itself and forwards dynamic requests with the virtual
   Host. Secure URLs still travel over local HTTP. This does not establish
@@ -237,3 +300,33 @@ Use the [paired Speedometer driver](speedometer/README.md) for two release
 builds of Smalt and an optional stable Chrome control. It checks 58 outcomes
 across all 20 workloads separately from timing. Keep these instrumented page results
 separate from native window journeys and measurements on the reader.
+
+### Standalone wasm32 memory diagnostic
+
+The optional `kobo-page/wasm-memory` feature installs `WebAssembly.Memory` in the
+shared page engine and workers. It provides mutable ArrayBuffers backed by
+64 KiB pages, bounds growth by the declared maximum and VM budget, and rejects
+transfer through JS, structured cloning and byte streams. This experiment
+does not implement module compilation, instantiation, shared memory, memory64
+or resizable buffers. Keep it disabled for production, for standard scores
+and on hosts that already install WebAssembly through an interpreter.
+
+Run from the repository root with separate output directories to retain both
+binaries. Use a new results directory each time.
+
+```sh
+cargo test --locked -p kobo-page wasm_memory_is_not_advertised_on_ordinary_pages
+cargo test --locked -p kobo-page --features wasm-memory wasm_memory
+cargo build --locked --profile checked --manifest-path tools/page-check/Cargo.toml --target-dir target/memory-check/standard
+cargo build --locked --profile checked --manifest-path tools/page-check/Cargo.toml --features wasm-memory --target-dir target/memory-check/experiment
+python3 tools/browser-benchmark/wasm_memory.py \
+  --engine target/memory-check/standard/checked/page-check \
+  --memory-engine target/memory-check/experiment/checked/page-check \
+  --wpt target/memory-check/wpt --out target/memory-check/results
+```
+
+The driver checks each binary's exposed globals, then runs the same byte
+stream transfer test and all eleven pinned Memory window files, including
+unsupported cases. It saves separate logs, failure lists, TSVs and a
+`qualification.json` with the revision, engine hashes and per-file outcomes.
+These results stay outside the comparison dashboard.

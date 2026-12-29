@@ -173,20 +173,22 @@ def pending(log, cases):
                 i = int(row['id'])
                 if (i in completed or not 0 <= i < len(cases) or cases[i][0] != row['test']
                         or cases[i][2] != row['relation'] or not row['browse'] or not row['chrome']
-                        or row['reference_pixels'] is None):
+                        or row['reference_pixels'] is None
+                        or ('control' in row and (not row['control'] or row['control_reference_pixels'] is None))):
                     raise ValueError('Corrupt or unrelated visual log')
                 completed.add(i)
     return ((i, case) for i, case in enumerate(cases) if i not in completed)
 
 
-async def measure(program, suite, out, cases, jobs, channel, resume=False):
+async def measure(program, suite, out, cases, jobs, channel, resume=False, control=None):
     from PIL import Image
     from playwright.async_api import async_playwright
     async with async_playwright() as pw:
         chrome = await pw.chromium.launch(channel=channel, headless=True)
         path = out / 'visual.tsv'
         stamp = out / 'visual-inputs.json'
-        identity = dict(renderer=digest(program.read_bytes()), chrome=chrome.version,
+        identity = dict(control=digest(control.read_bytes()) if control else None,
+                        renderer=digest(program.read_bytes()), chrome=chrome.version,
                         channel=channel, viewport=list(SIZE), driver=digest(Path(__file__).read_bytes()),
                         cases=digest(json.dumps(cases).encode()), count=len(cases))
         if resume and (not stamp.exists() or json.loads(stamp.read_text()) != identity):
@@ -199,10 +201,11 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False):
         with path.open('a', buffering=1) as log:
             write = csv.writer(log, delimiter='\t', lineterminator='\n').writerow
             if not path.stat().st_size:
-                write(['id', 'test', 'relation', 'browse', 'chrome', 'different_pixels', 'reference_pixels'])
+                write(['id', 'test', 'relation', 'browse', 'chrome', 'different_pixels', 'reference_pixels']
+                      + (['control', 'control_pixels', 'control_reference_pixels'] if control else []))
 
             async def task():
-                worker = Worker(program)
+                workers = [Worker(program)] + ([Worker(control)] if control else [])
                 response = {}
 
                 async def serve(route):
@@ -235,15 +238,17 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False):
                     url = 'https://bench.test/' + path
                     response.clear()
                     response[url] = (data, 'application/xhtml+xml' if xml else 'text/html')
-                    return await asyncio.gather(asyncio.wait_for(worker.render(data, xml), 12),
-                                                snapshot(url), return_exceptions=True)
+                    frames = await asyncio.gather(snapshot(url), *(
+                        asyncio.wait_for(w.render(data, xml), 12) for w in workers
+                    ), return_exceptions=True)
+                    for worker, frame in zip(workers, frames[1:]):
+                        if isinstance(frame, Exception):
+                            await worker.close()
+                    return frames
 
                 try:
                     for i, (test, ref, relation, a, b) in queue:
                         left = await pair(test, a)
-                        # Restart on a broken or timed out frame before reading another.
-                        if isinstance(left[0], Exception):
-                            await worker.close()
                         right = await pair(ref, b)
                         results = []
                         for x, y in zip(left, right):
@@ -256,21 +261,24 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False):
                                 results.append('TIMEOUT')
                             else:
                                 results.append('ERROR')
+                        def diffs(index):
+                            return [difference(frames[index], frames[0])
+                                    if isinstance(frames[index], Image.Image) and isinstance(frames[0], Image.Image)
+                                    else '' for frames in (left, right)]
+
+                        extra = [results[2], *diffs(2)] if control else []
+                        write([i, test, relation, results[1], results[0], *diffs(1), *extra])
                         if results[0] not in ('PASS', 'FAIL', 'INCONCLUSIVE'):
-                            await worker.close()
-                        diffs = [difference(*pair) if all(isinstance(v, Image.Image) for v in pair)
-                                 else '' for pair in (left, right)]
-                        write([i, test, relation, *results, *diffs])
-                        if results[1] not in ('PASS', 'FAIL', 'INCONCLUSIVE'):
                             # A crashed tab otherwise invalidates every later pair on this worker.
                             await page.close()
                             page = await fresh_page()
                         if i < 80 and all(isinstance(v, Image.Image) for v in left + right):
                             for role, frames in [('test', left), ('ref', right)]:
-                                for product, image in zip(('browse', 'chrome'), frames):
+                                for product, image in zip(('chrome', 'browse', 'control'), frames):
                                     image.save(out / f'{i}-{role}-{product}.png')
                 finally:
-                    await worker.close()
+                    for worker in workers:
+                        await worker.close()
                     await page.close()
 
             await asyncio.gather(*(task() for _ in range(jobs)))

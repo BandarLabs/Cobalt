@@ -10,25 +10,28 @@ import assert from 'node:assert/strict';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const [binary, mode = 'timing', count = '3'] = process.argv.slice(2);
-assert(binary && existsSync(binary), 'node run.mjs ENGINE [timing|audit|style] [iterations]');
-assert(['timing', 'audit', 'style'].includes(mode));
+assert(binary && existsSync(binary), 'node run.mjs ENGINE [timing|audit|tooltip|style] [iterations]');
+assert(['timing', 'audit', 'tooltip', 'style'].includes(mode));
 const rounds = mode === 'timing' ? Number(count) : 1;
 assert(Number.isInteger(rounds) && rounds > 0);
 const read = file => readFileSync(join(dir, file), 'utf8');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const manifest = read('manifest.json');
 const meta = { date: new Date(), mode, rounds, engine: hash(readFileSync(binary)), manifest: hash(manifest) };
+const untimed = mode === 'audit' || mode === 'tooltip';
 const files = new Map();
 for (const [url, [sha, mime]] of Object.entries(JSON.parse(manifest))) {
     const data = readFileSync(join(dir, 'assets', encodeURIComponent(url.slice(8))));
     assert.equal(hash(data), sha, url);
-    files.set(url, [data, mime]);
+    const body = untimed && url.endsWith('/charts/dist/assets/chartjs-7fd89fd7.js')
+        ? Buffer.from(data.toString() + '\n' + read('chart-probe.js')) : data;
+    files.set(url, [body, mime]);
 }
 
 const home = 'https://browserbench.org/Speedometer3.1/';
 const url = mode === 'style' ? 'https://example.test/' :
-    home + '?iterationCount=' + rounds + '&startAutomatically=true';
-const hook = '<script>' + (mode === 'audit' ? read('audit.js') : '') + read('report.js') + '</script>';
+    home + '?iterationCount=' + rounds + '&startAutomatically=true' + (mode === 'tooltip' ? '&suite=Charts-chartjs' : '');
+const hook = '<script>' + (untimed ? read('audit.js') : '') + read('report.js') + '</script>';
 const html = mode === 'style' ? read('style.html') : files.get(home)[0].toString().replace('</body>',hook+'</body>');
 const page = spawn(resolve(binary), ['page','3'], {stdio:['pipe','pipe','ignore','pipe'], env:{}});
 const gpu = spawn(resolve(binary), ['gpu'], {stdio:[page.stdio[3],page.stdio[3],'ignore']});
@@ -108,6 +111,7 @@ try {
     meta.stats = lastStats;
     assert(!lastStats.failed, 'Resource failures: ' + lastStats.failed);
     assert(!lastStats.cuts, 'Engine stopped work: ' + lastStats.cuts);
+    if (untimed) meta.tooltip = audit.tooltipReport(result, meta.manifest);
     if (mode === 'timing') {
         assert.equal(result.length,rounds);
         for (const row of result) {
@@ -116,6 +120,8 @@ try {
             assert(row.score > 0 && Number.isFinite(row.score));
         }
         meta.score = result.reduce((s,r) => s+r.score,0)/rounds;
+    } else if (mode === 'tooltip') {
+        assert.equal(meta.tooltip.status, 'PASS', meta.tooltip.reason);
     } else if (mode === 'audit') {
         audit(result);
     } else {

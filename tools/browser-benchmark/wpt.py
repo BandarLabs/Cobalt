@@ -11,7 +11,9 @@ HERE = Path(__file__).resolve().parent
 RUNS = json.loads((HERE / 'wpt-runs.json').read_text())
 REVISION, = {r['full_revision_hash'] for r in RUNS}
 AREAS = (HERE / 'areas.txt').read_text().split()
-SUPPORT = 'common resources fonts images css/support interfaces'.split()
+SUPPORT = ['common', 'resources', 'html/resources', 'fonts', 'images', 'css/support', 'interfaces',
+           'html/anonymous-iframe/resources',
+           'html/cross-origin-embedder-policy/credentialless/resources']
 VISUAL = 'css/CSS2 html/rendering css/css-multicol css/css-tables css/css-backgrounds css/reference'.split()
 MARKUP = ('*.html', '*.htm', '*.xhtml', '*.xht', '*.headers')
 
@@ -37,9 +39,27 @@ def checkout(root, full=False, directories=None):
         if any(line.startswith('S ') for line in git(root, 'ls-files', '-t', '--', *MARKUP).splitlines()):
             raise ValueError('Full visual runs require all WPT markup and headers')
         return
-    missing = [p for p in (directories or AREAS + SUPPORT) if not (root / p).is_dir()]
+    check_resources(root, directories or AREAS + SUPPORT)
+
+
+def check_resources(root, directories):
+    # A non-cone checkout may contain the test directories and still omit
+    # parent or sibling helpers, turning a whole suite into ReferenceErrors.
+    missing = [p for p in directories if not (root / p).is_dir()]
+    helpers = {
+        'dom/nodes': ['dom/common.js'],
+        'dom/ranges': ['dom/common.js'],
+        'shadow-dom': ['html/resources/common.js'],
+        'webstorage': ['html/anonymous-iframe/resources/common.js',
+                       'html/cross-origin-embedder-policy/credentialless/resources/common.js'],
+        'xhr': ['html/semantics/forms/form-submission-0/resources/targetted-form.js',
+                'html/dom/documents/resource-metadata-management/support/document-lastModified-utils.js'],
+    }
+    for area, paths in helpers.items():
+        if any(p == area or p.startswith(area + '/') or area.startswith(p + '/') for p in directories):
+            missing.extend(p for p in paths if not (root / p).is_file())
     if missing:
-        raise ValueError(f'Missing WPT directories: {missing}')
+        raise ValueError(f'Missing WPT resources: {sorted(set(missing))}')
 
 
 def run(engine, suite, out, jobs, server=None, areas=None):

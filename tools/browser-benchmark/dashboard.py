@@ -89,7 +89,8 @@ def visuals(out):
                                      selected[int(r['id'])][0] != r['test'] for r in cases):
         raise ValueError('Mismatched visual manifest')
     holdout = [r for r in cases if int(r['id']) < 5000]
-    for product in ['browse', 'chrome']:
+    paired = bool(cases and 'control' in cases[0])
+    for product in (['control'] if paired else []) + ['browse', 'chrome']:
         counts = collections.Counter(r[product] for r in cases)
         prefix = sum(r[product] == 'PASS' for r in holdout)
         results.append([product.title(), fraction(prefix, 5000) if len(holdout)==5000 else 'Pending',
@@ -105,6 +106,20 @@ def visuals(out):
              f'{same:,} identical test images across engines, including solid images. '
              'Fonts and antialiasing affect this diagnostic. '
              '<a href="visual.tsv">View pixel counts</a> · <a href="eligible.tsv">Eligible inputs</a></p>']
+    if paired:
+        matched = [r for r in cases if r['chrome'] == 'PASS']
+        gained = sum(r['control'] == 'FAIL' and r['browse'] == 'PASS' for r in matched)
+        lost = sum(r['control'] == 'PASS' and r['browse'] == 'FAIL' for r in matched)
+        complete = [r for r in cases if r['control_pixels'] != '' and r['different_pixels'] != '']
+        changes = [int(r['different_pixels']) - int(r['control_pixels']) for r in complete]
+        parts.append(f'<h3>Paired control</h3><p>Among {len(matched):,} Chrome passes, '
+                     f'{gained:,} mismatches became passes and {lost:,} passes became mismatches. '
+                     'These transitions exclude inconclusive and interrupted results.</p>')
+        parts.append(table(['Complete test frames','Closer to Chrome','Same pixel count','Farther from Chrome',
+                            'Identical before','Identical after'],
+                           [[len(changes),sum(n < 0 for n in changes),changes.count(0),sum(n > 0 for n in changes),
+                             sum(r['control_pixels']=='0' for r in complete),
+                             sum(r['different_pixels']=='0' for r in complete)]]))
     archive = out / 'visual-peers.json'
     if archive.exists():
         data = json.loads(archive.read_text())
