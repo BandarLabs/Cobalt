@@ -110,6 +110,8 @@ impl Spread {
             trimmed: Rc::default(),
             repeated: [0.0; 3],
             fill_lines: false,
+            again: Rc::default(),
+            tall: Rc::default(),
         }
     }
     fn stands(&mut self, y: f32) {

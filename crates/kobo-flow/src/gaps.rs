@@ -5,6 +5,7 @@
 //! style asks for it.
 
 pub(crate) mod lanes;
+pub(crate) mod moved;
 mod pieces;
 
 use crate::grid::Frame;

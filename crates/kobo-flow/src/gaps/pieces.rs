@@ -68,11 +68,14 @@ fn along(g: &Gap, cut: &Cut, is_end: [bool; 2], back: Option<f32>) -> Option<Gap
         turn(&mut parts);
     }
     let mut own: Vec<Part> = Vec::new();
-    for mut p in parts {
+    let starts: Vec<f32> = parts.iter().map(|p| p.from).collect();
+    for (i, mut p) in parts.into_iter().enumerate() {
         let gap = p.ends.map(|e| e.unwrap_or(0.0));
         // Where it goes up to a gap that is not there, it goes on to the end.
         let opens = !is_end[0] && p.from - gap[0] <= cut.from + NEAR;
-        let ends = !is_end[1] && p.to + gap[1] >= cut.to - NEAR;
+        // The next one may have gone to the next column before this one ended.
+        let is_last = starts.get(i + 1).is_some_and(|y| *y >= cut.to - NEAR);
+        let ends = !is_end[1] && (is_last || p.to + gap[1] >= cut.to - NEAR);
         if (!is_end[0] && p.to <= cut.from + NEAR) || (!is_end[1] && p.from >= cut.to - NEAR) {
             continue;
         }

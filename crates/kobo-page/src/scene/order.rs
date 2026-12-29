@@ -35,6 +35,8 @@ pub enum Work {
     /// The edges that the cells of a table share.
     Edges(Id),
     Outline(Id),
+    /// The head or the foot of a table once more, so far from where it stands.
+    Again(Id, [f32; 2]),
     /// What lies between the page and an element that was opened over it.
     Behind(NodeId),
     /// The end of a layer, with where its clips begin.
@@ -172,6 +174,21 @@ impl Painter<'_, '_> {
                 }
             }
             Work::Behind(n) => self.behind(n),
+            Work::Again(id, [x, y]) => {
+                let c = self.clip_of(id);
+                self.go_to(c);
+                self.push(Item::layer(Layer {
+                    matrix: Some([1.0, 0.0, 0.0, 1.0, x, y]),
+                    ..Layer::default()
+                }));
+                self.work.push(Work::End(
+                    self.floor,
+                    self.stick,
+                    self.column_transforms.len(),
+                ));
+                self.floor = self.open.len();
+                self.work.push(Work::Context(id, false));
+            }
             Work::End(floor, stick, transforms) => {
                 self.column_transforms.truncate(transforms);
                 self.stick = stick;
@@ -521,6 +538,8 @@ impl Painter<'_, '_> {
                 // following block's background and border.
                 work.push(Block::Edges(t));
             }
+            let again = self.d.column_repeats(t).iter();
+            out.lines.extend(again.map(|&(g, by)| Work::Again(g, by)));
         }
         if look.display == Display::ListItem {
             out.lines.push(Work::Mark(i));
@@ -583,14 +602,14 @@ impl Painter<'_, '_> {
         }
         // Captions lie outside the table's border. Otherwise the grid's
         // background and border are sliced just like any other block's.
-        let frames = if look.display.is_table()
+        let has_title = look.display.is_table()
             && self.d.kids(id).iter().any(|&k| {
                 let child = self.d.look(k);
                 child.display == Display::Caption && !child.is_out()
-            }) {
-            vec![self.grid_frame(id)]
-        } else {
-            self.painted_frames(id)
+            });
+        let frames = match has_title {
+            true => self.grid_frames(id),
+            false => self.painted_frames(id),
         };
         let skin_is_seen = skin.visible;
         if skin.visible {
@@ -626,6 +645,9 @@ impl Painter<'_, '_> {
                 let mut whole = sliced.then(|| self.frame(id));
                 let mut consumed = 0.0;
                 let axis = look.mode.block();
+                if let Some(w) = whole.as_mut().filter(|_| has_title) {
+                    w.border.size[axis] = frames.iter().map(|f| f.border.size[axis]).sum();
+                }
                 for f in &frames {
                     if let Some(w) = &mut whole {
                         w.border.at = f.border.at;
@@ -769,23 +791,26 @@ impl Painter<'_, '_> {
             return;
         }
         let whole = self.frame(id);
+        let mode = self.d.look(id).mode;
+        let axis = mode.block();
+        let is_back = mode.vertical && mode.from_right;
         let mut consumed = 0.0;
         let strips: Vec<_> = self
             .d
             .column_pieces(id)
             .into_iter()
-            .map(|[dx, dy, height]| {
+            .map(|[dx, dy, extent]| {
                 let mut origin = whole;
                 let at = [whole.border.at[0] + dx, whole.border.at[1] + dy];
-                origin.border.at = [at[0], at[1] - consumed];
-                consumed += height;
-                (
-                    Rect {
-                        at,
-                        size: [whole.border.size[0], height],
-                    },
-                    origin,
-                )
+                origin.border.at = at;
+                origin.border.at[axis] -= match is_back {
+                    true => whole.border.size[axis] - consumed - extent,
+                    false => consumed,
+                };
+                consumed += extent;
+                let mut size = whole.border.size;
+                size[axis] = extent;
+                (Rect { at, size }, origin)
             })
             .collect();
         let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
@@ -795,12 +820,14 @@ impl Painter<'_, '_> {
                 Display::Cell => {
                     let cell = self.frame(i).border;
                     let pieces = self.d.column_pieces(i);
-                    let single = pieces.is_empty().then_some([0.0, 0.0, cell.size[1]]);
-                    for [dx, dy, height] in pieces.into_iter().chain(single) {
+                    let single = pieces.is_empty().then_some([0.0, 0.0, cell.size[axis]]);
+                    for [dx, dy, extent] in pieces.into_iter().chain(single) {
+                        let mut size = cell.size;
+                        size[axis] = extent;
                         let f = Frame {
                             border: Rect {
                                 at: [cell.at[0] + dx, cell.at[1] + dy],
-                                size: [cell.size[0], height],
+                                size,
                             },
                             ..Frame::default()
                         };

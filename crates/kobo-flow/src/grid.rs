@@ -4,6 +4,7 @@
 //! on how wide it may be. In all pairs here columns come before rows; `ways`
 //! says which side of the page that is.
 
+use crate::columns::{self, Row, Seat, Seats};
 use crate::places::{follow_names, told_names, Given, Plan, Span};
 use crate::style::{
     AlignContent, AlignItems, Ident, Len, Look, Most, Overflow, Track, Tracks, Which,
@@ -1608,6 +1609,29 @@ impl Flow {
         });
         if breaks != [false; 2] || self.node(f.id).rare.is_some() {
             self.node_mut(f.id).rare().track_breaks = breaks;
+        }
+        if self.has_columns {
+            let i = usize::from(f.plan.stack != Some(1));
+            let is_open = self.node(f.id).look.size[ways[1]].is_auto();
+            let all = f.plan.items.iter().map(|&(id, spans)| Seat {
+                id,
+                from: spans[i].at,
+                to: spans[i].end(),
+                stretches: i == 1 && self.fills_area(id, &f.look),
+            });
+            let all = all.collect();
+            let seats = if i == 1 {
+                let rows = at[1].iter().zip(&f.sizes[1]).enumerate();
+                let row = |(n, (a, size)): (usize, (&f32, &f32))| Row {
+                    at: from[1] + a,
+                    size: *size,
+                    grows: columns::may_grow(f.plan.tracks[1].get(n), is_open),
+                };
+                Seats::of_rows(rows.map(row).collect(), all)
+            } else {
+                Seats::of_lanes(f.sizes[0].len(), all)
+            };
+            self.keep_seats(f.id, seats);
         }
         let lines = Lines {
             at,

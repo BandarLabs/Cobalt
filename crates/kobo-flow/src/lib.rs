@@ -264,6 +264,8 @@ struct Rare {
     column_rows: Option<Box<columns::rules::Rows>>,
     /// The columns from where a box out of the flow would stand in it on.
     stood_slice: Option<columns::Slice>,
+    /// The rows or lanes its items stand in, for as long as the page has columns.
+    seats: Option<Rc<columns::Seats>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
 }
@@ -339,6 +341,9 @@ pub struct Flow {
     /// Skip flex edge walks until the first forced break appears. A
     /// removed break may leave this hint set but cannot change layout.
     has_forced_breaks: bool,
+    /// Some box has columns, so flexible boxes and grids keep which row each
+    /// of their items stands in. Pages without columns never do.
+    has_columns: bool,
     nodes: store::Store<Node>,
     free: Vec<Id>,
     root: Option<Id>,
@@ -425,6 +430,7 @@ impl Flow {
     pub fn new(fonts: Rc<dyn Fonts>) -> Flow {
         Flow {
             has_forced_breaks: false,
+            has_columns: false,
             nodes: store::Store::default(),
             free: Vec::new(),
             root: None,
@@ -489,8 +495,19 @@ impl Flow {
         let less = held::count(self.node_mut(id).pieces.take());
         self.held.count_pieces(0, less);
     }
-    pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+    /// The first box with columns has all others laid out once more, as what
+    /// they need for it was not kept before.
+    fn note_breaks(&mut self, look: &Look) {
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        if look.columns.is_some() && !self.has_columns {
+            self.has_columns = true;
+            if self.nodes.len() > 0 {
+                self.forget();
+            }
+        }
+    }
+    pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
+        self.note_breaks(&look);
         let kind = self.fitting(kind);
         let node = Node {
             look,
@@ -649,7 +666,7 @@ impl Flow {
             self.touch(id);
         }
         self.stands.remove(&id);
-        self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.note_breaks(&look);
         self.node_mut(id).look = look;
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
@@ -1217,7 +1234,7 @@ impl Flow {
         if self.stands.get(&id) == Some(&stand) && self.node(id).look == look {
             return;
         }
-        self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.note_breaks(&look);
         self.node_mut(id).look = look;
         self.stands.insert(id, stand);
         self.node_mut(id).done = None;
