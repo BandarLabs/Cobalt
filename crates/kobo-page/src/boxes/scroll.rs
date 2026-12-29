@@ -254,9 +254,15 @@ impl Boxes {
         let all = crate::css::containers::sized(p).into_iter();
         all.map(|(n, scrolls)| {
             let size = self.content_size(p, n);
-            let state = |b: &mut Boxes| match scrolls {
-                true => b.scrolling(p, n),
-                false => Scrolling::default(),
+            let state = |b: &mut Boxes| {
+                let scrolling = match scrolls {
+                    true => b.scrolling(p, n),
+                    false => Scrolling::default(),
+                };
+                Scrolling {
+                    taken: b.taken(n),
+                    ..scrolling
+                }
             };
             (n, size.map(|s| (s, state(self))))
         })

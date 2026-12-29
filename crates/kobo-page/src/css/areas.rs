@@ -184,6 +184,21 @@ pub fn text(parts: [u8; 2]) -> String {
         "right",
         "",
         "span-right",
+/// Whether the words of a question mean these parts. `any` stands for whatever
+/// it is along one axis, and so does nothing beside a word that names the other.
+pub fn meets(question: &str, taken: [u8; 2], around: Ways, own: Ways) -> bool {
+    let is_named = |w: Word| !matches!(w.axis, Axis::Any | Axis::Either);
+    let whole = match question.contains(' ') || word(question).is_none_or(|w| !is_named(w)) {
+        true => question.to_string(),
+        false => format!("{question} any"),
+    };
+    let with = |any: &str| parts(&whole.replace("any", any), around, own);
+    match (with("span-all"), with("center")) {
+        // What hangs on the word put in is what was not asked for.
+        (Some(a), Some(b)) => (0..2).all(|i| a[i] != b[i] || a[i] == taken[i]),
+        _ => false,
+    }
+}
         "span-all",
     ];
     const DOWN: [&str; 8] = [
@@ -255,6 +270,16 @@ mod tests {
             upright: true,
             far: [true, false],
         };
+    fn a_question_about_an_area_may_leave_an_axis_open() {
+        let usual = Ways::default();
+        let asks = |q: &str, taken: [u8; 2]| meets(q, taken, usual, usual);
+        assert!(asks("bottom", [7, 4]) && asks("bottom", [1, 4]) && !asks("bottom", [7, 6]));
+        assert!(asks("bottom span-all", [7, 4]) && !asks("bottom span-all", [1, 4]));
+        assert!(asks("any", [2, 6]) && asks("any span-bottom", [2, 6]));
+        assert!(asks("span-end any", [7, 6]) && !asks("end any", [7, 6]));
+        assert!(asks("center", [2, 2]) && !asks("center", [2, 6]));
+    }
+    #[test]
         let read = |t: &str, around: Ways| parts(t, around, usual);
         assert_eq!(read("top", usual), Some([7, 1]));
         assert_eq!(read("right span-bottom", back), Some([4, 6]));

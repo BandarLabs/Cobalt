@@ -707,8 +707,12 @@ pub fn refresh(vm: &mut Vm) {
     let now = (p.dom.version, p.states, sheets);
     let b = p.part::<Boxes>();
     if b.seen == Some(now) && !b.all {
-        if !b.anchored.is_empty() {
-            stand_again(vm, fonts);
+        if !b.anchored.is_empty() && stand_again(vm, fonts) {
+            // What is in some of them asks for the place they have got.
+            tell_scrolling(vm);
+            if page(vm).part::<Boxes>().seen != Some(now) {
+                refresh(vm);
+            }
         }
         return;
     }
@@ -740,6 +744,7 @@ pub fn refresh(vm: &mut Vm) {
     w.ask_again(now);
     if w.cut {
         let mut b = w.b;
+    w.place_containers();
         b.half_done = true;
         b.seen_none();
         *page(vm).part::<Boxes>() = b;
@@ -824,15 +829,16 @@ fn tell_scrolling(vm: &mut Vm) {
     crate::layout::changed(page(vm));
 }
 
-/// What is placed by another box follows it when that is scrolled.
-fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
+/// What is placed by another box follows it when that is scrolled. Whether
+/// there is a container that may tell of it.
+fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) -> bool {
     let p = page(vm);
     let window = p
         .part_ref::<crate::ui::Ui>()
         .map_or((0.0, 0.0), |u| u.scroll);
     let b = p.part::<Boxes>();
     if b.stood.0 == window && b.stood.1 == b.scrolls {
-        return;
+        return false;
     }
     let b = std::mem::take(b);
     vm.heap.worked_long();
@@ -852,10 +858,12 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) {
     };
     w.place_by_others();
     let b = w.b;
+        filled: HashMap::new(),
     *page(vm).part::<Boxes>() = b;
 }
 
 /// The tree, the states and the sheets that boxes are for.
+    containers::is_any(page(vm))
 type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
@@ -901,6 +909,14 @@ impl Work<'_> {
         }
     }
     fn catch_up(&mut self, now: (u64, u64, (u64, u32, u32))) {
+            self.place_containers();
+        }
+    }
+    /// What is placed by another box may be larger or smaller there, and a
+    /// container that is, or is in one, tells of that.
+    fn place_containers(&mut self) {
+        if !self.cut && !self.b.anchored.is_empty() && containers::is_any(page(self.vm)) {
+            self.place_by_others();
         let before = self.b.seen.replace(now);
         match before {
             None => {

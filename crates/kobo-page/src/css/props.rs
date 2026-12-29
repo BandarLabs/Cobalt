@@ -142,7 +142,7 @@ const LONG: &[Long] = longs! {
     "contain-intrinsic-inline-size" "" "none" "auto? [ none | <length+> ]";
     "contain-intrinsic-width" "" "none" "auto? [ none | <length+> ]";
     "container-name" "" "none" "none | <container-name>+";
-    "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state ]";
+    "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state || anchored ]";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
     "corner-bottom-left-shape" "" "round" "<corner-shape>";
@@ -311,7 +311,7 @@ const LONG: &[Long] = longs! {
     "perspective-origin" "" "50% 50%" "<position>";
     "pointer-events" "i" "auto" "auto | none | visiblepainted | visiblefill | visiblestroke | visible | painted | fill | stroke | bounding-box | all";
     "position" "" "static" "static | relative | absolute | sticky | fixed | -webkit-sticky";
-    "position-anchor" "" "normal" "auto | normal | none | <dashed>";
+    "position-anchor" "" "normal" "auto | normal | none | match-parent | <dashed>";
     "position-area" "" "none" "none | <area>";
     "position-try-fallbacks" "" "none" "none | [ [ <dashed> || <turns> ] | <area> ]#";
     "position-try-order" "" "normal" "normal | most-width | most-height | most-block-size | most-inline-size";

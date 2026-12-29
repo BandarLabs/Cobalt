@@ -9,6 +9,7 @@ use super::{Boxes, Work};
 use crate::css::areas::{self, mirrored, Ways};
 use crate::css::cascade::{self, Key};
 use crate::css::compute;
+use crate::css::containers::Taken;
 use crate::css::customs::Customs;
 use crate::css::decl::{self, Holds, Name, Val};
 use crate::css::props::{self, Prop};
@@ -528,6 +529,11 @@ impl Boxes {
             i => r.made()[usize::from(i) - 1],
         }
     }
+    list: Rc<str>,
+    /// What each is called there, nothing for the first, and which way the
+    /// text goes that this may hang on.
+    called: Vec<Rc<str>>,
+    both: Both,
     /// Whether an element has its place before a box is placed by it. What is
     /// taken out of the flow has that in the order of the page, together with
     /// all that is in it, and what lies over the page comes last.
@@ -659,6 +665,17 @@ pub fn told(vm: &mut Vm, k: Key, name: &str) -> Option<String> {
     let i = match k.1 {
         0 => 0,
         of => (0..2).find(|&i| super::beside(vm, i) == of)? as u8 + 1,
+    /// Which of the places its styles name an element has got.
+    pub(super) fn taken(&self, n: NodeId) -> Taken {
+        let Some(x) = self.placed.get(&(n, 0)) else {
+            return Taken::default();
+        };
+        Taken {
+            name: x.called[x.now].clone(),
+            around: x.both.around,
+            own: x.both.own,
+        }
+    }
     };
     let p = page(vm);
     let b = p.part_ref::<Boxes>()?;
@@ -744,7 +761,7 @@ impl Work<'_> {
         let list = cascade::named(self.vm, k, TRIES);
         let mut tries = vec![says.clone()];
         if &*list == "none" {
-            return tries;
+            return (tries, called);
         }
         for one in decl::commas(&list) {
             if tries.len() > MOST_TRIES {
@@ -791,7 +808,7 @@ impl Work<'_> {
             }
             tries.push(s);
         }
-        tries
+        (tries, called)
     }
     fn place_by_other(&mut self, one: One, names: &Names) {
         let n = one.0;
@@ -833,6 +850,7 @@ impl Work<'_> {
         };
         let both = Both {
             around: outer.map_or(Ways::default(), |h| ways(d.flow.look(h).mode)),
+        let mut called: Vec<Rc<str>> = vec!["".into()];
             own: ways(dress.look.mode),
         };
         // Which of them it goes by when no name is given: for a box made beside
@@ -842,7 +860,13 @@ impl Work<'_> {
             _ => Some(n),
         };
         let env = dress.env;
-        let mut tries = self.tries(k, doc, &dress, both);
+        let (mut tries, mut called) = self.tries(k, &dress, both);
+        // Names of its own tree and those around it, and of the one it holds.
+        let own = page(self.vm).dom.root(n);
+        let mut trees = matching::outward(self.vm, own);
+        let dom = &page(self.vm).dom;
+        trees.extend(dom.element(n).and_then(|e| e.shadow));
+        trees.extend(dom.assigned_slot(n).map(|s| dom.root(s)));
         let p: &Page = page(self.vm);
         let make = |b: &Boxes, s: &Says| {
             let own = s.get(ANCHOR).map(|t| &**t).filter(|t| t.starts_with("--"));
@@ -875,15 +899,19 @@ impl Work<'_> {
                 _ => None,
             };
             if let Some(i) = axis {
-                let mut all: Vec<(Attempt, Says)> = made.into_iter().zip(tries).collect();
+                let names = tries.into_iter().zip(called);
+                let mut all: Vec<_> = made.into_iter().zip(names).collect();
                 all.sort_by(|a, b| b.0.bounds[2 + i].total_cmp(&a.0.bounds[2 + i]));
-                (made, tries) = all.into_iter().unzip();
+                let names: Vec<_>;
+                (made, names) = all.into_iter().unzip();
+                (tries, called) = names.into_iter().unzip();
             }
         }
         let Some(d) = self.b.docs.get_mut(&doc) else {
             return;
         };
         let from = area.map_or([0.0; 2], |a| [a[0] as f32, a[1] as f32]);
+            called.push(one.into());
         let mut fits = |i: usize| {
             let a = &made[i];
             d.flow.stand(id, a.look.clone(), a.stand);
@@ -1023,6 +1051,9 @@ mod tests {
         assert_eq!(at(below), "200,320,80,90");
         assert_eq!(
             at(&format!("{below}; position-try-fallbacks: flip-block")),
+            list,
+            called,
+            both,
             "200,210,80,90"
         );
         assert_eq!(
