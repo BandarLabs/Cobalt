@@ -969,7 +969,13 @@ static MORE: &[More] = &[
             }),
             op("selectSubString", 2, |vm, c| {
                 need(vm, c, 2)?;
-                letter(vm, c).map(|_| Value::UNDEFINED)
+                let (n, at, laid) = letter(vm, c)?;
+                let v = c.arg(vm, 1);
+                let many = conv::unsigned_long(vm, v)? as usize;
+                if let Some([start, end]) = laid.between(n, at, many) {
+                    crate::selection::mark(vm, start, end);
+                }
+                Ok(Value::UNDEFINED)
             }),
         ],
     ),
@@ -1160,6 +1166,39 @@ pub fn box_in_view(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     let r = shape::bounds(vm, n)?;
     Some(around(&to_screen(vm, n, true), r))
 }
+/// The text of a drawing that a node is, laid out, with the way from there to
+/// what is seen. `None` for what is no text of a drawing that is shown.
+fn text_in_view(vm: &mut Vm, n: NodeId) -> Option<(std::rc::Rc<text::Laid>, M)> {
+    let dom = &page(vm).dom;
+    let up = match dom.is_text(n) {
+        true => dom.parent(n)?,
+        false => n,
+    };
+    dom.element(up).filter(|e| e.name.ns == ns!(svg))?;
+    let laid = text::of(vm, up);
+    if laid.signs.is_empty() {
+        return None;
+    }
+    Some((laid, to_screen(vm, up, true)))
+}
+/// Where some letters of a text in a drawing are in what is seen. `None` if the
+/// node is no such text.
+pub fn letters_in_view(vm: &mut Vm, n: NodeId, from: u32, to: u32) -> Option<Vec<Rect>> {
+    let (laid, m) = text_in_view(vm, n)?;
+    let all = laid.runs_of(n, from..to).into_iter().filter_map(|run| {
+        let mut all = None;
+        run.around(&ONE, &mut all);
+        all.map(|[l, t, r, b]| around(&m, Rect::new(l, t, r - l, b - t)))
+    });
+    Some(all.collect())
+}
+/// The place in the text of a drawing that is nearest to a place in view, if
+/// that is on one of its letters.
+pub fn letter_at(vm: &mut Vm, n: NodeId, (x, y): (f64, f64)) -> Option<(NodeId, u32)> {
+    let (laid, m) = text_in_view(vm, n)?;
+    let [x, y, ..] = matrix::moved(&matrix::invert(&m)?, [x, y, 0.0, 1.0]);
+    laid.place_at((x, y))
+}
 /// The box around a rectangle that was moved by a matrix.
 fn around(m: &M, r: Rect) -> Rect {
     let at = |x: f64, y: f64| (m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13]);
@@ -1346,5 +1385,98 @@ mod tests {
         let code = "let w = r.width.baseVal, was = w.value; w.value = 20; \
                     was + ' ' + w.valueAsString + ' ' + r.getBBox().width";
         assert_eq!(p.eval(code).as_deref(), Ok("10 20% 20"));
+    }
+
+    #[test]
+    fn a_size_that_cannot_be_is_as_good_as_none() {
+        let mut p = page("<svg><rect id=r x=-4 width=-10 height=5></rect></svg>");
+        let code = "[r.width.baseVal.value, r.x.baseVal.value, getComputedStyle(r).width].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("0,-4,0px"));
+        let code = "r.setAttribute('width', 20); r.style.height = 'auto'; \
+                    [getComputedStyle(r).width, getComputedStyle(r).height].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("20px,0px"));
+    }
+
+    #[test]
+    fn numbers_without_end_are_refused_by_what_a_drawing_makes() {
+        let mut p = page("<svg id=s></svg>");
+        let code = "let out = []; for (const o of [s.createSVGPoint(), s.createSVGRect()]) { \
+                    o.x = 3; for (const v of [NaN, 'a', Infinity]) { \
+                    try { o.x = v; out.push('taken'); } catch (e) { out.push(e.name[0]); } } \
+                    out.push(o.x); } const d = new DOMPoint(); d.x = NaN; out.push(d.x); out.join('')";
+        assert_eq!(p.eval(code).as_deref(), Ok("TTT3TTT3NaN"));
+    }
+
+    #[test]
+    fn a_frame_nobody_told_is_empty_and_can_be_written() {
+        let mut p = page("<svg id=s></svg>");
+        let code = "let v = s.viewBox.baseVal, was = [v.x, v.width].join(); v.width = 7; \
+                    was + ' ' + s.getAttribute('viewBox') + ' ' + (v == s.viewBox.baseVal)";
+        assert_eq!(p.eval(code).as_deref(), Ok("0,0 0 0 7 0 true"));
+    }
+
+    #[test]
+    fn an_angle_is_never_more_than_the_largest_number() {
+        let mut p = page("<svg id=s></svg>");
+        let code = "let a = s.createSVGAngle(); a.valueAsString = '1e38rad'; \
+                    let most = a.value == 3.4028234663852886e38; a.valueAsString = '0.5turn'; \
+                    [most, a.value, a.unitType].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true,180,0"));
+    }
+
+    #[test]
+    fn what_is_not_drawn_does_not_make_a_box_larger() {
+        let mut p = page(
+            "<svg><g id=g><rect x=5 y=5 width=10 height=10 /><image /><foreignObject /></g>\
+             <path id=m d='M1 2M30 40'/><g id=n style='display:none'><rect id=r width=3 height=4 />\
+             </g></svg>",
+        );
+        let code = "[g, m, n, r].map(e => { const b = e.getBBox(); \
+                    return [b.x, b.y, b.width, b.height].join() }).join(' ')";
+        assert_eq!(
+            p.eval(code).as_deref(),
+            Ok("5,5,10,10 30,40,0,0 0,0,0,0 0,0,3,4")
+        );
+    }
+
+    #[test]
+    fn text_goes_along_the_path_that_is_right() {
+        let mut p = page(
+            "<svg><path id=p d='M10 50H390' pathLength=190 />\
+             <text><textPath id=a href='#p' path='nothing'>ab</textPath></text>\
+             <text><textPath id=b href='#p' startOffset=95>ab</textPath></text>\
+             <text><textPath id=c path='M0 9H4'>abcd</textPath></text></svg>",
+        );
+        let code = "const at = e => { const p = e.getStartPositionOfChar(0); \
+                    return Math.round(p.x) + ',' + Math.round(p.y) }; \
+                    [at(a), at(b), c.getCharNumAtPosition(c.getEndPositionOfChar(3))].join(' ')";
+        assert_eq!(p.eval(code).as_deref(), Ok("10,50 200,50 -1"));
+    }
+
+    #[test]
+    fn letters_of_a_drawing_are_marked_and_found_where_they_stand() {
+        let mut p = page(
+            "<style>body{margin:0}</style><svg width=300 height=100 style='display:block'>\
+             <g transform='translate(20 0) scale(2)'><text id=t x=10 y=20>one <tspan>two</tspan>\
+             </text></g></svg>",
+        );
+        let code = "t.selectSubString(1, 4); getSelection().toString()";
+        assert_eq!(p.eval(code).as_deref(), Ok("ne t"));
+        let code = "const r = document.createRange(); r.setStart(t.firstChild, 1); \
+                    r.setEnd(t.firstChild, 2); const b = r.getBoundingClientRect(), \
+                    s = t.getExtentOfChar(1), near = (a, b) => Math.abs(a - b) < 0.01; \
+                    const c = document.caretPositionFromPoint(b.x + b.width / 4, b.y + b.height / 2); \
+                    [near(b.x, 20 + 2 * s.x), near(b.width, 2 * s.width), \
+                     c.offsetNode == t.firstChild, c.offset].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true,true,true,1"));
+    }
+
+    #[test]
+    fn text_from_the_bottom_up_goes_up() {
+        let mut p =
+            page("<svg><text id=t x=50 y=90 style='writing-mode:sideways-lr'>ab</text></svg>");
+        let code = "t.getStartPositionOfChar(0).y == 90 && t.getStartPositionOfChar(1).y < 90 \
+                    && t.getRotationOfChar(0) % 360";
+        assert_eq!(p.eval(code).as_deref(), Ok("-90"));
     }
 }

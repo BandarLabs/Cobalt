@@ -26,7 +26,7 @@ use kobo_js::heap::Marker;
 use kobo_js::shape::attr;
 use kobo_js::{Call, Res, Value, Vm};
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 struct List(Vec<Value>);
 impl HostData for List {
@@ -691,10 +691,29 @@ pub fn range_rects(
         }
         at = dom.following(n, dom.root(n));
     }
+    // Letters of drawings have no boxes, and each stands where it was put.
+    let is_drawn = |n: NodeId| {
+        let up = dom.parent(n).and_then(|u| dom.element(u));
+        up.is_some_and(|e| e.name.ns == kobo_dom::ns!(svg))
+    };
+    let of_drawings: Vec<bool> = parts
+        .iter()
+        .map(|(n, text)| text.is_some() && is_drawn(*n))
+        .collect();
+    let mut drawn: HashMap<NodeId, Vec<Rect>> = HashMap::new();
+    for ((n, text), _) in parts.iter().zip(of_drawings).filter(|p| p.1) {
+        if let Some((from, to)) = *text {
+            let all = crate::svg::letters_in_view(vm, *n, from, to);
+            drawn.insert(*n, all.unwrap_or_default());
+        }
+    }
     ask(vm, |b, p| {
         let mut out = Vec::new();
         for (n, text) in parts {
             match text {
+                Some(_) if drawn.contains_key(&n) => {
+                    out.extend(drawn.remove(&n).into_iter().flatten())
+                }
                 Some((from, to)) => out.extend(b.text_rects(p, n, from, to)),
                 None if b.has_box(n) => out.extend(b.rects(p, n)),
                 None => {}
