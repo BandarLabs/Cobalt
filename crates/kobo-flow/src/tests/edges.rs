@@ -95,3 +95,16 @@ fn balanced_lines_beside_a_float_go_by_the_room_each_of_them_has() {
     assert_eq!(lines.len(), 2);
     assert!(lines[0][0] >= 50.0 && lines[1][0] == 0.0);
 }
+#[test]
+fn a_box_within_a_line_may_end_at_the_edges_of_its_letters() {
+    let mut p = Page::new(block());
+    let look = Style {
+        trim: [Some(Edge::Letters), Some(Edge::Line)],
+        ..along()
+    };
+    let inner = p.add(p.root, look);
+    p.text(inner, "ab");
+    let all = p.lines(inner);
+    // What hangs below the line that letters stand on is two of ten.
+    assert_eq!((all[0][1], all[0][3]), (0.0, 8.0));
+}

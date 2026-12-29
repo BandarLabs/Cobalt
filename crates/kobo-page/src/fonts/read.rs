@@ -428,7 +428,12 @@ pub fn alternates(font: &mut Font, text: &str, told: impl Fn(&str, &str) -> Opti
 /// What a list of families ends with for a language that has faces of its own,
 /// and an empty text for all others.
 pub fn mark_of(language: &str) -> &'static str {
-    let first = language.split(['-', '_']).next().unwrap_or("");
+    let mut parts = language.split(['-', '_']);
+    let first = parts.next().unwrap_or("");
+    // Written in the letters of English it has no need of any others.
+    if parts.any(|p| p.eq_ignore_ascii_case("latn")) {
+        return "";
+    }
     let known = [
         ("ja", ",:ja"),
         ("zh", ",:zh"),

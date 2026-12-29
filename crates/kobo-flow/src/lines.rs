@@ -5,7 +5,7 @@ use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
 use crate::style::{
-    Baseline, Bidi, Breaks, Clear, Display, Font, Justify, RubyOverhang, Stands, TextAlign,
+    Baseline, Bidi, Breaks, Clear, Display, Edge, Font, Justify, RubyOverhang, Stands, TextAlign,
     VerticalAlign,
 };
 use crate::text::{self, Kind as Piece_, Piece};
@@ -1804,7 +1804,15 @@ impl Flow {
         let mut left_out = through - kept;
         for (i, ((o, s), spans)) in line.boxes.iter().zip(&stands).zip(&spans).enumerate() {
             let look = self.node(o.id).look.clone();
-            let m = *text::metrics(&*fonts, &look);
+            let mut m = *text::metrics(&*fonts, &look);
+            if look.trim != [None; 2] && !run.mode.vertical {
+                if let Some(e) = look.trim[0] {
+                    m.ascent = self.edge_above(&look, e);
+                }
+                if look.trim[1].is_some_and(|e| e != Edge::Letters) {
+                    m.descent = 0.0;
+                }
+            }
             let moved = self.moved_along(o, &line.boxes, whole);
             let n = self.node_mut(o.id);
             let e = Edges {

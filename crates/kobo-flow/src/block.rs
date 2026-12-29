@@ -973,6 +973,19 @@ impl Flow {
             r.lined = 0.0;
         }
     }
+    /// How far above the line letters stand on one of their edges is.
+    pub(crate) fn edge_above(&self, look: &crate::Look, e: Edge) -> f32 {
+        let m = crate::text::metrics(&*self.fonts, look);
+        match e {
+            Edge::Letters => m.ascent,
+            Edge::Capital => match self.fonts.letters(&look.font) {
+                Some(l) => l[2] * look.font.size,
+                None => m.ascent * 0.8,
+            },
+            Edge::Small => m.x_height,
+            Edge::Line => 0.0,
+        }
+    }
     /// How much of the first and the last line of a block is cut off, given
     /// where they stand and where the last one ends.
     fn trims(&self, look: &crate::Look, [first, last]: [Option<f32>; 2], end: f32) -> [f32; 2] {
@@ -980,15 +993,9 @@ impl Flow {
             return [0.0; 2];
         }
         let m = crate::text::metrics(&*self.fonts, look);
-        let size = look.font.size;
-        let letters = self.fonts.letters(&look.font);
-        let above = |e: Edge| match e {
-            Edge::Letters => m.ascent,
-            Edge::Capital => letters.map_or(m.ascent * 0.8, |l| l[2] * size),
-            Edge::Small => m.x_height,
-            Edge::Line => 0.0,
-        };
-        let up = first.zip(look.trim[0]).map(|(y, e)| y - above(e));
+        let up = first
+            .zip(look.trim[0])
+            .map(|(y, e)| y - self.edge_above(look, e));
         let cut = last.zip(look.trim[1]).map(|(y, e)| match e {
             Edge::Letters => end - y - m.descent,
             _ => end - y,
