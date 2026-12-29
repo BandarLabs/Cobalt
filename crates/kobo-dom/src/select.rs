@@ -2278,6 +2278,9 @@ impl<'a> Matcher<'a> {
                     || (e.name.ns == ns!(svg)
                         && e.name.local == local_name!("a")
                         && e.attrs.iter().any(|a| a.name.local == local_name!("href")))
+                    || (e.name.ns == ns!(mathml)
+                        && e.name.local == local_name!("a")
+                        && dom.has_attr(n, &local_name!("href")))
             }
             Part::Visited | Part::Never(_) | Part::OddDir(_) | Part::Comb(_) => false,
             Part::Lang(ranges) => self.language(ranges, n),

@@ -2,7 +2,7 @@
 
 use crate::conv;
 use crate::global::this_is;
-use crate::html::{address, ANCHOR, AREA, TITLE};
+use crate::html::{address, ANCHOR, AREA, MATHML_ANCHOR, TITLE};
 use crate::idl::{ro, rw, Attr};
 use crate::page::page;
 use crate::reflect::put;
@@ -22,9 +22,10 @@ const PORT: u32 = 7;
 const PATHNAME: u32 = 8;
 const SEARCH: u32 = 9;
 const HASH: u32 = 10;
-/// Set on the ones for `area`, and for links in drawings.
+/// Set on the ones for `area`, and for links in drawings and formulas.
 const OF_AREA: u32 = 16;
 const OF_DRAWING: u32 = 32;
+const OF_FORMULA: u32 = 64;
 
 pub fn install(vm: &mut Vm) {
     let proto = crate::idl::install(vm, &ANCHOR);
@@ -43,6 +44,10 @@ pub fn install(vm: &mut Vm) {
     }
     let proto = crate::idl::install(vm, &crate::svg::ANCHOR.interface);
     crate::idl::members(vm, proto, &parts(OF_DRAWING), &[]);
+    let proto = crate::idl::install(vm, &MATHML_ANCHOR);
+    let href = rw("href", get, set).with(HREF | OF_FORMULA);
+    crate::idl::members(vm, proto, &[href], &[]);
+    crate::idl::members(vm, proto, &parts(OF_FORMULA), &[]);
 }
 /// The parts of an address, for the kind of link that `of` says.
 fn parts(of: u32) -> [Attr; 10] {
@@ -91,9 +96,10 @@ fn fill(vm: &mut Vm, c: &Call, n: NodeId) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn this(vm: &mut Vm, c: &Call) -> Res<NodeId> {
-    let i = match c.data & (OF_AREA | OF_DRAWING) {
+    let i = match c.data & (OF_AREA | OF_DRAWING | OF_FORMULA) {
         OF_AREA => &AREA,
         OF_DRAWING => &crate::svg::ANCHOR.interface,
+        OF_FORMULA => &MATHML_ANCHOR,
         _ => &ANCHOR,
     };
     this_is(vm, c, i)
