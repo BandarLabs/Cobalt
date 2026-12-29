@@ -401,7 +401,7 @@ fn tidy(i: u16, text: String) -> String {
             Some((a, b)) if a == b => a.into(),
             _ => text,
         },
-        "clip-path" | "offset-path" | "shape-outside" => shape(&text),
+        "clip-path" | "offset-path" | "shape-outside" => shape(name, &text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(text)
@@ -473,7 +473,7 @@ fn step(text: &str) -> String {
     all.join(" ")
 }
 /// A shape without what goes without saying in it.
-fn shape(text: &str) -> String {
+fn shape(property: &str, text: &str) -> String {
     let mut all = words(text);
     for w in &mut all {
         let Some((name, args)) = w.split_once('(') else {
@@ -541,7 +541,12 @@ fn shape(text: &str) -> String {
         };
         *w = format!("{name}({short})");
     }
-    if all.len() > 1 && all.last().is_some_and(|w| w == "border-box") {
+    // The box that goes without saying.
+    let usual = match property {
+        "shape-outside" => "margin-box",
+        _ => "border-box",
+    };
+    if all.len() > 1 && all.last().is_some_and(|w| w == usual) {
         all.pop();
     }
     all.join(" ")

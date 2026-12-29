@@ -317,6 +317,9 @@ fn in_range(p: u16, t: String) -> String {
             _ => t,
         };
     }
+    if let Some(t) = only_where_needed(&t, fits) {
+        return t;
+    }
     let near = |low: f64, whole: bool| {
         super::grammar::rewrite(&t, |cur| {
             let (n, u) = match cur.peek()? {
@@ -348,6 +351,37 @@ fn in_range(p: u16, t: String) -> String {
     ];
     let mut tries = tries.into_iter().map(|(low, whole)| near(low, whole));
     tries.find(|t| fits(t)).unwrap_or(t)
+}
+
+/// Where some of the numbers may be below nothing and others may not, only the
+/// latter are brought up to it.
+fn only_where_needed(t: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    const MANY: usize = 32;
+    let raised = |spared: &dyn Fn(usize) -> bool| {
+        let mut many = 0;
+        let text = super::grammar::rewrite(t, |cur| {
+            let (n, u) = match cur.peek()? {
+                Token::Number(n) => (n.value, ""),
+                Token::Percent(n) => (n.value, "%"),
+                Token::Dimension(n, u) => (n.value, v::unit(u)?.0),
+                _ => return None,
+            };
+            if n >= 0.0 {
+                return None;
+            }
+            many += 1;
+            cur.at += 1;
+            Some(v::dimension(if spared(many - 1) { n } else { 0.0 }, u))
+        });
+        (text, many)
+    };
+    let (none_below, many) = raised(&|_| false);
+    if !(2..=MANY).contains(&many) || !fits(&none_below) {
+        return None;
+    }
+    let spared: Vec<bool> = (0..many).map(|i| fits(&raised(&|k| k == i).0)).collect();
+    let (text, _) = raised(&|k| spared.get(k).copied().unwrap_or(false));
+    fits(&text).then_some(text)
 }
 
 /// A value that lies between others, or beyond them, brought to the nearest
