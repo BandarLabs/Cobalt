@@ -130,17 +130,42 @@ impl Flow {
         let block = run.mode.block();
         let look = &self.node(run.owner).look;
         let fills = look.fills;
-        let limit = look.column_height.or(run.base).filter(|h| *h > 0.0);
+        let limit = look
+            .column_height
+            .or(run.base)
+            .or_else(|| self.len(look.max[block], None))
+            .filter(|h| *h > 0.0);
         let parent = self.node(run.owner).parent;
-        let nested_auto = fills
-            // Whitespace between blocks does not make an inline formatting
-            // context. Inspect the boxes actually placed, after collapsing it.
-            && run.placed[before..].iter().any(|&k| !self.is_inline(k) && !self.node(k).look.is_out())
-            && limit.is_none()
-            && self
-                .nodes
-                .get(parent as usize)
-                .is_some_and(|p| p.look.columns.is_some());
+        // Nested inline content can use several columns in the remaining
+        // space of an outer column. Ignore collapsed whitespace in blocks.
+        let nested_lines = self
+            .nodes
+            .get(parent as usize)
+            .is_some_and(|p| p.look.columns.is_some())
+            && run.placed[before..]
+                .iter()
+                .all(|&k| self.is_inline(k) || self.node(k).look.is_out());
+        let mut forced = Vec::new();
+        for &id in &run.placed[before..] {
+            let node = self.node(id);
+            if node.look.is_out() || self.is_inline(id) || node.look.floats() {
+                continue;
+            }
+            let [start, end] = node.look.column_breaks;
+            if start {
+                forced.push(node.place.at[1]);
+            }
+            // A nested sequential inline set that used more than one
+            // column consumed the remaining block space in this fragment.
+            let filled = node.look.columns.is_some()
+                && node.look.fills
+                && node.look.size[block].is_auto()
+                && node.rare.as_ref().is_some_and(|r| !r.between.is_empty());
+            if end || (filled && run.base.is_some()) {
+                forced.push(node.place.at[1] + node.place.size[block]);
+            }
+        }
+        forced.sort_by(f32::total_cmp);
         let wrap = look.column_wrap.unwrap_or(look.column_height.is_some()) && limit.is_some();
         let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
         let total = (bottom - top).max(0.0);
@@ -151,8 +176,17 @@ impl Flow {
             // start of an indivisible line if it would bisect that line.
             let mut from = top;
             let mut next = 0;
-            while height > 0.0 && bottom - from > height + 0.01 && starts.len() < 1000 {
+            while height > 0.0 && starts.len() < 1000 {
                 let mut stop = from + height;
+                // An explicit break also applies when everything would
+                // otherwise fit. Coalesce adjoining before/after requests.
+                let next_forced = forced.partition_point(|y| *y <= from + 0.01);
+                if let Some(&y) = forced.get(next_forced) {
+                    stop = stop.min(y);
+                }
+                if stop >= bottom - 0.01 {
+                    break;
+                }
                 while next < rows.len() && rows[next][1] <= stop + 0.01 {
                     next += 1;
                 }
@@ -192,16 +226,15 @@ impl Flow {
         }
         if let Some(h) = limit {
             high = if fills { h } else { high.min(h) };
-        }
-        if nested_auto {
-            // There is no definite inner height to fill. Leave breaks to
-            // the enclosing fragmentation context.
+        } else if fills && !nested_lines {
+            // Without a height constraint sequential fill uses the first
+            // column until an explicit break or the end of the content.
             high = total;
         }
         let starts = split(high);
         // The search may have ended between two line edges. Only use the
         // height actually occupied by the tallest balanced column.
-        if !fills && !wrap {
+        if (!fills || !forced.is_empty()) && !wrap {
             let tail = bottom - starts.last().copied().unwrap_or(top);
             let occupied = starts.windows(2).map(|w| w[1] - w[0]).fold(tail, f32::max);
             high = high.min(occupied);
@@ -373,7 +406,6 @@ impl Flow {
             }
             let at = from + p.at[1];
             let whole = [at, at + p.size[block]];
-            let height = p.size[block];
             let divided = self.is_divided(id, run);
             let kids = match divided {
                 true => self.held_by(id),
@@ -382,14 +414,7 @@ impl Flow {
             if kids.is_empty() {
                 let up = parts[next - 1].up;
                 let is_taken = up.is_some_and(|u| parts[u].lined);
-                // Prefer the break between two top-level blocks to slicing
-                // an empty block that fits whole in the next fixed column.
-                // Oversized blocks and children in a fragmented container
-                // still need their own continuations.
-                let fits = up.is_none()
-                    && self.node(run.owner).look.fills
-                    && run.base.is_some_and(|h| height <= h);
-                if !is_taken && (!divided || fits) {
+                if !is_taken && !divided {
                     rows.push(whole);
                 }
                 parts[next - 1].divided = divided;

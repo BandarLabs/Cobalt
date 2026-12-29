@@ -659,6 +659,8 @@ pub struct Style {
     /// Columns of text: how many, and how wide.
     pub columns: Option<(Option<u16>, Option<f32>)>,
     pub column_span_all: bool,
+    /// Forced column boundaries before and after the box.
+    pub column_breaks: [bool; 2],
     /// What lines go around in place of the box of a float.
     pub around: Option<Rc<Around>>,
     /// It is not divided between columns.
@@ -837,6 +839,7 @@ impl Default for Style {
             caption_below: false,
             columns: None,
             column_span_all: false,
+            column_breaks: [false; 2],
             unbroken: false,
             kept: [0; 2],
             fills: false,

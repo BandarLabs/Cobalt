@@ -896,6 +896,10 @@ fn make(
                 let margin = c.px("shape-margin");
                 s.around = crate::scene::skin::around_of(&t, margin).map(Rc::new);
             }
+            "break-before" | "break-after" => {
+                s.column_breaks[usize::from(name == "break-after")] =
+                    matches!(&*c.text(name), "column" | "always" | "all");
+            }
             "break-inside" => s.unbroken = c.text(name).starts_with("avoid"),
             "orphans" | "widows" => {
                 let n = c.text(name).parse().unwrap_or(2.0f32) as u16;

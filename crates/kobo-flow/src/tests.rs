@@ -1666,7 +1666,7 @@ fn nested_block_columns_ignore_collapsed_inter_element_space() {
 }
 
 #[test]
-fn complete_blocks_use_the_next_column_when_they_fit() {
+fn ordinary_blocks_use_remaining_space_before_the_next_column() {
     let mut p = Page::new(Style {
         columns: Some((Some(2), None)),
         gap: [Len::ZERO; 2],
@@ -1675,6 +1675,33 @@ fn complete_blocks_use_the_next_column_when_they_fit() {
     });
     p.add(p.root, sized(50.0, 100.0));
     let last = p.add(p.root, sized(50.0, 100.0));
-    assert_eq!(p.at(last), [50.0, 0.0, 50.0, 100.0]);
-    assert!(p.flow.column_pieces(last).is_empty());
+    assert_eq!(p.at(last), [0.0, 100.0, 50.0, 100.0]);
+    assert_eq!(
+        p.flow.column_pieces(last),
+        [[0.0, 0.0, 40.0], [50.0, -100.0, 60.0]]
+    );
+}
+
+#[test]
+fn sequential_fill_respects_explicit_breaks_without_a_fixed_height() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..block()
+    });
+    let first = p.add(p.root, sized(50.0, 20.0));
+    let second = p.add(p.root, sized(50.0, 40.0));
+    assert_eq!(p.at(p.root)[3], 60.0);
+    assert_eq!(p.at(second)[..2], [0.0, 20.0]);
+    let forced = |h| Style {
+        column_breaks: [true, true],
+        ..sized(50.0, h)
+    };
+    p.flow.set_look(first, Look::new(forced(20.0)));
+    p.flow.set_look(second, Look::new(forced(40.0)));
+    let third = p.add(p.root, forced(100.0));
+    assert_eq!(p.at(p.root)[3], 100.0);
+    assert_eq!(p.at(second)[..2], [50.0, 0.0]);
+    assert_eq!(p.at(third)[..2], [100.0, 0.0]);
 }
