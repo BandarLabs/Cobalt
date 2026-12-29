@@ -466,7 +466,7 @@ fn shape(t: &str, env: &Env) -> String {
             }
             "shape" => {
                 let steps = super::decl::commas(args).into_iter();
-                let steps: Vec<String> = steps.map(|s| points(&super::decl::words(&s))).collect();
+                let steps: Vec<String> = steps.map(|s| points(&super::decl::words(s))).collect();
                 format!("shape({})", steps.join(", "))
             }
             _ => w,

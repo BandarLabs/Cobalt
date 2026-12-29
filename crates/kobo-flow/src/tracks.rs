@@ -23,7 +23,7 @@ pub(crate) struct Stance {
 impl Stance {
     /// The same seen from the left or the top, for one that is counted from the
     /// other side.
-    pub fn from_the_left(self) -> Stance {
+    pub fn mirrored(self) -> Stance {
         Stance {
             side: match self.side {
                 Some(AlignItems::Center) => self.side,
@@ -249,7 +249,7 @@ impl Flow {
                 way.stance(side, is_safe, Self::turned(kid))
             };
             if way.back {
-                s = s.from_the_left();
+                s = s.mirrored();
             }
             out[axis] = s;
         }

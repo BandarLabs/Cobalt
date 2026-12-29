@@ -181,8 +181,10 @@ fn a_box_placed_by_hand_that_is_too_large_for_its_room_stays_within_that_of_the_
         let mut s = sized(10.0, high);
         s.position = Position::Absolute;
         s.inset = [Len::Px(20.0), Len::Auto, Len::Px(10.0), Len::ZERO];
-        let mut t = Tracks::default();
-        t.align_self = Some(AlignItems::Center);
+        let mut t = Tracks {
+            align_self: Some(AlignItems::Center),
+            ..Tracks::default()
+        };
         t.safe.own_unsafe[1] = is_unsafe;
         s.tracks = Some(Rc::new(t));
         let k = p.add(around, s);

@@ -154,17 +154,17 @@ impl Flow {
                     (still, still_room) = ([0.0; 2], size);
                 } else {
                     let p = &n.place;
-                    for i in 0..2 {
+                    for (i, room) in still_room.iter_mut().enumerate() {
                         let (a, b) = [(3, 1), (0, 2)][i];
                         let sunk = if i == 1 { p.sunk } else { 0.0 };
                         let edge = p.border[a] + p.border[b] + p.padding[a] + p.padding[b];
-                        still_room[i] = (p.size[i] - edge - sunk).max(0.0);
+                        *room = (p.size[i] - edge - sunk).max(0.0);
                     }
                 }
             } else {
                 let back = Self::turned(&n.look);
                 stances = back.map(|b| match b {
-                    true => Stance::default().from_the_left(),
+                    true => Stance::default().mirrored(),
                     false => Stance::default(),
                 });
             }
