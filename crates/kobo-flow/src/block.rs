@@ -1445,11 +1445,10 @@ impl Flow {
             from = run.floats.below(look.clear).map_or(from, |c| c.max(from));
         }
         let (w, h) = (got.size[l] + m.along(), got.size[b] + m.across());
-        let form = look
-            .around
-            .as_ref()
-            .filter(|_| !mode.vertical && !mode.reversed && !run.mode.reversed)
-            .map(|a| a.form([w, h], [e.margin, e.border, e.padding]));
+        let [top, right, bottom, left] = e.margin;
+        let shown = [got.size[0] + left + right, got.size[1] + top + bottom];
+        let form = look.around.as_ref();
+        let form = form.map(|a| a.form(shown, [e.margin, e.border, e.padding], mode));
         let sides = [run.left, run.left + run.line];
         let (x, y) = run.floats.put(id, look.float, from, [w, h], sides, form);
         let moved = self.moved(id, whole);

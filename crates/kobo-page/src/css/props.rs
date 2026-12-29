@@ -255,11 +255,11 @@ const LONG: &[Long] = longs! {
     "marker-end" "i" "none" "none | <url>";
     "marker-mid" "i" "none" "none | <url>";
     "marker-start" "i" "none" "none | <url>";
-    "mask-clip" "" "border-box" "[ <geometry-box> | no-clip | text | border | padding | content ]#";
+    "mask-clip" "" "border-box" "[ <box> | fill-box | stroke-box | view-box | no-clip | text | border | padding | content ]#";
     "mask-composite" "" "add" "[ add | subtract | intersect | exclude | source-over | source-out | source-in | xor ]#";
     "mask-image" "c" "none" "[ none | <image> ]#";
     "mask-mode" "" "match-source" "[ alpha | luminance | match-source ]#";
-    "mask-origin" "" "border-box" "[ <geometry-box> | border | padding | content ]#";
+    "mask-origin" "" "border-box" "[ <box> | fill-box | stroke-box | view-box | border | padding | content ]#";
     "mask-position" "" "0% 0%" "<position>#";
     "mask-repeat" "" "repeat" "[ repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2} ]#";
     "mask-size" "" "auto" "[ cover | contain | [ <lp+> | auto ]{1,2} ]#";
@@ -278,6 +278,7 @@ const LONG: &[Long] = longs! {
     "mix-blend-mode" "" "normal" "<blend> | plus-darker | plus-lighter";
     "object-fit" "" "fill" "fill | contain | cover | none | scale-down";
     "object-position" "" "50% 50%" "<position>";
+    "object-view-box" "" "none" "none | inset( <lp>{1,4} <corners>? ) | xywh( <lp>{2} <lp+>{2} <corners>? ) | rect( [ <lp> | auto ]{4} <corners>? )";
     "offset-anchor" "" "auto" "auto | <position>";
     "offset-distance" "" "0px" "<lp>";
     "offset-path" "" "none" "none | [ [ <ray> | <url> | path( <path-data> ) | <basic-shape> ] || <geometry-box> ]";
@@ -324,6 +325,8 @@ const LONG: &[Long] = longs! {
     "print-color-adjust" "i" "economy" "economy | exact";
     "quotes" "i" "auto" "auto | none | match-parent | [ <string> <string> ]+";
     "r" "" "0px" "<lp+>";
+    "reading-flow" "" "normal" "normal | source-order | flex-visual | flex-flow | grid-rows | grid-columns | grid-order | grid-lanes-order | grid-lanes-track";
+    "reading-order" "" "0" "<integer>";
     "resize" "" "none" "none | both | horizontal | vertical | block | inline";
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";
@@ -435,7 +438,7 @@ const LONG: &[Long] = longs! {
     "view-timeline-inset" "" "auto" "[ [ auto | <lp> ]{1,2} ]#";
     "view-timeline-name" "" "none" "[ none | <dashed> ]#";
     "view-transition-class" "" "none" "none | <name>+";
-    "view-transition-name" "" "none" "none | <name>";
+    "view-transition-name" "" "none" "none | auto | match-element | <name>";
     "visibility" "i" "visible" "visible | hidden | collapse";
     "white-space-collapse" "i" "collapse" "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces";
     "white-space-trim" "" "none" "none | discard-before || discard-after || discard-inner";
@@ -483,16 +486,12 @@ const IDLE: &[&str] = &[
     "font-palette",
     "hanging-punctuation",
     "image-orientation",
-    "mask-mode",
     "position-visibility",
-    "shape-image-threshold",
     "white-space-trim",
 ];
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
     ("background-image", "element("),
-    ("shape-outside", "url("),
-    ("shape-outside", "linear-gradient("),
     ("background-image", "paint("),
 ];
 /// Whether a property with this value makes no difference to a page.
@@ -1135,6 +1134,9 @@ fn is_new_break(word: &str) -> bool {
 }
 /// A value as it is said today. `None` where an old name does not know it.
 pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    if name.eq_ignore_ascii_case("mask-composite") && !is_new_way(value) {
+        return None;
+    }
     let Some(always) = always_of(name) else {
         return Some(value);
     };
@@ -1143,6 +1145,15 @@ pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
         v if is_new_break(v) => None,
         _ => Some(value),
     }
+}
+/// Whether the ways to put masks together have their names of today. The others
+/// are only known under the old name of that property.
+fn is_new_way(value: &str) -> bool {
+    let is_old = |w: &str| {
+        let w = w.trim().to_ascii_lowercase();
+        w.starts_with("source-") || w == "xor"
+    };
+    !value.split(',').any(is_old)
 }
 /// The other way round, where an old name has another word for it or none.
 pub fn to_old(name: &str, value: &str) -> Option<&'static str> {

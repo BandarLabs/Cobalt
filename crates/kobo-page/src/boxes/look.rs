@@ -143,9 +143,25 @@ pub struct Turn {
     origin: [Len; 2],
     /// In words, for sums.
     origin_text: [String; 2],
+    /// How far that place is in front of the page.
+    deep: f64,
+    /// Shares are of the box without its padding and its border.
+    by_content: bool,
     env: Env,
 }
 impl Turn {
+    /// The matrix for a box, about the first corner of its border.
+    pub fn of(&self, place: &kobo_flow::Place, around: impl FnOnce() -> Around) -> M {
+        let size = place.size.map(f64::from);
+        if !self.by_content {
+            return self.matrix(size, around);
+        }
+        let edge = |i: usize| f64::from(place.border[i] + place.padding[i]);
+        let [top, right, bottom, left] = [0, 1, 2, 3].map(edge);
+        let within = [size[0] - left - right, size[1] - top - bottom];
+        let m = self.matrix(within.map(|x| x.max(0.0)), around);
+        crate::scene::depth::about([left, top], &m)
+    }
     /// The matrix for a box of this size, about its first corner.
     ///
     /// `around` tells of the box it is in, which few ask for.
@@ -164,12 +180,7 @@ impl Turn {
             (None, None) => read(&self.text),
         };
         let o = self.origin(size);
-        let by = |x: f64, y: f64| {
-            let mut m = matrix::ONE;
-            (m[12], m[13]) = (x, y);
-            m
-        };
-        matrix::times(&matrix::times(&by(o[0], o[1]), &m), &by(-o[0], -o[1]))
+        crate::scene::depth::about_in([o[0], o[1], self.deep], &m)
     }
     fn origin(&self, size: [f64; 2]) -> [f64; 2] {
         [0, 1].map(|i| match self.origin[i] {
@@ -271,12 +282,16 @@ pub struct Dress {
     pub content: Rc<str>,
     /// What it says about where scrolling comes to rest.
     pub snap: Option<Rc<Snap>>,
+    /// The picture that lines will go around once it has come.
+    awaits: Option<Rc<str>>,
     /// Its place hangs on that of another box.
     pub anchored: bool,
     /// The names it has for those that go by it.
     pub anchor_name: Rc<str>,
     /// Names that nothing outside of it can go by.
     pub anchor_scope: Rc<str>,
+    /// It says in what order the things in it are gone through.
+    pub reads: bool,
     /// A control without the looks it has by itself.
     pub bare: bool,
     /// A control as large as what is in it, by `field-sizing`.
@@ -407,6 +422,7 @@ pub fn dress(
         rules.key(
             around
                 ^ super::remembered::mark(page(vm), k.0)
+                ^ super::beside::mark(page(vm), k.0)
                 ^ (u64::from(super::unseen::is_asked(page(vm), k.0)) << 40)
                 ^ (trade as u64 * 1000 + u64::from(k.1))
                 ^ language.as_ref().map_or(0, |l| {
@@ -551,6 +567,15 @@ pub(super) fn word(t: &str) -> Option<Len> {
 /// No length counts for more than this, so that sums of them keep their meaning.
 pub(super) const FAR: f64 = 33_554_432.0;
 
+/// The lengths that an element has from the one around it, but for those of
+/// its font.
+const ENLARGED: [&str; 5] = [
+    "letter-spacing",
+    "word-spacing",
+    "text-indent",
+    "border-spacing",
+    "tab-size",
+];
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 fn parting(s: &mut Style) -> &mut Parting {
@@ -596,6 +621,9 @@ fn language(vm: &mut Vm, k: Key) -> Option<(&'static str, Rc<str>)> {
 }
 /// Keeps what others have to know of an element with these looks.
 fn note(p: &mut Page, k: Key, d: &Dress) {
+    if let Some(address) = &d.awaits {
+        super::beside::wait(p, k.0, address);
+    }
     if k.1 == 0 {
         super::remembered::note(p, k.0, d);
         super::unseen::note(p, k.0, d.skips);
@@ -656,9 +684,11 @@ fn make(
         container: None,
         content: "".into(),
         snap: None,
+        awaits: None,
         anchored: false,
         anchor_name: "".into(),
         anchor_scope: "".into(),
+        reads: false,
         bare: false,
         fits: false,
         env: base.env,
@@ -682,6 +712,10 @@ fn make(
         .iter()
         .map(|&p| props::physical(p, m.vertical, m.block_from_far, far))
         .collect();
+    if names.contains(&props::id("zoom")) {
+        // Lengths from outside are others here though nobody speaks of them.
+        all.extend(ENLARGED.iter().map(|n| props::id(n)));
+    }
     all.sort_unstable();
     all.dedup();
 
@@ -709,6 +743,8 @@ fn make(
     let mut turns = false;
     let mut is_shaped = false;
     let mut will = Will::default();
+    // It may hold what is placed by hand because of how it stands in space.
+    let mut leans = false;
     let mut emphasized = false;
     let mut more = false;
     let mut display = false;
@@ -1103,20 +1139,26 @@ fn make(
                     s.column_height.map(|_| (Some(1), None))
                 };
             }
-            "shape-outside" | "shape-margin" => {
+            "shape-outside" | "shape-margin" | "shape-image-threshold" => {
                 let t = c.text("shape-outside");
-                let margin = c.px("shape-margin");
-                let mut corners = || {
-                    [
-                        "border-top-left-radius",
-                        "border-top-right-radius",
-                        "border-bottom-right-radius",
-                        "border-bottom-left-radius",
-                    ]
-                    .map(|name| c.text(name).to_string())
+                let corners = [
+                    "border-top-left-radius",
+                    "border-top-right-radius",
+                    "border-bottom-right-radius",
+                    "border-bottom-left-radius",
+                ];
+                let says = super::beside::Says {
+                    outside: &t,
+                    margin: c.px("shape-margin").max(0.0),
+                    least: c.number("shape-image-threshold"),
+                    zoom: base.zoom as f32,
+                    corners: corners.map(|name| c.text(name)),
+                    bends: super::shapes::BENT
+                        .map(|name| crate::css::grammar::bend(&c.text(name)) as f32),
                 };
-                let around = crate::scene::skin::around_of(&t, margin, &mut corners);
+                let (around, awaits) = super::beside::read(c.vm, k.0, &says);
                 s.around = around.map(Rc::new);
+                d.awaits = awaits;
             }
             "break-before" | "break-after" => {
                 let value = c.text(name);
@@ -1159,12 +1201,12 @@ fn make(
             "opacity" => d.faint |= c.number(name) < 1.0,
             "mix-blend-mode" => d.faint |= &*c.text(name) != "normal",
             "isolation" => d.faint |= &*c.text(name) == "isolate",
+            // What passes on its own is painted as one.
+            "view-transition-name" => d.faint |= &*c.text(name) != "none",
             "backface-visibility" | "perspective-origin" => is_shaped = true,
             "transform-style" => {
                 is_shaped = true;
-                if &*c.text(name) == "preserve-3d" {
-                    (s.holds, s.holds_fixed) = (true, true);
-                }
+                leans |= &*c.text(name) == "preserve-3d";
             }
             "z-index" => d.level = c.text(name).parse().ok(),
             "filter" | "backdrop-filter" => {
@@ -1175,19 +1217,17 @@ fn make(
             }
             "perspective" => {
                 is_shaped = true;
-                if &*c.text(name) != "none" {
-                    (s.holds, s.holds_fixed) = (true, true);
-                }
+                leans |= &*c.text(name) != "none";
             }
             "will-change" => will = Will::of(&c.text(name)),
-            "transform" | "translate" | "rotate" | "scale" | "transform-origin" | "offset-path" => {
-                turns = true;
-            }
+            "transform" | "translate" | "rotate" | "scale" | "transform-origin"
+            | "transform-box" | "offset-path" => turns = true,
             "list-style-type" => d.list.kind = c.text(name),
             "list-style-position" => d.list.inside = &*c.text(name) == "inside",
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
             "anchor-scope" => d.anchor_scope = c.text(name),
+            "reading-flow" => d.reads = &*c.text(name) != "normal",
             "field-sizing" => d.fits = &*c.text(name) == "content",
             "appearance" => d.bare = &*c.text(name) == "none",
             "position-area" | "position-anchor" | "position-try-fallbacks" => {
@@ -1347,9 +1387,7 @@ fn make(
     }
     if turns {
         d.turn = turn(&mut c).map(Rc::new);
-        if d.turn.is_some() {
-            (s.holds, s.holds_fixed) = (true, true);
-        }
+        leans |= d.turn.is_some();
     }
     if is_shaped {
         let s = shaped(&mut c);
@@ -1423,6 +1461,12 @@ fn make(
                 false => tracks!().shrink = 0.0,
             }
         }
+    }
+    // What runs along lines is no box that could be moved.
+    if s.display == Display::Inline && !trade.is_one_thing() {
+        (d.turn, d.shaped) = (None, None);
+    } else if leans {
+        (s.holds, s.holds_fixed) = (true, true);
     }
     s.folded = folds && s.display.is_table_part();
     // Cells know this by an older name.
@@ -1826,8 +1870,9 @@ fn turn(c: &mut Maker) -> Option<Turn> {
     }
     let scale = c.text("scale");
     if &*scale != "none" {
-        let parts: Vec<&str> = scale.split(' ').take(2).collect();
-        text += &format!("scale({})", parts.join(","));
+        let parts: Vec<&str> = scale.split(' ').collect();
+        let name = if parts.len() == 3 { "scale3d" } else { "scale" };
+        text += &format!("{name}({})", parts.join(","));
     }
     let own_from = text.len();
     let own = c.text("transform");
@@ -1842,6 +1887,7 @@ fn turn(c: &mut Maker) -> Option<Turn> {
     let words = crate::css::decl::words(&origin);
     let word = |i: usize| words.get(i).cloned().unwrap_or("50%".into());
     let origin_text = [word(0), word(1)];
+    let deep = words.get(2).and_then(|t| compute::pixels(t));
     let fixed = match text.contains('%') || text.contains("calc") {
         true => None,
         false => matrix::read(&text).map(|m| m.0),
@@ -1853,6 +1899,8 @@ fn turn(c: &mut Maker) -> Option<Turn> {
         along,
         origin: [c.read(&origin_text[0]), c.read(&origin_text[1])],
         origin_text,
+        deep: deep.filter(|x| x.is_finite()).unwrap_or(0.0),
+        by_content: matches!(&*c.text("transform-box"), "content-box" | "fill-box"),
         env: c.env,
     })
 }

@@ -820,6 +820,8 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             let is = |x: &&str| w.eq_ignore_ascii_case(x);
             !["auto", "all", "will-change"].iter().any(is)
         }),
+        // Those of the engine's own are not for a page to say.
+        "view-type" => kind("name", cur).filter(|w| !w.starts_with("-ua-")),
         "dashed" => match cur.next()? {
             Token::Ident(s) if s.starts_with("--") => Some(escaped(s)),
             _ => None,

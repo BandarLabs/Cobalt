@@ -653,6 +653,10 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
     if k.1 != 0 || !is_size || !v.contains('%') || !crate::layout::is_there(page(vm)) {
         return None;
     }
+    if is_inset(name) && &*cascade::named(vm, k, "position") == "static" {
+        // What stays in its place is not put anywhere by it.
+        return None;
+    }
     crate::layout::refresh_for_script(vm);
     let b = crate::layout::element(page(vm), k.0)?;
     let around = match b.container {
@@ -723,6 +727,15 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         if is_shared {
             let whole = |t: &str, i: usize| super::compute::share(t, &env, room[i]);
             return super::matrix::of(&crate::boxes::look::with_shares(v, &whole));
+        }
+        // Parts of a drawing turn about its corner if no style says otherwise.
+        let of_drawing = page(vm)
+            .dom
+            .element(k.0)
+            .is_some_and(|e| e.name.ns == kobo_dom::ns!(svg) && &*e.name.local != "svg");
+        let is_said = cascade::names(vm, k).has(props::id(name));
+        if of_drawing && name == "transform-origin" && !is_said {
+            return Some("0px 0px".into());
         }
         let mut all = super::decl::words(v);
         for (w, whole) in all.iter_mut().zip(room) {
@@ -812,8 +825,9 @@ fn used_inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<Strin
 /// The room that shares in a transform are of: that within the border of a
 /// box, and for a part of a drawing the box around it or the drawing.
 fn room_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
-    if let Some(size) = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n))) {
-        return size;
+    let own = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n)));
+    if let Some(Some(size)) = own {
+        return Some(size);
     }
     crate::svg::shape::moving_room(vm, n)
 }
@@ -879,6 +893,17 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     css(vm).inline.insert(n, (text.clone(), block));
     page(vm).dom.set_attr(n, local_name!("style"), text);
     crate::changes::settle(vm)
+}
+/// Has the `style` attribute of an element say these values. It is written once
+/// for all of them, and not at all if it says so already.
+pub fn say(vm: &mut Vm, n: NodeId, all: &[(Name, Rc<str>)]) -> Res<()> {
+    change(vm, &Thing::Inline(n), |b| {
+        let mut is_new = false;
+        for (name, v) in all {
+            is_new |= b.set(&name.text(), v, false);
+        }
+        is_new
+    })
 }
 /// The names in a block, as its numbered properties give them.
 pub fn count_names(vm: &mut Vm, t: &Thing) -> usize {

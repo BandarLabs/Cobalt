@@ -1,5 +1,6 @@
 //! Boxes at the side that others go around.
 
+use crate::around::Form;
 use crate::style::{Clear, Float};
 use crate::Id;
 
@@ -15,58 +16,6 @@ struct Shape {
     is_thin: bool,
     /// Lines go around this and not around the box.
     form: Option<Box<Form>>,
-}
-/// The corners of what lines go around, one after another, and how far they
-/// stay away from it.
-#[derive(Clone, Debug)]
-pub(crate) struct Form {
-    pub corners: Vec<[f32; 2]>,
-    pub margin: f32,
-}
-impl Form {
-    /// How far it reaches to the left and to the right between two heights.
-    fn reach(&self, from: f32, to: f32) -> Option<[f32; 2]> {
-        let by = self.margin;
-        let mut out: Option<[f32; 2]> = None;
-        let mut add = |x: f32| {
-            let [l, r] = out.unwrap_or([x, x]);
-            out = Some([l.min(x), r.max(x)]);
-        };
-        for (i, &a) in self.corners.iter().enumerate() {
-            let b = self.corners[(i + 1) % self.corners.len()];
-            // The room around a corner is round.
-            let off = (from - a[1]).max(a[1] - to).max(0.0);
-            // Touching the end of a line alone takes none of its room.
-            if off < by || (from >= to && off <= by) {
-                let x = (by * by - off * off).sqrt();
-                add(a[0] - x);
-                add(a[0] + x);
-            }
-            // And that around an edge is as wide everywhere.
-            let [x, y] = [b[0] - a[0], b[1] - a[1]];
-            let long = x.hypot(y);
-            let aside = match by > 0.0 && long > 0.0 {
-                true => [y * by / long, -x * by / long],
-                false => [0.0; 2],
-            };
-            for s in [1.0, -1.0] {
-                let a = [a[0] + s * aside[0], a[1] + s * aside[1]];
-                let b = [a[0] + x, a[1] + y];
-                let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
-                let touches = from < to && (b[1] == from || a[1] == to);
-                if b[1] < from || a[1] > to || touches {
-                    continue;
-                }
-                let at = |y: f32| match b[1] > a[1] {
-                    true => a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0),
-                    false => a[0],
-                };
-                add(at(from));
-                add(if b[1] > a[1] { at(to) } else { b[0] });
-            }
-        }
-        out
-    }
 }
 impl Shape {
     /// How far lines between two heights stay away from the side.
@@ -198,12 +147,7 @@ impl Floats {
                             bottom: y + height,
                             edge,
                             is_thin: width <= 0.0,
-                            form: form.map(|mut f| {
-                                for c in &mut f.corners {
-                                    *c = [c[0] + x, c[1] + y];
-                                }
-                                Box::new(f)
-                            }),
+                            form: form.map(|f| Box::new(f.moved([x, y]))),
                         });
                     }
                     return (x, y);

@@ -1046,11 +1046,11 @@ impl Flow {
                 reach = (edge - guess - more).max(0.0);
             }
             let size = [got.size[l] + m.along(), reach];
-            let form = look
-                .around
-                .as_ref()
-                .filter(|_| !mode.vertical && !mode.reversed)
-                .map(|a| a.form(size, [e.margin, e.border, e.padding]));
+            let [upper, right, lower, left] = e.margin;
+            let mut shown = [got.size[0] + left + right, got.size[1] + upper + lower];
+            shown[b] = reach;
+            let form = look.around.as_ref();
+            let form = form.map(|a| a.form(shown, [e.margin, e.border, e.padding], mode));
             let mut floats = run.floats.clone();
             let (x, at) = floats.put(id, look.float, from, size, sides, form);
             if (at - guess).abs() > SLACK && turn < 100 {

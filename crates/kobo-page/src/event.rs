@@ -47,7 +47,7 @@ impl Target {
             Target::Obj(o) => Some(o),
         }
     }
-    fn node(self) -> Option<NodeId> {
+    pub(crate) fn node(self) -> Option<NodeId> {
         match self {
             Target::Node(n) => Some(n),
             Target::Obj(_) => None,
@@ -274,7 +274,7 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         text: Value::UNDEFINED,
     }
 }
-/// The moves that a `pointermove` stands for. The program tells of each by an
+/// The moves that a `pointermove`, or what came just before it, stands for. The program tells of each by an
 /// event of its own, so it is one like this, which is made when a page asks.
 pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
     let name = vm.intern("coalescedEvents");
@@ -282,7 +282,8 @@ pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
     let kind = e.kind;
     let at = e.fields.iter().position(|f| f.0 == name)?;
     let list = e.fields[at].1;
-    let is_move = e.trusted && vm.heap.atoms.is_named(kind, "pointermove");
+    let mut moves = ["pointermove", "pointerrawupdate"].iter();
+    let is_move = e.trusted && moves.any(|name| vm.heap.atoms.is_named(kind, name));
     if !is_move || vm.list_from(list).map_or(true, |l| !l.is_empty()) {
         return Some(list);
     }
@@ -482,7 +483,6 @@ pub fn stop_now(vm: &mut Vm, o: Obj) {
     (e.stopped, e.stopped_now) = (true, true);
 }
 /// Whether a script listens for this at an object.
-#[cfg(any(feature = "offline", feature = "sound"))]
 pub fn is_heard_at(vm: &mut Vm, o: Obj, kind: &str) -> bool {
     let kind = vm.intern(kind);
     let all = page(vm).listeners.get(&o);
@@ -731,6 +731,8 @@ pub fn heard(vm: &mut Vm, kind: Atom) {
     } else if text.ends_with("Event") {
         let text = text.to_string();
         crate::svg::moves::listened(vm, &text);
+    } else if text.starts_with("pagereveal") {
+        crate::frame::reveal::heard(vm);
     }
 }
 fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -962,10 +964,27 @@ impl Trees {
     }
 }
 
+/// The button that a `command`, a `toggle` or a `submit` comes from.
+fn button_behind(vm: &mut Vm, e: Obj) -> Option<NodeId> {
+    let event = data(vm, e);
+    let is = |i: &'static Interface| std::ptr::eq(event.interface, i);
+    let name = if is(&COMMAND_EVENT) || is(&TOGGLE_EVENT) {
+        "source"
+    } else if is(&SUBMIT_EVENT) {
+        "submitter"
+    } else {
+        return None;
+    };
+    let fields = event.fields.clone();
+    let atoms = &vm.heap.atoms;
+    let source = fields.iter().find(|f| atoms.is_named(f.0, name))?;
+    conv::as_node(vm, source.1)
+}
 fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
     let event = data(vm, e);
     let (related, composed, kind) = (event.related, event.composed, event.kind);
     let load = vm.heap.atoms.is_named(kind, "load");
+    let source = button_behind(vm, e);
     let around = match target {
         Target::Obj(o) => crate::idb::around(vm, o),
         Target::Node(_) => Vec::new(),
@@ -1017,7 +1036,10 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
         let rel = related.map(|r| trees.looks(r));
         let is_inside = trees.roots.len() >= level;
         if !is_inside {
-            if Some(next) == rel {
+            // Neither of these leaves a tree if from outside it would look
+            // like one that an element gives itself.
+            let own = source.map(|s| retarget(dom, Target::Node(s), next.node()));
+            if Some(next) == rel || Some(next) == own {
                 break;
             }
             level = trees.roots.len();

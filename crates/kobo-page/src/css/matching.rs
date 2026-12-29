@@ -4,6 +4,7 @@
 //! kept until something changes that one of the rules may hang on. Elements
 //! for which the same rules count share one [`Group`] of them.
 
+use super::based;
 use super::cascade::{self, styles, Names, Styles};
 use super::containers::{self, Containers};
 use super::decl;
@@ -629,6 +630,14 @@ pub struct Kept {
 }
 fn gather(vm: &mut Vm, n: NodeId) -> Groups {
     let mut out = Found::default();
+    if based::is_any() {
+        let host = based::host_of_picker(&page(vm).dom, n);
+        let is_own = |h: &NodeId| based::how(vm, *h) == based::How::Menu { picker: true };
+        if let Some(host) = host.filter(is_own) {
+            out.all = based::rules_of_picker(vm, host);
+            return settled(vm, n, out);
+        }
+    }
     let own = usual(vm);
     collect(vm, &own, n, None, 0, false, &mut out);
     let dom = &page(vm).dom;
@@ -662,12 +671,25 @@ fn gather(vm: &mut Vm, n: NodeId) -> Groups {
         };
         out.all.push((0, hit));
     }
+    super::views::spread(vm, n, &mut out.all, &mut out.late);
     settled(vm, n, out)
+}
+/// Adds what an index of the program itself has for an element.
+pub(super) fn add_own(vm: &mut Vm, ix: &Rc<Index>, n: NodeId, all: &mut Vec<(u16, Hit)>) {
+    let mut found = Found::default();
+    collect(vm, ix, n, None, 0, false, &mut found);
+    all.append(&mut found.all);
+}
+/// Lets values be asked for that hang on nothing but these rules.
+pub(super) fn ask_early(vm: &mut Vm, n: NodeId, all: &[(u16, Hit)]) {
+    let groups = sorted(vm, all.to_vec());
+    for_now(vm, n, &groups);
 }
 /// Makes groups of what was found, once those that came late are asked, and
 /// adds what animations come to.
 fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     found.all.retain(|h| !h.1.moved);
+    based::add(vm, n, &mut found.all);
     let mut groups = if found.late.is_empty() {
         let groups = sorted(vm, std::mem::take(&mut found.all));
         let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
@@ -772,9 +794,25 @@ fn for_now(vm: &mut Vm, n: NodeId, groups: &Groups) {
     s.kept_of(connected).insert(n, own);
     s.asked_early = true;
 }
-/// The keyframes of a name that an element can see: those of its own tree, of
-/// the one it holds and of those around it.
-pub fn frames(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<Rule>> {
+/// The keyframes of a name that an element can see: those of the tree in which
+/// it is told to move and of those around that. Where that is not known, those
+/// of its own tree, of the one it holds and of those around it.
+pub fn frames(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Rc<Rule>> {
+    let n = k.0;
+    if k.1 != 0 && name.starts_with("-ua-") {
+        if let Some(f) = super::views::frames(page(vm), n, name) {
+            return Some(f);
+        }
+    }
+    if page(vm).dom.shadows {
+        if let Some(tree) = cascade::told_in(vm, k, "animation-name") {
+            let trees = outward(vm, tree);
+            return trees.into_iter().find_map(|tree| {
+                let runs = rules_of(vm, tree);
+                index::ruling(&runs, |r| r.frames.get(name))
+            });
+        }
+    }
     let shadow = page(vm).dom.element(n).and_then(|e| e.shadow);
     let mut trees: Vec<NodeId> = shadow.into_iter().collect();
     let own = page(vm).dom.root(n);
@@ -1519,6 +1557,7 @@ impl<'a> Catch<'a> {
         let s = styles(self.vm);
         let own = s.usual.iter().chain(&s.in_quirks);
         let own = own.chain(s.mended.iter().map(|m| &m.1));
+        let own = own.chain(s.based.runs());
         let all = own.chain(s.trees.values().flat_map(|t| &t.runs));
         all.cloned().collect()
     }
@@ -1681,6 +1720,24 @@ impl<'a> Catch<'a> {
         if !own {
             self.undo(n);
         }
+        if !all && based::is_any() {
+            self.drawn_otherwise(n);
+        }
+    }
+    /// The rules for a control are also those for what opens by it, and what is
+    /// in it may have others too. All of that is looked at again, even where it
+    /// was before.
+    fn drawn_otherwise(&mut self, n: NodeId) {
+        let picker = based::picker_of(&page(self.vm).dom, n);
+        let turned = based::take_turned(self.vm);
+        let s = styles(self.vm);
+        let all = picker.into_iter().chain(turned);
+        let mut known: Vec<NodeId> = all.filter(|n| s.kept.contains_key(n)).collect();
+        for n in &known {
+            // Those that wait for their turn know by then.
+            self.suspected.insert(*n);
+        }
+        self.suspects.append(&mut known);
     }
     /// Forgets the values of all in an element.
     fn undo(&mut self, n: NodeId) {
@@ -2280,12 +2337,22 @@ impl<'a> Catch<'a> {
         }
         let mut all = all.into_iter();
         while !self.cut {
-            let Some(n) = all.next() else { break };
+            let Some(n) = all.next() else {
+                // What is in a control that is drawn otherwise now comes to
+                // be asked again only by that.
+                if self.suspects.is_empty() {
+                    break;
+                }
+                all = std::mem::take(&mut self.suspects).into_iter();
+                continue;
+            };
             self.renew(n);
             self.is_over();
         }
         if self.cut {
-            return self.owe(all.collect());
+            let mut left: Vec<NodeId> = all.collect();
+            left.append(&mut self.suspects);
+            return self.owe(left);
         }
         self.undone.extend(self.undone_before.drain());
         let other = self.all_undone || !self.undone.is_empty() || !self.late.is_empty();

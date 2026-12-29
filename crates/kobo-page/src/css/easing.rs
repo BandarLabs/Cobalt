@@ -195,7 +195,9 @@ fn points(args: &mut Cur) -> Option<Vec<[f64; 2]>> {
             furthest = furthest.max(p / 100.0);
             Some(furthest)
         };
-        let first = places[0].and_then(&mut place);
+        // One that begins without a place is at the start, and none is before it.
+        let unsaid = (all.is_empty() && places[0].is_none()).then_some(0.0);
+        let first = places[0].or(unsaid).and_then(&mut place);
         all.push((first, y));
         if let Some(second) = places[1].and_then(place) {
             all.push((Some(second), y));
@@ -286,6 +288,7 @@ mod tests {
         assert_eq!(at("steps(3, jump-none)", 0.5), 0.5);
         assert_eq!(at("linear(0, 1 20% 40%, 0)", 0.7), 0.5);
         assert_eq!(at("linear(0, 0.2, 1)", 0.25), 0.1);
+        assert_eq!(at("linear(0, 0.1 -10%, 1)", 0.5), 0.55);
         assert_eq!(at("linear", 1.5), 1.5);
         assert!(Easing::read("cubic-bezier(2, 0, 0, 0)").is_none());
         assert!(Easing::read("steps(1, jump-none)").is_none());
