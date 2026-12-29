@@ -1,7 +1,7 @@
 //! Where a box that goes on in other columns is cut, for what is drawn over
 //! the whole of it.
 
-use super::{Axes, Flow, Id};
+use super::{Axes, Flow, Id, Mode};
 
 /// A piece of a box, by how far down the box it begins and ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +15,10 @@ pub(crate) struct Cut {
 }
 
 impl Flow {
+    /// Which way text goes in the columns that a box is cut between.
+    pub(crate) fn slice_mode(&self, id: Id) -> Option<Mode> {
+        self.slice(id).map(|s| s.mode)
+    }
     /// The pieces of a box, or none if it is whole.
     pub(crate) fn cuts(&self, id: Id) -> Vec<Cut> {
         let mut out = Vec::new();

@@ -122,20 +122,14 @@ impl<'a> Shown<'a> {
     ) -> Option<[f32; 3]> {
         self.d.flow.column_ancestor_piece(ancestor, child, index)
     }
-    /// The lines between the columns of a text, from its contents on.
-    pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
-        self.d.flow.between_columns(id)
-    }
-    /// The gaps in a grid or a flexible box that lines are drawn in.
-    pub fn gaps(self, id: Id) -> &'a [kobo_flow::gaps::Gap] {
-        self.d.flow.gaps(id)
+    /// The gaps that lines are drawn in, for each piece of a box, and how far
+    /// that is moved.
+    pub fn gaps_in_pieces(self, id: Id) -> Vec<(Vec<kobo_flow::gaps::Gap>, [f32; 2])> {
+        self.d.flow.gaps_in_pieces(id)
     }
     /// What an `offset-path` does to a box, about its corner.
     pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
         self.boxes.along(self.d, id)
-    }
-    pub fn between_rows(self, id: Id) -> &'a [[f32; 3]] {
-        self.d.flow.between_rows(id)
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {

@@ -379,6 +379,7 @@ impl Flow {
         if let Some(r) = &mut self.node_mut(id).rare {
             r.between = Vec::new();
             r.between_rows = Vec::new();
+            r.column_rows = None;
         }
         let gap = self
             .len(look.gap[1], Some(run.line))
@@ -394,6 +395,16 @@ impl Flow {
         .min(1000.0);
         let whole = run.line;
         let each = ((whole - gap * (n - 1.0)) / n).max(0.0);
+        if look.has_lines {
+            self.node_mut(id).rare().column_rows = Some(Box::new(rules::Rows {
+                count: n as usize,
+                each,
+                gap,
+                row_gap: self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0),
+                whole,
+                rows: Vec::new(),
+            }));
+        }
         // What goes over all columns parts the rest.
         let mut from = 0;
         while from <= kids.len() {
@@ -442,6 +453,14 @@ impl Flow {
             );
             if let Some(&k) = kids.get(to) {
                 self.block(run, k);
+                let p = &self.node(k).place;
+                let over = rules::Row {
+                    top: p.at[1],
+                    bottom: p.at[1] + p.size[run.mode.block()],
+                    is_over: true,
+                    ..rules::Row::default()
+                };
+                self.keep_row(id, over);
             }
             from = to + 1;
         }
@@ -1050,6 +1069,21 @@ impl Flow {
             self.node_mut(run.owner).rare().between.extend(between);
         }
         let last_row = positions(starts.len() - 1).1;
+        for i in 0..=last_row {
+            let used = match last_row {
+                0 => starts.len(),
+                _ => starts.len().saturating_sub(i * n).min(n),
+            };
+            let long = auto_rows.get(i).map_or(rule_height, |r| r.1);
+            let row = rules::Row {
+                top: row_top(i),
+                bottom: row_top(i) + long,
+                used,
+                follows: i > 0 && nested.is_none(),
+                is_over: false,
+            };
+            self.keep_row(run.owner, row);
+        }
         if last_row > 0 && nested.is_none() {
             let rows = (1..=last_row).map(|i| [0.0, row_top(i) - row_gap / 2.0, whole]);
             self.node_mut(run.owner).rare().between_rows.extend(rows);
@@ -1390,7 +1424,14 @@ impl Flow {
                     axes.in_flow(p.at, p.moved, p.size[block])
                 };
                 kids.sort_by(|a, b| offset(a).total_cmp(&offset(b)));
-                if display.is_flex() {
+                let gutters = display.is_grid().then(|| self.gutters_in(id, block));
+                if let Some(all) = gutters.filter(|all| !all.is_empty()) {
+                    margins.extend(all.into_iter().map(|[middle, wide]| {
+                        // Only the axis it is measured along matters here.
+                        let y = axes.offset([middle; 2], 0.0);
+                        [at + y - wide / 2.0, at + y + wide / 2.0]
+                    }));
+                } else {
                     // A gutter between successive flex lines (or items
                     // on one column track) is truncated at a break.
                     let gap = self.len(self.node(id).look.gap[0], run.base).unwrap_or(0.0);
@@ -1403,14 +1444,15 @@ impl Flow {
                         let start = offset(&k);
                         if end > 0.0 && gap > 0.0 && start - end >= gap - 0.01 {
                             margins.push([at + start - gap, at + start]);
-                            if item.look.column_breaks[0] {
+                            if display.is_flex() && item.look.column_breaks[0] {
                                 forced.push(at + start);
                             }
                         }
                         end = end.max(start + item.place.size[block]);
                     }
                     if let Some(h) = limit.filter(|_| {
-                        up.is_none()
+                        display.is_flex()
+                            && up.is_none()
                             && last_block == Some(id)
                             && at == 0.0
                             && gap == 0.0

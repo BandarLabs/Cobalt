@@ -260,6 +260,8 @@ struct Rare {
     /// Forced breaks at the first and last flex line or grid row in block order.
     track_breaks: [bool; 2],
     column_slice: Option<columns::Slice>,
+    /// Its rows of columns, if lines are drawn in the gaps of these.
+    column_rows: Option<Box<columns::rules::Rows>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
 }

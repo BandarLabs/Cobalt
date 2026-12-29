@@ -12,7 +12,6 @@ use super::read::{self, Size};
 use super::skin::{self, get, Area, Fit, Skin, P};
 use super::Painter;
 use crate::css::cascade;
-use crate::css::decl::for_gaps;
 use crate::flow::Source;
 use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
@@ -649,10 +648,7 @@ impl Painter<'_, '_> {
                 }
             }
         }
-        if skin_is_seen && look.has_lines && look.columns.is_some() {
-            self.gap_rules(id);
-        }
-        if skin_is_seen {
+        if skin_is_seen && look.has_lines {
             self.between_items(id);
         }
         self.formula(id);
@@ -692,87 +688,10 @@ impl Painter<'_, '_> {
             self.text_items(runs);
         }
     }
-    /// Lines between columns and between rows of these, after the background.
-    /// Those between rows are over the others where they cross.
-    fn gap_rules(&mut self, id: Id) {
-        let Some(k) = self.d.key(self.vm, id) else {
-            return;
-        };
-        let lines = [
-            self.d.between_columns(id).to_vec(),
-            self.d.between_rows(id).to_vec(),
-        ];
-        let rules = [
-            (P::ColumnRuleStyle, P::ColumnRuleWidth, P::ColumnRuleColor),
-            (P::RowRuleStyle, P::RowRuleWidth, P::RowRuleColor),
-        ];
-        let mode = self.d.look(id).mode;
-        let corner = self.frame(id).area(Area::Content).at;
-        for (i, (style, width, color)) in rules.into_iter().enumerate() {
-            let lines = &lines[i];
-            if lines.is_empty() {
-                continue;
-            }
-            let said = [style, width, color].map(|p| get(self.vm, k, p));
-            let [styles, widths, colors] = said.each_ref().map(|t| for_gaps(t, lines.len()));
-            let axis = [mode.line(), mode.block()][i];
-            for (n, &[x, y, long]) in lines.iter().enumerate() {
-                let (style, width) = (skin::line_style(styles[n]), read::px(widths[n]));
-                if style == LineStyle::None || width <= 0.0 {
-                    continue;
-                }
-                let color = read::color(colors[n]).unwrap_or(self.skin(id).color);
-                let mut r = Rect {
-                    at: [corner[0] + x, corner[1] + y],
-                    size: [long; 2],
-                };
-                r.at[axis] -= width / 2.0;
-                r.size[axis] = width;
-                self.gap_line_in(id, r, axis, style, color);
-            }
-        }
-    }
-    /// A line in a gap of a box that may itself go on in another column. Where
-    /// it runs down the box it is drawn in each piece of that.
-    pub(super) fn gap_line_in(
-        &mut self,
-        id: Id,
-        r: Rect,
-        axis: usize,
-        style: LineStyle,
-        color: Color,
-    ) {
-        let block = self.d.look(id).mode.block();
-        let pieces = match axis == block {
-            true => Vec::new(),
-            false => self.d.column_pieces(id),
-        };
-        if pieces.is_empty() {
-            return self.gap_line(r, axis, style, color);
-        }
-        let from = r.at[block] - self.at(id)[block];
-        let to = from + r.size[block];
-        let mut start = 0.0;
-        for [dx, dy, extent] in pieces {
-            let end = start + extent;
-            let (low, high) = (from.max(start), to.min(end));
-            if high > low {
-                let mut part = r;
-                part.at = [part.at[0] + dx, part.at[1] + dy];
-                part.at[block] += low - start - from;
-                part.size[block] = high - low;
-                self.gap_line(part, axis, style, color);
-            }
-            start = end;
-            if start >= to {
-                break;
-            }
-        }
-    }
     /// A line in a gap, which is upright for the axis 0.
     pub(super) fn gap_line(&mut self, r: Rect, axis: usize, style: LineStyle, color: Color) {
-        // It is the left or the upper edge of a box that is no larger.
-        let side = [3, 0][axis];
+        // It is the left or the lower edge of a box that is no larger.
+        let side = [3, 2][axis];
         let (mut styles, mut widths) = ([LineStyle::None; 4], [0.0; 4]);
         (styles[side], widths[side]) = (style, r.size[axis]);
         self.push(Item::Border {

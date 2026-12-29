@@ -53,7 +53,7 @@ pub struct Part {
     pub goes_on: bool,
 }
 /// Says of each part how wide the gaps are between it and those beside it.
-fn meet(parts: &mut [Part]) {
+pub(crate) fn meet(parts: &mut [Part]) {
     for i in 1..parts.len() {
         let wide = (parts[i].from - parts[i - 1].to).abs();
         parts[i - 1].ends[1] = Some(wide);
@@ -83,7 +83,7 @@ pub(crate) struct Way {
     pub back: Option<f32>,
 }
 impl Way {
-    fn at(self, x: f32) -> f32 {
+    pub(crate) fn at(self, x: f32) -> f32 {
         let x = self.start + x;
         self.back.map_or(x, |whole| whole - x)
     }
@@ -276,9 +276,25 @@ impl crate::Flow {
     pub fn gaps(&self, id: Id) -> &[Gap] {
         let n = self.node(id);
         match &n.rare {
-            Some(r) if n.look.has_lines => &r.gaps,
+            Some(r)
+                if n.look.has_lines && (n.look.display.is_flex() || n.look.display.is_grid()) =>
+            {
+                &r.gaps
+            }
             _ => &[],
         }
+    }
+    /// The middle of each gap that goes across a side of the page, and how wide
+    /// it is, for a grid with lines in its gaps.
+    pub(crate) fn gutters_in(&self, id: Id, axis: usize) -> Vec<[f32; 2]> {
+        // Each lane has gaps of its own, and no break goes through all of them.
+        let is_there = |g: &&Gap| g.axis == axis && g.wide > 0.0;
+        let look = &self.node(id).look;
+        if look.tracks.as_ref().is_some_and(|t| t.lanes.is_some()) {
+            return Vec::new();
+        }
+        let all = self.gaps(id).iter().filter(is_there);
+        all.map(|g| [g.middle, g.wide]).collect()
     }
     /// The items on each line, once they have their places on it.
     pub(crate) fn rows_of(
