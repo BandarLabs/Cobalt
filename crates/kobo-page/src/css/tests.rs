@@ -19,6 +19,12 @@ impl Net for Nothing {
 /// What a script says in a page with this in it. `t` is the element with that
 /// name and `cs` its computed style.
 fn says(body: &str, script: &str) -> String {
+    let start = "var t = document.getElementById('t'), cs = t && getComputedStyle(t);
+        var error = f => { try { f(); return 'none' } catch (e) { return e.name } };";
+    let told = page_of(body).eval(&format!("{start}{script}"));
+    told.unwrap_or_else(|e| format!("{e:?}"))
+}
+fn page_of(body: &str) -> LivePage {
     let options = Options {
         fonts: Some(Rc::new(kobo_flow::Average)),
         ..Options::default()
@@ -27,10 +33,7 @@ fn says(body: &str, script: &str) -> String {
     p.read(&format!("<!doctype html><body>{body}"));
     p.end();
     p.run(Duration::from_millis(50));
-    let start = "var t = document.getElementById('t'), cs = t && getComputedStyle(t);
-        var error = f => { try { f(); return 'none' } catch (e) { return e.name } };";
-    p.eval(&format!("{start}{script}"))
-        .unwrap_or_else(|e| format!("{e:?}"))
+    p
 }
 fn all_say(body: &str, cases: &[(&str, &str)]) {
     for (script, want) in cases {

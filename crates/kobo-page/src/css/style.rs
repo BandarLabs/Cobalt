@@ -550,7 +550,7 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
             let mut one = |l: u16| {
                 let l = if moves { physical_of(vm, k, l) } else { l };
                 let now = match moves {
-                    true => super::moving::now(vm, k, &Name::Long(l)),
+                    true => super::moving::read(vm, k, &Name::Long(l)),
                     false => None,
                 };
                 let v = now.unwrap_or_else(|| cascade::value(vm, k, l));

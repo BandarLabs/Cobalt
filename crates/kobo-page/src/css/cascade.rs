@@ -1383,6 +1383,18 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     }
 }
 
+/// Whether an element is in a frame, and rules for it ask how large that is. The
+/// page around it says so, which is laid out first then.
+pub fn hangs_on_a_frame(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    if crate::frame::frame_of(p, doc).is_none() {
+        return false;
+    }
+    let root = p.dom.root(n);
+    rules_of(vm, root).iter().any(|r| r.sized)
+}
+
 fn registered(vm: &mut Vm, k: Key) -> Rc<Known> {
     let doc = page(vm).dom.node(k.0).doc;
     if let Some(known) = styles(vm).known.get(&doc) {

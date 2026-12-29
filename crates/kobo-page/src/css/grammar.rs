@@ -1234,7 +1234,7 @@ pub fn resolve_one(cur: &mut Cur, env: &Env, percent: Option<Kind>) -> Option<St
         // No angle is endless, and what is no number is nothing.
         Calc::Num(n, u) if n.is_nan() || u == "deg" => value::dimension(0.0, u),
         // As far as a length goes, and all else no further.
-        Calc::Num(n, u) => value::dimension(33_554_400.0_f64.copysign(n), u),
+        Calc::Num(n, u) => value::dimension(value::MOST.copysign(n), u),
         c => c.write(),
     })
 }

@@ -867,9 +867,22 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
         return None;
     }
     let mut closed = !same;
-    if matches!(l.whose, Whose::Link) {
-        closed &= attr(vm, n, "crossorigin").is_none();
-        let integrity = attr(vm, n, "integrity").unwrap_or_default();
+    let says = match &l.whose {
+        Whose::Link => Some((
+            attr(vm, n, "crossorigin").is_some(),
+            attr(vm, n, "integrity").unwrap_or_default(),
+        )),
+        Whose::Import(r) => match &r.what {
+            What::Import { asking, .. } => {
+                let integrity = asking.integrity.clone().unwrap_or_default();
+                Some((asking.across.is_some(), integrity))
+            }
+            _ => None,
+        },
+        Whose::Ahead { .. } => None,
+    };
+    if let Some((is_across, integrity)) = says {
+        closed &= !is_across;
         if !integrity.is_empty() && (closed || !crate::fetch::sha::matches(&l.body, &integrity)) {
             return None;
         }

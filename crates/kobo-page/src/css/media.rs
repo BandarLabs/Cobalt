@@ -198,11 +198,8 @@ pub fn of_container(src: &str, all: &[Tok]) -> Option<Cond> {
         return None;
     }
     let mut cur = Cur::new(&toks);
-    let c = match sound(&toks) {
-        true => condition(&mut cur, Some(src), true, &|c| of_box(src, c)).filter(|_| cur.done()),
-        false => None,
-    };
-    Some(c.unwrap_or_else(|| Cond::Unknown(verbatim(src, &toks).into())))
+    let cond = sound(&toks).then(|| condition(&mut cur, Some(src), true, &|c| of_box(src, c)))?;
+    cond.filter(|_| cur.done())
 }
 fn of_box(src: &str, cur: &mut Cur) -> Option<Cond> {
     let Token::Function(f) = cur.peek()? else {

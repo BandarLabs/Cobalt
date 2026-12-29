@@ -202,6 +202,9 @@ pub struct Index {
     pub functions: HashMap<String, Vec<Rc<Function>>>,
     /// Some of the rules are in `@container`.
     pub asks: bool,
+    /// Some hang on how large the window is. The one of a frame is as large as
+    /// the page around it has made that.
+    pub sized: bool,
     pub speaks: Speaks,
     /// Its place among those of the same tree; the greater wins.
     pub place: Cell<u32>,
@@ -234,6 +237,7 @@ impl Default for Index {
             speaks: Speaks::default(),
             place: Cell::new(0),
             ranks: RefCell::new(Rc::new([])),
+            sized: false,
             leads: false,
             bytes: 0,
         }
@@ -378,7 +382,7 @@ struct Builder<'a> {
     pseudos: &'a mut Vec<Rc<PseudoElement>>,
 }
 impl Builder<'_> {
-    fn holds(&self, m: &super::rules::Media) -> bool {
+    fn holds(&mut self, m: &super::rules::Media) -> bool {
         let named = |n: &str| self.named.get(n).cloned();
         media::matches(&m.borrow(), self.screen, &named)
     }
