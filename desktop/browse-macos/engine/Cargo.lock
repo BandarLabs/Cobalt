@@ -1162,6 +1162,7 @@ dependencies = [
 name = "kobo-js"
 version = "0.3.92"
 dependencies = [
+ "libm",
  "miniz_oxide 0.9.1",
  "regex-syntax",
  "unicode-ident",
