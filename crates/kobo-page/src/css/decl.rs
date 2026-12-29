@@ -1509,7 +1509,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                     format!("{out} / {}", v[4])
                 }
             }
-            "position-try" if v[1] == "none" && v[0] != start(0) => v.join(" "),
+            "position-try" if v[0] == start(0) => v[1].into(),
+            "position-try" => v.join(" "),
             "animation-range" => {
                 let (starts, ends) = (commas(v[0]), commas(v[1]));
                 if starts.len() != ends.len() {

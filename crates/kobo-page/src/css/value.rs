@@ -389,7 +389,7 @@ impl Calc {
     /// stands for, if it may mix with other things.
     pub fn read(cur: &mut Cur, percent: Option<Kind>) -> Option<(Calc, Kind)> {
         let name = cur.function()?;
-        if !is_math(&name) {
+        if !is_math(&name) && !is_far(&name) {
             return None;
         }
         let c = function(cur, percent, 0)?;
