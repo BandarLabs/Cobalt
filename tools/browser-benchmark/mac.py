@@ -29,6 +29,19 @@ def run(source, engine, out):
         exercise(binary, engine, out, sources)
 
 
+def scroll(ask, checks):
+    wheel = ask('wheel 130 170 95 16')
+    ask('wait 500')
+    checks['scroll'] = bool(re.search(r' top=[1-9]', ask('state')))
+    if not checks['scroll']:
+        # Keep a failed wheel check. A separate Page Down may still let us
+        # exercise the native link and Back command in a background window.
+        ask('key \uf72d 121')
+        ask('wait 500')
+        checks['Page Down'] = bool(re.search(r' top=[1-9]', ask('state')))
+    return wheel
+
+
 def exercise(binary, engine, out, sources):
     with tempfile.TemporaryDirectory() as profile, selectors.DefaultSelector() as monitor:
         env = dict(os.environ, SMALT_ENGINE=str(engine.resolve()), SMALT_DATA=profile)
@@ -60,19 +73,17 @@ def exercise(binary, engine, out, sources):
                 checks = {'load': loaded(HOME, 'Example Domain')}
                 if not checks['load']:
                     raise ValueError('Journey 001 did not load')
-                wheel = ask('wheel 130 170 95 16')
-                ask('wait 500')
-                checks['scroll'] = bool(re.search(r' top=[1-9]',ask('state')))
+                wheel = scroll(ask, checks)
                 # Restrict the native click to the expected public link.
                 point = ask("js (()=>{let a=document.querySelector('a');"
                             "if(!a||!['" + ARTICLE + "','https://iana.org/help/example-domains']"
                             ".includes(a.href))return 'missing';"
                             "let r=a.getBoundingClientRect();"
-                            "return [r.left+r.width/2,r.top+r.height/2].join(',')})()")
-                if not re.fullmatch(r'[0-9.]+,[0-9.]+', point):
+                            "return [r.left+r.width/2,r.top+r.height/2,innerWidth,innerHeight].join(',')})()")
+                if not re.fullmatch(r'[0-9.]+(?:,[0-9.]+){3}', point):
                     raise ValueError('No visible IANA link at the expected destination')
-                x,y = map(float, point.split(','))
-                if not (0 < x < 720 and 0 < y < 510):
+                x, y, width, height = map(float, point.split(','))
+                if not (0 < x < min(width, 720) and 0 < y < min(height, 510)):
                     raise ValueError('Link outside native viewport')
                 ask(f'click {x} {y}')
                 checks['click'] = loaded(ARTICLE, 'Example Domains')

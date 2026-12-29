@@ -11,6 +11,7 @@ import device
 import dashboard
 import fixture
 import journeys
+import mac
 import network
 import visual
 import wpt
@@ -318,6 +319,23 @@ class Comparisons(unittest.TestCase):
             self.assertNotIn('Static rendering', page)
             self.assertIn('FAILED', page)
             self.assertNotIn('<b>',dashboard.table(['title'],[['<b>']]))
+
+
+class NativeWindow(unittest.TestCase):
+    def test_page_down_does_not_mask_a_missed_wheel(self):
+        for initial in (0, 242):
+            states = iter([initial, 242])
+            actions = []
+
+            def ask(command):
+                actions.append(command)
+                return f'window top={next(states)}' if command == 'state' else 'ok'
+
+            checks = {}
+            mac.scroll(ask, checks)
+            self.assertEqual(checks['scroll'], bool(initial))
+            self.assertEqual(checks.get('Page Down'), True if not initial else None)
+            self.assertEqual(any(a.startswith('key ') for a in actions), not initial)
 
 
 if __name__ == '__main__':
