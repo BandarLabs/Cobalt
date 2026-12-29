@@ -930,6 +930,7 @@ function openPanel() {
         });
     });
     return [
+      h("p", { class: "quiet" }, "The Books and Articles folders on your Kobo drive are outside this backup. Copy them separately."),
       group(row("Last backup", data.taken ? new Date(data.taken).toLocaleString() : "No backup yet",
         data.bytes ? fileSize(data.bytes) : null)),
       h("div", { class: "actions" },

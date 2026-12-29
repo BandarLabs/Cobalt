@@ -104,9 +104,27 @@ coordinates to Open-Meteo. An agenda is a tab-separated text file of up to
 
 #### Restore a backup
 
-Open **Backups** for the saved reader or **Restore** on the mounted Kobo.
-Close Cobalt on the reader. Leave the folder blank for the latest backup
-or enter the full path to a specific backup folder under your home folder.
+A Cobalt backup includes saved app data, settings, app accounts, dictionaries
+and Sync folders. Keep the backup private. Store apps may need to download
+again, and websites in Browse may ask you to sign in again.
+
+**Copy your reading files separately.** The `Books` and `Articles` folders
+at the top of the Kobo drive are outside the backup. Keep those files with
+their original names and paths so Books can find your reading positions.
+
+These commands make a backup, show the newest copy and preview a restore.
+Close Cobalt on the reader before the preview.
+
+```sh
+kobo backup
+kobo backup last
+kobo restore --dry-run
+```
+
+In the browser companion, open **Backups** for the saved reader or **Restore**
+on the mounted Kobo. Close Cobalt on the reader. Leave the folder blank
+for the latest backup or enter the full path to a specific backup folder
+under your home folder.
 Choose **Preview Restore** and check the target and planned changes. The
 preview leaves reader data alone. Confirm **Restore** to back up the current
 data and replace it with the saved app data, accounts and settings.
