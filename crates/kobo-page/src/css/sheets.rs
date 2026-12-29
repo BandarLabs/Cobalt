@@ -543,7 +543,7 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
         at = above.and_then(|r| r.home());
     }
     let mut request = request(&url, asking.across.as_deref());
-    request.policy = asking.policy.unwrap_or("");
+    request.policy = asking.policy.unwrap_or(sheet.policy());
     request.told = sheet.href.as_ref().map_or("", |_| &*sheet.base).into();
     start(vm, g, Whose::Import(r), request);
 }
@@ -864,6 +864,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let text = crate::script::decode_as(&l.body, kind, &fallback);
     let mut sheet = Sheet::new(&text, &l.head.url);
     sheet.href = Some(l.url.clone());
+    sheet.policy = crate::fetch::policy::of_answer(&l.head.headers);
     sheet.closed = closed;
     sheet.is_old = quirks;
     match &l.whose {

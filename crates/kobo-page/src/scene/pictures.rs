@@ -627,6 +627,10 @@ fn ask(vm: &mut Vm, key: Rc<str>) {
     }
     let mut request = Request::picture(&key);
     request.initiator = "css";
+    if let Some((sheet, policy)) = crate::css::whence::of(vm, &key) {
+        request.told = sheet.to_string();
+        request.policy = policy;
+    }
     let mut request = page(vm).sign(request);
     if has_strangers {
         request.is_for_somebody();
