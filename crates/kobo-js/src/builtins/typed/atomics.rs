@@ -10,7 +10,7 @@
 
 use super::array::validate;
 use super::codec::{self, shift};
-use crate::agents::{lock, Place as At};
+use crate::agents::{lock, Place as At, Ticket};
 use crate::data::{ElemKind, TypedData};
 use crate::shape::attr;
 use crate::value::{Obj, Res, Value};
@@ -261,6 +261,9 @@ fn notify(vm: &mut Vm, c: &Call) -> Res<Value> {
     let woken = lock(&vm.agents.line).wake(at, most);
     if woken > 0 {
         settle(vm, None);
+        if let Some(w) = vm.waits {
+            (w.woke)(vm);
+        }
     }
     Ok(Value::from_usize(woken))
 }
@@ -293,7 +296,8 @@ fn prepare(vm: &mut Vm, c: &Call, blocking: bool) -> Res<Verdict> {
     } else {
         q.max(0.0)
     };
-    if blocking && !vm.agent_can_suspend {
+    let may = |vm: &mut Vm| vm.waits.is_some_and(|w| (w.may)(vm));
+    if blocking && !vm.agent_can_suspend && !may(vm) {
         return Err(vm.type_error("Atomics.wait cannot be called here"));
     }
     if read(vm, &Place { t, index: i })? != expected {
@@ -304,6 +308,14 @@ fn prepare(vm: &mut Vm, c: &Call, blocking: bool) -> Res<Verdict> {
 fn wait(vm: &mut Vm, c: &Call) -> Res<Value> {
     match prepare(vm, c, true)? {
         Verdict::NotEqual => Ok(vm.new_str("not-equal")),
+        Verdict::Wait(timeout, at) if timeout > 0.0 && vm.waits.is_some() => {
+            let ticket = Ticket::new(vm.agents.line.clone(), at);
+            let limit = Duration::try_from_secs_f64(timeout / 1000.0).ok();
+            if vm.waits.is_some_and(|w| (w.park)(vm, ticket, limit)) {
+                return Err(vm.park_here());
+            }
+            Err(vm.type_error("Atomics.wait cannot stand still within a native function"))
+        }
         Verdict::Wait(timeout, _) if !vm.has_others() => {
             sleep(vm, timeout)?;
             Ok(vm.new_str("timed-out"))
@@ -375,6 +387,11 @@ fn wait_async(vm: &mut Vm, c: &Call) -> Res<Value> {
             let ticket = Value::num(ticket as f64);
             for v in [ticket, promise.into(), Value::double(now() + timeout)] {
                 vm.heap.push_elem(list, v);
+            }
+            if let Some(w) = vm.waits {
+                vm.root(promise.into());
+                let limit = Duration::try_from_secs_f64(timeout / 1000.0).ok();
+                (w.later)(vm, limit);
             }
             (true, promise.into())
         }

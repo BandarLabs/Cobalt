@@ -52,6 +52,7 @@ static FEATURES: &[Feature] = &[
     own("camera"),
     own("clipboard-read"),
     there("clipboard-write", false),
+    there("cross-origin-isolated", false),
     there("deferred-fetch", false),
     there("deferred-fetch-minimal", true),
     own("display-capture"),

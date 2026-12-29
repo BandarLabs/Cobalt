@@ -1273,7 +1273,7 @@ fn change_state(vm: &mut Vm, c: &Call) -> Res<Value> {
     let address = c.arg(vm, 2);
     let address = conv::text_or_null(vm, address)?.map(|t: Text| t.well_formed());
     let v = c.arg(vm, 0);
-    let state = crate::cloning::write(vm, v, &[])?;
+    let state = crate::cloning::write_to_keep(vm, v)?;
     let here = here(vm);
     let mut url = here.href();
     if let Some(a) = address.filter(|a| !a.is_empty()) {

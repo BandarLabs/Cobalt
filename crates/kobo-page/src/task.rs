@@ -50,6 +50,9 @@ struct Line {
     /// By when they are due. Those of the same time run in the order they were
     /// set, which the second number counts.
     timers: BTreeMap<(Instant, u64), Timer>,
+    /// How many timers there were in all before the worker of this line began.
+    /// Its scripts count their own from one.
+    before: u32,
 }
 impl Line {
     fn trace(&self, m: &mut Marker) {
@@ -119,7 +122,20 @@ impl Tasks {
     }
     /// The realm of a new worker gets a line of its own.
     pub fn add_worker(&mut self, r: RealmId) {
-        self.workers.push((r, Line::default()));
+        let line = Line {
+            before: self.next,
+            ..Line::default()
+        };
+        self.workers.push((r, line));
+    }
+    /// How many timers there were before the scripts of a realm began.
+    fn before(&self, r: RealmId) -> u32 {
+        let line = self.workers.iter().find(|w| w.0 == r);
+        line.map_or(0, |l| l.1.before)
+    }
+    /// The number of a timer as the scripts of a realm know it.
+    fn shown(&self, r: RealmId, id: u32) -> Value {
+        Value::from_u32(id.wrapping_sub(self.before(r)))
     }
     /// Whether a worker has something to do now.
     pub fn is_due(&self, worker: RealmId) -> bool {
@@ -274,7 +290,9 @@ pub fn frame_of_worker(vm: &mut Vm, c: &Call) -> Res<Value> {
         base: None,
         by: 0,
     };
-    Ok(Value::from_u32(set_timer(vm, ms, what)))
+    let id = set_timer(vm, ms, what);
+    let p = page(vm);
+    Ok(p.tasks.shown(p.realm, id))
 }
 /// Runs this after so many milliseconds.
 pub fn after(vm: &mut Vm, ms: f64, run: Run, v: Value) -> u32 {
@@ -689,7 +707,8 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
             by,
         },
     );
-    Ok(Value::from_u32(id))
+    let p = page(vm);
+    Ok(p.tasks.shown(p.realm, id))
 }
 pub fn clear_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     let id = c.arg(vm, 0);
@@ -697,6 +716,7 @@ pub fn clear_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     // Only what a script set: the page's own timers are not its to clear.
     let realm = page(vm).realm;
     let tasks = &mut page(vm).tasks;
+    let id = id.wrapping_add(tasks.before(realm));
     let at = tasks.timer_places.get(&id).copied();
     let timer = at.and_then(|at| tasks.line(realm).timers.get(&at));
     if timer.is_some_and(|t| matches!(t.what, What::Script { .. })) {

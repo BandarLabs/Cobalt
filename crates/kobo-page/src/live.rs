@@ -358,18 +358,13 @@ pub fn install(vm: &mut Vm) {
     crate::sanitizer::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
+    crate::notifications::install(vm);
     #[cfg(feature = "offline")]
     crate::offline::install(vm);
     #[cfg(feature = "sound")]
     crate::audio::install(vm);
     crate::window::note_open(vm);
-    hide_shared_memory(vm);
-}
-/// Memory that several threads see at once is only for pages that stand apart
-/// from all others, which none does here.
-pub(crate) fn hide_shared_memory(vm: &mut Vm) {
-    let (global, name) = (vm.global, vm.intern("SharedArrayBuffer"));
-    let _ = vm.delete(global, name);
+    crate::isolation::window_begins(vm);
 }
 
 /// The program has scrolled the page to here.
@@ -413,8 +408,9 @@ impl LivePage {
         p.document = Some(doc);
         vm.host = Some(Box::new(p));
         // The page and its workers share one thread: whoever waited in it for
-        // another would wait for ever.
+        // another would wait for ever. A worker is put aside instead.
         vm.agent_can_suspend = false;
+        vm.waits = Some(crate::isolation::WAITS);
         vm.on_realm = Some(crate::windows::entered);
         vm.on_rejection = Some(crate::script::on_rejection);
         vm.on_fill = Some(crate::idl::fill);
@@ -769,6 +765,16 @@ impl LivePage {
         reader::end(&mut self.vm, doc);
         self.read_on();
     }
+    /// Goes on with the document where it had to wait. What is there of it is
+    /// read before anything that its scripts have asked for is done, as when it
+    /// comes in one piece: they count on finding the rest.
+    fn reads_on(&mut self) -> bool {
+        let more = self.advance();
+        if more && !self.stopped {
+            self.read_on();
+        }
+        more
+    }
     fn read_on(&mut self) {
         let end = clock::now() + MOMENT;
         while self.advance() && clock::now() < end {
@@ -924,7 +930,7 @@ impl LivePage {
             }
         }
         if self.did(crate::task::run_ready)
-            || self.advance()
+            || self.reads_on()
             || self.in_a_window(reader::finish_loading)
         {
             return Status::Busy;

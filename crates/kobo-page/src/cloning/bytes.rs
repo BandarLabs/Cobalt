@@ -307,7 +307,8 @@ fn write_item(o: &mut Out, item: &Item, others: &mut Vec<Packed>) {
             }
         }
         // Nothing is handed over to what lasts.
-        Item::Moved(_) => o.byte(16),
+        // Neither is ever in what is kept.
+        Item::Moved(_) | Item::Shared(_) => o.byte(16),
     }
 }
 fn read_item(i: &mut In, others: &[Packed]) -> Option<Item> {

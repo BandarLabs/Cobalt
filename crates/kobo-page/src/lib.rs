@@ -84,6 +84,7 @@ pub mod idna;
 pub mod import_map;
 pub mod internals;
 pub mod intersection;
+mod isolation;
 pub mod keeping;
 mod kept;
 mod keys;
@@ -106,6 +107,7 @@ mod mouse_tests;
 mod navigation;
 pub mod net;
 pub mod node;
+mod notifications;
 pub mod observer;
 #[cfg(feature = "offline")]
 pub mod offline;

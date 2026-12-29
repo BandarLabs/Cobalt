@@ -199,6 +199,9 @@ impl Page {
     pub fn sign_for(&self, r: RealmId, mut request: Request) -> Signed {
         request.front = front(self, r);
         request.from = origin(self, r);
+        if request.url.starts_with("blob:") {
+            request.place = Some(crate::blob::place_of(self, r));
+        }
         self.make_safe(r, &mut request);
         if let Some(doc) = self.doc_of(r) {
             // What a site is told of its own page goes by no rule.
@@ -285,6 +288,10 @@ impl Page {
         };
         request.from = origin(self, from);
         if !own {
+            let maker = crate::url::origin(&request.url);
+            if request.url.starts_with("blob:") && maker != "null" {
+                request.place = Some(kept_inside(self, realm_around(self, n), maker));
+            }
             self.make_safe(realm_around(self, n), &mut request);
             let doc = self.dom.node(n).doc;
             request.ways = Ways::of(self, doc, what_for(request.dest));

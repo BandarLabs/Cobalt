@@ -106,6 +106,9 @@ pub struct Request {
     /// The address that the page has asked for, where this is a later one on
     /// the way from there. Empty for the first.
     pub first: String,
+    /// Under which name whoever asks keeps things, for the address of a blob.
+    /// `None` when that is nothing to go by.
+    pub place: Option<String>,
     /// Where servers may send it on to, by the page's own rules.
     pub ways: crate::csp::Ways,
     /// Whether the last server that sent it on named an open line, which gave
@@ -272,7 +275,14 @@ impl Request {
     /// asked, for the asking alone could tell them something. `None` when it
     /// may go on.
     pub fn is_stopped_at(&self, next: &Url) -> Option<Head> {
-        (!self.ways.lead_to(next)).then(|| Head {
+        // What has to come from the page's own site does not go anywhere else,
+        // also when it would come back from there.
+        let leaves = self.mode == Mode::SameOrigin
+            && !self.is_own_affair
+            && !self.from.is_empty()
+            && matches!(&*next.scheme, "http" | "https")
+            && next.origin() != self.from;
+        (leaves || !self.ways.lead_to(next)).then(|| Head {
             status: 200,
             url: next.href(),
             ..Head::default()
@@ -772,7 +782,7 @@ pub struct Wire {
     held: Vec<(u64, Request)>,
     /// What `blob:` addresses stand for. They work for anything the page
     /// fetches, because the answer is given here.
-    pub blobs: HashMap<String, (crate::blob::Bytes, String)>,
+    pub blobs: HashMap<String, crate::blob::Given>,
     /// What service workers are asked for.
     #[cfg(feature = "offline")]
     served: served::Served,
@@ -1334,16 +1344,19 @@ impl Wire {
     }
     fn blob(&self, request: &Request) -> Result<(Head, Vec<u8>), String> {
         let url = request.url.split('#').next().unwrap_or("");
-        let (data, kind) = self.blobs.get(url).ok_or("nothing is at this address")?;
+        let given = self.blobs.get(url).ok_or("nothing is at this address")?;
         let owner = Url::parse(url, None).map(|u| u.origin());
         // Another site may show the page that one has made, and no more.
         if request.mode != Mode::Navigate && owner.as_deref() != Some(request.from_text()) {
             return Err("it belongs to another site".into());
         }
+        if request.place.as_ref().is_some_and(|p| *p != given.place) {
+            return Err("it was given out below another site".into());
+        }
         if request.method != "GET" {
             return Err("only GET works here".into());
         }
-        let all = data.get();
+        let all = given.data.get();
         let (mut status, mut body, mut headers) = (200, all, Vec::new());
         let range = |h: &(String, String)| h.0.eq_ignore_ascii_case("range");
         if let Some((_, r)) = request.headers.iter().find(|h| range(h)) {
@@ -1357,7 +1370,7 @@ impl Wire {
             ));
         }
         headers.push(("Content-Length".into(), body.len().to_string()));
-        headers.push(("Content-Type".into(), kind.clone()));
+        headers.push(("Content-Type".into(), given.kind.clone()));
         let head = Head {
             reason: if status == 200 {
                 "OK"

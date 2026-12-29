@@ -63,6 +63,7 @@ pub fn buffer(vm: &mut Vm, v: Value) -> Res<Value> {
         // This says what is wrong with it.
         source(vm, v)?;
     }
+    crate::isolation::own_bytes_only(vm, v)?;
     Ok(v)
 }
 pub fn key(vm: &mut Vm, v: Value) -> Res<Raw> {

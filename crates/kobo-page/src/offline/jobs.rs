@@ -229,6 +229,7 @@ fn register(
             checked: 0.0,
             preload: false,
             preload_header: "true".into(),
+            cookies: Default::default(),
         });
         page(vm).charge(500);
     }
@@ -267,6 +268,8 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
             request.dest = "script";
             request.told = own;
             if is_module {
+                // What a module brings in is fetched as what it is brought into.
+                request.dest = "serviceworker";
                 request.across("");
                 request.credentials = false;
             }
@@ -279,6 +282,18 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
     if !is_kept {
         let header = ("Cache-Control".to_string(), "max-age=0".to_string());
         request.headers.push(header);
+        // Its server need not send again what is here already.
+        if let Some(old) = file.is_none().then(|| known_script(vm, id)).flatten() {
+            let names = [
+                ("etag", "If-None-Match"),
+                ("last-modified", "If-Modified-Since"),
+            ];
+            for (theirs, ours) in names {
+                if let Some(v) = old.head.header(theirs) {
+                    request.headers.push((ours.into(), v.into()));
+                }
+            }
+        }
     }
     let p = page(vm);
     let request = crate::asker::sign_as(&key, request);
@@ -291,6 +306,20 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
         body: Vec::new(),
     };
     registry(p).coming.insert(wire, coming);
+}
+/// The script that the newest worker of a queue's registration has, if a new one
+/// would come from the same address.
+fn known_script(vm: &mut Vm, id: u32) -> Option<Rc<Script>> {
+    let q = queue(page(vm), id)?;
+    let (key, scope) = (q.key.clone(), q.scope.clone());
+    let (url, module) = (q.under.url.clone(), q.under.module);
+    let all = registry(page(vm));
+    let newest = all.at(&key, &scope)?.newest()?;
+    let v = all.see(newest)?;
+    if v.url != url || v.module != module {
+        return None;
+    }
+    registry::script(vm, newest)
 }
 fn fetch(vm: &mut Vm, id: u32, (url, module, via): (String, bool, Via)) {
     if let Some(q) = queue(page(vm), id) {
@@ -343,7 +372,12 @@ fn widest(url: &Url, head: &Head) -> Option<String> {
     let to = Url::parse(allowed.trim(), Some(url))?;
     (to.origin() == url.origin()).then(|| to.pathname())
 }
-fn check(url: &str, scope: &str, got: Got) -> Result<(Head, Vec<u8>), (&'static str, String)> {
+fn check(
+    url: &str,
+    scope: &str,
+    got: Got,
+    is_update: bool,
+) -> Result<(Head, Vec<u8>), (&'static str, String)> {
     let (mut head, body) = got.map_err(|why| ("TypeError", why))?;
     if head.url.is_empty() {
         head.url = url.into();
@@ -352,7 +386,13 @@ fn check(url: &str, scope: &str, got: Got) -> Result<(Head, Vec<u8>), (&'static 
     // worker there.
     if matches!(head.status, 300..=399) || crate::csp::went_on(url, &head.url) {
         let why = "The script is somewhere else.";
-        return Err(("SecurityError", why.into()));
+        // The page has done nothing wrong that only wants a newer one.
+        let name = if is_update {
+            "TypeError"
+        } else {
+            "SecurityError"
+        };
+        return Err((name, why.into()));
     }
     if !(200..300).contains(&head.status) {
         let why = format!("The script could not be loaded: {}.", head.status);
@@ -376,16 +416,16 @@ fn own_came(vm: &mut Vm, id: u32, got: Got) {
     let Some(q) = queue(page(vm), id) else { return };
     let (key, scope) = (q.key.clone(), q.scope.clone());
     let (url, module) = (q.under.url.clone(), q.under.module);
-    let got = match check(&url, &scope, got) {
+    let is_update = q.jobs.front().is_some_and(|j| j.kind == Kind::Update);
+    let is_same = got.as_ref().is_ok_and(|g| g.0.status == 304);
+    let known = is_same.then(|| known_script(vm, id)).flatten();
+    let got = match known {
+        Some(old) => Ok((old.head.clone(), old.body.clone())),
+        None => got,
+    };
+    let got = match check(&url, &scope, got, is_update) {
         Ok(got) => got,
-        Err((name, why)) => {
-            let is_update = { queue(page(vm), id) }
-                .and_then(|q| q.jobs.front())
-                .is_some_and(|j| j.kind == Kind::Update);
-            // The page has done nothing wrong that only wants a newer one.
-            let name = if is_update { "TypeError" } else { name };
-            return fail(vm, id, name, &why);
-        }
+        Err((name, why)) => return fail(vm, id, name, &why),
     };
     let all = registry(page(vm));
     let Some(newest) = all.at(&key, &scope).map(|r| r.newest()) else {
@@ -503,6 +543,7 @@ fn try_new(vm: &mut Vm, id: u32) {
         listens: None,
         rest: None,
         size,
+        routes: Default::default(),
     });
     if let Some(q) = queue(page(vm), id) {
         q.under.version = Some(version);
@@ -590,7 +631,7 @@ pub fn installed(vm: &mut Vm, version: u32, mut fine: bool) {
     if fine {
         keep_files(vm, version);
         let used = super::shelf::used(vm, &key) + crate::idb::used(vm, &key);
-        fine = used <= crate::idb::QUOTA;
+        fine = used <= crate::idb::quota(vm);
     }
     if !fine {
         // Whoever hears that it has failed does not find it any more.
@@ -770,7 +811,7 @@ pub fn activated(vm: &mut Vm, version: u32) {
         look_again(page(vm), of);
     }
 }
-pub fn unregister(vm: &mut Vm, key: &str, of: u32) {
+fn unregister(vm: &mut Vm, key: &str, of: u32) {
     let Some(r) = registry(page(vm)).get(of) else {
         return;
     };
@@ -789,15 +830,94 @@ pub fn unregister(vm: &mut Vm, key: &str, of: u32) {
     registry::drop_scripts(vm, key, &workers);
     look_again(page(vm), of);
 }
+/// Takes away all registrations of a site, also those that somebody is still
+/// served by: what the site keeps here is cleared, and its workers would only
+/// bring it back.
+///
+/// Nobody finds them from here on. The workers end a little later, as one of
+/// them may have asked for just the answer that clears them.
+pub fn unregister_all(vm: &mut Vm, key: &str) {
+    let all = registry(page(vm));
+    let is_busy = all.queues.iter().any(|q| q.key == key);
+    let mut gone = Vec::new();
+    for r in all.all.iter_mut().filter(|r| r.key == key) {
+        r.gone = true;
+        gone.push(r.id);
+    }
+    if !gone.is_empty() {
+        registry::save(vm, key);
+    } else if !is_busy {
+        return;
+    }
+    let mut job = vec![vm.new_str(key)];
+    job.extend(gone.into_iter().map(Value::from_u32));
+    let job = vm.new_array(job);
+    task::queue_in(vm, MAIN, end_all, job.into());
+}
+fn end_all(vm: &mut Vm, job: Value) -> Res<()> {
+    let job = vm.collect(job)?;
+    let key = vm.to_text(job[0])?.to_string();
+    // What has not begun yet sees for itself what is left when its turn comes.
+    let queues = registry(page(vm)).queues.iter();
+    let begun = queues.filter(|q| q.key == key && !q.under.url.is_empty());
+    let begun: Vec<_> = begun.map(|q| (q.id, q.under.version)).collect();
+    for (id, tried) in begun {
+        ask_no_more(page(vm), id);
+        fail(vm, id, "AbortError", "What the site keeps was cleared.");
+        if let Some(version) = tried {
+            drop_version(vm, version);
+        }
+    }
+    for of in &job[1..] {
+        let of = vm.to_uint32(*of)?;
+        let Some(r) = registry(page(vm)).get(of) else {
+            continue;
+        };
+        let workers: Vec<u32> = [r.installing, r.waiting, r.active]
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut served = Vec::new();
+        for c in &mut registry(page(vm)).clients {
+            if c.by.is_some_and(|by| workers.contains(&by)) {
+                c.by = None;
+                served.push(c.realm);
+            }
+        }
+        clear(vm, of);
+        for r in served {
+            objects::other_controller(vm, r);
+        }
+    }
+    Ok(())
+}
+/// Nobody wants the scripts any more that are on their way for a queue.
+fn ask_no_more(p: &mut Page, id: u32) {
+    let mut wires = Vec::new();
+    registry(p).coming.retain(|&wire, c| {
+        if c.queue == id {
+            wires.push(wire);
+        }
+        c.queue != id
+    });
+    for wire in wires {
+        p.wire.borrow_mut().cancel(wire);
+    }
+}
 /// Ends all workers of a registration that is over.
 fn clear(vm: &mut Vm, of: u32) {
+    let mut all = Vec::new();
+    // Whoever hears of the end of one finds none of them there any more.
     for slot in registry::SLOTS {
         let v = registry(page(vm)).get(of).and_then(|r| *r.slot(slot));
         if let Some(v) = v {
             objects::set_slot(vm, of, slot, None);
-            objects::set_state(vm, v, State::Redundant);
-            drop_version(vm, v);
+            all.push(v);
         }
+    }
+    for v in all {
+        objects::set_state(vm, v, State::Redundant);
+        drop_version(vm, v);
     }
     registry(page(vm)).all.retain(|r| r.id != of);
 }
@@ -823,8 +943,32 @@ pub fn check_age(vm: &mut Vm, r: RealmId) {
 }
 /// How many milliseconds a page has to itself before that.
 const PAUSE: f64 = 5000.0;
+/// The page of a frame, or of a window that a page has opened, is on its way.
+/// Its site may have mended its worker meanwhile, and one that breaks all of
+/// its pages has no other way to be rid of it.
+pub fn page_sets_out(vm: &mut Vm, around: Option<RealmId>, url: &str) {
+    let p = page(vm);
+    if registry::known(p).is_none_or(|a| a.all.is_empty()) {
+        return;
+    }
+    let Some(key) = registry::key_in(p, around, url) else {
+        return;
+    };
+    let all = registry(p);
+    let of = all.matching(&key, url).filter(|r| r.active.is_some());
+    let Some(of) = of.map(|r| r.id).filter(|of| !all.looking.contains(of)) else {
+        return;
+    };
+    all.looking.push(of);
+    vm.in_realm(MAIN, |vm| {
+        task::after(vm, SOON, look_for_update, Value::from_u32(of));
+    });
+}
+/// How many milliseconds the page of a frame has to itself before that.
+const SOON: f64 = 1000.0;
 fn look_for_update(vm: &mut Vm, of: Value) -> Res<()> {
     let of = vm.to_uint32(of)?;
+    registry(page(vm)).looking.retain(|&r| r != of);
     let Some(r) = registry(page(vm)).get(of).filter(|r| !r.gone) else {
         return Ok(());
     };

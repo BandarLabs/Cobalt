@@ -134,6 +134,7 @@ pub static NAMES: &[&str] = &[
     "MessageChannel",
     "MessageEvent",
     "MessagePort",
+    "Notification",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2D",
     "Origin",
@@ -207,7 +208,9 @@ static ATTRS: &[Attr] = &[
     ro("isSecureContext", |vm, _| {
         Ok(Value::bool(crate::window::is_secure(vm)))
     }),
-    ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
+    ro("crossOriginIsolated", |vm, _| {
+        Ok(Value::bool(crate::isolation::is_apart(vm)))
+    }),
 ];
 static METHODS: &[Method] = &[
     op("importScripts", 0, import_scripts),
@@ -287,6 +290,7 @@ pub fn install(vm: &mut Vm) {
     crate::permissions::install_common(vm);
     crate::reporting::install(vm);
     crate::locks::install(vm);
+    crate::notifications::install(vm);
     crate::trusted::install(vm);
     crate::encoding::install(vm);
     crate::blob::install(vm);
@@ -325,7 +329,7 @@ pub fn install(vm: &mut Vm) {
     if service {
         crate::offline::install_service(vm);
     }
-    crate::live::hide_shared_memory(vm);
+    crate::isolation::hide(vm);
     // Nothing here is a script's, so that nothing of it can fail.
     let _ = share(vm, g);
 }
@@ -336,7 +340,7 @@ fn share(vm: &mut Vm, g: Obj) -> Res<()> {
     let mut chain = Some(g);
     while let Some(o) = chain {
         vm.heap.obj_mut(o).flags |= kobo_js::heap::flag::FIXED_PROTO;
-        chain = vm.proto_of(o)?.filter(|_| o != common);
+        chain = vm.proto_of(o)?;
     }
     let own = [
         "name",

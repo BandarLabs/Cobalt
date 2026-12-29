@@ -138,7 +138,13 @@ fn convert(vm: &mut Vm, v: Value, seen: &mut Vec<Obj>, loose: bool) -> Res<Optio
         let t = t.0;
         return Ok((!t.is_nan()).then_some(Key::Date(t)));
     }
-    if let Some(b) = streams::buffer::source(vm, v)? {
+    // Its bytes are copied here and now, so it does not matter who else can
+    // write to them later.
+    let bytes = match crate::isolation::is_shared(vm, v) {
+        true => vm.buffer_bytes(o).map(<[u8]>::to_vec),
+        false => streams::buffer::source(vm, v)?,
+    };
+    if let Some(b) = bytes {
         let buffer = streams::buffer::view(vm, v).map_or(o, |w| w.buffer);
         let gone = streams::buffer::is_detached(vm, buffer);
         return Ok((!gone).then_some(Key::Bytes(b)));

@@ -394,6 +394,8 @@ fn ask_for(vm: &mut Vm, key: &Key, by: &Asker, of_worker: bool) {
     request.dest = match key.1 {
         #[cfg(feature = "sound")]
         Type::JavaScript if for_worklet => "audioworklet",
+        #[cfg(feature = "offline")]
+        Type::JavaScript if crate::workers::is_service(vm) => "serviceworker",
         Type::JavaScript => "script",
         Type::Css => "style",
         Type::Json => "json",
@@ -401,8 +403,17 @@ fn ask_for(vm: &mut Vm, key: &Key, by: &Asker, of_worker: bool) {
     };
     if let Some(maker) = crate::workers::maker_doc(vm).filter(|_| of_worker) {
         request.ways = crate::csp::Ways::of(page(vm), maker, crate::csp::What::Worker);
+        // What a worker needs before it runs goes by the rules of its maker.
+        if request.policy.is_empty() {
+            request.policy = crate::fetch::policy::of_doc(page(vm), maker);
+        }
     }
-    let request = page(vm).sign(request);
+    let maker = crate::workers::speaks_for(vm).filter(|_| of_worker);
+    let p = page(vm);
+    let request = match maker {
+        Some(maker) => p.sign_for(maker, request),
+        None => p.sign(request),
+    };
     let id = page(vm).wire.borrow_mut().start(request);
     page(vm)
         .scripts

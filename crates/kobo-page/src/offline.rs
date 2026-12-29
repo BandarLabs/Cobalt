@@ -16,10 +16,12 @@
 
 pub mod cache;
 pub mod clients;
+pub mod cookies;
 pub mod events;
 pub mod jobs;
 pub mod objects;
 pub mod registry;
+pub mod router;
 pub mod serving;
 pub mod shelf;
 #[cfg(test)]
@@ -51,9 +53,12 @@ pub static SERVICE_NAMES: &[&str] = &[
     "Client",
     "Clients",
     "CookieStore",
+    "CookieStoreManager",
+    "ExtendableCookieChangeEvent",
     "ExtendableEvent",
     "ExtendableMessageEvent",
     "FetchEvent",
+    "InstallEvent",
     "ServiceWorkerGlobalScope",
     "WindowClient",
 ];
@@ -97,11 +102,7 @@ pub fn forget_site(vm: &mut Vm, key: &str) {
         shelf::delete(vm, key, &name);
     }
     registry::know(vm, key);
-    let all = &registry::registry(page(vm)).all;
-    let own = all.iter().filter(|r| r.key == key && !r.gone);
-    for of in own.map(|r| r.id).collect::<Vec<_>>() {
-        jobs::unregister(vm, key, of);
-    }
+    jobs::unregister_all(vm, key);
 }
 /// The service worker that runs in a realm, if one does.
 pub fn version_at(p: &Page, r: RealmId) -> Option<u32> {
@@ -150,6 +151,7 @@ static ATTRS: &[Attr] = &[
     on("oninstall"),
     on("onactivate"),
     on("onfetch"),
+    on("oncookiechange"),
     on("onmessage"),
     on("onmessageerror"),
 ];
@@ -197,8 +199,10 @@ pub fn install_service(vm: &mut Vm) {
         &clients::WINDOW_CLIENT,
         &clients::CLIENTS,
         &events::EXTENDABLE,
+        &events::INSTALL,
         &events::MESSAGE,
         &events::FETCH,
+        &events::COOKIES,
     ];
     for i in own {
         crate::idl::install(vm, i);

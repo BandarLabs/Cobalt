@@ -52,7 +52,9 @@ static ATTRS: &[Attr] = &[
     })
     .replaceable(),
     ro("isSecureContext", |vm, _| Ok(Value::bool(is_secure(vm)))),
-    ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
+    ro("crossOriginIsolated", |vm, _| {
+        Ok(Value::bool(crate::isolation::is_apart(vm)))
+    }),
     ro("originAgentCluster", |vm, _| {
         Ok(Value::bool(page(vm).origin.is_apart()))
     }),
@@ -316,7 +318,11 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     crate::safe::lead(page(vm), from, None, &mut nav.url);
     let own_window = matches!(goal, Goal::Other);
-    let alone = features.is_alone() || own_window && frame::contact::is_alone(page(vm), from);
+    let p = page(vm);
+    let alone = features.is_alone()
+        || own_window
+            && (frame::contact::is_alone(p, from)
+                || crate::blob::is_from_elsewhere(p, from, &nav.url));
     // A program that shows windows has nothing but the reader's own wish to go
     // by: a page that opens one by itself wants to show something nobody asked
     // for.

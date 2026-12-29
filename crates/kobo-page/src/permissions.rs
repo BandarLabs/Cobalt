@@ -105,16 +105,17 @@ static STORAGE_MANAGER: Interface = Interface {
         op("estimate", 0, |vm, c| {
             promised(vm, |vm| {
                 this_single(vm, c, &STORAGE_MANAGER)?;
+                keeps_things(vm)?;
                 let usage = crate::idb::usage(vm);
+                let quota = crate::idb::quota(vm);
                 let all = [
-                    ("quota", Value::num(crate::idb::QUOTA as f64)),
+                    ("quota", Value::from_usize(quota)),
                     ("usage", Value::from_usize(usage)),
                 ];
                 let all = conv::dict(vm, &all);
                 Ok(streams::resolved(vm, all.into()).into())
             })
         }),
-        op("persist", 0, not_kept),
         op("persisted", 0, not_kept),
         op("getDirectory", 0, |vm, c| {
             promised(vm, |vm| {
@@ -128,8 +129,17 @@ static STORAGE_MANAGER: Interface = Interface {
 fn not_kept(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm| {
         this_single(vm, c, &STORAGE_MANAGER)?;
+        keeps_things(vm)?;
         Ok(streams::resolved(vm, Value::FALSE).into())
     })
+}
+/// A page that is nobody's has no place where things are kept for it.
+fn keeps_things(vm: &mut Vm) -> Res<()> {
+    let is_nobodys = crate::handler::page_origin(vm) == "null";
+    if is_nobodys && !crate::handler::page_url(vm).starts_with("file:") {
+        return Err(vm.type_error("Nothing can be kept for this page."));
+    }
+    Ok(())
 }
 
 // ---- What a document is allowed ----
@@ -138,17 +148,26 @@ fn not_kept(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn storage_access(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm| {
         let doc = conv::this_document(vm, c)?;
-        let r = vm.realm();
-        let is_own = !crate::asker::is_stranger(page(vm), r);
+        let p = page(vm);
+        if !p.is_shown(doc) {
+            let why = "The document is not shown in any window.";
+            return Err(dom_error(vm, "InvalidStateError", why));
+        }
+        let r = p.realm_of_doc(doc);
+        let is_own = !crate::asker::is_stranger(p, r);
+        // Whoever is on the way of such a page could take what it is given.
+        let is_own = is_own && crate::window::is_secure(vm);
         if c.data == 1 && !crate::allow::may(vm, doc, "storage-access") {
             let why = "The page around this one does not lend it its storage.";
             return Err(dom_error(vm, "NotAllowedError", why));
         }
-        match (c.data, is_own) {
+        // A sandbox says no to the question, but takes nothing away.
+        let is_given = is_own && crate::frame::may_ask_for_storage(page(vm), r);
+        match (c.data, is_given) {
             (0, _) => Ok(streams::resolved(vm, Value::bool(is_own)).into()),
             (_, true) => Ok(streams::resolved(vm, Value::UNDEFINED).into()),
             _ => {
-                let why = "A frame of another site has no storage of its own.";
+                let why = "The document may not use what its site keeps.";
                 Err(dom_error(vm, "NotAllowedError", why))
             }
         }
@@ -185,6 +204,11 @@ pub fn install_common(vm: &mut Vm) {
 }
 pub fn install(vm: &mut Vm) {
     install_common(vm);
+    if crate::window::is_secure(vm) {
+        // Only a page can be asked about, and not one of its workers.
+        let storage = crate::idl::install(vm, &STORAGE_MANAGER);
+        members(vm, storage, &[], &[op("persist", 0, not_kept)]);
+    }
     crate::idl::install(vm, &FRAGMENT_DIRECTIVE);
     crate::allow::install(vm);
     let doc = crate::idl::install(vm, &crate::document::DOCUMENT);

@@ -61,6 +61,8 @@ struct Rules {
     escapes: bool,
     /// `document.domain` can be changed.
     domain: bool,
+    /// It may ask for what its site keeps.
+    asks: bool,
 }
 impl Rules {
     const FREE: Rules = Rules {
@@ -72,6 +74,7 @@ impl Rules {
         opens: true,
         escapes: true,
         domain: true,
+        asks: true,
     };
     /// The same for a page that nobody around it is to know anything of.
     fn of_nobody(self) -> Rules {
@@ -90,6 +93,7 @@ impl Rules {
         self.opens &= has("allow-popups");
         self.escapes &= has("allow-popups-to-escape-sandbox");
         self.domain = false;
+        self.asks &= has("allow-storage-access-by-user-activation");
     }
     /// What is left of them for a page whose server asks for a sandbox itself.
     fn within_own(mut self, headers: &[(String, String)]) -> Rules {
@@ -619,6 +623,7 @@ fn stop(vm: &mut Vm, r: RealmId) {
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
     crate::locks::window_gone(p, r);
+    crate::blob::window_gone(p, r);
     #[cfg(feature = "offline")]
     crate::offline::registry::left(p, r);
     #[cfg(feature = "sound")]
@@ -728,6 +733,15 @@ fn rules_for(p: &Page, n: NodeId) -> Rules {
 pub fn is_alone(p: &Page, n: NodeId) -> bool {
     !rules_for(p, n).own_origin
 }
+/// Whether the page that a document is in, by whatever way, keeps to itself and
+/// wants to know what is brought into it.
+pub fn keeps_to_itself(p: &Page, doc: NodeId) -> bool {
+    contact::is_alone_at(p, frame_of(p, doc))
+}
+/// The group of windows that the window of a realm is in.
+pub fn group_at(p: &Page, r: RealmId) -> u32 {
+    group(p, frame_at(p, r))
+}
 /// Who the scripts of a document act for.
 pub fn acts_for(p: &Page, doc: NodeId) -> Option<&Origin> {
     match frame_of(p, doc) {
@@ -749,6 +763,10 @@ fn rules_of(p: &Page, n: Option<NodeId>) -> Rules {
 /// Whether the page in a window may change its `document.domain`.
 pub fn has_domain(p: &Page, r: RealmId) -> bool {
     rules_of(p, frame_at(p, r)).domain
+}
+/// Whether the page in a window may ask for what its site keeps.
+pub fn may_ask_for_storage(p: &Page, r: RealmId) -> bool {
+    rules_of(p, frame_at(p, r)).asks
 }
 /// What the `referrerpolicy` of a frame says.
 fn wish_of(p: &Page, n: NodeId) -> &'static str {
@@ -1699,6 +1717,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         let p = page(vm);
         let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
         crate::offline::registry::know_for(vm, around, &request.url);
+        crate::offline::jobs::page_sets_out(vm, around, &request.url);
     }
     let sender = page(vm).doc_of(itself.unwrap_or(from));
     let handed = crate::csp::handed(page(vm), &to.url, sender);
@@ -2041,6 +2060,8 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     if refused {
         frames(vm).coming.remove(&id);
         page(vm).wire.borrow_mut().cancel(id);
+        #[cfg(feature = "offline")]
+        crate::offline::registry::nobody_came(page(vm), id);
         // Not even whether it was held back is for those around it to see.
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
@@ -2119,8 +2140,10 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         f.refresh = head.header("refresh").map(str::to_string);
     }
     #[cfg(feature = "offline")]
-    if let Some(r) = realm {
-        crate::offline::registry::page_came(vm, r, id);
+    match realm {
+        Some(r) => crate::offline::registry::page_came(vm, r, id),
+        // One without scripts is not known to its site's worker.
+        None => crate::offline::registry::nobody_came(page(vm), id),
     }
     if let Some(r) = realm {
         vm.in_realm(r, |vm| reader::begin(vm, doc, false));
@@ -2134,9 +2157,12 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     }
 }
 /// The kind of an answer says all that is to be known of it. For the page it has
-/// arrived all the same.
+/// arrived all the same. What is shown instead is made here, so nobody serves it
+/// and it is no client.
 fn enough(vm: &mut Vm, id: u64) {
     frames(vm).coming.remove(&id);
+    #[cfg(feature = "offline")]
+    crate::offline::registry::nobody_came(page(vm), id);
     crate::performance::is_there(vm, id);
     page(vm).wire.borrow_mut().cancel(id);
 }
@@ -2361,6 +2387,7 @@ fn knows(p: &Page, own: Option<NodeId>, other: Option<NodeId>) -> bool {
 pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) -> Res<()> {
     let p = page(vm);
     to.from = crate::asker::origin(p, realm_around(p, from));
+    to.alone |= crate::blob::is_from_elsewhere(p, realm_around(p, from), &to.url);
     to.policy = crate::fetch::policy::of_element(p, from);
     to.by_reader = in_realm_of(vm, from, |vm| crate::ui::activation(page(vm)).1);
     let p = page(vm);

@@ -16,7 +16,7 @@ use crate::vm::Vm;
 use crate::watch::Ended;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What the host does for an engine that is not alone.
 pub trait Others {
@@ -88,6 +88,46 @@ impl Line {
     }
 }
 
+/// A place in the line of those who wait. It is left when this is dropped.
+pub struct Ticket {
+    line: Arc<Mutex<Line>>,
+    number: u64,
+}
+impl Ticket {
+    pub(crate) fn new(line: Arc<Mutex<Line>>, place: Place) -> Ticket {
+        let number = lock(&line).join(place);
+        Ticket { line, number }
+    }
+    /// Whether somebody has woken it.
+    pub fn is_woken(&self) -> bool {
+        lock(&self.line).woken.contains(&self.number)
+    }
+}
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut line = lock(&self.line);
+        line.leave(self.number);
+        line.was_woken(self.number);
+    }
+}
+/// What a host does whose scripts take turns in one engine, so that one of them
+/// can wait for another.
+#[derive(Clone, Copy)]
+pub struct Waits {
+    /// Whether the running script may stand still at all.
+    pub may: fn(&mut Vm) -> bool,
+    /// Has the running script put aside until its ticket is called, or for so
+    /// long. The host tells it `ok` or `timed-out` then. False when it cannot be
+    /// put aside where it is.
+    pub park: fn(&mut Vm, Ticket, Option<Duration>) -> bool,
+    /// The running realm has a promise that is to be kept when somebody wakes
+    /// it, or after so long at the latest. [`Vm::expire_waits`] sees to that,
+    /// called in this realm.
+    pub later: fn(&mut Vm, Option<Duration>),
+    /// Somebody was woken, perhaps in another realm.
+    pub woke: fn(&mut Vm),
+}
+
 /// What an engine knows of the others.
 #[derive(Default)]
 pub(crate) struct Agents {
@@ -125,6 +165,7 @@ impl Vm {
     /// The number of a shared buffer, which it has in every engine.
     pub(crate) fn buffer_id(&mut self, o: Obj) -> u64 {
         static LAST: AtomicU64 = AtomicU64::new(1);
+        let o = self.memory_of(o);
         match &mut self.heap.obj_mut(o).kind {
             Kind::Buffer(b) => {
                 if b.id == 0 {
@@ -137,7 +178,7 @@ impl Vm {
     }
     /// The memory of a `SharedArrayBuffer`, to be given to another engine.
     pub fn share_memory(&mut self, v: Value) -> Option<SharedMemory> {
-        let o = v.as_object()?;
+        let o = self.memory_of(v.as_object()?);
         let max = match &self.heap.head(o).kind {
             Kind::Buffer(b) if b.shared => b.max,
             _ => return None,

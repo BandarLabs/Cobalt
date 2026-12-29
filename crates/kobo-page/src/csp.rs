@@ -631,6 +631,11 @@ pub fn hand(p: &mut Page, doc: NodeId, it: Handed) {
         crate::embedding::inherit(p, doc, from);
     }
 }
+/// Nothing is at these addresses any more.
+pub fn forget_blobs(p: &mut Page, gone: &[String]) {
+    let all = &mut policies(p).blobs;
+    gone.iter().for_each(|url| drop(all.remove(url)));
+}
 /// The running window or worker has given a blob an address, or taken it back.
 pub fn note_blob(vm: &mut Vm, url: &str, there: bool) {
     let p = page(vm);
