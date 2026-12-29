@@ -1715,7 +1715,13 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         request.url = format!("{}#{hash}", request.url);
     }
     request.rank = Rank::Later;
-    request.initiator = "iframe";
+    let e = page(vm).dom.element(n);
+    request.initiator = match e.map(|e| &e.name.local) {
+        Some(name) if *name == local_name!("frame") => "frame",
+        Some(name) if *name == local_name!("embed") => "embed",
+        Some(name) if *name == local_name!("object") => "object",
+        _ => "iframe",
+    };
     request.by_reader = to.by_reader;
     request.method = to.method;
     request.body = to.body;
@@ -2071,8 +2077,9 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let plain = !html && !xml;
     if plain && !is_text && medium.is_none() {
         // What cannot be shown here, such as the pages of a book, is nobody's
-        // to look into.
-        enough(vm, id);
+        // to look into. The page around it has not loaded anything either.
+        frames(vm).coming.remove(&id);
+        page(vm).wire.borrow_mut().cancel(id);
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
     }

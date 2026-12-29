@@ -26,7 +26,8 @@ pub fn own(p: &Page, at: f64) -> f64 {
     if zero == 0.0 {
         return at;
     }
-    ((at - zero).max(0.0) * 10.0).round() / 10.0
+    // In the first moment of a window it is not yet said that there is none.
+    ((at - zero) * 10.0).round().max(1.0) / 10.0
 }
 /// `performance.now()`
 pub fn now(p: &Page) -> f64 {

@@ -1112,7 +1112,7 @@ impl Wire {
                 let led = bare(there) != bare(&t.url);
                 // Each server on the way has to have nothing against it.
                 t.open &= allows || is_own;
-                t.readable &= lets || is_own;
+                t.readable &= lets || is_own && t.stayed_at(&t.from);
                 t.is_safe = there.starts_with("https:");
                 if led && t.turned.is_none() {
                     // The host has followed by itself and does not say when.
@@ -1255,6 +1255,10 @@ impl Wire {
         let old = std::mem::replace(&mut self.realm, 0);
         let id = self.start(request);
         self.realm = old;
+        if let Some(t) = self.trips.get_mut(&id) {
+            // It is a worker that waits for it, and that is told how it went.
+            t.realm = old;
+        }
         id
     }
     /// Whether something is under way for a window.
@@ -1335,6 +1339,19 @@ impl Wire {
         if let Some(t) = self.trips.get_mut(&id) {
             t.is_page = true;
         }
+    }
+    /// Nothing is painted before this is there.
+    pub fn holds_paint(&mut self, id: u64) {
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.blocks = true;
+        }
+    }
+    /// How a request went that nothing came of for the page, though there may
+    /// have been an answer.
+    pub fn broke(&mut self, id: u64) -> Option<Trip> {
+        let mut t = self.trips.remove(&id)?;
+        (t.open, t.readable) = (false, false);
+        Some(t)
     }
     /// How a request went so far.
     pub fn trip(&self, id: u64) -> Option<&Trip> {

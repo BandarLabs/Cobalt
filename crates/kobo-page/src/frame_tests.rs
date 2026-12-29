@@ -972,3 +972,23 @@ fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
         assert_eq!(ask(&mut p, script), far.to_string());
     }
 }
+
+#[test]
+fn the_clock_of_a_frame_begins_with_its_page() {
+    let (mut p, _) = shown(Frames::All, "", "");
+    let before = "const from = performance.now(); while (performance.now() < from + 30);
+        const f = document.createElement('iframe'); f.src = '/near'; document.body.append(f)";
+    ask(&mut p, before);
+    settle(&mut p);
+    let script = "const own = f.contentWindow.performance;
+        const [n] = own.getEntriesByType('navigation');
+        [own.timeOrigin >= performance.timeOrigin + 30, own.now() < performance.now() - 29,
+            n.type, n.redirectCount, n.unloadEventStart, n.responseEnd > 0,
+            n.loadEventEnd >= n.responseEnd, own.navigation.type].join()";
+    assert_eq!(ask(&mut p, script), "true,true,navigate,0,0,true,true,0");
+    ask(&mut p, "f.contentWindow.location.reload()");
+    settle(&mut p);
+    let script = "const [m] = f.contentWindow.performance.getEntriesByType('navigation');
+        [m.type, m.unloadEventStart > 0, m.unloadEventEnd >= m.unloadEventStart].join()";
+    assert_eq!(ask(&mut p, script), "reload,true,true");
+}

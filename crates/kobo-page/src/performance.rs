@@ -378,6 +378,10 @@ pub fn went(vm: &mut Vm, t: Trip) {
     if t.is_page {
         visit::is_over(vm, &t);
     }
+    if !vm.has_realm(t.realm) {
+        // Whoever asked for it is gone.
+        return;
+    }
     vm.in_realm(t.realm, |vm| {
         if page(vm).document.is_none() && !crate::workers::is_worker(vm) {
             return;
@@ -419,7 +423,46 @@ pub fn went(vm: &mut Vm, t: Trip) {
         }
     });
 }
-/// The same for a request of which nothing more is waited for.
+/// A file that another window has asked for is shown in this one too, without
+/// having been asked for once more.
+pub fn had(vm: &mut Vm, url: &str) {
+    if !crate::frame::has_windows(page(vm)) || came(vm, url).is_some() {
+        return;
+    }
+    let me = vm.realm();
+    let from = crate::handler::page_origin(vm);
+    let others = crate::frame::windows(page(vm)).into_iter();
+    let trip = others
+        .filter(|&r| r != me)
+        .find_map(|r| vm.in_realm(r, |vm| trip_to(vm, url)));
+    // What a server lets one site know is not for another.
+    let Some(mut t) = trip.filter(|t| t.from() == from) else {
+        return;
+    };
+    let now = kobo_js::clock::now();
+    t.realm = me;
+    (t.start, t.turned, t.head) = (now, None, Some(now));
+    t.road = crate::net::Road {
+        kept: Some(false),
+        packed: t.road.packed,
+        ..Default::default()
+    };
+    went(vm, t);
+}
+fn trip_to(vm: &mut Vm, url: &str) -> Option<Trip> {
+    if let Some(t) = part(vm).trips.iter().rev().find(|t| t.0.url == url) {
+        return Some(t.0.clone());
+    }
+    let all = part(vm).entries.clone();
+    let vm = &*vm;
+    let mut all = all.into_iter().rev();
+    all.find_map(|o| {
+        let e = vm.host_data::<Entry>(o.into())?;
+        let t = e.trip.as_deref().filter(|t| t.url == url);
+        t.filter(|_| e.kind == "resource").cloned()
+    })
+}
+/// Nothing more is waited for of a request.
 pub fn is_there(vm: &mut Vm, id: u64) {
     let trip = page(vm).wire.borrow_mut().went(id, &Arrival::Done);
     if let Some(trip) = trip {

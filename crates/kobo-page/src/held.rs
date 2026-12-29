@@ -86,6 +86,15 @@ pub fn look(vm: &mut Vm, n: NodeId) {
         things.push(n);
     }
 }
+/// Whether nothing is drawn before the file of a sheet or script is there, as
+/// that is asked for. `by_parser` when the parser has made it one to wait for.
+pub fn would_hold(p: &Page, n: NodeId, by_parser: bool) -> bool {
+    let doc = p.dom.node(n).doc;
+    if p.document != Some(doc) || p.settled || has_body(p, doc) && !is_at_the_top(p, doc, n) {
+        return false;
+    }
+    by_parser || !has_body(p, doc) && says(p, n, "blocking", "render")
+}
 fn holds_as_script(p: &Page, n: NodeId, says_so: bool) -> bool {
     p.scripts.holds_parser(n) || says_so && p.scripts.waits_for(n)
 }

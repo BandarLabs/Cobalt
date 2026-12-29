@@ -677,8 +677,12 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     };
     let p = page(vm);
     request.policy = crate::fetch::policy::of_element(p, n);
+    let blocks = crate::held::would_hold(p, n, is_waited_for);
     let request = p.sign(request);
     let request = p.wire.borrow_mut().start(request);
+    if blocks {
+        p.wire.borrow_mut().holds_paint(request);
+    }
     p.scripts.expect(request, Coming::Script(id));
     Ok(())
 }
