@@ -782,6 +782,13 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         && e.blend == Blend::Normal;
     (!plain).then_some(e)
 }
+/// Where the shadow of a list of filters lies from what throws it, and how much
+/// further it goes than that.
+pub fn cast(t: &str) -> Option<([f32; 2], f32)> {
+    let shadow = filter(t).shadow.filter(|s| s.color.0[3] > 0)?;
+    // Further out than three of these nothing is left of it.
+    Some((shadow.offset, shadow.sigma * 3.0))
+}
 /// Grayscale, brightness, contrast and invert that change nothing.
 pub(super) const PLAIN: [f32; 4] = [0.0, 1.0, 1.0, 0.0];
 /// What a list of filters comes to.

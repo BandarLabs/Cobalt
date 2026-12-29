@@ -145,6 +145,7 @@ pub mod traversal;
 mod trusted;
 pub mod typing;
 pub mod ui;
+pub mod uncovered;
 pub mod undo;
 pub mod url;
 pub mod url_class;

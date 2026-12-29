@@ -10,6 +10,7 @@ use crate::css::value::Env;
 use crate::css::{cascade, grammar, props};
 use crate::focus::flat_ancestors;
 use crate::page::page;
+use crate::rect::Rect;
 use kobo_dom::NodeId;
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
@@ -55,6 +56,24 @@ impl Shapes {
             l.by_clip && (l.by_corners || !takes_corners(vm, a, n))
         })
     }
+}
+/// The rectangle around what the `clip-path` of an element leaves, in view, and
+/// `None` in it if that is nothing. `None` alone for one that cuts nothing off.
+pub fn left_by_clip(vm: &mut Vm, n: NodeId) -> Option<Option<Rect>> {
+    static ID: LazyLock<u16> = LazyLock::new(|| props::id("clip-path"));
+    if !cascade::was_named(&[*ID]) || !page(vm).dom.is_element(n) {
+        return None;
+    }
+    let k = (n, 0);
+    let clip = cascade::value(vm, k, *ID);
+    // What the drawings of a page cut out is for them to say.
+    if &*clip == "none" || clip.starts_with("url(") {
+        return None;
+    }
+    let base = cascade::base(vm, k);
+    let (way, own, margin) = crate::geometry::ask(vm, |b, p| b.cut_box(p, n)).flatten()?;
+    let left = super::along::bounds(&clip, base.zoom, &base.env, &own, margin)?;
+    Some((left[2] > 0.0 && left[3] > 0.0).then(|| way.rect(left)))
 }
 /// Whether the round corners of `by` are cut off from `n` as well.
 fn takes_corners(vm: &mut Vm, by: NodeId, n: NodeId) -> bool {

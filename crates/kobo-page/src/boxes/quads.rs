@@ -74,6 +74,9 @@ impl Piece {
         let [x, y, ..] = self.boxes[at as usize];
         (x, y)
     }
+    pub fn way(&self) -> Way {
+        self.way
+    }
     /// Whether two pieces are measured from the same place.
     pub fn shares_space(&self, other: &Piece) -> bool {
         self.way == other.way
@@ -132,6 +135,13 @@ impl Boxes {
         };
         let all = all.into_iter().map(|r| (way, r)).collect();
         ends_cut(all, edges, first, last, look.clones)
+    }
+    /// The way from the first corner of what is within the padding of a frame to
+    /// what is seen, and how large that is.
+    pub fn content_way(&self, p: &Page, n: NodeId) -> Option<(Way, [f64; 2])> {
+        let piece = *self.pieces(p, n)?.first()?;
+        let [x, y, w, h] = piece.boxes[Edge::Content as usize];
+        Some((Way::HERE.then_by(x, y).then_way(piece.way), [w, h]))
     }
     /// Margin, border and padding of a box with a place of its own.
     fn edges(d: &Doc, id: Id) -> [[f64; 4]; 3] {
