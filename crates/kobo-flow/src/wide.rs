@@ -136,17 +136,42 @@ impl Flow {
             return self.formula_wide(id).map(|w| w + inner);
         }
         let kids = self.flow_boxes(id);
-        let [mut least, mut most] = self.wide_kids(id, &kids, axis);
-        if let Some((count, width)) = look.columns {
-            let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
-            let n = f32::from(count.unwrap_or(1).max(1));
-            if let Some(w) = width {
-                least = least.min(w);
-                most = most.max(w);
-            }
-            most = most * n + gap * (n - 1.0);
-        }
+        let [least, most] = match look.columns {
+            Some(columns) => self.wide_columns(id, &kids, axis, columns),
+            None => self.wide_kids(id, &kids, axis),
+        };
         [least + inner, most + inner]
+    }
+    /// The same for what is in columns. What goes over all of them asks for its
+    /// own room once, and not for that in each column.
+    fn wide_columns(
+        &mut self,
+        id: Id,
+        kids: &[Id],
+        axis: usize,
+        (count, width): (Option<u16>, Option<f32>),
+    ) -> [f32; 2] {
+        let look = self.node(id).look.clone();
+        let goes_over = |flow: &Self, k: Id| {
+            let kid = &flow.node(k).look;
+            kid.column_span_all && !kid.is_out() && !kid.floats() && !flow.is_inline(k)
+        };
+        let (over, own): (Vec<Id>, Vec<Id>) =
+            kids.iter().copied().partition(|&k| goes_over(self, k));
+        let [mut least, mut most] = self.wide_kids(id, &own, axis);
+        let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
+        let n = f32::from(count.unwrap_or(1).max(1));
+        match width {
+            // There are fewer columns where there is no room for as many.
+            Some(w) => (least, most) = (least.min(w), most.max(w)),
+            None => least = least * n + gap * (n - 1.0),
+        }
+        most = most * n + gap * (n - 1.0);
+        for k in over {
+            let w = self.wide_outside(k, axis);
+            (least, most) = (least.max(w[0]), most.max(w[1]));
+        }
+        [least, most]
     }
     /// How much a box that is as wide as its contents grows by what its edges
     /// take of a room that is known. Without that, shares of it are nothing.

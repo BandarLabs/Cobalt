@@ -956,3 +956,40 @@ fn a_gap_that_a_column_ends_in_is_in_neither_piece_of_a_grid() {
     // The second row ends at 120, and a column is 125 high.
     assert_eq!(middles, [vec![60.0], vec![]]);
 }
+
+#[test]
+fn a_box_as_narrow_as_its_columns_has_room_for_all_and_for_what_goes_over_them() {
+    for (wide, over, expected) in [
+        (Len::MinContent, 50.0, 210.0),
+        (Len::MaxContent, 50.0, 210.0),
+        (Len::MinContent, 250.0, 250.0),
+        (Len::MaxContent, 250.0, 250.0),
+    ] {
+        let (mut f, root) = columns(1, Len::Auto, false);
+        let kid = |wide: f32| Style {
+            size: [Len::Px(wide), Len::Px(10.0)],
+            ..block(0.0)
+        };
+        let set = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                gap: [Len::Px(10.0); 2],
+                size: [wide, Len::Auto],
+                ..block(0.0)
+            },
+        );
+        add(&mut f, set, kid(100.0));
+        add(
+            &mut f,
+            set,
+            Style {
+                column_span_all: true,
+                ..kid(over)
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.place(set).size[0], expected);
+    }
+}
