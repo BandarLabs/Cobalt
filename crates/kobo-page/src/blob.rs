@@ -8,8 +8,8 @@ use crate::error::{dom_error, exception};
 use crate::event::{dispatch, trusted, Target, EVENT_TARGET, PROGRESS_EVENT, QUIET};
 use crate::handler::on;
 use crate::idl::{illegal_this, need, op, ro, Interface, Method, INTERFACE};
-use crate::page::{page, Part};
-use crate::windows::for_owner;
+use crate::page::{page, Page, Part};
+use crate::windows::{for_owner, Origin};
 use encoding_rs::{Encoding, UTF_8};
 use kobo_dom::Text;
 use kobo_js::atom::Atom;
@@ -17,7 +17,7 @@ use kobo_js::data::{HostData, Kind};
 use kobo_js::shape::attr;
 use kobo_js::vm::HostClass;
 use kobo_js::vm::Prop;
-use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -292,11 +292,58 @@ fn make_file(vm: &mut Vm, c: &Call) -> Res<Value> {
     let file = Some((name, modified));
     crate::idl::construct(vm, c, &FILE, Blob { data, kind, file })
 }
+/// What a `blob:` address stands for, and who has given it out.
+#[derive(Clone)]
+pub struct Given {
+    pub data: Bytes,
+    pub kind: String,
+    /// The window or worker with which the address ends.
+    pub by: RealmId,
+    /// Under which name that one keeps things. Only those who keep theirs under
+    /// the same one find anything at the address, so that nobody is known again
+    /// by it from one site to the next.
+    pub place: String,
+}
+/// Under which name the addresses that a window or worker gives out are known.
+pub fn place_of(p: &Page, r: RealmId) -> String {
+    let own = match p.origin_of(r) {
+        Some(Origin::Opaque(n)) => format!("null:{n}"),
+        _ => crate::asker::origin(p, r),
+    };
+    crate::asker::kept_for(p, r, own)
+}
+/// The site in front of whoever keeps things under a name.
+fn site_in(place: &str) -> String {
+    match place.split_once('^') {
+        Some((_, site)) if !site.is_empty() => site.into(),
+        _ => crate::cookies::Owner::at(place).map_or_else(|| place.into(), |o| o.site()),
+    }
+}
+/// Whether an address stands for a blob that was made below another site than
+/// the one in front of a window. Whoever opens a window with it from there is
+/// not known to that window.
+pub fn is_from_elsewhere(p: &Page, r: RealmId, url: &str) -> bool {
+    if !url.starts_with("blob:") {
+        return false;
+    }
+    let url = url.split('#').next().unwrap_or(url);
+    let wire = p.wire.borrow();
+    let given = wire.blobs.get(url);
+    given.is_some_and(|g| site_in(&g.place) != site_in(&place_of(p, r)))
+}
+/// The addresses that a window or worker has given out end with it.
+pub fn window_gone(p: &Page, r: RealmId) {
+    p.wire.borrow_mut().blobs.retain(|_, g| g.by != r);
+}
 /// Keeps what a `blob:` address stands for now.
 pub fn hold(vm: &mut Vm, url: &mut crate::url::Url) {
     if url.scheme == "blob" {
-        let wire = page(vm).wire.clone();
-        url.blob = wire.borrow().blobs.get(&url.without_fragment()).cloned();
+        let p = page(vm);
+        let place = place_of(p, p.realm);
+        let wire = p.wire.borrow();
+        let given = wire.blobs.get(&url.without_fragment());
+        let given = given.filter(|g| g.place == place);
+        url.blob = given.map(|g| (g.data.clone(), g.kind.clone()));
     }
 }
 /// `[Clamp] long long`, counted from the end when less than zero.
@@ -500,10 +547,14 @@ pub const URL_CREATE: Method = op("createObjectURL", 1, |vm, c| {
     let origin = crate::handler::page_origin(vm);
     let url = format!("blob:{origin}/{}", crate::misc::random_uuid());
     page(vm).charge(300);
-    let wire = page(vm).wire.clone();
-    wire.borrow_mut()
-        .blobs
-        .insert(url.clone(), (b.data, b.kind));
+    let p = page(vm);
+    let given = Given {
+        data: b.data,
+        kind: b.kind,
+        by: p.realm,
+        place: place_of(p, p.realm),
+    };
+    p.wire.borrow_mut().blobs.insert(url.clone(), given);
     crate::frame::note_blob(vm, &url, true);
     Ok(vm.new_str(&url))
 });
@@ -515,8 +566,14 @@ pub const URL_REVOKE: Method = op("revokeObjectURL", 1, |vm, c| {
         // It is another site's.
         return Ok(Value::UNDEFINED);
     }
-    let wire = page(vm).wire.clone();
-    wire.borrow_mut().blobs.remove(&*url);
+    let p = page(vm);
+    let place = place_of(p, p.realm);
+    let is_own = |g: &Given| g.place == place;
+    if !p.wire.borrow().blobs.get(&*url).is_some_and(is_own) {
+        // It was given out below another site.
+        return Ok(Value::UNDEFINED);
+    }
+    p.wire.borrow_mut().blobs.remove(&*url);
     crate::frame::note_blob(vm, &url, false);
     Ok(Value::UNDEFINED)
 });

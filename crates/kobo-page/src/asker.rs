@@ -135,7 +135,6 @@ pub fn kept_for(p: &Page, r: RealmId, origin: String) -> String {
     kept_among(around(p, r), origin)
 }
 /// The same for a page of an origin that is to be shown in a frame of a window.
-#[cfg(feature = "offline")]
 pub fn kept_inside(p: &Page, r: RealmId, origin: String) -> String {
     let all = around(p, r).map(|mut all| {
         all.insert(0, origin.clone());
@@ -191,6 +190,9 @@ impl Page {
     pub fn sign_for(&self, r: RealmId, mut request: Request) -> Signed {
         request.front = front(self, r);
         request.from = origin(self, r);
+        if request.url.starts_with("blob:") {
+            request.place = Some(crate::blob::place_of(self, r));
+        }
         self.make_safe(r, &mut request);
         if let Some(doc) = self.doc_of(r) {
             let ways = Ways::of(self, doc, what_for(request.dest));
@@ -273,6 +275,10 @@ impl Page {
         };
         request.from = origin(self, from);
         if !own {
+            let maker = crate::url::origin(&request.url);
+            if request.url.starts_with("blob:") && maker != "null" {
+                request.place = Some(kept_inside(self, realm_around(self, n), maker));
+            }
             self.make_safe(realm_around(self, n), &mut request);
             let doc = self.dom.node(n).doc;
             request.ways = Ways::of(self, doc, what_for(request.dest));

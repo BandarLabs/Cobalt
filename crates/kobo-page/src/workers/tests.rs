@@ -540,10 +540,10 @@ fn workers_begin_when_the_first_screen_is_there() {
 // ---- How many, and how they end ----
 
 #[test]
-fn there_are_eight_at_most() {
+fn there_are_two_dozen_at_most() {
     let page = "
         var all = [];
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 26; i++) {
             const w = new Worker('w.js');
             all.push(w);
             w.onmessage = () => console.log('worker ' + i);
@@ -558,8 +558,8 @@ fn there_are_eight_at_most() {
     let mut said = talk(page, "postMessage(1); onmessage = () => {}");
     said.retain(|l| !l.starts_with("The worker"));
     said.sort();
-    let mut wanted: Vec<String> = (0..8).map(|i| format!("worker {i}")).collect();
-    wanted.extend(["another", "none 8", "none 9"].map(String::from));
+    let mut wanted: Vec<String> = (0..24).map(|i| format!("worker {i}")).collect();
+    wanted.extend(["another", "none 24", "none 25"].map(String::from));
     wanted.sort();
     assert_eq!(said, wanted);
 }
@@ -783,4 +783,50 @@ fn a_page_that_always_asks_for_idle_moments_leaves_time_to_its_workers() {
         "postMessage('from the worker')",
     );
     assert_eq!(said, ["from the worker", "1 true"]);
+}
+
+#[test]
+fn the_address_of_a_blob_ends_with_the_worker_that_has_made_it() {
+    let page = "
+        var w = new Worker('w.js');
+        const load = url => fetch(url).then(r => r.text(), () => 'nothing there');
+        w.onmessage = async e => {
+            console.log(await load(e.data));
+            w.terminate();
+            console.log(await load(e.data));
+        }";
+    let worker = "postMessage(URL.createObjectURL(new Blob(['something'])))";
+    assert_eq!(talk(page, worker), ["something", "nothing there"]);
+}
+#[test]
+fn a_worker_counts_its_own_timers_from_one() {
+    let page = format!("setTimeout(() => {{}}); setTimeout(() => {{}}); {LISTEN}");
+    let worker = "
+        const first = setTimeout(() => postMessage('never'));
+        clearTimeout(first);
+        postMessage([first, setInterval(() => {}, 1e6)].join())";
+    assert_eq!(talk(&page, worker), ["1,2"]);
+}
+#[test]
+fn a_worker_that_closes_is_not_heard_on_a_channel_any_more() {
+    let page = "
+        var c = new BroadcastChannel('all');
+        c.onmessage = e => console.log(e.data);
+        var w = new Worker('w.js')";
+    let worker = "
+        const c = new BroadcastChannel('all');
+        c.postMessage('before');
+        close();
+        c.postMessage('after')";
+    assert_eq!(talk(page, worker), ["before"]);
+}
+#[test]
+fn a_port_that_is_closed_tells_nobody_of_it() {
+    let page = "
+        var c = new MessageChannel();
+        c.port1.addEventListener('close', () => console.log('heard'));
+        c.port1.start();
+        c.port2.close();
+        console.log('onclose' in c.port1)";
+    assert_eq!(run(page, &[]), ["false"]);
 }

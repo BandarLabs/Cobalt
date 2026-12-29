@@ -54,6 +54,8 @@ impl Type {
         }
     }
 }
+/// The address of a module, and the policy that its server gives with it.
+type Named = (String, &'static str);
 /// The address asked for, and what it should be.
 type Key = (String, Type);
 
@@ -94,6 +96,8 @@ struct Graph {
     whose: For,
     root: Option<ModuleId>,
     root_key: Option<Key>,
+    /// The script that wishes for it, if that is known.
+    by: Option<Named>,
     seen: HashSet<ModuleId>,
     order: Vec<ModuleId>,
     waiting: HashSet<Key>,
@@ -117,6 +121,9 @@ pub struct Modules {
     /// What linking a module threw, so that it is the same every time.
     unlinked: HashMap<ModuleId, Value>,
     pub import_map: ImportMap,
+    /// Where the modules came from that a server gave, and how much it says is
+    /// told of that to those who are asked for what they import.
+    named: HashMap<ModuleId, Named>,
     /// What the files under way should be, for those where somebody said so.
     sums: HashMap<Key, String>,
     /// Said just before a module is asked for that a worklet wishes for.
@@ -206,13 +213,18 @@ pub fn inline(vm: &mut Vm, script: Script, whose: For) -> Res<()> {
 /// Gets the module at an address, with all it imports. With an `integrity` it
 /// has to be the very file that describes.
 pub fn fetch(vm: &mut Vm, url: &str, kind: Type, integrity: &str, whose: For) {
+    fetch_for(vm, url, kind, integrity, whose, None);
+}
+/// The same for a script that others are told of as the one that wants it.
+fn fetch_for(vm: &mut Vm, url: &str, kind: Type, integrity: &str, whose: For, by: Option<Named>) {
     let g = new_graph(vm, whose);
+    graph(vm, g).by.clone_from(&by);
     let key = (url.to_string(), kind);
     if !integrity.is_empty() && !modules(vm).map.contains_key(&key) {
         modules(vm).sums.insert(key.clone(), integrity.into());
     }
     graph(vm, g).root_key = Some(key.clone());
-    want(vm, g, key, &mut Vec::new());
+    want(vm, g, key, by, &mut Vec::new());
     let next = root_of(vm, g);
     look(vm, g, next);
     finish(vm, &[g]);
@@ -237,6 +249,7 @@ fn new_graph(vm: &mut Vm, whose: For) -> u32 {
         whose,
         root: None,
         root_key: None,
+        by: None,
         seen: HashSet::new(),
         order: Vec::new(),
         waiting: HashSet::new(),
@@ -271,7 +284,7 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
 
 /// Notes that a graph needs what is behind `key`, and asks for it if nobody
 /// has.
-fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
+fn want(vm: &mut Vm, g: u32, key: Key, by: Option<Named>, next: &mut Vec<ModuleId>) {
     let is_there = modules(vm).map.contains_key(&key);
     let of_worker = matches!(graph(vm, g).whose, For::Worker);
     #[cfg(feature = "sound")]
@@ -299,7 +312,7 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             {
                 modules(vm).for_worklet = for_worklet;
             }
-            ask_for(vm, &key, of_worker);
+            ask_for(vm, &key, of_worker, by);
             graph(vm, g).waiting.insert(key);
         }
     }
@@ -315,7 +328,7 @@ fn from_kept(vm: &mut Vm, job: Value) -> Res<()> {
     let got = crate::workers::kept_module(vm, &url).ok_or_else(|| "it is gone".to_string());
     arrived(vm, (url, kind), got)
 }
-fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
+fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool, by: Option<Named>) {
     let mut request = Request::get(&key.0);
     request.initiator = "script";
     request.rank = Rank::Later;
@@ -327,6 +340,13 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
     if let Some(known) = for_worklet {
         request.credentials = known != Known::None;
         request.includes = known == Known::All;
+    }
+    let brings = crate::workers::brings(vm);
+    if let Some(b) = &brings {
+        (request.credentials, request.includes) = (b.own, b.all);
+    }
+    if let Some((told, policy)) = by {
+        (request.told, request.policy) = (told, policy);
     }
     #[cfg(feature = "offline")]
     if crate::workers::is_service(vm) {
@@ -350,8 +370,16 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
     };
     if let Some(maker) = crate::workers::maker_doc(vm).filter(|_| of_worker) {
         request.ways = crate::csp::Ways::of(page(vm), maker, crate::csp::What::Worker);
+        // What a worker needs before it runs goes by the rules of its maker.
+        if request.policy.is_empty() {
+            request.policy = crate::fetch::policy::of_doc(page(vm), maker);
+        }
     }
-    let request = page(vm).sign(request);
+    let p = page(vm);
+    let request = match brings.filter(|b| of_worker && b.is_nobodys) {
+        Some(b) => p.sign_for(b.maker, request),
+        None => p.sign(request),
+    };
     let id = page(vm).wire.borrow_mut().start(request);
     page(vm)
         .scripts
@@ -371,7 +399,7 @@ pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str) -> Option<bool
             if !integrity.is_empty() {
                 modules(vm).sums.insert(key.clone(), integrity.into());
             }
-            ask_for(vm, &key, false);
+            ask_for(vm, &key, false, None);
             None
         }
     }
@@ -395,8 +423,10 @@ fn look(vm: &mut Vm, g: u32, mut next: Vec<ModuleId>) {
         }
         graph(vm, g).order.push(m);
         let needs = modules(vm).needs.get(&m).cloned().unwrap_or_default();
+        let by = modules(vm).named.get(&m).cloned();
+        let by = by.or_else(|| graph(vm, g).by.clone());
         for key in needs {
-            want(vm, g, key, &mut next);
+            want(vm, g, key, by.clone(), &mut next);
         }
     }
 }
@@ -433,9 +463,14 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
                 } else {
                     head.url.clone()
                 };
+                let policy = crate::fetch::policy::of_answer(&head.headers);
                 let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
                 match made(vm, text.into_owned(), &url, key.1) {
-                    Ok(m) => Some(Entry::Ready(m)),
+                    Ok(m) => {
+                        let named = (url, policy.unwrap_or(""));
+                        modules(vm).named.insert(m, named);
+                        Some(Entry::Ready(m))
+                    }
                     Err(t) if t.is_stopped() => {
                         // Those who wait for it are told that it is broken.
                         cut = Err(t);
@@ -631,17 +666,26 @@ pub fn on_import(vm: &mut Vm, import: Import) -> Res<()> {
         }
     };
     match wish(vm) {
-        Ok((url, kind)) => fetch(
-            vm,
-            &url,
-            kind,
-            "",
-            For::Import(import.promise, import.phase),
-        ),
+        Ok((url, kind)) => {
+            let by = asker(vm, &import.referrer);
+            let whose = For::Import(import.promise, import.phase);
+            fetch_for(vm, &url, kind, "", whose, by);
+        }
         Err(t) if t.is_stopped() => return Err(t),
         Err(t) => vm.reject_promise(import.promise, t.value()),
     }
     Ok(())
+}
+/// The script at an address, as others are told of it that it imports. One that
+/// stands in the page speaks as the page.
+fn asker(vm: &mut Vm, url: &str) -> Option<Named> {
+    let doc = page(vm).doc();
+    if !url.starts_with("http") || page(vm).dom.document(doc).is_some_and(|d| d.url == url) {
+        return None;
+    }
+    let mut all = modules(vm).named.values();
+    let found = all.find(|n| n.0 == url).cloned();
+    Some(found.unwrap_or_else(|| (url.into(), "")))
 }
 fn answer(vm: &mut Vm, args: &[Value]) -> Res<()> {
     let ours = vm.lets_park();

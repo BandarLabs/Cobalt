@@ -608,6 +608,7 @@ fn stop(vm: &mut Vm, r: RealmId) {
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
     crate::locks::window_gone(p, r);
+    crate::blob::window_gone(p, r);
     #[cfg(feature = "offline")]
     crate::offline::registry::left(p, r);
     #[cfg(feature = "sound")]
@@ -2358,6 +2359,7 @@ fn knows(p: &Page, own: Option<NodeId>, other: Option<NodeId>) -> bool {
 pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) -> Res<()> {
     let p = page(vm);
     to.from = crate::asker::origin(p, realm_around(p, from));
+    to.alone |= crate::blob::is_from_elsewhere(p, realm_around(p, from), &to.url);
     to.policy = crate::fetch::policy::of_element(p, from);
     to.by_reader = in_realm_of(vm, from, |vm| crate::ui::activation(page(vm)).1);
     let p = page(vm);

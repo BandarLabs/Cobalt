@@ -27,7 +27,6 @@ pub static MESSAGE_PORT: Interface = Interface {
             Ok(v)
         }),
         crate::handler::on("onmessageerror"),
-        crate::handler::on("onclose"),
     ],
     methods: &[
         op("postMessage", 1, post_to_port),
@@ -301,17 +300,10 @@ pub fn forget(p: &mut Page, r: RealmId) {
     all.channels.retain(|c| c.1 != r);
     let of = |x: &(&u32, &Port)| x.1.object.is_some() && x.1.realm == r;
     let ports: Vec<u32> = all.ports.iter().filter(of).map(|x| *x.0).collect();
-    let mut left = Vec::new();
     for id in ports {
         let peer = all.ports.remove(&id).and_then(|p| p.peer);
         if let Some(peer) = peer.and_then(|p| all.ports.get_mut(&p)) {
             peer.peer = None;
-            left.extend(peer.object.map(|o| (o, peer.realm)));
-        }
-    }
-    for (o, to) in left {
-        if to != r {
-            p.tasks.add(to, tell_closed, o.into());
         }
     }
 }
@@ -580,17 +572,8 @@ pub fn disentangle(vm: &mut Vm, port: Obj) {
     if let Some(peer) = peer {
         if let Some(p) = ports.get_mut(&peer) {
             p.peer = None;
-            if let Some(o) = p.object {
-                crate::task::queue_for(vm, o, tell_closed, o.into());
-            }
         }
     }
-}
-fn tell_closed(vm: &mut Vm, port: Value) -> Res<()> {
-    let Some(o) = port.as_object() else {
-        return Ok(());
-    };
-    crate::event::fire(vm, Target::Obj(o), "close", QUIET).map(|_| ())
 }
 pub static MOVER: Mover = Mover {
     free: |vm, o| {
@@ -640,7 +623,10 @@ fn make_broadcast(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = crate::idl::construct(vm, c, &BROADCAST_CHANNEL, data)?;
     if let Some(o) = v.as_object() {
         let r = vm.realm_of(o);
-        part(vm).channels.push((o, r));
+        // Nobody would ever take back one of a window that has gone.
+        if crate::frame::is_live(page(vm), r) {
+            part(vm).channels.push((o, r));
+        }
     }
     Ok(v)
 }
@@ -653,9 +639,16 @@ fn post_broadcast(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     let v = c.arg(vm, 0);
     let m = Rc::new(RefCell::new(write(vm, v, &[])?));
-    let own = page(vm).origin.clone();
+    let p = page(vm);
+    let from = p.realm;
+    // A window that has gone and a worker that closes are not heard any more.
+    if !crate::frame::is_live(p, from) {
+        return Ok(Value::UNDEFINED);
+    }
+    let place = crate::blob::place_of(p, from);
     for (o, r) in part(vm).channels.clone() {
-        if page(vm).origin_of(r) != Some(&own) {
+        let p = page(vm);
+        if !crate::frame::is_live(p, r) || crate::blob::place_of(p, r) != place {
             continue;
         }
         let same = vm

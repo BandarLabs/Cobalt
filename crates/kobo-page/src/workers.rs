@@ -87,9 +87,9 @@ impl kobo_js::data::HostData for SharedObject {
     }
 }
 
-/// So many are there at once. Each has a library of its own, and most pages
-/// want one or two.
-const MOST: usize = 8;
+/// So many are there at once. Most pages want one or two. What they keep is
+/// weighed besides, so that few large ones find no room for more either.
+const MOST: usize = 24;
 /// How long a worker goes on before something else has a turn, once the page is
 /// there and while it still loads.
 const SLICE: Duration = Duration::from_millis(100);
@@ -203,6 +203,9 @@ struct Worker {
     /// its address.
     site: Origin,
     origin: Origin,
+    /// Under which name its maker keeps things. A shared one is not the same
+    /// below another site.
+    place: String,
     secure: bool,
     /// Its page or its own server says what it may ask for.
     ruled: bool,
@@ -257,6 +260,7 @@ impl Worker {
             more: Vec::new(),
             site,
             origin,
+            place: String::new(),
             secure: false,
             ruled: false,
             source: None,
@@ -535,6 +539,28 @@ pub fn maker_doc(vm: &mut Vm) -> Option<kobo_dom::NodeId> {
     page(vm).doc_of(owner)
 }
 
+/// In which way the module worker that runs has its files brought.
+pub struct Brings {
+    /// Whether its own site hears who the reader is, and whether others do.
+    pub own: bool,
+    pub all: bool,
+    /// Whoever has made it.
+    pub maker: RealmId,
+    /// It is like no other site, as its script stands in its address. What it
+    /// needs before it runs is brought in the name of its maker.
+    pub is_nobodys: bool,
+}
+pub fn brings(vm: &mut Vm) -> Option<Brings> {
+    let r = vm.realm();
+    let w = known(page(vm))?.at(r).filter(|w| w.module)?;
+    Some(Brings {
+        own: w.credentials != NOBODY,
+        all: w.credentials == ANYBODY,
+        maker: w.owner,
+        is_nobodys: w.origin != w.site,
+    })
+}
+
 // ---- Making one ----
 
 fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
@@ -585,10 +611,11 @@ fn make_shared(vm: &mut Vm, c: &Call, plan: Plan) -> Res<Value> {
     let o = v.as_object().expect("just made");
     let connect = write(vm, Value::NULL, &[other.into()])?;
     let (own, r) = (page(vm).origin.clone(), vm.realm());
+    let place = crate::blob::place_of(page(vm), r);
     let there = workers(page(vm)).all.iter_mut().find(|w| {
         let shared = matches!(w.kind, Kind::Shared(_));
         let same = w.asked_for == plan.url && w.name == plan.name && w.site == own;
-        shared && same && w.is_alive() && !w.closing
+        shared && same && w.place == place && w.is_alive() && !w.closing
     });
     let id = match there {
         Some(w) if (w.module, w.credentials) != (plan.module, plan.credentials) => {
@@ -627,6 +654,9 @@ fn next_id(vm: &mut Vm) -> u32 {
 }
 /// The place of `same-origin` in the list of what `credentials` can be.
 const SAME_SITE: usize = 1;
+/// That of `omit`, and that of `include`.
+const NOBODY: usize = 0;
+const ANYBODY: usize = 2;
 fn read_options(vm: &mut Vm, options: Value) -> Res<(String, bool, usize)> {
     // The members of a dictionary are read in the order of their names.
     let credentials = match conv::member(vm, options, "credentials")? {
@@ -699,6 +729,9 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         _ => "worker",
     };
     request.mode = Mode::SameOrigin;
+    // One that is no module is asked for as if nothing had been said.
+    request.credentials = !module || credentials != NOBODY;
+    let place = crate::blob::place_of(p, owner);
     workers(p).all.push(Worker {
         name,
         asked_for,
@@ -706,6 +739,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         module,
         credentials,
         secure,
+        place,
         ..Worker::new(id, kind, owner, site, origin)
     });
     let wrong = match (room, elsewhere) {
@@ -786,6 +820,7 @@ fn leave(p: &mut Page, r: RealmId) {
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
     crate::locks::window_gone(p, r);
+    crate::blob::window_gone(p, r);
     #[cfg(feature = "offline")]
     crate::offline::registry::left(p, r);
     owner_gone(p, r);
