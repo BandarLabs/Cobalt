@@ -255,9 +255,10 @@ fn ratio(a: &str, b: &str, op: Op) -> Option<String> {
         (r > 0.0 && r.is_finite()).then_some((is_auto, r))
     };
     let (a, b) = (read(a)?, read(b)?);
-    if a.0 != b.0 || !matches!(op, Op::Mix(_)) {
+    if a.0 != b.0 {
         return None;
     }
+    // Two shapes come to one that is as many times wider as both together.
     let r = op.numbers(a.1.ln(), b.1.ln()).exp();
     let auto = if a.0 { "auto " } else { "" };
     Some(format!("{auto}{} / 1", number(r)))
@@ -663,6 +664,8 @@ mod tests {
         );
         assert_eq!(mix("visibility", "hidden", "visible", 0.1), "visible");
         assert_eq!(mix("aspect-ratio", "4 / 1", "1 / 1", 0.5), "2 / 1");
+        let sum = both("aspect-ratio", "2 / 1", "3 / 1", Op::Add);
+        assert_eq!(sum.as_deref(), Some("6 / 1"));
     }
     #[test]
     fn lists_are_said_again_until_they_are_equally_long() {
