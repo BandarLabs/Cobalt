@@ -729,10 +729,48 @@ impl Flow {
         if !stretches && look.size[cross] != Len::Stretch {
             return None;
         }
-        let (least, most) = self.bounds(id, cross, bar.whole()[cross], e);
+        let (least, most) = self.limits_in_line(bar, id, look, e, room);
         let left = (room - e.margin_along(cross)).max(0.0);
         let left = self.resized(id, Which::Own, cross, left, bar.whole()[cross], e);
         Some(left.min(most).max(least))
+    }
+    /// How far an item may go across in a line that is so deep. A limit that is
+    /// all the room there is means that of the line, and only there is it known
+    /// how much that is.
+    fn limits_in_line(
+        &mut self,
+        bar: &Bar,
+        id: Id,
+        look: &Look,
+        e: &Edges,
+        deep: f32,
+    ) -> (f32, f32) {
+        let cross = bar.ways[1];
+        let whole = bar.whole()[cross];
+        let (mut least, mut most) = self.bounds(id, cross, whole, e);
+        let all = (deep - e.margin_along(cross)).max(e.inner_along(cross));
+        if look.max[cross] == Len::Stretch {
+            most = self.resized(id, Which::Most, cross, all, whole, e);
+        }
+        if look.min[cross] == Len::Stretch {
+            least = self.resized(id, Which::Least, cross, all, whole, e);
+        }
+        (least, most.max(least))
+    }
+    /// Lays out an item with such a limit, now that its line is known.
+    fn hold_to_line(&mut self, bar: &Bar, i: &mut Item, deep: f32, keeps: bool) {
+        let cross = bar.ways[1];
+        let look = i.look.clone();
+        let (least, most) = self.limits_in_line(bar, i.id, &look, &i.edges, deep);
+        let own = self.named_own(i.id, cross, bar.whole()[cross], &i.edges);
+        let size = own.unwrap_or(i.size[1]).min(most).max(least);
+        i.across = Some(size);
+        let ask = self.last_ask(bar, i, i.across);
+        if keeps {
+            i.got = self.by_itself(i.id, ask);
+        }
+        i.size[1] = size;
+        i.got.size[cross] = size;
     }
     /// How far an item goes along by what is in it, whatever its style says of
     /// that.
@@ -825,6 +863,7 @@ impl Flow {
             let ask = self.last_ask(bar, i, i.across);
             // One that is not stretched is as large as it is here.
             let ends = i.across.is_some() || !self.may_stretch(bar, i);
+            let ends = ends && !has_line_limits(bar, i);
             i.got = match keeps && ends {
                 true => self.by_itself(i.id, ask),
                 false => self.size_of(i.id, ask),
@@ -891,6 +930,8 @@ impl Flow {
                     };
                     i.size[1] = i.across.unwrap_or(i.size[1]);
                     i.got.size[cross] = i.size[1];
+                } else if has_line_limits(bar, i) {
+                    self.hold_to_line(bar, i, deep, keeps);
                 }
                 let (a, b) = sides(cross, bar.turned[1]);
                 let left = deep - i.size[1] - i.edges.margin_along(cross);
@@ -1018,6 +1059,11 @@ impl Flow {
         ask.loose = ask.known[main].is_some() && !is_firm;
         ask
     }
+}
+/// Whether an item may be as large across as its line at least or at most.
+fn has_line_limits(bar: &Bar, i: &Item) -> bool {
+    let cross = bar.ways[1];
+    [i.look.min[cross], i.look.max[cross]].contains(&Len::Stretch)
 }
 fn margin(bar: &Bar, i: &Item, n: usize) -> f32 {
     i.edges.margin_along(bar.ways[n])
