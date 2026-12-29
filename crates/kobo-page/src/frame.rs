@@ -1959,6 +1959,11 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     }
     true
 }
+/// Whether what comes under this number is for a frame.
+pub fn waits_for(p: &Page, id: u64) -> bool {
+    p.part_ref::<Frames>()
+        .is_some_and(|f| f.coming.contains_key(&id))
+}
 /// The answer begins: decides what is to be made of it.
 fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let Some(c) = frames(vm).coming.get(&id) else {
@@ -1999,6 +2004,9 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
     }
+    let is_window = popup::of(page(vm), n).is_some();
+    let around = page(vm).realm_of_doc(holder);
+    crate::clearing::frame_came(vm, (!is_window).then_some(around), &url, head);
     let medium = medium(&kind, &url);
     let is_text = kind.starts_with("text/") || kind.contains("json") || kind.contains("javascript");
     let html = matches!(&*kind, "text/html" | "");

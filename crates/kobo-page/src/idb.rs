@@ -1344,6 +1344,29 @@ fn aborted(vm: &mut Vm, v: Value) -> Res<()> {
     Ok(())
 }
 
+/// Takes away all databases of an origin. Whoever has one open loses it.
+pub fn forget_site(vm: &mut Vm, origin: &str) {
+    know(vm, origin);
+    for i in 0..idb(vm).all.len() {
+        if db(vm, i).origin != origin {
+            continue;
+        }
+        for o in db(vm, i).txs.clone() {
+            let e = exception(vm, "AbortError", "The site's data was cleared.");
+            vm.root(e);
+            abort(vm, o, e);
+        }
+        for o in db(vm, i).conns.clone() {
+            of::<Conn>(vm, o).closing = true;
+        }
+        let d = db(vm, i);
+        let name = d.name.clone();
+        (d.data, d.loaded) = (Database::default(), true);
+        shell(vm).keep(origin, &name, &[Change::Gone]);
+        settle(vm, i);
+    }
+}
+
 // ---- The end of a window ----
 
 /// A window or worker is gone, and with it what it was doing.

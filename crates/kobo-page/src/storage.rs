@@ -316,6 +316,24 @@ pub fn forget(vm: &mut Vm) {
         tell(vm, &of, None, &url, [None; 3]);
     }
 }
+/// The server of a site has asked that all of it be forgotten, also what no
+/// window here has looked at.
+pub fn forget_site(vm: &mut Vm, origin: &str) {
+    for session in [false, true] {
+        shell(vm).store(session, origin, None, None);
+    }
+    let mut gone = Vec::new();
+    for a in &mut page(vm).part::<Areas>().0 {
+        if a.origin == origin && !a.items.is_empty() {
+            a.clear();
+            gone.push((a.origin.clone(), a.session, a.window));
+        }
+    }
+    let url = crate::handler::page_url(vm);
+    for of in gone {
+        tell(vm, &of, None, &url, [None; 3]);
+    }
+}
 fn say(vm: &mut Vm, which: usize, url: Value, what: [Value; 3]) -> Res<()> {
     let object = opened(vm, which)?.0;
     let fields = [

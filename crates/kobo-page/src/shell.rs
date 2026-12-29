@@ -227,6 +227,7 @@ pub fn shell(vm: &mut Vm) -> &mut dyn Shell {
 }
 pub fn set_shell(vm: &mut Vm, shell: Box<dyn Shell>) {
     page(vm).part::<Held>().0 = shell;
+    crate::clearing::page_came(vm);
     #[cfg(feature = "offline")]
     crate::offline::begin(vm);
 }

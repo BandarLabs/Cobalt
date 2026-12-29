@@ -135,7 +135,6 @@ pub fn kept_for(p: &Page, r: RealmId, origin: String) -> String {
     kept_among(around(p, r), origin)
 }
 /// The same for a page of an origin that is to be shown in a frame of a window.
-#[cfg(feature = "offline")]
 pub fn kept_inside(p: &Page, r: RealmId, origin: String) -> String {
     let all = around(p, r).map(|mut all| {
         all.insert(0, origin.clone());

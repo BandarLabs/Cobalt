@@ -90,6 +90,19 @@ pub fn install(vm: &mut Vm) {
 fn is_window(vm: &mut Vm) -> bool {
     !crate::workers::is_worker(vm)
 }
+/// Takes away the caches and the service workers of a site.
+pub fn forget_site(vm: &mut Vm, key: &str) {
+    for c in shelf::all(vm, key) {
+        let name = shelf::name(&c);
+        shelf::delete(vm, key, &name);
+    }
+    registry::know(vm, key);
+    let all = &registry::registry(page(vm)).all;
+    let own = all.iter().filter(|r| r.key == key && !r.gone);
+    for of in own.map(|r| r.id).collect::<Vec<_>>() {
+        jobs::unregister(vm, key, of);
+    }
+}
 /// The service worker that runs in a realm, if one does.
 pub fn version_at(p: &Page, r: RealmId) -> Option<u32> {
     registry::known(p)?.running.get(&r).copied()

@@ -1094,6 +1094,12 @@ impl Wire {
     pub fn take_withheld(&mut self) -> Vec<Withheld> {
         std::mem::take(&mut self.withheld)
     }
+    /// The address that was asked for something, and whether the site there was
+    /// told who the reader is.
+    pub fn asked_of(&self, id: u64) -> Option<(String, bool)> {
+        let r = self.asked.get(&id)?;
+        Some((r.url.clone(), r.credentials))
+    }
     /// Whether an address that a server has led to stands for an open one that
     /// it named.
     pub fn was_named_open(&self, url: &str) -> bool {

@@ -26,6 +26,7 @@ pub mod calm;
 pub mod caret_at;
 pub mod changes;
 pub mod charset;
+mod clearing;
 pub mod clipboard;
 pub mod cloning;
 pub mod commands;

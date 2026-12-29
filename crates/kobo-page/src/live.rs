@@ -1045,6 +1045,16 @@ impl LivePage {
             return true;
         }
         let whose = wire.borrow().whose(id);
+        if let Arrival::Head(head) = &what {
+            // What comes for a frame clears what the site keeps there, and is
+            // seen to where the page is put into it.
+            if !crate::frame::waits_for(self.page(), id) {
+                let asked = wire.borrow().asked_of(id);
+                if let Some((asked, knows)) = asked {
+                    crate::clearing::came(&mut self.vm, whose, &asked, head, knows);
+                }
+            }
+        }
         let trip = wire.borrow_mut().went(id, &what);
         if let Some(t) = trip {
             crate::performance::went(&mut self.vm, t);
