@@ -43,6 +43,7 @@ pub fn screen(vm: &mut Vm) -> Screen {
         scripts: o.scripting,
         grey: o.grey,
         desk: o.desk,
+        glides: o.glides,
     }
 }
 /// The same for a document, which may be in a frame.

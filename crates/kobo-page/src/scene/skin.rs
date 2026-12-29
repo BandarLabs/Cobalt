@@ -359,7 +359,7 @@ fn area(t: Option<&str>, or: Area) -> Area {
         Some("border-box") => Area::Border,
         Some("padding-box") => Area::Padding,
         Some("content-box") => Area::Content,
-        Some("text") => Area::Text,
+        Some("text" | "border-area text") => Area::Text,
         _ => or,
     }
 }

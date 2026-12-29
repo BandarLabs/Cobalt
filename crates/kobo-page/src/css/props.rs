@@ -54,7 +54,7 @@ const LONG: &[Long] = longs! {
     "backface-visibility" "" "visible" "visible | hidden";
     "background-attachment" "" "scroll" "[ scroll | fixed | local ]#";
     "background-blend-mode" "" "normal" "<blend>#";
-    "background-clip" "" "border-box" "[ <box> | text | border-area ]#";
+    "background-clip" "" "border-box" "[ <box> | [ border-area || text ] ]#";
     "background-color" "c" "transparent" "<color>";
     "background-image" "c" "none" "[ none | <image> ]#";
     "background-origin" "" "padding-box" "<box>#";

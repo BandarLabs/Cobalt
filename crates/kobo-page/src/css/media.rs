@@ -24,6 +24,8 @@ pub struct Screen {
     pub whole: bool,
     /// There is a mouse, and what changes is seen at once.
     pub desk: bool,
+    /// Whether what moves is seen moving on it.
+    pub glides: bool,
 }
 /// Queries that a sheet gave a name.
 pub type Custom<'a> = &'a dyn Fn(&str) -> Option<Named>;
@@ -594,6 +596,7 @@ const FEATURES: &[(&str, bool, &[&str])] = &[
             "standalone",
             "minimal-ui",
             "browser",
+            "application",
             "picture-in-picture",
             "window-controls-overlay",
         ],
@@ -629,7 +632,7 @@ impl Screen {
             "orientation" => "landscape",
             // Only a television has lines that are drawn by turns or not.
             "scan" => "none",
-            "update" if self.desk => "fast",
+            "update" if self.desk || self.glides => "fast",
             // Paper that shows ink: it changes, but slowly.
             "update" => "slow",
             "overflow-block" | "overflow-inline" => "scroll",
@@ -1169,6 +1172,7 @@ mod tests {
         scripts: true,
         grey: 0,
         desk: false,
+        glides: false,
     };
     fn is(q: &str) -> bool {
         matches(&parse(q), &S, &|_| None)
@@ -1220,6 +1224,7 @@ mod tests {
         let mouse = Screen { desk: true, ..S };
         let is = |q: &str| matches(&parse(q), &mouse, &|_| None);
         assert!(is("(hover: hover) and (any-hover) and (pointer: fine)"));
+        assert!(is("(update: fast)") && !is("(update: slow)"));
         assert!(!is("(any-pointer: coarse)") && !is("(hover: none)"));
     }
 
