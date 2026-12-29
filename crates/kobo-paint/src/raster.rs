@@ -95,6 +95,8 @@ pub struct Painter {
     is_thorough: bool,
     /// How many times over the last screen was painted.
     over: f32,
+    /// How much more than on a reader is painted before anything is left out.
+    patience: u64,
 }
 impl Painter {
     pub fn new() -> Self {
@@ -116,6 +118,11 @@ impl Painter {
     /// them, for whoever paints a window in many parts.
     pub fn set_stay(&mut self, screens: u32) {
         self.kept.set_stay(screens);
+    }
+    /// Lets a screen be painted over so many times more often than a reader
+    /// could in the time somebody waits for it, for a computer that is faster.
+    pub fn set_patience(&mut self, times: u64) {
+        self.patience = times;
     }
     /// Paints what is hidden and what would be too much for a screen too, so
     /// that somebody can see whether that makes a difference.
@@ -199,7 +206,7 @@ impl Painter {
             moved: [0.0, -(window.top * window.scale).round()],
         };
         let bottom = window.top + window.height as f32 / window.scale;
-        let is_thorough = self.is_thorough;
+        let (is_thorough, patience) = (self.is_thorough, self.patience.max(1));
         let mut job = Job {
             painter: self,
             fonts,
@@ -210,7 +217,7 @@ impl Painter {
             work: 0,
             most: match is_thorough {
                 true => u64::MAX,
-                false => budget::OVER * all + budget::LEAST,
+                false => (budget::OVER * all + budget::LEAST) * patience,
             },
             is_over,
             asked: 0,

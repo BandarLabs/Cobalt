@@ -117,6 +117,12 @@ fn a_screen_is_painted_over_so_often_and_then_only_see_through_boxes_are_left_ou
     assert_eq!(first, paint());
     let [over, _] = p.times_over();
     assert!(over < 2500.0, "{over}");
+    // A computer that is faster than a reader paints that too.
+    let mut p = Painter::new();
+    p.set_patience(4);
+    let all = p.paint(&s, &Bands::of(&s), &FontBook::new(), window(100, 100));
+    let see = |y: usize| all.data[y * 100 + 50];
+    assert!(see(50) < see(70), "{} {}", see(50), see(70));
 }
 #[test]
 fn what_an_opaque_box_covers_is_not_painted_and_nobody_sees_that() {
