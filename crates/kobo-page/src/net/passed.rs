@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 /// Something that happened to a request before its answer.
 #[derive(Clone, Debug)]
 pub enum Passed {
+    /// The address of the server was asked for, and known.
+    Named {
+        from: Instant,
+        to: Instant,
+    },
     /// A line to the server stands: when it was begun, when the two began to
     /// agree on a cipher, when it was ready, and what is spoken over it in the
     /// words of ALPN.
@@ -17,16 +22,28 @@ pub enum Passed {
         to: Instant,
         speaks: String,
     },
+    /// It goes over a line that was there, and this is spoken over it.
+    Over(String),
     /// The first bytes of the request went out.
     Asked(Instant),
     /// A server said something ahead of its answer.
     Early(Instant),
+    /// The first and the last byte of the answer were there. Whoever does not
+    /// say so is taken to hand over each as it comes.
+    First(Instant),
+    Last(Instant),
     /// A server has sent it on to another address. All of the above is said
     /// anew for that.
-    LedOn { at: Instant, head: Head, to: String },
+    LedOn {
+        at: Instant,
+        head: Head,
+        to: String,
+    },
     /// The answer was kept from an earlier time. `asked` when a server has said
     /// first that it still holds.
-    Kept { asked: bool },
+    Kept {
+        asked: bool,
+    },
     /// So many bytes came over the line in place of the body, as it was packed.
     Packed(usize),
 }
@@ -46,6 +63,12 @@ impl Passed {
                 to: to + by,
                 speaks,
             },
+            Passed::Named { from, to } => Passed::Named {
+                from: from + by,
+                to: to + by,
+            },
+            Passed::First(at) => Passed::First(at + by),
+            Passed::Last(at) => Passed::Last(at + by),
             Passed::Asked(at) => Passed::Asked(at + by),
             Passed::Early(at) => Passed::Early(at + by),
             Passed::LedOn { at, head, to } => Passed::LedOn {
@@ -99,11 +122,15 @@ pub fn lets(allows: Option<&str>, who: &str) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct Road {
     pub hops: Vec<Hop>,
+    /// When the address of the last server was asked for, and known.
+    pub named: Option<(Instant, Instant)>,
     /// When the last line was begun, made safe and ready.
     pub line: Option<(Instant, Option<Instant>, Instant)>,
     pub speaks: String,
     pub asked: Option<Instant>,
     pub early: Option<Instant>,
+    pub first: Option<Instant>,
+    pub last: Option<Instant>,
     /// It was kept, and whether a server was asked about it all the same.
     pub kept: Option<bool>,
     pub packed: Option<usize>,
@@ -132,6 +159,10 @@ impl Trip {
                 self.road.line = Some((from, safe, to));
                 self.road.speaks = speaks;
             }
+            Passed::Named { from, to } => self.road.named = Some((from, to)),
+            Passed::Over(speaks) => self.road.speaks = speaks,
+            Passed::First(at) => self.road.first = Some(at),
+            Passed::Last(at) => self.road.last = Some(at),
             Passed::Asked(at) => self.road.asked = Some(at),
             Passed::Early(at) => {
                 self.road.early.get_or_insert(at);
@@ -154,7 +185,20 @@ impl Trip {
         if self.road.hops.len() < HOPS {
             self.road.hops.push(hop);
         }
-        (self.road.line, self.road.asked, self.road.early) = (None, None, None);
+        let road = &mut self.road;
+        (road.named, road.line, road.asked) = (None, None, None);
+        (road.early, road.first, road.last) = (None, None, None);
+    }
+    /// When the answer began to come, which is heard of only `now`.
+    pub(super) fn began(&self, now: Instant) -> Instant {
+        let first = self.road.first.unwrap_or(now);
+        first.max(self.turned.unwrap_or(self.start)).min(now)
+    }
+    /// How long the last of the answer has been there by `now`.
+    pub fn waited(&self, now: Instant) -> Duration {
+        let last = self.road.last.unwrap_or(now);
+        let last = last.max(self.head.unwrap_or(self.start));
+        now.saturating_duration_since(last)
     }
     /// Whether all servers on the way were of one site, or have nothing against
     /// that this one knows of them.
@@ -188,6 +232,37 @@ mod tests {
             ..Head::default()
         };
         Hop::new(from, to, kobo_js::clock::now(), Some(&head))
+    }
+    #[test]
+    fn an_answer_came_when_it_is_said_to_have_come_and_not_when_it_is_heard_of() {
+        let start = kobo_js::clock::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut t = Trip::of_page(0, "https://a.example/", start);
+        assert_eq!(t.began(at(90)), at(90));
+        assert_eq!(t.waited(at(90)), Duration::ZERO);
+        t.passed(Passed::First(at(50)));
+        t.passed(Passed::Last(at(70)));
+        assert_eq!(t.began(at(90)), at(50));
+        t.head = Some(at(50));
+        assert_eq!(t.waited(at(90)), Duration::from_millis(20));
+        // Nothing comes before it was asked for, or later than it is heard of.
+        t.road.first = Some(at(95));
+        assert_eq!(t.began(at(90)), at(90));
+        t.turned = Some(at(60));
+        t.road.first = Some(at(50));
+        assert_eq!(t.began(at(90)), at(60));
+        // What one server has said is not said of the next.
+        t.passed(Passed::Named {
+            from: at(1),
+            to: at(2),
+        });
+        t.passed(Passed::LedOn {
+            at: at(80),
+            head: Head::default(),
+            to: "https://a.example/next".into(),
+        });
+        let road = &t.road;
+        assert!(road.named.is_none() && road.first.is_none() && road.last.is_none());
     }
     #[test]
     fn a_server_lets_those_know_that_it_names() {

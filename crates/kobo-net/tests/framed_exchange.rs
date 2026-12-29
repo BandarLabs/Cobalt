@@ -506,3 +506,50 @@ fn a_connection_whose_address_nobody_checked_is_not_borrowed_for_a_framed_reques
     ask(&url, Verb::Get, &[], "").unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn a_request_that_asks_how_it_went_is_told_of_the_connection_only_if_it_opened_one() {
+    let _turn = turn();
+    let (url, server) = serve(|server| {
+        let mut stream = server.accept();
+        for early in ["HTTP/1.1 103 Early Hints\r\n\r\n", ""] {
+            hear(&mut stream);
+            if !early.is_empty() {
+                say(&mut stream, early);
+            }
+            thread::sleep(Duration::from_millis(50));
+            say(&mut stream, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n");
+            thread::sleep(Duration::from_millis(50));
+            say(&mut stream, "done");
+        }
+    });
+    let asking = Asking {
+        verb: Verb::Get,
+        headers: Vec::new(),
+        body: "",
+    };
+    let framed = asking.framed_with_way(None).unwrap();
+    for is_first in [true, false] {
+        let sent = Instant::now();
+        let answer = send(&url, &framed, &AtomicBool::new(false)).unwrap();
+        assert_eq!(Exchanged::parse(&answer).unwrap().body, b"done");
+        let told = Exchanged::told(&answer, sent).unwrap();
+        assert_eq!(told.line.is_some(), is_first);
+        assert_eq!(told.early.is_some(), is_first);
+        // The test server has no name that was looked up.
+        assert_eq!((told.named, told.packed), (None, None));
+        assert_eq!(told.speaks, Some("http/1.1"));
+        let (asked, first) = (told.asked.unwrap(), told.first.unwrap());
+        let last = told.last.unwrap();
+        if let Some((from, safe, to)) = told.line {
+            assert!(sent <= from && from <= safe && safe <= to && to <= asked);
+        }
+        assert!(told
+            .early
+            .is_none_or(|early| asked <= early && early < first));
+        // The server waited before the first word of its answer and after it.
+        assert!(first.duration_since(asked) >= Duration::from_millis(40));
+        assert!(last.duration_since(first) >= Duration::from_millis(30));
+    }
+    server.join().unwrap();
+}

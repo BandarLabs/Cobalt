@@ -33,6 +33,9 @@ pub const TYPE: u32 = 19;
 pub const PACKING: u32 = 20;
 pub const BLOCKING: u32 = 21;
 pub const SERVER: u32 = 22;
+// Two more moments: when the address of the server was asked for, and known.
+pub const NAMED: u32 = 23;
+pub const KNOWN: u32 = 24;
 
 /// The size of a head is said to be this, as nobody is to learn it.
 const HEADERS: usize = 300;
@@ -75,6 +78,8 @@ impl Way<'_> {
             // Of an answer that never came there is no more to say.
             _ if !t.open || t.head.is_none() => 0.0,
             // One that goes over a line that was there took no time for it.
+            NAMED => t.road.named.map_or(self.at(LINE), |n| self.after(n.0)),
+            KNOWN => t.road.named.map_or(self.at(LINE), |n| self.after(n.1)),
             LINE => line.map_or(fetch, |l| self.after(l.0)),
             SAFE if !t.is_safe => 0.0,
             SAFE => line.map_or(fetch, |l| self.after(l.1.unwrap_or(l.0))),
@@ -212,6 +217,7 @@ mod tests {
         ];
         let all = all.map(|what| w.at(what));
         assert_eq!(all, [0.0, 20.0, 20.0, 20.0, 20.0, 20.0, 0.0, 70.0, 90.0]);
+        assert_eq!([w.at(NAMED), w.at(KNOWN)], [20.0, 20.0]);
         assert_eq!([w.size(TRANSFER), w.size(ENCODED)], [1300, 1000]);
     }
     #[test]
@@ -226,10 +232,13 @@ mod tests {
                 at(10),
                 None,
             )],
+            named: Some((at(10), at(11))),
             line: Some((at(11), Some(at(12)), at(14))),
             speaks: "h2".into(),
             asked: Some(at(15)),
             early: Some(at(30)),
+            first: Some(at(50)),
+            last: Some(at(70)),
             kept: None,
             packed: Some(400),
         };
@@ -239,6 +248,7 @@ mod tests {
         ];
         let all = all.map(|what| w.at(what));
         assert_eq!(all, [20.0, 30.0, 30.0, 31.0, 32.0, 34.0, 35.0, 50.0, 70.0]);
+        assert_eq!([w.at(NAMED), w.at(KNOWN)], [30.0, 31.0]);
         let sizes = [TRANSFER, ENCODED, DECODED].map(|what| w.size(what));
         assert_eq!(sizes, [700, 400, 1000]);
         assert_eq!(w.text(PROTOCOL), "h2");

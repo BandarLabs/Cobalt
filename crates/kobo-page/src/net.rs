@@ -1127,7 +1127,7 @@ impl Wire {
                     let hop = Hop::new(&t.url, there, now, None);
                     t.led(hop, now);
                 }
-                t.head = Some(now);
+                t.head = Some(t.began(now));
                 t.status = h.status;
                 t.kind = h.kind();
                 t.packing = h.header("content-encoding").map(String::from);

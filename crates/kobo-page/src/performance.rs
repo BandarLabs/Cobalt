@@ -428,9 +428,12 @@ pub fn went(vm: &mut Vm, t: Trip) {
             return;
         }
         news(page(vm));
-        let end = now(page(vm));
-        let took = page(vm).tasks.now().saturating_duration_since(t.start);
-        let start = (end - took.as_secs_f64() * 1e3).max(0.0);
+        let heard = now(page(vm));
+        let by_clock = page(vm).tasks.now();
+        let took = by_clock.saturating_duration_since(t.start);
+        let start = (heard - took.as_secs_f64() * 1e3).max(0.0);
+        let waited = t.waited(by_clock).as_secs_f64() * 1e3;
+        let end = tenths(heard - waited).max(start);
         let p = part(vm);
         // Times are told in steps, so of two that were asked for within one,
         // the later could seem to be the earlier.
@@ -833,8 +836,8 @@ pub static PERFORMANCE_RESOURCE_TIMING: Interface = Interface {
         ro("redirectStart", way::get).with(way::TURN_START),
         ro("redirectEnd", way::get).with(way::TURN_END),
         ro("fetchStart", way::get).with(way::FETCH),
-        ro("domainLookupStart", way::get).with(way::LINE),
-        ro("domainLookupEnd", way::get).with(way::LINE),
+        ro("domainLookupStart", way::get).with(way::NAMED),
+        ro("domainLookupEnd", way::get).with(way::KNOWN),
         ro("connectStart", way::get).with(way::LINE),
         ro("connectEnd", way::get).with(way::READY),
         ro("secureConnectionStart", way::get).with(way::SAFE),
@@ -884,8 +887,8 @@ pub static PERFORMANCE_TIMING: Interface = Interface {
         ro("redirectStart", visit::timing).with(visit::WAY + way::TURN_START),
         ro("redirectEnd", visit::timing).with(visit::WAY + way::TURN_END),
         ro("fetchStart", visit::timing).with(visit::WAY + way::FETCH),
-        ro("domainLookupStart", visit::timing).with(visit::WAY + way::LINE),
-        ro("domainLookupEnd", visit::timing).with(visit::WAY + way::LINE),
+        ro("domainLookupStart", visit::timing).with(visit::WAY + way::NAMED),
+        ro("domainLookupEnd", visit::timing).with(visit::WAY + way::KNOWN),
         ro("connectStart", visit::timing).with(visit::WAY + way::LINE),
         ro("connectEnd", visit::timing).with(visit::WAY + way::READY),
         ro("secureConnectionStart", visit::timing).with(visit::WAY + way::SAFE),

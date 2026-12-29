@@ -164,7 +164,8 @@ pub fn is_over(vm: &mut Vm, t: &Trip) {
     };
     let (size, packed) = (t.size, t.road.packed);
     vm.in_realm(r, |vm| {
-        part(vm).way_end = now(page(vm)).max(STEP);
+        let waited = t.waited(page(vm).tasks.now()).as_secs_f64() * 1e3;
+        part(vm).way_end = tenths(now(page(vm)) - waited).max(STEP);
         if let Some(t) = own_trip(vm) {
             (t.size, t.road.packed) = (size, packed);
         }
