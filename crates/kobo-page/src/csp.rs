@@ -469,6 +469,9 @@ impl Part for Policies {
         self.embeds.retain(|&n, _| !gone(n));
         self.shows.retain(|&n, _| !gone(n));
         self.untold.retain(|r| !gone(r.doc));
+        for b in self.blobs.values_mut() {
+            b.from = b.from.filter(|&n| !gone(n));
+        }
         for r in &mut self.untold {
             r.whose = r.whose.filter(|&n| !gone(n));
         }
@@ -506,6 +509,7 @@ pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
     }
     reporting::given(p, doc, url, &head.headers);
     crate::allow::given(p, doc, &head.headers);
+    crate::document_policy::given(p, doc, &head.headers);
     crate::embedding::given(p, doc, url, &head.headers);
     let embeds = Embeds::read(url, &head.headers);
     if embeds != Embeds::Anything {
@@ -551,6 +555,7 @@ pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
         all.told.insert(doc, told);
     }
     reporting::inherit(p, doc, from);
+    crate::document_policy::inherit(p, doc, from);
     crate::embedding::inherit(p, doc, from);
     let taken = embeds(p, from);
     if taken != Embeds::Anything {
@@ -589,8 +594,22 @@ fn rules_of(p: &mut Page, from: NodeId) -> Handed {
         from: Some(from),
     }
 }
-/// Gives a document what [`handed`] has noted for it.
+impl Handed {
+    /// The document that they are from, which has to stay until they are given.
+    pub fn node(&self) -> Option<NodeId> {
+        self.from
+    }
+}
+/// Gives a document what [`handed`] has noted for it, in place of what it has
+/// from the page around it.
 pub fn hand(p: &mut Page, doc: NodeId, it: Handed) {
+    let all = policies(p);
+    all.of.remove(&doc);
+    all.told.remove(&doc);
+    all.embeds.remove(&doc);
+    reporting::forget(p, doc);
+    crate::document_policy::forget(p, doc);
+    crate::embedding::forget(p, doc);
     let all = policies(p);
     if let Some(list) = it.all {
         all.of.insert(doc, list);
@@ -602,11 +621,10 @@ pub fn hand(p: &mut Page, doc: NodeId, it: Handed) {
         all.embeds.insert(doc, it.embeds);
     }
     // Where to tell of it is asked of the document itself if it is there still.
-    if let Some(from) = it.from.filter(|&from| !p.dom.is_free(from.raw())) {
-        if p.dom.document(from).is_some() {
-            reporting::inherit(p, doc, from);
-            crate::embedding::inherit(p, doc, from);
-        }
+    if let Some(from) = it.from {
+        reporting::inherit(p, doc, from);
+        crate::document_policy::inherit(p, doc, from);
+        crate::embedding::inherit(p, doc, from);
     }
 }
 /// The running window or worker has given a blob an address, or taken it back.
@@ -808,6 +826,7 @@ fn judge(
     }
     if !good {
         let whom = match (asked.blocked, asked.what) {
+            ("", _) => "a thing without an address",
             ("eval", _) => "to make a script of a text",
             ("inline", What::Script) => "a script that stands in the page",
             ("inline", What::Style) => "a style that stands in the page",

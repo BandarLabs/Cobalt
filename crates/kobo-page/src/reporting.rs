@@ -398,6 +398,10 @@ pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
         p.part::<Named>().of.insert(doc, ends);
     }
 }
+/// Takes back what a document has from another one.
+pub fn forget(p: &mut Page, doc: NodeId) {
+    p.part::<Named>().of.remove(&doc);
+}
 fn named(p: &mut Page, doc: NodeId) -> Option<Rc<Ends>> {
     let main = p.main_doc();
     if doc == main && !p.part::<Named>().read {

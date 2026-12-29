@@ -594,7 +594,7 @@ fn may_wait(vm: &mut Vm) -> bool {
     let Some(doc) = doc.filter(|_| !crate::workers::is_worker(vm)) else {
         return true;
     };
-    crate::allow::may(vm, doc, "sync-xhr")
+    crate::allow::may(vm, doc, "sync-xhr") && crate::document_policy::may_wait(vm, doc)
 }
 fn send_now(vm: &mut Vm, o: Obj, ask: Ask) -> Res<()> {
     let ms = of::<Xhr>(vm, o).timeout;

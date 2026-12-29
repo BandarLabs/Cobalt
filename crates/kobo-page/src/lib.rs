@@ -47,6 +47,7 @@ mod cut_tests;
 mod deep_tests;
 pub mod digest;
 pub mod document;
+mod document_policy;
 #[cfg(test)]
 mod dom_tests;
 pub mod driven;

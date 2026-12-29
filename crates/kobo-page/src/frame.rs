@@ -265,12 +265,18 @@ impl Part for Frames {
         let planned = self.planned.iter().flat_map(|p| [p.from, p.into]);
         let frames = self.of.iter().flat_map(|(&n, f)| [n, f.doc]);
         let read = self.coming.values().filter_map(|c| c.into.map(|x| x.1));
+        let senders = self.coming.values().filter_map(|c| c.handed.node());
         let openers = self.of.values().flat_map(|f| {
             let maker = f.popup.as_ref().and_then(|w| w.maker);
             [maker, f.opener.as_ref().and_then(popup::Opener::node)]
         });
         let openers = openers.flatten();
-        frames.chain(planned).chain(read).chain(openers).collect()
+        frames
+            .chain(planned)
+            .chain(read)
+            .chain(senders)
+            .chain(openers)
+            .collect()
     }
 }
 fn frames(vm: &mut Vm) -> &mut Frames {
