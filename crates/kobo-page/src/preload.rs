@@ -114,10 +114,16 @@ pub fn link(vm: &mut Vm, n: NodeId) {
             return;
         }
         let part = part(vm);
-        part.waiting
-            .values_mut()
-            .for_each(|w| w.retain(|w| w.n != n));
+        let mut gone = 0;
+        for all in part.waiting.values_mut() {
+            let before = all.len();
+            all.retain(|w| w.n != n);
+            gone += before - all.len();
+        }
         part.modules.retain(|m| m.2 != n);
+        for _ in 0..gone {
+            hold(vm, false);
+        }
         if let Some(wish) = wish {
             start(vm, wish, Some(n));
         }
@@ -358,6 +364,15 @@ fn wait(vm: &mut Vm, id: u64, wish: &Wish, n: Option<NodeId>) {
     if let Some(n) = n {
         let all = part(vm).waiting.entry(id).or_default();
         all.push(Waiting { n, integrity });
+        hold(vm, true);
+    }
+}
+/// Nothing waits for what is fetched early. But where only what the page itself
+/// waits for is fetched, that is most often a sheet, and a page that counts as
+/// loaded without it is drawn twice.
+fn hold(vm: &mut Vm, more: bool) {
+    if !page(vm).options.preloads {
+        crate::reader::hold_load(vm, more);
     }
 }
 /// The very request that whatever uses the file is going to make. `None` when
@@ -500,6 +515,12 @@ fn over(vm: &mut Vm, id: u64, is_good: bool) {
             }
         }
         later(vm, Some(w.n), is_good);
+        // Whoever hears of it may ask for a sheet first.
+        let let_go = |vm: &mut Vm, _| {
+            hold(vm, false);
+            Ok(())
+        };
+        crate::task::queue(vm, let_go, Value::UNDEFINED);
     }
 }
 /// Tells a link what has come of it, once the scripts that run now are done.

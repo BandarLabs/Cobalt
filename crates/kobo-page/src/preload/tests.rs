@@ -124,6 +124,15 @@ fn a_link_hears_of_its_file_and_a_program_that_saves_fetches_no_other() {
     assert_eq!(line.asked(), "a.js lost.js quiet.js next.html");
 }
 #[test]
+fn a_program_that_saves_has_a_page_loaded_once_the_sheet_it_waits_for_is_there() {
+    let page = "<link rel=preload as=style href=a.css
+        onload=\"this.onload = null; said.push('there'); this.rel = 'stylesheet'\">
+        <script>onload = () => said.push(document.styleSheets.length)</script>";
+    let (mut p, line) = open(page, false, &[]);
+    assert_eq!(says(&mut p, "said.join()"), "there,1");
+    assert_eq!(line.asked(), "a.css");
+}
+#[test]
 fn a_file_that_is_not_the_one_described_is_of_no_use_to_anybody() {
     let page = format!(
         "<link rel=preload as=script href=a.js {HEARS} \
