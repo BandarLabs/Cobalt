@@ -266,6 +266,10 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
             of::<EventSource>(vm, o).state = CLOSED;
             Ok(())
         }
+        News::Failed(why) if load::is_for_good(&why) => {
+            stop(vm, o);
+            say(vm, o, "error")
+        }
         News::Done | News::Failed(_) => {
             let s = of::<EventSource>(vm, o);
             if s.state == CLOSED {
@@ -326,6 +330,22 @@ fn message(vm: &mut Vm, o: Obj, m: &Message) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_that_the_rules_of_the_page_refuse_is_not_asked_for_again() {
+        let options = crate::Options {
+            headers: vec![(
+                "Content-Security-Policy".into(),
+                "connect-src 'self'".into(),
+            )],
+            ..Default::default()
+        };
+        let body = "<script>s = new EventSource('https://far.example/'); told = [];
+            s.onerror = () => told.push(s.readyState)</script>";
+        let mut p = crate::frame_tests::shown_with(options, body, "").0;
+        let said = p.eval("told.join() + ' ' + s.readyState");
+        assert_eq!(said.expect("a script of ours"), "2 2");
+    }
 
     #[test]
     fn events_are_read_whatever_ends_the_lines_and_wherever_the_parts_break() {

@@ -265,7 +265,7 @@ pub fn is_secure(vm: &mut Vm) -> bool {
     let p = page(vm);
     let mut doc = p.document;
     while let Some(d) = doc {
-        if !comes_safely(&windows::address_of(p, d)) {
+        if !comes_safely(&windows::address_of(p, d)) || crate::frame::popup::is_unsafe(p, d) {
             return false;
         }
         doc = crate::frame::around(p, d).map(|n| p.dom.node(n).doc);

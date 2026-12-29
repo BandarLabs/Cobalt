@@ -86,6 +86,10 @@ pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
         p.part::<AllTold>().0.insert(doc, told);
     }
 }
+/// Takes back what a document has from another one.
+pub fn forget(p: &mut Page, doc: NodeId) {
+    p.part::<AllTold>().0.remove(&doc);
+}
 pub fn told(p: &Page, doc: NodeId) -> Told {
     let own = p.part_ref::<AllTold>().and_then(|all| all.0.get(&doc));
     match own {

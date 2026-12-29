@@ -434,7 +434,7 @@ fn held(p: &mut Page, doc: NodeId) -> Held {
     all.get(&doc).cloned().unwrap_or_default()
 }
 fn origin_of(p: &Page, doc: NodeId) -> Origin {
-    let own = crate::frame::origin_of_doc(p, doc);
+    let own = crate::frame::acts_for(p, doc);
     own.cloned().unwrap_or(Origin::Opaque(u32::MAX))
 }
 /// What came with the document of a frame.

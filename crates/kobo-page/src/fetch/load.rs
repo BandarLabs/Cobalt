@@ -229,6 +229,14 @@ enum Turn {
     Over,
 }
 
+/// Why nothing is asked for that the rules of the page are against.
+const REFUSED: &str = "the page's own rules do not allow the address";
+const UNSAFE: &str = "a secure page cannot load from an address that is not";
+/// Whether something failed that will not be allowed the next time either.
+pub fn is_for_good(why: &str) -> bool {
+    why == REFUSED || why == UNSAFE
+}
+
 /// Ports of services that a page must not be able to talk to.
 pub const BAD_PORTS: &[u16] = &[
     0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101,
@@ -390,7 +398,7 @@ impl Load {
             if crate::csp::went_on(&first, last)
                 && !crate::csp::may_go_on(vm, None, what, (last, &first))
             {
-                return Err("the page's own rules do not allow the address".into());
+                return Err(REFUSED.into());
             }
         }
         if answer.urls.is_empty() && !answer.is_hidden() {
@@ -503,10 +511,10 @@ impl Load {
             None => crate::csp::may_use_here(vm, what, &url.href()),
         };
         if !allowed {
-            return Err("the page's own rules do not allow the address".into());
+            return Err(REFUSED.into());
         }
         if crate::safe::refuses(page(vm), r, &url) {
-            return Err("a secure page cannot load from an address that is not".into());
+            return Err(UNSAFE.into());
         }
         if self.ask.keepalive && self.ask.body.is_some() {
             let size = |l: &Load| match &l.ask.body {

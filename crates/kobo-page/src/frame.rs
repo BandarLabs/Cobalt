@@ -717,7 +717,7 @@ pub fn is_alone(p: &Page, n: NodeId) -> bool {
     !rules_for(p, n).own_origin
 }
 /// Who the scripts of a document act for.
-pub fn origin_of_doc(p: &Page, doc: NodeId) -> Option<&Origin> {
+pub fn acts_for(p: &Page, doc: NodeId) -> Option<&Origin> {
     match frame_of(p, doc) {
         Some(n) => frame(p, n).map(|f| &f.origin),
         None => p.origin_of(p.realm_of_doc(doc)),
