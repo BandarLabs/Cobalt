@@ -43,7 +43,7 @@ const NAMED: &[(&str, &str)] = &[
     // how near it is.
     (
         "origin",
-        "[ left | center | right | top | bottom | <lp> ] | [ [ left | center | right | <lp> ] [ top | center | bottom | <lp> ] | [ left | center | right ] && [ top | center | bottom ] ] <length>?",
+        "[ left | center | right | top | bottom | <lp> ] | [ [ left | center | right | <lp> ] [ top | center | bottom | <lp> ] | [ left | center | right ] && [ top | center | bottom ] | center [ left | right ] ] <length>?",
     ),
     // A background may leave out how far it is from one of its two sides.
     (
@@ -421,6 +421,11 @@ pub fn read(g: &G, cur: &mut Cur) -> Option<Out> {
                 out.parts.push(("across", across.join(" ")));
                 out.parts.push(("down", down.join(" ")));
                 out.words = [across, down].concat();
+            }
+            if *n == "origin" {
+                let near = out.words.split_off(out.words.len().min(2));
+                let (across, down) = position(out.words);
+                out.words = [across, down, near].concat();
             }
             if *n == "ratio" && out.words.len() == 1 {
                 out.words.extend(["/".into(), "1".into()]);
@@ -1192,6 +1197,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_middle_of_a_turn_is_told_with_both_of_its_sides() {
+        for (given, told) in [
+            ("left", "left center"),
+            ("bottom", "center bottom"),
+            ("4%", "4% center"),
+            ("center left 6px", "left center 6px"),
+            ("1px 2px 3px", "1px 2px 3px"),
+        ] {
+            assert_eq!(text("<origin>", given).as_deref(), Some(told));
+        }
+    }
     #[test]
     fn parts_in_any_order_come_out_in_the_usual_one() {
         let g = "<length>{2} || <color> || inset";
