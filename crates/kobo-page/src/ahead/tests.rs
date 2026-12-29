@@ -207,3 +207,22 @@ fn a_link_that_says_again_what_it_is_does_not_load_again() {
     assert_eq!(run("l.crossOrigin = 'anonymous'; l.media = 'screen'"), 1);
     assert_eq!(run("l.href = 'two.css'"), 2);
 }
+
+#[test]
+fn what_a_style_imports_is_asked_for_before_the_page_comes_to_it() {
+    let page = "<script src=wait.js></script><style>/* @import 'no.css'; */ @charset \"x\";
+        @import url( one.css );@import 'two.css' screen;@IMPORT url(\"three.css\") print;
+        @layer a, b; @import url(four.css) layer(a);@import 'five.css'</style>
+        <style>p {} @import 'late.css';</style><style>@import url(six.css</style>
+        <style media=print>@import 'seven.css';</style>";
+    let (_, line) = open(&[page], true);
+    assert_eq!(line.asked(Rank::First), "wait.js one.css two.css five.css");
+}
+#[test]
+fn an_import_that_ends_anywhere_does_no_harm() {
+    let all = "@import url( 'ä;' ) ü;/**/@layer x;@import \"b\\\\\";";
+    for (i, _) in all.char_indices() {
+        super::imports(&all[..i]);
+        super::imports(&format!("{}</style>", &all[..i]));
+    }
+}

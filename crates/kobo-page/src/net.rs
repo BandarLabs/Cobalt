@@ -622,6 +622,8 @@ struct Ahead {
     /// The page itself has asked to have it early, in this window. Then it is
     /// told when it is there, and nobody else takes it for the page.
     asked_in: Option<u16>,
+    /// When it was begun, as whoever comes for it did not wait for it.
+    began: Instant,
 }
 /// What the page has asked to have early is there, or will not come.
 pub struct Early {
@@ -733,6 +735,7 @@ impl Wire {
                 bytes: 0,
                 is_over: false,
                 asked_in: None,
+                began: kobo_js::clock::now(),
             });
         }
     }
@@ -749,8 +752,9 @@ impl Wire {
             let a = &mut self.ahead[at];
             let id = a.id;
             if a.asked_in.replace(realm).is_none() {
+                let began = a.began;
                 self.whose.insert(id, realm);
-                self.set_out(id, &request);
+                self.set_out(id, &request, began);
                 // What has come of it so far is looked at now.
                 let a = self.ahead.remove(at);
                 let empty = Ahead {
@@ -781,6 +785,7 @@ impl Wire {
             bytes: 0,
             is_over: false,
             asked_in: Some(realm),
+            began: kobo_js::clock::now(),
         });
         self.told.insert(id, (realm, true));
         self.keep_few();
@@ -874,7 +879,7 @@ impl Wire {
                 self.net.hurry(a.id, request.rank);
             } else {
                 self.note(a.id, a.request.rank);
-                self.set_out(a.id, &request);
+                self.set_out(a.id, &request, a.began);
             }
             for x in a.got.into_iter().rev() {
                 self.early.push_front((a.id, x));
@@ -889,7 +894,7 @@ impl Wire {
     pub fn hurry(&mut self, id: u64, rank: Rank) {
         self.net.hurry(id, rank);
     }
-    fn set_out(&mut self, id: u64, request: &Request) {
+    fn set_out(&mut self, id: u64, request: &Request, start: Instant) {
         if request.url.starts_with("http") {
             let bare = request.without_load();
             self.asked.insert(id, bare);
@@ -901,7 +906,7 @@ impl Wire {
             realm: self.realm,
             url: request.url.clone(),
             initiator: request.initiator,
-            start: kobo_js::clock::now(),
+            start,
             head: None,
             status: 0,
             size: 0,
@@ -1018,7 +1023,7 @@ impl Wire {
         let id = self.last;
         self.note(id, request.rank);
         self.whose.insert(id, self.realm);
-        self.set_out(id, &request);
+        self.set_out(id, &request, kobo_js::clock::now());
         if let Some(answer) = self.at_hand(&request) {
             match answer {
                 Ok((head, body)) => {
