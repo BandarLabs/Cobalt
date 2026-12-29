@@ -220,13 +220,20 @@ impl Flow {
     /// The static position is measured before a fragmented containing
     /// block is split. Undo the column displacement of an intervening
     /// positioned ancestor, preserving its own margins and insets.
-    pub(super) fn static_origin(&self, mut inside: Id, from: Id) -> [f32; 2] {
+    pub(super) fn static_origin(&self, inside: Id, from: Id) -> [f32; 2] {
         let origin = self.origin_in(inside, from);
+        let [left, top] = self.column_shift(inside, from);
+        [origin[0] - left, origin[1] - top]
+    }
+
+    /// How much farther a box is from one around it than it was before both
+    /// went to their columns. That is nothing unless these are the same ones.
+    pub fn column_shift(&self, mut inside: Id, from: Id) -> [f32; 2] {
         if from == crate::PAGE || from == inside {
-            return origin;
+            return [0.0; 2];
         }
         let Some(area) = self.slice(from) else {
-            return origin;
+            return [0.0; 2];
         };
         let base = |s: &Slice| s.breaks[s.first()];
         for _ in 0..self.nodes.len() {
@@ -237,12 +244,11 @@ impl Flow {
                 let [_, x, y] = base(area);
                 let [_, dx, dy] = base(child);
                 let axes = Axes::in_box(area.mode, self.node(from).place.size);
-                let [left, top] = axes.delta(dx - x, dy - y);
-                return [origin[0] - left, origin[1] - top];
+                return axes.delta(dx - x, dy - y);
             }
             inside = self.node(inside).place.holder;
         }
-        origin
+        [0.0; 2]
     }
 
     /// A fixed box with the viewport as containing block stays whole,

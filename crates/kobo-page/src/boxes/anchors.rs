@@ -805,10 +805,17 @@ impl Boxes {
     }
     /// The same for a box that `holder` holds, which may stand in columns too.
     fn seen_from(&self, p: &Page, one: One, holder: kobo_flow::Id) -> Option<Rect> {
-        match one.1 {
-            0 => self.anchor_border(p, one.0, holder),
-            _ => self.seen_at(p, one),
+        let mut r = match one.1 {
+            0 => self.anchor_border(p, one.0, holder)?,
+            _ => self.seen_at(p, one)?,
+        };
+        // Whoever is in the same columns is placed before it goes to them.
+        let d = self.docs.get(&p.dom.node(one.0).doc);
+        if let Some((d, id)) = d.zip(self.own_id(one)) {
+            let [x, y] = d.flow.column_shift(id, holder).map(f64::from);
+            (r.x, r.y) = (r.x - x, r.y - y);
         }
+        Some(r)
     }
     /// Where a box is seen, or one made beside the contents of an element.
     fn seen_at(&self, p: &Page, one: One) -> Option<Rect> {
@@ -1194,7 +1201,8 @@ impl Work<'_> {
             let a = &made[i];
             d.flow.stand(id, a.look.clone(), a.stand);
             let [x, y, w, h] = d.flow.stood(id);
-            let (x, y) = (x - from[0], y - from[1]);
+            let [left, top] = d.flow.column_shift(id, holder);
+            let (x, y) = (x - left - from[0], y - top - from[1]);
             let [l, t, r, b] = a.bounds;
             let near = 1.0 / 16.0;
             x >= l - near && y >= t - near && x + w <= l + r + near && y + h <= t + b + near
@@ -1329,6 +1337,20 @@ mod tests {
             </style><div class=columns><div style='height:20px'></div><div class=anchor></div></div>
             <div class=m></div>";
         assert_eq!(asked(html, WHERE), "0,0,120,40");
+    }
+
+    #[test]
+    fn a_box_in_columns_goes_to_the_one_where_the_other_box_is() {
+        let html = "<!DOCTYPE html><style>
+            body {margin:0}
+            .columns {columns:2; width:100px; height:40px; gap:0; column-fill:auto}
+            .anchor {anchor-name:--a; width:20px; height:20px}
+            .m {position:absolute; position-anchor:--a; top:anchor(top); left:anchor(right);
+                width:10px; height:10px}
+            </style><div class=columns><div style='height:10px'></div>
+            <div style='position:relative'><div style='height:40px'></div>
+            <div class=anchor></div><div class=m></div></div></div>";
+        assert_eq!(asked(html, WHERE), "70,10,10,10");
     }
 
     #[test]
