@@ -612,3 +612,21 @@ fn a_box_with_a_title_on_its_edge_has_a_shadow_too() {
     );
     assert_eq!((s.grey(55, 40), s.grey(65, 40)), (0, 255));
 }
+
+#[test]
+fn the_background_color_shares_the_bottom_layers_clip() {
+    for (images, border) in [
+        ("none", true),
+        ("none, none", false),
+        ("none, none, none", true),
+        ("linear-gradient(transparent, transparent), none", false),
+    ] {
+        let page = Seen::of(&format!(
+            "<div style='width:40px;height:40px;border:10px solid transparent;
+             background-color:black;background-image:{images};
+             background-clip:border-box,content-box'></div>"
+        ));
+        assert_eq!(page.grey(20, 20), 0, "{images}");
+        assert_eq!(page.grey(5, 20) == 0, border, "{images}");
+    }
+}

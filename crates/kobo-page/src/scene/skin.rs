@@ -377,8 +377,9 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         mask: Vec::new(),
         stencil: None,
     };
+    let mut count = 1;
     if is(P::BackgroundImage) {
-        d.layers = layers(vm, k, BACKGROUND);
+        (d.layers, count) = layers(vm, k, BACKGROUND);
         for p in [P::BackgroundAttachment, P::BackgroundBlendMode] {
             let Some(t) = own(vm, p) else { continue };
             let all: Vec<&str> = t.split(", ").collect();
@@ -392,7 +393,7 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         }
     }
     if is(P::MaskImage) {
-        d.mask = layers(vm, k, MASK);
+        d.mask = layers(vm, k, MASK).0;
         if let Some(t) = own(vm, P::MaskComposite).filter(|_| d.mask.len() > 1) {
             let all: Vec<&str> = t.split(", ").collect();
             let last = d.mask.len() - 1;
@@ -425,7 +426,11 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         }
     }
     if let Some(t) = own(vm, P::BackgroundClip) {
-        d.background_clip = area(t.rsplit(", ").next(), Area::Border);
+        // The color shares the bottom image's clip. Even a layer with
+        // no picture counts, and a shorter list of clips repeats.
+        let mut clips = t.split(", ");
+        let index = count.saturating_sub(1) % clips.clone().count();
+        d.background_clip = area(clips.nth(index), Area::Border);
     }
     let sides = [
         (P::BorderTopStyle, P::BorderTopColor),
@@ -563,12 +568,12 @@ const MASK: [P; 7] = [
     P::MaskOrigin,
     P::MaskClip,
 ];
-/// The pictures of a background or a mask.
-fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> Vec<Layer> {
+/// The visible pictures and the number of layers, including `none`.
+fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
     let image = get(vm, k, all[0]);
     let both = matches!(all[1], P::MaskPosition);
     if &*image == "none" {
-        return Vec::new();
+        return (Vec::new(), 1);
     }
     let image = tokens(&image);
     let pictures = parts(&image)
@@ -588,6 +593,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> Vec<Layer> {
     };
     let word = |c: Cur| c.word().map(|w| w.to_string());
     let mut out = Vec::new();
+    let count = pictures.len();
     for (i, picture) in pictures.into_iter().enumerate() {
         if picture == Picture::None {
             continue;
@@ -647,7 +653,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> Vec<Layer> {
             less: false,
         });
     }
-    out
+    (out, count)
 }
 
 // ---- Effects ----

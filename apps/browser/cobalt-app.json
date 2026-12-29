@@ -4,7 +4,7 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.29",
+  "version": "0.1.30",
   "release_notes": "Escape and Back close menus that pages draw themselves. More sites load as they were made, and pages that keep changing need less work. Large pages such as Reddit no longer close Browse, and the keyboard answers at once while a page loads.",
   "glyph": "reader",
   "capabilities": [
