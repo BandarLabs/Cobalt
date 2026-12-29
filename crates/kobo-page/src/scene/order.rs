@@ -9,6 +9,7 @@ use super::boxes::{self, Frame};
 use super::depth::Moved;
 use super::pictures::{Art, For, Gallery, Of};
 use super::read::{self, Size};
+use super::sheets::{Part, Sheet};
 use super::skin::{self, get, Area, Fit, Skin, P};
 use super::Painter;
 use crate::css::cascade;
@@ -29,6 +30,8 @@ pub enum Work {
     /// around it.
     Context(Id, bool),
     Back(Id),
+    /// One of the boxes that share a space, or a part of one.
+    Sheet(Box<Sheet>),
     /// What there is within a box that is not made of others: text, pictures
     /// and controls.
     Front(Id),
@@ -40,8 +43,8 @@ pub enum Work {
     Behind(NodeId),
     /// The end of a layer, with where its clips begin.
     End(usize, Option<Stick>, usize),
-    /// Back to what moves with the page.
-    Return(Vec<u32>, usize),
+    /// Back to what moves with the page, with how many layers end before.
+    Return(Vec<u32>, usize, usize),
 }
 
 /// The layer is painted using its first fragment's matrix. In other
@@ -110,7 +113,9 @@ impl Painter<'_, '_> {
         };
         let placed = position != Position::Static;
         let z = skin.z.filter(|_| placed || is_item);
-        let apart = skin.effects.is_some()
+        let in_lines = self.d.is_in_lines(id);
+        let effects = skin.effects.as_ref();
+        let apart = effects.is_some_and(|e| !(in_lines && e.is_only_moved()))
             || skin.isolated
             || !skin.mask.is_empty()
             || skin.stencil.is_some();
@@ -129,6 +134,7 @@ impl Painter<'_, '_> {
     pub(super) fn step(&mut self, w: Work) {
         match w {
             Work::Context(id, whole) => self.context(id, whole),
+            Work::Sheet(s) => self.sheet(&s),
             Work::Back(id) => {
                 let c = self.clip_of(id);
                 self.go_to(c);
@@ -183,8 +189,11 @@ impl Painter<'_, '_> {
                 self.push(Item::Pop);
                 self.floor = floor;
             }
-            Work::Return(open, floor) => {
+            Work::Return(open, floor, layers) => {
                 self.go_to(0);
+                for _ in 0..layers {
+                    self.push(Item::Pop);
+                }
                 self.on = 0;
                 let [page, bars] = [0, 1].map(|i| self.sinks[i].items.len() as u32);
                 self.between.push((page, bars));
@@ -192,23 +201,83 @@ impl Painter<'_, '_> {
             }
         }
     }
-    /// What comes next stays at its place on the screen.
-    fn stand_still(&mut self) {
+    /// What comes next stays at its place on the screen, within these layers.
+    fn stand_still(&mut self, around: Vec<Layer>) {
         // Clips are closed, so that it can be painted right here.
         self.go_to(0);
         let open = std::mem::take(&mut self.open);
         let floor = std::mem::take(&mut self.floor);
-        self.work.push(Work::Return(open, floor));
+        self.work.push(Work::Return(open, floor, around.len()));
         self.on = 1;
+        for l in around {
+            self.push(Item::layer(l));
+        }
+    }
+    /// What the boxes around one that stays in its place do to all that is in
+    /// them. It is painted beside them, and still fades and is cut as they are.
+    fn around_still(&mut self, id: Id) -> Vec<Layer> {
+        const MOST: usize = 16;
+        let mut all = Vec::new();
+        // On a longer page the part that is seen would go along with that.
+        let is_one_screen = self.size[1] <= self.d.view()[1] + 0.5;
+        let mut up = self.d.parent(id);
+        while up != PAGE && all.len() < MOST {
+            let skin = self.skin(up);
+            let e = skin.effects.as_ref();
+            let mut l = Layer {
+                opacity: e.map(|e| e.opacity).filter(|o| *o < 1.0),
+                ..Layer::default()
+            };
+            let cut = e.and_then(|e| e.cut.as_ref());
+            if cut.is_some() || skin.clip.is_some() {
+                let f = self.frames(up).first().copied().unwrap_or_default();
+                match (cut, &skin.clip) {
+                    (Some(c), _) => boxes::clip(&mut l, c, &f, self.d.place(up).margin, &skin),
+                    (None, Some(c)) => boxes::cut(&mut l, c, f.border),
+                    (None, None) => {}
+                }
+                let is_gone = l.corners.as_ref().is_some_and(|c| c.len() < 3)
+                    || l.clip
+                        .is_some_and(|s| s.rect.size.iter().any(|x| *x <= 0.0));
+                if !is_one_screen && !is_gone {
+                    (l.clip, l.corners, l.is_odd) = (None, None, false);
+                }
+            }
+            if l != Layer::default() {
+                all.push(l);
+            }
+            up = self.d.parent(up);
+        }
+        all.reverse();
+        all
+    }
+    /// Whether what is behind something in a box is seen through that in
+    /// another way.
+    fn has_glass_in(&mut self, id: Id) -> bool {
+        const MOST: usize = 2_000;
+        let mut work = self.d.kids(id).to_vec();
+        for _ in 0..MOST {
+            let Some(i) = work.pop() else { return false };
+            if matches!(self.d.kind(i), Kind::Text(_)) {
+                continue;
+            }
+            let skin = self.skin(i);
+            if skin.effects.as_ref().is_some_and(|e| e.glass.is_some()) {
+                return true;
+            }
+            work.extend(self.d.kids(i));
+        }
+        false
     }
     /// What is behind a box is seen through it in another way.
     fn glass(&mut self, skin: &Skin, f: &Frame, through: bool) {
-        let glass = skin.effects.as_ref().and_then(|e| e.glass);
-        if let Some((blur, filter)) = glass.filter(|_| skin.visible) {
+        let glass = skin.effects.as_ref().and_then(|e| e.glass.as_ref());
+        if let Some(g) = glass.filter(|_| skin.visible) {
             self.push(Item::Glass {
                 shape: f.shape(skin, Area::Border),
-                blur,
-                filter,
+                blur: g.blur,
+                filter: g.amounts,
+                tint: g.tint.clone(),
                 through,
             });
         }
@@ -228,7 +297,7 @@ impl Painter<'_, '_> {
             return;
         }
         if self.on == 0 && self.depth == 0 {
-            self.stand_still();
+            self.stand_still(Vec::new());
         }
         let f = Frame {
             border: Rect {
@@ -263,27 +332,70 @@ impl Painter<'_, '_> {
             && p.holder == PAGE
             && self.depth == 0
         {
-            self.stand_still();
+            // What is on top of the page is in none of its boxes.
+            let around = match self.is_on_top(id) {
+                true => Vec::new(),
+                false => self.around_still(id),
+            };
+            self.stand_still(around);
         }
-        let c = self.clip_of(id);
+        // What it cuts off itself moves along with it.
+        let c = self.clip_around(id);
         self.go_to(c);
+        if let Some(sheets) = self.sheets(id) {
+            return self.space(id, sheets);
+        }
         let skin = self.skin(id);
         let moved = self.moved(id, &skin);
+        self.context_in(id, whole, moved, None);
+    }
+    /// Paints a box where it is moved to, or that which is on a sheet of it.
+    pub(super) fn context_in(&mut self, id: Id, whole: bool, moved: Moved, sheet: Option<&Sheet>) {
         if moved.is_away {
             return;
         }
-        let stick = self.stick_of(id);
+        let skin = self.skin(id);
+        // All sheets of a space go along together.
+        let stick = match sheet {
+            Some(_) => None,
+            None => self.stick_of(id),
+        };
         let mut layer = self.layer(id, &skin, moved);
         if stick.is_some() {
             layer.get_or_insert_with(Layer::default).stick = stick;
         }
+        if let Some(cut) = sheet.and_then(Sheet::corners) {
+            let l = layer.get_or_insert_with(Layer::default);
+            if l.corners.is_none() {
+                l.corners = Some(cut.into());
+            }
+        }
         let mut all = if whole { self.lifted(id) } else { Vec::new() };
+        if sheet.is_some() && self.keeps(id) {
+            all.retain(|x| !self.is_sheet(x.1));
+        }
         // What mixes with all that is behind it sees no further than the box
-        // that keeps it together with others. Only the page itself lies on
-        // paper.
-        let is_page = self.d.parent(id) == PAGE;
-        if !is_page && all.iter().any(|x| self.mixes(x.1)) {
+        // that keeps it together with others. That is so for the page as well,
+        // though it makes no difference where that has a color of its own.
+        let is_root = self.on == 0 && self.d.root() == Some(id);
+        let canvas = self.canvas.filter(|_| is_root);
+        let ground = canvas.map_or(0, |c| self.skin(c).background.0[3]);
+        if !(is_root && ground == 255) && all.iter().any(|x| self.mixes(x.1)) {
             layer.get_or_insert_with(Layer::default).apart = true;
+        }
+        // What is cut sees no further behind it either.
+        let is_edge = skin
+            .effects
+            .as_ref()
+            .is_some_and(|e| e.cut.is_some() || (e.glass.is_some() && !is_root));
+        if is_edge && self.has_glass_in(id) {
+            layer.get_or_insert_with(Layer::default).apart = true;
+        }
+        if is_root {
+            self.canvas_inside = layer.as_ref().is_some_and(|l| l.matrix.is_none());
+            if !self.canvas_inside {
+                self.paint_canvas(id);
+            }
         }
         // Within pixels of its own there would be nothing behind it.
         let apart = layer.as_ref().is_some_and(|l| {
@@ -293,7 +405,8 @@ impl Painter<'_, '_> {
             };
             *l != still && l.matrix.is_none()
         });
-        let glass = skin.effects.as_ref().is_some_and(|e| e.glass.is_some());
+        // Behind the page is nothing that could be seen through it.
+        let glass = !is_root && skin.effects.as_ref().is_some_and(|e| e.glass.is_some());
         let frames = if glass { self.frames(id) } else { Vec::new() };
         if let Some(l) = layer.as_ref().filter(|_| apart && glass) {
             // It is cut and faded the way the rest of the box is.
@@ -334,31 +447,26 @@ impl Painter<'_, '_> {
             self.stick = stick.or(self.stick);
             self.floor = self.open.len();
         }
+        if is_root && self.canvas_inside {
+            self.paint_canvas(id);
+        }
         if !apart {
             frames.iter().for_each(|f| self.glass(&skin, f, false));
         }
 
         let (mut below, mut above) = (Vec::new(), Vec::new());
         if whole {
-            if self.has_space(id) {
-                // The nearest is over the others there, whatever their order.
-                let own = self.nearness(id);
-                let mut near: Vec<_> = all
-                    .into_iter()
-                    .map(|x| (self.nearness(x.1) - own, x))
-                    .collect();
-                near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1 .0.cmp(&b.1 .0)));
-                all = near
-                    .into_iter()
-                    .map(|(far, (_, i, whole))| (if far < -0.01 { -1 } else { 0 }, i, whole))
-                    .collect();
-            } else {
-                all.sort_by_key(|x| x.0);
-            }
+            all.sort_by_key(|x| x.0);
             for (z, id, whole) in all {
                 let list = if z < 0 { &mut below } else { &mut above };
                 list.push(Work::Context(id, whole));
             }
+        }
+        let part = sheet.map_or(Part::All, |s| s.part);
+        if part == Part::Ground {
+            self.work.extend(below.into_iter().rev());
+            self.work.push(Work::Back(id));
+            return;
         }
         let f = self.in_flow(id);
         // The last one that is put on the list is done first.
@@ -371,8 +479,10 @@ impl Painter<'_, '_> {
             Block::Back(i) => Work::Back(i),
             Block::Edges(i) => Work::Edges(i),
         }));
-        work.extend(below.into_iter().rev());
-        work.push(Work::Back(id));
+        if part == Part::All {
+            work.extend(below.into_iter().rev());
+            work.push(Work::Back(id));
+        }
     }
     fn mixes(&mut self, id: Id) -> bool {
         let skin = self.skin(id);
@@ -382,7 +492,7 @@ impl Painter<'_, '_> {
     }
     /// How a box goes along with the screens. What stays in place anyway does
     /// not, and neither does what is in a frame, which is as high as it is.
-    fn stick_of(&self, id: Id) -> Option<Stick> {
+    pub(super) fn stick_of(&self, id: Id) -> Option<Stick> {
         if self.d.look(id).position != Position::Sticky || self.on == 1 || self.depth > 0 {
             return None;
         }
@@ -409,19 +519,13 @@ impl Painter<'_, '_> {
             l.blur = e.blur;
             l.shadow = e.shadow.filter(|_| e.cut.is_none());
             if let Some(c) = &e.cut {
-                boxes::cut(&mut l, c, r);
+                boxes::clip(&mut l, c, &f, self.d.place(id).margin, skin);
             }
         }
         if !skin.mask.is_empty() {
             let mut sink = boxes::Sink::default();
-            let mut all: Vec<_> = skin.mask.iter().rev().collect();
-            // The first without the second is the second one taken from it.
-            if all.len() == 2 && all[1].less {
-                all.swap(0, 1);
-            }
-            for m in all {
-                let shown = f.shape(skin, m.clip);
-                boxes::layer(&mut sink, m, f.area(m.origin), shown, &mut Of(self.vm));
+            for m in skin.mask.iter().rev() {
+                self.mask_in(&mut sink, m, skin, &f);
             }
             // They are small, and seldom more than a drawing.
             for (i, address) in std::mem::take(&mut sink.pictures) {
@@ -446,9 +550,40 @@ impl Painter<'_, '_> {
         }
         (l != Layer::default()).then_some(l)
     }
+    /// Puts one mask onto those that are under it.
+    fn mask_in(&mut self, sink: &mut boxes::Sink, m: &skin::Layer, skin: &Skin, f: &Frame) {
+        let shown = f.shape(skin, m.clip);
+        // It changes those under it also where nothing of itself is.
+        if m.blend != Blend::Normal {
+            sink.push(Item::layer(Layer {
+                blend: m.blend,
+                ..Layer::default()
+            }));
+        }
+        if m.by_light {
+            sink.push(Item::layer(Layer {
+                tint: Some([super::filters::bright()].into()),
+                ..Layer::default()
+            }));
+            // What is seen through lets as little through as what is black.
+            sink.push(Item::Fill {
+                shape: shown,
+                brush: Brush::Solid(Color([0, 0, 0, 255])),
+            });
+        }
+        let same = skin::Layer {
+            blend: Blend::Normal,
+            ..m.clone()
+        };
+        let room = f.area(m.origin);
+        boxes::layer(sink, &same, room, shown, &mut Of(self.vm));
+        for _ in 0..usize::from(m.blend != Blend::Normal) + usize::from(m.by_light) {
+            sink.push(Item::Pop);
+        }
+    }
     /// Everything that a box which keeps things together has to paint beside
     /// what is in line with it.
-    fn lifted(&mut self, id: Id) -> Vec<(i32, Id, bool)> {
+    pub(super) fn lifted(&mut self, id: Id) -> Vec<(i32, Id, bool)> {
         let mut out = Vec::new();
         let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
         while let Some(i) = work.pop() {
@@ -1054,6 +1189,33 @@ impl Painter<'_, '_> {
             // Its words, if it has failed, are a text of its own.
             return;
         };
+        let r = room.rect;
+        let (to, coarse) = self.placed(n, art.natural(), r);
+        self.keep_whole(r);
+        match &art {
+            Art::Pixels(s) => {
+                self.out()
+                    .repeated(address.as_str().into(), *s, to, room, [false; 2], coarse);
+            }
+            Art::Drawing { .. } => {
+                if let Some(svg) = art.drawing(to.size) {
+                    self.push(Item::Drawing {
+                        svg,
+                        to,
+                        shown: room,
+                    });
+                }
+            }
+        }
+    }
+    /// Where the whole of a picture lies, some of which may be outside of the
+    /// room for it, and whether its dots are to be seen.
+    fn placed(
+        &mut self,
+        n: NodeId,
+        (whole, shape): ([Option<f32>; 2], Option<f32>),
+        r: Rect,
+    ) -> (Rect, bool) {
         let k = (n, 0);
         let names = cascade::names(self.vm, k);
         let one = |vm: &mut kobo_js::Vm, p: P| match names.has(skin::id(p)) {
@@ -1066,8 +1228,14 @@ impl Painter<'_, '_> {
             &*one(self.vm, P::ImageRendering),
             "pixelated" | "crisp-edges"
         );
-        let (natural, ratio) = art.natural();
-        let r = room.rect;
+        let part = crate::boxes::looked_at::part(self.vm, n, whole);
+        let (natural, ratio) = match part {
+            Some([_, [w, h]]) => ([Some(w), Some(h)], Some(w / h)),
+            None => (whole, shape),
+        };
+        // The room for it is in dots that are enlarged already.
+        let zoom = cascade::base(self.vm, k).zoom as f32;
+        let natural = natural.map(|x| x.map(|x| x * zoom));
         let own = by_itself();
         let size = match &*fit {
             "contain" => boxes::fitted(&Fit::Contain, natural, ratio, r.size),
@@ -1096,22 +1264,17 @@ impl Painter<'_, '_> {
             at: std::array::from_fn(|i| r.at[i] + at[i].of(r.size[i] - size[i])),
             size,
         };
-        self.keep_whole(r);
-        match &art {
-            Art::Pixels(s) => {
-                self.out()
-                    .repeated(address.as_str().into(), *s, to, room, [false; 2], coarse);
-            }
-            Art::Drawing { .. } => {
-                if let Some(svg) = art.drawing(size) {
-                    self.push(Item::Drawing {
-                        svg,
-                        to,
-                        shown: room,
-                    });
+        let to = match (part, whole) {
+            (Some([from, long]), [Some(w), Some(h)]) => {
+                let by = [0, 1].map(|i| size[i] / long[i]);
+                Rect {
+                    at: [0, 1].map(|i| to.at[i] - from[i] * by[i]),
+                    size: [w * by[0], h * by[1]],
                 }
             }
-        }
+            _ => to,
+        };
+        (to, coarse)
     }
     /// What a script has drawn on a canvas.
     fn sketch(&mut self, n: NodeId, room: Shape) {
@@ -1119,15 +1282,12 @@ impl Painter<'_, '_> {
             return;
         };
         self.keep_whole(room.rect);
-        let k = (n, 0);
-        let coarse = cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
-            && matches!(
-                &*get(self.vm, k, P::ImageRendering),
-                "pixelated" | "crisp-edges"
-            );
+        let [w, h] = crate::canvas::pixels::size(page(self.vm), n).map(|x| x as f32);
+        let shape = (w > 0.0 && h > 0.0).then(|| w / h);
+        let (to, coarse) = self.placed(n, ([Some(w), Some(h)], shape), room.rect);
         self.push(Item::Image {
             image,
-            to: room.rect,
+            to,
             shown: room,
             repeats: [false; 2],
             pixelated: coarse,
@@ -1151,7 +1311,8 @@ impl Painter<'_, '_> {
         // If that is broken off, so is this one at its next step, and nobody
         // is given what has come out, see `LivePage::unless`.
         _ = p.run();
-        let own = p.canvas.map(|id| p.skin(id).background);
+        let own = p.canvas.filter(|_| !p.canvas_inside);
+        let own = own.map(|id| p.skin(id).background);
         let scene = p.done();
         // The page around it is seen through a frame, as far as the document
         // in it leaves room for that. One that is light in a dark page, or the

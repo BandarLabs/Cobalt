@@ -870,6 +870,26 @@ fn a_line_that_does_not_grow_with_its_drawing_is_as_wide_as_it_says() {
 }
 
 #[test]
+fn shares_in_how_a_part_of_a_drawing_moves_are_of_its_view_or_of_the_part() {
+    let of = |style: &str| {
+        let all = drawings(&format!(
+            "<svg width=100 height=100 viewBox='0 0 200 100'>\
+             <rect x=20 y=10 width=40 height=20 style='{style}'/></svg>"
+        ));
+        let at = all[0].split("matrix(").nth(1).unwrap_or("none)");
+        at.split(')').next().unwrap_or("").to_string()
+    };
+    assert_eq!(of("transform:translate(50%,-50%)"), "1,0,0,1,100,-50");
+    let fill = "transform-box:fill-box;transform:";
+    assert_eq!(of(&format!("{fill}translate(50%,-50%)")), "1,0,0,1,20,-10");
+    // About the corner, unless a style names another place.
+    assert_eq!(of("transform:scale(2)"), "2,0,0,2,0,0");
+    assert_eq!(of(&format!("{fill}scale(2)")), "2,0,0,2,-20,-10");
+    let middle = "transform-origin:50% 50%;transform:scale(2)";
+    assert_eq!(of(middle), "2,0,0,2,-100,-50");
+}
+
+#[test]
 fn a_drawing_that_shows_what_reaches_past_its_box_is_painted_with_room_for_it() {
     let line = |style: &str| {
         let html = format!(

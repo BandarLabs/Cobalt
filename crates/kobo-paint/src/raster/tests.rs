@@ -135,6 +135,7 @@ fn what_an_opaque_box_covers_is_not_painted_and_nobody_sees_that() {
         shape: at(0.0, 0.0, 50.0, 12.0),
         blur: 4.0,
         filter: [0.0, 1.0, 1.0, 0.0],
+        tint: None,
         through: false,
     };
     let behind = |last: Vec<Item>| {
@@ -293,7 +294,7 @@ fn colors_become_the_greys_of_the_panel_or_stay() {
     assert_eq!(raster(&s, &FontBook::new(), w).data, [255, 0, 0]);
 }
 #[test]
-fn an_identical_color_stays_invisible_on_a_colored_background() {
+fn a_fine_line_has_its_own_color_where_colors_are_shown() {
     let blue = Color([0, 0, 255, 255]);
     let over_blue = |ink| {
         let items = vec![
@@ -307,9 +308,10 @@ fn an_identical_color_stays_invisible_on_a_colored_background() {
         raster(&scene(12, 6, items), &FontBook::new(), w).data
     };
     assert!(over_blue(blue).chunks_exact(3).all(|p| p == [0, 0, 255]));
-    // A different hue with the same brightness still gets contrast on paper.
-    let green = Color([0, 49, 0, 255]);
-    assert_ne!(&over_blue(green)[72..75], &[0, 49, 0]);
+    // Only a panel of greys makes more of what is hardly brighter or darker.
+    for ink in [Color([0, 49, 0, 255]), Color([0, 0, 0, 255])] {
+        assert_eq!(over_blue(ink)[72..75], ink.0[..3]);
+    }
 }
 #[test]
 fn round_corners_leave_out_what_is_beyond_their_bow() {
@@ -349,10 +351,39 @@ fn sides_of_two_colors_meet_on_a_slant_and_sides_of_one_leave_no_trace() {
     assert_eq!(r[4][1], 100);
     assert_eq!(r[1][0], 100);
     assert_eq!(r[4][4], 255);
+    // Nothing of the page is seen between them.
+    assert!((0..3).all(|i| r[i][i] <= 60 && r[7 - i][i] <= 60), "{r:?}");
     let r = rows(8, 8, vec![border([BLACK; 4], LineStyle::Double)]);
     assert_eq!(r[0], [0; 8]);
     assert_eq!(r[1], [0, 255, 255, 255, 255, 255, 255, 0]);
     assert_eq!(r[2], [0, 255, 0, 0, 0, 0, 255, 0]);
+}
+#[test]
+fn a_border_ends_where_what_is_in_it_begins_however_large_its_layer_is() {
+    for i in 0..20 {
+        let from = 1.0 + i as f32 * 0.07;
+        let border = Item::Border {
+            shape: at(from, from, 20.0, 20.0),
+            widths: [4.0; 4],
+            styles: [LineStyle::Solid; 4],
+            colors: [BLACK; 4],
+        };
+        let ground = box_of(at(from + 4.0, from + 4.0, 12.0, 12.0), grey(100));
+        let l = Layer {
+            matrix: Some([1.13, 0.0, 0.0, 1.13, 0.0, 0.0]),
+            ..Layer::default()
+        };
+        let r = rows(32, 32, layer(l, vec![ground, border]));
+        let row: Vec<u8> = r[14].iter().copied().filter(|v| *v < 255).collect();
+        assert!((22..=23).contains(&row.len()), "{from}: {row:?}");
+        assert!(
+            r[14]
+                .windows(2)
+                .filter(|p| (p[0] == 255) != (p[1] == 255))
+                .count()
+                == 2
+        );
+    }
 }
 #[test]
 fn dashes_begin_and_end_with_a_dash() {
@@ -425,6 +456,8 @@ fn masks_are_taken_from_each_other_and_cut_by_each_other() {
     for (blend, want) in [
         (Blend::Erase, [0, 255, 0, 255]),
         (Blend::Keep, [255, 0, 255, 255]),
+        (Blend::Beyond, [255; 4]),
+        (Blend::Either, [0, 255, 0, 255]),
     ] {
         let l = Layer {
             blend,
@@ -439,6 +472,44 @@ fn masks_are_taken_from_each_other_and_cut_by_each_other() {
         let wide = vec![box_of(at(0.0, 0.0, 9.0, 9.0), BLACK)];
         assert_eq!(rows(4, 1, layer(l, wide)), [want], "{blend:?}");
     }
+}
+#[test]
+fn a_mask_beyond_another_is_left_only_where_that_one_is_not() {
+    let l = Layer {
+        blend: Blend::Beyond,
+        ..Layer::default()
+    };
+    let mut mask = vec![box_of(at(0.0, 0.0, 2.0, 1.0), WHITE)];
+    mask.extend(layer(l, vec![box_of(at(1.0, 0.0, 2.0, 1.0), WHITE)]));
+    let l = Layer {
+        mask: Some(mask.into()),
+        ..Layer::default()
+    };
+    let wide = vec![box_of(at(0.0, 0.0, 9.0, 9.0), BLACK)];
+    assert_eq!(rows(4, 1, layer(l, wide)), [[255, 255, 0, 255]]);
+}
+#[test]
+fn a_shadow_falls_far_from_what_is_beside_the_page() {
+    let l = Layer {
+        shadow: Some(DropShadow {
+            offset: [1001.0, 0.0],
+            sigma: 0.0,
+            color: grey(100),
+        }),
+        ..Layer::default()
+    };
+    let one = vec![box_of(at(-1000.0, 0.0, 2.0, 1.0), grey(40))];
+    assert_eq!(rows(4, 1, layer(l, one)), [[255, 100, 100, 255]]);
+}
+#[test]
+fn a_quarter_turn_keeps_edges_sharp_however_flat_it_is() {
+    let l = Layer {
+        matrix: Some([0.0, 0.5, -1.0, 0.0, 3.0, 0.0]),
+        ..Layer::default()
+    };
+    let one = vec![box_of(at(0.0, 0.0, 4.0, 1.0), BLACK)];
+    let r = rows(4, 3, layer(l, one));
+    assert_eq!(r, [[255, 255, 0, 255], [255, 255, 0, 255], [255; 4]]);
 }
 #[test]
 fn what_is_in_a_layer_casts_its_shadow_where_nothing_covers_it() {
@@ -465,6 +536,7 @@ fn what_is_behind_glass_is_soft_and_what_is_beside_it_is_not() {
             shape: at(2.0, 0.0, 8.0, 3.0),
             blur: 1.0,
             filter: [0.0, 1.0, 1.0, 0.0],
+            tint: None,
             through: false,
         },
     ];
@@ -486,6 +558,7 @@ fn glass_under_a_mask_is_seen_only_where_the_mask_is() {
             shape: at(0.0, 0.0, 12.0, 3.0),
             blur: 0.0,
             filter: [0.0, 1.0, 1.0, 1.0],
+            tint: None,
             through: true,
         },
         Item::Pop,

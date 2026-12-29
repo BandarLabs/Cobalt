@@ -24,7 +24,7 @@ pub fn both(a: &str, b: &str, op: Op) -> Option<String> {
             // The two that say which way an arc goes are yes or no.
             let is_flag = *kind == 'A' && (i == 3 || i == 4);
             out.push(match is_flag {
-                true => u8::from(sum != 0.0).to_string(),
+                true => u8::from(sum > 0.0).to_string(),
                 false => number(sum),
             });
         }
@@ -32,16 +32,17 @@ pub fn both(a: &str, b: &str, op: Op) -> Option<String> {
     Some(format!("path({rule}\"{}\")", out.join(" ")))
 }
 /// What stands before the steps, and these.
-fn parts(t: &str) -> Option<(&str, &str)> {
+pub fn parts(t: &str) -> Option<(&str, &str)> {
     let inner = t.strip_prefix("path(")?.strip_suffix(')')?;
     let from = inner.find(['"', '\''])?;
     let (rule, d) = inner.split_at(from);
     Some((rule, d.get(1..d.len().checked_sub(1)?)?))
 }
-fn steps(d: &str) -> Option<Vec<(char, Vec<f64>)>> {
+/// The steps as they are written, those in small letters told from where they
+/// begin.
+pub fn said(d: &str) -> Option<Vec<(char, Vec<f64>)>> {
     let mut out: Vec<(char, Vec<f64>)> = Vec::new();
     let mut rest = d;
-    let (mut at, mut start) = ([0.0; 2], [0.0; 2]);
     let mut what = ' ';
     loop {
         rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
@@ -76,6 +77,18 @@ fn steps(d: &str) -> Option<Vec<(char, Vec<f64>)>> {
             n.push(x);
             rest = more;
         }
+        out.push((what, n));
+        if kind == 'M' {
+            what = if what == 'm' { 'l' } else { 'L' };
+        }
+    }
+    Some(out)
+}
+fn steps(d: &str) -> Option<Vec<(char, Vec<f64>)>> {
+    let mut out = said(d)?;
+    let (mut at, mut start) = ([0.0; 2], [0.0; 2]);
+    for (what, n) in &mut out {
+        let kind = what.to_ascii_uppercase();
         if what.is_ascii_lowercase() {
             for (i, x) in n.iter_mut().enumerate() {
                 *x += match kind {
@@ -91,13 +104,12 @@ fn steps(d: &str) -> Option<Vec<(char, Vec<f64>)>> {
             'H' => at[0] = n[0],
             'V' => at[1] = n[0],
             'Z' => at = start,
-            _ => at = [n[many - 2], n[many - 1]],
+            _ => at = [n[n.len() - 2], n[n.len() - 1]],
         }
         if kind == 'M' {
             start = at;
-            what = if what == 'm' { 'l' } else { 'L' };
         }
-        out.push((kind, n));
+        *what = kind;
     }
     Some(out)
 }

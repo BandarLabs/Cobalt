@@ -25,10 +25,14 @@ pub enum Blend {
     Luminosity,
     PlusLighter,
     /// What is behind it is taken away where the layer covers it. This and the
-    /// next one put masks together.
+    /// next ones put masks together.
     Erase,
     /// Of what is behind it only that stays which the layer covers.
     Keep,
+    /// Only the layer is left, and that where nothing is behind it.
+    Beyond,
+    /// What is there of one of the two and not of the other.
+    Either,
 }
 impl Blend {
     pub fn named(name: &str) -> Option<Blend> {
@@ -56,7 +60,21 @@ impl Blend {
     }
     /// Whether it says how much is seen and not in which color.
     pub fn is_of_masks(self) -> bool {
-        matches!(self, Blend::Erase | Blend::Keep)
+        matches!(
+            self,
+            Blend::Erase | Blend::Keep | Blend::Beyond | Blend::Either
+        )
+    }
+    /// How much of what is behind it stays, and how much of the layer is added,
+    /// where each covers so much.
+    pub fn shares(self, alpha: u8, back: u8) -> [u8; 2] {
+        match self {
+            Blend::Erase => [255 - alpha, 0],
+            Blend::Keep => [alpha, 0],
+            Blend::Beyond => [0, 255 - back],
+            Blend::Either => [255 - alpha, 255 - back],
+            _ => [255 - alpha, 255],
+        }
     }
     /// What is to be laid over a pixel, from what the layer has there. Colors
     /// are multiplied with their alpha, before and after. Where nothing is
@@ -77,7 +95,8 @@ impl Blend {
             Blend::Multiply => std::array::from_fn(|k| {
                 of(top[k], 255 - back).saturating_add(of(top[k], behind[k]))
             }),
-            // It is laid over what is there, which takes some of that away.
+            // It is laid over what is there, which takes some of that away. How
+            // much is covered in the end is added up too, see `Surface::add`.
             Blend::PlusLighter => std::array::from_fn(|k| {
                 let under = behind[k] - of(behind[k], 255 - alpha).min(behind[k]);
                 top[k].saturating_add(under)

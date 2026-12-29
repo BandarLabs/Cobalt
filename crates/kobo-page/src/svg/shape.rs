@@ -835,15 +835,31 @@ pub fn is_shape(dom: &Dom, n: NodeId) -> bool {
 pub fn view_around(vm: &mut Vm, n: NodeId) -> [f64; 2] {
     room_for(vm, n, 0).into()
 }
-/// The size that shares in the transform of an element are of.
-pub fn moving_room(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+/// The box that shares in the transform of an element are of, and that the
+/// place it turns about is in.
+pub fn moving_box(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     page(vm).dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
     let which = cascade::named(vm, (n, 0), "transform-box");
     if &*which == "view-box" {
-        return Some(room_for(vm, n, 0).into());
+        let (width, height) = room_for(vm, n, 0);
+        return Some(Rect::new(0.0, 0.0, width, height));
     }
     let r = bounds(vm, n)?;
-    Some([r.width, r.height])
+    let with_line = matches!(&*which, "stroke-box" | "border-box");
+    if !with_line || &*cascade::named(vm, (n, 0), "stroke") == "none" {
+        return Some(r);
+    }
+    let by = super::hit::line_width(vm, n) / 2.0;
+    Some(Rect::new(
+        r.x - by,
+        r.y - by,
+        r.width + 2.0 * by,
+        r.height + 2.0 * by,
+    ))
+}
+/// How large that box is.
+pub fn moving_room(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    moving_box(vm, n).map(|r| [r.width, r.height])
 }
 /// Whether an element of a drawing is one of those, or in one.
 pub fn is_apart(dom: &Dom, n: NodeId) -> bool {
