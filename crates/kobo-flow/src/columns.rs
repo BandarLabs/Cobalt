@@ -313,10 +313,10 @@ impl Flow {
                 forced.push(node.place.at[1] + node.place.size[block]);
             }
         }
-        forced.sort_by(f32::total_cmp);
         let wrap = look.column_wrap.unwrap_or(look.column_height.is_some()) && limit.is_some();
         let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
-        let (parts, rows) = self.parts(run, before, limit, &mut bottom);
+        let (parts, rows) = self.parts(run, before, limit, &mut bottom, &mut forced);
+        forced.sort_by(f32::total_cmp);
         let total = (bottom - top).max(0.0);
         let margins = together(margins);
         let split = |height: f32| {
@@ -442,21 +442,8 @@ impl Flow {
                 .up
                 .filter(|_| part.parallel && !is_out && line.is_none())
                 .map(|i| {
-                    let parent_id = parts[i].id;
-                    let parent = &self.node(parent_id).look;
-                    // In a single track, different inline alignment
-                    // does not make the next item an independent flow.
-                    let single = (parent.display.is_grid()
-                        && self
-                            .grid_lines(parent_id)
-                            .is_some_and(|g| g.at[0].len() == 1))
-                        || parent.display.is_flex()
-                            && parent.tracks.as_ref().is_some_and(|t| {
-                                matches!(
-                                    t.direction,
-                                    FlexDirection::Column | FlexDirection::ColumnReverse
-                                ) && t.wrap == FlexWrap::NoWrap
-                            });
+                    // Inline alignment does not create a separate track.
+                    let single = self.single_column_track(parts[i].id);
                     let p = &self.node(id).place;
                     let axis = run.mode.line();
                     let x = if single {
@@ -629,10 +616,12 @@ impl Flow {
         before: usize,
         limit: Option<f32>,
         bottom: &mut f32,
+        forced: &mut Vec<f32>,
     ) -> (Vec<Part>, Vec<[f32; 2]>) {
         let block = run.mode.block();
         let part = |id: Id, up: Option<usize>, from: f32, parallel: bool| Part {
             parallel,
+            passes_breaks: false,
             id,
             up,
             from,
@@ -675,6 +664,22 @@ impl Flow {
             }
             let at = from + axes.offset(p.at, p.size[block]);
             let whole = [at, at + p.size[block]];
+            // A forced break inside an ordinary block belongs to the
+            // enclosing column set. Track items, floats and inner column
+            // sets decide their own breaks. Top-level breaks are handled
+            // alongside the margins in the caller.
+            let look = &self.node(id).look;
+            if up.is_none_or(|i| parts[i].passes_breaks) && !look.floats() {
+                if up.is_some() && !self.is_inline(id) {
+                    for (edge, requested) in look.column_breaks.into_iter().enumerate() {
+                        if requested {
+                            forced.push(whole[edge]);
+                        }
+                    }
+                }
+                parts[next - 1].passes_breaks =
+                    look.columns.is_none() && !look.display.is_grid() && !look.display.is_flex();
+            }
             // Descendants can overflow a definite-height ancestor and
             // continue in parallel with the following in-flow boxes.
             *bottom = bottom.max(whole[1]);
@@ -721,7 +726,14 @@ impl Flow {
                 // A monolithic child overflowing a previous block or
                 // inside a track cannot move a parallel flow's boundary.
                 let overflow = up.is_some() && at >= from + axes.extent - 0.01;
-                let separate = (overflow || parts[next - 1].parallel)
+                // An oversized item cannot fit in a fresh column either.
+                // When stacked in the only track it extends the parent's
+                // fragment to its own end before the next item starts.
+                let extends_track = limit.is_some_and(|h| whole[1] - whole[0] > h)
+                    && up.is_some_and(|i| {
+                        !parts[i].parallel && self.single_column_track(parts[i].id)
+                    });
+                let separate = (overflow || (parts[next - 1].parallel && !extends_track))
                     && self.node(id).look.ignores_contents[block];
                 if !is_taken && !divided && !separate {
                     rows.push(whole);
@@ -801,6 +813,18 @@ impl Flow {
         }
         (parts, together(rows))
     }
+    fn single_column_track(&self, id: Id) -> bool {
+        let look = &self.node(id).look;
+        (look.display.is_grid() && self.grid_lines(id).is_some_and(|g| g.at[0].len() == 1))
+            || (look.display.is_flex()
+                && look.tracks.as_ref().is_some_and(|t| {
+                    matches!(
+                        t.direction,
+                        FlexDirection::Column | FlexDirection::ColumnReverse
+                    ) && t.wrap == FlexWrap::NoWrap
+                }))
+    }
+
     /// Whether what is in a block may go to more than one column.
     fn is_divided(&self, id: Id, run: &Run, limit: Option<f32>) -> bool {
         let n = self.node(id);
@@ -869,6 +893,8 @@ struct Part {
     divided: bool,
     /// A break in a track does not force the same break in its siblings.
     parallel: bool,
+    /// Descendants still belong to the surrounding column flow.
+    passes_breaks: bool,
     /// All that is in it stands on lines.
     lined: bool,
 }

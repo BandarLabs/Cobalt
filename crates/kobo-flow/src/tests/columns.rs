@@ -62,6 +62,35 @@ fn forced_breaks_can_produce_more_columns_than_requested() {
 }
 
 #[test]
+fn forced_breaks_inside_blocks_use_the_column_sets_coordinates() {
+    for after in [false, true] {
+        let (mut f, root) = columns(2, Len::Px(100.), true);
+        add(&mut f, root, block(10.));
+        let wrapper = add(&mut f, root, block(60.));
+        let inner = add(&mut f, wrapper, block(60.));
+        let a = add(
+            &mut f,
+            inner,
+            Style {
+                column_breaks: [false, after],
+                ..block(30.)
+            },
+        );
+        let b = add(
+            &mut f,
+            inner,
+            Style {
+                column_breaks: [!after, false],
+                ..block(30.)
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.origin(a), [0., 10.]);
+        assert_eq!(f.origin(b), [100., 0.]);
+    }
+}
+
+#[test]
 fn float_fragments_leave_space_for_clearing_content() {
     for (fills, height) in [(true, 100.), (false, 85.)] {
         let (mut f, root) = columns(3, Len::Px(100.), fills);
@@ -515,5 +544,42 @@ fn preserved_newlines_prevent_promoting_a_wrapper_to_a_spanner() {
         );
         f.lay_out();
         assert_eq!(f.place(wrapper).size[0], expected);
+    }
+}
+
+#[test]
+fn oversized_items_in_one_track_extend_their_container_fragments() {
+    use crate::style::{FlexDirection, Tracks};
+    for display in [Display::Grid, Display::Flex] {
+        for height in [Len::Auto, Len::Px(200.0)] {
+            let (mut f, root) = columns(2, Len::Px(60.0), true);
+            let parent = add(
+                &mut f,
+                root,
+                Style {
+                    display,
+                    size: [Len::Auto, height],
+                    tracks: Some(Rc::new(Tracks {
+                        direction: FlexDirection::Column,
+                        ..Tracks::default()
+                    })),
+                    ..Style::default()
+                },
+            );
+            for _ in 0..2 {
+                let item = add(
+                    &mut f,
+                    parent,
+                    Style {
+                        ignores_contents: [true; 2],
+                        ..block(100.0)
+                    },
+                );
+                add(&mut f, item, block(60.0));
+            }
+            f.lay_out();
+            assert_eq!(f.column_pieces(parent), [[0., 0., 100.], [100., 0., 100.]]);
+            assert_eq!(f.origin(f.kids(parent)[1]), [100., 0.]);
+        }
     }
 }
