@@ -541,8 +541,8 @@ impl Painter<'_, '_> {
             }
             let s = self.skin(i);
             let has = |s: &Skin| {
-                (s.background_clip == Area::Text && !is_clear(s.background))
-                    || s.layers.iter().any(|l| l.clip == Area::Text)
+                (s.background_clip.is_in_letters() && !is_clear(s.background))
+                    || s.layers.iter().any(|l| l.clip.is_in_letters())
             };
             if has(&s) {
                 let f = self.frames(i).first().copied()?;
@@ -625,13 +625,13 @@ impl Painter<'_, '_> {
             at: [near[0], near[1]],
             size: [near[2] - near[0], near[3] - near[1]],
         });
-        if !is_clear(back.background) {
+        if !is_clear(back.background) && back.background_clip.is_in_letters() {
             self.push(Item::Fill {
                 shape: near,
                 brush: Brush::Solid(back.background),
             });
         }
-        for l in back.layers.iter().rev().filter(|l| l.clip == Area::Text) {
+        for l in back.layers.iter().rev().filter(|l| l.clip.is_in_letters()) {
             let sink = &mut self.sinks[self.on];
             super::boxes::layer(
                 sink,

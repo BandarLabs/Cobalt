@@ -524,13 +524,23 @@ impl<'a, 'v> Painter<'a, 'v> {
     }
     fn find_canvas(&mut self, root: Id) {
         let has = |s: &Skin| !read::is_clear(s.background) || !s.layers.is_empty();
+        // What an element contains stays in it, its background as well.
+        let holds = |s: &mut Self, n: Option<NodeId>| {
+            n.is_some_and(|n| {
+                let contain = crate::css::cascade::named(s.vm, (n, 0), "contain");
+                !matches!(&*contain, "none" | "")
+            })
+        };
         let mut from = root;
         if !has(&self.skin(root)) {
             let body = page(self.vm).dom.body(self.doc);
-            let body = body.and_then(|b| self.d.box_of(b));
+            let outer = body.and_then(|b| page(self.vm).dom.parent(b));
+            let is_kept = holds(&mut *self, body) || holds(&mut *self, outer);
+            let body = body.and_then(|b| self.d.box_of(b)).filter(|_| !is_kept);
             match body.filter(|b| self.d.parent_is(*b, root)) {
-                Some(b) => from = b,
-                None => return,
+                // What is for its border alone is nothing for a page.
+                Some(b) if !self.skin(b).background_clip.is_in_edge() => from = b,
+                _ => return,
             }
         }
         self.canvas = Some(from);

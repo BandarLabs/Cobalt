@@ -1080,3 +1080,33 @@ fn split_table_backgrounds_skip_spacing_and_keep_the_gradient_origin() {
         assert_eq!(page.grey(20, 70), 255, "{part}");
     }
 }
+
+#[test]
+fn a_background_may_be_for_the_border_alone() {
+    let page = Seen::of(
+        "<div style='width:40px;height:40px;border:10px solid transparent;
+         background:black border-area'></div>",
+    );
+    assert_eq!(page.grey(5, 30), 0);
+    assert_eq!(page.grey(30, 5), 0);
+    assert_eq!(page.grey(30, 30), 255);
+}
+#[test]
+fn a_shadow_is_not_seen_where_a_box_goes_on_in_another_column() {
+    let page = Seen::of(
+        "<div style='width:220px;height:50px;columns:2;column-fill:auto;gap:20px'>
+         <div style='width:80px;height:100px;box-shadow:5px 5px black'></div></div>",
+    );
+    assert_eq!(page.grey(82, 30), 0);
+    assert_eq!(page.grey(40, 52), 255);
+    assert_eq!(page.grey(202, 2), 0);
+    assert_eq!(page.grey(160, 52), 0);
+}
+#[test]
+fn a_contained_body_keeps_its_background_to_itself() {
+    let of = |style: &str| Seen::of(&format!("<style>{style}</style><p style='height:20px'>"));
+    let page = of("body { background: black }");
+    assert_eq!(page.grey(300, 300), 0);
+    let page = of("body { background: black; contain: paint }");
+    assert_eq!(page.grey(300, 300), 255);
+}

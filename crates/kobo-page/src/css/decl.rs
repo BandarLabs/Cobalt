@@ -1244,6 +1244,11 @@ fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
                         "background-origin"
                     }))
                 }
+                // What is painted on the border begins there, too.
+                "background-origin" if out.part(long.name).is_none() => out
+                    .part("background-clip")
+                    .filter(|t| t.contains("border-area"))
+                    .map(|_| "border-box"),
                 n => out.part(n),
             };
             if long.name == "background-color" && i + 1 < count {
@@ -1807,7 +1812,9 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     w.push(get("background-attachment").into());
                 }
                 let (origin, clip) = (get(&p("origin")), get(&p("clip")));
-                if said(&p("origin")) || said(&p("clip")) {
+                if clip.contains("border-area") && origin == "border-box" {
+                    w.push(clip.into());
+                } else if said(&p("origin")) || said(&p("clip")) {
                     w.push(origin.into());
                     if clip != origin {
                         w.push(clip.into());
