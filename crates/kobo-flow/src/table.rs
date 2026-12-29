@@ -626,11 +626,12 @@ impl Flow {
                 VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
             );
             if by_base && c.rows == 1 {
-                // One without a line stands on its contents.
-                let up = self.lines_from(c.id, &got, mode)[0];
-                let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
-                bases[c.row] = bases[c.row].max(up);
-                below[c.row] = below[c.row].max(tall - up);
+                // One without a line has nothing that could stand beside those
+                // of the others.
+                if let Some(up) = self.lines_from(c.id, &got, mode)[0] {
+                    bases[c.row] = bases[c.row].max(up);
+                    below[c.row] = below[c.row].max(tall - up);
+                }
             }
             if c.rows == 1 {
                 heights[c.row] = heights[c.row].max(tall);
@@ -714,7 +715,7 @@ impl Flow {
             mode.of(one(a, at[0], width), one(b, at[1], height))
         };
         let carried = self.moved_rows(&g, mode, width, ask.whole[b], &look);
-        for (c, (got, tall)) in g.cells.iter().zip(&gots) {
+        for (c, (got, _)) in g.cells.iter().zip(&gots) {
             let w = span(c);
             let h = (tops[c.row + c.rows] - tops[c.row] - line_space).max(0.0);
             let is_away = (c.row..c.row + c.rows).all(|r| is_away(1, r))
@@ -737,11 +738,10 @@ impl Flow {
                 VerticalAlign::Middle => free / 2.0,
                 VerticalAlign::Bottom => free,
                 _ if c.rows > 1 => 0.0,
-                _ => {
-                    let up = self.lines_from(c.id, got, mode)[0];
-                    let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
-                    (bases[c.row] - up).clamp(0.0, free.max(0.0))
-                }
+                _ => match self.lines_from(c.id, got, mode)[0] {
+                    Some(up) => (bases[c.row] - up).clamp(0.0, free.max(0.0)),
+                    None => 0.0,
+                },
             };
             self.stretch_cell(c.id, *got, mode, [w, h], width, lift);
             let whole = self.len(self.node(g.rows[c.row]).look.size[b], None);
@@ -819,9 +819,9 @@ impl Flow {
         // go by its last row.
         let of_row = |n: usize| match bases.get(n) {
             Some(b) if *b > 0.0 => Some(tops[n] + b),
-            _ => (g.cells.iter().zip(&gots))
-                .filter(|c| c.0.row == n)
-                .map(|(c, (_, tall))| tops[n] + tall - self.edge_below(c.id, mode))
+            // They are all as high as the row by now.
+            _ => (g.cells.iter().filter(|c| c.row == n))
+                .map(|c| tops[n] + heights[n] - self.edge_below(c.id, mode))
                 .reduce(f32::max),
         };
         Got {

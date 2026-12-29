@@ -405,3 +405,42 @@ fn the_old_names_of_breaks_tell_pages_from_columns() {
         c.style.breakBefore, d.style.breakInside, getComputedStyle(a).pageBreakBefore].join()";
     assert_eq!(told(html, ask), "page,always,column,,avoid,always");
 }
+
+#[test]
+fn a_cell_without_a_line_does_not_push_down_those_that_have_one() {
+    let html = "<style>td{padding:0}</style><table cellspacing=0><tr>
+        <td style='padding:50px 0 30px'></td><td><p id=p style='margin:0'>x</p></td></tr></table>";
+    assert_eq!(told(html, "'' + p.offsetTop"), "0");
+}
+
+#[test]
+fn a_table_without_a_line_stands_on_what_its_cells_have_room_for() {
+    let html = "<div style='font-size:0'><i id=a
+        style='display:inline-block;width:9px;height:100px'></i><table id=b cellspacing=0
+        style='display:inline-table;height:100px'><td style='padding:0;width:9px'></td></table></div>";
+    let ask = "'' + (a.getBoundingClientRect().top - b.getBoundingClientRect().top)";
+    assert_eq!(told(html, ask), "0");
+}
+
+#[test]
+fn a_field_that_is_held_on_all_sides_is_as_large_as_that_makes_it() {
+    let html = "<div style='position:relative;width:300px;height:100px'><input id=a
+        style='position:absolute;inset:10px;box-sizing:border-box;margin:0'><input id=b type=checkbox
+        style='position:absolute;inset:10px;margin:0'></div>";
+    let ask = "[a, b].map(e => e.offsetWidth + ' ' + e.offsetHeight).join()";
+    assert_eq!(told(html, ask), "280 80,13 13");
+}
+
+#[test]
+fn a_tick_stands_on_the_line_of_letters_that_lie_on_their_side() {
+    let html = |mode: &str| {
+        format!(
+            "<div style='writing-mode:{mode};text-orientation:sideways'><input type=checkbox id=a
+            ><i id=b style='display:inline-block;width:20px;height:9px'></i></div>"
+        )
+    };
+    // What is below such letters is to their left.
+    let ask = "'' + (a.getBoundingClientRect().left - b.getBoundingClientRect().left)";
+    assert_eq!(told(&html("vertical-lr"), ask), "0");
+    assert_eq!(told(&html("vertical-rl"), ask), "0");
+}

@@ -1659,7 +1659,17 @@ impl Flow {
             Stands::Middle => Some(text(room)),
             Stands::Top => Some(text(natural.size[1].unwrap_or(room))),
         };
-        let last = last.filter(|_| !look.mode.vertical);
+        let last = match look.mode.vertical {
+            false => last,
+            // Beside letters that lie on their side it stands as beside those
+            // that stand up, and what is below them is on the side they lie on.
+            true if look.stands == Stands::Border && crate::tracks::made_below(&look) == 0.0 => {
+                let is_after =
+                    look.mode.from_right || look.font.turned() == crate::style::Turned::Upward;
+                Some(if is_after { size[0] } else { 0.0 })
+            }
+            true => None,
+        };
         Got {
             size,
             first: last,

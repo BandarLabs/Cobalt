@@ -356,8 +356,10 @@ impl Flow {
                 }
             }
         }
-        let stretches =
-            !look.display.is_table() && !matches!(self.node(id).kind, Kind::Replaced(_));
+        // A field goes from one side to the other as a box does, where a picture
+        // keeps its size.
+        let stretches = !look.display.is_table()
+            && (!matches!(self.node(id).kind, Kind::Replaced(_)) || self.is_field(id));
         // Between two sides it may stand at one of them, or in the middle.
         let mut align = [None; 2];
         let mut keeps = [false; 2];
