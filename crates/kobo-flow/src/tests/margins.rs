@@ -406,7 +406,9 @@ fn a_root_placed_by_hand_is_measured_from_the_window() {
 fn a_margin_of_less_than_nothing_keeps_the_last_word_on_the_line() {
     let mut p = Page::new(block());
     let part = |end: f32| {
-        let mut look = Style::default();
+        // A line is as high as the largest letters of the parts on it call for,
+        // so this one has letters as large as those in it.
+        let mut look = along();
         look.margin[1] = Len::Px(end);
         look
     };
