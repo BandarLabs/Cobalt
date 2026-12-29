@@ -6,6 +6,25 @@ use super::{
     TextHit, TextPresentation, UnicodeSegmentation, UnicodeWidthChar, MAX_LAYOUT_NODES,
 };
 
+/// Each leaf can open with its own chapter title, in either reading order.
+pub(super) fn openings(screen: &Screen) -> [Option<super::NodeId>; 2] {
+    let mut ids = [None; 2];
+    if screen.book_margins {
+        for node in &screen.nodes {
+            if matches!(node, Node::Flex { .. } | Node::Spacer { .. }) {
+                continue;
+            }
+            let id = node.id();
+            let side = screen.book.get(&id).map(|f| f.axis);
+            ids[usize::from(side == Some(Axis::Right))].get_or_insert(id);
+            if !side.is_some_and(Axis::plate) || ids.iter().all(Option::is_some) {
+                break;
+            }
+        }
+    }
+    ids
+}
+
 /// A gutter of four tight spaces, shared with pagination.
 #[must_use]
 pub fn column_width(width: i32, gap: i32) -> i32 {
@@ -301,7 +320,9 @@ impl Format {
             for u in line.cells {
                 let style = rich_run_at(u.start, text.len(), spans).1;
                 let base = &text[u.start..u.end];
-                let count = if u.notes.len() > 1 {
+                // A single reading can span several base characters. Share
+                // its extra width once across the group, never once per cell.
+                let count = if u.advance > u.base {
                     i32::try_from(base.graphemes(true).count())
                         .unwrap_or(1)
                         .max(1)
@@ -653,4 +674,79 @@ pub(super) fn paint(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NodeId, ParagraphPresentation};
+
+    #[test]
+    fn only_the_first_heading_on_each_leaf_can_open_it() {
+        let heading = |id| Node::Heading {
+            id: NodeId(id),
+            level: 2,
+            text: "Chapter".into(),
+        };
+        let mut screen = Screen::new(1, vec![heading(1), heading(2), heading(3)]);
+        screen.book_margins = true;
+        assert_eq!(openings(&screen), [Some(NodeId(1)), None]);
+        for (id, axis) in [(1, Axis::Right), (2, Axis::Right), (3, Axis::Left)] {
+            screen.book.insert(
+                NodeId(id),
+                Format {
+                    axis,
+                    ..Format::default()
+                },
+            );
+        }
+        assert_eq!(openings(&screen), [Some(NodeId(3)), Some(NodeId(1))]);
+    }
+
+    #[test]
+    fn a_long_reading_cannot_push_its_last_kanji_into_the_next_word() {
+        let node = Node::RichText {
+            id: NodeId(1),
+            text: "清浄な".into(),
+            spans: Vec::new(),
+            links: Vec::new(),
+            presentation: ParagraphPresentation::default(),
+            selection: None,
+            formulae: Vec::new(),
+        };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+        };
+        for axis in [Axis::Horizontal, Axis::Rl, Axis::Lr] {
+            let fmt = Format {
+                axis,
+                lane: true,
+                ruby: vec![Ruby {
+                    start: 0,
+                    end: "清浄".len(),
+                    reading: "しょうじょう".into(),
+                    under: false,
+                }],
+                ..Format::default()
+            };
+            let mut intervals = Vec::new();
+            fmt.place(&node, rect, Face::Reading, |_, cell, _, _, range| {
+                if range.is_some() {
+                    intervals.push(if axis.vertical() {
+                        (cell.y, cell.y + cell.height)
+                    } else {
+                        (cell.x, cell.x + cell.width)
+                    });
+                }
+            });
+            assert_eq!(intervals.len(), 3);
+            assert!(
+                intervals.windows(2).all(|pair| pair[0].1 <= pair[1].0),
+                "{intervals:?}"
+            );
+        }
+    }
 }

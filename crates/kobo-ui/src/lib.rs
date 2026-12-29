@@ -20282,16 +20282,7 @@ fn paint_layout(
     // Centre each line of the opening title on an EPUB page. Keep the
     // heading's measured box, so multi-line titles, overlays and selective
     // repaints all use exactly the same positions as the paginator.
-    let opening = screen
-        .book_margins
-        .then(|| {
-            screen
-                .nodes
-                .iter()
-                .find(|node| !matches!(node, Node::Flex { .. } | Node::Spacer { .. }))
-                .map(Node::id)
-        })
-        .flatten();
+    let openings = book::openings(screen);
     let mut browser_popup = false;
     for (index, node) in layout.nodes.into_iter().enumerate() {
         if node.kind == LayoutKind::Overlay {
@@ -21445,7 +21436,7 @@ fn paint_layout(
                 let size = FontSize::for_heading_level(level);
                 let mut y = node.rect.y;
                 for line in &node.text_lines {
-                    let x = if opening == Some(node.id) {
+                    let x = if openings.contains(&Some(node.id)) {
                         node.rect.x + (node.rect.width - measure_text(line, size).0).max(0) / 2
                     } else {
                         from_right::heading_x(line, node.rect, size)

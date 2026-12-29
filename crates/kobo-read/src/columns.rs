@@ -204,7 +204,10 @@ impl Reader {
         &self,
         mut screen: kobo_sdk::ScreenBuilder,
     ) -> kobo_sdk::ScreenBuilder {
+        let mut previous = None;
         for piece in self.page() {
+            let opening = piece.right_leaf != previous;
+            previous = piece.right_leaf;
             screen = match piece.kind {
                 Kind::Picture => {
                     if let Some(pic) = self.picture_for(piece.block) {
@@ -213,7 +216,7 @@ impl Reader {
                         screen
                     }
                 }
-                Kind::Heading(level) => self.display_heading(screen, piece, level, false),
+                Kind::Heading(level) => self.display_heading(screen, piece, level, opening),
                 Kind::Subhead => self.subhead(screen, piece),
                 _ => self.prose(screen, piece),
             };
