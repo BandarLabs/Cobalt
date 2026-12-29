@@ -175,7 +175,7 @@ const LONG: &[Long] = longs! {
     "font-kerning" "i" "auto" "auto | normal | none";
     "font-language-override" "i" "normal" "normal | <language-tag>";
     "font-optical-sizing" "i" "auto" "auto | none";
-    "font-palette" "i" "normal" "normal | light | dark | <dashed> | palette-mix( <any> )";
+    "font-palette" "i" "normal" "normal | light | dark | <dashed> | <palette-mix>";
     "font-size" "i" "medium" "<generic-size> | math | <lp+>";
     "font-size-adjust" "i" "none" "none | [ [ ex-height | cap-height | ch-width | ic-width | ic-height ]? [ from-font | <number+> ] ]";
     "font-stretch" "i" "normal" "normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+>";
@@ -472,7 +472,6 @@ const IDLE: &[&str] = &[
     "image-orientation",
     "interpolate-size",
     "mask-mode",
-    "math-depth",
     "math-shift",
     "math-style",
     "overflow-anchor",
