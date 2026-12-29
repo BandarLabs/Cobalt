@@ -860,3 +860,29 @@ fn the_body_of_an_answer_from_another_window_is_of_that_windows_kinds() {
     p.run(Duration::from_millis(100));
     assert_eq!(ask(&mut p, "heard"), "true,false true,false true,false ");
 }
+
+#[test]
+fn a_frame_that_asked_about_its_size_or_for_a_file_early_is_given_back() {
+    let media = "<script>
+        matchMedia('(min-width: 1px)').addEventListener('change', () => {})</script>";
+    let early = "<link rel=preload as=script href=/later.js>";
+    let mut left = Vec::new();
+    for body in ["", media, early] {
+        let options = Options {
+            frames: Frames::All,
+            preloads: true,
+            ..Options::default()
+        };
+        let (mut p, _) = shown_with(options, "<div id=box></div>", body);
+        ask(&mut p, "box.innerHTML = '<iframe src=/near></iframe>'");
+        settle(&mut p);
+        let script = "box.firstChild.contentDocument.links;
+            old = new WeakRef(box.firstChild.contentDocument); box.innerHTML = ''";
+        ask(&mut p, script);
+        settle(&mut p);
+        p.vm.collect_garbage();
+        p.vm.collect_garbage();
+        left.push(ask(&mut p, "typeof old.deref()"));
+    }
+    assert_eq!(left, ["undefined"; 3]);
+}

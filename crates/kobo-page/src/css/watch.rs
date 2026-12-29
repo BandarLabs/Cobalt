@@ -101,6 +101,7 @@ fn match_media(vm: &mut Vm, c: &Call) -> Res<Value> {
     let told = media::matches(&list, &screen_of(vm, doc), &named);
     let w = Watch {
         doc,
+        realm: page(vm).realm,
         list,
         told: Cell::new(told),
     };
