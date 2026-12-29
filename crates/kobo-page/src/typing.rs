@@ -207,12 +207,17 @@ pub fn key_down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<()> {
 pub fn press(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
     let mut is_left = false;
     in_focus(vm, |vm| {
-        is_left = down(vm, key, repeat)?;
+        is_left = down(vm, key, repeat, None)?;
         Ok(())
     })?;
     Ok(is_left)
 }
-fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
+/// An explicit action on the soft keyboard may send a multiline query.
+/// Keep normal key events so the page can consume Enter or move focus.
+pub(crate) fn send_query(vm: &mut Vm, key: &Key, field: NodeId) -> Res<()> {
+    in_focus(vm, |vm| down(vm, key, false, Some(field)).map(|_| ()))
+}
+fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool> {
     set_mod(vm, key, true);
     if !matches!(&*key.key, "Shift" | "Control" | "Alt" | "Meta") {
         crate::focus::by_keys(page(vm));
@@ -244,6 +249,15 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
         if !m.alt && !send(vm, "keypress", n, key, code, repeat)? {
             return Ok(false);
         }
+    }
+    if let Some(field) = query {
+        if first == field && listener(page(vm)) == field {
+            field::commit(vm, field)?;
+            if listener(page(vm)) == field {
+                crate::submit::submit_by_return(vm, field)?;
+            }
+        }
+        return Ok(false);
     }
     let is_taken = takes(vm, key);
     default(vm, key, first)?;
