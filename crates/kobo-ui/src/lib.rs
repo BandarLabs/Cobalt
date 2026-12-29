@@ -16699,7 +16699,7 @@ fn wrap_indented_ranges(
     )
 }
 
-/// The same wrapping, as byte offsets into `text` rather than copies of it.
+/// The lines of [`wrap_text_in`] as start and exclusive end byte offsets in `text`.
 ///
 /// What lets a run inside a paragraph be found on the page: a link is a range
 /// of the paragraph's own bytes, and turning it into a rectangle means knowing
@@ -16709,7 +16709,8 @@ fn wrap_indented_ranges(
 ///
 /// Empty for text that wraps to nothing, which [`wrap_text_in`] turns back into
 /// the single empty line every caller downstream expects.
-fn wrap_ranges(text: &str, max_width: i32, size: FontSize, face: Face) -> Vec<(usize, usize)> {
+#[must_use]
+pub fn wrap_ranges(text: &str, max_width: i32, size: FontSize, face: Face) -> Vec<(usize, usize)> {
     wrap_ranges_with(text, max_width, size, face, &[], &[], 0)
 }
 
