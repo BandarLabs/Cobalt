@@ -115,17 +115,7 @@ pub fn link(vm: &mut Vm, n: NodeId) {
         if old == wish {
             return;
         }
-        let part = part(vm);
-        let mut gone = 0;
-        for all in part.waiting.values_mut() {
-            let before = all.len();
-            all.retain(|w| w.n != n);
-            gone += before - all.len();
-        }
-        part.modules.retain(|m| m.2 != n);
-        for _ in 0..gone {
-            hold(vm, false);
-        }
+        give_up(vm, n);
         if let Some(wish) = wish {
             start(vm, wish, Some(n));
         }
@@ -488,6 +478,36 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         over(vm, id, matches!(what, Arrival::Done));
     }
     true
+}
+/// A document is gone from its frame, and its links with it. What a frame without
+/// a window of its own asks for is asked for by the one around it, which would
+/// keep all of the frame until there is an answer, or for ever without one.
+pub fn forget(vm: &mut Vm, doc: NodeId) {
+    let p = page(vm);
+    let Some(own) = p.part_ref::<Preloads>() else {
+        return;
+    };
+    let is_gone = |n: NodeId| p.dom.node(n).doc == doc;
+    let waiting = own.waiting.values().flatten().map(|w| w.n);
+    let all: HashSet<NodeId> = waiting
+        .chain(own.modules.iter().map(|m| m.2))
+        .filter(|&n| is_gone(n))
+        .collect();
+    all.into_iter().for_each(|n| give_up(vm, n));
+}
+/// A link does not wait any more.
+fn give_up(vm: &mut Vm, n: NodeId) {
+    let part = part(vm);
+    let mut gone = 0;
+    for all in part.waiting.values_mut() {
+        let before = all.len();
+        all.retain(|w| w.n != n);
+        gone += before - all.len();
+    }
+    part.modules.retain(|m| m.2 != n);
+    for _ in 0..gone {
+        hold(vm, false);
+    }
 }
 /// What has come of the files that a window wanted early.
 pub fn heard(vm: &mut Vm, news: Vec<Early>) {

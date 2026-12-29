@@ -574,6 +574,7 @@ fn remove(vm: &mut Vm, n: NodeId) {
         }
         crate::css::sheets::forget(vm, f.doc);
         crate::image::forget(vm, f.doc);
+        crate::windows::in_realm_of(vm, n, |vm| crate::preload::forget(vm, f.doc));
     }
 }
 fn frames_in(p: &Page, doc: NodeId) -> Vec<NodeId> {
@@ -1149,6 +1150,7 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     }
     crate::css::sheets::forget(vm, old_doc);
     crate::image::forget(vm, old_doc);
+    crate::windows::in_realm_of(vm, n, |vm| crate::preload::forget(vm, old_doc));
     crate::whole::page_left(vm, old_doc);
     let f = frame(page(vm), n)?;
     let wish = f.wish;
