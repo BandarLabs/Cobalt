@@ -979,9 +979,10 @@ impl Boxes {
 
     /// The elements of a document that are drawn at a place in view, the
     /// topmost first. Few boxes are round or have a clip path, so those are
-    /// for the one who asks.
-    pub fn at(&self, p: &Page, doc: NodeId, point: (f64, f64)) -> Vec<Found> {
-        self.lying(p, doc, point, None)
+    /// for the one who asks. With `texts`, an element is also told for the text
+    /// in it, which can lie over what its box is under.
+    pub fn at(&self, p: &Page, doc: NodeId, point: (f64, f64), texts: bool) -> Vec<Found> {
+        self.lying(p, doc, point, None, texts)
     }
     /// All that is drawn somewhere in an area of what is in view, whether it can
     /// be touched or not, the topmost first. Texts are told apart from the
@@ -995,7 +996,7 @@ impl Boxes {
         beyond: &QuickMap<NodeId, Vec<Rect>>,
     ) -> Vec<NodeId> {
         let middle = (area.x + area.width / 2.0, area.y + area.height / 2.0);
-        let all = self.lying(p, doc, middle, Some((area, beyond)));
+        let all = self.lying(p, doc, middle, Some((area, beyond)), true);
         all.into_iter().map(|f| f.node).collect()
     }
     /// Whether some of a box is seen in an area.
@@ -1040,6 +1041,7 @@ impl Boxes {
         doc: NodeId,
         point: (f64, f64),
         area: Option<(&Rect, &QuickMap<NodeId, Vec<Rect>>)>,
+        texts: bool,
     ) -> Vec<Found> {
         let Some(d) = self.docs.get(&doc) else {
             return Vec::new();
@@ -1069,9 +1071,21 @@ impl Boxes {
             vec![(root, Rc::default(), Rc::default(), 1, Around::default())];
         while let Some((id, within, context, least, mut around)) = work.pop() {
             turn += 1;
-            if let (Kind::Text(_), Some((area, _))) = (d.flow.kind(id), area) {
+            if matches!(d.flow.kind(id), Kind::Text(_)) {
                 let node = around.shown.filter(|_| !around.is_away);
-                if let Some(node) = node.filter(|_| self.is_seen_in(p, d, doc, id, area)) {
+                let is_in = || match area {
+                    Some((area, _)) => self.is_seen_in(p, d, doc, id, area),
+                    None => {
+                        let (from, inside, parts) = Boxes::parts(d, id);
+                        let at = self.way(p, d, doc, from, inside).back(point);
+                        let holds = |r: &[f64; 4], (x, y): (f64, f64)| {
+                            (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y)
+                        };
+                        at.is_some_and(|at| parts.iter().any(|r| holds(r, at)))
+                            && self.is_shown_at(p, d, doc, id, point)
+                    }
+                };
+                if let Some(node) = node.filter(|_| is_in()) {
                     let mut key = Key::clone(&within);
                     key.push((least.max(3), turn));
                     let is_touched = true;
@@ -1189,7 +1203,9 @@ impl Boxes {
                     (None, None) => {
                         let (from, inside, parts) = Boxes::parts(d, id);
                         let at = self.way(p, d, doc, from, inside).back(point);
-                        at.is_some_and(|at| parts.iter().any(|r| holds(r, at)))
+                        let mark = dress.and_then(|x| beside_item(x, wide(d.flow.place(id).size)));
+                        let mark = mark.filter(|_| !inside);
+                        at.is_some_and(|at| parts.iter().chain(&mark).any(|r| holds(r, at)))
                     }
                 };
                 if is_in && (area.is_some() || self.is_shown_at(p, d, doc, id, point)) {
@@ -1201,7 +1217,7 @@ impl Boxes {
                 }
             }
             for &k in d.flow.shown_kids(id).iter().rev() {
-                if area.is_some() || !matches!(d.flow.kind(k), Kind::Text(_)) {
+                if texts || !matches!(d.flow.kind(k), Kind::Text(_)) {
                     let mut around = around;
                     around.space = around.space.filter(|_| keeps_space);
                     work.push((k, inner.clone(), holds.clone(), least, around));
@@ -1286,6 +1302,18 @@ impl Boxes {
             matches!(d.flow.kind(id), Kind::Box) && d.flow.look(id).display == Display::Inline
         })
     }
+}
+/// Where the mark of an item is that stands beside its box, as nearly as
+/// anybody can touch it.
+fn beside_item(dress: &super::Dress, [w, h]: [f64; 2]) -> Option<[f64; 4]> {
+    let look = &dress.look;
+    let has_mark = look.display == Display::ListItem && !dress.list.inside;
+    if !has_mark || &*dress.list.kind == "none" || look.mode.vertical {
+        return None;
+    }
+    let em = f64::from(look.style.font.size);
+    let x = if look.mode.reversed { w } else { -1.5 * em };
+    Some([x, 0.0, 1.5 * em, h.min(1.5 * em)])
 }
 /// Whether two have more in common than a side. Places come in steps of 1/64,
 /// and what is less than a few of them is dust.

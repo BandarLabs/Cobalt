@@ -580,11 +580,11 @@ const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
 /// What is at a place in view, which documents and shadow roots tell.
 pub const AT_POINT: &[Method] = &[
     op("elementFromPoint", 2, |vm, c| {
-        let all = at_point(vm, c)?;
+        let all = at_point(vm, c, true)?;
         Ok(wrap_or_null(vm, all.first().copied()))
     }),
     op("elementsFromPoint", 2, |vm, c| {
-        let all = at_point(vm, c)?;
+        let all = at_point(vm, c, false)?;
         let all = all.into_iter().map(|n| wrap(vm, n)).collect();
         Ok(vm.new_array(all).into())
     }),
@@ -606,15 +606,16 @@ pub fn topmost(vm: &mut Vm, c: &Call, at: (f64, f64)) -> Res<Option<NodeId>> {
     let all = under(vm, doc, at);
     Ok(seen_from(vm, root, all).first().copied())
 }
-/// The elements at a place in view, the topmost first.
-fn at_point(vm: &mut Vm, c: &Call) -> Res<Vec<NodeId>> {
+/// The elements at a place in view, the topmost first, and with `texts` also
+/// those that have a text there.
+fn at_point(vm: &mut Vm, c: &Call, texts: bool) -> Res<Vec<NodeId>> {
     layout::wait_for(vm, What::Boxes)?;
     let root = crate::conv::this_node(vm, c)?;
     let doc = page(vm).dom.node(root).doc;
     need(vm, c, 2)?;
     let (x, y) = (c.arg(vm, 0), c.arg(vm, 1));
     let (x, y) = (crate::conv::double(vm, x)?, crate::conv::double(vm, y)?);
-    let all = under(vm, doc, (x, y));
+    let all = lying(vm, doc, (x, y), texts);
     Ok(seen_from(vm, root, all))
 }
 /// Whether a place is in what is seen of a document.
@@ -683,14 +684,17 @@ fn has_backdrop(vm: &mut Vm, n: NodeId) -> bool {
     !says("display", "none") && !says("pointer-events", "none") && says("visibility", "visible")
 }
 /// The elements of a document at a place in what is seen of it.
-pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
+pub fn under(vm: &mut Vm, doc: NodeId, at: (f64, f64)) -> Vec<NodeId> {
+    lying(vm, doc, at, false)
+}
+fn lying(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64), texts: bool) -> Vec<NodeId> {
     layout::refresh_for_script(vm);
     let p = page(vm);
     if !is_in_view(p, doc, (x, y)) {
         return Vec::new();
     }
     if layout::own(p).is_some() {
-        let mut found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let mut found = ask(vm, |b, p| b.at(p, doc, (x, y), texts)).unwrap_or_default();
         let mut shapes = crate::boxes::shapes::Shapes::default();
         found.retain(|f| shapes.leave(vm, f.node, (x, y)));
         let mut all: Vec<NodeId> = found.iter().map(|f| f.node).collect();
@@ -700,6 +704,11 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         let passed: Vec<NodeId> = passed.collect();
         backdrops(vm, doc, &mut all);
         in_drawings(vm, &mut all, (x, y));
+        for n in &mut all {
+            if let Some(area) = crate::areas::at(vm, *n, (x, y)) {
+                *n = area;
+            }
+        }
         all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
@@ -742,7 +751,9 @@ fn seen_from(vm: &mut Vm, root: NodeId, all: Vec<NodeId>) -> Vec<NodeId> {
                 None => break None,
             }
         };
-        if let Some(n) = found.filter(|n| !out.contains(n)) {
+        // What is made beside the contents of an element, and what is in its
+        // shadow tree, may lie over others that lie over the element.
+        if let Some(n) = found.filter(|n| out.last() != Some(n)) {
             out.push(n);
         }
     }

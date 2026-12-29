@@ -79,7 +79,16 @@ pub fn under(vm: &mut Vm, svg: NodeId, at: P) -> Vec<NodeId> {
         let told = stands_for.unwrap_or(n);
         let touch = value(vm, n, "pointer-events").to_ascii_lowercase();
         if touch == "bounding-box" {
-            let r = shape::bounds(vm, n);
+            let r = match &*tag {
+                // One within another has the place that it was given.
+                "svg" => {
+                    let (w, h) = shape::size_of(vm, n);
+                    let x = length(vm, n, "x").unwrap_or(0.0);
+                    let y = length(vm, n, "y").unwrap_or(0.0);
+                    Some(crate::rect::Rect::new(x, y, w, h))
+                }
+                _ => shape::bounds(vm, n),
+            };
             let is_in = back(&m, at).zip(r).is_some_and(|((x, y), r)| {
                 (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
             });

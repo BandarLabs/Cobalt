@@ -159,8 +159,12 @@ pub static ORIENTATION: Interface = Interface {
 };
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_single(vm, c, &SCREEN)?;
-    let o = &page(vm).options;
+    let p = page(vm);
+    // A window that is no longer shown is on no screen.
+    let is_shown = crate::frame::is_live(p, p.realm);
+    let o = &p.options;
     Ok(Value::from_u32(match c.data {
+        0 | 1 if !is_shown => 0,
         0 => o.width,
         1 => o.height,
         _ => 24,
