@@ -450,8 +450,16 @@ impl Flow {
         }
     }
     fn balance(&mut self, run: &mut Run, kids: &[Id], n: usize, each: f32, gap: f32, last: bool) {
-        if kids.is_empty() || self.fill_columns(run, kids, each, gap, last) {
+        if kids.is_empty() {
             return;
+        }
+        // Only the last ones are filled one after the other. Those before
+        // something that goes over all columns are not.
+        if last {
+            if let Some(filled) = self.fill_columns(run, kids, each, gap) {
+                self.keep_filled(run.owner, filled, each + gap, gap);
+                return;
+            }
         }
         let whole = std::mem::replace(&mut run.line, each);
         run.y = run.next_y();

@@ -121,15 +121,15 @@ impl Spread {
 
 impl Flow {
     /// Lays out boxes in columns of a height that is known, each filled before
-    /// the next. Says whether it did: others are left as they were.
+    /// the next. Gives which it filled, or nothing for others, which are left as
+    /// they were.
     pub(super) fn fill_columns(
         &mut self,
         run: &mut Run,
         kids: &[Id],
         each: f32,
         gap: f32,
-        is_last: bool,
-    ) -> bool {
+    ) -> Option<Filled> {
         let look = self.node(run.owner).look.clone();
         let is_nested = self
             .node(run.owner)
@@ -138,7 +138,7 @@ impl Flow {
             .is_some_and(|r| r.outer_columns.is_some());
         let wraps = look.column_wrap.unwrap_or(look.column_height.is_some());
         if !look.fills || wraps || is_nested || self.pages.is_some() || self.cut {
-            return false;
+            return None;
         }
         let top = run.next_y();
         // What goes over all columns above it takes some of the room.
@@ -146,9 +146,7 @@ impl Flow {
         let remaining = run.base.map(left);
         let most = self.len(look.max[run.mode.block()], None);
         let height = look.column_height.or(remaining).or(most);
-        let Some(height) = height.filter(|h| *h > 0.0 && h.is_finite()) else {
-            return false;
-        };
+        let height = height.filter(|h| *h > 0.0 && h.is_finite())?;
         let before = Stand::of(run);
         let (placed, ends) = (run.placed.len(), run.ends.len());
         let whole = std::mem::replace(&mut run.line, each);
@@ -171,7 +169,11 @@ impl Flow {
             if self.cut {
                 // The next time goes on with what is done by then.
                 run.line = whole;
-                return true;
+                return Some(Filled {
+                    top,
+                    bottom: top,
+                    used: 1,
+                });
             }
             if pages.is_unfit() {
                 break;
@@ -182,15 +184,23 @@ impl Flow {
             run.line = whole;
             let first = (before.lines(), placed);
             let shape = [top, each + gap, height];
-            self.spread_columns(run, pages, first, shape, gap, remaining.filter(|_| is_last));
-            return true;
+            return Some(self.spread_columns(run, pages, first, shape, remaining));
         }
         run.line = whole;
         before.put(run);
         run.placed.truncate(placed);
         run.ends.truncate(ends);
         *run.floats = Floats::default();
-        false
+        None
+    }
+    /// Keeps in mind where there are lines between columns that were filled.
+    pub(super) fn keep_filled(&mut self, owner: Id, filled: Filled, step: f32, gap: f32) {
+        if filled.used > 1 {
+            let long = filled.bottom - filled.top;
+            let middle = |c: usize| [c as f32 * step - gap / 2.0, filled.top, long];
+            let between = (1..filled.used).map(middle);
+            self.node_mut(owner).rare().between.extend(between);
+        }
     }
     /// Moves all of it to its columns, and goes on below them.
     fn spread_columns(
@@ -199,10 +209,9 @@ impl Flow {
         pages: Pages,
         (lines, placed): ([Option<f32>; 2], usize),
         shape: [f32; 3],
-        gap: f32,
         room: Option<f32>,
-    ) {
-        let [top, step, height] = shape;
+    ) -> Filled {
+        let [top, _, height] = shape;
         let mut end = (run.y - top).max(0.0);
         if let Some(y) = run.floats.bottom() {
             end = end.max(y - run.top - top);
@@ -234,15 +243,15 @@ impl Flow {
         };
         // Lines between the last columns reach to the end of the box.
         let long = room.map_or(high, |r| r.max(high));
-        if most > 0 {
-            let middle = |c: usize| [c as f32 * step - gap / 2.0, top, long];
-            let between = (1..=most).map(middle);
-            self.node_mut(run.owner).rare().between.extend(between);
-        }
         run.y = top + high;
         run.strut = Default::default();
         run.lead = false;
         run.mixed = true;
+        Filled {
+            top,
+            bottom: top + long,
+            used: most + 1,
+        }
     }
     /// Moves one box to its column, and what is in it from there. Says whether
     /// it cannot be kept for another time.
@@ -514,6 +523,15 @@ impl Flow {
         self.node_mut(id).rare().column_slice = Some(slice);
         self.positioned_blocks(id);
     }
+}
+/// The columns that a set has filled, from the corner of what is in its box.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Filled {
+    pub top: f32,
+    /// How far down lines between them go.
+    pub bottom: f32,
+    /// In how many of them there is something.
+    pub used: usize,
 }
 /// The columns that a box out of the flow goes on in.
 pub(super) struct OwnColumns {
