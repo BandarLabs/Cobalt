@@ -1,5 +1,7 @@
 //! Keys, and what they do to the element that has the focus.
 
+use crate::boxes::glide::Pace;
+use crate::boxes::scroll::Stride;
 use crate::commands;
 use crate::editing::{self, Edit, Unit};
 use crate::event::{dispatch, trusted, How, Target, KEYBOARD_EVENT};
@@ -256,6 +258,36 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
     default(vm, key, first)?;
     Ok(!is_taken)
 }
+/// Scrolls by a key that [`press`] has left for that, from where the focus is or
+/// where the page was last touched. For programs that have no way of their own
+/// to turn a page. To be called while the keys that are held with it still are.
+pub fn scroll_by(vm: &mut Vm, key: &Key) -> Res<()> {
+    let m = *mods(vm);
+    if m.ctrl || m.alt {
+        return Ok(());
+    }
+    let (axis, stride) = match &*key.key {
+        "ArrowUp" | "ArrowDown" if m.meta => (1, Stride::ToEnd(key.key == "ArrowDown")),
+        "ArrowUp" => (1, Stride::Dots(-LINE)),
+        "ArrowDown" => (1, Stride::Dots(LINE)),
+        _ if m.meta => return Ok(()),
+        "ArrowLeft" => (0, Stride::Dots(-LINE)),
+        "ArrowRight" => (0, Stride::Dots(LINE)),
+        "PageUp" => (1, Stride::Views(-1.0)),
+        "PageDown" => (1, Stride::Views(1.0)),
+        " " => (1, Stride::Views(if m.shift { -1.0 } else { 1.0 })),
+        "Home" | "End" => (1, Stride::ToEnd(key.key == "End")),
+        _ => return Ok(()),
+    };
+    in_focus(vm, |vm| {
+        if let Some(n) = focus::whereabouts(page(vm)) {
+            crate::boxes::scroll::by_key(vm, n, axis, stride);
+        }
+        Ok(())
+    })
+}
+/// An arrow scrolls by so many dots.
+const LINE: f64 = 40.0;
 /// Whether something on the page has a use for a key.
 fn takes(vm: &mut Vm, key: &Key) -> bool {
     if matches!(&*key.key, "Tab" | "Enter" | "Escape") || editing::is_active(vm) {

@@ -7,6 +7,7 @@ use kobo_page::conv;
 use kobo_page::cookies::Jar;
 use kobo_page::page::page;
 use kobo_page::shell::{set_shell, Shell};
+use kobo_page::typing;
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
 
@@ -136,6 +137,9 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
         "focus" => {
             let n = conv::element(vm, arg(1))?;
             kobo_page::focus::focus(vm, n, true)?;
+            if kobo_page::focus::focused(page(vm)).is_none() {
+                kobo_page::focus::go_on_from(page(vm), n);
+            }
             // Keys sent to an element go behind what is in it.
             if kobo_page::field::is_field(page(vm), n) {
                 kobo_page::field::to_end(vm, n);
@@ -154,7 +158,9 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             }
             key.location = vm.to_uint32(arg(3))?;
             if what == "keydown" {
-                ui::key_down(vm, &key, false)?;
+                if typing::press(vm, &key, false)? {
+                    typing::scroll_by(vm, &key)?;
+                }
             } else {
                 ui::key_up(vm, &key)?;
             }
