@@ -6,7 +6,7 @@ use crate::idl::{op, ro, rw, Interface, INTERFACE};
 use crate::page::{page, wrap, Listener, Page};
 use crate::rest::{nothing, script, then};
 use crate::windows;
-use kobo_dom::{local_name, Data, Dom, NodeId};
+use kobo_dom::{local_name, ns, Data, Dom, NodeId};
 use kobo_js::atom::Atom;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::shape::attr;
@@ -1043,6 +1043,20 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     if let Some(s) = path.first_mut() {
         s.target = Some(shown);
     }
+    if let Some(n) = shown.node() {
+        let all = used_parts(vm, n, e);
+        let related = path.first().and_then(|s| s.related);
+        let step = |(i, k): (usize, NodeId)| Step {
+            at: Target::Node(k),
+            target: (i == 0).then_some(Target::Node(k)),
+            shown: None,
+            related,
+            closed_root: false,
+            closed_slot: false,
+            in_shadow: true,
+        };
+        path.splice(0..0, all.into_iter().enumerate().map(step));
+    }
     let mut last = None;
     for s in &mut path {
         last = s.target.or(last);
@@ -1054,6 +1068,29 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     crate::svg::moves::happened(vm, e, &nodes);
     let j = begin(vm, target, e, path, keep);
     travel(vm, ours, j)
+}
+/// What a pointer is on where a drawing uses a part of itself again. That part
+/// hears of it first, as if it stood there, and then the element that uses it.
+fn used_parts(vm: &mut Vm, n: NodeId, e: Obj) -> Vec<NodeId> {
+    let dom = &page(vm).dom;
+    let is_use = |e: &kobo_dom::Element| e.name.ns == ns!(svg) && &*e.name.local == "use";
+    if !dom.element(n).is_some_and(is_use) {
+        return Vec::new();
+    }
+    let event = data(vm, e);
+    if !event.trusted || event.click_without_position || !event.is(&MOUSE_EVENT) {
+        return Vec::new();
+    }
+    let mut at = [0.0; 2];
+    for (at, name) in at.iter_mut().zip(["clientX", "clientY"]) {
+        let name = vm.intern(name);
+        let field = data(vm, e).fields.iter().find(|f| f.0 == name);
+        let Some(x) = field.and_then(|f| f.1.as_num()) else {
+            return Vec::new();
+        };
+        *at = x;
+    }
+    crate::svg::hit::used_at(vm, n, (at[0], at[1]))
 }
 /// How far an event is on its way.
 struct Journey {

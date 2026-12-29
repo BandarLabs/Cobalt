@@ -271,3 +271,16 @@ fn a_carried_thing_keeps_a_list_of_what_it_holds() {
          i.clear(); all.concat(i.length, f.length).join()";
     assert_eq!(say(&mut p, script), "string,2,1,text/plain,Files,true,0,0");
 }
+#[test]
+fn a_part_of_a_drawing_that_is_used_again_hears_of_the_mouse_there() {
+    let mut p = page_of(
+        "<style>body{margin:0}</style><svg width=300 height=100 style='display:block'><defs>
+         <g id=g><rect id=r width=50 height=50 onclick='said.push(event.target.id)' /></g></defs>
+         <use id=u href='#g' x=100 onclick='said.push(event.target.id)' /></svg>
+         <script>g.addEventListener('click', e => said.push(e.currentTarget.id))</script>",
+    );
+    drag(&mut p, &[(120.0, 20.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "r,g,u");
+    say(&mut p, "u.dispatchEvent(new MouseEvent('click'))");
+    assert_eq!(say(&mut p, "said.join()"), "r,g,u,u");
+}

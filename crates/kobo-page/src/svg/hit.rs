@@ -49,11 +49,32 @@ fn back(m: &M, at: P) -> Option<P> {
 /// The elements of a drawing at a place in view, the topmost first.
 pub fn under(vm: &mut Vm, svg: NodeId, at: P) -> Vec<NodeId> {
     let m = super::to_screen(vm, svg, true);
+    let mut work = Vec::new();
+    push_kids(vm, svg, &m, None, 0, &mut work);
+    walk(vm, work, at)
+}
+/// What an element that uses another one shows of it at a place in view: the
+/// element that is touched there and all around it, as far as they are used.
+pub fn used_at(vm: &mut Vm, n: NodeId, at: P) -> Vec<NodeId> {
+    let m = super::to_screen(vm, n, true);
+    let Some((what, by)) = used(vm, n) else {
+        return Vec::new();
+    };
+    let m = times(&m, &by);
+    let mut work = Vec::new();
+    match is(&page(vm).dom, what, "symbol") {
+        true => push_kids(vm, what, &m, None, 1, &mut work),
+        false => work.push((what, m, None, 1)),
+    }
+    let found = walk(vm, work, at);
+    let dom = &page(vm).dom;
+    let up = |k: &NodeId| dom.parent(*k).filter(|_| *k != what);
+    std::iter::successors(found.first().copied(), up).collect()
+}
+fn walk(vm: &mut Vm, mut work: Vec<Work>, at: P) -> Vec<NodeId> {
     let mut out = Vec::new();
     // What is used may use others, twice each.
     let mut left = 100_000u32;
-    let mut work = Vec::new();
-    push_kids(vm, svg, &m, None, 0, &mut work);
     while let Some((n, m, stands_for, deep)) = work.pop() {
         left = left.saturating_sub(1);
         if left == 0 {
