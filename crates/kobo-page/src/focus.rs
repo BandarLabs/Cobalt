@@ -1,6 +1,7 @@
 //! Which element the keyboard talks to, and how that moves.
 
 pub mod group;
+mod panes;
 pub mod reading;
 pub mod windows;
 
@@ -346,7 +347,8 @@ pub fn is_focusable(p: &Page, n: NodeId) -> bool {
         && (tab_index(p, n).is_some()
             || takes_focus(p, n)
             || editing_host(p, n) == Some(n)
-            || is_whole_drawing(p, n))
+            || is_whole_drawing(p, n)
+            || panes::is_pane(p, n))
         && !crate::svg::shape::is_apart(&p.dom, n)
         && !is_disabled(p, n)
         && !is_hidden_input(p, n)
@@ -393,7 +395,7 @@ pub fn delegate(p: &mut Page, root: NodeId) -> Option<NodeId> {
     let may_start = |p: &Page, n: NodeId| {
         !by_key
             || p.dom.has_attr(n, &local_name!("autofocus"))
-            || tab_index(p, n).is_none_or(|i| i >= 0)
+            || tab_index(p, n).is_none_or(|i| i >= 0) && !panes::is_only_pane(p, n)
     };
     let all: Vec<NodeId> = p.dom.descendants(root).collect();
     let wishes = all
@@ -424,16 +426,8 @@ pub fn delegate(p: &mut Page, root: NodeId) -> Option<NodeId> {
 
 /// Gives an element the focus. False when it cannot have it.
 pub fn focus(vm: &mut Vm, n: NodeId, visible: bool) -> Res<bool> {
-    let mut to = area_of(page(vm), n);
-    if to.is_none() {
-        let p = page(vm);
-        if flat_ancestors(p, n).any(|a| p.dom.is_element(a) && is_closed(p, a)) {
-            // Only its box tells whether the page shows it, and there may have
-            // been no time for one yet.
-            crate::layout::refresh_for_script(vm);
-            to = area_of(page(vm), n);
-        }
-    }
+    panes::look(vm, n);
+    let to = area_of(page(vm), n);
     let Some(to) = to.filter(|&to| is_styled_to_show(vm, to)) else {
         return Ok(false);
     };
@@ -455,6 +449,11 @@ pub fn follow_press(vm: &mut Vm, n: NodeId) -> Res<()> {
     p.part::<Focus>().from = Some(n);
     let around: Vec<NodeId> = flat_ancestors(p, n).collect();
     let to = around.into_iter().find_map(|a| {
+        // A pane is scrolled by the finger or the wheel, and pressing on what
+        // is in it is meant for that.
+        if panes::is_only_pane(page(vm), a) {
+            return None;
+        }
         let to = area_of(page(vm), a);
         to.filter(|&to| is_styled_to_show(vm, to))
     });
@@ -909,6 +908,8 @@ pub fn tab(vm: &mut Vm, back: bool) -> Res<bool> {
     let mut r = p.realm;
     loop {
         let next = vm.in_realm(r, |vm| {
+            // What scrolls and what is in the order of its boxes hangs on them.
+            crate::layout::refresh_for_script(vm);
             let flows = reading::flows(vm);
             tab_stop(vm, from, back, &flows)
         });
@@ -966,28 +967,33 @@ fn tab_stop(vm: &mut Vm, from: Option<NodeId>, back: bool, flows: &Flows) -> Opt
     let order = group::gather(vm, from, order, &aside);
     let p = page(vm);
     let here = from.and_then(|f| order.iter().position(|&n| n == f));
-    match (here, from) {
-        (Some(i), _) if back => i.checked_sub(1).map(|i| order[i]),
-        (Some(i), _) => order.get(i + 1).copied(),
+    // The first of all that may come next, by its place in the order.
+    let next = match (here, from) {
+        (Some(i), _) if back => i.checked_sub(1),
+        (Some(i), _) => Some(i + 1),
         (None, Some(f)) => {
             // The nearest one after the place the person was at, or before it.
             let place = |n: NodeId| order_across(&p.dom, n, f);
             if back {
                 order
                     .iter()
-                    .copied()
-                    .filter(|&n| place(n) == std::cmp::Ordering::Less)
-                    .last()
+                    .rposition(|&n| place(n) == std::cmp::Ordering::Less)
             } else {
                 order
                     .iter()
-                    .copied()
-                    .find(|&n| place(n) == std::cmp::Ordering::Greater)
+                    .position(|&n| place(n) == std::cmp::Ordering::Greater)
             }
         }
-        (None, None) if back => order.last().copied(),
-        (None, None) => order.first().copied(),
-    }
+        (None, None) if back => order.len().checked_sub(1),
+        (None, None) => Some(0),
+    }?;
+    // Menus that are not open stand in the page all the time, hidden by its
+    // style sheets.
+    let mut rest: Box<dyn Iterator<Item = &NodeId>> = match back {
+        true => Box::new(order.iter().take(next + 1).rev()),
+        false => Box::new(order.iter().skip(next)),
+    };
+    rest.find(|&&n| is_styled_to_show(vm, n)).copied()
 }
 
 /// Which of two nodes comes first, also when one is in a shadow tree that the
