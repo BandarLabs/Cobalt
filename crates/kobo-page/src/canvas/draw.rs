@@ -151,6 +151,10 @@ fn put(vm: &mut Vm, n: NodeId, now: &State, name: &str, place: Transform, drawn:
         color,
     });
     let smooth = now.value("imageSmoothingEnabled") != Value::FALSE;
+    let filter = match now.text(vm, "filter") {
+        Some(t) if t != "none" => crate::scene::filters::steps(vm, n, &t),
+        _ => Vec::new(),
+    };
     let Some(canvas) = pixels::change(vm, n, foreign) else {
         return Ok(());
     };
@@ -178,6 +182,7 @@ fn put(vm: &mut Vm, n: NodeId, now: &State, name: &str, place: Transform, drawn:
         cut: now.cut.clone(),
         shadow,
         smooth,
+        filter: (!filter.is_empty()).then(|| filter.into()),
     };
     // On one that is kept smaller all is where it is on that.
     let own = |p: Path| match base.is_identity() {

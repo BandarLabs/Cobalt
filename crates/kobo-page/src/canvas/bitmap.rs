@@ -245,7 +245,9 @@ fn options_of(vm: &mut Vm, options: Value, how: &mut How) -> Res<()> {
     }
     Ok(())
 }
-/// `None` for a file that cannot be read.
+/// So many points are more than any picture has.
+const MOST_POINTS: u64 = 1 << 30;
+/// `None` for a file that cannot be read, and for a size that nothing has.
 fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
     let size = match &from {
         From::Bits(b) => b.size,
@@ -268,6 +270,10 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
         [None, Some(h)] => [(h as f32 * own[0] / own[1]).ceil() as u32, h],
         _ => own.map(|x| x as u32),
     };
+    // Told such a size, no room will ever be enough.
+    if u64::from(out[0]) * u64::from(out[1]) > MOST_POINTS {
+        return None;
+    }
     let scale = [out[0] as f32 / own[0], out[1] as f32 / own[1]];
     let (mut foreign, mut space) = (false, Space::Srgb);
     let stamp = match from {
@@ -322,6 +328,7 @@ fn shaped(vm: &mut Vm, from: From, how: &How) -> Option<Bits> {
                     cut: None,
                     shadow: None,
                     smooth: !how.rough,
+                    filter: None,
                 };
                 c.draw(What::Stamp(stamp, part, to), look);
             }

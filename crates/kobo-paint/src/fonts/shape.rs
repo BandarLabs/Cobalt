@@ -777,7 +777,8 @@ fn shape(
         Direction::LeftToRight
     };
     let plan = plans.entry(key).or_insert_with(|| {
-        ShapePlan::new(face, direction, Some(item.script), None, &style.features)
+        let forms = style.forms.as_ref();
+        ShapePlan::new(face, direction, Some(item.script), forms, &style.features)
     });
     let mut b = buffer.take().unwrap_or_default();
     b.push_str(text);

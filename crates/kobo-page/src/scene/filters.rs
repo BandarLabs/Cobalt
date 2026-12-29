@@ -15,6 +15,7 @@ use crate::svg::numbers;
 use kobo_dom::token::Token;
 use kobo_dom::{LocalName, NodeId};
 use kobo_js::Vm;
+use kobo_paint::canvas::filter::Step;
 use kobo_paint::scene::{Color, DropShadow, Tint, TintStep};
 
 /// How bright each of the three colors looks, as filters count it.
@@ -50,42 +51,138 @@ pub(super) fn of(vm: &mut Vm, n: NodeId, t: &str) -> Option<Filters> {
             drawn(vm, n, name, &mut out, &mut steps, &mut all);
             continue;
         }
-        let amount = match inner.next() {
-            Some(Token::Number(n)) => n.value as f32,
-            Some(Token::Percent(n)) => n.value as f32 / 100.0,
-            Some(Token::Dimension(n, unit)) => match &**unit {
-                "rad" => (n.value as f32).to_degrees(),
-                "turn" => n.value as f32 * 360.0,
-                "grad" => n.value as f32 * 0.9,
-                _ => n.value as f32,
-            },
-            _ if name == "hue-rotate" => 0.0,
-            _ => 1.0,
-        };
-        let part = amount.clamp(0.0, 1.0);
-        let same = |by: f32, more: f32| {
-            let mut m = [0.0; 20];
-            for i in 0..3 {
-                m[i * 6] = by;
-                m[i * 5 + 4] = more;
-            }
-            m[18] = 1.0;
-            m
-        };
-        steps.push(TintStep::Mix(match &*name {
-            "grayscale" => saturate(1.0 - part),
-            "saturate" => saturate(amount.max(0.0)),
-            "sepia" => sepia(part),
-            "hue-rotate" => turned(amount),
-            "brightness" => same(amount.max(0.0), 0.0),
-            "contrast" => same(amount.max(0.0), 0.5 - 0.5 * amount.max(0.0)),
-            "invert" => same(1.0 - 2.0 * part, part),
-            _ => continue,
-        }));
+        let amount = amount(&name, &mut inner);
+        steps.extend(mixed(&name, amount).map(TintStep::Mix));
     }
     close(&mut steps, false, &mut all);
     out.tint = (!all.is_empty()).then(|| all.into());
     Some(out)
+}
+/// How much of it a filter asks for.
+fn amount(name: &str, inner: &mut Cur) -> f32 {
+    match inner.next() {
+        Some(Token::Number(n)) => n.value as f32,
+        Some(Token::Percent(n)) => n.value as f32 / 100.0,
+        Some(Token::Dimension(n, unit)) => match &**unit {
+            "rad" => (n.value as f32).to_degrees(),
+            "turn" => n.value as f32 * 360.0,
+            "grad" => n.value as f32 * 0.9,
+            _ => n.value as f32,
+        },
+        _ if name == "hue-rotate" => 0.0,
+        _ => 1.0,
+    }
+}
+/// What a filter that only changes colors makes of them.
+fn mixed(name: &str, amount: f32) -> Option<[f32; 20]> {
+    let part = amount.clamp(0.0, 1.0);
+    let same = |by: f32, more: f32| {
+        let mut m = [0.0; 20];
+        for i in 0..3 {
+            m[i * 6] = by;
+            m[i * 5 + 4] = more;
+        }
+        m[18] = 1.0;
+        m
+    };
+    Some(match name {
+        "grayscale" => saturate(1.0 - part),
+        "saturate" => saturate(amount.max(0.0)),
+        "sepia" => sepia(part),
+        "hue-rotate" => turned(amount),
+        "brightness" => same(amount.max(0.0), 0.0),
+        "contrast" => same(amount.max(0.0), 0.5 - 0.5 * amount.max(0.0)),
+        "invert" => same(1.0 - 2.0 * part, part),
+        _ => return None,
+    })
+}
+/// The same for what is drawn on a canvas, where each is done in its turn.
+/// Those that stand in a drawing are looked for where the canvas is.
+pub fn steps(vm: &mut Vm, n: NodeId, t: &str) -> Vec<Step> {
+    let toks = tokens(t);
+    let mut c = Cur::new(&toks);
+    let mut out = Vec::new();
+    while !c.done() && out.len() < MOST_STEPS {
+        let named = match c.peek() {
+            Some(Token::Url(u)) => {
+                let name = u.split_once('#').map(|x| x.1.to_string());
+                c.next();
+                Some(name)
+            }
+            _ => None,
+        };
+        if let Some(name) = named {
+            told(vm, n, name, &mut out);
+            continue;
+        }
+        let Some(name) = c.function() else { break };
+        let Some(mut inner) = c.enter() else { break };
+        match &*name {
+            "url" => {
+                let name = match inner.next() {
+                    Some(Token::Str(u)) => u.split_once('#').map(|x| x.1.to_string()),
+                    _ => None,
+                };
+                told(vm, n, name, &mut out);
+            }
+            "blur" => {
+                let sigma = read::read_size(&mut inner).map_or(0.0, |s| s.of(0.0));
+                out.push(Step::Blur(sigma.max(0.0)));
+            }
+            "drop-shadow" => {
+                let (mut lengths, mut color) = (Vec::new(), Color([0, 0, 0, 255]));
+                while !inner.done() {
+                    if let Some(s) = read::read_size(&mut inner) {
+                        lengths.push(s.of(0.0));
+                    } else if let Some(c) = read::read_color(&mut inner) {
+                        color = c;
+                    } else {
+                        break;
+                    }
+                }
+                if let [x, y, rest @ ..] = &lengths[..] {
+                    out.push(Step::Shadow(DropShadow {
+                        offset: [*x, *y],
+                        sigma: rest.first().map_or(0.0, |s| s.max(0.0)),
+                        color,
+                    }));
+                }
+            }
+            "opacity" => {
+                let part = amount(&name, &mut inner).clamp(0.0, 1.0);
+                out.push(Step::Fade(part));
+            }
+            _ => {
+                let amount = amount(&name, &mut inner);
+                out.extend(mixed(&name, amount).map(|m| {
+                    Step::Tint(Tint {
+                        steps: vec![TintStep::Mix(m)],
+                        linear: false,
+                    })
+                }));
+            }
+        }
+    }
+    out
+}
+/// More filters than this in one list are not looked at.
+const MOST_STEPS: usize = 64;
+/// One that stands in a drawing, by its name.
+fn told(vm: &mut Vm, n: NodeId, name: Option<String>, out: &mut Vec<Step>) {
+    let mut f = Filters {
+        amounts: PLAIN,
+        opacity: 1.0,
+        shadow: None,
+        blur: 0.0,
+        tint: None,
+    };
+    let (mut steps, mut all) = (Vec::new(), Vec::new());
+    drawn(vm, n, name, &mut f, &mut steps, &mut all);
+    out.extend(all.into_iter().map(Step::Tint));
+    if f.blur > 0.0 {
+        out.push(Step::Blur(f.blur));
+    }
+    out.extend(f.shadow.map(Step::Shadow));
 }
 /// Puts away the steps so far, which are all worked out in the same way.
 fn close(steps: &mut Vec<TintStep>, linear: bool, all: &mut Vec<Tint>) {
