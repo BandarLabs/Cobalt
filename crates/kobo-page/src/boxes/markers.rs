@@ -690,7 +690,8 @@ fn look_around(vm: &mut Vm) -> Vec<NodeId> {
             continue;
         };
         if buttons {
-            let open = open_sides(p, pane_for(p, n));
+            let pane = pane_for(p, n);
+            let open = open_sides(p, pane);
             let old = p.part::<Stands>().open.insert(n, open);
             if old.unwrap_or([true; 4]) != open {
                 new.insert(n);

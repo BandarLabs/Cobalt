@@ -99,6 +99,8 @@ pub mod misc;
 pub mod modules;
 mod mouse;
 #[cfg(test)]
+mod marker_tests;
+#[cfg(test)]
 mod mouse_tests;
 mod navigation;
 pub mod net;
