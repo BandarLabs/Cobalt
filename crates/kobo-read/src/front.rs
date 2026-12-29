@@ -105,13 +105,19 @@ fn emphasis(text: &str) -> Vec<RichTextSpan> {
     }]
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ContentsRow {
+    pub(super) target: Locator,
+    prefix: Option<usize>,
+}
+
 /// Gutenberg sets many printed contents lists as one link per table row.
 /// Only convert a complete run of such rows. A linked value in an ordinary
 /// table still belongs under its column heading.
 pub(super) fn contents_rows(
     document: &Document,
     chapters: &BTreeSet<usize>,
-) -> BTreeMap<usize, Locator> {
+) -> BTreeMap<usize, ContentsRow> {
     if !document.is_epub || document.links.is_empty() {
         return BTreeMap::new();
     }
@@ -148,7 +154,6 @@ pub(super) fn contents_rows(
                     .rich
                     .get(&link.block)
                     .is_some_and(|rich| rich.style.contents_entry)
-                    && (chapter || matches!(document.blocks.get(at), Some(Block::Heading { .. })))
                     && text.trim() == link.text.trim()
             }
             _ => false,
@@ -196,17 +201,69 @@ pub(super) fn contents_rows(
             }
         }
     }
-    rows
+    numbered_rows(document, rows)
+}
+
+// A run-in index like "Chapter: I., II., III." shares its label across
+// entries. Keep the source intact and repeat that label only on screen.
+fn numbered_rows(
+    document: &Document,
+    rows: BTreeMap<usize, Locator>,
+) -> BTreeMap<usize, ContentsRow> {
+    let mut prefix = None;
+    let mut next = 0;
+    rows.into_iter()
+        .map(|(index, target)| {
+            if index != next {
+                prefix = None;
+            }
+            next = index + 1;
+            if let Block::Paragraph(text) = &document.blocks[index] {
+                let label = text.trim_end_matches([',', ';', '.']);
+                let (name, number) = label.split_once(':').unwrap_or(("", label));
+                let number = number.trim();
+                if number.is_empty()
+                    || !number
+                        .chars()
+                        .all(|c| c.is_numeric() || "IVXLCDMivxlcdm".contains(c))
+                {
+                    prefix = None;
+                } else if !name.is_empty() {
+                    prefix = (name.len() <= 48).then_some(index);
+                }
+            } else {
+                prefix = None;
+            }
+            (index, ContentsRow { target, prefix })
+        })
+        .collect()
+}
+
+impl ContentsRow {
+    fn label(self, document: &Document, text: &str) -> String {
+        let label = text.trim_end_matches([',', ';']);
+        if let Some((prefix, _)) = self
+            .prefix
+            .and_then(|i| document.blocks[i].text())
+            .and_then(|first| first.split_once(':'))
+        {
+            let number = label.split_once(':').map_or(label, |(_, n)| n.trim());
+            return format!("{} {number}", prefix.trim());
+        }
+        label.to_owned()
+    }
 }
 
 pub(super) fn entry(
     block: &Block,
+    document: &Document,
+    row: ContentsRow,
     metrics: &DisplayMetrics,
     area: ProseArea,
 ) -> Option<(String, i32)> {
     let (title, depth) = match block {
         Block::Row { cells, .. } => (cells.join("  "), 0),
-        Block::Paragraph(text) => (text.clone(), 0),
+        Block::Paragraph(text) => (row.label(document, text), 0),
         Block::Item { text, depth, .. } => (text.clone(), depth.saturating_sub(1).min(3)),
         _ => return None,
     };
@@ -274,6 +331,15 @@ mod tests {
             });
         }
         doc
+    }
+
+    #[test]
+    fn numbered_rows_repeat_only_the_label_of_their_own_list() {
+        let doc = kobo_doc::html::parse("<p>Part: I.,</p><p>II.,</p><p>Other</p><p>III.</p>");
+        let rows = numbered_rows(&doc, BTreeMap::from([(0, 4), (1, 5), (3, 6)]));
+        assert_eq!(rows[&0].label(&doc, "Part: I.,"), "Part I.");
+        assert_eq!(rows[&1].label(&doc, "II.,"), "Part II.");
+        assert_eq!(rows[&3].label(&doc, "III."), "III.");
     }
 
     #[test]

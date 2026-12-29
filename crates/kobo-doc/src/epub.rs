@@ -3048,6 +3048,22 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_contents_links_keep_their_own_anchors_and_leave_prose_alone() {
+        let book = crate::html::parse(
+            r##"<p class="toc">
+            <a id="first" href="#one">I., </a> <a id="second" href="#two">II.</a></p>
+            <p><a href="#one">This</a> <a href="#two">sentence</a> stays together.</p>"##,
+        );
+        assert_eq!(book.anchors["first"], 0);
+        assert_eq!(book.anchors["second"], 1);
+        assert_eq!(
+            book.links.iter().map(|link| link.block).collect::<Vec<_>>(),
+            [0, 1, 2, 2]
+        );
+        assert_eq!(book.blocks[2].text(), Some("This sentence stays together."));
+    }
+
+    #[test]
     fn a_class_that_merely_starts_with_toc_is_not_a_contents() {
         // `class` is a list of words and a contents is one of them. Matching
         // it as a substring would take a `tocsin` out of a book about bells.

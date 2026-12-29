@@ -1063,6 +1063,12 @@ impl State {
             }
             return;
         }
+        // A printed index can put dozens of adjacent chapter links in
+        // one paragraph. Split before recording the next anchor so even
+        // entries beyond the inline link limit have a full tap target.
+        if name == "a" && self.block_style.contents_entry && self.starts_next_entry(inside) {
+            self.flush();
+        }
         // Noted before the element is interpreted, because whatever this
         // element becomes is where the name points. A name on an element that
         // turns out to say nothing lands on the block after it, which is the
@@ -1876,6 +1882,24 @@ impl State {
                 },
             );
         }
+    }
+
+    fn starts_next_entry(&self, tag: &str) -> bool {
+        if self.row.is_some() || self.link.is_some() || self.note.is_some() {
+            return false;
+        }
+        let Some(href) = attribute(tag, "href") else {
+            return false;
+        };
+        self.builder.document.links.last().is_some_and(|previous| {
+            previous.block == self.builder.len()
+                && previous.at == Some(0)
+                && previous.target != decode_entities(href)
+                && previous
+                    .text
+                    .split_whitespace()
+                    .eq(self.text.split_whitespace())
+        })
     }
 
     fn flush(&mut self) {

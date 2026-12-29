@@ -5665,7 +5665,7 @@ struct Flow {
     page: Vec<Piece>,
     used: i32,
     chapter_starts: BTreeSet<usize>,
-    contents_rows: BTreeMap<usize, Locator>,
+    contents_rows: BTreeMap<usize, front::ContentsRow>,
     opens_chapter: BTreeSet<usize>,
     file_has_words: bool,
     columns: Vec<u16>,
@@ -5948,9 +5948,10 @@ fn paginate(
             continue;
         }
 
-        if let Some(&target) = contents_rows.get(&index_of(index)) {
-            if let Some((title, entry)) =
-                front::entry(block, metrics, area).filter(|(_, height)| *height <= area.height)
+        if let Some(&row) = contents_rows.get(&index_of(index)) {
+            let target = row.target;
+            if let Some((title, entry)) = front::entry(block, document, row, metrics, area)
+                .filter(|(_, height)| *height <= area.height)
             {
                 // Rows have a gap on each side of their separator.
                 let separator = match page.last().map(|p| p.kind) {
