@@ -2305,6 +2305,8 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
     let p = page(vm);
     to.from = crate::asker::origin(p, realm_around(p, from));
     to.policy = crate::fetch::policy::of_element(p, from);
+    to.by_reader = in_realm_of(vm, from, |vm| crate::ui::activation(page(vm)).1);
+    let p = page(vm);
     let own = frame_of(p, p.dom.node(from).doc);
     let target = Text::from(&*to.target);
     let goal = goal_in(p, own, &target);
