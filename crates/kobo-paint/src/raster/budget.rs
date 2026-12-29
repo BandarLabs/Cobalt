@@ -228,6 +228,8 @@ fn kind(layer: &Layer, space: &Space) -> Kind {
         || layer.lean.is_some()
         || layer.stick.is_some()
         || layer.corners.is_some()
+        // It is painted smaller than it is.
+        || super::small_side(layer, space).is_some()
     {
         return Kind::Other;
     }
