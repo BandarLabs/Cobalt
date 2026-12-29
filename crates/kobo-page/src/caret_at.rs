@@ -108,6 +108,10 @@ fn nearest(vm: &mut Vm, top: NodeId, (x, y): (f64, f64)) -> (NodeId, u32) {
         let parent = dom.node(top).parent;
         return parent.map_or((top, 0), |p| (p, dom.index_of(top)));
     }
+    if let Some(found) = crate::svg::letter_at(vm, top, (x, y)) {
+        return found;
+    }
+    let dom = &page(vm).dom;
     let texts: Vec<NodeId> = dom
         .descendants(top)
         .take(LOOKED_AT)

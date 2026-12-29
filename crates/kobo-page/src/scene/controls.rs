@@ -393,7 +393,11 @@ impl Painter<'_, '_> {
             }));
         }
         let way = Some(self.d.look(id).mode.reversed);
-        let runs = self.fonts.runs_along(font, text, [x, y], color, way);
+        let mut runs = self.fonts.runs_along(font, text, [x, y], color, way);
+        if let Some(l) = self.lights.typed.take() {
+            let at = rect(x, y - base, 0.0, line);
+            runs = self.shine_typed(&l, font, text, 0, at, color, runs);
+        }
         self.text_items(runs);
         if wide {
             self.push(Item::Pop);
@@ -454,21 +458,29 @@ impl Painter<'_, '_> {
         if is_empty && !text.is_empty() {
             self.hint_ground(id, n, room, area);
         }
+        let lit = match is_empty || hidden {
+            true => None,
+            false => self.lit_field(id, n),
+        };
+        self.lights.typed = lit;
         if !area {
             let text = text.replace(['\n', '\r'], " ");
             // The place that is typed at is always to be seen.
             let mut room = room;
-            if let Some(c) = &caret {
+            let scrolled = self.d.scrolled(n)[0];
+            if caret.is_some() || scrolled > 0.0 {
                 let font = self.font(id);
-                let far = self.fonts.width(&font, c);
+                let far = caret.as_ref().map(|c| self.fonts.width(&font, c));
                 let whole = self.fonts.width(&font, &text);
                 let slack = room.size[0] - 1.0;
-                let shift = (far - slack).max(0.0);
-                let x = room.at[0] + ((slack - whole) * align).max(0.0) + far - shift;
-                let (line, _) = self.line_of(id);
-                let y = room.at[1] + (room.size[1] - line) / 2.0;
-                let ink = self.caret_color(n, skin.color);
-                self.fill(plain(rect(x, y, 1.0, line)), ink);
+                let shift = crate::boxes::query::typed::moved_by(scrolled, far, room.size[0]);
+                if let Some(far) = far {
+                    let x = room.at[0] + ((slack - whole) * align).max(0.0) + far - shift;
+                    let (line, _) = self.line_of(id);
+                    let y = room.at[1] + (room.size[1] - line) / 2.0;
+                    let ink = self.caret_color(n, skin.color);
+                    self.fill(plain(rect(x, y, 1.0, line)), ink);
+                }
                 if shift > 0.0 {
                     self.push(Item::layer(Layer {
                         clip: Some(plain(room)),
@@ -568,6 +580,7 @@ impl Painter<'_, '_> {
         let on = is_hint && &*cascade::named(self.vm, (n, 0), "text-wrap-mode") == "nowrap";
         let width = if on { f32::MAX } else { room.size[0] };
         let lines = self.wrapped(&font, text, width);
+        let lit = self.lights.typed.take();
         let mut y = room.at[1] - down;
         let mut at = None;
         for (from, to) in &lines {
@@ -579,9 +592,13 @@ impl Painter<'_, '_> {
                 at = Some([x, y]);
             }
             if y + line > inner.at[1] {
-                let runs = self
-                    .fonts
-                    .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
+                let mut runs =
+                    self.fonts
+                        .runs(&font, &text[*from..*to], [room.at[0], y + base], color);
+                if let Some(l) = &lit {
+                    let (part, at) = (&text[*from..*to], rect(room.at[0], y, 0.0, line));
+                    runs = self.shine_typed(l, &font, part, *from, at, color, runs);
+                }
                 self.text_items(runs);
             }
             y += line;

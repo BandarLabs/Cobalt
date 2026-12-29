@@ -6,7 +6,7 @@
 
 use super::look::Dress;
 use super::numerals::Numerals;
-use super::{flat_kids, lists, Shows, Work};
+use super::{boxed_kids, lists, Shows, Work};
 use crate::css::cascade::{self, Key};
 use crate::css::props;
 use crate::css::value::{tokens, Cur};
@@ -158,7 +158,7 @@ impl Work<'_> {
                     work.push(Step::End(depth + 1));
                     work.push(Step::After(n, depth + 1));
                     let at = work.len();
-                    let kids = flat_kids(&page(self.vm).dom, n);
+                    let kids = boxed_kids(&page(self.vm).dom, n);
                     work.extend(kids.into_iter().map(|k| Step::Enter(k, depth + 1)));
                     work[at..].reverse();
                 }

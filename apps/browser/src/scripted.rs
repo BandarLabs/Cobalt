@@ -521,6 +521,7 @@ impl Scripted {
             scripting,
             // A page made for a desk is shown whole, as phones do it.
             small_screen: true,
+            fits_formulas: true,
             zone: Rc::new(Zone::system()),
             zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
             ahead: AHEAD,

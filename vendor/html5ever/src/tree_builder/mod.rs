@@ -123,6 +123,9 @@ pub struct TreeBuilder<Handle, Sink> {
     /// Frameset-ok flag.
     frameset_ok: Cell<bool>,
 
+    /// What that flag was where each of the open templates began.
+    frameset_ok_outside: RefCell<Vec<bool>>,
+
     /// Ignore a following U+000A LINE FEED?
     ignore_lf: Cell<bool>,
 
@@ -165,6 +168,7 @@ where
             head_elem: Default::default(),
             form_elem: Default::default(),
             frameset_ok: Cell::new(true),
+            frameset_ok_outside: RefCell::default(),
             ignore_lf: Default::default(),
             foster_parenting: Default::default(),
             context_elem: Default::default(),
@@ -205,6 +209,7 @@ where
             head_elem: Default::default(),
             form_elem: RefCell::new(form_elem),
             frameset_ok: Cell::new(true),
+            frameset_ok_outside: RefCell::default(),
             ignore_lf: Default::default(),
             foster_parenting: Default::default(),
             context_elem: RefCell::new(Some(context_elem)),

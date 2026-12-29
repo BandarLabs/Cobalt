@@ -6,7 +6,7 @@ use crate::idl::{op, ro, rw, Interface, INTERFACE};
 use crate::page::{page, wrap, Listener, Page};
 use crate::rest::{nothing, script, then};
 use crate::windows;
-use kobo_dom::{local_name, Data, Dom, NodeId};
+use kobo_dom::{local_name, ns, Data, Dom, NodeId};
 use kobo_js::atom::Atom;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::shape::attr;
@@ -190,6 +190,7 @@ pub static EVENT_TARGET: Interface = Interface {
         op("addEventListener", 2, add_listener),
         op("removeEventListener", 2, remove_listener),
         op("dispatchEvent", 1, dispatch_event),
+        op("when", 1, when),
     ],
     ..INTERFACE
 };
@@ -766,7 +767,22 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
     {
         return Ok(Value::UNDEFINED);
     }
+    let removed = add(vm, o, kind, callback, (capture, passive, once));
+    if let Some(s) = signal {
+        crate::abort::on_abort(vm, s, crate::abort::Then::Unlisten(o, removed));
+    }
+    Ok(Value::UNDEFINED)
+}
+/// Puts a listener at the end of the list. Gives what is set when it goes.
+fn add(
+    vm: &mut Vm,
+    o: Obj,
+    kind: Atom,
+    callback: Value,
+    (capture, passive, once): (bool, Option<bool>, bool),
+) -> Rc<Cell<bool>> {
     let removed = Rc::new(Cell::new(false));
+    let from = windows::caller(vm);
     page(vm).charge(crate::budget::LISTENER);
     let list = page(vm).listeners.entry(o).or_default();
     list.push(Listener {
@@ -777,11 +793,43 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
         once,
         removed: removed.clone(),
         handler: false,
+        from,
     });
-    if let Some(s) = signal {
-        crate::abort::on_abort(vm, s, crate::abort::Then::Unlisten(o, removed));
-    }
-    Ok(Value::UNDEFINED)
+    removed
+}
+/// Has a function of our own hear of events until a signal aborts.
+pub fn listen_until(
+    vm: &mut Vm,
+    o: Obj,
+    kind: Atom,
+    callback: Value,
+    (capture, passive): (bool, Option<bool>),
+    signal: Value,
+) {
+    let Some(target) = Target::of(vm, o.into()) else {
+        return;
+    };
+    let passive = passive.or_else(|| default_passive(vm, target, kind));
+    heard(vm, kind);
+    let removed = add(vm, o, kind, callback, (capture, passive, false));
+    crate::abort::on_abort(vm, signal, crate::abort::Then::Unlisten(o, removed));
+}
+/// The events of one kind as an `Observable`, which belongs to the window that
+/// the target is of.
+fn when(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let (_, o) = this_target(vm, c)?;
+    vm.root(o.into());
+    crate::idl::need(vm, c, 1)?;
+    let of = vm.realm_of(o);
+    let kind = c.arg(vm, 0);
+    let kind = vm.to_string(kind)?;
+    let kind = vm.to_key(Value::string(kind))?;
+    let options = c.arg(vm, 1);
+    let capture = conv::member_bool(vm, options, "capture", false)?;
+    let passive = conv::member(vm, options, "passive")?.map(|v| vm.truthy(v));
+    Ok(vm.in_realm(of, |vm| {
+        crate::observable::of_events(vm, o, kind, capture, passive).into()
+    }))
 }
 /// Scrolling should not wait for a script, so what a finger does to the whole
 /// page cannot be canceled unless the script asks for it.
@@ -1068,6 +1116,20 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     if let Some(s) = path.first_mut() {
         s.target = Some(shown);
     }
+    if let Some(n) = shown.node() {
+        let all = used_parts(vm, n, e);
+        let related = path.first().and_then(|s| s.related);
+        let step = |(i, k): (usize, NodeId)| Step {
+            at: Target::Node(k),
+            target: (i == 0).then_some(Target::Node(k)),
+            shown: None,
+            related,
+            closed_root: false,
+            closed_slot: false,
+            in_shadow: true,
+        };
+        path.splice(0..0, all.into_iter().enumerate().map(step));
+    }
     let mut last = None;
     for s in &mut path {
         last = s.target.or(last);
@@ -1079,6 +1141,29 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     crate::svg::moves::happened(vm, e, &nodes);
     let j = begin(vm, target, e, path, keep);
     travel(vm, ours, j)
+}
+/// What a pointer is on where a drawing uses a part of itself again. That part
+/// hears of it first, as if it stood there, and then the element that uses it.
+fn used_parts(vm: &mut Vm, n: NodeId, e: Obj) -> Vec<NodeId> {
+    let dom = &page(vm).dom;
+    let is_use = |e: &kobo_dom::Element| e.name.ns == ns!(svg) && &*e.name.local == "use";
+    if !dom.element(n).is_some_and(is_use) {
+        return Vec::new();
+    }
+    let event = data(vm, e);
+    if !event.trusted || event.click_without_position || !event.is(&MOUSE_EVENT) {
+        return Vec::new();
+    }
+    let mut at = [0.0; 2];
+    for (at, name) in at.iter_mut().zip(["clientX", "clientY"]) {
+        let name = vm.intern(name);
+        let field = data(vm, e).fields.iter().find(|f| f.0 == name);
+        let Some(x) = field.and_then(|f| f.1.as_num()) else {
+            return Vec::new();
+        };
+        *at = x;
+    }
+    crate::svg::hit::used_at(vm, n, (at[0], at[1]))
 }
 /// How far an event is on its way.
 struct Journey {
@@ -1323,6 +1408,7 @@ struct Ready {
     once: bool,
     removed: Rc<Cell<bool>>,
     handler: bool,
+    from: kobo_js::RealmId,
 }
 fn run_listeners(
     vm: &mut Vm,
@@ -1345,6 +1431,7 @@ fn run_listeners(
             once: l.once,
             removed: l.removed.clone(),
             handler: l.handler,
+            from: l.from,
         })
         .collect();
     vm.root(o.into());
@@ -1356,10 +1443,13 @@ fn run_listeners(
 /// Whether the window that something belongs to is still shown. What is in a
 /// page that has gone hears of nothing any more.
 fn is_on(vm: &mut Vm, o: Obj) -> bool {
-    if !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
+    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
+    // What was adopted into the document of a frame went away with that frame,
+    // and then there may be no other window left.
+    let of_main = doc.is_none_or(|d| d == page(vm).main_doc());
+    if of_main && !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
         return true;
     }
-    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
     let of = doc.and_then(|d| page(vm).wrapper(d)).unwrap_or(o);
     let r = vm.realm_of(of);
     crate::frame::is_live(page(vm), r)
@@ -1445,15 +1535,19 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
         if !in_shadow {
             page(vm).events.now = e.into();
         }
-        let run = |vm: &mut Vm| match l.handler {
-            true => crate::handler::call(vm, o, l.callback, e),
-            false => call_listener(vm, l.callback, shown, e),
+        let run = |vm: &mut Vm| {
+            let ours = crate::rest::takes(vm);
+            windows::called_for(vm, l.from, |vm| {
+                crate::rest::opened(vm, ours, |vm| match l.handler {
+                    true => crate::handler::call(vm, o, l.callback, e),
+                    false => call_listener(vm, l.callback, shown, e),
+                })
+            })
         };
         then(vm, ours, &[old, e.into()], run, move |vm, r, kept| {
-            page(vm).events.now = kept[0];
-            page(vm).events.inside = outer;
-            data(vm, e).passive = false;
-            match r {
+            // It is still the event of the window for whoever hears of the
+            // error.
+            let r = match r {
                 Err(t) if !t.is_stopped() => {
                     data(vm, e).threw = true;
                     nothing(crate::rest::closed(vm, |vm| {
@@ -1461,7 +1555,11 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
                     }))
                 }
                 r => r,
-            }
+            };
+            page(vm).events.now = kept[0];
+            page(vm).events.inside = outer;
+            data(vm, e).passive = false;
+            r
         })
     })
 }

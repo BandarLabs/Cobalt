@@ -7,7 +7,7 @@ use super::rules::{Rule, Sheet, What};
 use crate::event::{fire, Target, QUIET};
 use crate::net::{Arrival, Head, Rank, Request};
 use crate::page::{page, Part};
-use kobo_dom::{local_name, LocalName, NodeId, Text};
+use kobo_dom::{local_name, Data, Dom, LocalName, NodeId, Text};
 use kobo_js::{Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -284,7 +284,25 @@ pub fn removed(vm: &mut Vm) {
     }
 }
 
+/// Whether a node is an instruction in front of an XML document that names a
+/// sheet, which is as good as a link to it.
+pub fn is_instruction(dom: &Dom, n: NodeId) -> bool {
+    let is_one = match &dom.node(n).data {
+        Data::Instruction(b) => b.0.to_str() == "xml-stylesheet",
+        _ => false,
+    };
+    is_one
+        && dom.parent(n).is_some_and(|up| {
+            let doc = dom.document(up);
+            doc.is_some_and(|d| !d.html)
+        })
+}
 fn attr(vm: &mut Vm, n: NodeId, name: &str) -> Option<String> {
+    if let Data::Instruction(b) = &page(vm).dom.node(n).data {
+        let all = kobo_dom::instruction::attributes(&b.1);
+        let own = all.into_iter().find(|a| a.0.to_str() == name);
+        return own.map(|a| a.1.to_str());
+    }
     let name = LocalName::from(name);
     page(vm).dom.attr(n, &name).map(Text::to_str)
 }
@@ -312,6 +330,32 @@ fn adopt(vm: &mut Vm, n: NodeId, sheet: Rc<Sheet>, alternate: bool) {
     }
     changed(vm);
 }
+/// A `<meta http-equiv=default-style>` came into the page. It names the sheets
+/// with a title that are in use from now on.
+pub fn meta(vm: &mut Vm, n: NodeId) {
+    let is_one = attr(vm, n, "http-equiv").is_some_and(|t| t.eq_ignore_ascii_case("default-style"));
+    if !is_one {
+        return;
+    }
+    let name = attr(vm, n, "content").unwrap_or_default();
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    if name.is_empty() || p.dom.root(n) != doc {
+        return;
+    }
+    let all = sheets(vm);
+    let own = all.of.iter().filter(|(n, _)| !all.enabled.contains(n));
+    let own: Vec<(NodeId, Rc<Sheet>)> = own.map(|(&n, s)| (n, s.clone())).collect();
+    all.preferred.insert(doc, name.clone());
+    all.order.of = None;
+    for (n, sheet) in own {
+        let title = sheet.title.borrow();
+        if !title.is_empty() && page(vm).dom.node(n).doc == doc {
+            sheet.disabled.set(*title != name);
+        }
+    }
+    changed(vm);
+}
 /// Whether this document fetches anything.
 fn is_shown(vm: &mut Vm, n: NodeId) -> bool {
     let p = page(vm);
@@ -321,7 +365,7 @@ fn is_shown(vm: &mut Vm, n: NodeId) -> bool {
 /// Fetches what the sheets of a page need that was read before a frame had it.
 pub fn frame_shown(vm: &mut Vm, doc: NodeId) -> Res<()> {
     let dom = &page(vm).dom;
-    let is_link = |n: NodeId| dom.is_html(n, &local_name!("link"));
+    let is_link = |n: NodeId| dom.is_html(n, &local_name!("link")) || is_instruction(dom, n);
     let all = dom.descendants(doc);
     let all: Vec<NodeId> = all.filter(|&n| is_link(n) || dom.is_style(n)).collect();
     for n in all {
@@ -460,6 +504,13 @@ fn end_of_all(vm: &mut Vm, g: &Rc<Group>) -> Res<()> {
     let was_blocking = g.blocks.replace(false);
     if was_blocking {
         page(vm).scripts.sheets -= 1;
+    }
+    if !page(vm).dom.is_element(n) {
+        // An instruction hears of nothing.
+        if !was_blocking {
+            crate::reader::hold_load(vm, false);
+        }
+        return Ok(());
     }
     if page(vm).dom.is_html(n, &local_name!("link")) {
         if !was_blocking {
@@ -626,6 +677,11 @@ pub fn import_inserted(vm: &mut Vm, sheet: &Rc<Sheet>, r: &Rc<Rule>) {
 }
 
 fn is_sheet_link(vm: &mut Vm, n: NodeId) -> Option<bool> {
+    if !page(vm).dom.is_element(n) {
+        let alternate = attr(vm, n, "alternate").is_some_and(|t| t == "yes");
+        let good = is_instruction(&page(vm).dom, n) && is_css(attr(vm, n, "type"));
+        return good.then_some(alternate);
+    }
     let rel = attr(vm, n, "rel")?.to_ascii_lowercase();
     let has = |w: &str| rel.split_ascii_whitespace().any(|x| x == w);
     let alternate = has("alternate");
@@ -640,7 +696,7 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
     let shown = page(vm).dom.node(n).connected && is_shown(vm, n);
     let href = attr(vm, n, "href").filter(|h| !h.is_empty());
     let own = is_sheet_link(vm, n);
-    if own.is_none() {
+    if own.is_none() && page(vm).dom.is_element(n) {
         crate::preload::link(vm, n);
     }
     let (Some(alternate), Some(href), true) = (own, href, shown) else {
@@ -653,6 +709,9 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
         return Ok(());
     }
     let Some(url) = crate::html::address(vm, n, &href.as_str().into()) else {
+        if !page(vm).dom.is_element(n) {
+            return Ok(());
+        }
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| tell(vm, v, "error"), v);
         return Ok(());

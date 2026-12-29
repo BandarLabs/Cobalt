@@ -228,6 +228,7 @@ pub fn install(vm: &mut Vm) {
     crate::legacy::install(vm);
     crate::named::install(vm);
     crate::media::install(vm);
+    crate::media_session::install(vm);
     crate::tracks::install(vm);
     crate::matrix::install(vm);
     crate::svg::install(vm);
@@ -327,7 +328,10 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     // Most of a page is text and elements that do nothing of their own.
     let Some(e) = p.dom.element(n) else {
-        return Ok(());
+        return match crate::css::sheets::is_instruction(&p.dom, n) {
+            true => crate::css::sheets::link(vm, n),
+            false => Ok(()),
+        };
     };
     let asks = |a: &kobo_dom::Attribute| {
         a.name.local == local_name!("nonce") || a.name.local == local_name!("style")
@@ -379,6 +383,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::csp::meta(vm, n);
         crate::fetch::policy::meta(vm, n);
         crate::css::scheme::meta(vm, n);
+        crate::css::sheets::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     if name.ns == ns!(svg) {
@@ -404,6 +409,7 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
     crate::media::disconnected(vm, top);
+    crate::image::disconnected(vm);
     crate::whole::removed(vm, top);
     crate::pointer_lock::removed(vm, top);
     crate::popover::removed(vm, top)

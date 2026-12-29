@@ -852,7 +852,7 @@ pub fn names(vm: &mut Vm, k: Key) -> Names {
     group(vm, k).names()
 }
 impl Group {
-    fn names(&self) -> Names {
+    pub(super) fn names(&self) -> Names {
         *self.names.get_or_init(|| {
             let mut out = Names::default();
             for h in &self.hits {
@@ -951,6 +951,13 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     }
     let names = same_side(vm, k, p);
     let mut all = found(&group.hits, &names);
+    if all.is_empty() && k.1 == 0 {
+        // A rule about one side of a shape says nothing of the other.
+        let own = super::hints::of_shape(page(vm), k.0, props::long(p).name);
+        if let Some(t) = own {
+            return Raw::Given(t, "".into());
+        }
+    }
     // Which side it is about, what stands in it and where an address starts
     // from are matters of the element.
     let is_far = |t: &str| t.contains("url(") || t.contains("image-set(");
@@ -2365,23 +2372,34 @@ pub fn base(vm: &mut Vm, k: Key) -> Rc<Base> {
         None => Rc::new(own_base(vm, k)),
     }
 }
+/// Whether an element is a part of a drawing, and not the drawing itself.
+fn is_in_drawing(vm: &mut Vm, n: NodeId) -> bool {
+    let up = above(vm, (n, 0));
+    let dom = &page(vm).dom;
+    let is_svg = |n: NodeId| dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
+    is_svg(n) && up.is_some_and(|u| is_svg(u.0))
+}
 /// How high lines are that nobody has said anything about.
 const USUAL: f64 = 1.15;
 /// The lengths that hang on the font of an element, how many times that font
 /// its lines are high, and what else is known of the font.
 fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHeight, OwnFont) {
     // These are about no side of the box, so nothing asks for its base.
+    let own = match raw(vm, k, props::id("zoom")) {
+        Raw::Given(t, _) => compute::zoom(&t),
+        _ => 1.0,
+    };
+    let around = up.map_or(1.0, |b| b.zoom);
+    let mut zoom = (own * around).clamp(0.01, 100.0);
+    if zoom != 1.0 && is_in_drawing(vm, k.0) {
+        // A drawing is enlarged as a whole, and with it all lengths in it.
+        zoom = 1.0;
+    }
     let mut given = |name: &str| match raw(vm, k, props::id(name)) {
         Raw::Given(t, _) => Some(Some(t)),
         Raw::Initial => Some(None),
         Raw::Inherit => None,
     };
-    let own = match given("zoom") {
-        Some(Some(t)) => compute::zoom(&t),
-        _ => 1.0,
-    };
-    let around = up.map_or(1.0, |b| b.zoom);
-    let zoom = (own * around).clamp(0.01, 100.0);
     // The size is worked out as if there were no zoom.
     let mut plain = *outer;
     plain.em /= around;
@@ -2667,8 +2685,17 @@ fn shape_value(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
         return None;
     }
     let e = page(vm).dom.element(k.0)?;
-    if e.name.ns != ns!(svg) || group(vm, k).names().has(p) {
+    if e.name.ns != ns!(svg) {
         return None;
+    }
+    let group = group(vm, k);
+    if group.names().has(p) {
+        // Height and width are looked for together, as either may be the one
+        // along the lines, but only one of them may be told.
+        let names = same_side(vm, k, p);
+        if props::group(p).is_none() || !found(&group.hits, &names).is_empty() {
+            return None;
+        }
     }
     let t = super::hints::of_shape(page(vm), k.0, props::long(p).name)?;
     let b = base(vm, k);
@@ -3171,6 +3198,24 @@ mod tests {
         ] {
             let n = by_id(&mut p, id);
             assert_eq!(&*value(&mut p.vm, n, name), told, "{id}");
+        }
+    }
+    #[test]
+    fn lengths_in_a_drawing_are_not_enlarged_as_the_drawing_is_as_a_whole() {
+        let mut p = read(
+            "<svg id=a style='zoom:2;stroke-width:3px;font-size:10px'>\
+             <g id=b><rect id=c style='zoom:3;stroke-dasharray:4px;letter-spacing:1em'/></g></svg>",
+        );
+        for (id, name, wanted) in [
+            ("a", "stroke-width", "6px"),
+            ("a", "font-size", "20px"),
+            ("b", "stroke-width", "3px"),
+            ("c", "font-size", "10px"),
+            ("c", "letter-spacing", "10px"),
+            ("c", "stroke-dasharray", "4px"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, name), wanted, "{id} {name}");
         }
     }
     #[test]

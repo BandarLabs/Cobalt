@@ -49,10 +49,14 @@ pub fn spans(p: &Page, n: NodeId) -> [u16; 2] {
         return [1, 1];
     };
     if e.name.ns == ns!(mathml) && &*e.name.local == "mtd" {
-        return [
-            count(p, n, "columnspan", 1, 1000) as u16,
-            count(p, n, "rowspan", 1, 1000) as u16,
-        ];
+        // No rows at all means all that are left of the group.
+        let rows = p.dom.attr(n, &LocalName::from("rowspan"));
+        let is_rest = rows.and_then(crate::number::integer) == Some(0.0);
+        let rows = match is_rest {
+            true => 1000,
+            false => count(p, n, "rowspan", 1, 1000) as u16,
+        };
+        return [count(p, n, "columnspan", 1, 1000) as u16, rows];
     }
     if e.name.ns != ns!(html) {
         return [1, 1];
@@ -102,7 +106,11 @@ fn with_level_lines(
         return match &*tag {
             "svg" => {
                 let kind = drawing(vm, n, d.look.style.font.size);
-                (enlarged(vm, n, kind), Inside::Nothing)
+                let inside = match super::foreign::is_around_some(&page(vm).dom, n) {
+                    true => Inside::Kids,
+                    false => Inside::Nothing,
+                };
+                (enlarged(vm, n, kind), inside)
             }
             _ => kids,
         };
@@ -138,10 +146,23 @@ fn with_level_lines(
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
             let shown = crate::frame::shown_in(p, n);
             let root = shown.and_then(|doc| p.dom.document_element(doc));
+            if let Some((_, size)) = crate::frame::picture_in(p, n) {
+                let [w, h] = size.map(|x| x as f32);
+                return (
+                    Kind::Replaced(Natural {
+                        size: [Some(w), Some(h)],
+                        ratio: (w > 0.0 && h > 0.0).then(|| w / h),
+                        is_field: false,
+                    }),
+                    Inside::Nothing,
+                );
+            }
             match (shown, root) {
                 // It is as large as the drawing that it shows, like a picture.
                 (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
                 (Some(_), _) if has("data") => fixed(300.0, 150.0),
+                // One that names nothing stands for nothing.
+                _ if &*tag == "embed" && !has("src") && !has("type") => fixed(0.0, 0.0),
                 _ if &*tag == "embed" => fixed(300.0, 150.0),
                 _ => return kids,
             }

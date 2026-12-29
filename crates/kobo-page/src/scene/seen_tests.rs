@@ -1,7 +1,7 @@
 //! What small pages look like, by the grey of single places.
 
 use crate::live::{LivePage, Options};
-use kobo_paint::raster::{raster, Window};
+use kobo_paint::raster::{Bands, Painter, Window};
 use kobo_paint::scene::Item;
 use kobo_paint::FontBook;
 use std::rc::Rc;
@@ -46,7 +46,12 @@ impl Seen {
             stuck: true,
             color: false,
         };
-        Seen(BOOK.with(|b| raster(s, b, window)).data)
+        let mut painter = Painter::new();
+        painter.set_paper(true);
+        Seen(
+            BOOK.with(|b| painter.paint(s, &Bands::of(s), b, window))
+                .data,
+        )
     }
     fn grey(&self, x: usize, y: usize) -> u8 {
         self.0[y * SIZE[0] as usize + x]
@@ -682,8 +687,8 @@ fn a_box_is_cut_by_a_shape_or_a_mask_of_a_drawing_and_stays_whole_without_one() 
 fn a_part_of_a_drawing_is_masked_and_html_in_one_can_be_read() {
     let all = drawings(
         "<svg><mask id=m><path d='M1 2h3'/></mask><rect width=4 height=4 mask='url(#m)'/></svg>
-         <svg><foreignObject x=5 y=6 width=200 height=40><div style='background:#abcdef'>Some <b>bold</b> words</div>
-         </foreignObject></svg>",
+         <svg><symbol id=s><foreignObject x=5 y=6 width=200 height=40><div style='background:#abcdef'>Some <b>bold</b> words</div>
+         </foreignObject></symbol><use href='#s'/></svg>",
     );
     assert!(all[0].contains("mask=\"url(#m)\""), "{}", all[0]);
     assert!(
@@ -701,6 +706,82 @@ fn a_part_of_a_drawing_is_masked_and_html_in_one_can_be_read() {
         all[1]
     );
     assert!(at.is_some(), "{}", all[1]);
+}
+#[test]
+fn shapes_lie_under_and_over_what_stands_in_a_drawing() {
+    let page = |more: &str| {
+        format!(
+            "<svg width=200 height=100 style='display:block'><rect width=100 height=100 fill='#888'/>
+             <g opacity='{more}'><foreignObject x=10 y=10 width=60 height=60>
+             <div style='background:#000;height:30px;width:90px'></div></foreignObject></g>
+             <rect x=20 width=10 height=100 fill='#fff'/></svg>"
+        )
+    };
+    let s = Seen::of(&page("1"));
+    // The first shape, the box on it, and the last one over both.
+    assert!(near(s.grey(5, 20), 0x88), "{}", s.grey(5, 20));
+    assert_eq!(s.grey(15, 20), 0);
+    assert_eq!(s.grey(25, 20), 255);
+    // Below what is in it, and where it is cut off.
+    assert!(near(s.grey(15, 50), 0x88), "{}", s.grey(15, 50));
+    assert!(near(s.grey(75, 20), 0x88), "{}", s.grey(75, 20));
+    let faint = Seen::of(&page("0.5")).grey(15, 20);
+    assert!(near(faint, 0x44), "{faint}");
+    // Two pieces, each with the shapes of the other for others to use.
+    let all = drawings(&page("1"));
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.iter().all(|d| d.matches("<defs><rect").count() == 1));
+}
+#[test]
+fn a_drawing_with_many_boxes_is_painted_at_once() {
+    let one = "<rect width=9 height=9 /><foreignObject width=9 height=9>a</foreignObject>";
+    let all = drawings(&format!("<svg>{}</svg>", one.repeat(20)));
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].matches("<rect").count(), 20);
+    assert!(!all[0].contains("<text"), "{}", all[0]);
+}
+#[test]
+fn what_was_chosen_in_a_drawing_is_a_box_and_the_rest_is_left_out() {
+    let all = drawings(
+        "<svg><rect width=9 height=9 /><switch><foreignObject width=90 height=20>words
+         </foreignObject><text>others</text></switch></svg>",
+    );
+    assert_eq!(all.len(), 1);
+    assert!(!all[0].contains("others") && !all[0].contains("<switch"));
+}
+#[test]
+fn a_drawing_is_enlarged_once_with_all_that_is_in_it() {
+    let of = |frame: &str| {
+        drawings(&format!(
+            "<svg style='zoom:2' width=100 height=50 stroke=red stroke-width=2 {frame}>
+             <path d='M0 5h9' style='stroke-width:3px'/>
+             <path d='M0 9h9' vector-effect=non-scaling-stroke stroke-width=5 /></svg>"
+        ))
+        .remove(0)
+    };
+    let own = of("preserveAspectRatio=xMinYMin");
+    let room = "width=\"200\" height=\"100\"";
+    let frame = "viewBox=\"0 0 100 50\" preserveAspectRatio=\"none\"";
+    assert!(own.contains(&format!("{room} {frame}")), "{own}");
+    assert_eq!(own.matches("preserveAspectRatio").count(), 1, "{own}");
+    let framed = of("viewBox='0 0 10 5'");
+    assert!(framed.contains("viewBox=\"0 0 10 5\""), "{framed}");
+    assert_eq!(framed.matches("viewBox").count(), 1, "{framed}");
+    for (all, steady) in [(own, "5"), (framed, "0.5")] {
+        for wide in ["2", "3", steady] {
+            let wide = format!("stroke-width=\"{wide}\"");
+            assert!(all.contains(&wide), "{wide} in {all}");
+        }
+    }
+}
+#[test]
+fn what_cuts_a_box_is_enlarged_with_it() {
+    let all = drawings(
+        "<svg width=0 height=0><clipPath id=c><circle r=20 /></clipPath></svg>
+         <div style='zoom:2;width:50px;height:40px;background:red;clip-path:url(#c)'></div>",
+    );
+    let wanted = "width=\"100\" height=\"80\" viewBox=\"0 0 50 40\"";
+    assert!(all.iter().any(|a| a.contains(wanted)), "{all:?}");
 }
 #[test]
 fn what_moves_in_a_drawing_is_shown_as_it_ends() {

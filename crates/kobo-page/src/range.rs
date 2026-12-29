@@ -37,7 +37,7 @@ pub static ABSTRACT_RANGE: Interface = Interface {
     ],
     ..INTERFACE
 };
-/// A range whose ends are in nodes, as all are so far.
+/// A range whose ends are in nodes, unlike [`crate::value_range::OPAQUE_RANGE`].
 pub static NODE_RANGE: Interface = Interface {
     name: "NodeRange",
     parent: Some(&ABSTRACT_RANGE),
@@ -188,7 +188,13 @@ pub fn this(vm: &mut Vm, c: &Call) -> Res<Rc<RangeEnds>> {
 }
 fn end(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(s) = vm.host_data::<Span>(c.this) else {
-        return crate::idl::illegal_this(vm);
+        // One in a text field has places, but no nodes that they are in.
+        return match (c.data, crate::value_range::offsets(vm, c.this)) {
+            (1, Some((from, _))) => Ok(Value::from_u32(from)),
+            (3, Some((_, to))) => Ok(Value::from_u32(to)),
+            (4, Some((from, to))) => Ok(Value::bool(from == to)),
+            _ => crate::idl::illegal_this(vm),
+        };
     };
     let (start, end) = s.ends.get();
     Ok(match c.data {

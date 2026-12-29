@@ -676,6 +676,11 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     if is_inset(name) {
         return used_inset(vm, k, name, v);
     }
+    if k.1 == 0 && matches!(name, "width" | "height") && !v.ends_with("px") {
+        if let Some(n) = crate::svg::shape::used_side(vm, k.0, name, v) {
+            return Some(number(n) + "px");
+        }
+    }
     if name == "caret-color" && v == "auto" {
         return Some(cascade::named(vm, k, "color").to_string());
     }

@@ -39,6 +39,9 @@ pub struct Popup {
     /// The same before the answer for the page that is coming was there.
     pub(super) before: Option<super::kept::Before>,
     pub place: Place,
+    /// Somebody has led it where it is about to go, or has led it before and
+    /// has not been brought to a passage by that so far.
+    pub(super) led: bool,
     /// It has gone as far as its scripts know, though its page is still there.
     closing: bool,
 }
@@ -277,6 +280,7 @@ pub fn open(
         contact,
         before: None,
         place,
+        led: false,
         closing: false,
     };
     // An address like this names the page that is there anyway.
@@ -302,15 +306,27 @@ pub fn open(
     if !alone {
         crate::storage::copy_session(vm, own, n);
     }
+    let is_led = vm.in_realm(from, |vm| crate::ui::activation(page(vm)).1);
     crate::ui::consume_activation(page(vm));
     window_of(vm, n)?;
     crate::focus::windows::opened(vm, n);
-    if let Some(to) = to {
+    if let Some(mut to) = to {
+        to.by_reader |= is_led;
         go(vm, n, to, Some(by));
     }
     Some(n)
 }
 
+/// Whether the page that comes into a window may bring its reader to a passage.
+/// That uses up what the reader did to get there.
+pub(super) fn leads_to_passages(p: &mut Page, n: NodeId) -> bool {
+    let Some(f) = p.part::<super::Frames>().of.get_mut(&n) else {
+        return false;
+    };
+    let is_alone = f.opener.is_none();
+    let popup = f.popup.as_mut().filter(|_| is_alone);
+    popup.is_some_and(|w| std::mem::take(&mut w.led))
+}
 /// `window.opener` of the running window, as it may see it.
 pub fn opener(vm: &mut Vm) -> Value {
     let own = vm.realm();

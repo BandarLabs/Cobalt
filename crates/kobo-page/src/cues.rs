@@ -462,6 +462,11 @@ fn marked_up(vm: &mut Vm, text: &str) -> NodeId {
     let p = page(vm);
     let doc = p.doc();
     let top = p.dom.make_fragment(doc);
+    if text.is_empty() {
+        // Without words there is still a text, which is empty.
+        let t = p.dom.make_text(doc, Text::new());
+        p.dom.append(t, top);
+    }
     let mut open: Vec<(String, NodeId)> = vec![(String::new(), top)];
     let mut rest = text;
     while !rest.is_empty() {

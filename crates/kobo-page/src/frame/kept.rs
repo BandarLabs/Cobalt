@@ -271,6 +271,7 @@ pub(super) fn show(vm: &mut Vm, n: NodeId, number: u32) -> Res<bool> {
     (f.referrer, f.led_by, f.wish) = (k.referrer, k.led_by, k.wish);
     (f.fills, f.above, f.refresh) = (k.fills, k.above, k.refresh);
     (f.first, f.hollow, f.goes, f.unkept) = (false, false, false, false);
+    f.picture = None;
     f.front = front;
     if let (Some(w), Some((contact, group))) = (&mut f.popup, k.contact) {
         (w.contact, w.group) = (contact, group);

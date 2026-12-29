@@ -165,6 +165,8 @@ fn escape(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// The window has another size.
 pub fn resized(vm: &mut Vm) -> Res<()> {
+    // Whoever hears of it finds that images have chosen by the new size.
+    crate::image::room_changed(vm)?;
     watch::look(vm)
 }
 

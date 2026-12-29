@@ -454,6 +454,8 @@ pub struct Dom {
     pub manual_nodes: HashMap<NodeId, Vec<NodeId>>,
     /// There is a shadow tree somewhere, so slots have to be thought of.
     pub shadows: bool,
+    /// Whether a part of a page was ever made to stand in a drawing.
+    pub foreign: bool,
     /// There may be a `selectedcontent` somewhere, which hardly any page has.
     shows_options: bool,
     pub(crate) choosing: crate::choosing::Choosing,
@@ -475,6 +477,8 @@ pub struct Dom {
     pub realm: u16,
     /// The instructions that keep a place for something, by its name.
     pub(crate) marks: HashMap<Text, Vec<NodeId>>,
+    /// Templates that a parser has read whose markup is still to be fetched.
+    pub fetched: Vec<NodeId>,
     /// New shadow trees whose markup asked for style sheets, which they are yet
     /// to be given.
     pub unstyled: Vec<NodeId>,
@@ -544,6 +548,7 @@ impl Dom {
             manual_slots: HashMap::new(),
             manual_nodes: HashMap::new(),
             shadows: false,
+            foreign: false,
             shows_options: false,
             choosing: Default::default(),
             slot_maps: RefCell::default(),
@@ -555,6 +560,7 @@ impl Dom {
             frame_registries: Vec::new(),
             realm: 0,
             marks: HashMap::new(),
+            fetched: Vec::new(),
             unstyled: Vec::new(),
         }
     }
@@ -577,6 +583,7 @@ impl Dom {
         if let Data::Element(e) = &data {
             self.shows_options |= e.name.local == local_name!("selectedcontent");
             self.choosing.any |= e.name.local == local_name!("option");
+            self.foreign |= e.name.local == local_name!("foreignObject") && e.name.ns == ns!(svg);
         }
         self.nodes[at as usize] = Node {
             parent: None,

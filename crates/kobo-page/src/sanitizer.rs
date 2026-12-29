@@ -588,6 +588,17 @@ impl Config {
 /// A config that nobody changes any more, for the parser to ask.
 #[derive(Clone, Debug)]
 pub struct Rules(Rc<Config>);
+impl Rules {
+    /// The same rules, or none, without all that could run a script.
+    pub fn safe_within(around: Option<&Rules>) -> Rules {
+        let mut c = match around {
+            Some(r) => (*r.0).clone(),
+            None => Config::new(Raw::default(), true).expect("nothing contradicts itself"),
+        };
+        c.remove_unsafe();
+        Rules(Rc::new(c))
+    }
+}
 
 impl Rules {
     /// Lets all through that cannot run a script, whoever reads it later.

@@ -161,6 +161,10 @@ impl<'a> Shown<'a> {
     pub fn made(self, id: Id) -> &'a [Id] {
         self.d.flow.made(id)
     }
+    /// Whether it stands in a drawing, which says where it is.
+    pub fn is_foreign(self, id: Id) -> bool {
+        self.d.is_foreign(id)
+    }
     /// The box around one, [`PAGE`] for the outermost.
     pub fn parent(self, id: Id) -> Id {
         self.d.flow.parent(id)

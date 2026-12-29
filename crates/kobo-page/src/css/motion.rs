@@ -830,6 +830,55 @@ fn known(vm: &mut Vm) -> Option<&Motions> {
     }
     page(vm).part_ref::<Motions>()
 }
+/// What the elements of a part of the page are like that is about to be put
+/// elsewhere without ever leaving. Other rules may speak of them there, and
+/// what these change takes the time that is said there. A page where nothing
+/// takes time has nothing to keep.
+pub struct Kept(Vec<(Key, Values)>);
+/// Looks at them before they go.
+pub fn before_move(vm: &mut Vm, top: NodeId) -> Kept {
+    let p = page(vm);
+    if !p.dom.node(top).connected || !p.dom.is_element(top) || !matching::has_read(vm) {
+        return Kept(Vec::new());
+    }
+    let dom = &page(vm).dom;
+    let below = dom.descendants(top).filter(|n| dom.is_element(*n));
+    let all: Vec<NodeId> = std::iter::once(top).chain(below).take(WITHIN).collect();
+    let mut keys = Vec::new();
+    for n in all {
+        keys.extend(cascade::that_take_time(vm, n));
+    }
+    if keys.is_empty() {
+        return Kept(Vec::new());
+    }
+    listened(vm, "transition");
+    look(vm);
+    let found = keys.into_iter().filter_map(|k| moving(vm, k));
+    Kept(found.map(|m| (m.k, m.now)).collect())
+}
+/// Lets what looks otherwise in its new place come to that in its time.
+pub fn after_move(vm: &mut Vm, kept: Kept) {
+    for (k, was) in kept.0 {
+        if !page(vm).dom.node(k.0).connected {
+            continue;
+        }
+        let Some(mut m) = moving(vm, k) else { continue };
+        // What takes time only here is asked for by its name, and what nobody
+        // has kept goes to its new value at once.
+        let had = |p: &Name| was.iter().position(|w| w.0 == *p);
+        let places: Vec<Option<usize>> = m.of.iter().map(|w| had(&w.0)).collect();
+        let mut is_there = places.iter().map(Option::is_some);
+        m.of.retain(|_| is_there.next() == Some(true));
+        let mut is_there = places.iter().map(Option::is_some);
+        m.now.retain(|_| is_there.next() == Some(true));
+        let mut was: Vec<Option<(Name, Going)>> = was.into_iter().map(Some).collect();
+        let old = places.into_iter().flatten().filter_map(|i| was[i].take());
+        let old: Values = old.collect();
+        if old.len() == m.of.len() {
+            set_out(vm, &m, &old);
+        }
+    }
+}
 /// Finds the transitions that changes since the last time have begun. A script
 /// that asks for a box or a style between two changes has both of them seen.
 pub fn look(vm: &mut Vm) {
@@ -1208,6 +1257,7 @@ fn moves(p: &Name) -> bool {
         "line-height",
         "fill",
         "stroke",
+        "d",
         "stroke-dashoffset",
         "stroke-dasharray",
         "z-index",

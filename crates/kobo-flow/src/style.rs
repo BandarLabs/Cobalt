@@ -351,6 +351,9 @@ pub struct FontDetails {
     pub adjust: Option<(Letters, Option<f32>)>,
     /// How letters stand on lines that run downwards.
     pub turned: Turned,
+    /// The language whose forms of the letters are wanted, empty for the usual
+    /// ones.
+    pub forms: &'static str,
 }
 /// `text-orientation` and `text-combine-upright`, for text that is written
 /// from top to bottom.
@@ -384,6 +387,7 @@ impl Default for FontDetails {
             fake_italic: true,
             adjust: None,
             turned: Turned::Mixed,
+            forms: "",
         }
     }
 }
