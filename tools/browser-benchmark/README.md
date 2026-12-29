@@ -1,7 +1,9 @@
 # Compare Browse with other browsers
 
+See the [measured baseline and known gaps](BASELINE.md).
+
 Run from the repository root with Python 3.9+, the workspace Rust toolchain
-and stable Google Chrome. Install the two Python dependencies in an isolated
+and stable Google Chrome. Install the Python dependencies in an isolated
 environment. Use a fresh output directory per build. The HTML report opens
 locally and needs no server. Read the per-suite status before comparing scores.
 
@@ -15,6 +17,10 @@ python "$bench" safety fixture sim
 python "$bench" visual visual-peers --jobs 3
 python "$bench" visual visual-peers --limit 0 --out target/browser-all
 python "$bench" wpt
+# Server dependencies for the network suite, tested on Python 3.12
+python -m pip install h2==4.4.1 pywebsocket3==4.0.2 cryptography==50.0.1
+python "$bench" network
+python "$bench" compare --out target/browser-report/dynamic
 python "$bench" sites
 python "$bench" js --test262 /path/to/test262
 # On a Mac with Smalt installed
@@ -27,6 +33,28 @@ the page without running browsers. The five archived public results are
 available immediately from [aligned.json](aligned.json). `peers` refreshes
 them in the output directory. The dashboard presents the subsets separately.
 Do not combine their percentages into a single browser score.
+
+## Measure a change
+
+Use the same machine, Chrome build and suite options on both commits.
+Use a new result directory for each commit. Save the old one outside any
+build tree you plan to clean. For example, run the first command on the
+baseline checkout and the second after switching commits.
+
+```sh
+python "$bench" visual network sites --out target/before
+python "$bench" visual network sites --out target/after
+python tools/browser-benchmark/changes.py target/before target/after
+```
+
+The last command writes `target/after/changes.tsv`. It joins by case path
+or journey step. Added and missing tests stay separate. Changes to reference
+verdicts, visual inputs, Chrome versions, WPT assertion counts or replay
+bytes are marked `CHECK_INPUTS` for review. Live sites can change on
+every capture. An older site run without resource hashes cannot establish
+an improvement. Check failed suite stamps before interpreting a missing
+result. A transition from a crash to a mismatch is a changed failure.
+Run `wpt` in both directories to include the aligned WPT comparison.
 
 ## What the checks measure
 
@@ -83,6 +111,19 @@ Do not combine their percentages into a single browser score.
   counts. Query and count agreement still cannot prove subtest equivalence.
   The public Chrome run is Canary on Linux. Local screenshots use the
   installed stable browser unless `--channel` overrides it.
+- **Dynamic Fetch and XHR**. `network` checks out the same pinned WPT
+  revision, runs both areas offline, starts its own WPT HTTP server on a
+  free loopback port, and runs the same URLs again with `--server`. Two
+  real handler probes check response bodies, methods and status codes
+  before and after testing. The server and shared WPT stash stop on exit.
+  No system hosts or certificate changes are needed. The runner handles
+  static resources itself and forwards dynamic requests with the virtual
+  Host. Secure URLs still travel over local HTTP. This does not establish
+  real DNS, TLS, HTTP/2 or full cross-origin browser behavior. Inspect
+  `network.tsv` and both sets of failures. A gained pass identifies a
+  dependency on the harness. The offline and server scores stay separate.
+  Run `compare` in the dynamic output directory to see the five public
+  browsers on just those URLs. Run it in `offline` for the control.
 - **Real sites**. `sites` visits all 100 URLs in fresh Chrome contexts,
   records bounded successful GET bodies in temporary storage and replays
   those bytes in Chrome and Browse. It measures text markers, page dimensions,
@@ -92,7 +133,9 @@ Do not combine their percentages into a single browser score.
   its target. Browse exposes the request through the page driver. A second
   denominator counts only links that worked in the Chrome replay. Response bodies
   are capped at 2 MiB each, up to 80 resources and about 8 MiB per page.
-  The replay lacks the full response headers, streaming, service workers and
+  The page driver parses saved main documents as HTML. Non-HTML responses
+  such as the PDF and plain text journeys remain in the report as `NON_HTML`
+  for separate shell checks. The replay lacks full response headers, streaming, service workers and
   live server state. Text in the DOM does not establish legibility. A tap
   request does not prove a successful destination page or working Back.
   Each row retains its remaining human task. Inspect both the missing
