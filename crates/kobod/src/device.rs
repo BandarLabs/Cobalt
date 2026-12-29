@@ -1731,6 +1731,8 @@ pub fn present(
     thread::spawn(|| crate::app_store::installed(Path::new(COBALT_ROOT)));
     // Browse or Cobalt may have been removed by a computer since last time.
     crate::finish_removal(Path::new(COBALT_ROOT));
+    // Before the launcher asks whether to welcome a new owner.
+    crate::earlier_owner::settle(Path::new(COBALT_ROOT));
 
     // Owner-installed trust roots, before the first request could build the
     // TLS configuration without them. Zero on almost every reader.
@@ -4596,6 +4598,7 @@ fn host_applications(
         // it left is taken off if the application has not drawn by then.
         let mut sweeper = kobod::sweep::Sweeper::default();
         let mut travels = kobod::swipe::Swiper::default();
+        let mut pinch_steps = None;
         let mut wash_pending: Option<kobo_ui::TextSweep> = None;
         let mut washed_at = Instant::now();
         let mut wash_due: Option<Instant> = None;
@@ -5420,6 +5423,17 @@ fn host_applications(
             {
                 panel.paint(display, whole_screen, &surface)?;
             }
+            // A live tool takes both fingers for itself, so no page follows them.
+            let follow = !tools.busy()
+                && status.switcher.is_none()
+                && index_of(&apps, front).is_some_and(|i| {
+                    takes_swipes(&apps[i])
+                        && apps[i].screen.as_ref().is_some_and(Screen::tracks_picture)
+                });
+            if pinch_steps != Some(follow) {
+                touch.1.set_pinch_steps(follow);
+                pinch_steps = Some(follow);
+            }
             let wait = if tools.music() {
                 wait.min(Duration::from_millis(6))
             } else {
@@ -6123,10 +6137,11 @@ fn host_applications(
                         kobod::swipe::tap_drift(&crate::device_metrics()),
                     );
                     last_activity = Instant::now();
-                    finger_down = !matches!(
-                        event,
-                        TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
-                    );
+                    finger_down = match event {
+                        TouchEvent::Up { .. } | TouchEvent::Cancel => false,
+                        TouchEvent::Pinch { .. } => follow && !touch.1.is_quiet(),
+                        _ => true,
+                    };
                     ceiling = last_activity + limits.ceiling;
                     wake_watch.owner();
                     if power.put_down_by_hand() {
@@ -6146,12 +6161,7 @@ fn host_applications(
                         swallow_gesture = true;
                     }
                     if swallow_gesture && !power.put_down_by_hand() {
-                        if matches!(
-                            event,
-                            TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
-                        ) {
-                            swallow_gesture = false;
-                        }
+                        swallow_gesture = finger_down;
                         continue;
                     }
                     // While the list of open applications is drawn, a finger
@@ -6694,9 +6704,7 @@ fn host_applications(
                             }
                         }
                         Message::SetScreen(mut screen) => {
-                            if let Some(local) = screen.reading_font {
-                                screen.reading_font = apps[index].fonts.resolve(local);
-                            }
+                            apps[index].fonts.resolve_screen(&mut screen);
                             let is_front = id == front;
                             // App repainting is not owner activity and cannot
                             // renew an idle session indefinitely.
@@ -12373,6 +12381,17 @@ fn deliver_swipe(
     let tap = match meaning {
         Meaning::Touch => return None,
         Meaning::Bar(state) => Tap::TopBar(state),
+        Meaning::Pan(action) => {
+            hand_to(
+                &app.outbox,
+                Frame {
+                    version: app.protocol,
+                    request_id: 0,
+                    message: Message::Action { action },
+                },
+            );
+            Tap::Handled
+        }
         Meaning::Turn { forward } => {
             if let Some(message) = page_key_message(screen, chrome, forward) {
                 hand_to(

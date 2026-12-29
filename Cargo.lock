@@ -1470,6 +1470,7 @@ dependencies = [
  "jpeg-decoder",
  "kobo-comic",
  "kobo-doc",
+ "kobo-faces",
  "kobo-html",
  "kobo-image",
  "kobo-json",
@@ -1608,6 +1609,7 @@ dependencies = [
  "kobo-screen",
  "kobo-sdk",
  "kobo-sim",
+ "kobo-state",
  "kobo-stream",
  "kobo-text",
  "kobo-ui",
@@ -1674,9 +1676,12 @@ dependencies = [
 name = "kobo-doc"
 version = "0.3.93"
 dependencies = [
+ "base64",
+ "kobo-faces",
  "kobo-html",
  "miniz_oxide 0.9.1",
  "pulldown-cmark",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1703,6 +1708,7 @@ dependencies = [
  "kobo-sdk",
  "kobo-state",
  "kobo-ui",
+ "unicode-normalization",
 ]
 
 [[package]]

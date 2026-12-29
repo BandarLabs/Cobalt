@@ -98,3 +98,50 @@ fn a_finger_that_slides_along_a_keyboard_types_the_key_it_lifts_on() {
         [Message::Action { action: last }]
     );
 }
+
+#[test]
+fn a_picture_can_follow_a_spread_before_lift_and_pan_instead_of_turning() {
+    let page = Screen::new(
+        3,
+        vec![Node::Picture {
+            id: NodeId(1),
+            handle: kobo_ui::PictureHandle(1),
+            source: (1072, 1448),
+            max_height_tenths_mm: 3000,
+            framed: false,
+            bleed: true,
+            links: Vec::new(),
+        }],
+    )
+    .with_reading(true)
+    .with_auto_hidden_top_bar(true)
+    .with_page_turns(PREVIOUS, NEXT);
+    let mut state = showing(page.clone().with_picture_pinch(false));
+    let mut steps = Vec::new();
+    for radius in [70, 83, 102, 122, 148] {
+        let (a, b) = POSE.display_to_touch(400 - radius, 500).unwrap();
+        let (c, d) = POSE.display_to_touch(400 + radius, 500).unwrap();
+        for message in replay(
+            &mut state,
+            &format!("3 57 0;3 53 {a};3 54 {b};0 2 0;3 57 1;3 53 {c};3 54 {d};0 2 0;0 0 0"),
+        ) {
+            let Message::Action { action } = message else {
+                panic!("unexpected message")
+            };
+            steps.push(action.picture_pinch().unwrap());
+            state.set_screen(page.clone().with_picture_pinch(true));
+        }
+    }
+    assert_eq!(steps, [(400, 500, true); 2]);
+    assert!(replay(&mut state, "1 330 0;0 0 0").is_empty());
+    let drag = drawn(&mut state, (800, 750), (400, 400));
+    let [Message::Action { action }] = drag.as_slice() else {
+        panic!("expected one pan")
+    };
+    assert_eq!(action.picture_pan(), Some((-400, -350)));
+    state.set_screen(page.with_picture_pinch(false));
+    assert_eq!(
+        drawn(&mut state, (800, 750), (400, 750)),
+        [Message::Action { action: NEXT }]
+    );
+}

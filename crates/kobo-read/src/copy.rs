@@ -142,7 +142,7 @@ impl Reader {
     }
 
     /// The chapter a block is in, when the book names its chapters.
-    fn chapter_of(&self, block: Locator) -> Option<&str> {
+    pub(super) fn chapter_of(&self, block: Locator) -> Option<&str> {
         let at = usize::try_from(block).ok()?;
         self.document
             .contents

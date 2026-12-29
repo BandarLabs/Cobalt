@@ -41,6 +41,7 @@ import {
   tileStanding,
   uploadRefusal,
   waitingFacts,
+  waitingFor,
   webAddress,
   whyFailed,
 } from "../crates/kobo-cli/src/ui/page/logic.mjs";
@@ -676,6 +677,13 @@ test("how long a thing has waited is said in the roughest words that are still t
   // A clock that was set back, and a server that gave no time at all.
   assert.equal(age(1_000_050, now), "just now");
   assert.equal(age(undefined, now), "");
+});
+
+test("Send now skips forgotten readers and still offers unaddressed items", () => {
+  assert.equal(waitingFor({ reader: null, reader_missing: true }, "study"), false);
+  assert.equal(waitingFor({ reader: null }, "study"), true);
+  assert.equal(waitingFor({ reader: "study" }, "study"), true);
+  assert.equal(waitingFor({ reader: "kobo" }, "study"), false);
 });
 
 test("under a waiting thing are the facts that tell it from the next one, and only the ones that are known", () => {

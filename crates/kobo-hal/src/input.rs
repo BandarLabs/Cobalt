@@ -105,6 +105,11 @@ impl Quiescence {
         self.contacts().decoder.pair
     }
 
+    /// Let the foreground picture follow a spread before both fingers lift.
+    pub fn set_pinch_steps(&self, enabled: bool) {
+        self.contacts().decoder.set_pinch_steps(enabled);
+    }
+
     /// Whether no finger is on the panel. A panel nobody reads any more is
     /// not quiet: what is on it is unknown.
     #[must_use]

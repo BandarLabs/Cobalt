@@ -10,16 +10,50 @@ tap-id kb.backspace
 tap-id kb.backspace
 tap-id kb.backspace
 # The first key from a connected keyboard puts the drawn keys away.
-keys The harbour was already awake when she came down the hill, the first boats nosing out past the breakwater with their lamps still lit.
+keys The harbour was already awake
+key space
+keys when she came down the hill,
+key space
+keys the first
+key space
+keys boats nosing out past the
+key space
+keys breakwater with their lamps
+key space
+keys still lit.
 expect-missing space
 key enter
-keys She had meant to leave a note. Instead she stood at the rail and watched the light come up over the water, grey and then pearl and then, all at once, gold.
+keys She had meant to leave a note.
+key space
+keys Instead she stood at the rail
+key space
+keys and
+key space
+keys watched the light come up over
+key space
+keys the water, grey and then pearl
+key space
+keys and
+key space
+keys then, all at once, gold.
 key enter
-keys Nobody on the quay looked up. The gulls had the morning to themselves, and the nets lay where the night had left them, stiff with salt.
+keys Nobody on the quay looked up.
+key space
+keys The gulls had the morning to
+key space
+keys themselves, and the nets lay
+key space
+keys where the night had left them,
+key space
+keys stiff
+key space
+keys with salt.
 key enter
 # Each word counts from its first letter.
 expect 82 words
-keys She counted the boats out, as her mother had
+keys She counted the boats out, as
+key space
+keys her mother had
 expect 91 words
 clean
 shot page
@@ -28,7 +62,9 @@ key ctrl+backspace
 expect 90 words
 expect as her mother
 expect-missing mother had
-keys had, and her mother before that.
+keys had, and her mother before
+key space
+keys that.
 # The bar is not on the page until the top of it is touched.
 expect-missing Hide keys
 tap-at 500,40
@@ -89,7 +125,8 @@ expect The harbour was already awake
 expect 96 words
 clean
 shot drafts
-tap New
+tap-id new-menu
+tap-id new
 wait-for Touch the top of the page for the menu.
 keys Second thoughts.
 key escape
@@ -110,7 +147,8 @@ tap Delete
 tap Delete
 expect-missing Second thoughts.
 # A page nothing was written on is not kept as a draft.
-tap New
+tap-id new-menu
+tap-id new
 wait-for Touch the top of the page for the menu.
 tap-at 500,40
 tap Back

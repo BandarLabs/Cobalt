@@ -14,6 +14,8 @@ image = { version = "=0.25.8", default-features = false, features = ["jpeg", "pn
 kobo-avif = { path = "../kobo-avif", optional = true }
 
 [features]
+# First-frame support for static EPUB illustrations.
+epub = ["image/gif", "image/webp"]
 # Pictures of web pages. Only an application that gets some asks for this: the
 # decoder would be a good part of the size of a small one.
 avif = ["dep:kobo-avif"]

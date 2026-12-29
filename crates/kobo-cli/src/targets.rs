@@ -694,6 +694,7 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ReaderCommand::sends("readlater", &["login"]),
     ReaderCommand::sends("birds", &["listen", "push"]),
     ReaderCommand::sends("feeds", &["push"]),
+    ReaderCommand::receives("draft", &["sync"]),
     ReaderCommand::sends("deck", &["push"]),
     ReaderCommand::sends("clip", &["sync"]),
     ReaderCommand::sends("dict", &["install", "list", "remove"]),

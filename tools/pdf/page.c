@@ -19,7 +19,7 @@ static void put32(uint32_t v) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6) return 1;
+    if (argc != 6 && argc != 10) return 1;
     int page = atoi(argv[1]), w = atoi(argv[2]), h = atoi(argv[3]);
     int pane = atoi(argv[4]), rgb = atoi(argv[5]);
     if (page < 0 || w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
@@ -44,6 +44,16 @@ int main(int argc, char **argv) {
         fz_rect box = pdf_bound_page(ctx,p,FZ_CROP_BOX);
         float dx = box.x1-box.x0, dy = box.y1-box.y0;
         if (!isfinite(dx) || !isfinite(dy) || dx < 1 || dy < 1 || dx > 1e6 || dy > 1e6) return 1;
+        // Apply the requested region in the page's rotated coordinate space.
+        // Only its screen-sized pixmap is allocated, even for a narrow column.
+        if (argc == 10) {
+            int l = atoi(argv[6]), t = atoi(argv[7]), r = atoi(argv[8]), b = atoi(argv[9]);
+            if (pane || l < 0 || t < 0 || l >= r || t >= b || r > 10000 || b > 10000) return 1;
+            box.x0 += dx * l / 10000;
+            box.y0 += dy * t / 10000;
+            dx *= (r-l) / 10000.0f;
+            dy *= (b-t) / 10000.0f;
+        }
         // Four overlapping windows in column order, with no seam between them.
         float scale = fminf(w/dx,h/dy) * (pane ? 1.90f : 1.0f);
         int width = fminf(w,ceilf(dx*scale)), height = fminf(h,ceilf(dy*scale));
