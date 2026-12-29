@@ -238,6 +238,24 @@ fn a_grid_that_goes_the_other_way_takes_the_tracks_around_it_from_their_end() {
 }
 
 #[test]
+fn columns_that_run_down_the_page_are_the_rows_of_the_grid_around_them() {
+    let html = "<div style='display: grid; width: 100px; position: relative;
+         grid-template-rows: 30px 70px'><div id=d style='display: grid; grid-row: span 2;
+         writing-mode: vertical-lr; grid-template-columns: subgrid'><i></i><i></i></div></div>";
+    let at = "[...d.children].map(x => x.offsetTop + ' ' + x.offsetHeight).join()";
+    assert_eq!(told(html, at), "0 30,30 70");
+}
+
+#[test]
+fn an_item_over_two_lanes_asks_half_of_its_width_of_each() {
+    let html = "<div id=d style='display: grid-lanes; width: 300px;
+         grid-template-columns: repeat(auto-fill, auto)'>
+         <i style='width: 90px; grid-column: span 2'></i></div>";
+    let ask = "'' + getComputedStyle(d).gridTemplateColumns.split(' ').length";
+    assert_eq!(told(html, ask), "6");
+}
+
+#[test]
 fn a_grid_that_stands_alone_takes_no_tracks_from_the_one_around_it() {
     let html = "<div style='display: grid; width: 100px; position: relative;
          grid-template-columns: 30px 70px'><div id=d style='display: grid; contain: layout;
