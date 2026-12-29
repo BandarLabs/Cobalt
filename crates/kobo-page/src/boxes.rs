@@ -696,6 +696,7 @@ pub fn refresh(vm: &mut Vm) {
         return;
     };
     crate::viewport::settle(vm);
+    unseen::settle(vm);
     let (watcher, over) = watch(vm);
     if !matching::is_fresh(vm) {
         // The rules of some elements are not known yet.

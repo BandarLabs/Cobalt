@@ -240,6 +240,8 @@ pub struct Dress {
     pub remembers: [bool; 2],
     /// What is in it is left out, unless a script asks where it is.
     pub skips: bool,
+    /// That is so only while nobody is near.
+    pub is_auto: bool,
     /// The place in the page is not kept by where this is.
     pub no_anchor: bool,
     pub visible: bool,
@@ -419,6 +421,7 @@ pub fn dress(
             around
                 ^ super::remembered::mark(page(vm), k.0)
                 ^ (u64::from(super::unseen::is_asked(page(vm), k.0)) << 40)
+                ^ (u64::from(super::unseen::matters(page(vm), k.0)) << 41)
                 ^ (trade as u64 * 1000 + u64::from(k.1))
                 ^ language.as_ref().map_or(0, |l| {
                     let mut h = std::hash::DefaultHasher::new();
@@ -590,7 +593,7 @@ fn note(p: &mut Page, k: Key, d: &Dress) {
         super::remembered::watch(p, k.0);
     }
     if k.1 == 0 {
-        super::unseen::note(p, k.0, d.skips);
+        super::unseen::note(p, k.0, d.skips, d.is_auto);
     }
 }
 
@@ -625,6 +628,7 @@ fn make(
         items: false,
         remembers: [false; 2],
         skips: false,
+        is_auto: false,
         no_anchor: false,
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
@@ -808,7 +812,9 @@ fn make(
             "overflow-anchor" => no_anchor = &*c.text(name) == "none",
             "content-visibility" => {
                 let t = c.text(name);
-                s.skips_contents = &*t == "hidden";
+                d.is_auto = &*t == "auto" && k.1 == 0 && page(c.vm).options.glides;
+                let far = d.is_auto && !super::unseen::matters(page(c.vm), k.0);
+                s.skips_contents = &*t == "hidden" || far;
                 skips = s.skips_contents;
                 if &*t != "visible" {
                     (keeps.layout, keeps.paint) = (true, true);
@@ -1377,15 +1383,20 @@ fn make(
         _ if d.shows == Shows::Contents => (false, false),
         Display::Inline => [trade.is_one_thing(); 2].into(),
         Display::RubyText => (false, false),
-        Display::Cell => (true, skips),
+        Display::Cell => (false, false),
         Display::Caption => (true, true),
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
     d.no_anchor = no_anchor;
     d.skips = s.skips_contents && skippable && k.1 == 0;
+    d.is_auto &= skippable;
+    if d.is_auto {
+        // Nothing is to jump when it is left out for a while.
+        d.remembers = [true; 2];
+    }
     s.unseen = d.skips && super::unseen::is_asked(page(c.vm), k.0);
     s.skips_contents &= skippable && !s.unseen;
-    if skips {
+    if skips && skippable {
         s.ignores_contents = [true; 2];
         let last = super::remembered::size(page(c.vm), k.0);
         for i in (0..2).filter(|i| d.remembers[*i]) {

@@ -192,6 +192,14 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let opacity = flag(["checkOpacity", "opacityProperty"])?;
     let visible = flag(["checkVisibilityCSS", "visibilityProperty"])?;
+    let near = conv::member_bool(vm, options, "contentVisibilityAuto", false)?;
+    if near && crate::boxes::unseen::is_any(page(vm)) {
+        layout::wait_for(vm, What::Boxes)?;
+        layout::refresh_for_script(vm);
+        if crate::boxes::unseen::is_left_out(page(vm), n) {
+            return Ok(Value::FALSE);
+        }
+    }
     if !crate::css::is_shown(vm, n) || crate::css::value(vm, n, "display") == "contents" {
         return Ok(Value::FALSE);
     }

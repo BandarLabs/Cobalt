@@ -26,6 +26,7 @@ pub static GLOBAL: &[&str] = &[
     "onclick",
     "onclose",
     "oncommand",
+    "oncontentvisibilityautostatechange",
     "oncontextlost",
     "oncontextmenu",
     "oncontextrestored",

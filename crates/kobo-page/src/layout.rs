@@ -99,6 +99,7 @@ pub(crate) fn is_watched(p: &Page) -> bool {
         || crate::frame::is_waiting(p)
         || crate::boxes::is_watching_views(p)
         || crate::boxes::remembered::is_any(p)
+        || crate::boxes::unseen::is_any(p)
         || crate::boxes::anchors::is_any(p)
         || crate::boxes::snap::is_any(p)
         || crate::driven::is_any(p)
@@ -178,11 +179,16 @@ pub fn in_frame(vm: &mut Vm, now: f64) -> Res<()> {
     if !is_watched(page(vm)) {
         return Ok(());
     }
-    if crate::boxes::giving_way(vm, refresh).is_none() {
+    let look = |vm: &mut Vm| {
+        refresh(vm);
+        crate::boxes::unseen::look_near(vm);
+    };
+    if crate::boxes::giving_way(vm, look).is_none() {
         // The next frame goes on with it.
         page(vm).tasks.draw();
         return Ok(());
     }
+    crate::boxes::unseen::tell(vm);
     crate::boxes::remembered::look(vm);
     crate::resize::look(vm)?;
     crate::boxes::anchors::drawn(page(vm));
