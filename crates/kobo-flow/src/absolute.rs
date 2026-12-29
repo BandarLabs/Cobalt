@@ -356,6 +356,12 @@ impl Flow {
                 }
                 _ => size[i] - used,
             };
+            // A table is never wider by itself than what it is placed in, also
+            // where it begins before that.
+            let left = match look.display.is_table() && i == look.mode.line() {
+                true => left.min(size[i] - e.margin_along(i)),
+                false => left,
+            };
             room[i] = Room::Is(left.max(0.0));
             let both = near[i].is_some() && far[i].is_some();
             let both = both && align[i].is_none() && center[i].is_none();

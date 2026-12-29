@@ -38,6 +38,9 @@ struct Column {
     most: f32,
     named: bool,
     share: Option<f32>,
+    /// What comes to the share: the edges of the cell that asks for it, where
+    /// columns go by the first row alone.
+    edges: f32,
 }
 
 impl Flow {
@@ -264,6 +267,7 @@ impl Flow {
                     if at + columns > MOST {
                         break;
                     }
+                    let rows = if rows == 0 { MOST } else { rows };
                     let rows = rows.min(last - row).max(1);
                     if taken.len() < at + columns {
                         taken.resize(at + columns, 0);
@@ -457,6 +461,9 @@ impl Flow {
                 _ => t.most.max(most),
             };
             t.named |= named.is_some();
+            if is_fixed && share.is_some() && !look.border_box {
+                t.edges = t.edges.max(e.inner_along(a));
+            }
             t.share = match (t.share, share) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
@@ -467,6 +474,9 @@ impl Flow {
             let c = &g.cells[i];
             let of = &mut all[c.column..c.column + c.columns];
             let gaps = space * (c.columns - 1) as f32;
+            // Columns that are to be shares take that much of it first.
+            by_shares(of, most - gaps, |t| &mut t.most);
+            by_shares(of, least - gaps, |t| &mut t.least);
             let sum: f32 = of.iter().map(|t| t.most).sum();
             let more = (most - gaps - sum).max(0.0);
             // What a wide cell needs goes to the columns that have no width of
@@ -485,11 +495,16 @@ impl Flow {
             }
             let sum: f32 = of.iter().map(|t| t.least).sum();
             let more = (least - gaps - sum).max(0.0);
-            let slack: f32 = of.iter().map(|t| (t.most - t.least).max(0.0)).sum();
-            for t in of.iter_mut() {
-                let part = match slack > 0.0 {
-                    true => (t.most - t.least).max(0.0) / slack,
-                    false => 1.0 / c.columns as f32,
+            let has_shares = of.iter().any(|t| t.share.is_some());
+            let any = has_shares && of.iter().any(|t| t.share.is_none());
+            let takes = |t: &Column| !any || t.share.is_none();
+            let count = of.iter().filter(|t| takes(t)).count() as f32;
+            let slack = |t: &Column| (t.most - t.least).max(0.0);
+            let all_slack: f32 = of.iter().filter(|t| takes(t)).map(slack).sum();
+            for t in of.iter_mut().filter(|t| takes(t)) {
+                let part = match all_slack > 0.0 {
+                    true => slack(t) / all_slack,
+                    false => 1.0 / count,
                 };
                 t.least += more * part;
                 t.most = t.most.max(t.least);
@@ -596,10 +611,31 @@ impl Flow {
         let mut bases = vec![0.0f32; g.rows.len()];
         let mut gots = Vec::with_capacity(g.cells.len());
         let mut below = vec![0.0f32; g.rows.len()];
-        for c in &g.cells {
+        // Whether anything says how high the table is, and whether that comes
+        // to something.
+        let is_told = !look.size[b].is_auto() || ask.known[b].is_some();
+        let is_certain = ask.known[b].is_some() || self.named_own(id, b, view_height, &e).is_some();
+        // Shares of the height of a cell count once that is known, and until
+        // then what scrolls in it needs no room. The cell is told so by its own
+        // room, see [`Measures`].
+        let across: Vec<Room> = (g.cells.iter())
+            .map(|c| {
+                let own = &self.node(c.id).look;
+                if own.mode.vertical != mode.vertical {
+                    Room::Most
+                } else if is_certain || self.is_height_certain(id, c.id, b) {
+                    Room::Least
+                } else if is_told || !own.size[b].is_auto() {
+                    Room::Is(0.0)
+                } else {
+                    Room::Most
+                }
+            })
+            .collect();
+        for (c, &across) in g.cells.iter().zip(&across) {
             let ask = Ask {
                 known: mode.of(Some(span(c)), None),
-                room: mode.of(Room::Is(span(c)), Room::Most),
+                room: mode.of(Room::Is(span(c)), across),
                 whole: mode.of(self.told_of_width(c.id, width), None),
                 // What is in it stands above, in the middle or below in the
                 // height that it is told, so it has to be known how high that
@@ -613,6 +649,7 @@ impl Flow {
                 Some(Done::Stretched(was, got, vertical))
                     if vertical == mode.vertical
                         && was.known[a] == ask.known[a]
+                        && was.room[b] == ask.room[b]
                         && was.whole == ask.whole =>
                 {
                     got
@@ -624,10 +661,9 @@ impl Flow {
                 self.node(c.id).look.vertical_align,
                 VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
             );
-            if by_base && c.rows == 1 {
-                // One without a line stands on its contents.
-                let up = self.lines_from(c.id, &got, mode)[0];
-                let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
+            // One without a line has nothing that could stand beside others.
+            let up = self.lines_from(c.id, &got, mode)[0];
+            if let Some(up) = up.filter(|_| by_base && c.rows == 1) {
                 bases[c.row] = bases[c.row].max(up);
                 below[c.row] = below[c.row].max(tall - up);
             }
@@ -712,7 +748,7 @@ impl Flow {
             };
             mode.of(one(a, at[0], width), one(b, at[1], height))
         };
-        for (c, (got, tall)) in g.cells.iter().zip(&gots) {
+        for ((c, (got, _)), &across) in g.cells.iter().zip(&gots).zip(&across) {
             let w = span(c);
             let h = (tops[c.row + c.rows] - tops[c.row] - line_space).max(0.0);
             let is_away = (c.row..c.row + c.rows).all(|r| is_away(1, r))
@@ -731,13 +767,12 @@ impl Flow {
                 VerticalAlign::Middle => free / 2.0,
                 VerticalAlign::Bottom => free,
                 _ if c.rows > 1 => 0.0,
-                _ => {
-                    let up = self.lines_from(c.id, got, mode)[0];
-                    let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
-                    (bases[c.row] - up).clamp(0.0, free)
-                }
+                _ => match self.lines_from(c.id, got, mode)[0] {
+                    Some(up) => (bases[c.row] - up).clamp(0.0, free),
+                    None => 0.0,
+                },
             };
-            self.stretch_cell(c.id, *got, mode, [w, h], width, lift);
+            self.stretch_cell(c.id, *got, mode, [w, h], width, (lift, across));
             let moved = self.moved(c.id, mode.of(Some(width), None));
             let at = put([left[c.column], tops[c.row]], mode.of(w, h));
             let p = &mut self.node_mut(c.id).place;
@@ -790,9 +825,12 @@ impl Flow {
             if self.node(c).look.caption_below {
                 top += height - captions[1];
             }
+            let moved = self.moved(c, mode.of(Some(width), None));
+            let at = put([start, top], size);
             let p = &mut self.node_mut(c).place;
             p.holder = id;
-            p.at = put([start, top], size);
+            p.moved = moved;
+            p.at = [at[0] + moved[0], at[1] + moved[1]];
         }
         self.node_mut(id).place.size = mode.of(width, height);
         // It stands on the text of its first row, or on the lower end of what is
@@ -800,9 +838,9 @@ impl Flow {
         // go by its last row.
         let of_row = |n: usize| match bases.get(n) {
             Some(b) if *b > 0.0 => Some(tops[n] + b),
-            _ => (g.cells.iter().zip(&gots))
-                .filter(|c| c.0.row == n)
-                .map(|(c, (_, tall))| tops[n] + tall - self.edge_below(c.id, mode))
+            _ => (g.cells.iter())
+                .filter(|c| c.row == n && c.rows == 1)
+                .map(|c| tops[n] + heights[n] - self.edge_below(c.id, mode))
                 .reduce(f32::max),
         };
         Got {
@@ -850,6 +888,23 @@ impl Flow {
         let hangs = |l: &Len| matches!(l, Len::Part(_) | Len::Math(_));
         let look = &self.node(id).look;
         look.padding.iter().any(hangs).then_some(width)
+    }
+    /// Whether the style of a cell, of its row or of the group that is in says
+    /// how high it is, whatever is in it.
+    fn is_height_certain(&self, table: Id, cell: Id, axis: usize) -> bool {
+        let mut at = cell;
+        for _ in 0..4 {
+            let Some(n) = self.nodes.get(at as usize).filter(|_| at != table) else {
+                return false;
+            };
+            if matches!(n.look.size[axis], Len::Px(_))
+                || n.look.resized_by(Which::Own, axis).is_some()
+            {
+                return true;
+            }
+            at = n.parent;
+        }
+        false
     }
     /// What there is of a cell below its contents.
     fn edge_below(&self, id: Id, mode: Mode) -> f32 {
@@ -955,13 +1010,13 @@ impl Flow {
         mode: Mode,
         [wide, high]: [f32; 2],
         width: f32,
-        lift: f32,
+        (lift, across): (f32, Room),
     ) {
         let size = mode.of(wide, high);
         let b = mode.block();
         let ask = Ask {
             known: size.map(Some),
-            room: size.map(Room::Is),
+            room: mode.of(Room::Is(wide), across),
             whole: mode.of(self.told_of_width(id, width), None),
             own: true,
             lift,
@@ -976,9 +1031,18 @@ impl Flow {
         let look = self.node(id).look.clone();
         let hangs = |l: Len| matches!(l, Len::Part(_) | Len::Math(_) | Len::Stretch);
         let all = self.of_cell(id);
+        // Shares of a height that only the contents of the row make up come to
+        // nothing. Pictures and tables have always gone by it all the same.
         let shares = all.iter().any(|&k| {
-            let s = &self.node(k).look;
-            hangs(s.size[b]) || hangs(s.min[b]) || hangs(s.max[b])
+            let n = self.node(k);
+            let s = &n.look;
+            let is_kept = across == Room::Least
+                || look.mode.vertical != mode.vertical
+                || self.reaching
+                || matches!(n.kind, Kind::Replaced(_))
+                || s.display.is_table()
+                || s.size[b] == Len::Stretch;
+            is_kept && (hangs(s.size[b]) || hangs(s.min[b]) || hangs(s.max[b]))
         });
         if shares || look.mode.vertical || look.tracks.is_some() {
             let mut now = ask;
@@ -1074,6 +1138,31 @@ fn widths(all: &[Column]) -> [f32; 2] {
     }
     [least, most.max(least).min(crate::FAR)]
 }
+/// Makes the columns that are to be shares of the table as large as those are
+/// of what a cell over several of them needs, as far as that goes.
+fn by_shares(of: &mut [Column], need: f32, what: fn(&mut Column) -> &mut f32) {
+    let sum: f32 = of.iter().filter_map(|t| t.share).sum();
+    if sum <= 0.0 || need <= 0.0 {
+        return;
+    }
+    // Where there is no other column, all of it goes to them.
+    let has_others = of.iter().any(|t| t.share.is_none());
+    let scale = if sum > 1.0 || !has_others {
+        1.0 / sum
+    } else {
+        1.0
+    };
+    let have: f32 = of.iter_mut().map(|t| *what(t)).sum();
+    let mut left = (need - have).max(0.0);
+    for t in of {
+        if let Some(p) = t.share {
+            let x = what(t);
+            let by = (p * scale * need - *x).clamp(0.0, left);
+            *x += by;
+            left -= by;
+        }
+    }
+}
 /// Whether its columns go by the first row alone, which takes a width that is
 /// not just what they come to.
 fn is_fixed(look: &Look, axis: usize) -> bool {
@@ -1103,7 +1192,9 @@ fn share_out(all: &[Column], width: f32, is_fixed: bool) -> Vec<f32> {
         }
         *left -= sum * part;
     };
-    give(&mut out, &mut left, &|c| c.share.map(|p| p * width));
+    give(&mut out, &mut left, &|c| {
+        c.share.map(|p| p * width + c.edges)
+    });
     give(&mut out, &mut left, &|c| {
         (c.share.is_none() && c.named).then_some(c.most)
     });

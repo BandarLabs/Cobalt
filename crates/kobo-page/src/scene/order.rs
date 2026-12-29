@@ -949,10 +949,15 @@ impl Painter<'_, '_> {
                 )
             })
             .collect();
-        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
+        // With the cells and rows that the layout made for what needs them.
+        let mut work: Vec<Id> = self.d.made(id).to_vec();
+        work.extend(self.d.kids(id).iter().rev());
         while let Some(i) = work.pop() {
             match self.d.look(i).display {
-                Display::Row => work.extend(self.d.kids(i).iter().rev()),
+                Display::Row => {
+                    work.extend(self.d.made(i));
+                    work.extend(self.d.kids(i).iter().rev());
+                }
                 Display::Cell => {
                     let cell = self.frame(i).border;
                     let pieces = self.d.column_pieces(i);

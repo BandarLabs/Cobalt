@@ -152,6 +152,7 @@ impl Painter<'_, '_> {
         let mut cells: Vec<(Id, Rect)> = Vec::new();
         let mut rows: Vec<(Id, Rect, u8)> = Vec::new();
         let mut work: Vec<Id> = self.d.kids(table).to_vec();
+        work.extend(self.d.made(table));
         while let Some(i) = work.pop() {
             let d = self.d.look(i).display;
             let r = self.frame(i).border;
@@ -160,10 +161,12 @@ impl Painter<'_, '_> {
                 Display::Row => {
                     rows.push((i, r, OF_ROW));
                     work.extend(self.d.kids(i));
+                    work.extend(self.d.made(i));
                 }
                 d if d.is_group() => {
                     rows.push((i, r, OF_GROUP));
                     work.extend(self.d.kids(i));
+                    work.extend(self.d.made(i));
                 }
                 // There may be more columns than have a cell.
                 Display::Column if r.size.iter().all(|x| *x > 0.0) => {

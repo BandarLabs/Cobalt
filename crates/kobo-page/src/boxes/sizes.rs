@@ -57,10 +57,15 @@ pub fn spans(p: &Page, n: NodeId) -> [u16; 2] {
         return [1, 1];
     }
     match &*e.name.local {
-        "td" | "th" => [
-            count(p, n, "colspan", 1, 1000) as u16,
-            count(p, n, "rowspan", 1, 1000) as u16,
-        ],
+        "td" | "th" => {
+            let rows = p.dom.attr(n, &LocalName::from("rowspan"));
+            let rows = match rows.and_then(crate::number::integer) {
+                // To the end of its group.
+                Some(0.0) => 0,
+                _ => count(p, n, "rowspan", 1, 65_534) as u16,
+            };
+            [count(p, n, "colspan", 1, 1000) as u16, rows]
+        }
         "col" | "colgroup" => [count(p, n, "span", 1, 1000) as u16, 1],
         _ => [1, 1],
     }

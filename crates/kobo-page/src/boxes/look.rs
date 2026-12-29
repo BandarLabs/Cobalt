@@ -476,8 +476,15 @@ impl Maker<'_> {
             return *l;
         }
         let env = self.env;
-        if compute::share(t, &env, 100.0).is_none() {
+        let of = |whole: f64| compute::share(t, &env, whole);
+        let Some(all) = of(100.0) else {
             return Len::Auto;
+        };
+        // A sum that comes to a plain share is one, which counts for more in
+        // tables than one that nobody can look into.
+        let is_plain = |whole: f64| of(whole).is_some_and(|x| x == all * whole / 100.0);
+        if t.contains('%') && is_plain(0.0) && is_plain(50.0) && is_plain(20_000.0) {
+            return Len::Part((all / 100.0).clamp(-FAR, FAR) as f32);
         }
         let text = t.to_string();
         let sum = move |whole: f32| {

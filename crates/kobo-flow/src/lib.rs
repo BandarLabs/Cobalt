@@ -684,8 +684,10 @@ impl Flow {
             self.touch(id);
         }
     }
+    /// Over how many columns and rows a cell goes. No rows stand for all that
+    /// are left in its group.
     pub fn set_spans(&mut self, id: Id, spans: [u16; 2]) {
-        let spans = spans.map(|s| s.clamp(1, 1000));
+        let spans = [spans[0].clamp(1, 1000), spans[1].min(65_534)];
         if self.node(id).spans != spans {
             self.node_mut(id).spans = spans;
             self.touch(id);

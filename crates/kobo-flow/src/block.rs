@@ -120,6 +120,18 @@ impl Out {
     }
 }
 
+/// What it is that is measured where the boxes in a cell are laid out to find
+/// how high that is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Measures {
+    /// Everything as it is by itself.
+    All,
+    /// Something says how high the cell is, but nobody knows of what that is a
+    /// share.
+    Told,
+    /// The cell will have a height that shares are of.
+    Certain,
+}
 /// The state while boxes are put into one that contains them.
 pub(crate) struct Run<'a> {
     pub owner: Id,
@@ -150,6 +162,7 @@ pub(crate) struct Run<'a> {
     pub ends: Vec<Ended>,
     /// How far down the last line comes.
     pub lined: f32,
+    pub measures: Measures,
 }
 /// How far a line came, and whether there is more than one word on it.
 #[derive(Clone, Copy)]
@@ -677,6 +690,21 @@ impl Flow {
         }
         size.max(e.inner_along(mode.block()))
     }
+    /// A box that scrolls and is a share of the cell it is in asks for no
+    /// height while it is still to be found how high that cell is.
+    fn scrolls_in_cell(&self, run: &Run, id: Id, e: &Edges) -> Option<f32> {
+        let b = run.mode.block();
+        let look = &self.node(id).look;
+        let goes = match run.measures {
+            Measures::All => false,
+            // It may come to nothing, unless it says how high it is at least.
+            Measures::Told => !look.min[b].is_auto() && look.min[b] != Len::ZERO,
+            Measures::Certain => true,
+        };
+        let scrolls = look.overflow[b] == Overflow::Scroll;
+        let is_share = crate::tracks::is_share(look.size[b]) && run.base.is_none();
+        (goes && scrolls && is_share).then(|| e.inner_along(b))
+    }
     /// The first place no higher than `y` where a box fits beside the floats
     /// that nothing around it reaches into, if it is so `high`. `along` is how
     /// long it would be by itself and where it would begin. Gives where it is
@@ -876,6 +904,7 @@ impl Flow {
             }
             let mut whole = [Some(run.line); 2];
             whole[b] = base;
+            let filled = filled.or_else(|| self.scrolls_in_cell(run, id, &e));
             let known_block = filled.map(|f| {
                 let (least, most) = self.bounds(id, b, run.base, &e);
                 f.min(most).max(least)
@@ -1048,6 +1077,7 @@ impl Flow {
                 high: 0.0,
                 ends: Vec::new(),
                 lined: 0.0,
+                measures: Measures::All,
             };
             flow.flow(&mut run, &kids);
             let mark = flow.room_for_mark(id, run.first);
@@ -1475,6 +1505,11 @@ impl Flow {
             Some(t) => kids.iter().copied().filter(|&k| k != t).collect(),
             None => kids,
         };
+        let measures = match (look.display, ask.own, ask.room[b]) {
+            (Display::Cell, false, Room::Least) => Measures::Certain,
+            (Display::Cell, false, Room::Is(_)) => Measures::Told,
+            _ => Measures::All,
+        };
         let mut run = Run {
             owner: id,
             mode,
@@ -1496,6 +1531,7 @@ impl Flow {
             high: 0.0,
             ends: Vec::new(),
             lined: 0.0,
+            measures,
         };
         if self.is_formula(id) {
             self.formula_in(&mut run, id);
