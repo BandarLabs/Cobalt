@@ -52,8 +52,11 @@ pub fn lay_out(vm: &mut Vm) -> Option<[f32; 2]> {
         return None;
     }
     boxes::refresh(vm);
-    if !boxes::is_half_done(page(vm)) && crate::viewport::needs_more(page(vm)) {
+    // What is made smaller may turn out not to fit yet, a few times at most.
+    let mut done = 0;
+    while !boxes::is_half_done(page(vm)) && crate::viewport::needs_more(page(vm), done) {
         boxes::refresh(vm);
+        done += 1;
     }
     if boxes::is_half_done(page(vm)) {
         return None;
