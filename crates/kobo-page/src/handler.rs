@@ -261,10 +261,11 @@ fn replace(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
 /// listeners.
 fn store(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
     crate::event::heard(vm, kind);
+    let from = crate::windows::caller(vm);
     let list = page(vm).listeners.entry(o).or_default();
     let at = list.iter().position(|l| l.handler && l.kind == kind);
     match (at, v.is_null()) {
-        (Some(i), false) => list[i].callback = v,
+        (Some(i), false) => (list[i].callback, list[i].from) = (v, from),
         (Some(i), true) => {
             list[i].removed.set(true);
             list.remove(i);
@@ -278,6 +279,7 @@ fn store(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
             once: false,
             removed: Rc::new(Cell::new(false)),
             handler: true,
+            from,
         }),
     }
     if page(vm).listeners.get(&o).is_some_and(Vec::is_empty) {

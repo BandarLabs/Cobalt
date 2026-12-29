@@ -55,6 +55,8 @@ pub struct Listener {
     pub removed: std::rc::Rc<std::cell::Cell<bool>>,
     /// An `onclick` attribute or property rather than `addEventListener`.
     pub handler: bool,
+    /// The window whose script put it here.
+    pub from: kobo_js::RealmId,
 }
 
 pub struct Page {

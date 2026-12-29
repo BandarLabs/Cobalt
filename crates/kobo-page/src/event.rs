@@ -762,6 +762,7 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::UNDEFINED);
     }
     let removed = Rc::new(Cell::new(false));
+    let from = windows::caller(vm);
     page(vm).charge(crate::budget::LISTENER);
     let list = page(vm).listeners.entry(o).or_default();
     list.push(Listener {
@@ -772,6 +773,7 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
         once,
         removed: removed.clone(),
         handler: false,
+        from,
     });
     if let Some(s) = signal {
         crate::abort::on_abort(vm, s, crate::abort::Then::Unlisten(o, removed));
@@ -1298,6 +1300,7 @@ struct Ready {
     once: bool,
     removed: Rc<Cell<bool>>,
     handler: bool,
+    from: kobo_js::RealmId,
 }
 fn run_listeners(
     vm: &mut Vm,
@@ -1320,6 +1323,7 @@ fn run_listeners(
             once: l.once,
             removed: l.removed.clone(),
             handler: l.handler,
+            from: l.from,
         })
         .collect();
     vm.root(o.into());
@@ -1331,10 +1335,13 @@ fn run_listeners(
 /// Whether the window that something belongs to is still shown. What is in a
 /// page that has gone hears of nothing any more.
 fn is_on(vm: &mut Vm, o: Obj) -> bool {
-    if !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
+    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
+    // What was adopted into the document of a frame went away with that frame,
+    // and then there may be no other window left.
+    let of_main = doc.is_none_or(|d| d == page(vm).main_doc());
+    if of_main && !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
         return true;
     }
-    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
     let of = doc.and_then(|d| page(vm).wrapper(d)).unwrap_or(o);
     let r = vm.realm_of(of);
     crate::frame::is_live(page(vm), r)
@@ -1417,15 +1424,19 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
         if !in_shadow {
             page(vm).events.now = e.into();
         }
-        let run = |vm: &mut Vm| match l.handler {
-            true => crate::handler::call(vm, o, l.callback, e),
-            false => call_listener(vm, l.callback, shown, e),
+        let run = |vm: &mut Vm| {
+            let ours = crate::rest::takes(vm);
+            windows::called_for(vm, l.from, |vm| {
+                crate::rest::opened(vm, ours, |vm| match l.handler {
+                    true => crate::handler::call(vm, o, l.callback, e),
+                    false => call_listener(vm, l.callback, shown, e),
+                })
+            })
         };
         then(vm, ours, &[old, e.into()], run, move |vm, r, kept| {
-            page(vm).events.now = kept[0];
-            page(vm).events.inside = outer;
-            data(vm, e).passive = false;
-            match r {
+            // It is still the event of the window for whoever hears of the
+            // error.
+            let r = match r {
                 Err(t) if !t.is_stopped() => {
                     data(vm, e).threw = true;
                     nothing(crate::rest::closed(vm, |vm| {
@@ -1433,7 +1444,11 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
                     }))
                 }
                 r => r,
-            }
+            };
+            page(vm).events.now = kept[0];
+            page(vm).events.inside = outer;
+            data(vm, e).passive = false;
+            r
         })
     })
 }
