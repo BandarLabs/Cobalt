@@ -403,9 +403,15 @@ fn compile(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
         crate::script::report(vm, t.value())?;
         return Ok(Value::NULL);
     }
-    // Without names of its own, which would hide those of the page.
+    // Without names of its own, which would hide those of the page. A function
+    // that has a name knows itself by it, but `onload()` in the attribute of a
+    // `body` is a function of the page.
+    let made = match on_window && body.contains(&name) {
+        true => format!("({{{name}: function({params}) {{\n{body}\n}}}}).{name}"),
+        false => format!("function {name}({params}) {{\n{body}\n}}"),
+    };
     let source = format!(
-        "(function(){{with(arguments[0]||{{}}){{with(arguments[1]||{{}}){{with(arguments[2]||{{}}){{return function {name}({params}) {{\n{body}\n}}}}}}}}}})"
+        "(function(){{with(arguments[0]||{{}}){{with(arguments[1]||{{}}){{with(arguments[2]||{{}}){{return {made}}}}}}}}})"
     );
     let url = page_url(vm);
     let make = vm.eval_part(kobo_js::Script {
