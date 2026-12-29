@@ -8170,3 +8170,50 @@ fn a_page_sent_back_to_browse_opens_there_and_its_links_stay() {
     let link = link_to(&runner, "Clockwork");
     assert_eq!(asked_about(&runner.action(link)).as_deref(), Some(WORK));
 }
+
+/// One process for the whole sequence. A fresh runner at each step would hide
+/// state left behind across page turns, sleep and interrupted fetches.
+#[test]
+#[ignore = "browser benchmark endurance gate"]
+fn browser_endurance() {
+    let mut r = runner(TextScale::Default);
+    // As on the reader, return each cancelled timer to the SDK. Otherwise
+    // the test itself would keep the slot for every abandoned timer.
+    let mut store = Store::default();
+    macro_rules! deliver {
+        ($event:expr) => {{
+            let commands = $event;
+            let commands = store.pump(&mut r, commands);
+            settle(&mut r, commands);
+        }};
+    }
+    for round in 0..250 {
+        if round < 100 {
+            let web = link_to(&r, "example.com");
+            deliver!(follow(&mut r, web));
+            assert!(
+                r.app().pending.is_some(),
+                "fetch {round}, {:?}",
+                r.app().view
+            );
+            let id = pending_task(&r);
+            deliver!(r.task_outcome(id, TaskOutcome::Failed(TaskError::TimedOut)));
+            assert!(matches!(r.app().view, View::Failed(_, Failure::TimedOut)));
+            deliver!(r.action(action_id("return")));
+            deliver!(r.suspend());
+            deliver!(r.resume());
+            assert_eq!(title(&r), "Browse: sample pages", "resume {round}");
+        }
+        let article = link_to(&r, "Notes on reading");
+        deliver!(follow(&mut r, article));
+        deliver!(r.page_turn(true));
+        assert_eq!(r.app().loaded.as_ref().unwrap().page, 1, "turn {round}");
+        deliver!(r.action(action_id("back")));
+        assert_eq!(title(&r), "Browse: sample pages", "back {round}");
+        deliver!(r.action(action_id("forward")));
+        assert_eq!(title(&r), "Notes on reading from paper screens");
+        assert_eq!(r.app().loaded.as_ref().unwrap().page, 1, "forward {round}");
+        deliver!(r.action(action_id("back")));
+        assert_eq!(title(&r), "Browse: sample pages");
+    }
+}

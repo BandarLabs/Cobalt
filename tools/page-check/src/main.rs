@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! page-check wpt [--suite DIR] [--jobs N] [--time-limit SECONDS]
-//!                [--list-failures FILE] [--server HOST:PORT] [--workers] [--https] PATH...
+//!                [--report FILE] [--list-failures FILE] [--server HOST:PORT] [--workers] [--https] PATH...
 //!                                         with --workers only what runs in one
 //! page-check show [--suite DIR] PATH      one test with every subtest
 //! page-check page [--width PIXELS] FILE   a page of your own: console and HTML
@@ -71,6 +71,8 @@ pub struct Settings {
     pub suite: PathBuf,
     pub jobs: usize,
     pub limit: Duration,
+    /// One row per test URL, including passing files and incomplete runs.
+    pub report: Option<PathBuf>,
     pub failures: Option<PathBuf>,
     pub server: Option<String>,
     /// Run the tests in workers that can be, and no others.
@@ -118,6 +120,7 @@ fn main() {
         suite: PathBuf::from(std::env::var("WPT_SUITE").unwrap_or_else(|_| "wpt".into())),
         jobs: 4,
         limit: Duration::from_secs(20),
+        report: None,
         failures: None,
         server: None,
         workers: false,
@@ -151,6 +154,7 @@ fn main() {
             "--suite" => s.suite = value().into(),
             "--jobs" => s.jobs = value().parse().unwrap_or(1),
             "--time-limit" => s.limit = Duration::from_secs(value().parse().unwrap_or(20)),
+            "--report" => s.report = Some(value().into()),
             "--list-failures" => s.failures = Some(value().into()),
             "--keep" => s.kept = Some(value().into()),
             "--saved" => s.saved = Some(value().into()),

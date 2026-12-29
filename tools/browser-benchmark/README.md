@@ -1,4 +1,143 @@
-# Browse readiness checks
+# Compare Browse with other browsers
+
+Run from the repository root with Python 3.9+, the workspace Rust toolchain
+and stable Google Chrome. Install the two Python dependencies in an isolated
+environment. Use a fresh output directory per build. The HTML report opens
+locally and needs no server. Read the per-suite status before comparing scores.
+
+```sh
+python3 -m venv target/browser-env
+. target/browser-env/bin/activate
+python -m pip install 'playwright==1.60.0' 'Pillow>=9'
+bench=tools/browser-benchmark/bench.py
+python "$bench" report
+python "$bench" safety fixture sim
+python "$bench" visual visual-peers --jobs 3
+python "$bench" visual visual-peers --limit 0 --out target/browser-all
+python "$bench" wpt
+python "$bench" sites
+python "$bench" js --test262 /path/to/test262
+# On a Mac with Smalt installed
+python "$bench" fixture --repeat 3 --smalt --out target/browser-mac
+python "$bench" native --mac-source ../cobalt-smalt/desktop/browse-macos --out target/browser-mac
+```
+
+The default output is `target/browser-report/index.html`. `report` rebuilds
+the page without running browsers. The five archived public results are
+available immediately from [aligned.json](aligned.json). `peers` refreshes
+them in the output directory. The dashboard presents the subsets separately.
+Do not combine their percentages into a single browser score.
+
+## What the checks measure
+
+- **Static layout and paint**. The first 5,000 are a holdout from the 552
+  earlier cases. Selection excludes their document hashes before any
+  rendering. Within each area a fixed SHA-256 ordering of paths is interleaved
+  round-robin. The [32 priority areas](areas.txt) plus the support and visual
+  directories in [wpt.py](wpt.py) give 7,159 new cases at the pinned revision.
+  CSS2 contributes 1,086 of the first 5,000. `--limit 0` enumerates markup
+  across the entire WPT tree, retains that prefix, and includes previously
+  tested cases in the remaining population. At this pin it finds 13,550
+  distinct eligible documents. `--limit 20` is a quick check. Repeat an
+  interrupted command with `--resume` to keep completed results only when
+  the renderer, Chrome version, driver, viewport and input list match.
+- The static lane selects self-contained HTML and XHTML up to 2 MiB with
+  one local match or mismatch reference. It rejects known dependencies,
+  special headers, fuzzy metadata, identical source pairs and multi-reference
+  graphs. See the exact filters in [visual.py](visual.py). This is a
+  conservative local selection. The official WPT runner uses its own manifest.
+  Both engines paint the same verified bytes at 800 × 600 and scale 1 with
+  scripts and network disabled. Exact RGB equality decides a match, inequality
+  decides a mismatch, and equal uniform frames earn no credit. A mismatch
+  relation alone cannot prove the right thing was drawn. System fonts,
+  animation timing and antialiasing can affect results. Check the Chrome
+  verdict and both reference images before treating a pixel delta as a bug.
+  `eligible.tsv` records both hashes. `visual.tsv` gives IDs and pixel
+  counts. The first 80 cases keep all four screenshots.
+- **Scripts and resources**. The local fixture gives Chrome and the shared
+  page engine the same HTML, JS, CSS and SVG at 536 × 635 and scale 2.
+  It measures known DOM, layout, script, event and hit-test results. On
+  macOS `--smalt` also drives the installed Smalt page process using its
+  frame protocol. Supply an alternate executable after the flag if needed.
+  The Mac run requires Darwin. It does not test the window, network broker
+  or whole app. The binary hash identifies the tested installation.
+- **Native Mac window**. On macOS 14.4+ with Swift command-line tools,
+  point `--mac-source` at the Smalt checkout containing `Checks.swift`
+  (desktop/browse-macos branch). The runner builds its Swift window with
+  `CHECKS`, uses a fresh temporary data directory and starts the installed
+  engine as broker. It opens journey 001 over HTTPS, sends wheel events, clicks
+  the IANA link and uses Back. It requires a network connection. No screen recording or input to other apps
+  is needed. The report identifies both the engine and Swift source hashes.
+  This is an instrumented window, separate from the packaged app.
+- **Platform APIs**. `wpt` fetches the revision shared by the five
+  [wpt.fyi runs](wpt-runs.json), runs page-check for window and worker
+  tests in HTTP and HTTPS modes, and joins exact URLs including queries.
+  Use `--wpt DIR` for an existing clean checkout. `compare` reuses four
+  local TSV files. `--server HOST:PORT` enables an existing local WPT server.
+  Without it, dynamic endpoints may fail. This runner selects supported
+  variants, excludes tentative tests and has its own timeout model. A file
+  passes only with a successful harness and every reported assertion
+  passing. Empty harnesses, crashes and timeouts receive no credit.
+  Missing results, unmet preconditions and skipped cases stay outside
+  the shared denominator. `comparison.tsv` flags unequal assertion
+  counts. Query and count agreement still cannot prove subtest equivalence.
+  The public Chrome run is Canary on Linux. Local screenshots use the
+  installed stable browser unless `--channel` overrides it.
+- **Real sites**. `sites` visits all 100 URLs in fresh Chrome contexts,
+  records bounded successful GET bodies in temporary storage and replays
+  those bytes in Chrome and Browse. It measures text markers, page dimensions,
+  visible element counts, scrolling and return, selected text entry without
+  submission, and whether a tap asks for the expected URL. Response bodies
+  are capped at 2 MiB each, up to 80 resources and about 8 MiB per page.
+  The replay lacks the full response headers, streaming, service workers and
+  live server state. Text in the DOM does not establish legibility. A tap
+  request does not prove a successful destination page or working Back.
+  Each row retains its remaining human task. Inspect both the missing
+  results and the denominator for each metric. The 404 is intentional.
+  No sign-in or existing browser profile is needed. Treat logs as local data.
+- **JavaScript**. Point `--test262` at a Test262 checkout with its harness.
+  Preserve its commit and paths when reporting results. The runner
+  distinguishes tests from strict, sloppy, raw and module runs.
+- **Safety and endurance**. The existing CI test job requires the Browse
+  checks for workspace and browser changes. A missing named test fails the
+  gate. These cover POST confirmation, cancellation, failed requests, stale
+  downloads, separate approvals, HTTPS upgrade, history and 250 navigation
+  cycles with 100 interruptions and suspend/resume cycles. They do not
+  establish long-term memory stability or complete security.
+- **Kobo simulator**. `sim` runs the committed browser routes with
+  `check-apps-sim.py`. A failed, skipped or empty route set cannot pass.
+  A simulation is separate from reader evidence.
+
+## Physical reader comparison
+
+Use one paired reader and the same firmware, network, cache policy,
+orientation, zoom, test URL and task. Coordinate exclusive use first.
+Open the URL in each browser, checking the full scheme and final address.
+Drive the steps on the reader. Capture each checkpoint while it is still
+visible, replacing the example values with actual observations.
+
+```sh
+device=tools/browser-benchmark/device.py
+conditions='Clara BW, portrait, Wi-Fi, default zoom, existing cache, trial 1'
+python "$device" browse 001 loaded --device "$READER" --build "$BROWSE_VERSION" \
+  --conditions "$conditions" --observed pass --out target/physical
+# After switching to Nickel and repeating the same step
+python "$device" nickel 001 loaded --device "$READER" --build "$FIRMWARE" \
+  --conditions "$conditions" --observed pass --out target/physical
+python "$bench" report --out target/physical
+```
+
+Checkpoints are `loaded`, `scroll`, `follow` and `back`. Record failures
+with `--observed fail` or `unreadable`. Leave impossible steps unpaired.
+Use a new folder for each trial. The CLI verifies the running environment,
+uses the paired device address as a local identifier, checks firmware and
+image size, and pairs the same case, step and stated conditions. Verify
+the physical device and visible Nickel page yourself. `--elapsed-ms` is
+optional operator timing. Never substitute command round-trip time.
+Framebuffer snapshots cannot measure optical refresh, ghosting or battery.
+Restore the previous app and keep reader screenshots out of git.
+
+## Existing network probes
 
 Each row of [urls.tsv](urls.tsv) has a stable ID, a public URL, a short text
 marker and a task to try on the reader. The first 30 cases focus on native

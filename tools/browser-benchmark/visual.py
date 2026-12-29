@@ -1,0 +1,279 @@
+"""Independent static WPT holdout. Both engines receive the same bytes offline."""
+import asyncio
+import collections
+import csv
+import hashlib
+from html.parser import HTMLParser
+import io
+import json
+from pathlib import Path
+import re
+import struct
+from urllib.parse import urljoin, urlsplit
+
+from wpt import HERE, AREAS, SUPPORT, VISUAL
+
+SIZE = (800, 600)
+ROOTS = ('css', 'html', 'mathml')
+FOCUS = tuple(AREAS + SUPPORT + VISUAL)
+# No script, font or image fetching in this lane. The live fixture covers those.
+DEPENDENCY = re.compile(rb'<(?:script|img|svg|iframe|object|video|canvas|embed|audio|base)\b|'
+                        rb'\b(?:src|srcset|onload)\s*=|url\s*\(|@import|\bahem\b|'
+                        rb'\bstylesheet\b|reftest-wait|name=["\']?fuzzy|http-equiv=["\']?refresh', re.I)
+
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.refs = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == 'link' and a.get('rel') in ('match', 'mismatch'):
+            self.refs.append((a['rel'], a.get('href') or ''))
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def source(suite, path):
+    file = suite / path
+    if (not file.resolve().is_relative_to(suite) or not file.is_file()
+            or file.suffix not in ('.html', '.htm', '.xht', '.xhtml') or file.stat().st_size > 2 << 20
+            or file.with_name(file.name + '.headers').exists()):
+        return None
+    data = file.read_bytes()
+    if not data or DEPENDENCY.search(data):
+        return None
+    return data
+
+
+def reference(test, body):
+    links = Links()
+    links.feed(body.decode('utf-8', 'replace'))
+    if len(links.refs) != 1:
+        return None
+    relation, ref = links.refs[0]
+    u = urlsplit(urljoin('/' + test, ref))
+    if not ref or u.scheme or u.netloc or u.query or u.fragment or u.path == '/' + test:
+        return None
+    return relation, u.path.lstrip('/')
+
+
+def focused(path):
+    # Git cone mode checks out immediate children of each ancestor too.
+    return (path.split('/')[0] in ROOTS and
+            any(path.startswith(d + '/') or d.startswith(path.rpartition('/')[0] + '/')
+                for d in FOCUS))
+
+
+def cohort(suite, full=False):
+    suite = suite.resolve()
+    old = HERE.parents[1] / 'apps/browser/tests/wpt'
+    old_hashes = set()
+    for name in ('visual', 'expanded', 'additional'):
+        for line in (old / (name + '.tsv')).read_text().splitlines():
+            old_hashes.add(line.split('\t')[2])
+    seen = set()
+    # Keep the original holdout as a stable prefix, even in a full checkout.
+    for extension in ([False, True] if full else [False]):
+        groups = collections.defaultdict(list)
+        roots = [suite] if extension else [suite / r for r in ROOTS]
+        for root in roots:
+            for file in sorted(root.rglob('*')):
+                if file.suffix not in ('.html', '.htm', '.xht', '.xhtml'):
+                    continue
+                test = file.relative_to(suite).as_posix()
+                if test.startswith('.git/') or (not extension and not focused(test)):
+                    continue
+                body = source(suite, test)
+                if not body or b'match' not in body or b'<link' not in body:
+                    continue
+                sha = digest(body)
+                if sha in seen or (not extension and sha in old_hashes):
+                    continue
+                link = reference(test, body)
+                if not link:
+                    continue
+                relation, ref = link
+                if not extension and not focused(ref):
+                    continue
+                target = source(suite, ref)
+                if target is None or body == target:
+                    continue
+                seen.add(sha)
+                area = '/'.join(test.split('/')[:2])
+                groups[area].append((test, ref, relation, sha, digest(target)))
+        yield from balance(groups)
+
+
+def balance(groups):
+    # Fix the order before observing any outcomes. Round-robin avoids a CSS2 prefix.
+    for rows in groups.values():
+        rows.sort(key=lambda row: digest(('browse-v1/' + row[0]).encode()))
+    for i in range(max(map(len, groups.values()), default=0)):
+        for name in sorted(groups):
+            if i < len(groups[name]):
+                yield groups[name][i]
+
+
+def select(suite, out, full=False):
+    rows = list(cohort(suite, full))
+    with (out / 'eligible.tsv').open('w') as f:
+        csv.writer(f, delimiter='\t', lineterminator='\n').writerows(rows)
+    print(len(rows), 'distinct eligible cases', flush=True)
+    return rows
+
+
+def difference(left, right):
+    from PIL import ImageChops
+    if left.size != SIZE or right.size != SIZE:
+        raise ValueError('Incorrect viewport')
+    r, g, b = ImageChops.difference(left, right).split()
+    return SIZE[0] * SIZE[1] - ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()[0]
+
+
+def score(left, right, relation):
+    changed = difference(left, right)
+    if not changed and all(lo == hi for lo, hi in left.getextrema()):
+        return 'INCONCLUSIVE'
+    return 'PASS' if (changed == 0) == (relation == 'match') else 'FAIL'
+
+
+class Worker:
+    def __init__(self, program):
+        self.program, self.proc = program, None
+
+    async def close(self):
+        if self.proc:
+            if self.proc.returncode is None:
+                self.proc.kill()
+            await self.proc.wait()
+            self.proc = None
+
+    async def render(self, data, xml):
+        from PIL import Image
+        if not self.proc:
+            self.proc = await asyncio.create_subprocess_exec(
+                self.program, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        self.proc.stdin.write(struct.pack('>BI', xml, len(data)) + data)
+        await self.proc.stdin.drain()
+        size, = struct.unpack('>I', await self.proc.stdout.readexactly(4))
+        if size != 3 * SIZE[0] * SIZE[1]:
+            raise ValueError('No complete RGB frame')
+        return Image.frombytes('RGB', SIZE, await self.proc.stdout.readexactly(size))
+
+
+def pending(log, cases):
+    completed = set()
+    if log.exists():
+        with log.open() as source:
+            for row in csv.DictReader(source, delimiter='\t'):
+                i = int(row['id'])
+                if (i in completed or not 0 <= i < len(cases) or cases[i][0] != row['test']
+                        or cases[i][2] != row['relation'] or not row['browse'] or not row['chrome']
+                        or row['reference_pixels'] is None):
+                    raise ValueError('Corrupt or unrelated visual log')
+                completed.add(i)
+    return ((i, case) for i, case in enumerate(cases) if i not in completed)
+
+
+async def measure(program, suite, out, cases, jobs, channel, resume=False):
+    from PIL import Image
+    from playwright.async_api import async_playwright
+    async with async_playwright() as pw:
+        chrome = await pw.chromium.launch(channel=channel, headless=True)
+        path = out / 'visual.tsv'
+        stamp = out / 'visual-inputs.json'
+        identity = dict(renderer=digest(program.read_bytes()), chrome=chrome.version,
+                        channel=channel, viewport=list(SIZE), driver=digest(Path(__file__).read_bytes()),
+                        cases=digest(json.dumps(cases).encode()), count=len(cases))
+        if resume and (not stamp.exists() or json.loads(stamp.read_text()) != identity):
+            raise ValueError('Resume requires identical browsers, script and inputs')
+        if not resume:
+            path.write_text('')
+        stamp.write_text(json.dumps(identity, indent=2) + '\n')
+        queue = pending(path, cases)
+        (out / 'chrome-version.txt').write_text(chrome.version + '\n')
+        with path.open('a', buffering=1) as log:
+            write = csv.writer(log, delimiter='\t', lineterminator='\n').writerow
+            if not path.stat().st_size:
+                write(['id', 'test', 'relation', 'browse', 'chrome', 'different_pixels', 'reference_pixels'])
+
+            async def task():
+                worker = Worker(program)
+                response = {}
+
+                async def serve(route):
+                    answer = response.get(route.request.url)
+                    if answer:
+                        await route.fulfill(body=answer[0], content_type=answer[1])
+                    else:
+                        await route.abort()
+
+                async def fresh_page():
+                    page = await chrome.new_page(viewport={'width': SIZE[0], 'height': SIZE[1]},
+                                                 device_scale_factor=1, java_script_enabled=False,
+                                                 service_workers='block')
+                    page.set_default_timeout(10000)
+                    await page.route('**/*', serve)
+                    return page
+
+                page = await fresh_page()
+
+                async def snapshot(url):
+                    await page.goto(url)
+                    png = await page.screenshot()
+                    return Image.open(io.BytesIO(png)).convert('RGB')
+
+                async def pair(path, expected):
+                    data = (suite / path).read_bytes()
+                    if digest(data) != expected:
+                        raise ValueError(f'Changed WPT bytes: {path}')
+                    xml = path.endswith(('.xht', '.xhtml'))
+                    url = 'https://bench.test/' + path
+                    response.clear()
+                    response[url] = (data, 'application/xhtml+xml' if xml else 'text/html')
+                    return await asyncio.gather(asyncio.wait_for(worker.render(data, xml), 12),
+                                                snapshot(url), return_exceptions=True)
+
+                try:
+                    for i, (test, ref, relation, a, b) in queue:
+                        left = await pair(test, a)
+                        # Restart on a broken or timed out frame before reading another.
+                        if isinstance(left[0], Exception):
+                            await worker.close()
+                        right = await pair(ref, b)
+                        results = []
+                        for x, y in zip(left, right):
+                            err = next((v for v in (x, y) if isinstance(v, Exception)), None)
+                            if err is None:
+                                results.append(score(x, y, relation))
+                            elif isinstance(err, (asyncio.IncompleteReadError, BrokenPipeError)):
+                                results.append('CRASH')
+                            elif 'Timeout' in type(err).__name__:
+                                results.append('TIMEOUT')
+                            else:
+                                results.append('ERROR')
+                        if results[0] not in ('PASS', 'FAIL', 'INCONCLUSIVE'):
+                            await worker.close()
+                        diffs = [difference(*pair) if all(isinstance(v, Image.Image) for v in pair)
+                                 else '' for pair in (left, right)]
+                        write([i, test, relation, *results, *diffs])
+                        if results[1] not in ('PASS', 'FAIL', 'INCONCLUSIVE'):
+                            # A crashed tab otherwise invalidates every later pair on this worker.
+                            await page.close()
+                            page = await fresh_page()
+                        if i < 80 and all(isinstance(v, Image.Image) for v in left + right):
+                            for role, frames in [('test', left), ('ref', right)]:
+                                for product, image in zip(('browse', 'chrome'), frames):
+                                    image.save(out / f'{i}-{role}-{product}.png')
+                finally:
+                    await worker.close()
+                    await page.close()
+
+            await asyncio.gather(*(task() for _ in range(jobs)))
+        await chrome.close()
+        if next(pending(path, cases), None) is not None:
+            raise RuntimeError('Incomplete visual results')

@@ -457,6 +457,22 @@ pub fn all(s: Settings) {
         }
     });
     let results = results.into_inner().expect("no thread panics");
+    if let Some(path) = &s.report {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path).expect("report file"));
+        writeln!(out, "url\tstatus\tpassed\ttotal").expect("report header");
+        for (url, o) in &results {
+            // An OK harness can still contain failures or no assertions at all.
+            writeln!(
+                out,
+                "{url}\t{}\t{}\t{}",
+                status(o.status),
+                o.passed(),
+                o.subtests.len()
+            )
+            .expect("report row");
+        }
+        out.flush().expect("complete report");
+    }
     if let Some(f) = &s.failures {
         let mut text = String::new();
         for (path, o) in &results {

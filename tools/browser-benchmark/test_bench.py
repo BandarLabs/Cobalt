@@ -1,0 +1,158 @@
+"""Accounting tests use small local examples. No network or installed browsers."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import device
+import dashboard
+import fixture
+import journeys
+import visual
+import wpt
+
+
+class Comparisons(unittest.TestCase):
+    def test_pins(self):
+        self.assertEqual({r['browser_name'] for r in wpt.RUNS},
+                         {'chrome', 'firefox', 'safari', 'ladybird', 'servo'})
+        for run in wpt.RUNS:
+            self.assertIn(wpt.REVISION, run['results_url'])
+        self.assertEqual(len(wpt.AREAS), len(set(wpt.AREAS)))
+
+    def test_archived_intersection(self):
+        def sample(run, cache):
+            return {
+                '/a/test.html': {'s': 'O', 'c': [1,1]},
+                '/b/test.html': {'s': 'P', 'c': [0,0]},
+                '/b/skipped.html': {'s': 'S' if run['browser_name']=='servo' else 'P', 'c': [0,0]},
+                '/b/timeout.html': {'s': 'T', 'c': [0,0]},
+            }
+        with patch.object(wpt, 'public', sample), tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            data = wpt.aligned(out)
+            self.assertEqual(data['selected'], 4)
+            self.assertEqual(data['areas']['all']['shared'], 3)
+            self.assertEqual(data['areas']['all']['chrome'], 2)
+            wpt.save_aligned(out/'aligned.json',data)
+            self.assertEqual(data,json.loads((out/'aligned.json').read_text()))
+            dashboard.render(out)
+            self.assertIn('Five public engines', (out/'index.html').read_text())
+
+    def test_incomplete_harness(self):
+        self.assertEqual(wpt.peer({'s': 'O', 'c': [0, 0]}), 'EMPTY')
+        self.assertEqual(wpt.peer({'s': 'O', 'c': [1, 2]}), 'FAIL')
+        self.assertEqual(wpt.peer({'s': 'T', 'c': [2, 2]}), 'TIMEOUT')
+        self.assertEqual(wpt.peer(None), 'MISSING')
+        with self.assertRaises(ValueError):
+            wpt.verdict('OK', 3, 2)
+
+    def test_common_denominator(self):
+        rows = {
+            '/css/a/1': ['PASS', 2, 2, 'FAIL', 'PASS'],
+            '/css/a/2': ['CRASH', 0, 0, 'PASS', 'PASS'],
+            '/css/a/3': ['PASS', 3, 3, 'SKIP', 'PASS'],
+            '/css/a/4': ['EMPTY', 0, 0, 'PASS', 'MISSING'],
+        }
+        c = wpt.summary(rows, ['chrome', 'servo'])['all']
+        self.assertEqual([c[k] for k in ('selected','shared','browse','chrome','servo')], [4,2,1,1,2])
+        self.assertEqual(c['chrome_only'], 1)
+        self.assertEqual(c['browse_over_chrome'], 1)
+
+    def test_no_double_counting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('window', 'secure'):
+                (Path(tmp) / (name + '.tsv')).write_text('url\tstatus\tpassed\ttotal\n/a\tOK\t1\t1\n')
+            with self.assertRaisesRegex(ValueError, 'Duplicate'):
+                wpt.local(Path(tmp))
+
+    def test_reference_eligibility(self):
+        test = 'css/test.html'
+        ref = b'<link rel=mismatch href="/css/ref.html">'
+        self.assertEqual(visual.reference(test, ref), ('mismatch','css/ref.html'))
+        for path in ('test.html', 'x.html?v', 'x.html#id', '//other.test/x'):
+            self.assertIsNone(visual.reference(test, f'<link rel="match" href="{path}">'.encode()))
+        self.assertIsNone(visual.reference(test, ref + ref))
+        for source in [b'<script>', b'@import "a";', b'<link rel=stylesheet>', b'url(a.jpg)']:
+            self.assertTrue(visual.DEPENDENCY.search(source))
+
+    def test_reproducible_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('css/CSS2', 'css/css-grid', 'other'):
+                folder = root / name
+                folder.mkdir(parents=True)
+                (folder/'r.html').write_text('<p>Reference')
+                for n in range(3):
+                    (folder/f'{n}.html').write_text(f'<link rel=match href="r.html">{name}{n}')
+            focused = list(visual.cohort(root))
+            all_rows = list(visual.cohort(root, True))
+            self.assertEqual(len(focused), 6)
+            self.assertEqual(len(all_rows), 9)
+            self.assertEqual(all_rows[:6], focused)
+            self.assertTrue(focused[1][0].startswith('css/css-grid/'))
+
+    def test_solid_pair_and_single_channel(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pixel tests need Pillow')
+        a = Image.new('RGB', visual.SIZE, 'white')
+        b = a.copy()
+        self.assertEqual(visual.score(a,b,'match'), 'INCONCLUSIVE')
+        b.putpixel((40, 10), (254,255,255))
+        self.assertEqual(visual.difference(a,b), 1)
+        self.assertEqual(visual.score(a,b,'match'), 'FAIL')
+        self.assertEqual(visual.score(a,b,'mismatch'), 'PASS')
+        with self.assertRaises(ValueError):
+            visual.difference(a, a.crop((0, 0, 3, 4)))
+
+    def test_pairing_physical_readers(self):
+        a = dict(product='browse', reader='a', firmware='4.2', panel=[1072,1448],
+                 case='001', step='scroll', conditions='portrait')
+        b = dict(a, product='nickel')
+        device.check_pair(a, b)
+        for key in a:
+            with self.assertRaises(ValueError):
+                device.check_pair(a, dict(b, **{key: 'other'}))
+
+    def test_resume_does_not_rescore_or_mix_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'visual.tsv'
+            log.write_text('id\ttest\trelation\tbrowse\tchrome\tdifferent_pixels\treference_pixels\n'
+                           '1\tb\tmatch\tTIMEOUT\tPASS\t\t\n')
+            cases = [('a','r','match'),('b','r','match')]
+            self.assertEqual(list(visual.pending(log,cases)), [(0,cases[0])])
+            with self.assertRaises(ValueError):
+                visual.pending(log,cases[::-1])
+
+    def test_truncated_mac_frame_and_result(self):
+        pipe = io.BytesIO()
+        fixture.send(pipe, b'S', 'title', b'hello')
+        self.assertEqual(list(fixture.fields(pipe.getvalue()[4:])), [b'title', b'hello'])
+        with self.assertRaises(ValueError):
+            list(fixture.fields(pipe.getvalue()[4:-1]))
+        with self.assertRaises(ValueError):
+            fixture.decode('RESULT-1')
+
+    def test_site_list_and_privacy(self):
+        self.assertEqual(len(journeys.read_cases()), 100)
+        self.assertEqual(journeys.stats(dict(text='Some Text', went=['private'], wrong=[]), 'text'),
+                         {'marker': True})
+
+    def test_failed_run_cannot_publish_last_score(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out/'visual-run.json').write_text(json.dumps(dict(status='FAILED', commit='a', dirty=False, platform='x')))
+            (out/'visual.tsv').write_text('stale')
+            dashboard.render(out)
+            page = (out/'index.html').read_text()
+            self.assertNotIn('Static rendering', page)
+            self.assertIn('FAILED', page)
+            self.assertNotIn('<b>',dashboard.table(['title'],[['<b>']]))
+
+
+if __name__ == '__main__':
+    unittest.main()
