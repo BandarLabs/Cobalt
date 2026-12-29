@@ -35,7 +35,7 @@ impl Painter<'_, '_> {
             false => Vec::new(),
         };
         if all.is_empty() {
-            return self.sheet(n, room, &mut Share::default());
+            return self.draw_shapes(n, room, &mut Share::default());
         }
         let boxed: Vec<NodeId> = all.iter().map(|b| b.1).collect();
         let dom = &page(self.vm).dom;
@@ -47,7 +47,7 @@ impl Painter<'_, '_> {
             // All of the shapes there are may come after the first box.
             match has_shapes.iter().position(|has| *has).filter(|_| many == 1) {
                 Some(i) if i > 0 => next.push((i, Work::Piece(id, None))),
-                _ => self.sheet(n, room, &mut share),
+                _ => self.draw_shapes(n, room, &mut share),
             }
         } else {
             let pieces = has_shapes.iter().enumerate().filter(|p| *p.1);
@@ -60,16 +60,16 @@ impl Painter<'_, '_> {
         self.work.extend(next.into_iter().rev().map(|w| w.1));
     }
     /// Paints the shapes between two of those boxes, or all there are.
-    pub(super) fn piece(&mut self, id: Id, part: Option<usize>) {
+    pub(super) fn drawing_piece(&mut self, id: Id, part: Option<usize>) {
         let Some(n) = self.element(id) else { return };
         let skin = self.skin(id);
         let f: Frame = self.frame(id);
         let room = f.shape(&skin, skin::Area::Content);
         let boxed = self.standing(id).into_iter().map(|b| b.1).collect();
         let mut share = Share::new(&page(self.vm).dom, n, boxed, part);
-        self.sheet(n, room, &mut share);
+        self.draw_shapes(n, room, &mut share);
     }
-    fn sheet(&mut self, n: NodeId, mut room: Shape, share: &mut Share) {
+    fn draw_shapes(&mut self, n: NodeId, mut room: Shape, share: &mut Share) {
         let size = room.rect.size;
         let mut svg = drawing::write(self.vm, n, size, share);
         if svg.is_empty() {

@@ -6,7 +6,6 @@ use super::Boxes;
 use crate::forms::{self, Type};
 use crate::page::Page;
 use crate::rect::Rect;
-use crate::scene::Painter;
 use kobo_dom::{NodeId, Text};
 use kobo_flow::style::TextAlign;
 
@@ -128,7 +127,7 @@ impl Boxes {
             return vec![rect(start + x - shift, y, w)];
         }
         let up = self.scrolled_by(n)[1];
-        let mut lines = Painter::wrapped(fonts, font, &text, room[0]);
+        let mut lines = crate::boxes::typed::wrapped(fonts, font, &text, room[0]);
         if lines.is_empty() {
             lines.push((0, 0));
         }

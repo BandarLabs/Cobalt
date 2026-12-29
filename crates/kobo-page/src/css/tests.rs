@@ -1184,3 +1184,24 @@ fn a_path_is_told_from_where_it_begins_to_count_and_has_to_be_one() {
         ],
     );
 }
+#[test]
+fn a_rule_for_passing_into_another_page_takes_no_words_that_mean_something_else() {
+    let of = |types: &str| {
+        format!(
+            "(() => {{ const s = new CSSStyleSheet; s.replaceSync('@view-transition {{ types: {types} }}'); \
+             return s.cssRules[0].types.join('|') }})()"
+        )
+    };
+    all_say(
+        "<p id=t>x",
+        &[
+            (&of("abc xyz"), "abc|xyz"),
+            (&of("abc\\\\ xyz"), "abc xyz"),
+            (&of("nOnE"), ""),
+            (&of("abc none"), ""),
+            (&of("abc -ua-x"), ""),
+            (&of("abc -uA-x"), "abc|-uA-x"),
+            (&of("abc, def"), ""),
+        ],
+    );
+}

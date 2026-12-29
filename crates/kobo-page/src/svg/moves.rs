@@ -139,6 +139,8 @@ pub fn connected(vm: &mut Vm, n: NodeId) {
     let is_loaded = loaded_at(vm, n).is_some();
     page(vm).has_moves = true;
     let m = page(vm).part::<Moves>();
+    // It may wait for something that happens before anybody has read it.
+    m.waits = true;
     if !m.all.contains(&n) {
         m.all.push(n);
     }
@@ -194,18 +196,46 @@ pub fn happened(vm: &mut Vm, e: kobo_js::Obj, path: &[NodeId]) {
                     let Cond::Event { of, name, by } = c else {
                         continue;
                     };
-                    let dom = &page(vm).dom;
-                    let of = match of {
-                        Some(id) => dom.by_id(dom.root(s.node), &(&**id).into()),
-                        None => s.target,
-                    };
-                    if *name == kind && of.is_some_and(|o| path.contains(&o)) {
+                    if *name != kind {
+                        continue;
+                    }
+                    let of = waited_for(&page(vm).dom, s, of.as_deref());
+                    if of.is_some_and(|o| path.contains(&o)) {
                         give(vm, s.node, which, *by);
                     }
                 }
             }
         }
     }
+}
+/// The element at which a movement waits for something to happen.
+fn waited_for(dom: &Dom, s: &Spec, name: Option<&str>) -> Option<NodeId> {
+    match name {
+        Some(id) => dom.by_id(dom.root(s.node), &id.into()),
+        None => s.target,
+    }
+}
+/// Whether anybody is to be told of such an event at a movement: a script, or
+/// another movement that begins or ends with it.
+fn is_awaited(vm: &mut Vm, n: NodeId, kind: &str) -> bool {
+    if crate::event::listens(vm, n, kind) {
+        return true;
+    }
+    if !moves(page(vm)).is_some_and(|m| m.waits) {
+        return false;
+    }
+    let all = groups(vm);
+    let dom = &page(vm).dom;
+    let mut conds = all
+        .iter()
+        .flat_map(|g| &g.specs)
+        .flat_map(|s| s.begins.iter().chain(&s.ends).map(move |c| (s, c)));
+    conds.any(|(s, c)| match c {
+        Cond::Event { of, name, .. } => {
+            name == kind && waited_for(dom, s, of.as_deref()) == Some(n)
+        }
+        _ => false,
+    })
 }
 
 // ---- Time ----
@@ -250,6 +280,14 @@ fn groups(vm: &mut Vm) -> Rc<Vec<Group>> {
         let Some(root) = root_of(&p.dom, n) else {
             continue;
         };
+        // What is not for this reader does not move anything either.
+        let mut around = Some(n);
+        while let Some(u) = around.filter(|&u| super::suits_page(p, u)) {
+            around = p.dom.composed_parent(u);
+        }
+        if around.is_some() {
+            continue;
+        }
         let spec = Spec::read(&p.dom, n);
         match out.iter_mut().find(|g| g.root == root) {
             Some(g) => g.specs.push(spec),
@@ -349,7 +387,7 @@ fn change(vm: &mut Vm, root: NodeId, change: impl FnOnce(&mut Moves)) {
     follow(vm);
 }
 fn say(vm: &mut Vm, of: NodeId, kind: &'static str, detail: u32) {
-    if crate::event::listens(vm, of, kind) {
+    if is_awaited(vm, of, kind) {
         put_down(vm, of, kind, detail);
     }
 }
@@ -364,7 +402,7 @@ fn put_down(vm: &mut Vm, of: NodeId, kind: &'static str, detail: u32) {
 fn tell(vm: &mut Vm, _: Value) -> Res<()> {
     let all = std::mem::take(&mut page(vm).part::<Moves>().coming);
     for one in all {
-        if !crate::event::listens(vm, one.of, one.kind) {
+        if !is_awaited(vm, one.of, one.kind) {
             continue;
         }
         let view = Value::from(vm.global);
@@ -396,7 +434,7 @@ fn catch_up(vm: &mut Vm) -> Option<f64> {
         let heard: Vec<bool> = {
             let mut heard = Vec::with_capacity(g.specs.len());
             for s in &g.specs {
-                heard.push(KINDS.iter().any(|k| crate::event::listens(vm, s.node, k)));
+                heard.push(KINDS.iter().any(|k| is_awaited(vm, s.node, k)));
             }
             heard
         };
@@ -472,7 +510,12 @@ fn give(vm: &mut Vm, n: NodeId, which: usize, by: f64) {
     let Some(root) = root_of(&page(vm).dom, n) else {
         return;
     };
-    let Some(((all, i), now)) = group_of(vm, root).zip(time(vm, root)) else {
+    // Before the page is loaded, the time of its drawings stands still.
+    let now = time(vm, root).or_else(|| {
+        let c = page(vm).part_ref::<Moves>()?.clocks.get(&root);
+        Some(c.map_or(0.0, |c| c.at))
+    });
+    let Some(((all, i), now)) = group_of(vm, root).zip(now) else {
         return;
     };
     let g = &all[i];
@@ -543,6 +586,13 @@ pub fn style(vm: &mut Vm, n: NodeId, name: &str) -> Option<String> {
             return sample::computed(vm, at, name, &t);
         }
         let is_own = crate::css::cascade::names(vm, (at, 0)).has(p);
+        // What is in the colour of the letters goes with that one.
+        if is_own && name != "color" && sample::is_color(name) {
+            let given = crate::css::cascade::given(vm, (at, 0), p);
+            if given.eq_ignore_ascii_case("currentcolor") {
+                return style(vm, n, "color");
+            }
+        }
         if is_own || !crate::css::props::long(p).inherited() {
             return None;
         }
@@ -604,7 +654,8 @@ pub const ELEMENT_METHODS: &[Method] = &[
             })
         });
         match found {
-            Some(t) => Ok(Value::num(f64::from(t as f32))),
+            // The largest number there is stands for all that are larger.
+            Some(t) => Ok(Value::num(f64::from((t as f32).clamp(f32::MIN, f32::MAX)))),
             None => Err(dom_error(
                 vm,
                 "InvalidStateError",
@@ -671,6 +722,7 @@ pub const DRAWING_METHODS: &[Method] = &[
         crate::idl::need(vm, c, 1)?;
         let t = c.arg(vm, 0);
         let t = fine(crate::conv::float(vm, t)?);
+        go_back(vm, n, t);
         lead(vm, n, |c, now| {
             c.at = t;
             c.since = now;
@@ -678,6 +730,35 @@ pub const DRAWING_METHODS: &[Method] = &[
         Ok(Value::UNDEFINED)
     }),
 ];
+/// The time of a drawing is about to be set. Movements that have not begun at
+/// that time forget when scripts and events began and ended them, since none of
+/// that has happened yet.
+fn go_back(vm: &mut Vm, n: NodeId, to: f64) {
+    let Some(root) = root_of(&page(vm).dom, n) else {
+        return;
+    };
+    let Some(((all, i), now)) = group_of(vm, root).zip(time(vm, root)) else {
+        return;
+    };
+    let specs = &all[i].specs;
+    let given = |m: &Moves, s: &Spec| m.given.contains_key(&s.node);
+    let has_any = moves(page(vm)).is_some_and(|m| specs.iter().any(|s| given(m, s)));
+    if to >= now || !has_any {
+        return;
+    }
+    let undone: Vec<NodeId> = whens(vm, &all[i], now, |w| {
+        let last = specs.iter().enumerate();
+        let last = last.filter(|(k, _)| w.at(*k, now).is_some_and(|w| w.0 > to));
+        last.map(|(_, s)| s.node).collect()
+    });
+    if undone.is_empty() {
+        return;
+    }
+    catch_up(vm);
+    let m = page(vm).part::<Moves>();
+    m.given.retain(|n, _| !undone.contains(n));
+    m.whens.remove(&root);
+}
 fn stop(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this(vm, c)?;
     let stops = c.data == 1;

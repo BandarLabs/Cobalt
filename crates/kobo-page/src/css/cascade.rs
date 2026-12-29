@@ -181,6 +181,8 @@ pub struct Styles {
     /// The same of others, which any change forgets.
     pub(super) loose: QuickMap<NodeId, Kept>,
     pub(super) shared: Shared,
+    /// Controls to choose by that a page draws itself.
+    pub(super) based: super::based::Based,
     /// Blocks made of attributes, by what is in them.
     pub(super) hints: QuickMap<u64, Vec<SharedBlock>>,
     /// Elements whose direction hangs on the text in them, with what it was.
@@ -264,6 +266,7 @@ impl Part for Styles {
         self.questions = None;
         self.kept.retain(|n, _| !gone(*n));
         self.asks.retain(|n| !gone(n));
+        self.based.freed(gone);
         if let Some(o) = &mut self.owed {
             o.freed(gone);
         }
@@ -297,6 +300,7 @@ impl Styles {
         self.kept.clear();
         self.loose.clear();
         self.shared = Shared::default();
+        self.based.forget();
         self.hints.clear();
         self.by_text.clear();
         self.asking.clear();
@@ -613,6 +617,19 @@ pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
         .flat_map(|r| r.features.iter().cloned())
         .collect()
 }
+/// What a passing into another page or out of one is about, by the
+/// `@view-transition` rule that counts in a document. `None` where that does not
+/// ask for one.
+pub fn passes(vm: &mut Vm, doc: NodeId) -> Option<Vec<String>> {
+    fresh(vm);
+    let all = rules_of(vm, doc);
+    let rule = index::ruling(&all, |r| Some(&r.passing))?;
+    let What::ViewTransition(body) = &rule.what else {
+        return None;
+    };
+    let asks = body.get().value("navigation") == "auto";
+    asks.then(|| super::views::types_of(body))
+}
 /// The `@position-try` rule with a name that is in force in the first of some
 /// trees that has one.
 pub fn position_try(vm: &mut Vm, trees: &[NodeId], name: &str) -> Option<Rc<Rule>> {
@@ -645,6 +662,15 @@ pub fn said_in(vm: &mut Vm, k: Key, name: &str) -> Vec<NodeId> {
         _ => None,
     };
     super::matching::outward(vm, tree.unwrap_or(own))
+}
+/// The tree of the rule that has the last word on a longhand, as far as a rule
+/// of a tree has. It may be asked while rules are still being given out.
+pub(super) fn told_in(vm: &mut Vm, k: Key, name: &str) -> Option<NodeId> {
+    let names = same_side(vm, k, props::id(name));
+    match found(&group(vm, k).hits, &names).pop()?.source {
+        Source::Rule(run, _) => super::matching::tree_with(vm, k.0, &run),
+        _ => None,
+    }
 }
 /// Whether what a longhand is told from outside of all rules is not heard: it is
 /// said to be important, or something moves it.
@@ -2288,7 +2314,7 @@ pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
 /// is shown, through shadow trees and slots.
 pub fn above(vm: &mut Vm, k: Key) -> Option<Key> {
     if k.1 != 0 {
-        return Some((k.0, 0));
+        return Some((k.0, super::views::around(page(vm), k)));
     }
     let dom = &page(vm).dom;
     if let Some(s) = dom.assigned_slot(k.0) {

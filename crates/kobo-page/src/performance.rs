@@ -119,6 +119,10 @@ struct Timeline {
     /// there was something.
     looks: u8,
     painted: Painted,
+    /// The page was fetched before anybody went there.
+    is_early: bool,
+    /// How many bytes it had, once it is all there.
+    size: Option<usize>,
     /// `performance`, its `timing` and `navigation`, and the kinds of entries.
     singles: Vec<Value>,
 }
@@ -350,6 +354,15 @@ fn make_trips(vm: &mut Vm) {
         part(vm).made += 1;
     }
 }
+/// The page of the running window begins to arrive.
+pub fn page_comes(vm: &mut Vm, is_early: bool) {
+    let p = part(vm);
+    (p.is_early, p.size) = (is_early, None);
+}
+/// All of it is there.
+pub fn page_came(vm: &mut Vm, size: usize) {
+    part(vm).size = Some(size);
+}
 /// What there is to say of how something was loaded. All moments before the
 /// answer are the first one: the network is another program's work.
 fn trip(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -361,7 +374,11 @@ fn trip(vm: &mut Vm, c: &Call) -> Res<Value> {
             _ => String::new(),
         };
         return Ok(match c.data {
+            // The size of the head is said to be this, as for all else.
+            5 => Value::num(part(vm).size.map_or(0.0, |n| (n + 300) as f64)),
+            6 => Value::num(part(vm).size.unwrap_or(0) as f64),
             10 => vm.new_str("navigation"),
+            11 if part(vm).is_early => vm.new_str("navigational-prefetch"),
             11..=13 => vm.new_str(""),
             14 => vm.new_str("non-blocking"),
             15 => all_served(vm, &line)?,
@@ -690,7 +707,10 @@ pub static PERFORMANCE_NAVIGATION_TIMING: Interface = Interface {
         ro("domComplete", moment).with(3),
         ro("loadEventStart", moment).with(4),
         ro("loadEventEnd", moment).with(5),
-        ro("type", |vm, _| Ok(vm.new_str("navigate"))),
+        ro("type", |vm, _| {
+            let kind = ["navigate", "reload", "back_forward"][way_here(vm)];
+            Ok(vm.new_str(kind))
+        }),
         ro("redirectCount", zero),
     ],
     methods: &[op("toJSON", 0, entry_json)],
@@ -729,6 +749,17 @@ pub static PERFORMANCE_TIMING: Interface = Interface {
     })],
     ..INTERFACE
 };
+/// How the page of the running window came there: by a link or an address, once
+/// more, or by a step through the history, in the numbers that the old
+/// interface has for them.
+fn way_here(vm: &mut Vm) -> usize {
+    use crate::navigation::Kind;
+    match crate::location::came_from(vm).2 {
+        Kind::Push | Kind::Replace => 0,
+        Kind::Reload => 1,
+        Kind::Traverse => 2,
+    }
+}
 pub static PERFORMANCE_NAVIGATION: Interface = Interface {
     name: "PerformanceNavigation",
     consts: &[
@@ -737,7 +768,10 @@ pub static PERFORMANCE_NAVIGATION: Interface = Interface {
         ("TYPE_BACK_FORWARD", 2),
         ("TYPE_RESERVED", 255),
     ],
-    attrs: &[ro("type", zero), ro("redirectCount", zero)],
+    attrs: &[
+        ro("type", |vm, _| Ok(Value::num(way_here(vm) as f64))),
+        ro("redirectCount", zero),
+    ],
     methods: &[op("toJSON", 0, |vm, c| {
         json(vm, c.this, &["type", "redirectCount"])
     })],

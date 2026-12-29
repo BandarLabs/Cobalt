@@ -30,6 +30,9 @@ pub enum Source {
     /// The text that a control or a pseudo-element shows, which is no part of
     /// the tree. It is in the box of whatever shows it.
     Own(NodeId),
+    /// The tick before an option or the arrow of a control to choose by, with
+    /// which of the two it is, see [`crate::boxes::EXTRAS`].
+    Part(NodeId, u8),
 }
 
 /// The mark beside an item of a list. It takes no room, so it is no box.
@@ -178,6 +181,7 @@ impl<'a> Shown<'a> {
             2 => Source::After(n),
             3 => Source::Marker(n),
             4 => Source::Initial(n),
+            5 | 6 => Source::Part(n, which),
             9 => Source::Own(n),
             _ if matches!(self.d.flow.kind(id), Kind::Text(_)) => Source::Text(n),
             _ => Source::Element(n),
@@ -196,6 +200,7 @@ impl<'a> Shown<'a> {
                 Source::Before(_) => "before",
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
+                Source::Part(_, i) => boxes::EXTRAS[usize::from(i).saturating_sub(2).min(4)],
                 Source::Text(_) | Source::Marker(_) | Source::Own(_) => continue,
             };
             let which = kobo_dom::select::PseudoElement {

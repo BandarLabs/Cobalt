@@ -1258,6 +1258,7 @@ mod file_tests {
             blend: BlendMode::SourceOver,
             cut: None,
             shadow: None,
+            filter: None,
             smooth: true,
         };
         c.draw(What::Fill(path.clone(), FillRule::Winding), look.clone());

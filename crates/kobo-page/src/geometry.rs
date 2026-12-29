@@ -354,9 +354,13 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
             }
         }
     };
+    // What a script may not look into can still fix it to the window, and then
+    // its place is told from there.
     crate::focus::flat_ancestors(p, n)
         .skip(1)
-        .filter(|&a| p.dom.is_element(a) && open_to(a))
+        .filter(|&a| p.dom.is_element(a))
+        .take_while(|&a| open_to(a) || !own.is_some_and(|b| b.is_fixed(p, a)))
+        .filter(|&a| open_to(a))
         .find(|&a| {
             Some(a) == body
                 || own.is_some_and(|b| b.is_positioned(a))
@@ -602,6 +606,18 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
     if !is_in_view(p, doc, (x, y)) {
         return Vec::new();
     }
+    // Pictures of the page lie over it while one view passes into another, and
+    // what they are of is not seen itself.
+    let mut unseen = Vec::new();
+    if let Some(root) = p.dom.document_element(doc) {
+        use crate::css::views::{hides, Hides};
+        match hides(vm, root, (x, y)) {
+            Some(Hides::All) => return vec![root],
+            Some(Hides::These(all)) => unseen = all,
+            None => {}
+        }
+    }
+    let p = page(vm);
     if layout::own(p).is_some() {
         let mut found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
         let mut shapes = crate::boxes::shapes::Shapes::default();
@@ -615,6 +631,11 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         in_drawings(vm, &mut all, (x, y));
         on_maps(vm, &mut all, (x, y));
         all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));
+        if !unseen.is_empty() {
+            let p = page(vm);
+            let is_unseen = |n: NodeId| unseen.contains(&n);
+            all.retain(|&n| !is_unseen(n) && !flat_ancestors(p, n).any(is_unseen));
+        }
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
             all.extend(root);

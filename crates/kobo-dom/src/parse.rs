@@ -71,6 +71,9 @@ pub struct Sink {
     hold_html: RefCell<HashSet<NodeId>>,
     /// An instruction without an end, which goes nowhere.
     unfinished: Cell<Option<NodeId>>,
+    /// The `select` that is being read. The tree builder closes one without a
+    /// word when an end or another control says so.
+    select: Cell<Option<NodeId>>,
     /// The scripts in drawings that have not been read to their end.
     drawn: RefCell<Vec<NodeId>>,
     how: Reading,
@@ -103,6 +106,27 @@ impl ElemName for Name<'_> {
     }
     fn local_name(&self) -> &LocalName {
         &self.0.local
+    }
+}
+
+/// Gives an element that was just read the registry of the place it goes to, or
+/// none where its tag asks for that.
+pub(crate) fn registry_for(dom: &mut Dom, n: NodeId, parent: NodeId) {
+    let without = dom.element(n).is_some_and(|e| {
+        e.name.ns == ns!(html) && e.attrs.iter().any(|a| &*a.name.local == OWN_REGISTRY)
+    });
+    let registry = if without {
+        NO_REGISTRY
+    } else {
+        dom.registry_at(parent)
+    };
+    let keep = registry == NO_REGISTRY
+        && (without
+            || dom.element(parent).is_some_and(|e| e.keep_no_registry)
+            || dom.shadow(parent).is_some_and(|s| s.keep_no_registry));
+    if let Some(e) = dom.element_mut(n) {
+        e.registry = registry;
+        e.keep_no_registry = keep;
     }
 }
 
@@ -151,24 +175,14 @@ impl Sink {
     }
     /// Which custom elements a new element knows follows from where it goes.
     fn take_registry(&self, dom: &mut Dom, n: NodeId, parent: NodeId) {
-        let without = dom.element(n).is_some_and(|e| {
-            e.name.ns == ns!(html) && e.attrs.iter().any(|a| &*a.name.local == OWN_REGISTRY)
-        });
-        let registry = if without {
-            NO_REGISTRY
-        } else {
-            dom.registry_at(parent)
-        };
-        let keep = registry == NO_REGISTRY
-            && (without
-                || dom.element(parent).is_some_and(|e| e.keep_no_registry)
-                || dom.shadow(parent).is_some_and(|s| s.keep_no_registry));
-        if let Some(e) = dom.element_mut(n) {
-            e.registry = registry;
-            e.keep_no_registry = keep;
-        }
+        registry_for(dom, n, parent);
         if dom.definition_of(n).is_some() {
             self.defined.borrow_mut().push(n);
+        }
+    }
+    fn select_ends(&self) {
+        if let Some(select) = self.select.take() {
+            self.tree().select_ends(select);
         }
     }
     /// The tree, with all text in it that has been read so far.
@@ -401,6 +415,10 @@ impl TreeSink for Sink {
                 e.script = script_flag::OPEN;
             }
         }
+        if dom.is_html(id, &local_name!("select")) {
+            self.select.set(Some(id));
+            dom.select_begins(id);
+        }
         if let Some(is) = is {
             dom.set_is(id, is);
         }
@@ -521,6 +539,9 @@ impl TreeSink for Sink {
         let is_option = self.dom.borrow().is_html(*node, &local_name!("option"));
         if is_option {
             self.tree().show_option(*node);
+        }
+        if self.select.get() == Some(*node) {
+            self.select_ends();
         }
         self.dom.borrow_mut().closed(*node);
         self.closed.borrow_mut().push(*node);
@@ -667,6 +688,8 @@ impl TreeSink for Sink {
                 None => dom.registry_at(self.doc),
             },
             keep_no_registry: own,
+            reference_target: attr("shadowrootreferencetarget").map(|a| Text::from(&*a.value)),
+            sheets: attr("shadowrootadoptedstylesheets").map(|a| Text::from(&*a.value)),
         };
         if dom.may_have_shadow(*host).is_err()
             || dom.element(*host).is_some_and(|e| e.shadow.is_some())
@@ -878,7 +901,22 @@ impl TokenSink for Reader {
         if self.keep_shallow(&token, line) {
             return TokenSinkResult::Continue;
         }
+        // The only tags that can close a `select`. Those that come most often
+        // in one do not, and are not worth a look at all that is open.
+        let may_close = self.sink.select.get().is_some()
+            && matches!(&token, Token::TagToken(t) if match t.kind {
+                TagKind::EndTag => !matches!(&*t.name, "option" | "optgroup" | "button"),
+                TagKind::StartTag => matches!(&*t.name, "select" | "input"),
+            });
+        let before = self.sink.select.get();
         let result = self.0.process_token(token, line);
+        if may_close {
+            let open = Handles(RefCell::new(Vec::new()));
+            self.0.trace_handles(&open);
+            if before.is_some_and(|s| !open.0.borrow().contains(&s)) {
+                self.sink.select_ends();
+            }
+        }
         if ends {
             let open = Handles(RefCell::new(Vec::new()));
             self.0.trace_handles(&open);
@@ -1120,6 +1158,7 @@ impl HtmlParser {
             ending: Cell::new(false),
             hold_html: RefCell::default(),
             unfinished: Cell::new(None),
+            select: Cell::new(None),
             how,
         }
     }

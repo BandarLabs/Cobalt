@@ -519,6 +519,23 @@ impl Boxes {
         m[5] += m[1] * x + m[3] * y;
         Some((m, [(w - l - r).max(0.0), (h - t - b).max(0.0)]))
     }
+    /// The same from the first corner of its border box.
+    pub fn border_seen(&self, p: &Page, n: NodeId) -> Option<([f64; 6], [f64; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let (from, within, all) = Boxes::parts(d, id);
+        let all: Vec<Rect> = all.into_iter().map(|r| Way::HERE.rect(r)).collect();
+        let r = joined(&all);
+        let way = self.way(p, d, p.dom.node(n).doc, from, within);
+        let mut m = way.0;
+        if way.1 != LEVEL {
+            // As it is at its middle.
+            let at = [r.x + r.width / 2.0, r.y + r.height / 2.0];
+            m = crate::scene::depth::flat(&way.in_space(), at).map(f64::from);
+        }
+        m[4] += m[0] * r.x + m[2] * r.y;
+        m[5] += m[1] * r.x + m[3] * r.y;
+        Some((m, [r.width, r.height]))
+    }
     /// Map a client position back into the target's padding box. Undo the
     /// ancestor transforms and scrolls before subtracting the border.
     pub fn event_offset(&self, p: &Page, n: NodeId, point: (f64, f64)) -> Option<(f64, f64)> {
@@ -537,15 +554,26 @@ impl Boxes {
     /// The boxes of an element as they are seen, one for each line.
     pub fn rects(&self, p: &Page, n: NodeId) -> Vec<Rect> {
         let Some((d, id)) = self.find(p, n) else {
-            return Vec::new();
+            return self.row_of_list(p, n).into_iter().collect();
         };
         let (from, within, all) = Boxes::parts(d, id);
         let way = self.way(p, d, p.dom.node(n).doc, from, within);
         all.into_iter().map(|r| way.rect(r)).collect()
     }
+    /// Where an option is, or a group of them, in a list that the program draws.
+    fn row_of_list(&self, p: &Page, n: NodeId) -> Option<Rect> {
+        let (select, [top, end]) = crate::listed::place(p, n)?;
+        let (d, id) = self.find(p, select)?;
+        let [x, y, w, _] = Boxes::inner(d, id).0;
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        let y = y + f64::from(top - self.scrolled_by(select)[1]);
+        Some(way.rect([x, y, w, f64::from(end - top)]))
+    }
     /// The box around them all.
     pub fn border(&self, p: &Page, n: NodeId) -> Option<Rect> {
-        self.find(p, n)?;
+        if self.find(p, n).is_none() {
+            return self.row_of_list(p, n);
+        }
         let all = self.rects(p, n);
         Some(joined(&all))
     }
@@ -752,6 +780,19 @@ impl Boxes {
             false => Some(out.join(" ")),
         }
     }
+    /// Where an item begins and ends in the grid or flexible box around it, along
+    /// its lines and across them, and the tracks that it begins in.
+    pub fn item_in(
+        &self,
+        p: &Page,
+        n: NodeId,
+        holder: NodeId,
+    ) -> Option<([[f32; 2]; 2], [usize; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let (_, around) = self.find(p, holder)?;
+        let span = d.flow.span_in(id, around)?;
+        Some((span, d.flow.track_at(around, [span[0][0], span[1][0]])))
+    }
     /// What an element cuts off, and the element whose box it is laid out in.
     pub fn around(&self, p: &Page, n: NodeId) -> Option<(Option<Clip>, Option<NodeId>)> {
         let (d, id) = self.find(p, n)?;
@@ -866,6 +907,10 @@ impl Boxes {
             false => [0.0, (r[i + 2] - from).max(size)],
         };
         let ([left, right], [top, bottom]) = (side(0, x, w), side(1, y, h));
+        let bottom = match crate::choice::is_select(&p.dom, n) {
+            true => bottom.max(f64::from(crate::listed::height(p, n))),
+            false => bottom,
+        };
         [left, top, right, bottom]
     }
 
@@ -1073,6 +1118,33 @@ impl Boxes {
                 }
             }
             for &k in d.flow.shown_kids(id).iter().rev() {
+                // Words that stand in a slot for want of anything else are in
+                // no box of their own element: a slot has none.
+                let slot = match d.flow.kind(k) {
+                    Kind::Text(_) if p.dom.shadows && is_seen && !around.is_away => d.owner(k),
+                    _ => None,
+                };
+                let slot = slot.and_then(|t| p.dom.parent(t));
+                if let Some(slot) = slot.filter(|&s| p.dom.is_slot(s)) {
+                    let (from, inside, parts) = Boxes::parts(d, k);
+                    let way = self.way(p, d, doc, from, inside);
+                    let is_in = way.back(point).is_some_and(|(x, y)| {
+                        let holds = |r: &[f64; 4]| {
+                            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+                        };
+                        parts.iter().any(holds)
+                    });
+                    if is_in && self.is_shown_at(p, d, doc, k, point) {
+                        turn += 1;
+                        let mut key = Key::clone(&inner);
+                        key.push((3, turn));
+                        let found_there = Found {
+                            node: slot,
+                            is_touched: true,
+                        };
+                        found.push((key, found_there));
+                    }
+                }
                 if !matches!(d.flow.kind(k), Kind::Text(_)) {
                     let mut around = around;
                     around.space = around.space.filter(|_| keeps_space);

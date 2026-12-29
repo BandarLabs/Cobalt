@@ -148,7 +148,7 @@ impl Painter<'_, '_> {
             Work::Piece(id, part) => {
                 let c = self.clip_of(id);
                 self.go_to(c);
-                self.piece(id, part);
+                self.drawing_piece(id, part);
             }
             Work::Edges(id) => {
                 let c = self.clip_of(id);
@@ -923,7 +923,9 @@ impl Painter<'_, '_> {
         let f = self.frame(id);
         let n = match self.d.source(id) {
             Some(Source::Element(n)) => n,
-            Some(Source::Before(_) | Source::After(_)) => return self.put_there(id, &skin, &f),
+            Some(Source::Before(_) | Source::After(_) | Source::Part(..)) => {
+                return self.put_there(id, &skin, &f)
+            }
             _ => return,
         };
         self.replaced(id, n, &skin, &f);

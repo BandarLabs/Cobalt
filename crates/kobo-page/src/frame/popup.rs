@@ -11,7 +11,7 @@
 
 use super::{ask_to_leave, begin_empty, ensure, frame, frame_at, frames, go, leave_all};
 use super::{may_open, remove, window_of};
-use super::{Frame, NodeId, Rules, MOST_WINDOWS};
+use super::{Frame, NodeId, Rules};
 use crate::ask::Navigation;
 use crate::event::{fire, Target, QUIET};
 use crate::focus::integer;
@@ -36,6 +36,8 @@ pub struct Popup {
     pub(super) maker: Option<NodeId>,
     /// What its page wants of those who know the window.
     pub(super) contact: super::contact::Contact,
+    /// The same before the answer for the page that is coming was there.
+    pub(super) before: Option<super::kept::Before>,
     pub place: Place,
     /// Somebody has led it where it is about to go, or has led it before and
     /// has not been brought to a passage by that so far.
@@ -228,17 +230,18 @@ pub fn close_front(vm: &mut Vm) -> bool {
 
 /// Opens a window from the one of a realm. It goes to the address in `to`, or
 /// stays empty when there is none. Nothing opens when a sandbox forbids it or
-/// the program wants no other windows.
+/// the program wants no other windows. `by` is the window whose script sends it
+/// there, which need not be the one that it is opened from.
 pub fn open(
     vm: &mut Vm,
-    from: RealmId,
+    (from, by): (RealmId, RealmId),
     to: Option<Navigation>,
     name: &Text,
     features: &Features,
     alone: bool,
 ) -> Option<NodeId> {
     let p = page(vm);
-    if !p.options.popups || !may_open(p, from) || super::windows(p).len() > MOST_WINDOWS {
+    if !p.options.popups || !may_open(p, from) || super::windows(p).len() > p.options.most_windows {
         return None;
     }
     let shown = p.options.shows_windows;
@@ -275,6 +278,7 @@ pub fn open(
         group,
         maker: own.filter(|_| !alone),
         contact,
+        before: None,
         place,
         led: false,
         closing: false,
@@ -308,7 +312,7 @@ pub fn open(
     crate::focus::windows::opened(vm, n);
     if let Some(mut to) = to {
         to.by_reader |= is_led;
-        go(vm, n, to, Some(from));
+        go(vm, n, to, Some(by));
     }
     Some(n)
 }
@@ -410,7 +414,7 @@ fn gone(vm: &mut Vm, _: Value) -> Res<()> {
         return Ok(());
     };
     ask_to_leave(vm, n);
-    leave_all(vm, n, true);
+    leave_all(vm, n, false);
     remove(vm, n);
     crate::focus::windows::closed(vm, n);
     Ok(())

@@ -205,6 +205,9 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         zone_data: crate::zones::data,
         frames: kobo_page::live::Frames::All,
         popups: true,
+        most_windows: 200,
+        kept_pages: 4,
+        speculation: true,
         ..Options::default()
     };
     if let Some(mib) = s.wpt_memory {
@@ -229,7 +232,9 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     SKIPPED.set(Duration::ZERO);
     p.vm.clock = || kobo_js::clock::date() + SKIPPED.get().as_millis() as f64;
     p.vm.def_fn(global, "__report", 1, report);
-    p.vm.def_fn(global, "__act", 1, crate::driver::act);
+    crate::driver::join(&mut p.vm);
+    // Pages in frames and in windows that are opened have a driver too.
+    state(&mut p.vm).each_window = Some(crate::driver::join);
     let tools = p.vm.new_object();
     p.vm.def_value(
         global,
