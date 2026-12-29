@@ -590,7 +590,7 @@ pub fn installed(vm: &mut Vm, version: u32, mut fine: bool) {
     if fine {
         keep_files(vm, version);
         let used = super::shelf::used(vm, &key) + crate::idb::used(vm, &key);
-        fine = used <= crate::idb::QUOTA;
+        fine = used <= crate::idb::quota(vm);
     }
     if !fine {
         // Whoever hears that it has failed does not find it any more.

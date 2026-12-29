@@ -1,7 +1,7 @@
 //! Object stores and their indexes, and what is done to the records in them.
 
 use super::cursor;
-use super::data::{key_after, Index, Record, Source, Store, Stored, Undo, Way, LAST_KEY, QUOTA};
+use super::data::{key_after, Index, Record, Source, Store, Stored, Undo, Way, LAST_KEY};
 use super::key::{self, Key, Path, Range};
 use super::{
     db, is, new_request, not_active, of, path_value, pump, range_of, room, Mode, State, Tx,
@@ -1054,5 +1054,6 @@ fn store_record(
 }
 fn full(vm: &mut Vm, wanted: f64) -> kobo_js::Throw {
     let message = "The page's databases are full.";
-    quota_error(vm, message, QUOTA as f64, wanted)
+    let quota = super::quota(vm) as f64;
+    quota_error(vm, message, quota, wanted)
 }

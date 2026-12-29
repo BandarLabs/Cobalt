@@ -168,6 +168,8 @@ struct Open {
 }
 #[derive(Default)]
 struct Writer {
+    /// It is for whoever comes later, and not for a script that runs now.
+    keeps: bool,
     items: Vec<Item>,
     seen: HashMap<Obj, u32>,
     open: Vec<Open>,
@@ -186,7 +188,7 @@ fn str_text(vm: &mut Vm, s: kobo_js::value::Str) -> Text {
 /// Writes a value down. What is in `transfer` is not copied but handed over.
 pub fn write(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
     let mark = vm.mark();
-    let out = write_rooted(vm, v, transfer);
+    let out = write_rooted(vm, v, transfer, false);
     vm.release(mark);
     if let Err(t) = &out {
         vm.root(t.value());
@@ -196,14 +198,19 @@ pub fn write(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
 /// The same for what is to be kept, where nobody can have memory in common with
 /// whoever reads it one day.
 pub fn write_to_keep(vm: &mut Vm, v: Value) -> Res<Message> {
-    let m = write(vm, v, &[])?;
-    match m.items.iter().any(|i| matches!(i, Item::Shared(_))) {
-        true => refuse(vm, "A SharedArrayBuffer"),
-        false => Ok(m),
+    let mark = vm.mark();
+    let out = write_rooted(vm, v, &[], true);
+    vm.release(mark);
+    if let Err(t) = &out {
+        vm.root(t.value());
     }
+    out
 }
-fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
-    let mut w = Writer::default();
+fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value], keeps: bool) -> Res<Message> {
+    let mut w = Writer {
+        keeps,
+        ..Writer::default()
+    };
     let mut moving = Vec::new();
     for &t in transfer {
         let Some(o) = t.as_object() else {
@@ -346,6 +353,9 @@ impl Writer {
             Kind::RegExp(r) => {
                 let (source, flags) = (r.source, r.flags_text);
                 Item::RegExp(str_text(vm, source), str_text(vm, flags))
+            }
+            Kind::Buffer(b) if b.shared && self.keeps => {
+                return refuse(vm, "A SharedArrayBuffer");
             }
             Kind::Buffer(b) if b.shared => match crate::isolation::pass(vm, o) {
                 Some(memory) => Item::Shared(memory),

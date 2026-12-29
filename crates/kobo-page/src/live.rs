@@ -352,6 +352,7 @@ pub fn install(vm: &mut Vm) {
     crate::sanitizer::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
+    crate::notifications::install(vm);
     #[cfg(feature = "offline")]
     crate::offline::install(vm);
     #[cfg(feature = "sound")]

@@ -98,16 +98,17 @@ static STORAGE_MANAGER: Interface = Interface {
         op("estimate", 0, |vm, c| {
             promised(vm, |vm| {
                 this_single(vm, c, &STORAGE_MANAGER)?;
+                keeps_things(vm)?;
                 let usage = crate::idb::usage(vm);
+                let quota = crate::idb::quota(vm);
                 let all = [
-                    ("quota", Value::num(crate::idb::QUOTA as f64)),
+                    ("quota", Value::from_usize(quota)),
                     ("usage", Value::from_usize(usage)),
                 ];
                 let all = conv::dict(vm, &all);
                 Ok(streams::resolved(vm, all.into()).into())
             })
         }),
-        op("persist", 0, not_kept),
         op("persisted", 0, not_kept),
         op("getDirectory", 0, |vm, c| {
             promised(vm, |vm| {
@@ -121,8 +122,17 @@ static STORAGE_MANAGER: Interface = Interface {
 fn not_kept(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm| {
         this_single(vm, c, &STORAGE_MANAGER)?;
+        keeps_things(vm)?;
         Ok(streams::resolved(vm, Value::FALSE).into())
     })
+}
+/// A page that is nobody's has no place where things are kept for it.
+fn keeps_things(vm: &mut Vm) -> Res<()> {
+    let is_nobodys = crate::handler::page_origin(vm) == "null";
+    if is_nobodys && !crate::handler::page_url(vm).starts_with("file:") {
+        return Err(vm.type_error("Nothing can be kept for this page."));
+    }
+    Ok(())
 }
 
 // ---- What a document is allowed ----
@@ -236,6 +246,11 @@ pub fn install_common(vm: &mut Vm) {
 }
 pub fn install(vm: &mut Vm) {
     install_common(vm);
+    if crate::window::is_secure(vm) {
+        // Only a page can be asked about, and not one of its workers.
+        let storage = crate::idl::install(vm, &STORAGE_MANAGER);
+        members(vm, storage, &[], &[op("persist", 0, not_kept)]);
+    }
     for i in [&FRAGMENT_DIRECTIVE, &FEATURE_POLICY] {
         crate::idl::install(vm, i);
     }

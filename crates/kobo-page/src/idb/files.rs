@@ -6,7 +6,7 @@
 //! with `/` at the end; the one that all others are in has the empty path.
 //! What is in a directory comes right behind it that way.
 
-use super::data::{Database, Record, Store, Stored, QUOTA};
+use super::data::{Database, Record, Store, Stored};
 use super::key::Key;
 use super::{db, find, idb, keep, load, room, Log};
 use crate::cloning::bytes::Out;
@@ -129,7 +129,8 @@ pub fn free(vm: &mut Vm, i: usize) -> usize {
 }
 pub fn no_room(vm: &mut Vm, wanted: usize) -> kobo_js::Throw {
     let why = "The files of a site cannot take so much room.";
-    quota_error(vm, why, QUOTA as f64, wanted as f64)
+    let quota = super::quota(vm) as f64;
+    quota_error(vm, why, quota, wanted as f64)
 }
 /// Puts records in the place of others, all of them or none.
 fn change(vm: &mut Vm, i: usize, all: Vec<(Path, Option<Record>)>) -> Res<()> {
@@ -146,7 +147,7 @@ fn change(vm: &mut Vm, i: usize, all: Vec<(Path, Option<Record>)>) -> Res<()> {
     // What only gets smaller always fits.
     let fits = used <= was || {
         let own = db(vm, i).origin.clone();
-        super::used(vm, &own) <= QUOTA
+        super::used(vm, &own) <= super::quota(vm)
     };
     if fits && keep(vm, i, &log, false) {
         crate::page::page(vm).charge(used.saturating_sub(was));

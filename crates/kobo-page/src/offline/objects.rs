@@ -244,6 +244,18 @@ pub static REGISTRATION: Interface = Interface {
                 Ok(wish(vm, &key, &scope, Kind::Unregister))
             })
         }),
+        op("showNotification", 1, |vm, c| {
+            promised(vm, |vm| {
+                this_entry(vm, c)?;
+                crate::notifications::show(vm, c)
+            })
+        }),
+        op("getNotifications", 0, |vm, c| {
+            promised(vm, |vm| {
+                this_entry(vm, c)?;
+                crate::notifications::shown(vm, c)
+            })
+        }),
     ],
     ..INTERFACE
 };

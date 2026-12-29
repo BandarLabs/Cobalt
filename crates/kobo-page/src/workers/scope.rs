@@ -134,6 +134,7 @@ pub static NAMES: &[&str] = &[
     "MessageChannel",
     "MessageEvent",
     "MessagePort",
+    "Notification",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2D",
     "Origin",
@@ -287,6 +288,7 @@ pub fn install(vm: &mut Vm) {
     crate::url_pattern::install(vm);
     crate::permissions::install_common(vm);
     crate::locks::install(vm);
+    crate::notifications::install(vm);
     crate::trusted::install(vm);
     crate::encoding::install(vm);
     crate::blob::install(vm);

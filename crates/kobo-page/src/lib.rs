@@ -104,6 +104,7 @@ mod mouse_tests;
 mod navigation;
 pub mod net;
 pub mod node;
+mod notifications;
 pub mod observer;
 #[cfg(feature = "offline")]
 pub mod offline;
