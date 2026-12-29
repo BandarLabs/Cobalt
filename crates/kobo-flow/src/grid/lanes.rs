@@ -112,6 +112,9 @@ impl Flow {
         let axis = ways[stack];
         if let Some(by) = by_words {
             if self.node(id).look.mode.line() == axis {
+                if stack == 0 && self.goes_by_rows(&f.look, id) {
+                    return self.wide_by_height(id, axis, area);
+                }
                 return self.wide_outside(id, axis)[by];
             }
         }

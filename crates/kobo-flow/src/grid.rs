@@ -677,15 +677,34 @@ impl Flow {
             (s, h) => s.or(h),
         }
     }
-    /// The height of the rows of an item that has a shape and is as high as a
-    /// share of them, where styles alone tell how high those are.
-    fn tall_of(&self, f: &Frame, id: Id, span: Span) -> Option<f32> {
+    /// Whether an item has a shape and is as high as its area, or as a share of
+    /// that, so that the area says how wide it is.
+    pub(super) fn goes_by_rows(&self, around: &Look, id: Id) -> bool {
         let n = self.node(id);
+        let look = &n.look;
+        let [along, across] = Self::ways(around);
         let natural = matches!(n.kind, Kind::Replaced(r) if r.ratio.is_some());
-        let [along, across] = Self::ways(&f.look);
-        let has_shape = natural || n.look.ratio.is_some();
-        if !has_shape || !n.look.size[along].is_auto() || !is_share(n.look.size[across]) {
+        if !(natural || look.ratio.is_some()) || !look.size[along].is_auto() {
+            return false;
+        }
+        let own = look.tracks.as_ref().and_then(|t| t.align_self);
+        let up = around.tracks.as_ref().and_then(|t| t.align_items);
+        let stretches = look.size[across].is_auto()
+            && match AlignItems::of(own, up) {
+                Some(AlignItems::Stretch) => true,
+                None => !matches!(n.kind, Kind::Replaced(n) if !n.is_field),
+                _ => false,
+            };
+        is_share(look.size[across]) || stretches
+    }
+    /// The height of the rows of such an item, if they are sized or their styles
+    /// alone tell how high they are.
+    fn tall_of(&self, f: &Frame, id: Id, span: Span) -> Option<f32> {
+        if f.plan.stack == Some(1) || !self.goes_by_rows(&f.look, id) {
             return None;
+        }
+        if let Some(h) = self.area(f, 1, span) {
+            return Some(h);
         }
         let of = |t: &Track| match t.most {
             Most::Is(l) if is_named(l) && is_named(t.least) => {
@@ -696,6 +715,23 @@ impl Flow {
         let rows = f.plan.tracks[1].get(span.range())?;
         let sum: Option<f32> = rows.iter().map(of).sum();
         Some(sum? + self.between(f, 1, span))
+    }
+    /// How wide such an item is with its margins in an area that is so high.
+    pub(super) fn wide_by_height(&mut self, id: Id, axis: usize, h: f32) -> f32 {
+        let e = self.edges(id, None);
+        let mut ask = Ask {
+            known: [None; 2],
+            room: [Room::Most; 2],
+            whole: [None; 2],
+            own: true,
+            lift: 0.0,
+            loose: false,
+        };
+        ask.whole[1 - axis] = Some(h);
+        if self.node(id).look.size[1 - axis].is_auto() {
+            ask.known[1 - axis] = Some((h - e.margin_along(1 - axis)).max(0.0));
+        }
+        self.size_of(id, ask).size[axis] + e.margin_along(axis)
     }
     /// The least and the most an item takes with its margins.
     fn both(&mut self, l: &mut Load, axis: usize, is_rows: bool) -> [f32; 2] {
@@ -717,21 +753,7 @@ impl Flow {
             let x = self.size_of(l.id, ask).size[axis] + e.margin_along(axis);
             [x, x]
         } else if let Some(h) = l.tall {
-            let e = self.edges(l.id, None);
-            let mut ask = Ask {
-                known: [None; 2],
-                room: [Room::Most; 2],
-                whole: [None; 2],
-                own: true,
-                lift: 0.0,
-                loose: false,
-            };
-            ask.whole[1 - axis] = Some(h);
-            if self.node(l.id).look.size[1 - axis].is_auto() {
-                ask.known[1 - axis] = Some((h - e.margin_along(1 - axis)).max(0.0));
-            }
-            let x = self.size_of(l.id, ask).size[axis] + e.margin_along(axis);
-            [x, x]
+            [self.wide_by_height(l.id, axis, h); 2]
         } else {
             self.wide_outside(l.id, axis)
         };
@@ -1608,7 +1630,15 @@ impl Flow {
         f.sizes[1] = self.size_tracks(f, 1, goal, limits, &mut []);
         let whole = self.whole(f, 1).min(limits[1]).max(limits[0]);
         let whole = high.unwrap_or(whole);
-        if high.is_none() && self.has_shares(f, 1) {
+        // Parts that are less than one together leave some of the height that
+        // came out of them.
+        let parts = f.plan.tracks[1].iter().zip(&f.plan.empty[1]);
+        let parts = parts.filter_map(|(t, empty)| match t.most {
+            Most::Part(p) if !empty => Some(p),
+            _ => None,
+        });
+        let parts: f32 = parts.sum();
+        if high.is_none() && (self.has_shares(f, 1) || (parts > 0.0 && parts < 1.0)) {
             f.gap[1] = self.len(f.look.gap[0], Some(whole)).unwrap_or(0.0).max(0.0);
             f.sizes[1] = self.size_tracks(f, 1, Goal::Is(whole), limits, &mut []);
         }
@@ -1628,30 +1658,11 @@ impl Flow {
         limits: [f32; 2],
         is_known: bool,
     ) -> Option<f32> {
-        let [along, across] = Self::ways(&f.look);
+        let along = Self::ways(&f.look)[0];
         let mut talls = vec![None; f.plan.items.len()];
         let mut hangs = false;
         for (n, &(k, spans)) in f.plan.items.iter().enumerate() {
-            let node = self.node(k);
-            let natural = match node.kind {
-                Kind::Replaced(r) => r.ratio.is_some(),
-                _ => false,
-            };
-            let look = &node.look;
-            let own = look.tracks.as_ref().and_then(|t| t.align_self);
-            let up = f.look.tracks.as_ref().and_then(|t| t.align_items);
-            let stretches = look.size[across].is_auto()
-                && match AlignItems::of(own, up) {
-                    Some(AlignItems::Stretch) => true,
-                    None => !matches!(node.kind, Kind::Replaced(n) if !n.is_field),
-                    _ => false,
-                };
-            if (natural || look.ratio.is_some())
-                && look.size[along].is_auto()
-                && (is_share(look.size[across]) || stretches)
-            {
-                talls[n] = self.area(f, 1, spans[1]);
-            }
+            talls[n] = self.tall_of(f, k, spans[1]);
             let turns = self.node(k).look.mode.line() != along;
             hangs |= turns || talls[n].is_some() || f.more[1] != 0.0 && spans[1].len > 1;
         }
