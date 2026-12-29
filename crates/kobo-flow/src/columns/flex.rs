@@ -3,6 +3,15 @@
 use super::{FlexDirection, FlexWrap, Flow, Id};
 
 impl Flow {
+    pub(super) fn wrapped_rows(&self, id: Id) -> bool {
+        let look = &self.node(id).look;
+        look.display.is_flex()
+            && look
+                .tracks
+                .as_ref()
+                .is_some_and(|t| t.wrap == FlexWrap::Wrap && t.direction == FlexDirection::Row)
+    }
+
     pub(super) fn expand_rows(&mut self, id: Id, kids: &[Id], height: f32) -> bool {
         let parent = self.node(id);
         let look = &parent.look;

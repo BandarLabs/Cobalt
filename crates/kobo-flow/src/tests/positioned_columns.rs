@@ -39,6 +39,30 @@ fn add(flow: &mut Flow, parent: Id, style: Style) -> Id {
 }
 
 #[test]
+fn skipping_a_spanner_keeps_the_ancestor_walk_bounded() {
+    let mode = Mode::default();
+    let (mut f, root) = columns(mode);
+    let span = add(
+        &mut f,
+        root,
+        Style {
+            column_span_all: true,
+            ..block(mode, 10.)
+        },
+    );
+    let child = add(
+        &mut f,
+        span,
+        Style {
+            position: Position::Absolute,
+            ..block(mode, 10.)
+        },
+    );
+    f.node_mut(root).parent = span;
+    assert_eq!(f.holder(child), PAGE);
+}
+
+#[test]
 fn relative_insets_do_not_change_the_fragmentation_point() {
     let m = Mode::default();
     let (mut f, root) = columns(m);
@@ -635,4 +659,40 @@ fn a_bottom_caption_can_keep_the_previous_captions_last_block_with_it() {
     f.lay_out();
     assert_eq!(f.origin(kept), [50., 0.]);
     assert_eq!(f.origin(next), [50., 40.]);
+}
+
+#[test]
+fn an_early_break_in_sibling_flow_leaves_room_for_absolute_overflow() {
+    let m = Mode::default();
+    let (mut f, root) = columns(m);
+    let holder = add(
+        &mut f,
+        root,
+        Style {
+            position: Position::Relative,
+            ..block(m, 40.)
+        },
+    );
+    let child = add(
+        &mut f,
+        holder,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::Px(40.), Len::Auto, Len::Auto, Len::ZERO],
+            ..block(m, 60.)
+        },
+    );
+    add(&mut f, root, block(m, 10.));
+    let next = add(
+        &mut f,
+        root,
+        Style {
+            column_breaks: [true, false],
+            ..block(m, 60.)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.origin(next), [50., 0.]);
+    assert_eq!(f.origin(child), [0., 40.]);
+    assert!(f.column_pieces(child).is_empty());
 }

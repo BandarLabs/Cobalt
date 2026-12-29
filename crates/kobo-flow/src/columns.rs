@@ -333,7 +333,21 @@ impl Flow {
             // A zero-height holder at the column end still belongs to
             // its original column. Only the child sees extended breaks.
             let [_, x, y] = area.breaks[area.first()];
-            let [_, dx, dy] = breaks[index(start)];
+            let first = index(start);
+            let [edge, dx, dy] = breaks[first];
+            // After its containing block ends, an absolute box has its
+            // own flow. A following sibling may have left the column early
+            // to stay intact. The remaining physical space is still usable.
+            if start >= area.start + axes.extent - 0.01
+                && breaks
+                    .get(first + 1)
+                    .is_some_and(|b| b[0] < start + size - 0.01)
+                && area
+                    .continuation
+                    .is_some_and(|[_, h]| start + size <= edge + h + 0.01)
+            {
+                breaks = breaks[..=first].into();
+            }
             let slice = Slice {
                 owner: area.owner,
                 breaks,
@@ -481,6 +495,11 @@ impl Flow {
             None
         };
         let limit = nested.map(|room| room.height).or(limit);
+        let wrap = look.column_wrap.unwrap_or(look.column_height.is_some());
+        let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
+        if let Some(height) = limit.filter(|_| fills) {
+            bottom += self.reserve_clones(run, before, height);
+        }
         let mut forced = Vec::new();
         let mut margins = Vec::new();
         let mut previous_end = None;
@@ -553,8 +572,6 @@ impl Flow {
                 forced.push(node.place.at[1] + node.place.size[block]);
             }
         }
-        let wrap = look.column_wrap.unwrap_or(look.column_height.is_some());
-        let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
         let deferred = if let Some(h) = limit.filter(|_| fills && forced.is_empty() && !wrap) {
             self.defer_floats(run, before, top, h, each)
         } else {
@@ -669,7 +686,9 @@ impl Flow {
             .collect();
         // The search may have ended between two line edges. Only use the
         // height actually occupied by the tallest balanced column.
-        if (!fills || !forced.is_empty()) && !wrap {
+        // A forced break cannot shrink a definite sequential column.
+        // Positioned overflow can still occupy the unused space.
+        if (!fills || (limit.is_none() && !forced.is_empty())) && !wrap {
             let tail = bottom - starts.last().copied().unwrap_or(top);
             let occupied = starts.windows(2).map(|w| w[1] - w[0]).fold(tail, f32::max);
             high = high.min(occupied);
@@ -888,22 +907,36 @@ impl Flow {
                         edge < placement + size - 0.01
                     });
                 if !overhang && (split || holds_child) {
+                    // At the end of an unconstrained balanced set, an empty
+                    // containing block anchors its child in the last column.
+                    // Its provisional height is not a hard break that can
+                    // create an extra column beyond the requested count.
+                    let balanced_end = limit.is_none()
+                        && !fills
+                        && starts.len() >= n
+                        && size == 0.0
+                        && (placement - bottom).abs() < 0.01;
+                    // A forced row break consumes the rest of a balanced
+                    // column, even when the flex container has a definite
+                    // height. Its later rows still start at the break.
+                    let forced_next = next
+                        .is_some_and(|edge| forced.binary_search_by(|v| v.total_cmp(edge)).is_ok());
+                    let fill_lines = (fills && part.kept_lines && forced.is_empty())
+                        || (forced_next
+                            && ((fills
+                                && part.parallel
+                                && part.passes_breaks
+                                && self.node(id).look.size[block].is_auto())
+                                || (!fills && limit.is_none() && self.wrapped_rows(id))));
                     self.node_mut(id).rare().column_slice = Some(Slice {
                         owner: run.owner,
                         breaks: breaks.clone(),
                         mode: run.mode,
                         start: placement,
-                        continuation: (!wrap).then_some([each + gap, high]),
+                        continuation: (!wrap && !balanced_end).then_some([each + gap, high]),
                         trimmed: trimmed.clone(),
                         repeated: edges.for_box(id, placement),
-                        fill_lines: fills
-                            && ((part.kept_lines && forced.is_empty())
-                                || (part.parallel
-                                    && part.passes_breaks
-                                    && self.node(id).look.size[block].is_auto()
-                                    && next.is_some_and(|edge| {
-                                        forced.binary_search_by(|v| v.total_cmp(edge)).is_ok()
-                                    }))),
+                        fill_lines,
                     });
                     stirred[i] = true;
                 }
@@ -1082,11 +1115,6 @@ impl Flow {
                 Axes::in_box(run.mode, self.node(parts[i].id).place.size)
             });
             next += 1;
-            if up.is_none() && self.node(run.owner).look.fills && self.node(id).look.clones {
-                if let Some(height) = limit {
-                    self.reserve_clones(id, run, height);
-                }
-            }
             let p = &self.node(id).place;
             if self.is_in_lines(id) {
                 // Those that fill a block have been taken with it.
@@ -1124,13 +1152,10 @@ impl Flow {
             // A wrapped flex item spanning a whole row has no parallel
             // sibling to disrupt. Its interior breaks can advance the row.
             let full_row = up.is_some_and(|i| {
-                let parent = self.node(parts[i].id);
+                let parent = parts[i].id;
                 let axis = run.mode.line();
-                parent.look.display.is_flex()
-                    && p.size[axis] >= parent.place.size[axis] - 0.01
-                    && parent.look.tracks.as_ref().is_some_and(|tracks| {
-                        tracks.wrap == FlexWrap::Wrap && tracks.direction == FlexDirection::Row
-                    })
+                self.wrapped_rows(parent)
+                    && p.size[axis] >= self.node(parent).place.size[axis] - 0.01
             });
             if (full_row || up.is_none_or(|i| parts[i].passes_breaks)) && !look.floats() {
                 if up.is_some() && !self.is_inline(id) {

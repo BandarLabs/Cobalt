@@ -793,3 +793,33 @@ fn a_flex_gutter_does_not_fill_an_extra_column() {
     assert_eq!(f.origin(f.kids(parent)[1]), [100., 0.]);
     assert_eq!(f.column_pieces(parent), [[0., 0., 75.], [100., -25., 50.]]);
 }
+
+#[test]
+fn forced_flex_row_break_paints_to_the_balanced_column_edge() {
+    use crate::style::{FlexWrap, Tracks};
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let parent = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Flex,
+            tracks: Some(Rc::new(Tracks {
+                wrap: FlexWrap::Wrap,
+                ..Tracks::default()
+            })),
+            ..block(50.)
+        },
+    );
+    let row = |height, before| Style {
+        size: [Len::Px(100.), Len::Px(height)],
+        column_breaks: [before, false],
+        ..block(0.)
+    };
+    add(&mut f, parent, row(10., false));
+    let second = add(&mut f, parent, row(40., true));
+    f.lay_out();
+    // The taller row sets the height of both columns. The container
+    // fills the first one without stretching the row or shifting the next.
+    assert_eq!(f.origin(second), [100., 0.]);
+    assert_eq!(f.column_pieces(parent), [[0., 0., 40.], [100., 0., 40.]]);
+}

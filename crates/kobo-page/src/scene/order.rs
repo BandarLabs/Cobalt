@@ -50,6 +50,28 @@ pub(super) struct ColumnTransform {
     border: Rect,
     matrix: [f32; 6],
     transform: Rc<skin::Moves>,
+    // Children usually share the same fragment geometry. A negative inset
+    // can give a different origin even for the same column number.
+    pieces: super::QuickMap<[u32; 3], Option<[f32; 6]>>,
+}
+
+impl ColumnTransform {
+    fn piece(&mut self, piece: [f32; 3], block: usize) -> Option<[f32; 6]> {
+        let key = piece.map(f32::to_bits);
+        if let Some(matrix) = self.pieces.get(&key) {
+            return *matrix;
+        }
+        let mut border = self.border;
+        border.at[0] += piece[0];
+        border.at[1] += piece[1];
+        border.size[block] = piece[2];
+        let matrix = self.transform.matrix(border.at, border.size);
+        // Bound storage when many descendants have distinct origins.
+        if self.pieces.len() < 1024 {
+            self.pieces.insert(key, matrix);
+        }
+        matrix
+    }
 }
 
 /// How a box takes part in the order.
@@ -303,6 +325,7 @@ impl Painter<'_, '_> {
                             border,
                             matrix,
                             transform: transform.clone(),
+                            pieces: Default::default(),
                         });
                     }
                 }
@@ -524,17 +547,13 @@ impl Painter<'_, '_> {
         }
         for (index, frame) in frames.iter_mut().enumerate() {
             let mut offset = [0.0; 2];
-            for layer in &self.column_transforms {
-                let Some([x, y, extent]) = self.d.column_ancestor_piece(layer.id, id, index) else {
+            for layer in &mut self.column_transforms {
+                let Some(piece) = self.d.column_ancestor_piece(layer.id, id, index) else {
                     continue;
                 };
-                let mut r = layer.border;
-                r.at[0] += x;
-                r.at[1] += y;
-                r.size[self.d.look(layer.id).mode.block()] = extent;
                 let [a, b, c, d, e, f] = layer.matrix;
                 let det = a * d - b * c;
-                let Some(m) = layer.transform.matrix(r.at, r.size) else {
+                let Some(m) = layer.piece(piece, self.d.look(layer.id).mode.block()) else {
                     continue;
                 };
                 if det.abs() < 1e-8 || m[..4] != layer.matrix[..4] {

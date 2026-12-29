@@ -65,7 +65,9 @@ impl Flow {
                 // A spanner participates in the multicol container, outside
                 // the column flow. Ignore intervening relative boxes only
                 // when the spanner actually reaches that container.
-                let mut path = self.above(at);
+                // Keep the remaining walk limit even if a malformed tree
+                // takes us back to this spanner.
+                let mut path = ancestors.clone();
                 if let Some(root) =
                     path.find(|&up| self.node(up).look.holds_fixed || self.is_closed(up, look.mode))
                 {

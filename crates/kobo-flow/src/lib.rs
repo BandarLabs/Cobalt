@@ -573,7 +573,7 @@ impl Flow {
     }
     /// The boxes around one, the nearest first. It ends even if they stood in
     /// a circle, as nothing would stop a layout that does not.
-    pub fn above(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+    pub fn above(&self, id: Id) -> impl Iterator<Item = Id> + Clone + '_ {
         let up = |&at: &Id| Some(self.node(at).parent).filter(|&up| up != PAGE);
         std::iter::successors(up(&id), up).take(self.nodes.len())
     }

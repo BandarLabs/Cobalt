@@ -41,28 +41,51 @@ impl Flow {
         }
     }
 
-    /// Every continuation needs room for its own cloned decorations.
-    /// Account for the repeated edges once, after inner layout and
-    /// before the outer flow chooses its breaks.
-    pub(super) fn reserve_clones(&mut self, id: Id, run: &Run, height: f32) {
-        let node = self.node(id);
-        if !node.look.clones
-            || node.look.columns.is_none()
-            || !self.is_divided(id, run, Some(height))
-            || node.look.size[run.mode.block()].is_auto()
-            || node.kids.iter().any(|&k| !self.is_inline(k))
-        {
-            return;
-        }
-        let decoration = run.mode.sides(node.place.border).across()
-            + run.mode.sides(node.place.padding).across();
-        let room = height - decoration;
-        if decoration > 0.0 && room > 0.0 {
-            let block = run.mode.block();
+    /// Reserve repeated decorations before collecting margins and break
+    /// positions. Ordinary following blocks can move as a unit. A float,
+    /// line or another multicol would need layout again at its new offset.
+    pub(super) fn reserve_clones(&mut self, run: &mut Run, before: usize, height: f32) -> f32 {
+        let block = run.mode.block();
+        for (i, &id) in run.placed.iter().enumerate().skip(before).rev() {
+            let node = self.node(id);
+            if self.is_in_lines(id) && node.place.fragments.is_empty() {
+                continue;
+            }
+            if node.look.floats() || node.look.is_out() || self.is_inline(id) {
+                break;
+            }
+            if node.look.columns.is_none() {
+                continue;
+            }
+            if !node.look.clones
+                || !self.is_divided(id, run, Some(height))
+                || node.look.size[block].is_auto()
+                || node.kids.iter().any(|&k| !self.is_inline(k))
+            {
+                break;
+            }
+            let decoration = run.mode.sides(node.place.border).across()
+                + run.mode.sides(node.place.padding).across();
+            let room = height - decoration;
+            if decoration <= 0.0 || room <= 0.0 {
+                break;
+            }
+            let end = node.place.at[1] + node.place.size[block];
             let content = node.place.size[block] - decoration;
-            let extra = ((content / room).ceil() - 1.0).clamp(0.0, 999.0);
-            self.node_mut(id).place.size[block] += extra * decoration;
+            let extra = ((content / room).ceil() - 1.0).clamp(0.0, 999.0) * decoration;
+            self.node_mut(id).place.size[block] += extra;
+            for &next in &run.placed[i + 1..] {
+                // Direct children still have logical (inline, block) offsets.
+                if !self.is_in_lines(next) {
+                    self.node_mut(next).place.at[1] += extra;
+                }
+            }
+            if let Some(last) = run.last.as_mut().filter(|y| **y >= end) {
+                *last += extra;
+            }
+            return extra;
         }
+        0.0
     }
 
     /// A positioned block is laid out after the outer columns. Its
@@ -298,6 +321,27 @@ mod tests {
         );
         f.set_root(Some(root));
         (f, root)
+    }
+
+    #[test]
+    fn cloned_edges_advance_following_blocks_before_fragmentation() {
+        let (mut f, root) = outer(0.);
+        let inner = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                clones: true,
+                border: [10., 0., 10., 0.],
+                ..block(Len::Px(160.))
+            },
+        );
+        let next = add(&mut f, root, block(Len::Px(20.)));
+        let tail = add(&mut f, root, block(Len::Px(10.)));
+        f.lay_out();
+        assert_eq!(f.column_pieces(inner), [[0., 0., 100.], [50., 0., 100.]]);
+        assert_eq!(f.origin(next), [100., 0.]);
+        assert_eq!(f.origin(tail), [100., 20.]);
     }
 
     #[test]
