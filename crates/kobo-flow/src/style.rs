@@ -750,6 +750,7 @@ pub struct Style {
     /// Prefer using the room left in the preceding column to moving
     /// the whole box to the next one.
     pub avoid_column_before: bool,
+    pub avoid_column_after: bool,
     /// What lines go around in place of the box of a float.
     pub around: Option<Rc<Around>>,
     /// It is not divided between columns.
@@ -996,6 +997,7 @@ impl Default for Style {
             has_lines: false,
             column_breaks: [false; 2],
             avoid_column_before: false,
+            avoid_column_after: false,
             unbroken: false,
             kept: [0; 2],
             fills: false,

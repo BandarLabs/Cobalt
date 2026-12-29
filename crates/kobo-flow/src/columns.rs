@@ -4,6 +4,8 @@
 mod decoration;
 mod flex;
 mod nested;
+mod seats;
+mod strip;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -11,6 +13,8 @@ use std::rc::Rc;
 use crate::block::Run;
 use crate::style::{Display, FlexDirection, FlexWrap, Mode, Overflow};
 use crate::{text, Done, Flow, Fragment, Id, Kind};
+
+pub(super) use seats::{may_grow, Row, Seat, Seats};
 
 /// All boxes in a column set share a single list of breaks. Keeping the
 /// unsliced size means percentages and absolute offsets still refer to the
