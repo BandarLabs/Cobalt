@@ -8181,14 +8181,17 @@ fn a_page_sent_back_to_browse_opens_there_and_its_links_stay() {
 #[test]
 fn browse_says_once_what_it_is_not_ready_for() {
     const TITLE: &str = "Browse is still new";
+    kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
     let mut store = Store {
         is_new: true,
         ..Store::default()
     };
     for is_first in [true, false] {
-        let mut runner = runner_with(&mut store);
+        let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+        let started = runner.start();
+        store.pump(&mut runner, started);
         let says = |runner: &AppRunner<Browser>| {
-            let screen = runner.app().screen(&CLARA_BW_METRICS).build();
+            let screen = runner.app().screen(&kobo_ui::CLARA_BW_METRICS).build();
             format!("{screen:?}").contains(TITLE)
         };
         assert_eq!(says(&runner), is_first);
