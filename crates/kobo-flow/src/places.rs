@@ -57,6 +57,9 @@ pub(crate) struct Plan {
     pub stack: Option<usize>,
     /// Which items may stand in any lane, as long as they have none.
     pub loose: Vec<bool>,
+    /// The same, but it stays when they have one. Names of lines are not for
+    /// those, since which lines they come to is not known when names count.
+    pub nameless: Vec<bool>,
 }
 
 /// Which cells are taken, a bit for each, line after line along the way the
@@ -472,6 +475,7 @@ impl Flow {
                 total[i] = total[i].max(spans[i].end());
                 plan.items.push((k, spans));
                 plan.loose.push(at.is_none());
+                plan.nameless.push(at.is_none());
             }
             if count.is_some() {
                 plan.lead[i] = 0;

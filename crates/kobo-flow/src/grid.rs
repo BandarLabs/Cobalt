@@ -417,8 +417,10 @@ impl Flow {
                 let (i, is_back) = facing[k];
                 let span = spans[i];
                 let lead = f.plan.lead[i];
+                let is_nameless =
+                    f.plan.stack == Some(1 - i) && f.plan.nameless.get(n).copied().unwrap_or(false);
                 let name = |l: usize| {
-                    let l = l.checked_sub(lead)?;
+                    let l = l.checked_sub(lead).filter(|_| !is_nameless)?;
                     f.plan.names[i].get(l).cloned()
                 };
                 let names = (span.at..=span.end()).map(|l| name(l).unwrap_or_default());
@@ -671,7 +673,19 @@ impl Flow {
         };
         let rows = f.plan.tracks[1].get(span.range())?;
         let sum: Option<f32> = rows.iter().map(one).sum();
-        let sum = sum.map(|s| s + self.between(f, 1, span));
+        let mut sum = sum.map(|s| s + self.between(f, 1, span));
+        let more = |all: f32| {
+            // Rows that do not fill the grid may be spread out in it.
+            let len = f.plan.tracks[1].len();
+            let left = f.high? - all - self.between(f, 1, Span { at: 0, len });
+            let side = f.look.tracks.as_ref()?.align_content;
+            let count = f.plan.empty[1].iter().filter(|e| !**e).count();
+            (left > 0.0 && count > 1).then(|| crate::flex::spread(side, left, count as f32).1)
+        };
+        if let (Some(s), true) = (&mut sum, span.len > 1) {
+            let all: Option<f32> = f.plan.tracks[1].iter().map(one).sum();
+            *s += all.and_then(more).unwrap_or(0.0) * (span.len - 1) as f32;
+        }
         match (sum, f.high) {
             (Some(s), Some(h)) => Some(s.min(h)),
             (s, h) => s.or(h),
