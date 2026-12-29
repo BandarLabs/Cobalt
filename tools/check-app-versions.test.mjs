@@ -807,14 +807,15 @@ test("the compatible-change review is gone with the rule that needed it", () => 
   assert.doesNotMatch(readFileSync("tools/check-app-versions.mjs", "utf8"), /compatible-change/);
 });
 
-test("device page-count baselines alone do not publish a Browse update", () => {
+test("device layout tests alone do not publish a Browse update", () => {
   const packages = new Map([["kobo-browser", "apps/browser"]]);
   const watched = storeWatchDirectories(packages, packages.keys());
   const counts = "apps/browser/tests/corpus/expected/cut-short.pages";
   const changes = paths => [...appsWithOwnChanges(paths, packages, packages.keys()).affected];
-  assert.deepEqual(storeCatalogChanges([counts], watched), []);
-  assert.deepEqual(changes([counts]), []);
-  for (const input of ["apps/browser/src/main.rs", "apps/browser/src/layout.pages",
+  const layoutTests = [counts, "apps/browser/src/glass_tests.rs"];
+  assert.deepEqual(storeCatalogChanges(layoutTests, watched), []);
+  assert.deepEqual(changes(layoutTests), []);
+  for (const input of ["apps/browser/src/main.rs", "apps/browser/src/glass.rs", "apps/browser/src/layout.pages",
                        "apps/browser/tests/corpus/expected/cut-short.pages.rs"]) {
     assert.deepEqual(storeCatalogChanges([counts, input], watched), [input]);
     assert.deepEqual(changes([counts, input]), ["kobo-browser"]);

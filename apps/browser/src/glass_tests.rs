@@ -837,6 +837,7 @@ fn text_is_as_large_on_a_reader_with_fewer_dots() {
             (1072, 300) | (758, 212) => 536,
             (1264, 300) => 596,
             (1404, 227) => 742,
+            (1440, 300) => 649,
             other => panic!("no page has been measured for {} {other:?}", profile.id),
         };
         assert_eq!(width, expected, "{}", profile.id);

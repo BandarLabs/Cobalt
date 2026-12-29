@@ -64,12 +64,13 @@ export function isDocumentation(path, packageDirectory) {
   return !beside.includes("/") && beside.endsWith(".md");
 }
 
-// Browse reads the per-screen page counts only in its cfg(test) corpus
-// runner. A new device profile changes these counts without changing Browse.
+// Only the test build reads the per-screen page counts and checks the
+// viewport size in glass_tests. A new panel changes both expectations.
 export function isHostOnlyInput(path, directory) {
   return isFilmingScript(path, directory) || isDocumentation(path, directory) ||
     (directory === "apps/browser" &&
-      /^apps\/browser\/tests\/corpus\/expected\/[^/]+\.pages$/.test(path));
+      (path === "apps/browser/src/glass_tests.rs" ||
+       /^apps\/browser\/tests\/corpus\/expected\/[^/]+\.pages$/.test(path)));
 }
 
 export function affectsStoreCatalog(path, directories) {
