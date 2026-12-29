@@ -25,6 +25,25 @@ static SHARED: Interface = Interface {
     ..INTERFACE
 };
 
+#[cfg(feature = "offline")]
+static SERVICE: Interface = Interface {
+    name: "ServiceWorkerGlobalScope",
+    parent: Some(&WORKER_SCOPE),
+    ..INTERFACE
+};
+/// What service workers have not, of what the others have: all that would let
+/// them stand still, and what lasts only as long as a page.
+#[cfg(feature = "offline")]
+pub static NOT_SERVICE: &[&str] = &[
+    "DedicatedWorkerGlobalScope",
+    "FileReaderSync",
+    "SharedWorkerGlobalScope",
+    "Worker",
+    "XMLHttpRequest",
+    "XMLHttpRequestEventTarget",
+    "XMLHttpRequestUpload",
+];
+
 /// The interfaces that workers have. All others are about documents.
 pub static NAMES: &[&str] = &[
     "AbortController",
@@ -157,25 +176,26 @@ static ATTRS: &[Attr] = &[
         Ok(Value::bool(crate::window::is_secure(vm)))
     }),
     ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
-    ro("name", |vm, _| {
-        let id = own_id(vm);
-        let w = workers(page(vm)).get(id);
-        let name = w.map_or(String::new(), |w| w.name.clone());
-        Ok(vm.new_str(&name))
-    })
-    .replaceable(),
 ];
 static METHODS: &[Method] = &[
     op("importScripts", 0, import_scripts),
-    op("close", 0, |vm, _| {
-        let id = own_id(vm);
-        if let Some(w) = workers(page(vm)).get(id) {
-            w.closing = true;
-        }
-        Ok(Value::UNDEFINED)
-    }),
     crate::window::REPORT_ERROR,
 ];
+/// What only those have that somebody has made.
+static MADE_ATTRS: &[Attr] = &[ro("name", |vm, _| {
+    let id = own_id(vm);
+    let w = workers(page(vm)).get(id);
+    let name = w.map_or(String::new(), |w| w.name.clone());
+    Ok(vm.new_str(&name))
+})
+.replaceable()];
+static MADE_METHODS: &[Method] = &[op("close", 0, |vm, _| {
+    let id = own_id(vm);
+    if let Some(w) = workers(page(vm)).get(id) {
+        w.closing = true;
+    }
+    Ok(Value::UNDEFINED)
+})];
 static OF_DEDICATED: &[Method] = &[
     op("postMessage", 1, post_from_worker),
     op("requestAnimationFrame", 1, crate::task::frame_of_worker),
@@ -189,8 +209,12 @@ fn kept(vm: &mut Vm, i: usize) -> Obj {
 /// Fills the realm of a worker.
 pub fn install(vm: &mut Vm) {
     let g = vm.global;
-    let shared = page(vm).part::<Scope>().shared;
+    let Scope {
+        shared, service, ..
+    } = *page(vm).part::<Scope>();
     let own = if shared { &SHARED } else { &DEDICATED };
+    #[cfg(feature = "offline")]
+    let own = if service { &SERVICE } else { own };
     let proto = crate::idl::install(vm, own);
     let _ = vm.set_proto(g, Some(proto));
     crate::idl::install(vm, &WORKER_LOCATION);
@@ -198,6 +222,9 @@ pub fn install(vm: &mut Vm) {
     let singles = vec![single(vm, &WORKER_LOCATION), single(vm, &WORKER_NAVIGATOR)];
     page(vm).part::<Scope>().singles = singles;
     members(vm, g, ATTRS, METHODS);
+    if !service {
+        members(vm, g, MADE_ATTRS, MADE_METHODS);
+    }
     members(vm, g, &[], crate::task::METHODS);
     let handlers = [
         on("onerror"),
@@ -210,7 +237,7 @@ pub fn install(vm: &mut Vm) {
     members(vm, g, &handlers, &[]);
     if shared {
         members(vm, g, &[on("onconnect")], &[]);
-    } else {
+    } else if !service {
         members(
             vm,
             g,
@@ -230,7 +257,9 @@ pub fn install(vm: &mut Vm) {
     crate::trusted::install(vm);
     crate::encoding::install(vm);
     crate::blob::install(vm);
-    crate::idl::install(vm, &crate::blob::FILE_READER_SYNC);
+    if !service {
+        crate::idl::install(vm, &crate::blob::FILE_READER_SYNC);
+    }
     crate::cloning::install(vm);
     crate::messaging::install_channels(vm);
     crate::origin::install(vm);
@@ -242,14 +271,22 @@ pub fn install(vm: &mut Vm) {
     crate::performance::install(vm);
     crate::streams::install(vm);
     crate::fetch::install(vm);
-    crate::xhr::install(vm);
+    if !service {
+        crate::xhr::install(vm);
+    }
     crate::rect::install(vm);
     crate::matrix::install(vm);
     crate::canvas::install_in_worker(vm);
     #[cfg(feature = "offline")]
     crate::offline::install(vm);
     crate::fonts::install_in_worker(vm);
-    crate::idl::install(vm, &WORKER);
+    if !service {
+        crate::idl::install(vm, &WORKER);
+    }
+    #[cfg(feature = "offline")]
+    if service {
+        crate::offline::install_service(vm);
+    }
     crate::live::hide_shared_memory(vm);
     // Nothing here is a script's, so that nothing of it can fail.
     let _ = share(vm, g);
@@ -272,6 +309,13 @@ fn share(vm: &mut Vm, g: Obj) -> Res<()> {
         "onconnect",
         "onmessage",
         "onmessageerror",
+        "oninstall",
+        "onactivate",
+        "onfetch",
+        "clients",
+        "registration",
+        "serviceWorker",
+        "skipWaiting",
     ];
     for key in vm.own_keys(g)? {
         let Some(p) = vm.get_own(g, key)? else {

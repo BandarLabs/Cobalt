@@ -194,10 +194,11 @@ pub fn find(vm: &mut Vm, origin: &str, name: &Text) -> Option<Shared> {
     let all = all(vm, origin);
     all.into_iter().find(|c| c.borrow().name == *name)
 }
-/// How much of what an origin may keep its caches take.
+/// How much of what an origin may keep its caches take, with its workers.
 pub fn used(vm: &mut Vm, origin: &str) -> usize {
     let all = all(vm, origin);
-    all.iter().map(|c| c.borrow().used).sum()
+    let caches: usize = all.iter().map(|c| c.borrow().used).sum();
+    caches + super::registry::used(page(vm), origin)
 }
 fn room(vm: &mut Vm, origin: &str) -> usize {
     let taken = used(vm, origin) + crate::idb::used(vm, origin);
@@ -597,7 +598,7 @@ impl Asked {
         })
     }
 }
-fn write_answer(o: &mut Out, a: &Answer) {
+pub fn write_answer(o: &mut Out, a: &Answer) {
     o.byte(place(KINDS, &a.kind));
     write_strings(o, &a.urls);
     o.count(usize::from(a.status));
@@ -612,7 +613,7 @@ fn write_answer(o: &mut Out, a: &Answer) {
         o.byte(u8::from(b.some));
     }
 }
-fn read_answer(i: &mut In) -> Option<Answer> {
+pub fn read_answer(i: &mut In) -> Option<Answer> {
     let kind = at(KINDS, i.byte())?;
     let urls = i.list(read_string)?;
     let status = u16::try_from(i.count()?).ok()?;

@@ -61,6 +61,10 @@ pub struct Ask {
     pub rank: Rank,
     /// See [`Exchange::initiator`].
     pub initiator: &'static str,
+    /// The digest that whoever asks wants the answer to have, which a service
+    /// worker is told of.
+    #[cfg(feature = "offline")]
+    pub integrity: String,
 }
 impl Ask {
     pub fn get(url: Url) -> Ask {
@@ -79,6 +83,8 @@ impl Ask {
             watched: false,
             rank: Rank::Usual,
             initiator: "fetch",
+            #[cfg(feature = "offline")]
+            integrity: String::new(),
         }
     }
     /// What an element asks for, going by its `crossorigin`. Without that it
@@ -198,6 +204,22 @@ struct Load {
     allowed: bool,
     /// The site has been given a name and password after it asked for them.
     logged_in: bool,
+    #[cfg(feature = "offline")]
+    worker: Turn,
+}
+/// How it stands with the service worker, which is asked once and before any
+/// other site is.
+#[cfg(feature = "offline")]
+#[derive(Default)]
+enum Turn {
+    #[default]
+    Before,
+    /// This one is to be asked with the next exchange.
+    Next(crate::net::By),
+    /// What comes next is its answer.
+    Now,
+    /// The network is asked from here on.
+    Over,
 }
 
 /// Ports of services that a page must not be able to talk to.
@@ -273,7 +295,85 @@ impl Load {
             asking: false,
             allowed: false,
             logged_in: false,
+            #[cfg(feature = "offline")]
+            worker: Turn::Before,
         }
+    }
+    /// The exchange that goes to the page's service worker, if it has one.
+    #[cfg(feature = "offline")]
+    fn for_worker(&mut self, vm: &mut Vm) -> Option<Exchange> {
+        if !matches!(std::mem::replace(&mut self.worker, Turn::Over), Turn::Before) {
+            return None;
+        }
+        let r = vm.realm();
+        let x = self.exchange(None);
+        let mut by = crate::offline::registry::asked_first(page(vm), r, &x)?;
+        let mut told = self.ask.headers.clone();
+        if !headers::has(&told, "accept") {
+            told.push(("Accept".into(), "*/*".into()));
+        }
+        by.about = Some(Box::new(crate::offline::shelf::Asked {
+            url: self.here().href(),
+            headers: told,
+            mode: self.ask.mode,
+            credentials: self.ask.credentials,
+            cache: self.ask.cache,
+            redirect: self.ask.redirect,
+            referrer: self.ask.referrer.clone(),
+            policy: self.ask.policy,
+            integrity: self.ask.integrity.clone(),
+            keepalive: self.ask.keepalive,
+            cause: super::request::Cause {
+                dest: x.dest,
+                ..Default::default()
+            },
+        }));
+        self.worker = Turn::Next(by);
+        Some(x)
+    }
+    /// Takes what the service worker has said.
+    #[cfg(feature = "offline")]
+    fn heard_worker(&mut self, vm: &mut Vm, head: &Head) -> Result<Verdict, String> {
+        self.worker = Turn::Over;
+        if head.made() == Some(crate::net::Made::Declined) {
+            return Ok(Verdict::Again);
+        }
+        let mut answer = head.whole().ok_or("the worker's answer cannot be read")?;
+        let real = answer.behind.as_ref().map_or(&answer.urls, |b| &b.urls);
+        // The page's rules go for where it came from as well.
+        if let (Some(first), Some(last)) = (self.urls.first(), real.last()) {
+            let first = first.href();
+            let what = self.what();
+            if crate::csp::went_on(&first, last)
+                && !crate::csp::may_go_on(vm, None, what, (last, &first))
+            {
+                return Err("the page's own rules do not allow the address".into());
+            }
+        }
+        if answer.urls.is_empty() && !answer.is_hidden() {
+            answer.urls = self.addresses();
+        }
+        Ok(Verdict::Take(answer))
+    }
+    fn what(&self) -> crate::csp::What {
+        match self.ask.initiator {
+            "css" => crate::csp::What::Font,
+            "track" => crate::csp::What::Media,
+            _ => crate::csp::What::Connect,
+        }
+    }
+    /// Says who asks, for the exchange that is next.
+    fn signed(&mut self, vm: &mut Vm, x: Exchange) -> crate::asker::Signed {
+        let signed = page(vm).sign(x);
+        #[cfg(feature = "offline")]
+        let signed = match std::mem::replace(&mut self.worker, Turn::Over) {
+            Turn::Next(by) => {
+                self.worker = Turn::Now;
+                signed.asks(Some(by))
+            }
+            _ => signed.asks(None),
+        };
+        signed
     }
     fn here(&self) -> &Url {
         self.urls.last().expect("there is always one")
@@ -344,11 +444,7 @@ impl Load {
             return self.next(vm);
         }
         let sent_on = self.urls.len() > 1;
-        let what = match self.ask.initiator {
-            "css" => crate::csp::What::Font,
-            "track" => crate::csp::What::Media,
-            _ => crate::csp::What::Connect,
-        };
+        let what = self.what();
         let allowed = match self.urls.first().filter(|_| sent_on) {
             Some(first) => {
                 let first = first.href();
@@ -387,6 +483,10 @@ impl Load {
         };
         let from = from.and_then(|f| policy::referrer(self.ask.policy, f, &url));
         self.ask.referrer = from.map_or(Referrer::None, Referrer::Url);
+        #[cfg(feature = "offline")]
+        if let Some(x) = self.for_worker(vm) {
+            return Ok(Next::Send(x));
+        }
         if self.kind == Kind::Cors && !self.allowed && self.needs_leave(vm) {
             self.asking = true;
             return Ok(Next::Send(self.question()));
@@ -657,6 +757,10 @@ impl Load {
     // ---- What comes back ----
 
     fn heard(&mut self, vm: &mut Vm, head: Head) -> Result<Verdict, String> {
+        #[cfg(feature = "offline")]
+        if matches!(self.worker, Turn::Now) {
+            return self.heard_worker(vm, &head);
+        }
         if head.headers.iter().any(|h| !headers::is_value(&h.1)) {
             return Err("the answer's headers are broken".into());
         }
@@ -911,7 +1015,7 @@ pub fn start(vm: &mut Vm, ask: Ask, tell: Tell, owner: Value) -> u64 {
     let mut wire = None;
     let known = match load.next(vm) {
         Ok(Next::Send(x)) => {
-            let x = page(vm).sign(x);
+            let x = load.signed(vm, x);
             wire = Some(page(vm).wire.borrow_mut().start(x));
             None
         }
@@ -997,7 +1101,7 @@ fn go_on(vm: &mut Vm, id: u64, mut r: Running) -> Res<()> {
     };
     match next {
         Ok(Next::Send(x)) => {
-            let x = page(vm).sign(x);
+            let x = r.load.signed(vm, x);
             let wire = page(vm).wire.borrow_mut().start(x);
             r.wire = Some(wire);
             let loads = page(vm).part::<Loads>();
@@ -1106,7 +1210,7 @@ impl Awaited {
         match self.0.next(vm) {
             Ok(Next::Have(answer, body)) => Stage::Over(Ok((answer, body))),
             Ok(Next::Send(x)) => {
-                let x = page(vm).sign(x);
+                let x = self.0.signed(vm, x);
                 Stage::Under(page(vm).wire.borrow_mut().start_for_page(x))
             }
             Err(why) => Stage::Over(Err(why)),
@@ -1133,13 +1237,18 @@ pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Ve
     }
     let end = Instant::now() + limit.unwrap_or(Duration::from_secs(60));
     let mut load = Load::new(vm, ask);
+    // No worker has a turn while everything stands still.
+    #[cfg(feature = "offline")]
+    {
+        load.worker = Turn::Over;
+    }
     loop {
         match load.next(vm)? {
             Next::Have(answer, body) => return Ok((answer, body)),
             Next::Send(x) => {
                 let left = end.saturating_duration_since(Instant::now());
                 let wire = page(vm).wire.clone();
-                let x = page(vm).sign(x);
+                let x = load.signed(vm, x);
                 let (head, body) = wire.borrow_mut().fetch_now(x, left)?;
                 if let Verdict::Take(answer) = load.heard(vm, head)? {
                     let expected = load.body_expected(&answer);

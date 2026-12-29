@@ -886,6 +886,13 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         }
         let allowed = h.header("access-control-allow-origin");
         let from = (h.url.clone(), allowed.map(|a| a.trim().to_string()));
+        // One that a worker has got from elsewhere is not to be looked into,
+        // even where its last address is of the page's own site.
+        #[cfg(feature = "offline")]
+        let from = match h.made() {
+            Some(crate::net::Made::Hidden) => Default::default(),
+            _ => from,
+        };
         i.heads.insert((url.clone(), how), from);
     }
     let size = match what {

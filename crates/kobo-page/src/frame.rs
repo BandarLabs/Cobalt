@@ -579,6 +579,28 @@ fn stop(vm: &mut Vm, r: RealmId) {
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
     crate::locks::window_gone(p, r);
+    #[cfg(feature = "offline")]
+    crate::offline::registry::left(p, r);
+}
+/// The service worker that is asked for the page of a frame, or of a window of
+/// its own, before the network is. One in a sandbox is of no site, and has
+/// none.
+#[cfg(feature = "offline")]
+pub fn served_by(p: &Page, n: NodeId, from: RealmId, url: &str) -> Option<crate::net::By> {
+    if is_object(&p.dom, n) || !rules_for(p, n).own_origin {
+        return None;
+    }
+    let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
+    crate::offline::registry::asked_for_page(p, around, from, url)
+}
+/// Where a window stands, in the words that service workers are told it in.
+#[cfg(feature = "offline")]
+pub fn place_of(p: &Page, r: RealmId) -> &'static str {
+    match frame_at(p, r) {
+        None => "top-level",
+        Some(n) if popup::of(p, n).is_some() => "auxiliary",
+        Some(_) => "nested",
+    }
 }
 pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName) -> Res<()> {
     let p = page(vm);
@@ -1609,6 +1631,12 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     let policy = request.policy;
     // Whoever may have led there first, the page asks for itself now.
     let itself = frame(page(vm), n).filter(|f| f.again).and_then(|f| f.realm);
+    #[cfg(feature = "offline")]
+    {
+        let p = page(vm);
+        let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
+        crate::offline::registry::know_for(vm, around, &request.url);
+    }
     let request = page(vm).sign_step(n, itself.unwrap_or(from), request);
     let id = page(vm).wire.borrow_mut().start(request);
     // Whoever is left by it must not take it along.
@@ -1975,6 +2003,10 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let realm = put(vm, n, doc, terms);
     if let Some(f) = frames(vm).of.get_mut(&n) {
         f.refresh = head.header("refresh").map(str::to_string);
+    }
+    #[cfg(feature = "offline")]
+    if let Some(r) = realm {
+        crate::offline::registry::page_came(vm, r, id);
     }
     if let Some(r) = realm {
         vm.in_realm(r, |vm| reader::begin(vm, doc, false));

@@ -511,5 +511,7 @@ pub fn ask(vm: &mut Vm, r: &Request) -> Ask {
         keepalive: r.keepalive,
         watched: false,
         rank: Rank::Usual,
+        #[cfg(feature = "offline")]
+        integrity: r.integrity.clone(),
     }
 }

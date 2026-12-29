@@ -290,16 +290,20 @@ pub fn asked_of(vm: &mut Vm, o: Obj) -> Asked {
 }
 /// A request object that nobody can change, from what is kept of one.
 fn request_of(vm: &mut Vm, a: &Asked) -> Res<Obj> {
+    request_with(vm, a, "GET".into(), Body::default())
+}
+/// The same for one that may have had another method, and a body.
+pub fn request_with(vm: &mut Vm, a: &Asked, method: String, body: Body) -> Res<Obj> {
     let Some(url) = crate::url::Url::parse(&a.url, None) else {
         return Err(vm.type_error("The address of the request cannot be read."));
     };
     let headers = crate::fetch::headers::new(vm, a.headers.clone(), Guard::Immutable);
     let signal = crate::abort::dependent(vm, Vec::new())?;
     let r = Request {
-        method: "GET".into(),
+        method,
         url,
         headers,
-        body: Body::default(),
+        body,
         mode: a.mode,
         credentials: a.credentials,
         cache: a.cache,
@@ -325,10 +329,8 @@ fn check(vm: &mut Vm, o: Obj) -> Res<()> {
     }
     Ok(())
 }
-/// Takes an answer to be kept, without its body. Throws for one that cannot be:
-/// a part of something would later pass for the whole. A hidden one is always
-/// kept, as a refusal would tell what it is; see [`Answer::behind`].
-fn take(vm: &mut Vm, o: Obj) -> Res<(Answer, Body)> {
+/// An answer with all that is behind it, and its body.
+pub fn answer_of(vm: &mut Vm, o: Obj) -> (Answer, Body) {
     let r = of::<Response>(vm, o);
     let headers = r.headers;
     let (kind, urls) = (r.kind, r.urls.clone());
@@ -339,6 +341,13 @@ fn take(vm: &mut Vm, o: Obj) -> Res<(Answer, Body)> {
         body = b.1;
     }
     a.headers.clone_from(&of::<Headers>(vm, headers).list);
+    (a, body)
+}
+/// Takes an answer to be kept, without its body. Throws for one that cannot be:
+/// a part of something would later pass for the whole. A hidden one is always
+/// kept, as a refusal would tell what it is; see [`Answer::behind`].
+fn take(vm: &mut Vm, o: Obj) -> Res<(Answer, Body)> {
+    let (a, body) = answer_of(vm, o);
     if a.status == 206 {
         return Err(vm.type_error("A part of an answer cannot be kept."));
     }
@@ -351,7 +360,7 @@ fn take(vm: &mut Vm, o: Obj) -> Res<(Answer, Body)> {
     }
     Ok((a, body))
 }
-fn mark_used(vm: &mut Vm, o: Obj) {
+pub fn mark_used(vm: &mut Vm, o: Obj) {
     let r = of::<Response>(vm, o);
     match &mut r.behind {
         Some(b) => b.1.used = b.1.some,

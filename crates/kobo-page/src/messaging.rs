@@ -209,19 +209,26 @@ fn part(vm: &mut Vm) -> &mut Messages {
 
 // ---- Events ----
 
-/// Has an object hear of a message, in its own realm.
-pub fn send(vm: &mut Vm, to: Obj, m: &mut Message, origin: &str, source: Value) -> Res<()> {
-    let got = read(vm, m);
-    let (kind, data, ports) = match got {
+/// What is in a message, with the ports that came along. `None` when it cannot
+/// be made sense of here.
+pub fn open(vm: &mut Vm, m: &mut Message) -> Res<Option<(Value, Vec<Value>)>> {
+    match read(vm, m) {
         Ok((v, moved)) => {
             let ports = moved
                 .into_iter()
                 .filter(|&v| vm.host_data::<PortObject>(v).is_some())
                 .collect();
-            ("message", v, ports)
+            Ok(Some((v, ports)))
         }
-        Err(t) if t.is_stopped() => return Err(t),
-        Err(_) => ("messageerror", Value::NULL, Vec::new()),
+        Err(t) if t.is_stopped() => Err(t),
+        Err(_) => Ok(None),
+    }
+}
+/// Has an object hear of a message, in its own realm.
+pub fn send(vm: &mut Vm, to: Obj, m: &mut Message, origin: &str, source: Value) -> Res<()> {
+    let (kind, data, ports) = match open(vm, m)? {
+        Some((v, ports)) => ("message", v, ports),
+        None => ("messageerror", Value::NULL, Vec::new()),
     };
     let ports = conv::frozen(vm, ports)?;
     vm.root(ports);

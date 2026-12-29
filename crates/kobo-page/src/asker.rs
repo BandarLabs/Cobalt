@@ -12,16 +12,42 @@ use kobo_dom::NodeId;
 use kobo_js::RealmId;
 
 /// A request that says who asks.
-pub struct Signed(Request);
+pub struct Signed {
+    request: Request,
+    /// The service worker that is asked before the network is.
+    #[cfg(feature = "offline")]
+    by: Option<crate::net::By>,
+}
 impl Signed {
+    fn new(request: Request) -> Signed {
+        Signed {
+            request,
+            #[cfg(feature = "offline")]
+            by: None,
+        }
+    }
     /// Which of the pages here asks is not known. So it goes without cookies,
     /// and what others lend to some pages only is not held against the wrong one.
     pub fn is_for_somebody(&mut self) {
-        self.0.front.clear();
-        self.0.is_for_somebody = true;
+        self.request.front.clear();
+        self.request.is_for_somebody = true;
+        #[cfg(feature = "offline")]
+        {
+            self.by = None;
+        }
     }
     pub fn into_request(self) -> Request {
-        self.0
+        self.request
+    }
+    /// Goes to this service worker first or to none, whoever serves the page.
+    #[cfg(feature = "offline")]
+    pub fn asks(mut self, by: Option<crate::net::By>) -> Signed {
+        self.by = by;
+        self
+    }
+    #[cfg(feature = "offline")]
+    pub fn into_parts(self) -> (Request, Option<crate::net::By>) {
+        (self.request, self.by)
     }
 }
 
@@ -37,6 +63,10 @@ pub fn origin(p: &Page, r: RealmId) -> String {
 /// made it when it is a worker. `None` for a page in front, and an error for a
 /// window whose frame has gone.
 fn outside(p: &Page, r: RealmId) -> Result<Option<RealmId>, ()> {
+    #[cfg(feature = "offline")]
+    if own_key(p, r).is_some() {
+        return Ok(None);
+    }
     if let Some(maker) = crate::workers::maker_of(p, r) {
         return Ok(Some(maker));
     }
@@ -47,6 +77,10 @@ fn outside(p: &Page, r: RealmId) -> Result<Option<RealmId>, ()> {
         None => Err(()),
     }
 }
+/// A service worker belongs to no window. What it keeps, and whether it stands
+/// inside of another site, is as it was for the page that has registered it.
+#[cfg(feature = "offline")]
+use crate::offline::registry::key_at as own_key;
 /// As deep as frames can be, and a worker in each of them.
 const DEEPEST: usize = 64;
 /// A window and all around it, as far as they are still there.
@@ -68,6 +102,10 @@ fn around(p: &Page, r: RealmId) -> Option<Vec<String>> {
 /// another site is in between, or is the window itself: what is asked for there
 /// counts as asked for from elsewhere, whoever it is asked of.
 pub fn front(p: &Page, r: RealmId) -> String {
+    #[cfg(feature = "offline")]
+    if own_key(p, r).is_some_and(|key| key.contains('^')) {
+        return String::new();
+    }
     let all = around(p, r).unwrap_or_default();
     let top = all.last().cloned().unwrap_or_default();
     let owner = Owner::at(&top);
@@ -81,7 +119,23 @@ pub fn front(p: &Page, r: RealmId) -> String {
 /// known again from one site to the next: behind its origin stands `^` and the
 /// site in front.
 pub fn kept_for(p: &Page, r: RealmId, origin: String) -> String {
-    let Some(all) = around(p, r) else {
+    #[cfg(feature = "offline")]
+    if let Some((_, site)) = own_key(p, r).and_then(|key| key.split_once('^')) {
+        return format!("{origin}^{site}");
+    }
+    kept_among(around(p, r), origin)
+}
+/// The same for a page of an origin that is to be shown in a frame of a window.
+#[cfg(feature = "offline")]
+pub fn kept_inside(p: &Page, r: RealmId, origin: String) -> String {
+    let all = around(p, r).map(|mut all| {
+        all.insert(0, origin.clone());
+        all
+    });
+    kept_among(all, origin)
+}
+fn kept_among(all: Option<Vec<String>>, origin: String) -> String {
+    let Some(all) = all else {
         return origin + "^";
     };
     let top = all.last().cloned().unwrap_or_default();
@@ -93,6 +147,22 @@ pub fn kept_for(p: &Page, r: RealmId, origin: String) -> String {
         return origin;
     }
     format!("{origin}^{}", owner.map_or(String::new(), |o| o.site()))
+}
+/// Signs a request of a site for one of its service workers, which no window
+/// asks for. `key` is what [`kept_for`] gave for the site.
+#[cfg(feature = "offline")]
+pub fn sign_as(key: &str, mut request: Request) -> Signed {
+    let own = key.split('^').next().unwrap_or("");
+    request.from = own.into();
+    if !key.contains('^') {
+        request.front = own.into();
+    }
+    request.is_safe = own.starts_with("https:");
+    if let Some(to) = Url::parse(&request.url, None) {
+        request.say_from(&to);
+    }
+    request.introduce();
+    Signed::new(request)
 }
 /// Whether a window is from another site than the page in front of it.
 pub fn is_stranger(p: &Page, r: RealmId) -> bool {
@@ -119,7 +189,11 @@ impl Page {
         }
         self.tell_from(r, &mut request);
         request.introduce();
-        Signed(request)
+        Signed {
+            #[cfg(feature = "offline")]
+            by: crate::offline::registry::asked_first(self, r, &request),
+            ..Signed::new(request)
+        }
     }
     /// Sees to it that a safe page asks nobody over an open line; see
     /// [`crate::safe`].
@@ -182,7 +256,11 @@ impl Page {
             request.ways = Ways::of(self, doc, what_for(request.dest));
         }
         request.introduce();
-        Signed(request)
+        Signed {
+            #[cfg(feature = "offline")]
+            by: crate::frame::served_by(self, n, from, &request.url),
+            ..Signed::new(request)
+        }
     }
 }
 

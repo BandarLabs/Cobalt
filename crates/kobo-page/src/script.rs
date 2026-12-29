@@ -796,8 +796,7 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
         return Made::Nothing;
     }
     let own = crate::handler::page_origin(vm);
-    if crate::url::origin(&url) != own
-        && !url.starts_with("data:")
+    if head.is_foreign_to(&own)
         && !page(vm).dom.has_attr(n, &local_name!("crossorigin"))
     {
         // Nobody may find out what is in it by guessing.
