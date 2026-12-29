@@ -171,37 +171,55 @@ pub fn install(vm: &mut Vm) {
     install_crypto(vm);
     crate::idl::install(vm, &ORIENTATION);
     let screen = single(vm, &SCREEN);
-    page(vm).part::<Singles>().0.push(screen);
+    page(vm).part::<Singles>().screen = screen;
     let g = vm.global;
-    let screen = ro("screen", |vm, _| Ok(page(vm).part::<Singles>().0[2].into()));
+    let screen = ro("screen", |vm, _| {
+        Ok(page(vm).part::<Singles>().screen.into())
+    });
     crate::idl::members(vm, g, &[screen.replaceable()], &[]);
 }
 /// What workers have of this too.
 pub fn install_crypto(vm: &mut Vm) {
     let crypto = single(vm, &CRYPTO);
-    page(vm).part::<Singles>().0 = vec![crypto];
+    page(vm).part::<Singles>().crypto = crypto;
     let g = vm.global;
-    let crypto = ro("crypto", |vm, _| Ok(page(vm).part::<Singles>().0[0].into()));
+    let crypto = ro("crypto", |vm, _| {
+        Ok(page(vm).part::<Singles>().crypto.into())
+    });
     crate::idl::members(vm, g, &[crypto], &[]);
     if crate::window::is_secure(vm) {
         crate::idl::install(vm, &crate::keys::CRYPTO_KEY);
         let subtle = single(vm, &SUBTLE_CRYPTO);
-        page(vm).part::<Singles>().0.push(subtle);
+        page(vm).part::<Singles>().subtle = subtle;
         let proto = crate::idl::install(vm, &CRYPTO);
         crate::idl::members(
             vm,
             proto,
             &[ro("subtle", |vm, c| {
                 this_single(vm, c, &CRYPTO)?;
-                Ok(page(vm).part::<Singles>().0[1].into())
+                Ok(page(vm).part::<Singles>().subtle.into())
             })],
             &[op("randomUUID", 0, uuid)],
         );
     }
 }
 
-#[derive(Default)]
-struct Singles(Vec<Obj>);
+/// By name, as a page that is not safe has no `subtle`.
+struct Singles {
+    crypto: Obj,
+    subtle: Obj,
+    screen: Obj,
+}
+impl Default for Singles {
+    fn default() -> Self {
+        let [crypto, subtle, screen] = [Obj::NONE; 3];
+        Singles {
+            crypto,
+            subtle,
+            screen,
+        }
+    }
+}
 impl crate::page::Part for Singles {
     fn per_window() -> bool {
         true
@@ -213,7 +231,9 @@ impl crate::page::Part for Singles {
         self
     }
     fn trace(&self, m: &mut kobo_js::Marker) {
-        self.0.iter().for_each(|&o| m.object(o));
+        let all = [self.crypto, self.subtle, self.screen];
+        let there = all.into_iter().filter(|o| !o.is_none());
+        there.for_each(|o| m.object(o));
     }
 }
 

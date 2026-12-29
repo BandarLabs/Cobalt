@@ -409,3 +409,23 @@ fn the_cursor_stays_within_what_is_left_of_a_text() {
          [t.selectionStart, t.selectionEnd].join()";
     assert_eq!(p.eval(script).as_deref(), Ok("0,0"));
 }
+
+/// A page that is not safe lacks some of it, which is no reason for the rest
+/// to be missed.
+#[test]
+fn all_that_a_window_has_can_be_read_on_a_page_that_is_safe_or_not() {
+    for (address, has_keys) in [("https://a.test/", "true"), ("http://a.test/", "false")] {
+        let net = Box::new(Nothing);
+        let mut p = LivePage::new(address, Options::default(), net);
+        p.read("<!DOCTYPE html><p>text</p>");
+        p.end();
+        while p.step(Duration::ZERO) == crate::Status::Busy {}
+        let script = "let count = 0
+            for (const from of [window, document, navigator, screen, crypto, performance])
+                for (let o = from; o; o = Object.getPrototypeOf(o))
+                    for (const k of Object.getOwnPropertyNames(o))
+                        try { from[k]; count++ } catch {}
+            [count > 900, screen.width > 0, !!crypto.subtle].join()";
+        assert_eq!(p.eval(script), Ok(format!("true,true,{has_keys}")));
+    }
+}
