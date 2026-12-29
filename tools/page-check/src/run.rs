@@ -129,6 +129,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         height: 600,
         frame: Duration::from_millis(16),
         glides: true,
+        preloads: true,
         slice: s.slice,
         headers,
         fonts: Some(std::rc::Rc::new(squares)),

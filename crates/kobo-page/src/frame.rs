@@ -2007,9 +2007,20 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         crate::csp::lift(page(vm), doc);
         enough(vm, id);
         show_text(vm, n, doc, terms, &html);
+        let realm = page(vm).realm_of_node(doc);
+        if vm.has_realm(realm) {
+            vm.in_realm(realm, |vm| {
+                crate::preload::of_headers(vm, doc, &url, &head.headers)
+            });
+        }
         return;
     }
     let realm = put(vm, n, doc, terms);
+    if let Some(r) = realm {
+        vm.in_realm(r, |vm| {
+            crate::preload::of_headers(vm, doc, &url, &head.headers)
+        });
+    }
     if let Some(f) = frames(vm).of.get_mut(&n) {
         f.refresh = head.header("refresh").map(str::to_string);
     }

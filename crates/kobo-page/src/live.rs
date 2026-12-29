@@ -107,6 +107,11 @@ pub struct Options {
     /// frames on the way. Without it, everything is there at once: on a slow
     /// panel the way would only be seen as a flicker.
     pub glides: bool,
+    /// What a page names only to have it early is fetched as soon as it is
+    /// named. Otherwise it is fetched when something of the page needs it, or
+    /// when the page waits to hear that it is there: early files gain little on
+    /// a slow panel, and some are never used.
+    pub preloads: bool,
     /// How long after `DOMContentLoaded` the `load` event waits for pictures
     /// and for scripts that other scripts have added, or for ever as the
     /// standard has it. Many a page takes its curtain away at `load`. On a slow
@@ -176,6 +181,7 @@ impl Default for Options {
             early: false,
             draws_often: false,
             glides: false,
+            preloads: false,
             load_waits: None,
             ahead: 0,
         }
@@ -262,6 +268,7 @@ const BETWEEN: u32 = 3;
 pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     Ok(crate::script::arrived(vm, id, what)?
         || crate::image::arrived(vm, id, what)
+        || crate::preload::arrived(vm, id, what)
         || crate::scene::pictures::arrived(vm, id, what)
         || crate::frame::arrived(vm, id, what)
         || crate::css::sheets::arrived(vm, id, what)?
@@ -398,6 +405,8 @@ impl LivePage {
         vm.vouched = Some(crate::trusted::script_of);
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
+        let headers = page(&mut vm).options.headers.clone();
+        crate::preload::of_headers(&mut vm, doc, url, &headers);
         vm.release(mark);
         LivePage {
             vm,
@@ -974,7 +983,14 @@ impl LivePage {
         if !matches!(&got, Some((_, Arrival::Head(_) | Arrival::Data(_)))) {
             self.heard = Some(self.now());
         }
-        let Some((id, what)) = got else { return false };
+        let early = wire.borrow_mut().take_news();
+        let has_news = !early.is_empty();
+        if has_news {
+            crate::preload::heard(&mut self.vm, early);
+        }
+        let Some((id, what)) = got else {
+            return has_news;
+        };
         let whose = wire.borrow().whose(id);
         let trip = wire.borrow_mut().went(id, &what);
         if let Some(t) = trip {

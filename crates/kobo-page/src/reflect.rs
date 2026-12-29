@@ -94,7 +94,7 @@ static PRIORITY: Words = words!("high", "low", "auto"; Some("auto"), "auto");
 static DECODING: Words = words!("async", "sync", "auto"; Some("auto"), "auto");
 static LINK_AS: Words = words!("fetch", "audio", "document", "embed", "font", "image", "manifest",
     "object", "report", "script", "sharedworker", "style", "track", "video", "worker", "xslt",
-    "json"; Some(""), "");
+    "json", "text"; Some(""), "");
 static ON_OFF: Words = words!("on", "off"; Some("on"), "on");
 pub static ENCODING: Words = words!("application/x-www-form-urlencoded", "multipart/form-data",
     "text/plain"; Some("application/x-www-form-urlencoded"), "application/x-www-form-urlencoded");

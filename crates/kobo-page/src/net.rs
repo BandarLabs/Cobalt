@@ -459,6 +459,12 @@ impl Request {
             && all(self) == all(other)
             && (&self.front, &self.from) == (&other.front, &other.from)
     }
+    /// The same for what is fetched because a page says so. Whatever it says
+    /// wrongly is fetched twice, as its rules may be others.
+    fn asks_the_very_same(&self, other: &Request) -> bool {
+        let how = |r: &Request| (r.dest, r.mode, r.includes);
+        how(self) == how(other) && self.asks_the_same(other)
+    }
 }
 
 /// Headers by their names only: what is in some of them signs somebody in.
@@ -613,6 +619,18 @@ struct Ahead {
     /// How large that is.
     bytes: usize,
     is_over: bool,
+    /// The page itself has asked to have it early, in this window. Then it is
+    /// told when it is there, and nobody else takes it for the page.
+    asked_in: Option<u16>,
+}
+/// What the page has asked to have early is there, or will not come.
+pub struct Early {
+    pub id: u64,
+    /// The window that asked.
+    pub realm: u16,
+    pub is_good: bool,
+    /// How it went, if nobody else is told of that.
+    pub trip: Option<Trip>,
 }
 /// So many requests that nobody has come for yet are under way at once. It is
 /// a few more than any program makes at a time, so that what matters less never
@@ -624,6 +642,11 @@ const KEPT: usize = 1 << 20;
 /// So many addresses are known to stand for open ones. They are asked about as
 /// soon as something has come from there.
 const NAMED: usize = 64;
+/// So much of what the page asked to have early is kept until it is used. What
+/// has lain here longest goes first, and has to be fetched again.
+const KEPT_FOR_PAGE: usize = 8 << 20;
+/// The same by number, as each request is compared with all of them.
+const MOST_FOR_PAGE: usize = 128;
 /// The connection as the page holds it: numbers its requests, and lets one
 /// wait for its answer without losing what arrives for others meanwhile.
 pub struct Wire {
@@ -632,6 +655,11 @@ pub struct Wire {
     ahead: Vec<Ahead>,
     /// What is asked for ahead when there is room for it.
     planned: VecDeque<Request>,
+    /// The requests that the page wants to hear of by [`Early`], with the
+    /// window that asked, and whether they went where the page lets them.
+    told: HashMap<u64, (u16, bool)>,
+    /// What it is yet to hear.
+    news: Vec<Early>,
     last: u64,
     /// The running window's realm, and those of the windows that asked for
     /// what is on its way.
@@ -661,6 +689,8 @@ impl Wire {
             early: VecDeque::new(),
             ahead: Vec::new(),
             planned: VecDeque::new(),
+            told: HashMap::new(),
+            news: Vec::new(),
             last: 0,
             realm: 0,
             whose: HashMap::new(),
@@ -702,25 +732,150 @@ impl Wire {
                 got: Vec::new(),
                 bytes: 0,
                 is_over: false,
+                asked_in: None,
             });
         }
     }
-    /// Nobody will ask for what is left of that.
+    /// Asks for something because the page says that it is going to need it.
+    /// It lies here until the page asks in the same words. Gives its number,
+    /// and whether it was there already and is good.
+    pub fn start_early(&mut self, request: Signed) -> (u64, Option<bool>) {
+        let request = request.into_request();
+        let realm = self.realm;
+        let same = |a: &Ahead| {
+            a.asked_in.is_none_or(|r| r == realm) && a.request.asks_the_very_same(&request)
+        };
+        if let Some(at) = self.ahead.iter().position(same) {
+            let a = &mut self.ahead[at];
+            let id = a.id;
+            if a.asked_in.replace(realm).is_none() {
+                self.whose.insert(id, realm);
+                self.set_out(id, &request);
+                // What has come of it so far is looked at now.
+                let a = self.ahead.remove(at);
+                let empty = Ahead {
+                    got: Vec::new(),
+                    bytes: 0,
+                    is_over: false,
+                    ..a
+                };
+                self.ahead.push(empty);
+                for x in a.got.into_iter().rev() {
+                    self.early.push_front((id, x));
+                }
+            } else if a.is_over {
+                let is_good = !matches!(a.got.last(), Some(Arrival::Failed(_)));
+                return (id, Some(is_good));
+            }
+            self.told.insert(id, (realm, true));
+            return (id, None);
+        }
+        self.planned.retain(|a| !a.asks_the_same(&request));
+        let id = self.start_new(request.clone());
+        // Nothing of the page hangs on it before it is used.
+        self.wanted.remove(&id);
+        self.ahead.push(Ahead {
+            id,
+            request,
+            got: Vec::new(),
+            bytes: 0,
+            is_over: false,
+            asked_in: Some(realm),
+        });
+        self.told.insert(id, (realm, true));
+        self.keep_few();
+        (id, None)
+    }
+    /// Lets go of what the page asked for long ago and has not used.
+    fn keep_few(&mut self) {
+        let of_page = |a: &Ahead| a.asked_in.is_some();
+        loop {
+            let all = self.ahead.iter().filter(|a| of_page(a));
+            let (count, size) = all.fold((0, 0), |(n, size), a| (n + 1, size + a.bytes));
+            if count <= MOST_FOR_PAGE && size <= KEPT_FOR_PAGE {
+                return;
+            }
+            let oldest = self.ahead.iter().position(|a| of_page(a) && a.is_over);
+            let Some(at) = oldest.or_else(|| self.ahead.iter().position(of_page)) else {
+                return;
+            };
+            let a = self.ahead.remove(at);
+            if !a.is_over {
+                self.hear_early(a.id, false, None);
+                self.cancel(a.id);
+            }
+        }
+    }
+    fn hear_early(&mut self, id: u64, is_good: bool, trip: Option<Trip>) {
+        let told = self.told.remove(&id);
+        if told.is_some() || trip.is_some() {
+            let (realm, was_let) = told.unwrap_or((0, true));
+            self.news.push(Early {
+                id,
+                realm,
+                is_good: is_good && was_let,
+                trip,
+            });
+        }
+    }
+    /// What has come of all that the page asked to have early.
+    pub fn take_news(&mut self) -> Vec<Early> {
+        std::mem::take(&mut self.news)
+    }
+    /// The file of a request that the page has yet to use, and whether the page
+    /// may look into it.
+    pub fn lying_here(&self, id: u64) -> Option<(bool, Vec<u8>)> {
+        let a = self.ahead.iter().find(|a| a.id == id && a.is_over)?;
+        let mut out = Vec::with_capacity(a.bytes);
+        let mut is_open = a.request.mode == Mode::Cors;
+        for x in &a.got {
+            match x {
+                Arrival::Data(d) => out.extend_from_slice(d),
+                Arrival::Head(h) => is_open |= crate::url::origin(&h.url) == a.request.from,
+                _ => {}
+            }
+        }
+        Some((is_open, out))
+    }
+    /// It is not the file that the page has described, so whoever asks for it
+    /// is told that there is none.
+    pub fn spoil(&mut self, id: u64) {
+        if let Some(a) = self.ahead.iter_mut().find(|a| a.id == id) {
+            a.got = vec![Arrival::Failed("it is another file".into())];
+            a.bytes = 0;
+        }
+    }
+    /// Nobody will ask for what is left of that, but for what the page has said
+    /// that it will.
     pub fn drop_ahead(&mut self) {
         self.planned.clear();
-        for a in std::mem::take(&mut self.ahead) {
+        let is_of_page = |a: &Ahead| a.asked_in.is_some();
+        let (kept, gone) = { std::mem::take(&mut self.ahead) }
+            .into_iter()
+            .partition::<Vec<_>, _>(is_of_page);
+        self.ahead = kept;
+        for a in gone {
             self.net.cancel(a.id);
             self.early.retain(|x| x.0 != a.id);
         }
     }
     pub fn start(&mut self, request: Signed) -> u64 {
         let request = request.into_request();
-        let same = |a: &Ahead| a.request.asks_the_same(&request);
+        let same = |a: &Ahead| match a.asked_in {
+            Some(realm) => realm == self.realm && a.request.asks_the_very_same(&request),
+            None => a.request.asks_the_same(&request),
+        };
         if let Some(at) = self.ahead.iter().position(same) {
             let a = self.ahead.remove(at);
             self.whose.insert(a.id, self.realm);
-            self.note(a.id, a.request.rank);
-            self.set_out(a.id, &request);
+            if a.asked_in.is_some() {
+                // Its trip has begun, or is over and told of.
+                self.note(a.id, request.rank);
+                self.net.hurry(a.id, request.rank);
+            } else {
+                self.note(a.id, a.request.rank);
+                self.set_out(a.id, &request);
+            }
             for x in a.got.into_iter().rev() {
                 self.early.push_front((a.id, x));
             }
@@ -775,6 +930,9 @@ impl Wire {
         let came = Url::parse(&head.url, None);
         let stopped = came.and_then(|u| self.asked.get(&id)?.is_stopped_at(&u));
         if let Some(head) = stopped {
+            if let Some(told) = self.told.get_mut(&id) {
+                told.1 = false;
+            }
             self.net.cancel(id);
             self.early.retain(|x| x.0 != id);
             self.early.push_front((id, Arrival::Done));
@@ -839,6 +997,9 @@ impl Wire {
     /// the page, nothing but `these` is still wanted.
     pub fn keep_only(&mut self, these: &HashSet<u64>) {
         self.drop_ahead();
+        for a in std::mem::take(&mut self.ahead) {
+            self.cancel(a.id);
+        }
         let all: Vec<u64> = self.wanted.difference(these).copied().collect();
         for id in all {
             self.cancel(id);
@@ -987,6 +1148,9 @@ impl Wire {
     }
     pub fn cancel(&mut self, id: u64) {
         self.over(id);
+        // Whoever uses it has seen enough of it, so it is there.
+        self.hear_early(id, true, None);
+        self.ahead.retain(|a| a.id != id);
         let before = self.held.len();
         self.held.retain(|h| h.0 != id);
         if self.held.len() == before {
@@ -998,9 +1162,30 @@ impl Wire {
         let mut wait = wait;
         loop {
             let next = self.early.pop_front().or_else(|| self.net.poll(wait));
-            let (id, what) = next?;
+            let (id, mut what) = next?;
+            let of = self.ahead.iter().find(|a| a.id == id);
+            if of.is_none_or(|a| a.asked_in.is_some()) {
+                let is_waited_for = of.is_none();
+                what = self.looked_at(id, what);
+                let ended = match &what {
+                    Arrival::Done => Some(true),
+                    Arrival::Failed(_) => Some(false),
+                    _ => None,
+                };
+                if is_waited_for {
+                    if let Some(is_good) = ended {
+                        self.hear_early(id, is_good, None);
+                    }
+                    return Some((id, what));
+                }
+                let trip = self.went(id, &what);
+                if let Some(is_good) = ended {
+                    self.over(id);
+                    self.hear_early(id, is_good, trip);
+                }
+            }
             let Some(a) = self.ahead.iter_mut().find(|a| a.id == id) else {
-                return Some((id, self.looked_at(id, what)));
+                continue;
             };
             match &what {
                 Arrival::Data(d) => a.bytes += d.len(),
@@ -1012,6 +1197,7 @@ impl Wire {
             if is_over {
                 self.begin_planned();
             }
+            self.keep_few();
             wait = Duration::ZERO;
         }
     }
@@ -1023,7 +1209,7 @@ impl Wire {
         self.asked.remove(&id);
     }
     pub fn busy(&self) -> bool {
-        !self.early.is_empty() || self.net.busy()
+        !self.early.is_empty() || !self.news.is_empty() || self.net.busy()
     }
     pub fn can_wait(&self) -> bool {
         self.net.can_wait()
