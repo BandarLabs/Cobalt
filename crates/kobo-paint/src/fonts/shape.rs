@@ -135,6 +135,8 @@ fn has_feature(face: &rustybuzz::Face, tag: &[u8; 4]) -> bool {
 
 /// Before a word whose letters go to the left whatever they are.
 const FORCED: char = '\u{202e}';
+/// Before a word whose letters go to the right whatever they are.
+const STRAIGHT: char = '\u{202d}';
 fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}')
 }
@@ -237,6 +239,9 @@ fn is_leftward_script(s: Script) -> bool {
     ]
     .contains(&s)
 }
+fn is_leftward_letter(c: char) -> bool {
+    !c.is_ascii() && c.is_alphabetic() && script_of(c).is_some_and(is_leftward_script)
+}
 fn script_of(c: char) -> Option<Script> {
     let s = c.script();
     if matches!(s, Of::Common | Of::Inherited | Of::Unknown) {
@@ -321,12 +326,38 @@ impl Shelf {
                 if is_leftward {
                     self.each_leftward(n, part, &mut out);
                     out[start..].reverse();
+                } else if part.chars().any(is_leftward_letter) {
+                    // The levels say that something around it turned these.
+                    self.each_straightened(n, part, &mut out);
                 } else {
                     self.each_word(n, part, |p| out.push(p));
                 }
             }
         }
         out
+    }
+    /// The pieces of a text that goes to the right though letters in it would
+    /// go to the left by themselves.
+    fn each_straightened(&mut self, n: usize, text: &str, out: &mut Vec<Piece>) {
+        let mut rest = text;
+        let mut last = None;
+        while !rest.is_empty() {
+            let end = end_of_word(rest);
+            let word = &rest[..end];
+            if word.chars().any(is_leftward_letter) {
+                out.push(Piece::Word(self.word(n, &format!("{STRAIGHT}{word}"))));
+            } else if !word.is_empty() {
+                out.push(Piece::Word(self.word(n, word)));
+            }
+            last = word.chars().next_back().or(last);
+            rest = &rest[end..];
+            let mut chars = rest.chars();
+            if chars.next().is_some_and(is_space) {
+                rest = chars.as_str();
+                let next = rest.chars().next().filter(|&c| !is_space(c));
+                out.push(Piece::Space(self.space(n, last.take(), next)));
+            }
+        }
     }
     /// The pieces of a text that is written from right to left, in the order
     /// they are read.
@@ -606,10 +637,8 @@ impl Shelf {
             }
             // A word that is written leftward begins at its last part.
             // Numbers go to the right in every script.
-            let is_letter =
-                |c: char| c.is_alphabetic() && script_of(c).is_some_and(is_leftward_script);
-            let is_letter = |c: char| !c.is_ascii() && is_letter(c);
-            let leftward = text.starts_with(['\u{200f}', FORCED]) || text.chars().any(is_letter);
+            let leftward = text.starts_with(['\u{200f}', FORCED])
+                || (!text.starts_with(STRAIGHT) && text.chars().any(is_leftward_letter));
             let is_forced = text.starts_with(FORCED);
             if leftward {
                 items.reverse();
@@ -769,15 +798,16 @@ fn shape(
         // A directional override changes the order of Latin letters, not
         // the advances of the family this face stands in for. In a reversed
         // run the previous glyph delimits the cluster in logical order.
-        let forced_latin = direction == Direction::RightToLeft
-            && is_forced
-            && first.is_some_and(|c| c.is_ascii_alphabetic());
+        // Dots and brackets keep their room among letters that go to the left
+        // too, or a line would be drawn wider than it was measured.
+        let is_turned = direction == Direction::RightToLeft
+            && first.is_some_and(|c| c.is_ascii_graphic() && (is_forced || !c.is_alphabetic()));
         let is_alone = is_last
             && last != Some(info.cluster)
-            && (direction == Direction::LeftToRight || forced_latin);
+            && (direction == Direction::LeftToRight || is_turned);
         let room = from.room.as_ref().filter(|_| is_alone);
         let room = room.and_then(|r| {
-            let end = if forced_latin { last } else { next };
+            let end = if is_turned { last } else { next };
             let of = text.get(info.cluster as usize..end.map_or(text.len(), |n| n as usize))?;
             let all = of.chars().filter(|&c| !follows(c)).map(|c| r.of(c));
             let own = face.glyph_hor_advance(GlyphId(info.glyph_id as u16));

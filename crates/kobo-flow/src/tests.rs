@@ -1042,6 +1042,32 @@ fn in_a_paragraph_that_goes_leftward_other_words_and_numbers_go_rightward() {
 }
 
 #[test]
+fn boxes_with_an_order_of_their_own_stand_one_after_the_other() {
+    // Nothing is between the two, and still they are no word together.
+    for (reversed, first, second) in [(true, "ab", "cd"), (false, "\u{5d0}", "\u{5d1}")] {
+        let mut style = sized(300.0, 50.0);
+        style.mode.reversed = reversed;
+        let mut p = Page::new(style);
+        let own = || {
+            let mut s = along();
+            s.bidi = Bidi::Isolate;
+            s.mode.reversed = !reversed;
+            s
+        };
+        let (a, b) = (p.add(p.root, own()), p.add(p.root, own()));
+        let (one, two) = (p.text(a, first), p.text(b, second));
+        let got = seen(&mut p, &[one, two]);
+        let got: Vec<_> = got.iter().map(|g| &*g.1).collect();
+        let want = if reversed {
+            [second, first]
+        } else {
+            [first, second]
+        };
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
 fn a_box_that_is_cut_by_the_order_of_the_text_has_two_pieces() {
     // The box holds the end of the words that go right and the start of those
     // that go left, which stand farthest from each other.

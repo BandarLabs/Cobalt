@@ -28,6 +28,14 @@ impl Levels {
     fn at(&self, at: u32) -> Level {
         self.all.get(at as usize).copied().unwrap_or(self.base)
     }
+    /// The outermost direction in between two places.
+    fn between(&self, from: u32, to: u32) -> Option<Level> {
+        self.all
+            .get(from as usize..to as usize)?
+            .iter()
+            .min()
+            .copied()
+    }
 }
 /// Letters that may turn the order of a text around.
 fn turns(c: char) -> bool {
@@ -158,8 +166,24 @@ impl Flow {
             p.level = levels.base.number();
         }
         let number = |p: &Part| Level::new(p.level).unwrap_or(levels.base);
-        let given: Vec<Level> = line.parts.iter().map(number).collect();
-        let mut order = BidiInfo::reorder_visual(&given);
+        // Two boxes beside each other that keep their order to themselves do
+        // not become one stretch of text, though nothing stands in between.
+        let mut given: Vec<Level> = Vec::with_capacity(line.parts.len());
+        let mut which: Vec<Option<usize>> = Vec::with_capacity(line.parts.len());
+        for (i, p) in line.parts.iter().enumerate() {
+            let level = number(p);
+            if let (Some(prev), Some(&last)) = (i.checked_sub(1), given.last()) {
+                let gap = levels.between(line.parts[prev].at, p.at);
+                if let Some(gap) = gap.filter(|&g| g < last && g < level) {
+                    given.push(gap);
+                    which.push(None);
+                }
+            }
+            given.push(level);
+            which.push(Some(i));
+        }
+        let order = BidiInfo::reorder_visual(&given);
+        let mut order: Vec<usize> = order.into_iter().filter_map(|i| which[i]).collect();
         if mode.reversed {
             order.reverse();
         }
