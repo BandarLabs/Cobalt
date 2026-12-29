@@ -40,6 +40,7 @@ use blur::blurred;
 use border::{broken, Ends, What};
 use cover::{of, Cover, Spans};
 use glyphs::{Glyphs, Ground, Key, Letter};
+pub use gradient::alphas;
 use gradient::Gradient;
 use kept::Kept;
 use outline::Round;

@@ -87,6 +87,25 @@ pub(super) fn of(vm: &mut Vm, n: NodeId, t: &str) -> Option<Filters> {
     out.tint = (!all.is_empty()).then(|| all.into());
     Some(out)
 }
+/// Leaves only so much of all that is there.
+pub(super) fn faded(part: f32) -> Tint {
+    let mut m = mix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    m[18] = part;
+    Tint {
+        steps: vec![TintStep::Mix(m)],
+        linear: false,
+    }
+}
+/// Covers as much as the colors are bright, which wants something that covers
+/// all of it.
+pub(super) fn bright() -> Tint {
+    let mut m = [0.0; 20];
+    m[15..18].copy_from_slice(&LIGHT);
+    Tint {
+        steps: vec![TintStep::Mix(m)],
+        linear: false,
+    }
+}
 /// Puts away the steps so far, which are all worked out in the same way.
 fn close(steps: &mut Vec<TintStep>, linear: bool, all: &mut Vec<Tint>) {
     if !steps.is_empty() {

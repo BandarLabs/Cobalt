@@ -232,6 +232,27 @@ impl<const N: usize> Gradient<N> {
     }
 }
 
+/// How much of a brush is seen in each pixel of a box that it fills, told row
+/// by row.
+pub fn alphas(brush: &Brush, [w, h]: [usize; 2], mut tell: impl FnMut(usize, &[u8])) {
+    let space = Space {
+        scale: [1.0; 2],
+        moved: [0.0; 2],
+    };
+    let all = match brush {
+        Brush::Solid(c) => c.0[3],
+        _ => 255,
+    };
+    let mut gradient = Gradient::<1>::new(brush, space).filter(Gradient::is_clear);
+    let (mut color, mut alpha) = (Vec::new(), vec![all; w]);
+    for y in 0..h {
+        if let Some(g) = &mut gradient {
+            g.row(0, y as i32, &mut color, &mut alpha, w);
+        }
+        tell(y, &alpha);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
