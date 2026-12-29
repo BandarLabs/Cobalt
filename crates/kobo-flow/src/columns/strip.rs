@@ -113,6 +113,15 @@ pub(super) struct Again {
     pub copies: Vec<f32>,
 }
 
+/// Something that cannot be cut and is higher than a column. It reaches out of
+/// it by so much, and what comes next begins in the next one all the same.
+#[derive(Clone, Copy)]
+struct Over {
+    cut: usize,
+    column: f32,
+    by: f32,
+}
+
 /// One of several things that follow each other down the page.
 #[derive(Clone, Copy)]
 enum Unit {
@@ -198,6 +207,7 @@ struct Mark {
     cuts: usize,
     lines: usize,
     again: usize,
+    over: usize,
 }
 #[derive(Clone)]
 struct State {
@@ -218,6 +228,7 @@ struct Strip<'f> {
     cuts: Vec<Cut>,
     lines: Vec<Moved>,
     again: Vec<Again>,
+    over: Vec<Over>,
     steps: u32,
     deep: usize,
     /// How far down a break took something that asked for one.
@@ -235,6 +246,9 @@ pub(super) struct Strips {
     /// What is repeated around each part where it goes on.
     pub repeated: Vec<[f32; 3]>,
     pub stirred: Vec<bool>,
+    /// For each part the starts of columns in which it is as much higher as
+    /// something in it is than the column.
+    pub tall: Vec<Vec<[f32; 2]>>,
     pub again: Vec<Again>,
     pub high: f32,
     pub bottom: f32,
@@ -346,6 +360,7 @@ impl Flow {
             return None;
         }
         let high = strip.columns.high;
+        let tall = strip.reaching();
         let Strip {
             cuts, lines, again, ..
         } = strip;
@@ -354,6 +369,7 @@ impl Flow {
             parts,
             repeated,
             stirred,
+            tall,
             again,
             high,
             bottom,
@@ -384,8 +400,14 @@ impl Flow {
                 None => break,
             }
         }
-        // The search ends somewhere between two heights. The fullest column says
-        // which of those it is.
+        // The search ends somewhere between two heights. It is mostly a whole
+        // number, or else the fullest column says which it is.
+        let whole = high.floor();
+        if whole > low && whole < high {
+            if let Some(c) = cut(whole).filter(|c| c.2 <= goal) {
+                best = c;
+            }
+        }
         let full = best.0.fullest(best.1);
         if full > NEAR && full < best.0.columns.high - NEAR {
             if let Some(c) = cut(full).filter(|c| c.2 <= goal) {
@@ -485,6 +507,7 @@ impl<'f> Strip<'f> {
             cuts: Vec::new(),
             lines: Vec::new(),
             again: Vec::new(),
+            over: Vec::new(),
             steps,
             deep: 0,
             forced: columns.top,
@@ -543,17 +566,50 @@ impl<'f> Strip<'f> {
         }
     }
 
+    /// Which boxes reach out of which columns with something in them.
+    fn reaching(&self) -> Vec<Vec<[f32; 2]>> {
+        if self.over.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<Vec<[f32; 2]>> = vec![Vec::new(); self.cuts.len()];
+        for o in &self.over {
+            let from = self.columns.top + o.column * self.columns.high;
+            let mut at = self.cuts.get(o.cut).and_then(|c| c.up);
+            while let Some(i) = at {
+                match out[i].last_mut() {
+                    Some(l) if l[0] == from => l[1] = l[1].max(o.by),
+                    _ => out[i].push([from, o.by]),
+                }
+                at = self.cuts[i].up;
+            }
+        }
+        out
+    }
+    /// How much of the height of a box is outside of the columns, by what there
+    /// is in it since then.
+    fn spared(&self, since: usize) -> f32 {
+        let mut all = self.over[since..].to_vec();
+        all.sort_by(|a, b| a.column.total_cmp(&b.column));
+        let mut sum = 0.0;
+        for of_column in all.chunk_by(|a, b| a.column == b.column) {
+            sum += of_column.iter().map(|o| o.by).fold(0.0, f32::max);
+        }
+        sum
+    }
+
     fn mark(&self) -> Mark {
         Mark {
             cuts: self.cuts.len(),
             lines: self.lines.len(),
             again: self.again.len(),
+            over: self.over.len(),
         }
     }
     fn back_to(&mut self, m: Mark) {
         self.cuts.truncate(m.cuts);
         self.lines.truncate(m.lines);
         self.again.truncate(m.again);
+        self.over.truncate(m.over);
     }
     fn axes(&self, up: Option<usize>) -> Axes {
         up.map_or_else(Axes::default, |i| {
@@ -838,6 +894,14 @@ impl<'f> Strip<'f> {
                     }
                 }
                 (_, None) if p.clears => at = s.floats.map_or(at, |f| at.max(f[1])),
+                (_, None) if can_push && !p.floats => {
+                    // A column that ended in the margin of the first thing would
+                    // have nothing of the box but its edge.
+                    let start = (at - p.before).max(y);
+                    if p.before > NEAR && c.index(at) > c.index(start) {
+                        return None;
+                    }
+                }
                 _ => {}
             }
             at = c.within(at, p.room);
@@ -1043,6 +1107,16 @@ impl<'f> Strip<'f> {
             end: at + size,
             push: !fits && !is_first,
         };
+        if !fits && is_first && !self.divides(id, size) {
+            let end = c.end(at, room);
+            self.over.push(Over {
+                cut: i,
+                column: c.index(at),
+                by: at + size - end,
+            });
+            self.failed |= flow.column_owner(id).is_some();
+            return Placed { end, push: false };
+        }
         let has_columns = look.columns.is_some();
         if has_columns || flow.column_owner(id).is_some() {
             // Columns in columns go on in a way of their own.
@@ -1072,6 +1146,7 @@ impl<'f> Strip<'f> {
                 inner.after += more[1];
             }
         }
+        let since = self.over.len();
         self.deep += 1;
         let flowed = self.content(i, id, at, inner, !is_first);
         self.deep -= 1;
@@ -1081,12 +1156,12 @@ impl<'f> Strip<'f> {
                 push: true,
             };
         };
-        let end = self.end_of(i, [room, inner], &flowed);
+        let end = self.end_of(i, [room, inner], &flowed, since);
         self.cuts[i].size = end - at;
         Placed { end, push: false }
     }
     /// Where a box ends whose contents came so far.
-    fn end_of(&self, i: usize, [room, inner]: [Room; 2], f: &Flowed) -> f32 {
+    fn end_of(&self, i: usize, [room, inner]: [Room; 2], f: &Flowed, since: usize) -> f32 {
         let c = self.columns;
         let Cut { id, up, at, .. } = self.cuts[i];
         let n = self.flow.node(id);
@@ -1097,7 +1172,7 @@ impl<'f> Strip<'f> {
             self.mode.sides(n.place.padding),
         );
         let own = border.after + padding.after;
-        let least = at + c.through(at, size, inner);
+        let least = at + c.through(at, (size - self.spared(since)).max(0.0), inner);
         let is_part = matches!(
             look.display,
             Display::Table | Display::Cell | Display::Caption
@@ -1283,6 +1358,7 @@ impl<'f> Strip<'f> {
         {
             return push;
         }
+        let since = self.over.len();
         let axes = self.axes(up);
         let own = rows.boxes.get(r).map(|&id| {
             self.cuts.push(Cut {
@@ -1318,7 +1394,7 @@ impl<'f> Strip<'f> {
             });
         }
         let floor = start + size;
-        let mut end = at + size;
+        let mut end = at + (size - self.spared(since)).max(0.0);
         let is_closed = |o: &&Open| o.until <= r + 1;
         if grows {
             for o in open.iter().filter(is_closed) {

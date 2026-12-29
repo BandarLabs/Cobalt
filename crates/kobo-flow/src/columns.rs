@@ -40,6 +40,8 @@ pub(super) struct Slice {
     // The head and the foot of a table that are seen once more in other
     // columns, and how far from where they stand that is.
     again: Rc<[(Id, [f32; 2])]>,
+    // Starts of columns that something in it reaches out of, and how far.
+    tall: Rc<[[f32; 2]]>,
 }
 
 /// Direct children have yet to be settled into physical coordinates.
@@ -130,6 +132,16 @@ impl Slice {
             0.0
         };
         let mut size = (size + before + after).max(last);
+        if index >= first {
+            // A box is as high as what is in it, even where that is higher than
+            // the column. It has to go as far as that ends, though.
+            let reach = self.tall.iter().find(|t| (t[0] - at).abs() < 0.01);
+            if let (Some([_, by]), Some([_, high])) = (reach, self.continuation) {
+                if start - at + size >= high + self.repeated[1].min(0.0) - 0.01 {
+                    size += by;
+                }
+            }
+        }
         if self.fill_lines && index >= first && stop < end - 0.01 {
             if let Some([_, high]) = self.continuation {
                 size = size.max(high - (start - at));
@@ -371,6 +383,7 @@ impl Flow {
                 repeated: [0.; 3],
                 fill_lines: false,
                 again: Rc::default(),
+                tall: Rc::default(),
             };
             let node = self.node_mut(id);
             let [left, top] = axes.delta(dx - x, dy - y + advance);
@@ -970,7 +983,9 @@ impl Flow {
                         let edge = trimmed.get(i).filter(|r| r[1] == *s).map_or(*s, |r| r[0]);
                         edge < placement + size - 0.01
                     });
-                if !overhang && (split || holds_child) {
+                let tall = strip.as_ref().and_then(|s| s.tall.get(i)).cloned();
+                let tall = tall.unwrap_or_default();
+                if !overhang && (split || holds_child || !tall.is_empty()) {
                     // At the end of an unconstrained balanced set, an empty
                     // containing block anchors its child in the last column.
                     // Its provisional height is not a hard break that can
@@ -1005,6 +1020,7 @@ impl Flow {
                         },
                         fill_lines,
                         again: again(id),
+                        tall: tall.into(),
                     });
                     stirred[i] = true;
                 }
@@ -1038,6 +1054,7 @@ impl Flow {
                 repeated: [0.; 3],
                 fill_lines: false,
                 again: Rc::default(),
+                tall: Rc::default(),
             });
             node.done = None;
         }
