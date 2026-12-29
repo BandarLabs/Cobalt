@@ -180,6 +180,57 @@ fn a_page_that_is_too_much_for_a_device_skips_and_goes_on() {
     assert!(from.elapsed() < Duration::from_secs(120));
 }
 
+#[test]
+fn a_stream_takes_the_sound_of_one_context_to_others() {
+    let mut p = with_speaker(true);
+    let script = "window.a = new AudioContext(); window.b = new AudioContext({sampleRate: 32000});
+        const s = new ConstantSourceNode(a, {offset: 0.5}); s.start();
+        const to = new MediaStreamAudioDestinationNode(a); s.connect(to);
+        const tracks = () => to.stream.getAudioTracks();
+        window.copy = tracks()[0].clone(); window.t = tracks()[0];
+        b.createMediaStreamSource(to.stream).connect(b.destination);
+        new MediaStreamTrackAudioSourceNode(b, {mediaStreamTrack: copy}).connect(b.destination);
+        say(tracks().length, t.kind, t.readyState, to.numberOfOutputs, copy.id != t.id);
+        say(name(() => b.createMediaStreamSource(new MediaStream())));
+        say(name(() => new MediaStream([1])));
+        const s2 = new MediaStream(to.stream); s2.addTrack(t); s2.addTrack(copy);
+        s2.removeTrack(t); say(s2.getTracks().length, s2.getTrackById(copy.id) == copy, s2.active)";
+    let want = "1 audio live 0 true; InvalidStateError; TypeError; 1 true true";
+    assert_eq!(heard(&mut p, script), want);
+    let loud = |p: &mut LivePage, script: &str| {
+        p.eval(script).unwrap();
+        play(p, 4800);
+        play(p, 4800);
+        play(p, 480)
+    };
+    assert!((loud(&mut p, "") - 1.0).abs() < 1e-3);
+    assert!((loud(&mut p, "t.enabled = false") - 0.5).abs() < 1e-3);
+    assert_eq!(loud(&mut p, "copy.stop()"), 0.0);
+    assert!((loud(&mut p, "t.enabled = true") - 0.5).abs() < 1e-3);
+    assert_eq!(loud(&mut p, "a.suspend()"), 0.0);
+    assert!((loud(&mut p, "a.resume()") - 0.5).abs() < 1e-3);
+    assert_eq!(loud(&mut p, "a.close()"), 0.0);
+    play(&mut p, 9600);
+    assert!(!p.plays_sound());
+}
+#[test]
+fn a_stream_loses_nothing_between_two_contexts() {
+    let mut p = with_speaker(true);
+    let script = "window.a = new AudioContext(); window.b = new AudioContext(); window.got = [];
+        const s = new OscillatorNode(a, {frequency: 0.0001}); s.start();
+        const to = a.createMediaStreamDestination(); s.connect(to);
+        window.sp = b.createScriptProcessor(256);
+        b.createMediaStreamSource(to.stream).connect(sp);
+        sp.onaudioprocess = e => got.push(...e.inputBuffer.getChannelData(0))";
+    heard(&mut p, script);
+    for _ in 0..20 {
+        play(&mut p, 480);
+    }
+    let script = "const v = got.slice(got.findIndex(v => v > 0)); let holes = 0;
+        for (let i = 1; i < v.length; i++) holes += v[i] <= v[i - 1];
+        say(v.length > 9000, holes)";
+    assert_eq!(heard(&mut p, script), "true 0");
+}
 
 // ---- What a script can do ----
 

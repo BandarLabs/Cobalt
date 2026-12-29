@@ -46,6 +46,8 @@ pub(super) struct Live {
     pub by_script: bool,
     /// Its graph may have something new in it.
     pub changed: bool,
+    /// It has sources that hear other contexts, which may begin at any time.
+    pub hears: bool,
     /// Since when, by the clock of its window, nothing has been heard. The
     /// context's frame is the one it had then.
     pub idle: Option<f64>,
@@ -218,7 +220,8 @@ fn is_on(vm: &mut Vm, id: u32) -> Res<bool> {
     let frame = c.now(now);
     let early = (EARLY * c.rate) as u64;
     let is_due = c.live.next.is_some_and(|f| f <= frame + early);
-    if !c.live.changed && !(c.live.idle.is_some() && is_due) {
+    let may_begin = c.live.idle.is_some() && (is_due || c.live.hears);
+    if !c.live.changed && !may_begin {
         return Ok(c.live.idle.is_none());
     }
     c.live.changed = false;

@@ -420,6 +420,22 @@ static CONTEXT: Interface = Interface {
             let options = one_option(vm, c, "mediaElement");
             node::create(vm, o, Tag::Element, options)
         }),
+        op("createMediaStreamSource", 1, |vm, c| {
+            let (_, o) = of_kind(vm, c, false)?;
+            need(vm, c, 1)?;
+            let options = one_option(vm, c, "mediaStream");
+            node::create(vm, o, Tag::Stream, options)
+        }),
+        op("createMediaStreamTrackSource", 1, |vm, c| {
+            let (_, o) = of_kind(vm, c, false)?;
+            need(vm, c, 1)?;
+            let options = one_option(vm, c, "mediaStreamTrack");
+            node::create(vm, o, Tag::Track, options)
+        }),
+        op("createMediaStreamDestination", 0, |vm, c| {
+            let (_, o) = of_kind(vm, c, false)?;
+            node::create(vm, o, Tag::StreamOut, Value::UNDEFINED)
+        }),
     ],
     ..INTERFACE
 };

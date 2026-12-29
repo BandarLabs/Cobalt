@@ -10,12 +10,15 @@ use super::block::{Block, Fit, MOST_CHANNELS};
 use super::compress::Compressor;
 use super::convolve::Convolver;
 use super::delay::Delay;
+use super::feed::{Feed, Tap};
 use super::filter::{Biquad, Iir};
 use super::pan::{self, Panner};
 use super::param::Param;
 use super::shape::Shaper;
 use super::source::{self, Span};
 use super::wave;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// So many nodes a context may have, and so many connections between them.
 pub const MOST_NODES: usize = 10_000;
@@ -86,6 +89,9 @@ pub enum Kind {
     Analyser(Box<Analyser>),
     /// Hands its input to the page in large pieces.
     Script(Box<Pieces>),
+    /// Whatever comes in goes to whoever hears its stream.
+    Out(Rc<RefCell<Feed>>),
+    Tap(Box<Tap>),
     /// A script makes every block.
     Worklet(Turner),
     /// Gives nothing.
@@ -661,6 +667,7 @@ impl Node {
         let own = match &self.kind {
             Kind::Analyser(a) => a.weigh(),
             Kind::Script(p) => p.size * 4 * (p.input.len() + p.outs * 2),
+            Kind::Out(f) => f.borrow().weigh(),
             _ => 0,
         };
         let params: usize = self.params.iter().map(Param::weigh).sum();
@@ -682,6 +689,7 @@ impl Node {
             Kind::Shaper(s) => s.rings(),
             Kind::Analyser(a) => a.rings(),
             Kind::Script(_) => !self.to.is_empty() || self.is_fed(),
+            Kind::Tap(t) => t.is_fed(),
             Kind::Worklet(w) => w.ready && w.goes_on,
             _ => false,
         }
@@ -729,7 +737,25 @@ impl Node {
             }
         };
         let work = match kind {
-            Kind::Destination | Kind::Listener | Kind::Mute => 0,
+            Kind::Destination => {
+                if !to.is_empty() {
+                    one(&mut |from, out| out.copy_from(from));
+                }
+                0
+            }
+            Kind::Listener | Kind::Mute => 0,
+            Kind::Out(feed) => {
+                if let Some(from) = input {
+                    feed.borrow_mut().add(from);
+                }
+                count
+            }
+            Kind::Tap(tap) => {
+                if let Some(out) = outs.first_mut() {
+                    tap.render(at, out);
+                }
+                8
+            }
             Kind::Gain => {
                 one(&mut |from, out| louder(from, params, out));
                 count

@@ -12,6 +12,7 @@ use super::knob::{self, Knob};
 use super::pan::{Fades, Panner};
 use super::param::{Param, Spec};
 use super::shape::Shaper;
+use super::stream;
 use super::wave::{self, Shape, Tone, Wave};
 use super::{audio, bad_state, dom_error, frame_of, graph_of, not_supported, word, word_member};
 use crate::conv;
@@ -46,6 +47,9 @@ pub(super) enum Tag {
     Analyser,
     Script,
     Element,
+    StreamOut,
+    Stream,
+    Track,
     Worklet,
 }
 /// What the object of a node has.
@@ -462,12 +466,15 @@ impl New {
             mode: word_member(vm, options, "channelCountMode", &MODES)?.map(mode),
             fit: word_member(vm, options, "channelInterpretation", &FITS)?.map(fit),
         };
-        let is_source = matches!(tag, Tag::Constant | Tag::Tone | Tag::Buffer | Tag::Element);
+        let is_source = matches!(
+            tag,
+            Tag::Constant | Tag::Tone | Tag::Buffer | Tag::Element | Tag::Stream | Tag::Track
+        );
         Ok(New {
             tag,
             kind: Kind::Mute,
             ins: usize::from(!is_source),
-            outs: 1,
+            outs: usize::from(tag != Tag::StreamOut),
             specs: Vec::new(),
             values: Vec::new(),
             kept: Value::NULL,
@@ -506,6 +513,7 @@ pub(super) fn place(vm: &mut Vm, context: Obj, new: New, c: Option<&Call>) -> Re
             Tag::Merger => (1, Mode::Explicit, Fit::Speakers),
             Tag::Splitter => (new.outs, Mode::Explicit, Fit::Discrete),
             Tag::Script => (n.count, Mode::Explicit, Fit::Speakers),
+            Tag::StreamOut => (2, Mode::Explicit, Fit::Speakers),
             Tag::Convolver | Tag::Compressor | Tag::Panner | Tag::StereoPan => {
                 (2, Mode::Clamped, Fit::Speakers)
             }
@@ -579,7 +587,7 @@ fn make(vm: &mut Vm, c: &Call, tag: Tag) -> Res<Value> {
     need(
         vm,
         c,
-        if matches!(tag, Tag::Iir | Tag::Element) {
+        if matches!(tag, Tag::Iir | Tag::Element | Tag::Stream | Tag::Track) {
             2
         } else {
             1
@@ -725,6 +733,19 @@ fn build(vm: &mut Vm, context: Obj, tag: Tag, options: Value, c: Option<&Call>) 
             }
             new.kept = el;
             Kind::Mute
+        }
+        Tag::StreamOut | Tag::Stream | Tag::Track => {
+            if super::ctx(vm, id)?.offline.is_some() {
+                return Err(vm.type_error("An offline context has no streams."));
+            }
+            let (kind, kept) = match tag {
+                Tag::StreamOut => stream::out(vm, rate),
+                Tag::Stream => stream::first_of(vm, options, rate)?,
+                _ => stream::one(vm, options, rate)?,
+            };
+            super::ctx(vm, id)?.live.hears |= tag != Tag::StreamOut;
+            new.kept = kept;
+            kind
         }
         // These are made in other ways.
         Tag::Destination | Tag::Script | Tag::Worklet => {
@@ -1734,6 +1755,27 @@ static ELEMENT: Interface = Interface {
     ..INTERFACE
 };
 
+static STREAM_OUT: Interface = Interface {
+    name: "MediaStreamAudioDestinationNode",
+    parent: Some(&NODE),
+    make: Some((1, |vm, c| make(vm, c, Tag::StreamOut))),
+    attrs: &[ro("stream", get_kept).with(Tag::StreamOut as u32)],
+    ..INTERFACE
+};
+static STREAM_SOURCE: Interface = Interface {
+    name: "MediaStreamAudioSourceNode",
+    parent: Some(&NODE),
+    make: Some((2, |vm, c| make(vm, c, Tag::Stream))),
+    attrs: &[ro("mediaStream", get_kept).with(Tag::Stream as u32)],
+    ..INTERFACE
+};
+static TRACK_SOURCE: Interface = Interface {
+    name: "MediaStreamTrackAudioSourceNode",
+    parent: Some(&NODE),
+    make: Some((2, |vm, c| make(vm, c, Tag::Track))),
+    ..INTERFACE
+};
+
 fn interface(tag: Tag) -> &'static Interface {
     match tag {
         Tag::Destination => &DESTINATION,
@@ -1754,6 +1796,9 @@ fn interface(tag: Tag) -> &'static Interface {
         Tag::Analyser => &ANALYSER,
         Tag::Script => &SCRIPT,
         Tag::Element => &ELEMENT,
+        Tag::StreamOut => &STREAM_OUT,
+        Tag::Stream => &STREAM_SOURCE,
+        Tag::Track => &TRACK_SOURCE,
         Tag::Worklet => &super::worklet::NODE,
     }
 }
@@ -1780,4 +1825,7 @@ pub(super) static ALL: &[&Interface] = &[
     &ANALYSER,
     &SCRIPT,
     &ELEMENT,
+    &STREAM_OUT,
+    &STREAM_SOURCE,
+    &TRACK_SOURCE,
 ];

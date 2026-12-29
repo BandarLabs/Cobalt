@@ -18,6 +18,7 @@ mod convolve;
 mod decode;
 mod delay;
 pub(crate) mod events;
+mod feed;
 mod fft;
 mod filter;
 mod graph;
@@ -30,6 +31,7 @@ mod play;
 mod resample;
 mod shape;
 mod source;
+mod stream;
 mod wav;
 mod wave;
 mod worklet;
@@ -325,7 +327,12 @@ fn word_member(vm: &mut Vm, dict: Value, name: &str, words: &[&str]) -> Res<Opti
 pub(crate) fn install(vm: &mut Vm) {
     let is_secure = crate::window::is_secure(vm);
     context::install(vm);
-    for i in buffer::ALL.iter().chain(knob::ALL).chain(node::ALL) {
+    for i in buffer::ALL
+        .iter()
+        .chain(knob::ALL)
+        .chain(node::ALL)
+        .chain(stream::ALL)
+    {
         crate::idl::install(vm, i);
     }
     for i in events::ALL {
