@@ -111,6 +111,7 @@ impl Trade {
             (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
             // With a title it can only be a block around that.
             (Trade::Fieldset, Display::Inline | Display::InlineTable) => Display::InlineBlock,
+            (Trade::Fieldset, Display::ListItem) => Display::FlowRoot,
             (Trade::Fieldset, d) if is_part || d.is_table() => Display::FlowRoot,
             _ => display,
         }

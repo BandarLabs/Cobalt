@@ -1,7 +1,8 @@
 address, article, aside, blockquote, body, center, dd, details, dialog, dir, div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext, pre, search, section, summary, ul, xmp { display: block; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title { display: none; }
 [hidden]:not([hidden=until-found i], embed), dialog:not([open], :popover-open) { display: none; }
-[hidden=until-found i], details:not([open]) > :not(summary:first-of-type) { content-visibility: hidden; }
+embed[hidden] { display: inline; width: 0; height: 0; }
+[hidden=until-found i]:not(embed), details:not([open]) > :not(summary:first-of-type) { content-visibility: hidden; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 @media (scripting) { noscript { display: none !important; } }
 input[type=hidden i], audio:not([controls]) { display: none !important; }
@@ -98,7 +99,7 @@ iframe:fullscreen { border: none !important; padding: 0 !important; }
 center { text-align: center; }
 [dir=rtl i], bdo[dir=rtl i] { direction: rtl; }
 [dir=ltr i] { direction: ltr; }
-[dir], bdi, output, address, article, aside, blockquote, center, dd, dialog, dir, div, dl, dt, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, li, listing, main, menu, nav, ol, p, plaintext, pre, search, section, ul, xmp, table, caption, colgroup, col, thead, tbody, tfoot, tr, td, th { unicode-bidi: isolate; }
+[dir=ltr i], [dir=rtl i], [dir=auto i], bdi, output, address, article, aside, blockquote, center, dd, dialog, dir, div, dl, dt, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, li, listing, main, menu, nav, ol, p, plaintext, pre, search, section, ul, xmp, table, caption, colgroup, col, thead, tbody, tfoot, tr, td, th { unicode-bidi: isolate; }
 input[type=tel i]:dir(ltr) { direction: ltr; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 optgroup { font-weight: bolder; }

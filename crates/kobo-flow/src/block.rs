@@ -1853,7 +1853,7 @@ impl Flow {
             l.title && !l.is_out() && !l.floats()
         })
     }
-    fn stands_on_border(&self, id: Id) -> bool {
+    pub fn stands_on_border(&self, id: Id) -> bool {
         let n = self.node(id);
         n.look.title && n.parent != PAGE && self.title_of(n.parent) == Some(id)
     }

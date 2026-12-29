@@ -1196,3 +1196,11 @@ fn what_styles_put_before_an_element_can_be_an_item_with_a_mark() {
     assert_eq!(page("block"), 0);
     assert!(page("list-item") > 0);
 }
+#[test]
+fn a_box_that_cuts_off_its_contents_leaves_its_title() {
+    let seen = Seen::of(
+        "<fieldset style='margin:0;padding:0;overflow:hidden;border:0;
+         border-top:16px solid transparent'><legend style='padding:0'>word</legend></fieldset>",
+    );
+    assert!(seen.ink([0, 0, 100, 24]) > 0);
+}

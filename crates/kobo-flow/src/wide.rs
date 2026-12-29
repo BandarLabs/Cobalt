@@ -136,7 +136,17 @@ impl Flow {
             return self.formula_wide(id).map(|w| w + inner);
         }
         let kids = self.flow_boxes(id);
+        // What comes before a title and after it is on the same line.
+        let title = self.title_of(id);
+        let kids = match title {
+            Some(t) => kids.iter().copied().filter(|&k| k != t).collect(),
+            None => kids,
+        };
         let [mut least, mut most] = self.wide_kids(id, &kids, axis);
+        if let Some(t) = title {
+            let own = self.wide_outside(t, axis);
+            (least, most) = (least.max(own[0]), most.max(own[1]));
+        }
         if let Some((count, width)) = look.columns {
             let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
             let n = f32::from(count.unwrap_or(1).max(1));

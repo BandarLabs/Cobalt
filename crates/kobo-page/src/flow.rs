@@ -252,6 +252,10 @@ impl<'a> Shown<'a> {
         let [w, h] = self.d.flow.place(id).size;
         [x, y, w, h]
     }
+    /// Whether it is the title that stands on the border of the box around it.
+    pub fn is_title(self, id: Id) -> bool {
+        self.d.flow.stands_on_border(id)
+    }
     /// The pieces of a text, or of a box that runs along lines, one for each
     /// line or more. The first of a box has its edge at the start and the last
     /// that at the end.

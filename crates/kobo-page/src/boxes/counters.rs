@@ -12,7 +12,7 @@ use crate::css::props;
 use crate::css::value::{tokens, Cur};
 use crate::page::page;
 use kobo_dom::token::Token;
-use kobo_dom::{ns, LocalName, NodeId};
+use kobo_dom::{ns, NodeId};
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::collections::HashMap;
@@ -32,9 +32,6 @@ pub(super) struct Counters {
     /// The names that were begun at each depth.
     begun: Vec<Vec<String>>,
     quotes: usize,
-    /// The depths of lists around whose styles say themselves from where their
-    /// items are counted.
-    by_hand: Vec<usize>,
 }
 impl Counters {
     fn begin(&mut self, name: &str, depth: usize, v: i32) {
@@ -61,9 +58,6 @@ impl Counters {
     }
     /// All elements at this depth within one other are done.
     fn end(&mut self, depth: usize) {
-        while self.by_hand.last().is_some_and(|d| *d >= depth) {
-            self.by_hand.pop();
-        }
         while self.begun.len() > depth {
             for n in self.begun.pop().unwrap_or_default() {
                 if let Some(l) = self.all.get_mut(&n) {
@@ -71,12 +65,6 @@ impl Counters {
                 }
             }
         }
-    }
-    /// Whether the items of the innermost list go on from a number that the
-    /// styles of the list have set.
-    fn is_by_hand(&self) -> bool {
-        let list = self.values("list-item").last();
-        list.is_some_and(|l| self.by_hand.last() == Some(&l.0))
     }
     fn values(&self, name: &str) -> &[(usize, i32)] {
         self.all.get(name).map_or(&[], |l| &l[..])
@@ -206,26 +194,12 @@ impl Work<'_> {
             let e = page(self.vm).dom.element(k.0);
             let kind = e.filter(|e| e.name.ns == ns!(html)).map(|e| &*e.name.local);
             if matches!(kind, Some("ol" | "ul" | "menu")) {
-                // What a list beside this one said is over.
-                while c.by_hand.last().is_some_and(|d| *d >= depth) {
-                    c.by_hand.pop();
-                }
-                match is_list {
-                    true => c.by_hand.push(depth),
-                    false => c.begin("list-item", depth, 0),
+                if !is_list {
+                    c.begin("list-item", depth, 0);
                 }
             } else if kind == Some("li") && !more.iter().any(|m| m.0 == "list-item") {
-                let dom = &page(self.vm).dom;
-                let reversed = LocalName::from("reversed");
-                let is_back = dom.parent(k.0).is_some_and(|l| dom.has_attr(l, &reversed));
-                let has_own = dom.has_attr(k.0, &LocalName::from("value"));
-                if c.is_by_hand() && !has_own {
-                    let by = if is_back { -1 } else { 1 };
-                    c.change("list-item", depth, |v| v.saturating_add(by));
-                } else {
-                    let n = lists::number(self.vm, k.0);
-                    c.change("list-item", depth, |_| n);
-                }
+                let n = lists::number(self.vm, k.0);
+                c.change("list-item", depth, |_| n);
             }
         }
         for (n, by) in more {

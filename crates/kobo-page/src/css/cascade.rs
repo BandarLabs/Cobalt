@@ -2975,7 +2975,8 @@ pub fn is_styled(vm: &mut Vm, n: NodeId) -> bool {
     }
     let mut at = n;
     let yes = loop {
-        if is_left_out(vm, at) {
+        // What closed details do not show has its styles all the same.
+        if is_beside_tree(&page(vm).dom, at) {
             break false;
         }
         match above(vm, (at, 0)) {
@@ -2993,6 +2994,11 @@ pub fn is_styled(vm: &mut Vm, n: NodeId) -> bool {
     yes
 }
 /// What a host has beside its shadow tree shows only through a slot.
+fn is_beside_tree(dom: &kobo_dom::Dom, n: NodeId) -> bool {
+    let up = dom.parent(n).and_then(|p| dom.element(p));
+    up.is_some_and(|e| e.shadow.is_some()) && dom.assigned_slot(n).is_none()
+}
+/// The same, and what closed details do not show.
 pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
     let dom = &page(vm).dom;
     let parent = dom.parent(n);
@@ -3006,8 +3012,7 @@ pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
         let before = std::iter::successors(dom.prev(n), |c| dom.prev(*c));
         return !is_summary(n) || before.into_iter().any(is_summary);
     }
-    let hosted = parent.is_some_and(|p| dom.element(p).is_some_and(|e| e.shadow.is_some()));
-    hosted && dom.assigned_slot(n).is_none()
+    is_beside_tree(dom, n)
 }
 /// Whether an element would be shown if no box around it left out its contents
 /// with `content-visibility`.

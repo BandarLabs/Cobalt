@@ -405,6 +405,9 @@ impl<'a, 'v> Painter<'a, 'v> {
             i = self.d.place(i).holder;
         };
         while let Some(i) = way.pop() {
+            if self.d.is_title(i) {
+                c = self.around_title(i);
+            }
             if let Some(shape) = self.own_clip(i) {
                 self.clips.push(Clip { up: c, shape });
                 c = self.clips.len() as u32;
@@ -415,7 +418,17 @@ impl<'a, 'v> Painter<'a, 'v> {
     }
     pub fn clip_of(&mut self, id: Id) -> u32 {
         let holder = self.d.place(id).holder;
-        self.clip_in(holder)
+        let c = self.clip_in(holder);
+        match self.d.is_title(id) {
+            true => self.around_title(id),
+            false => c,
+        }
+    }
+    /// The clips around a title: the box whose border it stands on cuts off its
+    /// contents, but not that. All around it must have been looked at.
+    fn around_title(&self, id: Id) -> u32 {
+        let holder = self.d.place(self.d.place(id).holder).holder;
+        self.inside.get(&holder).copied().unwrap_or(0)
     }
     fn own_clip(&mut self, id: Id) -> Option<Shape> {
         use kobo_flow::style::Overflow::Visible;
