@@ -12,7 +12,7 @@ use crate::wire::Msg;
 use kobo_flow::style::{Overflow, Position};
 use kobo_page::boxes::scroll;
 use kobo_page::page::page;
-use kobo_paint::raster::{parts_that_differ, Window};
+use kobo_paint::raster::{parts_that_differ, Bands, Window};
 use kobo_paint::scene::{Brush, Color, Item, Scene};
 use kobo_paint::{FontBook, Painter};
 use std::collections::{HashMap, VecDeque};
@@ -166,7 +166,7 @@ impl Tiles {
             }
             let waits = h.old && h.news.is_none();
             let (old, new) = (signed(p, row, &has_come), signed(p, row, &|_| false));
-            let parts = parts_that_differ((&old, &p.bands), (&new, &p.bands), window(h.at, scale));
+            let parts = news_of((&old, &p.bands), (&new, &p.bands), h.at, scale);
             h.news = { parts.filter(|_| h.is_whole && !waits) }
                 .map(|n| all_of(h.news.take().unwrap_or_default(), n));
             (h.old, h.lacks) = (true, still);
@@ -197,7 +197,7 @@ impl Tiles {
                     continue;
                 }
                 let (old, new) = ((&p.scene, &p.bands), (&scene, &p.bands));
-                let parts = parts_that_differ(old, new, window(h.at, scale));
+                let parts = news_of(old, new, h.at, scale);
                 if parts.as_ref().is_some_and(Vec::is_empty) {
                     continue;
                 }
@@ -371,13 +371,12 @@ impl Tiles {
             let is_filled = news && !h.lacks.is_empty();
             if h.is_whole && before != Some(None) && at == h.at && was.is_clear == is.is_clear {
                 if is_filled || !looks_the_same(was, is, top, bottom) {
-                    let window = window(at, scale);
                     let rows = [top, bottom];
                     let (a, b) = match !is_filled && has_same_pictures(was, is, top, bottom) {
                         true => (was.scene.clone(), is.scene.clone()),
                         false => (signed(was, rows, &has_come), signed(is, rows, &|_| false)),
                     };
-                    let new = parts_that_differ((&a, &was.bands), (&b, &is.bands), window);
+                    let new = news_of((&a, &was.bands), (&b, &is.bands), at, scale);
                     h.news = new.map(|n| all_of(before.flatten().unwrap_or_default(), n));
                 } else {
                     h.news = before.flatten();
@@ -492,6 +491,25 @@ fn mark(form: &str, b: &[u8]) -> u64 {
     h | 1
 }
 
+/// The parts of a tile that look otherwise in one scene than in another. `None`
+/// if that is nearly all of it.
+///
+/// Things are given some dots more than they have, and a sheet begins close to
+/// what is on it. So a part may begin before the tile does, and the window would
+/// not know where to put the whole of it.
+fn news_of(
+    old: (&Rc<Scene>, &Bands),
+    new: (&Rc<Scene>, &Bands),
+    at: [i32; 4],
+    scale: f32,
+) -> Option<Vec<Part>> {
+    let mut parts = parts_that_differ(old, new, window(at, scale))?;
+    for p in &mut parts {
+        p[0] = p[0].max(at[0]);
+    }
+    parts.retain(|p| p[0] < p[2]);
+    Some(parts)
+}
 /// The part of the page that is on a tile.
 fn window([left, top, wide, high]: [i32; 4], scale: f32) -> Window {
     Window {
@@ -1349,6 +1367,43 @@ mod tests {
         assert_eq!(take(5.0).0.len(), 3);
         let over = &t.plates[2].scene.items;
         assert_eq!(over.len(), 1, "{over:?}");
+    }
+    #[test]
+    fn what_is_new_at_the_edge_of_a_sheet_stays_within_its_tile() {
+        let scene = |y: f32| {
+            Rc::new(Scene {
+                size: [80.0, HIGH as f32],
+                items: vec![
+                    fill([0.0, 0.0], [80.0, HIGH as f32], RED),
+                    film(0),
+                    fill([2.0, 0.0], [40.0, 400.0], RED),
+                    fill([2.0, y], [9.0, 9.0], Brush::Solid(Color([0, 0, 255, 255]))),
+                ],
+                ..Scene::default()
+            })
+        };
+        let size = [80, HIGH as u32];
+        let mut t = Tiles::default();
+        t.takes(&scene(100.0), size, 1.0, false);
+        let sheet = &t.plates[1];
+        let (place, at) = ((sheet.id, 0), t.part(sheet, 0).expect("a tile"));
+        assert_eq!(at[0], 1);
+        let have = Have {
+            at,
+            mark: 1,
+            lacks: Vec::new(),
+            old: false,
+            news: None,
+            is_whole: true,
+        };
+        t.have.insert(place, have);
+        t.takes(&scene(300.0), size, 1.0, false);
+        let news = t.have[&place].news.as_ref().expect("parts of it");
+        assert!(!news.is_empty());
+        for [l, top, r, b] in news {
+            assert!(*l >= at[0] && *r <= at[0] + at[2] && l < r, "{news:?}");
+            assert!(*top >= 0 && *b <= at[3] && top < b, "{news:?}");
+        }
     }
     #[test]
     fn a_sheet_that_gets_shorter_says_which_of_its_tiles_are_gone() {
