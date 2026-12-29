@@ -475,5 +475,11 @@ fn typed(vm: &mut Vm, key: &Key) -> Res<()> {
             _ => return Ok(()),
         },
     };
-    edit(vm, &e, false).map(|_| ())
+    edit(vm, &e, false)?;
+    // Whoever has scrolled away from a field comes back by writing in it.
+    if let Some(n) = field::focused(page(vm)) {
+        let rest = crate::boxes::scroll::Rest::CenterIfHidden;
+        crate::boxes::scroll::into_view(vm, n, [rest; 2], false, Pace::Auto);
+    }
+    Ok(())
 }
