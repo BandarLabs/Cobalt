@@ -3,6 +3,7 @@
 use crate::conv;
 use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::{page, Page};
+use crate::performance::{script_ends, script_enters, What as Caller};
 use crate::rest;
 use crate::trusted;
 use crate::windows::MAIN;
@@ -437,6 +438,11 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                     }
                 }
             }
+            let name = match every {
+                Some(_) => "TimerHandler:setInterval",
+                None => "TimerHandler:setTimeout",
+            };
+            let first = script_enters(vm, || Caller::Callback(name, code));
             let run = |vm: &mut Vm| {
                 if vm.is_callable(code) {
                     let run = |vm: &mut Vm| vm.call(code, vm.global_this, &args);
@@ -450,9 +456,11 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                 };
                 rest::script(vm, ours, |vm| vm.eval_part(script))
             };
-            let r = rest::then(vm, ours, &[code], run, |vm, r, kept| {
+            let r = rest::then(vm, ours, &[code], run, move |vm, r, kept| {
                 tasks_nesting(vm, 0);
-                called(vm, kept[0], r)
+                let done = called(vm, kept[0], r);
+                script_ends(vm, first);
+                done
             });
             r.map(|_| ())
         }
@@ -507,6 +515,7 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
     let is_near = |t: &Instant| *t <= now && now < *t + every;
     tasks.last_frame = Some(due.filter(is_near).unwrap_or(now));
     tasks.draw = false;
+    crate::performance::draws(page(vm));
     // All of a frame happens at one time.
     let now = page(vm).time();
     page(vm).frame_time = Some(now);
@@ -546,7 +555,10 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
         let run = |vm: &mut Vm| {
             vm.in_realm(r, |vm| {
                 let now = crate::performance::own(page(vm), now);
-                call_back(vm, f, &[Value::num(now)])
+                let first = script_enters(vm, || Caller::Callback("FrameRequestCallback", f));
+                let done = call_back(vm, f, &[Value::num(now)]);
+                script_ends(vm, first);
+                done
             })
         };
         let done = rest::opened(vm, ours, run);
@@ -559,6 +571,7 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
         }
         done?;
     }
+    crate::performance::lays_out(page(vm));
     crate::css::motion::in_frame(vm);
     crate::layout::in_frame(vm, now)?;
     crate::driven::in_frame(vm, true)?;
@@ -583,6 +596,7 @@ pub fn run_idle(vm: &mut Vm) -> Res<bool> {
         return Ok(false);
     };
     vm.root(f);
+    page(vm).ran_in = r;
     let run = |vm: &mut Vm| vm.in_realm(r, |vm| call_idle(vm, f, false));
     rest::opened(vm, ours, run)?;
     Ok(true)
@@ -642,7 +656,10 @@ fn call_idle(vm: &mut Vm, f: Value, timed_out: bool) -> Res<()> {
     let data = Deadline { end, timed_out };
     let d = vm.new_with(proto, Kind::host(data));
     vm.root(d.into());
-    crate::scheduler::at_rest(vm, |vm| call_back(vm, f, &[d.into()]))
+    let first = script_enters(vm, || Caller::Callback("IdleRequestCallback", f));
+    let done = crate::scheduler::at_rest(vm, |vm| call_back(vm, f, &[d.into()]));
+    script_ends(vm, first);
+    done
 }
 /// An idle moment did not come in the time its caller gave.
 fn idle_overdue(vm: &mut Vm, id: Value) -> Res<()> {

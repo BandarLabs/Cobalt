@@ -624,14 +624,18 @@ fn tell_all(vm: &mut Vm, ours: bool, mut list: std::vec::IntoIter<Obj>) -> Res<(
         let records = vm.new_array(records);
         vm.root(records.into());
         let args = [records.into(), o.into()];
+        let what = || crate::performance::What::Callback("IntersectionObserverCallback", f);
+        let first = crate::performance::script_enters(vm, what);
         let call = |vm: &mut Vm| rest::script(vm, ours, |vm| vm.call(f, o.into(), &args));
-        let done = rest::then(vm, ours, &[f], call, |vm, r, kept| {
+        let done = rest::then(vm, ours, &[f], call, move |vm, r, kept| {
             let ours = rest::takes(vm);
             match r {
                 Err(t) if !t.is_stopped() => crate::script::report_of(vm, kept[0], t.value())?,
                 r => _ = r?,
             }
-            rest::nothing(rest::opened(vm, ours, crate::script::checkpoint))
+            let done = rest::nothing(rest::opened(vm, ours, crate::script::checkpoint));
+            crate::performance::script_ends(vm, first);
+            done
         });
         if vm.is_parked() {
             let left: Vec<Value> = list.as_slice().iter().map(|&o| o.into()).collect();

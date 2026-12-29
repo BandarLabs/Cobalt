@@ -1350,6 +1350,7 @@ fn tell(
     mut ready: std::vec::IntoIter<Ready>,
     in_shadow: bool,
 ) -> Res<()> {
+    let kind = data(vm, e).kind;
     while let Some(l) = ready.next() {
         if l.removed.get() {
             continue;
@@ -1361,6 +1362,7 @@ fn tell(
             let gone = l.removed.clone();
             forget(vm, o, |x| Rc::ptr_eq(&x.removed, &gone));
         }
+        let first = crate::performance::script_hears(vm, o, kind);
         // Promises settle between listeners unless a script sent the event.
         let heard = then(
             vm,
@@ -1380,6 +1382,7 @@ fn tell(
                 done
             },
         );
+        crate::performance::script_ends(vm, first);
         if vm.is_parked() {
             let mut kept = vec![e.into(), o.into()];
             kept.extend(ready.as_slice().iter().map(|l| l.callback));

@@ -333,12 +333,15 @@ fn tell(vm: &mut Vm, news: Vec<News>) -> Res<()> {
         }
         let list = vm.new_array(list);
         vm.root(list.into());
+        let what = || crate::performance::What::Callback("ResizeObserverCallback", f);
+        let first = crate::performance::script_enters(vm, what);
         let done = vm.call(f, n.observer.into(), &[list.into(), n.observer.into()]);
         let done = match done {
             Err(t) if t.is_stopped() => Err(t),
             Err(t) => crate::script::report_of(vm, f, t.value()),
             Ok(_) => crate::script::checkpoint(vm),
         };
+        crate::performance::script_ends(vm, first);
         vm.release(mark);
         if done.is_err() {
             out = done;

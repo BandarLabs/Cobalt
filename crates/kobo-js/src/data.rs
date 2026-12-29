@@ -79,6 +79,15 @@ pub struct Place {
     pub column: u32,
 }
 
+/// Where a function was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionPlace {
+    pub place: Place,
+    /// How far from the beginning of its text, as scripts count.
+    pub at: u32,
+    pub function: String,
+}
+
 pub struct RegExpData {
     pub source: Str,
     pub flags: crate::regexp::Flags,

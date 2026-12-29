@@ -96,6 +96,13 @@ static ATTRS: &[Attr] = &[
     rw("status", label, set_label).with(1),
     rw("opener", |vm, _| Ok(popup::opener(vm)), set_opener),
 ];
+/// Asks a person for something, for which the script that runs is not to blame.
+fn paused<T>(vm: &mut Vm, ask: impl FnOnce(&mut Vm) -> T) -> T {
+    let from = kobo_js::clock::now();
+    let out = ask(vm);
+    crate::performance::waited(page(vm), kobo_js::clock::now() - from);
+    out
+}
 static METHODS: &[Method] = &[
     op("alert", 0, |vm, c| {
         let v = c.arg(vm, 0);
@@ -105,17 +112,17 @@ static METHODS: &[Method] = &[
             vm.to_text(v)?.to_string()
         };
         crate::console::line(vm, &s);
-        shell(vm).alert(&s);
+        paused(vm, |vm| shell(vm).alert(&s));
         Ok(Value::UNDEFINED)
     }),
     op("confirm", 0, |vm, c| {
         let s = message(vm, c, 0)?;
-        Ok(Value::bool(shell(vm).confirm(&s)))
+        Ok(Value::bool(paused(vm, |vm| shell(vm).confirm(&s))))
     }),
     op("prompt", 0, |vm, c| {
         let s = message(vm, c, 0)?;
         let preset = message(vm, c, 1)?;
-        Ok(match shell(vm).prompt(&s, &preset) {
+        Ok(match paused(vm, |vm| shell(vm).prompt(&s, &preset)) {
             Some(s) => vm.new_str(&s),
             None => Value::NULL,
         })

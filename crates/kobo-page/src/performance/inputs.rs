@@ -181,6 +181,11 @@ pub fn begins(vm: &mut Vm, e: Obj) -> Option<Seen> {
     if !ev.trusted {
         return None;
     }
+    if ev.is(&crate::kinds::UI_EVENT) {
+        let at = ev.time();
+        super::frames::input(page(vm), at);
+    }
+    let ev = event::data(vm, e);
     let (atom, cancelable, start) = (ev.kind, ev.cancelable, ev.time());
     let name = vm.heap.atoms.text(atom);
     let kind = COUNTED.iter().find(|&&k| *k == *name)?;
@@ -388,7 +393,7 @@ fn make(vm: &mut Vm, s: &Seen, kind: &'static str) -> Obj {
     o
 }
 /// A short selector for an element, for whoever reads of it elsewhere.
-fn selector(vm: &mut Vm, n: NodeId) -> String {
+pub(super) fn selector(vm: &mut Vm, n: NodeId) -> String {
     let dom = &page(vm).dom;
     let Some(e) = dom.element(n) else {
         return String::new();

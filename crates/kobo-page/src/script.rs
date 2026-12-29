@@ -949,6 +949,15 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
     }
     let quiet = job.external || job.sort == Sort::Module;
     page(vm).scripts.quiet += u32::from(quiet);
+    let what = || {
+        // A script in the page goes by the address of that.
+        let name = match &made {
+            Made::Text(_, name, _) => name.clone(),
+            _ => job.asked.clone(),
+        };
+        crate::performance::What::Block(name, job.line, job.sort == Sort::Module)
+    };
+    let first = job.sort != Sort::ImportMap && crate::performance::script_enters(vm, what);
     let run = |vm: &mut Vm| match made {
         Made::Text(text, _, base) if job.sort == Sort::ImportMap => {
             rest::nothing(add_map(vm, &text, &base))
@@ -967,6 +976,7 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
     };
     let done = rest::then(vm, ours, &[v], run, move |vm, done, kept| {
         let ours = rest::takes(vm);
+        crate::performance::script_ends(vm, first);
         page(vm).scripts.quiet -= u32::from(quiet);
         if !job.external {
             return done;

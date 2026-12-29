@@ -358,7 +358,13 @@ fn run_at(vm: &mut Vm, ours: bool, i: usize) -> Res<()> {
     if let Some(s) = t.signal {
         vm.root(s);
     }
-    going_by(vm, ours, t.by, t.signal, |vm| rest::nothing(go(vm, &t)))
+    let what = |f| crate::performance::What::Callback("SchedulerPostTaskCallback", f);
+    let first = t
+        .run
+        .is_some_and(|f| crate::performance::script_enters(vm, || what(f)));
+    let done = going_by(vm, ours, t.by, t.signal, |vm| rest::nothing(go(vm, &t)));
+    crate::performance::script_ends(vm, first);
+    done
 }
 /// Runs something, and has whoever pauses in it go on by the same.
 fn going_by(

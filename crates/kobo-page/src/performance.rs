@@ -1,6 +1,7 @@
 //! `performance`: the page's clock, and the marks and measures scripts make
 //! with it.
 
+mod frames;
 mod inputs;
 mod long;
 mod painted;
@@ -21,6 +22,10 @@ use crate::idl::{
 };
 use crate::net::{Arrival, Trip};
 use crate::page::{page, Page, Part};
+pub use frames::{
+    draws, ends as script_ends, enters as script_enters, hears as script_hears, is_timed, laid,
+    lays_out, waited, What,
+};
 pub use inputs::{begins, ends, Seen};
 use kobo_dom::Text;
 use kobo_js::data::HostData;
@@ -170,6 +175,7 @@ struct Timeline {
     /// How often it was noted whether the page can be seen, which is not done
     /// before somebody asks or that changes.
     turns: usize,
+    frames: frames::Count,
     /// How many frames were looked at for something to see, or [`LOOKS`] when
     /// there was something.
     looks: u8,
@@ -232,6 +238,7 @@ const KINDS: &[&str] = &[
     "first-input",
     "largest-contentful-paint",
     "layout-shift",
+    frames::KIND,
     "longtask",
     "mark",
     "measure",
@@ -244,7 +251,7 @@ const KINDS: &[&str] = &[
 const OF_WORKERS: &[&str] = &["mark", "measure", "resource"];
 /// Those that ask for work with every frame. A screen that shows but a few in a
 /// second is no place to find out how smoothly a page moves.
-const OF_QUICK: &[&str] = &["layout-shift"];
+const OF_QUICK: &[&str] = &["layout-shift", frames::KIND];
 const QUICK: Duration = Duration::from_millis(50);
 /// So many things that were loaded are kept for a page that has not said how
 /// many it wants.
@@ -254,6 +261,7 @@ const TRIPS: usize = 250;
 /// for whoever asks how long the reader had to wait.
 pub fn drew(vm: &mut Vm) {
     let p = page(vm);
+    frames::drew(p);
     if !crate::layout::is_there(p) {
         // Without boxes nothing is drawn, and nobody has asked for styles.
         return;
@@ -951,6 +959,7 @@ pub static PERFORMANCE_OBSERVER: Interface = Interface {
             let this = c.this.as_object();
             part(vm).observers.retain(|&o| Some(o) != this);
             shown::asked(vm);
+            frames::asked(vm);
             Ok(Value::UNDEFINED)
         }),
         op("takeRecords", 0, |vm, c| {
@@ -1384,6 +1393,9 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
         list.push(this);
     }
     shown::asked(vm);
+    if kinds.iter().any(|k| k == frames::KIND) {
+        frames::asked(vm);
+    }
     if buffered {
         let list = match (&*kinds[0], shown::which(&kinds[0])) {
             (_, Some(k)) => shown::kept(vm, k),
@@ -1410,6 +1422,7 @@ fn dropped(vm: &mut Vm, kind: &str) -> usize {
     match (kind, shown::which(kind)) {
         (_, Some(k)) => shown::dropped(vm, k),
         ("resource", _) => part(vm).dropped,
+        (frames::KIND, _) => part(vm).frames.dropped,
         ("event", _) => inputs::dropped(vm),
         _ => 0,
     }
@@ -1451,12 +1464,14 @@ fn tell_all(vm: &mut Vm) -> Res<()> {
         let count = [("droppedEntriesCount", Value::from_usize(count))];
         let options = conv::dict(vm, if first { &count } else { &[] });
         vm.root(options.into());
+        let first = script_enters(vm, || What::Callback("PerformanceObserverCallback", f));
         match vm.call(f, o.into(), &[list.into(), o.into(), options.into()]) {
             Err(t) if t.is_stopped() => return Err(t),
             Err(t) => crate::script::report_of(vm, f, t.value())?,
             Ok(_) => {}
         }
         crate::script::checkpoint(vm)?;
+        script_ends(vm, first);
     }
     Ok(())
 }
@@ -1496,6 +1511,9 @@ pub fn install(vm: &mut Vm) {
     shown::install(vm);
     shifts::install(vm);
     long::install(vm);
+    if page(vm).options.frame < QUICK {
+        frames::install(vm);
+    }
     visit::begins(vm, None);
 }
 

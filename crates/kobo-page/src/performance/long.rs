@@ -58,6 +58,7 @@ impl Part for Told {
 
 /// A task of the page is over.
 pub fn ran(vm: &mut Vm, took: Duration) {
+    super::frames::ran(vm, took);
     if took < LONG {
         return;
     }
@@ -117,12 +118,12 @@ fn parent(p: &Page, r: RealmId) -> Option<RealmId> {
 }
 /// Whether one window is somewhere in another one. Frames are not deeper in
 /// each other than a few dozen.
-fn is_within(p: &Page, inner: RealmId, outer: RealmId) -> bool {
+pub(super) fn is_within(p: &Page, inner: RealmId, outer: RealmId) -> bool {
     std::iter::successors(parent(p, inner), |&r| parent(p, r))
         .take(1000)
         .any(|r| r == outer)
 }
-fn is_ours(p: &Page, a: RealmId, b: RealmId) -> bool {
+pub(super) fn is_ours(p: &Page, a: RealmId, b: RealmId) -> bool {
     match (p.origin_of(a), p.origin_of(b)) {
         (Some(a), Some(b)) => a == b,
         _ => a == b,

@@ -154,6 +154,7 @@ pub fn refresh_for_script(vm: &mut Vm) {
         // This is one of several steps, and the next goes on with the styles.
         return;
     }
+    let from = crate::performance::is_timed(page(vm)).then(kobo_js::clock::now);
     crate::css::motion::look(vm);
     let p = page(vm);
     let mut engine = p.part::<Boxes>().engine.take();
@@ -162,6 +163,9 @@ pub fn refresh_for_script(vm: &mut Vm) {
         None => crate::boxes::refresh(vm),
     }
     page(vm).part::<Boxes>().engine = engine;
+    if let Some(from) = from {
+        crate::performance::laid(page(vm), kobo_js::clock::now() - from);
+    }
 }
 pub use crate::boxes::steps::{is_begun, step, wait_for, wait_no_more, What};
 /// Has the boxes brought up to date.
