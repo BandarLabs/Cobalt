@@ -1833,6 +1833,37 @@ impl Flow {
         }
         Some(area)
     }
+    /// From where to where the tracks of a grid go: left, top, right and bottom
+    /// from the corner of its border box.
+    pub(crate) fn tracks_reach(&self, id: Id) -> Option<[f32; 4]> {
+        let n = self.node(id);
+        if !n.look.display.is_grid() {
+            return None;
+        }
+        let kept = self.grids.get(&id)?;
+        let (ways, turned) = (Self::ways(&n.look), Self::turned(&n.look));
+        let p = &n.place;
+        let near = [p.border[3], p.border[0] + p.sunk];
+        let far = [p.border[1], p.border[2]];
+        let mut out = [0.0; 4];
+        for i in 0..2 {
+            let axis = ways[i];
+            // Along lanes there are no tracks, only the edge they begin at.
+            let first = kept.at[i].first().copied().unwrap_or(0.0);
+            let last = kept.at[i].last().zip(kept.sizes[i].last());
+            let last = last.map_or(first, |(at, size)| at + size);
+            let [from, to] = [first, last].map(|x| kept.from[i] + x);
+            let ends = match turned[axis] {
+                true => [
+                    p.size[axis] - far[axis] - to,
+                    p.size[axis] - far[axis] - from,
+                ],
+                false => [near[axis] + from, near[axis] + to],
+            };
+            (out[axis], out[axis + 2]) = (ends[0], ends[1]);
+        }
+        Some(out)
+    }
     /// The tracks of a grid as they were laid out: columns, then rows.
     pub fn grid_lines(&self, id: Id) -> Option<&Rc<Lines>> {
         self.grids.get(&id)
