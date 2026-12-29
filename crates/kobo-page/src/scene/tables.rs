@@ -5,7 +5,7 @@
 //! the corners of all cells, so that cells over several rows need no care.
 
 use super::boxes::{plain, Frame};
-use super::read::{is_clear, px};
+use super::read::{is_clear, px, CLEAR};
 use super::skin::{get, Area, P};
 use super::Painter;
 use kobo_flow::style::Display;
@@ -18,8 +18,10 @@ struct Edge {
     width: f32,
     style: LineStyle,
     color: Color,
-    /// Cells come before rows and those before the table.
+    /// Cells come before rows, those before columns and those before the table.
     rank: u8,
+    /// It is the end of what comes first, which wins over the start of the next.
+    ends: bool,
 }
 /// More places where lines may meet than any table that is read has.
 const MOST: usize = 1 << 20;
@@ -28,8 +30,26 @@ const NONE: Edge = Edge {
     style: LineStyle::None,
     color: Color([0; 4]),
     rank: 0,
+    ends: false,
 };
+/// Nothing is there if one of them says `hidden`, whatever the others wish.
+const HIDDEN: Edge = Edge {
+    rank: u8::MAX,
+    ..NONE
+};
+/// By what a table, a group of columns, a column, a group of rows, a row and a
+/// cell go when they want lines that are alike.
+const OF_TABLE: u8 = 1;
+const OF_COLUMNS: u8 = 2;
+const OF_COLUMN: u8 = 3;
+const OF_GROUP: u8 = 4;
+const OF_ROW: u8 = 5;
+const OF_CELL: u8 = 6;
 impl Edge {
+    /// Whether both look the same, so that one line can be drawn for them.
+    fn is_like(&self, o: &Edge) -> bool {
+        (self.width, self.style, self.color) == (o.width, o.style, o.color)
+    }
     fn beats(&self, o: &Edge) -> bool {
         let style = |s: LineStyle| match s {
             LineStyle::None => 0,
@@ -42,7 +62,7 @@ impl Edge {
             LineStyle::Solid | LineStyle::Wavy => 7,
             LineStyle::Double => 8,
         };
-        let key = |e: &Edge| (e.width, style(e.style), e.rank);
+        let key = |e: &Edge| (e.rank == u8::MAX, e.width, style(e.style), e.rank, e.ends);
         key(self) > key(o)
     }
 }
@@ -93,7 +113,9 @@ impl Painter<'_, '_> {
     }
     fn sides(&mut self, id: Id, rank: u8) -> Option<[Edge; 4]> {
         let skin = self.skin(id);
-        if skin.border_styles == [LineStyle::None; 4] {
+        let look = self.d.look(id);
+        let (hushed, reversed) = (look.hushed, look.mode.reversed);
+        if skin.border_styles == [LineStyle::None; 4] && hushed == [false; 4] {
             return None;
         }
         const ALL: [P; 4] = [
@@ -106,12 +128,23 @@ impl Painter<'_, '_> {
         // The layout gives each of two cells half of what they share.
         let widths = ALL.map(|p| px(&get(self.vm, k, p)));
         Some(std::array::from_fn(|i| match skin.border_styles[i] {
+            _ if hushed[i] => HIDDEN,
             LineStyle::None => NONE,
             style => Edge {
                 width: widths[i],
                 style,
-                color: skin.border_colors[i],
+                // It keeps others away even when nobody sees it.
+                color: match skin.visible {
+                    true => skin.border_colors[i],
+                    false => CLEAR,
+                },
                 rank,
+                ends: match i {
+                    0 => false,
+                    1 => !reversed,
+                    2 => true,
+                    _ => reversed,
+                },
             },
         }))
     }
@@ -125,11 +158,21 @@ impl Painter<'_, '_> {
             match d {
                 Display::Cell => cells.push((i, r)),
                 Display::Row => {
-                    rows.push((i, r, 3));
+                    rows.push((i, r, OF_ROW));
                     work.extend(self.d.kids(i));
                 }
                 d if d.is_group() => {
-                    rows.push((i, r, 2));
+                    rows.push((i, r, OF_GROUP));
+                    work.extend(self.d.kids(i));
+                }
+                // There may be more columns than have a cell.
+                Display::Column if r.size.iter().all(|x| *x > 0.0) => {
+                    rows.push((i, r, OF_COLUMN));
+                }
+                Display::ColumnGroup => {
+                    if r.size.iter().all(|x| *x > 0.0) {
+                        rows.push((i, r, OF_COLUMNS));
+                    }
                     work.extend(self.d.kids(i));
                 }
                 _ => {}
@@ -178,7 +221,7 @@ impl Painter<'_, '_> {
             }
         };
         for (id, r) in &cells {
-            if let Some(s) = self.sides(*id, 4) {
+            if let Some(s) = self.sides(*id, OF_CELL) {
                 wish(*r, s);
             }
         }
@@ -187,7 +230,7 @@ impl Painter<'_, '_> {
                 wish(*r, s);
             }
         }
-        if let Some(s) = self.sides(table, 1) {
+        if let Some(s) = self.sides(table, OF_TABLE) {
             let all = Rect {
                 at: [xs[0], ys[0]],
                 size: [xs[w - 1] - xs[0], ys[h - 1] - ys[0]],
@@ -200,7 +243,13 @@ impl Painter<'_, '_> {
             if e.width <= 0.0 || is_clear(e.color) || rect.size.iter().any(|x| *x <= 0.0) {
                 return;
             }
-            if e.style == LineStyle::Solid {
+            // A line between two cells has no inside.
+            let style = match e.style {
+                LineStyle::Inset => LineStyle::Ridge,
+                LineStyle::Outset => LineStyle::Groove,
+                s => s,
+            };
+            if style == LineStyle::Solid {
                 let shape = plain(rect);
                 let brush = Brush::Solid(e.color);
                 out.push((*e, Item::Fill { shape, brush }));
@@ -211,7 +260,7 @@ impl Painter<'_, '_> {
             let border = Item::Border {
                 shape: plain(rect),
                 widths,
-                styles: [e.style; 4],
+                styles: [style; 4],
                 colors: [e.color; 4],
             };
             out.push((*e, border));
@@ -221,7 +270,7 @@ impl Painter<'_, '_> {
             while y + 1 < h {
                 let e = down[y * w + x];
                 let from = y;
-                while y + 1 < h && down[y * w + x] == e {
+                while y + 1 < h && down[y * w + x].is_like(&e) {
                     y += 1;
                 }
                 let half = |y: usize| {
@@ -250,7 +299,7 @@ impl Painter<'_, '_> {
             while x + 1 < w {
                 let e = along[y * w + x];
                 let from = x;
-                while x + 1 < w && along[y * w + x] == e {
+                while x + 1 < w && along[y * w + x].is_like(&e) {
                     x += 1;
                 }
                 // It fills the corners it makes with the others.
@@ -295,10 +344,25 @@ mod tests {
             style,
             color: black,
             rank,
+            ends: false,
         };
         let thin = one(1.0, LineStyle::Solid, 4);
         assert!(one(2.0, LineStyle::Dotted, 1).beats(&thin));
         assert!(thin.beats(&one(1.0, LineStyle::Dashed, 4)));
         assert!(thin.beats(&one(1.0, LineStyle::Solid, 3)));
+        // The one that comes first wins where nothing else tells.
+        let first = Edge { ends: true, ..thin };
+        assert!(first.beats(&thin) && first.is_like(&thin));
+    }
+    #[test]
+    fn nothing_beats_an_edge_that_is_to_be_hidden() {
+        let wide = Edge {
+            width: 20.0,
+            style: LineStyle::Double,
+            color: Color([0, 0, 0, 255]),
+            rank: OF_CELL,
+            ends: true,
+        };
+        assert!(HIDDEN.beats(&wide) && !wide.beats(&HIDDEN));
     }
 }

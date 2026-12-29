@@ -1081,3 +1081,42 @@ fn a_box_that_is_about_to_change_keeps_what_is_behind_it_in_front_of_its_ground(
     // No level counts for a box that stands where it is.
     assert_eq!(page("z-index"), 0);
 }
+#[test]
+fn shared_borders_come_from_columns_too_and_a_hidden_one_wins() {
+    let page = |styles: &str| {
+        let html = format!(
+            "<style>table{{border-collapse:collapse}}td{{padding:0;width:20px;height:20px}}\
+             {styles}</style><table><col><col class=c><tr><td><td><tr><td><td></table>"
+        );
+        Seen::of(&html).ink([0, 0, 100, 100])
+    };
+    assert_eq!(page(""), 0);
+    // All around the second column, though its cells ask for nothing.
+    assert!(page(".c{border:4px solid #000}") > 300);
+    // Of the lines around four cells only that between the columns is left.
+    assert_eq!(
+        page("td{border:4px solid #000}table,tr{border:hidden}"),
+        4 * 40
+    );
+    // Beside cells that share nothing a column has no border.
+    let apart = "table{border-collapse:separate}.c{border:4px solid #000;outline:3px solid #000}";
+    assert_eq!(page(apart), 0);
+}
+#[test]
+fn the_rules_of_a_table_stand_between_its_groups_or_its_rows() {
+    let page = |rules: &str| {
+        Seen::of(&format!(
+            "<style>td{{padding:0;width:20px;height:20px}}</style><table rules={rules}>\
+             <thead><tr><td><td><tbody><tr><td><td><tr><td><td></table>"
+        ))
+    };
+    let lines = |rules| {
+        let s = page(rules);
+        [s.ink([10, 0, 1, 80]), s.ink([0, 10, 60, 1])]
+    };
+    assert_eq!(lines("none"), [0, 0]);
+    assert_eq!(lines("groups"), [1, 0]);
+    assert_eq!(lines("rows"), [2, 0]);
+    assert_eq!(lines("cols"), [0, 1]);
+    assert_eq!(lines("all"), [2, 1]);
+}

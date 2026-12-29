@@ -1228,6 +1228,8 @@ fn make(
                 } else if let Some(i) = side(name, "border-") {
                     let wide = c.px(&format!("border-{}-width", SIDES[i]));
                     s.border[i] = whole_dots(wide, page(c.vm).options.scale as f32);
+                    s.hushed[i] = s.border[i] == 0.0
+                        && &*c.text(&format!("border-{}-style", SIDES[i])) == "hidden";
                 }
             }
         }

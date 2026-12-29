@@ -512,7 +512,9 @@ impl Painter<'_, '_> {
                 false => out.blocks.push(Block::Back(i)),
             }
         }
-        if self.skin(i).outline.is_some() {
+        // Nothing is ever around a column.
+        let is_column = matches!(look.display, Display::Column | Display::ColumnGroup);
+        if !is_column && self.skin(i).outline.is_some() {
             out.outlines.push(i);
         }
         // Rows may stand in a box that is no table, and have one all the same.
@@ -597,7 +599,9 @@ impl Painter<'_, '_> {
         let skin_is_seen = skin.visible;
         if skin.visible {
             let mut skin = skin;
-            let shared = self.is_collapsed(id);
+            // A column has a border only where the cells share theirs.
+            let shared = self.is_collapsed(id)
+                || matches!(look.display, Display::Column | Display::ColumnGroup);
             if self.canvas == Some(id) || shared {
                 let mut s = (*skin).clone();
                 if shared {

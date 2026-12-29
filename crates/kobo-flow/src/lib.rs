@@ -871,7 +871,9 @@ impl Flow {
                     e.padding = [0.0; 4];
                 }
             }
-            d if d.is_group() || matches!(d, Display::Row | Display::Column) => {
+            d if d.is_group()
+                || matches!(d, Display::Row | Display::Column | Display::ColumnGroup) =>
+            {
                 return Edges::default();
             }
             _ => {}

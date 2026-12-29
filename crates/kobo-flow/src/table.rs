@@ -297,8 +297,8 @@ impl Flow {
         g
     }
     /// Where the borders of cells meet, the widest one is there for all of
-    /// them, and each cell gives half of the room for it. Those of rows and of
-    /// the table itself count too.
+    /// them, and each cell gives half of the room for it. Those of rows, of
+    /// columns and of the table itself count too.
     fn share_borders(&mut self, id: Id, g: &Grid) {
         let (rows, columns) = (g.rows.len(), g.columns);
         // Every one of so many cells with a line of its own would take more
@@ -316,15 +316,28 @@ impl Flow {
         let mut between = vec![0.0f32; (rows + 1) * columns];
         let whole = (0, 0, rows, columns);
         let mut parts = vec![(id, whole)];
+        let mut tracks = g.groups_of_tracks.clone();
+        let mut at = 0;
+        tracks.extend(g.tracks.iter().map(|&(t, n)| {
+            at += n;
+            (t, at - n, at)
+        }));
+        let own = tracks.into_iter().filter(|t| t.1 < columns);
+        parts.extend(own.map(|(k, a, b)| (k, (0, a, rows, b.min(columns)))));
         parts.extend(g.groups.iter().map(|&(k, a, b)| (k, (a, 0, b, columns))));
         let line = |(i, r): (usize, &Id)| (*r, (i, 0, i + 1, columns));
         parts.extend(g.rows.iter().enumerate().map(line));
         let place = |c: &Cell| (c.row, c.column, c.row + c.rows, c.column + c.columns);
         parts.extend(g.cells.iter().map(|c| (c.id, place(c))));
         for (k, (top, left, bottom, right)) in &parts {
-            let b = self.node(*k).look.border;
-            if b == [0.0; 4] {
+            let look = &self.node(*k).look;
+            let mut b = look.border;
+            if b == [0.0; 4] && look.hushed == [false; 4] {
                 continue;
+            }
+            // One that is to be hidden is stronger than any other.
+            for (b, _) in b.iter_mut().zip(look.hushed).filter(|x| x.1) {
+                *b = f32::INFINITY;
             }
             let wider = |x: &mut f32, by: f32| *x = x.max(by);
             for r in *top..*bottom {
@@ -336,7 +349,9 @@ impl Flow {
                 wider(&mut between[bottom * columns + c], b[after]);
             }
         }
-        let most = |all: &mut dyn Iterator<Item = f32>| all.fold(0.0f32, f32::max) / 2.0;
+        let most = |all: &mut dyn Iterator<Item = f32>| {
+            all.filter(|x| x.is_finite()).fold(0.0f32, f32::max) / 2.0
+        };
         // Rows have no room of their own.
         parts.retain(|p| p.0 == id || self.node(p.0).look.display == Display::Cell);
         for (k, (top, left, bottom, right)) in parts {

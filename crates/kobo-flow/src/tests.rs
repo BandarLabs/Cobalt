@@ -645,6 +645,31 @@ fn cells_that_share_borders_give_room_for_half_of_the_widest_one() {
 }
 
 #[test]
+fn a_column_shares_its_borders_with_the_cells_and_a_hidden_one_takes_no_room() {
+    let part = |display, border: f32| Style {
+        display,
+        border: [border; 4],
+        collapse_borders: true,
+        ..block()
+    };
+    let mut p = Page::new(block());
+    let t = p.add(p.root, part(Display::Table, 0.0));
+    let column = p.add(t, part(Display::Column, 6.0));
+    let row = p.add(t, part(Display::Row, 0.0));
+    let a = p.add(row, part(Display::Cell, 2.0));
+    p.text(a, "a");
+    let b = p.add(row, part(Display::Cell, 2.0));
+    p.text(b, "b");
+    assert_eq!(p.at(a), [3.0, 3.0, 16.0, 16.0]);
+    assert_eq!(p.at(b)[2], 14.0);
+    let mut hushed = part(Display::Column, 0.0);
+    hushed.hushed = [true; 4];
+    p.flow.set_look(column, Look::new(hushed));
+    // The second cell still has half of its own above and below.
+    assert_eq!(p.at(a), [0.0, 1.0, 10.0, 12.0]);
+}
+
+#[test]
 fn a_box_placed_by_hand_is_measured_from_the_next_one_that_holds_it() {
     let mut p = Page::new(block());
     let mut outer = sized(50.0, 40.0);

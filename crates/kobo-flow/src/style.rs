@@ -732,6 +732,9 @@ pub struct Style {
     pub marks: [f32; 2],
     pub vertical_align: VerticalAlign,
     pub collapse_borders: bool,
+    /// Borders whose style is `hidden`: where cells share theirs, nothing is
+    /// there then, whatever the others ask for.
+    pub hushed: [bool; 4],
     /// A row or a column that is put away: it still counts for how large the
     /// others are, and then takes no room.
     pub folded: bool,
@@ -986,6 +989,7 @@ impl Default for Style {
             marks: [0.0; 2],
             vertical_align: VerticalAlign::Baseline,
             collapse_borders: false,
+            hushed: [false; 4],
             folded: false,
             clones: false,
             spacing: [0.0; 2],
