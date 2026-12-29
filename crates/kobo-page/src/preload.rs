@@ -95,13 +95,15 @@ pub fn link(vm: &mut Vm, n: NodeId) {
     // Where every bit is paid for, only what the page waits for is fetched, as
     // many make a link one to a sheet once its file is there. The rest gains
     // nothing.
-    let is_heard = p.options.preloads
-        || ["load", "error"].iter().any(|kind| {
+    if !p.options.preloads {
+        let how = attr(vm, n, "rel").and_then(|rel| how_of(&rel));
+        let mut is_heard = ["load", "error"].iter().map(|kind| {
             // Handlers in attributes are taken up only after this.
             attr(vm, n, &format!("on{kind}")).is_some() || crate::event::listens(vm, n, kind)
         });
-    if !is_heard {
-        return;
+        if how != Some(How::Preload) || !is_heard.any(|x| x) {
+            return;
+        }
     }
     let realm = realm_around(page(vm), n);
     vm.in_realm(realm, |vm| {

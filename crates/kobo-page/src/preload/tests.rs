@@ -131,6 +131,13 @@ fn a_program_that_saves_has_a_page_loaded_once_the_sheet_it_waits_for_is_there()
     let (mut p, line) = open(page, false, &[]);
     assert_eq!(says(&mut p, "said.join()"), "there,1");
     assert_eq!(line.asked(), "a.css");
+    // What another page may want is not fetched there, whoever hears of it.
+    let (_, line) = open(
+        &format!("<link rel=prefetch href=b.js {HEARS}>"),
+        false,
+        &[],
+    );
+    assert_eq!(line.asked(), "");
 }
 #[test]
 fn a_file_that_is_not_the_one_described_is_of_no_use_to_anybody() {
