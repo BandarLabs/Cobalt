@@ -942,9 +942,9 @@ impl Flow {
         let up = &self.node(self.node(i.id).parent).look;
         let (is_far, near) = self.stands_on(i.id, &i.got, axis, is_last, up);
         let is_back = Self::turned(up)[axis];
-        // One whose own lines go across keeps to where they begin, even where
-        // the lines of items follow each other the other way.
-        let is_turned = i.look.mode.block() != axis && is_back != bar.turned[1];
+        // Where lines go up the page, those whose own lines go across keep to
+        // the other end.
+        let is_turned = axis == 1 && i.look.mode.block() != 1 && is_back;
         let is_end = (is_far != is_back) ^ is_turned;
         let (a, b) = sides(axis, bar.turned[1]);
         Some((
