@@ -114,7 +114,8 @@ pub fn look(vm: &mut Vm) {
     };
     let by = by.and_then(|v| all.see(v)).map(|v| v.of);
     let due = all.all.iter().filter(|r| !r.cookies.seen.is_empty());
-    let urls = |r: &Registration| r.cookies.seen.iter().map(|s| s.0.clone()).collect();
+    let urls =
+        |r: &Registration| -> Vec<String> { r.cookies.seen.iter().map(|s| s.0.clone()).collect() };
     let due: Vec<(u32, Vec<String>)> = due.map(|r| (r.id, urls(r))).collect();
     for (of, urls) in due {
         let mut now = Vec::new();
