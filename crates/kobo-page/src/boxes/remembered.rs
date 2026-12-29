@@ -4,15 +4,15 @@
 
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 /// Across and down, for each element that asked. Nothing is known of one that
 /// has not been drawn since.
 #[derive(Default)]
-struct Remembered(HashMap<NodeId, [Option<f32>; 2]>);
+struct Remembered(QuickMap<NodeId, [Option<f32>; 2]>);
 impl Part for Remembered {
     fn as_any(&self) -> &dyn Any {
         self

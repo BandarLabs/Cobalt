@@ -700,12 +700,12 @@ impl Dom {
         if matches!(self.node(id).data, Data::Fragment(None)) {
             self.templates.remove(&id);
         }
-        if let Some(slot) = self.manual_slots.remove(&id) {
-            if let Some(list) = self.manual_nodes.get_mut(&slot) {
-                list.retain(|&n| n != id);
-            }
-        }
         if self.shadows {
+            if let Some(slot) = self.manual_slots.remove(&id) {
+                if let Some(list) = self.manual_nodes.get_mut(&slot) {
+                    list.retain(|&n| n != id);
+                }
+            }
             for n in self.manual_nodes.remove(&id).unwrap_or_default() {
                 self.manual_slots.remove(&n);
             }

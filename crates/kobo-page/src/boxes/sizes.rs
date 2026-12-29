@@ -9,8 +9,8 @@ use kobo_dom::{local_name, ns, LocalName, NodeId};
 use kobo_flow::style::Font;
 use kobo_flow::text::{self, Fonts};
 use kobo_flow::{Kind, Natural};
+use kobo_js::shape::QuickSet;
 use kobo_js::Vm;
-use std::collections::HashSet;
 
 /// What there is within a box.
 pub enum Inside {
@@ -73,7 +73,7 @@ pub fn of(
     fonts: &dyn Fonts,
     n: NodeId,
     d: &Dress,
-    wait: &mut HashSet<NodeId>,
+    wait: &mut QuickSet<NodeId>,
 ) -> (Kind, Inside) {
     let (mut kind, inside) = with_level_lines(vm, fonts, n, d, wait);
     if let (true, Kind::Replaced(size)) = (d.look.mode.vertical, &mut kind) {
@@ -89,7 +89,7 @@ fn with_level_lines(
     fonts: &dyn Fonts,
     n: NodeId,
     d: &Dress,
-    wait: &mut HashSet<NodeId>,
+    wait: &mut QuickSet<NodeId>,
 ) -> (Kind, Inside) {
     let kids = (Kind::Box, Inside::Kids);
     let p = page(vm);
@@ -388,7 +388,7 @@ pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
     })
 }
 /// The picture that a film shows before it runs, once it is there.
-fn poster(vm: &mut Vm, n: NodeId, wait: &mut HashSet<NodeId>) -> Option<Kind> {
+fn poster(vm: &mut Vm, n: NodeId, wait: &mut QuickSet<NodeId>) -> Option<Kind> {
     use crate::scene::pictures::{is_on, For, Gallery};
     let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
