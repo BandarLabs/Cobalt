@@ -228,6 +228,8 @@ fn kind(layer: &Layer, space: &Space) -> Kind {
         || layer.lean.is_some()
         || layer.stick.is_some()
         || layer.corners.is_some()
+        // It is painted smaller than it is.
+        || super::small_side(layer, space).is_some()
     {
         return Kind::Other;
     }
@@ -304,6 +306,8 @@ struct Open {
     limit: Area,
     whole: Area,
     is_seen: bool,
+    /// What is in it may be seen beside its place.
+    spreads: bool,
     space: Space,
 }
 
@@ -355,9 +359,11 @@ pub fn seen(items: &[&Item], space: &Space, screen: &Area) -> (Vec<Option<Area>>
                 let still = layer.matrix.as_ref().filter(|_| layer.lean.is_none());
                 let inner = still.and_then(|m| space.with(m));
                 let inner = inner.unwrap_or(space);
+                let mut is_soft = layers.last().is_some_and(|l| l.spreads);
                 let (around, limit, whole) = match kind(layer, &inner) {
                     Kind::Plain(l, w) => (None, limit.and(&l), whole.and(&w)),
                     Kind::Own { spreads } => {
+                        is_soft |= spreads;
                         // Each of ten thousand small layers would take as long
                         // as a large one, so there boxes are not counted.
                         let boxes = std::mem::take(&mut gone.boxes);
@@ -392,6 +398,7 @@ pub fn seen(items: &[&Item], space: &Space, screen: &Area) -> (Vec<Option<Area>>
                     limit,
                     whole,
                     is_seen: false,
+                    spreads: is_soft,
                     space,
                 });
                 space = inner;
@@ -423,7 +430,15 @@ pub fn seen(items: &[&Item], space: &Space, screen: &Area) -> (Vec<Option<Area>>
                     }
                     _ => around,
                 };
-                out[i] = gone.left(&own.and(&limit));
+                // What is beside the screen may still reach into it from a layer
+                // that spreads.
+                let own_part = own.and(&limit);
+                let soft = layers.last_mut().filter(|l| l.spreads);
+                if let Some(l) = soft.filter(|_| own_part.and(&gone.area) != own_part) {
+                    l.is_seen = true;
+                    continue;
+                }
+                out[i] = gone.left(&own_part);
                 let is_box = matches!(item, Item::Fill { .. } | Item::Border { .. });
                 if out[i].is_some() && (is_box || is_see_through(item)) {
                     // Most are not that deep, so this ends at the first square.

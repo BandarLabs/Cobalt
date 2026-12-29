@@ -10,6 +10,7 @@ mod anchors;
 pub mod counters;
 pub mod emphasis;
 mod formulas;
+pub use formulas::{is_in as is_in_formula, leaning};
 pub mod grid;
 mod initials;
 pub mod lists;
@@ -19,6 +20,7 @@ pub mod query;
 pub mod remembered;
 pub mod scroll;
 pub mod shapes;
+mod signs;
 pub mod sizes;
 pub mod snap;
 pub mod steps;
@@ -1261,6 +1263,8 @@ impl Work<'_> {
                 self.b.marks.remove(&n);
                 let unseen = up.is_some_and(|u| !formulas::shows_text(&p.dom, u));
                 let shaped = up.and_then(|u| formulas::shaped(&p.dom, u, &t));
+                let is_name = outer.case == look::Case::Name;
+                let shaped = shaped.or_else(|| is_name.then(|| leaning(&t))?);
                 let t = shaped.unwrap_or(t);
                 if hidden || unseen || is_in_columns(&outer, None) {
                     return self.b.forget(n);
@@ -1368,6 +1372,7 @@ impl Work<'_> {
         self.b.docs.insert(doc, d);
         let customs = old.as_ref().is_none_or(|o| !o.same_customs(&dress));
         let open = matches!(inside, Inside::Kids)
+            && !formulas::is_empty(&page(vm).dom, n)
             && !dress.look.skips_contents
             && dress.look.display != Display::Column;
         let was_open = self.b.rec(n).is_some_and(|r| r.open);

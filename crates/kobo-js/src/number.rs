@@ -9,7 +9,6 @@ use std::fmt::Write;
 
 const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 const TWO_POW_52: f64 = 4_503_599_627_370_496.0;
-const TWO_POW_28: f64 = 268_435_456.0;
 
 // ---------------------------------------------------------------------------
 // Numbers to text
@@ -1014,82 +1013,6 @@ pub fn round(x: f64) -> f64 {
         0.0
     };
     (whole + step).copysign(x)
-}
-
-pub fn expm1(x: f64) -> f64 {
-    // A zero keeps its sign whatever the library does.
-    if x == 0.0 {
-        x
-    } else {
-        x.exp_m1()
-    }
-}
-
-pub fn log1p(x: f64) -> f64 {
-    if x == 0.0 {
-        x
-    } else {
-        x.ln_1p()
-    }
-}
-
-pub fn cbrt(x: f64) -> f64 {
-    if x == 0.0 {
-        x
-    } else {
-        x.cbrt()
-    }
-}
-
-/// Written out here because the obvious formula overflows for large `x` and
-/// loses every digit for small ones.
-pub fn asinh(x: f64) -> f64 {
-    let a = x.abs();
-    if !a.is_finite() || a < 1.0 / TWO_POW_28 {
-        return x;
-    }
-    let value = if a > TWO_POW_28 {
-        a.ln() + std::f64::consts::LN_2
-    } else if a > 2.0 {
-        (2.0 * a + 1.0 / ((a * a + 1.0).sqrt() + a)).ln()
-    } else {
-        let square = a * a;
-        (a + square / (1.0 + (1.0 + square).sqrt())).ln_1p()
-    };
-    value.copysign(x)
-}
-
-pub fn acosh(x: f64) -> f64 {
-    if x < 1.0 || x.is_nan() {
-        f64::NAN
-    } else if x > TWO_POW_28 {
-        x.ln() + std::f64::consts::LN_2
-    } else if x > 2.0 {
-        (2.0 * x - 1.0 / (x + (x * x - 1.0).sqrt())).ln()
-    } else {
-        let above = x - 1.0;
-        (above + (2.0 * above + above * above).sqrt()).ln_1p()
-    }
-}
-
-pub fn atanh(x: f64) -> f64 {
-    let a = x.abs();
-    if a < 1.0 / TWO_POW_28 {
-        return x;
-    }
-    if a > 1.0 || x.is_nan() {
-        return f64::NAN;
-    }
-    if a == 1.0 {
-        return f64::INFINITY.copysign(x);
-    }
-    let double = a + a;
-    let ratio = if a < 0.5 {
-        double + double * a / (1.0 - a)
-    } else {
-        double / (1.0 - a)
-    };
-    (0.5 * ratio.ln_1p()).copysign(x)
 }
 
 /// `Math.hypot`. An infinity wins over a NaN. Each value is divided by the

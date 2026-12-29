@@ -480,7 +480,6 @@ const IDLE: &[&str] = &[
     "image-orientation",
     "interpolate-size",
     "mask-mode",
-    "math-shift",
     "overflow-clip-margin",
     "position-visibility",
     "ruby-align",

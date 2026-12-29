@@ -821,6 +821,10 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         }
         t => t,
     };
+    if t == "contents" && is_math(vm) {
+        // Nothing would know then what is above what.
+        return "none".into();
+    }
     if matches!(t, "none" | "contents") {
         // Those that have a layer of their own have a box for it as well.
         let is_apart =
