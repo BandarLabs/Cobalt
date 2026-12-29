@@ -185,6 +185,8 @@ pub struct Styles {
     /// Somebody asked for values while rules were still being given out, and
     /// what is further out may not have had all of its own by then.
     pub(super) asked_early: bool,
+    /// An element may be a container, which only the layout tells for sure.
+    contains: bool,
     /// The elements the person points at or that have the focus.
     pub(super) touched: Option<Rc<Touched>>,
     /// The same as it was when all answers that hang on it alone were given.
@@ -430,7 +432,9 @@ fn done(vm: &mut Vm, k: Key) -> Rc<Done> {
     for k in line(vm, k, |s, k| s.done_of(*k).is_some()) {
         let group = group(vm, k);
         // So that `was_named` knows of them, also where nothing is asked.
-        let _ = group.names();
+        if group.names().has(contains()) {
+            styles(vm).contains = true;
+        }
         let up = above(vm, k);
         let outer = up.and_then(|u| styles(vm).done_of(u).cloned());
         let own = outer.filter(|_| may_share(vm, k, &group));
@@ -449,6 +453,12 @@ fn done(vm: &mut Vm, k: Key) -> Rc<Done> {
     }
     last.unwrap_or_default()
 }
+fn contains() -> u16 {
+    thread_local! {
+        static ID: u16 = props::id("container-type");
+    }
+    ID.with(|p| *p)
+}
 /// Whether all that has the same rules in the same place has the same values:
 /// not what lies over the page, nor what closed `details` leave out, nor what
 /// may be a container, whose size is its own.
@@ -460,7 +470,7 @@ fn may_share(vm: &mut Vm, k: Key, group: &Group) -> bool {
     if k.1 != 0 {
         return true;
     }
-    if group.names().has(props::id("container-type")) {
+    if group.names().has(contains()) {
         return false;
     }
     let p = page(vm);
@@ -1356,13 +1366,21 @@ pub fn says(vm: &mut Vm, k: Key, cond: &super::media::Cond, env: &Env) -> bool {
     };
     fill::is_so(cond, &mut here)
 }
-/// Has the rules of the tree of a node read, and tells whether some of them
-/// hang on the layout.
+/// Has the rules of an element read, and tells whether what styles come to hangs
+/// on the layout. Shares of a container do that only where there is one: those
+/// of the window are known without, and any page before this one may have been
+/// the one that had them.
 pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     fresh(vm);
     let root = page(vm).dom.root(n);
     rules_of(vm, root);
-    containers::matter(page(vm)) || super::value::has_shares_of_containers()
+    if containers::matter(page(vm)) {
+        return true;
+    }
+    super::value::has_shares_of_containers() && {
+        done(vm, (n, 0));
+        styles(vm).contains
+    }
 }
 
 fn registered(vm: &mut Vm, k: Key) -> Rc<Known> {
@@ -2661,6 +2679,23 @@ pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
     let hosted = parent.is_some_and(|p| dom.element(p).is_some_and(|e| e.shadow.is_some()));
     hosted && dom.assigned_slot(n).is_none()
 }
+/// Whether an element would be shown if no box around it left out its contents
+/// with `content-visibility`.
+pub fn would_show(vm: &mut Vm, n: NodeId) -> bool {
+    fresh(vm);
+    let mut at = n;
+    loop {
+        let is_gone =
+            page(vm).dom.is_element(at) && &*value_now(vm, (at, 0), props::id("display")) == "none";
+        if is_gone || is_left_out(vm, at) {
+            return false;
+        }
+        match above(vm, (at, 0)) {
+            Some(u) => at = u.0,
+            None => return page(vm).dom.node(at).connected,
+        }
+    }
+}
 /// Whether an element is in the page as it is shown: none around it has
 /// `display: none` and it is not left out of its host's tree.
 pub fn is_shown(vm: &mut Vm, n: NodeId) -> bool {
@@ -2749,6 +2784,17 @@ mod tests {
         assert_eq!(&*value(&mut p.vm, b, "letter-spacing"), "8px");
         let told = p.eval("getComputedStyle(document.querySelector('u')).letterSpacing");
         assert_eq!(told.expect("it is told"), "4px");
+    }
+    #[test]
+    fn shares_of_a_container_hang_on_the_layout_only_where_there_is_one() {
+        for (kind, yes) in [("container-type:size", true), ("color:red", false)] {
+            let mut p = read(&format!(
+                "<div style='{kind}'><b id=a style='margin:2cqw'>x</b></div>"
+            ));
+            let a = by_id(&mut p, "a");
+            value(&mut p.vm, a, "margin-left");
+            assert_eq!(super::hangs_on_boxes(&mut p.vm, a), yes, "{kind}");
+        }
     }
     #[test]
     fn elements_that_say_the_same_of_themselves_share_what_was_read_until_one_changes() {

@@ -467,7 +467,7 @@ fn clusters(book: &FontBook, font: &Font, text: &str, mut unit: usize, out: &mut
 }
 
 fn lay(vm: &mut Vm, top: NodeId) -> Laid {
-    if !shape::is_drawn(vm, top) {
+    if !shape::is_measured(vm, top) {
         return Laid::default();
     }
     crate::fonts::renew(vm);

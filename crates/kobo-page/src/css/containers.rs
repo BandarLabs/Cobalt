@@ -78,8 +78,7 @@ fn of(p: &Page) -> Option<&Containers> {
 }
 /// Whether what styles come to hangs on the layout.
 pub fn matter(p: &Page) -> bool {
-    let shares = super::value::has_shares_of_containers();
-    shares || of(p).is_some_and(|c| c.asks || !c.all.is_empty())
+    of(p).is_some_and(|c| c.asks || !c.all.is_empty())
 }
 /// Whether what is in an element may look otherwise by its attributes, because
 /// rules ask for these.

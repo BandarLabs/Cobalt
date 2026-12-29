@@ -1290,10 +1290,15 @@ pub fn picture_at(vm: &mut Vm, n: NodeId) -> [f64; 4] {
 mod tests {
     use crate::live::{LivePage, Options};
     use crate::net::Offline;
+    use std::rc::Rc;
 
     fn page(html: &str) -> LivePage {
         let net = Box::new(Offline::new());
-        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let mut p = LivePage::new("https://example.org/", options, net);
         p.read(html);
         p.end();
         p
@@ -1318,6 +1323,16 @@ mod tests {
             "1 matrix(0 1 -1 0 1 2)",
         );
         is("l.points[1].x = 9; l.getAttribute('points')", "1 2 9 4");
+    }
+
+    #[test]
+    fn words_that_are_left_out_measure_what_they_will_but_not_those_without_a_box() {
+        let mut p = page(
+            "<div id=t style='content-visibility:hidden'><svg><text id=a y=9>words</text></svg>",
+        );
+        let code = "let wide = () => a.getBBox().width > 0, was = wide(); \
+                    t.style = 'display:none'; was + ' ' + wide()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true false"));
     }
 
     #[test]
