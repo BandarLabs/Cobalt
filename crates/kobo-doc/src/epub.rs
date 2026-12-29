@@ -298,22 +298,27 @@ fn parse_spine(
             truncated = true;
             break;
         }
-        let Some(item) = package.readable(id) else {
+        let Some(item) = package.readable(id, fixed) else {
             continue;
         };
         let name = resolve(&base, &item.href);
         let Ok(bytes) = archive.read(&name) else {
             continue;
         };
-        let xml = text_of(&bytes);
-        let mut part = plates.parse(
-            &archive,
-            &name,
-            &xml,
-            publisher_styles.chapter(&xml, &name),
-            fixed || item.media_type == "image/svg+xml",
-            allowance.pictures.saturating_sub(formulae.len()),
-        );
+        let (xml, mut part) = if fixed && fixed::bitmap(&item.media_type) {
+            (String::new(), plates.raster(bytes))
+        } else {
+            let xml = text_of(&bytes);
+            let part = plates.parse(
+                &archive,
+                &name,
+                &xml,
+                publisher_styles.chapter(&xml, &name),
+                fixed || item.media_type == "image/svg+xml",
+                allowance.pictures.saturating_sub(formulae.len()),
+            );
+            (xml, part)
+        };
         truncated |= part.truncated;
         if part.blocks.is_empty() {
             // An empty file (a cover page holding only an image) should not
@@ -364,12 +369,8 @@ fn parse_spine(
                 *offer,
             );
         }
-        if let Some(original) = package
-            .manifest
-            .get(id)
-            .filter(|source| source.href != item.href)
-        {
-            starts.push((resolve(&base, &original.href), start));
+        if let Some(original) = package.fallback_source(id, item) {
+            starts.push((resolve(&base, original), start));
         }
         starts.push((name, start));
         parts += 1;
@@ -378,11 +379,7 @@ fn parse_spine(
     if parts == 0 {
         return Err(Fault::NotABook);
     }
-    let (contents, landmarks, print_pages) =
-        contents_of(&archive, &package, &base, &starts, &anchors);
-    builder.set_contents(contents);
-    builder.document.landmarks = landmarks;
-    builder.document.print_pages = print_pages;
+    finish_navigation(&mut builder, &archive, &package, &base, &starts, &anchors);
     name_the_files(&mut anchors, &mut links, &starts);
     builder.set_anchors(anchors);
     builder.set_links(links);
@@ -395,6 +392,20 @@ fn parse_spine(
     document.presented_formulae = presented_formulae;
     document.truncated |= truncated;
     Ok(document)
+}
+
+fn finish_navigation(
+    builder: &mut Builder,
+    archive: &Archive<'_>,
+    package: &Package,
+    base: &str,
+    starts: &[(String, usize)],
+    anchors: &BTreeMap<String, usize>,
+) {
+    let (contents, landmarks, print_pages) = contents_of(archive, package, base, starts, anchors);
+    builder.set_contents(contents);
+    builder.document.landmarks = landmarks;
+    builder.document.print_pages = print_pages;
 }
 
 fn index_anchors(
@@ -628,7 +639,7 @@ fn load_supplements(
         .spine
         .iter()
         .filter(|(_, linear)| !linear)
-        .filter_map(|(id, _)| package.readable(id))
+        .filter_map(|(id, _)| package.readable(id, false))
         .map(|item| resolve(base, &item.href))
         .filter(|file| wanted.contains(file.as_str()))
         .take(32);
@@ -1596,12 +1607,20 @@ impl Package {
         }
     }
 
-    fn readable(&self, id: &str) -> Option<&Item> {
+    fn fallback_source(&self, id: &str, item: &Item) -> Option<&str> {
+        let original = self.manifest.get(id)?;
+        (original.href != item.href).then_some(&original.href)
+    }
+
+    fn readable(&self, id: &str, fixed: bool) -> Option<&Item> {
         // A foreign spine item can name an XHTML alternative. Bound the
         // walk even for a cyclic manifest or a long chain repeated in the spine.
         let mut item = self.manifest.get(id)?;
         for _ in 0..32 {
-            if item.media_type == "image/svg+xml" || is_readable(&item.media_type, &item.href) {
+            if (fixed && fixed::bitmap(&item.media_type))
+                || item.media_type == "image/svg+xml"
+                || is_readable(&item.media_type, &item.href)
+            {
                 return Some(item);
             }
             item = self.manifest.get(item.fallback.as_ref()?)?;
@@ -2567,6 +2586,28 @@ mod tests {
         assert_eq!(doc.landmarks[0].block, 2);
         assert_eq!(doc.print_pages[0].title, "ix");
         assert_eq!(doc.print_pages[0].block, 2);
+    }
+
+    #[test]
+    fn a_bitmap_spine_and_a_local_svg_image_keep_their_art_instead_of_fallback_text() {
+        let package = opf(
+            r#"<itemref idref="bitmap" properties="rendition:layout-pre-paginated"/><itemref idref="svg"/>"#,
+            r#"<item id="bitmap" media-type="image/jpeg" href="art.jpg" fallback="alt"/>
+            <item id="svg" media-type="image/svg+xml" href="art/page.svg"/>
+            <item id="alt" href="fallback.xhtml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/art.jpg",&[255,216,255,217]),
+            ("OEBPS/fallback.xhtml",b"<p>Fallback</p>"),
+            ("OEBPS/art/page.svg",br#"<svg viewBox="0 0 80 80"><style>.label {font-size:20px}</style><defs><filter id="blur"><feGaussianBlur/></filter></defs><image href="../art.jpg"/><text class="label">Plate</text></svg>"#),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.images["epub-fixed:0"], [255, 216, 255, 217]);
+        let svg = std::str::from_utf8(&doc.images["epub-fixed:1"]).unwrap();
+        assert!(svg.contains("data:image/jpeg;base64,"));
+        assert!(svg.contains("font-size:20px"));
+        assert!(!svg.contains("<style") && !svg.contains("<filter"));
     }
 
     #[test]

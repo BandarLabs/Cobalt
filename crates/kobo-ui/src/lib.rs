@@ -2936,6 +2936,7 @@ impl Screen {
                     metrics,
                     prose,
                     gap,
+                    layout.book_margins,
                     Some(node),
                 );
                 // A picture between two fills has no neighbours to space
@@ -2980,6 +2981,7 @@ impl Screen {
                 metrics,
                 prose,
                 gap,
+                layout.book_margins,
                 true,
             );
             let first = layout.nodes.len();
@@ -3355,6 +3357,7 @@ fn layout_overlay(
             metrics,
             prose,
             gap,
+            scratch.book_margins,
             true,
         );
         cursor = with_flow_height_bound(bottom < overlay_bottom, || {
@@ -10571,6 +10574,7 @@ fn layout_node(
                     metrics,
                     prose,
                     inner_gap,
+                    layout.book_margins,
                     false,
                 );
                 cursor = with_flow_height_bound(child_bottom < bottom, || {
@@ -10710,6 +10714,7 @@ fn layout_node(
                             metrics,
                             prose,
                             gap,
+                            layout.book_margins,
                             false,
                         );
                         cursor = with_flow_height_bound(node_bottom < bottom, || {
@@ -10751,6 +10756,7 @@ fn layout_node(
                             metrics,
                             prose,
                             gap,
+                            layout.book_margins,
                             false,
                         );
                         end = with_flow_height_bound(node_bottom < bottom, || {
@@ -16292,6 +16298,7 @@ fn flow_node_bottom(
     metrics: &DisplayMetrics,
     prose: Face,
     gap: i32,
+    book_margins: bool,
     rhythm: bool,
 ) -> i32 {
     let flexible = matches!(
@@ -16325,6 +16332,7 @@ fn flow_node_bottom(
             metrics,
             prose,
             gap,
+            book_margins,
             rhythm.then_some(node),
         ))
     } else {
@@ -16345,6 +16353,7 @@ fn trailing_height(
     metrics: &DisplayMetrics,
     prose: Face,
     gap: i32,
+    book_margins: bool,
     after: Option<&Node>,
 ) -> i32 {
     if nodes.is_empty() {
@@ -16353,7 +16362,14 @@ fn trailing_height(
     // A scratch pass measures; it is not the frame. What it cuts short says
     // nothing about whether the frame fits.
     let outer = CUT_SHORT.with(std::cell::Cell::get);
-    let mut scratch = Layout::default();
+    // Interactive contents rows need the same compact spacing and face
+    // here as in the final layout. Otherwise the reserved rows can push
+    // the preceding heading and the first links above the panel.
+    let mut scratch = Layout {
+        book_margins,
+        prose_face: prose,
+        ..Layout::default()
+    };
     let mut cursor: i32 = 0;
     let mut previous = after;
     for node in nodes {

@@ -5849,7 +5849,14 @@ fn paginate(
         // Decorative captions preceding the title in a text-only edition
         // belong with it. Giving them a page strands a line or two between
         // the cover and the title.
-        if opens_chapter.contains(&index_of(index)) && !page.iter().all(|p| p.kind == Kind::Caption)
+        // A printed contents heading and its links belong together, even
+        // when they follow the credits in the same XHTML document.
+        let starts_contents = contents_rows.contains_key(&(index_of(index) + 1))
+            && !contents_rows.contains_key(&index_of(index))
+            && (matches!(kind, Kind::Heading(_)) || rich.is_some_and(|r| r.style.contents_entry));
+        if starts_contents
+            || (opens_chapter.contains(&index_of(index))
+                && !page.iter().all(|p| p.kind == Kind::Caption))
         {
             force_page_break(&mut pages, &mut page, &mut used);
         }
@@ -6006,12 +6013,24 @@ fn paginate(
                 let separator = match page.last().map(|p| p.kind) {
                     None => 0,
                     Some(Kind::Contents(_)) => 2 * metrics.tenth_mm(2),
-                    _ => gap,
+                    _ => {
+                        gap + seam_height(
+                            document,
+                            page.last(),
+                            index,
+                            Kind::Contents(target),
+                            metrics,
+                            gap,
+                        )
+                    }
                 };
+                // The menu on a contents page stays visible. A runtime
+                // status strip sits above it when the clock is enabled.
                 let bar = area
                     .height
                     .saturating_sub(metrics.epub_page_area(true).height)
-                    .max(0);
+                    .max(0)
+                    .saturating_add(metrics.status_band_height());
                 let reserve = if page.iter().any(|p| matches!(p.kind, Kind::Contents(_))) {
                     0
                 } else {
@@ -6021,11 +6040,9 @@ fn paginate(
                     || page.len() >= kobo_ui::MAX_ROWS
                 {
                     force_page_break(&mut pages, &mut page, &mut used);
+                    used = bar;
                 } else {
                     used += separator + reserve;
-                }
-                if page.is_empty() {
-                    used += bar;
                 }
                 used += entry;
                 page.push(Piece {

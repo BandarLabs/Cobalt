@@ -43,7 +43,37 @@ fn intentional_blank(source: &str) -> bool {
     blank
 }
 
+pub(super) fn bitmap(media_type: &str) -> bool {
+    matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
 impl Plates {
+    // A bitmap spine item is the page itself. Following its fallback can
+    // otherwise repeat the same navigation document for every page.
+    pub(super) fn raster(&mut self, bytes: Vec<u8>) -> Document {
+        let key = format!("{}{}", super::FIXED_PREFIX, self.next);
+        self.next += 1;
+        let truncated = bytes.is_empty()
+            || bytes.len() > MAX_ONE_IMAGE_BYTES
+            || self.used + bytes.len() > MAX_IMAGE_BYTES;
+        if !truncated {
+            self.used += bytes.len();
+            self.images.insert(key.clone(), bytes);
+        }
+        Document {
+            truncated,
+            blocks: vec![Block::Picture {
+                name: format!("/{key}"),
+                alt: "Page image".into(),
+                illustration: true,
+            }],
+            ..Document::default()
+        }
+    }
+
     pub(super) fn parse(
         &mut self,
         archive: &Archive<'_>,
@@ -343,6 +373,28 @@ impl Frame {
 
 // Only archive-local raster assets enter the generated page. The vector
 // renderer has no filesystem or network resolver.
+fn image_uri(archive: &Archive<'_>, base: &str, source: &str, budget: usize) -> Option<String> {
+    if source.is_empty() || source.starts_with("data:") || budget < 64 {
+        return None;
+    }
+    let data = archive
+        .read(&resolve(base, &decode_entities(source)))
+        .ok()?;
+    if data.len().saturating_mul(4) / 3 > budget {
+        return None;
+    }
+    let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if data.starts_with(&[255, 216]) {
+        "jpeg"
+    } else {
+        return None;
+    };
+    let mut uri = format!("data:image/{mime};base64,");
+    STANDARD.encode_string(data, &mut uri);
+    Some(uri)
+}
+
 fn picture(
     archive: &Archive<'_>,
     base: &str,
@@ -354,19 +406,7 @@ fn picture(
     let source = ["src", "href", "xlink:href"]
         .iter()
         .find_map(|key| attribute(tag, key))?;
-    let data = archive
-        .read(&resolve(base, &decode_entities(source)))
-        .ok()?;
-    if data.len().saturating_mul(4) / 3 > budget.saturating_sub(svg.len()) {
-        return None;
-    }
-    let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "png"
-    } else if data.starts_with(&[255, 216]) {
-        "jpeg"
-    } else {
-        return None;
-    };
+    let uri = image_uri(archive, base, source, budget.saturating_sub(svg.len()))?;
     let dim = |key, axis| attribute(tag, key).and_then(|v| length(v, axis));
     let x = frame.x + dim("x", frame.width).unwrap_or_default();
     let y = frame.y + dim("y", frame.height).unwrap_or_default();
@@ -374,10 +414,8 @@ fn picture(
     let h = dim("height", frame.height).unwrap_or(frame.height);
     let _ = write!(
         svg,
-        r#"<image x="{x}" y="{y}" width="{w}" height="{h}" xlink:href="data:image/{mime};base64,"#
+        r#"<image x="{x}" y="{y}" width="{w}" height="{h}" xlink:href="{uri}"/>"#
     );
-    STANDARD.encode_string(data, svg);
-    svg.push_str("\"/>");
     Some(())
 }
 
@@ -394,6 +432,111 @@ fn copy_vector(svg: &mut String, tag: &str, text: &str, closing: bool, budget: u
     let _ = write!(svg, "<{tag}>");
 }
 
+// Fixed editions often wrap a single full-page SVG in an XHTML div.
+// Keep its own coordinate system, but never discard surrounding prose.
+fn whole_svg(xml: &str) -> Option<&str> {
+    let start = xml.find("<svg")?;
+    let end = xml[start..].find("</svg>")? + start + 6;
+    if let Some((_, body)) = xml[..start].split_once("<body") {
+        let (_, before) = body.split_once('>')?;
+        let after = xml[end..]
+            .split_once("</body>")
+            .map_or("", |(tail, _)| tail);
+        let wrappers = |s: &str| {
+            s.split('<').all(|piece| {
+                piece.trim().is_empty()
+                    || piece.split_once('>').is_some_and(|(tag, tail)| {
+                        tail.trim().is_empty()
+                            && matches!(
+                                tag.trim_start_matches('/').split_whitespace().next(),
+                                Some("div" | "main" | "section")
+                            )
+                    })
+            })
+        };
+        if !wrappers(before) || !wrappers(after) {
+            return None;
+        }
+    }
+    Some(&xml[start..end])
+}
+
+// Resolve only local raster references. Convert the book's class rules to
+// presentation styles before handing the page to the static SVG renderer,
+// which deliberately has neither a stylesheet loader nor a file resolver.
+fn native_svg(
+    archive: &Archive<'_>,
+    base: &str,
+    drawing: &str,
+    styles: &html::BookStyles,
+    budget: usize,
+) -> Option<Vec<u8>> {
+    if drawing.len() > budget {
+        return None;
+    }
+    let mut svg = String::new();
+    let mut images = 0;
+    let mut filters = 0usize;
+    for_each_element(drawing, |name, tag, closing, text| {
+        // A filter may require an unbounded intermediate surface. Retain
+        // the underlying paths without the effect.
+        if name == "filter" {
+            filters = if closing {
+                filters.saturating_sub(1)
+            } else {
+                filters + 1
+            };
+            return;
+        }
+        if filters > 0 {
+            return;
+        }
+        if svg.len() > budget || name == "style" || (closing && tag.ends_with('/')) {
+            return;
+        }
+        if !closing && name == "image" && images < 32 {
+            images += 1;
+            if let Some(src) = attribute(tag, "xlink:href").or_else(|| attribute(tag, "href")) {
+                if let Some(uri) = image_uri(archive, base, src, budget.saturating_sub(svg.len())) {
+                    let tag = tag.replacen(src, &uri, 1);
+                    copy_vector(&mut svg, &tag, text, false, budget);
+                    return;
+                }
+            }
+        }
+        if !closing && attribute(tag, "class").is_some() && attribute(tag, "style").is_none() {
+            let css = styles.element_css(name, tag, &[]).0;
+            let mut style = String::new();
+            for (key, value) in css.split(';').filter_map(|p| p.split_once(':')) {
+                let key = key.trim();
+                if matches!(
+                    key,
+                    "fill"
+                        | "stroke"
+                        | "stroke-width"
+                        | "font-size"
+                        | "font-weight"
+                        | "font-style"
+                        | "letter-spacing"
+                        | "word-spacing"
+                        | "text-anchor"
+                        | "opacity"
+                ) {
+                    let _ = write!(style, "{key}:{};", escape(value.trim()));
+                }
+            }
+            if !style.is_empty() {
+                let end = if tag.ends_with('/') { "/" } else { "" };
+                let tag = format!(r#"{} style="{style}"{end}"#, tag.trim_end_matches('/'));
+                copy_vector(&mut svg, &tag, text, false, budget);
+                return;
+            }
+        }
+        copy_vector(&mut svg, tag, text, closing, budget);
+    });
+    (svg.ends_with("</svg>") && svg.len() <= budget).then(|| svg.into_bytes())
+}
+
 fn canvas(
     archive: &Archive<'_>,
     base: &str,
@@ -404,10 +547,8 @@ fn canvas(
     if budget < 128 {
         return None;
     }
-    // Preserve native paths, transforms and text in standalone SVG pages.
-    if !xml.contains("<body") {
-        let drawing = &xml[xml.find("<svg")?..];
-        return (drawing.len() <= budget).then(|| drawing.as_bytes().to_vec());
+    if let Some(drawing) = whole_svg(xml) {
+        return native_svg(archive, base, drawing, styles, budget);
     }
     let (width, height) = viewport(xml);
     let mut svg = format!(

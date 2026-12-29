@@ -343,6 +343,50 @@ mod tests {
     }
 
     #[test]
+    fn the_contents_label_after_credits_and_its_rows_stay_inside_the_panel() {
+        use std::fmt::Write as _;
+        let mut html =
+            String::from(r#"<p>Editors</p><nav class="toc"><p><strong>Contents</strong></p><ol>"#);
+        for i in 0..25 {
+            write!(html, r##"<li><a href="#c{i}">Section {i}</a></li>"##).unwrap();
+        }
+        html.push_str("</ol></nav>");
+        for i in 0..25 {
+            write!(html, r#"<h2 id="c{i}">Section {i}</h2>"#).unwrap();
+        }
+        let mut doc = kobo_doc::html::parse(&html);
+        doc.is_epub = true;
+        for (i, link) in doc.links.iter().enumerate() {
+            let block = 27 + i;
+            doc.anchors.insert(link.target.clone(), block);
+            doc.contents.push(kobo_doc::Contents {
+                title: link.text.clone(),
+                block,
+                depth: 0,
+            });
+        }
+        let panel = CLARA_BW_METRICS;
+        let mut reader = Reader::open(doc, Memory::default(), &panel);
+        reader.go_to(1, &panel);
+        assert_eq!(reader.page()[0].text, "Contents");
+        let mut rows = 0;
+        loop {
+            let screen = reader.screen("Book");
+            assert!(crate::shows_whole(&screen, &panel));
+            let layout = screen.layout_with(&panel, &Chrome::with_back(true));
+            rows += layout
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.kind, LayoutKind::Row(_)))
+                .count();
+            if rows >= 25 || !reader.forward() {
+                break;
+            }
+        }
+        assert_eq!(rows, 25);
+    }
+
+    #[test]
     fn the_whole_contents_row_jumps_and_back_returns_to_it() {
         let panel = CLARA_BW_METRICS;
         let mut reader = Reader::open(linked_table(), Memory::default(), &panel);
