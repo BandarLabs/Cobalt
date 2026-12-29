@@ -232,13 +232,18 @@ fn fitting(p: &Page, n: NodeId, s: &Seen, t: &Text) -> Text {
     }
     t
 }
+/// Physical keys and the reader's keyboard share one pending change. Keep the
+/// original value through successive edits, including edits that undo it.
+pub(crate) fn begin_edit(p: &mut Page, n: NodeId) {
+    if p.part::<Fields>().before.as_ref().is_none_or(|b| b.0 != n) {
+        let old = value_of(p, n);
+        p.part::<Fields>().before = Some((n, old));
+    }
+}
+
 fn put(vm: &mut Vm, n: NodeId, text: &Text, at: usize) {
     let p = page(vm);
-    let old = value_of(p, n);
-    let fields = p.part::<Fields>();
-    if fields.before.as_ref().is_none_or(|b| b.0 != n) {
-        fields.before = Some((n, old));
-    }
+    begin_edit(p, n);
     let before = selection_of(p, n);
     forms::set_value(p, n, text);
     control(p, n).by_user = true;

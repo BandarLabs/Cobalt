@@ -327,6 +327,13 @@ pub fn all_fields(i: &'static Interface) -> Vec<(&'static str, Ty)> {
     out
 }
 
+fn fractional_pointer(vm: &Vm, e: &Event) -> bool {
+    e.is(&POINTER_EVENT)
+        && !["click", "auxclick", "contextmenu"]
+            .iter()
+            .any(|name| vm.heap.atoms.is_named(e.kind, name))
+}
+
 fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(e) = vm.host_data::<Event>(c.this) else {
         return crate::idl::illegal_this(vm);
@@ -334,6 +341,13 @@ fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let key = Atom(c.data);
     if let Some(f) = e.fields.iter().find(|f| f.0 == key) {
         let (v, at) = (f.1, e.current);
+        // Preserve the original position for offsetX/Y. Only round after
+        // mapping into the target's coordinate system.
+        if (vm.heap.atoms.is_named(key, "clientX") || vm.heap.atoms.is_named(key, "clientY"))
+            && !fractional_pointer(vm, e)
+        {
+            return Ok(Value::num(vm.to_number(v)?.floor()));
+        }
         if let Some(n) = as_node(vm, v).filter(|_| {
             ["source", "sourceElement"]
                 .iter()
@@ -498,10 +512,8 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
 pub fn complete(vm: &mut Vm, e: &mut Event, given: &dyn Fn(&str) -> bool) {
     if e.is(&MOUSE_EVENT) {
         // Only the position of a pointer itself is known in fractions.
-        let kind = vm.heap.atoms.text(e.kind).to_string();
-        let fine = e.is(&POINTER_EVENT) && !matches!(&*kind, "click" | "auxclick" | "contextmenu");
-        if !fine {
-            for name in ["screenX", "screenY", "clientX", "clientY"] {
+        if !fractional_pointer(vm, e) {
+            for name in ["screenX", "screenY"] {
                 change(vm, e, name, f64::floor);
             }
         }
@@ -709,22 +721,52 @@ const MODIFIER_STATE: Method = op("getModifierState", 1, |vm, c| {
 
 /// The positions of a mouse event that follow from the one it was given.
 fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
-    if vm.host_data::<Event>(c.this).is_none() {
+    let Some(event) = vm.host_data::<Event>(c.this) else {
         return crate::idl::illegal_this(vm);
-    }
+    };
+    let fine = fractional_pointer(vm, event);
+    let target = event.target_node();
     let Some(o) = c.this.as_object() else {
         return crate::idl::illegal_this(vm);
     };
-    let name = if c.data % 2 == 0 {
-        "clientX"
-    } else {
-        "clientY"
+    let client = |vm: &mut Vm, name| {
+        let v = field_of(vm, o, name).unwrap_or(Value::ZERO);
+        vm.to_number(v)
     };
-    let Some(v) = field_of(vm, o, name) else {
-        return Ok(Value::ZERO);
-    };
+    if matches!(c.data, 4 | 5) {
+        // Activating a button without a pointer does not mean a click
+        // at the top left of the viewport. Image submitters send (0, 0).
+        if event.click_without_position {
+            return Ok(Value::ZERO);
+        }
+        // Scripts may read a retained event after dispatch, when
+        // currentTarget is already null but target is still available.
+        let point = (client(vm, "clientX")?, client(vm, "clientY")?);
+        let local = if let Some(n) = target {
+            crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
+            crate::geometry::ask(vm, |b, p| b.event_offset(p, n, point)).flatten()
+        } else {
+            None
+        };
+        // Until there is a target box, offsets are page coordinates.
+        let (x, y) = local.unwrap_or_else(|| {
+            let scroll = crate::ui::scrolled(page(vm));
+            (point.0 + scroll.0, point.1 + scroll.1)
+        });
+        let v = if c.data == 4 { x } else { y };
+        return Ok(Value::num(if fine { v } else { v.round() + 0.0 }));
+    }
+    let v = client(
+        vm,
+        if c.data % 2 == 0 {
+            "clientX"
+        } else {
+            "clientY"
+        },
+    )?;
+    let v = if fine { v } else { v.floor() };
     if matches!(c.data, 2 | 3) {
-        return Ok(v);
+        return Ok(Value::num(v));
     }
     let scrolled = crate::ui::scrolled(page(vm));
     let by = if c.data % 2 == 0 {
@@ -732,7 +774,6 @@ fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
     } else {
         scrolled.1
     };
-    let v = vm.to_number(v)?;
     Ok(Value::num(v + by))
 }
 /// How far a wheel was turned as browsers said it before there was a standard:
@@ -835,5 +876,113 @@ mod tests {
             let (altitude, azimuth) = tilt_to_angles(x, y);
             assert_eq!(angles_to_tilt(altitude, azimuth), (x, y));
         }
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use crate::{LivePage, Options};
+
+    fn page_with(html: &str) -> LivePage {
+        let options = Options {
+            fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let mut p = LivePage::new(
+            "https://a.test/",
+            options,
+            Box::new(crate::net::Offline::new()),
+        );
+        p.read(html);
+        p.end();
+        p
+    }
+
+    #[test]
+    fn offsets_follow_page_scroll_before_dispatch() {
+        let mut p = page_with("<div style='width:4000px;height:10000px'></div>");
+        let script = "
+            const mouse = new MouseEvent('mousedown', {clientX:10, clientY:20});
+            const point = () => [mouse.pageX, mouse.pageY, mouse.offsetX, mouse.offsetY];
+            const first = point();
+            scrollBy(100, 5000);
+            first.concat(point()).join()
+        ";
+        let result = p.eval(script).unwrap();
+        assert_eq!(result, "10,20,10,20,110,5020,110,5020");
+    }
+
+    #[test]
+    fn clicking_an_image_without_a_pointer_sends_zero_coordinates() {
+        for method in ["get", "post"] {
+            let mut p = page_with(&format!(
+                "<form method={method} action=/send>
+                 <input type=image name=other>
+                 <input type=image name=pic id=photo value=ignored
+                        style='position:absolute;left:80px;top:60px;border:none'>
+                 </form>"
+            ));
+            let script = "
+                const seen = [];
+                photo.onclick = e => seen.push(e.offsetX, e.offsetY);
+                photo.click();
+                seen.join()
+            ";
+            let result = p.eval(script).unwrap();
+            assert_eq!(result, "0,0");
+            let asks = p.asks();
+            let sent = asks
+                .iter()
+                .find_map(|ask| match ask {
+                    crate::ask::Ask::Go(to) => Some(to),
+                    _ => None,
+                })
+                .expect("the image submitted the form");
+            if method == "get" {
+                assert_eq!(sent.url, "https://a.test/send?pic.x=0&pic.y=0");
+            } else {
+                assert_eq!(sent.body.as_slice(), b"pic.x=0&pic.y=0");
+            }
+        }
+
+        // A script can supply the same pointerId with an actual position.
+        let mut p = page_with(
+            "<input id=photo type=image style='position:absolute;left:80px;top:60px;border:none'>",
+        );
+        let script = "
+            const click = new PointerEvent('click', {pointerId:-1,clientX:82,clientY:66});
+            photo.dispatchEvent(click);
+            [click.offsetX, click.offsetY].join()
+        ";
+        let result = p.eval(script).unwrap();
+        assert_eq!(result, "2,6");
+    }
+
+    #[test]
+    fn offsets_use_the_targets_padding_edge_even_after_dispatch() {
+        let mut p = page_with("<body><canvas id=plot style='position:absolute;left:8px;top:46.5px;border:3px solid;padding:5px'></canvas>");
+        let result = p.eval("
+            const seen = [];
+            const event = new MouseEvent('mousemove', {clientX:142.875, clientY:138.125, bubbles:true});
+            document.body.addEventListener('mousemove', e => seen.push(e.offsetX, e.offsetY));
+            seen.push(event.clientX, event.y, event.offsetX, event.offsetY);
+            plot.dispatchEvent(event);
+            seen.push(event.offsetX, event.offsetY);
+            const pen = new PointerEvent('pointermove', {clientX:142.875, clientY:138.125});
+            plot.dispatchEvent(pen);
+            seen.push(pen.offsetX, pen.offsetY);
+            event.initMouseEvent('mousemove', true, false, window, 0, 0, 0, 5, 7);
+            seen.push(event.offsetX, event.offsetY);
+            plot.style.transformOrigin = '0 0';
+            plot.style.transform = 'scale(2)';
+            const scaled = new MouseEvent('mousemove', {clientX:40, clientY:86.5});
+            plot.dispatchEvent(scaled);
+            seen.push(scaled.offsetX, scaled.offsetY);
+            seen.join()
+        ").unwrap();
+        assert_eq!(
+            result,
+            "142,138,143,138,132,89,132,89,131.875,88.625,5,7,13,17"
+        );
     }
 }

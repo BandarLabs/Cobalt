@@ -125,6 +125,8 @@ pub fn sandbox_page(p: &mut Page) {
     p.part::<Frames>().page = Some(rules);
 }
 pub struct Frame {
+    /// Position among the child windows, independent of later atomic DOM moves.
+    created: u64,
     doc: NodeId,
     /// The realm of its window, once there is one.
     realm: Option<RealmId>,
@@ -212,6 +214,7 @@ struct Plan {
 struct Frames {
     /// What the page itself may do, if its server wants it in a sandbox.
     page: Option<Rules>,
+    made: u64,
     of: HashMap<NodeId, Frame>,
     coming: HashMap<u64, Coming>,
     planned: Vec<Plan>,
@@ -431,7 +434,8 @@ pub fn has_windows(p: &Page) -> bool {
 pub fn is_live(p: &Page, r: RealmId) -> bool {
     r == MAIN || frame_at(p, r).is_some() || crate::workers::is_live(p, r)
 }
-/// The frames of a document in the order they stand there.
+/// Child windows are indexed in creation order. Moving an iframe without
+/// tearing down its browsing context also preserves the window index.
 fn in_order(p: &Page, doc: NodeId) -> Vec<NodeId> {
     let Some(f) = p.part_ref::<Frames>() else {
         return Vec::new();
@@ -441,7 +445,7 @@ fn in_order(p: &Page, doc: NodeId) -> Vec<NodeId> {
     let mut all: Vec<NodeId> = of
         .filter(|n| !f.of[n].hollow && p.dom.root(*n) == doc)
         .collect();
-    p.dom.sort(&mut all, |&n| n);
+    all.sort_unstable_by_key(|n| f.of[n].created);
     all
 }
 /// How many frames the document of a window has.
@@ -504,7 +508,9 @@ fn begin_empty(
         Some(_) => Rc::default(),
         None => all_above(vm, n, &origin, wish),
     };
+    frames(vm).made += 1;
     let new = Frame {
+        created: frames(vm).made,
         doc,
         realm: None,
         front: None,

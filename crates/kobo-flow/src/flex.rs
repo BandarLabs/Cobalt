@@ -5,7 +5,7 @@
 
 use crate::block::{across_ratio, acts_auto, acts_auto_across};
 use crate::style::{
-    AlignContent, AlignItems, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks,
+    AlignContent, AlignItems, Display, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks,
 };
 use crate::tracks::{is_share, Way};
 use crate::{Ask, Edges, Flow, Got, Id, Kind, Room};
@@ -287,7 +287,11 @@ impl Flow {
         }
         let limit = match bar.is_row {
             true => Some(room),
-            false => high.or(Some(limits[1]).filter(|x| x.is_finite())),
+            // The preferred height limits wrapping even when the column
+            // can grow to accommodate an oversized unbreakable item.
+            false => named
+                .map(|h| (h - edge[1]).max(0.0))
+                .or(Some(limits[1]).filter(|x| x.is_finite())),
         };
         let lines = self.break_lines(&bar, &all, limit);
         // Along a column whose height nobody named it is as high as its items
@@ -401,6 +405,21 @@ impl Flow {
             self.node_mut(id).place.sunk = before;
             return got;
         }
+        // Only the outer lines propagate breaks to the container. Use
+        // the final line membership, including order and wrap-reverse.
+        let breaks = [0, 1].map(|edge| {
+            let line = if (edge == 0) ^ bar.turned[1] {
+                lines.first()
+            } else {
+                lines.last()
+            };
+            self.has_forced_breaks
+                && bar.is_row
+                && line.is_some_and(|r| all[r.clone()].iter().any(|i| self.item_break(i.id, edge)))
+        });
+        if breaks != [false; 2] || self.node(id).rare.is_some() {
+            self.node_mut(id).rare().track_breaks = breaks;
+        }
         self.store_edges(id, &e);
         self.node_mut(id).place.size = size;
         let mut whole = [None; 2];
@@ -420,6 +439,46 @@ impl Flow {
             }
         }
         got
+    }
+
+    /// A block flex item can inherit a break from its first or last
+    /// in-flow child. Stop at line content or a nested column context.
+    pub(super) fn item_break(&self, mut id: Id, edge: usize) -> bool {
+        loop {
+            let n = self.node(id);
+            if n.look.column_breaks[edge] {
+                return true;
+            }
+            if n.look.columns.is_some() {
+                return false;
+            }
+            if n.look.display.is_flex() || n.look.display.is_grid() {
+                return n.rare.as_ref().is_some_and(|r| r.track_breaks[edge]);
+            }
+            if !matches!(
+                n.look.display,
+                Display::Block | Display::ListItem | Display::FlowRoot
+            ) {
+                return false;
+            }
+            let mut kids = n.kids.iter().copied().filter(|&k| {
+                let child = self.node(k);
+                !child.look.is_out()
+                    && !child.look.floats()
+                    && (!self.is_in_lines(k) || !child.place.fragments.is_empty())
+            });
+            let Some(k) = (if edge == 0 {
+                kids.next()
+            } else {
+                kids.next_back()
+            }) else {
+                return false;
+            };
+            if self.is_inline(k) {
+                return false;
+            }
+            id = k;
+        }
     }
 
     /// The size an item begins with, and how far it may go from there.

@@ -265,6 +265,14 @@ pub enum VerticalAlign {
     /// Above the baseline, as a length or a share of the height of the line.
     Raise(Len),
 }
+/// How far an annotation can project beyond its base text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RubyOverhang {
+    #[default]
+    Auto,
+    None,
+    Spaces,
+}
 /// What becomes of white space.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Space {
@@ -272,6 +280,9 @@ pub struct Space {
     pub collapse: bool,
     /// Ends of lines in the text stay.
     pub keep_breaks: bool,
+    /// Each preserved space takes room, even at the end of a line, and
+    /// offers a break after it.
+    pub break_spaces: bool,
     pub wrap: bool,
 }
 impl Default for Space {
@@ -279,6 +290,7 @@ impl Default for Space {
         Space {
             collapse: true,
             keep_breaks: false,
+            break_spaces: false,
             wrap: true,
         }
     }
@@ -698,6 +710,7 @@ pub struct Style {
     pub align_last: Option<TextAlign>,
     pub indent: Len,
     pub space: Space,
+    pub ruby_overhang: RubyOverhang,
     /// How far apart the stops of tabs are: so much, and so many spaces.
     pub tab: [f32; 2],
     pub ends: Ends,
@@ -730,18 +743,24 @@ pub struct Style {
     pub column_span_all: bool,
     /// There are lines in the gaps between what is in it.
     pub has_lines: bool,
+    /// Forced column boundaries before and after the box.
+    pub column_breaks: [bool; 2],
+    /// Prefer using the room left in the preceding column to moving
+    /// the whole box to the next one.
+    pub avoid_column_before: bool,
     /// What lines go around in place of the box of a float.
     pub around: Option<Rc<Around>>,
     /// It is not divided between columns.
     pub unbroken: bool,
-    /// A column ends before it, or after it, whatever there is room for.
-    pub parts: [bool; 2],
     /// So many lines of a paragraph are at least at the end of a column, and at
     /// the start of the next. 0 is for what is said around it, which is 2 if
     /// nothing is.
     pub kept: [u16; 2],
     /// Columns of a height that is told are filled one after the other.
     pub fills: bool,
+    /// A definite height allows several rows of columns.
+    pub column_height: Option<f32>,
+    pub column_wrap: Option<bool>,
     /// Between rows, and between columns.
     pub gap: [Len; 2],
     pub tracks: Option<Rc<Tracks>>,
@@ -951,6 +970,7 @@ impl Default for Style {
             indent: Len::ZERO,
             align_last: None,
             space: Space::default(),
+            ruby_overhang: RubyOverhang::default(),
             tab: [0.0, 8.0],
             ends: Ends::default(),
             parting: None,
@@ -971,10 +991,13 @@ impl Default for Style {
             columns: None,
             column_span_all: false,
             has_lines: false,
+            column_breaks: [false; 2],
+            avoid_column_before: false,
             unbroken: false,
-            parts: [false; 2],
             kept: [0; 2],
             fills: false,
+            column_height: None,
+            column_wrap: None,
             around: None,
             gap: [Len::Auto; 2],
             tracks: None,
@@ -1042,6 +1065,7 @@ impl Style {
             align_blocks: self.align_blocks,
             indent: self.indent,
             space: self.space,
+            ruby_overhang: self.ruby_overhang,
             tab: self.tab,
             ends: self.ends,
             parting: self.parting.clone(),

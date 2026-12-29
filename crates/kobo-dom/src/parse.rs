@@ -1310,7 +1310,7 @@ pub fn parse_fragment_unless(
     };
     let context = dom.shadow(context).map_or(context, |s| s.host);
     let owner = dom.node(context).doc;
-    let html = html.to_str();
+    let html = html.markup();
     if registry == dom.registry_at(owner) {
         if let Some(fragment) = crate::plain::read(dom, context, &html) {
             return fragment;
@@ -1404,10 +1404,26 @@ pub(crate) fn parse_anything(
     }
     dom.moving_home = false;
     // Nobody is to hear how the fragment came about.
-    let own = dom.changes.split_off(before);
-    let made = |c: &Change| matches!(c, Change::Made(_) | Change::Read(_) | Change::Handlers(_));
-    dom.changes.extend(own.into_iter().filter(made));
+    crate::parse::fragment_changes(dom, before);
     fragment
+}
+
+/// Compact only the changes made by this parse. Earlier entries may belong
+/// to an outer parser. Keep creation and handler notifications in order.
+pub(crate) fn fragment_changes(dom: &mut Dom, before: usize) {
+    let mut next = before;
+    for i in before..dom.changes.len() {
+        if matches!(
+            dom.changes[i],
+            Change::Made(_) | Change::Read(_) | Change::Handlers(_)
+        ) {
+            if i != next {
+                dom.changes.swap(i, next);
+            }
+            next += 1;
+        }
+    }
+    dom.changes.truncate(next);
 }
 
 /// The parser wants a document of its own. This is one like `owner`, to be

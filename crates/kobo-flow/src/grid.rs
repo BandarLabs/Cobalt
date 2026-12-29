@@ -397,8 +397,12 @@ impl Flow {
                 };
                 if let Some(sizes) = f.sizes[i].get(span.range()) {
                     let look = &self.node(id).look;
+                    let side = self.ends(&f.look, &e, ways[i]);
+                    let track_area =
+                        sizes.iter().sum::<f32>() + f.gap[i] * sizes.len().saturating_sub(1) as f32;
+                    let content = (track_area - side[0] - side[1]).max(0.0);
                     let own = self
-                        .len(look.gap[1 - i], None)
+                        .len(look.gap[1 - i], Some(content))
                         .filter(|_| !look.gap[1 - i].is_auto());
                     let half = own.map_or(0.0, |own| (f.gap[i] + f.more[i] - own) / 2.0);
                     let side = self.ends(&f.look, &e, ways[i]);
@@ -511,6 +515,20 @@ impl Flow {
             let e = self.edges(id, is_told);
             let [before, after] = self.ends(&f.look, &e, ways[i]);
             load.fixed = Some(before + after);
+            // Edge tracks must accommodate their part of a subgrid's
+            // decoration even when no child occupies the outermost track.
+            if load.span.len > 1 {
+                for (at, edge) in [(load.span.at, before), (load.span.end() - 1, after)] {
+                    if edge > 0.0 {
+                        out.push(Load {
+                            span: Span { at, len: 1 },
+                            fixed: Some(edge),
+                            is_own: false,
+                            ..load.clone()
+                        });
+                    }
+                }
+            }
             out.push(load);
             let given = self.given(id);
             let room = is_told.filter(|_| i == 1);
@@ -1327,7 +1345,19 @@ impl Flow {
                 start: from[i],
                 back: turned[ways[i]].then_some(size[ways[i]]),
             };
-            let gaps = crate::gaps::of_grid(&f, &at, ways, [way(0), way(1)]);
+            // From where to where its content is, in the way things follow
+            // each other.
+            let inner = e.inner();
+            let room = [0, 1].map(|i| {
+                let axis = ways[i];
+                let (a, b) = ([inner[3], inner[0]][axis], [inner[1], inner[2]][axis]);
+                let ends = [a, size[axis] - b];
+                match turned[axis] {
+                    true => [ends[1], ends[0]],
+                    false => ends,
+                }
+            });
+            let gaps = crate::gaps::of_grid(&f, &at, ways, [way(0), way(1)], room);
             self.node_mut(id).rare().gaps = gaps;
         }
         self.keep_lines(&mut f, at, &e, from);
@@ -1507,6 +1537,22 @@ impl Flow {
         let near = [e.border[3], e.border[0]];
         let far = [e.border[1], e.border[2]];
         let ways = Self::ways(&f.look);
+        // Propagate forced breaks only from items touching the first or
+        // last grid row. A spanning item can contribute to both edges.
+        let breaks = [0, 1].map(|edge| {
+            self.has_forced_breaks
+                && f.plan.items.iter().any(|&(id, spans)| {
+                    let touches = if edge == 0 {
+                        spans[1].at == 0
+                    } else {
+                        spans[1].end() == f.sizes[1].len()
+                    };
+                    touches && self.item_break(id, edge)
+                })
+        });
+        if breaks != [false; 2] || self.node(f.id).rare.is_some() {
+            self.node_mut(f.id).rare().track_breaks = breaks;
+        }
         let lines = Lines {
             at,
             sizes: std::mem::take(&mut f.sizes),

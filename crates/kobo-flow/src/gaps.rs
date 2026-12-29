@@ -55,8 +55,15 @@ impl Way {
 }
 
 /// The gaps between the tracks of a grid. `ways` are those of its columns and
-/// of its rows, and `axes` the sides of the page these are counted along.
-pub(crate) fn of_grid(f: &Frame, at: &[Vec<f32>; 2], axes: [usize; 2], ways: [Way; 2]) -> Vec<Gap> {
+/// of its rows, and `axes` the sides of the page these are counted along. `room`
+/// is from where to where its content is, for a grid with rows and no columns.
+pub(crate) fn of_grid(
+    f: &Frame,
+    at: &[Vec<f32>; 2],
+    axes: [usize; 2],
+    ways: [Way; 2],
+    room: [[f32; 2]; 2],
+) -> Vec<Gap> {
     let mut all = Vec::new();
     let count = at.each_ref().map(Vec::len);
     if f.plan.stack.is_some() || count[0].saturating_mul(count[1]) > MOST {
@@ -101,13 +108,22 @@ pub(crate) fn of_grid(f: &Frame, at: &[Vec<f32>; 2], axes: [usize; 2], ways: [Wa
                 is_covered: cell(two[0], u)[i] && cell(two[1], u)[2],
                 beside: [cell(two[0], u)[2], cell(two[1], u)[2]],
             });
+            let mut parts: Vec<Part> = parts.collect();
+            if parts.is_empty() {
+                let [from, to] = room[other];
+                parts.push(Part {
+                    from,
+                    to,
+                    ..Part::default()
+                });
+            }
             all.push(Gap {
                 is_row: i == 1,
                 axis: axes[i],
                 nth,
                 of,
                 middle: ways[i].at((end(i, two[0]) + at[i][two[1]]) / 2.0),
-                parts: parts.collect(),
+                parts,
                 ends: [None; 2],
             });
         }

@@ -231,7 +231,17 @@ fn may_hang(p: Prop, is_size: bool) -> bool {
     is_side || is_size && (name.starts_with("margin") || sizes.contains(&bare))
 }
 fn read_long(i: u16, toks: &[Tok]) -> Option<Val> {
-    let text = whole(props::grammar_of(props::long(i).name)?, toks)?.text();
+    let name = props::long(i).name;
+    if matches!(name, "column-rule-color" | "row-rule-color")
+        && toks
+            .iter()
+            .filter(|t| matches!(&t.t, Token::Ident(s) if s.eq_ignore_ascii_case("auto")))
+            .nth(1)
+            .is_some()
+    {
+        return None;
+    }
+    let text = whole(props::grammar_of(name)?, toks)?.text();
     Some(Val::Text(tidy(i, text).into()))
 }
 fn whole(g: &'static str, toks: &[Tok]) -> Option<Out> {
@@ -722,7 +732,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             let out = whole(g, toks)?;
             let mut all = given(&out);
             match props::short(s).name {
-                "marker" => {
+                "marker" | "rule-break" => {
                     let v = all[0].1.clone();
                     all = longs.iter().map(|l| (*l, v.clone())).collect();
                 }

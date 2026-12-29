@@ -7,6 +7,8 @@
 //! that nothing here ever waits, except [`now`] for the requests a page wants
 //! to wait for.
 
+mod cache;
+
 use super::headers::{self, List};
 use super::{data, policy};
 use crate::cookies::Owner;
@@ -194,6 +196,7 @@ enum Verdict {
 
 /// One request on its way through redirects and questions for leave.
 struct Load {
+    cache: cache::State,
     ask: Ask,
     /// The page's origin.
     origin: String,
@@ -289,6 +292,7 @@ impl Load {
             ask.policy = policy::of_page(vm);
         }
         Load {
+            cache: cache::State::default(),
             origin: crate::handler::page_origin(vm),
             around,
             page: page.unwrap_or_default(),
@@ -523,9 +527,6 @@ impl Load {
         if let Some(x) = self.for_worker(vm) {
             return Ok(Next::Send(x));
         }
-        if self.ask.cache == "only-if-cached" {
-            return Err("nothing is stored for the address".into());
-        }
         if self.kind == Kind::Cors && !self.allowed && self.needs_leave(vm) {
             self.asking = true;
             return Ok(Next::Send(self.question()));
@@ -539,7 +540,14 @@ impl Load {
         } else {
             None
         };
-        Ok(Next::Send(self.exchange(login)))
+        let mut exchange = self.exchange(login);
+        if let Some(hit) = self.lookup(vm, &mut exchange)? {
+            return Ok(hit);
+        }
+        if self.ask.cache == "only-if-cached" {
+            return Err("nothing is stored for the address".into());
+        }
+        Ok(Next::Send(exchange))
     }
     fn kind_across(&self) -> Result<Kind, String> {
         match self.ask.mode {
@@ -851,6 +859,7 @@ impl Load {
         if head.status == 401 && self.log_in(vm, &head) {
             return Ok(Verdict::Again);
         }
+        self.remember(vm, &head);
         if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
             match self.ask.redirect {
                 Redirect::Error => return Err("the address leads to another".into()),
@@ -1039,6 +1048,7 @@ struct Running {
 const LOAD: usize = 1500;
 #[derive(Default)]
 pub struct Loads {
+    cache: cache::Cache,
     last: u64,
     running: HashMap<u64, Running>,
     on_wire: HashMap<u64, u64>,
@@ -1055,7 +1065,18 @@ impl Loads {
 }
 impl Part for Loads {
     fn weigh(&self) -> usize {
-        self.running.len() * LOAD
+        self.cache.size()
+            + self
+                .running
+                .values()
+                .map(|r| {
+                    let ready = match &r.known {
+                        Some(Ok(Next::Have(_, body))) => body.capacity(),
+                        _ => 0,
+                    };
+                    LOAD + r.load.cache.size() + ready
+                })
+                .sum::<usize>()
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -1242,7 +1263,13 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
         Arrival::Head(head) => {
             let mut r = loads.running.remove(&id).expect("just seen");
             let steps = r.load.urls.len();
-            match r.load.heard(vm, head.clone()) {
+            let verdict = if let Some(next) = r.load.revalidated(vm, head) {
+                r.known = Some(Ok(next));
+                Ok(Verdict::Again)
+            } else {
+                r.load.heard(vm, head.clone())
+            };
+            match verdict {
                 Ok(Verdict::Again) => {
                     page(vm).part::<Loads>().on_wire.remove(&wire);
                     if r.load.urls.len() > steps {
@@ -1268,9 +1295,20 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
                 }
             }
         }
-        Arrival::Data(d) => tell(vm, owner, News::Data(d))?,
+        Arrival::Data(d) => {
+            if loads
+                .running
+                .get_mut(&id)
+                .is_some_and(|r| r.load.cache.append(d))
+            {
+                page(vm).charge(d.len());
+            }
+            tell(vm, owner, News::Data(d))?;
+        }
         Arrival::Done => {
-            loads.running.remove(&id);
+            if let Some(r) = loads.running.remove(&id) {
+                r.load.cache.finish(&mut loads.cache);
+            }
             loads.on_wire.remove(&wire);
             let news = if answered {
                 News::Done

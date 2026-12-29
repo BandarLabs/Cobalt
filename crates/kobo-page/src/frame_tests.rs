@@ -932,3 +932,19 @@ fn a_window_whose_page_keeps_to_itself_is_closed_for_whoever_opened_it() {
         assert_eq!(ask(&mut p, script), there);
     }
 }
+
+#[test]
+fn moving_an_iframe_preserves_its_window_index() {
+    let (mut p, _) = shown(
+        Frames::All,
+        "<iframe id=a></iframe><iframe id=b></iframe>",
+        "",
+    );
+    let script = "(() => {
+        const first = frames[0], second = frames[1];
+        document.body.moveBefore(b, a);
+        return document.querySelector('iframe') === b &&
+            frames[0] === first && frames[1] === second && a.contentWindow === first;
+    })()";
+    assert_eq!(ask(&mut p, script), "true");
+}

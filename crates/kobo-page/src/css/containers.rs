@@ -10,7 +10,7 @@ use super::areas::{self, Ways};
 use super::cascade::{self, Key};
 use super::media::{self, Cond, Extent};
 use super::rules::{Rule, What};
-use super::value::{self, Env};
+use super::value;
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
 use kobo_js::shape::QuickMap;
@@ -228,10 +228,15 @@ fn answer(vm: &mut Vm, r: &Rc<Rule>, i: usize, cond: &Cond, k: Key) -> bool {
     let counted = counted.and_then(|t| media::of_container(&t, &value::tokens(&t)));
     let cond = counted.as_ref().unwrap_or(cond);
     let base = cascade::base(vm, k);
-    let env = base.env;
+    let mut env = base.env;
+    // Conditions refer to the container's CSS pixels. Layout and its own
+    // font metrics are in scaled pixels, even if a descendant zooms again.
+    env.em /= base.zoom;
+    env.lh /= base.zoom;
     let key = (Rc::as_ptr(r) as usize, i);
     let known = of(page(vm)).and_then(|c| c.all.get(&k.0));
     let (size, vertical) = known.map_or(([0.0; 2], false), |c| (c.size, c.kind.vertical));
+    let size = size.map(|n| n / base.zoom);
     let sized = known.map_or([false; 2], |c| c.kind.sized);
     let l = env.letters;
     let letters = l.ex + l.ch + l.cap;
@@ -270,17 +275,11 @@ fn answer(vm: &mut Vm, r: &Rc<Rule>, i: usize, cond: &Cond, k: Key) -> bool {
         let at = std::ptr::from_ref(c);
         said.iter().find(|s| s.0 == at).map(|s| s.1)
     };
-    // It is asked as if nothing were enlarged.
-    let zoom = base.zoom;
     let extent = Extent {
-        size: size.map(|x| x / zoom),
+        size,
         sized,
         vertical,
-        env: Env {
-            em: env.em / zoom,
-            lh: env.lh / zoom,
-            ..env
-        },
+        env,
     };
     let out = cond.holds_in(&extent, &others);
     if let Some(c) = page(vm).part::<Containers>().all.get_mut(&k.0) {
@@ -444,6 +443,20 @@ mod tests {
         assert_eq!(said(&mut p, ask), "20px,450,true");
         said(&mut p, "c.style.containerType = 'normal'");
         assert_ne!(said(&mut p, "i.offsetHeight"), "20");
+    }
+    #[test]
+    fn inline_size_uses_the_containers_zoom_and_writing_mode() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>#c{container-type:inline-size;width:200px;height:100px;
+             writing-mode:vertical-lr;font-size:10px;zoom:2}
+             @container (inline-size > 120px){i{color:red}}
+             @container (inline-size >= 10em){i{background-color:green}}</style>
+             <div id=c><div style='zoom:2'><i id=inner>text</i></div></div>",
+        );
+        let ask = "[getComputedStyle(inner).color, getComputedStyle(inner).backgroundColor]";
+        assert_eq!(said(&mut p, ask), "rgb(0, 0, 0),rgb(0, 128, 0)");
+        said(&mut p, "c.style.height = '130px'");
+        assert_eq!(said(&mut p, ask), "rgb(255, 0, 0),rgb(0, 128, 0)");
     }
     #[test]
     fn containers_in_containers_settle_from_the_outside_in() {

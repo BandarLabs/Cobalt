@@ -186,29 +186,45 @@ struct Line {
     /// How far below that point the letters stand.
     down: f32,
 }
-fn line(vm: &mut Vm, now: &State, element: Option<NodeId>, text: &str) -> Option<Line> {
-    // All that parts words is as wide as a space.
-    let text = text.replace(['\t', '\n', '\r', '\x0B', '\x0C'], " ");
-    let leftward = is_leftward(vm, now, element);
-    let font = font(vm, now);
-    let words = fonts::words(vm, &font, &text, Some(leftward))?;
-    let part = match now.text(vm, "textAlign").as_deref() {
+/// All that parts words is as wide as a space.
+fn spaced(text: &str) -> String {
+    text.replace(['\t', '\n', '\r', '\x0B', '\x0C'], " ")
+}
+/// How much of a text is before the point it is drawn at.
+fn part_before(vm: &mut Vm, now: &State, leftward: bool) -> f32 {
+    match now.text(vm, "textAlign").as_deref() {
         Some("center") => 0.5,
         Some("right") => 1.0,
         Some("end") if !leftward => 1.0,
         None | Some("start") if leftward => 1.0,
         _ => 0.0,
-    };
-    let l = &words.lines;
-    let [up, below] = l.square;
-    let down = match now.text(vm, "textBaseline").as_deref() {
+    }
+}
+/// How far below that point its letters stand, by how far a square of the
+/// font's size reaches up and down and where the other lines are.
+fn below_point(
+    vm: &mut Vm,
+    now: &State,
+    [up, below]: [f32; 2],
+    hanging: f32,
+    ideographic: f32,
+) -> f32 {
+    match now.text(vm, "textBaseline").as_deref() {
         Some("top") => up,
-        Some("hanging") => l.hanging,
+        Some("hanging") => hanging,
         Some("middle") => (up - below) / 2.0,
         Some("bottom") => -below,
-        Some("ideographic") => l.ideographic,
+        Some("ideographic") => ideographic,
         _ => 0.0,
-    };
+    }
+}
+fn line(vm: &mut Vm, now: &State, element: Option<NodeId>, text: &str) -> Option<Line> {
+    let leftward = is_leftward(vm, now, element);
+    let font = font(vm, now);
+    let words = fonts::words(vm, &font, &spaced(text), Some(leftward))?;
+    let part = part_before(vm, now, leftward);
+    let l = &words.lines;
+    let down = below_point(vm, now, l.square, l.hanging, l.ideographic);
     Some(Line { words, part, down })
 }
 /// `fillText` and `strokeText`: the outline of the letters. `None` when there
@@ -285,7 +301,20 @@ pub fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
             // A line at its own height is at 0 and not a hair below.
             .map(|x| x + 0.0)
         }
-        None => guessed(&text, f64::from(font(vm, &now).size)),
+        None => {
+            let leftward = is_leftward(vm, &now, element);
+            let part = f64::from(part_before(vm, &now, leftward));
+            let mut m = guessed(&spaced(&text), f64::from(font(vm, &now).size));
+            let square = [m[7] as f32, m[8] as f32];
+            let down = below_point(vm, &now, square, m[9] as f32, m[11] as f32);
+            m[1] += m[0] * part;
+            m[2] -= m[0] * part;
+            // What reaches up counts from the point, and what reaches down.
+            for (i, m) in m.iter_mut().enumerate().skip(3) {
+                *m += f64::from(if matches!(i, 4 | 6 | 8) { down } else { -down });
+            }
+            m
+        }
     };
     Ok(new_object(vm, &METRICS, Metrics(m)).into())
 }
@@ -307,8 +336,8 @@ fn guessed(text: &str, size: f64) -> [f64; 12] {
         high * 0.2,
         size * 0.9,
         size * 0.2,
-        size * 0.9,
-        size * 0.2,
+        size * 0.9 / 1.1,
+        size * 0.2 / 1.1,
         size * 0.7,
         0.0,
         -size * 0.2,

@@ -496,6 +496,21 @@ impl Boxes {
         m[5] += m[1] * x + m[3] * y;
         Some((m, [(w - l - r).max(0.0), (h - t - b).max(0.0)]))
     }
+    /// Map a client position back into the target's padding box. Undo the
+    /// ancestor transforms and scrolls before subtracting the border.
+    pub fn event_offset(&self, p: &Page, n: NodeId, point: (f64, f64)) -> Option<(f64, f64)> {
+        let (d, id) = self.find(p, n)?;
+        let doc = p.dom.node(n).doc;
+        if d.flow.is_in_lines(id) {
+            let (from, within, all) = Boxes::parts(d, id);
+            let [left, top, ..] = *all.first()?;
+            let (x, y) = self.way(p, d, doc, from, within).back(point)?;
+            return Some((x - left, y - top));
+        }
+        let (x, y) = self.way(p, d, doc, id, false).back(point)?;
+        let [left, top, ..] = Boxes::inner(d, id).0;
+        Some((x - left, y - top))
+    }
     /// The boxes of an element as they are seen, one for each line.
     pub fn rects(&self, p: &Page, n: NodeId) -> Vec<Rect> {
         let Some((d, id)) = self.find(p, n) else {
@@ -518,6 +533,56 @@ impl Boxes {
         let way = self.way(p, d, doc, from, within);
         let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
         Some(joined(&all))
+    }
+    /// In the same fragmented flow the target is laid out before slicing.
+    /// Outside it the anchor covers the union of its physical fragments.
+    pub(super) fn anchor_border(&self, p: &Page, n: NodeId, holder: Id) -> Option<Rect> {
+        let (d, id) = self.find(p, n)?;
+        if let Some(owner) = d.flow.column_owner(id) {
+            if holder == PAGE || d.flow.column_owner(holder) != Some(owner) {
+                let place = d.flow.place(id);
+                let look = d.flow.look(id);
+                let axis = look.mode.block();
+                let size = place.size;
+                let turn = self.worn(d, id).and_then(|x| x.turn.clone()).filter(|_| {
+                    look.holds
+                        && place.holder != PAGE
+                        && !matches!(look.position, Position::Fixed | Position::Sticky)
+                });
+                let doc = p.dom.node(n).doc;
+                // A transformed anchor has a separate origin per fragment.
+                // The gap between fragments is outside those transforms.
+                let way = if turn.is_some() {
+                    self.way(p, d, doc, place.holder, true)
+                } else {
+                    self.way(p, d, doc, id, false)
+                };
+                let parts: Vec<_> = d
+                    .flow
+                    .column_pieces(id)
+                    .into_iter()
+                    .map(|[dx, dy, extent]| {
+                        let mut piece = [dx, dy, size[0], size[1]];
+                        piece[2 + axis] = extent;
+                        if let Some(transform) = turn.as_ref() {
+                            let [w, h] = wide([piece[2], piece[3]]);
+                            let t = transform.matrix([w, h], || around(d, id));
+                            let [x, y] = wide([place.at[0] + dx, place.at[1] + dy]);
+                            let r = Way::HERE
+                                .then([t[0], t[1], t[4], t[5], t[12], t[13]])
+                                .then_by(x, y)
+                                .then(way.0);
+                            return r.rect([0., 0., w, h]);
+                        }
+                        way.rect(piece.map(f64::from))
+                    })
+                    .collect();
+                if !parts.is_empty() {
+                    return Some(joined(&parts));
+                }
+            }
+        }
+        self.border(p, n)
     }
     pub fn has_box(&self, n: NodeId) -> bool {
         self.rec(n).is_some_and(|r| r.id.is_some())

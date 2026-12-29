@@ -89,7 +89,7 @@ impl Painter<'_, '_> {
                     r.at[1 - g.axis] += a.min(b);
                     r.size[1 - g.axis] = (b - a).abs();
                     if r.size[1 - g.axis] > 0.0 {
-                        self.gap_line(r, g.axis, style, color);
+                        self.gap_line_in(id, r, g.axis, style, color);
                     }
                 }
             }

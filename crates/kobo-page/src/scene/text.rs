@@ -227,6 +227,10 @@ impl Painter<'_, '_> {
             // Letters may be told to go against their own direction.
             if f.leftward && is_rightward(&text) {
                 text.insert(0, '\u{202e}');
+            } else if !f.leftward && kobo_flow::text::has_leftward_letter(&text) {
+                // Keep an already resolved LTR override when shaping a run
+                // containing, for example, Hebrew followed by a number.
+                text.insert(0, '\u{202d}');
             }
             let mut width = f.size[0];
             let mut font = font.clone();

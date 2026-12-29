@@ -6,6 +6,15 @@ rust-version = "1.85"
 publish = false
 description = "Runs web pages and the web-platform-tests in the page engine behind Browse."
 
+# Build the same visual renderer with the optimized, checked engine.
+[[example]]
+name = "browse_visual"
+path = "../../apps/browser/examples/browse_visual.rs"
+
+[features]
+# Keep this out of the standard WPT run. See tools/browser-benchmark/wasm_memory.py.
+wasm-memory = ["kobo-page/wasm-memory"]
+
 [dependencies]
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 # The processor's clock and the memory of a process, for `speed`.

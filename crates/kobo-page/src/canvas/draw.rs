@@ -215,16 +215,17 @@ pub fn rect(vm: &mut Vm, c: &Call) -> Res<Value> {
     if n.iter().any(|x| !x.is_finite()) {
         return Ok(Value::UNDEFINED);
     }
+    let place = flat(&now.place);
+    if c.data == 0 {
+        if let Some(canvas) = pixels::change(vm, node, false) {
+            let place = place.post_concat(canvas.base());
+            canvas.wipe(&place, n.map(|x| x as f32), now.cut.clone());
+        }
+        return Ok(Value::UNDEFINED);
+    }
     let mut trace = Trace::default();
     trace.rect(&now.place, n);
-    let place = flat(&now.place);
     match (c.data, trace.path()) {
-        (0, _) => {
-            if let Some(canvas) = pixels::change(vm, node, false) {
-                let place = place.post_concat(canvas.base());
-                canvas.wipe(&place, n.map(|x| x as f32), now.cut.clone());
-            }
-        }
         (1, Some(p)) => {
             let fill = Drawn::Fill(p, FillRule::Winding);
             put(vm, node, &now, "fillStyle", place, fill)?;

@@ -20,6 +20,26 @@ tap-id page-view
 expect samples.browse.invalid
 shot page-address-bar
 tap-id edit-address
+expect Selected · samples
+shot page-address-selected
+tap-id kb.r0c0
+expect q|
+expect-missing Selected ·
+tap-id kb.select-all
+expect Selected ·
+tap-id url-clear
+tap-id kb.r0c1
+expect w|
+expect-missing qw|
+tap-id kb.cancel
+expect samples.browse.invalid
+tap-id edit-address
+tap-id kb.backspace
+tap-id kb.r0c2
+expect e|
+tap-id kb.cancel
+tap-id edit-address
+tap-id edit-address
 expect browse.invalid/|
 shot page-address-edit
 tap-id kb.home

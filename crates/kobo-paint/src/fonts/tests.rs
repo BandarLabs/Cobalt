@@ -228,6 +228,16 @@ fn words_written_leftward_stand_in_that_order_and_brackets_turn_around() {
     let end = glyphs("\u{202e}abc", Some(true))[0].0;
     assert_eq!(end, 0.0, "what is not seen takes no room");
     assert_eq!(forced, ids("cba", None));
+    let positions = |t, way| {
+        glyphs(t, way)
+            .iter()
+            .map(|g| (g.0 * 10.0).round() as i32)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        positions("\u{202e}IIIHHHGGG", Some(true)),
+        positions("GGGHHHIII", Some(false))
+    );
 }
 
 #[test]
@@ -478,6 +488,20 @@ fn numbers_of_the_oldest_family_are_all_half_as_wide_as_it_is_large() {
     assert!(b.width(&f, "1") < 40.0);
     // The others have numbers of their own widths.
     assert!(b.width(&font("georgia", 100.0), "1") < 45.0);
+}
+
+#[test]
+fn tabular_figures_match_the_same_number_of_ch_units() {
+    let book = FontBook::new();
+    let f = font("serif", 16.0);
+    let ch = book.width(&f, "0");
+    for a in '0'..='9' {
+        for b in '0'..='9' {
+            let pair = format!("{a}{b}");
+            assert!((book.width(&f, &pair) - 2.0 * ch).abs() < 0.001, "{pair}");
+        }
+    }
+    assert!((book.width(&f, "123456789012345") - 15.0 * ch).abs() < 0.001);
 }
 
 #[test]

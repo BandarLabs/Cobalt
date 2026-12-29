@@ -148,6 +148,8 @@ mod url_pattern;
 #[cfg(test)]
 mod use_tests;
 pub mod viewport;
+#[cfg(feature = "wasm-memory")]
+mod wasm_memory;
 pub mod whole;
 #[cfg(test)]
 mod whole_tests;

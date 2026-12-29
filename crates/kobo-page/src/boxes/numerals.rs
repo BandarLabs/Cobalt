@@ -115,6 +115,31 @@ const SUMS: &[(&str, &str, i32)] = &[
     ("hebrew", "אבגדהוזחטיכלמנסעפצקרשת", 499),
 ];
 
+/// Formal Japanese writes the one before a power of ten, omits empty
+/// places, and groups digits in fours.
+fn japanese_formal(value: u32) -> String {
+    const DIGITS: [&str; 10] = ["零", "壱", "弐", "参", "四", "伍", "六", "七", "八", "九"];
+    if value == 0 {
+        return DIGITS[0].into();
+    }
+    let mut out = String::new();
+    for (scale, suffix) in [(100_000_000, "億"), (10_000, "萬"), (1, "")] {
+        let group = value / scale % 10_000;
+        if group == 0 {
+            continue;
+        }
+        for (unit, label) in [(1000, "阡"), (100, "百"), (10, "拾"), (1, "")] {
+            let digit = group / unit % 10;
+            if digit != 0 {
+                out.push_str(DIGITS[digit as usize]);
+                out.push_str(label);
+            }
+        }
+        out.push_str(suffix);
+    }
+    out
+}
+
 fn letters(t: &str) -> Vec<String> {
     t.chars().map(String::from).collect()
 }
@@ -122,7 +147,8 @@ impl Numerals {
     /// One that is known without any sheet.
     fn known(name: &str) -> Option<Numerals> {
         let of = |all: &[(&str, &str)]| all.iter().find(|x| x.0 == name).map(|x| letters(x.1));
-        let is_eastern = name.starts_with("cjk") || name.contains("-informal");
+        let is_eastern =
+            name.starts_with("cjk") || name.contains("-informal") || name == "japanese-formal";
         let suffix = match is_eastern || name.contains("gana") || name.contains("kana") {
             true => "\u{3001}",
             false => ". ",
@@ -137,11 +163,16 @@ impl Numerals {
                 | "trad-chinese-informal"
                 | "simp-chinese-informal"
                 | "japanese-informal"
+                | "japanese-formal"
         ) {
             n.by = Some(name.into());
-            n.range = Some(vec![[-9999, 9999]]);
+            if name != "japanese-formal" {
+                n.range = Some(vec![[-9999, 9999]]);
+            }
             n.fallback = "cjk-decimal".into();
-            if name != "japanese-informal" {
+            if name.starts_with("japanese-") {
+                n.negative[0] = "マイナス".into();
+            } else {
                 n.negative[0] = if name.starts_with('s') { "负" } else { "負" }.into();
             }
         } else if let Some(signs) = of(DIGITS) {
@@ -337,7 +368,10 @@ impl Numerals {
         match self.system {
             _ if self.by.is_some() => {
                 let by = self.by.as_deref().unwrap_or("decimal");
-                text = lists::written(i32::try_from(size).unwrap_or(i32::MAX), by);
+                text = match by {
+                    "japanese-formal" => japanese_formal(size),
+                    _ => lists::written(i32::try_from(size).unwrap_or(i32::MAX), by),
+                };
                 out.push(&text);
             }
             Cyclic => {
@@ -447,6 +481,22 @@ mod tests {
         assert_eq!(own(System::Alphabetic, "abc", 0), None);
         assert_eq!(own(System::Cyclic, "", 1), None);
         assert_eq!(own(System::Symbolic, "*", i32::MAX), None);
+    }
+    #[test]
+    fn japanese_formal_keeps_ones_and_drops_empty_places() {
+        let n = Numerals::known("japanese-formal").unwrap();
+        assert_eq!(n.suffix, "、");
+        for (value, expected) in [
+            (0, "零"),
+            (-1, "マイナス壱"),
+            (10, "壱拾"),
+            (101, "壱百壱"),
+            (6001, "六阡壱"),
+            (100_020_003, "壱億弐萬参"),
+            (i32::MIN, "マイナス弐拾壱億四阡七百四拾八萬参阡六百四拾八"),
+        ] {
+            assert_eq!(n.own(value).as_deref(), Some(expected));
+        }
     }
     #[test]
     fn letters_that_stand_for_numbers_are_added_up() {

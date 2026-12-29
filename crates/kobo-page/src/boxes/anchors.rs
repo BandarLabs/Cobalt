@@ -676,6 +676,13 @@ impl Boxes {
             own: x.both.own,
         }
     }
+    /// The same for a box that `holder` holds, which may stand in columns too.
+    fn seen_from(&self, p: &Page, one: One, holder: kobo_flow::Id) -> Option<Rect> {
+        match one.1 {
+            0 => self.anchor_border(p, one.0, holder),
+            _ => self.seen_at(p, one),
+        }
+    }
     /// Where a box is seen, or one made beside the contents of an element.
     fn seen_at(&self, p: &Page, one: One) -> Option<Rect> {
         match one.1 {
@@ -990,7 +997,7 @@ impl Work<'_> {
                     Some(name) => b.anchor(p, one, name, names.get(name)?, &trees)?,
                     None => (source.filter(|_| !is_none)?, 0),
                 };
-                let r = b.seen_at(p, a)?;
+                let r = b.seen_from(p, a, holder)?;
                 Some([r.x - around.x, r.y - around.y, r.width, r.height])
             };
             let a = Around {
@@ -1109,6 +1116,18 @@ mod tests {
         let left = "[...document.querySelectorAll('div.m')].map(e => e.offsetLeft).join()";
         assert_eq!(asked(html, left), "30,90");
     }
+    #[test]
+    fn an_external_anchor_target_uses_all_column_fragments() {
+        let html = "<!DOCTYPE html><style>
+            body {margin:0; position:relative}
+            .columns {columns:2; width:180px; height:40px; column-gap:20px; column-fill:auto}
+            .anchor {anchor-name:--a; width:20px; height:40px}
+            .m {position:absolute; position-anchor:--a; inset:anchor(inside)}
+            </style><div class=columns><div style='height:20px'></div><div class=anchor></div></div>
+            <div class=m></div>";
+        assert_eq!(asked(html, WHERE), "0,0,120,40");
+    }
+
     #[test]
     fn a_menu_stands_by_the_button_it_belongs_to() {
         let at = |css: &str| asked(&format!("{PAGE}<div class=m style='{css}'>"), WHERE);
