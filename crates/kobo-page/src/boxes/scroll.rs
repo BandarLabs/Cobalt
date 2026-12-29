@@ -142,7 +142,7 @@ pub fn go_as(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> bool {
     }
 }
 /// The nearest place to one that a pane can be scrolled to.
-fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f64)> {
+pub(super) fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f64)> {
     let [x, y] = room(p, pane)?;
     let fit = |v: f64, (low, high): (f64, f64)| match v.is_finite() {
         true => v.max(low).min(high),
@@ -500,7 +500,7 @@ pub fn by_wheel(vm: &mut Vm, n: NodeId, mut by: (f64, f64)) {
             true => Pane::Window(doc),
             false => Pane::Element(e),
         };
-        if go_by(vm, pane, by) {
+        if snap::turned(vm, pane, by) {
             return;
         }
         let keeps = keeps_rest(vm, e, pane);

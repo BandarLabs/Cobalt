@@ -112,6 +112,8 @@ pub struct Boxes {
     /// Those that come to rest only at certain things, and at what each does.
     snaps: HashSet<NodeId>,
     rests: HashMap<NodeId, snap::Rests>,
+    /// One of them that a wheel moves just now.
+    turn: Option<snap::Turn>,
     /// The elements that lie over the page.
     top: Vec<NodeId>,
     /// Texts put before and after elements that hold counters, with their
@@ -187,6 +189,7 @@ impl Part for Boxes {
         self.snaps.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
         self.rests.values_mut().for_each(|r| r.forget(&gone));
+        self.turn.take_if(|t| gone(t.holder));
         let docs: Vec<NodeId> = self.docs.keys().copied().filter(|d| gone(*d)).collect();
         for d in docs {
             self.drop_doc(d);
