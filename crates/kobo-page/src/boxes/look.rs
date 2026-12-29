@@ -1073,6 +1073,8 @@ fn make(
                     least: c.number("shape-image-threshold"),
                     zoom: base.zoom as f32,
                     corners: corners.map(|name| c.text(name)),
+                    bends: super::shapes::BENT
+                        .map(|name| crate::css::grammar::bend(&c.text(name)) as f32),
                 };
                 let (around, awaits) = super::beside::read(c.vm, k.0, &says);
                 s.around = around.map(Rc::new);

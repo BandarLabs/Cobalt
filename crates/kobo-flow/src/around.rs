@@ -12,8 +12,8 @@ use crate::style::{round_with, Around, AroundShape, Mode, Radius};
 #[derive(Clone, Debug)]
 pub(crate) enum Form {
     /// Its sides from the left one on, and how round its corners are from the
-    /// upper left one on.
-    Round([f32; 4], [[f32; 2]; 4]),
+    /// upper left one on and how they are bent, see [`Around::bends`].
+    Round([f32; 4], [[f32; 2]; 4], [f32; 4]),
     /// The corners, one after another, and how far lines stay away.
     Corners(Vec<[f32; 2]>, f32),
     /// From where to where something is in each step of so much, and how far
@@ -29,7 +29,7 @@ impl Form {
     /// The same so far along the lines and across them.
     pub fn moved(mut self, [x, y]: [f32; 2]) -> Form {
         match &mut self {
-            Form::Round([l, t, r, b], _) => {
+            Form::Round([l, t, r, b], ..) => {
                 (*l, *r) = (*l + x, *r + x);
                 (*t, *b) = (*t + y, *b + y);
             }
@@ -45,7 +45,7 @@ impl Form {
     /// How far it reaches to the left and to the right between two heights.
     pub fn reach(&self, from: f32, to: f32) -> Option<[f32; 2]> {
         match self {
-            Form::Round(sides, radii) => of_round(*sides, radii, from, to),
+            Form::Round(sides, radii, bends) => of_round(*sides, radii, bends, from, to),
             Form::Corners(all, by) => of_corners(all, *by, from, to),
             Form::Rows {
                 rows,
@@ -59,28 +59,45 @@ impl Form {
         }
     }
 }
-fn of_round([l, t, r, b]: [f32; 4], radii: &[[f32; 2]; 4], from: f32, to: f32) -> Option<[f32; 2]> {
+fn of_round(
+    [l, t, r, b]: [f32; 4],
+    radii: &[[f32; 2]; 4],
+    bends: &[f32; 4],
+    from: f32,
+    to: f32,
+) -> Option<[f32; 2]> {
     if to <= t || from >= b || r <= l || b <= t {
         return None;
     }
     let (from, to) = (from.max(t), to.min(b));
     // How far a corner is in from its side, so far from where it begins.
-    let bent = |[rx, ry]: [f32; 2], off: f32| {
+    let bent = |[rx, ry]: [f32; 2], bend: f32, off: f32| {
         let part = (f64::from(off) / f64::from(ry)).clamp(0.0, 1.0);
-        rx - (f64::from(rx) * (1.0 - part * part).sqrt()) as f32
+        if bend == 1.0 {
+            return rx - (f64::from(rx) * (1.0 - part * part).sqrt()) as f32;
+        }
+        // One that goes inwards is the other one turned over.
+        let power = f64::from(bend.abs()).exp2();
+        let along = |part: f64| (1.0 - part.powf(power)).powf(1.0 / power);
+        let out = match bend < 0.0 {
+            true => 1.0 - along(1.0 - part),
+            false => along(part),
+        };
+        rx - (f64::from(rx) * out) as f32
     };
-    let side = |upper: [f32; 2], lower: [f32; 2]| {
+    let side = |i: usize, k: usize| {
+        let (upper, lower) = (radii[i], radii[k]);
         // The place that is nearest to where it is straight counts.
         let (ends, begins) = (t + upper[1], b - lower[1]);
         if to < ends && upper[1] > 0.0 {
-            bent(upper, ends - to)
+            bent(upper, bends[i], ends - to)
         } else if from > begins && lower[1] > 0.0 {
-            bent(lower, from - begins)
+            bent(lower, bends[k], from - begins)
         } else {
             0.0
         }
     };
-    Some([l + side(radii[0], radii[3]), r - side(radii[1], radii[2])])
+    Some([l + side(0, 3), r - side(1, 2)])
 }
 fn of_corners(corners: &[[f32; 2]], by: f32, from: f32, to: f32) -> Option<[f32; 2]> {
     let mut out: Option<[f32; 2]> = None;
@@ -158,7 +175,16 @@ impl Around {
         let round = |[l, t, r, b]: [f32; 4], radii: [[f32; 2]; 4]| {
             let by = self.margin;
             let sides = [l - by, t - by, r + by, b + by];
-            Form::Round(sides, radii.map(|r| r.map(|r| r + by)))
+            let bends = match self.shape {
+                AroundShape::Box => self.bends,
+                _ => [1.0; 4],
+            };
+            // A corner that goes all the way out is not round at all.
+            let radii = [0, 1, 2, 3].map(|i| match bends[i] == f32::INFINITY {
+                true => [0.0; 2],
+                false => radii[i].map(|r| r + by),
+            });
+            Form::Round(sides, radii, bends)
         };
         let form = match &self.shape {
             AroundShape::Box => round([0.0, 0.0, w, h], self.radii(whole, [w, h], None, &edges)),
@@ -195,17 +221,19 @@ impl Around {
             true => match form {
                 // What goes down is along the lines, and what goes across is
                 // from the side of the first of them.
-                Form::Round([l, t, r, b], [a, b2, c, d]) => {
+                Form::Round([l, t, r, b], [a, b2, c, d], [e, f, g, h]) => {
                     let turn = |[x, y]: [f32; 2]| [y, x];
                     let (x, y) = (at[0], at[1]);
                     match rows_from_right {
                         false => Form::Round(
                             [t + y, l + x, b + y, r + x],
                             [turn(a), turn(d), turn(c), turn(b2)],
+                            [e, h, g, f],
                         ),
                         true => Form::Round(
                             [t + y, whole[0] - r - x, b + y, whole[0] - l - x],
                             [turn(b2), turn(c), turn(d), turn(a)],
+                            [f, g, h, e],
                         ),
                     }
                 }
@@ -296,6 +324,7 @@ mod tests {
             within: 0,
             margin: 0.0,
             round: None,
+            bends: [1.0; 4],
         }
     }
     fn form(a: &Around, size: [f32; 2], mode: Mode) -> Form {
@@ -312,6 +341,23 @@ mod tests {
         assert_eq!(f.reach(96.0, 120.0), Some([12.0, 108.0]));
         assert_eq!(f.reach(24.0, 96.0), Some([0.0, 120.0]));
         assert_eq!(f.reach(120.0, 130.0), None);
+    }
+    #[test]
+    fn lines_go_into_the_corners_that_a_box_leaves_out() {
+        let boxed = |bend: f32| Around {
+            round: Some([[[50.0, 0.0]; 2]; 4]),
+            bends: [bend; 4],
+            ..around(AroundShape::Box)
+        };
+        let left = |bend: f32| {
+            let f = form(&boxed(bend), [100.0, 100.0], Mode::default());
+            f.reach(0.0, 30.0).map(|r| r[0].round())
+        };
+        assert_eq!(left(1.0), Some(4.0));
+        assert_eq!(left(0.0), Some(20.0));
+        assert_eq!(left(-1.0), Some(40.0));
+        assert_eq!(left(f32::NEG_INFINITY), Some(50.0));
+        assert_eq!(left(f32::INFINITY), Some(0.0));
     }
     #[test]
     fn a_shape_beside_lines_that_run_down_is_turned_with_them() {

@@ -803,6 +803,9 @@ pub struct Around {
     /// and down, as shares of the box inside its border's outer edge or, of
     /// one that is set in, as shares of that which it is set into.
     pub round: Option<[[[f32; 2]; 2]; 4]>,
+    /// How the corners of the box itself are bent, where 1 is part of an
+    /// ellipse, 0 a straight line and what is less goes inwards.
+    pub bends: [f32; 4],
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum AroundShape {

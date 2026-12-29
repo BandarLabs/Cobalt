@@ -25,6 +25,8 @@ pub(super) struct Says<'a> {
     pub zoom: f32,
     /// How round the corners of its box are, from the upper left one on.
     pub corners: [Rc<str>; 4],
+    /// How those are bent.
+    pub bends: [f32; 4],
 }
 /// The shape, and the address of the picture that it waits for.
 pub(super) fn read(vm: &mut Vm, n: NodeId, s: &Says) -> (Option<Around>, Option<Rc<str>>) {
@@ -37,6 +39,7 @@ pub(super) fn read(vm: &mut Vm, n: NodeId, s: &Says) -> (Option<Around>, Option<
         within,
         margin: s.margin,
         round,
+        bends: s.bends,
     };
     if is_picture(t) {
         let toks = tokens(t);
