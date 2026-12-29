@@ -46,6 +46,7 @@ enum Case {
     Upper,
     Lower,
     Words,
+    Name,
 }
 
 /// Drawings hold parts that are only there to be used by others.
@@ -99,6 +100,7 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
             c if c.contains("uppercase") => Case::Upper,
             c if c.contains("lowercase") => Case::Lower,
             c if c.contains("capitalize") => Case::Words,
+            "math-auto" => Case::Name,
             _ => Case::AsIs,
         },
         loose,
@@ -188,6 +190,7 @@ impl Out {
             changed = Text::from(match s.case {
                 Case::Upper => x.to_uppercase(),
                 Case::Lower => x.to_lowercase(),
+                Case::Name => crate::boxes::leaning(&x).unwrap_or_else(|| x.to_string()),
                 _ => capitals(&x),
             });
             &changed

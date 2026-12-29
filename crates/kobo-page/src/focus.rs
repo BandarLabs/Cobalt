@@ -293,7 +293,7 @@ fn takes_focus(p: &Page, n: NodeId) -> bool {
         return false;
     };
     let has = |name: LocalName| p.dom.has_attr(n, &name);
-    if e.name.ns == ns!(svg) {
+    if e.name.ns == ns!(svg) || e.name.ns == ns!(mathml) {
         return e.name.local == local_name!("a")
             && (has(local_name!("href"))
                 || p.dom

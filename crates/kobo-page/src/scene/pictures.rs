@@ -1375,6 +1375,16 @@ mod tests {
         }
         let said = "false,7,true,true,decoded,7,true,false,decoded,8,true,decoded";
         assert_eq!(p.eval("said.join()").as_deref(), Ok(said));
+        // One that is to show something else is neither of the two until then.
+        p.eval("var i = new Image(); i.src = '/7'").unwrap();
+        for _ in 0..20 {
+            p.run(std::time::Duration::from_millis(100));
+        }
+        let draws = "x.clearRect(0, 0, 9, 9); x.drawImage(i, 0, 0, 9, 9);
+            [x.getImageData(4, 4, 1, 1).data[0], x.createPattern(i, '') === null].join()";
+        assert_eq!(p.eval(draws).as_deref(), Ok("7,false"));
+        let other = format!("i.src = '/9'; {draws}");
+        assert_eq!(p.eval(&other).as_deref(), Ok("0,true"));
     }
 
     #[test]

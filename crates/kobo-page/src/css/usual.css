@@ -102,9 +102,10 @@ input[type=tel i]:dir(ltr) { direction: ltr; }
 bdo, bdo[dir] { unicode-bidi: isolate-override; }
 optgroup { font-weight: bolder; }
 video { object-fit: contain; }
-math { display: math; direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math; font-size: inherit; font-style: normal; font-weight: normal; text-align: start; text-transform: none; white-space: nowrap; hyphens: manual; overflow-wrap: normal; math-shift: normal; math-style: compact; math-depth: 0; }
+math { display: math; direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math; font-size: inherit; font-style: normal; font-weight: normal; text-align: start; white-space: nowrap; hyphens: manual; overflow-wrap: normal; math-shift: normal; math-style: compact; math-depth: 0; }
 math[display=block i] { display: block math; math-style: normal; text-align: center; }
 mrow, mi, mn, mo, mtext, ms, mspace, mfrac, msqrt, mroot, mstyle, merror, mpadded, mphantom, msub, msup, msubsup, munder, mover, munderover, mmultiscripts, mprescripts, none, menclose, maction, semantics { display: block math; font-size: math; }
+mi { text-transform: math-auto; }
 merror { border: 1px solid red; background-color: lightyellow; }
 mphantom { visibility: hidden; }
 mfrac { padding-inline: 1px; }

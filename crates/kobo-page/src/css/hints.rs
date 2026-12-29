@@ -72,6 +72,42 @@ pub const DRAWN: &[&str] = &[
     "writing-mode",
 ];
 
+/// The elements of formulas that the sheet for all pages speaks of.
+const KNOWN: &[&str] = &[
+    "annotation",
+    "annotation-xml",
+    "maction",
+    "math",
+    "menclose",
+    "merror",
+    "mfenced",
+    "mfrac",
+    "mi",
+    "mmultiscripts",
+    "mn",
+    "mo",
+    "mover",
+    "mpadded",
+    "mphantom",
+    "mprescripts",
+    "mroot",
+    "mrow",
+    "ms",
+    "mspace",
+    "msqrt",
+    "mstyle",
+    "msub",
+    "msubsup",
+    "msup",
+    "mtable",
+    "mtd",
+    "mtext",
+    "mtr",
+    "munder",
+    "munderover",
+    "none",
+    "semantics",
+];
 /// What the attributes of an element ask for, if anything.
 pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
     let dom = &p.dom;
@@ -134,12 +170,19 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
         shape(&mut b, dom, n, by);
     }
     if is_math {
+        // Nothing of a formula stands upright, and what nobody knows is a row.
+        b.set("writing-mode", "horizontal-tb", true);
+        if !KNOWN.contains(&&*e.name.local) {
+            b.set("display", "block math", false);
+            b.set("font-size", "math", false);
+        }
+        // What it says itself counts more than its place.
+        part(&mut b, dom, n);
         for a in &e.attrs {
             if a.name.ns == ns!() {
                 in_formula(&mut b, dom, n, &a.name.local, a.value.to_str().trim());
             }
         }
-        part(&mut b, dom, n);
         if &*e.name.local == "mtd" {
             column(&mut b, dom, n);
         }
@@ -261,13 +304,22 @@ fn part(b: &mut Block, dom: &Dom, n: NodeId) {
     ) {
         return;
     }
-    // From the third on they are all alike.
-    let mut place = 0;
+    // From the third on they are all alike, but that many scripts of one letter
+    // take turns. Those in front of it are counted from the mark between.
+    let is_many = tag == "mmultiscripts";
+    let most = if is_many { 16 } else { 3 };
+    let (mut place, mut turn) = (0, None);
     let mut before = dom.node(n).prev;
-    while let Some(k) = before.filter(|_| place < 3) {
-        place += usize::from(dom.element(k).is_some());
+    while let Some(k) = before.filter(|_| place < most) {
+        if let Some(e) = dom.element(k) {
+            place += 1;
+            if is_many && &*e.name.local == "mprescripts" {
+                turn = turn.or(Some(place));
+            }
+        }
         before = dom.node(k).prev;
     }
+    let is_low = turn.unwrap_or(place) % 2 == 1;
     let mut set = |p: &str, v: &str| _ = b.set(p, v, false);
     if tag == "mfrac" {
         set("math-depth", "auto-add");
@@ -277,18 +329,22 @@ fn part(b: &mut Block, dom: &Dom, n: NodeId) {
         }
         return;
     }
+    // Marks on a letter are as large as that.
+    let is_mark = |name: &str| {
+        let v = dom.attr(up, &LocalName::from(name));
+        v.is_some_and(|v| v.to_str().trim().eq_ignore_ascii_case("true"))
+    };
     if place == 0 {
+        // A mark stands closer to what is raised below it.
+        if matches!(tag, "mover" | "munderover") && is_mark("accent") {
+            set("math-shift", "compact");
+        }
         return;
     }
     if matches!(tag, "semantics" | "maction") {
         set("display", "none");
         return;
     }
-    // Marks on a letter are as large as that.
-    let is_mark = |name: &str| {
-        let v = dom.attr(up, &LocalName::from(name));
-        v.is_some_and(|v| v.to_str().trim().eq_ignore_ascii_case("true"))
-    };
     let deeper = match (tag, place) {
         ("mroot", _) => "add(2)",
         ("munder" | "munderover", 1) if is_mark("accentunder") => "add(0)",
@@ -297,7 +353,7 @@ fn part(b: &mut Block, dom: &Dom, n: NodeId) {
     };
     set("math-depth", deeper);
     set("math-style", "compact");
-    if place == 1 && !matches!(tag, "mroot" | "msup" | "mover") {
+    if place == 1 && matches!(tag, "msub" | "msubsup") || is_many && is_low {
         set("math-shift", "compact");
     }
 }
@@ -324,18 +380,19 @@ fn in_formula(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
             _ => {}
         },
         "scriptlevel" => {
-            let is_number = v.trim_start_matches(['+', '-']).parse::<u16>().is_ok();
-            match is_number {
-                true if v.starts_with(['+', '-']) => {
-                    let v = v.trim_start_matches('+');
-                    _ = set("math-depth", &format!("add({v})"));
-                }
-                true => _ = set("math-depth", v),
-                false => {}
+            let number = v.strip_prefix(['+', '-']).unwrap_or(v);
+            let is_number = number.bytes().all(|b| b.is_ascii_digit());
+            if is_number && number.parse::<u16>().is_ok() {
+                _ = match v.strip_prefix('+') {
+                    Some(v) => set("math-depth", &format!("add({v})")),
+                    None if v != number => set("math-depth", &format!("add({v})")),
+                    None => set("math-depth", v),
+                };
             }
         }
         "dir" if matches!(&*lower, "ltr" | "rtl") => _ = set("direction", &lower),
         "mathvariant" if tag == "mtext" && lower == "italic" => _ = set("font-style", "italic"),
+        "mathvariant" if tag == "mi" && lower == "normal" => _ = set("text-transform", "none"),
         _ => {}
     }
 }
