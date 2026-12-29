@@ -2064,3 +2064,39 @@ fn a_single_monolithic_track_keeps_its_parent_whole() {
         assert!(p.flow.column_pieces(tracks).is_empty());
     }
 }
+
+#[test]
+fn a_title_and_columns_of_a_box_without_a_say_for_contents_make_it_no_higher_and_no_wider() {
+    let mut p = Page::new(block());
+    let alone = |s: Style| Style {
+        ignores_contents: [true; 2],
+        ..s
+    };
+    let f = p.add(
+        p.root,
+        alone(Style {
+            framed: true,
+            ..sized(50.0, 1.0)
+        }),
+    );
+    let a = p.add(
+        f,
+        Style {
+            title: true,
+            ..block()
+        },
+    );
+    p.text(a, "abc");
+    let columns = |width| {
+        alone(Style {
+            columns: Some((Some(3), Some(20.0))),
+            gap: [Len::Px(5.0); 2],
+            size: [width, Len::Auto],
+            ..block()
+        })
+    };
+    let least = p.add(p.root, columns(Len::MinContent));
+    let most = p.add(p.root, columns(Len::MaxContent));
+    assert_eq!(p.at(f)[3], 1.0);
+    assert_eq!([p.at(least)[2], p.at(most)[2]], [0.0, 70.0]);
+}

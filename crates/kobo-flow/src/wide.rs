@@ -95,7 +95,8 @@ impl Flow {
                 let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
                 let n = f32::from(count.unwrap_or(1).max(1));
                 let all = width.unwrap_or(0.0) * n + gap * (n - 1.0);
-                return [inner + if axis == look.mode.line() { all } else { 0.0 }; 2];
+                let along = axis == look.mode.line();
+                return [inner, inner + if along { all } else { 0.0 }];
             }
             return [inner + look.instead[axis]; 2];
         }

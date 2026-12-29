@@ -1275,9 +1275,15 @@ impl Flow {
         self.title(id, Some(line_size - inner.along()), &e);
         let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
+        // Where contents do not count, a title on the border does not either.
+        let mut sized = e;
+        if look.ignores_contents[b] {
+            sized.border[0] -= sized.sunk;
+            sized.sunk = 0.0;
+        }
         let mut named = ask.known[b];
         if named.is_none() && ask.own {
-            named = self.named_own(id, b, ask.whole[b], &e).or_else(|| {
+            named = self.named_own(id, b, ask.whole[b], &sized).or_else(|| {
                 match (look.size[b], ask.room[b]) {
                     (Len::Stretch, Room::Is(r)) => {
                         Some(self.resized(id, Which::Own, b, r, ask.whole[b], &e))
@@ -1297,7 +1303,7 @@ impl Flow {
             });
         }
         let (mut least, most) = match ask.own && ask.known[b].is_none() {
-            true => self.bounds(id, b, ask.whole[b], &e),
+            true => self.bounds(id, b, ask.whole[b], &sized),
             false => (inner.across(), f32::INFINITY),
         };
         let base = named
@@ -1368,7 +1374,7 @@ impl Flow {
         let mut size = named.unwrap_or_else(|| match ask.own {
             true => {
                 let natural = content + inner.across();
-                self.resized(id, Which::Own, b, natural, ask.whole[b], &e)
+                self.resized(id, Which::Own, b, natural, ask.whole[b], &sized)
             }
             false => content + inner.across(),
         });
@@ -1379,7 +1385,7 @@ impl Flow {
         let (least, most) = match ask.own && ask.known[b].is_none() {
             true => {
                 let natural = content + inner.across();
-                self.limits_by(id, b, natural, (least, most), ask.whole[b], &e)
+                self.limits_by(id, b, natural, (least, most), ask.whole[b], &sized)
             }
             false => (least, most),
         };
