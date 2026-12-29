@@ -613,6 +613,19 @@ pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
         .flat_map(|r| r.features.iter().cloned())
         .collect()
 }
+/// What a passing into another page or out of one is about, by the
+/// `@view-transition` rule that counts in a document. `None` where that does not
+/// ask for one.
+pub fn passes(vm: &mut Vm, doc: NodeId) -> Option<Vec<String>> {
+    fresh(vm);
+    let all = rules_of(vm, doc);
+    let rule = index::ruling(&all, |r| Some(&r.passing))?;
+    let What::ViewTransition(body) = &rule.what else {
+        return None;
+    };
+    let asks = body.get().value("navigation") == "auto";
+    asks.then(|| super::views::types_of(body))
+}
 /// The `@position-try` rule with a name that is in force in the first of some
 /// trees that has one.
 pub fn position_try(vm: &mut Vm, trees: &[NodeId], name: &str) -> Option<Rc<Rule>> {

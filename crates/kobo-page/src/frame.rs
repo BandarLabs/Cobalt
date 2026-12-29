@@ -1157,6 +1157,7 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (old, old_doc) = (f.realm, f.doc);
     let scripting = rules.scripts && shown <= MOST_WINDOWS;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
+    swap(vm, n, doc, &origin);
     leave_marked(vm, n, true);
     for inner in frames_in(page(vm), old_doc) {
         remove(vm, inner);
@@ -1198,6 +1199,27 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let url = page_url_of(page(vm), doc).unwrap_or_default();
     crate::location::document_came(vm, n, realm, &url, step);
     realm.filter(|_| scripting)
+}
+/// Tells the page of a frame which one comes in its place, and lets it be seen
+/// passing into that one. It goes nowhere else meanwhile.
+fn swap(vm: &mut Vm, n: NodeId, doc: NodeId, origin: &Origin) {
+    let Some(f) = frames(vm).of.get_mut(&n) else {
+        return;
+    };
+    let (is_ours, replaces) = (f.origin == *origin, f.replaces);
+    let Some(r) = f.realm.filter(|_| !f.first) else {
+        return;
+    };
+    f.leaving = true;
+    frames(vm).goodbyes += 1;
+    if is_live(page(vm), r) {
+        let (kind, place) = crate::location::leads(vm, n, replaces);
+        vm.in_realm(r, |vm| crate::passing::swap(vm, doc, is_ours, kind, place));
+    }
+    frames(vm).goodbyes -= 1;
+    if let Some(f) = frames(vm).of.get_mut(&n) {
+        f.leaving = false;
+    }
 }
 /// Tells the scripts of a window that its page is being left, or only that it is
 /// no longer seen.

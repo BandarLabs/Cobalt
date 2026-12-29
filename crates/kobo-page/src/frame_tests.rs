@@ -972,3 +972,63 @@ fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
         assert_eq!(ask(&mut p, script), far.to_string());
     }
 }
+
+/// Goes on to another page once the first one has been drawn, and tells what
+/// both of them have heard.
+fn passed(inner: &'static str) -> String {
+    let body = "<script>var said = [], left = false</script><iframe id=a src=/one></iframe>";
+    let options = Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    let (mut p, _) = shown_with(options, body, inner);
+    settle(&mut p);
+    ask(
+        &mut p,
+        "left = true; a.contentWindow.location.href = '/two'",
+    );
+    settle(&mut p);
+    ask(&mut p, "said.join()")
+}
+
+#[test]
+fn a_page_passes_into_the_next_one_where_both_ask_for_it() {
+    let inner = "<style>@view-transition { navigation: auto; types: a b\\ c }</style><p>x</p>
+        <script>requestAnimationFrame(() => {});
+        onpageswap = e => parent.said.push('swap', e.viewTransition.types.has('b c'),
+            e.activation.navigationType, e.activation.entry.url,
+            e.activation.from === navigation.currentEntry);
+        onpagehide = () => parent.said.push('hide');
+        if (parent.left) {
+            requestAnimationFrame(() => parent.said.push('frame'));
+            onpagereveal = ({ viewTransition: t }) => {
+                parent.said.push('reveal', [...t.types].join('/'));
+                t.updateCallbackDone.then(() => parent.said.push('changed'));
+                t.ready.then(() => parent.said.push(
+                    getComputedStyle(document.documentElement, '::view-transition-old(root)').position));
+                t.finished.then(() => parent.said.push('finished'));
+            };
+        }</script>";
+    assert_eq!(
+        passed(inner),
+        "swap,true,push,https://example.com/two,true,hide,reveal,a/b c,changed,absolute,frame,finished"
+    );
+}
+
+#[test]
+fn a_page_that_asks_for_no_passing_still_hears_of_the_change() {
+    let inner = "<style>@view-transition { navigation: auto }
+        @view-transition { types: a }</style><p>x</p><script>
+        onpageswap = e => parent.said.push(e.type, e.viewTransition);
+        onpagereveal = e => parent.said.push(e.type, e.viewTransition)</script>";
+    assert_eq!(passed(inner), "pagereveal,,pageswap,,pagereveal,");
+}
+
+#[test]
+fn a_page_may_keep_itself_from_passing_into_the_next() {
+    let inner = "<style>@view-transition { navigation: auto }</style><p>x</p><script>
+        requestAnimationFrame(() => {});
+        onpageswap = e => e.viewTransition.skipTransition();
+        if (parent.left) onpagereveal = e => parent.said.push(e.viewTransition)</script>";
+    assert_eq!(passed(inner), "");
+}

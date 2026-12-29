@@ -485,6 +485,7 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
 fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     crate::ui::before_frame(vm)?;
     crate::animation::in_frame(vm)?;
+    crate::passing::reveal(vm)?;
     let mut all = std::mem::take(&mut page(vm).tasks.frames);
     // Those of a page that is not to be drawn yet wait for another frame.
     let mut held: Vec<(RealmId, bool)> = Vec::new();

@@ -229,6 +229,10 @@ events! {
     ]
     FONT_LOAD_EVENT "FontFaceSetLoadEvent": EVENT NEW [("fontfaces", Ty::Fonts)]
     PAGE_TRANSITION_EVENT "PageTransitionEvent": EVENT NEW [("persisted", Ty::Bool)]
+    PAGE_REVEAL_EVENT "PageRevealEvent": EVENT NEW [("viewTransition", Ty::Of("ViewTransition"))]
+    PAGE_SWAP_EVENT "PageSwapEvent": EVENT NEW [
+        ("viewTransition", Ty::Of("ViewTransition")), ("activation", Ty::Of("NavigationActivation")),
+    ]
     STORAGE_EVENT "StorageEvent": EVENT NEW [
         ("key", Ty::TextOrNull), ("oldValue", Ty::TextOrNull), ("newValue", Ty::TextOrNull),
         ("url", Ty::Usv), ("storageArea", Ty::Of("Storage")),

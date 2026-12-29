@@ -517,6 +517,24 @@ fn may_leave(vm: &mut Vm, who: Who, goal: &SharedPlace, by_person: bool) -> Res<
 pub fn coming(p: &crate::page::Page, n: NodeId) -> Option<Kind> {
     p.part_ref::<Histories>()?.coming.get(&n).copied()
 }
+/// How a frame gets to the page that is about to come, and to which place if
+/// it is one that it has been at.
+pub fn leads(vm: &mut Vm, n: NodeId, replaces: bool) -> (Kind, Option<Rc<Entry>>) {
+    let s = histories(vm);
+    let kind = s.coming.get(&n).copied().unwrap_or(Kind::of(replaces));
+    let place = s.now.get(&Some(n));
+    let place = place.filter(|_| matches!(kind, Kind::Traverse | Kind::Reload));
+    (kind, place.map(entry_of))
+}
+/// The place of the document that the running window still shows, though it may
+/// be on its way to another.
+pub fn entry_shown(vm: &mut Vm) -> Option<Rc<Entry>> {
+    let (all, at) = places(vm)?;
+    let by = number(vm);
+    let is_own = |p: &&SharedPlace| p.borrow().by == by;
+    let own = all.get(at).filter(is_own);
+    own.or_else(|| all.iter().rfind(is_own)).map(entry_of)
+}
 pub fn forget_coming(vm: &mut Vm, n: NodeId) {
     histories(vm).coming.remove(&n);
 }

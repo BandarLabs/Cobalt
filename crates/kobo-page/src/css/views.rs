@@ -15,10 +15,12 @@ use super::cascade::{self, Key, Styles};
 use super::decl::{block_of, Holds};
 use super::matching::{Hit, Source};
 use super::objects::SharedBlock;
-use super::rules::Rule;
+use super::rules::{Body, Rule};
+use super::value::tokens;
 use super::{index, moving, props};
 use crate::page::{page, Page, Part};
 use kobo_dom::select::{PseudoElement, ALONE};
+use kobo_dom::token::Token;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
 use std::any::Any;
@@ -236,6 +238,16 @@ fn words(arg: &str) -> Vec<&str> {
     }
     out.push(&arg[from..]);
     out
+}
+
+/// The words in the `types` of a `@view-transition` rule, as scripts know them.
+pub(super) fn types_of(b: &Body) -> Vec<String> {
+    let text = b.get().value("types");
+    let words = tokens(&text).into_iter().filter_map(|t| match t.t {
+        Token::Ident(w) if w != "none" => Some(w.into_owned()),
+        _ => None,
+    });
+    words.collect()
 }
 
 // ---- Looking at a view ----

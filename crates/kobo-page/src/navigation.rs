@@ -1329,6 +1329,23 @@ pub static NAVIGATION_ACTIVATION: Interface = Interface {
     ],
     ..INTERFACE
 };
+/// The place that a page leads to, where it has been there before.
+pub type Place = Option<Rc<Entry>>;
+/// What the page of the running window is told about the document that comes in
+/// its place.
+pub fn leads_to(vm: &mut Vm, to: NodeId, kind: Kind, place: Place) -> Option<Obj> {
+    let from = location::entry_shown(vm)?;
+    let from = shown(vm, &from);
+    let url = page(vm).dom.document(to)?.url.clone();
+    let entry = place.unwrap_or_else(|| Entry::new(None, &url, 0));
+    let entry = shown(vm, &entry);
+    let own = Activation {
+        from: Some(from),
+        entry,
+        kind,
+    };
+    Some(new_object(vm, &NAVIGATION_ACTIVATION, own))
+}
 fn activation_part(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(a) = vm.host_data::<Activation>(c.this) else {
         return illegal_this(vm);

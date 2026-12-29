@@ -731,6 +731,9 @@ pub fn heard(vm: &mut Vm, kind: Atom) {
     } else if text.ends_with("Event") {
         let text = text.to_string();
         crate::svg::moves::listened(vm, &text);
+    } else if text.starts_with("pagereveal") {
+        // A page is told in its first frame, which nothing else may ask for.
+        page(vm).tasks.draw();
     }
 }
 fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
