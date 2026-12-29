@@ -525,6 +525,7 @@ impl Flow {
             let e = self.edges(id, None);
             e.inner_along(mode.block()) != 0.0
         };
+        let repeats_edges = look.clones && has_edges();
         let is_plain = matches!(
             look.display,
             Display::Block | Display::ListItem | Display::FlowRoot
@@ -534,7 +535,7 @@ impl Flow {
                 .tracks
                 .as_ref()
                 .is_some_and(|t| t.align_content.is_some())
-            && !(look.clones && has_edges());
+            && !repeats_edges;
         match is_plain {
             true => Goes::Parts,
             false => Goes::Own,
@@ -589,13 +590,20 @@ impl Flow {
         }
         false
     }
-    /// Whether nothing but boxes out of the flow is in a box.
+    /// Whether nothing but boxes out of the flow is in a box, so that it can be
+    /// divided anywhere. One that has its edges again in each column takes more
+    /// room there, which only what cuts it knows.
     pub(super) fn is_bare(&self, id: Id) -> bool {
         let is_out = |&k: &Id| {
             let is_blank = self.is_inline(k) && self.is_blank(k);
             self.node(k).look.is_out() || is_blank
         };
-        self.node(id).kids.iter().all(is_out)
+        let n = self.node(id);
+        let is_open = !n.look.clones || {
+            let e = self.edges(id, None);
+            e.inner_along(n.look.mode.block()) == 0.0
+        };
+        is_open && n.kids.iter().all(is_out)
     }
 
     // ---- Going back ----
