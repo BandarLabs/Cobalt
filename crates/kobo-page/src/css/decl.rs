@@ -2184,6 +2184,11 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
         return None;
     }
     let text = whole(g, &toks)?.text();
+    // A sheet of paper stands upright if nothing is said.
+    let text = match text.strip_suffix(" portrait") {
+        Some(t) => t.into(),
+        None => text,
+    };
     // Numbers that only make sense in their order.
     let numbers = |one: &str| -> Vec<f64> {
         let numbers = words(one).into_iter();

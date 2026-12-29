@@ -1137,9 +1137,6 @@ fn page_selector(toks: &[Tok]) -> Option<String> {
             t: Token::Ident(s), ..
         }) = it.peek()
         {
-            if s.eq_ignore_ascii_case("auto") {
-                return None;
-            }
             out = escaped(s);
             it.next();
         }
