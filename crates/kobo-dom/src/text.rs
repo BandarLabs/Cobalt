@@ -22,13 +22,16 @@ fn loose_key(units: impl Iterator<Item = u16>) -> u64 {
 
 /// The key of the word that starts at or after a place, which is then behind
 /// that word.
-fn next_word_key<T: Copy + Into<u16>>(s: &[T], at: &mut usize) -> Option<u64> {
+fn next_word_key<T: Copy + Into<u16>>(
+    s: &[T],
+    at: &mut usize,
+) -> Option<(u64, std::ops::Range<usize>)> {
     let space = |u: &T| is_space((*u).into());
     let from = *at + s[*at..].iter().position(|u| !space(u))?;
     let word = &s[from..];
     let word = &word[..word.iter().position(space).unwrap_or(word.len())];
     *at = from + word.len();
-    Some(loose_key(word.iter().map(|u| (*u).into())))
+    Some((loose_key(word.iter().map(|u| (*u).into())), from..*at))
 }
 
 impl Default for Text {
@@ -148,6 +151,10 @@ impl Text {
     }
     /// The same for each word of it.
     pub fn loose_word_keys(&self) -> impl Iterator<Item = u64> + '_ {
+        self.word_ranges().map(|(key, _)| key)
+    }
+    /// Keep the word at hand when a key also needs an exact comparison.
+    pub fn word_ranges(&self) -> impl Iterator<Item = (u64, std::ops::Range<usize>)> + '_ {
         let mut at = 0;
         std::iter::from_fn(move || match self {
             Text::Latin1(s) => next_word_key(s, &mut at),
@@ -312,6 +319,22 @@ mod tests {
         t.splice(1, 1, &Text::new());
         assert_eq!(t, Text::from("éx"));
         assert!(matches!(t, Text::Latin1(_)));
+    }
+
+    #[test]
+    fn word_keys_keep_the_exact_units() {
+        for class in ["", " A\tb\u{a0}c  A ", "α\r\n🚀\x0cfoo"] {
+            let t = Text::from(class);
+            let found: Vec<_> = t
+                .word_ranges()
+                .map(|(key, r)| {
+                    let word = t.slice(r.start, r.end);
+                    assert_eq!(key, word.loose_key());
+                    word
+                })
+                .collect();
+            assert_eq!(found, t.words());
+        }
     }
 
     #[test]

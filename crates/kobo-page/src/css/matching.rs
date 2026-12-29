@@ -274,10 +274,47 @@ pub fn customs_in(vm: &mut Vm, g: &Rc<Group>) -> Rc<Group> {
     }
     c
 }
+/// Siblings often collect the same long list of rules in class order.
+/// Keep a bounded memory of the result in sheet order. A live result
+/// keeps every index it mentions alive, even for duplicate class names.
+struct Recent {
+    rules: Vec<RuleKey>,
+    groups: Weak<[(u16, Rc<Group>)]>,
+}
+impl Recent {
+    fn same(&self, all: &[(u16, Hit)]) -> Option<Groups> {
+        if self.rules.len() != all.len() {
+            return None;
+        }
+        let groups = self.groups.upgrade()?;
+        let same = |(h, k): (&(u16, Hit), &RuleKey)| rule_key(h) == Some(*k);
+        all.iter().zip(&self.rules).all(same).then_some(groups)
+    }
+}
+/// Index identity, entry, current sheet position, scope distance,
+/// pseudo-element, tree depth and origin. A sheet may change position
+/// without changing its index. Inline styles and animations stay out.
+type RuleKey = (usize, u32, u32, u32, u16, i8, bool);
+fn rule_key((which, hit): &(u16, Hit)) -> Option<RuleKey> {
+    match &hit.source {
+        Source::Rule(ix, e) if !hit.moved && !hit.inline => Some((
+            Rc::as_ptr(ix) as usize,
+            *e,
+            ix.place.get(),
+            hit.steps,
+            *which,
+            hit.depth,
+            hit.author,
+        )),
+        _ => None,
+    }
+}
+
 /// Every group there is, so that equal ones are one.
 #[derive(Default)]
 pub struct Shared {
     groups: QuickMap<u64, Vec<Weak<Group>>>,
+    recent: [Option<Recent>; 16],
     count: usize,
     /// How many there may be before those that nobody has any more are taken
     /// out.
@@ -729,14 +766,42 @@ fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
     let key = |x: &(u16, Hit)| (x.0, x.1.order());
     // A short stable sort needs no scratch allocation. On long lists it
     // pays to read the sheet position only once per hit.
+    let shared = &mut styles(vm).shared;
+    let mut save = None;
+    if (21..=128).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
+        let slot = (all.len() ^ all[all.len() / 2].1.place().1 as usize) % shared.recent.len();
+        let recent = &mut shared.recent[slot];
+        if let Some(groups) = recent.as_ref().and_then(|r| r.same(&all)) {
+            return groups;
+        }
+        let mut rules = recent.take().map(|r| r.rules).unwrap_or_default();
+        rules.clear();
+        rules.reserve(all.len());
+        for hit in &all {
+            let Some(k) = rule_key(hit) else { break };
+            rules.push(k);
+        }
+        if rules.len() == all.len() {
+            save = Some((slot, rules));
+        }
+    }
     if all.len() <= 20 {
         all.sort_by_key(key);
     } else if !all.is_sorted_by_key(key) {
         all.sort_by_cached_key(key);
     }
+    let groups = in_order(shared, all);
+    if let Some((slot, rules)) = save {
+        shared.recent[slot] = Some(Recent {
+            rules,
+            groups: Rc::downgrade(&groups),
+        });
+    }
+    groups
+}
+fn in_order(shared: &mut Shared, mut all: Vec<(u16, Hit)>) -> Groups {
     // A class that is written twice finds its rules twice.
     all.dedup_by(|a, b| a.0 == b.0 && a.1.source.is(&b.1.source) && a.1.depth == b.1.depth);
-    let shared = &mut styles(vm).shared;
     let mut out: Vec<(u16, Rc<Group>)> = Vec::new();
     if all.last().is_none_or(|x| x.0 == 0) {
         let group = match shared.lookup(all.iter().map(|(_, h)| h)) {
@@ -780,10 +845,10 @@ fn collect(
     }
     // Whoever says how large a container is needs more than this borrows.
     let mut open: Vec<(usize, u32)> = Vec::new();
-    let mut look = |c: &Candidate| {
+    let mut look = |c: &Candidate, word: Option<&[u8]>| {
         let e = &ix.entries[c.entry as usize];
         let steps = match &e.scopes {
-            None => m.matches_one(e.selector(), n).then_some(u32::MAX),
+            None => m.matches_indexed(e.selector(), n, word).then_some(u32::MAX),
             Some(_) => in_scopes(&mut m, e, n),
         };
         let Some(steps) = steps else { return };
@@ -808,29 +873,38 @@ fn collect(
         0 => {
             let above = s.above(&p.dom, n);
             let marks = s.marks(&p.dom, n);
-            let mut all = |list: Option<&Vec<Candidate>>| {
-                let list = list.into_iter().flatten();
-                list.filter(|c| c.may_be(marks) && above.may_fit(c))
-                    .for_each(&mut look);
+            let mut all = |list: Option<&Vec<Candidate>>, word: Option<&[u8]>| {
+                let Some(list) = list else { return };
+                for c in list {
+                    if c.may_be(marks) && above.may_fit(c) {
+                        look(c, word);
+                    }
+                }
             };
-            if let Some(id) = p.dom.attr(n, &local_name!("id")) {
-                if !ix.ids.is_empty() {
-                    all(ix.ids.get(&id.loose_key()));
+            if !ix.ids.is_empty() {
+                if let Some(id) = p.dom.attr(n, &local_name!("id")) {
+                    all(ix.ids.get(&id.loose_key()), None);
                 }
             }
-            if let Some(c) = p.dom.attr(n, &local_name!("class")) {
-                if !ix.classes.is_empty() {
-                    c.loose_word_keys().for_each(|w| all(ix.classes.get(&w)));
+            if !ix.classes.is_empty() {
+                if let Some(c) = p.dom.attr(n, &local_name!("class")) {
+                    for (key, range) in c.word_ranges() {
+                        let word = match c {
+                            Text::Latin1(bytes) => Some(&bytes[range]),
+                            Text::Wide(_) => None,
+                        };
+                        all(ix.classes.get(&key), word);
+                    }
                 }
             }
             if let Some(t) = p.dom.local(n) {
-                all(ix.kinds.get(&kind_name(t)));
+                all(ix.kinds.get(&kind_name(t)), None);
             }
-            all(Some(&ix.rest));
+            all(Some(&ix.rest), None);
         }
-        -1 if host == Some(n) => ix.host.iter().for_each(look),
-        ..=-1 => ix.slotted.iter().for_each(look),
-        _ => ix.parts.iter().for_each(look),
+        -1 if host == Some(n) => ix.host.iter().for_each(|c| look(c, None)),
+        ..=-1 => ix.slotted.iter().for_each(|c| look(c, None)),
+        _ => ix.parts.iter().for_each(|c| look(c, None)),
     }
     if !(open.is_empty() && out.late.is_empty()) {
         styles(vm).asking.insert(n, None);
@@ -2337,6 +2411,62 @@ mod tests {
                 5 => "9",
                 _ => "4",
             },
+        );
+    }
+
+    #[test]
+    fn indexed_classes_still_match_the_whole_selector() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  .hit { margin-left: 1px }
+                  .HIT { margin-left: 2px }
+                  .parent > .hit:first-child { padding-left: 3px }
+                  .parent .hit.other { padding-left: 4px }
+                  .hit::before { content: 'a'; margin-top: 5px }
+                </style>
+                <div class="parent"><b class="x hit hit"></b></div>`;
+                var b = document.querySelector('b');
+                function see() {
+                    var s = getComputedStyle(b);
+                    return [s.marginLeft, s.paddingLeft, getComputedStyle(b, '::before').marginTop].join();
+                }"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("1px,3px,5px"));
+        assert_eq!(
+            p.eval("b.className = 'HIT'; see()").as_deref(),
+            Ok("2px,0px,0px")
+        );
+        assert_eq!(
+            p.eval("b.className = 'α hit other'; see()").as_deref(),
+            Ok("1px,4px,5px")
+        );
+    }
+
+    #[test]
+    fn repeated_rule_lists_keep_sheet_order() {
+        let mut p = page_of(
+            r#"var a = document.createElement('style'), b = document.createElement('style');
+               var names = [];
+               for (var i = 0; i < 32; i++) {
+                   a.textContent += '.c' + i + ' { padding-left: ' + i + 'px }';
+                   names.unshift('c' + i);
+               }
+               b.textContent = '.c7 { padding-left: 51px }';
+               document.head.append(a, b);
+               function see() {
+                   var e = document.createElement('div');
+                   e.className = names.join(' ') + ' c7';
+                   document.body.append(e);
+                   return getComputedStyle(e).paddingLeft;
+               }"#,
+        );
+        assert_eq!(p.eval("see() + ',' + see()").as_deref(), Ok("51px,51px"));
+        assert_eq!(p.eval("b.remove(); see()").as_deref(), Ok("31px"));
+        assert_eq!(p.eval("names.shift(); see()").as_deref(), Ok("30px"));
+        assert_eq!(
+            p.eval("document.head.append(b); see()").as_deref(),
+            Ok("51px")
         );
     }
 

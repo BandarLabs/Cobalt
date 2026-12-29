@@ -1851,8 +1851,21 @@ impl<'a> Matcher<'a> {
         list.all.iter().any(|s| self.matches_one(s, n))
     }
     pub fn matches_one(&self, s: &Selector, n: NodeId) -> bool {
+        self.matches_indexed(s, n, None)
+    }
+
+    /// Like `matches_one`, with the exact Latin-1 class word of `n` used to
+    /// find this selector. The index key alone is not proof of a match.
+    /// Skip only that first test, preserving the rest of the compound and
+    /// all combinators. A host needs the whole compound.
+    pub fn matches_indexed(&self, s: &Selector, n: NodeId, word: Option<&[u8]>) -> bool {
         if s.is_invalid() || (self.query && s.element().is_some()) {
             return false;
+        }
+        if let (Some(w), [Part::Class(Text::Latin1(name)), rest @ ..]) = (word, &s.parts[..]) {
+            if self.host != Some(n) && w == name.as_slice() {
+                return rest.is_empty() || self.run(rest, n);
+            }
         }
         self.run(&s.parts, n)
     }

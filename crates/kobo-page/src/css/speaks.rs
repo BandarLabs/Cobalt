@@ -396,11 +396,10 @@ impl Speaks {
             let (a, b) = (Keys::of(old), Keys::of(new));
             let gone = a.all.iter().filter(|k| !b.has(k));
             let come = b.all.iter().filter(|k| !a.has(k));
-            out.extend(gone.chain(come).filter_map(|k| self.classes.get(k)));
-            // Names that differ in their size only do count as others.
-            if a.all.iter().all(|k| b.has(k)) && b.all.iter().all(|k| a.has(k)) && old != new {
-                out.extend(a.all.iter().filter_map(|k| self.classes.get(k)));
-            }
+            out.extend(
+                gone.chain(come)
+                    .filter_map(|(key, _)| self.classes.get(key)),
+            );
             for (p, f) in &self.prefixes {
                 let begins = |t: Option<&Text>| t.is_some_and(|t| has_word_from(t, p));
                 if begins(old) || begins(new) {
@@ -413,19 +412,37 @@ impl Speaks {
         }
     }
 }
-/// The words of a class attribute, as numbers.
-struct Keys {
-    all: Vec<u64>,
-    /// The same, when there are too many to look at one by one.
-    known: Option<HashSet<u64>>,
+/// The loose key indexes the rules, but a class can change case at the
+/// same time that another word comes or goes. Compare the words too.
+/// Changing storage width can conservatively cause an extra check.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Word<'a> {
+    Latin1(&'a [u8]),
+    Wide(&'a [u16]),
 }
-impl Keys {
-    fn of(t: Option<&Text>) -> Keys {
-        let all: Vec<u64> = t.map_or(Vec::new(), |t| t.loose_word_keys().collect());
+struct Keys<'a> {
+    all: Vec<(u64, Word<'a>)>,
+    /// The same, when there are too many to look at one by one.
+    known: Option<HashSet<(u64, Word<'a>)>>,
+}
+impl<'a> Keys<'a> {
+    fn of(t: Option<&'a Text>) -> Keys<'a> {
+        let all: Vec<_> = t
+            .into_iter()
+            .flat_map(|t| {
+                t.word_ranges().map(move |(key, range)| {
+                    let word = match t {
+                        Text::Latin1(bytes) => Word::Latin1(&bytes[range]),
+                        Text::Wide(units) => Word::Wide(&units[range]),
+                    };
+                    (key, word)
+                })
+            })
+            .collect();
         let known = (all.len() > 32).then(|| all.iter().copied().collect());
         Keys { all, known }
     }
-    fn has(&self, key: &u64) -> bool {
+    fn has(&self, key: &(u64, Word<'_>)) -> bool {
         match &self.known {
             Some(known) => known.contains(key),
             None => self.all.contains(key),
@@ -490,6 +507,8 @@ mod tests {
             .far()
             .is_some_and(|f| !f.within.is_empty()));
         assert!(class(&m, "a", "a other").is_empty());
+        assert!(!class(&m, "a other", "A").is_empty());
+        assert!(class(&m, "a b", "b a").is_empty());
     }
     #[test]
     fn a_name_in_a_question_that_looks_further_out_is_told_from_one_that_does_not() {
