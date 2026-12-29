@@ -583,6 +583,7 @@ pub(crate) struct BlockScope {
     separate: bool,
     title: bool,
     after: bool,
+    suffix: Option<String>,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -1157,8 +1158,12 @@ impl State {
             separate: separate || style.page_break_before,
             title,
             after: separate || style.page_break_after,
+            suffix: generated(css, "-cobalt-after", inside),
             parent: std::mem::replace(&mut self.block_style, style),
         });
+        if let Some(prefix) = generated(css, "-cobalt-before", inside) {
+            self.synthetic(&prefix);
+        }
     }
 
     fn image_replacement(&mut self, inside: &str, rest: &str) {
@@ -1344,6 +1349,9 @@ impl State {
             }
             let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
             apply_inline_style(&mut self.inline, Some(&declarations));
+            if let Some(family) = declarations_for_family(&declarations) {
+                self.inline.family = Some(crate::FamilyKey::of(family));
+            }
             if self.text.trim().is_empty() {
                 if let Some(lines) = initial_size(&declarations) {
                     self.block_style.initial_lines = lines;
@@ -1541,6 +1549,17 @@ impl State {
         }
     }
 
+    fn finish_generated(&mut self, name: &str) {
+        if let Some(suffix) = self
+            .block_stack
+            .last_mut()
+            .filter(|s| s.tag == name)
+            .and_then(|s| s.suffix.take())
+        {
+            self.synthetic(&suffix);
+        }
+    }
+
     fn close(&mut self, name: &str) {
         if self.pre > 0 && name != "pre" {
             return;
@@ -1582,6 +1601,7 @@ impl State {
         }
         if let Some(at) = self.inline_stack.iter().rposition(|(open, _)| open == name) {
             if heading_level(name).is_some() || breaks_a_block(name) {
+                self.finish_generated(name);
                 self.flush();
             }
             let (_, style) = self.inline_stack.remove(at);
@@ -2622,6 +2642,52 @@ impl StyleSheet {
     }
 }
 
+// Generated text joins the same spans as authored words so selection,
+// pagination and link offsets all see one string. Never evaluate URLs.
+fn generated(css: &str, side: &str, tag: &str) -> Option<String> {
+    let (_, v) = declarations(Some(css)).filter(|(k, _)| *k == side).last()?;
+    let value = if let Some(attr) = v.strip_prefix("attr(").and_then(|s| s.strip_suffix(')')) {
+        attribute(tag, attr.trim())?
+    } else {
+        let quote = v.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let literal = v.strip_prefix(quote)?.strip_suffix(quote)?;
+        if literal.contains([quote, '\\']) {
+            return None;
+        }
+        literal
+    };
+    (value.len() <= 256).then(|| value.to_owned())
+}
+
+/// The static reading surface uses light, paged screen styles. Leave
+/// dimensions undecided until layout. A comma separates alternatives.
+pub(crate) fn screen_media(media: &str) -> bool {
+    media.to_ascii_lowercase().split(',').any(|query| {
+        let mut words = query.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let kind = if matches!(first, "only" | "not") {
+            words.next().unwrap_or_default()
+        } else {
+            first
+        };
+        let matches = !matches!(kind, "print" | "speech" | "braille" | "embossed")
+            && !query
+                .split('(')
+                .filter_map(|part| part.split_once(')'))
+                .filter_map(|(feature, _)| feature.split_once(':'))
+                .any(|(feature, value)| {
+                    matches!(
+                        (feature.trim(), value.trim()),
+                        ("prefers-color-scheme", "dark")
+                            | ("scripting", "enabled")
+                            | ("hover", "hover")
+                            | ("pointer", "fine")
+                    )
+                });
+        matches != (first == "not")
+    })
+}
+
 /// Reads rules from one stylesheet level, following conditional groups.
 ///
 /// Block extents are found by matching braces rather than by the first `}`,
@@ -2642,7 +2708,10 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
             // the next level. A flat at-rule such as `@font-face` or `@page`
             // carries declarations this parser has no selector for, and is
             // skipped whole.
-            if !selectors.trim().eq_ignore_ascii_case("@media print")
+            if (!selectors
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("@media"))
+                || screen_media(&selectors[6..]))
                 && depth < MAX_AT_RULE_DEPTH
                 && NESTED_AT_RULES.contains(&at_rule_keyword(selectors).as_str())
             {
@@ -2660,7 +2729,13 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
             let initial = selector
                 .strip_suffix("::first-letter")
                 .or_else(|| selector.strip_suffix(":first-letter"));
-            let selector = initial.unwrap_or(&selector);
+            let pseudo = ["before", "after"].into_iter().find_map(|side| {
+                selector
+                    .strip_suffix(side)?
+                    .strip_suffix(':')
+                    .map(|s| (s.trim_end_matches(':'), side))
+            });
+            let selector = pseudo.map_or_else(|| initial.unwrap_or(&selector), |(s, _)| s);
             if selector.is_empty() || selector.contains(['&', '+']) || rules.len() >= MAX_CSS_RULES
             {
                 continue;
@@ -2684,7 +2759,15 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
             let Some(selector) = chain.pop() else {
                 continue;
             };
-            let declarations = if initial.is_some() {
+            let declarations = if let Some((_, side)) = pseudo {
+                let Some((_, value)) = declarations(Some(body))
+                    .filter(|(key, _)| key.eq_ignore_ascii_case("content"))
+                    .last()
+                else {
+                    continue;
+                };
+                format!("-cobalt-{side}:{value}")
+            } else if initial.is_some() {
                 let Some(lines) = initial_size(body) else {
                     continue;
                 };
@@ -2988,6 +3071,18 @@ fn initial_size(css: &str) -> Option<u8> {
     u8::try_from((size?.saturating_add(50) / 100).clamp(2, 4)).ok()
 }
 
+fn declarations_for_family(css: &str) -> Option<&str> {
+    declarations(Some(css))
+        .filter(|(key, _)| key.eq_ignore_ascii_case("font-family"))
+        .filter_map(|(_, value)| first_family(value))
+        .last()
+}
+
+fn first_family(value: &str) -> Option<&str> {
+    let family = value.split(',').next()?.trim().trim_matches(['\'', '"']);
+    (!family.is_empty() && family.len() <= 128).then_some(family)
+}
+
 fn apply_inline_style(style: &mut InlineStyle, source: Option<&str>) {
     for (name, value) in declarations(source) {
         match name.to_ascii_lowercase().as_str() {
@@ -3026,10 +3121,20 @@ fn apply_inline_style(style: &mut InlineStyle, source: Option<&str>) {
 
 // Declarations arrive in cascade order. An explicit "avoid" on a byline
 // must be able to undo the general rule starting every h2 on a new page.
-fn apply_break(forced: &mut bool, value: &str) {
+fn apply_break(forced: &mut bool, avoid: &mut bool, value: &str) {
     match value.to_ascii_lowercase().as_str() {
-        "always" | "page" | "left" | "right" | "recto" | "verso" => *forced = true,
-        "auto" | "avoid" | "avoid-page" => *forced = false,
+        "always" | "page" | "left" | "right" | "recto" | "verso" => {
+            *forced = true;
+            *avoid = false;
+        }
+        "auto" => {
+            *forced = false;
+            *avoid = false;
+        }
+        "avoid" | "avoid-page" => {
+            *forced = false;
+            *avoid = true;
+        }
         _ => {}
     }
 }
@@ -3048,11 +3153,44 @@ fn element_language(tag: &str) -> Option<&str> {
         .filter(|s| s.len() <= 64)
 }
 
+fn apply_fragmentation(style: &mut BlockStyle, key: &str, value: &str) {
+    match key {
+        "page-break-before" | "break-before" => {
+            apply_break(
+                &mut style.page_break_before,
+                &mut style.keep_previous,
+                value,
+            );
+        }
+        "page-break-after" | "break-after" => {
+            apply_break(&mut style.page_break_after, &mut style.keep_next, value);
+        }
+        "page-break-inside" | "break-inside" => match value.to_ascii_lowercase().as_str() {
+            "avoid" | "avoid-page" => style.avoid_inside = true,
+            "auto" => style.avoid_inside = false,
+            _ => {}
+        },
+        "widows" => {
+            if let Ok(n @ 1..) = value.parse::<u8>() {
+                style.widows = n;
+            }
+        }
+        "orphans" => {
+            if let Ok(n @ 1..) = value.parse::<u8>() {
+                style.orphans = n;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
     let mut style = BlockStyle {
         language: parent.language.clone(),
         right_to_left: parent.right_to_left,
         hyphens: parent.hyphens,
+        widows: parent.widows,
+        orphans: parent.orphans,
         alignment: parent.alignment,
         authored_alignment: parent.authored_alignment,
         first_line_indent_em: parent.first_line_indent_em,
@@ -3119,20 +3257,11 @@ fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
                     .unwrap_or(0);
             }
             "font-family" => {
-                let family = value
-                    .split(',')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_matches([' ', '\'', '"']);
-                if !family.is_empty() && family.len() <= 128 {
+                if let Some(family) = first_family(value) {
                     style.font_family = Some(family.to_owned());
                 }
             }
-            "page-break-before" | "break-before" => {
-                apply_break(&mut style.page_break_before, value);
-            }
-            "page-break-after" | "break-after" => apply_break(&mut style.page_break_after, value),
-            _ => {}
+            key => apply_fragmentation(&mut style, key, value),
         }
     }
     style
@@ -4772,6 +4901,34 @@ mod fixed_pitch_tests {
         assert_eq!(doc.rich[&0].style.alignment, crate::TextAlignment::End);
         assert_eq!(doc.rich[&1].style.alignment, crate::TextAlignment::Start);
         assert_eq!(doc.rich[&1].style.hyphens, crate::Hyphens::Manual);
+    }
+
+    #[test]
+    fn paged_screen_preserves_generated_words_fonts_and_break_rules() {
+        let styles = super::BookStyles::new(
+            r#"
+            body{orphans:1;widows:3}
+            @media print and (color) {p {display:none}}
+            @media screen and (prefers-color-scheme: dark) {p {display:none}}
+            @media print, only screen {p {break-inside:avoid;page-break-after:avoid}}
+            p::before {content:"Part "}
+            p::after {content:attr(data-end)}
+            span {font-family:'Ink', serif}
+        "#,
+        );
+        let (doc, _) = super::parse_styled(
+            r#"<body><p data-end="."><span>One</span></p></body>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        assert_eq!(doc.blocks[0].text(), Some("Part One."));
+        let rich = &doc.rich[&0];
+        assert!(rich
+            .spans
+            .iter()
+            .any(|s| s.style.family == Some(crate::FamilyKey::of("ink"))));
+        assert_eq!((rich.style.widows, rich.style.orphans), (3, 1));
+        assert!(rich.style.avoid_inside && rich.style.keep_next);
     }
 
     #[test]

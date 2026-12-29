@@ -22,6 +22,7 @@ pub(super) fn override_layout(properties: &str) -> Option<bool> {
 #[derive(Default)]
 pub(super) struct Plates {
     pub images: BTreeMap<String, Vec<u8>>,
+    pub art: Art,
     next: usize,
     used: usize,
 }
@@ -58,7 +59,7 @@ impl Plates {
         self.next += 1;
         let truncated = bytes.is_empty()
             || bytes.len() > MAX_ONE_IMAGE_BYTES
-            || self.used + bytes.len() > MAX_IMAGE_BYTES;
+            || self.used + self.art.bytes + bytes.len() > MAX_IMAGE_BYTES;
         if !truncated {
             self.used += bytes.len();
             self.images.insert(key.clone(), bytes);
@@ -102,10 +103,21 @@ impl Plates {
             alt.pop();
         }
         let budget = MAX_IMAGE_BYTES
-            .saturating_sub(self.used)
+            .saturating_sub(self.used + self.art.bytes)
             .min(MAX_ONE_IMAGE_BYTES);
         let drawing = if fixed {
-            canvas(archive, &directory_of(path), xml, styles, budget)
+            {
+                self.art.limit = MAX_IMAGE_BYTES.saturating_sub(self.used);
+                let drawing = canvas(
+                    archive,
+                    &directory_of(path),
+                    xml,
+                    styles,
+                    budget,
+                    &mut self.art,
+                );
+                drawing.filter(|v| v.len() + self.art.bytes <= self.art.limit)
+            }
         } else {
             None
         };
@@ -180,14 +192,19 @@ fn length(value: &str, basis: f32) -> Option<f32> {
     (-32768.0..=32768.).contains(&n).then_some(n)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Frame {
     x: f32,
     y: f32,
     width: f32,
     height: f32,
     size: f32,
-    center: bool,
+    anchor: &'static str,
+    family: String,
+    fill: String,
+    slant: &'static str,
+    vertical: Option<bool>,
+    leading: f32,
     weight: u16,
     hidden: bool,
     positioned: bool,
@@ -210,7 +227,12 @@ impl Frame {
             width,
             height,
             size: 16.,
-            center: false,
+            anchor: "start",
+            family: String::new(),
+            fill: String::new(),
+            slant: "normal",
+            vertical: None,
+            leading: 1.25,
             weight: 400,
             hidden: false,
             positioned: false,
@@ -221,15 +243,16 @@ impl Frame {
         let (width, height) = (self.width, self.height);
         let origin = (self.x, self.y);
         self.positioned = false;
+        let (mut right, mut bottom) = (None, None);
+        let (mut left, mut top) = (None, None);
         for (prop, value) in css.split(';').filter_map(|d| d.split_once(':')) {
             let value = value.trim();
             match prop.trim() {
-                "left" => self.x = origin.0 + length(value, width).unwrap_or_default(),
+                "left" => left = length(value, width),
+                "right" => right = length(value, width),
+                "bottom" => bottom = length(value, height),
                 "position" => self.positioned = matches!(value, "absolute" | "fixed"),
-                "top" => {
-                    self.y = origin.1 + length(value, height).unwrap_or_default();
-                    self.positioned = true;
-                }
+                "top" => top = length(value, height),
                 "width" => self.width = length(value, width).unwrap_or(width),
                 "height" => self.height = length(value, height).unwrap_or(height),
                 "font-size" => {
@@ -237,7 +260,35 @@ impl Frame {
                         .unwrap_or(self.size)
                         .clamp(1., 512.);
                 }
-                "text-align" => self.center = value == "center",
+                "text-align" => {
+                    self.anchor = match value {
+                        "center" => "middle",
+                        "right" | "end" => "end",
+                        _ => "start",
+                    }
+                }
+                "font-family" if value.len() <= 128 => {
+                    self.family = escape(value.trim_matches(['\'', '"']));
+                }
+                "font-style" => {
+                    self.slant = match value {
+                        "italic" | "oblique" => "italic",
+                        _ => "normal",
+                    }
+                }
+                "color" if paint(value) => value.clone_into(&mut self.fill),
+                "line-height" => {
+                    if let Some(n) = length(value, 1.).filter(|n| (0.7..=4.).contains(n)) {
+                        self.leading = n;
+                    }
+                }
+                "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode" => {
+                    self.vertical = match value {
+                        "vertical-rl" => Some(true),
+                        "vertical-lr" => Some(false),
+                        _ => None,
+                    }
+                }
                 "font-weight" => {
                     self.weight = match value {
                         "bold" => 700,
@@ -249,10 +300,19 @@ impl Frame {
                 _ => {}
             }
         }
+        self.x = origin.0
+            + left
+                .or_else(|| right.map(|r| width - self.width - r))
+                .unwrap_or_default();
+        self.y = origin.1
+            + top
+                .or_else(|| bottom.map(|b| height - self.height - b))
+                .unwrap_or_default();
+        self.positioned |= top.is_some() || bottom.is_some();
         self
     }
 
-    fn background(self, css: &str, svg: &mut String) {
+    fn background(&self, css: &str, svg: &mut String) {
         let mut color = None;
         let mut layers = None;
         let mut tile = None;
@@ -288,7 +348,7 @@ impl Frame {
         }
     }
 
-    fn stripes(self, svg: &mut String, spec: &str, dx: f32, dy: f32) {
+    fn stripes(&self, svg: &mut String, spec: &str, dx: f32, dy: f32) {
         let horizontal = spec.strip_prefix("to right,");
         let Some((ink, clear)) = horizontal.unwrap_or(spec).split_once(',') else {
             return;
@@ -326,13 +386,66 @@ impl Frame {
         svg.push_str("\"/>");
     }
 
-    fn text(self, svg: &mut String, text: &str, line: &mut f32, budget: usize) {
+    // Keep ideographs upright in explicitly vertical fixed text boxes.
+    fn column(
+        &self,
+        svg: &mut String,
+        text: &str,
+        line: &mut f32,
+        budget: usize,
+        rtl: bool,
+        attrs: &str,
+    ) {
+        let size = self.size;
+        let weight = self.weight;
+        let mut y = self.y + size;
+        for glyph in text.chars() {
+            if y > self.y + self.height {
+                *line += size * self.leading;
+                y = self.y + size;
+            }
+            if *line >= self.width || svg.len() >= budget {
+                break;
+            }
+            let x = self.x
+                + if rtl {
+                    self.width - *line - size / 2.
+                } else {
+                    *line + size / 2.
+                };
+            let _ = write!(
+                svg,
+                r#"<text x="{x}" y="{y}" text-anchor="middle" font-size="{size}" font-weight="{weight}"{attrs}>{}</text>"#,
+                escape(&glyph.to_string())
+            );
+            y += size;
+        }
+        *line += size * self.leading;
+    }
+
+    fn text(&self, svg: &mut String, text: &str, line: &mut f32, budget: usize) {
         let text = decode_entities(text.trim());
-        let (x, anchor) = if self.center {
-            (self.x + self.width / 2., "middle")
-        } else {
-            (self.x, "start")
-        };
+        let anchor = self.anchor;
+        let x = self.x
+            + match anchor {
+                "middle" => self.width / 2.,
+                "end" => self.width,
+                _ => 0.,
+            };
+        let mut attrs = String::new();
+        if !self.family.is_empty() {
+            let _ = write!(attrs, r#" font-family="{}""#, self.family);
+        }
+        if !self.fill.is_empty() {
+            let _ = write!(attrs, r#" fill="{}""#, self.fill);
+        }
+        if self.slant != "normal" {
+            attrs.push_str(r#" font-style="italic""#);
+        }
+        if let Some(rtl) = self.vertical {
+            self.column(svg, &text, line, budget, rtl, &attrs);
+            return;
+        }
         let weight = self.weight;
         let size = self.size;
         let mut row = String::new();
@@ -344,10 +457,10 @@ impl Frame {
             }
             let _ = write!(
                 svg,
-                r#"<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}">{}</text>"#,
+                r#"<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}"{attrs}>{}</text>"#,
                 escape(row)
             );
-            *line += size * 1.25;
+            *line += size * self.leading;
         };
         for word in text.split_whitespace() {
             let span = word
@@ -395,18 +508,89 @@ fn image_uri(archive: &Archive<'_>, base: &str, source: &str, budget: usize) -> 
     Some(uri)
 }
 
+// A picture book often uses the same paper texture, frame or ornament on
+// dozens of pages. Store its compressed bytes once, without a base64 copy
+// in every drawing. Only package members can enter this map.
+#[derive(Default)]
+pub(super) struct Art {
+    pub layers: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    keys: BTreeMap<String, String>,
+    bytes: usize,
+    limit: usize,
+}
+impl Art {
+    fn backdrop(
+        &mut self,
+        archive: &Archive<'_>,
+        base: &str,
+        css: &str,
+        frame: &Frame,
+        svg: &mut String,
+        images: &mut usize,
+    ) {
+        if *images < 32 {
+            if let Some(source) = background_url(css) {
+                if let Some(key) = self.reference(archive, base, source, svg.len()) {
+                    *images += 1;
+                    let (x, y, w, h) = (frame.x, frame.y, frame.width, frame.height);
+                    let fit = if css.contains("cover") {
+                        "xMidYMid slice"
+                    } else {
+                        "xMidYMid meet"
+                    };
+                    let _ = write!(
+                        svg,
+                        r#"<image x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="{fit}" xlink:href="{key}"/>"#
+                    );
+                }
+            }
+        }
+    }
+
+    fn reference(
+        &mut self,
+        archive: &Archive<'_>,
+        base: &str,
+        source: &str,
+        occupied: usize,
+    ) -> Option<String> {
+        if source.is_empty() || source.contains(':') || source.starts_with("//") {
+            return None;
+        }
+        let path = resolve(base, &decode_entities(source));
+        if let Some(key) = self.keys.get(&path) {
+            return Some(key.clone());
+        }
+        if self.keys.len() >= 512 {
+            return None;
+        }
+        let data = archive.read(&path).ok()?;
+        if data.len() > MAX_ONE_IMAGE_BYTES
+            || data.len() + self.bytes + occupied > self.limit
+            || !(data.starts_with(b"\x89PNG\r\n\x1a\n") || data.starts_with(&[255, 216]))
+        {
+            return None;
+        }
+        let key = format!("epub-art-{}", self.keys.len());
+        self.keys.insert(path, key.clone());
+        self.bytes += data.len();
+        self.layers.insert(key.clone(), std::sync::Arc::new(data));
+        Some(key)
+    }
+}
+
 fn picture(
     archive: &Archive<'_>,
     base: &str,
     tag: &str,
-    frame: Frame,
+    frame: &Frame,
     svg: &mut String,
-    budget: usize,
+    art: &mut Art,
 ) -> Option<()> {
     let source = ["src", "href", "xlink:href"]
         .iter()
         .find_map(|key| attribute(tag, key))?;
-    let uri = image_uri(archive, base, source, budget.saturating_sub(svg.len()))?;
+    let uri = art.reference(archive, base, source, svg.len())?;
     let dim = |key, axis| attribute(tag, key).and_then(|v| length(v, axis));
     let x = frame.x + dim("x", frame.width).unwrap_or_default();
     let y = frame.y + dim("y", frame.height).unwrap_or_default();
@@ -538,12 +722,23 @@ fn native_svg(
     (svg.ends_with("</svg>") && svg.len() <= budget).then(|| svg.into_bytes())
 }
 
+fn background_url(css: &str) -> Option<&str> {
+    let (_, value) = css
+        .split(';')
+        .filter_map(|d| d.split_once(':'))
+        .filter(|(k, _)| matches!(k.trim(), "background-image" | "background"))
+        .next_back()?;
+    let (_, url) = value.split_once("url(")?;
+    Some(url.split_once(')')?.0.trim().trim_matches(['\'', '"']))
+}
+
 fn canvas(
     archive: &Archive<'_>,
     base: &str,
     xml: &str,
     styles: &html::BookStyles,
     budget: usize,
+    art: &mut Art,
 ) -> Option<Vec<u8>> {
     if budget < 128 {
         return None;
@@ -606,20 +801,24 @@ fn canvas(
             }
             return;
         }
-        let (_, parent, line) = stack.last().cloned().unwrap_or((String::new(), root, 0.));
+        let (_, parent, line) = stack
+            .last()
+            .cloned()
+            .unwrap_or_else(|| (String::new(), root.clone(), 0.));
         let (css, scope) = styles.element_css(name, tag, &ancestors);
-        let mut frame = parent.child(&css);
+        let mut frame = parent.clone().child(&css);
         if !css.contains("width") {
             frame.width = (parent.width - (frame.x - parent.x)).max(1.);
         }
         frame.hidden |= matches!(name, "style" | "script" | "title" | "desc");
         if !frame.hidden && css.contains("background") {
             frame.background(&css, &mut svg);
+            art.backdrop(archive, base, &css, &frame, &mut svg, &mut images);
         }
         if matches!(name, "img" | "image") {
             if !frame.hidden && images < 32 {
                 images += 1;
-                picture(archive, base, tag, frame, &mut svg, budget);
+                picture(archive, base, tag, &frame, &mut svg, art);
             }
         } else if stack.len() < 64 {
             let cursor = if frame.positioned { 0. } else { line };

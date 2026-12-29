@@ -320,10 +320,28 @@ pub fn item_mark_len(text: &str) -> usize {
     }
 }
 
+/// A local lookup key. Runs stay copyable without copying a family name
+/// for every change of emphasis. Keys never cross the protocol boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct FamilyKey(u64);
+
+impl FamilyKey {
+    #[must_use]
+    pub fn of(family: &str) -> Self {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut key = DefaultHasher::new();
+        for byte in family.bytes() {
+            key.write_u8(byte.to_ascii_lowercase());
+        }
+        Self(key.finish())
+    }
+}
+
 /// Inline emphasis retained from HTML/XHTML instead of flattened away.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InlineStyle {
+    pub family: Option<FamilyKey>,
     pub strikethrough: bool,
     pub task: Option<bool>,
     pub strong: bool,
@@ -464,6 +482,12 @@ pub struct BlockStyle {
     pub margin_after_em: u16,
     pub first_line_indent_em: i16,
     pub font_family: Option<String>,
+    /// Minimum lines below and above a split, inherited from the container.
+    pub widows: u8,
+    pub orphans: u8,
+    pub avoid_inside: bool,
+    pub keep_next: bool,
+    pub keep_previous: bool,
     pub page_break_before: bool,
     pub page_break_after: bool,
     /// The block is small print: a paragraph the document set wholly in
@@ -493,6 +517,11 @@ impl Default for BlockStyle {
             margin_after_em: 0,
             first_line_indent_em: 0,
             font_family: None,
+            widows: 2,
+            orphans: 2,
+            avoid_inside: false,
+            keep_next: false,
+            keep_previous: false,
             page_break_before: false,
             page_break_after: false,
             small_print: false,
@@ -628,6 +657,9 @@ pub struct Document {
     /// drawing them rather than to the parser. A book of four hundred
     /// engravings should not cost four hundred decodes to open.
     pub images: BTreeMap<String, Vec<u8>>,
+    /// Local bitmap layers shared by fixed XHTML pages. Decoded by the
+    /// vector renderer only when it draws the page.
+    pub plate_art: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
     /// The LaTeX behind each formula the text refers to, keyed as its picture
     /// is keyed in [`images`].
     ///

@@ -160,27 +160,31 @@ pub(super) fn draw_with_fonts(
         }
     }
     let area = std::sync::atomic::AtomicU64::new(0);
+    let bitmap = |data: std::sync::Arc<Vec<u8>>| {
+        let (w, h) = kobo_image::size(&data).ok()?;
+        let pixels = u64::from(w) * u64::from(h);
+        if area.fetch_add(pixels, std::sync::atomic::Ordering::Relaxed) + pixels
+            > kobo_image::MAX_PIXELS
+        {
+            return None;
+        }
+        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(usvg::ImageKind::PNG(data))
+        } else if data.starts_with(&[255, 216]) {
+            Some(usvg::ImageKind::JPEG(data))
+        } else {
+            None
+        }
+    };
     let options = usvg::Options {
         fontdb: page_fonts(document, svg),
         font_family: "Literata".into(),
         image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, data, _| {
-                let (w, h) = kobo_image::size(&data).ok()?;
-                let pixels = u64::from(w) * u64::from(h);
-                if area.fetch_add(pixels, std::sync::atomic::Ordering::Relaxed) + pixels
-                    > kobo_image::MAX_PIXELS
-                {
-                    return None;
-                }
-                if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    Some(usvg::ImageKind::PNG(data))
-                } else if data.starts_with(&[255, 216]) {
-                    Some(usvg::ImageKind::JPEG(data))
-                } else {
-                    None
-                }
+            resolve_string: Box::new(|name, _| {
+                // No filesystem or network fallback, even for nested SVG.
+                bitmap(document?.plate_art.get(name)?.clone())
             }),
+            resolve_data: Box::new(|_, data, _| bitmap(data)),
         },
         ..Default::default()
     };

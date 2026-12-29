@@ -163,6 +163,35 @@ const LIST_STEP_EM: u16 = 120;
 /// wrong rather than as prose continuing.
 const MIN_KEEP_LINES: usize = 2;
 
+fn split_rules(rich: Option<&kobo_doc::RichBlock>) -> (usize, usize, bool) {
+    rich.map_or((MIN_KEEP_LINES, MIN_KEEP_LINES, false), |r| {
+        (
+            usize::from(r.style.orphans.max(1)),
+            usize::from(r.style.widows.max(1)),
+            r.style.avoid_inside,
+        )
+    })
+}
+
+fn paragraph_take(
+    rich: Option<&kobo_doc::RichBlock>,
+    fits: usize,
+    left: usize,
+    fresh_page: bool,
+) -> usize {
+    if left <= fits {
+        return left;
+    }
+    // On an empty page a taller-than-screen block has to split. Try the
+    // publisher's edge counts first, then let the caller force progress.
+    let (bottom, top, avoid) = split_rules(rich);
+    if (avoid && !fresh_page) || fits < bottom || left < bottom + top {
+        0
+    } else {
+        fits.min(left - top)
+    }
+}
+
 /// The fewest lines of a section that must share the page with its heading.
 ///
 /// A heading is a promise that something follows it, so a heading alone at the
@@ -4039,12 +4068,19 @@ impl Reader {
             .document
             .rich
             .values()
-            .filter_map(|block| block.style.font_family.as_deref())
-            .map(str::to_ascii_lowercase)
+            .flat_map(|block| {
+                block
+                    .style
+                    .font_family
+                    .as_deref()
+                    .map(kobo_doc::FamilyKey::of)
+                    .into_iter()
+                    .chain(block.spans.iter().filter_map(|span| span.style.family))
+            })
             .collect();
         let mut handles = Vec::new();
         for (name, font) in &self.document.fonts {
-            let Some(family) = font.family.as_deref().map(str::to_ascii_lowercase) else {
+            let Some(family) = font.family.as_deref().map(kobo_doc::FamilyKey::of) else {
                 continue;
             };
             if !wanted.contains(&family) || !is_outline_font(&font.bytes) || handles.len() >= 8 {
@@ -4070,8 +4106,7 @@ impl Reader {
     /// The first usable TrueType/OpenType face embedded by the publisher.
     ///
     /// The map is deterministic, so the same book chooses the same face in
-    /// the simulator and on-device. Compressed web fonts remain available in
-    /// [`Document::fonts`] for diagnostics but are not misreported as usable.
+    /// the simulator and on-device. Web fonts are unpacked on import.
     #[must_use]
     pub fn preferred_publisher_font(&self) -> Option<(&str, &[u8])> {
         let requested = self
@@ -5401,10 +5436,11 @@ fn following_height(
         // those the answer is the whole thing. Asking for two lines of a
         // three-line paragraph reserves room the paragraph will refuse to
         // use, and the heading is stranded anyway.
-        let wanted = if lines.len() < MIN_KEEP_LINES.saturating_mul(2) {
+        let (bottom, top, avoid) = split_rules(document.rich.get(&at));
+        let wanted = if avoid || lines.len() < bottom + top {
             lines.len()
         } else {
-            KEEP_WITH_HEADING
+            KEEP_WITH_HEADING.max(bottom)
         };
         total = total.saturating_add(gap).saturating_add(
             i32::try_from(wanted)
@@ -6377,13 +6413,7 @@ fn paginate(
                 let lead = if page.is_empty() { 0 } else { gap + seam };
                 let left = lines.len() - placed;
                 let fits = kobo_ui::command_lines_within(area.height - used - lead, metrics);
-                let mut take = if fits >= left {
-                    left
-                } else if fits >= MIN_KEEP_LINES && left >= MIN_KEEP_LINES.saturating_mul(2) {
-                    fits.min(left - MIN_KEEP_LINES)
-                } else {
-                    0
-                };
+                let mut take = paragraph_take(rich, fits, left, page.is_empty());
                 if take == 0 && page.is_empty() {
                     // Taller than a whole page, or a page too small for the
                     // rule about lines left alone: as much as there is room
@@ -6551,7 +6581,12 @@ fn paginate(
         // foot of this one. Measured rather than guessed: the heading's own
         // lines plus the opening lines of whatever follows it have to fit, or
         // the page ends here and the section starts whole overleaf.
-        if kind.is_heading() && !page.is_empty() {
+        let keep = rich.is_some_and(|r| r.style.keep_next)
+            || document
+                .rich
+                .get(&(index_of(index) + 1))
+                .is_some_and(|r| r.style.keep_previous);
+        if (kind.is_heading() || keep) && !page.is_empty() {
             let wanted = i32::try_from(lines.len())
                 .unwrap_or(i32::MAX)
                 .saturating_mul(height)
@@ -6572,7 +6607,9 @@ fn paginate(
                     area,
                     gap,
                 ));
-            if used + wanted > area.height {
+            if used.saturating_add(wanted) > area.height
+                && (kind.is_heading() || wanted <= area.height)
+            {
                 pages.push(std::mem::take(&mut page));
                 used = 0;
             }
@@ -6648,22 +6685,7 @@ fn paginate(
                     .unwrap_or(usize::MAX)
                     .min(left.saturating_sub(1))
             };
-            // Either the rest fits, or enough of it fits to be worth
-            // breaking: two lines here and two over the page.
-            //
-            // When more fits than may be taken, the answer is to take less
-            // rather than to take none. A four-line paragraph with room for
-            // three used to move over whole, because leaving one line behind
-            // is a widow -- and the hole that left at the foot of the page
-            // was big enough to strand the heading above it. Two lines here
-            // and two overleaf breaks nothing and fills the page.
-            let take = if fits >= left {
-                left
-            } else if fits >= MIN_KEEP_LINES && left >= MIN_KEEP_LINES.saturating_mul(2) {
-                fits.min(left - MIN_KEEP_LINES)
-            } else {
-                0
-            };
+            let take = paragraph_take(rich, fits, left, page.is_empty());
             if take == 0 {
                 if page.is_empty() {
                     // One paragraph taller than the whole page. Cutting it
@@ -7004,6 +7026,7 @@ fn block_emphasis(rich: &kobo_doc::RichBlock, faces: &BookFaces) -> Vec<kobo_ui:
             || span.style.small_caps
             || span.style.code
             || span.style.task.is_some()
+            || span.style.family.is_some()
             || rich.style.font_family.is_some()
         {
             let first = runs.len();
@@ -7026,7 +7049,7 @@ fn block_emphasis(rich: &kobo_doc::RichBlock, faces: &BookFaces) -> Vec<kobo_ui:
 }
 
 #[derive(Clone, Debug, Default)]
-struct BookFaces(BTreeMap<String, [Option<kobo_ui::FontHandle>; 4]>);
+struct BookFaces(BTreeMap<kobo_doc::FamilyKey, [Option<kobo_ui::FontHandle>; 4]>);
 
 impl BookFaces {
     fn append(
@@ -7049,11 +7072,12 @@ impl BookFaces {
             subscript: style.subscript,
             ..Default::default()
         };
-        if let Some(slots) = block
-            .font_family
-            .as_ref()
-            .and_then(|family| self.0.get(&family.to_ascii_lowercase()))
-        {
+        if let Some(slots) = style.family.and_then(|key| self.0.get(&key)).or_else(|| {
+            block
+                .font_family
+                .as_deref()
+                .and_then(|family| self.0.get(&kobo_doc::FamilyKey::of(family)))
+        }) {
             let cut = usize::from(style.strong) * 2 + usize::from(style.emphasis);
             if let Some(face) = slots[cut] {
                 run.book_font = Some(face);
@@ -8902,6 +8926,19 @@ mod tests {
         let reader = Reader::open(document, Memory::default(), &panel());
         assert_eq!(reader.page_count(), 2);
         assert_eq!(first_words_of_page(&reader, 1), "Chapter Two");
+    }
+
+    #[test]
+    fn publisher_split_limits_yield_to_oversized_paragraphs() {
+        let mut block = kobo_doc::RichBlock::default();
+        block.style.widows = 3;
+        block.style.orphans = 1;
+        assert_eq!(paragraph_take(Some(&block), 3, 4, false), 1);
+        block.style.avoid_inside = true;
+        assert_eq!(paragraph_take(Some(&block), 4, 8, false), 0);
+        assert_eq!(paragraph_take(Some(&block), 4, 8, true), 4);
+        assert_eq!(paragraph_take(Some(&block), 4, 4, false), 4);
+        assert_eq!(paragraph_take(None, 3, 4, false), 2);
     }
 
     #[test]

@@ -6000,6 +6000,9 @@ fn encoded_node_len(
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
             add_encoded_len(&mut length, encoded_spans_len(spans, version)?)?;
             add_encoded_len(&mut length, 9 + 1 + 1)?;
+            if version >= BOOK_TYPE_VERSION {
+                add_encoded_len(&mut length, 1)?; // Additional hyphenation dictionary.
+            }
             if version >= FINE_TYPE_VERSION {
                 // The block indent and the initial's line count.
                 add_encoded_len(&mut length, 3)?;
@@ -7697,9 +7700,10 @@ fn encode_node(
             let wrapping = if version >= SWEEP_VERSION {
                 match presentation.wrapping {
                     kobo_ui::Wrapping::LineByLine => 0,
-                    kobo_ui::Wrapping::WholeParagraph => 1,
                     kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish) => 2,
                     kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish) => 3,
+                    // Older peers use whole-word balancing for unknown dictionaries.
+                    kobo_ui::Wrapping::WholeParagraph | kobo_ui::Wrapping::Hyphenated(_) => 1,
                 }
             } else {
                 0
@@ -7723,6 +7727,15 @@ fn encode_node(
                     | (u8::from(continues) << 6)
                     | (u8::from(monospaced) << 7),
             );
+            if version >= BOOK_TYPE_VERSION {
+                output.push(match presentation.wrapping {
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::French) => 1,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Spanish) => 2,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Italian) => 3,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Portuguese) => 4,
+                    _ => 0,
+                });
+            }
             push_u16(output, presentation.line_height_percent);
             push_u16(output, presentation.margin_before_em);
             push_u16(output, presentation.margin_after_em);
@@ -9320,6 +9333,26 @@ fn decode_node(
                 (2, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
                 (3, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
+            };
+            let wrapping = if version >= BOOK_TYPE_VERSION {
+                match (wrapping, reader.u8()?) {
+                    (wrapping, 0) => wrapping,
+                    (kobo_ui::Wrapping::WholeParagraph, 1) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::French)
+                    }
+                    (kobo_ui::Wrapping::WholeParagraph, 2) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Spanish)
+                    }
+                    (kobo_ui::Wrapping::WholeParagraph, 3) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Italian)
+                    }
+                    (kobo_ui::Wrapping::WholeParagraph, 4) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Portuguese)
+                    }
+                    _ => return Err(ProtocolError::InvalidValue("paragraph dictionary")),
+                }
+            } else {
+                wrapping
             };
             let presentation = kobo_ui::ParagraphPresentation {
                 alignment,

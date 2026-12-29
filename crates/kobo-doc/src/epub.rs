@@ -384,6 +384,7 @@ fn parse_spine(
     builder.set_anchors(anchors);
     builder.set_links(links);
     builder.set_outside(outside);
+    builder.document.plate_art = plates.art.layers;
     builder.set_images(plates.images);
     let mut document = publisher_styles.complete(&archive, &package, &base, builder);
     // The formulae the chapters referred to, which no archive member
@@ -729,16 +730,14 @@ impl PublisherStyles {
                     return;
                 }
                 linked = true;
-                if attribute(attrs, "media").is_some_and(|m| m.trim().eq_ignore_ascii_case("print"))
-                {
+                if attribute(attrs, "media").is_some_and(|m| !crate::html::screen_media(m)) {
                     return;
                 }
                 if let Some(href) = attribute(attrs, "href") {
                     self.append(&mut css, &resolve(&base, &decode_entities(href)), 0);
                 }
             } else if tag == "style" && !closing {
-                screen_style = !attribute(attrs, "media")
-                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("print"));
+                screen_style = attribute(attrs, "media").is_none_or(crate::html::screen_media);
             } else if tag == "style" && screen_style {
                 read_font_faces(before, &base, &mut self.font_families);
                 append_css(&mut css, before);
@@ -847,7 +846,7 @@ fn stylesheets_of(archive: &Archive<'_>, package: &Package, base: &str) -> Publi
     styles
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FontRule {
     family: String,
     bold: bool,
@@ -870,7 +869,7 @@ fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, FontRu
         let body = &css[open + 1..close];
         let mut family = None;
         let mut rule = FontRule::default();
-        let mut source = None;
+        let mut sources = Vec::new();
         for declaration in body.split(';') {
             let Some((name, value)) = declaration.split_once(':') else {
                 continue;
@@ -892,12 +891,12 @@ fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, FontRu
                 }
                 "src" => {
                     let value_lower = value.to_ascii_lowercase();
-                    if let Some(start) = value_lower.find("url(") {
+                    for (start, _) in value_lower.match_indices("url(") {
                         let inside = &value[start + 4..];
                         if let Some(end) = inside.find(')') {
                             let url = inside[..end].trim().trim_matches(['\'', '"']);
                             if !url.starts_with("data:") && !url.contains("://") {
-                                source = Some(resolve(base, url));
+                                sources.push(resolve(base, url));
                             }
                         }
                     }
@@ -905,9 +904,11 @@ fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, FontRu
                 _ => {}
             }
         }
-        if let (Some(source), Some(family)) = (source, family) {
+        if let Some(family) = family {
             rule.family = family;
-            families.entry(source).or_insert(rule);
+            for source in sources {
+                families.entry(source).or_insert_with(|| rule.clone());
+            }
         }
         at = close + 1;
     }
@@ -943,9 +944,21 @@ fn fonts_of(
         let Ok(bytes) = archive.read(&name) else {
             continue;
         };
-        if bytes.len() > MAX_ONE_FONT_BYTES || total.saturating_add(bytes.len()) > MAX_FONT_BYTES {
+        let limit = MAX_ONE_FONT_BYTES.min(MAX_FONT_BYTES.saturating_sub(total));
+        if bytes.len() > MAX_ONE_FONT_BYTES || limit == 0 {
             continue;
         }
+        // Charge expanded outlines to the same budget as uncompressed fonts.
+        let bytes = if bytes.starts_with(b"wOFF") || bytes.starts_with(b"wOF2") {
+            let Some(outline) = kobo_faces::woff::open(&bytes, limit) else {
+                continue;
+            };
+            outline
+        } else if bytes.len() <= limit {
+            bytes
+        } else {
+            continue;
+        };
         total += bytes.len();
         let rule = families.get(&name);
         fonts.insert(
@@ -1320,7 +1333,13 @@ const MAX_ONE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 /// carrying rather than the manifest.
 fn images_of(archive: &Archive<'_>, builder: &mut Builder) -> BTreeMap<String, Vec<u8>> {
     let mut images = std::mem::take(&mut builder.document.images);
-    let mut total = images.values().map(Vec::len).sum::<usize>();
+    let mut total = images.values().map(Vec::len).sum::<usize>()
+        + builder
+            .document
+            .plate_art
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>();
     for block in builder.blocks() {
         let Block::Picture { name, .. } = block else {
             continue;
@@ -2709,6 +2728,30 @@ mod tests {
     }
 
     #[test]
+    fn fixed_pages_share_bitmap_layers_and_place_text_from_the_far_edges() {
+        let package = opf(
+            r#"<itemref idref="one" properties="rendition:layout-pre-paginated"/>"#,
+            r#"<item id="one" media-type="application/xhtml+xml" href="one.xhtml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/p.jpg",&[255,216,255,217]),
+            ("OEBPS/one.xhtml",r#"<meta name="viewport" content="width=400,height=600"/>
+            <body style="background-image:url(p.jpg)"><img src="p.jpg"/>
+            <p style="right:10%;bottom:10%;width:100px;height:60px;text-align:right;font-size:20px;font-family:Ink;font-style:italic">Caption</p>
+            <p style="writing-mode:vertical-rl;font-size:20px">山水</p></body>"#.as_bytes())]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.plate_art.len(), 1);
+        let svg = std::str::from_utf8(&doc.images["epub-fixed:0"]).unwrap();
+        assert_eq!(svg.matches("epub-art-0").count(), 2, "{svg}");
+        assert!(
+            svg.contains(r#"x="360" y="500""#) && svg.contains(r#"font-family="Ink""#),
+            "{svg}"
+        );
+        assert!(svg.contains(">山</text>") && svg.contains(">水</text>"));
+    }
+
+    #[test]
     fn mixed_layout_respects_spine_overrides_blank_pages_and_svg() {
         let package = opf(
             r#"<itemref idref="a"/><itemref idref="blank"/><itemref idref="art"/><itemref idref="text" properties="rendition:layout-reflowable"/>"#,
@@ -3072,6 +3115,35 @@ mod tests {
         assert_eq!(font.media_type, "font/otf");
         assert_eq!(font.family.as_deref(), Some("Publisher Serif"));
         assert_eq!(font.bytes, bytes);
+    }
+
+    #[test]
+    fn compressed_faces_use_local_fallbacks_and_expand_before_registration() {
+        let package = opf(
+            r#"<itemref idref="one"/>"#,
+            r#"
+            <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+            <item id="css" href="book.css" media-type="text/css"/>
+            <item id="first" href="broken.woff" media-type="font/woff"/>
+            <item id="book" href="book.woff" media-type="font/woff"/>
+            <item id="display" href="display.woff2" media-type="font/woff2"/>"#,
+        );
+        let book = archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/one.xhtml",b"<p>Reading</p>"),
+            ("OEBPS/book.css",b"@font-face{font-family:Ink;src:url(broken.woff),url(book.woff)} @font-face{font-family:Ink; font-style:italic;src:url(display.woff2)}"),
+            ("OEBPS/broken.woff",b"wOFF"),
+            ("OEBPS/book.woff",include_bytes!("../../../docs/fonts/Literata-Regular.woff")),
+            ("OEBPS/display.woff2",include_bytes!("../../kobo-text/fonts/world/CobaltText.woff2")),
+        ]);
+        let doc = parse(&book).unwrap();
+        assert_eq!(doc.fonts.len(), 2);
+        assert!(doc.fonts["OEBPS/display.woff2"].italic);
+        for face in doc.fonts.values() {
+            assert_eq!(face.family.as_deref(), Some("Ink"));
+            assert!(face.bytes.starts_with(&[0, 1, 0, 0]) || face.bytes.starts_with(b"OTTO"));
+        }
     }
 
     #[test]

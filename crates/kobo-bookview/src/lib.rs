@@ -3205,9 +3205,16 @@ mod tests {
         );
         assert_eq!(view.reserved.len(), super::MAX_PICTURES + 1);
         let key = format!("{}{}", super::FIXED_PREFIX, super::MAX_PICTURES);
-        let pixels = super::vectors::draw_with_fonts(&view.sources[&key], (200, 100), None)
-            .unwrap()
-            .into_grey();
+        let document = view.reader.as_ref().unwrap().document();
+        assert_eq!(
+            document.plate_art.len(),
+            1,
+            "all 65 pages share the same source"
+        );
+        let pixels =
+            super::vectors::draw_with_fonts(&view.sources[&key], (200, 100), Some(document))
+                .unwrap()
+                .into_grey();
         assert!(pixels[20 * 200 + 20] < 20);
         assert!(pixels[10 * 200 + 190] < 20);
         assert!(pixels

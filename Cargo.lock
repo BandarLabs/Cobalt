@@ -1676,6 +1676,7 @@ name = "kobo-doc"
 version = "0.3.93"
 dependencies = [
  "base64",
+ "kobo-faces",
  "kobo-html",
  "miniz_oxide 0.9.1",
  "pulldown-cmark",

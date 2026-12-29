@@ -220,6 +220,21 @@ fn a_sweep_that_selects_nothing_or_reaches_an_older_application_is_refused() {
 }
 
 #[test]
+fn new_dictionaries_fall_back_to_balanced_whole_words_on_older_readers() {
+    let mut book = page(None);
+    let Node::RichText { presentation, .. } = &mut book.nodes[0] else {
+        panic!()
+    };
+    presentation.wrapping = kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::French);
+    assert_eq!(round_trip(BOOK_TYPE_VERSION, &book), book);
+    let prior = round_trip(BOOK_TYPE_VERSION - 1, &book);
+    let Node::RichText { presentation, .. } = &prior.nodes[0] else {
+        panic!()
+    };
+    assert_eq!(presentation.wrapping, kobo_ui::Wrapping::WholeParagraph);
+}
+
+#[test]
 fn publisher_cuts_and_small_capitals_travel_with_the_selected_words() {
     let original = page(Some(Accent::Amber));
     let mut book = original.clone();
