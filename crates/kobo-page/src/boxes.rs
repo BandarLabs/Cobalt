@@ -1034,6 +1034,9 @@ impl Work<'_> {
             }
         }
         let id = root.and_then(|r| self.b.rec(r)).and_then(|r| r.id);
+        if let Some(r) = root {
+            self.take_lines_of_body(doc, r);
+        }
         let dot = 1.0 / page(self.vm).options.scale.max(0.1) as f32;
         let quirks = page(self.vm).dom.document(doc).map(|d| d.quirks);
         let old = quirks.is_some_and(|q| q != kobo_dom::Quirks::No);
@@ -1046,6 +1049,46 @@ impl Work<'_> {
             d.flow.set_dot(dot);
             d.flow.set_root(id);
         }
+    }
+    /// The lines of a page go as those of its body do, although the styles of
+    /// the outermost element go on to tell its own.
+    fn take_lines_of_body(&mut self, doc: NodeId, root: NodeId) {
+        let Some((Some(id), Some(own))) = self
+            .b
+            .rec(root)
+            .map(|r| (r.id, r.dress.as_ref().map(|d| d.look.clone())))
+        else {
+            return;
+        };
+        let dom = &page(self.vm).dom;
+        let body = dom.child_elements(root).find(|&n| {
+            dom.is_html(n, &local_name!("body")) && self.b.rec(n).is_some_and(|r| r.id.is_some())
+        });
+        let mode = body
+            .and_then(|n| Some((n, self.b.rec(n)?.dress.as_ref()?.look.mode)))
+            .filter(|b| b.1 != own.mode);
+        // What is contained says nothing of anything around it.
+        let mode = mode.filter(|b| {
+            [root, b.0]
+                .iter()
+                .all(|&n| matches!(&*cascade::named(self.vm, (n, 0), "contain"), "" | "none"))
+        });
+        let wanted = mode.map_or(own.mode, |b| b.1);
+        let Some(d) = self.b.docs.get_mut(&doc) else {
+            return;
+        };
+        if d.flow.look(id).mode == wanted {
+            return;
+        }
+        let look = match mode {
+            None => own,
+            Some(_) => {
+                let mut style = own.style.clone();
+                style.mode = wanted;
+                kobo_flow::Look::new(style)
+            }
+        };
+        d.flow.set_look(id, look);
     }
     /// The element a node is laid out in: `None` for the outermost.
     fn around(&mut self, n: NodeId) -> Option<NodeId> {

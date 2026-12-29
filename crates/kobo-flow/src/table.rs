@@ -909,10 +909,10 @@ impl Flow {
         mode.sides(p.padding).after + mode.sides(p.border).after
     }
     /// How high a cell is by what it is told, and at least as its contents are.
+    /// Limits are for boxes that do not stand in rows.
     fn told_height(&mut self, id: Id, axis: usize, contents: f32) -> f32 {
         let look = self.node(id).look.clone();
-        let is_bare = look.size[axis].is_auto() && look.resize.is_none();
-        if is_bare && matches!(look.min[axis], Len::Auto | Len::ZERO) {
+        if look.size[axis].is_auto() && look.resize.is_none() {
             return contents;
         }
         let e = self.edges(id, None);
@@ -921,8 +921,7 @@ impl Flow {
             true => self.resized(id, Which::Own, axis, contents, None, &e),
             false => 0.0,
         });
-        let (least, _) = self.bounds(id, axis, None, &e);
-        contents.max(named).max(least)
+        contents.max(named)
     }
     /// Shares out what a table is higher than its rows. Those that are to be a
     /// share of it come first, then those that nothing was said about, and one

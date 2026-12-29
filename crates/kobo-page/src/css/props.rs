@@ -389,7 +389,7 @@ const LONG: &[Long] = longs! {
     "text-autospace" "i" "normal" "normal | auto | no-autospace | [ ideograph-alpha || ideograph-numeric || punctuation ] || [ insert | replace ]";
     "text-box-edge" "i" "auto" "auto | alphabetic | [ text | ideographic | ideographic-ink | cap | ex ] [ text | ideographic | ideographic-ink | alphabetic ]?";
     "text-box-trim" "" "none" "none | trim-start | trim-end | trim-both";
-    "text-combine-upright" "i" "none" "none | all | [ digits <integer1>? ]";
+    "text-combine-upright" "i" "none" "none | all";
     "text-decoration-color" "c" "currentcolor" "<color>";
     "text-decoration-line" "" "none" "none | [ underline || overline || line-through || blink ] | spelling-error | grammar-error";
     "text-decoration-skip-ink" "i" "auto" "auto | none | all";

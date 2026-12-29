@@ -444,3 +444,41 @@ fn a_tick_stands_on_the_line_of_letters_that_lie_on_their_side() {
     assert_eq!(told(&html("vertical-lr"), ask), "0");
     assert_eq!(told(&html("vertical-rl"), ask), "0");
 }
+
+#[test]
+fn the_lines_of_a_page_go_as_those_of_its_body_do() {
+    let html = "<style>body{margin:0;direction:rtl}</style><body><i id=a
+        style='display:block;width:3000px;height:10px'></i>";
+    let ask = "let d = document.documentElement, all = [];
+        for (let to of [-100, 100]) { d.scrollLeft = to; all.push(d.scrollLeft) }
+        document.body.style.contain = 'layout';
+        for (let to of [-100, 100]) { d.scrollLeft = to; all.push(d.scrollLeft) }
+        getComputedStyle(d).direction + ' ' + all.join()";
+    assert_eq!(told(html, ask), "ltr -100,0,0,0");
+}
+
+#[test]
+fn a_body_that_is_put_away_does_not_say_how_the_lines_of_a_page_go() {
+    let html = "<style>#a{display:inline;direction:rtl}</style><body id=a>x";
+    let ask = "let d = document.documentElement, b = document.createElement('body');
+        let y = (e, s) => e.getBoundingClientRect()[s];
+        let first = y(a, 'right') == y(d, 'right');
+        b.style.direction = 'ltr'; b.style.display = 'none'; a.before(b);
+        let second = y(a, 'right') == y(d, 'right');
+        b.style.display = 'block';
+        [first, second, y(a, 'left') == y(d, 'left')].join()";
+    assert_eq!(told(html, ask), "true,true,true");
+}
+
+#[test]
+fn a_field_whose_lines_go_down_is_as_thick_as_one_whose_lines_go_across() {
+    let html = "<input id=a><input id=b style='writing-mode:vertical-rl'>";
+    assert_eq!(told(html, "'' + (a.offsetHeight == b.offsetWidth)"), "true");
+}
+
+#[test]
+fn a_cell_goes_by_the_height_that_it_is_told_and_not_by_limits() {
+    let html = "<div style='display:table'><div id=a style='display:table-cell;width:9px;
+        height:40px;min-height:50px'></div></div>";
+    assert_eq!(told(html, "'' + a.offsetHeight"), "40");
+}
