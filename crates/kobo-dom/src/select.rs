@@ -160,9 +160,30 @@ pub struct PseudoElement {
     pub name: Rc<str>,
     pub arg: Option<Rc<str>>,
 }
+/// What the argument of a pseudo-element begins with that is in a picker, so
+/// that it is told apart from the one of the control itself. No argument that
+/// is written by a page can begin like this.
+const IN_PICKER: char = '\u{1}';
+impl PseudoElement {
+    /// For the `::before` of `::picker(select)::before` and its like: which one
+    /// it is for the picker.
+    pub fn in_picker(&self) -> Option<PseudoElement> {
+        let arg = self.arg.as_ref()?.strip_prefix(IN_PICKER)?;
+        Some(PseudoElement {
+            name: self.name.clone(),
+            arg: (!arg.is_empty()).then(|| arg.into()),
+        })
+    }
+}
 impl std::fmt::Display for PseudoElement {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "::{}", crate::token::ident(&self.name))?;
+        if let Some(inner) = self.in_picker() {
+            return match &inner.arg {
+                Some(a) => write!(f, "({a})"),
+                None => Ok(()),
+            };
+        }
         match &self.arg {
             Some(a) => write!(f, "({a})"),
             None if &*self.name == "highlight" => f.write_str("(*)"),
@@ -1019,13 +1040,34 @@ impl<'a, 'b> Parser<'a, 'b> {
             }
             None
         };
-        // Only a marker can be in another generated box, and only in these.
+        // Only a marker can be in another generated box, and only in these. A
+        // picker is a box like that of an element.
+        let mut arg = arg;
         if after_element {
             let inside = parts.iter().rev().find_map(|p| match p {
                 Part::Element(e) => Some(e.name.clone()),
                 _ => None,
             });
             let good = match inside {
+                Some(e) if &*e == "picker" => {
+                    let inner = arg.as_deref().unwrap_or_default();
+                    arg = Some(format!("{IN_PICKER}{inner}").into());
+                    matches!(
+                        &*name,
+                        "before"
+                            | "after"
+                            | "first-line"
+                            | "first-letter"
+                            | "marker"
+                            | "backdrop"
+                            | "selection"
+                            | "highlight"
+                            | "target-text"
+                            | "search-text"
+                            | "spelling-error"
+                            | "grammar-error"
+                    )
+                }
                 Some(e) => matches!(&*e, "before" | "after") && name == "marker",
                 None => true,
             };

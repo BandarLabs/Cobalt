@@ -238,6 +238,8 @@ pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
             "after" => 2,
             "first-letter" => 4,
             "marker" => 8,
+            "checkmark" => 16,
+            "picker-icon" => 32,
             _ => 0,
         },
         _ => 0,
