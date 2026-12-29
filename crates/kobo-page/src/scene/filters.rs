@@ -51,8 +51,8 @@ pub(super) fn of(vm: &mut Vm, n: NodeId, t: &str) -> Option<Filters> {
             drawn(vm, n, name, &mut out, &mut steps, &mut all);
             continue;
         }
-        let amount = amount(&name, &mut inner);
-        steps.extend(mixed(&name, amount).map(TintStep::Mix));
+        let much = amount(&name, &mut inner);
+        steps.extend(mixed(&name, much).map(TintStep::Mix));
     }
     close(&mut steps, false, &mut all);
     out.tint = (!all.is_empty()).then(|| all.into());
@@ -153,8 +153,8 @@ pub fn steps(vm: &mut Vm, n: NodeId, t: &str) -> Vec<Step> {
                 out.push(Step::Fade(part));
             }
             _ => {
-                let amount = amount(&name, &mut inner);
-                out.extend(mixed(&name, amount).map(|m| {
+                let much = amount(&name, &mut inner);
+                out.extend(mixed(&name, much).map(|m| {
                     Step::Tint(Tint {
                         steps: vec![TintStep::Mix(m)],
                         linear: false,

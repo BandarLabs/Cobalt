@@ -10,6 +10,7 @@ use super::{
 use crate::conv;
 use crate::css::color::Space;
 use crate::error::dom_error;
+use crate::focus;
 use crate::idl::{need, new_object};
 use crate::page::page;
 use kobo_dom::NodeId;
@@ -298,6 +299,70 @@ pub fn path(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         _ => {}
     }
+    Ok(Value::UNDEFINED)
+}
+/// How wide the ring is that is drawn around what has the focus, and its color.
+const RING: f32 = 2.0;
+const RING_COLOR: &str = "#005fcc";
+/// `drawFocusIfNeeded`: a ring along the path, if an element that is inside of
+/// the canvas has the focus.
+pub fn focus_ring(vm: &mut Vm, c: &Call) -> Res<Value> {
+    this(vm, c)?;
+    need(vm, c, 1)?;
+    let (path, own) = path_of(vm, c)?;
+    need(vm, c, own + 1)?;
+    let v = c.arg(vm, own);
+    let element = conv::as_node(vm, v).filter(|&n| page(vm).dom.is_element(n));
+    let Some(element) = element else {
+        return Err(vm.type_error("This is not an element."));
+    };
+    let x = this(vm, c)?;
+    let (canvas, now) = (x.element(), x.now.clone());
+    let Some(canvas) = canvas else {
+        return Ok(Value::UNDEFINED);
+    };
+    let p = page(vm);
+    let is_inside = element != canvas && focus::flat_ancestors(p, element).any(|a| a == canvas);
+    if !is_inside || !focus::shows(p, element) {
+        return Ok(Value::UNDEFINED);
+    }
+    let path = match own {
+        1 => path.and_then(|p| p.transform(flat(&now.place))),
+        _ => path,
+    };
+    let Some(path) = path else {
+        return Ok(Value::UNDEFINED);
+    };
+    let line = Line {
+        stroke: Stroke {
+            width: RING,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        },
+        dashes: Vec::new(),
+        offset: 0.0,
+    };
+    // It is a sign for who reads the page, so that nothing the script has set
+    // makes it paler, moves it into a shadow or paints it in another way.
+    let color = vm.new_str(RING_COLOR);
+    vm.root(color);
+    let mut plain = State {
+        cut: now.cut,
+        ..State::new()
+    };
+    let at = STATE.iter().position(|s| s.0 == "strokeStyle");
+    if let Some(s) = at.and_then(|at| Rc::make_mut(&mut plain.set).get_mut(at)) {
+        *s = color;
+    }
+    let ring = Drawn::Stroke(path, line);
+    put(
+        vm,
+        canvas,
+        &plain,
+        "strokeStyle",
+        Transform::identity(),
+        ring,
+    )?;
     Ok(Value::UNDEFINED)
 }
 /// `isPointInPath` and `isPointInStroke`.

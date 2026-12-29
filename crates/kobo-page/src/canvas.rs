@@ -17,12 +17,14 @@ use crate::css::cascade;
 use crate::css::color::{self, Around, Rgba, Space, BLACK};
 use crate::css::decl::Block;
 use crate::css::matrix::{about, times, M, ONE};
+use crate::css::value::tokens;
 use crate::error::dom_error;
 use crate::idl::{
     construct, illegal_this, need, new_object, op, ro, rw, Attr, Interface, INTERFACE,
 };
 use crate::matrix::{self, plane};
 use crate::page::page;
+use kobo_dom::token::Token;
 use kobo_dom::NodeId;
 use kobo_js::data::{ElemKind, HostData, Kind};
 use kobo_js::shape::attr;
@@ -410,11 +412,7 @@ const DRAWS: Interface = Interface {
         op("fill", 0, draw::path).with(0),
         op("stroke", 0, draw::path).with(1),
         op("clip", 0, draw::path).with(2),
-        op("drawFocusIfNeeded", 1, |vm, c| {
-            this(vm, c)?;
-            need(vm, c, 1)?;
-            Ok(Value::UNDEFINED)
-        }),
+        op("drawFocusIfNeeded", 1, draw::focus_ring),
         op("fillText", 3, draw::text).with(0),
         op("strokeText", 3, draw::text).with(1),
         op("drawImage", 3, draw::picture),
@@ -468,11 +466,22 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
             (n.is_finite() && right(n)).then(|| Value::num(n))
         }
         Truth => Some(Value::bool(vm.truthy(v))),
-        Paint(_) if paints => Some(v),
+        Paint(_) if paints => {
+            // From here on what the canvas shows may be of another site,
+            // whether anything is drawn with it or not.
+            let tiles = vm.host_data::<Tiles>(v);
+            if tiles.is_some_and(|t| t.print.foreign) {
+                let n = this(vm, c)?.node;
+                pixels::change(vm, n, true);
+            }
+            Some(v)
+        }
         Paint(_) | Color(_) => {
             let text = vm.to_text(v)?.to_string();
+            let has_letters = this(vm, c)?.of_element;
             let told = match hangs_on_styles(&text) {
                 true => told_here(vm, c, &text)?,
+                false if !has_letters && is_told_in_letters(&text) => None,
                 false => known(&text).0,
             };
             told.map(|t| vm.new_str(&t))
@@ -554,6 +563,18 @@ fn shown_with(s: &str, around: &Around) -> Option<String> {
 fn hangs_on_styles(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     text.contains("currentcolor") || text.contains("light-dark")
+}
+/// Whether a color is worked out with a length that depends on a font, which a
+/// canvas without a place on a page has none for.
+fn is_told_in_letters(text: &str) -> bool {
+    const ALL: [&str; 12] = [
+        "em", "rem", "ex", "rex", "ch", "rch", "ic", "ric", "cap", "rcap", "lh", "rlh",
+    ];
+    text.contains("calc")
+        && tokens(text).iter().any(|t| {
+            matches!(&t.t, Token::Dimension(_, unit)
+                if ALL.iter().any(|a| a.eq_ignore_ascii_case(unit)))
+        })
 }
 /// The same as the first of [`known`] for such a color, with the styles that
 /// the canvas has now.
@@ -1082,6 +1103,40 @@ mod tests {
             "['blur(2px)', 'blur(2)', 'inherit', '', null].map(f => { x.filter = f; return x.filter })
             .join()",
             "blur(2px),blur(2px),blur(2px),blur(2px),blur(2px)",
+        );
+    }
+    #[test]
+    fn a_filter_is_run_over_each_shape_and_one_of_the_page_is_found_by_its_name() {
+        let mut is = page();
+        is(
+            "document.body.insertAdjacentHTML('beforeend', `<svg width=0 height=0><filter id=swap
+            color-interpolation-filters=sRGB><feColorMatrix
+            values='0 0 0 0 0  0 0 0 0 1  0 0 0 0 0  0 0 0 0 1'/></filter></svg>`);
+            x.fillStyle = 'red'; x.filter = 'url(#swap)'; x.fillRect(0, 0, 10, 40);
+            x.filter = 'invert(1)'; x.fillRect(10, 0, 10, 40);
+            x.filter = 'drop-shadow(10px 0 0 blue)'; x.fillRect(20, 0, 10, 40);
+            [at(5, 5), at(15, 5), at(25, 5), at(35, 5)].join(' ')",
+            "0,255,0,255 0,255,255,255 255,0,0,255 0,0,255,255",
+        );
+    }
+    #[test]
+    fn a_ring_is_drawn_for_an_element_inside_that_has_the_focus() {
+        let mut is = page();
+        is(
+            "c.innerHTML = '<a href=#x tabindex=0>a</a>'; var a = c.firstChild;
+            x.rect(10, 10, 20, 20); x.drawFocusIfNeeded(a); var before = at(20, 10);
+            a.focus(); x.globalAlpha = 0; x.drawFocusIfNeeded(a);
+            [before, at(20, 10), fails(() => x.drawFocusIfNeeded('a'))].join(' ')",
+            "0,0,0,0 0,95,204,255 TypeError",
+        );
+    }
+    #[test]
+    fn a_color_told_in_letters_is_none_where_there_are_no_styles() {
+        let mut is = page();
+        is(
+            "var y = new OffscreenCanvas(9, 9).getContext('2d'); y.fillStyle = '#0f0';
+            y.fillStyle = 'rgb(from #f00 calc(r * 1em / 1px) g b)'; y.fillStyle",
+            "#00ff00",
         );
     }
     #[test]
