@@ -4,8 +4,8 @@ mod layout;
 
 use cache::{Cache, Region};
 use kobo_sdk::{
-    action_id, ActionId, Context, PictureHandle, Screen, ScreenBuilder, Task, TaskError, TaskId,
-    TaskOutcome, TilePicture,
+    action_id, ActionId, Context, Orientation, PictureHandle, Screen, ScreenBuilder, Task,
+    TaskError, TaskId, TaskOutcome, TilePicture,
 };
 use layout::{Part, Place, Sheet, View, PROOF};
 use std::collections::VecDeque;
@@ -112,6 +112,8 @@ pub struct Pdf {
     picture: Option<TilePicture>,
     displayed: Option<Place>,
     controls: bool,
+    orientation: Orientation,
+    automatic: bool,
     error: Option<&'static str>,
     steps: u16,
     pending: Option<(TaskId, Request)>,
@@ -133,11 +135,17 @@ impl Pdf {
         shelf: bool,
         place: (u32, u32),
     ) -> Self {
+        let place = Place::restore(place);
         let mut pdf = Self {
             id,
             title,
             shelf,
-            place: Place::restore(place),
+            place,
+            orientation: if place.landscape {
+                Orientation::Landscape
+            } else {
+                Orientation::Portrait
+            },
             steps: 1,
             sheets: VecDeque::new(),
             turns: VecDeque::new(),
@@ -145,10 +153,13 @@ impl Pdf {
             picture: None,
             displayed: None,
             controls: false,
+            automatic: false,
             error: None,
             pending: None,
             cache: Cache::default(),
         };
+        c.watch_orientation(true);
+        c.set_orientation(pdf.orientation);
         pdf.request(c, pdf.place);
         pdf
     }
@@ -162,10 +173,9 @@ impl Pdf {
         self.displayed.map(Place::saved)
     }
 
-    // True when the result is already visible, including a synchronous error.
-    fn request(&mut self, c: &mut Context, target: Place) -> bool {
-        let m = c.metrics();
-        let mut colour = c.panel_shows_colour();
+    fn panel(&self, c: &Context) -> (u16, u16) {
+        let m = c.metrics().oriented(self.orientation);
+        let colour = c.panel_shows_colour();
         let mut width = m.width.clamp(1, 4096);
         let mut height = m.height.clamp(1, 4096);
         // Leave space for the four-word raster header, also on colour panels.
@@ -173,11 +183,59 @@ impl Pdf {
             width = (width * 99 / 100).max(1);
             height = (height * 99 / 100).max(1);
         }
-        let mut width = u16::try_from(width).unwrap_or(1);
-        let mut height = u16::try_from(height).unwrap_or(1);
+        (
+            u16::try_from(width).unwrap_or(1),
+            u16::try_from(height).unwrap_or(1),
+        )
+    }
+
+    /// Follow a sensor once it reports a direction. A reader without one
+    /// keeps the manual switch in the reading controls.
+    pub fn held(&mut self, c: &mut Context, held: Option<Orientation>) -> bool {
+        let Some(orientation) = held else {
+            return false;
+        };
+        let hide_switch = !self.automatic && self.controls;
+        self.automatic = true;
+        self.rotate(c, orientation) || hide_switch
+    }
+
+    fn rotate(&mut self, c: &mut Context, orientation: Orientation) -> bool {
+        if orientation == self.orientation {
+            return false;
+        }
+        self.orientation = orientation;
+        c.set_orientation(orientation);
+        // A proof is independent of the panel. Let it finish before mapping
+        // a restored part to the new orientation.
+        if self
+            .pending
+            .is_some_and(|(_, r)| r.target == self.place && r.render.is_none())
+        {
+            return false;
+        }
+        if let Some((id, _)) = self.pending.take() {
+            c.cancel(id);
+        }
+        self.error = None;
+        self.request(c, self.place)
+    }
+
+    // True when the result is already visible, including a synchronous error.
+    fn request(&mut self, c: &mut Context, target: Place) -> bool {
+        let (mut width, mut height) = self.panel(c);
+        let mut colour = c.panel_shows_colour();
         // Resolve a burst in order, measuring only when a turn crosses into
         // a page whose part count is unknown. Never advance a prefetch.
         let mut target = target;
+        if target == self.place && target.landscape != (self.orientation == Orientation::Landscape)
+        {
+            if let Some((_, sheet)) = self.sheets.iter().find(|(p, _)| *p == target.page) {
+                target.step = sheet.reorient(target, (height, width), (width, height));
+            }
+            target.landscape = self.orientation == Orientation::Landscape;
+            self.place = target;
+        }
         let part = loop {
             let part = if target.plain() {
                 Part::PAGE
@@ -271,7 +329,7 @@ impl Pdf {
         }
         // The wire budget can shrink a colour raster. Reserve its full
         // on-screen size without allocating another copy of the pixels.
-        let panel = c.metrics();
+        let panel = c.metrics().oriented(self.orientation);
         let width = panel.width.clamp(1, 4096).unsigned_abs();
         let height = panel.height.clamp(1, 4096).unsigned_abs();
         let drawn = (
@@ -343,6 +401,10 @@ impl Pdf {
         if let Some((id, _)) = self.pending {
             c.cancel(id);
         }
+        c.watch_orientation(false);
+        if self.orientation == Orientation::Landscape {
+            c.set_orientation(Orientation::Portrait);
+        }
         c.drop_picture(PAGE);
     }
     /// True asks the enclosing app to return to its own shelf.
@@ -357,7 +419,21 @@ impl Pdf {
         } else if a == action_id("pdf-menu") {
             self.controls = !self.controls;
         } else if a == action_id("pdf-start") {
-            self.go(c, Place::restore((0, 0)));
+            self.go(
+                c,
+                Place {
+                    landscape: self.place.landscape,
+                    ..Place::restore((0, 0))
+                },
+            );
+        } else if a == action_id("pdf-landscape") && !self.automatic {
+            self.controls = false;
+            let next = if self.orientation == Orientation::Landscape {
+                Orientation::Portrait
+            } else {
+                Orientation::Landscape
+            };
+            self.rotate(c, next);
         } else if a == action_id("pdf-retry") {
             self.go(c, self.place);
         } else if let Some(shown) = self.displayed {
@@ -417,8 +493,12 @@ impl Pdf {
             if self.steps > 1 {
                 let _ = write!(position, "  ·  Part {} of {}", shown.step + 1, self.steps);
             }
-            return b
-                .unframed_picture(pic, 52)
+            let b = if self.orientation == Orientation::Landscape {
+                b
+            } else {
+                b.unframed_picture(pic, 32)
+            };
+            let b = b
                 .stepper(
                     position,
                     "pdf-previous",
@@ -444,7 +524,18 @@ impl Pdf {
                     "Trim margins",
                     "Use the printed area of each page",
                     shown.trim,
+                );
+            let b = if self.automatic {
+                b
+            } else {
+                b.toggle(
+                    "pdf-landscape",
+                    "Landscape",
+                    "Turn the page sideways",
+                    self.orientation == Orientation::Landscape,
                 )
+            };
+            return b
                 .action_bar([("pdf-menu", "Resume"), ("pdf-close", "Close")])
                 .build();
         }
@@ -469,6 +560,92 @@ mod tests {
         }
         data.push(255);
         TaskOutcome::Completed(data)
+    }
+
+    #[test]
+    fn a_sensor_turn_cancels_stale_pixels_and_restores_the_cached_portrait_page() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "charts.pdf".into(), "Charts".into(), false, 1);
+        assert!(c
+            .take_commands()
+            .contains(&kobo_sdk::Command::WatchOrientation(true)));
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        let stale = pdf.pending.unwrap().0;
+        assert!(!pdf.held(&mut c, Some(Orientation::Landscape)));
+        assert_eq!(pdf.woke(&mut c, stale, &page()), None);
+        assert_eq!(pdf.displayed_place(), Some((1, 0)));
+        let (id, request) = pdf.pending.unwrap();
+        let (_, region) = request.render.unwrap();
+        assert_eq!((region.width, region.height), (1448, 1072));
+        assert!(!pdf.held(&mut c, Some(Orientation::Landscape)));
+        assert_eq!(pdf.pending.unwrap().0, id);
+        let mut data: Vec<_> = [3_u32, 1448, 1072, 1]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        data.resize(16 + 1448 * 1072, 255);
+        pdf.woke(&mut c, id, &TaskOutcome::Completed(data));
+        assert_eq!(pdf.picture.unwrap().source, (1448, 1072));
+        pdf.act(&mut c, action_id("pdf-menu"));
+        let layout = pdf
+            .screen()
+            .layout_for(&c.metrics().oriented(Orientation::Landscape));
+        assert!(layout.rect_of_action(action_id("pdf-landscape")).is_none());
+        assert!(pdf.held(&mut c, Some(Orientation::Portrait)));
+        assert_eq!(pdf.displayed_place(), Some((1, 0)));
+    }
+
+    #[test]
+    fn manual_landscape_is_saved_for_this_document_and_closing_resets_the_panel() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "charts.pdf".into(), "Charts".into(), false, 2);
+        assert!(!pdf.held(&mut c, None));
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        for orientation in [Orientation::Portrait, Orientation::Landscape] {
+            pdf.act(&mut c, action_id("pdf-menu"));
+            let metrics = c.metrics().oriented(orientation);
+            let layout = pdf.screen().layout_for(&metrics);
+            for name in ["pdf-landscape", "pdf-trim", "pdf-close", "pdf-zoom"] {
+                let rect = layout.rect_of_action(action_id(name)).unwrap();
+                assert!(rect.y >= 0 && rect.y + rect.height <= metrics.height);
+            }
+            if orientation == Orientation::Portrait {
+                pdf.act(&mut c, action_id("pdf-landscape"));
+                pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+            }
+        }
+        let saved = pdf.displayed_place().unwrap();
+        assert!(Place::restore(saved).landscape);
+        let _ = c.take_commands();
+        pdf.close(&mut c);
+        let commands = c.take_commands();
+        assert!(commands.contains(&kobo_sdk::Command::WatchOrientation(false)));
+        assert!(commands.contains(&kobo_sdk::Command::SetOrientation(Orientation::Portrait)));
+        let reopened = Pdf::resume(&mut c, "charts.pdf".into(), "Charts".into(), false, saved);
+        assert_eq!(reopened.orientation, Orientation::Landscape);
+        assert_eq!(reopened.place.page, 2);
+    }
+
+    #[test]
+    fn rotating_during_a_proof_keeps_the_right_column_and_the_queued_turn() {
+        let mut c = Context::default();
+        let mut pdf = Pdf::open(&mut c, "charts.pdf".into(), "Charts".into(), false, 0);
+        pdf.woke(&mut c, pdf.pending.unwrap().0, &page());
+        let target = Place {
+            view: View::Columns,
+            step: 2,
+            ..pdf.place
+        };
+        pdf.go(&mut c, target);
+        let proof = pdf.pending.unwrap().0;
+        pdf.act(&mut c, action_id(kobo_read::action::FORWARD));
+        assert!(!pdf.held(&mut c, Some(Orientation::Landscape)));
+        assert_eq!(pdf.woke(&mut c, proof, &page()), Some(false));
+        let (_, request) = pdf.pending.unwrap();
+        let (part, region) = request.render.unwrap();
+        assert_eq!(part.index, part.count / 2 + 1);
+        assert!(region.width > region.height);
+        assert_eq!(pdf.displayed_place(), Some((0, 0)));
     }
 
     #[test]

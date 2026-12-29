@@ -1603,6 +1603,11 @@ served from memory, save both values of `displayed_place()` for this document.
 Pass them back unchanged to `resume`. The first value counts pages from zero.
 The second keeps the reading mode, margin choice and position on that page.
 
+Forward `on_held` to `Pdf::held` and redraw when it returns true. The reader
+watches orientation only while a PDF is open. It follows the sensor when one
+reports a direction and otherwise offers Landscape in the reading controls.
+The saved position includes orientation. Closing restores portrait.
+
 Width keeps the horizontal scale and skips turns that would only reveal blank
 margins. Each open PDF retains up to six recently rendered regions within a
 12 MiB budget, including the next turn. Closing the document frees the cache.

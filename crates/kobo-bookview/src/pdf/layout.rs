@@ -16,6 +16,7 @@ pub(super) struct Place {
     pub page: u32,
     pub view: View,
     pub trim: bool,
+    pub landscape: bool,
     pub step: u16,
 }
 
@@ -23,11 +24,14 @@ impl Place {
     // Keep the offset in the same per-document record as the page. The low
     // three bits describe the view. Old offsets 1..4 are the four corners.
     const SAVED: u32 = 1 << 19;
+    // A page has at most 224 parts. Leave their existing encoding intact.
+    const LANDSCAPE: u32 = 1 << 18;
     const CORNER: u16 = u16::MAX - 4;
 
     pub fn restore((page, offset): (u32, u32)) -> Self {
         let mut place = Self {
             page,
+            landscape: false,
             view: View::Page,
             trim: false,
             step: 0,
@@ -41,19 +45,22 @@ impl Place {
                 2 => View::Columns,
                 _ => View::Page,
             };
+            place.landscape = offset & Self::LANDSCAPE != 0;
             place.trim = offset & 4 != 0;
             if place.view != View::Page {
-                place.step = u16::try_from((offset - Self::SAVED) >> 3).unwrap_or_default();
+                place.step =
+                    u16::try_from((offset & (Self::LANDSCAPE - 1)) >> 3).unwrap_or_default();
             }
         }
         place
     }
 
     pub fn saved(self) -> (u32, u32) {
-        let offset = if self.view == View::Page && !self.trim {
+        let offset = if self.plain() && !self.landscape {
             0
         } else {
             Self::SAVED
+                | (u32::from(self.landscape) * Self::LANDSCAPE)
                 | (u32::from(self.step) << 3)
                 | (u32::from(self.trim) << 2)
                 | self.view as u32
@@ -171,6 +178,22 @@ impl Sheet {
             printed_rows: (right != 0).then(|| [spare(top), UNIT - spare(height - bottom)]),
             gutter,
         })
+    }
+
+    // Keep the same column and relative position when the viewport changes.
+    pub fn reorient(self, place: Place, old: (u16, u16), new: (u16, u16)) -> u16 {
+        if place.step >= Place::CORNER {
+            // Resolve a legacy corner or a backward turn on the new panel.
+            return place.step;
+        }
+        let before = self.part(place, old);
+        let after = self.part(place, new);
+        let columns = if place.view == View::Columns { 2 } else { 1 };
+        let rows = before.count / columns;
+        let new_rows = after.count / columns;
+        let column = before.index / rows;
+        let row = before.index % rows;
+        column * new_rows + row * (new_rows - 1) / (rows - 1).max(1)
     }
 
     pub fn part(self, place: Place, panel: (u16, u16)) -> Part {
@@ -356,6 +379,7 @@ mod tests {
         assert!((5300..=5600).contains(&sheet.gutter));
         let place = Place {
             page: 0,
+            landscape: false,
             step: 0,
             view: View::Columns,
             trim: true,
@@ -382,6 +406,7 @@ mod tests {
             for view in [View::Width, View::Columns] {
                 let mut place = Place {
                     page: 0,
+                    landscape: false,
                     step: 0,
                     view,
                     trim: false,

@@ -349,7 +349,10 @@ impl Needles {
 
     fn show(&self, context: &mut Context) {
         let orientation = self.orientation();
-        if self.sent_orientation.get() != Some(orientation) {
+        if self.pdf.is_some() {
+            // The PDF sets its own direction. Reapply the project setting on return.
+            self.sent_orientation.set(None);
+        } else if self.sent_orientation.get() != Some(orientation) {
             context.set_orientation(orientation);
             self.sent_orientation.set(Some(orientation));
         }
@@ -2144,6 +2147,17 @@ impl KoboApp for Needles {
             self.show(context);
         } else if self.route == Route::Sections {
             self.turn_sections(context, forward);
+            self.show(context);
+        }
+    }
+
+    fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
+        if self
+            .pdf
+            .as_mut()
+            .is_some_and(|pdf| pdf.held(context, orientation))
+        {
+            self.keep_position(context);
             self.show(context);
         }
     }

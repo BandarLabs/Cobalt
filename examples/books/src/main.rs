@@ -3748,6 +3748,17 @@ impl KoboApp for Books {
         }
     }
 
+    fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
+        if self
+            .pdf
+            .as_mut()
+            .is_some_and(|pdf| pdf.held(context, orientation))
+        {
+            self.keep_position(context);
+            self.show(context);
+        }
+    }
+
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         if let Some(paint) = self
             .pdf
@@ -5337,6 +5348,26 @@ mod tests {
         assert!(words(&back).contains("Marked passages"));
         assert_eq!(runner.app().view, View::Reading);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_an_open_pdf_follows_the_orientation_sensor() {
+        use kobo_sdk::Orientation;
+        let mut runner = AppRunner::new(Books::seeded());
+        runner.start();
+        runner.action(action_id("shelf-library"));
+        open(&mut runner, Kind::Pdf);
+        let landscape = runner.held(Some(Orientation::Landscape));
+        assert!(landscape.contains(&Command::SetOrientation(Orientation::Landscape)));
+        assert!(landscape.iter().any(|command| matches!(command,
+            Command::Spawn {
+                work: kobo_sdk::Task::PdfPage { width, height, .. }, ..
+            } if width > height
+        )));
+        let close = runner.action(ActionId::BACK);
+        assert!(close.contains(&Command::WatchOrientation(false)));
+        assert!(close.contains(&Command::SetOrientation(Orientation::Portrait)));
+        assert!(runner.held(Some(Orientation::Landscape)).is_empty());
     }
 
     #[test]
