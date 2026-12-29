@@ -7,6 +7,7 @@ use crate::page::{page, Part};
 use kobo_dom::Text;
 use kobo_js::Vm;
 use std::any::Any;
+use std::collections::BTreeMap;
 
 pub trait Shell {
     fn alert(&mut self, _message: &str) {}
@@ -149,6 +150,77 @@ pub enum Kept {
     Full,
 }
 
+/// Databases that last as long as the program does, for one that has no better
+/// place for them.
+#[derive(Default)]
+pub struct Memory {
+    /// The plan of each, by its origin and its name.
+    pub plans: BTreeMap<(String, Text), Vec<u8>>,
+    /// Heads and values, by the database, the store and the key.
+    pub records: BTreeMap<Place, (Vec<u8>, Vec<u8>)>,
+    /// How often a value was read.
+    pub read: usize,
+    pub full: bool,
+}
+type Place = ((String, Text), u32, Vec<u8>);
+impl Memory {
+    pub fn databases(&self, origin: &str) -> Vec<(Text, Vec<u8>)> {
+        let own = self.plans.iter().filter(|p| p.0 .0 == origin);
+        own.map(|(at, p)| (at.1.clone(), p.clone())).collect()
+    }
+    pub fn records(&self, origin: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
+        let of = |at: &Place| at.0 .0 == origin && at.0 .1 == *database;
+        let own = self.records.iter().filter(|r| of(r.0));
+        own.map(|(at, r)| (at.1, r.0.clone())).collect()
+    }
+    pub fn record(
+        &mut self,
+        origin: &str,
+        database: &Text,
+        store: u32,
+        key: &[u8],
+    ) -> Option<Vec<u8>> {
+        self.read += 1;
+        let at = ((origin.into(), database.clone()), store, key.to_vec());
+        self.records.get(&at).map(|r| r.1.clone())
+    }
+    pub fn keep(&mut self, origin: &str, database: &Text, changes: &[Change]) -> Kept {
+        if self.full {
+            return Kept::Full;
+        }
+        let name = (origin.to_string(), database.clone());
+        for c in changes {
+            match *c {
+                Change::Plan(p) => {
+                    self.plans.insert(name.clone(), p.to_vec());
+                }
+                Change::Gone => {
+                    self.plans.remove(&name);
+                    self.records.retain(|at, _| at.0 != name);
+                }
+                Change::StoreGone(s) => self.records.retain(|at, _| at.0 != name || at.1 != s),
+                Change::Record {
+                    store,
+                    key,
+                    head,
+                    value,
+                } => {
+                    let at = (name.clone(), store, key.to_vec());
+                    let r = self.records.entry(at).or_default();
+                    r.0 = head.to_vec();
+                    if let Some(v) = value {
+                        r.1 = v.to_vec();
+                    }
+                }
+                Change::RecordGone { store, key } => {
+                    self.records.remove(&(name.clone(), store, key.to_vec()));
+                }
+            }
+        }
+        Kept::Yes
+    }
+}
+
 /// A page with nothing around it. Its cookies last as long as it does.
 #[derive(Default)]
 pub struct Alone {
@@ -183,6 +255,8 @@ pub fn shell(vm: &mut Vm) -> &mut dyn Shell {
 }
 pub fn set_shell(vm: &mut Vm, shell: Box<dyn Shell>) {
     page(vm).part::<Held>().0 = shell;
+    #[cfg(feature = "offline")]
+    crate::offline::begin(vm);
 }
 
 #[cfg(test)]

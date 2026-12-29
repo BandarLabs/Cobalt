@@ -527,6 +527,8 @@ fn tell_content(vm: &mut Vm, _: Value) -> Res<()> {
     after(vm, ours, tell, |vm, _| {
         rest::takes_turn(vm);
         note(vm, Moment::ContentEnd);
+        #[cfg(feature = "offline")]
+        crate::offline::clients::page_is_read(vm);
         crate::fonts::look(vm);
         crate::location::show_first(vm)
     })

@@ -147,16 +147,17 @@ fn a_worker_finds_what_belongs_to_it_and_no_document() {
     ].join(' '))";
     let said = talk(LISTEN, worker);
     assert_eq!(said.len(), 2, "{said:?}");
-    assert_eq!(
-        said[1],
+    let none = !cfg!(feature = "offline");
+    let want = format!(
         "undefined undefined undefined undefined undefined true true true \
          [object DedicatedWorkerGlobalScope] true helper https://example.com/w.js /w.js \
-         https://example.com/w.js true true en-US true true false https://example.com string hi \
+         https://example.com/w.js true true en-US {none} true false https://example.com string hi \
          https://example.com/x 2 1 true function function ho undefined"
     );
+    assert_eq!(said[1], want);
 }
 #[test]
-fn a_page_with_workers_says_that_it_has_no_service_workers_and_shares_no_memory() {
+fn a_page_with_workers_says_whether_it_has_service_workers_and_shares_no_memory() {
     let page = "
         console.log('serviceWorker' in navigator, crossOriginIsolated, typeof Worker, typeof SharedWorker);
         console.log(typeof SharedArrayBuffer, 'SharedArrayBuffer' in window);
@@ -165,7 +166,7 @@ fn a_page_with_workers_says_that_it_has_no_service_workers_and_shares_no_memory(
     assert_eq!(
         run(page, &[("w.js", worker)]),
         [
-            "false false function function",
+            &*format!("{} false function function", cfg!(feature = "offline")),
             "undefined false",
             "undefined"
         ]

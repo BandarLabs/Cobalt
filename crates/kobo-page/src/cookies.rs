@@ -182,6 +182,11 @@ impl Why {
             ..Why::default()
         }
     }
+    /// Whether another site has a hand in asking for this address.
+    #[cfg(feature = "offline")]
+    pub fn is_crossed(&self, url: &str) -> bool {
+        self.is_foreign(&Url::parse(url, None))
+    }
     /// Another site has had it before.
     pub fn sent_on(self) -> Why {
         Why {

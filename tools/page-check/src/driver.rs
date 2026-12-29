@@ -1,21 +1,34 @@
 //! Acting on a page the way the tests' own driver asks for it, through the
 //! functions a program uses.
 
-use kobo_dom::NodeId;
+use kobo_dom::{NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
 use kobo_page::cookies::Jar;
 use kobo_page::page::page;
-use kobo_page::shell::{set_shell, Shell};
+use kobo_page::shell::{set_shell, Change, Kept, Memory, Shell};
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
 
 /// Served in the place of `/resources/testdriver-vendor.js`.
 pub const SCRIPT: &str = include_str!("driver.js");
 
-/// The cookies of a test, which its requests and its scripts share.
-struct Cookies(Arc<Mutex<Jar>>);
-impl Shell for Cookies {
+/// The cookies of a test, which its requests and its scripts share, and what it
+/// keeps in databases.
+struct Around(Arc<Mutex<Jar>>, Memory);
+impl Shell for Around {
+    fn databases(&mut self, origin: &str) -> Vec<(Text, Vec<u8>)> {
+        self.1.databases(origin)
+    }
+    fn records(&mut self, origin: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
+        self.1.records(origin, database)
+    }
+    fn record(&mut self, o: &str, database: &Text, store: u32, key: &[u8]) -> Option<Vec<u8>> {
+        self.1.record(o, database, store, key)
+    }
+    fn keep(&mut self, origin: &str, database: &Text, changes: &[Change]) -> Kept {
+        self.1.keep(origin, database, changes)
+    }
     fn cookies(&mut self, url: &str) -> String {
         self.0.lock().expect("no thread panics").get(url, true)
     }
@@ -33,7 +46,7 @@ impl Shell for Cookies {
     }
 }
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
-    set_shell(vm, Box::new(Cookies(jar)));
+    set_shell(vm, Box::new(Around(jar, Memory::default())));
 }
 
 /// `__act(what, ...)`: does something once the script is done, as a person can

@@ -530,6 +530,11 @@ fn may_leave(vm: &mut Vm, who: Who, goal: &SharedPlace, by_person: bool) -> Res<
     })
 }
 /// A frame goes somewhere else than it was going back to.
+/// How a frame goes to the page that is on its way, if that is known.
+#[cfg(feature = "offline")]
+pub fn coming(p: &crate::page::Page, n: NodeId) -> Option<Kind> {
+    p.part_ref::<Histories>()?.coming.get(&n).copied()
+}
 pub fn forget_coming(vm: &mut Vm, n: NodeId) {
     histories(vm).coming.remove(&n);
 }

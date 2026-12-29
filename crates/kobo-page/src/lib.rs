@@ -96,6 +96,8 @@ mod navigation;
 pub mod net;
 pub mod node;
 pub mod observer;
+#[cfg(feature = "offline")]
+pub mod offline;
 pub mod origin;
 pub mod page;
 pub mod pairs;
