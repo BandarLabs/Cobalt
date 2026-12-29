@@ -345,6 +345,9 @@ pub fn number(all: &mut Vec<Rc<PseudoElement>>, p: &Rc<PseudoElement>) -> u16 {
         None => p.clone(),
     };
     let at = all.iter().position(|x| x == p).unwrap_or_else(|| {
+        if &*p.name == "picker" {
+            super::based::note();
+        }
         all.push(p.clone());
         all.len() - 1
     });

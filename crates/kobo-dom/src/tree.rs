@@ -108,6 +108,10 @@ pub enum SlotAssignment {
     #[default]
     Named,
     Manual,
+    /// For the tree that a control to choose by has of its own: the button that
+    /// comes first in it goes to the slot of that name, and all else to the
+    /// other one. What a page says of slots does not count.
+    Picker,
 }
 #[derive(Clone, Debug)]
 pub struct Shadow {
@@ -1242,6 +1246,12 @@ impl Dom {
     /// The name of the slot a node asks for. `None` for what goes in no slot.
     pub fn slot_name(&self, id: NodeId) -> Option<Text> {
         match &self.node(id).data {
+            Data::Element(_) if self.shadows && self.is_by_picker(id) => {
+                Some(match self.is_first_button(id) {
+                    true => Text::from("button"),
+                    false => Text::new(),
+                })
+            }
             Data::Element(_) => Some(
                 self.attr(id, &local_name!("slot"))
                     .cloned()
@@ -1250,6 +1260,21 @@ impl Dom {
             Data::Text(_) | Data::CData(_) => Some(Text::new()),
             _ => None,
         }
+    }
+    /// Whether it is in a control that has a [`SlotAssignment::Picker`].
+    fn is_by_picker(&self, id: NodeId) -> bool {
+        let up = self.node(id).parent.and_then(|u| self.element(u));
+        let root = up.and_then(|e| e.shadow).and_then(|r| self.shadow(r));
+        root.is_some_and(|s| s.slots == SlotAssignment::Picker)
+    }
+    /// Whether an element is a button and the first element in a `select`.
+    /// Such a one is what the control looks like while it is closed.
+    pub fn is_first_button(&self, id: NodeId) -> bool {
+        self.is_html(id, &local_name!("button"))
+            && self
+                .parent(id)
+                .is_some_and(|u| self.is_html(u, &local_name!("select")))
+            && std::iter::successors(self.prev(id), |&n| self.prev(n)).all(|n| !self.is_element(n))
     }
     pub fn is_slot(&self, id: NodeId) -> bool {
         self.is_html(id, &local_name!("slot"))
