@@ -9,6 +9,7 @@ use super::boxes::{self, Frame};
 use super::depth::Moved;
 use super::pictures::{Art, For, Gallery, Of};
 use super::read::{self, Size};
+use super::sheets::{Part, Sheet};
 use super::skin::{self, get, Area, Fit, Skin, P};
 use super::Painter;
 use crate::css::cascade;
@@ -29,6 +30,8 @@ pub enum Work {
     /// around it.
     Context(Id, bool),
     Back(Id),
+    /// One of the boxes that share a space, or a part of one.
+    Sheet(Box<Sheet>),
     /// What there is within a box that is not made of others: text, pictures
     /// and controls.
     Front(Id),
@@ -129,6 +132,7 @@ impl Painter<'_, '_> {
     pub(super) fn step(&mut self, w: Work) {
         match w {
             Work::Context(id, whole) => self.context(id, whole),
+            Work::Sheet(s) => self.sheet(&s),
             Work::Back(id) => {
                 let c = self.clip_of(id);
                 self.go_to(c);
@@ -336,17 +340,38 @@ impl Painter<'_, '_> {
         // What it cuts off itself moves along with it.
         let c = self.clip_around(id);
         self.go_to(c);
+        if let Some(sheets) = self.sheets(id) {
+            return self.space(id, sheets);
+        }
         let skin = self.skin(id);
         let moved = self.moved(id, &skin);
+        self.context_in(id, whole, moved, None);
+    }
+    /// Paints a box where it is moved to, or that which is on a sheet of it.
+    pub(super) fn context_in(&mut self, id: Id, whole: bool, moved: Moved, sheet: Option<&Sheet>) {
         if moved.is_away {
             return;
         }
-        let stick = self.stick_of(id);
+        let skin = self.skin(id);
+        // All sheets of a space go along together.
+        let stick = match sheet {
+            Some(_) => None,
+            None => self.stick_of(id),
+        };
         let mut layer = self.layer(id, &skin, moved);
         if stick.is_some() {
             layer.get_or_insert_with(Layer::default).stick = stick;
         }
+        if let Some(cut) = sheet.and_then(Sheet::corners) {
+            let l = layer.get_or_insert_with(Layer::default);
+            if l.corners.is_none() {
+                l.corners = Some(cut.into());
+            }
+        }
         let mut all = if whole { self.lifted(id) } else { Vec::new() };
+        if sheet.is_some() && self.keeps(id) {
+            all.retain(|x| !self.is_sheet(x.1));
+        }
         // What mixes with all that is behind it sees no further than the box
         // that keeps it together with others. That is so for the page as well,
         // though it makes no difference where that has a color of its own.
@@ -429,25 +454,17 @@ impl Painter<'_, '_> {
 
         let (mut below, mut above) = (Vec::new(), Vec::new());
         if whole {
-            if self.has_space(id) {
-                // The nearest is over the others there, whatever their order.
-                let own = self.nearness(id);
-                let mut near: Vec<_> = all
-                    .into_iter()
-                    .map(|x| (self.nearness(x.1) - own, x))
-                    .collect();
-                near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1 .0.cmp(&b.1 .0)));
-                all = near
-                    .into_iter()
-                    .map(|(far, (_, i, whole))| (if far < -0.01 { -1 } else { 0 }, i, whole))
-                    .collect();
-            } else {
-                all.sort_by_key(|x| x.0);
-            }
+            all.sort_by_key(|x| x.0);
             for (z, id, whole) in all {
                 let list = if z < 0 { &mut below } else { &mut above };
                 list.push(Work::Context(id, whole));
             }
+        }
+        let part = sheet.map_or(Part::All, |s| s.part);
+        if part == Part::Ground {
+            self.work.extend(below.into_iter().rev());
+            self.work.push(Work::Back(id));
+            return;
         }
         let f = self.in_flow(id);
         // The last one that is put on the list is done first.
@@ -460,8 +477,10 @@ impl Painter<'_, '_> {
             Block::Back(i) => Work::Back(i),
             Block::Edges(i) => Work::Edges(i),
         }));
-        work.extend(below.into_iter().rev());
-        work.push(Work::Back(id));
+        if part == Part::All {
+            work.extend(below.into_iter().rev());
+            work.push(Work::Back(id));
+        }
     }
     fn mixes(&mut self, id: Id) -> bool {
         let skin = self.skin(id);
@@ -471,7 +490,7 @@ impl Painter<'_, '_> {
     }
     /// How a box goes along with the screens. What stays in place anyway does
     /// not, and neither does what is in a frame, which is as high as it is.
-    fn stick_of(&self, id: Id) -> Option<Stick> {
+    pub(super) fn stick_of(&self, id: Id) -> Option<Stick> {
         if self.d.look(id).position != Position::Sticky || self.on == 1 || self.depth > 0 {
             return None;
         }
@@ -562,7 +581,7 @@ impl Painter<'_, '_> {
     }
     /// Everything that a box which keeps things together has to paint beside
     /// what is in line with it.
-    fn lifted(&mut self, id: Id) -> Vec<(i32, Id, bool)> {
+    pub(super) fn lifted(&mut self, id: Id) -> Vec<(i32, Id, bool)> {
         let mut out = Vec::new();
         let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
         while let Some(i) = work.pop() {

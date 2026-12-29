@@ -24,6 +24,7 @@ pub mod pictures;
 pub mod read;
 #[cfg(test)]
 mod seen_tests;
+mod sheets;
 pub mod skin;
 pub mod tables;
 pub mod targets;
