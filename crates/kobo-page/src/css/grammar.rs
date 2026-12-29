@@ -191,11 +191,11 @@ const NAMED: &[(&str, &str)] = &[
     ("margin", "auto | <lp>"),
     (
         "content-position",
-        "center | start | end | flex-start | flex-end",
+        "center | start | end | flow-start | flow-end | flex-start | flex-end",
     ),
     (
         "self-place",
-        "center | start | end | self-start | self-end | flex-start | flex-end",
+        "center | start | end | self-start | self-end | flow-start | flow-end | flex-start | flex-end",
     ),
     (
         "self-position",
@@ -789,6 +789,37 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             _ => None,
         },
+        // Both ends of a box, one after the other, are written as one word.
+        "block-ends" => {
+            let mut ends = [false; 2];
+            while let Some(w) = cur.word() {
+                let i = match &*w {
+                    "block" if ends == [false; 2] => {
+                        cur.at += 1;
+                        return Some(w);
+                    }
+                    "block-start" => 0,
+                    "block-end" => 1,
+                    _ => break,
+                };
+                if std::mem::replace(&mut ends[i], true) {
+                    return None;
+                }
+                cur.at += 1;
+            }
+            let word = match ends {
+                [true, true] => "block",
+                [true, false] => "block-start",
+                [false, true] => "block-end",
+                [false, false] => return None,
+            };
+            Some(word.into())
+        }
+        // Properties, of which a few words are none.
+        "will-change" => kind("name", cur).filter(|w| {
+            let is = |x: &&str| w.eq_ignore_ascii_case(x);
+            !["auto", "all", "will-change"].iter().any(is)
+        }),
         "dashed" => match cur.next()? {
             Token::Ident(s) if s.starts_with("--") => Some(escaped(s)),
             _ => None,

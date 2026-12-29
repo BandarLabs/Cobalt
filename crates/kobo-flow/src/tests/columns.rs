@@ -1,4 +1,4 @@
-use crate::style::{Clear, Display, Float, Position};
+use crate::style::{Clear, Display, Float, Overflow, Position};
 use crate::{Average, Flow, Id, Kind, Len, Look, Style};
 use std::rc::Rc;
 
@@ -756,7 +756,9 @@ fn the_last_enclosed_margin_ends_at_the_break() {
     );
     f.lay_out();
     assert_eq!(f.origin(next), [100., 0.]);
-    assert_eq!(f.column_pieces(wrapper), [[0., 0., 100.]]);
+    // It ends with the column, so there is nothing to divide.
+    assert_eq!(f.place(wrapper).size[1], 100.);
+    assert!(f.column_pieces(wrapper).is_empty());
 }
 
 #[test]
@@ -819,7 +821,389 @@ fn forced_flex_row_break_paints_to_the_balanced_column_edge() {
     let second = add(&mut f, parent, row(40., true));
     f.lay_out();
     // The taller row sets the height of both columns. The container
-    // fills the first one without stretching the row or shifting the next.
+    // fills the first one, and the second row reaches out of what is left of it.
     assert_eq!(f.origin(second), [100., 0.]);
-    assert_eq!(f.column_pieces(parent), [[0., 0., 40.], [100., 0., 40.]]);
+    assert_eq!(f.column_pieces(parent), [[0., 0., 40.], [100., 0., 10.]]);
+}
+
+fn unbroken(height: f32) -> Style {
+    Style {
+        unbroken: true,
+        ..block(height)
+    }
+}
+
+fn of_kind(display: Display) -> Style {
+    Style {
+        display,
+        ..Style::default()
+    }
+}
+
+#[test]
+fn a_grid_gets_longer_by_what_its_rows_leave_empty_at_the_end_of_a_column() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let grid = add(&mut f, root, of_kind(Display::Grid));
+    let first = add(&mut f, grid, unbroken(60.));
+    let second = add(&mut f, grid, unbroken(60.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(first), [0., 0.]);
+    assert_eq!(f.origin(second), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 60.]);
+    assert_eq!(f.column_pieces(grid), [[0., 0., 100.], [100., 0., 60.]]);
+}
+
+#[test]
+fn a_flexible_row_is_as_high_as_its_longest_item_is_between_columns() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let flex = add(&mut f, root, of_kind(Display::Flex));
+    let item = Style {
+        size: [Len::Px(50.), Len::Auto],
+        ..block(0.)
+    };
+    let long = add(&mut f, flex, item.clone());
+    add(&mut f, flex, item);
+    add(&mut f, long, unbroken(60.));
+    let pushed = add(&mut f, long, unbroken(60.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(pushed), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 60.]);
+    assert_eq!(f.column_pieces(flex), [[0., 0., 100.], [100., 0., 60.]]);
+}
+
+#[test]
+fn a_row_of_a_grid_goes_on_in_the_column_that_one_of_its_items_asks_for() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let grid = add(&mut f, root, of_kind(Display::Grid));
+    add(&mut f, grid, block(20.));
+    let asking = add(
+        &mut f,
+        grid,
+        Style {
+            column_breaks: [true, false],
+            ..block(20.)
+        },
+    );
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(asking), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 20.]);
+}
+
+#[test]
+fn a_cell_gets_higher_with_what_goes_to_the_next_column_in_it() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let table = add(&mut f, root, of_kind(Display::Table));
+    let row = add(&mut f, table, of_kind(Display::Row));
+    let cell = add(&mut f, row, of_kind(Display::Cell));
+    add(&mut f, cell, unbroken(60.));
+    let pushed = add(&mut f, cell, unbroken(60.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(pushed), [100., 0.]);
+    assert_eq!(f.origin(next), [100., 60.]);
+}
+
+#[test]
+fn the_head_of_a_table_is_there_again_in_the_next_column() {
+    let (mut f, root) = columns(3, Len::Px(100.), true);
+    let table = add(&mut f, root, of_kind(Display::Table));
+    let head = add(
+        &mut f,
+        table,
+        Style {
+            unbroken: true,
+            ..of_kind(Display::HeadGroup)
+        },
+    );
+    add(&mut f, head, block(20.));
+    add(&mut f, table, block(150.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.column_repeats(table), [(head, [100., 0.])]);
+    assert_eq!(f.origin(next), [100., 90.]);
+}
+
+#[test]
+fn the_foot_of_a_table_is_there_already_at_the_end_of_the_column_before() {
+    let (mut f, root) = columns(3, Len::Px(100.), true);
+    let table = add(&mut f, root, of_kind(Display::Table));
+    add(&mut f, table, block(150.));
+    let foot = add(
+        &mut f,
+        table,
+        Style {
+            unbroken: true,
+            ..of_kind(Display::FootGroup)
+        },
+    );
+    add(&mut f, foot, block(20.));
+    f.lay_out();
+    assert_eq!(f.origin(foot), [100., 70.]);
+    assert_eq!(f.column_repeats(table), [(foot, [-100., 10.])]);
+}
+
+fn spanner(height: f32) -> Style {
+    Style {
+        column_span_all: true,
+        ..block(height)
+    }
+}
+
+#[test]
+fn a_block_goes_on_after_what_goes_over_all_columns_from_within_it() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    // Its height counts nothing of what goes over the columns.
+    let around = add(&mut f, root, block(250.0));
+    let first = add(&mut f, around, block(100.0));
+    let over = add(&mut f, around, spanner(20.0));
+    let second = add(&mut f, around, block(100.0));
+    let after = add(&mut f, root, block(50.0));
+    f.lay_out();
+    assert_eq!(f.origin(first), [0.0, 0.0]);
+    assert_eq!(f.origin(over), [0.0, 50.0]);
+    assert_eq!(f.place(over).size, [200.0, 20.0]);
+    assert_eq!(f.origin(second), [0.0, 70.0]);
+    assert_eq!(f.origin(after), [100.0, 120.0]);
+    assert_eq!(f.place(root).size[1], 170.0);
+}
+
+#[test]
+fn columns_before_what_goes_over_them_are_balanced_although_others_are_filled() {
+    let (mut f, root) = columns(2, Len::Auto, true);
+    let first = add(&mut f, root, block(100.0));
+    let over = add(&mut f, root, spanner(10.0));
+    f.lay_out();
+    assert_eq!(
+        f.column_pieces(first),
+        [[0.0, 0.0, 50.0], [100.0, 0.0, 50.0]]
+    );
+    assert_eq!(f.origin(over), [0.0, 50.0]);
+}
+
+#[test]
+fn a_column_does_not_end_between_a_block_and_the_first_or_last_thing_in_it() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let around = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Block,
+            padding: [Len::Px(25.0), Len::ZERO, Len::Px(25.0), Len::ZERO],
+            ..Style::default()
+        },
+    );
+    add(
+        &mut f,
+        around,
+        Style {
+            ignores_contents: [true; 2],
+            ..block(50.0)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.place(root).size[1], 100.0);
+}
+
+#[test]
+fn gaps_between_columns_stop_at_the_gap_between_two_rows() {
+    let (mut f, root) = columns(2, Len::Auto, true);
+    let look = Style {
+        has_lines: true,
+        gap: [Len::Px(10.0), Len::Px(20.0)],
+        column_height: Some(50.0),
+        ..f.look(root).style.clone()
+    };
+    f.set_look(root, Look::new(look));
+    add(&mut f, root, block(200.0));
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(root);
+    assert_eq!(pieces.len(), 1);
+    let gaps = &pieces[0].0;
+    assert_eq!(gaps.len(), 2);
+    let column: Vec<_> = gaps[0].parts.iter().map(|p| [p.from, p.to]).collect();
+    assert_eq!(
+        (gaps[0].is_row, gaps[0].middle, gaps[0].wide),
+        (false, 100.0, 20.0)
+    );
+    assert_eq!(column, [[0.0, 50.0], [60.0, 110.0]]);
+    assert_eq!(gaps[0].parts[0].ends, [None, Some(10.0)]);
+    let row: Vec<_> = gaps[1].parts.iter().map(|p| [p.from, p.to]).collect();
+    assert_eq!((gaps[1].is_row, gaps[1].middle), (true, 55.0));
+    assert_eq!(row, [[0.0, 90.0], [110.0, 200.0]]);
+}
+
+#[test]
+fn a_gap_that_a_column_ends_in_is_in_neither_piece_of_a_grid() {
+    use crate::style::{List, Most, Template, Track, Tracks};
+    let (mut f, root) = columns(2, Len::Px(125.0), true);
+    let track = Track {
+        least: Len::Px(50.0),
+        most: Most::Is(Len::Px(50.0)),
+    };
+    let tracks = |n: usize| Template {
+        before: List {
+            tracks: vec![track; n],
+            names: vec![Vec::new(); n + 1],
+        },
+        ..Template::default()
+    };
+    let grid = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            gap: [Len::Px(20.0); 2],
+            tracks: Some(Rc::new(Tracks {
+                columns: tracks(1),
+                rows: tracks(3),
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    for _ in 0..3 {
+        add(&mut f, grid, block(50.0));
+    }
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(grid);
+    let middles: Vec<Vec<f32>> = pieces
+        .iter()
+        .map(|(gaps, _)| gaps.iter().map(|g| g.middle).collect())
+        .collect();
+    // The second row ends at 120, and a column is 125 high.
+    assert_eq!(middles, [vec![60.0], vec![]]);
+}
+
+#[test]
+fn a_box_as_narrow_as_its_columns_has_room_for_all_and_for_what_goes_over_them() {
+    for (wide, over, expected) in [
+        (Len::MinContent, 50.0, 210.0),
+        (Len::MaxContent, 50.0, 210.0),
+        (Len::MinContent, 250.0, 250.0),
+        (Len::MaxContent, 250.0, 250.0),
+    ] {
+        let (mut f, root) = columns(1, Len::Auto, false);
+        let kid = |wide: f32| Style {
+            size: [Len::Px(wide), Len::Px(10.0)],
+            ..block(0.0)
+        };
+        let set = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                gap: [Len::Px(10.0); 2],
+                size: [wide, Len::Auto],
+                ..block(0.0)
+            },
+        );
+        add(&mut f, set, kid(100.0));
+        add(
+            &mut f,
+            set,
+            Style {
+                column_span_all: true,
+                ..kid(over)
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.place(set).size[0], expected);
+    }
+}
+
+#[test]
+fn gaps_between_columns_begin_below_a_title_on_the_border() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let look = Style {
+        has_lines: true,
+        framed: true,
+        ..f.look(root).style.clone()
+    };
+    f.set_look(root, Look::new(look));
+    add(
+        &mut f,
+        root,
+        Style {
+            title: true,
+            ..block(15.0)
+        },
+    );
+    add(&mut f, root, block(80.0));
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(root);
+    let part = pieces[0].0[0].parts[0];
+    assert_eq!([part.from, part.to], [15.0, 55.0]);
+}
+
+#[test]
+fn a_gap_before_a_row_that_goes_to_the_next_column_is_gone() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let look = Style {
+        has_lines: true,
+        gap: [Len::Px(10.); 2],
+        ..of_kind(Display::Grid)
+    };
+    let grid = add(&mut f, root, look);
+    for high in [20., 20., 60., 20.] {
+        add(&mut f, grid, unbroken(high));
+    }
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(grid);
+    let middles: Vec<Vec<f32>> = pieces
+        .iter()
+        .map(|(gaps, _)| gaps.iter().map(|g| g.middle).collect())
+        .collect();
+    // The third row begins the second column, and the last one is 10 below it.
+    assert_eq!(middles, [vec![25.], vec![165.]]);
+}
+
+#[test]
+fn columns_filled_one_after_the_other_have_gaps_to_the_end_of_their_box() {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let look = Style {
+        has_lines: true,
+        ..f.look(root).style.clone()
+    };
+    f.set_look(root, Look::new(look));
+    add(&mut f, root, block(150.));
+    f.lay_out();
+    let pieces = f.gaps_in_pieces(root);
+    assert_eq!(pieces.len(), 1);
+    let gaps = &pieces[0].0;
+    assert_eq!(gaps.len(), 1);
+    assert_eq!([gaps[0].parts[0].from, gaps[0].parts[0].to], [0., 100.]);
+}
+
+fn clipped(height: f32) -> Style {
+    Style {
+        overflow: [Overflow::Clip; 2],
+        ..block(height)
+    }
+}
+
+#[test]
+fn a_box_that_cuts_off_but_never_scrolls_goes_on_in_the_next_column() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let outer = add(&mut f, root, clipped(100.));
+    add(&mut f, outer, block(50.));
+    let second = add(&mut f, outer, block(50.));
+    f.lay_out();
+    assert_eq!(f.column_pieces(outer).len(), 2);
+    assert_eq!(f.origin(second), [100., 0.]);
+}
+
+#[test]
+fn what_a_box_cuts_off_at_its_end_asks_for_no_column() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let outer = add(&mut f, root, clipped(40.));
+    add(&mut f, outer, block(40.));
+    add(&mut f, outer, block(200.));
+    let next = add(&mut f, root, block(40.));
+    f.lay_out();
+    assert!(f.column_pieces(outer).is_empty());
+    assert_eq!(f.origin(next), [100., 0.]);
 }

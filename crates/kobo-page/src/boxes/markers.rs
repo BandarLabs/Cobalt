@@ -105,6 +105,7 @@ impl Own {
             block_from_far: m.from_right,
             upward: false,
             right_to_left: m.reversed,
+            upright: false,
         };
         let group = self.ids[0];
         let sides = ["block-start", "inline-start", "inline-end", "block-end"];

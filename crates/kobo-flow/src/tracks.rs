@@ -2,7 +2,7 @@
 //! placed by hand would be among them.
 
 use crate::style::{AlignContent, AlignItems, Display, FlexDirection, Len, Look, Tracks, Turned};
-use crate::{Flow, Got, Id, Kind};
+use crate::{Flow, Got, Id, Kind, PAGE};
 use std::rc::Rc;
 
 pub(crate) fn is_share(l: Len) -> bool {
@@ -31,6 +31,39 @@ impl Stance {
                 _ => Some(AlignItems::End),
             },
             safe: self.safe.map(|is_end| !is_end),
+        }
+    }
+    /// What is safe along one side of a box whose lines go one way is so along
+    /// the other side of one around it whose lines go the other way. Pages rely
+    /// on it. `back` is how that one goes.
+    pub fn trade_safety(both: &mut [Stance; 2], back: [bool; 2]) {
+        let safe = both.map(|s| s.safe.is_some());
+        for i in 0..2 {
+            both[i].safe = safe[1 - i].then_some(back[i]);
+        }
+    }
+    /// Where something of a size begins that stands so between two places in
+    /// a room it was not laid out in. It may go out of its place, but where that
+    /// is not safe no further than the room goes on both sides.
+    pub fn within(self, from: f32, to: f32, whole: f32, size: f32) -> f32 {
+        let free = Stance { safe: None, ..self };
+        let at = from + free.by(to - from - size);
+        let Some(is_end) = self.safe else {
+            return at;
+        };
+        let (low, high) = match self.side {
+            Some(AlignItems::Center) => {
+                let middle = (from + to) / 2.0;
+                let half = middle.min(whole - middle);
+                (middle - half, middle + half)
+            }
+            Some(AlignItems::End | AlignItems::LastBaseline) => (0.0, to),
+            _ => (from, whole),
+        };
+        match is_end {
+            _ if size <= high - low + 0.01 => at,
+            true => high - size,
+            false => low,
         }
     }
     /// How far from the start something is, where so much room is left.
@@ -178,10 +211,12 @@ impl Flow {
             text.clear();
         };
         for &k in kids.iter() {
-            let n = self.node(k);
-            if n.look.is_out() || Some(k) == title {
+            // Text before and after what is taken out is not one text.
+            if Some(k) == title || self.node(k).look.is_out() {
+                done(self, &mut text, &mut out);
                 continue;
             }
+            let n = self.node(k);
             if matches!(n.kind, Kind::Text(_) | Kind::Break | Kind::MayBreak) {
                 text.push(k);
                 continue;
@@ -246,12 +281,59 @@ impl Flow {
                     t.safe.items[i]
                 };
                 let side = AlignItems::alone(AlignItems::of(own[i], all[i]));
+                let side = match Self::lanes_back(look)[i] {
+                    // Items begin at the other end there, and so does this one.
+                    true => side.map_or(Some(AlignItems::FlexEnd), |s| Some(s.the_other_way())),
+                    false => side,
+                };
                 way.stance(side, is_safe, Self::turned(kid))
             };
             if way.back {
                 s = s.mirrored();
             }
             out[axis] = s;
+        }
+        out
+    }
+    /// Turns a box placed by hand to where it wants to stand by itself among
+    /// the blocks it would be in. That box around it gives it the length of a
+    /// line, and across lines only the edge where it would begin. Tells the
+    /// side of the page the lines go along, where they begin from the left or
+    /// the top, seen from the corner that `still` is at, and how long they are.
+    pub(crate) fn still_in_blocks(
+        &self,
+        id: Id,
+        stances: &mut [Stance; 2],
+    ) -> Option<(usize, f32, f32)> {
+        let look = &self.node(id).look;
+        let own = look.stands_at();
+        let owner = self.node(id).place.still_in;
+        if own == [None; 2] || owner == PAGE {
+            return None;
+        }
+        let safe = look.tracks.as_ref().map_or([false; 2], |t| t.safe.own);
+        let n = self.node(owner);
+        let mut out = None;
+        for (i, axis) in [n.look.mode.line(), n.look.mode.block()]
+            .into_iter()
+            .enumerate()
+        {
+            let side = AlignItems::alone(AlignItems::of(own[i], None));
+            // Which column it would be in is not known here.
+            if side.is_none() || (i == 0 && n.look.columns.is_some()) {
+                continue;
+            }
+            let way = Way::of(&n.look, axis);
+            let s = way.stance(side, safe[i], Self::turned(look));
+            stances[axis] = if way.back { s.mirrored() } else { s };
+            if i == 0 {
+                let p = &n.place;
+                let (a, b) = [(3, 1), (0, 2)][axis];
+                let frame = p.frame(n.look.mode);
+                let edge = frame[a] + frame[b] + p.padding[a] + p.padding[b];
+                let line = (p.size[axis] - edge).max(0.0);
+                out = Some((axis, if way.back { -line } else { 0.0 }, line));
+            }
         }
         out
     }

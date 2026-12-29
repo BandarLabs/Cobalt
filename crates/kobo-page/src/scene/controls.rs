@@ -452,7 +452,9 @@ impl Painter<'_, '_> {
                 ..Layer::default()
             }));
         }
-        let way = Some(self.d.look(id).mode.reversed);
+        let look = self.d.look(id);
+        // Each line may go its own way.
+        let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(look.mode.reversed);
         let runs = self.fonts.runs_along(font, text, [x, y], color, way);
         self.text_items(runs);
         if wide {
@@ -472,6 +474,7 @@ impl Painter<'_, '_> {
         let align = match self.d.look(id).align {
             kobo_flow::style::TextAlign::Center => 0.5,
             kobo_flow::style::TextAlign::Right => 1.0,
+            kobo_flow::style::TextAlign::Left => 0.0,
             kobo_flow::style::TextAlign::End if !self.d.look(id).mode.reversed => 1.0,
             _ if self.d.look(id).mode.reversed => 1.0,
             _ => 0.0,
@@ -626,14 +629,23 @@ impl Painter<'_, '_> {
             ..Layer::default()
         }));
         let look = self.d.look(id);
-        let (wraps, back) = (look.space.wrap, look.mode.reversed);
+        let (wraps, is_back) = (look.space.wrap, look.mode.reversed);
+        // Each line may go its own way.
+        let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(is_back);
+        let share = match look.align {
+            kobo_flow::style::TextAlign::Center => 0.5,
+            kobo_flow::style::TextAlign::Right => 1.0,
+            kobo_flow::style::TextAlign::Left => 0.0,
+            kobo_flow::style::TextAlign::End => f32::from(u8::from(!is_back)),
+            _ => f32::from(u8::from(is_back)),
+        };
         let lines = match wraps {
             true => self.wrapped(&font, text, room.size[0]),
             false => self.wrapped(&font, text, f32::INFINITY),
         };
         // While somebody writes, or has moved it, all of a line is there.
         let ends = match caret.is_none() && along == 0.0 {
-            true => self.line_ends(id).filter(|_| !back),
+            true => self.line_ends(id).filter(|_| !is_back),
             false => None,
         };
         let left = room.at[0] - along;
@@ -643,25 +655,38 @@ impl Painter<'_, '_> {
             if y > inner.at[1] + inner.size[1] {
                 break;
             }
+            let start = match share > 0.0 || is_back {
+                true => {
+                    let free = room.size[0] - self.fonts.width(&font, &text[*from..*to]);
+                    // What there is no room for goes beyond the end of a line.
+                    left + match free < 0.0 {
+                        true if is_back => free,
+                        true => 0.0,
+                        false => free * share,
+                    }
+                }
+                false => left,
+            };
             if let Some(c) = caret.filter(|c| c.len() >= *from && c.len() <= *to) {
-                let x = left + self.fonts.width(&font, &c[*from..]);
+                let x = start + self.fonts.width(&font, &c[*from..]);
                 at = Some([x, y]);
             }
             if y + line > inner.at[1] {
                 let text = &text[*from..*to];
                 let is_short = ends.as_ref().is_some_and(|e| {
-                    let at = [left, y + base];
+                    let at = [start, y + base];
                     self.short_at(&font, text, at, room.size[0], color, e, false)
                 });
                 if !is_short {
-                    let runs = self.fonts.runs(&font, text, [left, y + base], color);
+                    let at = [start, y + base];
+                    let runs = self.fonts.runs_along(&font, text, at, color, way);
                     self.text_items(runs);
                 }
             }
             y += line;
         }
         if caret.is_some() && lines.is_empty() {
-            at = Some([left, room.at[1]]);
+            at = Some([left + room.size[0] * share, room.at[1]]);
         }
         if let Some([x, y]) = at {
             let ink = self.caret_color(n, ink);

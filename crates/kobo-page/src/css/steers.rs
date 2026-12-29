@@ -190,6 +190,7 @@ mod tests {
             block_from_far: false,
             upward: false,
             right_to_left: false,
+            upright: false,
         };
         assert_eq!(side("block-start", &m), Some(0));
         assert_eq!(side("inline-start", &m), Some(3));

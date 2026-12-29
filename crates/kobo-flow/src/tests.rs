@@ -4,11 +4,15 @@ use crate::style::*;
 mod changes;
 mod clamps;
 mod columns;
+mod edges;
 mod flexes;
 mod formulas;
 mod grids;
 mod margins;
+mod pages;
+mod placed;
 mod resized;
+mod ruby;
 mod scripts;
 mod steps;
 
@@ -646,6 +650,31 @@ fn cells_that_share_borders_give_room_for_half_of_the_widest_one() {
 }
 
 #[test]
+fn a_column_shares_its_borders_with_the_cells_and_a_hidden_one_takes_no_room() {
+    let part = |display, border: f32| Style {
+        display,
+        border: [border; 4],
+        collapse_borders: true,
+        ..block()
+    };
+    let mut p = Page::new(block());
+    let t = p.add(p.root, part(Display::Table, 0.0));
+    let column = p.add(t, part(Display::Column, 6.0));
+    let row = p.add(t, part(Display::Row, 0.0));
+    let a = p.add(row, part(Display::Cell, 2.0));
+    p.text(a, "a");
+    let b = p.add(row, part(Display::Cell, 2.0));
+    p.text(b, "b");
+    assert_eq!(p.at(a), [3.0, 3.0, 16.0, 16.0]);
+    assert_eq!(p.at(b)[2], 14.0);
+    let mut hushed = part(Display::Column, 0.0);
+    hushed.hushed = [true; 4];
+    p.flow.set_look(column, Look::new(hushed));
+    // The second cell still has half of its own above and below.
+    assert_eq!(p.at(a), [0.0, 1.0, 10.0, 12.0]);
+}
+
+#[test]
 fn a_box_placed_by_hand_is_measured_from_the_next_one_that_holds_it() {
     let mut p = Page::new(block());
     let mut outer = sized(50.0, 40.0);
@@ -1043,6 +1072,39 @@ fn words_written_leftward_go_on_across_the_boxes_of_a_line() {
 }
 
 #[test]
+fn after_a_forced_end_of_a_line_the_next_letters_say_where_it_begins() {
+    let mut style = sized(100.0, 50.0);
+    style.bidi = Bidi::Plaintext;
+    let mut p = Page::new(style);
+    let one = p.text(p.root, "a");
+    p.put(p.root, Kind::Break, along());
+    let two = p.text(p.root, "\u{5d0}\u{5d1}");
+    assert_eq!(p.lines(one), [[0.0, 0.0, 10.0, 10.0]]);
+    assert_eq!(p.lines(two), [[80.0, 10.0, 20.0, 10.0]]);
+}
+
+#[test]
+fn letters_that_stand_side_by_side_have_the_room_of_one_with_the_spaces_beside_them() {
+    use crate::style::{FontDetails, Turned};
+    let mut style = along();
+    style.mode.vertical = true;
+    style.font = Rc::new(Font {
+        details: Some(Rc::new(FontDetails {
+            turned: Turned::Together,
+            ..FontDetails::default()
+        })),
+        ..(*style.font).clone()
+    });
+    let mut root = block();
+    root.mode.vertical = true;
+    let mut p = Page::new(root);
+    let span = p.add(p.root, along());
+    let text = p.put(span, Kind::Text("  12 ".into()), style);
+    let high = p.lines(text)[0][3];
+    assert_eq!(high, 10.0);
+}
+
+#[test]
 fn in_a_paragraph_that_goes_leftward_other_words_and_numbers_go_rightward() {
     let mut style = sized(300.0, 50.0);
     style.mode.reversed = true;
@@ -1080,6 +1142,37 @@ fn a_box_that_is_cut_by_the_order_of_the_text_has_two_pieces() {
     p.flow.set_look(span, Look::new(s));
     p.flow.lay_out();
     assert_eq!(p.lines(span), [[10.0, 0.0, 30.0, 10.0]]);
+}
+
+#[test]
+fn a_block_that_says_so_turns_its_own_letters_around() {
+    let mut style = sized(300.0, 50.0);
+    style.mode.reversed = true;
+    style.bidi = Bidi::Override;
+    let mut p = Page::new(style);
+    let one = p.text(p.root, "ab");
+    let two = p.put(p.root, Kind::Break, along());
+    let three = p.text(p.root, "cd");
+    let got = seen(&mut p, &[one, two, three]);
+    let got: Vec<_> = got.iter().map(|g| (g.0, &*g.1, g.2)).collect();
+    // The paragraph after a break is turned around too.
+    assert_eq!(got, [(280.0, "ab", true), (280.0, "cd", true)]);
+}
+
+#[test]
+fn a_box_that_begins_at_its_right_has_that_edge_on_its_first_line() {
+    let mut p = Page::new(sized(300.0, 50.0));
+    let mut style = along();
+    style.mode.reversed = true;
+    style.margin[3] = Len::Px(30.0);
+    let span = p.add(p.root, style);
+    p.text(span, "ab");
+    p.put(span, Kind::Break, along());
+    p.text(span, "cd");
+    assert_eq!(
+        p.lines(span),
+        [[0.0, 0.0, 20.0, 10.0], [30.0, 10.0, 20.0, 10.0]]
+    );
 }
 
 #[test]
@@ -2081,5 +2174,175 @@ fn a_single_monolithic_track_keeps_its_parent_whole() {
         );
         p.flow.lay_out();
         assert!(p.flow.column_pieces(tracks).is_empty());
+    }
+}
+
+fn part(display: Display) -> Style {
+    Style { display, ..block() }
+}
+/// A table with a row of cells in it.
+fn row_of(p: &mut Page, table: Style, cells: Vec<Style>) -> (Id, Vec<Id>) {
+    let t = p.add(p.root, table);
+    let row = p.add(t, part(Display::Row));
+    let cells = cells.into_iter().map(|c| p.add(row, c)).collect();
+    (t, cells)
+}
+
+#[test]
+fn a_cell_without_rows_goes_down_to_the_end_of_its_group() {
+    let mut p = Page::new(block());
+    let t = p.add(p.root, part(Display::Table));
+    let mut first = 0;
+    for i in 0..3 {
+        let row = p.add(t, part(Display::Row));
+        if i == 0 {
+            first = p.add(row, part(Display::Cell));
+            p.flow.set_spans(first, [1, 0]);
+        }
+        let cell = p.add(row, part(Display::Cell));
+        p.text(cell, "aa");
+    }
+    assert_eq!(p.at(first)[3], 30.0);
+}
+
+#[test]
+fn a_share_in_a_fixed_table_has_the_edges_of_its_cell_beside_it() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[0] = Len::Px(100.0);
+    table.fixed_table = true;
+    let mut plain = part(Display::Cell);
+    plain.padding = [Len::ZERO, Len::Px(10.0), Len::ZERO, Len::Px(10.0)];
+    let mut half = plain.clone();
+    half.size[0] = Len::Part(0.5);
+    let (_, cells) = row_of(&mut p, table, vec![plain.clone(), half, plain]);
+    assert_eq!(p.at(cells[1])[2], 70.0);
+    assert_eq!(p.at(cells[0])[2], 15.0);
+}
+
+#[test]
+fn a_wide_cell_leaves_each_share_as_much_as_it_asks_for() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[0] = Len::Px(100.0);
+    let mut most = part(Display::Cell);
+    most.size[0] = Len::Part(0.9);
+    let (t, cells) = row_of(&mut p, table, vec![most, part(Display::Cell)]);
+    let row = p.add(t, part(Display::Row));
+    let wide = p.add(row, part(Display::Cell));
+    p.flow.set_spans(wide, [2, 1]);
+    p.text(wide, "aaaaaaaa");
+    assert_eq!(p.at(cells[0])[2], 90.0);
+}
+
+#[test]
+fn a_cell_without_a_line_stays_at_the_top_and_moves_no_other() {
+    let mut p = Page::new(block());
+    let mut high = part(Display::Cell);
+    high.size[1] = Len::Px(30.0);
+    let (t, cells) = row_of(&mut p, part(Display::Table), vec![high.clone(), high]);
+    let text = p.text(cells[0], "a");
+    assert_eq!(p.at(t)[3], 30.0);
+    assert_eq!(p.lines(text)[0][1], 0.0);
+}
+
+#[test]
+fn what_scrolls_in_a_cell_is_as_high_as_the_table_makes_that() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[1] = Len::Px(50.0);
+    let (t, cells) = row_of(&mut p, table, vec![part(Display::Cell)]);
+    let mut look = block();
+    look.size[1] = Len::Part(1.0);
+    look.overflow = [Overflow::Scroll; 2];
+    let pane = p.add(cells[0], look);
+    p.add(pane, sized(10.0, 200.0));
+    assert_eq!(p.at(t)[3], 50.0);
+    assert_eq!(p.at(pane)[3], 50.0);
+    // Where nothing says how high the table is, all of it is there.
+    p.flow.set_look(t, Look::new(part(Display::Table)));
+    assert_eq!(p.at(pane)[3], 200.0);
+}
+
+#[test]
+fn columns_that_no_cell_begins_in_take_no_room() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.spacing = [5.0; 2];
+    let mut cell = part(Display::Cell);
+    cell.size[0] = Len::Px(20.0);
+    let (t, cells) = row_of(&mut p, table, vec![cell.clone(), cell]);
+    p.flow.set_spans(cells[0], [4, 1]);
+    assert_eq!(p.at(cells[0])[2], 20.0);
+    assert_eq!(p.at(t)[2], 55.0);
+}
+
+#[test]
+fn a_body_takes_what_a_table_is_higher_and_the_head_stays() {
+    let mut p = Page::new(block());
+    let mut table = part(Display::Table);
+    table.size[1] = Len::Px(90.0);
+    let t = p.add(p.root, table);
+    let mut groups = Vec::new();
+    for display in [Display::HeadGroup, Display::RowGroup] {
+        let group = p.add(t, part(display));
+        let row = p.add(group, part(Display::Row));
+        let cell = p.add(row, part(Display::Cell));
+        p.text(cell, "a");
+        groups.push(group);
+    }
+    assert_eq!(p.at(groups[0])[3], 10.0);
+    assert_eq!(p.at(groups[1])[3], 80.0);
+}
+
+#[test]
+fn a_cell_over_rows_leaves_those_that_are_told_their_height() {
+    let mut p = Page::new(block());
+    let t = p.add(p.root, part(Display::Table));
+    let mut told = part(Display::Row);
+    told.size[1] = Len::Px(20.0);
+    let row = p.add(t, told);
+    let high = p.add(row, part(Display::Cell));
+    p.flow.set_spans(high, [1, 2]);
+    p.add(high, sized(10.0, 60.0));
+    let next = p.add(t, part(Display::Row));
+    let cell = p.add(next, part(Display::Cell));
+    p.text(cell, "a");
+    assert_eq!(p.at(row)[3], 20.0);
+    assert_eq!(p.at(next)[3], 40.0);
+}
+
+#[test]
+fn a_title_stands_where_the_first_line_is_in_vertical_writing_too() {
+    for from_right in [false, true] {
+        let mode = Mode {
+            vertical: true,
+            from_right,
+            reversed: false,
+        };
+        let mut p = Page::new(block());
+        let mut frame = sized(60.0, 50.0);
+        frame.mode = mode;
+        frame.border = [4.0; 4];
+        frame.framed = true;
+        let f = p.add(p.root, frame);
+        let mut title = sized(14.0, 20.0);
+        title.mode = mode;
+        title.title = true;
+        let title = p.add(f, title);
+        let mut one = sized(10.0, 10.0);
+        one.mode = mode;
+        let one = p.add(f, one);
+        let [wide, ..] = {
+            let [_, _, w, h] = p.at(f);
+            [w, h]
+        };
+        let (at, next) = (p.at(title), p.at(one));
+        let left = |r: [f32; 4]| match from_right {
+            true => wide - r[0] - r[2],
+            false => r[0],
+        };
+        assert_eq!((left(at), at[1]), (0.0, 4.0), "{from_right}");
+        assert_eq!((left(next), next[1]), (14.0, 4.0), "{from_right}");
     }
 }

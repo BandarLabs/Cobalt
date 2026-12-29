@@ -113,7 +113,7 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
     let dom = &p.dom;
     let e = dom.element(n)?;
     let by_text = e.name.ns == ns!(html) && crate::global::goes_by_text(dom, n);
-    let is_cell = matches!(&*e.name.local, "td" | "th");
+    let is_cell = e.name.ns == ns!(html) && is_in_table(&e.name.local);
     let is_math = e.name.ns == ns!(mathml);
     let centers = e.name.ns == ns!(html) && &*e.name.local == "center";
     let fitted = crate::viewport::fitted(p, n);
@@ -194,7 +194,7 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
             column(&mut b, dom, n);
         }
     }
-    if e.name.ns == ns!(html) && matches!(&*e.name.local, "td" | "th") {
+    if is_cell {
         in_table(&mut b, dom, n);
     }
     if by_text {
@@ -625,18 +625,75 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
             set("vertical-align", &lower);
         }
         "nowrap" if cell => set("white-space", "nowrap"),
-        "border" if is_picture || matches!(&**tag, "table" | "object") => {
-            let table = **tag == *"table";
-            let width = dimension(v).unwrap_or(if table { "1px" } else { "0px" }.into());
-            if width != "0px" {
+        "border" if is_picture || **tag == *"object" => {
+            if let Some(width) = dimension(v).filter(|w| w != "0px") {
                 set("border-width", &width);
-                set("border-style", if table { "outset" } else { "solid" });
+                set("border-style", "solid");
             }
         }
+        "border" if **tag == *"table" => {
+            let width = table_border(v);
+            if width > 0 {
+                set("border-width", &format!("{width}px"));
+            }
+            // What stands around it counts more, whichever is written first.
+            if width > 0 && frame_of(dom, n).is_none() {
+                set("border-style", "outset");
+            }
+        }
+        "frame" if **tag == *"table" => {
+            if let Some(style) = frame_of(dom, n) {
+                set("border-style", style);
+            }
+        }
+        "rules" if **tag == *"table" => {
+            if RULES.iter().any(|r| *r == lower) {
+                set("border-collapse", "collapse");
+                set("border-color", "black");
+                let has_border = || {
+                    let v = dom.attr(n, &local_name!("border"));
+                    v.is_some_and(|v| table_border(&v.to_str()) > 0)
+                };
+                if frame_of(dom, n).is_none() && !has_border() {
+                    set("border-style", "hidden");
+                }
+            }
+        }
+        "bordercolor" if **tag == *"table" => set("border-color", &old_color(v)),
         _ => {}
     }
 }
-/// What the attributes of a table say of its cells.
+/// What `rules` may say of a table.
+const RULES: [&str; 5] = ["none", "groups", "rows", "cols", "all"];
+
+/// How wide the border of a table is by its attribute. One that is there and
+/// says nothing that can be read still asks for one.
+fn table_border(v: &str) -> i32 {
+    whole(v).filter(|n| *n >= 0).unwrap_or(1)
+}
+/// On which sides of a table there is a border, by its `frame`.
+fn frame_of(dom: &Dom, table: NodeId) -> Option<&'static str> {
+    let v = dom.attr(table, &LocalName::from("frame"))?.to_str();
+    Some(match &*v.trim().to_ascii_lowercase() {
+        "void" => "hidden",
+        "above" => "outset hidden hidden hidden",
+        "below" => "hidden hidden outset hidden",
+        "hsides" => "outset hidden",
+        "lhs" => "hidden hidden hidden outset",
+        "rhs" => "hidden outset hidden hidden",
+        "vsides" => "hidden outset",
+        "box" | "border" => "outset",
+        _ => return None,
+    })
+}
+/// The parts of a table that go by what is said of it as a whole.
+fn is_in_table(tag: &str) -> bool {
+    matches!(
+        tag,
+        "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" | "colgroup"
+    )
+}
+/// What the attributes of a table say of its cells, rows and groups.
 fn in_table(b: &mut Block, dom: &Dom, n: NodeId) {
     let table = local_name!("table");
     let mut up = dom.parent(n);
@@ -650,23 +707,43 @@ fn in_table(b: &mut Block, dom: &Dom, n: NodeId) {
     let Some(t) = up.filter(|&u| dom.is_html(u, &table)) else {
         return;
     };
+    let Some(tag) = dom.local(n) else { return };
+    let tag = &**tag;
     let attr = |name: &str| {
         let t = dom.attr(t, &LocalName::from(name))?;
         Some(t.to_str().trim().to_string())
     };
+    let rules = attr("rules").map(|v| v.to_ascii_lowercase());
+    let rules = rules.filter(|v| RULES.contains(&&**v));
+    if !matches!(tag, "td" | "th") {
+        // Lines around whole rows and groups, on two of their sides.
+        let axis = match (tag, rules.as_deref()) {
+            ("tr", Some("rows")) | ("thead" | "tbody" | "tfoot", Some("groups")) => "block",
+            ("colgroup", Some("groups")) => "inline",
+            _ => return,
+        };
+        b.set(&format!("border-{axis}-width"), "1px", false);
+        b.set(&format!("border-{axis}-style"), "solid", false);
+        return;
+    }
     if let Some(len) = attr("cellpadding").and_then(|v| dimension(&v)) {
         for side in ["top", "right", "bottom", "left"] {
             // What the cell says itself has been read before.
             b.set(&format!("padding-{side}"), &len, false);
         }
     }
-    let lines = attr("border").is_some_and(|v| dimension(&v).as_deref() != Some("0px"));
-    let ruled = attr("rules").is_some_and(|v| v.eq_ignore_ascii_case("all"));
-    if lines || ruled {
-        b.set("border-width", "1px", false);
-        b.set("border-style", if ruled { "solid" } else { "inset" }, false);
-        b.set("border-color", "gray", false);
-    }
+    let lines = attr("border").is_some_and(|v| table_border(&v) > 0);
+    let style = match rules.as_deref() {
+        None if lines => "inset",
+        None => return,
+        Some("all") => "solid",
+        Some("cols") => "none solid",
+        Some(_) => "none",
+    };
+    b.set("border-width", "1px", false);
+    b.set("border-style", style, false);
+    let color = if rules.is_some() { "black" } else { "gray" };
+    b.set("border-color", color, false);
 }
 fn is_heading(tag: &str) -> bool {
     matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
@@ -745,6 +822,16 @@ mod tests {
         for n in super::DRAWN {
             assert!(crate::css::props::find(n).is_some(), "{n}");
         }
+    }
+    #[test]
+    fn a_table_has_a_border_unless_it_says_plainly_that_it_has_none() {
+        for v in ["", "foo", "1", "1%", "-1", "-1foo"] {
+            assert_eq!(super::table_border(v), 1, "{v}");
+        }
+        for v in ["0", "0foo", "0%", "+0", "-0%"] {
+            assert_eq!(super::table_border(v), 0, "{v}");
+        }
+        assert_eq!(super::table_border(" 12px"), 12);
     }
     #[test]
     fn a_dimension_ends_where_the_number_does() {

@@ -263,6 +263,15 @@ fn the_collapsed_borders_belong_to_the_table_before_the_next_block() {
     assert_eq!(s.grey(70, 10), 0);
 }
 #[test]
+fn a_column_has_an_edge_where_borders_are_shared() {
+    let s = Seen::of(
+        "<table style='border-collapse:collapse'><col><col style='border-left:10px solid #000'>
+            <tr><td style='width:30px;height:30px;padding:0'><td style='width:30px;padding:0'>
+         </table>",
+    );
+    assert_eq!((s.grey(30, 15), s.grey(10, 15)), (0, 255));
+}
+#[test]
 fn a_zoomed_filter_is_the_same_when_inherited() {
     let painted = |effect: &str| {
         Seen::of(&format!(
@@ -780,6 +789,33 @@ fn marks_stand_over_letters_and_make_room_for_themselves() {
     assert!(below.0 == first && below.1 > ink, "{below:?}");
 }
 #[test]
+fn a_line_under_words_may_be_shorter_or_longer_than_they_are() {
+    let of = |css: &str| {
+        let s = Seen::of(&format!(
+            "<style>u{{color:transparent;text-decoration-color:#000;{css}}}</style>
+             <div style='padding-left:20px'><u>mmm<b>mmm</b></u></div>"
+        ));
+        let dark: Vec<usize> = (0..200).filter(|&x| s.ink([x, 0, 1, 40]) > 0).collect();
+        [dark.first().copied(), dark.last().copied()].map(|x| x.map_or(0, |x| x as i32))
+    };
+    let [from, to] = of("");
+    assert_eq!(of("text-decoration-inset:5px 10px"), [from + 5, to - 10]);
+    assert_eq!(of("text-decoration-inset:-5px"), [from - 5, to + 5]);
+    assert_eq!(of("text-decoration-inset:500px"), [0, 0]);
+}
+#[test]
+fn a_line_under_a_paragraph_does_not_follow_what_is_raised_in_it() {
+    let rows = |html: &str| {
+        let s = Seen::of(&format!(
+            "<style>*{{text-decoration-color:#000}}</style>
+             <div style='text-decoration:underline;color:transparent;margin:10px 0'>{html}</div>"
+        ));
+        (0..60).filter(|&y| s.ink([0, y, 300, 1]) > 0).count()
+    };
+    let one = rows("mmm mmm mmm");
+    assert_eq!(rows("mmm <sup>mmm</sup> <sub>mmm</sub>"), one);
+}
+#[test]
 fn room_on_a_line_goes_where_the_page_wants_it() {
     let of = |css: &str| {
         let s = Seen::of(&format!(
@@ -1115,4 +1151,173 @@ fn a_block_shows_so_many_lines_and_nothing_of_what_comes_after_them() {
     // The old words for it only count in an old box.
     let none = of("-webkit-line-clamp:2");
     assert_eq!(none.grey(150, 80), 0);
+}
+
+#[test]
+fn a_box_that_is_about_to_change_keeps_what_is_behind_it_in_front_of_its_ground() {
+    let page = |words: &str| {
+        let html = format!(
+            "<div style='width:40px;height:40px;background:#fff;will-change:{words}'>\
+             <div style='position:relative;z-index:-1;height:40px;background:#000'></div></div>"
+        );
+        Seen::of(&html).ink([0, 0, 40, 40])
+    };
+    for words in [
+        "opacity",
+        "transform",
+        "isolation",
+        "top, mask-image",
+        "position",
+    ] {
+        assert_eq!(page(words), 1600, "{words}");
+    }
+    assert_eq!(page("height"), 0);
+    // No level counts for a box that stands where it is.
+    assert_eq!(page("z-index"), 0);
+}
+#[test]
+fn shared_borders_come_from_columns_too_and_a_hidden_one_wins() {
+    let page = |styles: &str| {
+        let html = format!(
+            "<style>table{{border-collapse:collapse}}td{{padding:0;width:20px;height:20px}}\
+             {styles}</style><table><col><col class=c><tr><td><td><tr><td><td></table>"
+        );
+        Seen::of(&html).ink([0, 0, 100, 100])
+    };
+    assert_eq!(page(""), 0);
+    // All around the second column, though its cells ask for nothing.
+    assert!(page(".c{border:4px solid #000}") > 300);
+    // Of the lines around four cells only that between the columns is left.
+    assert_eq!(
+        page("td{border:4px solid #000}table,tr{border:hidden}"),
+        4 * 40
+    );
+    // Beside cells that share nothing a column has no border.
+    let apart = "table{border-collapse:separate}.c{border:4px solid #000;outline:3px solid #000}";
+    assert_eq!(page(apart), 0);
+}
+#[test]
+fn the_rules_of_a_table_stand_between_its_groups_or_its_rows() {
+    let page = |rules: &str| {
+        Seen::of(&format!(
+            "<style>td{{padding:0;width:20px;height:20px}}</style><table rules={rules}>\
+             <thead><tr><td><td><tbody><tr><td><td><tr><td><td></table>"
+        ))
+    };
+    let lines = |rules| {
+        let s = page(rules);
+        [s.ink([10, 0, 1, 80]), s.ink([0, 10, 60, 1])]
+    };
+    assert_eq!(lines("none"), [0, 0]);
+    assert_eq!(lines("groups"), [1, 0]);
+    assert_eq!(lines("rows"), [2, 0]);
+    assert_eq!(lines("cols"), [0, 1]);
+    assert_eq!(lines("all"), [2, 1]);
+}
+#[test]
+fn a_first_letter_that_only_has_a_color_of_its_own_shows_it() {
+    let page = |style: &str| Seen::of(&format!("<style>p{{margin:0}}{style}</style><p>Ink"));
+    let plain = page("");
+    let pale = page("p::first-letter{color:#fff}");
+    assert!(plain.ink([0, 0, 8, 20]) > 0);
+    assert_eq!(pale.ink([0, 0, 6, 20]), 0);
+    assert!(pale.ink([8, 0, 40, 20]) > 0);
+}
+#[test]
+fn what_comes_after_a_block_in_a_line_is_painted_over_the_text_in_that_block() {
+    let page = |color: &str| {
+        Seen::of(&format!(
+            "<span style='border-top:20px solid {color}'>a<div>nn</div>mmmm</span>"
+        ))
+    };
+    // The edge above the last line covers the block that stands there, and the
+    // first one has nothing under it.
+    assert_eq!(page("#fff").ink([0, 24, 30, 12]), 0);
+    assert!(page("transparent").ink([0, 24, 30, 12]) > 0);
+}
+#[test]
+fn the_ground_of_a_row_shows_in_cells_that_were_made_for_what_is_in_it() {
+    let seen = Seen::of(
+        "<div style='display:table'><div style='display:table-row;background:#000'>
+        <div style='width:20px;height:20px'></div></div></div>",
+    );
+    assert_eq!(seen.ink([2, 2, 16, 16]), 256);
+}
+#[test]
+fn a_box_of_the_old_kind_has_one_line_whose_boxes_keep_their_size() {
+    let item = "<div style='background:#000;width:30px;height:10px'></div>";
+    let page = |more: &str| {
+        Seen::of(&format!(
+            "<style>body{{margin:0}}</style>
+            <div style='display:-webkit-box;width:40px;{more}'>{item}{item}</div>"
+        ))
+    };
+    let wrapped = page("flex-wrap:wrap");
+    assert_eq!(wrapped.ink([0, 0, 60, 10]), 600);
+    assert_eq!(wrapped.ink([0, 10, 60, 10]), 0);
+    // Its end is where the boxes come to in their direction.
+    let back = page("width:100px;-webkit-box-direction:reverse;-webkit-box-pack:end");
+    assert_eq!(back.ink([0, 0, 60, 10]), 600);
+}
+#[test]
+fn text_in_an_element_without_a_box_has_the_color_of_that_element() {
+    let seen = Seen::of(
+        "<div style='color:#000'><span style='display:contents;color:#fff'>word</span></div>",
+    );
+    assert_eq!(seen.ink([0, 0, 60, 40]), 0);
+}
+#[test]
+fn items_go_on_from_the_number_that_the_styles_of_a_list_set() {
+    let list = |ol: &str, says: &str| {
+        let html = format!(
+            "<style>ol{{list-style:none}}li::before{{content:{says}}}</style>
+             <ol style='{ol}'><li>.</li></ol>"
+        );
+        Seen::of(&html).ink([0, 0, 100, 60])
+    };
+    let set = list("counter-reset:list-item 7", "counter(list-item)");
+    assert_eq!(set, list("", "\"8\""));
+    assert_ne!(set, list("", "counter(list-item)"));
+}
+#[test]
+fn what_styles_put_before_an_element_can_be_an_item_with_a_mark() {
+    let page = |kind: &str| {
+        let html = format!(
+            "<style>p{{margin-left:40px}}p::before{{content:'a';display:{kind}}}</style><p>b</p>"
+        );
+        Seen::of(&html).ink([10, 0, 38, 40])
+    };
+    assert_eq!(page("block"), 0);
+    assert!(page("list-item") > 0);
+}
+#[test]
+fn a_box_that_cuts_off_its_contents_leaves_its_title() {
+    let seen = Seen::of(
+        "<fieldset style='margin:0;padding:0;overflow:hidden;border:0;
+         border-top:16px solid transparent'><legend style='padding:0'>word</legend></fieldset>",
+    );
+    assert!(seen.ink([0, 0, 100, 24]) > 0);
+}
+#[test]
+fn the_head_of_a_column_goes_where_the_table_says_and_else_to_the_middle() {
+    let head = |table: &str| {
+        let html = format!(
+            "<style>table{{width:200px;border-spacing:0}}th{{padding:0}}</style>
+             <table style='{table}'><tr><th>a</table>"
+        );
+        Seen::of(&html).ink([0, 0, 60, 40])
+    };
+    assert_eq!(head(""), 0);
+    assert!(head("text-align:left") > 0);
+}
+#[test]
+fn each_piece_of_a_box_in_columns_shows_as_much_around_it_as_the_margin_says() {
+    let page = Seen::of(
+        "<div style='width:100px;columns:2;column-gap:0'>
+         <div style='height:100px;overflow:clip;overflow-clip-margin:10px'>
+         <div style='width:100px;height:100px;background:#000'></div></div></div>",
+    );
+    assert_eq!(page.grey(105, 25), 0);
+    assert_eq!(page.grey(115, 25), 255);
+    assert_eq!(page.grey(105, 65), 255);
 }

@@ -118,3 +118,80 @@ fn a_picture_keeps_its_shape_where_its_style_makes_it_wider() {
     let a = p.put(p.root, kind, resized(Which::Own, 0, twice));
     assert_eq!(p.at(a)[2..], [40.0, 20.0]);
 }
+#[test]
+fn a_least_height_of_all_the_room_leaves_out_a_margin_that_goes_out_of_the_block() {
+    let mut p = Page::new(block());
+    let around = p.add(p.root, sized(100.0, 60.0));
+    let mut s = sized(10.0, 0.0);
+    s.min[1] = Len::Stretch;
+    s.margin[2] = Len::Px(20.0);
+    let a = p.add(around, s.clone());
+    assert_eq!(p.at(a), [0.0, 0.0, 10.0, 60.0]);
+    // A border keeps it in.
+    let mut closed = sized(100.0, 60.0);
+    closed.border[2] = 1.0;
+    let around = p.add(p.root, closed);
+    let b = p.add(around, s);
+    assert_eq!(p.at(b)[3], 40.0);
+}
+#[test]
+fn a_picture_that_is_as_high_as_its_contents_at_most_goes_by_how_wide_it_may_be() {
+    let mut p = Page::new(block());
+    let kind = Kind::Replaced(Natural {
+        size: [Some(80.0), Some(80.0)],
+        ratio: Some(1.0),
+        is_field: false,
+    });
+    let mut s = block();
+    s.size[1] = Len::Px(500.0);
+    s.max = [Len::Px(40.0), Len::FitContent];
+    let a = p.put(p.root, kind, s);
+    assert_eq!(p.at(a)[2..], [40.0, 40.0]);
+}
+#[test]
+fn a_choice_whose_contents_do_not_count_keeps_the_size_of_an_empty_one() {
+    let mut p = Page::new(block());
+    let kind = Kind::Replaced(Natural {
+        size: [Some(16.0), Some(17.0)],
+        ratio: None,
+        is_field: true,
+    });
+    let mut s = block();
+    s.ignores_contents = [true; 2];
+    s.instead = [7.0, 5.0];
+    s.keeps_natural = [true, false];
+    let a = p.put(p.root, kind, s);
+    assert_eq!(p.at(a)[2..], [16.0, 5.0]);
+}
+#[test]
+fn a_field_is_wider_than_its_shape_where_its_words_are_unless_it_may_be_less() {
+    let mut p = Page::new(block());
+    let mut wide = |min: Len| {
+        let kind = Kind::Replaced(Natural {
+            size: [Some(70.0), Some(17.0)],
+            ratio: None,
+            is_field: true,
+        });
+        let mut s = block();
+        s.display = Display::InlineBlock;
+        s.size[1] = Len::Px(50.0);
+        s.ratio = Some((1.0, false));
+        s.min[0] = min;
+        let a = p.put(p.root, kind, s);
+        p.at(a)[2]
+    };
+    assert_eq!(wide(Len::Auto), 70.0);
+    assert_eq!(wide(Len::ZERO), 50.0);
+}
+#[test]
+fn what_is_added_to_a_share_counts_for_how_wide_a_box_around_is() {
+    let mut p = Page::new(block());
+    let mut float = block();
+    float.float = Float::Left;
+    let float = p.add(p.root, float);
+    let mut s = block();
+    s.min[0] = p.flow.math(Rc::new(|whole| 60.0 + whole * 0.0));
+    let inner = p.add(float, s);
+    p.add(inner, sized(10.0, 10.0));
+    assert_eq!(p.at(float)[2], 60.0);
+}

@@ -432,7 +432,16 @@ impl Flow {
         match piece {
             Some(i) => {
                 let f = p.fragments.get(i)?;
-                Some([f.at[0], f.at[0] + f.size[0]])
+                // What hangs over the end of its line may stay there.
+                let back = self
+                    .nodes
+                    .get(p.holder as usize)
+                    .is_some_and(|h| h.look.mode.reversed);
+                let [start, end] = [f.at[0], f.at[0] + f.size[0]];
+                Some(match back {
+                    true => [(start + f.hangs).min(end), end],
+                    false => [start, (end - f.hangs).max(start)],
+                })
             }
             None => Some([p.at[0] - p.margin[3], p.at[0] + p.size[0] + p.margin[1]]),
         }
@@ -635,7 +644,7 @@ impl Flow {
         let (to, width, is_parted) = found?;
         let f = self.node_mut(id).place.fragments.get_mut(at)?;
         f.to = f.from + to as u32;
-        f.stretch = 0.0;
+        (f.stretch, f.hangs) = (0.0, 0.0);
         f.end = if is_parted { End::Hyphen } else { End::None };
         Some(width)
     }

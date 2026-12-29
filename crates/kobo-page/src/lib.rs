@@ -23,6 +23,7 @@ pub mod boxes;
 pub mod budget;
 pub mod calm;
 pub mod caret_at;
+mod cased;
 pub mod changes;
 pub mod charset;
 pub mod clipboard;
@@ -92,14 +93,14 @@ pub mod lists;
 pub mod live;
 pub mod location;
 mod locks;
+#[cfg(test)]
+mod marker_tests;
 pub mod memo;
 mod mending;
 pub mod messaging;
 pub mod misc;
 pub mod modules;
 mod mouse;
-#[cfg(test)]
-mod marker_tests;
 #[cfg(test)]
 mod mouse_tests;
 mod navigation;

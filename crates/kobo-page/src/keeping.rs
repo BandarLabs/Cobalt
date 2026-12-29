@@ -615,4 +615,12 @@ mod tests {
         let there = "scrollTo(-240, 0); const at = scrollX; scrollTo(240, 0); at + ' ' + scrollX";
         assert_eq!(run(&mut p, there), "-240 0");
     }
+    #[test]
+    fn a_page_whose_body_goes_to_the_left_scrolls_that_way_too() {
+        let mut p = laid_out(
+            "<body style='margin:0;direction:rtl'><div style='width:3000px;height:10px'></div>",
+        );
+        let there = "scrollTo(-240, 0); const at = scrollX; scrollTo(240, 0); at + ' ' + scrollX";
+        assert_eq!(run(&mut p, there), "-240 0");
+    }
 }

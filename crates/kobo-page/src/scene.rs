@@ -51,6 +51,20 @@ struct Clip {
     /// The one it is in, by its number and one more; 0 for none.
     up: u32,
     shape: Shape,
+    /// The outline of all its pieces, if it goes over several columns.
+    corners: Option<Rc<[[f32; 2]]>>,
+}
+
+/// One line around several rectangles. It goes back to where it began after each
+/// of them, so the ways between them cancel each other out.
+fn outline_of(rects: &[Rect]) -> Rc<[[f32; 2]]> {
+    let mut out = Vec::with_capacity(rects.len() * 6);
+    let base = rects.first().map_or([0.0; 2], |r| r.at);
+    for r in rects {
+        let ([x, y], [w, h]) = (r.at, r.size);
+        out.extend([[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y], base]);
+    }
+    out.into()
 }
 
 /// Paints one document. What is worked out for a box is kept until the end,
@@ -79,6 +93,9 @@ pub struct Painter<'a, 'v> {
     stick: Option<Stick>,
     work: Vec<order::Work>,
     column_transforms: Vec<order::ColumnTransform>,
+    /// The blocks in a box along lines, where there are any: it is painted in
+    /// parts then.
+    parted: QuickMap<Id, Vec<Id>>,
     size: [f32; 2],
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
@@ -149,6 +166,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             stick: None,
             work: Vec::new(),
             column_transforms: Vec::new(),
+            parted: QuickMap::default(),
             size,
             canvas: None,
             texts: text::Texts::default(),
@@ -266,6 +284,8 @@ impl<'a, 'v> Painter<'a, 'v> {
                 let by = self.stuck_within(i);
                 at = [at[0] + by[0], at[1] + by[1]];
             }
+            let by = self.moved_in_lines(i);
+            at = [at[0] + by[0], at[1] + by[1]];
             self.places.insert(i, at);
         }
         at
@@ -283,11 +303,27 @@ impl<'a, 'v> Painter<'a, 'v> {
         });
         by.map(|x| x as f32)
     }
+    /// The same for all the boxes along lines that something is in.
+    fn moved_in_lines(&self, id: Id) -> [f32; 2] {
+        let mut sum = [0.0; 2];
+        for i in self.d.sticky_around(id) {
+            let by = self.stuck_within(i);
+            sum = [sum[0] + by[0], sum[1] + by[1]];
+        }
+        sum
+    }
     /// Where the pieces of what runs along lines are measured from.
     pub fn line_corner(&mut self, id: Id) -> [f32; 2] {
-        self.corner_of_lines(self.d.place(id).holder)
+        let at = self.corner_of_lines(self.d.place(id).holder);
+        let mut by = self.moved_in_lines(id);
+        if self.d.look(id).position == Position::Sticky {
+            let own = self.stuck_within(id);
+            by = [by[0] + own[0], by[1] + own[1]];
+        }
+        [at[0] + by[0], at[1] + by[1]]
     }
-    /// The same for what is on the lines of a block.
+    /// The same for what is on the lines of a block, without what moves only a
+    /// part of them.
     pub fn corner_of_lines(&mut self, holder: Id) -> [f32; 2] {
         let at = self.at(holder);
         match self.element(holder) {
@@ -405,8 +441,15 @@ impl<'a, 'v> Painter<'a, 'v> {
             i = self.d.place(i).holder;
         };
         while let Some(i) = way.pop() {
-            if let Some(shape) = self.own_clip(i) {
-                self.clips.push(Clip { up: c, shape });
+            if self.d.is_title(i) {
+                c = self.around_title(i);
+            }
+            if let Some((shape, corners)) = self.own_clip(i) {
+                self.clips.push(Clip {
+                    up: c,
+                    shape,
+                    corners,
+                });
                 c = self.clips.len() as u32;
             }
             self.inside.insert(i, c);
@@ -415,46 +458,71 @@ impl<'a, 'v> Painter<'a, 'v> {
     }
     pub fn clip_of(&mut self, id: Id) -> u32 {
         let holder = self.d.place(id).holder;
-        self.clip_in(holder)
+        let c = self.clip_in(holder);
+        match self.d.is_title(id) {
+            true => self.around_title(id),
+            false => c,
+        }
     }
-    fn own_clip(&mut self, id: Id) -> Option<Shape> {
+    /// The clips around a title: the box whose border it stands on cuts off its
+    /// contents, but not that. All around it must have been looked at.
+    fn around_title(&self, id: Id) -> u32 {
+        let holder = self.d.place(self.d.place(id).holder).holder;
+        self.inside.get(&holder).copied().unwrap_or(0)
+    }
+    fn own_clip(&mut self, id: Id) -> Option<(Shape, Option<Rc<[[f32; 2]]>>)> {
         use kobo_flow::style::Overflow::Visible;
         let shown = self.d.look(id).overflow;
         if shown == [Visible; 2] || self.d.is_in_lines(id) {
             return None;
         }
         let skin = self.skin(id);
-        let f = self.frame(id);
-        let mut shape = f.shape(&skin, skin::Area::Padding);
+        // What only scrolls out of sight is in a box that is never divided.
+        let frames = match shown.contains(&kobo_flow::style::Overflow::Clip) {
+            true => self.frames(id),
+            false => vec![self.frame(id)],
+        };
+        let mut area = skin::Area::Padding;
+        let mut by = 0.0;
         if shown.contains(&kobo_flow::style::Overflow::Clip) {
             if let Some(k) = self.d.key(self.vm, id) {
                 use crate::boxes::clips::{margin, Edge};
                 let t = crate::css::cascade::named(self.vm, k, "overflow-clip-margin");
-                let (from, by) = margin(&t);
-                let area = match from {
+                let (from, more) = margin(&t);
+                area = match from {
                     Edge::Border => skin::Area::Border,
                     Edge::Padding => skin::Area::Padding,
                     Edge::Content => skin::Area::Content,
                 };
-                let inner = shape.rect;
-                shape = boxes::swollen(f.shape(&skin, area), by);
+                by = more;
+            }
+        }
+        const FAR: f32 = 1.0e5;
+        let one = |f: &Frame| {
+            let mut shape = boxes::swollen(f.shape(&skin, area), by);
+            let inner = f.area(skin::Area::Padding);
+            for (i, o) in shown.iter().enumerate() {
                 // The way it scrolls it ends at its padding.
-                for i in (0..2).filter(|i| shown[*i].scrolls()) {
+                if o.scrolls() && (area != skin::Area::Padding || by != 0.0) {
                     shape = plain(shape.rect);
                     shape.rect.at[i] = inner.at[i];
                     shape.rect.size[i] = inner.size[i];
                 }
+                if *o == Visible {
+                    shape = plain(shape.rect);
+                    shape.rect.at[i] -= FAR;
+                    shape.rect.size[i] += 2.0 * FAR;
+                }
             }
+            shape
+        };
+        if let [f] = frames[..] {
+            return Some((one(&f), None));
         }
-        const FAR: f32 = 1.0e5;
-        for (i, o) in shown.iter().enumerate() {
-            if *o == Visible {
-                shape = plain(shape.rect);
-                shape.rect.at[i] -= FAR;
-                shape.rect.size[i] += 2.0 * FAR;
-            }
-        }
-        Some(shape)
+        // What is in it is seen in each of its pieces, and not between them.
+        let rects: Vec<Rect> = frames.iter().map(|f| one(f).rect).collect();
+        let all = rects.iter().copied().reduce(boxes::around)?;
+        Some((plain(all), Some(outline_of(&rects))))
     }
     /// Brings the clips in force to those of what is painted next.
     pub fn go_to(&mut self, clip: u32) {
@@ -475,9 +543,11 @@ impl<'a, 'v> Painter<'a, 'v> {
         for c in chain {
             if !self.open.contains(&c) {
                 self.open.push(c);
-                let shape = self.clips[c as usize - 1].shape;
+                let clip = &self.clips[c as usize - 1];
+                let (shape, corners) = (clip.shape, clip.corners.clone());
                 self.push(Item::layer(Layer {
                     clip: Some(shape),
+                    corners,
                     ..Layer::default()
                 }));
             }
