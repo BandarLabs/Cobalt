@@ -960,6 +960,8 @@ pub(super) struct Store {
     pub(super) shelf: std::collections::BTreeMap<String, Vec<u8>>,
     /// Refuse shelf writes, as a full reader does.
     full: bool,
+    /// Nobody has opened Browse here before.
+    pub(super) is_new: bool,
 }
 
 impl Store {
@@ -970,6 +972,11 @@ impl Store {
                 self.keys.insert(key.clone(), value);
                 StoreResult::Saved { key }
             }
+            // What Browse says once has been read, except where that is tested.
+            R::Load { key } if key == KNOWS_NEW && !self.is_new => StoreResult::Loaded {
+                value: Some(b"yes".to_vec()),
+                key,
+            },
             R::Load { key } => StoreResult::Loaded {
                 value: self.keys.get(&key).cloned(),
                 key,
@@ -8169,4 +8176,29 @@ fn a_page_sent_back_to_browse_opens_there_and_its_links_stay() {
     assert_eq!(page_title(&runner), LISTING);
     let link = link_to(&runner, "Clockwork");
     assert_eq!(asked_about(&runner.action(link)).as_deref(), Some(WORK));
+}
+
+#[test]
+fn browse_says_once_what_it_is_not_ready_for() {
+    const TITLE: &str = "Browse is still new";
+    kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
+    let mut store = Store {
+        is_new: true,
+        ..Store::default()
+    };
+    for is_first in [true, false] {
+        let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+        let started = runner.start();
+        store.pump(&mut runner, started);
+        let says = |runner: &AppRunner<Browser>| {
+            let screen = runner.app().screen(&kobo_ui::CLARA_BW_METRICS).build();
+            format!("{screen:?}").contains(TITLE)
+        };
+        assert_eq!(says(&runner), is_first);
+        if is_first {
+            let commands = runner.action(action_id("knows-new"));
+            store.pump(&mut runner, commands);
+            assert!(!says(&runner));
+        }
+    }
 }
