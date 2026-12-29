@@ -105,6 +105,9 @@ impl Output {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prompt {
     Connected,
+    Storage,
+    Saving,
+    NotSaved,
     NoMidi,
     NoKeys,
 }
@@ -124,6 +127,15 @@ pub(super) struct Desk {
 }
 
 impl Desk {
+    pub(super) fn saving_for_storage(&self) -> bool {
+        self.chooser == Some(Prompt::Saving)
+    }
+
+    pub(super) fn storage_cancelled(&mut self) {
+        self.chooser = Some(Prompt::NotSaved);
+        self.dirty = true;
+    }
+
     pub(super) fn sending_keys(&self) -> bool {
         self.keys.is_some()
     }
@@ -225,22 +237,30 @@ impl Desk {
         }
         if let Some(choice) = self.chooser {
             if let TouchEvent::Up { x, y } = event {
-                let Some(row) = (0..3).find(|&i| choice_rect(w, h, i).contains(x as i32, y as i32))
+                let Some(row) = (0..4).find(|&i| choice_rect(w, h, i).contains(x as i32, y as i32))
                 else {
                     return;
                 };
                 if choice != Prompt::Connected {
-                    if row == 2 {
+                    if choice == Prompt::Storage {
+                        self.chooser = Some(match row {
+                            2 => Prompt::Saving,
+                            3 => Prompt::Connected,
+                            _ => return,
+                        });
+                        self.dirty = true;
+                    } else if choice != Prompt::Saving && row == 3 {
                         self.stop();
                     }
                     return;
                 }
                 match row {
-                    0 => {
+                    0 => self.chooser = Some(Prompt::Storage),
+                    1 => {
                         self.keys = keys::Keys::open();
                         self.chooser = self.keys.is_none().then_some(Prompt::NoKeys);
                     }
-                    1 => {
+                    2 => {
                         let output = Output::open(None);
                         if output.cable.is_some() {
                             self.chooser = None;
@@ -292,7 +312,7 @@ impl Desk {
         }
         self.check = Some(now + std::time::Duration::from_secs(1));
         let on = enabled();
-        let connected = on && kobo_abi::cable::configured();
+        let connected = on && kobo_abi::cable::computer_present();
         if !on && (self.busy() || self.typing()) {
             self.stop();
         }
@@ -430,7 +450,7 @@ fn choice_rect(w: usize, h: usize, i: usize) -> Rect {
     let (w, h) = (w as i32, h as i32);
     rect(
         w * 19 / 100,
-        h * (48 + 9 * i as i32) / 100,
+        h * (44 + 9 * i as i32) / 100,
         w * 62 / 100,
         h * 75 / 1000,
     )
@@ -440,7 +460,7 @@ fn choice_rect(w: usize, h: usize, i: usize) -> Rect {
 fn computer(screen: &mut Surface, width: i32, height: i32) {
     let unit = (width / 65).min(height / 85);
     let x = width / 2 - 9 * unit;
-    let y = height * 27 / 100;
+    let y = height * 23 / 100;
     let mut block = |left: i32, top: i32, w: i32, h: i32, ink| {
         screen.fill_rect(
             rect(
@@ -468,24 +488,24 @@ fn computer(screen: &mut Surface, width: i32, height: i32) {
 
 fn choose(s: &mut Surface, choice: Prompt) {
     let (w, h) = (s.width as i32, s.height as i32);
-    let card = rect(w * 13 / 100, h * 23 / 100, w * 74 / 100, h * 54 / 100);
+    let card = rect(w * 13 / 100, h * 19 / 100, w * 74 / 100, h * 62 / 100);
     s.fill_rect(card, 0);
     s.fill_rect(inset(card, 4, 4), 255);
     if choice == Prompt::Connected {
         computer(s, w, h);
         centered(
             s,
-            rect(card.x + 15, h * 39 / 100, card.width - 30, h * 7 / 100),
+            rect(card.x + 15, h * 35 / 100, card.width - 30, h * 7 / 100),
             "Computer connected",
             FontSize::Heading,
             0,
         );
-        for (i, title) in ["USB keyboard", "USB MIDI", "Keep reading"]
+        for (i, title) in ["Transfer files", "USB keyboard", "USB MIDI", "Keep reading"]
             .iter()
             .enumerate()
         {
             let r = choice_rect(s.width, s.height, i);
-            if i < 2 {
+            if i < 3 {
                 s.invert_rounded(r, 9);
                 s.invert_rounded(inset(r, 3, 3), 6);
             }
@@ -494,6 +514,26 @@ fn choose(s: &mut Surface, choice: Prompt) {
         return;
     }
     let (title, instructions) = match choice {
+        Prompt::Storage => (
+            "Close Cobalt?",
+            [
+                "On your Kobo, tap Connect.",
+                "If the prompt doesn’t appear,",
+                "reconnect the USB cable.",
+            ],
+        ),
+        Prompt::Saving => {
+            centered(s, card, "Saving…", FontSize::Heading, 0);
+            return;
+        }
+        Prompt::NotSaved => (
+            "Couldn’t close Cobalt",
+            [
+                "An app is still busy.",
+                "Save your work, then",
+                "reconnect the USB cable.",
+            ],
+        ),
         Prompt::NoMidi => (
             "USB MIDI unavailable",
             [
@@ -524,7 +564,7 @@ fn choose(s: &mut Surface, choice: Prompt) {
             s,
             rect(
                 card.x + 15,
-                h * (41 + 6 * i as i32) / 100,
+                h * (40 + 6 * i as i32) / 100,
                 card.width - 30,
                 h / 16,
             ),
@@ -533,7 +573,19 @@ fn choose(s: &mut Surface, choice: Prompt) {
             0,
         );
     }
-    label(s, choice_rect(s.width, s.height, 2), "Done", true);
+    let dismiss = if choice == Prompt::Storage {
+        label(s, choice_rect(s.width, s.height, 2), "Return to Kobo", true);
+        "Cancel"
+    } else {
+        "Done"
+    };
+    centered(
+        s,
+        choice_rect(s.width, s.height, 3),
+        dismiss,
+        FontSize::Body,
+        0,
+    );
 }
 
 #[cfg(test)]
@@ -549,12 +601,43 @@ mod tests {
     }
 
     #[test]
+    fn full_storage_needs_confirmation_and_can_be_cancelled() {
+        let mut desk = Desk {
+            chooser: Some(Prompt::Connected),
+            ..Desk::default()
+        };
+        let tap = |desk: &mut Desk, row| {
+            let area = choice_rect(1072, 1448, row);
+            desk.touch(
+                TouchEvent::Up {
+                    x: 536,
+                    y: (area.y + area.height / 2) as _,
+                },
+                1072,
+                1448,
+            );
+        };
+        tap(&mut desk, 0);
+        tap(&mut desk, 0);
+        assert!(desk.chooser == Some(Prompt::Storage));
+        tap(&mut desk, 3);
+        assert!(desk.chooser == Some(Prompt::Connected));
+        tap(&mut desk, 0);
+        tap(&mut desk, 2);
+        assert!(desk.saving_for_storage());
+        desk.storage_cancelled();
+        assert!(!desk.saving_for_storage());
+        tap(&mut desk, 3);
+        assert!(!desk.busy());
+    }
+
+    #[test]
     fn the_companion_can_start_a_display_after_keep_reading() {
         let mut tools = Desk {
             chooser: Some(Prompt::Connected),
             ..Desk::default()
         };
-        tools.touch(TouchEvent::Up { x: 536, y: 1010 }, 1072, 1448);
+        tools.touch(TouchEvent::Up { x: 536, y: 1080 }, 1072, 1448);
         assert!(!tools.busy());
         let (host, _) = mpsc::sync_channel(8);
         assert_eq!(tools.request(Command::Start(false, host), 1072, 1448), "ok");

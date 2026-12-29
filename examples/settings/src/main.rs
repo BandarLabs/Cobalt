@@ -2873,7 +2873,7 @@ impl Settings {
                 AboutPart::Live(on) => screen.toggle(
                     LIVE,
                     "Live tools",
-                    "USB keyboard and MIDI. Reconnect USB.",
+                    "File transfer, USB keyboard and MIDI.",
                     *on,
                 ),
                 AboutPart::PreviewWelcome => {

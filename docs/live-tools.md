@@ -5,12 +5,16 @@ is already connected, unplug it and plug it back in.
 
 ## Connect to a computer
 
-Use a USB data cable while Cobalt is open. On supported readers, including
-the Clara BW, the computer sees a keyboard and a MIDI controller. Neither
-requires pairing or a Cobalt app on the computer. Choose what to open on
-the reader. For either tool, turn the Kobo sideways with its right edge at
-the top.
+Connect a USB data cable while Cobalt is open. Choose how to use the reader
+in **Computer connected**. These options need no pairing or Cobalt app on
+the computer.
 
+- **Transfer files** takes you back to Kobo. Choose **Return to Kobo**.
+  Cobalt asks your apps to save and closes. Some readers restart.
+  When the Kobo home screen appears, tap **Connect**. If there’s no prompt,
+  unplug the cable and plug it back in. The computer can read and change
+  everything on the book volume, including Cobalt files. Eject the drive
+  before unplugging. Reopen Cobalt from the Kobo menu.
 - **USB keyboard** sends each key you tap to the active app on the computer.
   The labels follow a US keyboard. The computer applies its own layout.
   Tap Shift for one capital letter or **#+=** for symbols. Only a tap on
@@ -19,7 +23,9 @@ the top.
   app on the computer to hear it.
 - **Keep reading** closes the prompt. You can still use your books.
 
-A wall charger won’t bring up the prompt.
+On supported readers, including the Clara BW, the keyboard and MIDI
+controller share the cable. Turn the Kobo sideways with its right edge at
+the top for either tool. A wall charger won’t bring up the prompt.
 
 ## Connect from a Mac
 

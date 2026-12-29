@@ -243,13 +243,14 @@ pub fn take_down_at(gadgets: &Path) -> io::Result<()> {
     fs::remove_file(&link)
 }
 
-/// Whether a computer has configured the port, which is as close as the
-/// reader gets to knowing someone is on the other end of the cable.
+/// A computer assigns an address before it asks permission to use a new
+/// keyboard. Offer the storage handoff even while that decision is pending.
+/// A charger only supplies power.
 #[must_use]
-pub fn configured_at(controllers: &Path) -> bool {
+pub fn computer_present_at(controllers: &Path) -> bool {
     controller_at(controllers).is_some_and(|controller| {
         fs::read_to_string(controllers.join(controller).join("state"))
-            .is_ok_and(|state| state.trim() == "configured")
+            .is_ok_and(|state| matches!(state.trim(), "addressed" | "configured"))
     })
 }
 
@@ -694,11 +695,11 @@ pub fn take_down() -> io::Result<()> {
     Ok(())
 }
 
-/// Whether a computer has configured this reader's USB port.
+/// Whether a computer has addressed or configured this reader's USB port.
 #[cfg(feature = "device-write")]
 #[must_use]
-pub fn configured() -> bool {
-    configured_at(Path::new(device::CONTROLLERS))
+pub fn computer_present() -> bool {
+    computer_present_at(Path::new(device::CONTROLLERS))
 }
 
 /// Opens the Cobalt keyboard only when the reader owns the active interface.
@@ -1143,8 +1144,9 @@ fn write_all_to(descriptor: libc::c_int, mut bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        bring_up_at, cable_present_at, carry_between, compose, configured_at, hello_with, join,
-        take_down_at, CarryError, Duplex, Identity, Line, Skipped, FUNCTION, GADGET, MARK, MIDI,
+        bring_up_at, cable_present_at, carry_between, compose, computer_present_at, hello_with,
+        join, take_down_at, CarryError, Duplex, Identity, Line, Skipped, FUNCTION, GADGET, MARK,
+        MIDI,
     };
     use std::fs;
     use std::io::{self, Read, Write};
@@ -1340,13 +1342,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_port_a_computer_has_configured_counts_as_someone_there() {
+    fn a_computer_can_offer_storage_before_accepting_the_keyboard() {
         let tree = Tree::new("configured");
         let state = tree.controllers().join("11211000.usb").join("state");
         fs::write(&state, "not attached\n").unwrap();
-        assert!(!configured_at(&tree.controllers()));
+        assert!(!computer_present_at(&tree.controllers()));
+        fs::write(&state, "powered\n").unwrap();
+        assert!(!computer_present_at(&tree.controllers()));
+        fs::write(&state, "addressed\n").unwrap();
+        assert!(computer_present_at(&tree.controllers()));
         fs::write(&state, "configured\n").unwrap();
-        assert!(configured_at(&tree.controllers()));
+        assert!(computer_present_at(&tree.controllers()));
     }
 
     /// The reader's end of a serial line, played by one end of a socket pair

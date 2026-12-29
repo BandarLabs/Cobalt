@@ -5406,11 +5406,17 @@ fn host_applications(
                 now,
                 power.state() == kobod::power::State::Awake && !finger_down,
             );
-            if (tools.busy() || tools.typing()) && power.state() != kobod::power::State::Awake {
+            if tools.saving_for_storage() {
+                if power.state() == kobod::power::State::Awake {
+                    tools.storage_cancelled();
+                }
+            } else if (tools.busy() || tools.typing())
+                && power.state() != kobod::power::State::Awake
+            {
                 tools.stop();
             }
             if tools.refresh(&mut panel, &surface, &touch.1)
-                && power.state() == kobod::power::State::Awake
+                && (power.state() == kobod::power::State::Awake || tools.saving_for_storage())
             {
                 panel.paint(display, whole_screen, &surface)?;
             }
@@ -5448,7 +5454,32 @@ fn host_applications(
                 }
                 Ok(Event::Touch(event)) if tools.busy() => {
                     last_activity = Instant::now();
+                    if tools.saving_for_storage() {
+                        continue;
+                    }
                     tools.touch(event, surface.width, surface.height);
+                    if tools.saving_for_storage() {
+                        // Cobalt runs off the very partition to be exported.
+                        // Save through the app protocol, release USB and let
+                        // the stock Connect dialog own the actual transfer.
+                        match begin_power(
+                            &mut power,
+                            &apps,
+                            navigation_millis,
+                            kobod::power::SleepReason::FullStorage,
+                            power_conditions(
+                                &apps,
+                                touch,
+                                kobo_hal::power_source::read(),
+                                Asker::Owner,
+                            ),
+                        ) {
+                            Ok(effect) => {
+                                apply_power_effect(&mut apps, effect)?;
+                            }
+                            Err(_) => tools.storage_cancelled(),
+                        }
+                    }
                     continue;
                 }
                 Ok(Event::Key(_)) if tools.busy() => continue,
@@ -8016,10 +8047,23 @@ fn host_applications(
             }
             if power.state() == kobod::power::State::Preparing {
                 let source = kobo_hal::power_source::read();
-                let asker = if matches!(
-                    power.reason(),
-                    Some(kobod::power::SleepReason::PowerButton | kobod::power::SleepReason::Cover)
-                ) {
+                let storage = power.reason() == Some(kobod::power::SleepReason::FullStorage);
+                if storage && (!tools.saving_for_storage() || !kobo_abi::cable::computer_present())
+                {
+                    if let Some(effect) = power.abort(kobod::power::Refusal::Usb) {
+                        apply_power_effect(&mut apps, effect)?;
+                    }
+                    tools.stop();
+                    continue;
+                }
+                let asker = if storage
+                    || matches!(
+                        power.reason(),
+                        Some(
+                            kobod::power::SleepReason::PowerButton
+                                | kobod::power::SleepReason::Cover
+                        )
+                    ) {
                     Asker::Owner
                 } else {
                     Asker::idle(kernel_sleep.is_some() && !in_place_spent)
@@ -8088,6 +8132,13 @@ fn host_applications(
                     .map(|app| app.name.as_str())
                     .collect();
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
+                    if storage && matches!(effect, kobod::power::Effect::Handback { .. }) {
+                        return Ok(finish(
+                            &apps,
+                            &visited,
+                            "returning to Kobo for full USB storage",
+                        ));
+                    }
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
                     {
