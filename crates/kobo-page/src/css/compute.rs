@@ -625,6 +625,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }
+        // The two may be told either way round.
+        "grid-lanes-direction" => match t.strip_suffix(" track-reverse fill-reverse") {
+            Some(way) => format!("{way} fill-reverse track-reverse"),
+            None => t,
+        },
         "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
         "offset-anchor" | "offset-position" => places(&t, name),
         "offset-rotate" => match t.strip_prefix("reverse") {

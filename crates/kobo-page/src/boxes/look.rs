@@ -695,6 +695,8 @@ fn make(
     let mut contains = false;
     let mut skips = false;
     let mut no_anchor = false;
+    // Nothing in it has to do with how things around it are laid out.
+    let mut alone = false;
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
     let mut clamp = None;
@@ -779,6 +781,7 @@ fn make(
                 }
                 if has("strict") || has("content") || has("layout") || has("paint") {
                     (s.holds, s.holds_fixed) = (true, true);
+                    alone = true;
                     s.apart = !has("paint") || has("layout");
                     cuts |= has("strict") || has("content") || has("paint");
                     display = true;
@@ -794,6 +797,7 @@ fn make(
                 }
                 if &*t != "normal" {
                     display = true;
+                    alone = true;
                 }
                 contains = true;
             }
@@ -811,6 +815,7 @@ fn make(
                 if &*t != "visible" {
                     (s.holds, s.holds_fixed, s.apart) = (true, true, true);
                     (display, cuts) = (true, true);
+                    alone = true;
                 }
             }
             "contain-intrinsic-width" | "contain-intrinsic-height" => {
@@ -1405,20 +1410,39 @@ fn make(
     if contained && s.display == Display::Block {
         s.display = Display::FlowRoot;
     }
-    // Lanes are columns, unless a page has tracks for rows and none for columns.
+    if alone && s.display.is_grid() {
+        // Such a one has no tracks from the grid around it.
+        let g = tracks!();
+        for t in [&mut g.columns, &mut g.rows] {
+            if t.follows {
+                *t = Default::default();
+            }
+        }
+    }
+    // Lanes are columns, unless a page says otherwise or has tracks for rows and
+    // none for columns.
     let has_lanes = s.display.is_grid() && c.text("display").ends_with("lanes");
     if has_lanes {
         let is_none = |t: &str| matches!(t, "none" | "");
+        let way = c.text("grid-lanes-direction");
+        let packs = &*c.text("grid-lanes-pack") == "dense";
         let g = tracks!();
         g.lanes = Some(Lanes {
-            rows: is_none(&c.text("grid-template-columns"))
-                && !is_none(&c.text("grid-template-rows")),
+            rows: match &*way {
+                "normal" | "" => {
+                    is_none(&c.text("grid-template-columns"))
+                        && !is_none(&c.text("grid-template-rows"))
+                }
+                t => t.starts_with("row"),
+            },
+            tracks_back: way.contains("track-reverse"),
+            fills_back: way.contains("fill-reverse"),
             slack: match &*c.text("fit-tolerance") {
                 "normal" => Some(Len::Px(font.size)),
                 "infinite" => None,
                 t => Some(c.read(t)),
             },
-            dense: g.dense,
+            dense: g.dense || packs,
         });
     }
     d.items = s.display.is_flex()

@@ -971,6 +971,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             Some(longs.iter().copied().zip(all).collect())
         }
         How::GridTemplate => grid_template(toks),
+        How::GridLanes => grid_lanes(toks),
         How::Grid => {
             if let Some(t) = grid_template(toks) {
                 return Some(t);
@@ -1444,6 +1445,44 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     ])
 }
 
+/// `grid-lanes`: tracks and names for them, which are those of the rows or of
+/// the columns by the way the lanes go. That is one string whichever way it is.
+fn grid_lanes(toks: &[Tok]) -> Option<Given> {
+    let o = whole(
+        "<'grid-template-columns'> || <'grid-template-areas'> || <'grid-lanes-direction'>",
+        toks,
+    )?;
+    let way = o.part("grid-lanes-direction").unwrap_or("column");
+    let tracks = o.part("grid-template-columns").unwrap_or("none");
+    let is_rows = way.starts_with("row");
+    let areas = match o.part("grid-template-areas") {
+        None => "none".into(),
+        Some("none") => return None,
+        Some(t) => {
+            let all = words(t);
+            let [one] = &all[..] else { return None };
+            match is_rows {
+                true => {
+                    let cells = one.trim_matches('"').split(' ');
+                    let rows: Vec<String> = cells.map(|c| format!("\"{c}\"")).collect();
+                    whole("<strings>", &value::tokens(&rows.join(" ")))?.text()
+                }
+                false => one.clone(),
+            }
+        }
+    };
+    let (columns, rows) = match is_rows {
+        true => ("none", tracks),
+        false => (tracks, "none"),
+    };
+    Some(vec![
+        (id("grid-template-columns"), columns.into()),
+        (id("grid-template-rows"), rows.into()),
+        (id("grid-template-areas"), areas),
+        (id("grid-lanes-direction"), way.into()),
+    ])
+}
+
 /// The value of a shorthand from those of its longhands, empty when it
 /// cannot say them.
 pub fn put_together(s: u16, vals: &[&Val]) -> String {
@@ -1700,6 +1739,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             v[..n].join(" / ")
         }
         How::GridTemplate => put_grid_template(&v),
+        How::GridLanes => put_grid_lanes(&v),
         How::Grid => {
             let auto = v[3] == start(3) && v[4] == start(4) && v[5] == start(5);
             if auto {
@@ -1966,6 +2006,32 @@ fn put_font(longs: &[u16], v: &[&str]) -> String {
         out.push(format!("/ {}", get("line-height")));
     }
     out.push(get("font-family").into());
+    out.join(" ")
+}
+/// Columns, rows, areas and the way the lanes go. Tracks the other way are not
+/// used in lanes, so there is nothing to say of them.
+fn put_grid_lanes(v: &[&str]) -> String {
+    let &[columns, rows, areas, way] = v else {
+        return String::new();
+    };
+    let is_rows = way.starts_with("row");
+    let mut out: Vec<String> = Vec::new();
+    if areas != "none" {
+        let all = words(areas);
+        match (is_rows, &all[..]) {
+            (false, [one]) => out.push(one.clone()),
+            (true, all) if all.iter().all(|a| !a.contains(' ')) => {
+                let cells: Vec<&str> = all.iter().map(|a| a.trim_matches('"')).collect();
+                out.push(format!("\"{}\"", cells.join(" ")));
+            }
+            _ => return String::new(),
+        }
+    }
+    let tracks = if is_rows { rows } else { columns };
+    if tracks != "none" {
+        out.push(tracks.into());
+    }
+    out.push(way.into());
     out.join(" ")
 }
 fn put_grid_template(v: &[&str]) -> String {
@@ -2873,6 +2939,8 @@ mod tests {
             ("grid-area", "main"),
             ("grid-template", "[a] \"x y\" 10px [b] \"z z\" / 1fr 2fr"),
             ("grid", "auto-flow dense 10px / 1fr"),
+            ("grid-lanes", "\"a b\" 10px 20px row fill-reverse"),
+            ("grid-lanes", "repeat(auto-fill, 10px) column"),
             ("transition", "opacity 1s 2s, color 1s linear"),
             ("animation", "3s linear infinite spin"),
             ("list-style", "inside url(\"a\")"),

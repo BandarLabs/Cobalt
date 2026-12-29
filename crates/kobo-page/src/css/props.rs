@@ -208,6 +208,8 @@ const LONG: &[Long] = longs! {
     "grid-auto-rows" "" "auto" "<track-size>+";
     "grid-column-end" "" "auto" "<grid-line>";
     "grid-column-start" "" "auto" "<grid-line>";
+    "grid-lanes-direction" "" "normal" "normal | [ row | column ] [ fill-reverse track-reverse? | track-reverse fill-reverse? ]?";
+    "grid-lanes-pack" "" "normal" "normal | dense";
     "grid-row-end" "" "auto" "<grid-line>";
     "grid-row-start" "" "auto" "<grid-line>";
     "grid-template-areas" "" "none" "none | <strings>";
@@ -545,6 +547,7 @@ pub enum How {
     Flex,
     GridLines,
     GridTemplate,
+    GridLanes,
     Grid,
     ListStyle,
     Place(&'static str),
@@ -640,6 +643,7 @@ const SHORT: &[Short] = shorts! {
     "grid" Grid, "grid-template-rows" "grid-template-columns" "grid-template-areas" "grid-auto-rows" "grid-auto-columns" "grid-auto-flow";
     "grid-area" GridLines, "grid-row-start" "grid-column-start" "grid-row-end" "grid-column-end";
     "grid-column" GridLines, "grid-column-start" "grid-column-end";
+    "grid-lanes" GridLanes, "grid-template-columns" "grid-template-rows" "grid-template-areas" "grid-lanes-direction";
     "grid-row" GridLines, "grid-row-start" "grid-row-end";
     "grid-template" GridTemplate, "grid-template-rows" "grid-template-columns" "grid-template-areas";
     "inset" Sides, "top" "right" "bottom" "left";

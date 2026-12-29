@@ -1,7 +1,8 @@
 //! Which rows and columns the items of a grid stand in.
 
 use crate::style::{Area, Ident, Len, List, Look, Most, Spot, Template, Track, Tracks};
-use crate::{Flow, Id};
+use crate::tracks::is_share;
+use crate::{Edges, Flow, Id};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -29,6 +30,9 @@ pub(crate) struct Given {
     pub names: Vec<Vec<Ident>>,
     /// Nothing as long as nobody knows.
     pub sizes: Vec<f32>,
+    /// How much each of those is less than nothing, where gaps of its own are
+    /// wider than its tracks. What comes after one begins so much sooner.
+    pub short: Vec<f32>,
     pub count: usize,
     pub gap: f32,
     /// Items that stand on one line with others outside, from which end of
@@ -53,6 +57,9 @@ pub(crate) struct Plan {
     pub stack: Option<usize>,
     /// Which items may stand in any lane, as long as they have none.
     pub loose: Vec<bool>,
+    /// The same, but it stays when they have one. Names of lines are not for
+    /// those, since which lines they come to is not known when names count.
+    pub nameless: Vec<bool>,
 }
 
 /// Which cells are taken, a bit for each, line after line along the way the
@@ -270,12 +277,18 @@ impl Lines<'_> {
     }
 }
 
+/// The first line of an item and how many tracks it goes over, as far as its
+/// style says that, among lines with these names.
+pub(crate) fn span_of(spots: &[Spot; 2], names: &[Vec<Ident>]) -> (Option<i32>, usize) {
+    Lines { names }.resolve(spots)
+}
+
 impl Flow {
     /// How often the tracks come that come as often as there is room. The room
     /// is what is within the box, or the least that is within it. Then come the
     /// least and the most that contents want of a track that is as large as they
     /// are.
-    fn repeats(
+    pub(crate) fn repeats(
         &self,
         t: &Template,
         room: (Option<f32>, f32),
@@ -284,14 +297,20 @@ impl Flow {
     ) -> usize {
         let Some(a) = &t.again else { return 0 };
         let (room, least) = room;
+        // Where only the least room is known, shares are of that.
+        let whole = room.or((least > 0.0).then_some(least));
         let size = |t: &Track| {
+            let least = self.len(t.least, whole);
             let most = match t.most {
-                Most::Is(Len::MinContent) => narrow,
-                Most::Is(l) => self.len(l, room).unwrap_or(wide),
-                Most::Fit(l) => self.len(l, room).unwrap_or(wide).min(wide),
+                // Its least size counts if only that is a number.
+                Most::Is(l) => match (self.len(l, whole), least) {
+                    (Some(x), _) | (None, Some(x)) => x,
+                    _ if l == Len::MinContent => narrow,
+                    _ => wide,
+                },
+                Most::Fit(l) => self.len(l, whole).unwrap_or(wide).min(wide),
                 Most::Part(_) => 0.0,
             };
-            let least = self.len(t.least, room);
             most.max(least.unwrap_or(narrow)).max(0.0)
         };
         let sum = |l: &List| l.tracks.iter().map(size).sum::<f32>();
@@ -306,6 +325,44 @@ impl Flow {
         };
         let most = FAR as usize / a.list.tracks.len().max(1);
         (n.max(1.0) as usize).min(most.max(1))
+    }
+    /// How much wider a grid is than its contents say whose columns come as often
+    /// as its largest size lets them, where that is a share of a room only those
+    /// around it know.
+    pub(crate) fn by_repeats(&mut self, id: Id, axis: usize, whole: Option<f32>, e: &Edges) -> f32 {
+        let look = self.node(id).look.clone();
+        let is_open = is_share(look.max[axis]) || look.max[axis] == Len::Stretch;
+        if whole.is_none() || !is_open || !look.display.is_grid() || axis != look.mode.line() {
+            return 0.0;
+        }
+        let Some(all) = &look.tracks else { return 0.0 };
+        let t = &all.columns;
+        // Those that go away when they are empty hang on what stands in them.
+        let Some(a) = t.again.as_ref().filter(|a| !a.fits && !t.follows) else {
+            return 0.0;
+        };
+        let Some(most) = self.named(id, look.max[axis], axis, whole, e) else {
+            return 0.0;
+        };
+        let inner = e.inner_along(axis);
+        let least = self.named(id, look.min[axis], axis, None, e);
+        let least = least.map_or(0.0, |w| (w - inner).max(0.0));
+        let room = (most - inner).max(least);
+        let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(0.0).max(0.0);
+        let items = self.track_items(id);
+        let wants = self.wants_of_lanes(&look, &items, t, 0, gap);
+        let few = self.repeats(t, (None, least), gap, wants);
+        let many = self.repeats(t, (Some(room), least), gap, wants);
+        let size = |t: &Track| {
+            let most = match t.most {
+                Most::Is(l) | Most::Fit(l) => self.len(l, None),
+                Most::Part(_) => None,
+            };
+            let least = self.len(t.least, None).or(most);
+            least.unwrap_or(wants[0]) + gap
+        };
+        let one = a.list.tracks.iter().map(size).sum::<f32>();
+        many.saturating_sub(few) as f32 * one
     }
     /// Which tracks a grid has, and what stands where.
     pub(crate) fn plan(
@@ -340,7 +397,7 @@ impl Flow {
                 list = List::default();
             } else {
                 if let Some(a) = &asked[i].again {
-                    let wants = self.wants_of_lanes(look, items, asked[i], i);
+                    let wants = self.wants_of_lanes(look, items, asked[i], i, gap[i]);
                     let n = self.repeats(asked[i], rooms[i], gap[i], wants);
                     let at = list.tracks.len();
                     plan.times[i] = n;
@@ -353,12 +410,17 @@ impl Flow {
                 list.join(&asked[i].after);
             }
             // Areas name the lines around them, and may go beyond the tracks.
-            let end = |a: &Area| usize::from([a.columns, a.rows][i][1]);
+            // In a grid that has its tracks from another one they end with those.
+            let last = match (asked[i].follows, &given[i]) {
+                (true, Some(g)) => g.count,
+                _ => usize::MAX,
+            };
+            let end = |a: &Area| usize::from([a.columns, a.rows][i][1]).min(last);
             count[i] = t.areas.iter().map(end).max().unwrap_or(0);
             count[i] = count[i].max(list.tracks.len());
             list.names.resize(count[i] + 1, Vec::new());
             for a in t.areas.iter().filter(|a| *a.name != *".") {
-                let [from, to] = [a.columns, a.rows][i].map(usize::from);
+                let [from, to] = [a.columns, a.rows][i].map(|l| usize::from(l).min(last));
                 list.names[from].push(format!("{}-start", a.name).into());
                 list.names[to].push(format!("{}-end", a.name).into());
             }
@@ -413,6 +475,7 @@ impl Flow {
                 total[i] = total[i].max(spans[i].end());
                 plan.items.push((k, spans));
                 plan.loose.push(at.is_none());
+                plan.nameless.push(at.is_none());
             }
             if count.is_some() {
                 plan.lead[i] = 0;
@@ -578,7 +641,10 @@ impl Flow {
                 let loose = plan.items.iter().enumerate().filter(|(n, _)| is_loose(*n));
                 let sum = loose.fold(0usize, |sum, (_, (_, s))| sum.saturating_add(s[i].len));
                 let end = sum.min(used.len());
-                used[..end].fill(true);
+                match t.lanes.is_some_and(|l| l.tracks_back) {
+                    true => used.iter_mut().rev().take(end).for_each(|u| *u = true),
+                    false => used[..end].fill(true),
+                }
                 empty.iter_mut().zip(used).for_each(|(e, u)| *e &= !u);
             }
         }

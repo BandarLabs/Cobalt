@@ -440,6 +440,14 @@ impl AlignItems {
     pub(crate) fn of(own: Option<Self>, all: Option<Self>) -> Option<Self> {
         own.or(all).filter(|a| *a != AlignItems::Normal)
     }
+    /// The same where things go the other way than the lines and blocks do.
+    pub(crate) fn the_other_way(self) -> Self {
+        match self {
+            AlignItems::FlexStart => AlignItems::FlexEnd,
+            AlignItems::FlexEnd => AlignItems::FlexStart,
+            s => s,
+        }
+    }
     /// The same for one that has no others beside it which it could stand on a
     /// line with.
     pub(crate) fn alone(side: Option<Self>) -> Option<Self> {
@@ -464,6 +472,16 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceEvenly,
     SpaceAround,
+}
+impl AlignContent {
+    /// The same where things go the other way than the lines and blocks do.
+    pub(crate) fn the_other_way(self) -> Self {
+        match self {
+            AlignContent::FlexStart => AlignContent::FlexEnd,
+            AlignContent::FlexEnd => AlignContent::FlexStart,
+            s => s,
+        }
+    }
 }
 /// Which of the ways to stand are `safe`: what is larger than its room begins
 /// where that does, and does not go out where nobody can scroll to. Along lines
@@ -588,6 +606,10 @@ pub struct Lanes {
     pub slack: Option<Len>,
     /// Later items may go back to where there is room.
     pub dense: bool,
+    /// The last lane is filled first, and then the one before it.
+    pub tracks_back: bool,
+    /// Items follow each other from the end of their lanes to the start.
+    pub fills_back: bool,
 }
 
 /// Which of its lines counts for where a box stands.

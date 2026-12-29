@@ -68,7 +68,7 @@ pub(crate) fn acts_auto_across(l: Len, whole: Option<f32>) -> bool {
     acts_auto(l, whole) || is_by_contents(l)
 }
 /// Whether a box that has a shape is larger than that where its contents are.
-fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
+pub(crate) fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
     look.min[axis].is_auto() && matches!(look.overflow[axis], Overflow::Visible | Overflow::Clip)
 }
 
@@ -601,7 +601,8 @@ impl Flow {
                 self.replaced(id, ask).size[axis]
             }
             None => {
-                let more = self.by_shares(id, axis, e);
+                let mut more = self.by_shares(id, axis, e);
+                more += self.by_repeats(id, axis, Some(line), e);
                 let [least, most] = self.wide(id, axis).map(|w| w + more);
                 match look.size[axis] {
                     Len::MinContent => least,
@@ -1410,7 +1411,10 @@ impl Flow {
                 if let (Room::Is(r), true) = (room, stretches) {
                     r
                 } else {
-                    let more = self.by_shares(id, axis, e);
+                    let mut more = self.by_shares(id, axis, e);
+                    if ask.own {
+                        more += self.by_repeats(id, axis, ask.whole[axis], e);
+                    }
                     let [least, most] = self.wide(id, axis).map(|w| w + more);
                     match (look.size[axis], room) {
                         (Len::MinContent, _) if ask.own => least,

@@ -1483,6 +1483,12 @@ impl Flow {
                     join(filled.entry(i).or_insert(r), r);
                 }
             }
+            if !block::shows_all(n.look.overflow) {
+                // Tracks can be scrolled to as well, if nothing fills them.
+                if let Some(r) = self.tracks_reach(i) {
+                    join(filled.entry(i).or_insert(r), r);
+                }
+            }
             if let Some(r) = filled.remove(&i) {
                 let r = [
                     r[0] - p.padding[3],
