@@ -153,7 +153,9 @@ fn cond(t: &str) -> Option<Cond> {
         "end" => Some(Edge::End),
         w => {
             let n = w.strip_prefix("repeat(").and_then(|w| w.strip_suffix(')'));
-            n.and_then(|n| n.parse().ok()).map(Edge::Repeat)
+            // The first round is no repetition.
+            let n = n.and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+            n.map(Edge::Repeat)
         }
     };
     match (id, edge) {
@@ -427,6 +429,7 @@ mod tests {
             by,
         };
         assert_eq!(cond("a-b.end - 1.5s"), Some(after("a-b", Edge::End, -1.5)));
+        assert_eq!(cond("a.repeat(0)"), None);
         assert_eq!(cond("a.repeat(2)"), Some(after("a", Edge::Repeat(2), 0.0)));
         let event = Cond::Event {
             of: None,

@@ -90,24 +90,82 @@ fn is_color(name: &str) -> bool {
         "color" | "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color"
     )
 }
-fn parse(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Worth {
+/// Attributes that are no properties and hold numbers, or lengths, only.
+fn is_of_numbers(name: &str) -> bool {
+    matches!(
+        name,
+        "x1" | "x2"
+            | "y1"
+            | "y2"
+            | "dx"
+            | "dy"
+            | "fx"
+            | "fy"
+            | "fr"
+            | "rotate"
+            | "points"
+            | "viewBox"
+            | "offset"
+            | "pathLength"
+            | "startOffset"
+            | "textLength"
+            | "markerWidth"
+            | "markerHeight"
+            | "refX"
+            | "refY"
+            | "k1"
+            | "k2"
+            | "k3"
+            | "k4"
+            | "stdDeviation"
+            | "baseFrequency"
+            | "numOctaves"
+            | "seed"
+            | "scale"
+            | "order"
+            | "divisor"
+            | "bias"
+            | "radius"
+            | "surfaceScale"
+            | "diffuseConstant"
+            | "specularConstant"
+            | "specularExponent"
+            | "kernelMatrix"
+            | "kernelUnitLength"
+            | "targetX"
+            | "targetY"
+            | "azimuth"
+            | "elevation"
+            | "z"
+            | "pointsAtX"
+            | "pointsAtY"
+            | "pointsAtZ"
+            | "limitingConeAngle"
+            | "tableValues"
+            | "slope"
+            | "intercept"
+            | "amplitude"
+            | "exponent"
+    )
+}
+/// `None` for what is no value of that name.
+fn parse(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Option<Worth> {
     let text = text.trim();
     if is_color(name) {
-        let Some(t) = computed(vm, n, name, text) else {
-            return Text(text.into());
-        };
+        let t = computed(vm, n, name, text)?;
         let args = t.strip_prefix("rgb(").or_else(|| t.strip_prefix("rgba("));
         let args = args.and_then(|a| a.strip_suffix(')'));
         let all: Vec<f64> = args.map(super::super::numbers).unwrap_or_default();
-        return match all[..] {
+        return Some(match all[..] {
             [r, g, b] => Color([r, g, b, 1.0]),
             [r, g, b, a] => Color([r, g, b, a]),
             _ => Text(t),
-        };
+        });
     }
     if name == "d" {
         let (steps, _) = shape::steps(text);
-        return Path(steps);
+        let is_wrong = steps.is_empty() && !matches!(text, "" | "none");
+        return (!is_wrong).then_some(Path(steps));
     }
     const UNITS: [&str; 10] = ["", "%", "em", "ex", "px", "in", "cm", "mm", "pt", "pc"];
     let mut all = Vec::new();
@@ -115,13 +173,19 @@ fn parse(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Worth {
     for w in words.filter(|w| !w.is_empty()) {
         match shape::number(w).filter(|x| UNITS.contains(&&*x.1.to_ascii_lowercase())) {
             Some((v, unit)) => all.push((v, unit.to_string())),
-            None => return Text(text.into()),
+            None => {
+                let is_right = match props::find(name) {
+                    Some(props::Prop::Long(_)) => computed(vm, n, name, text).is_some(),
+                    _ => !is_of_numbers(name),
+                };
+                return is_right.then(|| Text(text.into()));
+            }
         }
     }
-    match all.is_empty() {
+    Some(match all.is_empty() {
         true => Text(text.into()),
         false => Numbers(all),
-    }
+    })
 }
 /// The steps of a path from the corner of the drawing on, whose letters are all
 /// capitals.
@@ -471,13 +535,13 @@ fn under(vm: &mut Vm, n: NodeId, name: &str) -> Worth {
             }
         }
     }
-    parse(vm, n, name, &text)
+    parse(vm, n, name, &text).unwrap_or(Text(text))
 }
 fn one(vm: &mut Vm, s: &Spec, a: &Act, n: NodeId, name: &str, under: &Worth) -> Option<Worth> {
     let told = told(vm, s.node)?;
     let mut all: Vec<Worth> = Vec::with_capacity(told.all.len() + 1);
     for t in &told.all {
-        all.push(parse(vm, n, name, t));
+        all.push(parse(vm, n, name, t)?);
     }
     let mut dots = |v: f64, unit: &str| shape::read(vm, n, name, &format!("{}{unit}", number(v)));
     if told.from_there {
@@ -740,6 +804,18 @@ mod tests {
         assert_eq!(at(&mut p, 0.5), "10,10,7.5,rgb(255, 0, 0)");
         assert_eq!(at(&mut p, 3.0), "60,10,5,rgb(128, 0, 0)");
         assert_eq!(at(&mut p, 6.5), "110,10,7.5,rgb(255, 0, 0)");
+    }
+    #[test]
+    fn a_movement_with_a_value_that_is_none_does_nothing() {
+        let mut p = page(
+            "<g fill=lime><rect id=r width=10 height=5>
+             <animate attributeName=width from=10 to='90   px' dur=4s />
+             <animate attributeName=fill from='gr een' to=red dur=4s />
+             <animate attributeName=visibility to=hidden dur=4s /></rect></g>",
+        );
+        let at = "s.pauseAnimations(); s.setCurrentTime(3); const c = getComputedStyle(r);
+             [r.width.animVal.value, c.fill, c.visibility].join(' ')";
+        assert_eq!(said(&mut p, at), "10 rgb(0, 255, 0) hidden");
     }
     #[test]
     fn one_movement_begins_when_another_ends() {
