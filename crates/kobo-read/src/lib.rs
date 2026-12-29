@@ -2842,6 +2842,25 @@ impl Reader {
         screen
     }
 
+    fn page_notice(&self) -> Option<(BannerLevel, &str)> {
+        if let Some(message) = &self.problem {
+            Some((self.problem_level, message))
+        } else if self.pending && self.near_downloaded_end() {
+            // While another chunk is on its way this isn't a truncated book.
+            Some((
+                BannerLevel::Info,
+                "The next part of the book is still downloading.",
+            ))
+        } else if self.cut && !self.can_go_forward() {
+            Some((
+                BannerLevel::Attention,
+                "This copy stops here rather than ending. Some of the book is missing.",
+            ))
+        } else {
+            None
+        }
+    }
+
     fn book_screen(&self, title: &str) -> Screen {
         let mut screen = ScreenBuilder::new("reader")
             .reading(true)
@@ -2871,33 +2890,13 @@ impl Reader {
             screen = screen.reading_font(font);
         }
         screen = self.page_content(screen);
-        if let Some(problem) = &self.problem {
-            // Room was taken off the page for this notice when it was raised,
-            // so the place keeps its own under it.
-            screen = self.with_place(screen.banner(self.problem_level, problem.clone()));
-        } else if self.pending && self.near_downloaded_end() {
-            // The next chunk was asked for and has not landed yet. Said here,
-            // at the foot, so a page turn that runs out of downloaded book
-            // reads as "still arriving" rather than as a stall -- or, worse,
-            // as the end of the book, which is what the `cut` banner below
-            // would wrongly claim if it fired while more was on its way.
-            screen = screen.banner(
-                BannerLevel::Info,
-                "The next part of the book is still downloading.",
-            );
-        } else if self.cut && !self.can_go_forward() {
-            // Said on the last page, where somebody is deciding whether they
-            // have finished the book. Anywhere earlier it is noise; here it is
-            // the difference between an ending and a broken download.
-            screen = screen.banner(
-                BannerLevel::Attention,
-                "This copy stops here rather than ending. Some of the book is missing.",
-            );
-        } else {
-            // Not under either of the two notices above. Nothing was kept
-            // back for those, so on a page that keeps a line for the place
-            // they are drawn in that line's room, and the place gives way to
-            // the one thing on the page that matters more than it does.
+        let notice = self.page_notice();
+        if let Some((level, message)) = notice {
+            screen = screen.banner(level, message.to_owned());
+        }
+        // Only the reader's own notices reserve room for both the
+        // message and the place. A download warning replaces the place.
+        if self.problem.is_some() || notice.is_none() {
             screen = self.with_place(screen);
         }
         // The gesture is what gets used; the bar is how anyone learns the
@@ -4471,7 +4470,17 @@ impl Reader {
     ) -> ScreenBuilder {
         let (w, h) = picture.source;
         let width = u64::try_from(self.panel.width).unwrap_or(0) * 9 / 10;
-        let height = u64::try_from(self.panel.height).unwrap_or(0) * 9 / 10;
+        // A fixed page cannot reflow around an end-of-book notice. Fit
+        // the artwork into the remaining band before centring it.
+        let mut height = self.panel.height.saturating_mul(9) / 10;
+        if let Some((_, message)) = self.page_notice() {
+            let area = self.panel.epub_page_area(false);
+            let banner = kobo_ui::with_text_scale(self.panel.text_scale, || {
+                kobo_ui::banner_height(message, area.width, &self.panel)
+            });
+            height = height.min(area.height - banner - 3 * area.gap);
+        }
+        let height = u64::try_from(height.max(1)).unwrap_or(1);
         let (w, h) = (u64::from(w.max(1)), u64::from(h.max(1)));
         let fitted = (width.min(w * height / h), height.min(h * width / w));
         picture.source = (
@@ -7598,6 +7607,45 @@ mod tests {
                 Block::Paragraph("After the plate.".into()),
             ],
             ..Document::default()
+        }
+    }
+
+    #[test]
+    fn fixed_pages_leave_room_for_first_and_last_page_notices() {
+        let name = format!("{}0", kobo_doc::epub::FIXED_PREFIX);
+        let document = Document {
+            is_epub: true,
+            right_to_left: Some(true),
+            blocks: vec![Block::Picture {
+                name: name.clone(),
+                alt: String::new(),
+                illustration: true,
+            }],
+            ..Document::default()
+        };
+        let metrics = kobo_ui::CLARA_BW_METRICS;
+        let picture = kobo_ui::TilePicture::new(kobo_ui::PictureHandle(1), 600, 837);
+        let mut reader = Reader::open_with_pictures(
+            document,
+            Memory::default(),
+            &metrics,
+            BTreeMap::from([(name, picture)]),
+        );
+        for turn in [action::BACK, action::FORWARD] {
+            reader.act(turn, &metrics);
+            assert!(reader.problem.is_some());
+            for chrome in [super::Chrome::Hidden, super::Chrome::Controls] {
+                reader.chrome = chrome;
+                let screen = reader.screen("Fixed");
+                // A full-page book hides the system status strip.
+                assert!(super::fits_with(
+                    &screen,
+                    &metrics,
+                    &kobo_ui::Chrome::with_back(true)
+                ));
+            }
+            reader.chrome = super::Chrome::Hidden;
+            assert_eq!(reader.page_count(), 1);
         }
     }
 
