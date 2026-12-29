@@ -611,8 +611,10 @@ pub fn removed(vm: &mut Vm, top: NodeId, parent: NodeId) {
         }
     }
     let is_there = p.dom.node(at).connected && p.dom.node(at).doc == p.doc();
-    // It is lost even if this was only put into another place.
-    if is_there && !flat_ancestors(p, at).any(|n| n == top) {
+    // It is lost even if this was only put into another place. What is shown in
+    // a slot stays where it is when the slot goes.
+    let mut around = std::iter::successors(Some(at), |&n| p.dom.composed_parent(n));
+    if is_there && !around.any(|n| n == top) {
         return;
     }
     p.states += 1;

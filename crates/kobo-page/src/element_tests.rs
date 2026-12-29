@@ -429,3 +429,13 @@ fn all_that_a_window_has_can_be_read_on_a_page_that_is_safe_or_not() {
         assert_eq!(p.eval(script), Ok(format!("true,true,{has_keys}")));
     }
 }
+
+#[test]
+fn what_is_shown_in_a_slot_keeps_the_focus_when_the_slot_is_put_elsewhere() {
+    let mut p = page_with("<div id=host><div slot=b><input id=field></div></div>");
+    let script = "const root = host.attachShadow({mode: 'open'});
+        root.innerHTML = '<p>A</p><div><slot name=b></slot></div>';
+        field.focus(); root.insertBefore(root.lastChild, root.firstChild);
+        document.activeElement.id";
+    assert_eq!(p.eval(script), Ok("field".into()));
+}
