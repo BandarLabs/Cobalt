@@ -253,6 +253,7 @@ pub fn no_digest<T>(vm: &mut Vm) -> Res<T> {
 /// inside of other algorithms.
 pub enum Digest {
     Sha(Sha),
+    #[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
     Sponge(Sponge),
 }
 /// A function of the family of SHA-3.
@@ -325,11 +326,13 @@ pub enum How {
         tag: u32,
     },
     /// The same with another way to prove it.
+    #[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
     Ocb {
         iv: Vec<u8>,
         beside: Vec<u8>,
         tag: u32,
     },
+    #[cfg_attr(not(feature = "rare-keys"), allow(dead_code))]
     ChaCha {
         iv: Vec<u8>,
         beside: Vec<u8>,
