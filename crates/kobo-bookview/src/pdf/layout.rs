@@ -113,8 +113,12 @@ impl Sheet {
         let mut bounds = [width, height, 0, 0];
         for (y, row) in (0..height).zip(pixels.chunks_exact(usize::from(width))) {
             for (x, &grey) in (0..width).zip(row) {
+                // Ignore faint noise when locating the gutter, but only pure
+                // white is safe to discard. Fine print can fade in the proof.
                 if grey < 246 {
                     columns[usize::from(x)] += 1;
+                }
+                if grey != 255 {
                     bounds[0] = bounds[0].min(x);
                     bounds[1] = bounds[1].min(y);
                     bounds[2] = bounds[2].max(x + 1);
@@ -263,6 +267,44 @@ mod tests {
         pixels[0] = 0;
         assert_eq!(plan(&pixels, 0).count, 2);
         assert_eq!(plan(&pixels, 1).edges[3], UNIT);
+    }
+
+    #[test]
+    fn width_keeps_faint_marks_at_either_edge_even_without_trimming() {
+        let width = Place {
+            view: View::Width,
+            ..Place::restore((0, 0))
+        };
+        for (top, bottom) in [(0, 246), (254, 0), (250, 250)] {
+            let mut pixels = vec![255; 100 * 140];
+            pixels[100] = top;
+            pixels[138 * 100] = bottom;
+            let sheet = Sheet::measure(100, 140, &pixels).unwrap();
+            let first = sheet.part(width, (100, 135));
+            let last = sheet.part(Place { step: 1, ..width }, (100, 135));
+            assert_eq!(first.count, 2);
+            assert_eq!((first.edges[1], last.edges[3]), (0, UNIT));
+        }
+    }
+
+    #[test]
+    fn a_faint_footer_shifts_a_single_width_view_and_survives_trimming() {
+        let mut pixels = vec![255; 100 * 140];
+        pixels[10 * 100 + 50] = 0;
+        pixels[138 * 100 + 50] = 247;
+        let sheet = Sheet::measure(100, 140, &pixels).unwrap();
+        let width = Place {
+            view: View::Width,
+            ..Place::restore((0, 0))
+        };
+        let part = sheet.part(width, (100, 135));
+        assert_eq!(part.count, 1);
+        assert_eq!(part.edges[3], UNIT);
+        let trimmed = Place {
+            trim: true,
+            ..Place::restore((0, 0))
+        };
+        assert_eq!(sheet.part(trimmed, (100, 135)).edges[3], UNIT);
     }
 
     #[test]
