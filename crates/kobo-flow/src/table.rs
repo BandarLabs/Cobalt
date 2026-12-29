@@ -582,8 +582,13 @@ impl Flow {
         let mut gots = Vec::with_capacity(g.cells.len());
         let mut below = vec![0.0f32; g.rows.len()];
         for c in &g.cells {
+            // Lines that go down in a cell have to end somewhere.
+            let down = match self.lies_across(c.id, mode) {
+                true => Some(self.length_across(c.id, b, None)),
+                false => None,
+            };
             let ask = Ask {
-                known: mode.of(Some(span(c)), None),
+                known: mode.of(Some(span(c)), down),
                 room: mode.of(Room::Is(span(c)), Room::Most),
                 whole: mode.of(self.told_of_width(c.id, width), None),
                 // What is in it stands above, in the middle or below in the

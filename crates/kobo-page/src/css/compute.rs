@@ -937,7 +937,12 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         break;
     }
     if !block {
-        return t.into();
+        // Lines that go another way cannot be a part of the one around them.
+        return match up {
+            Some(u) if t == "inline" && has_other_lines(vm, k, u) => "inline-block",
+            _ => t,
+        }
+        .into();
     }
     match t {
         "inline"
@@ -964,6 +969,19 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "math" => "block math".into(),
         t => t.into(),
     }
+}
+/// Whether an element says of itself that its lines go another way than those
+/// of the one around it.
+fn has_other_lines(vm: &mut Vm, k: Key, up: Key) -> bool {
+    if cascade::is_taken_over(vm, k, props::id("writing-mode")) {
+        return false;
+    }
+    let e = page(vm).dom.element(k.0);
+    if e.is_some_and(|e| e.name.ns == ns!(svg)) {
+        return false;
+    }
+    let way = |b: Rc<Base>| (b.mode.vertical, b.mode.block_from_far, b.mode.upward);
+    way(cascade::base(vm, k)) != way(cascade::base(vm, up))
 }
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.

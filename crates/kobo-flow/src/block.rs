@@ -451,18 +451,62 @@ impl Flow {
         }
     }
 
-    // A definite maximum constrains the fallback inline size without
-    // becoming a definite percentage base. Apply it on both layout passes.
-    fn orthogonal_room(&self, id: Id, axis: usize, base: Option<f32>, e: &Edges) -> Room {
-        let parent = self.node(id).parent;
-        let available = base.unwrap_or_else(|| {
-            let limit = self
-                .nodes
-                .get(parent as usize)
-                .and_then(|n| self.len(n.look.max[axis], None));
-            limit.map_or(self.view[axis], |h| h.min(self.view[axis]))
-        });
-        Room::Is((available - e.margin_along(axis)).max(0.0))
+    /// How long the lines of a box may get that go the other way than those
+    /// around it. What it is in has no end that way unless it is told, so the
+    /// limits of that count, and at last the window does.
+    fn across_room(&self, id: Id, axis: usize, base: Option<f32>) -> f32 {
+        let view = self.view[axis];
+        base.unwrap_or_else(|| {
+            let is_passed = |up: Id| {
+                let n = self.node(up);
+                matches!(n.kind, Kind::Anonymous) || n.look.display == Display::Inline
+            };
+            let Some(up) = self.above(id).find(|&up| !is_passed(up)) else {
+                return view;
+            };
+            let n = self.node(up);
+            let edge = match n.look.border_box {
+                true => self.edges(up, None).inner_along(axis),
+                false => 0.0,
+            };
+            let px = |l: Len| self.len(l, None).map(|l| (l - edge).max(0.0));
+            let least = px(n.look.min[axis]).unwrap_or(0.0);
+            if let Some(size) = px(n.look.size[axis]) {
+                let most = px(n.look.max[axis]).unwrap_or(f32::INFINITY);
+                return size.min(most).max(least);
+            }
+            // No less than that box is itself, and never past the window.
+            px(n.look.max[axis]).map_or(view, |most| most.max(least).min(view))
+        })
+    }
+    /// Whether the lines in a box go the other way than those around it.
+    pub(crate) fn lies_across(&self, id: Id, mode: Mode) -> bool {
+        let n = self.node(id);
+        n.look.mode.vertical != mode.vertical && !matches!(n.kind, Kind::Replaced(_))
+    }
+    /// Asks a box for lines that go the other way than those around it, where
+    /// `axis` is the way they go: shares of that have to be of something, too.
+    pub(crate) fn turn(&mut self, id: Id, axis: usize, e: &Edges, ask: &mut Ask) {
+        let room = self.across_room(id, axis, ask.whole[axis]);
+        self.turned.insert(id);
+        ask.whole[axis] = Some(room);
+        ask.room[axis] = Room::Is((room - e.margin_along(axis)).max(0.0));
+    }
+    /// How long the lines of a box are that go the other way than those around
+    /// it, where only its size across them is asked for.
+    pub(crate) fn length_across(&mut self, id: Id, axis: usize, whole: Option<f32>) -> f32 {
+        let e = self.edges(id, None);
+        let mut ask = Ask {
+            known: [None; 2],
+            room: [Room::Most; 2],
+            whole: [None; 2],
+            own: true,
+            lift: 0.0,
+            loose: false,
+        };
+        ask.whole[axis] = whole;
+        self.turn(id, axis, &e, &mut ask);
+        self.first_size(id, &ask, axis, &e)
     }
 
     /// Room for a box along lines, its margins and its place, for a box that
@@ -494,17 +538,15 @@ impl Flow {
             Len::Auto if look.mode.vertical != mode.vertical => {
                 let mut whole = [Some(line); 2];
                 whole[1 - axis] = base;
-                let mut rooms = [Room::Most; 2];
-                rooms[1 - axis] = self.orthogonal_room(id, 1 - axis, base, e);
-                self.turned.insert(id);
-                let ask = Ask {
+                let mut ask = Ask {
                     known: [None; 2],
-                    room: rooms,
+                    room: [Room::Most; 2],
                     whole,
                     own: true,
                     lift: 0.0,
                     loose: false,
                 };
+                self.turn(id, 1 - axis, e, &mut ask);
                 is_done = true;
                 Some(self.by_itself(id, ask).size[axis])
             }
@@ -760,11 +802,7 @@ impl Flow {
             });
             let mut room = [Room::Most; 2];
             room[l] = Room::Is(size);
-            if look.mode.vertical != mode.vertical {
-                self.turned.insert(id);
-                room[b] = self.orthogonal_room(id, b, run.base, &e);
-            }
-            let ask = Ask {
+            let mut ask = Ask {
                 known,
                 room,
                 whole,
@@ -772,6 +810,9 @@ impl Flow {
                 lift: 0.0,
                 loose: false,
             };
+            if look.mode.vertical != mode.vertical {
+                self.turn(id, b, &e, &mut ask);
+            }
             if look.columns.is_some() {
                 self.set_outer_columns(id, run, y);
             }
@@ -779,7 +820,8 @@ impl Flow {
             let [first, mut last] = self.lines_from(id, &got, mode);
             // Blocks that scroll have always stood on their lower margin.
             let is_plain = !(display.is_flex() || display.is_grid() || display.is_table());
-            if is_plain && !shows_all(look.overflow) && !look.apart {
+            let goes_along = look.mode.vertical == mode.vertical;
+            if is_plain && goes_along && !shows_all(look.overflow) && !look.apart {
                 last = Some(got.size[b] + m.after);
             }
             Out {
@@ -1030,7 +1072,7 @@ impl Flow {
         whole[b] = self.base_for(run, id);
         let mut room = [Room::Most; 2];
         room[l] = Room::Is((run.line - m.along()).max(0.0));
-        let ask = Ask {
+        let mut ask = Ask {
             known: [None; 2],
             room,
             whole,
@@ -1038,6 +1080,9 @@ impl Flow {
             lift: 0.0,
             loose: false,
         };
+        if self.lies_across(id, mode) {
+            self.turn(id, b, &e, &mut ask);
+        }
         let got = self.by_itself(id, ask);
         let look = self.node(id).look.clone();
         let mut from = run.top + y;

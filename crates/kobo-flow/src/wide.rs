@@ -114,6 +114,18 @@ impl Flow {
                 return [width.max(inner); 2];
             }
         }
+        // Lines that go the other way than those around are as long as they
+        // will be, or it would be asked how wide it is with all in one line.
+        let mut lined = [None; 2];
+        let up = self.node(id).parent;
+        if look.mode.line() != axis && up != PAGE && self.node(up).look.mode.line() == axis {
+            let whole = self.known_height(id, 1 - axis);
+            lined[1 - axis] = Some(self.length_across(id, 1 - axis, whole));
+        }
+        let ask = |room: Room| Ask {
+            known: lined,
+            ..ask(room)
+        };
         if look.display.is_table() && axis == look.mode.line() {
             return self.table_wide(id);
         }

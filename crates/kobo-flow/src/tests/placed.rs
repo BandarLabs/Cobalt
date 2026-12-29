@@ -203,3 +203,43 @@ fn a_block_whose_lines_go_the_other_way_fills_the_line_if_it_is_told_to() {
         assert_eq!(p.at(a)[2], wide, "{side:?}");
     }
 }
+/// A block whose lines go down.
+fn upright_lines(size: [Len; 2]) -> Style {
+    let mut style = Style { size, ..block() };
+    style.mode.vertical = true;
+    style
+}
+#[test]
+fn shares_of_a_length_that_nobody_knows_are_of_the_window() {
+    let mut p = Page::new(block());
+    let a = p.add(p.root, upright_lines([Len::Auto, Len::Part(0.5)]));
+    let inner = p.add(a, sized(10.0, 10.0));
+    assert_eq!(p.at(a), [0.0, 0.0, 10.0, 50.0]);
+    assert_eq!(p.at(inner), [0.0, 0.0, 10.0, 10.0]);
+}
+#[test]
+fn a_least_height_makes_room_for_lines_that_go_down() {
+    for (least, high) in [(0.0, 20.0), (40.0, 40.0), (400.0, 60.0)] {
+        let mut p = Page::new(block());
+        let mut outer = block();
+        outer.min[1] = Len::Px(least);
+        outer.max[1] = Len::Px(20.0);
+        let outer = p.add(p.root, outer);
+        let a = p.add(outer, upright_lines([Len::Auto; 2]));
+        p.text(a, "aa aa");
+        // Five letters are fifty high in one line, and two are twenty.
+        let expected = if high < 50.0 { 20.0 } else { 50.0 };
+        assert_eq!(p.at(a)[3].max(20.0), expected, "{least}");
+    }
+}
+#[test]
+fn a_box_between_lines_of_two_ways_is_as_large_as_both_say() {
+    let mut p = Page::new(block());
+    let a = p.add(p.root, upright_lines([Len::Px(30.0), Len::Auto]));
+    let inner = p.add(a, block());
+    p.text(inner, "aa aa aa");
+    // Its lines are thirty long, so there are three of them, one below the
+    // other, and what is around has to be as high as they are.
+    assert_eq!(p.at(inner)[3], 30.0);
+    assert_eq!(p.at(a), [0.0, 0.0, 30.0, 30.0]);
+}

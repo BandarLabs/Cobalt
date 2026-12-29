@@ -931,6 +931,28 @@ fn a_corner_may_be_bent_in_another_way_than_round() {
     );
 }
 #[test]
+fn text_whose_lines_go_another_way_stands_in_a_box_of_its_own() {
+    all_say(
+        "<div><span id=t></span></div>",
+        &[
+            ("cs.display", "inline"),
+            (
+                "t.style.writingMode = 'vertical-rl'; cs.display",
+                "inline-block",
+            ),
+            // What is around it goes the same way then.
+            (
+                "t.parentNode.style.writingMode = 'vertical-rl'; cs.display",
+                "inline",
+            ),
+            (
+                "t.style.writingMode = ''; cs.writingMode + ' ' + cs.display",
+                "vertical-rl inline",
+            ),
+        ],
+    );
+}
+#[test]
 fn the_ends_of_flexible_boxes_are_told_as_those_of_any_flow() {
     all_say(
         "<div style='justify-items: legacy center'><p id=t></p></div>",

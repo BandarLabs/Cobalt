@@ -833,17 +833,18 @@ impl Flow {
                     whole[1 - l] = self.base_for(run, id);
                     let mut rooms = [Room::Most; 2];
                     rooms[l] = Room::Is((run.line - m.along()).max(0.0));
-                    let got = self.by_itself(
-                        id,
-                        Ask {
-                            known: [None; 2],
-                            room: rooms,
-                            whole,
-                            own: true,
-                            lift: 0.0,
-                            loose: false,
-                        },
-                    );
+                    let mut ask = Ask {
+                        known: [None; 2],
+                        room: rooms,
+                        whole,
+                        own: true,
+                        lift: 0.0,
+                        loose: false,
+                    };
+                    if self.lies_across(id, mode) {
+                        self.turn(id, 1 - l, &e, &mut ask);
+                    }
+                    let got = self.by_itself(id, ask);
                     let mut width = got.size[l] + m.along();
                     // A tall inline box can meet a sloped float farther
                     // down than the line's initial font strut.
@@ -1155,7 +1156,7 @@ impl Flow {
         whole[1 - l] = self.base_for(run, id);
         let mut room = [Room::Most; 2];
         room[l] = Room::Is((run.line - m).max(0.0));
-        let ask = Ask {
+        let mut ask = Ask {
             known: [None; 2],
             room,
             whole,
@@ -1163,6 +1164,9 @@ impl Flow {
             lift: 0.0,
             loose: false,
         };
+        if self.lies_across(id, run.mode) {
+            self.turn(id, 1 - l, &e, &mut ask);
+        }
         self.by_itself(id, ask).size[l] + m
     }
     pub(crate) fn width_of(&self, id: Id, from: u32, to: u32) -> f32 {
