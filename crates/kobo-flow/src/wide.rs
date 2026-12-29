@@ -399,12 +399,12 @@ impl Flow {
             if !self.is_inline(k) {
                 let w = self.wide_outside(k, axis);
                 least = least.max(w[0]);
+                if look.clear.is_any() {
+                    floats = 0.0;
+                }
                 match self.is_closed(k, self.node(id).look.mode) {
                     true => most = most.max(w[1] + floats),
                     false => most = most.max(w[1]),
-                }
-                if look.clear.left || look.clear.right {
-                    floats = 0.0;
                 }
                 continue;
             }
@@ -599,6 +599,11 @@ impl Flow {
                 Item::Float(k) => {
                     let w = self.wide_outside(k, axis);
                     word.least = word.least.max(w[0]);
+                    // One that goes below others does not stand beside them.
+                    if self.node(k).look.clear.is_any() {
+                        most = most.max(line + floats);
+                        floats = 0.0;
+                    }
                     floats += w[1];
                 }
                 Item::Out(_) => {}
