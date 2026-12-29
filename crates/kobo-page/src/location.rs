@@ -1446,8 +1446,6 @@ fn plugins(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// Sends something without waiting for the answer, as pages do on leaving.
 fn send_beacon(vm: &mut Vm, c: &Call) -> Res<Value> {
     use crate::fetch::{body, headers, load};
-    /// All that may be on its way when a page is left.
-    const MOST: usize = 64 << 10;
     this_navigator(vm, c)?;
     crate::idl::need(vm, c, 1)?;
     let (url, data) = (c.arg(vm, 0), c.arg(vm, 1));
@@ -1459,6 +1457,13 @@ fn send_beacon(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(there) = there else {
         return Err(vm.type_error(&format!("'{url}' is not an address to send to.")));
     };
+    let r = vm.realm();
+    let p = page(vm);
+    let is_refused =
+        crate::safe::instead(p, r, &there, false).is_none() && crate::safe::refuses(p, r, &there);
+    if is_refused {
+        return Ok(Value::FALSE);
+    }
     let mut ask = load::Ask::get(there);
     ask.method = "POST".into();
     ask.mode = load::Mode::NoCors;
@@ -1467,7 +1472,7 @@ fn send_beacon(vm: &mut Vm, c: &Call) -> Res<Value> {
     ask.initiator = "beacon";
     if !data.is_nullish() {
         let (data, kind) = body::extract_data(vm, data)?;
-        if data.len() > MOST {
+        if data.len() > load::room_to_outlive(vm) {
             return Ok(Value::FALSE);
         }
         if let Some(kind) = kind {

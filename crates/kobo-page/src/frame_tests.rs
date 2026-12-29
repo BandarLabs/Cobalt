@@ -824,6 +824,7 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
             w.onpagehide = () => {
                 w.fetch('/kept', { keepalive: true });
                 w.fetch('/dropped');
+                w.fetchLater('/later');
                 parent.postMessage('gone', '*');
             };
             f.remove() }</script>",
@@ -831,7 +832,8 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
     );
     assert_eq!(ask(&mut p, "heard"), "gone");
     assert!(
-        asked.contains(&"https://example.com/kept".to_string()),
+        asked.contains(&"https://example.com/kept".to_string())
+            && asked.contains(&"https://example.com/later".to_string()),
         "{asked:?}"
     );
     // One that takes out its like for each that is taken out comes to an end.

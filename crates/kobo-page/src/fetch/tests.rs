@@ -290,3 +290,42 @@ fn an_answer_that_is_a_little_old_is_shown_while_a_new_one_is_asked_for() {
     assert_eq!(out, "body body");
     assert!(asked.len() >= 2);
 }
+
+#[test]
+fn what_is_to_be_sent_later_waits_for_its_time_and_can_be_called_off() {
+    let script = "const c = new AbortController();
+        const no = fetchLater('/no', {activateAfter: 0, signal: c.signal});
+        c.abort();
+        const yes = fetchLater('/yes', {activateAfter: 0, method: 'POST', body: 'x'});
+        const kept = fetchLater('/kept');
+        out.push(yes.activated);
+        setTimeout(() => out.push(no.activated, yes.activated, kept.activated), 50)";
+    let (out, asked) = after(script, |r| head(200, &r.url, &[]));
+    assert_eq!(out, "false false true false");
+    let all: Vec<_> = asked.iter().map(|r| (r.url.as_str(), r.report)).collect();
+    assert_eq!(all, [("https://a.test/yes", true)]);
+}
+
+#[test]
+fn only_so_much_may_wait_to_be_sent_later_to_one_server() {
+    let script = "const name = (f) => { try { f(); return 'fine' } catch (e) { return e.name } };
+        const body = 'x'.repeat(40000), to = (u) => () => fetchLater(u, {method: 'POST', body});
+        out.push(name(to('/a')), name(to('/b')), name(to('https://b.test/')),
+            name(() => fetchLater('http://b.test/')), name(() => fetchLater('/', {activateAfter: -1})),
+            name(() => fetchLater()), name(() => fetchLater('/', {signal: AbortSignal.abort()})))";
+    let (out, _) = after(script, |r| head(200, &r.url, &[]));
+    assert_eq!(
+        out,
+        "fine QuotaExceededError fine TypeError RangeError TypeError AbortError"
+    );
+}
+
+#[test]
+fn a_beacon_says_when_it_cannot_be_sent() {
+    let script = "const send = (u, n) => navigator.sendBeacon(u, 'x'.repeat(n));
+        out.push(send('/a', 40000), send('/b', 40000), send('/c', 20000),
+            send('http://b.test/', 1))";
+    let (out, asked) = after(script, |r| head(200, &r.url, &[]));
+    assert_eq!(out, "true false true false");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+}

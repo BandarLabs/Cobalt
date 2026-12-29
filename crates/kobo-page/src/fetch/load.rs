@@ -14,10 +14,10 @@ use super::{data, policy};
 use crate::cookies::Owner;
 pub use crate::net::Mode;
 use crate::net::{Arrival, Head, Rank, Request as Exchange, Site, Trip};
-use crate::page::{page, Part};
+use crate::page::{page, Page, Part};
 use crate::url::Url;
 use kobo_dom::Text;
-use kobo_js::{Marker, Res, Value, Vm};
+use kobo_js::{Marker, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
 
