@@ -27,7 +27,7 @@ use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use painted::Painted;
 pub use shown::changed;
 use std::any::Any;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 struct Entry {
     kind: &'static str,
@@ -206,6 +206,10 @@ const KINDS: &[&str] = &[
 ];
 /// Those of workers too.
 const OF_WORKERS: &[&str] = &["mark", "measure", "resource"];
+/// Those that ask for work with every frame. A screen that shows but a few in a
+/// second is no place to find out how smoothly a page moves.
+const OF_QUICK: &[&str] = &["layout-shift", "long-animation-frame"];
+const QUICK: Duration = Duration::from_millis(50);
 /// So many things that were loaded are kept for a page that has not said how
 /// many it wants.
 const TRIPS: usize = 250;
@@ -1337,11 +1341,13 @@ fn dropped(vm: &mut Vm, kind: &str) -> usize {
     }
 }
 /// The kinds of entries there are in this window or worker.
-fn kinds_of(vm: &mut Vm) -> &'static [&'static str] {
-    match crate::workers::is_worker(vm) {
-        true => OF_WORKERS,
-        false => KINDS,
+fn kinds_of(vm: &mut Vm) -> Vec<&'static str> {
+    if crate::workers::is_worker(vm) {
+        return OF_WORKERS.to_vec();
     }
+    let is_quick = page(vm).options.frame < QUICK;
+    let has = |k: &&str| is_quick || !OF_QUICK.contains(k);
+    KINDS.iter().copied().filter(has).collect()
 }
 fn tell_soon(vm: &mut Vm) {
     if !std::mem::replace(&mut part(vm).telling, true) {
@@ -1403,7 +1409,7 @@ pub fn install(vm: &mut Vm) {
             false => single(vm, i).into(),
         });
     }
-    let kinds = kinds_of(vm).iter().map(|k| vm.new_str(k)).collect();
+    let kinds = kinds_of(vm).into_iter().map(|k| vm.new_str(k)).collect();
     singles.push(conv::frozen(vm, kinds).unwrap_or(Value::UNDEFINED));
     part(vm).singles = singles;
     let g = vm.global;

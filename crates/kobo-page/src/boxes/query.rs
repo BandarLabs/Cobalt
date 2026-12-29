@@ -590,6 +590,22 @@ impl Boxes {
         let id = (*self.rec(n)?.made().get(i)?)?;
         self.border_of(p, p.dom.node(n).doc, id)
     }
+    /// Where the first corner of an element was laid out on the page, whatever
+    /// has been scrolled, turned or stuck to a side since.
+    pub fn laid(&self, p: &Page, n: NodeId) -> Option<[f64; 2]> {
+        let (d, id) = self.find(p, n)?;
+        let mut sum = [0.0; 2];
+        let mut at = id;
+        let mut steps = 0;
+        while at != PAGE && steps < 100_000 {
+            steps += 1;
+            let place = d.flow.place(at);
+            let [x, y] = wide(place.at);
+            sum = [sum[0] + x, sum[1] + y];
+            at = place.holder;
+        }
+        Some(sum)
+    }
     /// A number that is another one once anything has been laid out anew or
     /// scrolled.
     pub fn stamp(&self) -> u64 {
