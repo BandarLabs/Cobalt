@@ -231,6 +231,7 @@ impl Boxes {
         let mut out = Scrolling {
             stuck: self.held_at(p, n),
             went: self.went.get(&n).copied().unwrap_or_default(),
+            snapped: self.is_rested_at(p, n),
             ..Scrolling::default()
         };
         if let Some([x, y]) = self.room(p, pane) {
@@ -239,12 +240,24 @@ impl Boxes {
                 Pane::Element(n) => self.scrolls.get(&n).copied().unwrap_or_default(),
             };
             let more = |to: f64, from: f64| to - from >= 1.0;
+            // What only scripts can scroll shows nobody that there is more.
+            let says = |n: NodeId| self.dress(n).map(|d| d.overflow);
+            let body = match pane {
+                Pane::Window(doc) => p.dom.body(doc),
+                Pane::Element(_) => None,
+            };
+            let own = says(n).filter(|o| body.is_none() || *o != [Overflow::Visible; 2]);
+            let own = own.or_else(|| body.and_then(says)).unwrap_or_default();
+            let is_shut = own.map(|o| matches!(o, Overflow::Hidden | Overflow::Clip));
             out.more = [
                 more(at.1, y.0),
                 more(x.1, at.0),
                 more(y.1, at.1),
                 more(at.0, x.0),
             ];
+            for (i, more) in out.more.iter_mut().enumerate() {
+                *more &= !is_shut[usize::from(i % 2 == 0)];
+            }
         }
         out
     }
@@ -463,32 +476,36 @@ pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_neares
 pub(super) fn pane_around(p: &Page, n: NodeId) -> Option<Pane> {
     panes_around(p, n).into_iter().next()
 }
-/// What scrolls around an element in its own document, the nearest first.
 fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
-    let mut panes = Vec::new();
-    let doc = p.dom.node(n).doc;
-    let Some(b) = p.part_ref::<Boxes>() else {
-        return panes;
-    };
-    if let (Some(d), Some(id)) = (b.doc(p, n), b.rec(n).and_then(|r| r.id)) {
-        let mut at = d.flow.place(id).holder;
-        // What stays in its place in the window does so with all that is in
-        // it, and scrolling the page shows no more of it.
-        let mut outermost = id;
-        let mut steps = 0;
-        while at != PAGE && steps < 100_000 {
-            steps += 1;
-            outermost = at;
-            if d.flow.look(at).overflow.iter().any(|o| o.scrolls()) {
-                panes.extend(d.owner(at).map(Pane::Element));
+    let b = p.part_ref::<Boxes>();
+    b.map_or(Vec::new(), |b| b.panes_around(p, n))
+}
+impl Boxes {
+    /// What scrolls around an element in its own document, the nearest first.
+    pub(super) fn panes_around(&self, p: &Page, n: NodeId) -> Vec<Pane> {
+        let b = self;
+        let mut panes = Vec::new();
+        let doc = p.dom.node(n).doc;
+        if let (Some(d), Some(id)) = (b.doc(p, n), b.rec(n).and_then(|r| r.id)) {
+            let mut at = d.flow.place(id).holder;
+            // What stays in its place in the window does so with all that is in
+            // it, and scrolling the page shows no more of it.
+            let mut outermost = id;
+            let mut steps = 0;
+            while at != PAGE && steps < 100_000 {
+                steps += 1;
+                outermost = at;
+                if d.flow.look(at).overflow.iter().any(|o| o.scrolls()) {
+                    panes.extend(d.owner(at).map(Pane::Element));
+                }
+                at = d.flow.place(at).holder;
             }
-            at = d.flow.place(at).holder;
+            if d.flow.look(outermost).position != Position::Fixed {
+                panes.push(Pane::Window(doc));
+            }
         }
-        if d.flow.look(outermost).position != Position::Fixed {
-            panes.push(Pane::Window(doc));
-        }
+        panes
     }
-    panes
 }
 /// Where one sees into an element: its padding box in the window.
 fn view_in(b: &Boxes, p: &Page, e: NodeId) -> Option<[f64; 4]> {
