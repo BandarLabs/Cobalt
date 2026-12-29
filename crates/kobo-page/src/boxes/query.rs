@@ -237,7 +237,43 @@ impl Boxes {
     /// The way from the corner of a box to what is seen; `None` stands for
     /// the way from within the page itself.
     fn way(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, from_within: bool) -> Way {
-        self.way_in_space(p, d, doc, id, from_within, &mut None)
+        match self.plain_way(d, id, from_within) {
+            Some(([x, y], true)) => Way::HERE.then_by(x, y),
+            Some(([x, y], false)) => {
+                let by = self.window_scroll(p, doc);
+                Way::HERE.then_by(x - by.0, y - by.1)
+            }
+            None => self.way_in_space(p, d, doc, id, from_within, &mut None),
+        }
+    }
+    /// How far a box is from the corner of the page, or of the window where it
+    /// stays there. `None` where anything around it is turned or sticks: nearly
+    /// nothing is, and a sum is all that the rest needs.
+    fn plain_way(&self, d: &Doc, id: Id, from_within: bool) -> Option<([f64; 2], bool)> {
+        let mut sum = [0.0; 2];
+        let mut is_fixed = false;
+        let mut within = from_within;
+        let mut at = id;
+        let mut steps = 0;
+        while at != PAGE && steps < 100_000 {
+            steps += 1;
+            let look = d.flow.look(at);
+            if look.position == Position::Sticky
+                || look.holds && self.worn(d, at).is_some_and(|x| x.turn.is_some())
+            {
+                return None;
+            }
+            if std::mem::replace(&mut within, true) {
+                let (x, y) = self.scroll_of(d, at);
+                sum = [sum[0] - x, sum[1] - y];
+            }
+            let place = d.flow.place(at);
+            let [x, y] = wide(place.at);
+            sum = [sum[0] + x, sum[1] + y];
+            is_fixed = look.position == Position::Fixed;
+            at = place.holder;
+        }
+        Some((sum, is_fixed))
     }
     /// The same. `stand` is asked for with something in it, and then tells how
     /// the box stands in the space it is in.
