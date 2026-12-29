@@ -869,6 +869,17 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     page(vm).dom.set_attr(n, local_name!("style"), text);
     crate::changes::settle(vm)
 }
+/// Has the `style` attribute of an element say these values. It is written once
+/// for all of them, and not at all if it says so already.
+pub fn say(vm: &mut Vm, n: NodeId, all: &[(Name, Rc<str>)]) -> Res<()> {
+    change(vm, &Thing::Inline(n), |b| {
+        let mut is_new = false;
+        for (name, v) in all {
+            is_new |= b.set(&name.text(), v, false);
+        }
+        is_new
+    })
+}
 /// The names in a block, as its numbered properties give them.
 pub fn count_names(vm: &mut Vm, t: &Thing) -> usize {
     if let Thing::Computed(n, which) = t {
