@@ -79,7 +79,8 @@ impl Flow {
             return [0.0; 2];
         }
         let half = extra / 2.0;
-        match self.node(words).look.align {
+        let align = self.node(words).look.align;
+        match align {
             TextAlign::Start => [0.0, extra],
             TextAlign::Around => [half / self.gaps_in(words) as f32; 2],
             TextAlign::Between if self.gaps_in(words) > 1 => [0.0; 2],

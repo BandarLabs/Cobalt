@@ -11,7 +11,6 @@ use super::seats::{Row, Seat, Seats};
 use super::{Axes, Part, Run};
 use crate::style::{Display, FlexDirection, Mode, Overflow};
 use crate::{Flow, Id, Kind};
-use std::rc::Rc;
 
 /// Places this near to each other are the same.
 const NEAR: f32 = 0.01;

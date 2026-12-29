@@ -1327,9 +1327,9 @@ type Terms = (Origin, Rules, String);
 fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (origin, rules, referrer) = terms;
     let shown = windows(page(vm)).len();
+    let scripting = rules.scripts && shown <= page(vm).options.most_windows;
     let f = frame(page(vm), n)?;
     let (old_doc, is_first) = (f.doc, f.first);
-    let scripting = rules.scripts && shown <= page(vm).options.most_windows;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
     // The empty page of a new frame is not one that somebody went away from.
     let was_ours = !f.first && f.origin == origin;

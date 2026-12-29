@@ -568,7 +568,8 @@ fn among_shapes(p: &Page, all: &mut Vec<NodeId>, svg: usize, parts: Vec<NodeId>)
     boxes.reverse();
     let mut sorted = Vec::with_capacity(boxes.len() + parts.len());
     // What reaches out of the one it is in has no place among the shapes there.
-    let (inside, beyond): (Vec<_>, Vec<_>) = boxes.iter().partition(|b| parts.contains(&b.0));
+    let (inside, beyond): (Vec<(NodeId, NodeId)>, Vec<(NodeId, NodeId)>) =
+        boxes.iter().partition(|b| parts.contains(&b.0));
     sorted.extend(beyond.iter().map(|b| b.1));
     for n in parts {
         let own = inside.iter().filter(|b| b.0 == n).map(|b| b.1);

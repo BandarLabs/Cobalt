@@ -1093,7 +1093,7 @@ fn collect(
                 ..=-1 => 2,
                 _ => 3,
             };
-            ix.starting[which].iter().for_each(look);
+            ix.starting[which].iter().for_each(|c| look(c, None));
         }
         0 => {
             let above = s.above(&p.dom, n);

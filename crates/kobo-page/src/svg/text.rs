@@ -813,8 +813,10 @@ fn path_under(vm: &mut Vm, n: NodeId) -> Option<(Outline, Option<f64>)> {
     outer(dom, found)?;
     let own = shape::outline(vm, found);
     let told = shown(vm, found, "pathLength");
-    let told = told.and_then(|t| shape::number(&t).filter(|n| n.1.is_empty()));
-    let told = told.map(|n| n.0).filter(|n| *n >= 0.0);
+    let told = told.and_then(|t| match shape::number(&t)? {
+        (n, "") if n >= 0.0 => Some(n),
+        _ => None,
+    });
     let own = match moved_by(vm, found) {
         Some(m) => own.placed(&m),
         None => own,

@@ -105,6 +105,10 @@ impl Event {
     pub fn time(&self) -> f64 {
         self.time
     }
+    /// What `event.target` is on this step.
+    pub fn target(&self) -> Value {
+        self.target
+    }
 }
 impl HostData for Event {
     fn as_any(&self) -> &dyn Any {

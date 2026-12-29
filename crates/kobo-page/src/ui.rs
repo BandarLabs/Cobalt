@@ -1686,10 +1686,10 @@ pub fn after_frame(vm: &mut Vm) -> Res<()> {
     }
     each_window(vm, focus::fix_up)
 }
-fn each_window(vm: &mut Vm, what: fn(&mut Vm) -> Res<()>) -> Res<()> {
+fn each_window(vm: &mut Vm, mut what: impl FnMut(&mut Vm) -> Res<()>) -> Res<()> {
     for r in crate::frame::windows(page(vm)) {
         if crate::frame::is_live(page(vm), r) {
-            vm.in_realm(r, what)?;
+            vm.in_realm(r, &mut what)?;
         }
     }
     Ok(())

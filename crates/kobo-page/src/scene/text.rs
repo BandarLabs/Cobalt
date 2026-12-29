@@ -1439,7 +1439,7 @@ impl Painter<'_, '_> {
             clip: Area::Border,
             still: false,
             blend: Default::default(),
-            less: false,
+            by_light: false,
         };
         // It ends beside the item, on the line of its text.
         const ROOM: f32 = 400.0;

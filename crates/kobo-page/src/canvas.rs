@@ -785,8 +785,8 @@ pub static IMAGE_DATA: Interface = Interface {
     make: Some((2, |vm, c| {
         need(vm, c, 2)?;
         let (first, second, third) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
-        let given = first.as_object().map(|o| &vm.heap.head(o).kind);
-        let half = match given {
+        let kind = first.as_object().map(|o| &vm.heap.head(o).kind);
+        let half = match kind {
             Some(Kind::Typed(t)) if t.kind == ElemKind::U8Clamped => Some(false),
             Some(Kind::Typed(t)) if t.kind == ElemKind::F16 => Some(true),
             _ => None,
