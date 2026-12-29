@@ -1118,10 +1118,12 @@ pub(super) fn looked_back(vm: &mut Vm, version: u64) {
     (p.dom.version, p.styled) = (version, None);
     styles(vm).of.0 = version;
 }
-/// Whether a change to an element may take time.
-pub(super) fn takes_time(vm: &mut Vm, n: NodeId) -> bool {
+/// The element and its parts, as far as a change of them may take time.
+pub(super) fn that_take_time(vm: &mut Vm, n: NodeId) -> Vec<Key> {
     fresh(vm);
-    group(vm, (n, 0)).marks() & SLOW != 0
+    let all = groups(vm, n);
+    let slow = all.iter().filter(|g| g.1.marks() & SLOW != 0);
+    slow.map(|g| (n, g.0)).collect()
 }
 fn first_text<'a>(set: impl Iterator<Item = &'a (u16, Val)>, p: u16) -> Option<Rc<str>> {
     // A logical longhand has the grammar of the physical one.

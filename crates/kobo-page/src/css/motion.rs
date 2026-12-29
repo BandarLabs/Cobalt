@@ -765,7 +765,7 @@ fn leave_hidden(vm: &mut Vm) {
     let mut all: Vec<(Key, Name)> = motions(vm).transitions.keys().cloned().collect();
     all.sort_unstable();
     for k in all {
-        if page(vm).dom.node(k.0 .0).connected && cascade::is_shown(vm, k.0 .0) {
+        if has_box(vm, k.0) {
             continue;
         }
         if let Some(u) = motions(vm).transitions.remove(&k) {
@@ -800,7 +800,7 @@ type Going = (Rc<str>, bool);
 /// become another value where there is nothing between the two.
 type Way = (Name, f64, f64, bool);
 struct Moving {
-    n: NodeId,
+    k: Key,
     of: Vec<Way>,
     now: Values,
 }
@@ -836,8 +836,8 @@ fn begin(vm: &mut Vm, before: Vec<Before>, fresh: &[NodeId]) {
     }
     let mut found = Vec::new();
     for n in all {
-        if cascade::takes_time(vm, n) {
-            found.extend(moving(vm, n));
+        for k in cascade::that_take_time(vm, n) {
+            found.extend(moving(vm, k));
         }
     }
     if found.is_empty() {
@@ -846,7 +846,7 @@ fn begin(vm: &mut Vm, before: Vec<Before>, fresh: &[NodeId]) {
     // The page as it was: with the old attributes for a moment. Nobody may
     // break that off, as the tree has to be put right first.
     let over = page(vm).over.take();
-    cascade::look_back(vm, found.iter().map(|m| m.n));
+    cascade::look_back(vm, found.iter().map(|m| m.k.0));
     let version = page(vm).dom.version;
     let mut other: Vec<(NodeId, Past)> = before.into_iter().map(|b| (b.of, b.was)).collect();
     for (n, was) in &mut other {
@@ -854,8 +854,8 @@ fn begin(vm: &mut Vm, before: Vec<Before>, fresh: &[NodeId]) {
     }
     let mut was: Vec<Option<Values>> = Vec::new();
     for m in &found {
-        was.push(cascade::is_shown(vm, m.n).then(|| {
-            let ask = |x: &Way| (x.0.clone(), cascade::to_go_by(vm, (m.n, 0), &x.0));
+        was.push(has_box(vm, m.k).then(|| {
+            let ask = |x: &Way| (x.0.clone(), cascade::to_go_by(vm, m.k, &x.0));
             m.of.iter().map(ask).collect()
         }));
     }
@@ -869,22 +869,22 @@ fn begin(vm: &mut Vm, before: Vec<Before>, fresh: &[NodeId]) {
         for ((of, now), was) in m.of.iter().zip(&m.now).zip(&was) {
             let ((now, by_letters), (was, went_by_them)) = (&now.1, &was.1);
             if now != was && !(*by_letters && *went_by_them) {
-                start(vm, (m.n, 0), of, was, now);
+                start(vm, m.k, of, was, now);
             }
         }
     }
 }
 /// What a change of an element that is shown now would take time for.
-fn moving(vm: &mut Vm, n: NodeId) -> Option<Moving> {
-    if !cascade::is_shown(vm, n) {
+fn moving(vm: &mut Vm, k: Key) -> Option<Moving> {
+    if !can_have_box(vm, k) || !has_box(vm, k) {
         return None;
     }
-    let of = ways(vm, (n, 0));
+    let of = ways(vm, k);
     let now: Values = of
         .iter()
-        .map(|x| (x.0.clone(), cascade::to_go_by(vm, (n, 0), &x.0)))
+        .map(|x| (x.0.clone(), cascade::to_go_by(vm, k, &x.0)))
         .collect();
-    (!of.is_empty()).then_some(Moving { n, of, now })
+    (!of.is_empty()).then_some(Moving { k, of, now })
 }
 /// What takes time to change on an element.
 fn ways(vm: &mut Vm, k: Key) -> Vec<Way> {
@@ -1735,6 +1735,26 @@ mod tests {
              |1px-9px|ease-in|true|00-11|10|::before|true|running|over|2"
         );
     }
+    #[test]
+    fn what_stands_before_an_element_takes_its_time_until_it_is_gone() {
+        let mut p = page(
+            "<style>p::before { content: 'x'; width: 0; transition: width 100s }
+             .on::before { width: 9px } p.off::before { content: none }</style><p id=a>x</p>",
+        );
+        said(
+            &mut p,
+            "var log = []; for (const k of ['transitionrun', 'transitioncancel'])
+             a.addEventListener(k, e => log.push(e.type + e.pseudoElement + e.propertyName));
+             a.className = 'on'; getComputedStyle(a, '::before').width",
+        );
+        p.run(Duration::from_millis(60));
+        assert_eq!(said(&mut p, "log.join()"), "transitionrun::beforewidth");
+        said(&mut p, "a.className = 'off'; a.offsetWidth");
+        p.run(Duration::from_millis(60));
+        let all = "transitionrun::beforewidth,transitioncancel::beforewidth";
+        assert_eq!(said(&mut p, "log.join()"), all);
+    }
+
     #[test]
     fn what_was_there_when_the_page_was_loaded_is_not_new() {
         let mut p = page(

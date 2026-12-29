@@ -553,7 +553,10 @@ fn finished(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>) -> Rc<str> {
 /// before the page is laid out, which has them forgotten unless somebody waits.
 pub fn heed(vm: &mut Vm) {
     let unseen = motion::unseen(page(vm));
-    if unseen.into_iter().any(|n| cascade::takes_time(vm, n)) {
+    if unseen
+        .into_iter()
+        .any(|n| !cascade::that_take_time(vm, n).is_empty())
+    {
         motion::listened(vm, "transition");
     }
 }
