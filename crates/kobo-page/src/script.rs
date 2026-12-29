@@ -655,7 +655,9 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         return Ok(());
     };
     job.asked.clone_from(&url);
-    if !crate::csp::may_bring(vm, n, (&url, None), parsed.is_some()) {
+    if !crate::csp::may_bring(vm, n, (&url, None), parsed.is_some())
+        || !is_described(vm, n, &url, &integrity, sort == Sort::Module)
+    {
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| fire_at(vm, v, "error"), v);
         return Ok(());
@@ -698,6 +700,18 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     let request = p.wire.borrow_mut().start(request);
     p.scripts.expect(request, Coming::Script(id));
     Ok(())
+}
+/// Whether a script says of its file what the page wants said of all of them.
+fn is_described(vm: &mut Vm, n: NodeId, url: &str, integrity: &str, is_module: bool) -> bool {
+    let mapped = match is_module && integrity.is_empty() {
+        true => crate::modules::mapped_sums(vm, url),
+        false => None,
+    };
+    let sums = mapped.as_deref().unwrap_or(integrity);
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    let is_lent = is_module || p.dom.has_attr(n, &local_name!("crossorigin"));
+    crate::fetch::required::may_bring(vm, doc, "script", url, (sums, is_lent))
 }
 /// Where a script's text is: in SVG the address has the name it has for links.
 fn address(p: &crate::page::Page, n: NodeId) -> Option<Text> {
@@ -823,12 +837,14 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>, strayed: boo
     let is_muted = is_foreign && !page(vm).dom.has_attr(n, &local_name!("crossorigin"));
     if is_muted {
         // Nobody may find out what is in it by guessing.
-        if !integrity.is_empty() {
+        if crate::fetch::sha::names_any(&integrity) {
             return Made::Nothing;
         }
         page(vm).scripts.muted.insert(url.clone());
     }
-    if !crate::fetch::sha::matches(&body, &integrity) {
+    if !crate::fetch::sha::matches(&body, &integrity)
+        || !crate::fetch::sha::is_as_sent(&head.headers, &body)
+    {
         return Made::Nothing;
     }
     let text = decode_as(&body, kind.as_deref(), &charset);

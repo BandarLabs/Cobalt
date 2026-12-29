@@ -300,6 +300,30 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
     }
 }
 
+/// The digest that the import map has for the file at an address.
+pub fn mapped_sums(vm: &mut Vm, url: &str) -> Option<String> {
+    modules(vm).import_map.integrity.get(url).cloned()
+}
+/// Whether something that is imported has a digest, where the page wants one for
+/// everything. What a script element or a worker begins with has been asked about
+/// by then.
+fn is_described(vm: &mut Vm, g: u32, key: &Key) -> bool {
+    let of = graph(vm, g);
+    let is_begin = matches!(of.whose, For::Script(_) | For::Worker);
+    let dest = match key.1 {
+        _ if is_begin && of.root_key.as_ref() == Some(key) => return true,
+        Type::JavaScript => "script",
+        Type::Css => "style",
+        Type::Json | Type::Text => return true,
+    };
+    let Some(doc) = page(vm).document else {
+        return true;
+    };
+    let given = modules(vm).sums.get(key).cloned();
+    let sums = given.or_else(|| mapped_sums(vm, &key.0));
+    let sums = (&*sums.unwrap_or_default(), true);
+    crate::fetch::required::may_bring(vm, doc, dest, &key.0, sums)
+}
 /// Notes that a graph needs what is behind `key`, and asks for it if nobody
 /// has.
 fn want(vm: &mut Vm, g: u32, key: Key, by: &Asker, next: &mut Vec<ModuleId>) {
@@ -308,6 +332,7 @@ fn want(vm: &mut Vm, g: u32, key: Key, by: &Asker, next: &mut Vec<ModuleId>) {
     #[cfg(feature = "sound")]
     let for_worklet = matches!(graph(vm, g).whose, For::Worklet(_));
     let allowed = is_there || may_import(vm, (&key.0, None), key.1, of_worker);
+    let is_bare = !is_there && allowed && !is_described(vm, g, &key);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
         Some(Entry::Wrong(_)) => graph(vm, g).wrong = true,
@@ -322,6 +347,7 @@ fn want(vm: &mut Vm, g: u32, key: Key, by: &Asker, next: &mut Vec<ModuleId>) {
             modules(vm).map.insert(key, Entry::Wrong(e.value()));
             graph(vm, g).wrong = true;
         }
+        None if is_bare => graph(vm, g).failed = true,
         None => {
             #[cfg(feature = "sound")]
             {
@@ -460,6 +486,7 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
             if (200..300).contains(&head.status)
                 && key.1.accepts(&mime)
                 && sums.is_none_or(|s| crate::fetch::sha::matches(&body, &s))
+                && crate::fetch::sha::is_as_sent(&head.headers, &body)
             {
                 let url = if head.url.is_empty() {
                     key.0.clone()

@@ -10,6 +10,7 @@ pub mod load;
 pub mod mime;
 pub mod policy;
 pub mod request;
+pub mod required;
 pub mod response;
 pub mod sha;
 #[cfg(test)]
@@ -140,7 +141,8 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
         }
         News::Head(answer, has_body) => {
             let j = of::<Job>(vm, job);
-            if !j.integrity.is_empty() {
+            let is_told = !answer.is_hidden() && sha::is_described(&answer.headers);
+            if is_told || sha::names_any(&j.integrity) {
                 if answer.is_hidden() {
                     let id = j.load;
                     load::cancel(vm, id);
@@ -180,7 +182,7 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
             finished(vm, job);
             let j = of::<Job>(vm, job);
             if let Some(h) = j.held.take() {
-                let fits = sha::matches(&h.1, &j.integrity);
+                let fits = sha::matches(&h.1, &j.integrity) && sha::is_as_sent(&h.0.headers, &h.1);
                 if !fits {
                     return fail(vm, job, "the digest of the answer is another");
                 }

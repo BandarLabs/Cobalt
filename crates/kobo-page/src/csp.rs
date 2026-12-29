@@ -429,6 +429,7 @@ pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
     if !all.is_empty() {
         add(p, doc, all);
     }
+    crate::fetch::required::given(p, doc, &head.headers);
     if let Some(told) = crate::fetch::policy::of_answer(&head.headers) {
         policies(p).told.insert(doc, told);
     }
@@ -465,6 +466,7 @@ pub fn worker(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head, mak
 /// A document that was made here has the policies of the one that made it.
 /// Otherwise an empty frame would be a way around them.
 pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
+    crate::fetch::required::inherit(p, doc, from);
     let all = policies(p);
     if let Some(list) = all.of.get(&from).cloned() {
         all.of.insert(doc, list);

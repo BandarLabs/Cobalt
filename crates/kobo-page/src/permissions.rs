@@ -181,8 +181,6 @@ static FEATURE_POLICY: Interface = Interface {
 const WHAT: &[&str] = &[
     "autoplay",
     "clipboard-write",
-    "deferred-fetch",
-    "deferred-fetch-minimal",
     "fullscreen",
     "storage-access",
     "sync-xhr",

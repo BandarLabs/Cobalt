@@ -530,7 +530,7 @@ fn over(vm: &mut Vm, id: u64, is_good: bool) {
     };
     for w in all {
         let mut is_good = is_good;
-        if is_good && !w.integrity.is_empty() {
+        if is_good && crate::fetch::sha::names_any(&w.integrity) {
             let file = page(vm).wire.borrow().lying_here(id);
             // Of what another site has not lent to the page it may not find out
             // what is in it, not even by guessing.

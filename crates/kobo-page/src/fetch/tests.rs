@@ -329,3 +329,60 @@ fn a_beacon_says_when_it_cannot_be_sent() {
     assert_eq!(out, "true false true false");
     assert_eq!(asked.len(), 2, "{asked:?}");
 }
+
+#[test]
+fn an_answer_that_is_not_what_its_server_says_is_refused() {
+    let script = "const get = async (u) => { try { return await (await fetch(u)).text() } catch { return 'no' } };
+        (async () => out.push(await get('/good'), await get('/bad'), await get('/plain')))()";
+    let (out, _) = after(script, |r| {
+        let says = match r.url.as_str() {
+            "https://a.test/good" => "sha-256=:Iw2DWNyOiJC0xY3utikS7i8gNXrpKlzIYbmOaP4xrLU=:",
+            "https://a.test/bad" => "sha-256=:AAAA:",
+            _ => "none",
+        };
+        head(200, &r.url, &[("Unencoded-Digest", says)])
+    });
+    assert_eq!(out, "body no body");
+}
+
+#[test]
+fn a_page_can_take_only_files_that_it_has_described() {
+    let options = Options {
+        headers: vec![(
+            "Integrity-Policy".into(),
+            "blocked-destinations=(script style)".into(),
+        )],
+        ..Options::default()
+    };
+    let asked = Asked::default();
+    let host = Host {
+        answer: |r| head(200, &r.url, &[]),
+        asked: asked.clone(),
+        ready: VecDeque::new(),
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::new(host));
+    p.read(
+        "<!doctype html><script>var out = []; const add = (o) => {
+            const s = Object.assign(document.createElement('script'), o);
+            s.onload = () => out.push('came'); s.onerror = () => out.push('not');
+            document.head.append(s) };
+        add({async: false, src: '/bare.js'});
+        add({async: false, src: '/closed.js', integrity: 'sha256-Iw2DWNyOiJC0xY3utikS7i8gNXrpKlzIYbmOaP4xrLU='});
+        add({async: false, src: '/good.js', crossOrigin: '', integrity: 'sha256-Iw2DWNyOiJC0xY3utikS7i8gNXrpKlzIYbmOaP4xrLU='});
+        add({async: false, src: 'data:text/javascript,1'});</script>
+        <link rel=stylesheet href=/bare.css>",
+    );
+    p.end();
+    p.run(Duration::from_millis(200));
+    let mut out = p.eval("out.sort().join()").unwrap();
+    out.truncate(40);
+    assert_eq!(out, "came,came,not,not");
+    let asked: Vec<_> = asked.borrow().iter().map(|r| r.url.clone()).collect();
+    assert!(
+        asked.contains(&"https://a.test/good.js".into()),
+        "{asked:?}"
+    );
+    assert!(!asked
+        .iter()
+        .any(|u| u.contains("bare") || u.contains("closed")));
+}

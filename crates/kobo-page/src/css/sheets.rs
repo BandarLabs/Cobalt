@@ -577,7 +577,7 @@ fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
     load.refused = !match load.whose {
         Whose::Link => crate::csp::may_show(vm, g.owner, sheet, &load.url),
         _ => crate::csp::may_use_here(vm, sheet, &load.url),
-    };
+    } || !is_described(vm, g.owner, &load);
     if load.refused {
         sheets(vm).ready.push(load);
         let read_it = |vm: &mut Vm, _| {
@@ -813,6 +813,29 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
     }
     end_of_one(vm, &l.group)
 }
+/// Whether somebody asks for the file of a sheet over leave from its site, and
+/// the digest that it is to have.
+fn asked_how(vm: &mut Vm, n: NodeId, whose: &Whose) -> Option<(bool, String)> {
+    match whose {
+        Whose::Link => Some((
+            attr(vm, n, "crossorigin").is_some(),
+            attr(vm, n, "integrity").unwrap_or_default(),
+        )),
+        Whose::Import(r) => match &r.what {
+            What::Import { asking, .. } => {
+                let integrity = asking.integrity.clone().unwrap_or_default();
+                Some((asking.across.is_some(), integrity))
+            }
+            _ => None,
+        },
+    }
+}
+/// Whether it has a digest where the page wants one for every sheet.
+fn is_described(vm: &mut Vm, n: NodeId, l: &Load) -> bool {
+    let (is_lent, integrity) = asked_how(vm, n, &l.whose).unwrap_or_default();
+    let doc = page(vm).dom.node(n).doc;
+    crate::fetch::required::may_bring(vm, doc, "style", &l.url, (&integrity, is_lent))
+}
 /// Makes a sheet of an answer, unless it is none.
 fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let kind = l.head.kind();
@@ -832,24 +855,16 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
         return None;
     }
     let mut closed = !same;
-    let says = match &l.whose {
-        Whose::Link => Some((
-            attr(vm, n, "crossorigin").is_some(),
-            attr(vm, n, "integrity").unwrap_or_default(),
-        )),
-        Whose::Import(r) => match &r.what {
-            What::Import { asking, .. } => {
-                let integrity = asking.integrity.clone().unwrap_or_default();
-                Some((asking.across.is_some(), integrity))
-            }
-            _ => None,
-        },
-    };
-    if let Some((is_across, integrity)) = says {
+    if let Some((is_across, integrity)) = asked_how(vm, n, &l.whose) {
         closed &= !is_across;
-        if !integrity.is_empty() && (closed || !crate::fetch::sha::matches(&l.body, &integrity)) {
+        if crate::fetch::sha::names_any(&integrity)
+            && (closed || !crate::fetch::sha::matches(&l.body, &integrity))
+        {
             return None;
         }
+    }
+    if !crate::fetch::sha::is_as_sent(&l.head.headers, &l.body) {
+        return None;
     }
     let fallback = own_charset(&l.body)
         .or_else(|| {

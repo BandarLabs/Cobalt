@@ -86,6 +86,15 @@ fn room_of(p: &Page, r: RealmId) -> (RealmId, bool) {
     let of = all.iter().take_while(same).last().copied().unwrap_or(r);
     (of, all.last() == Some(&of))
 }
+/// Whether the server of the page has kept it from sending anything later, as in
+/// `Permissions-Policy: deferred-fetch=()`.
+fn is_kept_from(p: &Page, name: &str) -> bool {
+    use crate::structured::{dictionary, joined, Member};
+    let says = joined(&p.options.headers, "permissions-policy").and_then(|t| dictionary(&t));
+    let says = says.unwrap_or_default();
+    let mut own = says.iter().filter(|m| m.0 == name);
+    own.any(|m| matches!(&m.1, Member::Many(all, _) if all.is_empty()))
+}
 /// How much more a window may have waiting for a server.
 fn room_left(p: &Page, r: RealmId, origin: &str) -> usize {
     let (room, is_in_front) = room_of(p, r);
@@ -96,13 +105,13 @@ fn room_left(p: &Page, r: RealmId, origin: &str) -> usize {
     };
     let taken = sum(&|_| true);
     if is_in_front {
-        if !crate::permissions::is_allowed(p, "deferred-fetch") {
+        if is_kept_from(p, "deferred-fetch") {
             return 0;
         }
         let for_one = FOR_ONE.saturating_sub(sum(&|w| w.origin == origin));
         return for_one.min(ROOM.saturating_sub(taken));
     }
-    if !crate::permissions::is_allowed(p, "deferred-fetch-minimal") {
+    if is_kept_from(p, "deferred-fetch-minimal") {
         return 0;
     }
     let mut others: Vec<RealmId> = all.iter().map(|w| w.room).collect();

@@ -153,6 +153,60 @@ fn long(data: &[u8], mut h: Vec<u64>) -> Vec<u8> {
     h.iter().flat_map(|x| x.to_be_bytes()).collect()
 }
 
+/// One digest of an `integrity` value, with how strong its kind is. `None` for
+/// what is not written as one, which counts as if it were not there.
+fn digest_in(item: &str) -> Option<(u8, &str)> {
+    let item = item.split('?').next().unwrap_or("");
+    let (name, digest) = item.split_once('-')?;
+    let strength = match name.to_ascii_lowercase().as_str() {
+        "sha256" => 1,
+        "sha384" => 2,
+        "sha512" => 3,
+        _ => return None,
+    };
+    let signs = digest.trim_end_matches('=');
+    let is_sign = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_');
+    let is_written = !signs.is_empty() && signs.bytes().all(is_sign);
+    (is_written && digest.len() - signs.len() <= 2).then_some((strength, digest))
+}
+/// Whether an `integrity` value says anything at all.
+pub fn names_any(integrity: &str) -> bool {
+    let mut all = integrity.split_ascii_whitespace();
+    all.any(|item| digest_in(item).is_some())
+}
+/// Whether an answer is what its own server says that it is, in
+/// `Unencoded-Digest`. Nearly none has that, and then nothing is counted.
+pub fn is_as_sent(headers: &[(String, String)], bytes: &[u8]) -> bool {
+    let Some(all) = sent_digests(headers) else {
+        return true;
+    };
+    all.iter().all(|(name, digest)| {
+        let own = match name.as_str() {
+            "sha-256" => sha256(bytes),
+            _ => sha512(bytes),
+        };
+        super::data::base64(digest.as_bytes()).is_some_and(|d| d == own)
+    })
+}
+/// Whether [`is_as_sent`] is going to look at the whole of an answer.
+pub fn is_described(headers: &[(String, String)]) -> bool {
+    sent_digests(headers).is_some()
+}
+fn sent_digests(headers: &[(String, String)]) -> Option<Vec<(String, String)>> {
+    use crate::structured::{dictionary, joined, Bare, Member};
+    let all = dictionary(&joined(headers, "unencoded-digest")?)?;
+    let all: Vec<_> = { all.into_iter() }
+        .filter_map(|(name, member)| match member {
+            Member::One(item) if matches!(&*name, "sha-256" | "sha-512") => match item.bare {
+                Bare::Bytes(digest) => Some((name, digest)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    (!all.is_empty()).then_some(all)
+}
+
 /// Whether some bytes are what an `integrity` value promises. Only the
 /// strongest kind of digest named counts, and a value that names none says
 /// nothing.
@@ -160,15 +214,8 @@ pub fn matches(bytes: &[u8], integrity: &str) -> bool {
     let mut strongest = 0;
     let mut wanted: Vec<Vec<u8>> = Vec::new();
     for item in integrity.split_ascii_whitespace() {
-        let item = item.split('?').next().unwrap_or("");
-        let Some((name, digest)) = item.split_once('-') else {
+        let Some((strength, digest)) = digest_in(item) else {
             continue;
-        };
-        let strength = match name.to_ascii_lowercase().as_str() {
-            "sha256" => 1,
-            "sha384" => 2,
-            "sha512" => 3,
-            _ => continue,
         };
         // Both alphabets of base64 are in use.
         let plain = digest.replace('-', "+").replace('_', "/");
@@ -196,6 +243,33 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    #[test]
+    fn a_digest_that_is_not_written_as_one_says_nothing() {
+        for none in [
+            "",
+            "sha256",
+            "sha256-",
+            "sha256-...",
+            "md5-AAAA",
+            "?sha256-AA==",
+        ] {
+            assert!(!names_any(none) && matches(b"abc", none), "{none}");
+        }
+        let good = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+        assert!(names_any(good) && matches(b"abc", good) && !matches(b"abd", good));
+    }
+    #[test]
+    fn a_server_says_what_its_answer_is_in_a_header() {
+        let says = |v: &str| vec![("Unencoded-Digest".to_string(), v.to_string())];
+        let good = "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:";
+        assert!(is_as_sent(&says(good), b"abc"));
+        assert!(!is_as_sent(&says(good), b"abd"));
+        assert!(!is_as_sent(
+            &says(&format!("{good}, sha-512=:AAAA:")),
+            b"abc"
+        ));
+        assert!(!is_described(&says("md5=:AAAA:")) && !is_described(&says("sha-256=x")));
     }
     #[test]
     fn digests_are_those_the_standard_gives_as_examples() {
