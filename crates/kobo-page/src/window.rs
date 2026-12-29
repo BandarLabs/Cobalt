@@ -52,7 +52,9 @@ static ATTRS: &[Attr] = &[
     })
     .replaceable(),
     ro("isSecureContext", |vm, _| Ok(Value::bool(is_secure(vm)))),
-    ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
+    ro("crossOriginIsolated", |vm, _| {
+        Ok(Value::bool(crate::isolation::is_apart(vm)))
+    }),
     ro("originAgentCluster", |vm, _| {
         Ok(Value::bool(page(vm).origin.is_apart()))
     }),

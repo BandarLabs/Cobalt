@@ -81,6 +81,7 @@ pub mod idna;
 pub mod import_map;
 pub mod internals;
 pub mod intersection;
+mod isolation;
 pub mod keeping;
 mod kept;
 mod keys;

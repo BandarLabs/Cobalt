@@ -746,7 +746,7 @@ fn put_op(
 /// Writes a value down. Its getters find the transaction asleep.
 fn copy(vm: &mut Vm, tx: Obj, v: Value) -> Res<(Written, Message)> {
     of::<Tx>(vm, tx).state = State::Inactive;
-    let message = cloning::write(vm, v, &[]);
+    let message = cloning::write_to_keep(vm, v);
     let t = of::<Tx>(vm, tx);
     if t.state == State::Inactive {
         t.state = State::Active;
@@ -1016,7 +1016,7 @@ fn store_record(
                 };
                 let v = again(vm, message)?;
                 path.put_key(vm, v, &k)?;
-                value = written(&cloning::write(vm, v, &[])?);
+                value = written(&cloning::write_to_keep(vm, v)?);
                 entries = entries_of(vm, i, store, v)?;
             }
             k

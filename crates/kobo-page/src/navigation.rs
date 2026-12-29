@@ -371,7 +371,7 @@ fn write_state(vm: &mut Vm, v: Option<Value>) -> Res<Kept> {
     let Some(v) = v else {
         return Ok(None);
     };
-    let m = cloning::write(vm, v, &[])?;
+    let m = cloning::write_to_keep(vm, v)?;
     page(vm).charge(m.weigh());
     Ok(Some(Rc::new(RefCell::new(m))))
 }

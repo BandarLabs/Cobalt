@@ -717,29 +717,66 @@ fn rules_for(p: &Page, n: NodeId) -> Rules {
 /// What the attributes of a frame say about filling the screen, such as
 /// `allow="fullscreen *"`.
 fn fills(p: &Page, n: NodeId) -> Fills {
-    if let Some(all) = p.dom.attr(n, &local_name!("allow")) {
-        let all = all.to_str();
-        for one in all.split(';') {
-            let mut words = one.split_ascii_whitespace();
-            if !words
-                .next()
-                .is_some_and(|w| w.eq_ignore_ascii_case("fullscreen"))
-            {
-                continue;
-            }
-            let words: Vec<&str> = words.collect();
-            return match &words[..] {
-                w if w.contains(&"*") => Fills::Any,
-                w if w.is_empty() || w.contains(&"'src'") => Fills::Source,
-                ["'none'"] => Fills::Never,
-                _ => Fills::Own,
-            };
-        }
+    if let Some(who) = allows(p, n, "fullscreen") {
+        return who;
     }
     match p.dom.has_attr(n, &LocalName::from("allowfullscreen")) {
         true => Fills::Any,
         false => Fills::Own,
     }
+}
+/// Whom the attribute `allow` of a frame gives something, if it says so.
+fn allows(p: &Page, n: NodeId, what: &str) -> Option<Fills> {
+    let all = p.dom.attr(n, &local_name!("allow"))?.to_str();
+    all.split(';').find_map(|one| {
+        let mut words = one.split_ascii_whitespace();
+        let name = words.next()?;
+        if !name.eq_ignore_ascii_case(what) {
+            return None;
+        }
+        let words: Vec<&str> = words.collect();
+        Some(match &words[..] {
+            w if w.contains(&"*") => Fills::Any,
+            w if w.is_empty() || w.contains(&"'src'") => Fills::Source,
+            ["'none'"] => Fills::Never,
+            _ => Fills::Own,
+        })
+    })
+}
+/// Whether every frame that a document is in gives it something that a page of
+/// another origin does not have by itself.
+pub fn is_lent(p: &Page, mut doc: NodeId, what: &str) -> bool {
+    while let Some(n) = around(p, doc) {
+        let Some(f) = frame(p, n) else { return false };
+        let holder = p.dom.node(n).doc;
+        let is_own = origin_at(p, n) == Some(&f.origin);
+        let is_source = || {
+            let base = Url::parse(&crate::windows::address_of(p, holder), None);
+            let src = p.dom.attr(n, &local_name!("src"));
+            let src = src.and_then(|t| Url::parse(&t.to_str(), base.as_ref()));
+            src.is_some_and(|u| crate::url::origin(&u.href()) == f.origin.text())
+        };
+        let may = match allows(p, n, what) {
+            Some(Fills::Any) => true,
+            Some(Fills::Never) => false,
+            Some(Fills::Source) => is_own || is_source(),
+            Some(Fills::Own) | None => is_own,
+        };
+        if !may {
+            return false;
+        }
+        doc = holder;
+    }
+    true
+}
+/// Whether the page that a document is in, by whatever way, keeps to itself and
+/// wants to know what is brought into it.
+pub fn keeps_to_itself(p: &Page, doc: NodeId) -> bool {
+    contact::is_alone_at(p, frame_of(p, doc))
+}
+/// The group of windows that the window of a realm is in.
+pub fn group_at(p: &Page, r: RealmId) -> u32 {
+    group(p, frame_at(p, r))
 }
 /// Whether every frame that a document is in lets it fill the screen.
 pub fn may_fill(p: &Page, mut doc: NodeId) -> bool {

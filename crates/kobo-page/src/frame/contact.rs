@@ -77,6 +77,10 @@ fn above(p: &Page, own: Option<NodeId>) -> Contact {
         ),
     }
 }
+/// Whether that page keeps to itself with whatever is in it.
+pub(super) fn is_alone_at(p: &Page, own: Option<NodeId>) -> bool {
+    above(p, own).who == Who::OwnAlone
+}
 fn main_origin(p: &Page) -> Origin {
     let main = p.origin_of(crate::windows::MAIN);
     main.cloned().unwrap_or(Origin::Opaque(0))

@@ -11,6 +11,7 @@ pub mod bytes;
 use crate::conv;
 use crate::error::dom_error;
 use crate::idl::{need, op, Method};
+use crate::isolation::Memory;
 use kobo_dom::Text;
 use kobo_js::atom::{Atom, View};
 use kobo_js::bigint::BigInt;
@@ -72,6 +73,8 @@ enum Item {
     Date(f64),
     RegExp(Text, Text),
     Buffer(Vec<u8>, Option<usize>),
+    /// The memory itself, which whoever reads this is to see as well.
+    Shared(Rc<Memory>),
     /// The buffer, the kind with `None` for a `DataView`, offset and length.
     View(u32, Option<ElemKind>, usize, Option<usize>),
     Map(Vec<Val>),
@@ -189,6 +192,15 @@ pub fn write(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
         vm.root(t.value());
     }
     out
+}
+/// The same for what is to be kept, where nobody can have memory in common with
+/// whoever reads it one day.
+pub fn write_to_keep(vm: &mut Vm, v: Value) -> Res<Message> {
+    let m = write(vm, v, &[])?;
+    match m.items.iter().any(|i| matches!(i, Item::Shared(_))) {
+        true => refuse(vm, "A SharedArrayBuffer"),
+        false => Ok(m),
+    }
 }
 fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
     let mut w = Writer::default();
@@ -335,7 +347,10 @@ impl Writer {
                 let (source, flags) = (r.source, r.flags_text);
                 Item::RegExp(str_text(vm, source), str_text(vm, flags))
             }
-            Kind::Buffer(b) if b.shared => return refuse(vm, "A SharedArrayBuffer"),
+            Kind::Buffer(b) if b.shared => match crate::isolation::pass(vm, o) {
+                Some(memory) => Item::Shared(memory),
+                None => return refuse(vm, "A SharedArrayBuffer"),
+            },
             Kind::Buffer(b) if b.detached => return refuse(vm, "A detached ArrayBuffer"),
             Kind::Buffer(b) => Item::Buffer(b.bytes.clone(), b.max),
             Kind::Typed(t) | Kind::DataView(t) => {
@@ -343,8 +358,8 @@ impl Writer {
                 let is_view = matches!(&vm.heap.head(o).kind, Kind::DataView(_));
                 let size = if is_view { 1 } else { t.kind.size() };
                 let end = t.offset + t.len.unwrap_or(0) * size;
-                let there = match &vm.heap.head(t.buffer).kind {
-                    Kind::Buffer(b) if !b.detached => b.bytes.len(),
+                let there = match vm.buffer_data(t.buffer) {
+                    Some(b) if !b.detached => b.bytes.len(),
                     _ => return refuse(vm, "A view of a detached ArrayBuffer"),
                 };
                 if end > there {
@@ -543,6 +558,10 @@ fn read_rooted(vm: &mut Vm, m: &mut Message) -> Res<(Value, Vec<Value>)> {
                 vm.reserve(bytes.len())?;
                 host_buffer(vm, bytes.clone(), *max)
             }
+            Item::Shared(memory) => match crate::isolation::receive(vm, memory) {
+                Some(o) => o.into(),
+                None => return refuse(vm, "A SharedArrayBuffer of others"),
+            },
             Item::View(..) => continue,
             Item::Map(_) => collections::new_map(vm).into(),
             Item::Set(_) => collections::new_set(vm).into(),

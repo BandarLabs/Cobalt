@@ -643,6 +643,8 @@ pub struct Vm {
         Rc<crate::regexp::Program>,
     >,
     pub agent_can_suspend: bool,
+    /// How scripts wait for each other where they take turns.
+    pub waits: Option<crate::agents::Waits>,
     pub(crate) agents: crate::agents::Agents,
     /// Arrays `join` is busy with, so that one inside itself ends.
     pub joining: Vec<Obj>,
@@ -742,6 +744,7 @@ impl Vm {
             kept: Vec::new(),
             regexp_cache: std::collections::HashMap::new(),
             agent_can_suspend: true,
+            waits: None,
             agents: Default::default(),
             joining: Vec::new(),
             signal: crate::interp::Signal::Return,

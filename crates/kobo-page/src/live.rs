@@ -357,13 +357,7 @@ pub fn install(vm: &mut Vm) {
     #[cfg(feature = "sound")]
     crate::audio::install(vm);
     crate::window::note_open(vm);
-    hide_shared_memory(vm);
-}
-/// Memory that several threads see at once is only for pages that stand apart
-/// from all others, which none does here.
-pub(crate) fn hide_shared_memory(vm: &mut Vm) {
-    let (global, name) = (vm.global, vm.intern("SharedArrayBuffer"));
-    let _ = vm.delete(global, name);
+    crate::isolation::window_begins(vm);
 }
 
 /// The program has scrolled the page to here.
@@ -407,8 +401,9 @@ impl LivePage {
         p.document = Some(doc);
         vm.host = Some(Box::new(p));
         // The page and its workers share one thread: whoever waited in it for
-        // another would wait for ever.
+        // another would wait for ever. A worker is put aside instead.
         vm.agent_can_suspend = false;
+        vm.waits = Some(crate::isolation::WAITS);
         vm.on_realm = Some(crate::windows::entered);
         vm.on_rejection = Some(crate::script::on_rejection);
         vm.on_fill = Some(crate::idl::fill);

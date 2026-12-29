@@ -206,7 +206,9 @@ static ATTRS: &[Attr] = &[
     ro("isSecureContext", |vm, _| {
         Ok(Value::bool(crate::window::is_secure(vm)))
     }),
-    ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
+    ro("crossOriginIsolated", |vm, _| {
+        Ok(Value::bool(crate::isolation::is_apart(vm)))
+    }),
 ];
 static METHODS: &[Method] = &[
     op("importScripts", 0, import_scripts),
@@ -321,7 +323,7 @@ pub fn install(vm: &mut Vm) {
     if service {
         crate::offline::install_service(vm);
     }
-    crate::live::hide_shared_memory(vm);
+    crate::isolation::hide(vm);
     // Nothing here is a script's, so that nothing of it can fail.
     let _ = share(vm, g);
 }

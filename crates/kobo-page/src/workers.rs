@@ -35,6 +35,7 @@ use crate::task::Run;
 use crate::trusted::{comply_as, Kind as Trusted};
 use crate::windows::{Origin, MAIN};
 use crate::{conv, messaging, script, task};
+use kobo_js::agents::Ticket;
 use kobo_js::{Call, Ended, Marker, Obj, RealmId, Res, Script, Value, Vm};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
@@ -158,11 +159,14 @@ enum Wait {
     /// where they were asked for, in case one fails.
     Files(VecDeque<String>, Value),
     Request(Box<Asked>),
+    /// Another script that wakes it at its place in shared memory, or this
+    /// moment.
+    Woken(Ticket, Option<Instant>),
 }
 impl Wait {
     fn trace(&self, m: &mut Marker) {
         match self {
-            Wait::Rest => {}
+            Wait::Rest | Wait::Woken(..) => {}
             Wait::Files(_, v) => m.value(*v),
             Wait::Request(a) => m.object(a.object),
         }
@@ -508,6 +512,11 @@ pub fn turn_of(vm: &mut Vm) -> u32 {
 /// since the first one has gone.
 pub fn maker_of(p: &Page, r: RealmId) -> Option<RealmId> {
     known(p)?.at(r).map(|w| w.owner)
+}
+/// Whether a realm is that of a worker which belongs to its maker alone.
+pub fn is_made_for_one(p: &Page, r: RealmId) -> bool {
+    let w = known(p).and_then(|all| all.at(r));
+    w.is_some_and(|w| matches!(w.kind, Kind::Dedicated(_)))
 }
 /// Whether a realm is that of a worker whose tasks may run.
 pub fn is_live(p: &Page, r: RealmId) -> bool {
@@ -1328,6 +1337,7 @@ fn is_due(p: &Page, w: &Worker, now: Instant) -> bool {
                 !matches!(next, Some(File::Coming))
             }
             Wait::Request(a) => a.got.is_some() || a.until.is_some_and(|t| t <= now),
+            Wait::Woken(ticket, until) => ticket.is_woken() || until.is_some_and(|t| t <= now),
         };
     }
     !w.arrived.is_empty() || p.tasks.is_due(r)
@@ -1375,6 +1385,10 @@ pub fn next_timer(p: &Page) -> Option<Instant> {
                 wait: Wait::Request(a),
                 ..
             }) => a.until,
+            Some(Layer {
+                wait: Wait::Woken(_, until),
+                ..
+            }) => *until,
             Some(_) => None,
             None => w.realm.and_then(|r| p.tasks.next_of(r)),
         };
@@ -1491,6 +1505,7 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     w.answered = 0;
     let (url, origin, owner) = (w.url.clone(), w.origin.clone(), w.owner);
     let head = w.source.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    let maker = matches!(w.kind, Kind::Dedicated(_)).then_some(owner);
     let scope = Scope {
         worker: id,
         secure: w.secure,
@@ -1506,6 +1521,7 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     if let Some(maker) = page(vm).doc_of(owner) {
         crate::csp::worker(page(vm), doc, &url, &head, maker);
     }
+    let is_apart = crate::isolation::of_worker(vm, doc, maker);
     let (r, natives) = vm.new_realm(|vm| {
         let (global, r) = (vm.global, vm.realm());
         let p = page(vm);
@@ -1515,6 +1531,7 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
             d.realm = r;
         }
         *p.part::<Scope>() = scope;
+        crate::isolation::set(p, is_apart);
         vm.natives_again(natives, scope::install)
     });
     let module = workers(page(vm)).get(id).is_some_and(|w| w.module);
@@ -1684,6 +1701,15 @@ fn go_on(vm: &mut Vm, mut l: Layer) -> Res<Value> {
             }
             crate::rest::go_on(vm, l.aside, Some(told.map(|()| Value::UNDEFINED)))
         }
+        Wait::Woken(ticket, _) => {
+            let how = match ticket.is_woken() {
+                true => "ok",
+                false => "timed-out",
+            };
+            let how = vm.new_str(how);
+            vm.root(how);
+            crate::rest::go_on(vm, l.aside, Some(Ok(how)))
+        }
     }
 }
 /// The script of a worker has run, and it hears of messages from now on.
@@ -1761,7 +1787,8 @@ pub fn after(
     let mut wrong = None;
     if let Some(aside) = aside {
         let wait = asked.unwrap_or(Wait::Rest);
-        let rests = matches!(wait, Wait::Rest);
+        // Whoever is to wake it may still have to hear of it.
+        let rests = matches!(wait, Wait::Rest | Wait::Woken(..));
         w.layers.push(Layer { aside, wait });
         if rests {
             show(page(vm), id);
@@ -2007,6 +2034,22 @@ pub fn wait_for(vm: &mut Vm, object: Obj, ask: Ask, limit: Option<Duration>) -> 
     }
 }
 type Finished = Result<(Answer, Vec<u8>), String>;
+/// Whether whoever runs may wait for another script. The windows of the page and
+/// the workers that others need meanwhile may not.
+pub fn may_wait(vm: &mut Vm) -> bool {
+    page(vm).part_ref::<Scope>().is_some_and(|s| !s.service)
+}
+/// Has the running script put aside until its ticket is called, or for as long
+/// as it says. `false` when it cannot be.
+pub fn wait_woken(vm: &mut Vm, ticket: Ticket, limit: Option<Duration>) -> bool {
+    if !vm.can_park_here() {
+        return false;
+    }
+    let p = page(vm);
+    let until = limit.and_then(|l| p.tasks.now().checked_add(l));
+    workers(p).asked = Some(Wait::Woken(ticket, until));
+    true
+}
 /// What came for the script that was put aside until then.
 fn answer_came(vm: &mut Vm, id: u32, got: Got) {
     // It is taken out, as the load looks at the page itself.
