@@ -124,6 +124,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "errno"
+version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -318,8 +328,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-abi"
+version = "0.3.93"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "kobo-doc"
-version = "0.3.92"
+version = "0.3.93"
 dependencies = [
  "kobo-html",
  "miniz_oxide 0.9.1",
@@ -328,22 +345,22 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.92"
+version = "0.3.93"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.92"
+version = "0.3.93"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-json"
-version = "0.3.92"
+version = "0.3.93"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.92"
+version = "0.3.93"
 dependencies = [
  "brotli-decompressor",
  "bytes",
@@ -352,9 +369,11 @@ dependencies = [
  "httparse",
  "httpdate",
  "idna_adapter",
+ "kobo-abi",
  "kobo-protocol",
  "miniz_oxide 0.9.1",
  "ring",
+ "rustix",
  "rustls",
  "tokio",
  "tracing",
@@ -364,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opds"
-version = "0.3.92"
+version = "0.3.93"
 dependencies = [
  "kobo-json",
  "kobo-xml",
@@ -372,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opml"
-version = "0.3.92"
+version = "0.3.93"
 dependencies = [
  "kobo-net",
  "kobo-xml",
@@ -380,14 +399,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.92"
+version = "0.3.93"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.92"
+version = "0.3.93"
 dependencies = [
  "kobo-image",
  "qrcodegen",
@@ -397,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-xml"
-version = "0.3.92"
+version = "0.3.93"
 
 [[package]]
 name = "libc"
@@ -414,6 +433,12 @@ dependencies = [
  "arbitrary",
  "cc",
 ]
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "memchr"
@@ -549,6 +574,19 @@ dependencies = [
  "getrandom 0.2.17",
  "libc",
  "untrusted",
+ "windows-sys",
+]
+
+[[package]]
+name = "rustix"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
  "windows-sys",
 ]
 

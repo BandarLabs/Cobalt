@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -364,7 +364,7 @@ pub fn run_child_given(
     if let Some(command) = arguments.first().filter(|word| crate::is_command(word)) {
         job.identify(command);
     }
-    let mut command = Command::new(program);
+    let mut command = crate::console::background_command(program);
     command
         .args(arguments)
         .stdin(if input.is_some() {
