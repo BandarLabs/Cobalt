@@ -64,7 +64,7 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "faded",
-        "[ <image> | <color> ] && <percent+>?",
+        "[ <image> | <color> ] && <share>?",
     ),
     (
         "gradient",
@@ -76,7 +76,11 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "radial",
-        "[ [ [ [ [ circle | ellipse ] || [ closest-side | farthest-side | closest-corner | farthest-corner | <lp+>{1,2} ] ] [ at <position> ]? | at <position> ] || <between> ] , ]? <stops>",
+        "[ [ [ [ circle && [ <corner> | <length+> ]? | ellipse && [ <corner> | <lp+>{2} ]? | <corner> | <lp+>{2} | <length+> ] [ at <position> ]? | at <position> ] || <between> ] , ]? <stops>",
+    ),
+    (
+        "corner",
+        "closest-side | farthest-side | closest-corner | farthest-corner",
     ),
     (
         "conic",
@@ -161,7 +165,7 @@ const NAMED: &[(&str, &str)] = &[
     ("geometry-box", "<shape-box> | fill-box | stroke-box | view-box"),
     (
         "easing",
-        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <zero-to-one> , <number> , <zero-to-one> , <number> ) | steps( <integer1> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percent>{0,2} ]# )",
+        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <zero-to-one> , <number> , <zero-to-one> , <number> ) | steps( <integer2> , jump-none ) | steps( <integer1> [ , [ jump-start | jump-end | jump-both | start | end ] ]? ) | linear( <bends> )",
     ),
     ("shadow", "<color>? && [ <length>{2} <length+>? <length>? ]"),
     ("box-shadow", "<color>? && [ <length>{2} [ <length+> <length>? ]? ] && inset?"),
@@ -675,6 +679,11 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         }
         "integer" => numeric(cur, &[Number], None, true),
         "integer+" => numeric(cur, &[Number], zero, true),
+        "integer2" => numeric(cur, &[Number], Some(2.0), true),
+        // One place alone is no line.
+        "bends" => read(&grammar("[ <number> && <percent>{0,2} ]#"), cur)
+            .map(|o| o.text())
+            .filter(|t| t.contains(',')),
         "integer1" => numeric(cur, &[Number], Some(1.0), true),
         "integer-not-zero" => numeric(cur, &[Number], None, true).filter(|s| s != "0"),
         "percent" => numeric(cur, &[Percent], None, false),
