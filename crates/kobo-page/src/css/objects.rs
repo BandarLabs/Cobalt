@@ -9,7 +9,7 @@ use kobo_js::atom::Atom;
 use kobo_js::data::Kind;
 use kobo_js::shape::attr;
 use kobo_js::vm::{HostClass, Prop};
-use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -84,6 +84,8 @@ pub fn outermost(sheet: Rc<Sheet>) -> Rc<Sheet> {
 pub struct Watch {
     /// The document it is about.
     pub doc: NodeId,
+    /// The window that asked.
+    pub realm: RealmId,
     pub list: Vec<Query>,
     /// What listeners were last told.
     pub told: std::cell::Cell<bool>,
@@ -169,9 +171,8 @@ impl Part for Css {
     fn trace(&self, m: &mut Marker) {
         for e in self.all.iter().flatten() {
             let keep = match &e.thing {
-                // Whoever listens for a change hears of it even when the
-                // script has let go of the object.
-                Thing::Watch(_) => true,
+                // That hangs on its window, see below.
+                Thing::Watch(_) => false,
                 // What a script wrote on a rule is still there when it asks
                 // for the rule again.
                 t => t
@@ -188,6 +189,15 @@ impl Part for Css {
         // A sheet nobody but a script has keeps the objects of its rules.
         for e in self.all.iter().flatten() {
             if m.has_object(e.object) {
+                continue;
+            }
+            if let Thing::Watch(w) = &e.thing {
+                // Whoever listens for a change hears of it even when the script
+                // has let go of the object, as long as there is a window.
+                if m.has_realm(w.realm) {
+                    m.object(e.object);
+                    more = true;
+                }
                 continue;
             }
             let Some(s) = e.thing.sheet().map(outermost) else {
