@@ -789,10 +789,14 @@ that answers and is not the reader is left alone for an hour. A book is
 never delivered on the strength of an address: the reader has to give its
 own serial.
 
-A book sent to a named reader, with `--reader NAME`, goes only to that
-reader. An article goes to the reader a command with no target goes to: the
-one saved reader, or the one `KOBO_READER` names. With several saved and no
-`KOBO_READER`, `kobo queue send --reader NAME` says where.
+A file or article sent with `--reader NAME` waits for that particular Kobo.
+If you forget the reader, pair the same Kobo again to resume delivery.
+To cancel the send, check the number with `kobo queue list` and run
+`kobo queue remove NUMBER`.
+
+An item without a named destination goes to the only saved reader or the
+one `KOBO_READER` names. With several saved and no `KOBO_READER`, choose
+one with `kobo queue send --reader NAME`.
 
 Articles go before books and each kind goes oldest first, so a large book
 does not hold up something clipped to read tonight. A sync with a short

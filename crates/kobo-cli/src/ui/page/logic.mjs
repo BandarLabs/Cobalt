@@ -568,6 +568,12 @@ export function age(since, now) {
   return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
 }
 
+// A forgotten destination has no display name, just like an item sent
+// without a target. Only the latter can go to a different reader.
+export function waitingFor(item, reader) {
+  return !item.reader_missing && (!item.reader || item.reader === reader);
+}
+
 // The facts under a waiting thing's name: what it is, how large, where it
 // came from, which reader it is for when that is not the only one, and how
 // long it has waited. Only what is known is said.
