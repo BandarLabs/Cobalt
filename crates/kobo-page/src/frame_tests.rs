@@ -972,3 +972,71 @@ fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
         assert_eq!(ask(&mut p, script), far.to_string());
     }
 }
+
+fn with_windows(kept_pages: usize) -> Options {
+    Options {
+        frames: Frames::All,
+        popups: true,
+        kept_pages,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn a_page_that_was_put_aside_is_as_it_was_when_its_window_goes_back() {
+    const GOES: &str = "<script>onpageshow = e => {
+        localStorage.log = (localStorage.log || '') + location.pathname + e.persisted + ' ';
+        if (e.persisted || localStorage.log.length > 60) return;
+        setTimeout(() => location.pathname == '/one' ? location = '/two' : history.back(), 20);
+    }</script>";
+    let (mut p, _) = shown_with(with_windows(2), "", GOES);
+    ask(&mut p, "open('/one', '', 'noopener')");
+    settle(&mut p);
+    settle(&mut p);
+    let log = ask(&mut p, "localStorage.log");
+    assert_eq!(log, "/onefalse /twofalse /onetrue ");
+}
+
+#[test]
+fn the_steps_of_a_frame_still_count_when_the_page_around_it_has_gone() {
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
+    let script = "before = history.length; d = a.contentDocument;
+        f = d.createElement('iframe'); f.src = '/in'; d.body.append(f)";
+    ask(&mut p, script);
+    settle(&mut p);
+    ask(&mut p, "f.contentWindow.location = '/further'; ''");
+    settle(&mut p);
+    ask(&mut p, "a.src = '/other'");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "history.length - before"), "2");
+}
+
+#[test]
+fn a_page_hears_which_one_takes_its_place_if_that_is_of_its_own_origin() {
+    for (to, is) in [
+        ("/two", "push /two"),
+        ("https://other.example/", "null pagehide"),
+    ] {
+        let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
+        let script = format!(
+            "said = []; w = a.contentWindow; w.onpagehide = () => said.push('pagehide');
+            w.onpageswap = e => said.push(e.activation && e.activation.navigationType + ' '
+                + new URL(e.activation.entry.url).pathname); a.src = '{to}'"
+        );
+        ask(&mut p, &script);
+        settle(&mut p);
+        let said = ask(&mut p, "said.map(String).join(' ')");
+        assert!(said.starts_with(is), "{said}");
+    }
+}
+
+#[test]
+fn a_page_is_told_once_that_it_is_about_to_be_seen() {
+    const COUNTS: &str = "<body><script>n = []; onpagereveal = () => n.push('reveal');
+        requestAnimationFrame(() => n.push('frame'))</script>";
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", COUNTS);
+    let script = "a.contentWindow.requestAnimationFrame(() => 0); ''";
+    ask(&mut p, script);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "a.contentWindow.n.join()"), "reveal,frame");
+}

@@ -36,6 +36,8 @@ pub struct Popup {
     pub(super) maker: Option<NodeId>,
     /// What its page wants of those who know the window.
     pub(super) contact: super::contact::Contact,
+    /// The same before the answer for the page that is coming was there.
+    pub(super) before: Option<super::kept::Before>,
     pub place: Place,
     /// It has gone as far as its scripts know, though its page is still there.
     closing: bool,
@@ -272,6 +274,7 @@ pub fn open(
         group,
         maker: own.filter(|_| !alone),
         contact,
+        before: None,
         place,
         closing: false,
     };
@@ -394,7 +397,7 @@ fn gone(vm: &mut Vm, _: Value) -> Res<()> {
         return Ok(());
     };
     ask_to_leave(vm, n);
-    leave_all(vm, n, true);
+    leave_all(vm, n, false);
     remove(vm, n);
     crate::focus::windows::closed(vm, n);
     Ok(())

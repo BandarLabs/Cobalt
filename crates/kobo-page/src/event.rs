@@ -482,7 +482,6 @@ pub fn stop_now(vm: &mut Vm, o: Obj) {
     (e.stopped, e.stopped_now) = (true, true);
 }
 /// Whether a script listens for this at an object.
-#[cfg(any(feature = "offline", feature = "sound"))]
 pub fn is_heard_at(vm: &mut Vm, o: Obj, kind: &str) -> bool {
     let kind = vm.intern(kind);
     let all = page(vm).listeners.get(&o);

@@ -125,6 +125,10 @@ pub struct Options {
     /// [`crate::intersection::FARTHEST`] is not done, as some pages go on
     /// without end.
     pub ahead: u32,
+    /// So many pages of windows that the page has opened stay as they are when
+    /// their window goes elsewhere, for whoever goes back to them. Each needs
+    /// as much memory as if it were still shown.
+    pub kept_pages: usize,
 }
 impl Options {
     /// What the server said under this name, in small letters.
@@ -184,6 +188,7 @@ impl Default for Options {
             preloads: false,
             load_waits: None,
             ahead: 0,
+            kept_pages: 0,
         }
     }
 }
