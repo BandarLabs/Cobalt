@@ -125,6 +125,18 @@ impl Resized {
         all.reverse();
         (basis, all)
     }
+    /// The same where the basis is a length, but as a sum that goes by nothing.
+    /// A share is only known later, and stays the basis.
+    fn by_nothing(self) -> Option<Resized> {
+        match self.basis {
+            Basis::Sum(from) if !from.has(&|c| matches!(c, Calc::Num(_, "%"))) => {
+                let sum = put_in(self.sum, &from)?;
+                let basis = Basis::Any;
+                Some(Resized { basis, sum })
+            }
+            _ => Some(self),
+        }
+    }
     /// The same with one sum. `None` where that would be too long.
     fn flat(self) -> Option<Resized> {
         let (basis, all) = self.steps();
@@ -182,7 +194,8 @@ pub fn may_be(name: &str) -> bool {
     let is_size = matches!(name, "width" | "height" | "block-size" | "inline-size");
     is_size || name == "flex-basis"
 }
-fn is_word(t: &str) -> bool {
+/// Whether a value is a word for a size that the layout finds.
+pub fn is_word(t: &str) -> bool {
     ["auto", "content"].iter().chain(&WORDS).any(|w| *w == t)
 }
 /// A value as one that goes by a size.
@@ -215,6 +228,11 @@ pub fn both(a: &str, b: &str, op: Op) -> Option<String> {
     let mix = |a: Calc, b: Calc| {
         let part = |x: f64, c: Calc| Calc::Product(vec![Calc::Num(x, ""), c]);
         Calc::Sum(vec![part(x, a), part(y, b)]).simplify()
+    };
+    let is_sum = |r: &Resized| matches!(r.basis, Basis::Sum(_));
+    let (a, b) = match is_sum(&a) == is_sum(&b) {
+        true => (a, b),
+        false => (a.by_nothing()?, b.by_nothing()?),
     };
     let (basis, sum) = match (a.basis, b.basis) {
         (a_basis, b_basis) if a_basis == b_basis => (a_basis, mix(a.sum, b.sum)),
@@ -293,6 +311,7 @@ mod tests {
             ),
             of("auto", 200.0)
         );
+        assert_eq!(mix("auto", "calc-size(20px, size * 2)"), of("auto", 85.0));
         // A basis with a share in it keeps that, as it is not known then.
         assert_eq!(
             both("calc-size(20%, size)", "calc-size(60%, size)", Op::Mix(0.5)).as_deref(),

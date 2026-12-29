@@ -288,7 +288,11 @@ pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
 pub fn so_far(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let so_far = in_transition(vm, k, p);
     let name = p.text();
-    if name.starts_with("animation") || name.starts_with("transition") {
+    let is_still = |s| name.starts_with(s);
+    if ["animation", "transition", "interpolate-size"]
+        .into_iter()
+        .any(is_still)
+    {
         return None;
     }
     if matches!(p, Name::Long(i) if k.1 != 0 && !cascade::takes(vm, k.1, *i)) {
@@ -567,10 +571,19 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
         .collect();
     let usual = e.steps.first().map(|s| &*s.easing);
     let (from, to, part) = leg(&places, e.progress, usual);
+    // What is told as nothing may be a word, which a page can want mixed.
+    let is_least = matches!(p, Name::Long(p) if props::long(*p).name.starts_with("min-"));
+    let keeps_words = is_least && mixes_words(vm, k);
     let mut value = |place: &Place| -> Rc<str> {
         let Some((s, val)) = &place.1 else {
+            if keeps_words && &**under == "0px" {
+                return cascade::to_go_by(vm, k, p).0;
+            }
             return under.clone();
         };
+        if keeps_words && matches!(val.shown(), "auto" | "initial" | "unset") {
+            return "auto".into();
+        }
         let own = cascade::as_if(vm, k, p, Some((val.clone(), s.says.clone())));
         let op = match s.joins {
             Joins::Replace => return own,
@@ -603,16 +616,17 @@ pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
         }
     })
 }
+/// Whether a page wants words for sizes mixed with lengths. What moves in the
+/// element has no say in this.
+fn mixes_words(vm: &mut Vm, k: Key) -> bool {
+    let asks = Name::Long(props::id("interpolate-size"));
+    &*cascade::as_if(vm, k, &asks, None) == "allow-keywords"
+}
 /// What lies between two values of a property.
 pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
     let name = kind(vm, k, p)?;
-    if sized::may_be(name) {
-        // What moves in the element has no say in this.
-        let asks = Name::Long(props::id("interpolate-size"));
-        let words = || &*cascade::as_if(vm, k, &asks, None) == "allow-keywords";
-        if sized::is_for(a, b, words) {
-            return sized::both(a, b, op);
-        }
+    if sized::may_be(name) && sized::is_for(a, b, || mixes_words(vm, k)) {
+        return sized::both(a, b, op);
     }
     if name == "outline-color" && [a, b].contains(&"auto") {
         // This is the color of the letters, which is not said.

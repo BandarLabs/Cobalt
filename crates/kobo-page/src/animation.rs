@@ -1527,7 +1527,8 @@ fn show(vm: &mut Vm) {
         // How something moves is not itself moved.
         let is_own = |d: &&Decl| {
             let name = d.name.text();
-            name.starts_with("transition-") || name.starts_with("animation-")
+            let all = ["transition-", "animation-", "interpolate-size"];
+            all.iter().any(|a| name.starts_with(a))
         };
         let block = block.borrow();
         own.extend(block.list.iter().filter(|d| !is_own(d)).cloned());
