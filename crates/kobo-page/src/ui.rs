@@ -128,6 +128,9 @@ pub struct Ui {
     /// Open `details` in the page that others have been compared with. Of
     /// several that come in at once, the first of a name stays open.
     settled: HashSet<NodeId>,
+    /// Open `details` whose page was told, or will be, that they opened. That
+    /// one comes into the page is news only when it was made open.
+    known_open: HashSet<NodeId>,
 }
 impl Default for Ui {
     fn default() -> Ui {
@@ -153,6 +156,7 @@ impl Default for Ui {
             commanding: 0,
             toggled: Vec::new(),
             settled: HashSet::new(),
+            known_open: HashSet::new(),
         }
     }
 }
@@ -165,6 +169,7 @@ impl Part for Ui {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.settled.retain(|&n| !gone(n));
+        self.known_open.retain(|&n| !gone(n));
         self.touched.retain(|&n, _| !gone(n));
         self.unasked.retain(|&n| !gone(n));
     }
@@ -869,7 +874,13 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32, by_hand: bool) -> Res<()> {
     };
     if send(vm, &MOUSE_EVENT, "mousedown", n, s)? && connected(vm, Some(n)).is_some() {
         let hand = (by_hand && button == 0).then_some(s);
-        crate::windows::in_realm_of(vm, n, |vm| press(vm, n, hand))?;
+        crate::windows::in_realm_of(vm, n, |vm| {
+            let by_mouse = s.kind == Some(PointerKind::Mouse);
+            if button == 0 && crate::picker::pressed(vm, n, s.at, by_mouse)? {
+                return Ok(());
+            }
+            press(vm, n, hand)
+        })?;
     }
     ask_for_menu(vm, id, button, n)
 }
@@ -998,8 +1009,8 @@ fn mouse_up(
     let count = ui(vm).last.filter(|l| l.2 == button).map_or(1, |l| l.3);
     let s = Shot { detail: count, ..s };
     let Some(n) = to else { return Ok(()) };
-    if !quiet {
-        send(vm, &MOUSE_EVENT, "mouseup", n, s)?;
+    if !quiet && send(vm, &MOUSE_EVENT, "mouseup", n, s)? && button == 0 {
+        crate::windows::in_realm_of(vm, n, |vm| crate::picker::released(vm, n, s.at))?;
     }
     // The click is for the element that saw both the press and its end.
     let (Some(down), Some(n)) = (connected(vm, pressed), connected(vm, Some(n))) else {
@@ -1474,7 +1485,8 @@ pub fn tap_alone(vm: &mut Vm, n: NodeId) -> Res<bool> {
 /// Links, labels and summaries; form controls are in `forms`.
 pub fn can_activate(p: &Page, n: NodeId) -> bool {
     is_link(p, n)
-        || p.dom.is_html(n, &LABEL)
+        // One that is for nothing leaves the click to the button around it.
+        || (p.dom.is_html(n, &LABEL) && crate::forms::controlled(&p.dom, n).is_some())
         || focus::is_details_summary(p, n)
         || crate::media::has_bar(p, n)
 }
@@ -1619,7 +1631,9 @@ pub fn joined(vm: &mut Vm, all: Vec<NodeId>) -> Res<()> {
         .collect();
     for n in wishes {
         if page(vm).dom.is_html(n, &local_name!("details")) {
-            tell_toggled(vm, n, false);
+            if ui(vm).known_open.insert(n) {
+                tell_toggled(vm, n, false);
+            }
             details_joined(vm, n)?;
         }
         if page(vm).dom.has_attr(n, &local_name!("autofocus")) {
@@ -1715,6 +1729,10 @@ pub fn details_changed(vm: &mut Vm, n: NodeId, open: bool, was: bool) -> Res<()>
     if open == was {
         return Ok(());
     }
+    match open {
+        true => _ = ui(vm).known_open.insert(n),
+        false => _ = ui(vm).known_open.remove(&n),
+    }
     if open {
         if page(vm).dom.node(n).connected {
             ui(vm).settled.insert(n);
@@ -1730,7 +1748,10 @@ pub fn details_changed(vm: &mut Vm, n: NodeId, open: bool, was: bool) -> Res<()>
 /// one change from the first state to the last.
 fn tell_toggled(vm: &mut Vm, n: NodeId, was: bool) {
     let waiting = &mut ui(vm).toggled;
-    if waiting.iter().any(|t| t.0 == n) {
+    if let Some(i) = waiting.iter().position(|t| t.0 == n) {
+        // It counts from the last time that something happened.
+        let first = waiting.remove(i);
+        waiting.push(first);
         return;
     }
     waiting.push((n, was));

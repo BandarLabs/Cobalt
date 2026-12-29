@@ -261,7 +261,7 @@ fn is_closed(p: &Page, n: NodeId) -> bool {
     let is_closed = (dialog && !p.dom.has_attr(n, &local_name!("open")))
         || crate::popover::kind(&p.dom, n).is_some();
     // A page may show one all the same, by a style of its own.
-    is_closed && !crate::popover::is_open(p, n) && {
+    is_closed && !crate::popover::is_open(p, n) && !crate::picker::is_spread(p, n) && {
         let boxes = p.part_ref::<crate::boxes::Boxes>();
         !boxes.is_some_and(|b| b.has_box(n))
     }
@@ -325,7 +325,10 @@ fn takes_focus(p: &Page, n: NodeId) -> bool {
     match &*e.name.local {
         "a" | "area" => has(local_name!("href")),
         "input" => !is_hidden_input(p, n),
-        "button" | "select" | "textarea" | "iframe" | "embed" => true,
+        // In a list that the page draws its options have the focus.
+        "select" => !crate::picker::is_page_list(p, n),
+        "button" | "textarea" | "iframe" | "embed" => true,
+        "option" => crate::picker::is_reached(p, n),
         "audio" | "video" => has(local_name!("controls")),
         "summary" => is_details_summary(p, n),
         // By a script or when it opens, never by the Tab key.
@@ -344,6 +347,10 @@ pub fn is_focusable(p: &Page, n: NodeId) -> bool {
     p.dom.is_element(n)
         // A slot has no box of its own, only what is put into it has.
         && !p.dom.is_html(n, &local_name!("slot"))
+        // This is what a control looks like, and pressing it presses that.
+        && !p.dom.is_first_button(n)
+        // Nobody sees an option of its own unless the page draws it.
+        && (!p.dom.is_html(n, &local_name!("option")) || crate::picker::is_reached(p, n))
         && (tab_index(p, n).is_some()
             || takes_focus(p, n)
             || editing_host(p, n) == Some(n)
@@ -869,7 +876,14 @@ pub fn tab_order(p: &mut Page, from: Option<NodeId>, flows: &Flows) -> Vec<NodeI
             }
         }
     }
-    out.retain(|&n| from == Some(n) || is_group_stop(p, n));
+    let mut stops = HashMap::new();
+    out.retain(|&n| match crate::picker::list_of(p, n) {
+        Some(list) => {
+            let stop = stops.entry(list);
+            *stop.or_insert_with(|| crate::picker::stop_in(p, list)) == Some(n)
+        }
+        None => from == Some(n) || is_group_stop(p, n),
+    });
     out
 }
 fn not_by_key(p: &Page, n: NodeId) -> i32 {
@@ -1070,9 +1084,11 @@ pub static METHODS: &[Method] = &[
     op("focus", 0, |vm, c| {
         let mut n = this_element(vm, c)?;
         // A label passes it on to what it is for.
-        let p = page(vm);
-        if p.dom.is_html(n, &local_name!("label")) && tab_index(p, n).is_none() {
-            n = crate::forms::controlled(&p.dom, n).unwrap_or(n);
+        // One that has the focus itself does not, unless nobody can see it.
+        if page(vm).dom.is_html(n, &local_name!("label"))
+            && (tab_index(page(vm), n).is_none() || !is_styled_to_show(vm, n))
+        {
+            n = crate::forms::controlled(&page(vm).dom, n).unwrap_or(n);
         }
         let options = c.arg(vm, 0);
         let still = conv::member_bool(vm, options, "preventScroll", false)?;

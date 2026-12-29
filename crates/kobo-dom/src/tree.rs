@@ -108,6 +108,10 @@ pub enum SlotAssignment {
     #[default]
     Named,
     Manual,
+    /// For the tree that a control to choose by has of its own: the button that
+    /// comes first in it goes to the slot of that name, and all else to the
+    /// other one. What a page says of slots does not count.
+    Picker,
 }
 #[derive(Clone, Debug)]
 pub struct Shadow {
@@ -336,7 +340,7 @@ impl Touches {
 }
 
 /// See [`Dom::clone_one`].
-type CloneWork = (NodeId, NodeId, (NodeId, Registry));
+pub(crate) type CloneWork = (NodeId, NodeId, (NodeId, Registry));
 
 /// The two ends of a live range: a node and an offset in it.
 pub type RangeEnds = Cell<((NodeId, u32), (NodeId, u32))>;
@@ -452,6 +456,7 @@ pub struct Dom {
     pub shadows: bool,
     /// There may be a `selectedcontent` somewhere, which hardly any page has.
     shows_options: bool,
+    pub(crate) choosing: crate::choosing::Choosing,
     /// The slots of the shadow trees, except those just changed.
     slot_maps: RefCell<HashMap<NodeId, Rc<SlotMap>>>,
     /// What the slots of a shadow tree were before they changed, for whoever
@@ -540,6 +545,7 @@ impl Dom {
             manual_nodes: HashMap::new(),
             shadows: false,
             shows_options: false,
+            choosing: Default::default(),
             slot_maps: RefCell::default(),
             old_slot_maps: Vec::new(),
             moving_home: false,
@@ -568,8 +574,10 @@ impl Dom {
         let id = NodeId::from_raw(at).expect("place zero is never given out");
         let connected = matches!(data, Data::Document(_));
         let is_mark = matches!(data, Data::Instruction(_));
-        self.shows_options |=
-            matches!(&data, Data::Element(e) if e.name.local == local_name!("selectedcontent"));
+        if let Data::Element(e) = &data {
+            self.shows_options |= e.name.local == local_name!("selectedcontent");
+            self.choosing.any |= e.name.local == local_name!("option");
+        }
         self.nodes[at as usize] = Node {
             parent: None,
             prev: None,
@@ -712,6 +720,7 @@ impl Dom {
         if matches!(self.node(id).data, Data::Fragment(None)) {
             self.templates.remove(&id);
         }
+        self.choosing.freed(id);
         if self.shadows {
             if let Some(slot) = self.manual_slots.remove(&id) {
                 if let Some(list) = self.manual_nodes.get_mut(&slot) {
@@ -1245,6 +1254,12 @@ impl Dom {
     /// The name of the slot a node asks for. `None` for what goes in no slot.
     pub fn slot_name(&self, id: NodeId) -> Option<Text> {
         match &self.node(id).data {
+            Data::Element(_) if self.shadows && self.is_by_picker(id) => {
+                Some(match self.is_first_button(id) {
+                    true => Text::from("button"),
+                    false => Text::new(),
+                })
+            }
             Data::Element(_) => Some(
                 self.attr(id, &local_name!("slot"))
                     .cloned()
@@ -1253,6 +1268,21 @@ impl Dom {
             Data::Text(_) | Data::CData(_) => Some(Text::new()),
             _ => None,
         }
+    }
+    /// Whether it is in a control that has a [`SlotAssignment::Picker`].
+    fn is_by_picker(&self, id: NodeId) -> bool {
+        let up = self.node(id).parent.and_then(|u| self.element(u));
+        let root = up.and_then(|e| e.shadow).and_then(|r| self.shadow(r));
+        root.is_some_and(|s| s.slots == SlotAssignment::Picker)
+    }
+    /// Whether an element is a button and the first element in a `select`.
+    /// Such a one is what the control looks like while it is closed.
+    pub fn is_first_button(&self, id: NodeId) -> bool {
+        self.is_html(id, &local_name!("button"))
+            && self
+                .parent(id)
+                .is_some_and(|u| self.is_html(u, &local_name!("select")))
+            && std::iter::successors(self.prev(id), |&n| self.prev(n)).all(|n| !self.is_element(n))
     }
     pub fn is_slot(&self, id: NodeId) -> bool {
         self.is_html(id, &local_name!("slot"))
@@ -1916,6 +1946,7 @@ impl Dom {
         for &n in &nodes {
             self.link(n, parent, child);
         }
+        self.note_options(&nodes, parent);
         self.step();
         if !quiet
             && (self.telling(parent)
@@ -1961,7 +1992,7 @@ impl Dom {
     pub fn append(&mut self, node: NodeId, parent: NodeId) {
         self.insert(node, parent, None);
     }
-    fn link(&mut self, n: NodeId, parent: NodeId, child: Option<NodeId>) {
+    pub(crate) fn link(&mut self, n: NodeId, parent: NodeId, child: Option<NodeId>) {
         let prev = match child {
             Some(c) => self.node_mut(c).prev.replace(n),
             None => self.node_mut(parent).last.replace(n),
@@ -2181,6 +2212,7 @@ impl Dom {
         };
         self.ranges_make_room(parent, child, 1);
         self.link(node, parent, child);
+        self.note_options(&[node], parent);
         self.step();
         if self.telling(old) || self.telling(parent) {
             self.changes.push(Change::Children {
@@ -2320,42 +2352,9 @@ impl Dom {
             change(index, n, &name);
         }
     }
-    /// The `select` an `option` belongs to shows a copy of what is in the
-    /// option, if it is the chosen one, in its `selectedcontent`.
-    pub fn show_option(&mut self, option: NodeId) {
-        if !self.shows_options {
-            return;
-        }
-        let select = self
-            .ancestors(option)
-            .find(|&n| self.is_html(n, &local_name!("select")));
-        let Some(select) = select.filter(|&s| !self.has_attr(s, &local_name!("multiple"))) else {
-            return;
-        };
-        let place = self
-            .descendants(select)
-            .find(|&n| self.is_html(n, &local_name!("selectedcontent")));
-        let Some(place) = place else { return };
-        let options = || {
-            self.descendants(select)
-                .filter(|&n| self.is_html(n, &local_name!("option")))
-        };
-        let chosen = options()
-            .filter(|&n| self.has_attr(n, &local_name!("selected")))
-            .last()
-            .or_else(|| options().find(|&n| !self.has_attr(n, &local_name!("disabled"))));
-        if chosen != Some(option) || self.contains(option, place) {
-            return;
-        }
-        let doc = self.node(place).doc;
-        let copies = self.make_fragment(doc);
-        let children: Vec<NodeId> = self.children(option).collect();
-        for c in children {
-            let copy = self.clone_node(c, Some(doc), true);
-            self.append(copy, copies);
-        }
-        self.replace_all(place, Some(copies));
-        self.free(copies);
+    /// Whether there may be a `selectedcontent` somewhere.
+    pub fn shows_options(&self) -> bool {
+        self.shows_options
     }
     /// Removes every child and puts `node` there instead, if there is one.
     pub fn replace_all(&mut self, parent: NodeId, node: Option<NodeId>) {
@@ -2626,7 +2625,7 @@ impl Dom {
     /// Copies one node and adds to `work` what goes into it, the first last:
     /// the node to copy, the copy's parent, and the document it belongs to with
     /// the registry for elements that have none.
-    fn clone_one(
+    pub(crate) fn clone_one(
         &mut self,
         node: NodeId,
         (doc, mut fallback): (NodeId, Registry),

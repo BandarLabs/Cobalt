@@ -181,6 +181,8 @@ pub struct Styles {
     /// The same of others, which any change forgets.
     pub(super) loose: QuickMap<NodeId, Kept>,
     pub(super) shared: Shared,
+    /// Controls to choose by that a page draws itself.
+    pub(super) based: super::based::Based,
     /// Blocks made of attributes, by what is in them.
     pub(super) hints: QuickMap<u64, Vec<SharedBlock>>,
     /// Elements whose direction hangs on the text in them, with what it was.
@@ -264,6 +266,7 @@ impl Part for Styles {
         self.questions = None;
         self.kept.retain(|n, _| !gone(*n));
         self.asks.retain(|n| !gone(n));
+        self.based.freed(gone);
         if let Some(o) = &mut self.owed {
             o.freed(gone);
         }
@@ -297,6 +300,7 @@ impl Styles {
         self.kept.clear();
         self.loose.clear();
         self.shared = Shared::default();
+        self.based.forget();
         self.hints.clear();
         self.by_text.clear();
         self.asking.clear();

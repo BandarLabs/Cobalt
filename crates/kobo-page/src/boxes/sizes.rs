@@ -162,6 +162,7 @@ fn with_level_lines(
             // With the room for a bar to scroll by.
             field((cols * letter).ceil() + 16.0, rows * line)
         }
+        "select" if crate::picker::is_drawn_by_page(p, n) => return kids,
         "select" => {
             // Its words stand close, whatever lines are like around it.
             let m = *text::metrics(fonts, &d.look);
@@ -172,8 +173,16 @@ fn with_level_lines(
             let is_list = rows > 1 || several;
             let mut shown = &options[..options.len().min(500)];
             let chosen;
+            if is_list {
+                crate::listed::measured(page(vm), n, close + 2.0);
+            }
+            let p = page(vm);
+            let listed = match is_list {
+                true => crate::listed::rows(&p.dom, n, 1.0),
+                false => Vec::new(),
+            };
             if d.fits && is_list {
-                rows = options.len().clamp(1, 10_000) as u32;
+                rows = listed.len().clamp(1, 10_000) as u32;
             } else if d.fits {
                 chosen = crate::choice::chosen(p, n);
                 shown = &chosen[..chosen.len().min(1)];
@@ -181,9 +190,18 @@ fn with_level_lines(
             let p = page(vm);
             let widest = shown.iter().map(|&o| {
                 let t = crate::choice::label_of(&p.dom, o).to_str().to_string();
-                text::width(fonts, &style.font, &t)
+                text::width(fonts, &style.font, &d.case.of(&t))
             });
-            let widest = widest.fold(0.0, f32::max).ceil();
+            let mut widest = widest.fold(0.0, f32::max).ceil();
+            if listed.iter().any(|r| r.within) {
+                // Those in groups stand further in, and the groups have names.
+                for r in listed.iter().take(500) {
+                    let t = crate::listed::text(&page(vm).dom, r);
+                    let more = if r.within { crate::listed::INDENT } else { 0.0 };
+                    widest =
+                        widest.max((text::width(fonts, &style.font, &d.case.of(&t)) + more).ceil());
+                }
+            }
             match is_list {
                 true => field(widest + 4.0, rows as f32 * (close + 2.0)),
                 false => {

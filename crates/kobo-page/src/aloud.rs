@@ -130,9 +130,20 @@ pub fn role(vm: &mut Vm, n: NodeId) -> &'static str {
     }
     let own = by_element(vm, n);
     let is_button = own == "button" && page(vm).dom.is_html(n, &local_name!("button"));
-    match is_button || own == "generic" {
-        true => focus::group::role(vm, n, is_button).unwrap_or(own),
-        false => own,
+    if !is_button && own != "generic" {
+        return own;
+    }
+    if let Some(role) = focus::group::role(vm, n, is_button) {
+        return role;
+    }
+    if is_button || !page(vm).dom.has_attr(n, &local_name!("popover")) {
+        return own;
+    }
+    // What comes up over the page is at least something that belongs together,
+    // and until then it is not there for anybody.
+    match cascade::is_shown(vm, n) {
+        true => "group",
+        false => "none",
     }
 }
 fn known(word: &str) -> Option<&'static str> {
@@ -718,6 +729,20 @@ mod tests {
         assert_eq!(all, [(role.to_string(), name.to_string())], "{html}");
     }
 
+    #[test]
+    fn a_popover_belongs_together_once_it_is_seen_and_is_nothing_before() {
+        is("<div popover ask>a</div>", "none", "");
+        is(
+            "<div popover ask style='display: block'>a</div>",
+            "group",
+            "",
+        );
+        is(
+            "<nav popover ask style='display: block'>a</nav>",
+            "navigation",
+            "",
+        );
+    }
     #[test]
     fn the_elements_are_in_the_order_in_which_they_are_looked_for() {
         assert!(ELEMENTS.windows(2).all(|w| w[0].0 < w[1].0));

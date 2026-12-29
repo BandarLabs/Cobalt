@@ -47,7 +47,7 @@ impl Target {
             Target::Obj(o) => Some(o),
         }
     }
-    fn node(self) -> Option<NodeId> {
+    pub(crate) fn node(self) -> Option<NodeId> {
         match self {
             Target::Node(n) => Some(n),
             Target::Obj(_) => None,
@@ -94,9 +94,6 @@ pub struct Event {
     shown: Option<Target>,
     here: Option<Target>,
     pub related: Option<Target>,
-    /// The button that is behind an event of the browser's own. Such an event
-    /// goes no further than the tree that this can be seen in.
-    behind: Option<NodeId>,
     path: Vec<Step>,
     time: f64,
     /// What the interfaces below `Event` add, by the attribute's name.
@@ -271,7 +268,6 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         shown: None,
         here: None,
         related: None,
-        behind: None,
         path: Vec::new(),
         time,
         fields: Vec::new(),
@@ -416,9 +412,6 @@ pub fn trusted(
         if name == "relatedTarget" {
             e.related = Target::of(vm, v);
             continue;
-        }
-        if matches!(name, "source" | "submitter") && how.composed {
-            e.behind = crate::conv::as_node(vm, v);
         }
         let key = vm.intern(name);
         e.fields.push((key, v));
@@ -969,11 +962,27 @@ impl Trees {
     }
 }
 
+/// The button that a `command`, a `toggle` or a `submit` comes from.
+fn button_behind(vm: &mut Vm, e: Obj) -> Option<NodeId> {
+    let event = data(vm, e);
+    let is = |i: &'static Interface| std::ptr::eq(event.interface, i);
+    let name = if is(&COMMAND_EVENT) || is(&TOGGLE_EVENT) {
+        "source"
+    } else if is(&SUBMIT_EVENT) {
+        "submitter"
+    } else {
+        return None;
+    };
+    let fields = event.fields.clone();
+    let atoms = &vm.heap.atoms;
+    let source = fields.iter().find(|f| atoms.is_named(f.0, name))?;
+    conv::as_node(vm, source.1)
+}
 fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
     let event = data(vm, e);
     let (related, composed, kind) = (event.related, event.composed, event.kind);
-    let behind = event.behind;
     let load = vm.heap.atoms.is_named(kind, "load");
+    let source = button_behind(vm, e);
     let around = match target {
         Target::Obj(o) => crate::idb::around(vm, o),
         Target::Node(_) => Vec::new(),
@@ -1003,8 +1012,6 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
         path.push(step(Target::Obj(o), None, None, &trees));
     }
     let first = trees.roots.last().copied();
-    let last = behind.and_then(|b| retarget(dom, Target::Node(b), target.node()).node());
-    let last = last.map(|b| dom.root(b));
     // In how many trees the last target is.
     let mut level = trees.roots.len();
     let mut at = target.node();
@@ -1016,7 +1023,7 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
             }
             break;
         }
-        if Some(n) == last || !composed && Some(n) == first {
+        if !composed && Some(n) == first {
             break;
         }
         let trees_before = trees.roots.len();
@@ -1027,7 +1034,10 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
         let rel = related.map(|r| trees.looks(r));
         let is_inside = trees.roots.len() >= level;
         if !is_inside {
-            if Some(next) == rel {
+            // Neither of these leaves a tree if from outside it would look
+            // like one that an element gives itself.
+            let own = source.map(|s| retarget(dom, Target::Node(s), next.node()));
+            if Some(next) == rel || Some(next) == own {
                 break;
             }
             level = trees.roots.len();

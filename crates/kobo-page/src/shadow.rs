@@ -437,8 +437,14 @@ pub fn changed(vm: &mut Vm, changes: &[Change]) {
         let Some(shadow) = dom.shadow(root) else {
             continue;
         };
-        if shadow.slots == SlotAssignment::Manual {
-            continue;
+        match shadow.slots {
+            SlotAssignment::Manual => continue,
+            // No script can listen to the slots of a control.
+            SlotAssignment::Picker => {
+                crate::boxes::slotted(page(vm), root);
+                continue;
+            }
+            SlotAssignment::Named => {}
         }
         let (new, host) = (dom.slot_map(root), shadow.host);
         let mut names: Vec<(&Text, NodeId)> = Vec::new();

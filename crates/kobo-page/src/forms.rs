@@ -1615,6 +1615,12 @@ fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {
             "The reader has not touched the page.",
         ));
     }
+    if is_select && crate::picker::is_own(vm, n) {
+        crate::ui::consume_activation(page(vm));
+        crate::picker::open(vm, n, false)?;
+        return Ok(Value::UNDEFINED);
+    }
+    let p = page(vm);
     if is_input(&p.dom, n) || p.dom.is_html(n, &local_name!("select")) {
         crate::ask::ask(vm, crate::ask::Ask::Picker(n));
         crate::ui::consume_activation(page(vm));
@@ -2134,6 +2140,7 @@ fn in_order(words: &[String], hidden: bool) -> bool {
 /// Puts one control back to what the HTML says.
 pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
+    let marked = p.part::<Controls>().all.get(&n).map(|c| (c.start, c.end));
     p.dom.version += 1;
     crate::boxes::refilled(p, n);
     match p.dom.local(n).map(|l| &**l) {
@@ -2156,7 +2163,10 @@ pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
                 };
             }
         }
-        Some("select") => choice::reset(p, n),
+        Some("select") => {
+            choice::reset(p, n);
+            crate::selected::chosen(vm, n)?;
+        }
         Some("output") => {
             if let Some(t) = control(p, n).value.take() {
                 p.dom.set_text(n, t);
@@ -2164,6 +2174,14 @@ pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
             }
         }
         _ => custom_reset(vm, n)?,
+    }
+    let p = page(vm);
+    let is_text = is_text_area(&p.dom, n) || is_input(&p.dom, n);
+    if let Some((start, end)) = marked.filter(|m| is_text && m.1 > 0) {
+        // The caret stays where it was as far as there is text.
+        let most = value_of(p, n).len() as u32;
+        let c = control(p, n);
+        (c.start, c.end) = (start.min(most), end.min(most));
     }
     Ok(())
 }
@@ -2321,7 +2339,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
             }
         }
         Type::Button => {
-            let said = p.dom.has_attr(n, &local_name!("type"));
+            let said = p.dom.attr(n, &local_name!("type"));
+            let said = said.is_some_and(|t| t.eq_ignore_case("button"));
             if !input && !said && owner(p, n).is_some() {
                 // It might have been meant to send the form, so it does nothing.
                 return Ok(());
@@ -2331,7 +2350,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
         _ if ty.is_temporal() => return open_picker(vm, n),
         _ => return Ok(()),
     }
-    crate::popover::press(vm, n)
+    let on = crate::event::data(vm, e).target_node();
+    crate::popover::press(vm, n, on)
 }
 /// A tap on a control that is filled in by choosing brings up what there is to
 /// choose from, once for each time that the reader touched the page.
@@ -2464,9 +2484,43 @@ pub fn choose_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
         return Ok(());
     }
     if choice::pick(p, select, n) {
+        crate::selected::chosen(vm, select)?;
         changed(vm, select)?;
     }
     Ok(())
+}
+
+/// Chooses an option and none beside it, as a mouse does in a list.
+pub fn choose_alone_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    let Some(select) = choice::select_of(&p.dom, n) else {
+        return Ok(());
+    };
+    if is_disabled(&p.dom, select) || choice::is_disabled(&p.dom, n) {
+        return Ok(());
+    }
+    if choice::pick_alone(p, select, n) {
+        crate::selected::chosen(vm, select)?;
+        changed(vm, select)?;
+    }
+    Ok(())
+}
+/// Chooses an option of a list by a key, or takes that back if it was.
+pub fn turn_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    let Some(select) = choice::select_of(&p.dom, n) else {
+        return Ok(());
+    };
+    let is_one = !p.dom.has_attr(select, &local_name!("multiple"));
+    if !is_one || !choice::is_selected(p, n) {
+        return choose_by_user(vm, n);
+    }
+    if is_disabled(&p.dom, select) || choice::is_disabled(&p.dom, n) {
+        return Ok(());
+    }
+    choice::unpick(p, select);
+    crate::selected::chosen(vm, select)?;
+    changed(vm, select)
 }
 
 // ---- Custom elements that are controls ----

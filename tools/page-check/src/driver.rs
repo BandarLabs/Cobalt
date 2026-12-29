@@ -144,7 +144,10 @@ fn hit(vm: &mut Vm, named: Option<NodeId>, at: (f64, f64)) -> Option<NodeId> {
     let own = kobo_page::layout::element(page(vm), named?);
     let p = page(vm);
     let is_all = named.is_some_and(|n| p.dom.document_element(p.dom.node(n).doc) == named);
-    if !is_all && own.is_none_or(|b| b.border.width * b.border.height == 0.0) {
+    // A host stands for what is in its tree, which can be anywhere.
+    let e = named.and_then(|n| p.dom.element(n));
+    let is_host = e.is_some_and(|e| e.shadow.is_some());
+    if !is_all && !is_host && own.is_none_or(|b| b.border.width * b.border.height == 0.0) {
         return named;
     }
     kobo_page::geometry::hit(vm, named, at).or(named)

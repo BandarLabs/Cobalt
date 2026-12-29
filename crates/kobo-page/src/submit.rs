@@ -161,13 +161,12 @@ fn announce(vm: &mut Vm, form: NodeId, button: Option<NodeId>) -> Res<bool> {
     if !free && !validity::check_form(vm, form, true)? {
         return Ok(false);
     }
+    let submitter = wrap_or_null(vm, button);
     // A button that names the form from another tree hears of it too.
-    let dom = &page(vm).dom;
     let how = How {
-        composed: button.is_some_and(|b| dom.root(b) != dom.root(form)),
+        composed: button.is_some(),
         ..CANCELED
     };
-    let submitter = wrap_or_null(vm, button);
     let e = trusted(
         vm,
         &crate::event::SUBMIT_EVENT,
