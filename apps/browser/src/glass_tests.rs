@@ -287,6 +287,18 @@ fn a_page_that_asks_for_a_wide_window_but_fits_without_one_keeps_its_text_large(
 }
 
 #[test]
+fn a_long_article_keeps_its_text_large_though_one_map_in_it_is_too_wide() {
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=1120'><title>P</title>{0}
+        <figure><img src=/map.svg width=700 height=433></figure>{0}",
+        "<p>Some words</p>".repeat(60)
+    );
+    let reader = painted(&[(HOME, &page)]);
+    let width = glass(&reader).scene().size[0];
+    assert!((width - 536.0).abs() < 11.0, "{width}");
+}
+
+#[test]
 fn a_page_at_rest_still_has_the_picture_that_it_is_drawn_with() {
     // Its scripts change it, so that its text is made anew once it is quiet.
     let page = "<!doctype html><title>P</title><p id=p>Before</p>
@@ -310,7 +322,7 @@ fn a_page_that_gets_wide_and_long_while_it_is_read_stays_where_it_was() {
     );
     let late = "https://example.com/late.js";
     let grows = "document.body.insertAdjacentHTML('beforeend',
-        '<p style=\"width: 3000px\">Wide</p>' + '<p>More</p>'.repeat(300))";
+        '<div style=\"width: 3000px\">' + '<p>More</p>'.repeat(300))";
     let mut reader = Reader::new(&[(HOME, &page), (late, grows)]);
     reader.runner.app_mut().plain = false;
     reader.late = Some(late);

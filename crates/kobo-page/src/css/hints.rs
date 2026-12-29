@@ -116,16 +116,23 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
     let is_cell = matches!(&*e.name.local, "td" | "th");
     let is_math = e.name.ns == ns!(mathml);
     let centers = e.name.ns == ns!(html) && &*e.name.local == "center";
+    let fitted = crate::viewport::fitted(p, n);
     if e.attrs.is_empty()
         && !by_text
         && !is_cell
         && !centers
         && !is_math
+        && fitted.is_none()
         && crate::image::measured(p, n) == n
     {
         return None;
     }
     let mut b = Block::new(Holds::Properties);
+    if let Some(by) = fitted {
+        // No attribute says so, but it is as weak: a page that says how large
+        // something is shown itself is heeded.
+        b.set("zoom", &super::value::number(by), false);
+    }
     let by = match &*e.name.local {
         "img" => crate::image::measured(p, n),
         _ => n,
