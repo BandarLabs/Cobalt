@@ -1,6 +1,8 @@
 //! `select` elements as scripts and readers find them.
 
+use crate::glide_tests::{page_of, say};
 use crate::net::Offline;
+use crate::typing::{self, Key};
 use crate::{LivePage, Options};
 use std::time::Duration;
 
@@ -118,4 +120,114 @@ fn the_option_that_came_last_is_chosen_wherever_it_was_put() {
         s.prepend(wrap('later'));
         s.value + ' ' + s.selectedOptions.length";
     assert_eq!(says(&mut p, script), "later 1");
+}
+
+// ---- Controls that the page draws ----
+
+const DRAWN: &str = "<style>select, ::picker(select) { appearance: base-select }</style>
+    <button id=before>before</button>
+    <select id=s><option id=a>one<option id=b>two<option id=c disabled>three<option id=d>four</select>
+    <script>const told = [];
+    for (const k of ['input', 'change']) s.addEventListener(k, () => told.push(k));
+    const now = () => [s.matches(':open'), document.activeElement.id, s.value].join()</script>";
+
+fn node(p: &mut LivePage, id: &str) -> u32 {
+    let id: kobo_dom::Text = id.into();
+    let doc = p.page().doc();
+    p.page().dom.by_id(doc, &id).expect("it is there").raw()
+}
+fn touch(p: &mut LivePage, id: &str) -> String {
+    let n = node(p, id);
+    p.tap(n);
+    say(p, "now()")
+}
+fn key(p: &mut LivePage, name: &str) -> String {
+    let key = match name.chars().count() {
+        1 => Key::letter(name.chars().next().unwrap_or(' ')),
+        _ => Key::named(name),
+    };
+    p.act(|vm| typing::press(vm, &key, false));
+    say(p, "now()")
+}
+
+#[test]
+fn a_press_opens_a_picker_with_the_focus_on_the_chosen_option_and_another_one_chooses() {
+    let mut p = page_of(DRAWN, false);
+    assert_eq!(touch(&mut p, "s"), "true,a,one");
+    assert_eq!(touch(&mut p, "b"), "false,s,two");
+    assert_eq!(say(&mut p, "told.join()"), "input,change");
+    // The control itself closes what it opened, and nothing is chosen by that.
+    assert_eq!(touch(&mut p, "s"), "true,b,two");
+    assert_eq!(touch(&mut p, "s"), "false,s,two");
+}
+#[test]
+fn an_option_that_is_off_is_not_chosen_and_the_picker_stays_open() {
+    let mut p = page_of(DRAWN, false);
+    touch(&mut p, "s");
+    assert_eq!(touch(&mut p, "c"), "true,a,one");
+}
+#[test]
+fn a_script_cannot_press_an_option_or_a_control_for_the_person() {
+    let mut p = page_of(DRAWN, false);
+    let script = "s.click(); s.dispatchEvent(new MouseEvent('mousedown')); now()";
+    assert!(say(&mut p, script).starts_with("false,"));
+    touch(&mut p, "s");
+    assert_eq!(say(&mut p, "b.click(); now()"), "true,a,one");
+}
+#[test]
+fn the_keys_open_a_picker_go_through_its_options_and_choose_one() {
+    let mut p = page_of(DRAWN, false);
+    say(&mut p, "s.focus()");
+    assert_eq!(key(&mut p, "ArrowDown"), "true,a,one");
+    assert_eq!(key(&mut p, "ArrowUp"), "true,a,one");
+    assert_eq!(key(&mut p, "ArrowDown"), "true,b,one");
+    // The one that is off is gone past.
+    assert_eq!(key(&mut p, "ArrowDown"), "true,d,one");
+    assert_eq!(key(&mut p, "Home"), "true,a,one");
+    assert_eq!(key(&mut p, "End"), "true,d,one");
+    assert_eq!(key(&mut p, "Enter"), "false,s,four");
+    assert_eq!(key(&mut p, " "), "true,d,four");
+    assert_eq!(key(&mut p, "Tab"), "false,s,four");
+}
+#[test]
+fn letters_go_to_the_option_that_begins_with_them() {
+    let mut p = page_of(DRAWN, false);
+    say(&mut p, "s.focus()");
+    key(&mut p, " ");
+    assert_eq!(key(&mut p, "f"), "true,d,one");
+    key(&mut p, "Tab");
+    let mut p = page_of(DRAWN, false);
+    say(&mut p, "s.focus()");
+    assert_eq!(key(&mut p, "t"), "false,s,two");
+}
+#[test]
+fn a_list_that_the_page_draws_is_one_stop_and_a_key_takes_a_choice_back() {
+    let html = DRAWN.replace("<select id=s>", "<select id=s size=4>");
+    let mut p = page_of(&html, false);
+    say(&mut p, "before.focus()");
+    assert_eq!(key(&mut p, "Tab"), "false,a,");
+    assert_eq!(key(&mut p, " "), "false,a,one");
+    assert_eq!(key(&mut p, "ArrowDown"), "false,b,one");
+    assert_eq!(key(&mut p, "Enter"), "false,b,two");
+    assert_eq!(key(&mut p, "Enter"), "false,b,");
+    assert_eq!(touch(&mut p, "d"), "false,d,four");
+}
+#[test]
+fn the_tree_that_a_control_is_drawn_by_is_nothing_a_page_finds() {
+    let mut p = page_of(DRAWN, false);
+    let script = "[s.shadowRoot, s.childNodes.length, a.assignedSlot,
+        s.outerHTML.includes('popover')].join()";
+    assert_eq!(say(&mut p, script), ",4,,false");
+}
+#[test]
+fn options_are_off_with_their_control_only_where_they_belong() {
+    let mut p = page_with(
+        "<select disabled><option id=a>1</option><optgroup id=g><option id=b>2</option>
+         </optgroup></select>",
+    );
+    let script =
+        "const o = document.createElement('option'), h = document.createElement('optgroup');
+        g.append(h); h.append(o);
+        [a, g, b, h, o].map(x => x.matches(':disabled')).join()";
+    assert_eq!(says(&mut p, script), "true,true,true,false,false");
 }
