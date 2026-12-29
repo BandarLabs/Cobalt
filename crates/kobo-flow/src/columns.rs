@@ -6,6 +6,7 @@ mod decoration;
 mod flex;
 mod nested;
 pub(crate) mod rules;
+pub(crate) mod sets;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -395,12 +396,16 @@ impl Flow {
         .min(1000.0);
         let whole = run.line;
         let each = ((whole - gap * (n - 1.0)) / n).max(0.0);
+        let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
+        let wraps = look.column_wrap.unwrap_or(look.column_height.is_some());
+        let grid = (look.column_height.or(run.base).filter(|_| wraps))
+            .map(|high| sets::Grid { high, gap: row_gap });
         if look.has_lines {
             self.node_mut(id).rare().column_rows = Some(Box::new(rules::Rows {
                 count: n as usize,
                 each,
                 gap,
-                row_gap: self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0),
+                row_gap,
                 whole,
                 rows: Vec::new(),
             }));
@@ -453,7 +458,14 @@ impl Flow {
             );
             if let Some(&k) = kids.get(to) {
                 self.block(run, k);
-                let p = &self.node(k).place;
+                let p = &mut self.node_mut(k).place;
+                if let Some(g) = grid {
+                    // Rows stay where they are, and this may have to go to the
+                    // next one.
+                    let by = g.fits(p.at[1], p.size[run.mode.block()]) - p.at[1];
+                    p.at[1] += by;
+                    run.y += by;
+                }
                 let over = rules::Row {
                     top: p.at[1],
                     bottom: p.at[1] + p.size[run.mode.block()],
@@ -474,7 +486,10 @@ impl Flow {
         run.strut = Default::default();
         let (top, before) = (run.y, run.placed.len());
         let lines_before = (run.first.take(), run.last.take());
+        let deep = self.spanners_in(kids, run.mode);
+        let around = self.span(deep.clone(), [whole, each], run.left);
         self.flow(run, kids);
+        self.spanning = around;
         // A trailing float may begin at a column boundary without
         // advancing the in-flow cursor. Include its margin box when
         // finding breaks, using the same origin as the placed blocks.
@@ -489,8 +504,11 @@ impl Flow {
             return;
         }
         let block = run.mode.block();
+        let overs = self.overs(&deep, run.owner, run.mode);
         let look = &self.node(run.owner).look;
-        let fills = look.fills;
+        // What comes before something that goes over all columns is balanced.
+        let fills = look.fills && last;
+        let column_height = look.column_height;
         // A spanner consumes room from later sets. Percentages still
         // resolve against the entire container via the original run.base.
         let remaining = run
@@ -511,7 +529,8 @@ impl Flow {
             && run.placed[before..]
                 .iter()
                 .all(|&k| self.is_inline(k) || self.node(k).look.is_out());
-        let nested = if top == 0.0 && last && (nested_lines || limit.is_none()) {
+        let nested = if top == 0.0 && last && overs.is_empty() && (nested_lines || limit.is_none())
+        {
             self.nested_room(run, nested_lines)
         } else {
             None
@@ -617,7 +636,7 @@ impl Flow {
         forced.sort_by(f32::total_cmp);
         let total = (bottom - top).max(0.0);
         let margins = together(margins);
-        let split = |height: f32| {
+        let split_in = |height: f32, [top, bottom]: [f32; 2]| {
             let mut starts = vec![top];
             // Find breaks in divisible space, pulling a break back to the
             // start of an indivisible line if it would bisect that line.
@@ -662,14 +681,16 @@ impl Flow {
             }
             starts
         };
-        // Sequential fill already knows its column size. Skip the
-        // balancing search (and its temporary break lists) entirely.
-        let mut high = if fills && (limit.is_some() || !nested_lines) {
-            limit.unwrap_or(total)
-        } else {
+        let split = |height: f32| split_in(height, [top, bottom]);
+        // How high columns have to be at least for so much to go into them.
+        let fit = |[top, bottom]: [f32; 2], limit: Option<f32>| {
+            let split = |height: f32| split_in(height, [top, bottom]);
+            let total = (bottom - top).max(0.0);
             let average = total / n as f32;
             let height = limit.map_or(average, |h| average.min(h).max(1.0));
-            let tallest = rows.iter().map(|r| r[1] - r[0]).fold(0.0, f32::max);
+            let is_here = |r: &&[f32; 2]| r[0] >= top - 0.01 && r[0] < bottom.max(top + 0.01);
+            let here = rows.iter().filter(is_here);
+            let tallest = here.map(|r| r[1] - r[0]).fold(0.0, f32::max);
             let (mut low, mut high) = (height.max(tallest), total);
             // Most divisible blocks already fit at the lower bound.
             if split(low).len() <= n {
@@ -689,28 +710,66 @@ impl Flow {
             }
             limit.map_or(high, |h| high.min(h))
         };
-        let mut starts = split(high);
+        // Rows with a height of their own, or something in them that goes over
+        // all columns: each set of columns has its own height then.
+        let grid = (column_height.or(run.base).or(limit).filter(|_| wrap))
+            .map(|high| sets::Grid { high, gap: row_gap });
+        let planned = (nested.is_none() && (grid.is_some() || !overs.is_empty())).then(|| {
+            let plan = sets::Plan {
+                count: n,
+                step: each + gap,
+                top,
+                bottom,
+                overs: &overs,
+                grid,
+                end: limit.map(|h| top + h),
+                fills,
+                is_last: last,
+                breaks_after: forced.last().is_some_and(|y| *y >= bottom - 0.01),
+                margins: &margins,
+            };
+            plan.sets(&split_in, &fit)
+        });
+        // Sequential fill already knows its column size. Skip the
+        // balancing search (and its temporary break lists) entirely.
+        let mut high = if let Some(p) = &planned {
+            p.high
+        } else if fills && (limit.is_some() || !nested_lines) {
+            limit.unwrap_or(total)
+        } else {
+            fit([top, bottom], limit)
+        };
+        let mut starts = match &planned {
+            Some(p) => p.starts.clone(),
+            None => split(high),
+        };
         if nested.is_some() && nested_lines && !fills && forced.is_empty() {
             nested::balance_tail(&mut starts, n, &rows);
         }
-        let trimmed: Rc<[[f32; 2]]> = starts
-            .windows(2)
-            .filter_map(|w| {
-                let edge = w[0] + high;
-                let i = margins.partition_point(|r| r[1] < w[1] - 0.01);
-                margins
-                    .get(i)
-                    .filter(|r| {
-                        w[1] > edge + 0.01 && r[0] <= edge + 0.01 && (r[1] - w[1]).abs() < 0.01
-                    })
-                    .map(|_| [edge, w[1]])
-            })
-            .collect();
+        let trimmed = |starts: &[f32]| {
+            starts
+                .windows(2)
+                .filter_map(|w| {
+                    let edge = w[0] + high;
+                    let i = margins.partition_point(|r| r[1] < w[1] - 0.01);
+                    margins
+                        .get(i)
+                        .filter(|r| {
+                            w[1] > edge + 0.01 && r[0] <= edge + 0.01 && (r[1] - w[1]).abs() < 0.01
+                        })
+                        .map(|_| [edge, w[1]])
+                })
+                .collect::<Vec<_>>()
+        };
+        let trimmed: Rc<[[f32; 2]]> = match &planned {
+            Some(p) => p.trimmed.as_slice().into(),
+            None => trimmed(&starts).into(),
+        };
         // The search may have ended between two line edges. Only use the
         // height actually occupied by the tallest balanced column.
         // A forced break cannot shrink a definite sequential column.
         // Positioned overflow can still occupy the unused space.
-        if (!fills || (limit.is_none() && !forced.is_empty())) && !wrap {
+        if (!fills || (limit.is_none() && !forced.is_empty())) && !wrap && planned.is_none() {
             let tail = bottom - starts.last().copied().unwrap_or(top);
             let occupied = starts.windows(2).map(|w| w[1] - w[0]).fold(tail, f32::max);
             high = high.min(occupied);
@@ -718,7 +777,7 @@ impl Flow {
         // With no block constraint, forced breaks can still wrap.
         // Each new row takes the height of its own tallest column.
         let mut auto_rows = Vec::new();
-        if wrap && limit.is_none() {
+        if wrap && limit.is_none() && planned.is_none() {
             let mut y = top;
             for (row, columns) in starts.chunks(n).enumerate() {
                 let height = columns
@@ -771,6 +830,10 @@ impl Flow {
                 }
             })
             .collect();
+        let breaks: Rc<[[f32; 3]]> = match &planned {
+            Some(p) => p.breaks.as_slice().into(),
+            None => breaks,
+        };
         let shift = |y: f32| {
             let c = starts.partition_point(|s| *s <= y + 0.01).max(1) - 1;
             [breaks[c][1], breaks[c][2]]
@@ -955,7 +1018,15 @@ impl Flow {
                     // height. Its later rows still start at the break.
                     let forced_next = next
                         .is_some_and(|edge| forced.binary_search_by(|v| v.total_cmp(edge)).is_ok());
+                    // Any other block that is broken off fills its column.
+                    let after = forced.partition_point(|y| *y <= placement + 0.01);
+                    let forced_within = !part.parallel
+                        && !wrap
+                        && overs.is_empty()
+                        && self.node(id).look.size[block].is_auto()
+                        && (forced.get(after)).is_some_and(|y| *y < placement + size - 0.01);
                     let fill_lines = (fills && part.kept_lines && forced.is_empty())
+                        || forced_within
                         || (forced_next
                             && ((fills
                                 && part.parallel
@@ -1042,6 +1113,24 @@ impl Flow {
                 extent
             }
         });
+        if let Some(p) = planned {
+            let step = each + gap;
+            for row in &p.rows {
+                let long = row.bottom - row.top;
+                let own = (1..row.used).map(|c| [c as f32 * step - gap / 2.0, row.top, long]);
+                let rare = self.node_mut(run.owner).rare();
+                rare.between.extend(own);
+                if row.follows {
+                    rare.between_rows
+                        .push([0.0, row.top - row_gap / 2.0, whole]);
+                }
+                self.keep_row(run.owner, *row);
+            }
+            run.y = p.end;
+            run.strut = Default::default();
+            run.mixed = true;
+            return;
+        }
         let high = high.min((end - top).max(0.0)).max(hangs.unwrap_or(0.0));
         // The final set's rules extend to the end of a definite-height
         // multicol container, including any space left after balancing.

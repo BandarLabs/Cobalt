@@ -629,6 +629,9 @@ impl Flow {
     }
     /// Puts one block below what is there.
     pub(crate) fn block(&mut self, run: &mut Run, id: Id) {
+        if self.node(id).look.column_span_all && self.goes_over(run, id) {
+            return;
+        }
         let mode = run.mode;
         let (l, b) = (mode.line(), mode.block());
         let e = self.edges(id, Some(run.line));
@@ -914,7 +917,11 @@ impl Flow {
             let [up, cut] = flow.trims(&look, [first, last], content);
             first = first.map(|y| y - up);
             last = last.map(|y| y - up);
-            let whole = (content - up - cut).max(0.0) + inner.across();
+            // What goes over all columns takes nothing of the height of a block
+            // that it is in, and that is not over before it.
+            let over = flow.spanned_in(id, mode);
+            let spans = over.map_or(0.0, |o| o[0]);
+            let whole = (content - up - cut - spans).max(0.0) + inner.across();
             let by_contents = || flow.resized(id, Which::Own, b, whole, told.base, &e);
             let mut size = named.unwrap_or_else(by_contents);
             if ratio.is_some() && grows_past_shape(&look, b) {
@@ -927,6 +934,9 @@ impl Flow {
             if is_open && named.is_none() && size == whole {
                 trail = strut;
                 trail.add(own, look.soft[1]);
+            }
+            if let Some([_, end]) = over {
+                size = (size + spans).max(end - up + inner.before);
             }
             flow.settle(id, &placed, mode, line, size - inner.across(), -up);
             flow.lines_end(id, lined - up + inner.before, size - inner.after);

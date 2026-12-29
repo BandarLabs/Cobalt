@@ -389,6 +389,9 @@ pub struct Flow {
     /// The lines of the paragraph in which that was, for as long as nothing in
     /// the tree changes.
     halfway: Option<Box<lines::Halfway>>,
+    /// What goes over all columns from within a block in one of them, while
+    /// these are laid out.
+    spanning: Option<Box<columns::sets::Spanning>>,
 }
 /// Sees to it that a layout which is broken off again and again ends all the
 /// same: each time has to finish something that stays.
@@ -448,6 +451,7 @@ impl Flow {
             cut: false,
             pace: Pace::default(),
             halfway: None,
+            spanning: None,
         }
     }
     /// The text in this counts together with that of the others that have the

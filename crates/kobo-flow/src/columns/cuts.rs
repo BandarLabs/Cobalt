@@ -36,12 +36,15 @@ impl Flow {
             if i > first && from >= end - 0.01 {
                 break;
             }
-            let next = slice.breaks.get(i + 1).map(|b| b[0] - slice.start);
+            let after = slice.breaks.get(i + 1);
+            let next = after.map(|b| b[0] - slice.start);
+            // Columns are only as high as each other if they stand side by side.
+            let is_beside = after.is_some_and(|b| (b[0] + b[2] - at - dy).abs() < 0.01);
             let full = slice.continuation.map(|[_, high]| at + high - slice.start);
             let (to, room) = match next.filter(|n| *n < end - 0.01) {
                 Some(next) => {
                     let to = full.map_or(next, |f| f.min(next)).max(from);
-                    (to, full.map_or(to, |f| f.max(to)))
+                    (to, full.filter(|_| is_beside).map_or(to, |f| f.max(to)))
                 }
                 None => (end, end),
             };
