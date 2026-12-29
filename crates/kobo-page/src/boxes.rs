@@ -600,6 +600,12 @@ pub fn refilled(p: &mut Page, n: NodeId) {
         resized(p, n);
     }
 }
+/// A text says something else, and nobody was told by the tree.
+pub fn rewritten(p: &mut Page, n: NodeId) {
+    if is_on(p) {
+        p.part::<Boxes>().mark(n, mark::TEXT);
+    }
+}
 /// Something else stands in the slots of a shadow tree, or it is new.
 pub fn slotted(p: &mut Page, root: NodeId) {
     let host = p.dom.shadow(root).map(|s| s.host);
@@ -709,6 +715,7 @@ pub fn refresh(vm: &mut Vm) {
         return;
     };
     crate::viewport::settle(vm);
+    crate::picker::catch_up(vm);
     let (watcher, over) = watch(vm);
     if !matching::is_fresh(vm) {
         // The rules of some elements are not known yet.
@@ -785,6 +792,10 @@ pub fn refresh(vm: &mut Vm) {
     crate::fonts::laid_out(vm);
     crate::keeping::after(vm);
     snap::follow(vm);
+    if crate::picker::build(vm) {
+        // How a control is drawn is known only now, and some get a tree by it.
+        refresh(vm);
+    }
 }
 
 /// Whom to ask whether the script that waits for some work is over, if one
@@ -2015,6 +2026,7 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
             Type::Image | Type::Hidden => Trade::Thing,
             _ => Trade::Field,
         },
+        "select" if crate::picker::is_drawn_by_page(p, n) => Trade::Plain,
         "select" if crate::choice::is_list(&p.dom, n) => Trade::List,
         "select" => Trade::Field,
         "fieldset" => Trade::Fieldset,

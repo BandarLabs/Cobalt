@@ -130,12 +130,18 @@ fn new_tree(p: &mut Page, select: NodeId) -> NodeId {
         registry,
         keep_no_registry: false,
     });
-    let mut one = |name| p.dom.make_element(doc, QualName::new(None, ns!(html), name));
+    let mut one = |name| {
+        p.dom
+            .make_element(doc, QualName::new(None, ns!(html), name))
+    };
     let button = one(local_name!("slot"));
     let words = one(local_name!("span"));
     let picker = one(local_name!("div"));
     let rest = one(local_name!("slot"));
     let dom = &mut p.dom;
+    // It is there from the beginning, so that only its letters change.
+    let text = dom.make_text(doc, Text::new());
+    dom.append(text, words);
     dom.set_attr(button, local_name!("name"), "button".into());
     dom.set_attr(picker, local_name!("popover"), "auto".into());
     dom.append(words, button);
@@ -146,7 +152,7 @@ fn new_tree(p: &mut Page, select: NodeId) -> NodeId {
     picker
 }
 /// Writes the words of what is chosen where no button of the page stands.
-fn write(p: &mut Page, select: NodeId) -> bool {
+fn write(p: &mut Page, select: NodeId) {
     let chosen = choice::chosen(p, select);
     let is_menu = !choice::is_list(&p.dom, select);
     let first = chosen.first().filter(|_| is_menu);
@@ -154,14 +160,13 @@ fn write(p: &mut Page, select: NodeId) -> bool {
     let root = p.dom.element(select).and_then(|e| e.shadow);
     let words = root
         .and_then(|r| p.dom.first(r))
-        .and_then(|slot| p.dom.first(slot));
-    let Some(words) = words else { return false };
-    if p.dom.text_of(words) == now {
-        return false;
+        .and_then(|slot| p.dom.first(slot))
+        .and_then(|words| p.dom.first(words));
+    let Some(words) = words else { return };
+    if p.dom.char_data(words) != Some(&now) {
+        p.dom.set_data(words, &now);
+        crate::boxes::rewritten(p, words);
     }
-    p.dom.set_text(words, now);
-    crate::boxes::rewritten(p, words);
-    true
 }
 /// Before the page is laid out: what is chosen may be something else than when
 /// this was seen to last.
@@ -189,9 +194,22 @@ pub fn catch_up(vm: &mut Vm) {
 
 // ---- Opening and closing ----
 
+/// Whether a control is laid out and painted from its own tree, as opposed to
+/// being drawn by the program.
+pub fn is_drawn_by_page(p: &Page, select: NodeId) -> bool {
+    based::last_how(p, select) != How::Auto && based::picker_of(&p.dom, select).is_some()
+}
+/// The control that opened its picker by hand, by which that is known to those
+/// who close what lies over the page.
+pub fn opened_by(p: &Page, n: NodeId) -> Option<NodeId> {
+    if !based::is_any() || !choice::is_select(&p.dom, n) {
+        return None;
+    }
+    based::picker_of(&p.dom, n).filter(|&k| popover::is_open(p, k))
+}
+
 pub fn is_open(p: &Page, select: NodeId) -> bool {
-    based::is_any()
-        && based::picker_of(&p.dom, select).is_some_and(|picker| popover::is_open(p, picker))
+    opened_by(p, select).is_some()
 }
 /// The control and the picker that a node is shown in.
 fn around(p: &Page, n: NodeId) -> Option<(NodeId, NodeId)> {
@@ -208,6 +226,10 @@ pub fn is_reached(p: &Page, option: NodeId) -> bool {
     }
     let select = choice::select_of(&p.dom, option);
     select.is_some_and(|s| is_open(p, s))
+}
+/// The same as [`is_own`], as it was when the page was laid out last.
+pub fn has_own(p: &Page, select: NodeId) -> bool {
+    based::last_how(p, select) == How::Menu { picker: true }
 }
 /// Whether the page draws what opens by a control, and the program has nothing
 /// to show for it.
@@ -442,12 +464,7 @@ pub fn key(vm: &mut Vm, key: &Key) -> Res<bool> {
     }
 }
 /// The same with the focus in a picker that is open, or on its control.
-fn inside(
-    vm: &mut Vm,
-    (select, picker): (NodeId, NodeId),
-    n: NodeId,
-    key: &Key,
-) -> Res<bool> {
+fn inside(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, key: &Key) -> Res<bool> {
     let p = page(vm);
     if key.key == "Tab" {
         if has_more(p, picker) {
@@ -545,12 +562,7 @@ fn next(vm: &mut Vm, select: NodeId, from: Option<NodeId>, on: bool) -> Option<N
 }
 /// The last option that is in sight, or the first. If it has the focus
 /// already, the one that is as far from it as the picker is high.
-fn by_page(
-    vm: &mut Vm,
-    (select, picker): (NodeId, NodeId),
-    n: NodeId,
-    on: bool,
-) -> Option<NodeId> {
+fn by_page(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, on: bool) -> Option<NodeId> {
     let own = {
         let p = page(vm);
         flat_ancestors(p, n).find(|&a| is_option(p, a))
@@ -611,7 +623,11 @@ fn type_on(vm: &mut Vm, select: NodeId, key: &Key, is_open: bool) -> Res<bool> {
     let p = page(vm);
     let now = p.tasks.now();
     let s = p.part::<Pickers>();
-    let mut word = s.typed.take().filter(|_| goes_on).map_or_else(String::new, |t| t.0);
+    let mut word = s
+        .typed
+        .take()
+        .filter(|_| goes_on)
+        .map_or_else(String::new, |t| t.0);
     if word.len() < 200 {
         word.push_str(&t.to_lowercase());
     }
@@ -635,7 +651,10 @@ fn type_on(vm: &mut Vm, select: NodeId, key: &Key, is_open: bool) -> Res<bool> {
     for i in 0..all.len() {
         let o = all[(start + i) % all.len()];
         let dom = &page(vm).dom;
-        let label = choice::label_of(dom, o).to_str().trim_start().to_lowercase();
+        let label = choice::label_of(dom, o)
+            .to_str()
+            .trim_start()
+            .to_lowercase();
         if !label.starts_with(&*word) || choice::is_disabled(dom, o) {
             continue;
         }

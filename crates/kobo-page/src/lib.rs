@@ -187,6 +187,7 @@ pub mod media;
 pub mod named;
 pub mod names;
 pub mod number;
+pub mod picker;
 pub mod picture_size;
 pub mod popover;
 mod preload;

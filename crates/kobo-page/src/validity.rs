@@ -281,6 +281,9 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
     // The sheet that all pages have asks these of every element, so they come
     // before all that only controls need.
     match s {
+        State::Open if crate::choice::is_select(dom, n) => {
+            return Some(crate::picker::is_open(p, n));
+        }
         State::PopoverOpen => return Some(crate::popover::is_open(p, n)),
         // What fills the screen keeps the rest of the page out of reach too.
         State::Modal => {

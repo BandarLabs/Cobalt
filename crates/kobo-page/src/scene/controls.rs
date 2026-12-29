@@ -59,6 +59,8 @@ pub fn kind(p: &crate::page::Page, n: NodeId) -> Option<Kind> {
         "button" => Kind::Button,
         "progress" => Kind::Progress,
         "meter" => Kind::Meter,
+        // One that the page draws is a box like any other.
+        "select" if crate::picker::is_drawn_by_page(p, n) => return None,
         "select" => {
             let size = p
                 .dom

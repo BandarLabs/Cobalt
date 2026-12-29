@@ -1599,6 +1599,12 @@ fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {
             "The reader has not touched the page.",
         ));
     }
+    if is_select && crate::picker::is_own(vm, n) {
+        crate::ui::consume_activation(page(vm));
+        crate::picker::open(vm, n, false)?;
+        return Ok(Value::UNDEFINED);
+    }
+    let p = page(vm);
     if is_input(&p.dom, n) || p.dom.is_html(n, &local_name!("select")) {
         crate::ask::ask(vm, crate::ask::Ask::Picker(n));
         crate::ui::consume_activation(page(vm));

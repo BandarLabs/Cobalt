@@ -430,6 +430,9 @@ fn hide_inside(vm: &mut Vm, n: NodeId, with: Hiding, source: Option<NodeId>) -> 
     if with.events {
         tell_toggled(vm, n, false, false, source);
     }
+    if with.refocus {
+        crate::picker::closed(vm, n)?;
+    }
     if let Some(b) = before.filter(|_| with.refocus) {
         dialog::focus_back(vm, n, b)?;
     }
@@ -583,6 +586,20 @@ pub fn removed(vm: &mut Vm, top: NodeId) -> Res<()> {
     Ok(())
 }
 
+/// Closes what cannot be open any more, though it is still in the page. Nobody
+/// hears of it.
+pub fn shut(vm: &mut Vm, n: NodeId) {
+    let with = Hiding {
+        refocus: false,
+        events: false,
+        throws: false,
+        whatever: true,
+    };
+    // Without events and without the focus nothing of a script runs, and so
+    // nothing can go wrong.
+    let _ = hide(vm, n, with, None);
+}
+
 pub fn any_open(p: &Page) -> bool {
     p.part_ref::<Popovers>()
         .is_some_and(|s| !s.auto.is_empty() || !s.hint.is_empty())
@@ -606,7 +623,8 @@ pub fn pressed(vm: &mut Vm, at: NodeId) -> Option<NodeId> {
     let mut by_button = None;
     let mut up = Some(at);
     while let Some(n) = up {
-        if let Some(t) = popover_target(vm, n) {
+        let opened = crate::picker::opened_by(page(vm), n);
+        if let Some(t) = opened.or_else(|| popover_target(vm, n)) {
             if open_around(page(vm), t) == Some(t) {
                 by_button = Some(t);
                 break;

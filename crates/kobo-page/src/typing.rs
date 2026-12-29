@@ -250,6 +250,10 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
             return command(vm, c).map(|()| false);
         }
     }
+    // What this chooses or opens does not wait for the letter that comes of it.
+    if query.is_none() && crate::picker::key(vm, key)? {
+        return Ok(false);
+    }
     let types = match &*key.key {
         "Enter" => Some(13),
         _ => key.text().and_then(|t| t.chars().next()).map(|c| c as u32),

@@ -619,7 +619,9 @@ pub struct Kept {
 fn gather(vm: &mut Vm, n: NodeId) -> Groups {
     let mut out = Found::default();
     if based::is_any() {
-        if let Some(host) = based::host_of_picker(&page(vm).dom, n) {
+        let host = based::host_of_picker(&page(vm).dom, n);
+        let is_own = |h: &NodeId| based::how(vm, *h) == based::How::Menu { picker: true };
+        if let Some(host) = host.filter(is_own) {
             out.all = based::rules_of_picker(vm, host);
             return settled(vm, n, out);
         }

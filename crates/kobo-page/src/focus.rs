@@ -311,6 +311,7 @@ fn takes_focus(p: &Page, n: NodeId) -> bool {
         "a" | "area" => has(local_name!("href")),
         "input" => !is_hidden_input(p, n),
         "button" | "select" | "textarea" | "iframe" | "embed" => true,
+        "option" => crate::picker::is_reached(p, n),
         "audio" | "video" => has(local_name!("controls")),
         "summary" => is_details_summary(p, n),
         // By a script or when it opens, never by the Tab key.
@@ -329,6 +330,8 @@ pub fn is_focusable(p: &Page, n: NodeId) -> bool {
     p.dom.is_element(n)
         // A slot has no box of its own, only what is put into it has.
         && !p.dom.is_html(n, &local_name!("slot"))
+        // This is what a control looks like, and pressing it presses that.
+        && !p.dom.is_first_button(n)
         && (tab_index(p, n).is_some()
             || takes_focus(p, n)
             || editing_host(p, n) == Some(n)

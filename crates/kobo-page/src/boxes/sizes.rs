@@ -162,6 +162,7 @@ fn with_level_lines(
             // With the room for a bar to scroll by.
             field((cols * letter).ceil() + 16.0, rows * line)
         }
+        "select" if crate::picker::is_drawn_by_page(p, n) => return kids,
         "select" => {
             // Its words stand close, whatever lines are like around it.
             let m = *text::metrics(fonts, &d.look);

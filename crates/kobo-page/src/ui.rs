@@ -864,7 +864,12 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32, by_hand: bool) -> Res<()> {
     };
     if send(vm, &MOUSE_EVENT, "mousedown", n, s)? && connected(vm, Some(n)).is_some() {
         let hand = (by_hand && button == 0).then_some(s);
-        crate::windows::in_realm_of(vm, n, |vm| press(vm, n, hand))?;
+        crate::windows::in_realm_of(vm, n, |vm| {
+            if button == 0 && crate::picker::pressed(vm, n, s.at)? {
+                return Ok(());
+            }
+            press(vm, n, hand)
+        })?;
     }
     ask_for_menu(vm, id, button, n)
 }
@@ -993,8 +998,8 @@ fn mouse_up(
     let count = ui(vm).last.filter(|l| l.2 == button).map_or(1, |l| l.3);
     let s = Shot { detail: count, ..s };
     let Some(n) = to else { return Ok(()) };
-    if !quiet {
-        send(vm, &MOUSE_EVENT, "mouseup", n, s)?;
+    if !quiet && send(vm, &MOUSE_EVENT, "mouseup", n, s)? && button == 0 {
+        crate::windows::in_realm_of(vm, n, |vm| crate::picker::released(vm, n, s.at))?;
     }
     // The click is for the element that saw both the press and its end.
     let (Some(down), Some(n)) = (connected(vm, pressed), connected(vm, Some(n))) else {
