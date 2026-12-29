@@ -1246,7 +1246,10 @@ mod tests {
         }
         p.run(Duration::from_millis(100));
         let soon = p.eval("told.join()").unwrap();
-        assert_eq!(soon, "seen");
+        // A computer waits for all of every picture, and a reader only for what
+        // a script may want to draw.
+        let early = if cfg!(feature = "large") { "" } else { "seen" };
+        assert_eq!(soon, early);
         for id in asked {
             desk.borrow_mut().came.push_back((id, Arrival::Done));
         }

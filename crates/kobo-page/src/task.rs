@@ -2,7 +2,7 @@
 
 use crate::conv;
 use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
-use crate::page::page;
+use crate::page::{page, Page};
 use crate::rest;
 use crate::trusted;
 use crate::windows::MAIN;
@@ -88,6 +88,10 @@ pub struct Tasks {
     drawing: VecDeque<(u32, Value, RealmId)>,
     handle: u32,
     idle: Vec<(u32, Value, RealmId)>,
+    /// Those that this idle period is for, and when it ends. What is asked for
+    /// during one waits for the next, as many ask again each time.
+    resting: VecDeque<(u32, Value, RealmId)>,
+    rest_ends: Option<Instant>,
     pub last_frame: Option<Instant>,
     /// The page itself has something to do with the next frame.
     draw: bool,
@@ -97,7 +101,7 @@ pub struct Tasks {
 
 impl Tasks {
     pub fn weigh(&self) -> usize {
-        let frames = self.frames.len() + self.drawing.len() + self.idle.len();
+        let frames = self.frames.len() + self.drawing.len() + self.idle.len() + self.resting.len();
         let lines: usize = self.lines().map(|l| l.ready.len() + l.timers.len()).sum();
         (lines + frames) * crate::budget::TASK
     }
@@ -127,7 +131,8 @@ impl Tasks {
     }
     pub fn trace(&self, m: &mut Marker) {
         self.lines().for_each(|l| l.trace(m));
-        for f in self.frames.iter().chain(&self.drawing).chain(&self.idle) {
+        let frames = self.frames.iter().chain(&self.drawing);
+        for f in frames.chain(&self.idle).chain(&self.resting) {
             m.value(f.1);
         }
     }
@@ -158,6 +163,7 @@ impl Tasks {
         self.frames.retain(|f| f.2 != r);
         self.drawing.retain(|f| f.2 != r);
         self.idle.retain(|f| f.2 != r);
+        self.resting.retain(|f| f.2 != r);
     }
     pub fn now(&self) -> Instant {
         kobo_js::clock::now() + self.ahead
@@ -180,8 +186,14 @@ impl Tasks {
     pub fn draw(&mut self) {
         self.draw = true;
     }
-    pub fn has_idle(&self) -> bool {
-        !self.idle.is_empty()
+    /// From when on a callback for idle moments may be run.
+    pub fn next_idle(&self) -> Option<Instant> {
+        if self.resting.is_empty() && self.idle.is_empty() {
+            return None;
+        }
+        let now = self.now();
+        let waits = self.rest_ends.filter(|_| self.resting.is_empty());
+        Some(waits.map_or(now, |t| t.max(now)))
     }
     /// Whether a timer is still to come.
     pub fn is_set(&self, id: u32) -> bool {
@@ -509,16 +521,37 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
 }
 pub fn run_idle(vm: &mut Vm) -> Res<bool> {
     let ours = rest::takes(vm);
-    if page(vm).tasks.idle.is_empty() {
+    let p = page(vm);
+    let now = p.tasks.now();
+    if p.tasks.next_idle().is_none_or(|t| t > now) {
         return Ok(false);
     }
-    let (_, f, r) = page(vm).tasks.idle.remove(0);
+    if p.tasks.rest_ends.is_none_or(|t| t <= now) {
+        let end = rest_until(p, now + REST);
+        p.tasks.rest_ends = Some(end);
+        let new = std::mem::take(&mut p.tasks.idle);
+        p.tasks.resting.extend(new);
+    }
+    let Some((_, f, r)) = p.tasks.resting.pop_front() else {
+        return Ok(false);
+    };
     vm.root(f);
     let run = |vm: &mut Vm| vm.in_realm(r, |vm| call_idle(vm, f, false));
     rest::opened(vm, ours, run)?;
     Ok(true)
 }
 
+/// How long an idle period is at most. Whatever a reader does then is answered
+/// soon enough.
+const REST: Duration = Duration::from_millis(50);
+/// What was asked for meanwhile cuts such a period short.
+fn rest_until(p: &Page, end: Instant) -> Instant {
+    let tasks = &p.tasks;
+    let frame = tasks.wants_frame();
+    let frame = frame.then(|| tasks.last_frame.unwrap_or(tasks.now()) + p.options.frame);
+    let all = [Some(end), frame, tasks.next_timer()];
+    all.into_iter().flatten().min().unwrap_or(end)
+}
 /// What a callback for idle moments is told.
 struct Deadline {
     end: Instant,
@@ -543,16 +576,8 @@ pub static IDLE_DEADLINE: Interface = Interface {
         if timed_out {
             return Ok(Value::int(0));
         }
-        // What was asked for meanwhile cuts the time short.
         let p = page(vm);
-        let now = p.tasks.now();
-        let frame = p
-            .tasks
-            .wants_frame()
-            .then(|| p.tasks.last_frame.unwrap_or(now) + p.options.frame);
-        let end = [Some(end), frame, p.tasks.next_timer()];
-        let end = end.into_iter().flatten().min().unwrap_or(now);
-        let left = end.saturating_duration_since(now);
+        let left = rest_until(p, end).saturating_duration_since(p.tasks.now());
         Ok(Value::num(left.as_secs_f64() * 1e3))
     })],
     ..INTERFACE
@@ -564,7 +589,8 @@ fn deadline(vm: &mut Vm, c: &Call) -> Res<(Instant, bool)> {
     }
 }
 fn call_idle(vm: &mut Vm, f: Value, timed_out: bool) -> Res<()> {
-    let end = page(vm).tasks.now() + Duration::from_millis(50);
+    let tasks = &page(vm).tasks;
+    let end = tasks.rest_ends.unwrap_or(tasks.now());
     let proto = crate::idl::install(vm, &IDLE_DEADLINE);
     let data = Deadline { end, timed_out };
     let d = vm.new_with(proto, Kind::host(data));
@@ -574,12 +600,16 @@ fn call_idle(vm: &mut Vm, f: Value, timed_out: bool) -> Res<()> {
 /// An idle moment did not come in the time its caller gave.
 fn idle_overdue(vm: &mut Vm, id: Value) -> Res<()> {
     let id = vm.to_uint32(id)?;
-    let idle = &mut page(vm).tasks.idle;
-    let Some(i) = idle.iter().position(|f| f.0 == id) else {
-        return Ok(());
+    let tasks = &mut page(vm).tasks;
+    let of = |f: &(u32, Value, RealmId)| f.0 == id;
+    let f = match tasks.idle.iter().position(of) {
+        Some(i) => Some(tasks.idle.remove(i)),
+        None => {
+            let i = tasks.resting.iter().position(of);
+            i.and_then(|i| tasks.resting.remove(i))
+        }
     };
-    let (_, f, _) = idle.remove(i);
-    call_idle(vm, f, true)
+    f.map_or(Ok(()), |f| call_idle(vm, f.1, true))
 }
 /// Calls a script's function and reports what it throws, as nobody else will.
 pub fn call_back(vm: &mut Vm, f: Value, args: &[Value]) -> Res<()> {
@@ -692,6 +722,7 @@ fn cancel_frame(vm: &mut Vm, c: &Call) -> Res<Value> {
         tasks.drawing.retain(|f| f.0 != id);
     } else {
         tasks.idle.retain(|f| f.0 != id);
+        tasks.resting.retain(|f| f.0 != id);
     }
     Ok(Value::UNDEFINED)
 }
