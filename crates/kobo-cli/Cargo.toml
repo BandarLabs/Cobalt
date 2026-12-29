@@ -24,6 +24,7 @@ kobo-image = { path = "../kobo-image" }
 # already built for the flashcards format at these pins.
 kobo-text = { path = "../kobo-text" }
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
+kobo-state = { path = "../kobo-state" }
 kobo-json = { path = "../kobo-json" }
 kobo-zstory = { path = "../kobo-zstory" }
 kobo-comic = { path = "../kobo-comic" }

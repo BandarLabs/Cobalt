@@ -482,6 +482,13 @@ fn a_long_page_can_be_read_before_all_of_it_has_been() {
     let rest = reader.serve_until(commands, |app| app.glass.is_some());
     assert!(reader.text().contains("Some words"));
     assert!(!reader.text().contains("The very end"));
+    reader.act("browser-more");
+    reader.act("export-reader");
+    let transfer = reader.runner.app().downloads.transfer.as_ref().unwrap();
+    assert!(
+        matches!(&transfer.phase, downloads::Phase::Failed(why) if why.contains("still loading"))
+    );
+    reader.act("download-done");
     let screens = glass(&reader).screens();
     reader.serve(rest);
     assert!(reader.text().contains("The very end"));

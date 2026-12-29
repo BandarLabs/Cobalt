@@ -170,6 +170,9 @@ struct Loaded {
     text_was_made: bool,
     reader_scale: Option<kobo_ui::TextScale>,
     page_source: Option<Vec<u8>>,
+    /// Only for pages without a live document or a layout source. The article
+    /// extractor reads the whole response even when the text view was clipped.
+    article_source: Option<Vec<u8>>,
     resource_width: Option<u32>,
     linked_sheets: Vec<Vec<u8>>,
     /// Fetched external image bodies keyed by authored `src`; empty until the image supply settles.
@@ -2324,9 +2327,15 @@ impl Browser {
         if let Some(old) = self.loaded.as_mut().filter(|old| old.url != *url) {
             self.previous_index = IndexSnapshot::take(old);
         }
+        let page_source = page_mode::retain_source(bytes, &document);
+        let article_source = (page_source.is_none()
+            && self.scripted.is_none()
+            && bytes.len() <= fetch::MAX_PAGE_BYTES as usize)
+            .then(|| bytes.to_vec());
         self.loaded = Some(Loaded {
             reader_scale: None,
-            page_source: page_mode::retain_source(bytes, &document),
+            page_source,
+            article_source,
             resource_width: None,
             linked_sheets: Vec::new(),
             linked_images: page_images::External::new(),
@@ -3842,32 +3851,21 @@ impl Browser {
             renderer::Exported::Elsewhere(outcome) => return Some(outcome),
             renderer::Exported::Waiting => {}
             renderer::Exported::Arrived(book) => {
-                let colour = self.pictures.colour();
-                self.downloads
-                    .article_arrived(context, self.loaded.as_ref(), book, colour);
+                self.finish_export(context, book);
                 self.show(context);
             }
         }
         None
     }
 
-    /// Opens the article of the page as a book, from the page as its scripts
-    /// have left it, or as it came when it has none.
-    fn open_reader_mode(&mut self, context: &mut Context) {
-        let Some(loaded) = &self.loaded else {
-            return;
-        };
-        let html = match &mut self.scripted {
-            Some(page) => page.html(),
-            None => loaded
-                .page_source
-                .as_deref()
-                .and_then(|bytes| kobo_article::page_text(bytes).ok())
-                .unwrap_or_default(),
-        };
-        let colour = self.pictures.colour();
-        self.downloads
-            .read_article(context, &loaded.url, html, colour);
+    fn finish_export(&mut self, context: &mut Context, book: Option<Vec<u8>>) {
+        self.downloads.article_arrived(
+            context,
+            self.loaded.as_ref(),
+            self.scripted.as_mut(),
+            book,
+            self.pictures.colour(),
+        );
     }
 
     fn pdf_source(&self) -> Option<&Url> {
@@ -5674,7 +5672,14 @@ impl KoboApp for Browser {
         if action == action_id("reader-mode") {
             if self.menu_open && matches!(self.view, View::Page) && self.pending.is_none() {
                 self.menu_open = false;
-                self.open_reader_mode(context);
+                if let Some(page) = &self.loaded {
+                    self.downloads.read_article(
+                        context,
+                        page,
+                        self.scripted.as_mut(),
+                        self.pictures.colour(),
+                    );
+                }
                 self.show(context);
             }
             return;
@@ -5687,13 +5692,10 @@ impl KoboApp for Browser {
                     // The paired computer makes the book when it can: it
                     // runs the page's scripts and holds what the reader
                     // cannot. Until it answers, the article shows as saving.
-                    if self.companion.can_export(&page.url) && self.downloads.await_article(page) {
-                        if !self.companion.export(context, &page.url, colour) {
-                            self.downloads
-                                .article_arrived(context, Some(page), None, colour);
-                        }
-                    } else {
-                        self.downloads.export_article(context, page, colour);
+                    if self.downloads.await_article(page)
+                        && !self.companion.export(context, &page.url, colour)
+                    {
+                        self.finish_export(context, None);
                     }
                 }
                 self.show(context);
@@ -6025,6 +6027,17 @@ impl KoboApp for Browser {
             }
         }
         self.show(context);
+    }
+
+    fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
+        if self
+            .downloads
+            .pdf
+            .as_mut()
+            .is_some_and(|pdf| pdf.held(context, orientation))
+        {
+            self.show(context);
+        }
     }
 
     #[expect(clippy::too_many_lines, reason = "one question for each that asked")]

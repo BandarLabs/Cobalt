@@ -4,3 +4,4 @@ pub mod draft;
 pub mod outbox;
 
 pub mod record;
+pub mod writing;

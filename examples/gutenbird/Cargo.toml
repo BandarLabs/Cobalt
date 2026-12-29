@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+kobo-text = { path = "../../crates/kobo-text" }
 kobo-bookview = { path = "../../crates/kobo-bookview", features = ["raster"] }
 kobo-doc = { path = "../../crates/kobo-doc" }
 kobo-image = { path = "../../crates/kobo-image" }
@@ -17,7 +18,7 @@ kobo-sdk = { path = "../../crates/kobo-sdk" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 
 [dev-dependencies]
-kobo-text = { path = "../../crates/kobo-text" }
+
 kobo-profile = { path = "../../crates/kobo-profile" }
 
 [lints]

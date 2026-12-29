@@ -591,6 +591,8 @@ public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
     public var site: String?
     /// The saved reader it was sent to, when one was named.
     public var reader: String?
+    /// A named destination that is no longer in the saved reader list.
+    public var readerMissing: Bool
     /// When it began to wait, in seconds since 1970.
     public var since: Int?
     /// Whether the server said how to remove it.
@@ -601,7 +603,7 @@ public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
     /// tried again only when the owner sends the queue.
     public var refused: String?
 
-    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, since, app, refused }
+    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, readerMissing, since, app, refused }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -617,6 +619,7 @@ public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
         bytes = try container.decodeIfPresent(Int64.self, forKey: .bytes)
         site = try container.decodeIfPresent(String.self, forKey: .site)
         reader = try container.decodeIfPresent(String.self, forKey: .reader)
+        readerMissing = try container.decodeIfPresent(Bool.self, forKey: .readerMissing) ?? false
         since = try container.decodeIfPresent(Int.self, forKey: .since)
         app = try container.decodeIfPresent(String.self, forKey: .app)
         refused = try container.decodeIfPresent(String.self, forKey: .refused)
@@ -650,6 +653,13 @@ public struct SendInfo: Decodable, Equatable, Sendable {
     /// Absent from a server that does not keep it, and null until it has
     /// done something.
     public var helper: HelperSaid?
+
+    /// With one saved reader the picker is hidden and the selection is empty.
+    public func canSendWaiting(to chosen: String) -> Bool {
+        let name = readers.count == 1 ? readers[0].name : chosen
+        guard !name.isEmpty else { return false }
+        return waiting.contains { !$0.readerMissing && ($0.reader == nil || $0.reader == name) }
+    }
 
     enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history, helper }
 

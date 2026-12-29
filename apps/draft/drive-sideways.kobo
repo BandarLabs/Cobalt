@@ -2,9 +2,31 @@
 # given in the panel's own coordinates, so the top of the turned page is the
 # panel's right edge.
 wait-for Touch the top of the page for the menu.
-keys The harbour was already awake when she came down the hill, the first boats nosing out past the breakwater with their lamps still lit.
+keys The harbour was already awake
+key space
+keys when she came down the hill,
+key space
+keys the first
+key space
+keys boats nosing out past the
+key space
+keys breakwater with their lamps
+key space
+keys still lit.
 key enter
-keys She had meant to leave a note. Instead she stood at the rail and watched the light come up over the water, grey and then pearl and then, all at once, gold.
+keys She had meant to leave a note.
+key space
+keys Instead she stood at the rail
+key space
+keys and
+key space
+keys watched the light come up over
+key space
+keys the water, grey and then pearl
+key space
+keys and
+key space
+keys then, all at once, gold.
 key enter
 keys Nobody on the quay looked
 tap-at 500,40

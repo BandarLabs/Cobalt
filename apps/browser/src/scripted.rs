@@ -1625,9 +1625,10 @@ impl Scripted {
             && !owner_is_waiting()
     }
 
-    /// The document as it is now.
-    pub(crate) fn html(&mut self) -> String {
-        self.live.html()
+    /// A first screen can be painted before the end of the document.
+    /// Never bind just that first part into an article.
+    pub(crate) fn article_html(&mut self) -> Option<String> {
+        self.live.loading().read.then(|| self.live.html())
     }
 
     /// The page as it is to be painted, if it can be.
