@@ -150,7 +150,9 @@ fn storage_access(vm: &mut Vm, c: &Call) -> Res<Value> {
         let is_own = !crate::asker::is_stranger(p, r);
         // Whoever is on the way of such a page could take what it is given.
         let is_own = is_own && crate::window::is_secure(vm);
-        match (c.data, is_own) {
+        // A sandbox says no to the question, but takes nothing away.
+        let is_given = is_own && crate::frame::may_ask_for_storage(page(vm), r);
+        match (c.data, is_given) {
             (0, _) => Ok(streams::resolved(vm, Value::bool(is_own)).into()),
             (_, true) => Ok(streams::resolved(vm, Value::UNDEFINED).into()),
             _ => {

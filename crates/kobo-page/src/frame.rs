@@ -62,6 +62,8 @@ struct Rules {
     escapes: bool,
     /// `document.domain` can be changed.
     domain: bool,
+    /// It may ask for what its site keeps.
+    asks: bool,
     /// Something in it may fill the whole screen.
     fills: Fills,
 }
@@ -84,6 +86,7 @@ impl Rules {
         opens: true,
         escapes: true,
         domain: true,
+        asks: true,
         fills: Fills::Any,
     };
     /// The same for a page that nobody around it is to know anything of.
@@ -103,6 +106,7 @@ impl Rules {
         self.opens &= has("allow-popups");
         self.escapes &= has("allow-popups-to-escape-sandbox");
         self.domain = false;
+        self.asks &= has("allow-storage-access-by-user-activation");
     }
     /// What is left of them for a page whose server asks for a sandbox itself.
     fn within_own(mut self, headers: &[(String, String)]) -> Rules {
@@ -817,6 +821,10 @@ fn rules_of(p: &Page, n: Option<NodeId>) -> Rules {
 /// Whether the page in a window may change its `document.domain`.
 pub fn has_domain(p: &Page, r: RealmId) -> bool {
     rules_of(p, frame_at(p, r)).domain
+}
+/// Whether the page in a window may ask for what its site keeps.
+pub fn may_ask_for_storage(p: &Page, r: RealmId) -> bool {
+    rules_of(p, frame_at(p, r)).asks
 }
 /// What the `referrerpolicy` of a frame says.
 fn wish_of(p: &Page, n: NodeId) -> &'static str {
