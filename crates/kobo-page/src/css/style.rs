@@ -422,6 +422,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     };
     if cascade::hangs_on_a_frame(vm, n) {
         wait_for(vm, What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
     }
     wait_for(vm, What::Styles)?;
     super::moving::heed(vm);

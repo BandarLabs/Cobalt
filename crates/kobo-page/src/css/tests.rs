@@ -672,8 +672,9 @@ fn a_frame_has_the_size_that_the_page_around_it_gives_it_before_its_styles_are_r
     let look = "const d = t.contentDocument; d.open();
         d.write('<style>@media (min-width: 101px) { body { z-index: 7 } }</style><body>'); d.close();
         const at = () => getComputedStyle(d.body).zIndex, was = at();
-        t.style.width = '200px'; [was, at()].join()";
-    all_say(page, &[(look, "auto,7")]);
+        document.body.offsetTop;
+        t.style.width = '200px'; [was, at(), t.contentWindow.innerWidth].join()";
+    all_say(page, &[(look, "auto,7,200")]);
 }
 #[test]
 fn letters_that_grow_in_something_enlarged_are_as_large_as_they_are_said_to_be() {

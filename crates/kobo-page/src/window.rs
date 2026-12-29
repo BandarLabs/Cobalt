@@ -235,6 +235,9 @@ pub fn open_member(vm: &mut Vm, name: &str, args: &[Value]) -> Res<Value> {
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
     let p = page(vm);
     if let Some(doc) = p.document.filter(|_| p.realm != MAIN && c.data < 2) {
+        // How large the frame is hangs on the page around it.
+        crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
         let s = crate::css::watch::screen_of(vm, doc);
         let side = if c.data == 0 { s.width } else { s.height };
         return Ok(Value::num(side.round()));
