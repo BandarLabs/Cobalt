@@ -908,3 +908,27 @@ fn a_frame_that_never_had_a_page_hears_nothing_when_it_is_taken_out() {
         a.contentWindow.onunload = () => said.push('left'); a.remove(); said.length";
     assert_eq!(ask(&mut p, script), "0");
 }
+
+#[test]
+fn a_window_whose_page_keeps_to_itself_is_closed_for_whoever_opened_it() {
+    const SAYS: &[(&str, &str)] = &[("Cross-Origin-Opener-Policy", "same-origin")];
+    for (says, there) in [(&[][..], "false,1,true"), (SAYS, "true,0,false")] {
+        let options = Options {
+            frames: Frames::All,
+            popups: true,
+            ..Options::default()
+        };
+        let inner = "<iframe></iframe>";
+        let (mut p, _) = shown_saying(options, "", inner, says);
+        assert_eq!(
+            ask(
+                &mut p,
+                "w = open('/own', 'name'); [w.closed, w.length].join()"
+            ),
+            "false,0"
+        );
+        settle(&mut p);
+        let script = "[w.closed, w.length, w === open('', 'name')].join()";
+        assert_eq!(ask(&mut p, script), there);
+    }
+}

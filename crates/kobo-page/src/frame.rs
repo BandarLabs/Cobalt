@@ -10,6 +10,7 @@
 //! real one. It stays the same while the frame goes from page to page, and it
 //! shows pages of other sites only what they may see; see [`crate::across`].
 
+pub mod contact;
 pub mod popup;
 
 use crate::ask::Navigation;
@@ -2056,6 +2057,11 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     let doc = make(vm, n, &url, shown, None);
     crate::csp::given(page(vm), doc, &url, head);
     let origin = origin_for(vm, n, &url, None, rules);
+    if !contact::page_comes(vm, n, &url, &origin, head) {
+        enough(vm, id);
+        show_nothing(vm, n, &url, rules.of_nobody());
+        return;
+    }
     keep_apart(vm, Some(n), &origin, head.header(KEEP_APART));
     if plain {
         if let Some(d) = page(vm).dom.document_mut(doc) {
@@ -2404,6 +2410,7 @@ pub fn follow(vm: &mut Vm, from: NodeId, mut to: Navigation, by_itself: bool) ->
             own => own,
         };
         let is_silent = !to.referrer || policy == "no-referrer";
+        let alone = alone || contact::is_alone(page(vm), r);
         let n = popup::open(vm, r, Some(to), &target, &popup::Features::read(""), alone);
         // An empty window has no request that would say it, and the page that
         // did not want to be named may be gone by the time somebody asks.
