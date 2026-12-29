@@ -121,6 +121,8 @@ pub fn all() {
     };
     let long = article(&fonts, 12700.0);
     let mut painter = Painter::new();
+    // It is a reader whose speed is of interest.
+    painter.set_paper(true);
     let mut bands = Bands::default();
     row("sorting 20 screens of text", 1, &mut |_| {
         bands = Bands::of(&long);

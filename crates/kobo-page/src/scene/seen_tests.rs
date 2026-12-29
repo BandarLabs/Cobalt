@@ -1,7 +1,7 @@
 //! What small pages look like, by the grey of single places.
 
 use crate::live::{LivePage, Options};
-use kobo_paint::raster::{raster, Window};
+use kobo_paint::raster::{Bands, Painter, Window};
 use kobo_paint::scene::Item;
 use kobo_paint::FontBook;
 use std::rc::Rc;
@@ -46,7 +46,12 @@ impl Seen {
             stuck: true,
             color: false,
         };
-        Seen(BOOK.with(|b| raster(s, b, window)).data)
+        let mut painter = Painter::new();
+        painter.set_paper(true);
+        Seen(
+            BOOK.with(|b| painter.paint(s, &Bands::of(s), b, window))
+                .data,
+        )
     }
     fn grey(&self, x: usize, y: usize) -> u8 {
         self.0[y * SIZE[0] as usize + x]

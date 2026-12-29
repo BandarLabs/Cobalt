@@ -283,6 +283,7 @@ static NOW: AtomicU64 = AtomicU64::new(0);
 fn paint(from: u64, long: Duration) -> u64 {
     let book = Rc::new(FontBook::new());
     let mut painter = Painter::with_drawings(Box::new(Pens));
+    painter.set_paper(true);
     let end = Instant::now() + long;
     let mut n = from;
     while Instant::now() < end {
