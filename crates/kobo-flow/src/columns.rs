@@ -1106,7 +1106,14 @@ impl Flow {
                     });
                 let tall = strip.as_ref().and_then(|s| s.tall.get(i)).cloned();
                 let tall = tall.unwrap_or_default();
-                if !overhang && (split || holds_child || !tall.is_empty()) {
+                // One that ends with what reaches out of its column is not in
+                // any other, however high it is.
+                let is_whole = tall.iter().any(|[from, by]| {
+                    let bottom = from + high + by + 0.01;
+                    (from - 0.01..from + high).contains(&placement) && placement + size <= bottom
+                });
+                let split = (split || !tall.is_empty()) && !is_whole;
+                if !overhang && (split || holds_child) {
                     // At the end of an unconstrained balanced set, an empty
                     // containing block anchors its child in the last column.
                     // Its provisional height is not a hard break that can
