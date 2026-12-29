@@ -76,6 +76,15 @@ fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
     o.into()
 }
 
+/// The element that a script asks for its place, with the page laid out.
+fn this_laid_out(vm: &mut Vm, c: &Call) -> Res<NodeId> {
+    layout::wait_for(vm, What::Boxes)?;
+    let n = this_element(vm, c)?;
+    if crate::boxes::unseen::ask(vm, n) {
+        layout::wait_for(vm, What::Boxes)?;
+    }
+    Ok(n)
+}
 /// The border box of an element that has one.
 pub fn box_of(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     layout::refresh_for_script(vm);
@@ -122,8 +131,7 @@ const ATTRS: &[Attr] = &[
 ];
 const METHODS: &[Method] = &[
     op("getClientRects", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let n = this_element(vm, c)?;
+        let n = this_laid_out(vm, c)?;
         let own = ask(vm, |b, p| b.has_box(n).then(|| b.rects(p, n)));
         let all = match own.flatten() {
             Some(all) => all,
@@ -132,8 +140,7 @@ const METHODS: &[Method] = &[
         Ok(rect_list(vm, &all))
     }),
     op("getBoundingClientRect", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let n = this_element(vm, c)?;
+        let n = this_laid_out(vm, c)?;
         let r = box_of(vm, n).unwrap_or_default();
         Ok(crate::rect::object(vm, r))
     }),
@@ -151,8 +158,7 @@ const METHODS: &[Method] = &[
         })
     }),
     op("scrollIntoViewIfNeeded", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let n = this_element(vm, c)?;
+        let n = this_laid_out(vm, c)?;
         let v = c.arg(vm, 0);
         let rest = match c.argc == 0 || vm.truthy(v) {
             true => scroll::Rest::CenterIfHidden,
@@ -211,8 +217,7 @@ fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
     })
 }
 fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     if !layout::is_there(page(vm)) {
         if root(page(vm)) == Some(n) {
             return ui::scroll_now(vm, c);
@@ -229,8 +234,7 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     Ok(())
 }
 fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     layout::refresh_for_script(vm);
     let p = page(vm);
     let at = match layout::is_there(p) {
@@ -241,8 +245,7 @@ fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::num(if c.data == 0 { at.0 } else { at.1 }))
 }
 fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     let v = c.arg(vm, 0);
     let x = vm.to_number(v)?;
     let x = if x.is_finite() { x } else { 0.0 };
@@ -264,15 +267,13 @@ fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn edge(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     let r = ask(vm, |b, p| b.client(p, n)).unwrap_or_default();
     Ok(Value::num(r[c.data as usize].round()))
 }
 /// Width and height of what is seen of an element, and of all that is in it.
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     let is_page = matches!(scroll::pane_of(page(vm), n), Some(Pane::Window(_)));
     let doc = page(vm).dom.node(n).doc;
     if is_page && doc == page(vm).main_doc() {
@@ -366,8 +367,7 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
         })
 }
 fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     if layout::own(page(vm)).is_none() {
         let r = box_of(vm, n).unwrap_or_default();
         let at = page(vm).part::<Ui>().scroll;

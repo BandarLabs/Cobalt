@@ -4,7 +4,7 @@ use crate::lines::Item;
 use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
-use crate::{Ask, Done, Flow, Id, Kind, Len, Room, PAGE};
+use crate::{Ask, Done, Edges, Flow, Id, Kind, Len, Room, PAGE};
 
 impl Flow {
     /// The narrowest and the widest border box along an axis that the contents
@@ -82,10 +82,19 @@ impl Flow {
                 .any(|l| is_share(*l));
             return [if shrinks { inner.min(w) } else { w }, w];
         }
-        if look.ignores_contents[axis] || look.skips_contents {
+        // The tracks of a grid have a size without anything in them.
+        let is_bare = look.display.is_grid() && look.instead[axis] == 0.0;
+        if (look.ignores_contents[axis] || look.skips_contents) && !is_bare {
+            // Columns have a width without anything in them.
+            if let (Some((count, width)), true) = (look.columns, look.instead[axis] == 0.0) {
+                let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
+                let n = f32::from(count.unwrap_or(1).max(1));
+                let all = width.unwrap_or(0.0) * n + gap * (n - 1.0);
+                return [inner + if axis == look.mode.line() { all } else { 0.0 }; 2];
+            }
             return [inner + look.instead[axis]; 2];
         }
-        if look.display.is_table() && axis == 0 {
+        if look.display.is_table() && axis == look.mode.line() {
             return self.table_wide(id);
         }
         if look.display.is_grid() && look.mode.line() == axis {
@@ -119,9 +128,19 @@ impl Flow {
         }
         [least + inner, most + inner]
     }
+    /// How much a box that is as wide as its contents grows by what its edges
+    /// take of a room that is known. Without that, shares of it are nothing.
+    pub(crate) fn by_shares(&self, id: Id, axis: usize, e: &Edges) -> f32 {
+        let look = &self.node(id).look;
+        let (a, b) = [(3, 1), (0, 2)][axis];
+        match is_share(look.padding[a]) || is_share(look.padding[b]) {
+            true => e.inner_along(axis) - self.edges(id, None).inner_along(axis),
+            false => 0.0,
+        }
+    }
     /// How high the box around one is, where the styles alone tell that: shares
     /// of it are known before anything is laid out.
-    fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
+    pub(crate) fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
         if axis != 1 || self.node(id).look.is_out() {
             return None;
         }
@@ -190,7 +209,7 @@ impl Flow {
             && up.mode.line() != axis
             && wrap == FlexWrap::NoWrap
             && matches!(direction, FlexDirection::Row | FlexDirection::RowReverse)
-            && matches!(own.or(items), None | Some(AlignItems::Stretch))
+            && matches!(AlignItems::of(own, items), None | Some(AlignItems::Stretch))
             && !n.look.margin[0].is_auto()
             && !n.look.margin[2].is_auto()
     }
@@ -210,7 +229,11 @@ impl Flow {
             Some(w) if is_shown && is_share(look.max[axis]) => [e.inner_along(axis).min(w), w],
             Some(w) => [w, w],
             None => {
+                // A shape by nature comes before one that is only for want of it.
+                let kind = &self.node(id).kind;
+                let has_shape = matches!(kind, Kind::Replaced(n) if n.ratio.is_some());
                 let ratio = look.ratio.filter(|_| look.size[axis].is_auto());
+                let ratio = ratio.filter(|r| !(r.1 && has_shape));
                 let other = 1 - axis;
                 let by_ratio = ratio.and_then(|r| {
                     let h = self.named(id, look.size[other], other, None, &e)?;
@@ -251,6 +274,11 @@ impl Flow {
         }
         least = least.min(high_least).max(low_least);
         most = most.min(high).max(low);
+        if look.display.is_table() && axis == look.mode.line() {
+            // It is never narrower than its columns can be.
+            let narrow = self.wide(id, axis)[0];
+            (least, most) = (least.max(narrow), most.max(narrow));
+        }
         [(least + margin).max(0.0), (most + margin).max(0.0)]
     }
     fn wide_kids(&mut self, id: Id, kids: &[Id], axis: usize) -> [f32; 2] {

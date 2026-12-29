@@ -207,9 +207,14 @@ fn accessor(vm: &mut Vm, proto: Obj, key: Atom) {
     if !page(vm).part::<super::objects::Made>().0.insert(key) {
         return;
     }
-    let data = match p {
-        Property::Long(i) => u32::from(i),
-        Property::Short(i) => SHORT | u32::from(i),
+    // Breaks have old names, with words of their own for the same thing.
+    let is_break = matches!(p, Property::Long(i) if props::long(i).name.starts_with("break-"));
+    let is_it = |old: &&str| name == *old || name.eq_ignore_ascii_case(&camel(old));
+    let old = props::OLD_BREAKS.iter().position(|o| is_break && is_it(o));
+    let data = match (old, p) {
+        (Some(i), _) => OLD | i as u32,
+        (_, Property::Long(i)) => u32::from(i),
+        (_, Property::Short(i)) => SHORT | u32::from(i),
     };
     pair(vm, proto, &name, data);
 }
@@ -225,6 +230,7 @@ fn pair(vm: &mut Vm, proto: Obj, name: &str, data: u32) {
     vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
 }
 const SHORT: u32 = 1 << 16;
+const OLD: u32 = 1 << 18;
 /// `background-color`, `backgroundColor`, `WebkitTransform`, and the rest.
 /// A property as style sheets name it, from the name scripts have for it.
 pub fn sheet_name(name: &str) -> Option<String> {
@@ -301,6 +307,9 @@ fn named(data: u32) -> &'static str {
         return list[data as usize & 0xFF];
     }
     let i = data as u16;
+    if data & OLD != 0 {
+        return props::OLD_BREAKS[usize::from(i)];
+    }
     props::name(if data & SHORT == 0 {
         Property::Long(i)
     } else {
@@ -409,6 +418,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     };
     wait_for(vm, What::Styles)?;
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
+    let is_placed = is_inset(name) && &*cascade::named(vm, (n, which), "position") != "static";
     let is_share = |vm: &mut Vm, name: &str| {
         let all = match props::find(name) {
             Some(Property::Long(i)) => vec![i],
@@ -421,8 +431,15 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         })
     };
     let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
-    match size || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
-        true => wait_for(vm, What::Boxes),
+    let size = size || matches!(name, "grid-template-columns" | "grid-template-rows");
+    match size || is_placed || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
+        true => {
+            wait_for(vm, What::Boxes)?;
+            match crate::boxes::unseen::ask(vm, n) {
+                true => wait_for(vm, What::Boxes),
+                false => Ok(()),
+            }
+        }
         false => Ok(()),
     }
 }
@@ -455,16 +472,30 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             None => String::new(),
         };
     }
+    let knew = super::value::has_shares_of_containers();
     match props::find(name) {
         None => String::new(),
         Some(Property::Long(i)) => {
             let v = cascade::value(vm, k, i).to_string();
+            if !knew && super::value::has_shares_of_containers() {
+                // The first share of a container there is, which nobody has
+                // measured yet.
+                return text_of(vm, t, name);
+            }
+            if let Some(old) = props::to_old(name, &v) {
+                return old.into();
+            }
             used(vm, k, props::long(i).name, &v).unwrap_or(v)
         }
         Some(Property::Short(i)) => {
             let longs = props::longs_of(i).iter();
+            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
             let vals: Vec<Val> = longs
-                .map(|l| Val::Text(cascade::value(vm, k, *l)))
+                .map(|l| {
+                    let v = cascade::value(vm, k, *l);
+                    let as_laid = is_edge.then(|| used(vm, k, props::long(*l).name, &v));
+                    Val::Text(as_laid.flatten().map_or(v, |v| v.into()))
+                })
                 .collect();
             let vals: Vec<&Val> = vals.iter().collect();
             put_together(i, &vals)
@@ -474,20 +505,45 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    if is_inset(name) {
+        return used_inset(vm, k, name, v);
+    }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
-    let open = edge && (v.contains('%') || v.contains("calc("));
-    if k.1 != 0 || !(size || open) || !crate::layout::is_there(page(vm)) {
+    let is_auto = v == "auto" && name.starts_with("margin-");
+    let open = edge && (is_auto || v.contains('%') || v.contains("calc("));
+    let tracks = matches!(name, "grid-template-columns" | "grid-template-rows");
+    if k.1 != 0 || !(size || open || tracks) || !crate::layout::is_there(page(vm)) {
         return None;
     }
     let display = cascade::named(vm, k, "display");
     if matches!(&*display, "none" | "contents") {
         return None;
     }
+    if tracks {
+        if !display.contains("grid") {
+            return None;
+        }
+        crate::layout::refresh_for_script(vm);
+        let i = usize::from(name.ends_with("rows"));
+        let p = page(vm);
+        return p.part_ref::<crate::boxes::Boxes>()?.tracks_of(p, k.0, i);
+    }
     crate::layout::refresh_for_script(vm);
     let b = crate::layout::element(page(vm), k.0)?;
     if open {
+        let m = cascade::base(vm, k).mode;
+        let far = m.right_to_left != m.upward;
+        let side = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+        let p = page(vm);
+        let boxes = p.part_ref::<crate::boxes::Boxes>();
+        if let Some(n) = boxes.and_then(|b| b.edge(p, k.0, props::long(side).name)) {
+            return Some(number(n) + "px");
+        }
+        if is_auto {
+            return None;
+        }
         // Shares of the width of what is around it.
         let whole = match b.container {
             Some(c) => crate::layout::element(page(vm), c)?.content.width,
@@ -504,6 +560,38 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     // Logical names follow the lines.
     let across = across != (b.vertical && name.ends_with("-size"));
     let n = if across { r.width } else { r.height };
+    Some(number(n) + "px")
+}
+fn is_inset(name: &str) -> bool {
+    matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset-")
+}
+/// How far something that is not where it would be by itself is from a side of
+/// what is around it, in pixels.
+fn used_inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let position = cascade::named(vm, k, "position");
+    if &*position == "static" || k.1 != 0 || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let m = cascade::base(vm, k).mode;
+    let far = m.right_to_left != m.upward;
+    let side = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+    let sides = ["top", "right", "bottom", "left"];
+    let i = sides.iter().position(|s| *s == props::long(side).name)?;
+    let p = page(vm);
+    let boxes = p.part_ref::<crate::boxes::Boxes>()?;
+    let (from, room) = boxes.insets(p, k.0)?;
+    let env = cascade::base(vm, k).env;
+    let px = |v: &str| super::compute::share(v, &env, room[1 - i % 2]);
+    let n = match (&*position, v) {
+        ("sticky", "auto") => return None,
+        ("relative", "auto") => {
+            let other = cascade::named(vm, k, sides[(i + 2) % 4]);
+            0.0 - px(&other).unwrap_or(0.0)
+        }
+        (_, "auto") => from[i],
+        _ => px(v)?,
+    };
     Some(number(n) + "px")
 }
 fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {

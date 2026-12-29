@@ -470,7 +470,8 @@ fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
     if element.is_some_and(|r| r == n || !p.dom.node(r).connected) {
         return out;
     }
-    let Some(b) = layout::element(p, n).filter(|_| p.dom.node(n).connected) else {
+    let is_there = p.dom.node(n).connected && !crate::boxes::unseen::is_left_out(p, n);
+    let Some(b) = layout::element(p, n).filter(|_| is_there) else {
         return out;
     };
     out.target = b.border;

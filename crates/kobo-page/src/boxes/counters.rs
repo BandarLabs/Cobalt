@@ -16,6 +16,7 @@ use kobo_dom::{ns, NodeId};
 use kobo_js::Vm;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 /// Whether a `content` can only be written in the walk.
 pub fn is_counted(t: &str) -> bool {
@@ -68,6 +69,10 @@ impl Counters {
         self.all.get(name).map_or(&[], |l| &l[..])
     }
 }
+/// The numbers of what is asked of every element, looked up once.
+static IDS: LazyLock<[u16; 3]> =
+    LazyLock::new(|| ["counter-reset", "counter-increment", "counter-set"].map(props::id));
+
 /// `name 2 other -1`, with what a missing number means.
 fn pairs(t: &str, usual: i32) -> Vec<(String, i32)> {
     let toks = tokens(t);
@@ -165,16 +170,22 @@ impl Work<'_> {
     /// What an element or pseudo-element does to the counters.
     fn step(&mut self, c: &mut Counters, k: Key, depth: usize) {
         let names = cascade::names(self.vm, k);
-        let mut own = |name: &str, usual: i32| {
-            let id = props::id(name);
-            match names.has(id) {
-                true => pairs(&cascade::value(self.vm, k, id), usual),
-                false => Vec::new(),
+        let mut own = |id: u16, usual: i32| {
+            if !names.has(id) {
+                return Vec::new();
+            }
+            // All lists say something here. Mostly it is written out in a rule
+            // for many, and need not be worked out for each of them.
+            match cascade::plain(self.vm, k, id) {
+                Some(t) if !t.contains('(') => pairs(&t, usual),
+                _ => pairs(&cascade::value(self.vm, k, id), usual),
             }
         };
-        let resets = own("counter-reset", 0);
-        let more = own("counter-increment", 1);
-        let sets = own("counter-set", 0);
+        let [reset, increment, set] = *IDS;
+        let resets = own(reset, 0);
+        let more = own(increment, 1);
+        let sets = own(set, 0);
+        let is_list = resets.iter().any(|r| r.0 == "list-item");
         for (n, v) in resets {
             c.begin(&n, depth, v);
         }
@@ -182,7 +193,9 @@ impl Work<'_> {
             let e = page(self.vm).dom.element(k.0);
             let kind = e.filter(|e| e.name.ns == ns!(html)).map(|e| &*e.name.local);
             if matches!(kind, Some("ol" | "ul" | "menu")) {
-                c.begin("list-item", depth, 0);
+                if !is_list {
+                    c.begin("list-item", depth, 0);
+                }
             } else if kind == Some("li") && !more.iter().any(|m| m.0 == "list-item") {
                 let n = lists::number(self.vm, k.0);
                 c.change("list-item", depth, |_| n);

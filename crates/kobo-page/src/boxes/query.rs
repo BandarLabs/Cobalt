@@ -2,7 +2,6 @@
 //! window counted in, be it scrolled, moved, turned or stuck to an edge.
 
 use super::along::Around;
-use super::stick::Hold;
 use super::{Boxes, Doc};
 use crate::css::matrix::M;
 use crate::layout::{Clip, ElementBox};
@@ -115,6 +114,15 @@ impl Boxes {
         let turn = self.worn(d, id)?.turn.as_ref()?;
         turn.along(wide(d.flow.place(id).size), || around(d, id))
     }
+    /// The part of how a box is turned that stays on the page, about its corner.
+    fn flat(&self, d: &Doc, id: Id) -> Option<[f64; 6]> {
+        let turn = self.worn(d, id)?.turn.as_ref()?;
+        let t = turn.matrix(wide(d.flow.place(id).size), || around(d, id));
+        Some([t[0], t[1], t[4], t[5], t[12], t[13]])
+    }
+    pub(super) fn turned(&self, d: &Doc, id: Id) -> Option<[f32; 6]> {
+        self.flat(d, id).map(|m| m.map(|v| v as f32))
+    }
     fn scroll_of(&self, d: &Doc, id: Id) -> (f64, f64) {
         // That of the root is the window's.
         if self.scrolls.is_empty() || d.flow.root() == Some(id) {
@@ -168,10 +176,8 @@ impl Boxes {
             within = true;
             let place = d.flow.place(at);
             if d.flow.look(at).holds {
-                let turn = self.worn(d, at).and_then(|x| x.turn.clone());
-                if let Some(t) = turn {
-                    let t = t.matrix(wide(place.size), || around(d, at));
-                    m = m.then([t[0], t[1], t[4], t[5], t[12], t[13]]);
+                if let Some(t) = self.flat(d, at) {
+                    m = m.then(t);
                 }
             }
             let [x, y] = wide(place.at);
@@ -224,12 +230,10 @@ impl Boxes {
     }
     /// How far a sticky box is from its place in the flow.
     fn stick(&self, p: &Page, d: &Doc, doc: NodeId, id: Id) -> [f64; 2] {
-        let hold = Hold::of(&d.flow, id);
-        let Some(hold) = hold else { return [0.0; 2] };
-        if hold.around == PAGE {
-            return hold.moved(self.window_scroll(p, doc));
-        }
-        hold.moved(self.scroll_of(d, hold.around))
+        self.stuck(d, id, |around| match around {
+            PAGE => self.window_scroll(p, doc),
+            at => self.scroll_of(d, at),
+        })
     }
     /// The rectangles of a box, before they are taken to the window: one for
     /// each line it is on.
@@ -324,6 +328,82 @@ impl Boxes {
         out.clip = self.clip(p, n);
         Some(out)
     }
+    /// How wide a margin or a padding has come to be, by the name of its style.
+    pub fn edge(&self, p: &Page, n: NodeId, name: &str) -> Option<f64> {
+        let (d, id) = self.find(p, n)?;
+        if d.flow.is_in_lines(id) {
+            return None;
+        }
+        let place = d.flow.place(id);
+        let all = match name.starts_with("margin") {
+            true => place.margin,
+            false => place.padding,
+        };
+        let is_side = |s: &&str| name.ends_with(*s);
+        let i = ["-top", "-right", "-bottom", "-left"]
+            .iter()
+            .position(is_side)?;
+        Some((f64::from(all[i]) * 64.0).round() / 64.0)
+    }
+    /// How far the margins of an element are from the sides of the box it is
+    /// placed in, as top, right, bottom and left, and how large that is: with
+    /// its padding for one that is placed by hand, and else without.
+    pub fn insets(&self, p: &Page, n: NodeId) -> Option<([f64; 4], [f64; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let place = d.flow.place(id);
+        let is_out = d.flow.look(id).is_out();
+        let ([x, y, w, h], pad) = match place.holder {
+            PAGE => {
+                let [w, h] = wide(d.flow.view());
+                ([0.0, 0.0, w, h], [0.0; 4])
+            }
+            up if d.flow.is_in_lines(up) => return None,
+            up => (Boxes::inner(d, up).0, d.flow.place(up).padding),
+        };
+        if !is_out {
+            let [t, r, b, l] = pad.map(f64::from);
+            return Some(([0.0; 4], [(w - l - r).max(0.0), (h - t - b).max(0.0)]));
+        }
+        let ([left, top], [wide, high]) = (wide(place.at), wide(place.size));
+        let [t, r, b, l] = place.margin.map(f64::from);
+        let (left, top) = (left - x - l, top - y - t);
+        let right = w - left - l - wide - r;
+        let sides = [top, right, h - top - t - high - b, left];
+        Some((sides.map(|x| (x * 64.0).round() / 64.0), [w, h]))
+    }
+    /// The columns of a grid, or its rows, as they were laid out: each by
+    /// itself and in pixels, with the names the page gave to the lines.
+    pub fn tracks_of(&self, p: &Page, n: NodeId, i: usize) -> Option<String> {
+        let (d, id) = self.find(p, n)?;
+        let look = d.flow.look(id);
+        let lanes = look.tracks.as_ref().and_then(|t| t.lanes);
+        // There are no tracks along the lanes.
+        let is_open = lanes.is_some_and(|l| usize::from(!l.rows) == i);
+        if !look.display.is_grid() || is_open {
+            return None;
+        }
+        let lines = d.flow.grid_lines(id)?;
+        let names = d.flow.line_names(id, i);
+        let name = |l: usize| -> Option<String> {
+            let all = names.get(l.checked_sub(lines.lead[i])?)?;
+            Some(format!("[{}]", all.join(" "))).filter(|_| lines.follows[i] || !all.is_empty())
+        };
+        let mut out: Vec<String> = Vec::new();
+        if lines.follows[i] {
+            out.push("subgrid".into());
+        }
+        for l in 0..=lines.sizes[i].len() {
+            out.extend(name(l));
+            if let Some(size) = lines.sizes[i].get(l).filter(|_| !lines.follows[i]) {
+                let size = (f64::from(*size) * 64.0).round() / 64.0;
+                out.push(crate::css::value::number(size) + "px");
+            }
+        }
+        match lines.sizes[i].is_empty() {
+            true => Some("none".into()),
+            false => Some(out.join(" ")),
+        }
+    }
     /// What an element cuts off, and the element whose box it is laid out in.
     pub fn around(&self, p: &Page, n: NodeId) -> Option<(Option<Clip>, Option<NodeId>)> {
         let (d, id) = self.find(p, n)?;
@@ -403,22 +483,22 @@ impl Boxes {
     }
     /// What an element scrolls over: how far to the left, up, right and down
     /// from the corner of its padding box. Of the root, it is that of the page.
-    pub fn reach(&mut self, p: &Page, n: NodeId) -> [f64; 4] {
+    pub fn reach(&self, p: &Page, n: NodeId) -> [f64; 4] {
         let doc = p.dom.node(n).doc;
         let Some(id) = self.rec(n).and_then(|r| r.id) else {
             return [0.0; 4];
         };
         let is_root = p.dom.document_element(doc) == Some(n);
-        let Some(d) = self.docs.get_mut(&doc) else {
+        let Some(d) = self.docs.get(&doc) else {
             return [0.0; 4];
         };
         if is_root {
-            let [w, h] = wide(d.flow.page_reach());
+            let [w, h] = wide(d.flow.page_reach(&|i| self.turned(d, i)));
             let [vw, vh] = wide(d.flow.view());
             return [0.0, 0.0, w.max(vw), h.max(vh)];
         }
         let back = d.flow.goes_back(id);
-        let r = d.flow.reach(id).map(f64::from);
+        let r = d.flow.reach(id, &|i| self.turned(d, i)).map(f64::from);
         let ([mut x, mut y, mut w, mut h], whole) = Boxes::inner(d, id);
         if d.flow.look(id).display.is_table() {
             // Never scrolled, and all of it counts, its captions as well.
@@ -586,7 +666,7 @@ impl Boxes {
                     }
                 }
             }
-            for &k in d.flow.kids(id).iter().rev() {
+            for &k in d.flow.shown_kids(id).iter().rev() {
                 if !matches!(d.flow.kind(k), Kind::Text(_)) {
                     work.push((k, inner.clone(), holds.clone(), least));
                 }

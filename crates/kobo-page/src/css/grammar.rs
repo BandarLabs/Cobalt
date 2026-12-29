@@ -76,7 +76,10 @@ const NAMED: &[(&str, &str)] = &[
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
     ("line-width", "<length+> | thin | medium | thick"),
-    ("shape", "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <string> )"),
+    (
+        "shape",
+        "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <path-data> )",
+    ),
     (
         "basic-shape",
         "inset( <lp>{1,4} <corners>? ) | xywh( <lp>{2} <lp+>{2} <corners>? ) | rect( [ <lp> | auto ]{4} <corners>? ) | circle( [ <lp+> | <reach> ]? [ at <position> ]? ) | ellipse( [ [ <lp+> | <reach> ]{2} ]? [ at <position> ]? ) | polygon( [ [ nonzero | evenodd ] [ round <length+> ]? , | round <length+> , ]? [ <lp> <lp> ]# ) | shape( [ nonzero | evenodd ]? from <position> , <shape-step># )",
@@ -132,13 +135,17 @@ const NAMED: &[(&str, &str)] = &[
         "center | start | end | flex-start | flex-end",
     ),
     (
+        "self-place",
+        "center | start | end | self-start | self-end | flex-start | flex-end",
+    ),
+    (
         "self-position",
-        "center | start | end | self-start | self-end | flex-start | flex-end | anchor-center",
+        "<self-place> | anchor-center",
     ),
     ("baseline", "baseline | first baseline | last baseline"),
     (
         "counter-style",
-        "<ident> | symbols( [ cyclic | numeric | alphabetic | symbolic | fixed ]? [ <string> | <image> ]+ )",
+        "<ident> | symbols( [ cyclic | symbolic | fixed ]? <string>+ ) | symbols( [ numeric | alphabetic ] <string> <string>+ )",
     ),
     (
         "content-item",
@@ -152,10 +159,28 @@ const NAMED: &[(&str, &str)] = &[
         "track-size",
         "<track-breadth> | minmax( [ <lp+> | min-content | max-content | auto ] , <track-breadth> ) | fit-content( <lp+> )",
     ),
-    ("line-names", "<bracketed>"),
+    ("line-names", "<some-names>"),
+    // What stands around tracks that come as often as there is room for them
+    // has to be known in advance.
+    (
+        "fixed-size",
+        "<lp+> | minmax( <lp+> , <track-breadth> ) | minmax( [ min-content | max-content | auto ] , <lp+> )",
+    ),
+    (
+        "fixed-repeat",
+        "repeat( <integer1> , [ <line-names>? <fixed-size> ]+ <line-names>? )",
+    ),
+    (
+        "auto-repeat",
+        "repeat( [ auto-fill | auto-fit ] , [ <line-names>? <track-size> ]+ <line-names>? )",
+    ),
+    (
+        "auto-track-list",
+        "[ <line-names>? [ <fixed-size> | <fixed-repeat> ] ]* <line-names>? <auto-repeat> [ <line-names>? [ <fixed-size> | <fixed-repeat> ] ]* <line-names>?",
+    ),
     (
         "track-repeat",
-        "repeat( [ <integer1> | auto-fill | auto-fit ] , [ <line-names>? <track-size> ]+ <line-names>? )",
+        "repeat( <integer1> , [ <line-names>? <track-size> ]+ <line-names>? )",
     ),
     (
         "track-list",
@@ -163,7 +188,7 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "tracks",
-        "none | <track-list> | subgrid [ <line-names> | repeat( [ <integer1> | auto-fill ] , <line-names>+ ) ]* | masonry",
+        "none | <auto-track-list> | <track-list> | subgrid [ <bracketed> | repeat( <integer1> , <bracketed>+ ) ]* [ repeat( auto-fill , <bracketed>+ ) [ <bracketed> | repeat( <integer1> , <bracketed>+ ) ]* ]? | masonry",
     ),
     (
         "grid-line",
@@ -658,15 +683,16 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         "any" => anything(cur),
         "display" => display(cur),
         "counter" => counter(cur),
+        // Between tracks, no names are as good as nothing.
+        "some-names" => kind("bracketed", cur).map(|s| if s == "[]" { String::new() } else { s }),
         "bracketed" => {
             if cur.peek()? != &Token::Open('[') {
                 return None;
             }
             let mut inner = cur.enter()?;
             let mut names = Vec::new();
-            while let Some(t) = inner.next() {
-                let Token::Ident(s) = t else { return None };
-                names.push(escaped(s));
+            while !inner.done() {
+                names.push(kind("grid-name", &mut inner)?);
             }
             Some(format!("[{}]", names.join(" ")))
         }
@@ -682,17 +708,26 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             // Rows of named areas, all of the same width.
             let mut out = Vec::new();
             let mut width = None;
+            // From where to where each of them goes, and how many cells it has.
+            let mut areas: HashMap<String, [usize; 5]> = HashMap::new();
             while let Some(Token::Str(s)) = cur.peek() {
                 let cells = area_cells(s)?;
                 if *width.get_or_insert(cells.len()) != cells.len() || cells.is_empty() {
                     return None;
+                }
+                let row = out.len();
+                for (at, name) in cells.iter().enumerate().filter(|c| c.1 != ".") {
+                    let a = areas.entry(name.clone());
+                    let a = a.or_insert([row, row, at, at, 0]);
+                    *a = [a[0], row, a[2].min(at), a[3].max(at), a[4] + 1];
                 }
                 let mut one = String::new();
                 write_string(&mut one, &cells.join(" "));
                 out.push(one);
                 cur.at += 1;
             }
-            (!out.is_empty()).then(|| out.join(" "))
+            let is_whole = |a: &[usize; 5]| (a[1] - a[0] + 1) * (a[3] - a[2] + 1) == a[4];
+            (!out.is_empty() && areas.values().all(is_whole)).then(|| out.join(" "))
         }
         _ => {
             debug_assert!(false, "no kind of value is called {k}");
@@ -790,6 +825,9 @@ fn counter(cur: &mut Cur) -> Option<String> {
     if inner.take(&Token::Comma) {
         let style = match inner.peek()? {
             Token::Ident(s) => {
+                if is_wide(s) || s.eq_ignore_ascii_case("none") {
+                    return None;
+                }
                 inner.at += 1;
                 let low = s.to_ascii_lowercase();
                 // The names the standards define are written small.
@@ -819,7 +857,7 @@ fn display(cur: &mut Cur) -> Option<String> {
     while let Some(w) = cur.word() {
         match &*w {
             "block" | "inline" | "run-in" if outside.is_none() => outside = Some(w),
-            "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "math"
+            "flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes" | "ruby" | "math"
                 if inside.is_none() =>
             {
                 inside = Some(w);
@@ -833,11 +871,11 @@ fn display(cur: &mut Cur) -> Option<String> {
         }
         cur.at += 1;
     }
-    let inside = inside.unwrap_or_else(|| "flow".into());
-    let default = if inside == "ruby" { "inline" } else { "block" };
-    if outside.is_none() && !item && inside == "flow" {
+    if outside.is_none() && inside.is_none() && !item {
         return None;
     }
+    let inside = inside.unwrap_or_else(|| "flow".into());
+    let default = if inside == "ruby" { "inline" } else { "block" };
     let outside = outside.unwrap_or_else(|| default.into());
     if item {
         if !matches!(&*inside, "flow" | "flow-root") {
@@ -853,8 +891,9 @@ fn display(cur: &mut Cur) -> Option<String> {
         (o, "flow") => o.into(),
         ("inline", "flow-root") => "inline-block".into(),
         ("inline", "ruby") => "ruby".into(),
+        ("inline", "math") => "math".into(),
         ("inline", i) => format!("inline-{i}"),
-        ("block", i) if i != "ruby" => i.into(),
+        ("block", i) if !matches!(i, "ruby" | "math") => i.into(),
         (o, i) => format!("{o} {i}"),
     })
 }

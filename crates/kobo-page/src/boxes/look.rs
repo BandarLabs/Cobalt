@@ -15,7 +15,7 @@ use crate::css::props;
 use crate::css::rules::What;
 use crate::css::value::{single, tokens, Env};
 use crate::fonts::read::{mark_of, marked};
-use crate::page::page;
+use crate::page::{page, Page};
 use kobo_dom::select::States;
 use kobo_dom::token::Token;
 use kobo_dom::{local_name, ns};
@@ -96,7 +96,8 @@ impl Trade {
             (Trade::Legend, Display::InlineGrid) => Display::Grid,
             (Trade::Legend, Display::InlineTable) => Display::Table,
             (Trade::Legend, d) if is_part || d.is_inline() => Display::Block,
-            (Trade::Button, Display::Inline) => Display::InlineBlock,
+            (Trade::Button, Display::Inline | Display::InlineTable) => Display::InlineBlock,
+            (Trade::Button, Display::Table | Display::ListItem) => Display::FlowRoot,
             // It is no part of a table, whatever it is called: search fields
             // often have the look of a cell.
             (Trade::Button, _) if is_part => Display::InlineBlock,
@@ -229,6 +230,10 @@ pub struct Dress {
     pub shows: Shows,
     /// What is in it stands in a flexible box or a grid.
     items: bool,
+    /// Its width and its height are kept for when what is in it is left out.
+    pub remembers: [bool; 2],
+    /// What is in it is left out, unless a script asks where it is.
+    pub skips: bool,
     pub visible: bool,
     /// The pointer finds it.
     pub touched: bool,
@@ -376,6 +381,8 @@ pub fn dress(
         outer,
         rules.key(
             around
+                ^ super::remembered::mark(page(vm), k.0)
+                ^ (u64::from(super::unseen::is_asked(page(vm), k.0)) << 40)
                 ^ (trade as u64 * 1000 + u64::from(k.1))
                 ^ language.as_ref().map_or(0, |l| {
                     let mut h = std::hash::DefaultHasher::new();
@@ -385,6 +392,7 @@ pub fn dress(
         ),
     );
     if let Some(d) = w.made.get(&key) {
+        note(page(vm), k, &d.1);
         // The same looks, whoever they were made for.
         return match old {
             Some(o) if **o == *d.1 => o.clone(),
@@ -395,6 +403,7 @@ pub fn dress(
     if let Some(o) = old.filter(|o| ***o == *d) {
         d = o.clone();
     }
+    note(page(vm), k, &d);
     if w.made.len() > 4000 {
         w.made.clear();
     }
@@ -514,6 +523,15 @@ fn language(vm: &mut Vm, k: Key) -> Option<(&'static str, Rc<str>)> {
     let own = own.to_str();
     Some((mark_of(&own), own.trim().to_ascii_lowercase().into()))
 }
+/// Keeps what others have to know of an element with these looks.
+fn note(p: &mut Page, k: Key, d: &Dress) {
+    if d.remembers != [false; 2] {
+        super::remembered::watch(p, k.0);
+    }
+    if k.1 == 0 {
+        super::unseen::note(p, k.0, d.skips);
+    }
+}
 
 fn make(
     vm: &mut Vm,
@@ -544,6 +562,8 @@ fn make(
         text: Rc::default(),
         shows: Shows::Box,
         items: false,
+        remembers: [false; 2],
+        skips: false,
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
         faint: false,
@@ -613,6 +633,8 @@ fn make(
     // Nothing in it is seen beyond its edge.
     let mut cuts = false;
     let mut clamp = None;
+    let mut on_line = false;
+    let mut folds = false;
     let mut lines = grew;
     let mut tracks: Option<Tracks> = None;
     macro_rules! tracks {
@@ -723,7 +745,9 @@ fn make(
                 let t = c.text(name);
                 let own = t.rsplit(' ').next().and_then(|t| t.strip_suffix("px"));
                 let own = own.and_then(|t| t.parse().ok()).unwrap_or(0.0);
-                s.instead[usize::from(name.ends_with("height"))] = own;
+                let i = usize::from(name.ends_with("height"));
+                s.instead[i] = own;
+                d.remembers[i] = k.1 == 0 && t.starts_with("auto");
             }
             "overflow-x" | "overflow-y" => {
                 let i = usize::from(name == "overflow-y");
@@ -826,7 +850,12 @@ fn make(
                     _ => Edge::Letters,
                 });
                 let over = words.next().unwrap_or(Edge::Letters);
-                let under = words.next().unwrap_or(Edge::Letters);
+                let (over, under) = match (over, words.next()) {
+                    (over, Some(under)) => (over, under),
+                    // The lower edge alone.
+                    (Edge::Line, None) => (Edge::Letters, Edge::Line),
+                    (over, None) => (over, Edge::Letters),
+                };
                 let both = &*trim == "trim-both";
                 s.trim = [
                     (both || &*trim == "trim-start").then_some(over),
@@ -866,11 +895,12 @@ fn make(
                     s.cut_words = (true, true);
                 }
             }
-            "line-break" => {
-                if &*c.text(name) == "anywhere" {
-                    s.breaks = Breaks::All;
-                }
-            }
+            "line-break" => match &*c.text(name) {
+                "anywhere" => s.breaks = Breaks::All,
+                "strict" => s.strict = Strict::Yes,
+                "loose" => s.strict = Strict::No,
+                _ => s.strict = Strict::Usual,
+            },
             "overflow-wrap" => {
                 let t = c.text(name);
                 s.cut_words = (matches!(&*t, "break-word" | "anywhere"), &*t == "anywhere");
@@ -885,11 +915,19 @@ fn make(
                     "sub" => VerticalAlign::Sub,
                     "super" => VerticalAlign::Super,
                     "middle" => VerticalAlign::Middle,
+                    "-webkit-baseline-middle" => VerticalAlign::MiddleOnLine,
                     "text-top" => VerticalAlign::TextTop,
                     "text-bottom" => VerticalAlign::TextBottom,
                     "top" => VerticalAlign::Top,
                     "bottom" => VerticalAlign::Bottom,
                     t => VerticalAlign::Raise(c.read(t)),
+                };
+            }
+            "baseline-source" => {
+                s.baseline = match &*c.text(name) {
+                    "first" => Baseline::First,
+                    "last" => Baseline::Last,
+                    _ => Baseline::Usual,
                 };
             }
             "border-collapse" => s.collapse_borders = &*c.text(name) == "collapse",
@@ -913,7 +951,21 @@ fn make(
             "shape-outside" | "shape-margin" => {
                 let t = c.text("shape-outside");
                 let margin = c.px("shape-margin");
-                s.around = crate::scene::skin::around_of(&t, margin).map(Rc::new);
+                let mut corners = || {
+                    [
+                        "border-top-left-radius",
+                        "border-top-right-radius",
+                        "border-bottom-right-radius",
+                        "border-bottom-left-radius",
+                    ]
+                    .map(|name| c.text(name).to_string())
+                };
+                let around = crate::scene::skin::around_of(&t, margin, &mut corners);
+                s.around = around.map(Rc::new);
+            }
+            "break-before" | "break-after" => {
+                let parts = matches!(&*c.text(name), "always" | "all" | "column");
+                s.parts[usize::from(name == "break-after")] = parts;
             }
             "break-inside" => s.unbroken = c.text(name).starts_with("avoid"),
             "orphans" | "widows" => {
@@ -937,7 +989,10 @@ fn make(
                     _ => Case::AsIs,
                 }
             }
-            "visibility" => d.visible = &*c.text(name) == "visible",
+            "visibility" => {
+                let t = c.text(name);
+                (d.visible, folds) = (&*t == "visible", &*t == "collapse");
+            }
             "pointer-events" => d.touched = &*c.text(name) != "none",
             "opacity" => d.faint |= c.number(name) < 1.0,
             "z-index" => d.level = c.text(name).parse().ok(),
@@ -1001,20 +1056,40 @@ fn make(
             }
             "order" => tracks!().order = c.text(name).parse().unwrap_or(0),
             "align-items" | "-webkit-box-align" => {
-                tracks!().align_items = align_items(&c.text(name));
+                let t = c.text(name);
+                let g = tracks!();
+                (g.align_items, g.safe.items[1]) = read_safe(&t, align_items);
             }
             "align-self" => {
-                d.anchored |= speaks_of_it(name, &c.text(name));
-                tracks!().align_self = align_items(&c.text(name));
+                let t = c.text(name);
+                d.anchored |= speaks_of_it(name, &t);
+                let g = tracks!();
+                (g.align_self, g.safe.own[1]) = read_safe(&t, align_self);
+                g.safe.own_unsafe[1] = t.starts_with("unsafe ");
             }
-            "justify-items" => tracks!().justify_items = align_items(&c.text(name)),
+            "justify-items" => {
+                let t = c.text(name);
+                let g = tracks!();
+                (g.justify_items, g.safe.items[0]) = read_safe(&t, align_items);
+            }
             "justify-self" => {
-                d.anchored |= speaks_of_it(name, &c.text(name));
-                tracks!().justify_self = align_items(&c.text(name));
+                let t = c.text(name);
+                d.anchored |= speaks_of_it(name, &t);
+                let g = tracks!();
+                (g.justify_self, g.safe.own[0]) = read_safe(&t, align_self);
+                g.safe.own_unsafe[0] = t.starts_with("unsafe ");
             }
-            "align-content" => tracks!().align_content = align_content(&c.text(name)),
+            "align-content" => {
+                let t = c.text(name);
+                let g = tracks!();
+                (g.align_content, g.safe.content[1]) = read_safe(&t, align_content);
+                g.safe.content_unsafe = t.starts_with("unsafe ");
+                on_line = &*t == "baseline";
+            }
             "justify-content" | "-webkit-box-pack" => {
-                tracks!().justify_content = align_content(&c.text(name));
+                let t = c.text(name);
+                let g = tracks!();
+                (g.justify_content, g.safe.content[0]) = read_safe(&t, align_content);
             }
             "grid-template-rows" | "grid-template-columns" => {
                 let t = c.text(name);
@@ -1118,10 +1193,25 @@ fn make(
         }
         // Only the old way to put boxes below each other ends after so many
         // lines.
-        if t.starts_with("-webkit-")
+        if cascade::given(c.vm, c.k, props::id("display")).starts_with("-webkit-")
             && matches!(s.display, Display::FlowRoot | Display::InlineBlock)
         {
             s.clamp = clamp;
+        }
+    }
+    s.folded = folds && s.display.is_table_part();
+    // Cells know this by an older name.
+    if s.display == Display::Cell {
+        if let Some(side) = tracks.as_ref().and_then(|t| t.align_content) {
+            s.vertical_align = match side {
+                _ if on_line => VerticalAlign::Baseline,
+                AlignContent::End | AlignContent::FlexEnd => VerticalAlign::Bottom,
+                AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {
+                    VerticalAlign::Middle
+                }
+                _ => VerticalAlign::Top,
+            };
+            tracks!().align_content = None;
         }
     }
     let contained = s.holds_fixed
@@ -1137,15 +1227,37 @@ fn make(
         Display::Caption => (true, true),
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
-    s.skips_contents &= skippable;
+    d.skips = s.skips_contents && skippable && k.1 == 0;
+    s.unseen = d.skips && super::unseen::is_asked(page(c.vm), k.0);
+    s.skips_contents &= skippable && !s.unseen;
     if skips {
         s.ignores_contents = [true; 2];
+        let last = super::remembered::size(page(c.vm), k.0);
+        for i in (0..2).filter(|i| d.remembers[*i]) {
+            s.instead[i] = last[i].unwrap_or(s.instead[i]);
+        }
     }
     if !sizable {
         s.ignores_contents = [false; 2];
     }
     if contained && s.display == Display::Block {
         s.display = Display::FlowRoot;
+    }
+    // Lanes are columns, unless a page has tracks for rows and none for columns.
+    let has_lanes = s.display.is_grid() && c.text("display").ends_with("lanes");
+    if has_lanes {
+        let is_none = |t: &str| matches!(t, "none" | "");
+        let g = tracks!();
+        g.lanes = Some(Lanes {
+            rows: is_none(&c.text("grid-template-columns"))
+                && !is_none(&c.text("grid-template-rows")),
+            slack: match &*c.text("fit-tolerance") {
+                "normal" => Some(Len::Px(font.size)),
+                "infinite" => None,
+                t => Some(c.read(t)),
+            },
+            dense: g.dense,
+        });
     }
     d.items = s.display.is_flex()
         || s.display.is_grid()
@@ -1322,13 +1434,30 @@ fn sized(c: &mut Maker, d: &mut Dress, name: &str) -> Len {
     d.anchored |= speaks_of_it(name, &c.text(name));
     c.len(name)
 }
+/// Where something is to stand, and whether it is to stay where one can scroll
+/// to it if it does not fit.
+fn read_safe<T>(t: &str, read: fn(&str) -> Option<T>) -> (Option<T>, bool) {
+    (read(t), t.starts_with("safe "))
+}
+/// An item can also say that nothing said of all of them goes for it.
+fn align_self(t: &str) -> Option<AlignItems> {
+    match t.rsplit(' ').next() {
+        Some("normal") => Some(AlignItems::Normal),
+        _ => align_items(t),
+    }
+}
 pub(super) fn align_items(t: &str) -> Option<AlignItems> {
     Some(match t.rsplit(' ').next()? {
-        "start" | "self-start" | "left" => AlignItems::Start,
-        "end" | "self-end" | "right" => AlignItems::End,
+        "start" => AlignItems::Start,
+        "end" => AlignItems::End,
+        "self-start" => AlignItems::SelfStart,
+        "self-end" => AlignItems::SelfEnd,
+        "left" => AlignItems::Left,
+        "right" => AlignItems::Right,
         "flex-start" => AlignItems::FlexStart,
         "flex-end" => AlignItems::FlexEnd,
         "center" => AlignItems::Center,
+        "baseline" if t.starts_with("last") => AlignItems::LastBaseline,
         "baseline" => AlignItems::Baseline,
         "stretch" => AlignItems::Stretch,
         _ => return None,
@@ -1336,8 +1465,11 @@ pub(super) fn align_items(t: &str) -> Option<AlignItems> {
 }
 fn align_content(t: &str) -> Option<AlignContent> {
     Some(match t.rsplit(' ').next()? {
-        "start" | "left" | "baseline" => AlignContent::Start,
-        "end" | "right" => AlignContent::End,
+        "baseline" if t.starts_with("last") => AlignContent::End,
+        "start" | "baseline" => AlignContent::Start,
+        "end" => AlignContent::End,
+        "left" => AlignContent::Left,
+        "right" => AlignContent::Right,
         "flex-start" => AlignContent::FlexStart,
         "flex-end" => AlignContent::FlexEnd,
         "center" => AlignContent::Center,

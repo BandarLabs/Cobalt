@@ -1,6 +1,7 @@
 //! Boxes placed by hand: `absolute` and `fixed`.
 
 use crate::style::{AlignItems, Position};
+use crate::tracks::{Stance, Way};
 use crate::{Ask, Flow, Id, Kind, Len, Room, PAGE};
 
 /// Where a box goes that is placed by something else than the box it is
@@ -116,7 +117,17 @@ impl Flow {
         }
         let center = stand.map_or([None; 2], |s| s.center);
         let look = self.node(id).look.clone();
-        let e = self.edges(id, Some(size[0]));
+        // Which ways the box goes that it is measured from.
+        let around = match holder {
+            PAGE => look.clone(),
+            h => self.node(h).look.clone(),
+        };
+        let back = Self::turned(&around);
+        let lines = match holder {
+            PAGE => 0,
+            _ => around.mode.line(),
+        };
+        let e = self.edges(id, Some(size[lines]));
         let [top, right, bottom, left] = look.inset;
         let whole = size.map(Some);
         let near = [self.len(left, whole[0]), self.len(top, whole[1])];
@@ -129,19 +140,51 @@ impl Flow {
             [o[0] + at[0] - corner[0], o[1] + at[1] - corner[1]]
         };
         let parent = self.node(id).parent;
-        let reversed = parent != PAGE && {
-            let m = self.node(parent).look.mode;
-            m.reversed && !m.vertical
-        };
+        // The room it would have there, from where that begins, and how it
+        // stands in it. Among blocks and in lines that is only a corner.
+        let mut still_room = [0.0; 2];
+        let mut stances = [Stance::default(); 2];
+        let mut still = still;
+        if parent != PAGE {
+            let n = self.node(parent);
+            if n.look.display.is_flex() || n.look.display.is_grid() {
+                stances = self.still_in_tracks(parent, id);
+                if parent == holder && n.look.display.is_grid() && stand.is_none() {
+                    // That is what it is measured from.
+                    (still, still_room) = ([0.0; 2], size);
+                } else {
+                    let p = &n.place;
+                    for (i, room) in still_room.iter_mut().enumerate() {
+                        let (a, b) = [(3, 1), (0, 2)][i];
+                        let sunk = if i == 1 { p.sunk } else { 0.0 };
+                        let edge = p.border[a] + p.border[b] + p.padding[a] + p.padding[b];
+                        *room = (p.size[i] - edge - sunk).max(0.0);
+                    }
+                }
+            } else {
+                let back = Self::turned(&n.look);
+                stances = back.map(|b| match b {
+                    true => Stance::default().mirrored(),
+                    false => Stance::default(),
+                });
+            }
+        }
         let stretches =
             !look.display.is_table() && !matches!(self.node(id).kind, Kind::Replaced(_));
         // Between two sides it may stand at one of them, or in the middle.
         let mut align = [None; 2];
+        let mut keeps = [false; 2];
         if let Some(t) = &look.tracks {
             for i in 0..2 {
-                let own = if i == 0 { t.justify_self } else { t.align_self };
+                let n = usize::from(i != lines);
+                let own = [t.justify_self, t.align_self][n];
                 let is_between = near[i].is_some() && far[i].is_some();
-                align[i] = own.filter(|a| is_between && *a != AlignItems::Stretch);
+                let way = Way::new(&around, i, false);
+                let own = AlignItems::alone(AlignItems::of(own, None));
+                align[i] = own
+                    .filter(|a| is_between && *a != AlignItems::Stretch)
+                    .map(|a| way.stance(Some(a), t.safe.own[n], Self::turned(&look)));
+                keeps[i] = !t.safe.own[n] && !t.safe.own_unsafe[n];
             }
         }
         let mut known = [None; 2];
@@ -149,10 +192,11 @@ impl Flow {
         let fills = |i: usize| [look.size[i], look.min[i], look.max[i]].contains(&Len::Stretch);
         for i in 0..2 {
             let used = near[i].unwrap_or(0.0) + far[i].unwrap_or(0.0) + e.margin_along(i);
-            let left = match (near[i], far[i], i, reversed) {
-                (None, None, 0, false) => size[0] - still[0] - used,
-                (None, None, 0, true) => still[0] - used,
-                (None, None, 1, _) if fills(1) => size[1] - still[1] - used,
+            let left = match (near[i], far[i]) {
+                (None, None) if i == 0 || fills(1) || look.mode.vertical => {
+                    let (from, to) = (still[i], still[i] + still_room[i]);
+                    used_by(stances[i], from, to, size[i]) - used
+                }
                 _ => size[i] - used,
             };
             room[i] = Room::Is(left.max(0.0));
@@ -203,6 +247,7 @@ impl Flow {
             }
         }
         let mut at = [0.0; 2];
+        let mut margin = e.margin;
         for i in 0..2 {
             let (m0, m1, a0, a1) = match i {
                 0 => (e.margin[3], e.margin[1], e.auto[3], e.auto[1]),
@@ -211,7 +256,6 @@ impl Flow {
             at[i] = match (near[i], far[i]) {
                 (Some(n), Some(f)) => {
                     let left = size[i] - n - f - got.size[i] - m0 - m1;
-                    let from_right = i == 0 && look.mode.reversed;
                     let more = match (a0, a1) {
                         // As near to that place as the room lets it be.
                         (false, false) if center[i].is_some() => {
@@ -219,29 +263,56 @@ impl Flow {
                             let at = middle - got.size[i] / 2.0 - n - m0;
                             at.min(left).max(0.0)
                         }
-                        (false, false) if align[i].is_some() => match align[i] {
-                            Some(AlignItems::Center) => left / 2.0,
-                            Some(AlignItems::End | AlignItems::FlexEnd) if !from_right => left,
-                            Some(AlignItems::End | AlignItems::FlexEnd) => 0.0,
-                            _ if from_right => left,
-                            _ => 0.0,
-                        },
-                        (true, true) if left > 0.0 || i == 1 => left / 2.0,
+                        (false, false) if align[i].is_some() => {
+                            let by = align[i].map_or(0.0, |a: Stance| a.by(left));
+                            // Where its room is too small, it stays within that
+                            // of all there is, and at least where that begins.
+                            let (first, last) = (-n.max(0.0), left + f.max(0.0));
+                            match keeps[i] && left < 0.0 {
+                                true if back[i] => by.max(first).min(last),
+                                true => by.min(last).max(first),
+                                false => by,
+                            }
+                        }
+                        // Along lines it does not go out where they begin.
+                        (true, true) if left > 0.0 || i != lines => left / 2.0,
                         (true, false) => left,
-                        (false, false) if i == 0 && look.mode.reversed => left,
+                        (false, true) => 0.0,
+                        _ if back[i] => left,
                         _ => 0.0,
                     };
+                    let [first, last] = if i == 0 { [3, 1] } else { [0, 2] };
+                    if a0 {
+                        margin[first] = more;
+                    }
+                    if a1 {
+                        margin[last] = left - more;
+                    }
                     n + m0 + more
                 }
                 (Some(n), None) => n + m0,
                 (None, Some(f)) => size[i] - f - m1 - got.size[i],
-                (None, None) if i == 0 && reversed => still[0] - m1 - got.size[0],
-                (None, None) => still[i] + m0,
+                (None, None) => {
+                    let left = still_room[i] - got.size[i] - m0 - m1;
+                    still[i] + m0 + stances[i].by(left)
+                }
             };
         }
         let p = &mut self.node_mut(id).place;
         p.holder = from;
-        p.margin = e.margin;
+        p.margin = margin;
         p.at = [at[0] + corner[0], at[1] + corner[1]];
+    }
+}
+/// How much room something has that stands so between two places in a room, if
+/// it is not to leave that.
+fn used_by(stance: Stance, from: f32, to: f32, whole: f32) -> f32 {
+    match stance.side {
+        Some(AlignItems::Center) => {
+            let middle = (from + to) / 2.0;
+            2.0 * middle.min(whole - middle)
+        }
+        Some(AlignItems::End | AlignItems::LastBaseline) => to,
+        _ => whole - from,
     }
 }
