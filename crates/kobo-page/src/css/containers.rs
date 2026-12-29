@@ -12,6 +12,7 @@ use super::rules::{Rule, What};
 use super::value::Env;
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
 use std::collections::HashMap;
@@ -56,7 +57,7 @@ struct Container {
 }
 #[derive(Default)]
 pub struct Containers {
-    all: HashMap<NodeId, Container>,
+    all: QuickMap<NodeId, Container>,
     /// There are rules that ask.
     pub asks: bool,
     /// Some of them for the attributes of an element.

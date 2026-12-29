@@ -13,6 +13,7 @@ use crate::css::value::{tokens, Cur};
 use crate::page::page;
 use kobo_dom::token::Token;
 use kobo_dom::{ns, NodeId};
+use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -213,7 +214,7 @@ impl Work<'_> {
         c: &mut Counters,
         (n, i, which): (NodeId, usize, u16),
         depth: usize,
-        all: &HashMap<(NodeId, u8), Rc<Dress>>,
+        all: &QuickMap<(NodeId, u8), Rc<Dress>>,
     ) {
         let Some(id) = self.b.rec(n).and_then(|r| r.made()[i]) else {
             return;
