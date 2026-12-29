@@ -4,6 +4,7 @@
 use super::grammar::{self, Out};
 use super::value::{self, Cur};
 use kobo_dom::token::Token;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Registered {
@@ -11,6 +12,8 @@ pub struct Registered {
     pub syntax: String,
     pub inherits: bool,
     pub initial: Option<String>,
+    /// What addresses in that start from.
+    pub base: Rc<str>,
 }
 
 const TYPES: &[(&str, &str)] = &[
@@ -192,6 +195,7 @@ mod tests {
             syntax: s.into(),
             inherits: true,
             initial: None,
+            base: "".into(),
         };
         assert_eq!(r("<length>").read("1PX").unwrap().0, "1px");
         assert_eq!(r("<length>").read("red"), None);

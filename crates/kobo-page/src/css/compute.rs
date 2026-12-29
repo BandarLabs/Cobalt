@@ -166,7 +166,7 @@ pub fn colors(t: &str, around: &Around) -> String {
         Some(color.resolve(around)?.write())
     })
 }
-fn addresses(t: &str, base: &str) -> String {
+pub(super) fn addresses(t: &str, base: &str) -> String {
     if !t.contains("url(") || base.is_empty() {
         return t.into();
     }

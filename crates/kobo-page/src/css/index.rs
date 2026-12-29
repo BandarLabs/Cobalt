@@ -487,11 +487,13 @@ impl Builder<'_> {
                         inherits,
                         initial,
                     } => {
+                        let base = r.sheet.borrow().upgrade().map(|s| s.base.clone());
                         let own = Registered {
                             name: name.clone(),
                             syntax: syntax.clone(),
                             inherits: *inherits,
                             initial: initial.clone(),
+                            base: base.unwrap_or_default(),
                         };
                         self.index.registered.push((layer as u32, own));
                     }
