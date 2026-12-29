@@ -51,7 +51,7 @@ pub fn look(vm: &mut Vm, doc: NodeId) -> Painted {
         }
         if is_visible(vm, n) && found < Painted::Content {
             let own = of_element(vm, n);
-            if own > found && is_on_paper(vm, n) {
+            if own > found && (is_on_paper(vm, n) || is_unmeasured(vm, n)) {
                 found = own;
             }
             if found == Painted::Content {
@@ -80,6 +80,14 @@ fn is_visible(vm: &mut Vm, n: NodeId) -> bool {
 fn is_on_paper(vm: &mut Vm, n: NodeId) -> bool {
     let doc = page(vm).dom.node(n).doc;
     is_all(vm, n) || is_within(vm, n, |p| scroll::room(p, Pane::Window(doc)))
+}
+/// Whether an element shows a picture in place of what is in it, and nobody
+/// fetches those here, so that its size is not known.
+fn is_unmeasured(vm: &mut Vm, n: NodeId) -> bool {
+    !pictures::is_on(vm) && {
+        let content = cascade::named(vm, (n, 0), "content");
+        !compute::pictures_in(&content).is_empty()
+    }
 }
 /// Whether one looks at a box now.
 fn is_in_sight(vm: &mut Vm, n: NodeId) -> bool {
