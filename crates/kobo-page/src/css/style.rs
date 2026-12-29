@@ -719,7 +719,7 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     Some(number(n) + "px")
 }
 /// The same for a box that is placed by another one.
-fn placed(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+pub(super) fn placed(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     use crate::boxes::anchors;
     if !anchors::is_about(name) || !crate::layout::is_there(page(vm)) {
         return None;

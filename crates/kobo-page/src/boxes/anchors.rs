@@ -725,6 +725,14 @@ impl Work<'_> {
         let mut all: Vec<One> = self.b.anchored.iter().copied().collect();
         {
             let p = page(self.vm);
+/// How wide or high an element that is placed by another one is told to be, once
+/// that is known.
+pub fn size_said(p: &Page, n: NodeId, name: &str) -> Option<String> {
+    let placed = &p.part_ref::<Boxes>()?.placed;
+    let is_size = SIZES.iter().any(|s| s[0] == name);
+    let says = &placed.get(&(n, 0)).filter(|_| is_size)?.says;
+    says.get(name).map(|t| t.to_string())
+}
             let b = &self.b;
             all.retain(|&o| {
                 p.dom.node(o.0).connected && b.own_dress(p, o).is_some_and(|d| d.1.anchored)
