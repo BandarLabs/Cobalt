@@ -26,8 +26,15 @@ This is an instrumented offline diagnostic. Public benchmark claims should use
 the unmodified site in a packaged browser. The driver uses a fixed 1280 × 900
 viewport at scale 2, returns local bytes for known URLs and polls for the
 result through the document title. It bypasses native browser networking,
-input and window presentation. The stock runner computes the timings and
-scores. The optional Chrome control uses the same files, dimensions and
+input and window presentation.
+
+The page driver drains all image bytes and counts incoming bytes, complete
+messages and decoded bytes in `pipe`. It only reconstructs control messages.
+Compare both engines again after a driver change. The paired report rejects
+mixed driver fingerprints, including combinations with older recordings
+that assembled every image in a growing buffer.
+
+The stock runner computes the timings and scores. The optional Chrome control uses the same files, dimensions and
 reporting script with Playwright and headless stable Chrome. The shells,
 scheduling and graphics paths differ. A completed score alone does not
 validate the visual output of every workload.

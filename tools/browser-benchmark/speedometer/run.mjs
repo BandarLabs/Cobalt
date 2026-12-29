@@ -1,3 +1,4 @@
+import { messages } from './messages.mjs';
 import audit from "./validate.cjs";
 // macOS page + GPU driver. No GUI, external requests or browser profile.
 import { spawn, execFileSync } from 'node:child_process';
@@ -18,6 +19,8 @@ const read = file => readFileSync(join(dir, file), 'utf8');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const manifest = read('manifest.json');
 const meta = { date: new Date(), mode, rounds, engine: hash(readFileSync(binary)), manifest: hash(manifest) };
+meta.driver = hash(['run.mjs', 'messages.mjs', 'report.js'].map(read).join('\0'));
+meta.pipe = { bytes: 0, messages: 0, decodedBytes: 0 };
 const untimed = mode === 'audit' || mode === 'tooltip';
 const files = new Map();
 for (const [url, [sha, mime]] of Object.entries(JSON.parse(manifest))) {
@@ -35,7 +38,7 @@ const hook = '<script>' + (untimed ? read('audit.js') : '') + read('report.js') 
 const html = mode === 'style' ? read('style.html') : files.get(home)[0].toString().replace('</body>',hook+'</body>');
 const page = spawn(resolve(binary), ['page','3'], {stdio:['pipe','pipe','ignore','pipe'], env:{}});
 const gpu = spawn(resolve(binary), ['gpu'], {stdio:[page.stdio[3],page.stdio[3],'ignore']});
-let failure, result, lastStats, input = Buffer.alloc(0);
+let failure, result, lastStats;
 for (const stream of [page, gpu, page.stdin, page.stdio[3]]) stream.on('error', e => failure = e);
 function send(kind,...fields) {
     const args = fields.map(v => Buffer.isBuffer(v) ? v : Buffer.from(String(v)));
@@ -57,6 +60,7 @@ function receive(msg) {
     const args = [];
     for (let i=9; i<msg.length;) {
         const n = msg.readUInt32BE(i);
+        if (n > msg.length - i - 4) throw Error('Invalid engine field');
         args.push(msg.toString('utf8',i+4,i+4+n));
         i += n+4;
     }
@@ -84,17 +88,10 @@ function receive(msg) {
         }
     }
 }
+const drain = messages(receive, meta.pipe);
 page.stdout.on('data', chunk => {
-    try {
-        input = input.length ? Buffer.concat([input,chunk]) : chunk;
-        while (input.length >= 4) {
-            const length = input.readUInt32BE() + 4;
-            if (length < 9 || length > 128*1024*1024) throw Error('Invalid engine frame');
-            if (input.length < length) break;
-            receive(input.subarray(0,length));
-            input = input.subarray(length);
-        }
-    } catch(e) { failure = e; }
+    if (failure) return;
+    try { drain(chunk); } catch (e) { failure = e; }
 });
 try {
     const start = Date.now();

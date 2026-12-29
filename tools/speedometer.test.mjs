@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { messages } from './browser-benchmark/speedometer/messages.mjs';
 import audit from './browser-benchmark/speedometer/validate.cjs';
 
 // A valid run with synthetic pixel counts. No browser or downloads needed.
@@ -109,5 +110,36 @@ test('a changed scatter canvas alone cannot establish tooltip correctness', () =
         change(rows[1][5], rows);
         audit(data); // Keep A/B timings available even when the baseline has this defect.
         assert.equal(audit.tooltipReport(data, control.manifest).status, 'FAIL', String(change));
+    }
+});
+
+test('image data is drained across chunk boundaries before the next control message', () => {
+    const record = (kind, n) => {
+        const frame = Buffer.alloc(n, 0x53);
+        frame.writeUInt32BE(n - 4);
+        frame[4] = kind.charCodeAt(0);
+        return frame;
+    };
+    const first = record('S', 31), request = record('R', 128), question = record('Q', 9);
+    const tile = record('i', 65537), image = record('F', 137);
+    const all = Buffer.concat([first, tile, request, image, question]);
+    for (const size of [1, 3, 5, 11, 256, all.length]) {
+        const counts = {bytes: 0, messages: 0, decodedBytes: 0};
+        const seen = [];
+        const feed = messages(msg => seen.push(msg), counts);
+        for (let at = 0; at < all.length; at += size) feed(all.subarray(at, at + size));
+        assert.deepEqual(seen, [first, request, question]);
+        assert.deepEqual(counts, {bytes: all.length, messages: 5, decodedBytes: 168});
+    }
+});
+
+test('oversized and short image frames fail even when split across reads', () => {
+    for (const size of [0, 4, 128 * 1024 * 1024]) {
+        const feed = messages(() => assert.fail(), {bytes: 0});
+        const data = Buffer.alloc(5);
+        data.writeUInt32BE(size);
+        data[4] = 'F'.charCodeAt(0);
+        feed(data.subarray(0, 2));
+        assert.throws(() => feed(data.subarray(2)), /Invalid engine frame/);
     }
 });

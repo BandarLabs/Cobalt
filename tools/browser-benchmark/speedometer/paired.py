@@ -14,6 +14,7 @@ def positive(value):
 def load(folder):
     """Verify the launch order before pairing equal indices of A and B."""
     manifests, names, dates, engines, runs = set(), set(), [], {}, {}
+    drivers = set()
     chrome = any(folder.glob('C.*.jsonl'))
     for key in 'ABC' if chrome else 'AB':
         path = folder / f'{key}.timing.jsonl'
@@ -29,6 +30,8 @@ def load(folder):
                     or len(row['result']) != 3 or not row['engine'] or not row['manifest']):
                 raise ValueError(f'{path} failed or incomplete launch')
             manifests.add(row['manifest'])
+            if key in ('A', 'B'):
+                drivers.add(row.get('driver', 'legacy'))
             stamp = datetime.fromisoformat(row['date'].replace('Z', '+00:00'))
             if stamp.tzinfo is None:
                 raise ValueError(f'{path} missing time zone')
@@ -49,7 +52,9 @@ def load(folder):
         raise ValueError(f'{folder} expected timing order {expected}')
     if engines['A'] == engines['B'] or len(manifests) != 1:
         raise ValueError(f'{folder} needs different builds and one manifest')
-    return (engines, manifests.pop(), names.pop()), runs
+    if len(drivers) != 1:
+        raise ValueError(f'{folder} mixed page drivers')
+    return (engines, manifests.pop(), names.pop(), drivers.pop()), runs
 
 
 def spread(values):
@@ -64,9 +69,9 @@ def report(folders):
     for folder in folders:
         info, runs = load(folder)
         if identity and identity != info:
-            raise ValueError(f'{folder} changed engines, control, manifest or suites')
+            raise ValueError(f'{folder} changed engines, control, manifest, suites or driver')
         identity = info
-        engines, manifest, names = info
+        engines, manifest, names, driver = info
         stamps = {t for rows in runs.values() for t, _, _ in rows}
         if stamps & seen:
             raise ValueError(f'{folder} repeats launches')
@@ -82,7 +87,7 @@ def report(folders):
         lines.append(f'{folder}  {scores}  paired B/A ' + ' '.join(f'{x:+.1f}%' for x in changes))
     if not pairs:
         raise ValueError('Supply at least one run directory')
-    lines.insert(0, f'Engines {engines}\nManifest {manifest}')
+    lines.insert(0, f'Engines {engines}\nManifest {manifest}\nPage driver {driver}')
     lines.append('Paired changes in percent, median  MAD  [min, max]')
     lines.append('Score (higher is better)  ' + spread([r[0] for r in pairs]))
     lines.append('Time (lower is better)                     median    MAD    [min, max]      faster   B ms'

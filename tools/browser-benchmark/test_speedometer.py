@@ -56,3 +56,13 @@ class PairedTests(unittest.TestCase):
                        self.run_folder(change=lambda r: r['result'][0]['suites'].update(suite7=0))]:
             with self.assertRaises(ValueError):
                 paired.report([folder])
+
+    def test_reject_mixed_page_drivers(self):
+        def switch(row):
+            if row['engine'] == 'B':
+                row['driver'] = 'changed'
+        with self.assertRaisesRegex(ValueError, 'mixed page drivers'):
+            paired.report([self.run_folder(change=switch)])
+        current = self.run_folder(2, change=lambda r: r.update(driver='current'))
+        with self.assertRaisesRegex(ValueError, 'driver'):
+            paired.report([self.run_folder(), current])
