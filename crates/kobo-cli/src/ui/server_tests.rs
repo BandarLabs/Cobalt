@@ -149,7 +149,7 @@ fn the_launch_address_buys_a_cookie_once_and_the_browser_is_sent_on_without_the_
     let wrong = get("/?token=0000", None);
     assert_eq!(wrong.status, 401);
     assert_eq!(wrong.header("set-cookie"), None);
-    assert!(wrong.body.contains("Run kobo ui"));
+    assert!(wrong.body.contains("Run kobo ui --browser"));
 
     let first = get(path, None);
     assert_eq!(first.status, 303);

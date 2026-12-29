@@ -4,6 +4,7 @@ use crate::conv;
 use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::page;
 use crate::rest;
+use crate::trusted;
 use crate::windows::MAIN;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
@@ -403,21 +404,28 @@ fn run_one(vm: &mut Vm, timer: Timer) -> Res<()> {
                 };
                 rest::script(vm, ours, |vm| vm.eval_part(script))
             };
-            let r = rest::then(vm, ours, &[], run, |vm, r, _| {
+            let r = rest::then(vm, ours, &[code], run, |vm, r, kept| {
                 tasks_nesting(vm, 0);
-                called(vm, r)
+                called(vm, kept[0], r)
             });
             r.map(|_| ())
         }
     }
 }
 /// What comes after a function that a script gave the page to call: whatever it
-/// has thrown is told, as nobody else will.
-fn called(vm: &mut Vm, r: Res<Value>) -> Res<Value> {
+/// has thrown is told, as nobody else will, to the window the function is of.
+fn called(vm: &mut Vm, f: Value, r: Res<Value>) -> Res<Value> {
     let ours = rest::takes(vm);
     match r {
         Err(t) if t.is_stopped() => return Err(t),
-        Err(t) => crate::script::report(vm, t.value())?,
+        Err(t) => {
+            let e = t.value();
+            vm.root(e);
+            let of = f.as_object().and_then(|f| vm.function_realm(f).ok());
+            let of = of.filter(|&r| crate::frame::is_live(page(vm), r));
+            let of = of.unwrap_or(vm.realm());
+            vm.in_realm(of, |vm| crate::script::report(vm, e))?;
+        }
         Ok(_) => {}
     }
     rest::nothing(rest::opened(vm, ours, crate::script::checkpoint))
@@ -456,8 +464,26 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
     // All of a frame happens at one time.
     let now = page(vm).time();
     crate::ui::before_frame(vm)?;
+    let mut all = std::mem::take(&mut page(vm).tasks.frames);
+    // Those of a page that is not to be drawn yet wait for another frame.
+    let mut held: Vec<(RealmId, bool)> = Vec::new();
+    let mut waiting = Vec::new();
+    all.retain(|f| {
+        let r = f.2;
+        let known = held.iter().find(|h| h.0 == r).map(|h| h.1);
+        let holds = known.unwrap_or_else(|| {
+            let holds = vm.in_realm(r, crate::held::holds);
+            held.push((r, holds));
+            holds
+        });
+        if holds {
+            waiting.push(*f);
+        }
+        !holds
+    });
     let tasks = &mut page(vm).tasks;
-    tasks.drawing = std::mem::take(&mut tasks.frames).into();
+    tasks.frames = waiting;
+    tasks.drawing = all.into();
     draw_on(vm, ours, now)
 }
 /// Runs the functions that are left of the frame.
@@ -478,6 +504,7 @@ fn draw_on(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     crate::css::motion::in_frame(vm);
     crate::layout::in_frame(vm, now)?;
     crate::boxes::look_at_scrolling(vm);
+    crate::performance::drew(vm);
     crate::ui::after_frame(vm)
 }
 pub fn run_idle(vm: &mut Vm) -> Res<bool> {
@@ -560,7 +587,8 @@ pub fn call_back(vm: &mut Vm, f: Value, args: &[Value]) -> Res<()> {
     vm.root(f);
     let call = |vm: &mut Vm| vm.call(f, vm.global_this, args);
     let run = |vm: &mut Vm| rest::script(vm, ours, call);
-    rest::then(vm, ours, &[], run, |vm, r, _| called(vm, r)).map(|_| ())
+    let done = rest::then(vm, ours, &[f], run, |vm, r, kept| called(vm, kept[0], r));
+    done.map(|_| ())
 }
 
 // ---- What the window offers ----
@@ -584,7 +612,17 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let mut code = c.arg(vm, 0);
     if !vm.is_callable(code) {
-        code = Value::string(vm.to_string(code)?);
+        let whose = match crate::workers::is_worker(vm) {
+            true => "WorkerGlobalScope",
+            false => "Window",
+        };
+        let name = ["setTimeout", "setInterval"][c.data as usize];
+        let (sink, of) = (format!("{whose} {name}"), vm.global.into());
+        let text = crate::trusted::comply_as(vm, of, code, trusted::Kind::Script, &sink)?;
+        if !crate::csp::may_make(vm, &text.to_str()) {
+            return Ok(Value::from_u32(0));
+        }
+        code = conv::value(vm, &text);
         vm.root(code);
     }
     let ms = c.arg(vm, 1);
@@ -594,9 +632,6 @@ fn set_timeout(vm: &mut Vm, c: &Call) -> Res<Value> {
     let base = (!vm.is_callable(code))
         .then(|| vm.running_script())
         .flatten();
-    if !vm.is_callable(code) && !crate::csp::may_make(vm) {
-        return Ok(Value::from_u32(0));
-    }
     let id = set_timer(
         vm,
         ms,

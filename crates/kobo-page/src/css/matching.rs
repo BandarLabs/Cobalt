@@ -326,18 +326,32 @@ impl Shared {
     }
 }
 
-/// Answers of the matcher: two times the question, and one more for yes.
+/// Answers of the matcher about every element that was asked something.
 #[derive(Default)]
-pub struct Asks(RefCell<QuickMap<NodeId, Vec<usize>>>);
+pub struct Asks(RefCell<QuickMap<NodeId, Answers>>);
+#[derive(Default)]
+struct Answers {
+    /// Two times the question, and one more for yes.
+    list: Vec<usize>,
+    /// The [`bit`] of each question. After a change to the page few questions
+    /// matter, and most elements were never asked one of those.
+    bits: u64,
+}
+/// One of 64 for a question, whether of a host from within its tree or not.
+fn bit(question: usize) -> u64 {
+    1 << (((question >> 1) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58)
+}
 impl Memory for Asks {
     fn known(&self, n: NodeId, q: usize) -> Option<bool> {
         let all = self.0.borrow();
-        let code = all.get(&n)?.iter().find(|c| *c >> 1 == q)?;
+        let code = all.get(&n)?.list.iter().find(|c| *c >> 1 == q)?;
         Some(code & 1 == 1)
     }
     fn keep(&self, n: NodeId, q: usize, yes: bool) {
         let mut all = self.0.borrow_mut();
-        all.entry(n).or_default().push(q << 1 | usize::from(yes));
+        let of = all.entry(n).or_default();
+        of.list.push(q << 1 | usize::from(yes));
+        of.bits |= bit(q);
     }
 }
 impl Asks {
@@ -753,7 +767,12 @@ fn hints(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
 }
 /// Makes groups of what was found.
 fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
-    all.sort_by_cached_key(|(which, h)| (*which, h.order()));
+    // Many elements have a handful of rules, which nearly always come in the
+    // order they are written.
+    let key = |x: &(u16, Hit)| (x.0, x.1.order());
+    if !all.is_sorted_by_key(key) {
+        all.sort_by_cached_key(key);
+    }
     // A class that is written twice finds its rules twice.
     all.dedup_by(|a, b| a.0 == b.0 && a.1.source.is(&b.1.source) && a.1.depth == b.1.depth);
     let shared = &mut styles(vm).shared;
@@ -987,13 +1006,19 @@ impl Styles {
 
 /// Forgets what is out of date.
 pub fn fresh(vm: &mut Vm) {
-    let s = sheets::sheets(vm);
-    let (sheets, whole) = (s.version, s.whole);
+    // Every question about a style begins with this one.
     let p = page(vm);
     let (w, h) = (p.options.width, p.options.height);
-    let now = (p.dom.version, p.states, sheets, w, h);
-    let s = p.part::<Styles>();
+    let at = (p.dom.version, p.states, w, h);
+    if p.styled == Some(at) {
+        return;
+    }
+    let s = sheets::sheets(vm);
+    let (sheets, whole) = (s.version, s.whole);
+    let now = (at.0, at.1, sheets, w, h);
+    let s = styles(vm);
     if s.of == now && s.owed.is_none() {
+        page(vm).styled = Some(at);
         return;
     }
     if s.owed.is_some() && page(vm).over.is_none() {
@@ -1248,6 +1273,7 @@ impl<'a> Catch<'a> {
             late: std::mem::take(&mut self.late),
         };
         styles(self.vm).owed = Some(owed);
+        self.page().styled = None;
     }
     fn take_up(&mut self, o: Owed) {
         o.suspects.into_iter().for_each(|n| self.suspect(n));
@@ -1329,8 +1355,9 @@ impl<'a> Catch<'a> {
                 .iter()
                 .flat_map(|r| r.speaks.asked.keys().copied().collect::<Vec<_>>())
                 .collect();
-            for list in styles(self.vm).asks.0.get_mut().values_mut() {
-                list.retain(|c| *c >> 1 < FIXED || live.contains(&(c >> 1 & !1)));
+            for of in styles(self.vm).asks.0.get_mut().values_mut() {
+                of.list
+                    .retain(|c| *c >> 1 < FIXED || live.contains(&(c >> 1 & !1)));
             }
         }
         let kept: Vec<NodeId> = styles(self.vm).kept.keys().copied().collect();
@@ -1850,8 +1877,8 @@ impl<'a> Catch<'a> {
     fn questions_of(&mut self, n: NodeId, wanted: impl Fn(About) -> bool) {
         let known = self.questions();
         let asks = styles(self.vm).asks.0.get_mut();
-        let Some(list) = asks.get(&n) else { return };
-        for c in list {
+        let Some(of) = asks.get(&n) else { return };
+        for c in &of.list {
             if known.get(&(c >> 1 & !1)).is_some_and(|q| wanted(q.about)) {
                 self.ask.push((n, c >> 1));
             }
@@ -1879,7 +1906,6 @@ impl<'a> Catch<'a> {
         // Which of them may have other answers now, and the state it is about
         // if not every element can be in that. A page has a dozen of these and
         // was asked some thousand, so most are passed over by one bit.
-        let bit = |q: usize| 1u64 << ((q as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58);
         let mut bits = 0;
         let mut open: QuickMap<usize, Option<kobo_dom::select::State>> = QuickMap::default();
         for (id, q) in known.iter() {
@@ -1907,8 +1933,11 @@ impl<'a> Catch<'a> {
         let Some(asks) = p.part_ref::<Styles>().map(|s| &s.asks) else {
             return;
         };
-        for (n, list) in &*asks.0.borrow() {
-            for c in list {
+        for (n, of) in &*asks.0.borrow() {
+            if bits & of.bits == 0 {
+                continue;
+            }
+            for c in &of.list {
                 let id = *c >> 1 & !1;
                 if bits & bit(id) == 0 {
                     continue;
@@ -1971,8 +2000,8 @@ impl<'a> Catch<'a> {
                     _ => m.ask(&what.part, n, q & 1 == 1),
                 };
                 if s.asks.known(n, q) == Some(!now) {
-                    if let Some(list) = s.asks.0.borrow_mut().get_mut(&n) {
-                        let mut same = list.iter_mut().filter(|c| **c >> 1 == q);
+                    if let Some(of) = s.asks.0.borrow_mut().get_mut(&n) {
+                        let mut same = of.list.iter_mut().filter(|c| **c >> 1 == q);
                         same.by_ref().for_each(|c| *c ^= 1);
                     }
                     turned.push((n, q & !1));

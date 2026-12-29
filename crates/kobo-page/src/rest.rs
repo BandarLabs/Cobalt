@@ -36,6 +36,8 @@ pub struct Rest {
     open: bool,
     /// The same for a task, if it is one that knows of this.
     offered: bool,
+    /// How many functions were running when the script that runs now began.
+    entry: usize,
 }
 
 /// A turn that was put aside.
@@ -97,9 +99,18 @@ pub fn offered<T>(vm: &mut Vm, ours: bool, run: impl FnOnce(&mut Vm) -> T) -> T 
 /// Runs a script, which is put aside when it takes long and `ours` allows it.
 pub fn script<T>(vm: &mut Vm, ours: bool, run: impl FnOnce(&mut Vm) -> Res<T>) -> Res<T> {
     let before = vm.let_park(ours);
+    let depth = vm.depth();
+    let outer = std::mem::replace(&mut page(vm).rest.entry, depth);
     let out = run(vm);
+    page(vm).rest.entry = outer;
     vm.let_park(before);
     out
+}
+/// The window of the script that everything which runs now began with. A script
+/// that another one puts into a page is a beginning of its own.
+pub fn entry(vm: &mut Vm) -> Option<kobo_js::RealmId> {
+    let depth = page(vm).rest.entry;
+    vm.realm_at(depth)
 }
 /// Runs a module and what it needs, or goes on with them: each body may be put
 /// aside. Gives what the last of them does, a promise or nothing.

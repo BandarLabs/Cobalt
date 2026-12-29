@@ -14,6 +14,8 @@ use std::time::Duration;
 #[derive(Default)]
 struct Answers {
     page: &'static str,
+    /// What every answer says besides its type.
+    says: &'static [(&'static str, &'static str)],
     asked: Rc<RefCell<Vec<String>>>,
     ready: VecDeque<(u64, Arrival)>,
 }
@@ -24,7 +26,11 @@ impl Net for Answers {
             status: 200,
             reason: "OK".into(),
             url: request.url,
-            headers: vec![("Content-Type".into(), "text/html".into())],
+            headers: [("Content-Type", "text/html")]
+                .iter()
+                .chain(self.says)
+                .map(|h| (h.0.into(), h.1.into()))
+                .collect(),
         };
         let body = self.page.as_bytes().to_vec();
         let all = [Arrival::Head(head), Arrival::Data(body), Arrival::Done];
@@ -53,9 +59,18 @@ pub(crate) fn shown_with(
     body: &str,
     inner: &'static str,
 ) -> (LivePage, Vec<String>) {
+    shown_saying(options, body, inner, &[])
+}
+fn shown_saying(
+    options: Options,
+    body: &str,
+    inner: &'static str,
+    says: &'static [(&'static str, &'static str)],
+) -> (LivePage, Vec<String>) {
     let asked = Rc::default();
     let net = Answers {
         page: inner,
+        says,
         asked: Rc::clone(&asked),
         ..Answers::default()
     };
@@ -213,6 +228,21 @@ fn without_windows_of_its_own_the_program_is_asked_to_go_there() {
     let (mut p, _) = shown(Frames::All, "", INNER);
     assert_eq!(ask(&mut p, "String(open('/other'))"), "null");
     assert!(format!("{:?}", p.asks()).contains("https://example.com/other"));
+}
+
+#[test]
+fn an_empty_window_that_a_form_opens_hears_of_the_page_what_the_page_lets_it() {
+    let mut p = opening(
+        "document.body.insertAdjacentHTML('beforeend',
+            '<form id=f action=about:blank target=more></form>'); f.submit()",
+    );
+    let said = "open('', f.target).document.referrer";
+    assert_eq!(ask(&mut p, said), "https://example.com/");
+    let quiet = "document.head.insertAdjacentHTML('beforeend',
+        '<meta name=referrer content=no-referrer>'); f.target = 'quiet'; f.submit()";
+    ask(&mut p, quiet);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, said), "");
 }
 
 #[test]
@@ -394,4 +424,242 @@ fn a_borrowed_function_tells_nothing_of_a_page_of_another_site() {
         return said(other).join() + ' | ' + said(own).length;
     })()";
     assert_eq!(ask(&mut p, script), " | 8");
+}
+
+#[test]
+fn a_window_answers_for_its_frames_by_number_and_nothing_can_take_their_place() {
+    let (mut p, _) = shown(Frames::SameOrigin, TWO, INNER);
+    for (script, want) in [
+        (
+            "[0 in window, 2 in window, window[0] === a.contentWindow].join()",
+            "true,false,true",
+        ),
+        (
+            "window[0] = 1; window[2] = 5; [window[0] === frames[0], window[2]].join()",
+            "true,",
+        ),
+        ("Object.keys(window).slice(0, 2).join()", "0,1"),
+        ("Reflect.preventExtensions(window)", "false"),
+        ("Reflect.defineProperty(window, '1', {value: 1})", "false"),
+        ("Reflect.preventExtensions(location)", "false"),
+        ("a.remove(); [length, 1 in window].join()", "1,false"),
+    ] {
+        assert_eq!(ask(&mut p, script), want, "{script}");
+    }
+}
+
+fn telling(body: &str, says: &'static [(&'static str, &'static str)]) -> LivePage {
+    let inner = "<script>top.postMessage([...location.ancestorOrigins].join() + ' ' +
+        document.referrer + ' ' + originAgentCluster + ' ' + origin, '*')</script>";
+    let script = "<script>var told = []; onmessage = e => told.push(e.data)</script>";
+    let options = Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    shown_saying(options, &format!("{script}{body}"), inner, says).0
+}
+
+#[test]
+fn a_frame_knows_the_pages_around_it_unless_its_element_keeps_them_to_itself() {
+    let from = |more: &str| format!("<iframe src=https://other.example/ {more}></iframe>");
+    let mut p = telling(&from(""), &[]);
+    let of = "https://example.com";
+    let own = "https://other.example";
+    assert_eq!(
+        ask(&mut p, "told.join()"),
+        format!("{of} {of}/ false {own}")
+    );
+    let mut p = telling(&from("referrerpolicy=no-referrer"), &[]);
+    assert_eq!(ask(&mut p, "told.join()"), format!("null  false {own}"));
+    // The page in front has nobody around it.
+    assert_eq!(ask(&mut p, "location.ancestorOrigins.length"), "0");
+    let same = "location.ancestorOrigins === location.ancestorOrigins";
+    assert_eq!(ask(&mut p, same), "true");
+}
+
+#[test]
+fn a_server_can_put_its_own_page_in_a_sandbox() {
+    let says = &[("Content-Security-Policy", "sandbox allow-scripts")];
+    let mut p = telling("<iframe id=a src=/near></iframe>", says);
+    let of = "https://example.com";
+    assert_eq!(ask(&mut p, "told.join()"), format!("{of} {of}/ true null"));
+    assert_eq!(ask(&mut p, "String(a.contentDocument)"), "null");
+    let says = &[("Content-Security-Policy", "sandbox")];
+    let mut p = telling("<iframe src=/near></iframe>", says);
+    assert_eq!(ask(&mut p, "told.length"), "0");
+}
+
+#[test]
+fn pages_that_ask_to_stand_apart_are_not_let_in_by_a_shared_domain() {
+    let says = &[("Origin-Agent-Cluster", "?1")];
+    let mut p = telling("<iframe src=https://near.example.com/></iframe>", says);
+    let told = "https://example.com https://example.com/ true https://near.example.com";
+    assert_eq!(ask(&mut p, "told.join()"), told);
+    let script = "document.domain = 'example.com';
+        try { frames[0].document; 'open' } catch (e) { e.name }";
+    assert_eq!(ask(&mut p, script), "SecurityError");
+}
+
+#[test]
+fn a_picture_in_a_frame_is_a_page_with_nothing_but_the_picture() {
+    let says = &[("Content-Type", "image/png")];
+    let mut p = telling("<iframe id=a src=/near></iframe>", says);
+    let script = "(d => [d.contentType, d.compatMode, d.body.childNodes.length,
+        d.body.firstChild.src].join())(a.contentDocument)";
+    assert_eq!(
+        ask(&mut p, script),
+        "image/png,CSS1Compat,1,https://example.com/near"
+    );
+}
+
+#[test]
+fn what_cannot_be_shown_in_a_frame_is_not_to_be_looked_into() {
+    let says = &[("Content-Type", "application/pdf")];
+    let mut p = telling("<iframe id=a src=/near></iframe>", says);
+    assert_eq!(ask(&mut p, "String(a.contentDocument)"), "null");
+}
+
+#[test]
+fn a_frame_keeps_the_name_it_began_with_when_its_attribute_changes() {
+    let (mut p, _) = shown(
+        Frames::SameOrigin,
+        "<iframe id=a name=one src=/near></iframe>",
+        INNER,
+    );
+    let script = "a.name = 'two'; [a.contentWindow.name, typeof one].join()";
+    assert_eq!(ask(&mut p, script), "one,object");
+}
+
+#[test]
+fn the_address_of_a_page_of_another_site_can_be_set_and_not_read() {
+    let (mut p, _) = shown(Frames::All, TWO, INNER);
+    let script = "(l => {
+        try { l.href; return 'read'; } catch (e) {
+            return e.name + Object.getOwnPropertyDescriptor(l, 'href').get;
+        }
+    })(b.contentWindow.location)";
+    assert_eq!(ask(&mut p, script), "SecurityErrorundefined");
+}
+
+#[test]
+fn a_page_that_changes_its_address_without_end_is_not_heeded_from_some_point_on() {
+    let (mut p, _) = shown(Frames::SameOrigin, "", INNER);
+    let script = "for (let n = 1; n < 5000; n++) history.replaceState(n, '');
+        history.state";
+    assert_eq!(ask(&mut p, script), "200");
+}
+
+#[test]
+fn stopping_a_page_stops_its_frames_which_then_say_nothing() {
+    let (mut p, _) = shown(Frames::SameOrigin, "<iframe id=a></iframe>", INNER);
+    let script = "var heard = 0; a.onload = () => heard++;
+        a.src = '/near'; window.stop();";
+    p.eval(script).unwrap();
+    settle(&mut p);
+    let after = "[heard, a.contentWindow.location.href].join()";
+    assert_eq!(ask(&mut p, after), "0,about:blank");
+}
+
+#[test]
+fn an_address_is_meant_as_the_page_reads_it_that_asks_for_it() {
+    let (mut p, asked) = shown(
+        Frames::SameOrigin,
+        "<base href=/deep/><iframe id=a></iframe>",
+        INNER,
+    );
+    assert!(asked.is_empty());
+    p.eval("a.contentWindow.location = 'there'").unwrap();
+    settle(&mut p);
+    let script = "a.contentWindow.location.pathname";
+    assert_eq!(ask(&mut p, script), "/deep/there");
+}
+
+#[test]
+fn a_frame_in_a_sandboxed_page_is_in_its_sandbox_too() {
+    let body = "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+        <iframe sandbox=allow-scripts srcdoc=\"<iframe src=/near></iframe>\"></iframe>";
+    let inner = "<script>top.postMessage(origin, '*')</script>";
+    let (mut p, _) = shown(Frames::All, body, inner);
+    assert_eq!(ask(&mut p, "heard.join()"), "null");
+}
+
+#[test]
+fn an_empty_frame_knows_the_page_around_it_and_does_not_speak_for_it() {
+    let (mut p, _) = shown(Frames::All, "<iframe id=a></iframe>", "");
+    let script = "a.contentDocument.referrer";
+    assert_eq!(ask(&mut p, script), "https://example.com/");
+    let page = p.page();
+    let doc = crate::frame::documents(page).next().expect("one frame");
+    assert_eq!(crate::windows::spoken_of(page, doc), "");
+    assert_eq!(
+        crate::windows::address_of(page, doc),
+        "https://example.com/"
+    );
+}
+
+#[test]
+fn a_lazy_frame_is_fetched_when_it_is_near() {
+    let options = Options {
+        frames: Frames::All,
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        frame: Duration::from_millis(1),
+        ..Options::default()
+    };
+    let body = "<div style='height:20000px'></div><iframe id=a loading=lazy src=/near></iframe>";
+    let (mut p, asked) = shown_with(options, body, INNER);
+    assert!(asked.is_empty(), "{asked:?}");
+    let where_it_is = "a.contentWindow.location.href";
+    assert_eq!(ask(&mut p, where_it_is), "about:blank");
+    p.eval("a.scrollIntoView()").unwrap();
+    for _ in 0..5 {
+        settle(&mut p);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(ask(&mut p, where_it_is), "https://example.com/near");
+}
+
+#[test]
+fn a_frame_that_a_script_writes_into_does_not_run_the_address_it_began_with() {
+    let body =
+        "<script>var ran = 0</script><iframe id=a src='javascript:void parent.ran++'></iframe>
+        <script>a.contentDocument.write('own'); a.contentDocument.close()</script>";
+    let (mut p, _) = shown(Frames::SameOrigin, body, INNER);
+    let script = "[ran, a.contentDocument.body.textContent].join()";
+    assert_eq!(ask(&mut p, script), "0,own");
+}
+
+#[test]
+fn a_window_is_told_of_what_its_own_functions_throw_whoever_calls_them() {
+    let (mut p, _) = shown(Frames::SameOrigin, "<iframe id=a></iframe>", INNER);
+    let script = "var told = []; onerror = m => { told.push('page ' + m); return true };
+        a.contentWindow.onerror = m => { told.push('frame ' + m); return true };
+        a.contentWindow.setTimeout(() => { throw 1 });
+        setTimeout(a.contentWindow.Function('throw 2'), 5);";
+    p.eval(script).unwrap();
+    settle(&mut p);
+    let told = ask(&mut p, "told.join()");
+    assert!(
+        told.starts_with("page ") && told.contains(",frame "),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_page_reads_the_subtitles_of_another_site_only_when_both_agree() {
+    let free: &[_] = &[("Access-Control-Allow-Origin", "*")];
+    let of = |player: &str, says| {
+        let body = format!(
+            "<video {player}><track id=t src=https://other.example/a.vtt></video>
+            <script>t.track.mode = 'hidden'</script>"
+        );
+        let options = Options::default();
+        let text = "WEBVTT\n\n00:00.000 --> 00:01.000\nsaid";
+        let (mut p, asked) = shown_saying(options, &body, text, says);
+        let script = "t.readyState === 2 ? t.track.cues[0].text : 'nothing'";
+        (ask(&mut p, script), asked.len())
+    };
+    assert_eq!(of("crossorigin", free), ("said".into(), 1));
+    assert_eq!(of("crossorigin", &[]), ("nothing".into(), 1));
+    // Without a word from the player the site is not even asked.
+    assert_eq!(of("", free), ("nothing".into(), 0));
 }

@@ -1244,7 +1244,7 @@ impl Scripted {
                     };
                     Way::With(Box::new(errand))
                 } else {
-                    Way::Without(request)
+                    Way::Without(Box::new(request))
                 };
                 (id, sheet, way)
             };
@@ -1300,7 +1300,7 @@ impl Scripted {
                         self.desk.borrow_mut().open += 1;
                     }
                     Way::Without(request) => {
-                        self.desk.borrow_mut().wanted.push_front((id, request));
+                        self.desk.borrow_mut().wanted.push_front((id, *request));
                     }
                 }
                 self.crowded = true;
@@ -1378,7 +1378,7 @@ impl Scripted {
                 Way::Without(request) => {
                     let mut desk = self.desk.borrow_mut();
                     desk.open -= 1;
-                    desk.wanted.push_front((id, request));
+                    desk.wanted.push_front((id, *request));
                 }
             }
             return Some(self.work_behind(context));
@@ -1447,6 +1447,11 @@ impl Scripted {
             Led::Failed(_) => {
                 let failed = Arrival::Failed("the request failed".into());
                 self.desk.borrow_mut().came.push_back((id, failed));
+            }
+            Led::Stopped(head) => {
+                let all = [Arrival::Head(head), Arrival::Done];
+                let all = all.into_iter().map(|a| (id, a));
+                self.desk.borrow_mut().came.extend(all);
             }
             // No page in front is asked for here, so nobody is asked who
             // they are.
@@ -1770,7 +1775,7 @@ fn banner(note: &str) -> String {
 enum Way {
     /// With the cookies of its site, and all that the server says coming back.
     With(Box<Errand>),
-    Without(Request),
+    Without(Box<Request>),
 }
 impl Way {
     fn url(&self) -> String {
@@ -1789,7 +1794,7 @@ impl Way {
     fn again(self) -> Option<Request> {
         match self {
             Way::With(errand) => errand.again(),
-            Way::Without(request) => (request.method == "GET").then_some(request),
+            Way::Without(request) => (request.method == "GET").then_some(*request),
         }
     }
     /// Whether asking twice does nothing that asking once does not.

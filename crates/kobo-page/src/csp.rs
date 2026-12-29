@@ -10,7 +10,7 @@
 //! fonts, sound and film, styles wherever they stand, and markup that no policy
 //! of the page has looked at. The page is told of
 //! what it was refused, by the event that sites listen for. No server is sent a
-//! report, and a `sandbox` that a header asks for is not made.
+//! report. A `sandbox` that a header asks for is made by [`crate::frame`].
 
 use crate::event::{How, Target};
 use crate::page::{page, Page, Part};
@@ -19,6 +19,8 @@ use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::{Res, Value, Vm};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// What the header is called.
 pub const HEADER: &str = "content-security-policy";
@@ -33,6 +35,8 @@ const WAITING: usize = 200;
 pub enum What {
     Script,
     Handler,
+    /// A `javascript:` address that somebody is sent to.
+    Address,
     Connect,
     Form,
     Base,
@@ -54,6 +58,7 @@ impl What {
     fn names(self) -> &'static [&'static str] {
         match self {
             What::Script => &["script-src-elem", "script-src", "default-src"],
+            What::Address => &["script-src-elem", "script-src", "default-src"],
             What::Handler => &["script-src-attr", "script-src", "default-src"],
             What::Connect => &["connect-src", "default-src"],
             What::Form => &["form-action"],
@@ -82,6 +87,8 @@ enum Source {
     Hash(String),
     Inline,
     Eval,
+    /// As [`Source::Eval`] for a page that has its texts looked at.
+    LookedEval,
     /// Hashes count for what stands in attributes too.
     Hashes,
     /// Scripts that are trusted may bring others.
@@ -94,6 +101,7 @@ enum Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
     scheme: Option<String>,
+    /// Empty stands for all of them.
     host: String,
     /// `*.` stood before the host.
     below: bool,
@@ -102,7 +110,7 @@ struct Place {
 }
 
 /// One policy. Where a page has several, all of them have to agree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Policy {
     /// The address of the page that it came with, which `'self'` means.
     own: Option<Url>,
@@ -111,11 +119,16 @@ struct Policy {
     text: String,
     /// It holds nothing back and only tells.
     tells_only: bool,
+    /// The names that policies for texts may have, of `trusted-types`.
+    names: Option<Vec<String>>,
+    /// It came with the page, and does not stand in it.
+    is_sent: bool,
 }
 
 impl Policy {
     fn read(text: &str, own: Option<&Url>) -> Option<Policy> {
         let mut says: Vec<(String, Vec<Source>)> = Vec::new();
+        let mut names = None;
         for part in text.split(';') {
             let mut words = part.split_ascii_whitespace();
             let Some(name) = words.next().map(str::to_ascii_lowercase) else {
@@ -123,6 +136,9 @@ impl Policy {
             };
             // Of two with one name the first counts.
             if says.iter().all(|s| s.0 != name) {
+                if name == NAMES {
+                    names = Some(words.clone().map(str::to_string).collect());
+                }
                 says.push((name, words.filter_map(source).collect()));
             }
         }
@@ -132,6 +148,8 @@ impl Policy {
             says,
             text: text.trim().into(),
             tells_only: false,
+            names,
+            is_sent: true,
         })
     }
     fn list(&self, names: &[&str]) -> Option<&[Source]> {
@@ -162,7 +180,9 @@ impl Policy {
             (None, None) => false,
         };
         let host = url.hostname().to_ascii_lowercase();
-        let host = if p.below {
+        let host = if p.host.is_empty() {
+            true
+        } else if p.below {
             host.strip_suffix(p.host.as_str())
                 .is_some_and(|h| h.len() > 1 && h.ends_with('.'))
         } else {
@@ -211,6 +231,10 @@ fn is_own(own: &Url, url: &Url) -> bool {
     if matches!(&*url.scheme, "blob" | "filesystem") {
         return false;
     }
+    // A page that is all in its address is alone in the world.
+    if !matches!(&*own.scheme, "http" | "https" | "file") {
+        return false;
+    }
     own.origin() == url.origin()
         || own.hostname() == url.hostname()
             && own.port.is_none()
@@ -225,6 +249,7 @@ fn source(word: &str) -> Option<Source> {
             "self" => Source::Own,
             "unsafe-inline" => Source::Inline,
             "unsafe-eval" => Source::Eval,
+            "trusted-types-eval" => Source::LookedEval,
             "unsafe-hashes" => Source::Hashes,
             "strict-dynamic" => Source::Dynamic,
             "report-sample" => Source::Sample,
@@ -234,7 +259,8 @@ fn source(word: &str) -> Option<Source> {
                 || small.starts_with("sha384-")
                 || small.starts_with("sha512-") =>
             {
-                Source::Hash(quoted.into())
+                let (kind, sum) = quoted.split_at(6);
+                Source::Hash(kind.to_ascii_lowercase() + sum)
             }
             // 'none' names nothing, and neither does what is not known.
             _ => return None,
@@ -262,23 +288,36 @@ fn source(word: &str) -> Option<Source> {
         Some(h) => (h.to_string(), true),
         None => (host, false),
     };
-    // `https://*` stands for every host.
-    if host == "*" {
-        return Some(match scheme {
-            Some(s) => Source::Scheme(s),
-            None => Source::Any,
-        });
-    }
     if host.is_empty() {
         return None;
     }
     Some(Source::Place(Place {
         scheme,
-        host,
+        host: if host == "*" { String::new() } else { host },
         below,
         port,
         path: path.into(),
     }))
+}
+impl Source {
+    /// The word for it in a policy, if it names an address. The path is left
+    /// out, as it does not count where a server has led to.
+    fn written(&self) -> Option<String> {
+        match self {
+            Source::Any => Some("*".into()),
+            Source::Own => Some("'self'".into()),
+            Source::Scheme(s) => Some(format!("{s}:")),
+            Source::Place(p) => {
+                let scheme = p.scheme.as_ref().map(|s| format!("{s}://"));
+                let below = if p.below { "*." } else { "" };
+                let host = if p.host.is_empty() { "*" } else { &p.host };
+                let port = p.port.as_ref().map(|n| format!(":{n}"));
+                let (scheme, port) = (scheme.unwrap_or_default(), port.unwrap_or_default());
+                Some(format!("{scheme}{below}{host}{port}"))
+            }
+            _ => None,
+        }
+    }
 }
 /// What a server says of its own page: what holds, and what only tells.
 fn of_answer(headers: &[(String, String)], own: Option<&Url>) -> Vec<Policy> {
@@ -292,6 +331,22 @@ fn of_answer(headers: &[(String, String)], own: Option<&Url>) -> Vec<Policy> {
     all.append(&mut tell);
     all
 }
+/// The words of every sandbox that the headers of an answer ask for.
+pub fn sandboxes(headers: &[(String, String)]) -> Vec<Vec<String>> {
+    let asks = |h: &&(String, String)| {
+        h.0.eq_ignore_ascii_case(HEADER) && h.1.to_ascii_lowercase().contains("sandbox")
+    };
+    let mut out = Vec::new();
+    for policy in headers.iter().filter(asks).flat_map(|h| h.1.split(',')) {
+        let mut parts = policy.split(';').map(str::split_ascii_whitespace);
+        let ours = parts.find_map(|mut words| {
+            let is_it = words.next()?.eq_ignore_ascii_case("sandbox");
+            is_it.then(|| words.map(str::to_ascii_lowercase).collect())
+        });
+        out.extend(ours);
+    }
+    out
+}
 /// All policies in some headers.
 fn of_headers<'h>(all: impl Iterator<Item = &'h str>, own: Option<&Url>) -> Vec<Policy> {
     all.flat_map(|h| h.split(','))
@@ -303,7 +358,10 @@ fn of_headers<'h>(all: impl Iterator<Item = &'h str>, own: Option<&Url>) -> Vec<
 
 #[derive(Default)]
 struct Policies {
-    of: HashMap<NodeId, Vec<Policy>>,
+    of: HashMap<NodeId, Rc<Vec<Policy>>>,
+    /// What each document tells others of its address; see
+    /// [`crate::fetch::policy`].
+    told: HashMap<NodeId, &'static str>,
     /// The headers of the page itself have been read.
     read: bool,
     /// A text is being made into a script that has been asked about before.
@@ -333,6 +391,7 @@ impl Part for Policies {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|&n, _| !gone(n));
+        self.told.retain(|&n, _| !gone(n));
         self.untold.retain(|r| !gone(r.doc));
         for r in &mut self.untold {
             r.whose = r.whose.filter(|&n| !gone(n));
@@ -346,18 +405,33 @@ fn policies(p: &mut Page) -> &mut Policies {
         let own = p.dom.document(doc).and_then(|d| Url::parse(&d.url, None));
         let all = of_answer(&p.options.headers, own.as_ref());
         if !all.is_empty() {
-            p.part::<Policies>().of.insert(doc, all);
+            p.part::<Policies>().of.insert(doc, Rc::new(all));
+        }
+        if let Some(told) = crate::fetch::policy::of_answer(&p.options.headers) {
+            // A page that has said something since means that.
+            p.part::<Policies>().told.entry(doc).or_insert(told);
         }
     }
     p.part::<Policies>()
+}
+fn add(p: &mut Page, doc: NodeId, more: Vec<Policy>) {
+    let all = policies(p).of.entry(doc).or_default();
+    Rc::make_mut(all).extend(more);
 }
 /// What the server has said of the document in a frame.
 pub fn given(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head) {
     let own = Url::parse(url, None);
     let all = of_answer(&head.headers, own.as_ref());
     if !all.is_empty() {
-        policies(p).of.entry(doc).or_default().extend(all);
+        add(p, doc, all);
     }
+    if let Some(told) = crate::fetch::policy::of_answer(&head.headers) {
+        policies(p).told.insert(doc, told);
+    }
+}
+/// Forgets the rules for what a document may bring in.
+pub fn lift(p: &mut Page, doc: NodeId) {
+    policies(p).of.remove(&doc);
 }
 /// A worker goes by what came with its script. One that the page has made of
 /// its own text has no server, and goes by the rules of whoever made it.
@@ -371,10 +445,44 @@ pub fn worker(p: &mut Page, doc: NodeId, url: &str, head: &crate::net::Head, mak
 /// A document that was made here has the policies of the one that made it.
 /// Otherwise an empty frame would be a way around them.
 pub fn inherit(p: &mut Page, doc: NodeId, from: NodeId) {
-    let all = &mut policies(p).of;
-    if let Some(list) = all.get(&from).cloned() {
-        all.insert(doc, list);
+    let all = policies(p);
+    if let Some(list) = all.of.get(&from).cloned() {
+        all.of.insert(doc, list);
     }
+    if let Some(told) = all.told.get(&from).copied() {
+        all.told.insert(doc, told);
+    }
+}
+/// What a document tells of its address, as [`crate::fetch::policy`] has it.
+/// Empty when it does not say.
+pub fn told_policy(p: &Page, doc: NodeId) -> &'static str {
+    let all = p.part_ref::<Policies>();
+    let own = all.and_then(|all| all.told.get(&doc)).copied();
+    // Nobody has looked at the page's own headers yet.
+    let first = || {
+        let is_new = !all.is_some_and(|all| all.read) && doc == p.main_doc();
+        let headers = is_new.then_some(&p.options.headers)?;
+        crate::fetch::policy::of_answer(headers)
+    };
+    own.or_else(first).unwrap_or("")
+}
+pub fn set_told_policy(p: &mut Page, doc: NodeId, told: &'static str) {
+    policies(p).told.insert(doc, told);
+}
+/// Whether a document has a policy that holds and names a directive which is a
+/// wish of its own and no list.
+pub fn says(p: &Page, doc: NodeId, name: &str) -> bool {
+    let is_said = |all: &[Policy]| {
+        all.iter()
+            .any(|p| !p.tells_only && p.says.iter().any(|s| s.0 == name))
+    };
+    let all = p.part_ref::<Policies>();
+    if all.is_some_and(|all| all.read) || doc != p.main_doc() {
+        let own = all.and_then(|all| all.of.get(&doc));
+        return own.is_some_and(|all| is_said(all));
+    }
+    // Nobody has looked at the page's own headers yet.
+    is_said(&of_answer(&p.options.headers, None))
 }
 /// A `<meta>` came into the page. It can only make things stricter.
 pub fn meta(vm: &mut Vm, n: NodeId) {
@@ -389,17 +497,23 @@ pub fn meta(vm: &mut Vm, n: NodeId) {
     let Some(content) = p.dom.attr(n, &local_name!("content")).map(Text::to_str) else {
         return;
     };
-    let own = p.dom.document(doc).and_then(|d| Url::parse(&d.url, None));
+    // An empty page, or one from a blob, has the address of whoever made it.
+    let made = match p.origin_of(p.realm_of_doc(doc)) {
+        Some(o @ crate::windows::Origin::Known(_)) => Url::parse(o.text(), None),
+        _ => None,
+    };
+    let own = made.or_else(|| Url::parse(&p.dom.document(doc)?.url, None));
     let mut all = of_headers(std::iter::once(content.as_str()), own.as_ref());
     for policy in &mut all {
+        policy.is_sent = false;
         let not_here = ["frame-ancestors", "report-uri", "sandbox"];
         policy.says.retain(|s| !not_here.contains(&&*s.0));
     }
     crate::css::style::read_all_inline(vm, doc);
-    policies(page(vm)).of.entry(doc).or_default().extend(all);
+    add(page(vm), doc, all);
 }
 /// The policies of the document whose scripts run now.
-fn here(vm: &mut Vm) -> Option<(NodeId, Vec<Policy>)> {
+fn here(vm: &mut Vm) -> Option<(NodeId, Rc<Vec<Policy>>)> {
     let doc = page(vm).document?;
     Some((doc, of(vm, doc)?))
 }
@@ -408,9 +522,36 @@ fn here(vm: &mut Vm) -> Option<(NodeId, Vec<Policy>)> {
 pub fn has_rules(vm: &mut Vm, n: NodeId) -> bool {
     let p = page(vm);
     let doc = p.dom.node(n).doc;
+    any_for(p, doc)
+}
+/// Whether the server of a document has sent rules with it.
+pub fn is_sent_with_rules(p: &mut Page, doc: NodeId) -> bool {
+    let all = policies(p).of.get(&doc);
+    all.is_some_and(|all| all.iter().any(|p| p.is_sent))
+}
+/// The same for the document in the window that an element belongs to, which
+/// the documents without a window of their own go by too.
+pub fn is_ruled(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    if policies(p).of.is_empty() {
+        return false;
+    }
+    let doc = p.dom.node(n).doc;
+    let shown = p.doc_of(p.realm_of_doc(doc));
+    let all = &policies(p).of;
+    all.contains_key(&doc) || shown.is_some_and(|d| all.contains_key(&d))
+}
+/// The same for the document whose scripts run now.
+pub fn has_rules_here(vm: &mut Vm) -> bool {
+    let p = page(vm);
+    let doc = p.document;
+    doc.is_some_and(|doc| policies(p).of.contains_key(&doc))
+}
+/// Whether a document has any rules at all.
+pub fn any_for(p: &mut Page, doc: NodeId) -> bool {
     policies(p).of.contains_key(&doc)
 }
-fn of(vm: &mut Vm, doc: NodeId) -> Option<Vec<Policy>> {
+fn of(vm: &mut Vm, doc: NodeId) -> Option<Rc<Vec<Policy>>> {
     let all = policies(page(vm)).of.get(&doc)?;
     (!all.is_empty()).then(|| all.clone())
 }
@@ -421,7 +562,8 @@ fn of(vm: &mut Vm, doc: NodeId) -> Option<Vec<Policy>> {
 struct Asked<'a> {
     /// The document whose rules hold.
     doc: NodeId,
-    /// The element that asked, if it was one.
+    /// The element that the text belongs to. Of an address that was refused
+    /// the document hears.
     whose: Option<NodeId>,
     what: What,
     /// The address, or the word for what has none.
@@ -431,11 +573,8 @@ struct Asked<'a> {
 }
 impl Asked<'_> {
     fn directive(&self) -> &'static str {
-        // An address that is a script is no attribute, though it is asked
-        // about like one.
-        match (self.what, self.blocked, self.whose) {
-            (What::Script, "eval", _) => "script-src",
-            (What::Handler, _, None) => "script-src-elem",
+        match (self.what, self.blocked) {
+            (What::Script, "eval") => "script-src",
             _ => self.what.names()[0],
         }
     }
@@ -458,20 +597,19 @@ fn judge(
         _ => asked.what.names(),
     };
     let mut good = true;
-    for p in all {
+    for p in all.iter() {
         let Some(list) = p.list(names).filter(|list| !ok(p, list)) else {
             continue;
         };
         good &= p.tells_only;
-        let sample = has(list, &Source::Sample);
-        let sample = asked.text.chars().take(if sample { 40 } else { 0 });
+        let sample = has(list, &Source::Sample).then(|| begin_of(asked.text));
         let refusal = Refusal {
             doc: asked.doc,
             whose: asked.whose,
             blocked: told_of(asked.blocked),
             directive: asked.directive(),
             policy: p.text.clone(),
-            sample: sample.collect(),
+            sample: sample.unwrap_or_default(),
             tells_only: p.tells_only,
             place: vm.place_now(),
         };
@@ -582,7 +720,7 @@ fn tell(vm: &mut Vm) -> Res<()> {
 pub fn may_use(vm: &mut Vm, doc: NodeId, what: What, url: &str) -> bool {
     may_go(vm, (doc, None), what, url, None)
 }
-/// The same for an element, which hears of it when it may not.
+/// The same for an element, whose nonce may say that it may.
 pub fn may_show(vm: &mut Vm, n: NodeId, what: What, url: &str) -> bool {
     let doc = page(vm).dom.node(n).doc;
     may_go(vm, (doc, Some(n)), what, url, None)
@@ -604,6 +742,13 @@ fn may_go(
     if what == What::Frame && matches!(&*to.scheme, "about" | "javascript") {
         return true;
     }
+    // Rules that only tell are asked before an open line gives way to a safe
+    // one, as somebody who wants to know of those has written them.
+    let is_twin = first.is_some() && page(vm).wire.borrow().was_named_open(url);
+    let named = is_twin.then(|| Url {
+        scheme: "http".into(),
+        ..to.clone()
+    });
     let nonce = match (whose, what) {
         (Some(n), What::Sheet) => nonce_of(page(vm), n),
         (Some(n), What::Script) => nonce_of(page(vm), n),
@@ -611,7 +756,7 @@ fn may_go(
     };
     let asked = Asked {
         doc,
-        whose,
+        whose: None,
         what,
         blocked: first.unwrap_or(url),
         text: "",
@@ -620,12 +765,104 @@ fn may_go(
     // worker or asks for a file by a call.
     let brings = matches!(what, What::Worker | What::Script) && whose.is_none();
     judge(vm, &all, &asked, |p, list| {
+        let to = named.as_ref().filter(|_| p.tells_only).unwrap_or(&to);
         nonce_counts(list, &nonce)
             || match brings && has(list, &Source::Dynamic) {
                 true => true,
-                false => p.names(list, &to, first.is_some()),
+                false => p.names(list, to, first.is_some()),
             }
     })
+}
+/// The rules that a request takes along, for whoever sends it to look at when a
+/// server leads it elsewhere. The page is told of what they refuse when the
+/// answer is there.
+#[derive(Clone, Default)]
+pub struct Ways(Option<Arc<Vec<(Policy, Vec<Source>)>>>);
+impl std::fmt::Debug for Ways {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Ways({})", self.0.as_ref().map_or(0, |all| all.len()))
+    }
+}
+impl Ways {
+    pub fn lead_to(&self, url: &Url) -> bool {
+        let all = self.0.iter().flat_map(|all| all.iter());
+        { all }.all(|(p, list)| p.names(list, url, true))
+    }
+    /// Those of a document for one kind of thing. Rules that let something
+    /// through by more than its address are asked when it has come.
+    pub fn of(p: &Page, doc: NodeId, what: What) -> Ways {
+        let all = p.part_ref::<Policies>().and_then(|all| all.of.get(&doc));
+        let Some(all) = all else {
+            return Ways::default();
+        };
+        let more = |s: &Source| matches!(s, Source::Nonce(_) | Source::Hash(_) | Source::Dynamic);
+        let all = all.iter().filter(|p| !p.tells_only).filter_map(|p| {
+            let list = p.list(what.names())?;
+            (!list.iter().any(more)).then(|| {
+                let bare = Policy {
+                    own: p.own.clone(),
+                    ..Policy::default()
+                };
+                (bare, list.to_vec())
+            })
+        });
+        let all: Vec<_> = all.collect();
+        Ways((!all.is_empty()).then(|| Arc::new(all)))
+    }
+    /// As text, for a host that sends requests from another process: the page
+    /// that each list came with, and what the list names.
+    pub fn written(&self) -> Vec<(String, String)> {
+        let all = self.0.iter().flat_map(|all| all.iter());
+        let all = all.map(|(p, list)| {
+            let words: Vec<String> = list.iter().filter_map(Source::written).collect();
+            let own = p.own.as_ref().map_or(String::new(), Url::href);
+            (own, words.join(" "))
+        });
+        all.collect()
+    }
+    /// What [`Ways::written`] has written. A list that says nothing that is
+    /// understood lets nothing through.
+    pub fn read(all: impl IntoIterator<Item = (String, String)>) -> Ways {
+        let all = all.into_iter().map(|(own, words)| {
+            let bare = Policy {
+                own: Url::parse(&own, None),
+                ..Policy::default()
+            };
+            let list = words.split_ascii_whitespace().filter_map(source);
+            (bare, list.collect())
+        });
+        let all: Vec<_> = all.collect();
+        Ways((!all.is_empty()).then(|| Arc::new(all)))
+    }
+    pub fn and(self, other: Ways) -> Ways {
+        match (self.0, other.0) {
+            (Some(a), Some(b)) => Ways(Some(Arc::new(a.iter().chain(b.iter()).cloned().collect()))),
+            (a, b) => Ways(a.or(b)),
+        }
+    }
+}
+/// The word for what a request is for, by what it is going to be.
+pub fn what_for(dest: &str) -> What {
+    match dest {
+        "script" => What::Script,
+        "style" => What::Sheet,
+        "image" => What::Picture,
+        "font" => What::Font,
+        "audio" | "video" | "track" => What::Media,
+        "iframe" | "frame" => What::Frame,
+        "object" | "embed" => What::Object,
+        "worker" | "sharedworker" => What::Worker,
+        _ => What::Connect,
+    }
+}
+/// Whether two documents go by the very same policies, as one does that was
+/// made by the other.
+pub fn is_same(vm: &mut Vm, a: NodeId, b: NodeId) -> bool {
+    match (of(vm, a), of(vm, b)) {
+        (Some(a), Some(b)) => Rc::ptr_eq(&a, &b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 /// Whether the document whose scripts run now may use an address.
 pub fn may_use_here(vm: &mut Vm, what: What, url: &str) -> bool {
@@ -640,10 +877,13 @@ pub fn may_go_on(vm: &mut Vm, n: Option<NodeId>, what: What, (url, first): (&str
     let doc = n.map(|n| page(vm).dom.node(n).doc).or(page(vm).document);
     doc.is_none_or(|doc| may_go(vm, (doc, n), what, url, Some(first)))
 }
-/// Whether a server has sent the page on to another address.
+/// Whether a server has sent the page on to another address. The safe address in
+/// place of an open one is nobody's doing but ours.
 pub fn went_on(asked: &str, came: &str) -> bool {
     let whole = |u: &str| u.split('#').next().unwrap_or("").to_string();
-    !came.is_empty() && !asked.is_empty() && whole(asked) != whole(came)
+    let (asked, came) = (whole(asked), whole(came));
+    let is_same = asked == came || crate::safe::is_safe_twin(&asked, &came);
+    !came.is_empty() && !asked.is_empty() && !is_same
 }
 /// An address without what may be nobody's business.
 fn short(url: &str) -> String {
@@ -658,7 +898,7 @@ fn has(list: &[Source], s: &Source) -> bool {
 fn nonce_of(p: &mut Page, n: NodeId) -> String {
     let begins = |t: &str| {
         let t = t.to_ascii_lowercase();
-        t.contains("<script") || t.contains("<style")
+        ["<script", "<style", "<link"].iter().any(|w| t.contains(w))
     };
     let mut all = p.dom.element(n).into_iter().flat_map(|e| e.attrs.iter());
     if all.any(|a| begins(&a.name.local) || begins(&a.value.to_str())) {
@@ -687,7 +927,7 @@ pub fn may_bring(vm: &mut Vm, n: NodeId, (url, first): (&str, Option<&str>), par
     let sums = sums.map(Text::to_str).unwrap_or_default();
     let asked = Asked {
         doc,
-        whose: Some(n),
+        whose: None,
         what: What::Script,
         blocked: first.unwrap_or(url),
         text: "",
@@ -697,9 +937,17 @@ pub fn may_bring(vm: &mut Vm, n: NodeId, (url, first): (&str, Option<&str>), par
             list.iter()
                 .any(|s| matches!(s, Source::Hash(h) if h == sum))
         };
-        let mut named = sums.split_ascii_whitespace().peekable();
+        // What is not known is passed over, as when the file is looked at.
+        let strong = |s: &&str| {
+            ["sha256-", "sha384-", "sha512-"]
+                .iter()
+                .any(|k| s.starts_with(k))
+        };
+        let plain = |s: &'_ str| s.split('?').next().unwrap_or("").to_string();
+        let mut named = sums.split_ascii_whitespace();
+        let mut named = named.by_ref().filter(strong).map(plain).peekable();
         nonce_counts(list, &nonce)
-            || named.peek().is_some() && named.all(known)
+            || named.peek().is_some() && named.all(|s| known(&s))
             || match has(list, &Source::Dynamic) {
                 true => !parsed,
                 false => p.names(list, &to, first.is_some()),
@@ -709,12 +957,24 @@ pub fn may_bring(vm: &mut Vm, n: NodeId, (url, first): (&str, Option<&str>), par
 /// Whether a module may import the one at an address. The nonce of the script
 /// that began it goes for all it imports, and which script that was is not
 /// known any more, so any nonce in the policy will do.
-pub fn may_import(vm: &mut Vm, url: &str, kind: crate::modules::Type) -> bool {
+///
+/// `first` is what was asked for, where a server has sent the page on.
+pub fn may_import(
+    vm: &mut Vm,
+    (url, first): (&str, Option<&str>),
+    kind: crate::modules::Type,
+) -> bool {
     use crate::modules::Type;
-    match kind {
-        Type::JavaScript => {}
-        Type::Css => return may_use_here(vm, What::Sheet, url),
-        Type::Json | Type::Text => return may_use_here(vm, What::Connect, url),
+    let other = match kind {
+        Type::JavaScript => None,
+        Type::Css => Some(What::Sheet),
+        Type::Json | Type::Text => Some(What::Connect),
+    };
+    if let Some(what) = other {
+        return match first {
+            Some(first) => may_go_on(vm, None, what, (url, first)),
+            None => may_use_here(vm, what, url),
+        };
     }
     let Some((doc, all)) = here(vm) else {
         return true;
@@ -726,18 +986,35 @@ pub fn may_import(vm: &mut Vm, url: &str, kind: crate::modules::Type) -> bool {
         doc,
         whose: None,
         what: What::Script,
-        blocked: url,
+        blocked: first.unwrap_or(url),
         text: "",
     };
     judge(vm, &all, &asked, |p, list| {
         has(list, &Source::Dynamic)
             || list.iter().any(|s| matches!(s, Source::Nonce(_)))
-            || p.names(list, &to, false)
+            || p.names(list, &to, first.is_some())
     })
 }
+/// The same for what the script of a worker says in its text that it imports.
+/// It is brought for whoever has made the worker, by the rules for workers
+/// there, and the worker's own rules hold too.
+pub fn may_bring_worker(
+    vm: &mut Vm,
+    (url, first): (&str, Option<&str>),
+    kind: crate::modules::Type,
+) -> bool {
+    let (own, maker) = (page(vm).document, crate::workers::maker_doc(vm));
+    let Some(maker) = maker else {
+        return may_import(vm, (url, first), kind);
+    };
+    if !may_go(vm, (maker, None), What::Worker, url, first) {
+        return false;
+    }
+    own.is_some_and(|own| is_same(vm, own, maker)) || may_import(vm, (url, first), kind)
+}
 /// Whether a text of the page may do something: that of a script or `style`
-/// element, or for [`What::Handler`] and [`What::StyleHere`] one from an
-/// attribute or an address.
+/// element, or for [`What::Handler`], [`What::StyleHere`] and [`What::Address`]
+/// one from an attribute or an address, which stands there as a whole.
 pub fn may_run(vm: &mut Vm, n: Option<NodeId>, what: What, text: &str) -> bool {
     may_do(vm, n, what, text, false)
 }
@@ -778,12 +1055,12 @@ fn may_do(vm: &mut Vm, n: Option<NodeId>, what: What, text: &str, added: bool) -
                 })
     })
 }
-/// Whether a script may make others of a text, with `eval` and the like. This
-/// is what the engine asks.
-pub fn may_make(vm: &mut Vm) -> bool {
-    if policies(page(vm)).asked {
-        return true;
-    }
+/// Whether a text is being made into a script that has been asked about.
+pub fn is_asked(vm: &mut Vm) -> bool {
+    policies(page(vm)).asked
+}
+/// Whether a script may make others of a text, with `eval` and the like.
+pub fn may_make(vm: &mut Vm, text: &str) -> bool {
     let Some((doc, all)) = here(vm) else {
         return true;
     };
@@ -792,9 +1069,12 @@ pub fn may_make(vm: &mut Vm) -> bool {
         whose: None,
         what: What::Script,
         blocked: "eval",
-        text: "",
+        text,
     };
-    judge(vm, &all, &asked, |_, list| has(list, &Source::Eval))
+    let is_looked = all.iter().any(|p| !p.tells_only && p.wants_looked());
+    judge(vm, &all, &asked, |_, list| {
+        has(list, &Source::Eval) || is_looked && has(list, &Source::LookedEval)
+    })
 }
 /// Makes a script of a text that has been asked about already.
 pub fn as_asked<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> Res<T>) -> Res<T> {
@@ -806,6 +1086,8 @@ pub fn as_asked<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> Res<T>) -> Res<T> {
 /// The directive that asks for texts to have been looked at by a policy of the
 /// page before they become markup.
 const LOOKED: &str = "require-trusted-types-for";
+/// The one that names the policies which may look at them.
+const NAMES: &str = "trusted-types";
 impl Policy {
     fn wants_looked(&self) -> bool {
         self.list(&[LOOKED])
@@ -820,6 +1102,49 @@ pub fn wants_looked(vm: &mut Vm) -> bool {
     let all = policies(p).of.get(&doc);
     all.is_some_and(|all| all.iter().any(Policy::wants_looked))
 }
+impl Policy {
+    /// Whether a policy for texts may have a name. `is_new` says that no other
+    /// has it.
+    fn names_policy(&self, name: &str, is_new: bool) -> bool {
+        let Some(names) = &self.names else {
+            return true;
+        };
+        let word = |w: &str| names.iter().any(|n| n.eq_ignore_ascii_case(w));
+        (is_new || word("'allow-duplicates'")) && (word("*") || names.iter().any(|n| n == name))
+    }
+}
+/// Whether a script may make a policy of this name. The page is told of every
+/// one that it may not.
+pub fn may_have_policy(vm: &mut Vm, name: &str, is_new: bool) -> bool {
+    let Some((doc, all)) = here(vm) else {
+        return true;
+    };
+    let mut good = true;
+    for p in all.iter().filter(|p| !p.names_policy(name, is_new)) {
+        good &= p.tells_only;
+        let refusal = Refusal {
+            doc,
+            whose: None,
+            blocked: "trusted-types-policy".into(),
+            directive: NAMES,
+            policy: p.text.clone(),
+            sample: begin_of(name),
+            tells_only: p.tells_only,
+            place: vm.place_now(),
+        };
+        tell_later(vm, refusal);
+    }
+    good
+}
+/// How a text begins, as far as whoever is told of a refusal may see it.
+fn begin_of(text: &str) -> String {
+    let mut units = 0;
+    let short = text.chars().take_while(|c| {
+        units += c.len_utf16();
+        units <= 40
+    });
+    short.collect()
+}
 /// Tells of a text that nobody has looked at. True when it may not be used.
 /// `sink` names what it was given to.
 pub fn refuses_text(vm: &mut Vm, sink: &str, text: &Text) -> bool {
@@ -827,9 +1152,15 @@ pub fn refuses_text(vm: &mut Vm, sink: &str, text: &Text) -> bool {
         return false;
     };
     let mut refused = false;
+    // Of what makes functions the beginning would always be the same.
+    let own = match sink {
+        "Function" => (0..text.len().min(40)).find(|&i| text.at(i) == u16::from(b'(')),
+        _ => None,
+    };
+    let own = own.unwrap_or(0);
+    let begin = text.slice(own, text.len().min(own + 40)).to_str();
     for p in all.iter().filter(|p| p.wants_looked()) {
         refused |= !p.tells_only;
-        let begin = text.slice(0, text.len().min(40)).to_str();
         let refusal = Refusal {
             doc,
             whose: None,
@@ -865,7 +1196,9 @@ pub fn may_be_framed(url: &str, head: &crate::net::Head, around: &[String]) -> O
     Some(lists.iter().all(|(p, list)| {
         around.iter().all(|a| {
             // One that has no address of its own is like no other.
-            Url::parse(a, None).is_some_and(|a| p.names(list, &a, true))
+            // Of the others the path is nobody's business, so one that is named
+            // with a path is never met.
+            Url::parse(a, None).is_some_and(|a| p.names(list, &a, false))
         })
     }))
 }

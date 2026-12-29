@@ -340,6 +340,13 @@ fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
         _ => illegal_this(vm),
     }
 }
+/// Reads the `style` attribute of an element whose page has rules for them, so
+/// that it hears at once of one that they do not allow.
+pub fn ask_about_inline(vm: &mut Vm, n: NodeId) {
+    if crate::csp::has_rules(vm, n) {
+        inline_block(vm, n);
+    }
+}
 /// Reads all `style` attributes of a document there are so far: a rule that
 /// comes in with the page goes only for what stands after it.
 pub fn read_all_inline(vm: &mut Vm, doc: NodeId) {
@@ -370,12 +377,13 @@ pub fn inline_block(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
         css(vm).inline.insert(n, (text, none.clone()));
         return Some(none);
     }
+    let holds = Holds::of_page(crate::document::is_old(&page(vm).dom, n));
     let block = match css(vm).alike.get(&text) {
-        Some(b) => b,
-        None => {
+        Some(b) if b.borrow().holds == holds => b,
+        _ => {
             let source = text.to_str();
             let source = kobo_dom::token::preprocess(&source);
-            let mut block = block_of(&source, Holds::Properties);
+            let mut block = block_of(&source, holds);
             block.list.shrink_to_fit();
             let block = Rc::new(RefCell::new(block));
             css(vm).alike.keep(&text, &block);
@@ -750,7 +758,7 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     // A copy, for `cloneNode` and others may still use the old one.
     let mut block = match inline_block(vm, n) {
         Some(b) => b.borrow().clone(),
-        None => Block::default(),
+        None => Block::new(Holds::of_page(crate::document::is_old(&page(vm).dom, n))),
     };
     if !f(&mut block) {
         return Ok(());

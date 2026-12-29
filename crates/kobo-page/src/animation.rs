@@ -1278,7 +1278,7 @@ pub fn of_sheet(
     of: OfSheet,
     model: Model,
     frames: &[Frame],
-    start: f64,
+    [start, now]: [f64; 2],
     is_paused: bool,
 ) -> Obj {
     let mark = vm.mark();
@@ -1329,13 +1329,15 @@ pub fn of_sheet(
         false => &CSS_ANIMATION,
     };
     data.sheet = Some(Box::new(of));
-    set_going(&mut data, start, moment(vm), is_paused);
+    set_going(&mut data, start, now, is_paused);
     let o = new_object(vm, kind, data);
     _ = wait(vm, o.into());
     vm.release(mark);
     vm.root(o.into());
     o
 }
+/// Both times are of one look at the clock. One that is held from the start
+/// stood a little after it otherwise, by what it took to come here.
 fn set_going(a: &mut Animation, start: f64, now: f64, is_paused: bool) {
     (a.start, a.held) = match is_paused {
         true => (None, Some((now - start).max(0.0))),
@@ -1343,8 +1345,7 @@ fn set_going(a: &mut Animation, start: f64, now: f64, is_paused: bool) {
     };
 }
 /// The style sheets give one other times, or hold it.
-pub fn retimed(vm: &mut Vm, o: Obj, model: Model, start: f64, is_paused: bool) {
-    let now = moment(vm);
+pub fn retimed(vm: &mut Vm, o: Obj, model: Model, [start, now]: [f64; 2], is_paused: bool) {
     let Some(a) = vm.host_data_mut::<Animation>(o.into()) else {
         return;
     };

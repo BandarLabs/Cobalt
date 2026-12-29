@@ -1,0 +1,245 @@
+//! Tests of a mouse that marks text, moves sliders and carries things.
+
+use crate::ui::{self, PointerKind};
+use crate::{LivePage, Options};
+use std::rc::Rc;
+use std::time::Duration;
+
+const BASE: &str = "<style>body { margin: 0; font: 16px/20px serif }
+    div, p, input { margin: 0; display: block; height: 20px; width: 200px }</style>
+    <script>const said = []; const say = e => said.push(e.type)</script>";
+
+fn page_of(html: &str) -> LivePage {
+    let options = Options {
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let net = Box::new(crate::net::Offline::new());
+    let mut p = LivePage::new("https://example.org/", options, net);
+    p.read(&format!("<!doctype html>{BASE}{html}"));
+    p.end();
+    p.run(Duration::from_millis(50));
+    p
+}
+type At = (f64, f64);
+/// The first button goes down at the first place and up at the last.
+fn drag(p: &mut LivePage, places: &[At]) {
+    p.act(|vm| {
+        let id = ui::new_pointer(vm, PointerKind::Mouse);
+        for (i, &at) in places.iter().enumerate() {
+            let under = crate::geometry::hit(vm, None, at);
+            ui::pointer_move(vm, id, under, at)?;
+            if i == 0 {
+                ui::pointer_down(vm, id, 0)?;
+            }
+        }
+        ui::pointer_up(vm, id, 0)
+    })
+    .expect("the mouse is heard");
+    p.run(Duration::from_millis(50));
+}
+fn say(p: &mut LivePage, script: &str) -> String {
+    p.eval(script).unwrap_or_else(|e| e)
+}
+
+#[test]
+fn text_is_marked_by_drawing_over_it_unless_the_page_objects() {
+    let mut p = page_of("<p id=a>one two</p>");
+    drag(&mut p, &[(1.0, 10.0), (100.0, 10.0), (190.0, 10.0)]);
+    assert_eq!(say(&mut p, "getSelection() + ''"), "one two");
+    let mut p = page_of("<p id=a onselectstart='return false'>one two</p>");
+    drag(&mut p, &[(1.0, 10.0), (190.0, 10.0)]);
+    assert_eq!(say(&mut p, "getSelection() + ''"), "");
+}
+#[test]
+fn a_slider_follows_the_mouse_and_tells_of_the_end_once() {
+    let mut p = page_of("<input id=r type=range value=0 oninput=say(event) onchange=say(event)>");
+    drag(&mut p, &[(10.0, 10.0), (100.0, 10.0), (199.0, 10.0)]);
+    assert_eq!(say(&mut p, "r.value"), "100");
+    let told = say(&mut p, "said.join()");
+    assert!(told.starts_with("input,"), "{told}");
+    assert_eq!(told.matches("change").count(), 1, "{told}");
+}
+#[test]
+fn a_thing_is_carried_to_where_it_is_wanted() {
+    let mut p = page_of(
+        "<div id=a draggable=true ondragstart=\"event.dataTransfer.setData('text', 'x')\">a</div>\
+         <div id=b ondragover='event.preventDefault()' \
+         ondrop=\"said.push('drop ' + event.dataTransfer.getData('text'))\">b</div>\
+         <script>a.ondragend = say; a.onclick = say</script>",
+    );
+    drag(&mut p, &[(20.0, 10.0), (30.0, 25.0), (30.0, 30.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "drop x,dragend");
+}
+#[test]
+fn what_is_dropped_where_nobody_wants_it_goes_nowhere() {
+    let mut p = page_of(
+        "<div id=a draggable=true>a</div><div id=b ondrop=say(event)>b</div>\
+         <script>a.ondragend = say</script>",
+    );
+    drag(&mut p, &[(20.0, 10.0), (30.0, 25.0), (30.0, 30.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "dragend");
+}
+#[test]
+fn text_in_a_field_is_marked_and_not_carried_off() {
+    let mut p = page_of(
+        "<div draggable=true ondragstart=say(event)><input value='one two'></div>\
+         <select draggable=true ondragstart=say(event)><option>x</select>",
+    );
+    drag(&mut p, &[(5.0, 10.0), (60.0, 10.0)]);
+    drag(&mut p, &[(5.0, 30.0), (60.0, 60.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "");
+}
+#[test]
+fn a_press_belongs_to_what_is_left_when_the_page_takes_away_what_was_pressed() {
+    let mut p = page_of(
+        "<div id=a onpointerup=say(event) onmouseup=say(event)>\
+         <p onpointerdown='this.remove()'>x</p></div>",
+    );
+    drag(&mut p, &[(20.0, 10.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "pointerup,mouseup");
+}
+#[test]
+fn the_times_of_what_a_reader_does_are_counted_and_kept() {
+    let mut p = page_of(
+        "<p id=a onclick='const t = performance.now(); while (performance.now() < t + 30);'>x</p>\
+         <script>var seen = []; new PerformanceObserver(l => seen.push(...l.getEntries())) \
+         .observe({ type: 'event', durationThreshold: 16 })</script>",
+    );
+    drag(&mut p, &[(20.0, 10.0)]);
+    p.run(Duration::from_millis(100));
+    assert_eq!(say(&mut p, "performance.eventCounts.get('click')"), "1");
+    assert_eq!(say(&mut p, "performance.interactionCount"), "1");
+    let one = "const c = seen.find(e => e.name == 'click'); \
+         [c.duration >= 16, c.target == a, c.interactionId > 0, \
+          c.processingEnd - c.processingStart >= 29].join()";
+    assert_eq!(say(&mut p, one), "true,true,true,true");
+}
+
+#[test]
+fn a_press_in_an_editable_text_puts_the_caret_there() {
+    let mut p = page_of(
+        "<div contenteditable>one <b>two</b></div><div contenteditable id=e><b id=b></b></div>",
+    );
+    drag(&mut p, &[(199.0, 10.0)]);
+    let at = "const s = getSelection(); [s.anchorNode.data, s.anchorOffset].join()";
+    assert_eq!(say(&mut p, at), "two,3");
+    drag(&mut p, &[(5.0, 30.0)]);
+    say(&mut p, "document.execCommand('insertText', false, 'x')");
+    assert_eq!(say(&mut p, "e.innerHTML"), "<b id=\"b\">x</b>");
+}
+#[test]
+fn an_empty_text_that_can_be_written_in_is_one_line_tall() {
+    let mut p = page_of(
+        "<style>div { height: auto }</style><div contenteditable id=a></div>\
+         <div id=b></div><div contenteditable id=c style='height: 5px'></div>",
+    );
+    let tall = "[a, b, c].map(e => e.offsetHeight).join()";
+    assert_eq!(say(&mut p, tall), "20,0,5");
+}
+#[test]
+fn a_drawing_tells_which_of_its_shapes_is_at_a_place() {
+    let mut p = page_of(
+        "<svg id=s width=100 height=100 style='display:block'>\
+         <rect id=r x=10 y=10 width=30 height=30 /><circle id=c cx=70 cy=70 r=20 />\
+         <path id=n d='M0 90h9v9z' fill=none /></svg>",
+    );
+    let hits = "[[20, 20], [70, 70], [52, 52], [5, 95]] \
+         .map(at => document.elementFromPoint(...at).id).join()";
+    assert_eq!(say(&mut p, hits), "r,c,s,s");
+}
+#[test]
+fn nothing_under_the_shade_of_a_dialog_or_out_of_use_is_hit() {
+    let mut p = page_of(
+        "<p id=a inert>x</p><p id=b>y</p>\
+         <dialog id=d style='top: 100px; margin: 0; height: 40px'>z</dialog>",
+    );
+    let hits = "[[5, 10], [5, 30]].map(at => document.elementFromPoint(...at).id).join()";
+    assert_eq!(say(&mut p, hits), ",b");
+    say(&mut p, "d.showModal()");
+    p.run(Duration::from_millis(50));
+    assert_eq!(say(&mut p, hits), "d,d");
+}
+/// Turns the wheel over a place. True when the page may scroll.
+fn turn(p: &mut LivePage, at: At) -> bool {
+    p.act(|vm| {
+        let n = crate::geometry::hit(vm, None, at).expect("something is there");
+        ui::wheel(vm, n, at, (0.0, 10.0))
+    })
+    .expect("the wheel is heard")
+}
+#[test]
+fn the_wheel_stays_with_what_it_began_to_turn_over() {
+    let mut p = page_of(
+        "<p id=a>x</p><p id=b>y</p><script>const at = []; \
+         onwheel = e => { at.push(e.target.id); if (e.target == a) a.before(b) }</script>",
+    );
+    assert!(turn(&mut p, (5.0, 10.0)));
+    turn(&mut p, (5.0, 10.0));
+    assert_eq!(say(&mut p, "at.join()"), "a,a");
+    std::thread::sleep(Duration::from_millis(520));
+    turn(&mut p, (5.0, 10.0));
+    assert_eq!(say(&mut p, "at.join()"), "a,a,b");
+}
+#[test]
+fn the_wheel_and_the_mouse_reach_into_a_frame() {
+    let mut p = page_of(
+        "<iframe id=f srcdoc='<body style=\"margin:0\"><p id=in style=\"margin:0;height:50px\">x' style='border:0'></iframe>",
+    );
+    p.run(Duration::from_millis(200));
+    say(
+        &mut p,
+        "for (const k of ['wheel', 'click']) f.contentWindow.addEventListener(k, \
+         e => said.push(k + ' ' + e.target.id + ' ' + e.clientX))",
+    );
+    turn(&mut p, (5.0, 20.0));
+    drag(&mut p, &[(5.0, 20.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "wheel in 5,click in 5");
+}
+#[test]
+fn the_wheel_moves_what_is_around_a_box_at_its_end_unless_that_keeps_it_there() {
+    let rest = |style: &str| {
+        let mut p = page_of(&format!(
+            "<style>#out {{ height: 100px; overflow: auto }}
+             #in {{ height: 50px; overflow: auto; {style} }} p {{ margin: 0; height: 400px }}</style>
+             <div id=out><div id=in><p id=a></p></div><p></p></div><script>
+             document.getElementById('in').scrollTop = 1000</script>"
+        ));
+        p.act(|vm| {
+            let n = crate::geometry::hit(vm, None, (5.0, 10.0)).expect("a box");
+            crate::boxes::scroll::by_wheel(vm, n, (0.0, 30.0));
+            Ok(())
+        });
+        say(&mut p, "document.getElementById('out').scrollTop")
+    };
+    assert_eq!(rest(""), "30");
+    assert_eq!(rest("overscroll-behavior: contain"), "0");
+    assert_eq!(rest("overscroll-behavior-x: none"), "30");
+}
+#[test]
+fn the_click_of_a_label_says_what_made_it() {
+    let mut p = page_of(
+        "<label style='display:block'>text<input type=checkbox id=c style='display:none'>\
+         </label><script>c.onclick = e => said.push(e.pointerType, e.clientX)</script>",
+    );
+    drag(&mut p, &[(5.0, 10.0)]);
+    assert_eq!(say(&mut p, "said.join() + c.checked"), "mouse,5true");
+}
+#[test]
+fn what_was_under_the_mouse_is_entered_again_when_it_was_moved() {
+    let mut p = page_of(
+        "<div id=a><p id=b>x</p></div><script>for (const k of ['over', 'out']) \
+         b['onpointer' + k] = say; b.onpointerdown = () => a.append(b)</script>",
+    );
+    drag(&mut p, &[(5.0, 10.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "pointerover,pointerover");
+}
+#[test]
+fn a_carried_thing_keeps_a_list_of_what_it_holds() {
+    let mut p = page_of("");
+    let script = "const d = new DataTransfer, i = d.items, f = d.files; \
+         const one = i.add('x', 'text/plain'); i.add(new File(['y'], 'n')); \
+         const all = [one.kind, i.length, f.length, d.types + '', d.files === f]; \
+         i.clear(); all.concat(i.length, f.length).join()";
+    assert_eq!(say(&mut p, script), "string,2,1,text/plain,Files,true,0,0");
+}

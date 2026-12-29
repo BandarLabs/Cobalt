@@ -7,6 +7,7 @@
 //! somebody is offered on the first day is what they find again later.
 
 mod art;
+pub mod welcome;
 
 pub use art::{Art, Picture};
 

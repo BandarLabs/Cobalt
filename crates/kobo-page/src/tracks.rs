@@ -5,13 +5,14 @@ use crate::conv;
 use crate::cues::{Cue, TEXT_TRACK_CUE, VTT_CUE, VTT_REGION};
 use crate::error::dom_error;
 use crate::event::{dispatch, fire, trusted, Target, EVENT, EVENT_TARGET, QUIET, TRACK_EVENT};
+use crate::fetch::load::{self, Ask, Mode, News};
 use crate::global::this_is;
 use crate::handler::on;
 use crate::html::{MEDIA, TRACK};
 use crate::idl::{
     illegal_this, need, new_object, op, ro, rw, same, Attr, Interface, Method, INTERFACE,
 };
-use crate::net::{Arrival, Rank, Request};
+use crate::net::Rank;
 use crate::page::{page, wrap, Part};
 use crate::streams::{host_data, is, of};
 use crate::url::Url;
@@ -57,7 +58,7 @@ struct Tracks {
     states: HashMap<NodeId, (u8, u32)>,
     /// Players whose usual tracks are soon to be turned on.
     asked: HashSet<Obj>,
-    coming: HashMap<u64, (NodeId, u32, Vec<u8>)>,
+    coming: HashMap<(NodeId, u32), Vec<u8>>,
 }
 impl Part for Tracks {
     fn as_any(&self) -> &dyn Any {
@@ -75,7 +76,7 @@ impl Part for Tracks {
         self.lists.retain(|_, l| m.has_object(l.0));
     }
     fn nodes(&self) -> Vec<NodeId> {
-        self.coming.values().map(|c| c.0).collect()
+        self.coming.keys().map(|c| c.0).collect()
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.states.retain(|&n, _| !gone(n));
@@ -533,42 +534,45 @@ fn fetch(vm: &mut Vm, job: Value) -> Res<()> {
         finish(vm, n, turn, None);
         return Ok(());
     };
-    if url.starts_with("data:") {
-        let file = Url::parse(&url, None).and_then(|u| crate::fetch::data::read(&u));
-        finish(vm, n, turn, file.map(|f| f.1));
+    let Some(mut url) = Url::parse(&url, None) else {
+        finish(vm, n, turn, None);
         return Ok(());
-    }
-    let mut request = Request::get(&url);
-    request.initiator = "track";
-    request.rank = Rank::Later;
-    let request = page(vm).sign(request);
-    let id = page(vm).wire.borrow_mut().start(request);
-    page(vm).wire.borrow_mut().stands_apart(id);
-    state(vm).coming.insert(id, (n, turn, Vec::new()));
+    };
+    crate::blob::hold(vm, &mut url);
+    // Its text can be read by the page, so another site has to agree, which it
+    // is only asked when the player says so.
+    let p = page(vm);
+    let player = p.dom.parent(n);
+    let across = player.and_then(|m| p.dom.attr(m, &local_name!("crossorigin")));
+    let mut ask = Ask::of_element(url, across, Mode::SameOrigin);
+    ask.initiator = "track";
+    ask.rank = Rank::Later;
+    load::start(vm, ask, hear, job);
     Ok(())
 }
-/// Something came from the network. False when it was not for a track.
-pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
-    let Some((n, turn, body)) = state(vm).coming.get_mut(&id) else {
-        return false;
-    };
-    let (n, turn) = (*n, *turn);
-    let good = match what {
-        Arrival::Head(h) if !(200..300).contains(&h.status) => false,
-        Arrival::Data(d) => {
-            body.extend_from_slice(d);
-            return true;
+fn hear(vm: &mut Vm, job: Value, news: News) -> Res<()> {
+    let v = vm.collect(job)?;
+    let whose = (conv::node(vm, v[0])?, vm.to_uint32(v[1])?);
+    let good = match news {
+        News::Sent(_) => return Ok(()),
+        News::Head(answer, _) => {
+            if (200..300).contains(&answer.status) {
+                state(vm).coming.insert(whose, Vec::new());
+            }
+            return Ok(());
         }
-        Arrival::Head(_) | Arrival::Sent(_) | Arrival::Picture(..) => return true,
-        Arrival::Done => true,
-        Arrival::Failed(_) => false,
+        News::Data(d) => {
+            if let Some(body) = state(vm).coming.get_mut(&whose) {
+                body.extend_from_slice(d);
+            }
+            return Ok(());
+        }
+        News::Done => true,
+        News::Failed(_) | News::Stopped => false,
     };
-    let body = state(vm).coming.remove(&id).map(|c| c.2);
-    if !good && !matches!(what, Arrival::Failed(_)) {
-        page(vm).wire.borrow_mut().cancel(id);
-    }
-    finish(vm, n, turn, body.filter(|_| good));
-    true
+    let body = state(vm).coming.remove(&whose).filter(|_| good);
+    finish(vm, whose.0, whose.1, body);
+    Ok(())
 }
 fn finish(vm: &mut Vm, n: NodeId, turn: u32, body: Option<Vec<u8>>) {
     if !is_current(vm, n, turn) {

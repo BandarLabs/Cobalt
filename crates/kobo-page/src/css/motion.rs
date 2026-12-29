@@ -1174,14 +1174,15 @@ fn begin_animation(vm: &mut Vm, k: Key, a: &Animation, since: f64) -> Under {
         name: (&*a.name).into(),
         timers,
         began,
-        // One that is held from the start has not gone any way yet.
+        // One that is held from the start has not moved, however long it took to
+        // come to it.
         held: a.is_paused.then_some(-a.delay),
         by: Some(a.clone()),
         between: None,
         batch: 0,
         object: None,
         is_steered: false,
-        owes: [false; 2],
+        owes: [a.is_paused; 2],
     }
 }
 /// Whether nothing is to be seen or heard of a movement any more.
@@ -1224,17 +1225,29 @@ fn go_on(vm: &mut Vm, k: Key, u: Under, a: Animation) -> Under {
 fn hold(vm: &mut Vm, k: Key, mut u: Under, a: Animation) -> Under {
     let now = moment(vm);
     if a.is_paused {
-        u.held = u.held.or(Some(now - u.began));
+        if u.held.is_none() {
+            u.held = Some(now - u.began);
+            // The end of one that goes on forever is not planned, and still to come.
+            u.owes[1] |= u.by.as_ref().is_some_and(|b| b.length().is_infinite());
+        }
         for t in std::mem::take(&mut u.timers) {
             crate::task::cancel(vm, t);
         }
         let name = u.name.clone();
-        let coming = &mut motions(vm).coming;
-        coming.retain(|_, c| !(c.target == k && c.name == name));
+        motions(vm).coming.retain(|_, c| {
+            let is_mine = c.target == k && c.name == name;
+            u.owes[0] |= is_mine && c.kind == "animationstart";
+            u.owes[1] |= is_mine && c.kind == "animationend";
+            !is_mine
+        });
     } else if let Some(held) = u.held.take() {
         u.began = now - held;
-        let told = (held > 0.0).then(|| a.round(held));
-        u.timers = plan_all(vm, k, &a, u.began, told);
+        let owes = std::mem::take(&mut u.owes);
+        let told = (!owes[0]).then(|| a.round(held));
+        // One that was held after its end has nothing more to tell.
+        if owes[1] {
+            u.timers = plan_all(vm, k, &a, u.began, told);
+        }
     }
     u.by = Some(a);
     u
@@ -1336,6 +1349,40 @@ mod tests {
         said(&mut p, "a.style.animationPlayState = 'running'");
         pass(&mut p, 400);
         assert_eq!(said(&mut p, "log.join()"), "animationstart,animationend");
+    }
+
+    #[test]
+    fn what_a_held_animation_has_told_is_told_once_and_the_rest_later() {
+        let mut p = page(
+            "<style>@keyframes in { to { height: 30px } } p { animation: in 200ms linear }</style>
+             <p id=a style='animation-delay: -50ms; animation-play-state: paused'></p>
+             <p id=b style='animation-fill-mode: forwards'></p>
+             <script>var log = [];
+             a.onanimationstart = a.onanimationend = e => log.push('a' + e.type.slice(9));
+             b.onanimationstart = b.onanimationend = e => log.push('b' + e.type.slice(9))</script>",
+        );
+        let pass = |p: &mut LivePage, long: u64| {
+            said(p, &format!("setTimeout(() => 0, {long}); 0"));
+            p.run(Duration::from_millis(long + 50));
+        };
+        pass(&mut p, 400);
+        assert_eq!(said(&mut p, "log.join()"), "bstart,bend");
+        // It was part of the way on when it was held, and nobody was told so.
+        said(&mut p, "log = []; a.style.animationPlayState = 'running'");
+        pass(&mut p, 400);
+        assert_eq!(said(&mut p, "log.join()"), "astart,aend");
+        // This one had come to its end before it was held.
+        said(
+            &mut p,
+            "log = []; b.style.animationPlayState = 'paused'; b.offsetTop",
+        );
+        pass(&mut p, 20);
+        said(
+            &mut p,
+            "b.style.animationPlayState = 'running'; b.offsetTop",
+        );
+        pass(&mut p, 400);
+        assert_eq!(said(&mut p, "log.join()"), "");
     }
 
     #[test]

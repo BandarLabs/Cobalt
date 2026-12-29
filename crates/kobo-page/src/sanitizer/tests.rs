@@ -21,7 +21,7 @@ fn settle(p: &mut LivePage) {
 }
 /// The last thing that a script gives, as text.
 fn value(p: &mut LivePage, source: &str) -> String {
-    let got = p.eval(&format!("String((0, eval)({source:?}))"));
+    let got = p.eval(source);
     got.expect("runs").trim_matches('"').to_string()
 }
 /// What becomes of some markup with a sanitizer, once by a safe method and

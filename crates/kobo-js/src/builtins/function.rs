@@ -5,6 +5,7 @@ use crate::atom::{sym, Atom};
 use crate::code::ArgsObject;
 use crate::data::{Bound, Kind};
 use crate::heap::{flag, Object};
+use crate::program::Making;
 use crate::shape::{attr, ShapeId};
 use crate::value::{Env, Obj, Res, Value};
 use crate::vm::{Call, Desc, NativeFn, Vm};
@@ -196,10 +197,21 @@ impl Vm {
 fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
     let last = c.argc.saturating_sub(1);
     let mut params = vm.heap.name(Atom::EMPTY);
+    let mut is_vouched = true;
+    let mut text = |vm: &mut Vm, v: Value| match vm.script_text(v) {
+        Some((t, vouched)) => {
+            is_vouched &= vouched;
+            Ok(t)
+        }
+        None => {
+            is_vouched = false;
+            vm.to_string(v)
+        }
+    };
     let comma = vm.heap.char(b',');
     for i in 0..last {
         let p = c.arg(vm, i);
-        let p = vm.to_string(p)?;
+        let p = text(vm, p)?;
         if i > 0 {
             params = vm.concat(params, comma)?;
         }
@@ -209,20 +221,21 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
         vm.heap.name(Atom::EMPTY)
     } else {
         let b = c.arg(vm, last);
-        vm.to_string(b)?
+        text(vm, b)?
     };
     let new_target = if c.is_construct() {
         c.new_target
     } else {
         c.func.into()
     };
-    vm.compile_dynamic(
-        params,
-        body,
-        c.data & ASYNC != 0,
-        c.data & GENERATOR != 0,
-        new_target,
-    )
+    let making = Making {
+        params: Some(params),
+        text: body,
+        is_async: c.data & ASYNC != 0,
+        is_generator: c.data & GENERATOR != 0,
+        is_vouched: is_vouched && c.argc > 0,
+    };
+    vm.compile_dynamic(&making, new_target)
 }
 
 fn this_callable(vm: &mut Vm, c: &Call, method: &str) -> Res<Value> {

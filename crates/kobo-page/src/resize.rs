@@ -335,7 +335,7 @@ fn tell(vm: &mut Vm, news: Vec<News>) -> Res<()> {
         let done = vm.call(f, n.observer.into(), &[list.into(), n.observer.into()]);
         let done = match done {
             Err(t) if t.is_stopped() => Err(t),
-            Err(t) => crate::script::report(vm, t.value()),
+            Err(t) => crate::script::report_of(vm, f, t.value()),
             Ok(_) => crate::script::checkpoint(vm),
         };
         vm.release(mark);

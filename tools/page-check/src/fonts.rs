@@ -26,17 +26,18 @@ impl Squares {
         (!book.rules_for(font, text).is_empty()).then_some(book)
     }
 }
-/// The fonts for a page, by whether it speaks of any of its own.
-pub fn of(page: &str) -> (Squares, Option<Rc<FontBook>>) {
+/// The fonts for a page. Its text is only measured with real ones where it
+/// speaks of any of its own.
+pub fn of(page: &str) -> (Squares, Rc<FontBook>) {
+    let book = Rc::new(FontBook::new());
     let speaks = ["@font-face", "FontFace", "document.fonts"];
-    let book = speaks.iter().any(|s| page.contains(s)).then(|| {
-        let book = FontBook::new();
+    let is_own = speaks.iter().any(|s| page.contains(s));
+    if is_own {
         book.set_density(1.0);
-        Rc::new(book)
-    });
+    }
     let squares = Squares {
         scale: 1.0,
-        book: book.clone(),
+        book: is_own.then(|| book.clone()),
     };
     (squares, book)
 }

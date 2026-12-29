@@ -216,7 +216,7 @@ static REGISTRY: Interface = Interface {
     ..INTERFACE
 };
 /// A loop over the object calls the very function with this name.
-fn walked_by(vm: &mut Vm, proto: Obj, name: &str) {
+pub fn walked_by(vm: &mut Vm, proto: Obj, name: &str) {
     let key = vm.intern(name);
     if let Ok(f) = vm.get(proto, key) {
         vm.put_new(proto, sym::ITERATOR, f, attr::HIDDEN);
@@ -287,7 +287,7 @@ fn name_arg(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = conv::value(vm, &t);
     Ok(vm.root(v))
 }
-fn for_each(vm: &mut Vm, c: &Call, of: Obj, is_set: bool) -> Res<Value> {
+pub fn for_each(vm: &mut Vm, c: &Call, of: Obj, is_set: bool) -> Res<Value> {
     let (f, this) = (c.arg(vm, 0), c.arg(vm, 1));
     let f = conv::callback(vm, f)?;
     let mut at = sets::Cursor::default();

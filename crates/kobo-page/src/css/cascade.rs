@@ -739,7 +739,7 @@ impl Names {
         };
         // Which side a logical one is about hangs on the direction of text.
         match props::group(p) {
-            Some(g) => group_members(g.name).iter().for_each(|i| one(*i)),
+            Some(_) => props::members(p).iter().for_each(|i| one(*i)),
             None => one(p),
         }
     }
@@ -960,7 +960,9 @@ pub(super) fn looked_back(vm: &mut Vm, version: u64) {
     }
     fresh(vm);
     styles(vm).glance = None;
-    page(vm).dom.version = version;
+    let p = page(vm);
+    // The next change will get the number of the last one here.
+    (p.dom.version, p.styled) = (version, None);
     styles(vm).of.0 = version;
 }
 /// Whether a change to an element may take time.
@@ -1229,7 +1231,11 @@ impl fill::Source for Here<'_> {
         let bare = format!("({text})");
         if what == "supports" {
             let names = kobo_dom::select::Names::default();
-            let yes = media::supports(text, &names).or_else(|| media::supports(&bare, &names));
+            let doc = page(self.vm).dom.node(self.k.0).doc;
+            let holds =
+                super::decl::Holds::of_page(crate::document::is_old(&page(self.vm).dom, doc));
+            let yes = media::supports(text, &names, holds)
+                .or_else(|| media::supports(&bare, &names, holds));
             return yes == Some(true);
         }
         let doc = page(self.vm).dom.node(self.k.0).doc;
@@ -1291,20 +1297,6 @@ pub(super) fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
     let from_far = m.right_to_left != m.upward;
     let all = props::same_side(p, m.vertical, m.block_from_far, from_far);
     all.iter().map(|i| Name::Long(*i)).collect()
-}
-fn group_members(name: &'static str) -> Rc<[u16]> {
-    thread_local! {
-        static ALL: RefCell<HashMap<&'static str, Rc<[u16]>>> = RefCell::default();
-    }
-    ALL.with(|a| {
-        let mut a = a.borrow_mut();
-        let list = a.entry(name).or_insert_with(|| {
-            let all = 0..props::count();
-            all.filter(|i| props::group(*i).is_some_and(|g| g.name == name))
-                .collect()
-        });
-        list.clone()
-    })
 }
 
 // ---- Custom properties ----
@@ -2253,7 +2245,19 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
     outer.vertical = mode.vertical;
     let (env, lines, font) = own_font(vm, k, up.as_deref(), &outer);
     let prefers = super::watch::screen(vm).dark;
-    let dark = match given(vm, "color-scheme") {
+    let scheme = given(vm, "color-scheme");
+    let is_plain = match &scheme {
+        Some(t) => t.as_deref().is_none_or(|t| t == "normal"),
+        None => up.is_none(),
+    };
+    let scheme = match is_plain {
+        true => {
+            let said = super::scheme::of(page(vm), k.0);
+            said.map(|t| Some(t.into())).or(scheme)
+        }
+        false => scheme,
+    };
+    let dark = match scheme {
         Some(t) => t.is_some_and(|t| {
             let has = |w: &str| t.split(' ').any(|x| x == w);
             has("dark") && (prefers || !has("light"))

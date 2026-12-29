@@ -58,6 +58,8 @@ pub struct Sheets {
     /// Links whose `disabled` was taken away, which turns even an alternate
     /// sheet on.
     enabled: std::collections::HashSet<NodeId>,
+    /// The `style` that the page's rules refused last, with its text.
+    refused: Option<(NodeId, String)>,
     pub adopted: HashMap<NodeId, Obj>,
     groups: HashMap<NodeId, Rc<Group>>,
     loading: HashMap<u64, Load>,
@@ -102,6 +104,7 @@ impl Part for Sheets {
         self.adopted.retain(|n, _| !gone(*n));
         self.adopted_in.retain(|n, _| !gone(*n));
         self.enabled.retain(|n| !gone(*n));
+        self.refused = self.refused.take().filter(|r| !gone(r.0));
         self.groups.retain(|n, _| !gone(*n));
         self.preferred.retain(|n, _| !gone(*n));
     }
@@ -111,11 +114,13 @@ pub fn sheets(vm: &mut Vm) -> &mut Sheets {
 }
 /// Other sheets are in use, or one has other rules, which its stamp tells.
 pub fn changed(vm: &mut Vm) {
+    page(vm).styled = None;
     sheets(vm).version += 1;
 }
 /// Something about the sheets is different that no stamp tells of, so styles
 /// have to be worked out anew.
 pub fn changed_all(vm: &mut Vm) {
+    page(vm).styled = None;
     let s = sheets(vm);
     s.version += 1;
     s.whole += 1;
@@ -246,6 +251,15 @@ pub fn forget(vm: &mut Vm, doc: NodeId) {
     let left = told.into_iter().filter(|&n| dom.node(n).doc != doc);
     sheets(vm).telling = left.collect();
 }
+/// Something has another place now. Where a sheet stands decides which rules
+/// have the last word.
+pub fn moved(vm: &mut Vm, top: NodeId) {
+    let all: Vec<NodeId> = sheets(vm).of.keys().copied().collect();
+    if all.iter().any(|&n| page(vm).dom.contains(top, n)) {
+        sheets(vm).order.of = None;
+        changed(vm);
+    }
+}
 /// Elements left the document, and their sheets with them.
 pub fn removed(vm: &mut Vm) {
     let s = sheets(vm);
@@ -324,6 +338,11 @@ pub fn holds_end(vm: &mut Vm) -> bool {
     };
     all.iter().any(|n| p.dom.ancestors(*n).any(|a| a == body))
 }
+/// Whether an element waits for its sheet, and if so, whether that is one the
+/// parser has come to.
+pub fn waits_for(vm: &mut Vm, n: NodeId) -> Option<bool> {
+    sheets(vm).groups.get(&n).map(|g| g.blocks.get())
+}
 /// Whether a document waits for sheets.
 pub fn is_waiting(vm: &mut Vm, doc: NodeId) -> bool {
     let all: Vec<NodeId> = sheets(vm).groups.keys().copied().collect();
@@ -354,7 +373,12 @@ pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
         }
     }
     drop_sheet(vm, n);
+    let refused = sheets(vm).refused.take();
+    if refused.is_some_and(|r| r.0 == n && r.1 == text) {
+        return Ok(());
+    }
     if !crate::csp::may_run(vm, Some(n), crate::csp::What::Style, &text) {
+        sheets(vm).refused = Some((n, text));
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| tell(vm, v, "error"), v);
         return Ok(());
@@ -364,6 +388,7 @@ pub fn style(vm: &mut Vm, n: NodeId) -> Res<()> {
     let title = attr(vm, n, "title").unwrap_or_default();
     let in_shadow = page(vm).dom.root(n) != doc;
     let mut sheet = Sheet::new(&text, &base);
+    sheet.is_old = crate::document::is_old(&page(vm).dom, doc);
     sheet.title = RefCell::new(if in_shadow { String::new() } else { title });
     let list = attr(vm, n, "media").unwrap_or_default();
     *sheet.media.borrow_mut() = media::parse(&list);
@@ -478,7 +503,9 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
     };
     if let Some(s) = supports {
         let names = sheet.names.borrow().clone();
-        let yes = media::supports(s, &names).or_else(|| media::supports(&format!("({s})"), &names));
+        let holds = super::decl::Holds::of_page(sheet.is_old);
+        let yes = media::supports(s, &names, holds)
+            .or_else(|| media::supports(&format!("({s})"), &names, holds));
         if yes != Some(true) {
             return;
         }
@@ -496,26 +523,34 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
         let above = s.owner_rule.borrow().upgrade();
         at = above.and_then(|r| r.home());
     }
-    let request = request(vm, &url, false);
+    let mut request = request(&url, None);
+    request.told = sheet.href.as_ref().map_or("", |_| &*sheet.base).into();
     start(vm, g, Whose::Import(r), request);
 }
-/// What is asked for a sheet. `across` means that another site has to agree.
-pub fn request(vm: &mut Vm, url: &str, across: bool) -> Request {
+/// What is asked for a sheet. `across` is what `crossorigin` says, if it is
+/// there: another site has to agree then.
+pub fn request(url: &str, across: Option<&str>) -> Request {
     let mut request = Request::get(url);
     request.initiator = "link";
-    if across {
-        crate::script::ask_across(vm, &mut request);
+    request.dest = "style";
+    if let Some(how) = across {
+        request.across(how);
     }
     let accept = "text/css,*/*;q=0.1";
     request.headers.push(("Accept".into(), accept.into()));
     request
 }
+/// What a page may ask for ahead of its use, but for what scripts fetch.
+const PRELOADED: [&str; 5] = ["font", "image", "script", "style", "track"];
 fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
     g.left.set(g.left.get() + 1);
     if matches!(whose, Whose::Ahead { is_sheet: false }) {
         if let Some(accept) = request.headers.last_mut() {
             accept.1 = "*/*".into();
         }
+        let wanted = attr(vm, g.owner, "as").unwrap_or_default();
+        let known = PRELOADED.iter().find(|w| w.eq_ignore_ascii_case(&wanted));
+        request.dest = known.copied().unwrap_or("");
     }
     if g.blocks.get() {
         request.rank = Rank::First;
@@ -660,8 +695,9 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
         page(vm).scripts.sheets -= 1;
         crate::reader::hold_load(vm, true);
     }
-    let across = attr(vm, n, "crossorigin").is_some();
-    let mut request = request(vm, &url, across);
+    let across = attr(vm, n, "crossorigin");
+    let mut request = request(&url, across.as_deref());
+    request.policy = crate::fetch::policy::of_element(page(vm), n);
     if !applies(vm, &blank) {
         request.rank = Rank::Later;
     }
@@ -770,10 +806,8 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
         failed = !crate::csp::may_go_on(vm, Some(n), what, (&l.head.url, &l.url));
     }
     if let Whose::Ahead { is_sheet } = l.whose {
-        let closed =
-            attr(vm, n, "crossorigin").is_some() && !crate::script::may_read(vm, &l.url, &l.head);
-        l.group.failed.set(failed || closed);
-        if is_sheet && !failed && !closed {
+        l.group.failed.set(failed);
+        if is_sheet && !failed {
             sheets(vm).ahead.insert(l.url, (l.head, l.body));
         }
         return end_of_one(vm, &l.group);
@@ -820,10 +854,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let own = crate::handler::page_origin(vm);
     let same = l.head.url.starts_with("data:") || crate::url::origin(&l.head.url) == own;
     let doc = page(vm).dom.node(n).doc;
-    let quirks = page(vm)
-        .dom
-        .document(doc)
-        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let quirks = crate::document::is_old(&page(vm).dom, doc);
     // What names no type at all is as good as nothing, and old pages may be
     // wrong about their own files. But a site that wants its word taken
     // strictly has to have said that this is a sheet.
@@ -837,12 +868,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     }
     let mut closed = !same;
     if matches!(l.whose, Whose::Link) {
-        if attr(vm, n, "crossorigin").is_some() {
-            if !crate::script::may_read(vm, &l.url, &l.head) {
-                return None;
-            }
-            closed = false;
-        }
+        closed &= attr(vm, n, "crossorigin").is_none();
         let integrity = attr(vm, n, "integrity").unwrap_or_default();
         if !integrity.is_empty() && (closed || !crate::fetch::sha::matches(&l.body, &integrity)) {
             return None;
@@ -858,6 +884,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let mut sheet = Sheet::new(&text, &l.head.url);
     sheet.href = Some(l.url.clone());
     sheet.closed = closed;
+    sheet.is_old = quirks;
     match &l.whose {
         Whose::Link => {
             sheet.title = RefCell::new(attr(vm, n, "title").unwrap_or_default());

@@ -305,6 +305,63 @@ impl FramePlanner {
         true
     }
 
+    /// Records the part of a transition that was applied, when the panel was
+    /// still busy where the rest of it goes.
+    ///
+    /// Only `applied` is remembered as shown, so planning the same surface
+    /// again finds exactly what is still owed. Only its changed pixels count
+    /// towards the next clean for the same reason: the rest are counted when
+    /// they are shown, and counting them twice would bring the flash forward.
+    pub fn commit_part(
+        &mut self,
+        surface: &Surface,
+        transition: &FrameTransition,
+        applied: &[FrameRegion],
+    ) -> bool {
+        if applied.len() == transition.regions.len() {
+            return self.commit(surface, transition);
+        }
+        if applied.is_empty() || transition.full || !self.matches(surface) {
+            return false;
+        }
+        let flipped = applied
+            .iter()
+            .filter_map(|update| self.rows(update.region))
+            .flatten()
+            .map(|row| Self::count_changes(&surface.pixels[row.clone()], &self.previous[row]))
+            .sum();
+        self.commit(
+            surface,
+            &FrameTransition {
+                regions: applied.to_vec(),
+                dirty: self.dirty.saturating_add(flipped),
+                ..transition.clone()
+            },
+        )
+    }
+
+    /// Whether the panel already shows `region` as `surface` has it.
+    #[must_use]
+    pub fn shows(&self, surface: &Surface, region: Rect) -> bool {
+        self.started
+            && self.matches(surface)
+            && self.rows(region).is_some_and(|mut rows| {
+                rows.all(|row| Self::same(&surface.pixels[row.clone()], &self.previous[row]))
+            })
+    }
+
+    /// The pixels of each row of `region` that is on the panel, as ranges
+    /// into a frame.
+    fn rows(&self, region: Rect) -> Option<impl Iterator<Item = std::ops::Range<usize>>> {
+        let region = region.intersection(self.whole()?)?;
+        let left = usize::try_from(region.x).ok()?;
+        let top = usize::try_from(region.y).ok()?;
+        let across = usize::try_from(region.width).ok()?;
+        let down = usize::try_from(region.height).ok()?;
+        let width = self.width;
+        Some((top..top + down).map(move |y| y * width + left..y * width + left + across))
+    }
+
     #[must_use]
     pub const fn refreshes(&self) -> u64 {
         self.refreshes
@@ -1188,5 +1245,38 @@ mod tests {
         assert_eq!(update.regions[0].region.x, 0);
         assert_eq!(update.regions[0].region.width, 24);
         assert_eq!(update.dirty, 2);
+    }
+
+    #[test]
+    fn what_the_panel_could_not_take_is_still_owed_and_counted_once() {
+        let (mut planner, mut frame) = started(64, 64);
+        frame.pixels[0] = tone::INK;
+        frame.pixels[40 * 64 + 40] = tone::INK;
+        frame.pixels[40 * 64 + 41] = tone::INK;
+        let update = planner.plan(&frame).expect("two changes");
+        assert_eq!(update.regions.len(), 2);
+        assert_eq!(update.dirty, 3);
+        let (first, second) = (update.regions[0], update.regions[1]);
+        assert!(planner.commit_part(&frame, &update, &[first]));
+        assert_eq!(planner.dirty(), 1);
+        assert!(planner.shows(&frame, first.region));
+        assert!(!planner.shows(&frame, second.region));
+
+        let owed = planner.plan(&frame).expect("the second change");
+        assert_eq!(owed.regions, vec![second]);
+        assert_eq!(owed.dirty, 3);
+        assert!(planner.commit_part(&frame, &owed, &owed.regions));
+        assert_eq!(planner.dirty(), 3);
+        assert!(planner.plan(&frame).is_none());
+    }
+
+    #[test]
+    fn a_whole_panel_refresh_is_never_recorded_in_part() {
+        let frame = Surface::new(64, 64);
+        let mut planner = FramePlanner::new(64, 64);
+        let update = planner.plan(&frame).expect("the first frame");
+        assert!(!planner.commit_part(&frame, &update, &[]));
+        assert!(!planner.shows(&frame, update.region));
+        assert_eq!(planner.plan(&frame), Some(update));
     }
 }

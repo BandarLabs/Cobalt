@@ -1,6 +1,7 @@
 //! Scrolling: of the window, of a frame, and of elements with more in them
 //! than they show.
 
+use super::snap::{self, Going};
 use super::Boxes;
 use crate::conv;
 use crate::css::containers::{Measure, Scrolling};
@@ -25,10 +26,7 @@ pub enum Pane {
 /// for the window, and in old pages the body does.
 pub fn pane_of(p: &Page, n: NodeId) -> Option<Pane> {
     let doc = p.dom.node(n).doc;
-    let is_old = p
-        .dom
-        .document(doc)
-        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let is_old = crate::document::is_old(&p.dom, doc);
     if p.dom.document_element(doc) == Some(n) {
         return (!is_old).then_some(Pane::Window(doc));
     }
@@ -53,9 +51,9 @@ pub fn position(p: &Page, pane: Pane) -> (f64, f64) {
         Pane::Element(n) => b.scrolls.get(&n).copied().unwrap_or_default(),
     }
 }
-/// How far it can go: the least and the most to the right, and down. `None`
+/// Going far it can go: the least and the most to the right, and down. `None`
 /// for what does not scroll.
-fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
+pub(super) fn room(p: &mut Page, pane: Pane) -> Option<[(f64, f64); 2]> {
     if !super::is_on(p) {
         // Nobody knows how long the page is.
         let far = (0.0, f64::from(i32::MAX));
@@ -72,7 +70,11 @@ impl Boxes {
         match pane {
             Pane::Window(doc) => {
                 let root = p.dom.document_element(doc)?;
-                let r = self.reach(p, root);
+                let mut r = self.reach(p, root);
+                if let Some(ui) = p.part_ref::<Ui>().filter(|_| doc == p.main_doc()) {
+                    r[2] = r[2].max(ui.page_size.0);
+                    r[3] = r[3].max(ui.page_size.1);
+                }
                 let [w, h] = self.docs.get(&doc)?.flow.view().map(f64::from);
                 Some([(0.0, (r[2] - w).max(0.0)), (0.0, (r[3] - h).max(0.0))])
             }
@@ -119,24 +121,48 @@ impl Boxes {
 }
 /// Scrolls to a place, as far as that goes. True if anything has moved.
 pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
+    go_as(vm, pane, to, Going::To)
+}
+/// The same for one that goes so far from where it is.
+pub fn go_by(vm: &mut Vm, pane: Pane, by: (f64, f64)) -> bool {
+    let from = position(page(vm), pane);
+    go_as(vm, pane, (from.0 + by.0, from.1 + by.1), Going::By)
+}
+pub fn go_as(vm: &mut Vm, pane: Pane, to: (f64, f64), how: Going) -> bool {
     layout::refresh_for_script(vm);
     let p = page(vm);
-    let Some([x, y]) = room(p, pane) else {
+    let Some(to) = fitted(p, pane, to) else {
         return false;
     };
-    // Whole dots, as a screen has them.
+    if to == position(p, pane) {
+        return false;
+    }
+    let from = position(p, pane);
+    let has_moved = match snap::go(vm, pane, to, how) {
+        Some(moved) => moved,
+        None => put(vm, pane, to),
+    };
+    if matches!(how, Going::By) && has_moved {
+        let to = position(page(vm), pane);
+        went(page(vm), pane, (to.0 - from.0, to.1 - from.1));
+    }
+    has_moved
+}
+/// The nearest place to one that a pane can be scrolled to.
+fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f64)> {
+    let [x, y] = room(p, pane)?;
     let fit = |v: f64, (low, high): (f64, f64)| match v.is_finite() {
         true => v.max(low).min(high),
         false => 0.0,
     };
-    let mut to = (fit(to.0, x), fit(to.1, y));
-    if let Pane::Element(n) = pane {
-        if to != position(p, pane) {
-            to = snapped(vm, n, to);
-            to = (fit(to.0, x), fit(to.1, y));
-        }
-    }
+    Some((fit(to.0, x), fit(to.1, y)))
+}
+/// Has a pane scrolled so far.
+pub(super) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
     let p = page(vm);
+    let Some(to) = fitted(p, pane, to) else {
+        return false;
+    };
     if to == position(p, pane) {
         return false;
     }
@@ -165,15 +191,6 @@ pub fn go(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
     }
     p.tasks.draw();
     true
-}
-/// Scrolls by so much, which styles may ask about.
-pub fn go_by(vm: &mut Vm, pane: Pane, (x, y): (f64, f64)) -> bool {
-    layout::refresh_for_script(vm);
-    let from = position(page(vm), pane);
-    let has_moved = go(vm, pane, (from.0 + x, from.1 + y));
-    let to = position(page(vm), pane);
-    went(page(vm), pane, (to.0 - from.0, to.1 - from.1));
-    has_moved
 }
 /// Writes down which way something was scrolled.
 pub fn went(p: &mut Page, pane: Pane, (x, y): (f64, f64)) {
@@ -231,86 +248,6 @@ impl Boxes {
         }
         out
     }
-}
-/// So many of the things in a box are asked whether it stops at them.
-const STOPS: usize = 400;
-/// The place where a box stops that is nearest to one, by `scroll-snap-type`.
-fn snapped(vm: &mut Vm, pane: NodeId, to: (f64, f64)) -> (f64, f64) {
-    let kind = crate::css::value(vm, pane, "scroll-snap-type");
-    if kind == "none" {
-        return to;
-    }
-    let vertical = matches!(
-        crate::css::value(vm, pane, "writing-mode").chars().next(),
-        Some('v')
-    );
-    let on = match kind.split(' ').next().unwrap_or("") {
-        "both" => [true, true],
-        "x" => [true, false],
-        "y" => [false, true],
-        "inline" => [!vertical, vertical],
-        _ => [vertical, !vertical],
-    };
-    let p = page(vm);
-    let now = position(p, Pane::Element(pane));
-    let Some([left, top, w, h]) = p.part_ref::<Boxes>().and_then(|b| view_in(b, p, pane)) else {
-        return to;
-    };
-    let pads = SIDES.map(|s| length(vm, pane, &format!("scroll-padding-{s}"), w.min(h)));
-    // What is seen of it that things are brought to, along both ways.
-    let seen = [(pads[3], w - pads[1]), (pads[0], h - pads[2])];
-    let (to, now) = ([to.0, to.1], [now.0, now.1]);
-    let mut best: [Option<f64>; 2] = [None; 2];
-    let (mut at, mut count) = (page(vm).dom.following(pane, pane), 0);
-    while let Some(n) = at.filter(|_| count < STOPS) {
-        count += 1;
-        let dom = &page(vm).dom;
-        at = dom.following(n, pane);
-        if !dom.is_element(n) {
-            continue;
-        }
-        let align = crate::css::value(vm, n, "scroll-snap-align");
-        if align == "none" {
-            continue;
-        }
-        let p = page(vm);
-        let Some(r) = p.part_ref::<Boxes>().and_then(|b| b.border(p, n)) else {
-            continue;
-        };
-        let more = SIDES.map(|s| length(vm, n, &format!("scroll-margin-{s}"), 0.0));
-        // The first word is for the way down the page.
-        let mut words = align.split(' ');
-        let block = words.next().unwrap_or("none").to_string();
-        let along = words.next().unwrap_or(&block).to_string();
-        let ways = if vertical {
-            [&block, &along]
-        } else {
-            [&along, &block]
-        };
-        let parts = [
-            (r.x - left - more[3], r.x - left + r.width + more[1]),
-            (r.y - top - more[0], r.y - top + r.height + more[2]),
-        ];
-        for i in 0..2 {
-            let ((from, end), (first, last)) = (parts[i], seen[i]);
-            let stop = now[i]
-                + match &**ways[i] {
-                    "start" => from - first,
-                    "end" => end - last,
-                    "center" => (from + end - first - last) / 2.0,
-                    _ => continue,
-                };
-            if best[i].is_none_or(|b| (stop - to[i]).abs() < (b - to[i]).abs()) {
-                best[i] = Some(stop);
-            }
-        }
-    }
-    let must = kind.ends_with("mandatory");
-    let one = |i: usize| {
-        let near = |b: &f64| must || (b - to[i]).abs() < [w, h][i] / 3.0;
-        best[i].filter(|b| on[i] && near(b)).unwrap_or(to[i])
-    };
-    (one(0), one(1))
 }
 /// What a script gets for having something scrolled: a promise that is kept
 /// right away, since nothing glides on this screen.
@@ -401,7 +338,7 @@ impl Rest {
             _ => return None,
         })
     }
-    /// How far to go for what is from `a` to `b` in a view so long.
+    /// Going far to go for what is from `a` to `b` in a view so long.
     fn by(self, a: f64, b: f64, view: f64) -> f64 {
         match self {
             Rest::Start => a,
@@ -454,9 +391,9 @@ pub fn wanted_rest(vm: &mut Vm, c: &Call) -> Res<([Rest; 2], bool)> {
     }
     Ok((out, only_nearest))
 }
-const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+pub(super) const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 /// A length of an element's style in dots, a share being one of `all`.
-fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
+pub(super) fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
     let v = crate::css::value(vm, n, name);
     let number = |t: &str| t.trim().parse::<f64>().ok();
     match v.strip_suffix('%') {
@@ -464,7 +401,7 @@ fn length(vm: &mut Vm, n: NodeId, name: &str, all: f64) -> f64 {
         None => v.strip_suffix("px").and_then(number).unwrap_or(0.0),
     }
 }
-/// How much of what is in a pane is seen at once.
+/// Going much of what is in a pane is seen at once.
 pub fn room_of(p: &Page, pane: Pane) -> [f64; 2] {
     let b = p.part_ref::<Boxes>();
     let size = b.and_then(|b| match pane {
@@ -521,6 +458,10 @@ pub fn into_view(vm: &mut Vm, n: NodeId, [along, across]: [Rest; 2], only_neares
         (r.x, r.y) = (r.x + x, r.y + y);
         r = cut(r, [x, y, w, h]);
     }
+}
+/// The nearest pane around an element in its own document.
+pub(super) fn pane_around(p: &Page, n: NodeId) -> Option<Pane> {
+    panes_around(p, n).into_iter().next()
 }
 /// What scrolls around an element in its own document, the nearest first.
 fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
@@ -612,10 +553,10 @@ fn bring_in(vm: &mut Vm, r: Rect, pane: Pane, [x, y]: [Rest; 2], around: [f64; 4
     })
 }
 /// Scrolls what is under a wheel, or what is around that once it cannot go
-/// any further.
-pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
+/// any further and does not keep the rest to itself.
+pub fn by_wheel(vm: &mut Vm, n: NodeId, mut by: (f64, f64)) {
     layout::refresh_for_script(vm);
-    let mut at = Some(n);
+    let mut at = crate::ui::turning(vm, None).or(Some(n));
     while let Some(e) = at {
         let p = page(vm);
         let doc = p.dom.node(e).doc;
@@ -626,13 +567,34 @@ pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
         if go_by(vm, pane, by) {
             return;
         }
+        let keeps = keeps_rest(vm, e, pane);
+        by.0 = if keeps[0] { 0.0 } else { by.0 };
+        by.1 = if keeps[1] { 0.0 } else { by.1 };
+        if by == (0.0, 0.0) {
+            return;
+        }
         let p = page(vm);
         at = crate::focus::flat_parent(p, e)
             .filter(|&u| p.dom.is_element(u))
             .or_else(|| crate::frame::around(p, doc));
     }
 }
-/// How large all of the page is, as far as anybody knows.
+/// Whether `overscroll-behavior` has what is around a pane stay where it is
+/// once the pane is at its end, across and down. It counts only in the
+/// directions that the pane is made to scroll in.
+fn keeps_rest(vm: &mut Vm, e: NodeId, pane: Pane) -> [bool; 2] {
+    let scrolls = match pane {
+        Pane::Window(_) => [true; 2],
+        Pane::Element(_) => {
+            let own = page(vm).part_ref::<Boxes>().and_then(|b| b.dress(e));
+            own.map_or([false; 2], |d| d.look.overflow.map(Overflow::scrolls))
+        }
+    };
+    let names = ["overscroll-behavior-x", "overscroll-behavior-y"];
+    let mut says = |i: usize| scrolls[i] && crate::css::value(vm, e, names[i]) != "auto";
+    [says(0), says(1)]
+}
+/// Going large all of the page is, as far as anybody knows.
 pub fn page_size(p: &mut Page) -> (f64, f64) {
     let told = p.part::<Ui>().page_size;
     let root = p.dom.document_element(p.main_doc());

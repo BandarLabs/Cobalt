@@ -12,6 +12,8 @@ miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-
 nix = { version = "0.31", default-features = false, features = ["resource", "time"] }
 # Pictures for `paint`, as whoever shows pages decodes them.
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+# Speaks with the test server's safe ports, as the runtime does with others.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 kobo-flow = { path = "../../crates/kobo-flow" }
 kobo-dom = { path = "../../crates/kobo-dom" }
 kobo-js = { path = "../../crates/kobo-js" }

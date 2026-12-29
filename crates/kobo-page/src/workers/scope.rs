@@ -101,6 +101,8 @@ pub static NAMES: &[&str] = &[
     "IDBRequest",
     "IDBTransaction",
     "IDBVersionChangeEvent",
+    "Lock",
+    "LockManager",
     "MessageChannel",
     "MessageEvent",
     "MessagePort",
@@ -115,6 +117,8 @@ pub static NAMES: &[&str] = &[
     "PerformanceObserver",
     "PerformanceObserverEntryList",
     "PerformanceResourceTiming",
+    "PermissionStatus",
+    "Permissions",
     "ProgressEvent",
     "PromiseRejectionEvent",
     "QuotaExceededError",
@@ -127,7 +131,9 @@ pub static NAMES: &[&str] = &[
     "Request",
     "Response",
     "Scheduler",
+    "SecurityPolicyViolationEvent",
     "SharedWorkerGlobalScope",
+    "StorageManager",
     "SubtleCrypto",
     "TaskController",
     "TaskPriorityChangeEvent",
@@ -139,7 +145,13 @@ pub static NAMES: &[&str] = &[
     "TextMetrics",
     "TransformStream",
     "TransformStreamDefaultController",
+    "TrustedHTML",
+    "TrustedScript",
+    "TrustedScriptURL",
+    "TrustedTypePolicy",
+    "TrustedTypePolicyFactory",
     "URL",
+    "URLPattern",
     "URLSearchParams",
     "WebSocket",
     "Worker",
@@ -234,6 +246,10 @@ pub fn install(vm: &mut Vm) {
     crate::idl::install(vm, &crate::error::DOM_EXCEPTION);
     crate::idl::install(vm, &crate::error::QUOTA_EXCEEDED);
     crate::url_class::install(vm);
+    crate::url_pattern::install(vm);
+    crate::permissions::install_common(vm);
+    crate::locks::install(vm);
+    crate::trusted::install(vm);
     crate::encoding::install(vm);
     crate::blob::install(vm);
     crate::idl::install(vm, &crate::blob::FILE_READER_SYNC);

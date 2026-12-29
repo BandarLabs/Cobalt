@@ -328,6 +328,7 @@ mod tests {
     use super::*;
 
     const ROOM: Screen = Screen {
+        whole: false,
         device: (600.0, 800.0),
         width: 600.0,
         height: 800.0,

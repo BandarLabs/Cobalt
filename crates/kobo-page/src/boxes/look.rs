@@ -5,6 +5,7 @@
 
 use super::along::{self, Along, Around};
 use super::anchors::speaks_of_it;
+use super::snap::Snap;
 use crate::css::cascade::{self, Key, Moving};
 use crate::css::compute;
 use crate::css::containers::Kind;
@@ -42,6 +43,8 @@ pub enum Trade {
     /// The title of a `fieldset`, which stands on its border.
     Legend,
     Fieldset,
+    /// What a reader may write in.
+    Written,
     /// Fields that show one line of text, in their middle or at the top.
     Field,
     File,
@@ -241,6 +244,8 @@ pub struct Dress {
     pub container: Option<Rc<Kind>>,
     /// What a pseudo-element says.
     pub content: Rc<str>,
+    /// What it says about where scrolling comes to rest.
+    pub snap: Option<Rc<Snap>>,
     /// Its place hangs on that of another box.
     pub anchored: bool,
     /// The names it has for those that go by it.
@@ -537,6 +542,7 @@ fn make(
         from_right: m.vertical && m.block_from_far,
         reversed: m.right_to_left != m.upward,
     };
+    s.keeps_line = trade == Trade::Written;
     let mut d = Dress {
         look: Rc::default(),
         text: Rc::default(),
@@ -558,6 +564,7 @@ fn make(
         case: up.map_or(Case::AsIs, |u| u.case),
         container: None,
         content: "".into(),
+        snap: None,
         anchored: false,
         anchor_name: "".into(),
         bare: false,
@@ -656,6 +663,17 @@ fn make(
                         || (end && !reversed)
                         || (start && reversed),
                 };
+            }
+            "scroll-snap-type" | "scroll-snap-align" | "scroll-snap-stop" => {
+                let t = c.text(name);
+                let mut now = d.snap.as_deref().cloned().unwrap_or_default();
+                let said = if &*t == "none" { "".into() } else { t };
+                match name {
+                    "scroll-snap-type" => now.kind = said,
+                    "scroll-snap-align" => now.align = said,
+                    _ => now.always = &*said == "always",
+                }
+                d.snap = Some(Rc::new(now));
             }
             "width" => s.size[0] = sized(&mut c, &mut d, name),
             "height" => s.size[1] = sized(&mut c, &mut d, name),

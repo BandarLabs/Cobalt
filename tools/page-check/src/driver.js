@@ -32,7 +32,8 @@
 
   function middle(element) {
     const r = element.getClientRects ? element.getClientRects()[0] : null;
-    return r ? [r.left + r.width / 2, r.top + r.height / 2] : [0, 0];
+    const half = (a, b) => Math.floor((a + b) / 2);
+    return r ? [half(r.left, r.right), half(r.top, r.bottom)] : [0, 0];
   }
   function key(c, shift) {
     const k = KEYS[c];
@@ -78,7 +79,7 @@
     let s = sources.get(source.id);
     if (!s || s.kind !== kind) {
       s = { kind, x: 0, y: 0, under: null, id: null };
-      if (kind === "mouse") s.id = await act("pointer", kind);
+      if (kind !== "touch") s.id = await act("pointer", kind);
       sources.set(source.id, s);
     }
     if (a.type === "pointerMove") {
@@ -107,7 +108,7 @@
     } else if (a.type === "pointerUp") {
       if (s.id === null) return;
       await act("up", s.id, a.button || 0);
-      if (kind !== "mouse") {
+      if (kind === "touch") {
         await act("drop", s.id);
         s.id = null;
       }
@@ -137,7 +138,8 @@
           }
         } else if (source.type === "wheel" && a.type === "scroll") {
           let under = a.origin && a.origin !== "viewport" ? a.origin : null;
-          const at = under ? middle(under) : [a.x || 0, a.y || 0];
+          const from = under ? middle(under) : [0, 0];
+          const at = [from[0] + (a.x || 0), from[1] + (a.y || 0)];
           under = under || document.documentElement;
           await act("wheel", under, at[0], at[1], a.deltaX || 0, a.deltaY || 0);
         }

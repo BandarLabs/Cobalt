@@ -6,6 +6,7 @@
 
 mod lists;
 pub(crate) mod shape;
+pub mod touch;
 
 pub use lists::matrix_changed;
 pub use shape::{dots, number};
@@ -594,7 +595,7 @@ fn set_base(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (n, attr, what) = (a.node, a.attr, a.what);
     let v = c.arg(vm, 0);
     let text = match what {
-        Words => vm.to_text(v)?.to_string(),
+        Words => crate::trusted::comply_attribute(vm, n, (&ns!(), attr), v)?.to_str(),
         Truth => vm.truthy(v).to_string(),
         Word(words, _) => {
             let i = vm.to_uint32(v)? as usize;

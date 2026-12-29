@@ -22,8 +22,8 @@ const MANY: usize = 16;
 
 /// From the left, the top, the right and the bottom edge.
 pub type Sides = [f32; 4];
-const NOWHERE: Sides = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-fn both(a: Sides, b: Sides) -> Sides {
+pub const NOWHERE: Sides = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+pub fn both(a: Sides, b: Sides) -> Sides {
     [
         a[0].min(b[0]),
         a[1].min(b[1]),
@@ -64,12 +64,7 @@ pub fn bounds(item: &Item) -> Option<Rect> {
             ]
         }
         Item::Text(run) => return around(&run.letters()),
-        Item::Lines(all) => {
-            let mut s = NOWHERE;
-            let mut add = |r: Option<Rect>| s = both(s, sides(&r.unwrap_or_default()));
-            all.each(|_| true, |l| add(around(l)));
-            s
-        }
+        Item::Lines(all) => all.sides(),
         Item::Line {
             from,
             length,
@@ -93,6 +88,10 @@ pub fn bounds(item: &Item) -> Option<Rect> {
         at: [s[0], s[1]],
         size: [s[2] - s[0], s[3] - s[1]],
     })
+}
+/// What some things touch, and letters with them.
+pub fn with_letters(all: Sides, run: &Letters) -> Sides {
+    both(all, sides(&around(run).unwrap_or_default()))
 }
 /// All that letters may touch.
 pub fn around(run: &Letters) -> Option<Rect> {
