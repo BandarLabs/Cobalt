@@ -119,6 +119,8 @@ pub enum Kind {
     Opaque,
     OpaqueRedirect,
 }
+/// What a line for events is asked for as.
+pub const EVENTS: &str = "other";
 /// The beginning of an answer, without what must not be seen.
 #[derive(Clone, Debug)]
 pub struct Answer {
@@ -698,6 +700,10 @@ impl Load {
     // ---- Asking another site for leave ----
 
     fn needs_leave(&self, vm: &mut Vm) -> bool {
+        if self.ask.initiator == EVENTS {
+            // It has nothing in it that a script could have chosen.
+            return false;
+        }
         let unsafe_names = headers::unsafe_names(&self.ask.headers);
         if self.ask.watched {
             return true;
@@ -1055,6 +1061,9 @@ pub struct Loads {
     leaves: Vec<Leave>,
     /// `Authorization` headers that sites asked for, by their origin.
     logins: HashMap<String, String>,
+    /// The load that is told now that it has failed has done so by the rules,
+    /// which are the same the next time.
+    refused: bool,
 }
 impl Loads {
     /// A site is asked for leave again after a request to it has failed.
@@ -1167,6 +1176,18 @@ pub fn cancel(vm: &mut Vm, id: u64) {
         page(vm).wire.borrow_mut().cancel(w);
     }
 }
+/// Whether the load that is being told of its failure could never have been made,
+/// or its answer never read, as opposed to one that a line has come to nothing
+/// for.
+pub fn was_refused(vm: &mut Vm) -> bool {
+    page(vm).part::<Loads>().refused
+}
+fn refuse(vm: &mut Vm, tell: Tell, owner: Value, why: String) -> Res<()> {
+    page(vm).part::<Loads>().refused = true;
+    let done = tell(vm, owner, News::Failed(why));
+    page(vm).part::<Loads>().refused = false;
+    done
+}
 pub fn is_running(vm: &mut Vm, id: u64) -> bool {
     page(vm).part::<Loads>().running.contains_key(&id)
 }
@@ -1237,7 +1258,7 @@ fn go_on(vm: &mut Vm, id: u64, mut r: Running) -> Res<()> {
             }
             Ok(())
         }
-        Err(why) => tell(vm, owner, News::Failed(why)),
+        Err(why) => refuse(vm, tell, owner, why),
     }
 }
 /// Something arrived. True when it was for a load.
@@ -1291,7 +1312,7 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
                     loads.on_wire.remove(&wire);
                     loads.forget_leave(r.load.here());
                     page(vm).wire.borrow_mut().cancel(wire);
-                    tell(vm, owner, News::Failed(why))?;
+                    refuse(vm, tell, owner, why)?;
                 }
             }
         }

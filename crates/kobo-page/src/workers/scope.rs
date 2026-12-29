@@ -306,6 +306,8 @@ pub fn install(vm: &mut Vm) {
     crate::fetch::install(vm);
     if !service {
         crate::xhr::install(vm);
+    } else {
+        crate::xhr::event_source::install(vm);
     }
     crate::rect::install(vm);
     crate::matrix::install(vm);

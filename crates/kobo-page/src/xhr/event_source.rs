@@ -204,7 +204,7 @@ fn connect(vm: &mut Vm, o: Obj) {
     let s = of::<EventSource>(vm, o);
     let mut ask = Ask::get(s.url.clone());
     ask.cache = "no-store";
-    ask.initiator = "other";
+    ask.initiator = load::EVENTS;
     ask.headers = vec![("Accept".into(), "text/event-stream".into())];
     if !s.reader.last.is_empty() {
         // Headers hold bytes, one to a character.
@@ -263,8 +263,13 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
             Ok(())
         }
         News::Stopped => {
-            of::<EventSource>(vm, o).state = CLOSED;
-            Ok(())
+            stop(vm, o);
+            say(vm, o, "error")
+        }
+        // It would be the same another time.
+        News::Failed(_) if load::was_refused(vm) => {
+            stop(vm, o);
+            say(vm, o, "error")
         }
         News::Done | News::Failed(_) => {
             let s = of::<EventSource>(vm, o);
