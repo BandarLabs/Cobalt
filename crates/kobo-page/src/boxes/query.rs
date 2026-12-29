@@ -3,14 +3,16 @@
 
 use super::along::Around;
 use super::{Boxes, Doc};
+use crate::css::cascade::Key;
 use crate::css::matrix::{times, M};
 use crate::layout::{Clip, ElementBox};
-use crate::page::Page;
+use crate::page::{page, Page};
 use crate::rect::Rect;
 use crate::ui::Ui;
 use kobo_dom::{Data, NodeId};
 use kobo_flow::style::{Display, Overflow, Position};
 use kobo_flow::{Id, Kind, PAGE};
+use kobo_js::Vm;
 use std::rc::Rc;
 
 /// A map of the plane, as `matrix()` writes it, and what of it gets smaller as
@@ -193,6 +195,29 @@ fn moved([x, y]: [f64; 2]) -> M {
 }
 fn wide(a: [f32; 2]) -> [f64; 2] {
     a.map(f64::from)
+}
+/// Width and height of a box made before or after what is in an element, with
+/// its edges if it is the `whole` of it, and whether its lines go down. `None`
+/// without a box, or for one that runs along lines and has no size of its own.
+pub fn size_beside(vm: &mut Vm, k: Key, whole: bool) -> Option<([f64; 2], bool)> {
+    let i = (0..2).find(|&i| super::beside(vm, i) == k.1)?;
+    let p = page(vm);
+    let b = p.part_ref::<Boxes>()?;
+    let id = b.rec(k.0)?.made()[i]?;
+    let d = b.docs.get(&p.dom.node(k.0).doc)?;
+    if d.flow.is_in_lines(id) {
+        return None;
+    }
+    let place = d.flow.place(id);
+    let edges = match whole {
+        true => [0.0; 2],
+        false => {
+            let (b, q) = (place.border, place.padding);
+            [b[1] + b[3] + q[1] + q[3], b[0] + b[2] + q[0] + q[2]]
+        }
+    };
+    let size = [0, 1].map(|i| f64::from((place.size[i] - edges[i]).max(0.0)));
+    Some((size, d.flow.look(id).mode.vertical))
 }
 
 impl Boxes {

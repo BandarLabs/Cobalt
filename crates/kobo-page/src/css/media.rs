@@ -1085,7 +1085,7 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names, holds: Holds) -> Op
                     let l = kobo_dom::select::parse(arg, names);
                     yes(l.is_ok_and(|l| !l.forgave() && l.all.len() == 1))
                 }
-                "font-format" | "font-tech" | "at-rule" => {
+                "font-format" | "font-tech" | "at-rule" | "named-feature" => {
                     let mut inner = inner;
                     let one = inner.next();
                     let is_alone = inner.done();
@@ -1096,6 +1096,10 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names, holds: Holds) -> Op
                                 known.iter().any(|w| s.eq_ignore_ascii_case(w))
                             }
                             ("font-tech", Some(Token::Ident(s))) => crate::fonts::read::is_tech(s),
+                            // What no property tells of by itself.
+                            ("named-feature", Some(Token::Ident(s))) => {
+                                s.eq_ignore_ascii_case("anchor-position-follows-transforms")
+                            }
                             ("at-rule", Some(Token::At(s))) => {
                                 super::rules::is_at_rule(&s.to_ascii_lowercase())
                             }
@@ -1262,6 +1266,15 @@ mod tests {
         assert_eq!(s("at-rule(@nothing) or font-format(woff2)"), Some(true));
         assert_eq!(s("at-rule(@charset)"), Some(false));
         assert_eq!(s("font-format(opentype, truetype)"), Some(false));
+        assert_eq!(
+            s("named-feature(anchor-position-follows-transforms)"),
+            Some(true)
+        );
+        assert_eq!(s("named-feature(anything)"), Some(false));
+        assert_eq!(s("selector(::details-content::before)"), Some(true));
+        assert_eq!(s("selector(::details-content:lang(en))"), Some(true));
+        assert_eq!(s("selector(::details-content:has(a))"), Some(false));
+        assert_eq!(s("selector(::details-content::part(a))"), Some(false));
         assert_eq!(s("(--a: )"), Some(true));
         assert_eq!(s("color: red"), None);
         assert_eq!(s("(color: red) and"), None);

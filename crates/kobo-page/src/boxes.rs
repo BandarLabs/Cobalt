@@ -887,9 +887,11 @@ fn beside(vm: &mut Vm, i: usize) -> u16 {
 }
 impl Work<'_> {
     /// Containers may be of another size than the styles in them were told.
-    /// Each round settles at least the outermost of those that are left.
+    /// Each round settles at least the outermost of those that are left. Where
+    /// many are in each other it goes on only as long as that is so.
     fn ask_again(&mut self, now: Now) {
-        while self.b.rounds < 8 {
+        let mut settled = 0;
+        while self.b.rounds < 64 {
             if self.cut {
                 // Nobody knows how large they are.
                 return;
@@ -902,6 +904,16 @@ impl Work<'_> {
             let all = containers::measured(self.vm, sizes);
             if all.is_empty() {
                 return;
+            }
+            if self.b.rounds >= 8 {
+                let dom = &page(self.vm).dom;
+                let outermost = all.iter().map(|&n| dom.ancestors(n).count()).min();
+                let outermost = outermost.unwrap_or(0);
+                if self.b.rounds > 8 && outermost <= settled {
+                    // This one still goes by what they were told.
+                    self.b.rounds = 64;
+                }
+                settled = outermost;
             }
             for &n in &all {
                 matching::resized(self.vm, n);

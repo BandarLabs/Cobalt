@@ -603,7 +603,7 @@ impl Builder<'_> {
             false => list,
         };
         for (i, s) in list.all.iter().enumerate() {
-            if s.is_invalid() {
+            if s.is_invalid() || s.is_deeper() {
                 continue;
             }
             // Nobody waits for a change in what these are for.

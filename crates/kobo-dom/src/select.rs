@@ -307,6 +307,11 @@ impl Selector {
             _ => None,
         })
     }
+    /// Whether it is for a box within a pseudo-element, which nothing here has.
+    pub fn is_deeper(&self) -> bool {
+        let is_one = |p: &&Part| matches!(p, Part::Element(_));
+        self.subject().iter().filter(is_one).nth(1).is_some()
+    }
     fn weigh(&mut self) {
         self.size = self.parts.iter().fold(0, |sum, p| {
             let within = p.lists().map_or(0, SelectorList::size);
@@ -1033,12 +1038,14 @@ impl<'a, 'b> Parser<'a, 'b> {
                 return Err(Invalid);
             }
         }
+        // This one is an element like any other, only that no page made it.
+        let is_whole = name == "details-content";
         parts.push(Part::Element(Rc::new(PseudoElement {
             name: name.into(),
             arg,
         })));
-        rules.after_part = false;
-        rules.after_element = true;
+        rules.after_part = is_whole;
+        rules.after_element = !is_whole;
         Ok(())
     }
     /// What is in the parentheses of a pseudo-element.
