@@ -497,6 +497,7 @@ fn hot_length_reads_follow_live_changes_and_replaced_getters() {
         if (count(live) !== 3 || count(fixed) !== 2) throw 2;
         document.body.firstChild.remove();
         if (count(live) !== 2 || count(fixed) !== 2) throw 3;
+        const native = Object.getOwnPropertyDescriptor(NodeList.prototype, 'length');
         let calls = 0;
         Object.defineProperty(NodeList.prototype, 'length', {
             configurable: true, get() { calls++; return 1; }
@@ -506,7 +507,18 @@ fn hot_length_reads_follow_live_changes_and_replaced_getters() {
             configurable: true, get() { return 0; }
         });
         if (count(fixed) !== 0 || calls !== 2) throw 5;
-        Object.defineProperty(fixed, 'length', {get() {return 2;}});
+        Object.defineProperty(fixed, 'length', {configurable: true, get() {return 2;}});
+        for (let i = 0; i < 50; i++) if (count(fixed) !== 2) throw 6;
+        const problem = {};
+        Object.defineProperty(fixed, 'length', {get() {throw problem;}});
+        try {
+            count(fixed);
+            throw 7;
+        } catch (e) {
+            if (e !== problem) throw e;
+        }
+        delete fixed.length;
+        Object.defineProperty(NodeList.prototype, 'length', native);
         count(fixed) === 2 && count(live) === 2
     "#,
     );
