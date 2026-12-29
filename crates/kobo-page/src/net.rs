@@ -3,8 +3,10 @@
 //! The process that runs scripts has no network of its own. It asks for a
 //! request to be made and is told, bit by bit, what comes back.
 
+mod passed;
 #[cfg(feature = "offline")]
 mod served;
+pub use passed::{Hop, Passed, Road};
 #[cfg(feature = "offline")]
 pub use served::{leads_on, mismatch, By, Caught, Made, Next, Way};
 
@@ -171,6 +173,9 @@ fn bare(url: &str) -> &str {
 /// How a request went, for `performance`.
 #[derive(Clone, Debug)]
 pub struct Trip {
+    pub id: u64,
+    /// It is for a page of its own, in a frame or a window.
+    pub is_page: bool,
     pub realm: u16,
     pub url: String,
     pub initiator: &'static str,
@@ -182,7 +187,12 @@ pub struct Trip {
     /// Bytes of the body as they came to the page.
     pub size: usize,
     pub kind: Option<String>,
+    /// How it was packed, and what the server said of its work.
+    pub packing: Option<String>,
     pub server: Option<String>,
+    pub road: Road,
+    /// Where it was led to so far.
+    there: Option<String>,
     /// The page may know all of this: it asked its own site, or that other one
     /// has nothing against it.
     pub open: bool,
@@ -192,6 +202,38 @@ pub struct Trip {
     pub is_safe: bool,
     from: String,
     follow: bool,
+}
+impl Trip {
+    /// That of a page that the program has fetched by itself.
+    pub fn of_page(realm: u16, url: &str, start: Instant) -> Trip {
+        let from = crate::url::origin(url);
+        Trip {
+            id: 0,
+            is_page: true,
+            realm,
+            url: url.into(),
+            initiator: "navigation",
+            start,
+            turned: None,
+            head: None,
+            status: 0,
+            size: 0,
+            kind: None,
+            packing: None,
+            server: None,
+            road: Road::default(),
+            there: None,
+            open: true,
+            readable: true,
+            is_safe: url.starts_with("https:"),
+            from,
+            follow: true,
+        }
+    }
+    /// Who asked for it.
+    pub fn from(&self) -> &str {
+        &self.from
+    }
 }
 impl Request {
     /// Which cookies go with it, and whether those of the answer are kept.
@@ -626,6 +668,12 @@ pub trait Net {
     fn hurry(&mut self, _id: u64, _rank: Rank) {}
     /// The next thing to arrive, waiting this long for it at most.
     fn poll(&mut self, wait: Duration) -> Option<(u64, Arrival)>;
+    /// What has happened to requests on their way since this was asked last, for
+    /// those who can tell. It is asked after each [`Net::poll`], so that it is
+    /// known by the time that the answer is.
+    fn passed(&mut self) -> Vec<(u64, Passed)> {
+        Vec::new()
+    }
     /// Whether anything asked for has yet to arrive.
     fn busy(&self) -> bool;
     /// Whether [`Net::poll`] may be called until an answer is there, while
@@ -721,6 +769,8 @@ pub struct Wire {
     pub realm: u16,
     whose: HashMap<u64, u16>,
     trips: HashMap<u64, Trip>,
+    /// The way of those that no trip is kept of yet.
+    ways: HashMap<u64, Vec<Passed>>,
     /// What was asked, without its body and headers, for as long as nothing has
     /// come of it.
     asked: HashMap<u64, Request>,
@@ -753,6 +803,7 @@ impl Wire {
             realm: 0,
             whose: HashMap::new(),
             trips: HashMap::new(),
+            ways: HashMap::new(),
             asked: HashMap::new(),
             named_open: VecDeque::new(),
             wanted: HashSet::new(),
@@ -984,23 +1035,19 @@ impl Wire {
         if request.initiator.is_empty() || !request.url.starts_with("http") {
             return;
         }
-        let trip = Trip {
+        let mut trip = Trip {
+            id,
+            is_page: false,
             realm: self.realm,
-            url: request.url.clone(),
             initiator: request.initiator,
-            start,
-            turned: None,
-            head: None,
-            status: 0,
-            size: 0,
-            kind: None,
-            server: None,
-            open: true,
-            readable: true,
             is_safe: false,
             from: request.from.clone(),
             follow: request.follow,
+            ..Trip::of_page(self.realm, &request.url, start)
         };
+        for what in self.ways.remove(&id).unwrap_or_default() {
+            trip.passed(what);
+        }
         self.trips.insert(id, trip);
     }
     /// What arrives, unless it is something the page must not have.
@@ -1053,10 +1100,7 @@ impl Wire {
                 let asked = self.asked.get(&id);
                 let is_cors = asked.is_some_and(|r| r.mode == Mode::Cors);
                 let t = self.trips.get_mut(&id)?;
-                let allows = h.header("timing-allow-origin").is_some_and(|a| {
-                    let mut all = a.split(',').map(str::trim);
-                    all.any(|o| o == "*" || o == t.from)
-                });
+                let allows = passed::lets(h.header("timing-allow-origin"), t.who());
                 let there = if h.url.is_empty() { &t.url } else { &h.url };
                 let of_own = |url: &str| crate::url::origin(url) == t.from;
                 let is_own = of_own(there) && of_own(&t.url);
@@ -1069,16 +1113,18 @@ impl Wire {
                 t.is_safe = there.starts_with("https:");
                 if led && t.turned.is_none() {
                     // The host has followed by itself and does not say when.
-                    t.turned = Some(kobo_js::clock::now());
+                    let now = kobo_js::clock::now();
+                    let hop = Hop::new(&t.url, there, now, None);
+                    t.led(hop, now);
                 }
                 t.head = Some(kobo_js::clock::now());
                 t.status = h.status;
-                if t.readable {
-                    t.kind = h.kind();
-                }
-                if t.open {
-                    t.server = h.header("server-timing").map(String::from);
-                }
+                t.kind = h.kind();
+                t.packing = h.header("content-encoding").map(String::from);
+                let all = h.headers.iter();
+                let all = all.filter(|h| h.0.eq_ignore_ascii_case("server-timing"));
+                let all: Vec<&str> = all.map(|h| &*h.1).collect();
+                t.server = (!all.is_empty()).then(|| all.join(","));
                 None
             }
             Arrival::Data(d) => {
@@ -1104,11 +1150,16 @@ impl Wire {
     /// two are one, which began with the first.
     pub fn comes_from(&mut self, id: u64, before: Trip) {
         if let Some(t) = self.trips.get_mut(&id) {
-            t.turned = Some(t.start);
+            let turned = t.start;
+            let last = before.there.as_ref().unwrap_or(&before.url);
+            let mut hop = Hop::new(last, &t.url, before.head.unwrap_or(turned), None);
+            hop.is_said(before.open);
+            t.there = Some(std::mem::replace(&mut t.url, before.url));
             t.start = before.start;
-            t.url = before.url;
             t.open = before.open;
             t.readable = before.readable;
+            t.road.hops = before.road.hops;
+            t.led(hop, turned);
         }
     }
     fn note(&mut self, id: u64, rank: Rank) {
@@ -1278,6 +1329,13 @@ impl Wire {
     /// The answer to a request is for the page's own window, whoever asked.
     pub fn of_page(&mut self, id: u64) {
         self.whose.insert(id, 0);
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.is_page = true;
+        }
+    }
+    /// How a request went so far.
+    pub fn trip(&self, id: u64) -> Option<&Trip> {
+        self.trips.get(&id)
     }
     /// The realm of the window that waits for an answer.
     pub fn whose(&self, id: u64) -> u16 {
@@ -1359,6 +1417,16 @@ impl Wire {
     fn hear(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
         #[cfg_attr(not(feature = "offline"), allow(unused_mut))]
         let mut next = self.net.poll(wait);
+        for (id, what) in self.net.passed() {
+            match self.trips.get_mut(&id) {
+                Some(t) => t.passed(what),
+                // It is for something that the page has not come to yet.
+                None if self.ahead.iter().any(|a| a.id == id) => {
+                    self.ways.entry(id).or_default().push(what);
+                }
+                None => {}
+            }
+        }
         #[cfg(feature = "offline")]
         if let Some((_, what)) = &mut next {
             served::clean(what);
@@ -1370,6 +1438,7 @@ impl Wire {
         self.wanted.remove(&id);
         self.whose.remove(&id);
         self.trips.remove(&id);
+        self.ways.remove(&id);
         self.asked.remove(&id);
         #[cfg(feature = "offline")]
         self.forget_served(id);
