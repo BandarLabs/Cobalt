@@ -66,14 +66,14 @@ pub struct Lists {
 }
 
 impl Lists {
-    pub(crate) fn cached_node(&self, dom: &Dom, id: u32, index: u32) -> Option<NodeId> {
+    pub(crate) fn cached_nodes(&self, dom: &Dom, id: u32) -> Option<&[NodeId]> {
         let list = self.all.get(id as usize)?.as_ref()?;
         let nodes = match &list.query {
             Query::Fixed(nodes) => nodes,
             q if q.state(dom) == list.version => &list.items,
             _ => return None,
         };
-        nodes.get(index as usize).copied()
+        Some(nodes)
     }
     pub fn weigh(&self) -> usize {
         let nodes = |l: &List| match &l.query {
@@ -247,18 +247,14 @@ fn this_list(vm: &mut Vm, c: &Call) -> Res<Rc<Vec<NodeId>>> {
         _ => crate::idl::illegal_this(vm),
     }
 }
-fn length(vm: &mut Vm, c: &Call) -> Res<Value> {
+pub(crate) fn length(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some((LIST, id)) = vm.page_thing(c.this) else {
         return crate::idl::illegal_this(vm);
     };
     let p = page(vm);
-    let len = match &p.lists.all[id as usize] {
-        Some(List {
-            query: Query::Fixed(v),
-            ..
-        }) => v.len(),
-        Some(l) if l.version == l.query.state(&p.dom) => l.items.len(),
-        _ => items(p, id).len(),
+    let len = match p.lists.cached_nodes(&p.dom, id) {
+        Some(nodes) => nodes.len(),
+        None => items(p, id).len(),
     };
     Ok(Value::from_usize(len))
 }
@@ -474,4 +470,45 @@ pub fn by_class(vm: &mut Vm, root: NodeId, names: &Text) -> Value {
             }),
         ),
     )
+}
+
+#[test]
+fn hot_length_reads_follow_live_changes_and_replaced_getters() {
+    use crate::{live::LivePage, net::Offline};
+    let mut p = LivePage::new(
+        "https://example.test/",
+        Default::default(),
+        Box::new(Offline::new()),
+    );
+    p.read("<!doctype html><body><p></p><p></p>");
+    p.end();
+    let result = p.eval(
+        r#"
+        function count(xs) {
+            let n = 0;
+            for (let i = 0; i < xs.length; i++) if (xs[i]) n++;
+            return n;
+        }
+        let live = document.body.children, fixed = document.querySelectorAll('p');
+        for (let i = 0; i < 50; i++) {
+            if (count(live) !== 2 || count(fixed) !== 2) throw 1;
+        }
+        document.body.append(document.createElement('p'));
+        if (count(live) !== 3 || count(fixed) !== 2) throw 2;
+        document.body.firstChild.remove();
+        if (count(live) !== 2 || count(fixed) !== 2) throw 3;
+        let calls = 0;
+        Object.defineProperty(NodeList.prototype, 'length', {
+            configurable: true, get() { calls++; return 1; }
+        });
+        if (count(fixed) !== 1 || calls !== 2) throw 4;
+        Object.defineProperty(NodeList.prototype, 'length', {
+            configurable: true, get() { return 0; }
+        });
+        if (count(fixed) !== 0 || calls !== 2) throw 5;
+        Object.defineProperty(fixed, 'length', {get() {return 2;}});
+        count(fixed) === 2 && count(live) === 2
+    "#,
+    );
+    assert_eq!(result.as_deref(), Ok("true"));
 }

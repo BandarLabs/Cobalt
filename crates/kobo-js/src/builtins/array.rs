@@ -1623,32 +1623,30 @@ fn seek(
     .map(|i| from + i)
 }
 
-/// Search already-wrapped objects in a host list. Both length and the start
-/// argument have been read normally and may have changed the list. Stop at
-/// the first uncertain index and leave it to the ordinary algorithm. It can
-/// safely restart because no indexed getter has run.
+/// Both length and the start argument have already been read and may
+/// have changed the list. The host verifies the entire requested range
+/// before searching so a prototype getter can never be skipped.
 fn seek_objects(vm: &mut Vm, o: Obj, from: u64, to: u64, x: Value, back: bool) -> Option<i32> {
-    let Kind::Page { class, id } = vm.heap.obj(o).kind else {
-        return None;
-    };
     if from >= to || to > FAR {
         return None;
     }
-    let host = vm.host.as_ref()?;
-    let target = x.as_object()?;
-    let mut indices = from as u32..to as u32;
-    while let Some(i) = if back {
-        indices.next_back()
+    let list = vm.page_thing(o.into())?;
+    let (class, id) = vm.page_thing(x)?;
+    let found = vm.host.as_ref()?.cached_index(
+        list,
+        from as usize..to as usize,
+        (class, id, x.as_object()?),
+        back,
+    )?;
+    let visited = if found < 0 {
+        to - from
+    } else if back {
+        to - found as u64
     } else {
-        indices.next()
-    } {
-        if host.cached_item(class, id, i)? == target {
-            vm.heap.work((to - from) as usize - indices.len());
-            return Some(i as i32);
-        }
-    }
-    vm.heap.work((to - from) as usize);
-    Some(-1)
+        found as u64 - from + 1
+    };
+    vm.heap.work(visited as usize);
+    Some(found)
 }
 
 fn index_of(vm: &mut Vm, c: &Call) -> Res<Value> {

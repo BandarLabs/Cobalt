@@ -575,7 +575,43 @@ impl Host for Page {
         if class != LIST {
             return None;
         }
-        self.wrapper(self.lists.cached_node(&self.dom, id, index)?)
+        self.wrapper(
+            *self
+                .lists
+                .cached_nodes(&self.dom, id)?
+                .get(index as usize)?,
+        )
+    }
+    fn cached_index(
+        &self,
+        (class, id): (u16, u32),
+        range: std::ops::Range<usize>,
+        (kind, raw, wrapper): (u16, u32, Obj),
+        back: bool,
+    ) -> Option<i32> {
+        if class != LIST || !crate::named::is_node(kind) {
+            return None;
+        }
+        let node = NodeId::from_raw(raw)?;
+        if self.wrapper(node)? != wrapper {
+            return None;
+        }
+        let start = range.start;
+        let mut nodes = self.lists.cached_nodes(&self.dom, id)?.get(range)?.iter();
+        let found = if back {
+            nodes.rposition(|&n| n == node)
+        } else {
+            nodes.position(|&n| n == node)
+        };
+        Some(found.map_or(-1, |i| (start + i) as i32))
+    }
+    fn cached_length(&self, class: u16, id: u32, getter: kobo_js::vm::NativeFn) -> Option<usize> {
+        if class != LIST
+            || !std::ptr::fn_addr_eq(getter, crate::lists::length as kobo_js::vm::NativeFn)
+        {
+            return None;
+        }
+        Some(self.lists.cached_nodes(&self.dom, id)?.len())
     }
     fn as_any(&self) -> &dyn Any {
         self

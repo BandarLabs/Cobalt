@@ -89,6 +89,22 @@ pub trait Host: std::any::Any {
     fn cached_item(&self, _class: u16, _id: u32, _index: u32) -> Option<Obj> {
         None
     }
+    /// Search an unchanged, dense range of own indices without invoking
+    /// script. Return the absolute index or -1. None requests normal lookup.
+    fn cached_index(
+        &self,
+        _list: (u16, u32),
+        _range: std::ops::Range<usize>,
+        _target: (u16, u32, Obj),
+        _back: bool,
+    ) -> Option<i32> {
+        None
+    }
+    /// The result of a native length getter when the host recognizes that
+    /// exact getter and can answer without running code or allocating.
+    fn cached_length(&self, _class: u16, _id: u32, _getter: NativeFn) -> Option<usize> {
+        None
+    }
     /// Marks what lives whether or not a script can still reach it.
     fn trace(&mut self, m: &mut crate::heap::Marker);
     /// Asked again and again until it marks nothing new: things that live

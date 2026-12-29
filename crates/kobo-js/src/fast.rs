@@ -51,6 +51,10 @@ pub(crate) struct Run<'a> {
     /// to go on with after it. Else there are none.
     inner: Option<&'a Block>,
     back: &'a [Cell<Word>],
+    // The next instruction when calls cannot be chained. Keep the running
+    // code and register window instead of looking up the frame on each step.
+    #[cfg(debug_assertions)]
+    resume: Option<(Regs<'a>, &'a [Cell<Word>])>,
 }
 impl<'a> Run<'a> {
     /// The place of the instruction whose word comes first in `t`.
@@ -475,8 +479,23 @@ pub(crate) fn enter<'a>(
         words,
         inner: None,
         back: &[],
+        #[cfg(debug_assertions)]
+        resume: None,
     };
     let t = m.at(pc);
+    #[cfg(debug_assertions)]
+    {
+        let mut next = (regs, t);
+        while let (regs, [word, ..]) = next {
+            let exit = (word.get().run)(&mut m, regs, next.1);
+            let Some(to) = m.resume.take() else {
+                return exit;
+            };
+            next = to;
+        }
+        Exit::Done
+    }
+    #[cfg(not(debug_assertions))]
     match t.first() {
         Some(w) => (w.get().run)(&mut m, regs, t),
         None => Exit::Done,
@@ -511,9 +530,9 @@ macro_rules! go {
             };
             return (w.get().run)($m, $regs, t);
         }
-        let pc = $m.pc(t);
-        if let Some(f) = $m.vm.frames.last_mut() {
-            f.pc = pc;
+        #[cfg(debug_assertions)]
+        {
+            $m.resume = Some(($regs, t));
         }
         return Exit::Switch;
     }};
@@ -1670,17 +1689,14 @@ fn relation<const OP: u8>(i: i32, j: i32) -> bool {
 step! {
     fn length_test(m, regs, w, t, $) {
         let (v, second) = (t[1].get(), &t[1..]);
-        if let Some(Kind::Array(n)) = m.vm.heap.at(get(regs, w.b).object_place()).map(|ob| &ob.head.kind) {
-            let n = *n;
-            put(regs, w.a, Value::from_u32(n));
-            let Some(i) = get(regs, v.a).as_int() else { next!() };
-            if i64::from(i) < i64::from(n) {
-                turn!(m, second);
-                jump!(v.n)
-            }
-            next!(3)
+        let Some(n) = length(m, get(regs, w.b)) else { rest!() };
+        put(regs, w.a, n);
+        let (Some(i), Some(n)) = (get(regs, v.a).as_int(), n.as_int()) else { next!() };
+        if i < n {
+            turn!(m, second);
+            jump!(v.n)
         }
-        get_length(m, regs, t)
+        next!(3)
     }
 }
 
@@ -2456,17 +2472,83 @@ step! {
         find_field::<METHOD>(m, regs, t)
     }
 }
+#[inline(always)]
+fn length(m: &mut Run, value: Value) -> Option<Value> {
+    if let Some(ob) = m.vm.heap.at(value.object_place()) {
+        if let Kind::Array(n) = ob.kind {
+            return Some(Value::from_u32(n));
+        }
+        return property_length(m, value.as_object()?);
+    }
+    Some(Value::from_usize(m.vm.heap.str_len(value.as_string()?)))
+}
+
+/// Array-like objects often have an ordinary length or a native getter on
+/// their immediate prototype. Look up both shapes and read the current slot
+/// each time, since replacing a getter need not change the shape.
+fn property_length(m: &mut Run, start: Obj) -> Option<Value> {
+    let vm = &mut *m.vm;
+    let ob = vm.heap.obj(start);
+    let list = match ob.kind {
+        Kind::Page { class, id } if ob.realm == vm.heap.realm && vm.host_class(class)?.behind => {
+            Some((class, id))
+        }
+        Kind::Plain if ob.flags & (flag::EXOTIC | flag::LAZY) == 0 => None,
+        _ => return None,
+    };
+    let shape = ob.shape;
+    let (holder, (slot, attrs)) = match vm.heap.shapes.find_quick(shape, Atom::LENGTH) {
+        Some(prop) => (start, prop),
+        None => {
+            let proto = vm.heap.shapes.proto(shape);
+            if proto.is_none() {
+                return None;
+            }
+            let parent = vm.heap.obj(proto);
+            if parent.flags & (flag::EXOTIC | flag::LAZY) != 0
+                || !matches!(parent.kind, Kind::Plain)
+            {
+                return None;
+            }
+            let shape = parent.shape;
+            (proto, vm.heap.shapes.find_quick(shape, Atom::LENGTH)?)
+        }
+    };
+    let x = vm.heap.obj(holder).slot(slot);
+    if attrs & attr::ACCESSOR == 0 {
+        return Some(x);
+    }
+    let getter = vm.heap.obj(vm.pair_of(x).0.as_object()?);
+    if getter.realm != vm.heap.realm {
+        return None;
+    }
+    match getter.kind {
+        Kind::Native { id: run, .. } => {
+            let (class, id) = list?;
+            let f = vm.natives.get(run as usize)?.run;
+            Some(Value::from_usize(
+                vm.host.as_ref()?.cached_length(class, id, f)?,
+            ))
+        }
+        Kind::Closure { func, .. } => {
+            let code = code_of(m.codes, func)?;
+            if !code.head.quick.get() {
+                return None;
+            }
+            match &*code.ops {
+                [Op::Int { dst, n }, Op::Return { src }, Op::ReturnUndef] if dst == src => {
+                    Some(Value::int(*n))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 step! {
     fn get_length(m, regs, w, t, $) {
-        let v = get(regs, w.b);
-        let n = if let Some(ob) = m.vm.heap.at(v.object_place()) {
-            let Kind::Array(n) = ob.kind else { rest!() };
-            Value::from_u32(n)
-        } else if let Some(s) = v.as_string() {
-            Value::from_usize(m.vm.heap.str_len(s))
-        } else {
-            rest!()
-        };
+        let Some(n) = length(m, get(regs, w.b)) else { rest!() };
         put(regs, w.a, n);
         next!()
     }
@@ -4446,6 +4528,32 @@ mod cache_tests {
         let mut vm = Vm::new(Limits::default());
         let result = vm.eval_script(script, "cache").expect("script");
         assert_eq!(vm.describe(result), "true");
+    }
+
+    #[test]
+    fn length_reads_follow_changed_descriptors() {
+        check(
+            r#"
+            function find(list, value) {
+                for (var j = 0; j < list.length; j++) {
+                    if (list[j] === value) return j;
+                }
+                return -1;
+            }
+            let proto = {length: 2}, x = Object.create(proto);
+            x[0] = 3;
+            x[1] = 10;
+            for (let n=0; n<500; n++) if (find(x, 10) !== 1) throw 1;
+            let calls = 0;
+            Object.defineProperty(proto, "length", { get(){ calls++; return 1; } });
+            if (find(x, 10) !== -1 || calls !== 2) throw 2;
+            Object.defineProperty(x, "length", { get(){ return 2; }, configurable: true });
+            if (find(x, 10) !== 1 || calls !== 2) throw 3;
+            delete x.length;
+            Object.setPrototypeOf(x, {get length(){ return 1; }});
+            find(x, 10) === -1 && calls === 2
+        "#,
+        );
     }
 
     #[test]
