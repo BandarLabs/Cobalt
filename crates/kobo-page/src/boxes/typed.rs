@@ -48,7 +48,20 @@ impl Boxes {
             let line = line_height(fonts, look).max(1.0);
             let i = ((y + down) / line).max(0.0) as usize;
             let &(from, to) = lines.get(i).or(lines.last())?;
-            return Some(from + nearest(fonts, font, &shown[from..to], x));
+            let line = &shown[from..to];
+            // Each line stands at the side that the style names.
+            let is_back = look.mode.reversed;
+            let share = match look.align {
+                TextAlign::Center => 0.5,
+                TextAlign::Right => 1.0,
+                TextAlign::Left => 0.0,
+                TextAlign::End => f32::from(u8::from(!is_back)),
+                _ => f32::from(u8::from(is_back)),
+            };
+            let long = fonts.width(font, line);
+            let x = x - (wide - long).max(0.0) * share;
+            let along = if is_back { long - x } else { x };
+            return Some(from + nearest(fonts, font, line, along));
         }
         // A line stands where it is drawn, see the scene of a field.
         let whole = fonts.width(font, shown);
@@ -57,6 +70,7 @@ impl Boxes {
         let share = match look.align {
             TextAlign::Center => 0.5,
             TextAlign::Right => 1.0,
+            TextAlign::Left => 0.0,
             TextAlign::End if !look.mode.reversed => 1.0,
             _ if look.mode.reversed => 1.0,
             _ => 0.0,
@@ -224,6 +238,12 @@ mod tests {
             &[(190.0, 5.0), (190.0, 25.0), (190.0, 45.0), (190.0, 90.0)],
         );
         assert_eq!(ends, [Some(3), Some(7), Some(8), Some(13)]);
+    }
+    #[test]
+    fn a_place_in_a_long_text_is_found_where_its_lines_are_moved_to() {
+        let mut p = page_of("<textarea rows=5 style='text-align: right'>ii\niiii</textarea>");
+        let all = letters(&mut p, &[(100.0, 5.0), (199.5, 5.0), (100.0, 25.0)]);
+        assert_eq!(all, [Some(0), Some(2), Some(3)]);
     }
     #[test]
     fn what_a_password_hides_is_counted_as_it_is_and_not_as_it_looks() {
