@@ -551,6 +551,12 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
             if has_own_size(&p.dom, n) {
                 bits |= mark::SIZE;
             }
+            // What shows a drawing of its own is as large as that wants to be.
+            let doc = p.dom.node(n).doc;
+            if is_drawn && parent(n) == Some(doc) {
+                let around = crate::frame::frame_of(p, doc);
+                marks.extend(around.map(|f| (f, mark::SIZE)));
+            }
             if bits != 0 {
                 marks.push((n, bits));
             }

@@ -1370,6 +1370,17 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_drawing_is_moved_by_its_attribute() {
+        let mut p = page(
+            "<style>body{margin:0}</style><svg id=s width=20 height=20 style='display:block' \
+             transform='translate(40 0)'></svg>",
+        );
+        let code = "let was = s.getBoundingClientRect().x; s.removeAttribute('transform'); \
+                    was + ' ' + s.getBoundingClientRect().x";
+        assert_eq!(p.eval(code).as_deref(), Ok("40 0"));
+    }
+
+    #[test]
     fn a_script_of_a_drawing_says_whether_it_waits() {
         let mut p = page("<svg><script id=s async href='data:text/javascript,'></script></svg>");
         let code = "s.remove(); let was = s.async; s.removeAttribute('async'); \
