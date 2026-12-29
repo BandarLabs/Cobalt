@@ -188,10 +188,10 @@ impl Outline {
         let mid = (mid, (from.1 + to.1) / 2.0 + sin * cx + cos * cy);
         let start = ((y - cy) / ry).atan2((x - cx) / rx);
         let mut angle = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
-        // One that is far longer than wide has its middle beyond all numbers, and
-        // looks like a line.
+        // One that is far longer than wide has its middle or its ends beyond all
+        // numbers, and looks like a line.
         let is_near = |v: f64| v.abs() < 1e12;
-        if !(is_near(mid.0) && is_near(mid.1) && angle.is_finite()) {
+        if ![mid.0, mid.1, rx, ry].into_iter().all(is_near) || !angle.is_finite() {
             return self.line(to);
         }
         let whole = std::f64::consts::TAU;
@@ -993,6 +993,8 @@ mod tests {
     fn a_hair_thin_arc_is_a_line_and_no_shape_without_end() {
         let long = Outline::of_path("M0 0A1e-20 1e-20 0 0 1 10 0").length();
         assert!(long.is_finite() && (10.0..16.0).contains(&long), "{long}");
+        let long = Outline::of_path("M0 0A1e30 1e-30 0 0 1 10 10").length();
+        assert!((long - 200f64.sqrt()).abs() < 1e-9, "{long}");
     }
 
     #[test]
