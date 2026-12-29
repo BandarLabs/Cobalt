@@ -19202,8 +19202,13 @@ fn validate_layout_nodes(
         } else if matches!(
             node.kind,
             LayoutKind::TerminalGrid | LayoutKind::TerminalCursor | LayoutKind::TerminalRun(_)
-        ) {
-            // Checked in the size the terminal is laid out and drawn in.
+        ) || (layout.prose_face == Face::Reading
+            && matches!(
+                node.kind,
+                LayoutKind::Quote(_, QuoteRole::Command | QuoteRole::Listing(_))
+            ))
+        {
+            // Both terminal cells and code in a book use the screen's own scale.
             reading_scale()
         } else if matches!(
             node.kind,
