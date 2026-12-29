@@ -230,3 +230,10 @@ visual fidelity nor a working interactive app.
    final URL, elapsed time to readable content, fallback reason if known,
    memory high-water mark and screenshot. Record simulations separately from
    physical panels. Skip logins, purchases and form submissions.
+
+## Speedometer on macOS
+
+Use the [paired Speedometer driver](speedometer/README.md) for two release
+builds of Smalt and an optional stable Chrome control. It checks TodoMVC
+outcomes separately from timing. Keep these instrumented page results
+separate from native window journeys and measurements on the reader.
