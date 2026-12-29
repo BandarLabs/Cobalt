@@ -357,27 +357,33 @@ pub fn taken(p: &mut Page, top: NodeId) {
     let Some(c) = p.part_ref::<Controls>() else {
         return;
     };
-    // A radio button that named its form may now be in a group with others.
-    let checked: Vec<NodeId> = c
-        .all
-        .iter()
-        .filter(|x| x.1.checked == Some(true))
-        .map(|x| *x.0)
-        .collect();
-    for n in checked {
-        if p.dom.has_attr(n, &local_name!("form")) && p.dom.contains(top, n) {
-            leave_alone(p, n);
+    if c.all.is_empty() && c.owners.is_empty() {
+        return;
+    }
+    // A page may have very many controls, and little is taken out at a time.
+    let (mut checked, mut apart, mut has_form) = (Vec::new(), Vec::new(), false);
+    for n in std::iter::once(top).chain(p.dom.descendants(top)) {
+        let Some(e) = p.dom.element(n) else { continue };
+        has_form |= e.name.local == local_name!("form") && e.name.ns == ns!(html);
+        // A radio button that named its form may now be in a group with others.
+        if c.all.get(&n).is_some_and(|x| x.checked == Some(true))
+            && p.dom.has_attr(n, &local_name!("form"))
+        {
+            checked.push(n);
+        }
+        let form = c.owners.get(&n);
+        if form.is_some_and(|&f| !p.dom.contains(top, f)) {
+            apart.push(n);
         }
     }
-    let Some(c) = p.part_ref::<Controls>() else {
-        return;
-    };
-    let apart: Vec<NodeId> = c
-        .owners
-        .iter()
-        .filter(|(&n, &f)| p.dom.contains(top, n) != p.dom.contains(top, f))
-        .map(|x| *x.0)
-        .collect();
+    if has_form {
+        let left = c.owners.iter();
+        let left = left.filter(|(&n, &f)| !p.dom.contains(top, n) && p.dom.contains(top, f));
+        apart.extend(left.map(|x| *x.0));
+    }
+    for n in checked {
+        leave_alone(p, n);
+    }
     for n in apart {
         p.part::<Controls>().owners.remove(&n);
     }
