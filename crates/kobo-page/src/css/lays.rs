@@ -91,6 +91,8 @@ const MOVING: &[&str] = &[
     "grid-auto-rows",
     "grid-column-end",
     "grid-column-start",
+    "grid-lanes-direction",
+    "grid-lanes-pack",
     "grid-row-end",
     "grid-row-start",
     "grid-template-areas",

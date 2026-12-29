@@ -27,7 +27,10 @@ impl Frame {
         let most = PLACES.div_ceil(self.plan.items.len());
         let last = empty.len().saturating_sub(span.len);
         let is_open = |at: &usize| !empty[*at..at + span.len].contains(&true);
-        let mut all: Vec<usize> = (0..=last).filter(is_open).take(most).collect();
+        let mut all: Vec<usize> = match self.lanes().is_some_and(|l| l.tracks_back) {
+            true => (0..=last).rev().filter(is_open).take(most).collect(),
+            false => (0..=last).filter(is_open).take(most).collect(),
+        };
         if all.is_empty() {
             all.push(0);
         }
@@ -40,6 +43,15 @@ impl Flow {
     pub(crate) fn stacks(look: &Look) -> Option<usize> {
         let lanes = look.tracks.as_ref()?.lanes?;
         look.display.is_grid().then_some(usize::from(!lanes.rows))
+    }
+    /// Whether things go from the end to the start, along columns and along rows.
+    pub(crate) fn lanes_back(look: &Look) -> [bool; 2] {
+        let lanes = look.tracks.as_ref().and_then(|t| t.lanes);
+        match (Self::stacks(look), lanes) {
+            (Some(0), Some(l)) => [l.fills_back, l.tracks_back],
+            (Some(_), Some(l)) => [l.tracks_back, l.fills_back],
+            _ => [false; 2],
+        }
     }
     /// Sizes the lanes and puts all items in them. Returns the room within the
     /// grid, along columns and along rows.
@@ -159,7 +171,9 @@ impl Flow {
         // How far each lane is filled, the next item's gap included.
         let mut ends = vec![0.0f32; count];
         let mut holes: Holes = vec![Vec::new(); if lanes.dense { count } else { 0 }];
-        let mut next = 0;
+        // The line at which the last item ended, on the way lanes are filled.
+        let back = lanes.tracks_back;
+        let mut next = if back { count } else { 0 };
         f.at_in_stack.clear();
         for n in 0..f.plan.items.len() {
             let (id, spans) = f.plan.items[n];
@@ -179,7 +193,11 @@ impl Flow {
             let end = |at: &usize| ends[*at..at + span.len].iter().copied().fold(0.0, f32::max);
             let least = starts.iter().map(end).fold(f32::INFINITY, f32::min);
             let is_near = |at: &&usize| end(at) <= least + slack + 0.001;
-            let after = starts.iter().filter(|at| **at >= next).find(is_near);
+            let is_after = |at: usize| match back {
+                true => at + span.len <= next,
+                false => at >= next,
+            };
+            let after = starts.iter().filter(|at| is_after(**at)).find(is_near);
             let at = *after.or(starts.iter().find(is_near)).unwrap_or(&span.at);
             let from = end(&at);
             f.plan.items[n].1[across].at = at;
@@ -190,7 +208,7 @@ impl Flow {
                 }
                 *e = from + len + gap;
             }
-            next = at + span.len;
+            next = if back { at } else { at + span.len };
             f.at_in_stack.push([from, len]);
             debug_assert!(id == f.plan.items[n].0);
         }

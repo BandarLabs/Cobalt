@@ -1230,10 +1230,19 @@ impl Flow {
         let sides = [t.justify_content, t.align_content];
         let ways = [along, across];
         let turned = Self::turned(&look);
+        let lanes_back = Self::lanes_back(&look);
         let at: [Vec<f32>; 2] = std::array::from_fn(|i| {
             let more = std::mem::take(&mut f.more[i]);
             let left = rooms[i] - self.whole(&f, i);
-            let side = Way::of(&look, ways[i]).content(sides[i], t.safe.content[i], left);
+            let side = match (sides[i], lanes_back[i]) {
+                // What is filled from the end stands there if nothing is said.
+                (None | Some(AlignContent::Stretch), true) if f.plan.stack == Some(i) => {
+                    Some(AlignContent::FlexEnd)
+                }
+                (s, true) => s.map(AlignContent::the_other_way),
+                (s, false) => s,
+            };
+            let side = Way::of(&look, ways[i]).content(side, t.safe.content[i], left);
             f.more[i] = more;
             self.track_places(&f, i, left, side)
         });
@@ -1272,6 +1281,10 @@ impl Flow {
             }
             let mut told = area.map(|a| Some(a[1]));
             if let (Some(stack), Some([from, len])) = (f.plan.stack, f.at_in_stack.get(n)) {
+                let from = match lanes_back[stack] {
+                    true => area[stack][1] - from - len,
+                    false => *from,
+                };
                 area[stack] = [area[stack][0] + from, *len];
                 told[stack] = f.stack_room;
             }
@@ -1306,6 +1319,10 @@ impl Flow {
                 let (side, is_safe) = match own[i] {
                     Some(s) => (AlignItems::of(Some(s), None), safe[i]),
                     None => ([t.justify_items, t.align_items][i], t.safe.items[i]),
+                };
+                let side = match lanes_back[i] {
+                    true => side.map(AlignItems::the_other_way),
+                    false => side,
                 };
                 let by = match shims[i][n] {
                     _ if m.auto[a] || m.auto[b] || follows[i] => 0.0,

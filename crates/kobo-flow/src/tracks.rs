@@ -246,6 +246,11 @@ impl Flow {
                     t.safe.items[i]
                 };
                 let side = AlignItems::alone(AlignItems::of(own[i], all[i]));
+                let side = match Self::lanes_back(look)[i] {
+                    // Items begin at the other end there, and so does this one.
+                    true => side.map_or(Some(AlignItems::FlexEnd), |s| Some(s.the_other_way())),
+                    false => side,
+                };
                 way.stance(side, is_safe, Self::turned(kid))
             };
             if way.back {

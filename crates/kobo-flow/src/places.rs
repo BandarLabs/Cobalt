@@ -578,7 +578,10 @@ impl Flow {
                 let loose = plan.items.iter().enumerate().filter(|(n, _)| is_loose(*n));
                 let sum = loose.fold(0usize, |sum, (_, (_, s))| sum.saturating_add(s[i].len));
                 let end = sum.min(used.len());
-                used[..end].fill(true);
+                match t.lanes.is_some_and(|l| l.tracks_back) {
+                    true => used.iter_mut().rev().take(end).for_each(|u| *u = true),
+                    false => used[..end].fill(true),
+                }
                 empty.iter_mut().zip(used).for_each(|(e, u)| *e &= !u);
             }
         }

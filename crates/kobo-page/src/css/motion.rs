@@ -1133,6 +1133,7 @@ fn moves(p: &Name) -> bool {
         "junction-start",
         "junction-end",
         "thickness",
+        "tolerance",
         "adjust",
         "stretch",
         "weight",

@@ -6,6 +6,7 @@
 //! that way too. A few properties have rules of their own for what is alike.
 
 mod path;
+mod tracks;
 mod turns;
 
 use super::color::{self, Color, Rgba};
@@ -72,6 +73,7 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
         _ if name.starts_with("corner-") => return corner(a, b, op),
         "box-shadow" | "text-shadow" => return shadows(a, b, op),
         "aspect-ratio" => return ratio(a, b, op),
+        "grid-template-columns" | "grid-template-rows" => return tracks::both(a, b, op),
         "font-style" => {
             let slant = |t: &str| match t {
                 "normal" => "oblique 0deg".to_string(),
