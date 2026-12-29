@@ -6,6 +6,7 @@
 
 pub mod hit;
 mod lists;
+mod meets;
 pub mod moves;
 pub mod segments;
 pub(crate) mod shape;
@@ -804,6 +805,7 @@ static MORE: &[More] = &[
         ],
     ),
     (&PATH, &[], segments::METHODS),
+    (&SCRIPT, crate::script::OF_DRAWINGS, &[]),
     (&POLYLINE, POINTS, &[]),
     (&POLYGON, POINTS, &[]),
     (
@@ -1042,27 +1044,6 @@ fn tokens(vm: &mut Vm, c: &Call) -> Res<Value> {
     let owner = c.this;
     kept(vm, c, name, |vm| Ok(lists::strings(vm, owner, n, name)))
 }
-/// The letter of a text that a script names by its number.
-/// Whether a shape of a drawing is in a room, all of it or a part.
-fn is_within(vm: &mut Vm, svg: NodeId, n: NodeId, room: Rect, all: bool) -> bool {
-    let is_shape = shape::is_shape(&page(vm).dom, n);
-    if !is_shape || !shape::is_drawn(vm, n) {
-        return false;
-    }
-    let Some(r) = shape::bounds(vm, n).filter(|r| r.width > 0.0 || r.height > 0.0) else {
-        return false;
-    };
-    let (own, top) = (to_screen(vm, n, true), to_screen(vm, svg, true));
-    let Some(back) = matrix::invert(&top) else {
-        return false;
-    };
-    let r = around(&times(&back, &own), r);
-    let side = |from: f64, long: f64, a: f64, wide: f64| match all {
-        true => from >= a && from + long <= a + wide,
-        false => from < a + wide && from + long > a,
-    };
-    side(r.x, r.width, room.x, room.width) && side(r.y, r.height, room.y, room.height)
-}
 fn is_in(vm: &mut Vm, c: &Call) -> Res<Value> {
     let svg = this(vm, c)?;
     need(vm, c, 2)?;
@@ -1071,7 +1052,7 @@ fn is_in(vm: &mut Vm, c: &Call) -> Res<Value> {
     let room = rect::from_dict(vm, room)?;
     let is_inside = page(vm).dom.contains(svg, n);
     Ok(Value::bool(
-        is_inside && is_within(vm, svg, n, room, c.data == 1),
+        is_inside && meets::is_within(vm, svg, n, room, c.data == 1),
     ))
 }
 fn all_in(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1085,12 +1066,13 @@ fn all_in(vm: &mut Vm, c: &Call) -> Res<Value> {
         conv::element(vm, of)?
     };
     let all: Vec<NodeId> = page(vm).dom.descendants(of).collect();
-    let all = all
-        .into_iter()
-        .filter(|&n| is_within(vm, svg, n, room, c.data == 1));
+    let all = all.into_iter().filter(|&n| {
+        shape::is_shape(&page(vm).dom, n) && meets::is_one_within(vm, svg, n, room, c.data == 1)
+    });
     let all = all.collect();
     Ok(crate::lists::fixed(vm, all))
 }
+/// The letter of a text that a script names by its number.
 fn letter(vm: &mut Vm, c: &Call) -> Res<(NodeId, usize, std::rc::Rc<text::Laid>)> {
     need(vm, c, 1)?;
     let n = this(vm, c)?;
@@ -1385,6 +1367,15 @@ mod tests {
         let code = "let w = r.width.baseVal, was = w.value; w.value = 20; \
                     was + ' ' + w.valueAsString + ' ' + r.getBBox().width";
         assert_eq!(p.eval(code).as_deref(), Ok("10 20% 20"));
+    }
+
+    #[test]
+    fn a_script_of_a_drawing_says_whether_it_waits() {
+        let mut p = page("<svg><script id=s async href='data:text/javascript,'></script></svg>");
+        let code = "s.remove(); let was = s.async; s.removeAttribute('async'); \
+                    let made = document.createElementNS(s.namespaceURI, 'script'); \
+                    [was, s.async, made.async, s.defer, s.type].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true,false,true,false,"));
     }
 
     #[test]

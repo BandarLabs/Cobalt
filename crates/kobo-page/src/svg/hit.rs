@@ -32,7 +32,7 @@ impl Part for Known {
 /// Paths shorter than this are read as quickly as looked for.
 const SHORT: usize = 100;
 
-fn value(vm: &mut Vm, n: NodeId, name: &str) -> String {
+pub(super) fn value(vm: &mut Vm, n: NodeId, name: &str) -> String {
     cascade::named(vm, (n, 0), name).to_string()
 }
 /// The same for what few elements have, without a look at what is around them.
@@ -175,7 +175,7 @@ fn push_kids(
 }
 /// Whether what an element is filled with, and the line around it, can be
 /// touched.
-fn takes(vm: &mut Vm, n: NodeId, touch: &str) -> [bool; 2] {
+pub(super) fn takes(vm: &mut Vm, n: NodeId, touch: &str) -> [bool; 2] {
     let mut painted = |name: &str| value(vm, n, name) != "none";
     let mut out = match touch {
         "none" | "bounding-box" => return [false; 2],
@@ -215,7 +215,7 @@ fn is_on_shape(vm: &mut Vm, n: NodeId, tag: &str, touch: &str, m: &M, at: P) -> 
     }
     stroke && is_on_line(vm, n, &outline, m, p)
 }
-fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
+pub(super) fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
     let wide = value(vm, n, "stroke-width");
     shape::read(vm, n, "stroke-width", &wide).map_or(1.0, |w| w.max(0.0))
 }
@@ -385,7 +385,7 @@ fn is_in_clip(vm: &mut Vm, n: NodeId, m: &M, at: P, deep: u32) -> bool {
     is_in_path(vm, by, m, at, bounds, deep)
 }
 /// The clip path that an element names.
-fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
+pub(super) fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
     let id = clip.split_once('#')?.1.split(['"', ')']).next()?;
     let dom = &page(vm).dom;
     let found = dom.by_id(dom.root(n), &id.into());
