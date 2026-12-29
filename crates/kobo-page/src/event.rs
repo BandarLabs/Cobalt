@@ -1289,7 +1289,7 @@ fn run_listeners(
 /// Whether the window that something belongs to is still shown. What is in a
 /// page that has gone hears of nothing any more.
 fn is_on(vm: &mut Vm, o: Obj) -> bool {
-    if crate::frame::windows(page(vm)).len() < 2 && vm.realm_of(o) == windows::MAIN {
+    if !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
         return true;
     }
     let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
