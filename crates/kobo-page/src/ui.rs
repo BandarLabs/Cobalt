@@ -689,6 +689,9 @@ pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64))
         return Ok(());
     }
     let target = arrive_mouse(vm, id)?;
+    if let Some(n) = target {
+        crate::speculation::touched(vm, n, false)?;
+    }
     // Presses only count as one after the other while the mouse stays.
     let ui = ui(vm);
     ui.last = ui
@@ -816,6 +819,9 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
         ..Shot::of(p)
     };
     let Some(n) = target else { return Ok(()) };
+    if first {
+        crate::speculation::touched(vm, n, true)?;
+    }
     if first && kind == PointerKind::Touch {
         if let Some(p) = find(vm, id) {
             p.wants_capture = Some(n);

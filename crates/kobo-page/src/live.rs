@@ -129,6 +129,10 @@ pub struct Options {
     /// their window goes elsewhere, for whoever goes back to them. Each needs
     /// as much memory as if it were still shown.
     pub kept_pages: usize,
+    /// Pages can name others that the reader will probably go to next, and
+    /// those are fetched before anybody goes there. That is for a program with
+    /// data and battery to spare: many of them are never read.
+    pub speculation: bool,
 }
 impl Options {
     /// What the server said under this name, in small letters.
@@ -189,6 +193,7 @@ impl Default for Options {
             load_waits: None,
             ahead: 0,
             kept_pages: 0,
+            speculation: false,
         }
     }
 }
@@ -278,6 +283,7 @@ pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
         || crate::preload::arrived(vm, id, what)
         || crate::scene::pictures::arrived(vm, id, what)
         || crate::frame::arrived(vm, id, what)
+        || crate::speculation::arrived(vm, id, what)
         || crate::css::sheets::arrived(vm, id, what)?
         || crate::fetch::load::arrived(vm, id, what)?)
 }
@@ -427,6 +433,7 @@ impl LivePage {
         reader::begin(&mut vm, doc, false);
         let headers = page(&mut vm).options.headers.clone();
         crate::preload::of_headers(&mut vm, doc, url, &headers);
+        crate::speculation::of_headers(&mut vm, url, &headers);
         vm.release(mark);
         LivePage {
             vm,

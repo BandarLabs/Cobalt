@@ -119,6 +119,10 @@ struct Timeline {
     /// there was something.
     looks: u8,
     painted: Painted,
+    /// The page was fetched before anybody went there.
+    is_early: bool,
+    /// How many bytes it had, once it is all there.
+    size: Option<usize>,
     /// `performance`, its `timing` and `navigation`, and the kinds of entries.
     singles: Vec<Value>,
 }
@@ -350,6 +354,15 @@ fn make_trips(vm: &mut Vm) {
         part(vm).made += 1;
     }
 }
+/// The page of the running window begins to arrive.
+pub fn page_comes(vm: &mut Vm, is_early: bool) {
+    let p = part(vm);
+    (p.is_early, p.size) = (is_early, None);
+}
+/// All of it is there.
+pub fn page_came(vm: &mut Vm, size: usize) {
+    part(vm).size = Some(size);
+}
 /// What there is to say of how something was loaded. All moments before the
 /// answer are the first one: the network is another program's work.
 fn trip(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -361,7 +374,11 @@ fn trip(vm: &mut Vm, c: &Call) -> Res<Value> {
             _ => String::new(),
         };
         return Ok(match c.data {
+            // The size of the head is said to be this, as for all else.
+            5 => Value::num(part(vm).size.map_or(0.0, |n| (n + 300) as f64)),
+            6 => Value::num(part(vm).size.unwrap_or(0) as f64),
             10 => vm.new_str("navigation"),
+            11 if part(vm).is_early => vm.new_str("navigational-prefetch"),
             11..=13 => vm.new_str(""),
             14 => vm.new_str("non-blocking"),
             15 => all_served(vm, &line)?,

@@ -160,10 +160,11 @@ fn supports(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let t = conv::text(vm, v)?.to_str();
-    Ok(Value::bool(matches!(
-        &*t,
-        "classic" | "module" | "importmap"
-    )))
+    Ok(Value::bool(match &*t {
+        "classic" | "module" | "importmap" => true,
+        "speculationrules" => crate::speculation::is_on(page(vm)),
+        _ => false,
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +172,8 @@ enum Sort {
     Classic,
     Module,
     ImportMap,
+    /// Rules for what is fetched before anybody goes there.
+    Speculation,
 }
 /// What there is to run, once it is there.
 enum Made {
@@ -418,6 +421,7 @@ fn sort_of(t: Option<&Text>, language: Option<&Text>) -> Option<Sort> {
     match t.as_str() {
         "module" => Some(Sort::Module),
         "importmap" => Some(Sort::ImportMap),
+        "speculationrules" => Some(Sort::Speculation),
         t => known(t.trim_ascii()),
     }
 }
@@ -560,6 +564,9 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     let Some(sort) = sort_of(a(&local_name!("type")), a(&local_name!("language"))) else {
         return Ok(());
     };
+    if sort == Sort::Speculation && !crate::speculation::is_on(page(vm)) {
+        return Ok(());
+    }
     let is_async = has_async || flags(vm, n) & script_flag::NOT_ASYNC == 0 && parsed.is_none();
     if parsed.is_some() {
         set_flag(vm, n, script_flag::NOT_ASYNC, true);
@@ -627,14 +634,16 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         }
         let name = crate::handler::page_url(vm);
         job.made = Some(Made::Text(source.to_str(), name, base));
-        let of_page = parsed.is_some() && stream.is_none();
+        // Rules for links do not ask what the page looks like yet.
+        let of_page = parsed.is_some() && stream.is_none() && sort != Sort::Speculation;
         if of_page && page(vm).scripts.sheets > 0 && !crate::reader::is_nested(vm, doc) {
             page(vm).scripts.blocking = Some(job);
             return Ok(());
         }
         return execute(vm, job);
     };
-    let url = (!src.is_empty() && sort != Sort::ImportMap)
+    let is_file = !matches!(sort, Sort::ImportMap | Sort::Speculation);
+    let url = (!src.is_empty() && is_file)
         .then(|| crate::url::resolve(&base, src.trimmed().to_str().as_str()))
         .flatten();
     let Some(url) = url else {
@@ -946,6 +955,9 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
     let quiet = job.external || job.sort == Sort::Module;
     page(vm).scripts.quiet += u32::from(quiet);
     let run = |vm: &mut Vm| match made {
+        Made::Text(text, ..) if job.sort == Sort::Speculation => {
+            rest::nothing(add_rules(vm, job.node, &text))
+        }
         Made::Text(text, _, base) if job.sort == Sort::ImportMap => {
             rest::nothing(add_map(vm, &text, &base))
         }
@@ -1035,6 +1047,15 @@ pub fn run_module(vm: &mut Vm, m: Result<ModuleId, Value>) -> Res<()> {
         rest::nothing(rest::opened(vm, ours, checkpoint))
     });
     done.map(|_| ())
+}
+fn add_rules(vm: &mut Vm, n: NodeId, text: &str) -> Res<()> {
+    match crate::speculation::add(vm, n, text) {
+        Err(t) if !t.is_stopped() => {
+            report(vm, t.value())?;
+            checkpoint(vm)
+        }
+        done => done,
+    }
 }
 fn add_map(vm: &mut Vm, text: &str, base: &str) -> Res<()> {
     let mut complaints = Vec::new();

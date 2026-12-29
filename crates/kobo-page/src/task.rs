@@ -488,6 +488,9 @@ fn draw_frame(vm: &mut Vm) -> Res<()> {
 }
 fn make_frame(vm: &mut Vm, ours: bool, now: f64) -> Res<()> {
     crate::frame::reveal::before_frame(vm)?;
+    if page(vm).speculates {
+        crate::speculation::before_frame(vm);
+    }
     crate::ui::before_frame(vm)?;
     let mut all = std::mem::take(&mut page(vm).tasks.frames);
     // Those of a page that is not to be drawn yet wait for another frame.

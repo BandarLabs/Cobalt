@@ -132,6 +132,7 @@ pub mod shell;
 pub mod snapshot;
 pub mod sockets;
 pub mod sound;
+pub mod speculation;
 pub mod storage;
 pub mod streaming;
 pub mod streams;

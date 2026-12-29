@@ -206,6 +206,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         frames: kobo_page::live::Frames::All,
         popups: true,
         kept_pages: 4,
+        speculation: true,
         ..Options::default()
     };
     if let Some(mib) = s.wpt_memory {

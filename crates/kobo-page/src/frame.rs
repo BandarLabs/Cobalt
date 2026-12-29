@@ -10,6 +10,7 @@
 //! real one. It stays the same while the frame goes from page to page, and it
 //! shows pages of other sites only what they may see; see [`crate::across`].
 
+mod ahead;
 pub mod contact;
 mod kept;
 pub mod popup;
@@ -212,6 +213,8 @@ struct Coming {
     referrer: String,
     /// What may be told of it to a site that it is sent on to.
     policy: &'static str,
+    /// The address that it was fetched from before anybody went there.
+    early: Option<String>,
 }
 /// Where a link or form is about to lead.
 struct Plan {
@@ -1803,6 +1806,9 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     if let Some(f) = frames(vm).of.get_mut(&n) {
         f.led_by = led_by;
     }
+    if from_realm.is_some() && ahead::takes(vm, n, turn, &to, from) {
+        return;
+    }
     let mut request = Request::get(&url.without_fragment());
     #[cfg(feature = "offline")]
     if let Some(hash) = url.fragment.as_ref() {
@@ -1850,6 +1856,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         plain: false,
         referrer: own.unwrap_or_default(),
         policy,
+        early: None,
     };
     frames(vm).coming.insert(id, c);
 }
@@ -2059,7 +2066,7 @@ pub fn stop_loading(vm: &mut Vm) -> Res<()> {
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let f = frames(vm);
     let Some(c) = f.coming.get_mut(&id) else {
-        return false;
+        return ahead::came(vm, id, what);
     };
     let stale = f.of.get(&c.frame).is_none_or(|x| x.turn != c.turn);
     if stale {
@@ -2079,7 +2086,9 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     match what {
         Arrival::Sent(_) | Arrival::Picture(..) => {}
         Arrival::Head(h) => {
-            if !h.url.is_empty() {
+            // What is the same at two addresses is at the one that was gone to.
+            let is_same = c.early.as_ref().is_some_and(|early| *early == h.url);
+            if !h.url.is_empty() && !is_same {
                 // What came after `#` is not sent and so not told either.
                 let hash = c.url.find('#').map(|i| c.url[i..].to_string());
                 c.url = h.url.clone();
@@ -2240,9 +2249,15 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         return;
     }
     let realm = put(vm, n, doc, terms);
+    let is_early = frames(vm)
+        .coming
+        .get(&id)
+        .is_some_and(|c| c.early.is_some());
     if let Some(r) = realm {
         vm.in_realm(r, |vm| {
-            crate::preload::of_headers(vm, doc, &url, &head.headers)
+            crate::preload::of_headers(vm, doc, &url, &head.headers);
+            crate::speculation::of_headers(vm, &url, &head.headers);
+            crate::performance::page_comes(vm, is_early);
         });
     }
     if let Some(f) = frames(vm).of.get_mut(&n) {
@@ -2368,7 +2383,10 @@ fn finish(vm: &mut Vm, id: u64) {
             read_whole(vm, doc, &c.text);
             shown(vm, n);
         }
-        Some((r, doc)) => vm.in_realm(r, |vm| reader::end(vm, doc)),
+        Some((r, doc)) => vm.in_realm(r, |vm| {
+            crate::performance::page_came(vm, c.size);
+            reader::end(vm, doc)
+        }),
         None if is_object(&page(vm).dom, n) => {
             if c.missing && page(vm).dom.is_html(n, &local_name!("object")) {
                 return fall_back(vm, n);

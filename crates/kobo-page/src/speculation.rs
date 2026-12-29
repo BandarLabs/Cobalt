@@ -444,8 +444,8 @@ fn fetch_all(vm: &mut Vm, wishes: Vec<Wish>) {
         fetch(vm, w);
     }
 }
-/// What nothing but other sites would hear of the reader is no more than what
-/// the usual policy tells them.
+/// Whether a policy tells other sites no more of the reader's way than the
+/// usual one does.
 fn is_strict(policy: &str) -> bool {
     matches!(
         policy,
