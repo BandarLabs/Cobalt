@@ -384,7 +384,9 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn holds(&mut self, m: &super::rules::Media) -> bool {
         let named = |n: &str| self.named.get(n).cloned();
-        media::matches(&m.borrow(), self.screen, &named)
+        let m = m.borrow();
+        self.index.sized |= m.iter().any(media::Query::asks_size);
+        media::matches(&m, self.screen, &named)
     }
     fn sheet(&mut self, s: &Rc<Sheet>, layer: usize, scopes: &Scopes, depth: u32) {
         if s.disabled.get() || depth > 32 || !self.holds(&s.media) {

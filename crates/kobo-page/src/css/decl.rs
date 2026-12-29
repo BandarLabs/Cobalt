@@ -1810,7 +1810,7 @@ fn put_font(longs: &[u16], v: &[&str]) -> String {
             if let Some(w) = widths.iter().find(|w| w.0 == x) {
                 x = w.1;
             }
-            if x.ends_with('%') {
+            if x.contains('%') {
                 return String::new();
             }
             if x == "normal" {
@@ -2143,7 +2143,16 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
             .collect();
         return (!all.is_empty()).then(|| Val::Text(all.join(", ").into()));
     }
-    if toks.is_empty() || !sound(&toks) {
+    // A rule that is about no element has no siblings.
+    let is_count = |t: &Tok| {
+        let Token::Function(f) = &t.t else {
+            return false;
+        };
+        super::value::COUNTS
+            .iter()
+            .any(|c| f.eq_ignore_ascii_case(c))
+    };
+    if toks.is_empty() || !sound(&toks) || g != "<any>" && toks.iter().any(is_count) {
         return None;
     }
     let text = whole(g, &toks)?.text();

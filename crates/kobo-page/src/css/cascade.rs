@@ -665,7 +665,9 @@ fn letters(vm: &mut Vm, family: &str, weight: f64) -> Option<Letters> {
         weight: weight as f32,
         ..Font::default()
     };
-    let [ex, ch, cap] = fonts.letters(&font)?.map(f64::from);
+    let [ex, ch, cap] = fonts
+        .letters(&font)?
+        .map(|x| (f64::from(x) * 1e6).round() / 1e6);
     Some(Letters { ex, ch, cap })
 }
 /// The same, for when letters have another size.
@@ -1109,7 +1111,7 @@ fn put_in_here(
     read_filled(vm, p, text)
 }
 /// With the numbers of siblings put in.
-fn with_places(vm: &mut Vm, k: Key, text: String) -> String {
+pub(super) fn with_places(vm: &mut Vm, k: Key, text: String) -> String {
     match text.contains("sibling-") {
         true => fill::counted(&text, place(vm, k.0)),
         false => text,
@@ -1248,7 +1250,17 @@ impl fill::Source for Here<'_> {
                 let env = self.env();
                 let (t, is) = r.read(text)?;
                 let t = with_places(self.vm, self.k, t);
-                super::grammar::plain(&super::value::tokens(&typed(&t, is, &env)))
+                let mut t = typed(&t, is, &env);
+                if t.contains("light-dark(") || t.contains("currentcolor") {
+                    if let Some(b) = styles(self.vm).base_of(self.k) {
+                        let around = Around {
+                            current: b.color,
+                            dark: b.dark,
+                        };
+                        t = compute::colors(&t, &around);
+                    }
+                }
+                super::grammar::plain(&super::value::tokens(&t))
             }
             // Without a type it is as it was written.
             None => text.trim().to_string(),

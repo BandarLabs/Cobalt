@@ -186,8 +186,8 @@ pub fn condition_alone(toks: &[Tok]) -> Option<Query> {
 pub fn condition_of(text: &str) -> Option<Query> {
     condition_alone(&kobo_dom::token::all(text))
 }
-/// What `@container` asks. Nothing to ask is a condition that always holds,
-/// and what cannot be read is one that never does.
+/// What `@container` asks. What is in brackets and cannot be read is something
+/// that never holds; anything else that makes no sense is no condition.
 pub fn of_container(src: &str, all: &[Tok]) -> Option<Cond> {
     let toks: Vec<Tok> = all
         .iter()

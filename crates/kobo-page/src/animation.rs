@@ -1224,6 +1224,10 @@ fn all_of(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let below =
         !is_element || options.is_object() && conv::member_bool(vm, options, "subtree", false)?;
+    // What moves may hang on how large a container is.
+    if crate::css::cascade::hangs_on_boxes(vm, n) {
+        crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
+    }
     crate::css::motion::meet(vm, n, below || part.is_some());
     let mut out: Vec<(Obj, NodeId, Option<Rc<str>>)> = Vec::new();
     for o in page(vm).part::<Running>().all.clone() {
