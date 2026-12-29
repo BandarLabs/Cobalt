@@ -1904,3 +1904,30 @@ fn a_grid_item_at_the_outer_edge_can_force_a_column_break() {
     let next = p.add(p.root, sized(50.0, 30.0));
     assert_eq!(p.at(next)[..2], [50.0, 0.0]);
 }
+
+#[test]
+fn a_single_monolithic_track_keeps_its_parent_whole() {
+    for display in [Display::Flex, Display::Grid] {
+        let mut p = Page::new(Style {
+            columns: Some((Some(1), None)),
+            fills: true,
+            ..sized(100.0, 60.0)
+        });
+        let tracks = p.add(
+            p.root,
+            Style {
+                display,
+                ..sized(100.0, 100.0)
+            },
+        );
+        p.add(
+            tracks,
+            Style {
+                ignores_contents: [true; 2],
+                ..sized(100.0, 100.0)
+            },
+        );
+        p.flow.lay_out();
+        assert!(p.flow.column_pieces(tracks).is_empty());
+    }
+}

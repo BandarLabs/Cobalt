@@ -723,7 +723,15 @@ impl Flow {
             parts[next - 1].divided = true;
             parts[next - 1].lined = is_lined;
             let display = self.node(id).look.display;
-            let parallel = parts[next - 1].parallel || display.is_flex() || display.is_grid();
+            // A sole participating item has no sibling flow. Its
+            // unbreakable extent constrains the container itself.
+            let parallel = parts[next - 1].parallel
+                || ((display.is_flex() || display.is_grid())
+                    && kids
+                        .iter()
+                        .filter(|&&k| !self.node(k).look.is_out())
+                        .nth(1)
+                        .is_some());
             parts.extend(
                 kids.into_iter()
                     .map(|k| part(k, Some(next - 1), at, parallel)),
