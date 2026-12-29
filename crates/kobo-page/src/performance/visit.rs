@@ -134,7 +134,7 @@ pub fn is_fetched(vm: &mut Vm, mut t: Trip, is_hidden: bool) {
         t.forget_way();
     }
     (t.open, t.readable) = (true, true);
-    let took = kobo_js::clock::now().saturating_duration_since(t.start);
+    let took = page(vm).tasks.now().saturating_duration_since(t.start);
     let zero = tenths((now - took.as_secs_f64() * 1e3).max(0.0));
     let id = t.id;
     let p = part(vm);

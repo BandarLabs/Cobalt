@@ -3,7 +3,7 @@
 //! tells of that, and only as far as whoever fetches things says it.
 
 use super::{Head, Trip};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Something that happened to a request before its answer.
 #[derive(Clone, Debug)]
@@ -29,6 +29,33 @@ pub enum Passed {
     Kept { asked: bool },
     /// So many bytes came over the line in place of the body, as it was packed.
     Packed(usize),
+}
+
+impl Passed {
+    /// The same by a clock that is ahead of the one it was told by.
+    pub(super) fn later(self, by: Duration) -> Passed {
+        match self {
+            Passed::Line {
+                from,
+                safe,
+                to,
+                speaks,
+            } => Passed::Line {
+                from: from + by,
+                safe: safe.map(|at| at + by),
+                to: to + by,
+                speaks,
+            },
+            Passed::Asked(at) => Passed::Asked(at + by),
+            Passed::Early(at) => Passed::Early(at + by),
+            Passed::LedOn { at, head, to } => Passed::LedOn {
+                at: at + by,
+                head,
+                to,
+            },
+            other => other,
+        }
+    }
 }
 
 /// One that has sent a request on.

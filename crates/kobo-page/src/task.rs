@@ -97,6 +97,8 @@ pub struct Tasks {
     draw: bool,
     /// How far the page's clock is ahead of the real one, see [`Tasks::skip_to`].
     ahead: Duration,
+    /// The same for whoever asks the network.
+    pub skipped: Rc<std::cell::Cell<Duration>>,
 }
 
 impl Tasks {
@@ -172,6 +174,7 @@ impl Tasks {
     /// otherwise sit out their own time limits.
     pub fn skip_to(&mut self, t: Instant) {
         self.ahead += t.saturating_duration_since(self.now());
+        self.skipped.set(self.ahead);
     }
     pub fn ahead(&self) -> Duration {
         self.ahead

@@ -268,6 +268,8 @@ impl ProtoFor {
 
 impl Page {
     pub fn new(vm: &mut Vm, options: crate::live::Options, net: Box<dyn crate::net::Net>) -> Page {
+        let (tasks, mut wire) = (Tasks::default(), Wire::new(net));
+        wire.skipped = tasks.skipped.clone();
         Page {
             dom: Dom::new(),
             states: 0,
@@ -293,10 +295,10 @@ impl Page {
             natives_of: QuickMap::default(),
             needs: HashMap::new(),
             slots: Slots::new(vm),
-            tasks: Tasks::default(),
+            tasks,
             events: crate::event::Events::new(vm),
             scripts: crate::script::Scripts::default(),
-            wire: Rc::new(RefCell::new(Wire::new(net))),
+            wire: Rc::new(RefCell::new(wire)),
             body_handlers: HashMap::new(),
             options,
             ready_state: "loading",

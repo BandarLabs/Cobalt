@@ -5,9 +5,9 @@
 //! passed on to a real test server when one is given.
 
 use crate::fresh::Fresh;
-use crate::remote::{self, Call, Line};
+use crate::remote::{self, Call, Line, Way};
 use kobo_page::cookies::Jar;
-use kobo_page::net::{Arrival, Head, Net, Request};
+use kobo_page::net::{Arrival, Head, Net, Passed, Request};
 use kobo_page::url::Url;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -40,6 +40,7 @@ pub struct Files {
     kept: Arc<Mutex<Fresh>>,
     into: Sender<(u64, Arrival)>,
     from: Receiver<(u64, Arrival)>,
+    way: Way,
     /// Answers a test wants to come late, and when each does by the page's
     /// clock, which jumps ahead when nothing else is left to do.
     late: Vec<(Instant, u64, Arrival)>,
@@ -167,6 +168,7 @@ impl Files {
             kept: Arc::default(),
             into,
             from,
+            way: Way::default(),
             late: Vec::new(),
             clock: Rc::default(),
             mail: RefCell::default(),
@@ -382,9 +384,21 @@ impl Files {
     }
     /// The answer after all steps to other addresses, unless whoever asks wants
     /// to be told of them.
-    fn follow(&self, r: &Request) -> Result<(Head, Vec<u8>), String> {
+    fn follow(&self, id: u64, r: &Request) -> Result<(Head, Vec<u8>), String> {
         let mut r = r.clone();
+        let pass = |what| {
+            let mut way = self.way.lock().expect("no thread panics");
+            way.push((id, what));
+        };
         for _ in 0..20 {
+            // It answers in place of the server, and speaks as that does.
+            let now = kobo_js::clock::now();
+            pass(Passed::Line {
+                from: now,
+                safe: r.url.starts_with("https:").then_some(now),
+                to: now,
+                speaks: "http/1.1".into(),
+            });
             let (head, body) = self.answer(&r)?;
             let to = head.header("location").filter(|_| r.follow);
             let Some(to) = to.filter(|_| matches!(head.status, 301..=303 | 307 | 308)) else {
@@ -392,6 +406,11 @@ impl Files {
             };
             let from = Url::parse(&r.url, None);
             r.url = Url::parse(to, from.as_ref()).ok_or("bad redirect")?.href();
+            pass(Passed::LedOn {
+                at: now,
+                to: r.url.clone(),
+                head,
+            });
         }
         Err("too many redirects".into())
     }
@@ -595,6 +614,7 @@ impl Net for Files {
                     kept: self.kept.clone(),
                     line,
                     out: self.into.clone(),
+                    way: self.way.clone(),
                 };
                 std::thread::spawn(|| call.run());
                 return;
@@ -609,7 +629,7 @@ impl Net for Files {
             delay = said.unwrap_or(2000.0) / 1000.0;
         }
         let mut all = Vec::new();
-        match self.follow(&request) {
+        match self.follow(id, &request) {
             Ok((head, body)) => {
                 all.push(Arrival::Head(head));
                 if !body.is_empty() {
@@ -667,6 +687,9 @@ impl Net for Files {
             self.clock.is_open.set(!self.open.is_empty());
         }
         Some((id, what))
+    }
+    fn passed(&mut self) -> Vec<(u64, Passed)> {
+        std::mem::take(&mut *self.way.lock().expect("no thread panics"))
     }
     fn busy(&self) -> bool {
         !self.ready.is_empty() || !self.open.is_empty() || !self.late.is_empty()

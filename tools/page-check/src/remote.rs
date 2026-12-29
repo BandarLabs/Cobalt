@@ -4,9 +4,10 @@
 
 use crate::fresh::{Fresh, Key};
 use crate::jar::Answer;
+use kobo_js::clock;
 use kobo_page::cookies::{Jar, Why};
 use kobo_page::live::Options;
-use kobo_page::net::{Arrival, Head, Rank, Request, Step};
+use kobo_page::net::{Arrival, Head, Passed, Rank, Request, Step};
 use kobo_page::url::Url;
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -18,6 +19,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// The connection of a request that is going on, so that it can be cut.
 pub type Line = Arc<Mutex<Option<TcpStream>>>;
+/// What has happened to requests on their way and was not asked for yet.
+pub type Way = Arc<Mutex<Vec<(u64, Passed)>>>;
 pub fn cut(line: &Line) {
     if let Some(c) = &*line.lock().expect("no thread panics") {
         let _ = c.shutdown(Shutdown::Both);
@@ -90,6 +93,8 @@ pub struct Call {
     pub kept: Arc<Mutex<Fresh>>,
     pub line: Line,
     pub out: Sender<(u64, Arrival)>,
+    /// What happens on the way, told before what arrives after it.
+    pub way: Way,
 }
 impl Call {
     pub fn run(mut self) {
@@ -102,6 +107,10 @@ impl Call {
     fn tell(&self, what: Arrival) {
         let _ = self.out.send((self.id, what));
     }
+    fn pass(&self, what: Passed) {
+        let mut way = self.way.lock().expect("no thread panics");
+        way.push((self.id, what));
+    }
     /// Tells what is kept, or asks the server and keeps what it lets one keep.
     fn exchange(&mut self) -> Result<(), String> {
         let key = Key::of(&self.request.front, &self.request);
@@ -110,6 +119,7 @@ impl Call {
         };
         let kept = || self.kept.lock().expect("no thread panics");
         if let Some(a) = kept().find(&key) {
+            self.pass(Passed::Kept { asked: false });
             self.tell_kept(a);
             return Ok(());
         }
@@ -134,6 +144,7 @@ impl Call {
             let mut c = BufReader::new(self.send(&url, &why)?);
             let mut head = read_head(&mut c)?;
             while head.status < 200 {
+                self.pass(Passed::Early(clock::now()));
                 head = read_head(&mut c)?;
             }
             head.url = url.href();
@@ -146,6 +157,7 @@ impl Call {
                 let mut kept = self.kept.lock().expect("no thread panics");
                 if let Some(same) = kept.is_the_same(key, &said) {
                     drop(kept);
+                    self.pass(Passed::Kept { asked: true });
                     self.tell_kept(same);
                     return Ok(());
                 }
@@ -171,6 +183,11 @@ impl Call {
                 r.is_sent_on(&head, &url, &next);
                 why = why.through(&url.href(), &r.method);
                 url = next;
+                self.pass(Passed::LedOn {
+                    at: clock::now(),
+                    head,
+                    to: url.href(),
+                });
                 continue;
             }
             let none = self.request.method == "HEAD" || matches!(head.status, 204 | 304);
@@ -213,7 +230,15 @@ impl Call {
     fn send(&self, url: &Url, why: &Why) -> Result<Stream, String> {
         let text = |e: std::io::Error| e.to_string();
         let r = &self.request;
+        let from = clock::now();
         let mut c = self.connect(url)?;
+        let to = clock::now();
+        self.pass(Passed::Line {
+            from,
+            safe: matches!(c, Stream::Safe(_)).then_some(to),
+            to,
+            speaks: "http/1.1".into(),
+        });
         let mut list = r.headers.clone();
         let mut add = |k: &str, v: String| {
             if !list.iter().any(|h| h.0.eq_ignore_ascii_case(k)) {
@@ -246,6 +271,7 @@ impl Call {
         head.push_str("\r\n");
         // A character of a header stands for a byte.
         let head: Vec<u8> = head.chars().map(|c| c as u8).collect();
+        self.pass(Passed::Asked(clock::now()));
         c.write_all(&head).map_err(text)?;
         let mut sent = 0;
         for part in r.body.chunks(1 << 16) {
@@ -265,7 +291,7 @@ impl Call {
         let (mut packed, mut whole) = (Vec::new(), Vec::new());
         let encoding = find("content-encoding");
         let mut give = |d: Vec<u8>| {
-            if encoding.is_empty() || encoding == "identity" {
+            if !matches!(&*encoding, "gzip" | "x-gzip" | "deflate" | "br") {
                 whole.extend_from_slice(&d);
                 self.tell(Arrival::Data(d));
             } else {
@@ -303,6 +329,7 @@ impl Call {
             }
         }
         if !packed.is_empty() {
+            self.pass(Passed::Packed(packed.len()));
             whole = unpack(&encoding, &packed).ok_or("cannot be unpacked")?;
             self.tell(Arrival::Data(whole.clone()));
         }

@@ -772,6 +772,9 @@ pub struct Wire {
     pub realm: u16,
     whose: HashMap<u64, u16>,
     trips: HashMap<u64, Trip>,
+    /// How far the clock of the page is ahead of the real one; see
+    /// [`crate::task::Tasks::skip_to`].
+    pub skipped: std::rc::Rc<std::cell::Cell<Duration>>,
     /// The way of those that no trip is kept of yet.
     ways: HashMap<u64, Vec<Passed>>,
     /// What was asked, without its body and headers, for as long as nothing has
@@ -806,6 +809,7 @@ impl Wire {
             realm: 0,
             whose: HashMap::new(),
             trips: HashMap::new(),
+            skipped: Default::default(),
             ways: HashMap::new(),
             asked: HashMap::new(),
             named_open: VecDeque::new(),
@@ -816,6 +820,9 @@ impl Wire {
             #[cfg(feature = "offline")]
             served: served::Served::default(),
         }
+    }
+    fn now(&self) -> Instant {
+        kobo_js::clock::now() + self.skipped.get()
     }
     /// Asks for something the page is about to ask for in the same words. What
     /// comes is kept until it does.
@@ -854,7 +861,7 @@ impl Wire {
                 bytes: 0,
                 is_over: false,
                 asked_in: None,
-                began: kobo_js::clock::now(),
+                began: self.now(),
             });
         }
     }
@@ -904,7 +911,7 @@ impl Wire {
             bytes: 0,
             is_over: false,
             asked_in: Some(realm),
-            began: kobo_js::clock::now(),
+            began: self.now(),
         });
         self.told.insert(id, (realm, true));
         self.keep_few();
@@ -1098,6 +1105,7 @@ impl Wire {
     /// Notes what has arrived. The trip of a request that is over, if a page
     /// is told of it.
     pub fn went(&mut self, id: u64, what: &Arrival) -> Option<Trip> {
+        let now = self.now();
         match what {
             Arrival::Head(h) => {
                 let asked = self.asked.get(&id);
@@ -1116,11 +1124,10 @@ impl Wire {
                 t.is_safe = there.starts_with("https:");
                 if led && t.turned.is_none() {
                     // The host has followed by itself and does not say when.
-                    let now = kobo_js::clock::now();
                     let hop = Hop::new(&t.url, there, now, None);
                     t.led(hop, now);
                 }
-                t.head = Some(kobo_js::clock::now());
+                t.head = Some(now);
                 t.status = h.status;
                 t.kind = h.kind();
                 t.packing = h.header("content-encoding").map(String::from);
@@ -1212,7 +1219,7 @@ impl Wire {
         let id = self.last;
         self.note(id, request.rank);
         self.whose.insert(id, self.realm);
-        self.set_out(id, &request, kobo_js::clock::now());
+        self.set_out(id, &request, self.now());
         if let Some(answer) = self.at_hand(&request) {
             match answer {
                 Ok((head, body)) => {
@@ -1437,7 +1444,9 @@ impl Wire {
     fn hear(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
         #[cfg_attr(not(feature = "offline"), allow(unused_mut))]
         let mut next = self.net.poll(wait);
+        let by = self.skipped.get();
         for (id, what) in self.net.passed() {
+            let what = what.later(by);
             match self.trips.get_mut(&id) {
                 Some(t) => t.passed(what),
                 // It is for something that the page has not come to yet.

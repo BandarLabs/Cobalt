@@ -388,7 +388,7 @@ pub fn went(vm: &mut Vm, t: Trip) {
         }
         news(page(vm));
         let end = now(page(vm));
-        let took = kobo_js::clock::now().saturating_duration_since(t.start);
+        let took = page(vm).tasks.now().saturating_duration_since(t.start);
         let start = (end - took.as_secs_f64() * 1e3).max(0.0);
         let p = part(vm);
         // Times are told in steps, so of two that were asked for within one,
@@ -439,7 +439,7 @@ pub fn had(vm: &mut Vm, url: &str) {
     let Some(mut t) = trip.filter(|t| t.from() == from) else {
         return;
     };
-    let now = kobo_js::clock::now();
+    let now = page(vm).tasks.now();
     t.realm = me;
     (t.start, t.turned, t.head) = (now, None, Some(now));
     t.road = crate::net::Road {
