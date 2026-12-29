@@ -43,7 +43,7 @@ pub fn given(vm: &mut Vm, v: Value) -> Res<Given> {
 }
 impl Given {
     /// Its name in capital letters.
-    fn name(&self, vm: &mut Vm) -> Res<String> {
+    pub fn name(&self, vm: &mut Vm) -> Res<String> {
         let name = match &self.name {
             Some(n) => n.clone(),
             None => {
@@ -105,7 +105,7 @@ pub fn uses(vm: &mut Vm, v: Value) -> Res<u16> {
     }
     Ok(all)
 }
-const FORMATS: [&str; 4] = ["raw", "pkcs8", "spki", "jwk"];
+const FORMATS: [&str; 6] = ["raw", "raw-secret", "raw-public", "pkcs8", "spki", "jwk"];
 pub fn format(vm: &mut Vm, v: Value) -> Res<&'static str> {
     let f = vm.to_text(v)?;
     match FORMATS.iter().find(|x| **x == &*f) {

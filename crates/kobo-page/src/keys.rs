@@ -9,6 +9,7 @@ mod ciphers;
 mod curve;
 mod der;
 mod given;
+mod known;
 mod odd;
 mod rsa;
 #[cfg(test)]
@@ -24,6 +25,7 @@ use crate::idl::{illegal_this, new_object, ro, Interface, INTERFACE};
 use crate::streams::as_promise;
 use curve::Curve;
 use given::*;
+pub use known::supports;
 use kobo_js::data::HostData;
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use rsa::{Private, Public, Search};
@@ -138,6 +140,29 @@ impl Alg {
             Alg::Pss(_) => "RSA-PSS",
             Alg::Oaep(_) => "RSA-OAEP",
         }
+    }
+    /// The one with this name in capital letters, for any curve or digest.
+    fn named(name: &str) -> Option<Alg> {
+        let (sha, curve) = (Sha::S256, Curve::P256);
+        let all = [
+            Alg::Cbc,
+            Alg::Ctr,
+            Alg::Gcm,
+            Alg::Wrap,
+            Alg::Hmac(sha),
+            Alg::Pbkdf2,
+            Alg::Hkdf,
+            Alg::Ecdsa(curve),
+            Alg::Ecdh(curve),
+            Alg::Twist(Twist::Ed),
+            Alg::Twist(Twist::X),
+            Alg::Rsa(sha),
+            Alg::Pss(sha),
+            Alg::Oaep(sha),
+        ];
+        { all }
+            .into_iter()
+            .find(|a| a.name().eq_ignore_ascii_case(name))
     }
     fn is_aes(self) -> bool {
         matches!(self, Alg::Cbc | Alg::Ctr | Alg::Gcm | Alg::Wrap)
@@ -467,7 +492,7 @@ fn import(vm: &mut Vm, c: &Call) -> Res<Value> {
     let key = told(vm, key)?;
     new_key(vm, key)
 }
-fn write(format: &str, k: &Raw) -> Result<Written, Fault> {
+fn write(format: &'static str, k: &Raw) -> Result<Written, Fault> {
     if k.alg.only_derives() {
         return Err(("NotSupportedError", "Such a key cannot be taken out."));
     }
@@ -488,6 +513,8 @@ fn export(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 // ---- What is done with them ----
 
+/// Bits that can prove what was sealed.
+const TAGS: [u32; 7] = [32, 64, 96, 104, 112, 120, 128];
 /// Seals or opens.
 fn cipher(how: &How, k: &Raw, data: &[u8], seals: bool) -> Result<Vec<u8>, Fault> {
     let out = match (how, &k.stuff, k.alg) {
@@ -500,7 +527,7 @@ fn cipher(how: &How, k: &Raw, data: &[u8], seals: bool) -> Result<Vec<u8>, Fault
             start.and_then(|s| ciphers::ctr(key, s, *bits, data))
         }
         (How::Gcm { iv, beside, tag }, Stuff::Bytes(key, _), _) => {
-            if !matches!(tag, 32 | 64 | 96 | 104 | 112 | 120 | 128) {
+            if !TAGS.contains(tag) {
                 return Err(("OperationError", "The tag has a wrong length."));
             }
             ciphers::gcm(key, iv, beside, *tag as usize / 8, data, seals)
@@ -736,6 +763,29 @@ fn unwrap(vm: &mut Vm, c: &Call) -> Res<Value> {
     new_key(vm, key)
 }
 
+/// The public key that belongs to a private one.
+fn public(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let (key, uses) = (c.arg(vm, 0), c.arg(vm, 1));
+    let k = given::key(vm, key)?;
+    let uses = given::uses(vm, uses)?;
+    let stuff = match &k.stuff {
+        Stuff::Bytes(..) => Err(("NotSupportedError", "Such a key has no public one.")),
+        Stuff::Point(_) | Stuff::Rsa(_) => Err(("InvalidAccessError", "The key is public.")),
+        Stuff::Secret(_, p) => Ok(Stuff::Point(p.clone())),
+        Stuff::RsaSecret(k) => Ok(Stuff::Rsa(k.open.clone())),
+    };
+    let stuff = told(vm, stuff)?;
+    if uses & !k.alg.uses(true) != 0 {
+        return told(vm, Err(written::MISUSED));
+    }
+    let open = Raw {
+        stuff,
+        extractable: true,
+        uses,
+        ..k
+    };
+    new_key(vm, open)
+}
 fn digest(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (alg, data) = (c.arg(vm, 0), c.arg(vm, 1));
     let alg = given(vm, alg)?;
@@ -748,7 +798,7 @@ fn digest(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// Each of them by the number that stands with it in the list of methods. All
 /// is told by a promise, also what is wrong with the arguments.
 pub fn run(vm: &mut Vm, c: &Call) -> Res<Value> {
-    const ALL: [(usize, fn(&mut Vm, &Call) -> Res<Value>); 12] = [
+    const ALL: [(usize, fn(&mut Vm, &Call) -> Res<Value>); 13] = [
         (3, encrypt),
         (3, decrypt),
         (3, sign),
@@ -761,6 +811,7 @@ pub fn run(vm: &mut Vm, c: &Call) -> Res<Value> {
         (4, wrap),
         (7, unwrap),
         (2, digest),
+        (2, public),
     ];
     let (least, run) = ALL[c.data as usize];
     let r = crate::idl::this_single(vm, c, &crate::misc::SUBTLE_CRYPTO)

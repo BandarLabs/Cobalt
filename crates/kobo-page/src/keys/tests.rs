@@ -351,3 +351,18 @@ fn the_longest_curve_signs_and_shares_too() {
          say(b1.byteLength); say(hex(b1) == hex(b2))";
     assert_eq!(told(script), "132 true false true true 88 true 66 true");
 }
+
+#[test]
+fn a_page_can_ask_what_works_and_take_the_open_half_of_a_key() {
+    let all = told(
+        "const pair = await s.generateKey('Ed25519', false, ['sign', 'verify']);
+         const open = await s.getPublicKey(pair.privateKey, ['verify']);
+         const raw = async k => b(await s.exportKey('raw-public', k));
+         say(open.type); say(await raw(open) === await raw(pair.publicKey));
+         const can = (...x) => say(SubtleCrypto.supports(...x));
+         can('sign', 'Ed25519'); can('encrypt', 'Ed25519'); can('digest', 'SHA-256');
+         can('generateKey', { name: 'AES-GCM', length: 256 });
+         can('generateKey', { name: 'AES-GCM', length: 100 });",
+    );
+    assert_eq!(all, "public true true false true true false");
+}

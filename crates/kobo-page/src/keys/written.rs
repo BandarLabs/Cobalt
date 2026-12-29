@@ -54,6 +54,16 @@ impl Alg {
             _ => self.web_name(size).is_none_or(|own| own == name),
         }
     }
+    /// The form of bytes alone goes by two more names, one for keys that are
+    /// secret and one for those that are not.
+    fn plain(self, format: &'static str) -> &'static str {
+        let is_secret = self.is_aes() || self.only_derives() || matches!(self, Alg::Hmac(_));
+        match format {
+            "raw-secret" if is_secret => "raw",
+            "raw-public" if !is_secret && !self.is_rsa() => "raw",
+            f => f,
+        }
+    }
     fn is_rsa(self) -> bool {
         matches!(self, Alg::Rsa(_) | Alg::Pss(_) | Alg::Oaep(_))
     }
@@ -66,13 +76,14 @@ impl Alg {
 /// The key that this is. The faults come in the order in which the standard
 /// looks for them.
 pub fn read(
-    format: &str,
+    format: &'static str,
     data: &Written,
     wanted: &Wanted,
     extractable: bool,
     uses: u16,
 ) -> Result<Raw, Fault> {
     let alg = wanted.alg;
+    let format = alg.plain(format);
     if !wanted.is_known {
         return Err(NO_SUCH_CURVE);
     }
@@ -228,7 +239,8 @@ fn from_web(key: &WebKey, wanted: &Wanted, extractable: bool, uses: u16) -> Opti
     is_named.then_some(stuff)
 }
 
-pub fn write(format: &str, k: &Raw) -> Result<Written, Fault> {
+pub fn write(format: &'static str, k: &Raw) -> Result<Written, Fault> {
+    let format = k.alg.plain(format);
     if format == "jwk" {
         return Ok(Written::Web(to_web(k)));
     }
