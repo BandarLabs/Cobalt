@@ -660,7 +660,7 @@ const SHORT: &[Short] = shorts! {
     "text-decoration" By("<'text-decoration-line'> || <'text-decoration-thickness'> || <'text-decoration-style'> || <'text-decoration-color'>"), "text-decoration-line" "text-decoration-thickness" "text-decoration-style" "text-decoration-color";
     "text-emphasis" By("<'text-emphasis-style'> || <'text-emphasis-color'>"), "text-emphasis-style" "text-emphasis-color";
     "text-wrap" By("<'text-wrap-mode'> || <'text-wrap-style'>"), "text-wrap-mode" "text-wrap-style";
-    "transition" Layers("<'transition-layer-property'> || <'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'>"),
+    "transition" Layers("<'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'> || <'transition-layer-property'>"),
         "transition-property" "transition-duration" "transition-timing-function" "transition-delay" "transition-behavior";
     "view-timeline" Layers("<'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]?"), "view-timeline-name" "view-timeline-axis" "view-timeline-inset";
     "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode" "white-space-trim";
