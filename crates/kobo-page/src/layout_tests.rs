@@ -97,6 +97,29 @@ fn a_sticky_box_in_another_one_goes_only_as_far_as_that_has_not_taken_it() {
 }
 
 #[test]
+fn what_stands_in_sticky_words_goes_along_with_them_before_it_sticks_itself() {
+    let html = "<div id=s style='width:200px;height:200px;overflow:hidden'>
+        <div style='height:500px'><div style='height:100px'></div><div style='height:300px'>
+        <span id=a style='position:sticky;top:50px'><i id=b
+            style='display:block;position:sticky;top:60px;width:100px;height:50px'></i></span>
+        </div></div></div>";
+    let ask = "let y = e => e.getBoundingClientRect().top - s.getBoundingClientRect().top,
+        all = () => y(a) + ' ' + y(b);
+        [0, 200, 330].map(to => { s.scrollTop = to; return all() }).join()";
+    // Both end where the box around them does.
+    assert_eq!(told(html, ask), "100 100,50 60,20 20");
+}
+
+#[test]
+fn a_margin_that_takes_what_room_is_left_does_not_hold_a_sticky_box() {
+    let html = "<div id=s style='width:100px;height:100px;overflow:hidden'>
+        <div style='display:flex;flex-direction:column;height:500px'>
+        <div id=d style='height:100px;margin-top:auto;position:sticky;bottom:0'></div></div></div>";
+    let ask = "'' + (d.getBoundingClientRect().top - s.getBoundingClientRect().top)";
+    assert_eq!(told(html, ask), "0");
+}
+
+#[test]
 fn what_is_moved_or_made_larger_by_a_transform_can_be_scrolled_to_where_it_is_shown() {
     let html = "<div id=s style='width:100px;height:100px;overflow:auto'>
         <div id=d style='width:50px;height:50px;transform:translate(200px,300px)'></div></div>";

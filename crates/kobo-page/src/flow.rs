@@ -145,6 +145,10 @@ impl<'a> Shown<'a> {
     pub fn stuck(self, id: Id, scrolled: impl Fn(Id) -> (f64, f64)) -> [f64; 2] {
         self.boxes.stuck(self.d, id, scrolled)
     }
+    /// The sticky boxes along lines that one is in.
+    pub fn sticky_around(self, id: Id) -> impl Iterator<Item = Id> + 'a {
+        crate::boxes::stick::in_lines_around(&self.d.flow, id)
+    }
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)
     }
