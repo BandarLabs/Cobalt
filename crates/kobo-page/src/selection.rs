@@ -9,7 +9,7 @@ use crate::css::{cascade, props};
 use crate::editing::Unit;
 use crate::error::{check, dom_error};
 use crate::event::{fire, Target, BUBBLES, QUIET};
-use crate::idl::{need, op, ro, Interface, INTERFACE};
+use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::{page, wrap, Page, Part};
 use crate::range::{check_point, ends_of, new_range, touches};
 use kobo_dom::range::{Point, Take};
@@ -105,7 +105,11 @@ pub const CLASS: u16 = 5;
 pub fn install(vm: &mut Vm) {
     crate::idl::install(vm, &SELECTION);
     let g = vm.global;
-    crate::idl::members(vm, g, &[], &[op("getSelection", 0, |vm, _| Ok(object(vm)))]);
+    let ops: &[Method] = &[
+        op("getSelection", 0, |vm, _| Ok(object(vm))),
+        op("find", 0, crate::finding::find),
+    ];
+    crate::idl::members(vm, g, &[], ops);
 }
 fn object(vm: &mut Vm) -> Value {
     if let Some(o) = page(vm).part::<Selected>().object {
@@ -157,7 +161,7 @@ fn marked(vm: &mut Vm) -> Option<&mut Marked> {
 }
 /// Which of two places comes first, when they may be in different trees of one
 /// page. What a shadow tree holds counts as inside its host, at the beginning.
-fn order(dom: &Dom, a: Point, b: Point) -> std::cmp::Ordering {
+pub(crate) fn order(dom: &Dom, a: Point, b: Point) -> std::cmp::Ordering {
     let trees = |p: Point| {
         let mut all = vec![(dom.root(p.0), p, false)];
         while let Some(s) = dom.shadow(all[all.len() - 1].0) {
