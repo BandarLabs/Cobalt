@@ -28,6 +28,12 @@ FEATURE = {
 FEATURE = {case: key for key, cases in FEATURE.items() for case in cases.split()}
 
 
+def probe_hash(driver, row, plan, entry, selector, destination):
+    """Pin the requested actions even if a page chooses a different link on replay."""
+    data = [driver, row['id'], row['check'], row['marker'], plan, entry, selector, destination]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=True).encode()).hexdigest()
+
+
 def replay_hash(url, data):
     digest = hashlib.sha256()
 
@@ -411,6 +417,8 @@ async def measure(targets, jobs, channel, ids=None):
                         if replay:
                             stage = 'chrome'
                             control = await asyncio.wait_for(reference(browser, row, *replay), 60)
+                            _, plan, _, entry, _, selector, dest, _, _ = control
+                            common['probe_sha256'] = probe_hash(probe, row, plan, entry, selector, dest)
                     except Exception as exc:
                         common['error'] = stage + '_' + type(exc).__name__
                     # Alternate the first renderer to distribute ordering effects.

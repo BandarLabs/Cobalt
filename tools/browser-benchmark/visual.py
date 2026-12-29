@@ -165,8 +165,9 @@ class Worker:
         return Image.frombytes('RGB', SIZE, await self.proc.stdout.readexactly(size))
 
 
-def pending(log, cases):
+def pending(log, cases, archived=None):
     completed = set()
+    timed_out = {}
     if log.exists():
         with log.open() as source:
             for row in csv.DictReader(source, delimiter='\t'):
@@ -176,6 +177,19 @@ def pending(log, cases):
                         or row['reference_pixels'] is None
                         or ('control' in row and (not row['control'] or row['control_reference_pixels'] is None))):
                     raise ValueError('Corrupt or unrelated visual log')
+                if archived:
+                    # A resumed row skips pair(), including its integrity check.
+                    # Read each previously used frame once, keeping only its status.
+                    test, ref = cases[i][:2]
+                    for name in (test, ref):
+                        if name not in timed_out:
+                            timed_out[name] = isinstance(archived(name), TimeoutError)
+                    if (timed_out[test] or timed_out[ref]) != (row['chrome'] == 'TIMEOUT'):
+                        raise ValueError('Chrome timeout does not match archive')
+                    for name, fields in ((test, ('different_pixels', 'control_pixels')),
+                                         (ref, ('reference_pixels', 'control_reference_pixels'))):
+                        if timed_out[name] and any(row.get(k) for k in fields):
+                            raise ValueError('Pixel score for missing Chrome frame')
                 completed.add(i)
     return ((i, case) for i, case in enumerate(cases) if i not in completed)
 
@@ -299,7 +313,7 @@ async def measure(program, suite, out, cases, jobs, channel, resume=False, contr
         if not resume:
             path.write_text('')
         stamp.write_text(json.dumps(identity, indent=2) + '\n')
-        queue = pending(path, cases)
+        queue = pending(path, cases, cached)
         (out / 'chrome-version.txt').write_text(chrome.version + '\n')
         with path.open('a', buffering=1) as log:
             write = csv.writer(log, delimiter='\t', lineterminator='\n').writerow

@@ -50,6 +50,47 @@ class Comparisons(unittest.TestCase):
             with self.assertRaises(ValueError):
                 visual.open_archive(root, cases, '10', 'chrome')
 
+    def test_archive_resume_verifies_skipped_frames_and_timeout_pixels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'frames').mkdir()
+            cases = [['a', 'r', 'match', '1', '2'], ['b', 'r', 'match', '3', '2'],
+                     ['c', 'b', 'match', '4', '3']]
+            header = visual.capture_inputs(cases, '10', 'chrome')
+            hashes = {}
+            for name in 'acr':
+                visual.frame_path(root, name).write_bytes(name.encode())
+                hashes[name] = visual.digest(name.encode())
+            (root / 'chrome-frames.json').write_text(json.dumps(dict(header, sha256=hashes, timeouts=['b'])))
+            _, archived = visual.open_archive(root, cases, '10', 'chrome')
+            log = root / 'visual.tsv'
+            valid = ('id\ttest\trelation\tbrowse\tchrome\tdifferent_pixels\treference_pixels'
+                     '\tcontrol\tcontrol_pixels\tcontrol_reference_pixels\n'
+                     '0\ta\tmatch\tPASS\tPASS\t0\t0\tPASS\t0\t0\n'
+                     '1\tb\tmatch\tPASS\tTIMEOUT\t\t0\tFAIL\t\t1\n'
+                     '2\tc\tmatch\tFAIL\tTIMEOUT\t2\t\tPASS\t0\t\n')
+            log.write_text(valid)
+            reads = []
+            def read(name):
+                reads.append(name)
+                return archived(name)
+
+            self.assertEqual(list(visual.pending(log, cases, read)), [])
+            self.assertCountEqual(reads, ['a', 'b', 'c', 'r'])
+            for invalid in [valid.replace('TIMEOUT', 'PASS'),
+                            valid.replace('TIMEOUT\t\t', 'TIMEOUT\t0\t'),
+                            valid.replace('PASS\t0\t\n', 'PASS\t0\t0\n')]:
+                log.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    visual.pending(log, cases, archived)
+            log.write_text(valid)
+            visual.frame_path(root, 'r').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'Chrome frame changed'):
+                visual.pending(log, cases, archived)
+            visual.frame_path(root, 'r').unlink()
+            with self.assertRaises(FileNotFoundError):
+                visual.pending(log, cases, archived)
+
     def test_control_uses_only_paired_complete_pixels_and_chrome_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -65,6 +106,25 @@ class Comparisons(unittest.TestCase):
             self.assertIn('Among 3 Chrome passes, 1 mismatches became passes and 1 passes became mismatches', html)
             self.assertIn('Closer to Chrome', html)
             self.assertIn('Control', html)
+            self.assertIn('Chrome capture source unavailable', html)
+            stamp = root / 'visual-inputs.json'
+            stamp.write_text(json.dumps({'chrome': 'test'}))
+            self.assertIn('Live Chrome capture', dashboard.visuals(root))
+            digest = visual.digest(b'archive')
+            stamp.write_text(json.dumps({'chrome': 'test', 'archive': digest}))
+            archived = dashboard.visuals(root)
+            self.assertIn('Frozen Chrome archive', archived)
+            self.assertIn('href="visual-inputs.json"', archived)
+            self.assertIn(digest, archived)
+            self.assertNotIn('Live Chrome capture', archived)
+            with patch.object(wpt, 'public', return_value={}):
+                with patch.object(wpt, 'peer', return_value='PASS'):
+                    wpt.visual_peers(root, root)
+            self.assertIn('Same paths on wpt.fyi', dashboard.visuals(root))
+            with patch.object(wpt, 'RUNS', [dict(r, id=0) for r in wpt.RUNS]):
+                self.assertNotIn('Same paths on wpt.fyi', dashboard.visuals(root))
+            (root / 'visual-peers-run.json').write_text(json.dumps({'status': 'FAILED'}))
+            self.assertNotIn('Same paths on wpt.fyi', dashboard.visuals(root))
 
     def test_pins(self):
         self.assertEqual({r['browser_name'] for r in wpt.RUNS},

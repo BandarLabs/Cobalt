@@ -10,6 +10,15 @@ import journeys
 
 
 class Journeys(unittest.TestCase):
+    def test_probe_includes_expected_content_and_chosen_actions(self):
+        row = dict(id='012', check='read', marker='News')
+        args = ['driver', row, [635, 0], None, 'a', 'https://example.org/']
+        expected = journeys.probe_hash(*args)
+        for i, other in enumerate(['updated', dict(row, marker='New'), [0], 'fill input', 'b', None]):
+            changed = list(args)
+            changed[i] = other
+            self.assertNotEqual(expected, journeys.probe_hash(*changed))
+
     def test_turns_have_to_reach_each_page_and_restore_the_position(self):
         for case in ('012', '014'):
             plan = journeys.scroll_plan(case, 50000)

@@ -235,6 +235,7 @@ def visual_peers(out, cache):
         writer.writerow(['url', *products])
         writer.writerows([url, *row] for url, row in sorted(rows.items()))
     result = dict(revision=REVISION, selected=len(rows), shared=len(shared), passes=totals,
+                  runs={r['browser_name']: r['id'] for r in RUNS},
                   inputs=hashlib.sha256((out / 'visual.tsv').read_bytes()).hexdigest())
     (out / 'visual-peers.json').write_text(json.dumps(result, indent=2) + '\n')
     return result

@@ -78,6 +78,18 @@ def platform(data):
     return ''.join(parts)
 
 
+def capture_source(out):
+    stamp = out / 'visual-inputs.json'
+    if not stamp.is_file():
+        return 'Chrome capture source unavailable.'
+    inputs = json.loads(stamp.read_text())
+    if 'archive' in inputs:
+        digest = escape(inputs['archive'])
+        return ('Frozen Chrome archive · '
+                f'<a href="visual-inputs.json" title="{digest}">Manifest SHA-256 {digest[:12]}…</a>.')
+    return 'Live Chrome capture · <a href="visual-inputs.json">Inputs and hashes</a>.'
+
+
 def visuals(out):
     with (out / 'visual.tsv').open() as f:
         cases = list(csv.DictReader(f, delimiter='\t'))
@@ -103,6 +115,7 @@ def visuals(out):
              'Passes compare each engine with its own reference. Uniform identical images are inconclusive.</p>',
              table(['Engine','First 5,000','All measured','Mismatch','Solid pair','Incomplete'], results),
              f'<p>Chrome comparison browser · {escape((out / "chrome-version.txt").read_text())} · 800 × 600. '
+             f'{capture_source(out)} '
              f'{same:,} identical test images across engines, including solid images. '
              'Fonts and antialiasing affect this diagnostic. '
              '<a href="visual.tsv">View pixel counts</a> · <a href="eligible.tsv">Eligible inputs</a></p>']
@@ -121,10 +134,12 @@ def visuals(out):
                              sum(r['control_pixels']=='0' for r in complete),
                              sum(r['different_pixels']=='0' for r in complete)]]))
     archive = out / 'visual-peers.json'
-    if archive.exists():
+    run = out / 'visual-peers-run.json'
+    if archive.exists() and (not run.exists() or json.loads(run.read_text())['status'] == 'COMPLETE'):
         data = json.loads(archive.read_text())
         if (data['inputs'] == hashlib.sha256((out / 'visual.tsv').read_bytes()).hexdigest()
-                and data['revision'] == wpt.REVISION):
+                and data['revision'] == wpt.REVISION
+                and data.get('runs') == {r['browser_name']: r['id'] for r in wpt.RUNS}):
             parts.append(f'<h3>Same paths on wpt.fyi</h3><p>{data["shared"]:,} common paths. '
                          'Archived runs use WPT reference rules, browser fonts and platform settings. '
                          'Only the two local rows use this screenshot protocol. '
