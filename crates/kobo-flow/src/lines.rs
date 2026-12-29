@@ -190,6 +190,10 @@ impl Stand {
             placed: run.placed.len(),
         }
     }
+    /// Where the first and the last line stand.
+    pub(crate) fn lines(&self) -> [Option<f32>; 2] {
+        [self.first, self.last]
+    }
     pub(crate) fn put(self, run: &mut Run) {
         (run.y, run.strut, run.lead, run.near) = (self.y, self.strut, self.lead, self.near);
         (run.cleared, run.first, run.last) = (self.cleared, self.first, self.last);

@@ -1404,7 +1404,9 @@ impl Flow {
         run.strut = run.strut.at_end(&look);
         let edge = mode.sides(e.padding).after;
         let ends = Some([edge, inner.after - edge]).filter(|_| named.is_none());
-        let mut content = self.leave_page(spot, run.y, run.strut.sum(), ends).max(mark);
+        let mut content = self
+            .leave_page(spot, run.y, run.strut.sum(), ends)
+            .max(mark);
         let (first, last, placed) = (run.first, run.last, run.placed);
         let mut lined = run.lined;
         content = content.max(floats.bottom().unwrap_or(0.0));

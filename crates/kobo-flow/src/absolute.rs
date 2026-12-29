@@ -479,6 +479,10 @@ impl Flow {
         if from != PAGE && (direct || positioned || fixed || still == [0.0; 2]) {
             let (area, origin) = inline_start.unwrap_or((from, [0.0; 2]));
             self.split_positioned(id, area, origin);
+            self.over_columns(id, ask);
+        } else if from != PAGE {
+            self.stand_in_columns(id, from, margin);
+            self.over_columns(id, ask);
         }
     }
 }

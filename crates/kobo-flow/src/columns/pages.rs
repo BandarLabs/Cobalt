@@ -99,6 +99,8 @@ pub(crate) struct Pages {
     /// Columns that something reaches out of which cannot be divided, and by
     /// how much. The next one is only counted from its end.
     tall: Vec<(usize, f32)>,
+    /// So many of these were there from the start.
+    given: usize,
     /// The last column with something in it.
     most: usize,
     /// The place to go back to.
@@ -141,12 +143,22 @@ impl Pages {
             found: Vec::new(),
             moved: HashMap::new(),
             tall: Vec::new(),
+            given: 0,
             most: 0,
             wanted: None,
             unfit: false,
             tries: 0,
             seq: 0,
             kept,
+        }
+    }
+    /// The same for columns that are there already, some of which are longer or
+    /// shorter than that.
+    pub(super) fn given(height: f32, kept: [u16; 2], tall: Vec<(usize, f32)>) -> Pages {
+        Pages {
+            given: tall.len(),
+            tall,
+            ..Pages::new(height, kept)
         }
     }
     /// Begins at the start again, with the breaks that are known by now.
@@ -161,7 +173,7 @@ impl Pages {
         };
         self.found.clear();
         self.moved.clear();
-        self.tall.clear();
+        self.tall.truncate(self.given);
         self.wanted = None;
         (self.seq, self.most) = (0, page);
     }
@@ -170,6 +182,10 @@ impl Pages {
     }
     pub(super) fn has_to_go_back(&self) -> bool {
         self.wanted.is_some()
+    }
+    /// Something goes as far as this column.
+    pub(super) fn reach(&mut self, page: usize) {
+        self.most = self.most.max(page);
     }
     pub(super) fn most(&self) -> usize {
         self.most
@@ -185,7 +201,7 @@ impl Pages {
     /// The column that has this height.
     pub(super) fn page_of(&self, y: f32) -> usize {
         let y = y + SLACK;
-        let more: f32 = self.tall.iter().map(|t| t.1).sum();
+        let more: f32 = self.tall.iter().map(|t| t.1.max(0.0)).sum();
         let least = ((y - more) / self.height).floor().max(0.0);
         let mut page = (least as usize).min(COLUMNS);
         while page < COLUMNS && self.start(page + 1) <= y {

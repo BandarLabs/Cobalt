@@ -8,7 +8,7 @@ use super::{Axes, Slice};
 use crate::block::Run;
 use crate::floats::Floats;
 use crate::lines::Stand;
-use crate::style::Mode;
+use crate::style::{Mode, Overflow};
 use crate::{Ask, Done, Flow, Id};
 
 /// What all boxes in a set of columns go by.
@@ -70,7 +70,9 @@ impl Spread {
     /// The same from where the long column has it.
     fn moved(&self, around: &Around, to: usize) -> [f32; 2] {
         match around.is_set {
-            true => around.axes.delta(to as f32 * self.step, -self.pages.start(to)),
+            true => around
+                .axes
+                .delta(to as f32 * self.step, -self.pages.start(to)),
             false => self.delta(around.axes, around.page, to),
         }
     }
@@ -218,15 +220,9 @@ impl Flow {
         for y in [run.first, run.last].into_iter().flatten() {
             spread.stands(y - top);
         }
-        let axes = Axes {
-            mode: run.mode,
-            ..Axes::default()
-        };
-        let mode = run.mode;
         for i in placed..run.placed.len() {
             self.spread_one(&mut spread, &around, run.placed[i]);
         }
-        let _ = (axes, mode);
         let has_lines = spread.lines[0].is_finite();
         let [high, low] = spread.lines.map(|y| has_lines.then_some(top + y));
         run.first = lines[0].or(high);
@@ -255,16 +251,18 @@ impl Flow {
         let axes = around.axes;
         let own_block = axes.mode.block();
         if self.is_in_lines(id) {
-            let line = self.around(id, own_block, axes);
+            let line = self.around(id, block, axes);
             let mut stirred = false;
-            let fragments = std::mem::take(&mut self.node_mut(id).place.fragments);
-            let mut fragments = fragments;
+            let mut fragments = std::mem::take(&mut self.node_mut(id).place.fragments);
             for f in &mut fragments {
                 // Its middle, as its edges are rounded.
                 let [a, b] = line(f);
                 let page = match around.is_whole {
                     true => around.page,
-                    false => s.pages.page_of(around.from + (a + b) / 2.0).min(around.last),
+                    false => s
+                        .pages
+                        .page_of(around.from + (a + b) / 2.0)
+                        .min(around.last),
                 };
                 if around.is_set {
                     s.stands(around.from + f.base);
@@ -282,7 +280,9 @@ impl Flow {
             let inset = s.mode.sides(look.inset);
             let is_placed = !inset.before.is_auto() || !inset.after.is_auto();
             let holder = self.holder(id);
-            let is_direct = !around.is_set && self.column_owner(holder) == Some(s.owner);
+            let is_direct = holder == self.node(id).place.still_in
+                && !around.is_set
+                && self.column_owner(holder) == Some(s.owner);
             // It is moved with the column of what holds it later on.
             if is_direct || (is_placed && !around.is_set) || around.is_whole {
                 return false;
@@ -290,9 +290,12 @@ impl Flow {
             let still = self.node(id).place.still;
             let at = around.from + axes.offset(still, 0.0);
             let page = s.pages.moved(id).unwrap_or_else(|| s.pages.page_of(at));
-            let [x, y] = s.moved(around, page.min(around.last));
-            let p = &mut self.node_mut(id).place;
-            p.still = [p.still[0] + x, p.still[1] + y];
+            let page = page.min(around.last);
+            let [x, y] = s.moved(around, page);
+            let slice = s.slice(at, page, around.last);
+            let n = self.node_mut(id);
+            n.place.still = [still[0] + x, still[1] + y];
+            n.rare().stood_slice = Some(slice);
             return x != 0.0 || y != 0.0;
         }
         let p = &self.node(id).place;
@@ -315,8 +318,8 @@ impl Flow {
         // Nothing of a box that hides what reaches out of it is beyond its end.
         let mut last = around.last;
         if goes == Goes::Parts
-            && look.overflow[block] == crate::style::Overflow::Clip
-            && (!look.size[block].is_auto() || look.max[block] != crate::Len::None)
+            && look.overflow[block] == Overflow::Clip
+            && !(look.size[block].is_auto() && look.max[block].is_auto())
         {
             last = last.min(s.pages.ends_in(from + size).max(page));
         }
@@ -364,9 +367,159 @@ impl Flow {
     }
     /// Whether a box out of the flow is placed by this one.
     fn holds_any(&self, id: Id) -> bool {
-        let mut kids = self.node(id).kids.iter();
-        kids.any(|&k| self.node(k).look.is_out() && self.holder(k) == id)
+        let mut work: Vec<Id> = self.node(id).kids.to_vec();
+        // Most have few boxes in them. One in a very long text is taken to.
+        for _ in 0..MANY {
+            let Some(k) = work.pop() else { return false };
+            let n = self.node(k);
+            if n.look.is_out() && self.holder(k) == id {
+                return true;
+            }
+            work.extend(n.kids.iter().copied());
+        }
+        true
     }
+
+    // ---- Boxes out of the flow ----
+
+    /// A box that stands where it would in the flow, in one that does not hold
+    /// it, goes on in the columns after that.
+    pub(crate) fn stand_in_columns(&mut self, id: Id, holder: Id, margin: [f32; 4]) {
+        let stood = self.node(id).rare.as_ref();
+        let stood = stood.and_then(|r| r.stood_slice.clone());
+        let owner = self.column_owner(holder);
+        let mode = self.node(id).look.mode;
+        let fits = |s: &Slice| {
+            owner == Some(s.owner)
+                && mode.vertical == s.mode.vertical
+                && (!mode.vertical || mode.from_right == s.mode.from_right)
+        };
+        let slice = stood.filter(fits).map(|s| Slice {
+            start: s.start + s.mode.sides(margin).before,
+            ..s
+        });
+        let has_slice = slice.is_some();
+        let n = self.node_mut(id);
+        if has_slice || n.rare.is_some() {
+            n.rare().column_slice = slice;
+        }
+    }
+    /// The columns that a box out of the flow is in, for what is in it.
+    pub(super) fn own_columns(&self, id: Id) -> Option<OwnColumns> {
+        let slice = self.slice(id)?;
+        if self.goes(id, slice.mode) != Goes::Parts || self.is_bare(id) {
+            return None;
+        }
+        let breaks = &slice.breaks;
+        let page = slice.first();
+        let (top, second) = (breaks.first()?[0], breaks.get(1));
+        let [step, height] = match (slice.continuation, second) {
+            (Some(c), _) => c,
+            (None, Some(b)) => [b[1] - breaks[0][1], breaks[0][2] - b[2]],
+            _ => return None,
+        };
+        // Only for columns side by side that begin at the same height.
+        let is_plain = |(i, b): (usize, &[f32; 3])| {
+            let is_there = i <= page || (b[0] + b[2] - top).abs() < 0.01;
+            is_there && (b[1] - i as f32 * step).abs() < 0.01
+        };
+        if !(height > 0.0 && height.is_finite())
+            || breaks[0][2].abs() > 0.01
+            || slice.start < top - 0.01
+            || !breaks.iter().enumerate().all(is_plain)
+        {
+            return None;
+        }
+        let longer = |(i, w): (usize, &[[f32; 3]])| {
+            let more = w[0][2] - w[1][2] - height;
+            (more.abs() > 0.01).then_some((i, more))
+        };
+        Some(OwnColumns {
+            tall: breaks.windows(2).enumerate().filter_map(longer).collect(),
+            shape: [top, step, height],
+            page,
+            last: match slice.continuation {
+                Some(_) => COLUMNS - 1,
+                None => breaks.len() - 1,
+            },
+        })
+    }
+    /// Lays out what is in a box out of the flow by the columns it is in, now
+    /// that these are known.
+    pub(crate) fn over_columns(&mut self, id: Id, ask: Ask) {
+        if self.cut {
+            return;
+        }
+        let Some(own) = self.own_columns(id) else {
+            return;
+        };
+        let Some(mut slice) = self.slice(id).cloned() else {
+            return;
+        };
+        let [top, _, height] = own.shape;
+        let from = slice.start - top;
+        let (page, last) = (own.page, own.last);
+        let kept = self.node(slice.owner).look.kept;
+        let block = slice.mode.block();
+        let mut pages = Pages::given(height, kept, own.tall);
+        for _ in 0..AGAIN {
+            pages.begin(from, from, page, last);
+            self.pages = Some(Box::new(pages));
+            self.by_columns(id, ask);
+            pages = match self.pages.take() {
+                Some(p) => *p,
+                None => break,
+            };
+            if self.cut {
+                return;
+            }
+            if pages.is_unfit() {
+                break;
+            }
+            if pages.has_to_go_back() {
+                continue;
+            }
+            let size = self.node(id).place.size;
+            pages.reach(pages.ends_in(from + size[block]).min(last));
+            let mut s = Spread::new(slice.owner, slice.mode, pages, own.shape);
+            let known = slice.breaks.len();
+            if s.breaks.len() > known {
+                let more = s.breaks[known..].iter();
+                slice.breaks = slice.breaks.iter().chain(more).copied().collect();
+            }
+            let mode = slice.mode;
+            self.node_mut(id).rare().column_slice = Some(slice);
+            let inner = Around {
+                axes: Axes::in_box(mode, size),
+                from,
+                page,
+                last,
+                is_set: false,
+                is_whole: false,
+            };
+            for k in self.held_by(id) {
+                self.spread_one(&mut s, &inner, k);
+            }
+            self.node_mut(id).done = None;
+            return;
+        }
+        // Another way for what cannot be laid out so.
+        self.by_itself(id, ask);
+        self.node_mut(id).rare().column_slice = Some(slice);
+        self.positioned_blocks(id);
+    }
+}
+/// The columns that a box out of the flow goes on in.
+pub(super) struct OwnColumns {
+    /// Those that are longer or shorter than the others, and by how much.
+    tall: Vec<(usize, f32)>,
+    /// Where the first begins, how far it is to the next, and how high all are.
+    shape: [f32; 3],
+    /// Where the box begins, and the last one it may reach.
+    page: usize,
+    last: usize,
 }
 /// So often a set is laid out anew before the way of others is taken.
 const AGAIN: u32 = 60;
+/// So many boxes are looked at for one that is out of the flow.
+const MANY: usize = 1000;

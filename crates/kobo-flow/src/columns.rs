@@ -365,7 +365,10 @@ impl Flow {
             node.place.at[0] += left;
             node.place.at[1] += top;
             node.rare().column_slice = Some(slice);
-            self.positioned_blocks(id);
+            // Those that are laid out by columns find their breaks in that.
+            if self.own_columns(id).is_none() {
+                self.positioned_blocks(id);
+            }
         } else if let Some(r) = self.node_mut(id).rare.as_mut() {
             r.column_slice = None;
         }
