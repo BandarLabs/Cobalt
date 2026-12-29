@@ -729,6 +729,26 @@ fn present_on_panel(application: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// Record this in the private session directory before stopping Nickel.
+// A failed recovery probe must not turn a planned reboot into a second
+// launch of Nickel. The marker alone never authorizes a light write.
+#[cfg(feature = "device-write")]
+const PROVISIONAL_REBOOT: &str = "provisional-reboot";
+
+#[cfg(feature = "device-write")]
+fn record_provisional_reboot(
+    state: &Path,
+    profile: &kobo_profile::DeviceProfile,
+) -> Result<(), String> {
+    if profile.id == kobo_profile::provisional::PROVISIONAL_ID
+        && profile.hand_back == kobo_profile::HandBack::Reboot
+    {
+        fs::write(state.join(PROVISIONAL_REBOOT), b"1")
+            .map_err(|error| format!("record provisional reboot: {error}"))?;
+    }
+    Ok(())
+}
+
 /// Brings the stock reader back from a saved description.
 #[cfg(feature = "device-write")]
 fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
@@ -738,47 +758,49 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let reader = Reader::load(state)?;
-    let mut light_recovery = if state.join("frontlight").exists() {
-        Err("front light recovery was not permitted by the hardware profile".to_owned())
-    } else {
-        Ok(())
-    };
-    let mut reboot_instead = false;
-    match kobo_hal::probe_device() {
-        // Recovery undoes what a session changed, and an owner can run a
-        // session on a profile that is not yet write-ready, so the hardware
-        // facts of the profile that claims this reader are enough here.
-        Ok(snapshot) => match kobo_profile::write_ready_profile(&snapshot)
-            .or_else(|blockers| kobo_profile::claimed_profile(&snapshot).ok_or(blockers))
-        {
-            Ok(profile) => {
-                reboot_instead = profile.hand_back == kobo_profile::HandBack::Reboot;
-                light_recovery = kobo_hal::frontlight::Frontlight::recover(state)
-                    .map_err(|error| format!("front light recovery failed: {error}"))
-                    .map(|restored| {
-                        if restored {
-                            println!("original front light restored and verified");
-                        }
-                    });
-                if let Err(error) = &light_recovery {
-                    blackbox::trace(error);
-                    println!("{error}; restarting the reader anyway");
-                }
-                let mut executables = profile.leftover_radio_daemons.to_vec();
-                if profile.reap_nickel_supplicant
-                    && !executables.contains(&kobo_hal::network::SUPPLICANT_EXECUTABLE)
-                {
-                    executables.push(kobo_hal::network::SUPPLICANT_EXECUTABLE);
-                }
-                device::reap_leftover_radio_daemons(&executables);
+    let mut light_recovery =
+        if state.join("frontlight").exists() || state.join("frontlight-profile").exists() {
+            Err("front light recovery was not permitted by the hardware profile".to_owned())
+        } else {
+            Ok(())
+        };
+    let provisional = state.join(PROVISIONAL_REBOOT).is_file();
+    let mut reboot_instead = provisional;
+    let recovery = kobo_hal::probe::probe_for_session()
+        .map_err(|error| vec![error.to_string()])
+        .and_then(|snapshot| {
+            if provisional {
+                kobo_profile::provisional::for_recovery(&snapshot)
+            } else {
+                kobo_profile::write_ready_profile(&snapshot)
+                    .or_else(|blockers| kobo_profile::claimed_profile(&snapshot).ok_or(blockers))
             }
-            Err(blockers) => println!(
-                "could not identify a write-ready profile while recovering the reader ({}); restarting without radio cleanup",
-                blockers.join("; ")
-            ),
-        },
-        Err(error) => println!(
-            "could not probe the device while recovering the reader ({error}); restarting without radio cleanup"
+        });
+    match recovery {
+        Ok(profile) => {
+            reboot_instead |= profile.hand_back == kobo_profile::HandBack::Reboot;
+            light_recovery = kobo_hal::frontlight::Frontlight::recover(state)
+                .map_err(|error| format!("front light recovery failed: {error}"))
+                .map(|restored| {
+                    if restored {
+                        println!("original front light restored and verified");
+                    }
+                });
+            if let Err(error) = &light_recovery {
+                blackbox::trace(error);
+                println!("{error}; restarting the reader anyway");
+            }
+            let mut executables = profile.leftover_radio_daemons.to_vec();
+            if profile.reap_nickel_supplicant
+                && !executables.contains(&kobo_hal::network::SUPPLICANT_EXECUTABLE)
+            {
+                executables.push(kobo_hal::network::SUPPLICANT_EXECUTABLE);
+            }
+            device::reap_leftover_radio_daemons(&executables);
+        }
+        Err(blockers) => println!(
+            "Profile check failed during recovery ({}). Skipping light and radio cleanup.",
+            blockers.join("; ")
         ),
     }
     // A model whose reader cannot be started twice in one boot is reset a few
@@ -1944,6 +1966,25 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(feature = "device-write")]
+    #[test]
+    fn provisional_sessions_record_a_reboot_before_takeover() {
+        let root = std::env::temp_dir().join(format!("cobalt-provisional-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let marker = root.join(super::PROVISIONAL_REBOOT);
+        super::record_provisional_reboot(&root, &kobo_profile::FORMA_377).unwrap();
+        assert!(!marker.exists());
+        let profile = kobo_profile::DeviceProfile {
+            id: kobo_profile::provisional::PROVISIONAL_ID,
+            device_code: 380,
+            ..kobo_profile::FORMA_377
+        };
+        super::record_provisional_reboot(&root, &profile).unwrap();
+        assert!(marker.is_file());
+        super::clear_session_files(&root);
+        assert!(!marker.exists());
+    }
 
     /// Killing the daemon outright brought the reader back on hardware and
     /// left the session directory, its heartbeat and its socket in `/tmp`. A

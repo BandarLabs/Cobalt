@@ -210,6 +210,22 @@ pub fn profile_from_probe(
     Ok(Box::leak(Box::new(profile)))
 }
 
+/// Recheck a provisional session before restoring its saved front light.
+/// No touch mapping is needed for recovery. This never approves panel writes.
+///
+/// # Errors
+/// Rejects incomplete probes, unsupported drivers and hard write blockers.
+pub fn for_recovery(snapshot: &DeviceSnapshot) -> Result<&'static DeviceProfile, Vec<String>> {
+    let profile = profile_from_probe(snapshot, TouchTransform::Direct).map_err(|why| vec![why])?;
+    let mut errors = profile.validate(snapshot).mismatches;
+    errors.extend(profile.unwaivable_write_blockers(snapshot));
+    if errors.is_empty() {
+        Ok(profile)
+    } else {
+        Err(errors)
+    }
+}
+
 /// Rebuilds a provisional profile around the owner's touch calibration.
 ///
 /// Refuses any profile that is not provisional. A measured profile's
@@ -555,6 +571,26 @@ mod tests {
         }
         assert!(super::check_aura_revision("N999002", Some(378)).is_err());
         assert!(super::check_aura_revision("N782000", Some(377)).is_ok());
+    }
+
+    #[test]
+    fn provisional_recovery_restores_the_light_without_claiming_radio_processes() {
+        for (prefix, code) in [("N782", 380), ("N236", 379), ("N867", 378)] {
+            let mut snapshot = unmeasured_snapshot();
+            snapshot.identity.serial_prefix = Some(prefix.into());
+            snapshot.identity.device_code = Some(code);
+            let recovery = super::for_recovery(&snapshot).unwrap();
+            assert_eq!(recovery.hand_back, crate::HandBack::Reboot);
+            assert_eq!(recovery.front_light, crate::LightLayout::Imx);
+            assert!(!recovery.write_ready);
+            assert!(recovery.leftover_radio_daemons.is_empty());
+            assert!(!recovery.reap_nickel_supplicant);
+            snapshot.identity.kernel_release = None;
+            assert!(super::for_recovery(&snapshot).is_err());
+            snapshot.identity.kernel_release = Some("4.1.15".into());
+            snapshot.framebuffer.as_mut().unwrap().memory_length = 1;
+            assert!(super::for_recovery(&snapshot).is_err());
+        }
     }
 
     #[test]
