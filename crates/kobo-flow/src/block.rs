@@ -1541,7 +1541,9 @@ impl Flow {
         let [up, cut] = self.trims(&look, [first, last], content);
         content = (content - up - cut).max(0.0);
         if look.ignores_contents[b] {
-            content = look.instead[b];
+            // The title on a border is part of what is within.
+            let sunk = if b == 1 { e.sunk } else { 0.0 };
+            content = (look.instead[b] - sunk).max(0.0);
         }
         let mut size = named.unwrap_or_else(|| match ask.own {
             true => {

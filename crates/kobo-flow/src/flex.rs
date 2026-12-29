@@ -328,7 +328,10 @@ impl Flow {
                 && matches!(look.overflow[across], Overflow::Visible | Overflow::Clip);
         }
         if look.ignores_contents[across] {
-            named = named.or(Some(look.instead[across] + e.inner_along(across)));
+            // The title on a border is part of what is within.
+            let sunk = if across == 1 { e.sunk } else { 0.0 };
+            let within = (look.instead[across] - sunk).max(0.0);
+            named = named.or(Some(within + e.inner_along(across)));
         }
         let limits = match ask.own && ask.known[across].is_none() {
             true => self.bounds(id, across, ask.whole[across], &e),
