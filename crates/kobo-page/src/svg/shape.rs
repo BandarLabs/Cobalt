@@ -890,6 +890,14 @@ pub fn is_drawn(vm: &mut Vm, n: NodeId) -> bool {
 }
 /// The box around an element and what is in it, in its own coordinates.
 pub fn bounds(vm: &mut Vm, top: NodeId) -> Option<Rect> {
+    around_all(vm, top, false)
+}
+/// The same with room for the lines around the shapes, which may be more than
+/// they take.
+pub fn reach(vm: &mut Vm, top: NodeId) -> Option<Rect> {
+    around_all(vm, top, true)
+}
+fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
     let mut all = None;
     // What an element uses may use others in turn, and more than the page is
     // large if each does so twice.
@@ -961,6 +969,11 @@ pub fn bounds(vm: &mut Vm, top: NodeId) -> Option<Rect> {
                         m = times(&m, &super::fit(vm, c));
                     }
                     work.push((c, m, deep));
+                }
+            }
+            _ if with_lines => {
+                if let Some(o) = super::hit::with_line(vm, n, &m) {
+                    o.around(&m, &mut all);
                 }
             }
             _ => outline(vm, n).around(&m, &mut all),

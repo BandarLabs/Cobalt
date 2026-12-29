@@ -64,6 +64,43 @@ const MOST: usize = 4 << 20;
 pub fn write(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> String {
     whole(vm, vec![Work::Node(root, true)], size, "", Vec::new())
 }
+/// How far what is in a drawing goes over the edges of its room of that size,
+/// from the upper one on, where its style lets that be seen. Lines that are
+/// drawn by hand have a drawing each, just as large as the points of the line.
+pub fn beyond(vm: &mut Vm, root: NodeId, size: [f32; 2]) -> [f32; 4] {
+    /// Nothing on a screen is further out than that.
+    const MOST: f64 = 10_000.0;
+    let k = (root, 0);
+    let is_seen = |vm: &mut Vm, p| &*get(vm, k, p) == "visible";
+    if !is_seen(vm, P::OverflowX) || !is_seen(vm, P::OverflowY) {
+        return [0.0; 4];
+    }
+    let Some(r) = crate::svg::shape::reach(vm, root) else {
+        return [0.0; 4];
+    };
+    let m = crate::svg::fit(vm, root);
+    let at = |x: f64, y: f64| (m[0] * x + m[12], m[5] * y + m[13]);
+    let ((l, t), (r, b)) = (at(r.x, r.y), at(r.x + r.width, r.y + r.height));
+    let [w, h] = size.map(f64::from);
+    let out = [-t, r - w, b - h, -l];
+    // Whole points, so that the drawing itself stays where it is.
+    out.map(|o| {
+        if o > 0.0 {
+            o.min(MOST).ceil() as f32
+        } else {
+            0.0
+        }
+    })
+}
+/// The drawing of a room of that size in one that is larger by so much.
+pub fn widened(svg: &str, size: [f32; 2], [t, r, b, l]: [f32; 4]) -> String {
+    let (w, h) = (size[0] + l + r, size[1] + t + b);
+    let inner = svg.strip_prefix("<svg").unwrap_or(svg);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\">\
+         <svg x=\"{l}\" y=\"{t}\" overflow=\"visible\"{inner}</svg>"
+    )
+}
 /// A drawing that covers what is seen of a box of that size through elements
 /// of the page. `None` if there are none of these names: then all is seen.
 pub fn stencil(vm: &mut Vm, from: NodeId, s: &Stencil, size: [f32; 2]) -> Option<String> {
@@ -395,6 +432,11 @@ fn node(
             }
         }
         attribute(name, &v, out);
+    }
+    // Marks at the ends of lines are often larger than the room they have.
+    if size.is_none() && set.has(number_of(P::OverflowX)) && !is_foreign {
+        let is_seen = &*get(vm, k, P::OverflowX) == "visible";
+        attribute("overflow", if is_seen { "visible" } else { "hidden" }, out);
     }
     // What the attribute is called stands for many properties by now.
     if size.is_none() && set.has(number_of(P::MaskImage)) {
