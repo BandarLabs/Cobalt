@@ -1764,6 +1764,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
         let p = page(vm);
         let around = popup::of(p, n).is_none().then(|| realm_around(p, n));
         crate::offline::registry::know_for(vm, around, &request.url);
+        crate::offline::jobs::page_sets_out(vm, around, &request.url);
     }
     let request = page(vm).sign_step(n, itself.unwrap_or(from), request);
     let id = page(vm).wire.borrow_mut().start(request);
@@ -2089,6 +2090,8 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
     if refused {
         frames(vm).coming.remove(&id);
         page(vm).wire.borrow_mut().cancel(id);
+        #[cfg(feature = "offline")]
+        crate::offline::registry::nobody_came(page(vm), id);
         // Not even whether it was held back is for those around it to see.
         show_nothing(vm, n, &url, rules.of_nobody());
         return;
@@ -2145,6 +2148,9 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         enough(vm, id);
         show_text(vm, n, doc, terms, &html);
         let realm = page(vm).realm_of_node(doc);
+        // Nobody serves a page that is made here, and it is no client.
+        #[cfg(feature = "offline")]
+        crate::offline::registry::nobody_came(page(vm), id);
         if vm.has_realm(realm) {
             vm.in_realm(realm, |vm| {
                 crate::preload::of_headers(vm, doc, &url, &head.headers)
@@ -2162,8 +2168,10 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
         f.refresh = head.header("refresh").map(str::to_string);
     }
     #[cfg(feature = "offline")]
-    if let Some(r) = realm {
-        crate::offline::registry::page_came(vm, r, id);
+    match realm {
+        Some(r) => crate::offline::registry::page_came(vm, r, id),
+        // One without scripts is not known to its site's worker.
+        None => crate::offline::registry::nobody_came(page(vm), id),
     }
     if let Some(r) = realm {
         vm.in_realm(r, |vm| reader::begin(vm, doc, false));

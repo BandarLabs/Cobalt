@@ -466,26 +466,30 @@ pub static CONTAINER: Interface = Interface {
         on("onmessageerror"),
     ],
     methods: &[
-        op("register", 1, |vm, c| promised(vm, |vm| register(vm, c))),
+        op("register", 1, |vm, c| {
+            promised(vm, |vm| at_home(vm, c, |vm| register(vm, c)))
+        }),
         op("getRegistration", 0, |vm, c| {
             promised(vm, |vm| {
-                this_single(vm, c, &CONTAINER)?;
-                let key = own_key(vm)?;
-                let v = c.arg(vm, 0);
-                let address = match v.is_undefined() {
-                    true => String::new(),
-                    false => conv::usv(vm, v)?.to_str(),
-                };
-                let Some(url) = resolve(vm, &address, None) else {
-                    return crate::url_class::refuse(vm);
-                };
-                if url.origin() != crate::handler::page_origin(vm) {
-                    let message = "The address is of another site.";
-                    return Err(dom_error(vm, "SecurityError", message));
-                }
-                let id = registry(page(vm)).matching(&key, &url.href()).map(|r| r.id);
-                let v = registration_or_undefined(vm, id);
-                Ok(resolved(vm, v).into())
+                at_home(vm, c, |vm| {
+                    this_single(vm, c, &CONTAINER)?;
+                    let key = own_key(vm)?;
+                    let v = c.arg(vm, 0);
+                    let address = match v.is_undefined() {
+                        true => String::new(),
+                        false => conv::usv(vm, v)?.to_str(),
+                    };
+                    let Some(url) = resolve(vm, &address, None) else {
+                        return crate::url_class::refuse(vm);
+                    };
+                    if url.origin() != crate::handler::page_origin(vm) {
+                        let message = "The address is of another site.";
+                        return Err(dom_error(vm, "SecurityError", message));
+                    }
+                    let id = registry(page(vm)).matching(&key, &url.href()).map(|r| r.id);
+                    let v = registration_or_undefined(vm, id);
+                    Ok(resolved(vm, v).into())
+                })
             })
         }),
         op("getRegistrations", 0, |vm, c| {
@@ -510,6 +514,16 @@ pub static CONTAINER: Interface = Interface {
     ],
     ..INTERFACE
 };
+/// Does something as the window that an object is from. A script may call what
+/// another window of its site has lent it, and the addresses it gives are meant
+/// from there.
+fn at_home(vm: &mut Vm, c: &Call, run: impl FnOnce(&mut Vm) -> Res<Value>) -> Res<Value> {
+    let r = c.this.as_object().map(|o| vm.realm_of(o));
+    match r.filter(|&r| r != vm.realm() && vm.has_realm(r)) {
+        Some(r) => vm.in_realm(r, run),
+        None => run(vm),
+    }
+}
 /// Under which name the running window keeps things. One in a sandbox has
 /// nothing here at all.
 fn check_live(vm: &mut Vm) -> Res<()> {

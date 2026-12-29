@@ -267,6 +267,8 @@ fn ask(vm: &mut Vm, id: u32, url: &str, file: Option<usize>) {
             request.dest = "script";
             request.told = own;
             if is_module {
+                // What a module brings in is fetched as what it is brought into.
+                request.dest = "serviceworker";
                 request.across("");
                 request.credentials = false;
             }
@@ -343,7 +345,12 @@ fn widest(url: &Url, head: &Head) -> Option<String> {
     let to = Url::parse(allowed.trim(), Some(url))?;
     (to.origin() == url.origin()).then(|| to.pathname())
 }
-fn check(url: &str, scope: &str, got: Got) -> Result<(Head, Vec<u8>), (&'static str, String)> {
+fn check(
+    url: &str,
+    scope: &str,
+    got: Got,
+    is_update: bool,
+) -> Result<(Head, Vec<u8>), (&'static str, String)> {
     let (mut head, body) = got.map_err(|why| ("TypeError", why))?;
     if head.url.is_empty() {
         head.url = url.into();
@@ -352,7 +359,13 @@ fn check(url: &str, scope: &str, got: Got) -> Result<(Head, Vec<u8>), (&'static 
     // worker there.
     if matches!(head.status, 300..=399) || crate::csp::went_on(url, &head.url) {
         let why = "The script is somewhere else.";
-        return Err(("SecurityError", why.into()));
+        // The page has done nothing wrong that only wants a newer one.
+        let name = if is_update {
+            "TypeError"
+        } else {
+            "SecurityError"
+        };
+        return Err((name, why.into()));
     }
     if !(200..300).contains(&head.status) {
         let why = format!("The script could not be loaded: {}.", head.status);
@@ -376,16 +389,10 @@ fn own_came(vm: &mut Vm, id: u32, got: Got) {
     let Some(q) = queue(page(vm), id) else { return };
     let (key, scope) = (q.key.clone(), q.scope.clone());
     let (url, module) = (q.under.url.clone(), q.under.module);
-    let got = match check(&url, &scope, got) {
+    let is_update = q.jobs.front().is_some_and(|j| j.kind == Kind::Update);
+    let got = match check(&url, &scope, got, is_update) {
         Ok(got) => got,
-        Err((name, why)) => {
-            let is_update = { queue(page(vm), id) }
-                .and_then(|q| q.jobs.front())
-                .is_some_and(|j| j.kind == Kind::Update);
-            // The page has done nothing wrong that only wants a newer one.
-            let name = if is_update { "TypeError" } else { name };
-            return fail(vm, id, name, &why);
-        }
+        Err((name, why)) => return fail(vm, id, name, &why),
     };
     let all = registry(page(vm));
     let Some(newest) = all.at(&key, &scope).map(|r| r.newest()) else {
@@ -792,13 +799,18 @@ fn unregister(vm: &mut Vm, key: &str, of: u32) {
 }
 /// Ends all workers of a registration that is over.
 fn clear(vm: &mut Vm, of: u32) {
+    let mut all = Vec::new();
+    // Whoever hears of the end of one finds none of them there any more.
     for slot in registry::SLOTS {
         let v = registry(page(vm)).get(of).and_then(|r| *r.slot(slot));
         if let Some(v) = v {
             objects::set_slot(vm, of, slot, None);
-            objects::set_state(vm, v, State::Redundant);
-            drop_version(vm, v);
+            all.push(v);
         }
+    }
+    for v in all {
+        objects::set_state(vm, v, State::Redundant);
+        drop_version(vm, v);
     }
     registry(page(vm)).all.retain(|r| r.id != of);
 }
@@ -824,8 +836,32 @@ pub fn check_age(vm: &mut Vm, r: RealmId) {
 }
 /// How many milliseconds a page has to itself before that.
 const PAUSE: f64 = 5000.0;
+/// The page of a frame, or of a window that a page has opened, is on its way.
+/// Its site may have mended its worker meanwhile, and one that breaks all of
+/// its pages has no other way to be rid of it.
+pub fn page_sets_out(vm: &mut Vm, around: Option<RealmId>, url: &str) {
+    let p = page(vm);
+    if registry::known(p).is_none_or(|a| a.all.is_empty()) {
+        return;
+    }
+    let Some(key) = registry::key_in(p, around, url) else {
+        return;
+    };
+    let all = registry(p);
+    let of = all.matching(&key, url).filter(|r| r.active.is_some());
+    let Some(of) = of.map(|r| r.id).filter(|of| !all.looking.contains(of)) else {
+        return;
+    };
+    all.looking.push(of);
+    vm.in_realm(MAIN, |vm| {
+        task::after(vm, SOON, look_for_update, Value::from_u32(of));
+    });
+}
+/// How many milliseconds the page of a frame has to itself before that.
+const SOON: f64 = 1000.0;
 fn look_for_update(vm: &mut Vm, of: Value) -> Res<()> {
     let of = vm.to_uint32(of)?;
+    registry(page(vm)).looking.retain(|&r| r != of);
     let Some(r) = registry(page(vm)).get(of).filter(|r| !r.gone) else {
         return Ok(());
     };

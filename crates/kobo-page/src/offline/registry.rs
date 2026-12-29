@@ -199,6 +199,8 @@ pub struct Registry {
     /// What workers still have to give of their answers: for which request, in
     /// which realm, and what knows the rest.
     pub feeds: Vec<(u64, RealmId, kobo_js::Obj)>,
+    /// Registrations whose script is about to be looked for.
+    pub looking: Vec<u32>,
     /// Pages that workers have sent somewhere.
     pub travels: Vec<super::clients::Travel>,
 }

@@ -363,6 +363,8 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool, by: Option<Named>) {
     request.dest = match key.1 {
         #[cfg(feature = "sound")]
         Type::JavaScript if for_worklet.is_some() => "audioworklet",
+        #[cfg(feature = "offline")]
+        Type::JavaScript if crate::workers::is_service(vm) => "serviceworker",
         Type::JavaScript => "script",
         Type::Css => "style",
         Type::Json => "json",

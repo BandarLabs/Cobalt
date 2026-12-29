@@ -28,6 +28,13 @@ fn served(worker: &str, files: &[File]) -> (World, LivePage) {
     w.urls();
     (w, p)
 }
+/// What was asked for since the last time, but for the script of the worker,
+/// which is looked for again after each page of a frame.
+fn asked_beside_the_worker(w: &World) -> Vec<String> {
+    let mut urls = w.urls();
+    urls.retain(|u| !u.ends_with("/w.js"));
+    urls
+}
 /// The value of a header of the last request to an address.
 fn said(w: &World, url: &str, name: &str) -> Option<String> {
     let asked = w.asked.borrow();
@@ -425,7 +432,7 @@ fn each_address_on_the_way_to_a_page_is_for_the_worker_that_has_it() {
         say(f.contentDocument.body.textContent, f.contentWindow.location.href)";
     let want = "c of #place https://example.com/c#place";
     assert_eq!(heard(&mut p, script), want);
-    assert_eq!(w.urls(), ["https://example.com/b"]);
+    assert_eq!(asked_beside_the_worker(&w), ["https://example.com/b"]);
 }
 #[test]
 fn a_worker_is_there_for_the_next_page_and_goes_when_it_is_taken_back() {
@@ -569,10 +576,8 @@ fn the_rules_of_a_worker_say_which_requests_do_without_it() {
     );
     let want = "network worker; kept kept network b worker";
     assert_eq!(heard(&mut p, &script), want);
-    assert_eq!(
-        w.urls(),
-        ["https://example.com/a.txt", "https://example.com/b"]
-    );
+    let want = ["https://example.com/a.txt", "https://example.com/b"];
+    assert_eq!(asked_beside_the_worker(&w), want);
 }
 #[test]
 fn a_worker_that_does_not_listen_still_has_its_rules_on_the_next_page() {
@@ -630,4 +635,29 @@ fn the_network_and_a_worker_can_be_asked_at_once() {
     assert_eq!(heard(&mut p, &script), "network worker silent 404");
     // None of them is sent twice.
     assert_eq!(w.urls().len(), 4);
+}
+
+#[test]
+fn a_site_can_mend_a_worker_that_breaks_its_pages() {
+    let broken =
+        "onfetch = e => { if (e.request.mode == 'navigate') e.respondWith(Promise.reject(1)); }";
+    let (w, mut p) = served(broken, &[("https://example.com/page", HTML, "page")]);
+    let mended = leaked(format!("{CLAIMS} oninstall = () => skipWaiting();"));
+    w.files.borrow_mut()[0].2 = mended;
+    let script = format!(
+        "{SHOWN} const c = navigator.serviceWorker;
+        const next = new Promise(y => c.oncontrollerchange = y);
+        say(await shown('/page').catch(e => e.name)); await next; say(await shown('/page'))"
+    );
+    let said = heard(&mut p, &script);
+    assert!(said.ends_with("; page"), "{said}");
+}
+#[test]
+fn a_registration_that_ends_has_no_workers_when_they_hear_of_it() {
+    let (_, mut p) = served("onmessage = () => {}", &[]);
+    let script = "const other = await navigator.serviceWorker.register('/w.js', { scope: '/in/' });
+        const last = new Promise(y => { const v = other.installing || other.active;
+            v.addEventListener('statechange', () => v.state == 'redundant' && y('' + other.active)); });
+        await other.unregister(); say(await last)";
+    assert_eq!(heard(&mut p, script), "null");
 }

@@ -178,6 +178,11 @@ fn ahead(vm: &mut Vm, asked: &Asked) -> Res<Option<Value>> {
     let mut asked = asked.clone();
     let name = "Service-Worker-Navigation-Preload".to_string();
     asked.headers.push((name, header));
+    // As with every page, its server may know a safe address for it.
+    let name = "Upgrade-Insecure-Requests";
+    if !crate::fetch::headers::has(&asked.headers, name) {
+        asked.headers.push((name.into(), "1".into()));
+    }
     asked.cause.is_ahead = true;
     let request = cache::request_with(vm, &asked, "GET".into(), Body::default())?;
     vm.root(request.into());
