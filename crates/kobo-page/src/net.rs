@@ -395,6 +395,12 @@ impl Request {
     /// Why the page must not have an answer, if there is a reason. A host that
     /// keeps an answer to itself may ask this too.
     pub fn refuses(&self, head: &Head) -> Option<&'static str> {
+        // Somebody may have tried to say two things with one line. The marks of
+        // what a worker has made are not a server's: those are gone by now.
+        let is_broken = |h: &(String, String)| !h.0.starts_with('\0') && h.1.contains('\0');
+        if head.headers.iter().any(is_broken) {
+            return Some("the answer's headers are broken");
+        }
         let came = if head.url.is_empty() {
             &self.url
         } else {
@@ -1251,6 +1257,28 @@ mod tests {
         assert_eq!(of(&["text/plain", ""]).as_deref(), Some("text/plain"));
         assert_eq!(of(&["a word"]).as_deref(), Some("a word"));
         assert_eq!(of(&[]), None);
+    }
+
+    #[test]
+    fn an_answer_with_broken_headers_is_kept_from_whoever_asks() {
+        for step in [Step::No, Step::Page] {
+            let ask = Request {
+                url: "https://a.example/".into(),
+                step,
+                ..Request::default()
+            };
+            let is_refused = |text: &str| {
+                let headers = vec![("X-Note".into(), text.into())];
+                ask.refuses(&Head {
+                    headers,
+                    status: 200,
+                    ..Head::default()
+                })
+                .is_some()
+            };
+            assert!(is_refused("a\0b"));
+            assert!(!is_refused("a b"));
+        }
     }
 
     #[test]
