@@ -279,7 +279,11 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
         return Some(false);
     }
     let input = is_input(dom, n);
-    let ty = input_type(dom, n);
+    let ty = if input {
+        input_type(dom, n)
+    } else {
+        Type::Text
+    };
     let mine = || is_candidate(p, n);
     Some(match s {
         State::PopoverOpen => crate::popover::is_open(p, n),

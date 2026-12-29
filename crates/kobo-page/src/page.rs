@@ -70,6 +70,9 @@ pub struct Page {
     /// Whom to ask whether the program can wait for a layout no longer, while
     /// it does.
     pub(crate) over: Option<crate::boxes::Over>,
+    /// The version of the tree, the states and the size of the window for which
+    /// the styles are known to be up to date; see [`crate::css::matching::fresh`].
+    pub(crate) styled: Option<(u64, u64, u32, u32)>,
     /// The document the running window shows. This and what else belongs to a
     /// window is that of the running realm; see [`crate::windows`].
     pub document: Option<NodeId>,
@@ -261,6 +264,7 @@ impl Page {
             beside: options.beside,
             memo: Default::default(),
             over: None,
+            styled: None,
             document: None,
             global: vm.global,
             origin: Origin::Opaque(0),

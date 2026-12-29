@@ -727,7 +727,7 @@ impl Names {
         };
         // Which side a logical one is about hangs on the direction of text.
         match props::group(p) {
-            Some(g) => group_members(g.name).iter().for_each(|i| one(*i)),
+            Some(_) => props::members(p).iter().for_each(|i| one(*i)),
             None => one(p),
         }
     }
@@ -938,7 +938,9 @@ pub(super) fn looked_back(vm: &mut Vm, version: u64) {
     }
     fresh(vm);
     styles(vm).glance = None;
-    page(vm).dom.version = version;
+    let p = page(vm);
+    // The next change will get the number of the last one here.
+    (p.dom.version, p.styled) = (version, None);
     styles(vm).of.0 = version;
 }
 /// Whether a change to an element may take time.
@@ -1037,20 +1039,6 @@ fn same_side(vm: &mut Vm, k: Key, p: u16) -> Vec<Name> {
     let from_far = m.right_to_left != m.upward;
     let all = props::same_side(p, m.vertical, m.block_from_far, from_far);
     all.iter().map(|i| Name::Long(*i)).collect()
-}
-fn group_members(name: &'static str) -> Rc<[u16]> {
-    thread_local! {
-        static ALL: RefCell<HashMap<&'static str, Rc<[u16]>>> = RefCell::default();
-    }
-    ALL.with(|a| {
-        let mut a = a.borrow_mut();
-        let list = a.entry(name).or_insert_with(|| {
-            let all = 0..props::count();
-            all.filter(|i| props::group(*i).is_some_and(|g| g.name == name))
-                .collect()
-        });
-        list.clone()
-    })
 }
 
 // ---- Custom properties ----

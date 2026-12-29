@@ -83,6 +83,10 @@ impl<const N: usize> Gradient<N> {
     pub fn is_clear(&self) -> bool {
         self.alpha.is_some()
     }
+    /// Whether it goes straight across, so that all rows are like the first.
+    pub fn is_same_in_each_row(&self) -> bool {
+        matches!(self.way, Way::Along { by, .. } if by[1] == 0.0)
+    }
     /// The colors of a row of pixels.
     pub fn row(&self, x: i32, y: i32, color: &mut Vec<[u8; N]>, alpha: &mut Vec<u8>, count: usize) {
         color.clear();

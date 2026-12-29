@@ -847,7 +847,9 @@ impl<const N: usize> Job<'_, N> {
         self.looked_at(&area, SHADED);
         let (mut color, mut alpha) = (Vec::new(), Vec::new());
         for y in area.top..area.bottom {
-            g.row(area.left, y, &mut color, &mut alpha, area.width());
+            if y == area.top || !g.is_same_in_each_row() {
+                g.row(area.left, y, &mut color, &mut alpha, area.width());
+            }
             let paint = Paint::Each(&color, g.is_clear().then_some(&alpha[..]));
             let count = area.width() as i32;
             self.sheet()
@@ -1623,6 +1625,30 @@ fn reached(a: &Area, m: &[f32; 6], lean: Option<&Lean>) -> Option<Area> {
     let [right, bottom] = high.map(|v| whole(v.ceil()));
     Some(Area::new(left, top, right, bottom).grown(1))
 }
+/// Which pixels of a row in `within` may show something of an area, where the
+/// way back from the first of them is `at`, and `by` more for each one after it.
+fn met(within: &Area, area: &Area, at: [f32; 2], by: [f32; 2]) -> [i32; 2] {
+    let (mut from, mut to) = (0.0, (within.right - within.left) as f32);
+    for (k, [low, high]) in [[area.left, area.right], [area.top, area.bottom]]
+        .into_iter()
+        .enumerate()
+    {
+        // The pixels around an area get some of those at its edge.
+        let (low, high) = (low as f32 - 1.0 - at[k], high as f32 + 1.0 - at[k]);
+        if by[k].abs() < 1e-6 {
+            if low > 0.0 || high < 0.0 {
+                return [0; 2];
+            }
+            continue;
+        }
+        let (a, b) = (low / by[k], high / by[k]);
+        // One more on both sides, as these sums are not exact.
+        from = a.min(b).floor().max(from) - 1.0;
+        to = a.max(b).ceil().min(to) + 1.0;
+    }
+    let most = (within.right - within.left).max(0);
+    [from, to].map(|v| within.left + whole(v).clamp(0, most))
+}
 /// The pixels of a layer after it was turned, as far as they are in `within`.
 fn turned<const N: usize>(
     from: &Surface<N>,
@@ -1634,8 +1660,15 @@ fn turned<const N: usize>(
     let Some(back) = opposite(m) else { return out };
     let alpha = from.alpha.as_deref().unwrap_or_default();
     let count = within.width();
+    let a = from.area;
+    let wide = a.width();
     for y in within.top..within.bottom {
-        for x in within.left..within.right {
+        let begin = through(&back, [within.left as f32 + 0.5, y as f32 + 0.5]);
+        let [first, end] = match lean {
+            Some(_) => [within.left, within.right],
+            None => met(within, &a, begin, [back[0], back[1]]),
+        };
+        for x in first..end {
             let p = through(&back, [x as f32 + 0.5, y as f32 + 0.5]);
             let p = match lean {
                 Some(l) => match l.back(p) {
@@ -1646,6 +1679,18 @@ fn turned<const N: usize>(
             };
             let (px, py) = (p[0] - 0.5, p[1] - 0.5);
             let (left, top) = (px.floor(), py.floor());
+            let (sx, sy) = (whole(left), whole(top));
+            let is_within = sx >= a.left && sx + 1 < a.right && sy >= a.top && sy + 1 < a.bottom;
+            let four = is_within.then(|| {
+                let at = from.at(sx, sy);
+                [at, at + 1, at + wide, at + wide + 1]
+            });
+            // Most of what is turned is a ring or a sign with little in it.
+            if let (Some(four), false) = (four, alpha.is_empty()) {
+                if four.iter().all(|&i| alpha[i] == 0) {
+                    continue;
+                }
+            }
             // A quarter turn meets the pixels as they are.
             let near = |v: f32| {
                 if v < 0.002 {
@@ -1657,23 +1702,31 @@ fn turned<const N: usize>(
                 }
             };
             let (fx, fy) = (near(px - left), near(py - top));
+            let parts = [
+                (1.0 - fx) * (1.0 - fy),
+                fx * (1.0 - fy),
+                (1.0 - fx) * fy,
+                fx * fy,
+            ];
             let mut color = [0.0; N];
             let mut through = 0.0;
-            for (dx, dy, part) in [
-                (0, 0, (1.0 - fx) * (1.0 - fy)),
-                (1, 0, fx * (1.0 - fy)),
-                (0, 1, (1.0 - fx) * fy),
-                (1, 1, fx * fy),
-            ] {
-                let (sx, sy) = (whole(left) + dx, whole(top) + dy);
-                let a = &from.area;
-                if part == 0.0 || sx < a.left || sx >= a.right || sy < a.top || sy >= a.bottom {
-                    continue;
-                }
-                let at = from.at(sx, sy);
+            let mut add = |at: usize, part: f32| {
                 through += part * alpha.get(at).map_or(255.0, |&a| f32::from(a));
                 for (c, &v) in color.iter_mut().zip(&from.color[at]) {
                     *c += part * f32::from(v);
+                }
+            };
+            if let Some(four) = four {
+                for (at, part) in four.into_iter().zip(parts) {
+                    add(at, part);
+                }
+            } else {
+                for ((dx, dy), part) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().zip(parts) {
+                    let (sx, sy) = (sx.saturating_add(dx), sy.saturating_add(dy));
+                    let is_in = sx >= a.left && sx < a.right && sy >= a.top && sy < a.bottom;
+                    if part != 0.0 && is_in {
+                        add(from.at(sx, sy), part);
+                    }
                 }
             }
             let at = (y - within.top) as usize * count + (x - within.left) as usize;
