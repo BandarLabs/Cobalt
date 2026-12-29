@@ -35,6 +35,9 @@ const LARGEST: usize = 2 << 20;
 /// More frames than this with scripts of their own would leave the page no
 /// memory for itself.
 const MOST_WINDOWS: usize = 40;
+/// Frames that are taken out by one that is told of being taken out, and so on:
+/// from here on nobody is told any more.
+const DEEPEST_GOODBYE: u32 = 4;
 /// So many frames of a page may show what is from other sites, where they are
 /// not all wanted. Those that lie furthest up have it.
 const MOST_APART: usize = 6;
@@ -544,8 +547,21 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
             .filter(|&n| p.dom.holds(top, n))
             .collect();
     for n in gone {
+        // Its scripts may want to keep something, as when it goes elsewhere. One
+        // that takes out more of them on that is not asked without end.
+        if frames(vm).goodbyes < DEEPEST_GOODBYE {
+            mark_leaving(vm, n, true);
+            leave_all(vm, n);
+            mark_leaving(vm, n, false);
+        }
         release(vm, n);
         remove(vm, n);
+    }
+}
+/// While the scripts of a frame are told that it is left, it goes nowhere else.
+fn mark_leaving(vm: &mut Vm, n: NodeId, on: bool) {
+    if let Some(f) = frames(vm).of.get_mut(&n) {
+        f.leaving = on;
     }
 }
 /// Takes a frame out of the page, with those inside it.
@@ -1101,14 +1117,9 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
     let (old, old_doc) = (f.realm, f.doc);
     let scripting = rules.scripts && shown <= MOST_WINDOWS;
     let goes_on = f.first && f.origin == origin && f.scripting == scripting;
-    let mark = |vm: &mut Vm, on: bool| {
-        if let Some(f) = frames(vm).of.get_mut(&n) {
-            f.leaving = on;
-        }
-    };
-    mark(vm, true);
+    mark_leaving(vm, n, true);
     leave_all(vm, n);
-    mark(vm, false);
+    mark_leaving(vm, n, false);
     for inner in frames_in(page(vm), old_doc) {
         remove(vm, inner);
     }
@@ -1629,6 +1640,7 @@ fn fetch(vm: &mut Vm, n: NodeId, turn: u32, to: Navigation, from_realm: Option<R
     let mut request = Request::get(&url.without_fragment());
     request.rank = Rank::Later;
     request.initiator = "iframe";
+    request.by_reader = to.by_reader;
     request.method = to.method;
     request.body = to.body;
     if let Some(kind) = to.content_type {
@@ -2028,11 +2040,8 @@ fn begin_page(vm: &mut Vm, id: u64, head: &crate::net::Head) {
 /// arrived all the same.
 fn enough(vm: &mut Vm, id: u64) {
     frames(vm).coming.remove(&id);
-    let trip = page(vm).wire.borrow_mut().went(id, &Arrival::Done);
+    crate::performance::is_there(vm, id);
     page(vm).wire.borrow_mut().cancel(id);
-    if let Some(trip) = trip {
-        crate::performance::went(vm, trip);
-    }
 }
 /// The page around a picture or a film that a frame was sent to: nothing but
 /// the thing itself.
@@ -2356,10 +2365,11 @@ fn leads_nowhere(p: &Page, from: NodeId, to: &str) -> bool {
 }
 /// A script says where a frame is to go, which is right whatever a form had in
 /// mind.
-pub fn sent(vm: &mut Vm, n: NodeId, to: Navigation, from: RealmId) {
+pub fn sent(vm: &mut Vm, n: NodeId, mut to: Navigation, from: RealmId) {
     if !may_send(page(vm), from, Some(n)) {
         return;
     }
+    to.by_reader = vm.in_realm(from, |vm| crate::ui::activation(page(vm)).1);
     frames(vm).planned.retain(|p| p.into != n);
     go(vm, n, to, Some(from));
 }

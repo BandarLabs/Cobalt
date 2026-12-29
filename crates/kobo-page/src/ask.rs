@@ -40,6 +40,8 @@ pub struct Navigation {
     pub alone: bool,
     /// The origin that wants it. Empty when it is like no other.
     pub from: String,
+    /// Somebody has just touched the page that wants it.
+    pub by_reader: bool,
 }
 // What somebody has filled into a form is not for a line that we write.
 impl fmt::Debug for Navigation {
@@ -74,6 +76,7 @@ impl Navigation {
             rank: Rank::First,
             dest: "document",
             mode: Mode::Navigate,
+            by_reader: self.by_reader,
             ..Request::get(&self.url)
         }
     }

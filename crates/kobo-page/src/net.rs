@@ -1026,7 +1026,11 @@ impl Wire {
         let of = |x: &(&u64, &u16)| *x.1 == realm;
         let all: Vec<u64> = self.whose.iter().filter(of).map(|x| *x.0).collect();
         for id in all {
-            self.cancel(id);
+            // What was sent to tell somebody something is for after the window.
+            match self.asked.get(&id).is_some_and(|r| r.report) {
+                true => self.over(id),
+                false => self.cancel(id),
+            }
         }
     }
     pub fn cancel(&mut self, id: u64) {

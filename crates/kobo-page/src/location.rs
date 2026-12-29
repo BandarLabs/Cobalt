@@ -877,6 +877,7 @@ pub fn follow_by(vm: &mut Vm, mut nav: Navigation, source: Option<NodeId>, by: R
     if is_own && navigation::announce(vm, m)?.is_none() {
         return Ok(());
     }
+    nav.by_reader = crate::ui::activation(page(vm)).1;
     ask(vm, Ask::Go(nav));
     Ok(())
 }

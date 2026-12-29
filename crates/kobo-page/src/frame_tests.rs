@@ -766,3 +766,34 @@ fn a_page_is_only_as_safe_as_the_pages_that_it_is_in() {
     p.run(Duration::from_millis(500));
     assert_eq!(ask(&mut p, "heard"), "false undefined");
 }
+
+#[test]
+fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
+    let (mut p, asked) = shown_with(
+        Options {
+            frames: Frames::All,
+            ..Options::default()
+        },
+        "<iframe id=f src=/near></iframe><script>onmessage = e => heard = e.data; onload = () => {
+            const w = f.contentWindow;
+            w.onpagehide = () => {
+                w.fetch('/kept', { keepalive: true });
+                w.fetch('/dropped');
+                parent.postMessage('gone', '*');
+            };
+            f.remove() }</script>",
+        "<p>",
+    );
+    assert_eq!(ask(&mut p, "heard"), "gone");
+    assert!(
+        asked.contains(&"https://example.com/kept".to_string()),
+        "{asked:?}"
+    );
+    // One that takes out its like for each that is taken out comes to an end.
+    let script = "let n = 0; const more = () => {
+            const f = document.body.appendChild(document.createElement('iframe'));
+            f.contentWindow.onunload = () => { n++; more() };
+            f.remove() };
+        more(); n > 0 && n < 100";
+    assert_eq!(ask(&mut p, script), "true");
+}
