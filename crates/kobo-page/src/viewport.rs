@@ -222,8 +222,9 @@ struct Out {
 fn too_wide(p: &mut Page, doc: NodeId, across: f64) -> Option<HashMap<NodeId, f64>> {
     let b = p.part_ref::<Boxes>()?;
     let d = b.shown(doc)?;
-    // Not how high the window is, which a short page does not fill.
-    let high = d.flow.place(d.flow.root()?).size[1];
+    // Neither the window, which a short page does not fill, nor the outermost
+    // box, which often is as high as the window while the page goes on below.
+    let high = b.filled(doc)?[1];
     let all = beyond(d, (across * NEARLY) as f32);
     // A picture says the same when it is smaller. Text does not say it as well,
     // so there must be little of it.
@@ -422,6 +423,15 @@ mod tests {
             assert!((400.0..=547.0).contains(&x), "{x} for {wide}");
             assert_eq!(number(&mut p, "document.querySelector('p').offsetHeight"), 300.0);
         }
+    }
+    #[test]
+    fn a_page_is_as_long_as_what_is_in_it_and_not_as_its_outermost_box() {
+        let words = WORDS.repeat(20);
+        let one = "<style>html, body { height: 100% }</style>";
+        let map = "<div id=x style='width:900px;height:400px'>Map</div>";
+        let (mut p, _) = shown(&format!("{one}{words}{map}{words}"));
+        assert_eq!(p.zoom(), 1.0);
+        assert!(width(&mut p, "x") <= 547.0);
     }
     #[test]
     fn a_page_that_is_wide_in_most_of_its_length_gets_a_wide_window() {

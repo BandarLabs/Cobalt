@@ -300,10 +300,14 @@ impl Boxes {
     }
     /// How large a document is, its window included.
     pub fn whole(&self, doc: NodeId) -> Option<[f32; 2]> {
-        let d = self.docs.get(&doc)?;
-        let reach = d.flow.page_reach(&|i| self.turned(d, i));
-        let ([_, _, w, h], [vw, vh]) = (reach, d.flow.view());
+        let ([w, h], [vw, vh]) = (self.filled(doc)?, self.docs.get(&doc)?.flow.view());
         Some([w.max(vw), h.max(vh)])
+    }
+    /// How far what is in a document goes, which may be less than its window.
+    pub fn filled(&self, doc: NodeId) -> Option<[f32; 2]> {
+        let d = self.docs.get(&doc)?;
+        let [_, _, w, h] = d.flow.page_reach(&|i| self.turned(d, i));
+        Some([w, h])
     }
     fn rec(&self, n: NodeId) -> Option<&Rec> {
         let r = self.recs.get(n.raw() as usize)?;
