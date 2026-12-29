@@ -146,6 +146,8 @@ pub struct Boxes {
     named: QuickSet<(NodeId, u8)>,
     /// Those that keep the names of others to what is in them.
     scoped: QuickSet<NodeId>,
+    /// The tree whose sheets had them do so, where that may be another one.
+    scope_trees: QuickMap<NodeId, NodeId>,
     placed: QuickMap<(NodeId, u8), anchors::Placed>,
     /// Those of them that are not shown where they stand now.
     veiled: QuickSet<(NodeId, u8)>,
@@ -207,6 +209,7 @@ impl Part for Boxes {
         self.veiled.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(n.0));
         self.scoped.retain(|n| !gone(*n));
+        self.scope_trees.retain(|n, _| !gone(*n));
         self.placed.retain(|n, _| !gone(n.0));
         self.scrolls.retain(|n, _| !gone(*n));
         self.unscrolled.retain(|n, _| !gone(*n));

@@ -694,25 +694,33 @@ impl Boxes {
             .rev()
             // A tree does not tell those around it of its names.
             .filter(|a| trees.contains(&a.1))
-            .map(|a| a.0)
-            .filter(|&a| p.dom.node(a.0).doc == doc && self.own_id(a).is_some())
+            .filter(|a| p.dom.node(a.0 .0).doc == doc && self.own_id(a.0).is_some())
             // What stands before or after the contents has none of them in it.
-            .filter(|&a| i != 0 || !p.dom.contains(n, a.0))
-            .filter(|&a| self.is_in_reach(p, a.0, name, n))
+            .filter(|a| i != 0 || !p.dom.contains(n, a.0 .0))
+            .filter(|a| self.is_in_reach(p, a.0 .0, name, a.1, n))
+            .map(|a| a.0)
             .filter(|&a| self.stands_before(p, a, (n, i)));
         // Names in the same tree come first.
         let near = fits.clone().find(|a| p.dom.root(a.0) == root);
         near.or_else(|| fits.next())
     }
-    /// Whether nothing around `a` keeps its name to what is in there.
-    fn is_in_reach(&self, p: &Page, a: NodeId, name: &str, one: NodeId) -> bool {
+    /// Whether nothing around `a` keeps its name to what is in there. That is
+    /// about the names of one tree only.
+    fn is_in_reach(&self, p: &Page, a: NodeId, name: &str, tree: NodeId, one: NodeId) -> bool {
         if self.scoped.is_empty() {
             return true;
         }
-        let above = |n: NodeId| std::iter::successors(Some(n), |&n| p.dom.composed_parent(n));
+        // What a slot shows is in what is around the slot.
+        let up = |n: NodeId| p.dom.assigned_slot(n).or_else(|| p.dom.composed_parent(n));
+        let above = |n: NodeId| std::iter::successors(Some(n), move |&n| up(n));
+        let said_in = |n: &NodeId| match self.scope_trees.get(n) {
+            Some(&tree) => tree,
+            None => p.dom.root(*n),
+        };
         let keeps = |n: &NodeId| {
             let scope = || Some(self.dress(*n)?.anchor_scope.clone());
             self.scoped.contains(n)
+                && said_in(n) == tree
                 && scope().is_some_and(|s| *s == *"all" || s.split(',').any(|w| w.trim() == name))
         };
         match above(a).find(keeps) {
@@ -951,11 +959,18 @@ impl Work<'_> {
         };
         let named = self.b.named.iter().copied();
         let apart: Vec<One> = named.filter(|a| is_apart(a.0)).collect();
+        let scoped = self.b.scoped.iter().copied();
+        let scopes: Vec<NodeId> = scoped.filter(|&n| is_apart(n)).collect();
         let mut trees = HashMap::new();
         for a in apart {
             let k = self.key_of(a);
             let all = cascade::said_in(self.vm, k, "anchor-name");
             trees.insert(a, all[0]);
+        }
+        self.b.scope_trees.clear();
+        for n in scopes {
+            let all = cascade::said_in(self.vm, (n, 0), "anchor-scope");
+            self.b.scope_trees.insert(n, all[0]);
         }
         let names = self.b.by_name(page(self.vm), &trees);
         let mut moved = 0;
@@ -1351,6 +1366,22 @@ mod tests {
             <div style='position:relative'><div style='height:40px'></div>
             <div class=anchor></div><div class=m></div></div></div>";
         assert_eq!(asked(html, WHERE), "70,10,10,10");
+    }
+
+    #[test]
+    fn names_are_kept_in_only_by_the_tree_that_gave_them() {
+        let html = "<!DOCTYPE html><style>
+            body {margin:0; position:relative}
+            .anchor {height:10px; anchor-name:--a}
+            .m {position:absolute; position-anchor:--a; top:anchor(bottom, 1px); left:0;
+                width:5px; height:5px}
+            #far::part(scope) {anchor-scope:all}
+            </style><div class=anchor></div>
+            <div id=near><template shadowrootmode=open><style>div {anchor-scope:--a}</style>
+            <div><slot></slot></div></template><div class=m></div></div>
+            <div id=far><template shadowrootmode=open><div part=scope><slot></slot></div>
+            </template><div class=m></div></div>";
+        assert_eq!(asked(html, WHERE), "0,10,5,5 0,1,5,5");
     }
 
     #[test]

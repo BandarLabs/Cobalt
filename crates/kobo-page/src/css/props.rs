@@ -237,6 +237,7 @@ const LONG: &[Long] = longs! {
     "line-break" "i" "auto" "auto | loose | normal | strict | anywhere";
     "line-clamp" "" "none" "none | <integer1>";
     "line-height" "i" "normal" "normal | <lnp+>";
+    "link-parameters" "" "none" "none | param( <any> )#";
     "list-style-image" "ic" "none" "none | <image>";
     "list-style-position" "i" "outside" "inside | outside";
     "list-style-type" "i" "disc" "none | <string> | <counter-style>";

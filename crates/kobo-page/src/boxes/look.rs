@@ -1648,7 +1648,7 @@ pub(super) fn align_items(t: &str) -> Option<AlignItems> {
         "right" => AlignItems::Right,
         "flex-start" => AlignItems::FlexStart,
         "flex-end" => AlignItems::FlexEnd,
-        "center" => AlignItems::Center,
+        "center" | "anchor-center" => AlignItems::Center,
         "baseline" if t.starts_with("last") => AlignItems::LastBaseline,
         "baseline" => AlignItems::Baseline,
         "stretch" => AlignItems::Stretch,
