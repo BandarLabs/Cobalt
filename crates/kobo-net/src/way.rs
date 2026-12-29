@@ -24,6 +24,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// one that looks like it.
 pub(crate) const WANTED: &str = ":way";
 
+/// How far apart the two clocks may seem, as one is read a moment after the
+/// other and both are told in whole steps.
+const NEAR: Duration = Duration::from_millis(1);
+
 /// How a connection was opened.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Connected {
@@ -143,10 +147,12 @@ pub(crate) fn read(line: &str, sent: Instant, now: Instant, wall: SystemTime) ->
     };
     let (_, at) = words().find(|(name, _)| *name == "at")?;
     let at = UNIX_EPOCH.checked_add(Duration::from_micros(at.parse().ok()?))?;
-    let written = now.checked_sub(wall.duration_since(at).ok()?)?;
+    let since = wall.checked_add(NEAR)?.duration_since(at).ok()?;
+    let written = now.checked_sub(since.saturating_sub(NEAR))?;
     let place = |ago: &str| {
         let ago = Duration::from_micros(ago.parse().ok()?);
-        written.checked_sub(ago).filter(|step| *step >= sent)
+        let step = written.checked_sub(ago)?;
+        (step + NEAR >= sent).then(|| step.max(sent))
     };
     let mut told = Told::default();
     for (name, value) in words() {
