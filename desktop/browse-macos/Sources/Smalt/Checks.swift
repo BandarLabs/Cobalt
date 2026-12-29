@@ -171,7 +171,12 @@ enum Checks {
             // that nobody has given a time has happened at none.
             let place = b.page.convert(NSPoint(x: n(1), y: n(2)), to: nil), high = NSScreen.screens.first?.frame.height ?? 0
             func turn() {
-                guard left > 0 else { return then(String(format: "worst %.2f ms, mean %.2f ms, seen without a tile %d", worst, all / count, holes)) }
+                guard left > 0 else {
+                    let timing = String(format: "worst %.2f ms, mean %.2f ms, seen without a tile %d", worst, all / count, holes)
+                    // An ordered window can still be occluded by the lock screen.
+                    let state = win.occlusionState
+                    return then(timing + ", occlusionState=\(state.rawValue) occluded=\(!state.contains(.visible)) isVisible=\(win.isVisible)")
+                }
                 left -= 1
                 let t = CACurrentMediaTime()
                 guard let c = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(-n(3)), wheel2: 0, wheel3: 0) else { return then("no wheel event") }
