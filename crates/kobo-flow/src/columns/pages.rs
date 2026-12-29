@@ -64,6 +64,9 @@ pub(crate) struct Spot {
     avoids: bool,
     /// The box around ends in the column it began in, whatever is in it.
     stays: bool,
+    /// It is as high as what is in it, and nothing comes after that in the
+    /// columns it is in.
+    open: bool,
     /// Nothing was put into the box so far.
     first: bool,
     /// Whether what came last asks for a break after it, or for none.
@@ -185,6 +188,12 @@ impl Pages {
         self.tall.truncate(self.given);
         self.wanted = None;
         (self.seq, self.most) = (0, page);
+    }
+    /// What is laid out is a box out of the flow. Nothing comes before the first
+    /// thing in it, so that stays where the box begins, and the column is as much
+    /// longer as it reaches out of that.
+    pub(super) fn begin_alone(&mut self) {
+        (self.spot.stays, self.spot.open) = (true, true);
     }
     pub(super) fn is_unfit(&self) -> bool {
         self.unfit
@@ -461,6 +470,7 @@ impl Pages {
                 Some(h) => from + h <= end + SLACK,
                 None => outer.first && outer.stays,
             },
+            open: outer.open && known.is_none(),
             first: true,
             aside: outer.aside,
             ..Spot::default()
@@ -900,7 +910,7 @@ impl Flow {
                         return size;
                     }
                 }
-                match is_deep || s.aside {
+                match (is_deep && !(stays && s.open)) || s.aside {
                     // What comes next goes to the next column.
                     true => used = (end - from).max(0.0),
                     false => p.tall.push((s.page, from + size - end)),

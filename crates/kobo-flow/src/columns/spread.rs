@@ -486,6 +486,7 @@ impl Flow {
         let mut pages = Pages::given(height, kept, own.tall);
         for _ in 0..AGAIN {
             pages.begin(from, from, page, last);
+            pages.begin_alone();
             self.pages = Some(Box::new(pages));
             self.by_columns(id, ask);
             pages = match self.pages.take() {
@@ -504,11 +505,13 @@ impl Flow {
             let size = self.node(id).place.size;
             pages.reach(pages.ends_in(from + size[block]).min(last));
             let mut s = Spread::new(slice.owner, slice.mode, pages, own.shape);
-            let known = slice.breaks.len();
-            if s.breaks.len() > known {
-                let more = s.breaks[known..].iter();
-                slice.breaks = slice.breaks.iter().chain(more).copied().collect();
-            }
+            // Those after the first may be further down than was known before.
+            let count = slice.breaks.len().max(s.breaks.len());
+            let own = |c: usize| match slice.breaks.get(c) {
+                Some(b) if c <= page => *b,
+                _ => s.cut(c),
+            };
+            slice.breaks = (0..count).map(own).collect();
             let mode = slice.mode;
             self.node_mut(id).rare().column_slice = Some(slice);
             let inner = Around {
