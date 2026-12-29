@@ -650,6 +650,7 @@ fn gather(vm: &mut Vm, n: NodeId) -> Groups {
         };
         out.all.push((0, hit));
     }
+    super::views::spread(vm, n, &mut out.all, &mut out.late);
     settled(vm, n, out)
 }
 /// Makes groups of what was found, once those that came late are asked, and
@@ -765,6 +766,11 @@ fn for_now(vm: &mut Vm, n: NodeId, groups: &Groups) {
 /// of its own tree, of the one it holds and of those around it.
 pub fn frames(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Rc<Rule>> {
     let n = k.0;
+    if k.1 != 0 && name.starts_with("-ua-") {
+        if let Some(f) = super::views::frames(page(vm), n, name) {
+            return Some(f);
+        }
+    }
     if page(vm).dom.shadows {
         if let Some(tree) = cascade::told_in(vm, k, "animation-name") {
             let trees = outward(vm, tree);

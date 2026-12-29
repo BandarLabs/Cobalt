@@ -59,8 +59,6 @@ struct Pair {
     classes: Vec<String>,
     old: Option<Snap>,
     new: Option<(NodeId, Snap)>,
-    /// What had it before, while that is still about.
-    was: Option<NodeId>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -113,10 +111,8 @@ impl Part for Trees {
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.0.retain(|t| !gone(t.root));
         for pair in self.0.iter_mut().flat_map(|t| &mut t.all) {
-            pair.was = pair.was.filter(|n| !gone(*n));
-            if let Some((n, snap)) = pair.new.take_if(|new| gone(new.0)) {
-                // It stays where it was last.
-                _ = n;
+            // The picture of what is gone stays where it was last.
+            if let Some((_, snap)) = pair.new.take_if(|new| gone(new.0)) {
                 pair.old.get_or_insert(snap);
             }
         }
@@ -159,7 +155,12 @@ pub(super) fn frames(p: &Page, root: NodeId, name: &str) -> Option<Rc<Rule>> {
 }
 /// Gives the pieces of an element their usual look and the hits of all rules
 /// that are about them by a pattern.
-pub(super) fn spread(vm: &mut Vm, n: NodeId, all: &mut Vec<(u16, Hit)>, late: &mut Vec<(u16, Hit)>) {
+pub(super) fn spread(
+    vm: &mut Vm,
+    n: NodeId,
+    all: &mut Vec<(u16, Hit)>,
+    late: &mut Vec<(u16, Hit)>,
+) {
     let p = &*page(vm);
     let Some(t) = tree(p, n) else { return };
     let Some(s) = p.part_ref::<Styles>() else {
@@ -336,7 +337,6 @@ pub fn leave(vm: &mut Vm, root: NodeId, old: Vec<Found>) {
         classes: f.classes,
         old: Some(f.snap),
         new: None,
-        was: Some(f.of),
     };
     let tree = Tree {
         root,
@@ -358,14 +358,13 @@ pub fn arrive(vm: &mut Vm, root: NodeId, new: Vec<Found>) {
     };
     for f in new {
         let there = Some((f.of, f.snap));
-        match t.all.iter_mut().find(|p| p.name == f.name) {
-            Some(p) => (p.new, p.classes) = (there, f.classes),
+        match t.all.iter().position(|p| p.name == f.name) {
+            Some(i) => (t.all[i].new, t.all[i].classes) = (there, f.classes),
             None => t.all.push(Pair {
                 name: f.name,
                 classes: f.classes,
                 old: None,
                 new: there,
-                was: None,
             }),
         }
     }
@@ -377,7 +376,9 @@ pub fn arrive(vm: &mut Vm, root: NodeId, new: Vec<Found>) {
 /// What has arrived may still change its place and size, and its picture goes
 /// with it.
 pub fn follow(vm: &mut Vm, root: NodeId) {
-    let Some(t) = tree(page(vm), root) else { return };
+    let Some(t) = tree(page(vm), root) else {
+        return;
+    };
     let new = t.all.iter().map(|p| p.new.as_ref().map(|n| n.0));
     let new: Vec<Option<NodeId>> = new.collect();
     let mut is_other = false;
@@ -415,7 +416,9 @@ fn looks_otherwise(vm: &mut Vm, root: NodeId) {
 }
 /// Makes the pseudo-elements and what they are like by themselves.
 fn build(vm: &mut Vm, root: NodeId) {
-    let Some(t) = tree(page(vm), root) else { return };
+    let Some(t) = tree(page(vm), root) else {
+        return;
+    };
     let mut said = String::from(FADES);
     let mut plan: Vec<(Kind, usize, String)> = vec![(Kind::Whole, 0, WHOLE.into())];
     for (i, p) in t.all.iter().enumerate() {
@@ -537,11 +540,10 @@ pub fn hides(vm: &mut Vm, root: NodeId, at: (f64, f64)) -> Option<Hides> {
     if !moves {
         return Some(Hides::All);
     }
-    let mut groups = t.pieces.iter().filter(|x| x.kind == Kind::Group);
-    let groups: Vec<u16> = groups.by_ref().map(|x| x.which).collect();
+    let groups = t.pieces.iter().filter(|x| x.kind == Kind::Group);
+    let groups: Vec<u16> = groups.map(|x| x.which).collect();
     let new = t.all.iter().filter_map(|p| p.new.as_ref()).map(|n| n.0);
-    let mut hidden: Vec<NodeId> = new.filter(|n| *n != root).collect();
-    hidden.truncate(MANY);
+    let hidden: Vec<NodeId> = new.filter(|n| *n != root).collect();
     if &*cascade::named(vm, (root, whole), "display") == "none" {
         return Some(Hides::These(hidden));
     }
@@ -569,7 +571,9 @@ fn covers(vm: &mut Vm, k: Key, (x, y): (f64, f64)) -> bool {
         return false;
     };
     let way = now("transform");
-    let way = way.strip_prefix("matrix(").and_then(|w| w.strip_suffix(')'));
+    let way = way
+        .strip_prefix("matrix(")
+        .and_then(|w| w.strip_suffix(')'));
     let way = way.map(|w| w.split(',').filter_map(|n| n.trim().parse::<f64>().ok()));
     let way: Vec<f64> = way.into_iter().flatten().collect();
     let [a, b, c, d, e, f] = way[..] else {

@@ -1401,6 +1401,29 @@ fn place_between(vm: &mut Vm, o: Obj, p: &Place) -> Option<f64> {
     let n = conv::as_node(vm, target);
     timelines::place_between(vm, timeline, &range, p, n)
 }
+/// Whether one is under way or held, so that whoever waits for its end has to
+/// go on waiting.
+pub fn is_going(vm: &mut Vm, o: Obj) -> bool {
+    matches!(playing::state(vm, o.into()), "running" | "paused")
+}
+/// The same for any that scripts have made for a pseudo-element whose name
+/// begins like this.
+pub fn is_moving_part(vm: &mut Vm, n: NodeId, begins: &str) -> bool {
+    if !is_any(page(vm)) {
+        return false;
+    }
+    let all = page(vm).part::<Running>().all.clone();
+    all.into_iter().any(|o| {
+        let a = vm.host_data::<Animation>(o.into());
+        let a = a.filter(|a| !a.sheet.as_ref().is_some_and(|s| s.is_on));
+        let e = a.and_then(|a| vm.host_data::<Effect>(a.effect));
+        let is_part = |e: &Effect| {
+            let beside = e.beside.as_deref();
+            beside.is_some_and(|b| b.starts_with(begins)) && conv::as_node(vm, e.target) == Some(n)
+        };
+        e.is_some_and(is_part) && is_going(vm, o)
+    })
+}
 /// Whether scripts have made any animation that is not over.
 pub fn is_any(p: &Page) -> bool {
     p.part_ref::<Running>().is_some_and(|r| !r.all.is_empty())

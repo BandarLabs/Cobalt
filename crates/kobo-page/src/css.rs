@@ -36,6 +36,7 @@ pub mod style;
 mod tests;
 pub mod typed;
 pub mod value;
+pub mod views;
 pub mod watch;
 
 use crate::conv;

@@ -634,6 +634,9 @@ fn note(vm: &mut Vm, k: Key) {
 /// are parts of the page as a whole and only there while it goes on. A rule for
 /// them is about every element otherwise, and each would be heard to move.
 fn can_have_box(vm: &mut Vm, k: Key) -> bool {
+    if super::views::is_piece(page(vm), k) {
+        return true;
+    }
     cascade::pseudo_name(vm, k.1)
         .is_none_or(|p| matches!(&*p.name, "before" | "after" | "marker" | "backdrop"))
 }
@@ -648,6 +651,7 @@ fn has_box(vm: &mut Vm, k: Key) -> bool {
     let is_there = match &*part.name {
         "backdrop" => crate::popover::in_top_layer(page(vm), k.0),
         "marker" => cascade::named(vm, (k.0, 0), "display").contains("list-item"),
+        _ if part.is_of_views() => super::views::is_on(vm, k),
         _ => !matches!(&*cascade::named(vm, k, "content"), "none" | "normal"),
     };
     if !is_there {
@@ -1614,6 +1618,44 @@ pub fn driven(vm: &mut Vm) -> Vec<(Key, Obj, String)> {
     }
     out.sort_by_key(|x| x.0);
     out
+}
+/// How many milliseconds something still goes on in these pseudo-elements of an
+/// element at least, or `None` where nothing does. What a script steers or
+/// holds may go on for any time.
+pub(super) fn lasts(vm: &mut Vm, n: NodeId, parts: &[u16]) -> Option<f64> {
+    let now = moment(vm);
+    let p = page(vm);
+    let m = p.part_ref::<Motions>()?;
+    let animations = parts.iter().filter_map(|w| m.animations.get(&(n, *w)));
+    let is_in = |k: &Key| k.0 == n && parts.contains(&k.1);
+    let transitions = m.transitions.iter().filter(|(k, _)| is_in(&k.0));
+    let mut met = Vec::new();
+    let mut left: Option<f64> = None;
+    for u in animations.flatten().chain(transitions.map(|t| t.1)) {
+        let more = match (u.object, &u.by) {
+            (Some(o), _) => {
+                met.push(o);
+                continue;
+            }
+            _ if u.held.is_some() => 0.0,
+            (_, Some(a)) if a.is_driven() => 0.0,
+            // Whoever listens is to hear of the end before it is all gone.
+            (_, by) => {
+                let end = by.as_ref().map_or(0.0, |a| u.began + a.length() - now);
+                if end <= 0.0 && !u.is_on(p) {
+                    continue;
+                }
+                end.max(0.0)
+            }
+        };
+        left = Some(left.map_or(more, |l| l.max(more)));
+    }
+    for o in met {
+        if crate::animation::is_going(vm, o) {
+            left = Some(left.unwrap_or(0.0));
+        }
+    }
+    left
 }
 /// Has an event of an animation sent as soon as the script is done.
 pub fn plan_now(vm: &mut Vm, k: Key, kind: &'static str, name: &Rc<str>, elapsed: f64) {

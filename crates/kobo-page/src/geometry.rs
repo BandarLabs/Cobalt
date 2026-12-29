@@ -558,6 +558,18 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
     if !is_in_view(p, doc, (x, y)) {
         return Vec::new();
     }
+    // Pictures of the page lie over it while one view passes into another, and
+    // what they are of is not seen itself.
+    let mut unseen = Vec::new();
+    if let Some(root) = p.dom.document_element(doc) {
+        use crate::css::views::{hides, Hides};
+        match hides(vm, root, (x, y)) {
+            Some(Hides::All) => return vec![root],
+            Some(Hides::These(all)) => unseen = all,
+            None => {}
+        }
+    }
+    let p = page(vm);
     if layout::own(p).is_some() {
         let mut found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
         let mut shapes = crate::boxes::shapes::Shapes::default();
@@ -570,6 +582,11 @@ pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
         backdrops(vm, doc, &mut all);
         in_drawings(vm, &mut all, (x, y));
         all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));
+        if !unseen.is_empty() {
+            let p = page(vm);
+            let is_unseen = |n: NodeId| unseen.contains(&n);
+            all.retain(|&n| !is_unseen(n) && !flat_ancestors(p, n).any(is_unseen));
+        }
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
             all.extend(root);

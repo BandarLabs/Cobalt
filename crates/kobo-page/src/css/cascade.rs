@@ -2290,7 +2290,7 @@ pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
 /// is shown, through shadow trees and slots.
 pub fn above(vm: &mut Vm, k: Key) -> Option<Key> {
     if k.1 != 0 {
-        return Some((k.0, 0));
+        return Some((k.0, super::views::around(page(vm), k)));
     }
     let dom = &page(vm).dom;
     if let Some(s) = dom.assigned_slot(k.0) {
