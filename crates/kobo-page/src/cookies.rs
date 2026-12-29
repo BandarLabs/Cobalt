@@ -535,6 +535,12 @@ impl Jar {
     }
 }
 
+/// Whether a line that a script on this page writes sets a cookie or takes one
+/// away.
+pub fn is_kept(url: &str, line: &str) -> bool {
+    let line: String = line.bytes().map(char::from).collect();
+    Url::parse(url, None).is_some_and(|url| read(&url, &line, true).is_some())
+}
 /// Reads one line. `None` when it sets nothing.
 fn read(url: &Url, line: &str, by_script: bool) -> Option<Cookie> {
     if line

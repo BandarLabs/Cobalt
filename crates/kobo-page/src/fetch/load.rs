@@ -651,6 +651,7 @@ impl Load {
     // ---- What comes back ----
 
     fn heard(&mut self, vm: &mut Vm, head: Head) -> Result<Verdict, String> {
+        crate::cookie_store::look(vm);
         if head.headers.iter().any(|h| !headers::is_value(&h.1)) {
             return Err("the answer's headers are broken".into());
         }

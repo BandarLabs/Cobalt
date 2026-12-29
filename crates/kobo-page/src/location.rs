@@ -286,6 +286,8 @@ fn place(vm: &mut Vm) -> SharedPlace {
 }
 fn set_url(vm: &mut Vm, url: &str) {
     let doc = page(vm).doc();
+    let old = crate::windows::address(vm);
+    crate::cookie_store::moves(vm, &old);
     if let Some(d) = page(vm).dom.document_mut(doc) {
         d.url = url.into();
     }

@@ -4,8 +4,8 @@
 use kobo_dom::NodeId;
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
-use kobo_page::cookies::Jar;
-use kobo_page::page::page;
+use kobo_page::cookies::{Jar, SameSite};
+use kobo_page::page::{page, Part};
 use kobo_page::shell::{set_shell, Shell};
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,57 @@ impl Shell for Cookies {
         true
     }
 }
+/// The same, for the driver itself.
+struct Kept(Arc<Mutex<Jar>>);
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept(Arc::new(Mutex::new(Jar::new())))
+    }
+}
+impl Part for Kept {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+/// All cookies as a program outside sees them.
+fn all_cookies(vm: &mut Vm) -> Value {
+    let jar = page(vm).part::<Kept>().0.clone();
+    let all = jar.lock().expect("no thread panics").all().to_vec();
+    let mut list = Vec::new();
+    for c in all {
+        let site = match c.same_site {
+            SameSite::Default | SameSite::Lax => "Lax",
+            SameSite::None => "None",
+            SameSite::Strict => "Strict",
+        };
+        let texts = [&c.name, &c.value, &c.path, &c.domain, site].map(|t| {
+            let t = vm.new_str(t);
+            vm.root(t);
+            t
+        });
+        let [name, value, path, domain, site] = texts;
+        let expiry = c.expires.map_or(Value::UNDEFINED, |t| Value::num(t as f64));
+        let fields = [
+            ("name", name),
+            ("value", value),
+            ("path", path),
+            ("domain", domain),
+            ("sameSite", site),
+            ("secure", Value::bool(c.secure)),
+            ("httpOnly", Value::bool(c.http_only)),
+            ("expiry", expiry),
+        ];
+        let one = conv::dict(vm, &fields);
+        vm.root(one.into());
+        list.push(one.into());
+    }
+    vm.new_array(list).into()
+}
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
+    page(vm).part::<Kept>().0 = jar.clone();
     set_shell(vm, Box::new(Cookies(jar)));
 }
 
@@ -158,6 +208,9 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             } else {
                 ui::key_up(vm, &key)?;
             }
+        }
+        "cookies" => {
+            return Ok(all_cookies(vm));
         }
         "wheel" => {
             let n = conv::element(vm, arg(1))?;
