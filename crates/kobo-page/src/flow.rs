@@ -114,6 +114,11 @@ impl<'a> Shown<'a> {
     pub fn column_pieces(self, id: Id) -> Vec<[f32; 3]> {
         self.d.flow.column_pieces(id)
     }
+    /// The head and the foot of a table that are there again in other columns,
+    /// each with how far from its own place that is.
+    pub fn column_repeats(self, table: Id) -> &'a [(Id, [f32; 2])] {
+        self.d.flow.column_repeats(table)
+    }
     pub(crate) fn column_ancestor_piece(
         self,
         ancestor: Id,

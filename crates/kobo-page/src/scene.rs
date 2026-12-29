@@ -114,6 +114,15 @@ pub fn scene(vm: &mut Vm, fonts: &FontBook) -> Option<Scene> {
     })?
 }
 
+/// The least that holds both.
+fn joined(a: Rect, b: Rect) -> Rect {
+    let at = [0, 1].map(|i| a.at[i].min(b.at[i]));
+    let end = |r: &Rect, i: usize| r.at[i] + r.size[i];
+    Rect {
+        at,
+        size: [0, 1].map(|i| end(&a, i).max(end(&b, i)) - at[i]),
+    }
+}
 /// On so many lines the background and the borders of one box are painted.
 /// This is as much as a book has.
 const LINES_OF_BOX: usize = 50_000;
@@ -440,6 +449,14 @@ impl<'a, 'v> Painter<'a, 'v> {
             }
         }
         let mut shape = boxes::grown(f.shape(&skin, area), margin);
+        if !self.d.column_pieces(id).is_empty() {
+            // What goes on in other columns is seen as far as all of them go.
+            let all = self.frames(id);
+            let all = all.iter().map(|f| f.area(area));
+            if let Some(r) = all.reduce(joined) {
+                shape = boxes::grown(plain(r), margin);
+            }
+        }
         const FAR: f32 = 1.0e5;
         for (i, o) in shown.iter().enumerate() {
             if *o == Visible {
