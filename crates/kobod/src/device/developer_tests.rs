@@ -89,7 +89,7 @@ fn every_command_is_refused_with_how_to_turn_the_mode_on_while_it_is_off() {
 }
 
 #[test]
-fn a_tap_reaches_the_loop_as_a_finger_down_and_then_up_at_that_point() {
+fn a_developer_tap_marks_both_contacts_as_simulated() {
     let root = reader(Some("on"));
     let (sender, events) = mpsc::channel();
     assert_eq!(
@@ -98,18 +98,18 @@ fn a_tap_reaches_the_loop_as_a_finger_down_and_then_up_at_that_point() {
     );
     assert!(matches!(
         events.try_recv(),
-        Ok(Event::Touch(TouchEvent::Down { x: 10, y: 20 }))
+        Ok(Event::SimulatedTouch(TouchEvent::Down { x: 10, y: 20 }))
     ));
     assert!(matches!(
         events.try_recv(),
-        Ok(Event::Touch(TouchEvent::Up { x: 10, y: 20 }))
+        Ok(Event::SimulatedTouch(TouchEvent::Up { x: 10, y: 20 }))
     ));
     assert!(events.try_recv().is_err());
     let _ignored = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn a_swipe_reaches_the_loop_as_one_finger_that_lands_moves_and_lifts() {
+fn a_developer_swipe_marks_every_contact_as_simulated() {
     let root = reader(Some("on"));
     let (sender, events) = mpsc::channel();
     assert_eq!(
@@ -119,8 +119,8 @@ fn a_swipe_reaches_the_loop_as_one_finger_that_lands_moves_and_lifts() {
     let contacts: Vec<TouchEvent> = events
         .try_iter()
         .map(|event| match event {
-            Event::Touch(contact) => contact,
-            _ => panic!("a swipe sent something that is not a touch"),
+            Event::SimulatedTouch(contact) => contact,
+            _ => panic!("expected a simulated touch"),
         })
         .collect();
     assert_eq!(contacts.first(), Some(&TouchEvent::Down { x: 900, y: 700 }));

@@ -5,6 +5,7 @@
     clippy::cast_sign_loss,
     clippy::cast_possible_truncation
 )]
+mod keys;
 mod organ;
 mod wire;
 use super::{Painter, COBALT_ROOT};
@@ -104,9 +105,8 @@ impl Output {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prompt {
     Connected,
-    Keyboard,
-    Display,
     NoMidi,
+    NoKeys,
 }
 
 #[derive(Default)]
@@ -114,6 +114,7 @@ pub(super) struct Desk {
     attached: bool,
     check: Option<Instant>,
     chooser: Option<Prompt>,
+    keys: Option<keys::Keys>,
     keyboard: Option<SyncSender<String>>,
     music: Option<(organ::Organ, Output)>,
     display: Option<SyncSender<String>>,
@@ -123,8 +124,14 @@ pub(super) struct Desk {
 }
 
 impl Desk {
+    pub(super) fn sending_keys(&self) -> bool {
+        self.keys.is_some()
+    }
     pub(super) fn busy(&self) -> bool {
-        self.display.is_some() || self.music.is_some() || self.chooser.is_some()
+        self.display.is_some()
+            || self.music.is_some()
+            || self.chooser.is_some()
+            || self.sending_keys()
     }
     pub(super) fn typing(&self) -> bool {
         self.keyboard.is_some()
@@ -144,6 +151,7 @@ impl Desk {
             let _ = host.try_send("closed".into());
         }
         self.chooser = None;
+        self.keys = None;
         if let Some(host) = self.keyboard.take() {
             let _ = host.try_send("closed".into());
         }
@@ -208,19 +216,30 @@ impl Desk {
         "saved"
     }
     pub(super) fn touch(&mut self, event: TouchEvent, w: usize, h: usize) {
+        if let Some(keys) = self.keys.as_mut() {
+            if !keys.touch(event, w, h) {
+                self.stop();
+            }
+            self.dirty |= matches!(event, TouchEvent::Up { .. });
+            return;
+        }
         if let Some(choice) = self.chooser {
             if let TouchEvent::Up { x, y } = event {
-                let Some(row) = (0..4).find(|&i| choice_rect(w, h, i).contains(x as i32, y as i32))
+                let Some(row) = (0..3).find(|&i| choice_rect(w, h, i).contains(x as i32, y as i32))
                 else {
                     return;
                 };
                 if choice != Prompt::Connected {
-                    if row == 3 {
+                    if row == 2 {
                         self.stop();
                     }
                     return;
                 }
                 match row {
+                    0 => {
+                        self.keys = keys::Keys::open();
+                        self.chooser = self.keys.is_none().then_some(Prompt::NoKeys);
+                    }
                     1 => {
                         let output = Output::open(None);
                         if output.cable.is_some() {
@@ -230,9 +249,7 @@ impl Desk {
                             self.chooser = Some(Prompt::NoMidi);
                         }
                     }
-                    3 => self.stop(),
-                    0 => self.chooser = Some(Prompt::Keyboard),
-                    _ => self.chooser = Some(Prompt::Display),
+                    _ => self.stop(),
                 }
                 self.dirty = true;
             }
@@ -285,7 +302,8 @@ impl Desk {
         }
         if !connected
             && self.attached
-            && (self.chooser.is_some()
+            && (self.sending_keys()
+                || self.chooser.is_some()
                 || self.music.as_ref().is_some_and(|(_, o)| o.host.is_none()))
         {
             self.stop();
@@ -296,10 +314,10 @@ impl Desk {
     pub(super) fn refresh(
         &mut self,
         panel: &mut Painter,
-        w: usize,
-        h: usize,
+        base: &Surface,
         contacts: &kobo_hal::input::Quiescence,
     ) -> bool {
+        let (w, h) = (base.width, base.height);
         if let Some((o, output)) = &mut self.music {
             o.pair(contacts.pair(), h as i32, w as i32);
             o.tick(Instant::now());
@@ -315,7 +333,12 @@ impl Desk {
         }
         let mut screen = Surface::new(w, h);
         if let Some(choice) = self.chooser {
+            for (pixel, &behind) in screen.pixels.iter_mut().zip(&base.pixels) {
+                *pixel = 128 + behind / 2;
+            }
             choose(&mut screen, choice);
+        } else if let Some(keys) = &self.keys {
+            keys.draw(&mut screen);
         } else if let Some((o, _)) = &self.music {
             o.draw(&mut screen);
         } else {
@@ -328,7 +351,7 @@ impl Desk {
             } else if self.frame.is_some() {
                 "Freeze and save"
             } else {
-                "Waiting for the Mac"
+                "Waiting for a picture"
             };
             label(&mut screen, rect(0, 0, width * 2 / 3, 88), text, true);
             label(
@@ -379,78 +402,138 @@ fn save(root: &Path, width: u32, height: u32, grey: &[u8]) -> io::Result<()> {
     saved
 }
 
+fn inset(r: Rect, x: i32, y: i32) -> Rect {
+    rect(r.x + x, r.y + y, r.width - 2 * x, r.height - 2 * y)
+}
+
+fn centered(s: &mut Surface, r: Rect, title: &str, size: FontSize, ink: u8) {
+    let size = [size, FontSize::Body, FontSize::Note, FontSize::Caption]
+        .into_iter()
+        .find(|&f| {
+            let (w, h) = kobo_ui::measure_text(title, f);
+            w + 8 <= r.width && h <= r.height
+        })
+        .unwrap_or(FontSize::Caption);
+    let (w, h) = kobo_ui::measure_text(title, size);
+    kobo_ui::draw_text(
+        s,
+        title,
+        r.x + (r.width - w) / 2,
+        r.y + (r.height - h) / 2,
+        size,
+        ink,
+        r,
+    );
+}
+
 fn choice_rect(w: usize, h: usize, i: usize) -> Rect {
+    let (w, h) = (w as i32, h as i32);
     rect(
-        (w / 11) as i32,
-        (h * 31 / 100 + i * h / 8) as i32,
-        (w - w / 11 * 2) as i32,
-        (h / 9) as i32,
+        w * 19 / 100,
+        h * (48 + 9 * i as i32) / 100,
+        w * 62 / 100,
+        h * 75 / 1000,
     )
 }
+
+// The reader and a laptop, drawn at panel resolution.
+fn computer(screen: &mut Surface, width: i32, height: i32) {
+    let unit = (width / 65).min(height / 85);
+    let x = width / 2 - 9 * unit;
+    let y = height * 27 / 100;
+    let mut block = |left: i32, top: i32, w: i32, h: i32, ink| {
+        screen.fill_rect(
+            rect(
+                x + left * unit / 4,
+                y + top * unit / 4,
+                w * unit / 4,
+                h * unit / 4,
+            ),
+            ink,
+        );
+    };
+    block(4, 0, 50, 33, 0);
+    block(6, 2, 46, 29, 255);
+    block(0, 34, 58, 2, 0);
+    block(2, 36, 54, 1, 0);
+    block(24, 34, 10, 1, 255);
+    block(45, 8, 28, 32, 255);
+    block(47, 10, 24, 29, 0);
+    block(49, 12, 20, 23, 255);
+    for top in [17, 20, 23, 26] {
+        block(52, top, if top == 26 { 8 } else { 14 }, 1, 0);
+    }
+    block(57, 36, 4, 1, 255);
+}
+
 fn choose(s: &mut Surface, choice: Prompt) {
     let (w, h) = (s.width as i32, s.height as i32);
-    let bounds = rect(0, 0, w, h);
-    let text = |s: &mut Surface, t: &str, size: FontSize, y: i32| {
-        let size = if kobo_ui::measure_text(t, size).0 > w * 9 / 10 {
-            FontSize::Note
-        } else {
-            size
-        };
-        let width = kobo_ui::measure_text(t, size).0;
-        kobo_ui::draw_text(s, t, (w - width) / 2, y, size, 0, bounds);
-    };
-    s.clear(255);
+    let card = rect(w * 13 / 100, h * 23 / 100, w * 74 / 100, h * 54 / 100);
+    s.fill_rect(card, 0);
+    s.fill_rect(inset(card, 4, 4), 255);
     if choice == Prompt::Connected {
-        text(s, "Computer connected", FontSize::Heading, h / 5);
-        for (i, title) in [
-            "Type from your Mac",
-            "Play USB MIDI",
-            "Use as a display",
-            "Keep reading",
-        ]
-        .iter()
-        .enumerate()
+        computer(s, w, h);
+        centered(
+            s,
+            rect(card.x + 15, h * 39 / 100, card.width - 30, h * 7 / 100),
+            "Computer connected",
+            FontSize::Heading,
+            0,
+        );
+        for (i, title) in ["USB keyboard", "USB MIDI", "Keep reading"]
+            .iter()
+            .enumerate()
         {
             let r = choice_rect(s.width, s.height, i);
-            label(s, r, title, i == 3);
-            if i != 3 {
-                s.stroke_rect(rect(r.x + 1, r.y + 1, r.width - 2, r.height - 2), 0);
+            if i < 2 {
+                s.invert_rounded(r, 9);
+                s.invert_rounded(inset(r, 3, 3), 6);
             }
+            centered(s, r, title, FontSize::Body, 0);
         }
         return;
     }
     let (title, instructions) = match choice {
-        Prompt::Keyboard => (
-            "Type from your Mac",
-            [
-                "In Cobalt on your Mac, choose",
-                "Reader → Live Tools → Keyboard.",
-                "Click Start, then click the typing area.",
-            ],
-        ),
-        Prompt::Display => (
-            "Use as a display",
-            [
-                "In Cobalt on your Mac, choose",
-                "Reader → Live Tools.",
-                "Select Window or Extend Desktop.",
-            ],
-        ),
         Prompt::NoMidi => (
             "USB MIDI unavailable",
             [
-                "Unplug the cable and reconnect it.",
-                "To play over Wi-Fi, open Cobalt",
-                "and choose Reader → Live Tools → Organ.",
+                "Reconnect the USB cable.",
+                "Some readers cannot act",
+                "as a USB MIDI controller.",
+            ],
+        ),
+        Prompt::NoKeys => (
+            "Keyboard unavailable",
+            [
+                "Reconnect the USB cable.",
+                "Some readers cannot act",
+                "as a USB keyboard.",
             ],
         ),
         Prompt::Connected => return,
     };
-    text(s, title, FontSize::Heading, h / 4);
+    centered(
+        s,
+        rect(card.x + 15, h * 30 / 100, card.width - 30, h / 12),
+        title,
+        FontSize::Heading,
+        0,
+    );
     for (i, line) in instructions.iter().enumerate() {
-        text(s, line, FontSize::Body, h * (39 + 6 * i as i32) / 100);
+        centered(
+            s,
+            rect(
+                card.x + 15,
+                h * (41 + 6 * i as i32) / 100,
+                card.width - 30,
+                h / 16,
+            ),
+            line,
+            FontSize::Body,
+            0,
+        );
     }
-    label(s, choice_rect(s.width, s.height, 3), "Done", true);
+    label(s, choice_rect(s.width, s.height, 2), "Done", true);
 }
 
 #[cfg(test)]
@@ -466,13 +549,13 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_display_waits_for_the_mac() {
+    fn the_companion_can_start_a_display_after_keep_reading() {
         let mut tools = Desk {
             chooser: Some(Prompt::Connected),
             ..Desk::default()
         };
-        tools.touch(TouchEvent::Up { x: 536, y: 890 }, 1072, 1448);
-        assert!(tools.chooser == Some(Prompt::Display));
+        tools.touch(TouchEvent::Up { x: 536, y: 1010 }, 1072, 1448);
+        assert!(!tools.busy());
         let (host, _) = mpsc::sync_channel(8);
         assert_eq!(tools.request(Command::Start(false, host), 1072, 1448), "ok");
         assert!(tools.chooser.is_none());

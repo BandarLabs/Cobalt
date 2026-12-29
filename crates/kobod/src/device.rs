@@ -1258,6 +1258,7 @@ const APP_STOP_GRACE: Duration = Duration::from_secs(3);
 /// battery life.
 enum Event {
     Touch(TouchEvent),
+    SimulatedTouch(TouchEvent),
     Live(live::Request),
     LiveKey(kobo_hal::keys::KeyEvent, Sender<bool>),
     /// A button or orientation report from the `gpio-keys` node.
@@ -5408,7 +5409,7 @@ fn host_applications(
             if (tools.busy() || tools.typing()) && power.state() != kobod::power::State::Awake {
                 tools.stop();
             }
-            if tools.refresh(&mut panel, surface.width, surface.height, &touch.1)
+            if tools.refresh(&mut panel, &surface, &touch.1)
                 && power.state() == kobod::power::State::Awake
             {
                 panel.paint(display, whole_screen, &surface)?;
@@ -5418,7 +5419,12 @@ fn host_applications(
             } else {
                 wait
             };
-            let received = match events.recv_timeout(wait) {
+            let next = match events.recv_timeout(wait) {
+                Ok(Event::SimulatedTouch(_)) if tools.sending_keys() => continue,
+                Ok(Event::SimulatedTouch(event)) => Ok(Event::Touch(event)),
+                other => other,
+            };
+            let received = match next {
                 Ok(Event::Live(request)) => {
                     let answer = if power.state() == kobod::power::State::Awake {
                         tools.request(request.0, surface.width, surface.height)
@@ -5450,7 +5456,7 @@ fn host_applications(
             };
             quiet = matches!(received, Err(RecvTimeoutError::Timeout));
             match received {
-                Ok(Event::Live(_) | Event::LiveKey(..)) => continue,
+                Ok(Event::Live(_) | Event::LiveKey(..) | Event::SimulatedTouch(_)) => continue,
                 Ok(Event::Stopping(number)) => {
                     return Ok(finish(
                         &apps,
@@ -12950,7 +12956,7 @@ fn keep_the_cable_link() {
             let version = fs::read_to_string("/mnt/onboard/.kobo/version").unwrap_or_default();
             let serial = kobod::cable_link::serial(&version);
             let keys = OWNER_KEY_FILES.map(Path::new);
-            kobo_abi::cable::serve_with_midi(
+            kobo_abi::cable::serve_live(
                 kobo_abi::cable::Identity {
                     product: "Kobo reader",
                     serial: &serial,
@@ -12959,8 +12965,9 @@ fn keep_the_cable_link() {
                 &|| {
                     !CABLE_LINK_CLOSING.load(AtomicOrdering::SeqCst)
                         && kobo_abi::cable::cable_present()
-                        && kobod::cable_link::key_is_kept(&keys)
+                        && (kobod::cable_link::key_is_kept(&keys) || live::enabled())
                 },
+                &|| kobod::cable_link::key_is_kept(&keys),
                 &live::enabled,
                 &say,
             );
@@ -13119,7 +13126,7 @@ fn answer_developer(line: &str, root: &Path, panel: (u32, u32), sender: &Sender<
         kobod::developer::Command::Tap { .. } | kobod::developer::Command::Swipe { .. } => {
             for (pause, contact) in command.contacts() {
                 thread::sleep(pause);
-                if sender.send(Event::Touch(contact)).is_err() {
+                if sender.send(Event::SimulatedTouch(contact)).is_err() {
                     return answer_error(CLOSING);
                 }
             }

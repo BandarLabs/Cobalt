@@ -34,6 +34,9 @@ pub const GADGET: &str = "g1";
 /// The serial function this module adds to that gadget and later takes out.
 pub const FUNCTION: &str = "acm.cobalt";
 const MIDI: &str = "midi.cobalt";
+const HID: &str = "ffs.cobalt-keys";
+#[cfg(feature = "device-write")]
+mod keyboard;
 
 /// The gadget's one configuration, again as the reader's own software names
 /// it.
@@ -127,14 +130,15 @@ pub fn bring_up_at(
     controllers: &Path,
     identity: Identity<'_>,
 ) -> io::Result<Result<Line, Skipped>> {
-    compose(gadgets, controllers, identity, false)
+    compose(gadgets, controllers, identity, false, |_| Ok(()))
 }
 
 fn compose(
     gadgets: &Path,
     controllers: &Path,
     identity: Identity<'_>,
-    midi: bool,
+    extras: bool,
+    prepare_keys: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<Result<Line, Skipped>> {
     let Some(controller) = controller_at(controllers) else {
         return Ok(Err(Skipped::NoController));
@@ -178,15 +182,27 @@ fn compose(
     if !link.exists() {
         std::os::unix::fs::symlink(&function, &link)?;
     }
-    // Leave an already bound function alone. MIDI is offered on the next
-    // cable insertion, and failure must never cost the owner the serial link.
-    if midi {
+    // Some controllers have fewer endpoints. Try the complete set first,
+    // then drop the keyboard, then MIDI. Always preserve the serial port.
+    if extras {
         let music = gadget.join("functions").join(MIDI);
         let port = configuration.join(MIDI);
-        if make(&music)
+        let has_midi = make(&music)
             .and_then(|()| std::os::unix::fs::symlink(&music, &port))
+            .is_ok();
+        let keys = configuration.join(HID);
+        let hid = gadget.join("functions").join(HID);
+        if make(&hid)
+            .and_then(|()| prepare_keys(&hid))
+            .and_then(|()| std::os::unix::fs::symlink(&hid, &keys))
             .is_ok()
         {
+            if fs::write(gadget.join("UDC"), &controller).is_ok() {
+                return Ok(Ok(line_of(&function)));
+            }
+            fs::remove_file(keys)?;
+        }
+        if has_midi {
             if fs::write(gadget.join("UDC"), &controller).is_ok() {
                 return Ok(Ok(line_of(&function)));
             }
@@ -218,9 +234,11 @@ pub fn take_down_at(gadgets: &Path) -> io::Result<()> {
     }
     // An empty line is how a gadget is told to let go of its controller.
     fs::write(gadget.join("UDC"), "\n")?;
-    let music = link.with_file_name(MIDI);
-    if music.is_symlink() {
-        fs::remove_file(music)?;
+    for name in [MIDI, HID] {
+        let extra = link.with_file_name(name);
+        if extra.is_symlink() {
+            fs::remove_file(extra)?;
+        }
     }
     fs::remove_file(&link)
 }
@@ -671,7 +689,9 @@ static PORT: Mutex<()> = Mutex::new(());
 #[cfg(feature = "device-write")]
 pub fn take_down() -> io::Result<()> {
     let _held = PORT.lock();
-    take_down_at(Path::new(device::GADGETS))
+    take_down_at(Path::new(device::GADGETS))?;
+    keyboard::stop();
+    Ok(())
 }
 
 /// Whether a computer has configured this reader's USB port.
@@ -679,6 +699,24 @@ pub fn take_down() -> io::Result<()> {
 #[must_use]
 pub fn configured() -> bool {
     configured_at(Path::new(device::CONTROLLERS))
+}
+
+/// Opens the Cobalt keyboard only when the reader owns the active interface.
+///
+/// # Errors
+/// Returns an error if USB keyboard mode is unavailable or disconnected.
+#[cfg(feature = "device-write")]
+pub fn open_keyboard() -> io::Result<fs::File> {
+    let root = Path::new(device::GADGETS).join(GADGET);
+    if !root
+        .join("configs")
+        .join(CONFIGURATION)
+        .join(HID)
+        .is_symlink()
+    {
+        return Err(io::ErrorKind::NotConnected.into());
+    }
+    keyboard::open()
 }
 
 /// How long the line's device is waited for after its function is bound.
@@ -751,16 +789,17 @@ pub fn serve(
     wanted: &dyn Fn() -> bool,
     note: &dyn Fn(&str),
 ) -> ! {
-    serve_with_midi(identity, server, wanted, &|| false, note)
+    serve_live(identity, server, wanted, &|| true, &|| false, note)
 }
 
-/// Like [`serve`], with a MIDI port when the owner opts in before binding.
+/// Like [`serve`], with USB keyboard and MIDI when the owner opts in before binding.
 #[cfg(feature = "device-write")]
-pub fn serve_with_midi(
+pub fn serve_live(
     identity: Identity<'_>,
     server: SocketAddr,
     wanted: &dyn Fn() -> bool,
-    midi: &dyn Fn() -> bool,
+    paired: &dyn Fn() -> bool,
+    extras: &dyn Fn() -> bool,
     note: &dyn Fn(&str),
 ) -> ! {
     use std::cell::Cell;
@@ -795,12 +834,22 @@ pub fn serve_with_midi(
                 Path::new(device::GADGETS),
                 Path::new(device::CONTROLLERS),
                 identity,
-                midi(),
+                extras(),
+                |_| {
+                    keyboard::start()
+                        .inspect_err(|error| note(&format!("USB keyboard unavailable: {error}")))
+                },
             )
         };
         match brought {
             Ok(Ok(line)) => {
                 up = true;
+                // Standalone keyboard and MIDI work without setup. No
+                // unpaired reader gets a path to the login server.
+                if !paired() {
+                    thread::sleep(LOOK_EVERY);
+                    continue;
+                }
                 match open(&line) {
                     Ok(mut file) => {
                         say(format!("cable link is up on {}", line.device().display()));
@@ -812,7 +861,7 @@ pub fn serve_with_midi(
                             &|| {
                                 if looked.get().elapsed() >= LOOK_EVERY {
                                     looked.set(Instant::now());
-                                    still.set(wanted());
+                                    still.set(wanted() && paired());
                                 }
                                 still.get()
                             },
@@ -1164,13 +1213,17 @@ mod tests {
     #[test]
     fn music_and_serial_share_one_bind_and_leave_no_link() {
         let tree = Tree::new("music");
-        compose(&tree.gadgets(), &tree.controllers(), IDENTITY, true)
-            .unwrap()
-            .unwrap();
+        compose(&tree.gadgets(), &tree.controllers(), IDENTITY, true, |_| {
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
         let config = tree.gadget().join("configs/c.1");
         assert!(config.join(MIDI).exists() && config.join(FUNCTION).exists());
+        assert!(config.join(super::HID).is_symlink());
         take_down_at(&tree.gadgets()).unwrap();
         assert!(!config.join(MIDI).is_symlink() && !config.join(FUNCTION).is_symlink());
+        assert!(!config.join(super::HID).is_symlink());
         assert!(tree.gadget().is_dir());
     }
 

@@ -2873,7 +2873,7 @@ impl Settings {
                 AboutPart::Live(on) => screen.toggle(
                     LIVE,
                     "Live tools",
-                    "Mac keyboard, display and MIDI. Reconnect USB.",
+                    "USB keyboard and MIDI. Reconnect USB.",
                     *on,
                 ),
                 AboutPart::PreviewWelcome => {

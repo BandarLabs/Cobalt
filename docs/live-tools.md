@@ -1,23 +1,36 @@
-# Live Tools
+# Live tools
 
-Use a paired Mac to type on the reader, play an instrument or put a window
-on the e-ink panel. Install matching builds of Cobalt on the reader and Mac,
-including the `kobo` command. Run `kobo setup` first if this Mac has no
-saved reader.
+On the reader, turn on **Settings → About → Live tools**. If the USB cable
+is already connected, unplug it and plug it back in.
 
-1. On the reader, open **Settings → About → Live tools** and turn it on.
-2. For USB, plug in a data cable while Cobalt is running. Reconnect if the
-   cable was already attached. For Wi-Fi, keep the reader and Mac on the
-   same network.
-3. On the Mac, open **Reader → Live Tools** (⌥⌘K), choose the connection and
-   tool, then click **Start**. If you have several readers, select the one you
-   want to use.
+## Connect to a computer
 
-When the reader detects a computer, it asks how you want to connect. **Keep
-reading** dismisses the choice. **Type from your Mac** and **Use as a
-display** show the steps to follow on the Mac. **Play USB MIDI** opens the
-organ on supported readers. Your books stay available while the cable is
-connected. A wall charger won’t bring up the prompt.
+Use a USB data cable while Cobalt is open. On supported readers, including
+the Clara BW, the computer sees a keyboard and a MIDI controller. Neither
+requires pairing or a Cobalt app on the computer. Choose what to open on
+the reader. For either tool, turn the Kobo sideways with its right edge at
+the top.
+
+- **USB keyboard** sends each key you tap to the active app on the computer.
+  The labels follow a US keyboard. The computer applies its own layout.
+  Tap Shift for one capital letter or **#+=** for symbols. Only a tap on
+  the reader can send a key.
+- **USB MIDI** opens the organ. Select the reader as the input in a MIDI
+  app on the computer to hear it.
+- **Keep reading** closes the prompt. You can still use your books.
+
+A wall charger won’t bring up the prompt.
+
+## Connect from a Mac
+
+To type in the other direction, share a display or play the organ over
+Wi-Fi, install matching versions of Cobalt on the reader and Mac, including
+the `kobo` command. Run `kobo setup` if the Mac has no saved reader.
+
+1. Connect the USB cable and choose **Keep reading**, or put both devices
+   on the same Wi-Fi network.
+2. On the Mac, open **Reader → Live Tools** (⌥⌘K). Choose your reader,
+   connection and tool, then click **Start**.
 
 ## Type on the Kobo
 
@@ -29,8 +42,8 @@ keyboard link. The app on the reader decides what a key does.
 
 ## Play the organ
 
-Turn the Kobo sideways with its right edge at the top. The first row
-switches between keys, chord pads and a four-lane, 16-step drum sequencer.
+The first row switches between keys, chord pads and a four-lane, 16-step
+drum sequencer.
 Tap a drum cell to toggle it, then press Play. Switching layouts stops
 playback and keeps the pattern until you close the organ.
 
@@ -67,5 +80,5 @@ The companion uses `kobo live usb` or `kobo live network`, optionally
 followed by `--reader NAME`. Both carry one interactive session over the
 existing paired SSH connection. Only one session can be active at a time. No
 new network port or developer mode is required. Disable Live tools on the
-reader to stop accepting sessions. Reconnect the cable to remove the MIDI
-port.
+reader to stop accepting sessions. Reconnect the cable to remove the USB
+keyboard and MIDI ports.
