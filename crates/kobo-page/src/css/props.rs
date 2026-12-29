@@ -556,7 +556,7 @@ macro_rules! shorts {
 }
 use How::*;
 const SHORT: &[Short] = shorts! {
-    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'> || <'animation-timeline'>"),
+    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'>"),
         "animation-duration" "animation-timing-function" "animation-delay" "animation-iteration-count" "animation-direction" "animation-fill-mode" "animation-play-state" "animation-name" "animation-timeline" "animation-range-start" "animation-range-end";
     "animation-range" By("<'animation-range-start'> <'animation-range-end'>?"), "animation-range-start" "animation-range-end";
     "background" Layers("<'background-image'> || [ <'background-position'> [ / <'background-size'> ]? ] || <'background-repeat'> || <'background-attachment'> || <'background-origin'> || <'background-clip'> || <'background-color'>"),

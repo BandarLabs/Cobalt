@@ -1199,7 +1199,19 @@ fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
             vals.push(tidy(*l, part.unwrap_or(long.initial).into()));
         }
     }
-    let all = all.into_iter().map(|(l, v)| (l, v.join(", ")));
+    let all = all.into_iter().map(|(l, v)| {
+        // These can only be put back to what they start as.
+        let long = props::long(l);
+        let is_reset = [
+            "animation-timeline",
+            "animation-range-start",
+            "animation-range-end",
+        ];
+        match is_reset.contains(&long.name) {
+            true => (l, long.initial.to_string()),
+            false => (l, v.join(", ")),
+        }
+    });
     Some(all.collect())
 }
 
