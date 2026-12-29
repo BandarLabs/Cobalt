@@ -336,6 +336,8 @@ pub fn install(vm: &mut Vm) {
     crate::sanitizer::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
+    #[cfg(feature = "offline")]
+    crate::offline::install(vm);
     crate::window::note_open(vm);
     hide_shared_memory(vm);
 }

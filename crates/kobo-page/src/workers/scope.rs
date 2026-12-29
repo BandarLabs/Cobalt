@@ -246,6 +246,8 @@ pub fn install(vm: &mut Vm) {
     crate::rect::install(vm);
     crate::matrix::install(vm);
     crate::canvas::install_in_worker(vm);
+    #[cfg(feature = "offline")]
+    crate::offline::install(vm);
     crate::fonts::install_in_worker(vm);
     crate::idl::install(vm, &WORKER);
     crate::live::hide_shared_memory(vm);

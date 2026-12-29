@@ -116,16 +116,35 @@ pub struct Answer {
     pub status: u16,
     pub reason: String,
     pub headers: List,
+    #[cfg(feature = "offline")]
+    pub behind: Option<Box<Behind>>,
+}
+/// What a hidden answer really is. It may be kept and handed back, and no
+/// script ever sees anything of it.
+#[cfg(feature = "offline")]
+#[derive(Clone, Debug)]
+pub struct Behind {
+    pub urls: Vec<String>,
+    pub status: u16,
+    pub reason: String,
+    pub headers: List,
+    /// Whether a body belongs to it.
+    pub some: bool,
 }
 impl Answer {
-    fn hidden(kind: Kind, urls: Vec<String>) -> Answer {
+    pub fn new(kind: Kind, urls: Vec<String>, status: u16, reason: &str, headers: List) -> Answer {
         Answer {
             kind,
             urls,
-            status: 0,
-            reason: String::new(),
-            headers: List::new(),
+            status,
+            reason: reason.into(),
+            headers,
+            #[cfg(feature = "offline")]
+            behind: None,
         }
+    }
+    pub fn hidden(kind: Kind, urls: Vec<String>) -> Answer {
+        Answer::new(kind, urls, 0, "", List::new())
     }
     pub fn is_hidden(&self) -> bool {
         matches!(self.kind, Kind::Opaque | Kind::OpaqueRedirect)
@@ -304,18 +323,11 @@ impl Load {
     /// The next exchange, or the answer when none is needed.
     fn next(&mut self, vm: &mut Vm) -> Result<Next, String> {
         let url = self.here().clone();
-        let own = |headers, status, reason: &str, urls| Answer {
-            kind: Kind::Basic,
-            urls,
-            status,
-            reason: reason.into(),
-            headers,
-        };
         match &*url.scheme {
             "data" => {
                 let (mime, body) = data::read(&url).ok_or("the data address cannot be read")?;
                 let list = vec![("Content-Type".into(), mime.write())];
-                let answer = own(list, 200, "OK", self.addresses());
+                let answer = Answer::new(Kind::Basic, self.addresses(), 200, "OK", list);
                 return Ok(Next::Have(answer, body));
             }
             "blob" => return self.blob(&url),
@@ -418,13 +430,7 @@ impl Load {
             }
         };
         list.push(("Content-Length".into(), body.len().to_string()));
-        let answer = Answer {
-            kind: Kind::Basic,
-            urls: self.addresses(),
-            status,
-            reason: reason.into(),
-            headers: list,
-        };
+        let answer = Answer::new(Kind::Basic, self.addresses(), status, reason, list);
         Ok(Next::Have(answer, body))
     }
     fn exchange(&self, login: Option<String>) -> Exchange {
@@ -667,8 +673,7 @@ impl Load {
                 match self.ask.redirect {
                     Redirect::Error => return Err("the address leads to another".into()),
                     Redirect::Manual => {
-                        let urls = self.addresses();
-                        return Ok(Verdict::Take(Answer::hidden(Kind::OpaqueRedirect, urls)));
+                        return Ok(Verdict::Take(self.conceal(Kind::OpaqueRedirect, head)));
                     }
                     Redirect::Follow => {}
                 }
@@ -688,8 +693,7 @@ impl Load {
             match self.ask.redirect {
                 Redirect::Error => return Err("the address leads to another".into()),
                 Redirect::Manual => {
-                    let urls = self.addresses();
-                    return Ok(Verdict::Take(Answer::hidden(Kind::OpaqueRedirect, urls)));
+                    return Ok(Verdict::Take(self.conceal(Kind::OpaqueRedirect, head)));
                 }
                 Redirect::Follow => {
                     if self.follow(&head)? {
@@ -750,9 +754,30 @@ impl Load {
         self.allowed = false;
         Ok(true)
     }
+    /// An answer that a script may know nothing of but that it is there.
+    fn conceal(&self, kind: Kind, _head: Head) -> Answer {
+        let shown = match kind {
+            Kind::Opaque => Vec::new(),
+            _ => self.addresses(),
+        };
+        #[cfg_attr(not(feature = "offline"), allow(unused_mut))]
+        let mut answer = Answer::hidden(kind, shown);
+        #[cfg(feature = "offline")]
+        {
+            let none = self.ask.method == "HEAD" || matches!(_head.status, 204 | 205 | 304);
+            answer.behind = Some(Box::new(Behind {
+                urls: self.addresses(),
+                status: _head.status,
+                reason: _head.reason,
+                headers: _head.headers,
+                some: kind == Kind::Opaque && !none,
+            }));
+        }
+        answer
+    }
     fn answer(&self, head: Head) -> Answer {
         if self.kind == Kind::Opaque {
-            return Answer::hidden(Kind::Opaque, Vec::new());
+            return self.conceal(Kind::Opaque, head);
         }
         let mut list = head.headers;
         for n in ["set-cookie", "set-cookie2"] {
@@ -778,13 +803,7 @@ impl Load {
                 ) || shown.iter().any(|n| n.eq_ignore_ascii_case(&h.0))
             });
         }
-        Answer {
-            kind: self.kind,
-            urls: self.addresses(),
-            status: head.status,
-            reason: head.reason,
-            headers: list,
-        }
+        Answer::new(self.kind, self.addresses(), head.status, &head.reason, list)
     }
     fn body_expected(&self, a: &Answer) -> bool {
         !(self.ask.method == "HEAD" || a.is_hidden() || matches!(a.status, 204 | 205 | 304))

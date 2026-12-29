@@ -27,6 +27,17 @@ pub struct Request {
     pub integrity: String,
     pub keepalive: bool,
     pub signal: Obj,
+    #[cfg(feature = "offline")]
+    pub cause: Cause,
+}
+/// What a request is for, as a service worker is told it. One that a script
+/// makes is for nothing in particular.
+#[cfg(feature = "offline")]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Cause {
+    pub dest: &'static str,
+    pub reload: bool,
+    pub history: bool,
 }
 host_data!(
     Request,
@@ -50,9 +61,10 @@ const CACHE: u32 = 8;
 const REDIRECT: u32 = 9;
 const INTEGRITY: u32 = 10;
 const KEEPALIVE: u32 = 11;
-const NEVER: u32 = 12;
+const RELOAD: u32 = 12;
 const SIGNAL: u32 = 13;
 const DUPLEX: u32 = 14;
+const HISTORY: u32 = 15;
 
 pub static REQUEST: Interface = Interface {
     name: "Request",
@@ -79,8 +91,8 @@ pub static REQUEST: Interface = Interface {
         ro("redirect", get).with(REDIRECT),
         ro("integrity", get).with(INTEGRITY),
         ro("keepalive", get).with(KEEPALIVE),
-        ro("isReloadNavigation", get).with(NEVER),
-        ro("isHistoryNavigation", get).with(NEVER),
+        ro("isReloadNavigation", get).with(RELOAD),
+        ro("isHistoryNavigation", get).with(HISTORY),
         ro("signal", get).with(SIGNAL),
         ro("duplex", get).with(DUPLEX),
     ],
@@ -91,23 +103,23 @@ pub static REQUEST: Interface = Interface {
     ..INTERFACE
 };
 
-const MODES: &[(&str, Mode)] = &[
+pub const MODES: &[(&str, Mode)] = &[
     ("navigate", Mode::Navigate),
     ("same-origin", Mode::SameOrigin),
     ("no-cors", Mode::NoCors),
     ("cors", Mode::Cors),
 ];
-const CREDENTIAL_MODES: &[(&str, Credentials)] = &[
+pub const CREDENTIAL_MODES: &[(&str, Credentials)] = &[
     ("omit", Credentials::Omit),
     ("same-origin", Credentials::SameOrigin),
     ("include", Credentials::Include),
 ];
-const REDIRECTS: &[(&str, Redirect)] = &[
+pub const REDIRECTS: &[(&str, Redirect)] = &[
     ("follow", Redirect::Follow),
     ("error", Redirect::Error),
     ("manual", Redirect::Manual),
 ];
-const CACHES: &[(&str, &str)] = &[
+pub const CACHES: &[(&str, &str)] = &[
     ("default", "default"),
     ("no-store", "no-store"),
     ("reload", "reload"),
@@ -295,6 +307,8 @@ pub fn read(vm: &mut Vm, input: Value, init: Value) -> Res<Request> {
                 integrity: String::new(),
                 keepalive: false,
                 signal: Obj::NONE,
+                #[cfg(feature = "offline")]
+                cause: Cause::default(),
             }
         }
     };
@@ -304,6 +318,10 @@ pub fn read(vm: &mut Vm, input: Value, init: Value) -> Res<Request> {
         }
         r.referrer = Referrer::Client;
         r.policy = "";
+        #[cfg(feature = "offline")]
+        {
+            (r.cause.reload, r.cause.history) = (false, false);
+        }
     }
     if let Some(text) = &init.referrer {
         r.referrer = referrer(vm, text)?;
@@ -417,7 +435,14 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
         HEADERS => return Ok(r.headers.into()),
         SIGNAL => return Ok(r.signal.into()),
         KEEPALIVE => return Ok(r.keepalive.into()),
-        NEVER => return Ok(Value::bool(false)),
+        #[cfg(feature = "offline")]
+        RELOAD => return Ok(r.cause.reload.into()),
+        #[cfg(feature = "offline")]
+        HISTORY => return Ok(r.cause.history.into()),
+        #[cfg(feature = "offline")]
+        DESTINATION => r.cause.dest.into(),
+        #[cfg(not(feature = "offline"))]
+        RELOAD | HISTORY => return Ok(Value::bool(false)),
         METHOD => r.method.clone(),
         URL => r.url.href(),
         REFERRER => match &r.referrer {

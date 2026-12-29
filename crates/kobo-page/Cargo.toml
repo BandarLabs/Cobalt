@@ -13,6 +13,9 @@ description = "Runs a web page's own scripts against a live document."
 helpers = []
 # Room for the canvases of a program with a large screen and much memory.
 large = ["kobo-paint/large"]
+# `caches` and service workers, for a program that can afford a page more
+# scripts than those it shows. Without this a page finds neither.
+offline = []
 
 [dependencies]
 kobo-avif = { path = "../kobo-avif" }
