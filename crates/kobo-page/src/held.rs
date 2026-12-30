@@ -54,6 +54,14 @@ fn is_at_the_top(p: &Page, doc: NodeId, n: NodeId) -> bool {
     let holder = p.dom.parent(n);
     holder.is_some() && (holder == root || holder == p.dom.root_child(doc, &local_name!("head")))
 }
+/// Whether something that counts only until the body begins has come too late
+/// for that.
+pub fn is_too_late(vm: &mut Vm, n: NodeId) -> bool {
+    let is_parsing = crate::css::sheets::is_parsing(vm);
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    has_body(p, doc) && !(is_parsing && is_at_the_top(p, doc, n))
+}
 /// A link, sheet or script came into the document or says something else now.
 pub fn look(vm: &mut Vm, n: NodeId) {
     let is_parsing = crate::css::sheets::is_parsing(vm);
