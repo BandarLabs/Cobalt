@@ -22,7 +22,9 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
     const executable = process.env.CHROME_BIN
         ? {executablePath:process.env.CHROME_BIN}
         : {channel:'chrome'};
-    const browser = await chromium.launch({...executable, headless:true, chromiumSandbox:true});
+    const flags = process.env.CHROME === 'ignition' ? '--no-sparkplug --no-maglev --no-turbofan' : '';
+    const args = flags ? ['--js-flags=' + flags] : [];
+    const browser = await chromium.launch({...executable, headless:true, chromiumSandbox:true, args});
     try {
         const ctx = await browser.newContext({viewport:{width:1280,height:900},deviceScaleFactor:2,serviceWorkers:'block'});
         const page = await ctx.newPage();
@@ -51,6 +53,7 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
         }, null, {timeout:90000});
         const result = JSON.parse((await captured.jsonValue()).slice(7));
         const row = {date,platform:process.platform,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],errors,result};
+        if (flags) row.flags = flags;
         if (mode === 'timing') row.score=result.reduce((s,r) => s+r.score,0)/rounds;
         if (untimed) row.tooltip = audit.tooltipReport(result, row.manifest);
         console.log(JSON.stringify(row));

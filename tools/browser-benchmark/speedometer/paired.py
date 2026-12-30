@@ -22,6 +22,12 @@ def load(folder):
         if len(rows) != 4 or len({r['engine'] for r in rows}) != 1:
             raise ValueError(f'{path} needs four launches of one engine')
         engines[key] = rows[0]['engine']
+        if key == 'C':
+            flags = {r.get('flags', '') for r in rows}
+            if len(flags) != 1:
+                raise ValueError(f'{path} mixed Chrome flags')
+            if rows[0].get('flags'):
+                engines['flags'] = rows[0]['flags']
         runs[key] = []
         for row in rows:
             stats = row.get('stats', {})
@@ -103,8 +109,11 @@ def report(folders):
         if platform != 'linux':
             target = max(40, target)
             goal = '40 or 80% of Chrome, whichever is higher'
-        lines.append(f'Timing only. B {candidate:.2f} is {100 * candidate / control:.1f}% of Chrome {control:.2f}. '
-                     f'Target {target:.2f} ({goal}).')
+        comparison = f'Timing only. B {candidate:.2f} is {100 * candidate / control:.1f}% of Chrome {control:.2f}.'
+        if 'flags' in engines:
+            lines.append(f"{comparison} Diagnostic control with {engines['flags']}.")
+        else:
+            lines.append(f'{comparison} Target {target:.2f} ({goal}).')
         lines.append('Check the interaction and tooltip audits separately.')
     lines.append('Paired changes in percent, median  MAD  [min, max]')
     lines.append('Score (higher is better)  ' + spread([r[0] for r in pairs]))

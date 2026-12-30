@@ -86,6 +86,25 @@ class PairedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 paired.report([folder])
 
+    def test_chrome_tiers_are_separate_controls(self):
+        def ignition(row):
+            if row['engine'] == 'C':
+                row['flags'] = '--no-sparkplug --no-maglev --no-turbofan'
+
+        diagnostic = self.run_folder(2, change=ignition)
+        text = paired.report([diagnostic])
+        self.assertIn('--no-sparkplug', text)
+        self.assertNotIn('Target ', text)
+        with self.assertRaisesRegex(ValueError, 'control'):
+            paired.report([self.run_folder(), diagnostic])
+
+        def mixed(row):
+            if 'T01:00:' in row['date']:
+                ignition(row)
+
+        with self.assertRaisesRegex(ValueError, 'mixed Chrome flags'):
+            paired.report([self.run_folder(change=mixed)])
+
     def test_reject_mixed_page_drivers(self):
         def switch(row):
             if row['engine'] == 'B':

@@ -107,6 +107,13 @@ CHROME=1 NODE_PATH="$PWD/target/browser-tools/node_modules" \
 python3 "$kit/summary.py" target/speedometer-chrome
 ```
 
+Set `CHROME=ignition` instead of `CHROME=1` for a separate comparison
+with V8's JavaScript compilation tiers disabled. The driver passes
+`--no-sparkplug --no-maglev --no-turbofan` to V8 and records the flags on
+each Chrome launch. Use a new output directory. This control helps locate
+costs in the interpreter and browser engine. Use the default Chrome
+configuration to measure progress toward the overall score target.
+
 A and B are the original and changed binaries. Each has four launches of
 three iterations in ABBA then BAAB order. C is Chrome, when enabled, before
 and after each four-run block. Preserve every JSON line. The score is the
