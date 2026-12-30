@@ -22,6 +22,9 @@ pub(super) struct Over {
     pub size: f32,
     /// Its margins before and after it, which the long column knows nothing of.
     pub margin: [f32; 2],
+    pub id: Id,
+    /// How far down in the long column that goes which is in it.
+    pub deep: f32,
 }
 /// What goes over the columns that are laid out just now.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +93,30 @@ impl Outer {
     fn is_first(self, y: f32) -> bool {
         y <= NEAR || (self.next(y) - self.high - y).abs() <= NEAR
     }
+    /// The column of those within that follows the last one in a list of breaks,
+    /// `count` of which stand beside each other for `step` each, up to where
+    /// they end. Also how much there is of the last one.
+    pub(super) fn follow(
+        self,
+        [at, x, y]: [f32; 3],
+        (count, step, until): (usize, f32, f32),
+    ) -> ([f32; 3], f32) {
+        let k = ((x + NEAR) / self.step.max(1.0)).floor();
+        let top = at + y + k * self.high;
+        let end = self.first + k * self.high;
+        let high = (end.min(until) - top).max(1.0);
+        let nth = ((x - k * self.step) / step.max(1.0)).round() + 1.0;
+        let next = at + high;
+        let to = match nth < count as f32 || end >= until - NEAR {
+            true => [next, x + step, y - high],
+            false => [
+                next,
+                (k + 1.0) * self.step,
+                end - next - (k + 1.0) * self.high,
+            ],
+        };
+        (to, high)
+    }
     /// Where something is seen that would be at some place without them.
     fn shift(self, y: f32) -> [f32; 2] {
         let k = self.index(y);
@@ -126,6 +153,9 @@ pub(super) struct Sets {
     /// What is in no column.
     pub trimmed: Vec<[f32; 2]>,
     pub rows: Vec<rules::Row>,
+    /// Where what goes over the columns is cut itself, with all that reaches out
+    /// of it, if there are other columns around these.
+    pub overs: Vec<(Id, Vec<[f32; 3]>)>,
     /// How far down all of it goes, and how high the highest column is.
     pub end: f32,
     pub high: f32,
@@ -294,6 +324,7 @@ impl Plan<'_> {
             }
             let end = o.at.max(from) + o.size;
             out.trimmed.push([from, end]);
+            let mut own = Vec::new();
             loop {
                 let room = (outer.next(y) - y).max(1.0);
                 let next = split(room, [from, end]).get(1).copied();
@@ -305,6 +336,7 @@ impl Plan<'_> {
                 let [dx, dy] = outer.shift(y);
                 out.starts.push(from);
                 out.breaks.push([from, dx, y - from + dy]);
+                own.push([from, dx, y - from + dy]);
                 let long = next.unwrap_or(end) - from;
                 out.rows.push(rules::Row {
                     top: y,
@@ -319,6 +351,21 @@ impl Plan<'_> {
                 };
                 (y, from) = (outer.next(y), next);
             }
+            // What reaches out of it goes on beside what comes after it.
+            let mut s = own.last().map_or(from, |b: &[f32; 3]| b[0]);
+            let mut at = y - (end - s);
+            while own.len() < MOST {
+                let room = (outer.next(at) - at).max(1.0);
+                let next = split(room, [s, o.deep.max(end)]).get(1).copied();
+                let Some(next) = next.filter(|n| *n > s) else {
+                    break;
+                };
+                at = outer.next(at);
+                let [dx, dy] = outer.shift(at);
+                own.push([next, dx, at - next + dy]);
+                s = next;
+            }
+            out.overs.push((o.id, own));
             margin = Some(after);
             from = end;
         }
@@ -536,6 +583,8 @@ impl Flow {
                 at: self.down_from(owner, id, mode)?,
                 size: p.size[mode.block()],
                 margin: [m.before, m.after],
+                id,
+                deep: 0.0,
             })
         };
         let mut all: Vec<Over> = ids.iter().filter_map(one).collect();
@@ -547,6 +596,24 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn columns_within_others_go_on_in_the_next_one_around_once_all_are_full() {
+        let outer = Outer {
+            first: 60.0,
+            high: 100.0,
+            step: 200.0,
+        };
+        let inner = (2, 100.0, f32::INFINITY);
+        let second = outer.follow([0.0; 3], inner);
+        assert_eq!(second, ([60.0, 100.0, -60.0], 60.0));
+        let third = outer.follow(second.0, inner);
+        assert_eq!(third, ([120.0, 200.0, -160.0], 60.0));
+        assert_eq!(outer.follow(third.0, inner).0, [220.0, 300.0, -260.0]);
+        // Those with a height of their own go on beside each other at its end.
+        let aside = outer.follow(third.0, (1, 100.0, 90.0));
+        assert_eq!(aside, ([150.0, 300.0, -190.0], 30.0));
+    }
 
     /// Everything can be cut everywhere.
     fn split(high: f32, [from, to]: [f32; 2]) -> Vec<f32> {
@@ -582,6 +649,7 @@ mod tests {
             at: 40.0,
             size: 10.0,
             margin: [5.0, 0.0],
+            ..Over::default()
         };
         let s = plan(110.0, &[over], None);
         assert_eq!(s.starts, [0.0, 20.0, 40.0, 50.0, 80.0]);
@@ -596,6 +664,7 @@ mod tests {
             at: 50.0,
             size: 10.0,
             margin: [0.0; 2],
+            ..Over::default()
         };
         let grid = Grid {
             high: 20.0,

@@ -107,6 +107,7 @@ impl Spread {
             start,
             mode: self.mode,
             continuation: (!is_cut).then_some([self.step, self.height]),
+            around: None,
             trimmed: Rc::default(),
             repeated: [0.0; 3],
             ends: f32::INFINITY,

@@ -362,7 +362,7 @@ impl Flow {
     }
     /// Whether there is anything among these that this is for: rows of things
     /// side by side, or edges that are there again in each column.
-    fn has_rows(&self, ids: &[Id]) -> bool {
+    pub(super) fn has_rows(&self, ids: &[Id]) -> bool {
         let mut work = ids.to_vec();
         let mut left = 20_000;
         while let Some(id) = work.pop().filter(|_| left > 0) {

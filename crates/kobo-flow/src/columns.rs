@@ -35,6 +35,9 @@ pub(super) struct Slice {
     mode: Mode,
     // Inline step and fragmentainer height for overflow columns.
     continuation: Option<[f32; 2]>,
+    // The columns around those, for overflow that goes on there: how many
+    // stand beside each other, and where the last ones end.
+    around: Option<(sets::Outer, usize, f32)>,
     // Logical ranges skipped at a break through a margin or gutter.
     trimmed: Rc<[[f32; 2]]>,
     // Repeated block-start and block-end space, and minimum extent of
@@ -358,9 +361,19 @@ impl Flow {
             if let Some([step, height]) = area.continuation {
                 let end = start + size;
                 let [mut at, mut x, mut y] = *breaks.last().unwrap();
-                if height > 0.0 && at + height < end - 0.01 {
+                let is_low = at + height < end - 0.01 || area.around.is_some();
+                if height > 0.0 && is_low {
                     let mut extended = breaks.to_vec();
-                    while extended.len() < 1000 && at + height < end - 0.01 {
+                    while let Some((outer, count, until)) = area.around {
+                        let last = extended[extended.len() - 1];
+                        let (next, _) = outer.follow(last, (count, step, until));
+                        if extended.len() >= 1000 || next[0] >= end - 0.01 {
+                            break;
+                        }
+                        extended.push(next);
+                    }
+                    while area.around.is_none() && extended.len() < 1000 && at + height < end - 0.01
+                    {
                         at += height;
                         x += step;
                         y -= height;
@@ -398,6 +411,7 @@ impl Flow {
                 mode,
                 start,
                 continuation: area.continuation,
+                around: area.around,
                 trimmed: area.trimmed.clone(),
                 repeated: [0.; 3],
                 ends: f32::INFINITY,
@@ -458,8 +472,16 @@ impl Flow {
                 rows: Vec::new(),
             }));
         }
-        if !kids.is_empty() && (grid.is_some() || !self.spanners_in(kids, run.mode).is_empty()) {
-            if let Some(outer) = self.outer_of(run) {
+        let outer = self.outer_of(run).filter(|o| {
+            // One that is higher than any column around it goes on beside its
+            // last columns. Lines of text find their own way there.
+            let is_long = run.base.is_some_and(|h| h > o.high)
+                && !kids.iter().any(|&k| self.is_inline(k) && !self.is_blank(k))
+                && !self.has_rows(kids);
+            is_long || grid.is_some() || !self.spanners_in(kids, run.mode).is_empty()
+        });
+        if !kids.is_empty() {
+            if let Some(outer) = outer {
                 self.node_mut(id).rare().is_in_outer = true;
                 self.balance(run, kids, n as usize, [each, gap], true, Some(outer));
                 return;
@@ -582,7 +604,7 @@ impl Flow {
             return;
         }
         let block = run.mode.block();
-        let overs = self.overs(&deep, run.owner, run.mode);
+        let mut overs = self.overs(&deep, run.owner, run.mode);
         let look = &self.node(run.owner).look;
         // What comes before something that goes over all columns is balanced.
         let fills = look.fills && last;
@@ -753,6 +775,23 @@ impl Flow {
                 (parts, rows)
             }
         };
+        if outer.is_some() {
+            let mut within: Vec<Option<usize>> = Vec::with_capacity(parts.len());
+            for p in &parts {
+                let own = overs.iter().position(|o| o.id == p.id);
+                let own = own.or_else(|| p.up.and_then(|up| within[up]));
+                within.push(own);
+                let place = &self.node(p.id).place;
+                if let Some(o) = own.filter(|_| !self.is_in_lines(p.id)) {
+                    let axes = p.up.map_or_else(Axes::default, |i| {
+                        Axes::in_box(run.mode, self.node(parts[i].id).place.size)
+                    });
+                    let size = place.size[block];
+                    let end = p.from + axes.in_flow(place.at, place.moved, size) + size;
+                    overs[o].deep = overs[o].deep.max(end);
+                }
+            }
+        }
         let edges = limit
             .filter(|_| fills && !wrap && !is_strip)
             .map(|h| self.repeated_edges(run, &parts, h))
@@ -984,6 +1023,15 @@ impl Flow {
             .into_iter()
             .flatten()
             .for_each(&mut stands);
+        let end_of_all = run.base.unwrap_or(f32::INFINITY);
+        let around = outer.or(nested.and_then(|r| {
+            r.block_step.map(|step| sets::Outer {
+                first: r.height,
+                high: r.stride,
+                step,
+            })
+        }));
+        let around = around.map(|o| (o, n, end_of_all));
         // The column shift and any extra block space consumed by
         // pushing a preceding item on the same track to a fresh column.
         let mut gone: Vec<([f32; 2], f32)> = Vec::with_capacity(parts.len());
@@ -1013,6 +1061,23 @@ impl Flow {
         };
         // What goes over all columns is seen there, unlike what it stands in.
         let mut over = vec![false; if deep.is_empty() { 0 } else { parts.len() }];
+        // Within other columns that is cut by itself.
+        type Own = (Vec<f32>, Rc<[[f32; 3]]>);
+        let of_over = |(_, all): &(Id, Vec<[f32; 3]>)| -> Own {
+            (all.iter().map(|b| b[0]).collect(), all.as_slice().into())
+        };
+        let own_breaks: Vec<Own> = planned
+            .iter()
+            .flat_map(|p| p.overs.iter().map(of_over))
+            .collect();
+        let mut nth_over: Vec<Option<usize>> = vec![
+            None;
+            if own_breaks.is_empty() {
+                0
+            } else {
+                parts.len()
+            }
+        ];
         for (i, part) in parts.iter().enumerate() {
             let id = part.id;
             if !over.is_empty() {
@@ -1021,6 +1086,18 @@ impl Flow {
             let trimmed = match over.get(i) {
                 Some(true) => Rc::default(),
                 _ => trimmed.clone(),
+            };
+            if let (false, Some(p)) = (nth_over.is_empty(), &planned) {
+                let own = p.overs.iter().position(|o| o.0 == id);
+                nth_over[i] = own.or_else(|| part.up.and_then(|up| nth_over[up]));
+            }
+            let (starts, breaks) = match nth_over.get(i).copied().flatten() {
+                Some(n) => (&own_breaks[n].0, &own_breaks[n].1),
+                None => (&starts, &breaks),
+            };
+            let shift = |y: f32| {
+                let c = starts.partition_point(|s| *s <= y + 0.01).max(1) - 1;
+                [breaks[c][1], breaks[c][2]]
             };
             let mut moved = [0.0; 2];
             let (up, inherited) = part.up.map_or(([0.0; 2], 0.0), |i| gone[i]);
@@ -1228,6 +1305,7 @@ impl Flow {
                         start: placement,
                         continuation: (!wrap && !balanced_end && !is_whole)
                             .then_some([each + gap, high]),
+                        around,
                         trimmed: trimmed.clone(),
                         repeated: match &strip {
                             Some(s) => {
@@ -1273,6 +1351,7 @@ impl Flow {
                 mode: run.mode,
                 start,
                 continuation: Some([each + gap, high]),
+                around,
                 trimmed: trimmed.clone(),
                 repeated: [0.; 3],
                 ends: f32::INFINITY,
