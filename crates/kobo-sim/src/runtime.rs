@@ -50,6 +50,14 @@ impl AppSession {
         }
         let is_back =
             matches!(message, Message::Action { action } if *action == kobo_ui::ActionId::BACK);
+        if state.over {
+            // Nothing of this application's is on the panel to be answered,
+            // as on a reader. Only the way back is.
+            if matches!(message, Message::Action { action } if kobod::opening::leaves(*action)) {
+                state.leave();
+            }
+            return Ok(false);
+        }
         match navigation::route(
             is_back,
             state.screen.owns_back,
@@ -71,10 +79,7 @@ impl AppSession {
                 Ok(true)
             }
             BackRoute::Leave => {
-                state.back_offer.clear();
-                state.navigation.clear();
-                state.navigation.push_back("launcher".into());
-                state.leaving = true;
+                state.leave();
                 Ok(false)
             }
         }
@@ -656,6 +661,66 @@ mod tests {
             state.time.change("advance 2000").unwrap();
         }
         assert_eq!(session.next_launch().unwrap(), None);
+        session.writer.close();
+    }
+
+    /// An application's session as it is just after the launcher's Starting
+    /// page opened it, and the application's end of it.
+    fn just_opened() -> (AppSession, kobo_protocol::channel::Stream) {
+        let (peer, stream) = kobo_protocol::channel::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let mut launcher = crate::AppState {
+            runtime_navigation: true,
+            app_name: "launcher".into(),
+            ..crate::AppState::default()
+        };
+        launcher.set_screen(kobo_ui::Screen::new(7, vec![]));
+        let mut app = crate::AppState {
+            runtime_navigation: true,
+            ..crate::AppState::default()
+        };
+        launcher.hand_over(&mut app);
+        let session = AppSession {
+            state: Arc::new(Mutex::new(app)),
+            writer: crate::AppWriter::spawn_for(stream, kobo_protocol::VERSION),
+        };
+        (session, peer)
+    }
+
+    #[test]
+    fn the_screen_an_application_was_opened_from_stays_until_it_draws() {
+        let (session, _peer) = just_opened();
+        let mut state = session.state.lock().unwrap();
+        let before = state.panel.surface().expect("the launcher's page").clone();
+        state.update_chrome();
+        state.commit_frame();
+        assert_eq!(state.panel.surface(), Some(&before));
+        assert_eq!(state.screen.id, 7);
+        let now = Instant::now();
+        state.opening.asked();
+        assert!(state.draw(kobo_ui::Screen::new(8, vec![]), now));
+        assert_eq!(state.screen.id, 7, "kept, so not shown");
+        assert!(!state.draw(kobo_ui::Screen::new(9, vec![]), now));
+        let due = state.opening.due(now + kobod::opening::QUIET).unwrap();
+        state.set_screen(due);
+        assert_eq!((state.screen.id, state.paints), (9, 1));
+        drop(state);
+        session.writer.close();
+    }
+
+    #[test]
+    fn only_back_is_answered_before_an_application_has_drawn() {
+        let (session, mut peer) = just_opened();
+        session
+            .send_action(kobo_ui::ActionId::from_name("open-books"))
+            .unwrap();
+        assert_eq!(session.next_launch().unwrap(), None);
+        session
+            .send_action(kobo_ui::ActionId::from_name("back"))
+            .unwrap();
+        assert_eq!(session.next_launch().unwrap().as_deref(), Some("launcher"));
+        assert!(kobo_protocol::read_from(&mut peer).is_err());
         session.writer.close();
     }
 
