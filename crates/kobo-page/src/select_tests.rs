@@ -292,6 +292,27 @@ fn a_letter_chooses_in_a_control_that_the_program_draws() {
     assert_eq!(say(&mut p, "s.value"), "banana");
 }
 #[test]
+fn an_option_of_the_first_list_that_a_page_draws_can_have_the_focus() {
+    let html = "<style>select { appearance: base-select }</style>
+        <select size=4><option id=a>one<option>two</select>";
+    let mut p = page_of(html, false);
+    let script = "a.focus(); document.activeElement.id";
+    assert_eq!(say(&mut p, script), "a");
+}
+#[test]
+fn a_word_that_is_typed_in_one_control_does_not_go_on_in_the_next() {
+    let two = "<select id=s><option>one<option>two</select>";
+    let html = format!("{two}{}", two.replace("id=s", "id=t"));
+    let mut p = page_of(&html, false);
+    for id in ["s", "t"] {
+        say(&mut p, &format!("{id}.focus()"));
+        for c in ['t', 'w'] {
+            p.act(|vm| typing::press(vm, &Key::letter(c), false));
+        }
+    }
+    assert_eq!(say(&mut p, "s.value + t.value"), "twotwo");
+}
+#[test]
 fn the_access_key_of_an_option_chooses_it_and_takes_it_back_among_many() {
     let html = "<select id=s><option>one<option accesskey=b>two</select>
         <select id=m multiple><option accesskey=e selected>three<option accesskey=f>four</select>";

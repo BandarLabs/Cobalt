@@ -156,10 +156,17 @@ pub fn last_how(p: &Page, select: NodeId) -> How {
 /// Adds the rules that hang on how a control is drawn to those that were found
 /// for it or for something in it.
 pub(super) fn add(vm: &mut Vm, n: NodeId, all: &mut Vec<(u16, Hit)>) {
+    let dom = &page(vm).dom;
+    if !is_any() && is_select(dom, n) {
+        // What a rule says is only read once something goes by it, and this may
+        // be the first control that does.
+        for (_, h) in all.iter().filter(|h| h.1.author) {
+            h.source.with(|_| ());
+        }
+    }
     if !is_any() {
         return;
     }
-    let dom = &page(vm).dom;
     let of = match is_select(dom, n) {
         true => Some(n),
         false => select_around(dom, n),
