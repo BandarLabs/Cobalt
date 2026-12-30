@@ -1209,6 +1209,7 @@ fn a_page_at_rest_hears_that_something_was_refused() {
 #[test]
 fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
     let page = "<!doctype html><title>News</title><h1>News</h1>\
+        <div data-ad-slot='top'>Sponsored headline</div>\
         <script src='https://www.googletagmanager.com/gtag/js'></script>\
         <script src='https://cdn.example.org/words.js'></script>\
         <script>fetch('https://other.example/g/collect?x=1')\
@@ -1236,6 +1237,7 @@ fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
         "{text}"
     );
     assert!(!text.contains("counted"), "{text}");
+    assert!(!text.contains("Sponsored headline"), "{text}");
     let asked = |part: &str| reader.asked.iter().any(|url| url.contains(part));
     // Its own site may hear that it was read, others may not.
     assert!(asked("words.js") && asked("api.example.com/seen"));
@@ -1250,6 +1252,7 @@ fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
     reader.act("block-ads");
     reader.act("return");
     let text = reader.text();
+    assert!(text.contains("Sponsored headline"), "{text}");
     assert!(text.contains("counted"), "{text}");
     assert!(reader
         .asked
@@ -1372,4 +1375,68 @@ fn a_page_that_paints_itself_asks_for_each_of_its_files_once() {
         let asked = reader.asked.iter().filter(|url| url.ends_with(file));
         assert_eq!(asked.count(), 1, "{file}: {:?}", reader.asked);
     }
+}
+
+#[test]
+fn geolocation_is_shared_only_from_the_settings_editor() {
+    let mut reader = Reader::new(&[(HOME, "<p>Weather</p><script>var city=1</script>")]);
+    reader.open(HOME);
+    reader.act("settings");
+    reader.act("location");
+    assert_eq!(
+        reader.runner.app().location_site.as_deref(),
+        Some("https://example.com")
+    );
+    reader.runner.app_mut().form_entry.insert("999,1");
+    reader.act("kb.enter");
+    assert!(reader.runner.app().form_entry.is_open());
+    reader.runner.app_mut().form_entry.insert("13, 17");
+    reader.act("kb.enter");
+    assert!(!reader.runner.app().form_entry.is_open());
+    assert!(reader.runner.app().location_site.is_none());
+    assert_eq!(reader.runner.app().view, View::Page);
+    reader.act("settings");
+    reader.act("location");
+    reader.act("stop-sharing");
+    assert!(reader.runner.app().location_site.is_none());
+    assert!(reader.runner.app().form_entry.text().is_empty());
+}
+
+#[test]
+fn geolocation_estimate_fills_the_editor_and_waits_for_share() {
+    let sample =
+        r#"{"geo_city":{"location":{"latitude":10.012,"longitude":-12.367,"accuracy_radius":3}}}"#;
+    let mut reader = Reader::new(&[
+        (HOME, "<script>var ready=1</script>"),
+        (estimate::ENDPOINT, sample),
+    ]);
+    reader.open(HOME);
+    reader.act("settings");
+    reader.act("location");
+    assert!(!reader.asked.iter().any(|url| url == estimate::ENDPOINT));
+    reader.act("estimate-location");
+    assert_eq!(reader.runner.app().form_entry.text(), "10.0, -12.4, 25000");
+    assert_eq!(reader.runner.app().view, View::Settings);
+    reader.act("kb.cancel");
+    assert!(reader.runner.app().location_site.is_none());
+    assert!(reader.runner.app().form_entry.text().is_empty());
+}
+
+#[test]
+fn geolocation_discards_a_late_ip_estimate_after_cancel() {
+    let mut reader = Reader::new(&[(HOME, "<script>var ready=1</script>")]);
+    reader.open(HOME);
+    reader.act("settings");
+    reader.act("location");
+    reader.late = Some(estimate::ENDPOINT);
+    reader.act("estimate-location");
+    let (task, _) = reader.on_their_way.pop().unwrap();
+    reader.act("kb.cancel");
+    reader.act("location");
+    let answer = format!("\0Cobalt-Exchange 200 {}\n\n", estimate::ENDPOINT);
+    let _ = reader
+        .runner
+        .task_outcome(task, TaskOutcome::Completed(answer.into_bytes()));
+    assert!(reader.runner.app().form_entry.text().is_empty());
+    assert!(reader.runner.app().location_hint.is_none());
 }

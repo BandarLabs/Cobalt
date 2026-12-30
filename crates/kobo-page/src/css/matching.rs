@@ -588,9 +588,18 @@ fn mended(vm: &mut Vm, doc: NodeId) -> Option<Rc<Index>> {
     if let Some(i) = styles(vm).mended.iter().find(|m| m.0 == nth) {
         return Some(i.1.clone());
     }
+    let combined;
+    let sheet = if !site.ads.is_empty() && page(vm).options.closes_ads {
+        combined = [site.sheet, site.ads].concat();
+        &combined
+    } else if site.sheet.is_empty() {
+        return None;
+    } else {
+        site.sheet
+    };
     let screen = super::watch::screen(vm);
     let s = styles(vm);
-    let i = index::fixed(site.sheet, 1, &screen, &mut s.pseudos);
+    let i = index::fixed(sheet, 1, &screen, &mut s.pseudos);
     s.mended.push((nth, i.clone()));
     s.questions = None;
     Some(i)

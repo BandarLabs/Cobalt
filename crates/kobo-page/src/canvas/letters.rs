@@ -206,9 +206,16 @@ struct Line {
     /// How far below that point the letters stand.
     down: f32,
 }
-/// All that parts words is as wide as a space.
-fn spaced(text: &str) -> String {
-    text.replace(['\t', '\n', '\r', '\x0B', '\x0C'], " ")
+/// Reuse the string the VM already produced for ordinary text. NUL must
+/// neither draw a missing glyph nor advance the pen, even in fallback fonts.
+fn spaced(mut text: String) -> String {
+    if text.bytes().any(|b| b < b' ') {
+        text.retain(|c| c != '\0');
+        if text.contains(['\t', '\n', '\r', '\x0B', '\x0C']) {
+            return text.replace(['\t', '\n', '\r', '\x0B', '\x0C'], " ");
+        }
+    }
+    text
 }
 /// How much of a text is before the point it is drawn at.
 fn part_before(vm: &mut Vm, now: &State, leftward: bool) -> f32 {
@@ -241,7 +248,7 @@ fn below_point(
 fn line(vm: &mut Vm, now: &State, element: Option<NodeId>, text: &str) -> Option<Line> {
     let leftward = is_leftward(vm, now, element);
     let font = font(vm, now, element);
-    let words = fonts::words(vm, &font, &spaced(text), Some(leftward))?;
+    let words = fonts::words(vm, &font, text, Some(leftward))?;
     let part = part_before(vm, now, leftward);
     let l = &words.lines;
     let down = below_point(vm, now, l.square, l.hanging, l.ideographic);
@@ -259,7 +266,7 @@ pub fn drawn(vm: &mut Vm, c: &Call) -> Res<Option<Drawing>> {
     this(vm, c)?;
     need(vm, c, 3)?;
     let v = c.arg(vm, 0);
-    let text = vm.to_text(v)?.to_string();
+    let text = spaced(vm.to_text(v)?);
     let mut n = [0.0, 0.0, f64::INFINITY];
     for (i, n) in n.iter_mut().enumerate() {
         let v = c.arg(vm, i + 1);
@@ -307,7 +314,7 @@ pub fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
-    let text = vm.to_text(v)?.to_string();
+    let text = spaced(vm.to_text(v)?);
     let context = this(vm, c)?;
     let (element, now) = (context.element(), context.now.clone());
     let m = match line(vm, &now, element, &text) {
@@ -340,7 +347,7 @@ pub fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
         None => {
             let leftward = is_leftward(vm, &now, element);
             let part = f64::from(part_before(vm, &now, leftward));
-            let mut m = guessed(&spaced(&text), f64::from(font(vm, &now, element).size));
+            let mut m = guessed(&text, f64::from(font(vm, &now, element).size));
             let square = [m[7] as f32, m[8] as f32];
             let down = below_point(vm, &now, square, m[9] as f32, m[11] as f32);
             m[1] += m[0] * part;

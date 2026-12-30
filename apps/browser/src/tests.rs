@@ -658,7 +658,7 @@ fn the_address_field_searches_for_words() {
     assert!(!runner.app().address.is_open());
     assert_eq!(
         runner.app().view,
-        View::Loading(Url::parse("https://www.bing.com/search?q=e+ink").expect("url"))
+        View::Loading(Url::parse("https://kagi.com/search?q=e+ink").expect("url"))
     );
 }
 
@@ -1979,12 +1979,12 @@ fn start_search_submits_words_and_library_returns_to_start() {
     }
     assert_eq!(
         runner.app().pending.as_ref().unwrap().url.to_string(),
-        "https://www.bing.com/search?q=e+ink"
+        "https://kagi.com/search?q=e+ink"
     );
     runner.action(action_id("edit-address"));
     assert_eq!(
         runner.app().address.text(),
-        "https://www.bing.com/search?q=e+ink"
+        "https://kagi.com/search?q=e+ink"
     );
 }
 
@@ -2306,7 +2306,7 @@ fn address_hardware_keys_edit_unicode_select_cancel_and_submit() {
     runner.key(KeyPress::plain(Key::Enter));
     assert_eq!(
         runner.app().pending.as_ref().unwrap().url.to_string(),
-        "https://www.bing.com/search?q=e+ink"
+        "https://kagi.com/search?q=e+ink"
     );
 }
 
@@ -8132,9 +8132,10 @@ fn raw_tex_uses_the_existing_typesetter_without_losing_the_export_source() {
 }
 
 #[test]
-fn launch_opens_the_saved_home_or_bing_unless_a_link_arrives_first() {
+fn launch_opens_the_saved_home_or_kagi_unless_a_link_arrives_first() {
     for (saved, incoming, expected) in [
-        (None, None, "https://www.bing.com/"),
+        (None, None, "https://kagi.com/"),
+        (Some("https://www.bing.com/"), None, "https://www.bing.com/"),
         (
             Some("https://example.org/home"),
             None,
@@ -8172,24 +8173,34 @@ fn launch_opens_the_saved_home_or_bing_unless_a_link_arrives_first() {
 /// bar searches change together, now and after a restart.
 #[test]
 fn choosing_a_start_page_changes_home_and_the_address_bar_for_good() {
-    let mut store = Store::default();
-    let mut runner = runner_with(&mut store);
-    for action in ["browser-more", "settings", "start-duckduckgo"] {
-        let commands = runner.action(action_id(action));
-        store.pump(&mut runner, commands);
-    }
-    assert_eq!(
-        runner.app().view,
-        View::Settings,
-        "the choice stays in view"
-    );
-    let again = runner_with(&mut store);
-    for app in [runner.app(), again.app()] {
+    for (action, home, search) in [
+        (
+            "start-duckduckgo",
+            "https://duckduckgo.com/",
+            "https://duckduckgo.com/?q=",
+        ),
+        (
+            "start-bing",
+            "https://www.bing.com/",
+            "https://www.bing.com/search?q=",
+        ),
+    ] {
+        let mut store = Store::default();
+        let mut runner = runner_with(&mut store);
+        for step in ["browser-more", "settings", action] {
+            let commands = runner.action(action_id(step));
+            store.pump(&mut runner, commands);
+        }
         assert_eq!(
-            app.home_page.as_ref().unwrap().to_string(),
-            "https://duckduckgo.com/"
+            runner.app().view,
+            View::Settings,
+            "the choice stays in view"
         );
-        assert_eq!(app.searches.search, "https://duckduckgo.com/?q=");
+        let again = runner_with(&mut store);
+        for app in [runner.app(), again.app()] {
+            assert_eq!(app.home_page.as_ref().unwrap().to_string(), home);
+            assert_eq!(app.searches.search, search);
+        }
     }
 }
 
@@ -8198,7 +8209,8 @@ fn choosing_a_start_page_changes_home_and_the_address_bar_for_good() {
 #[test]
 fn settings_marks_the_page_that_opens_whoever_chose_it() {
     for (home, marked) in [
-        (None, "Bing"),
+        (None, "Kagi"),
+        (Some("https://www.bing.com/"), "Bing"),
         (Some("https://kagi.com/"), "Kagi"),
         (Some("https://example.org/news"), "example.org"),
     ] {
