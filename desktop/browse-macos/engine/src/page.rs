@@ -30,6 +30,8 @@ use std::time::{Duration, Instant};
 
 #[path = "desk.rs"]
 mod desk;
+#[path = "marks.rs"]
+mod marks;
 #[path = "mouth.rs"]
 mod mouth;
 #[path = "photos.rs"]
@@ -353,7 +355,8 @@ struct View {
     /// Marked text in the window.
     marks: Vec<Rect>,
     /// What was marked when it was looked at last. Scripts mark text as well.
-    chosen: Option<[(u32, u32); 2]>,
+    /// In the page, and in the field with the focus.
+    chosen: [Option<[(u32, u32); 2]>; 2],
     tiles: tiles::Tiles,
     photos: photos::Photos,
     finding: desk::Finding,
@@ -546,7 +549,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         cursor: (0, String::new()),
         drags: false,
         marks: Vec::new(),
-        chosen: None,
+        chosen: [None; 2],
         tiles: tiles::Tiles::default(),
         photos: photos::Photos::default(),
         finding: desk::Finding::default(),
@@ -1048,10 +1051,11 @@ impl View {
             self.moved |= at <= Instant::now();
             self.due = Some(self.due.map_or(at, |d| d.min(at)));
         }
-        let chosen = self
-            .p
-            .act(|vm| Ok(selection::ordered(vm).map(|(a, b)| [a, b].map(|p| (p.0.raw(), p.1)))));
-        let chosen = chosen.flatten().filter(|c| c[0] != c[1]);
+        let chosen = self.p.act(|vm| {
+            let text = selection::ordered(vm).map(|(a, b)| [a, b].map(|p| (p.0.raw(), p.1)));
+            Ok([text, marks::typed(vm)].map(|c| c.filter(|c| c[0] != c[1])))
+        });
+        let chosen = chosen.unwrap_or_default();
         self.moved |= std::mem::replace(&mut self.chosen, chosen) != chosen;
         if (self.moved || !self.shown) && self.tiles.on {
             if !self.waits_for_pictures() {
@@ -1075,10 +1079,7 @@ impl View {
         self.scene = Some(scene.clone());
         self.marks = match self.p.is_aside() {
             true => Vec::new(),
-            false => self
-                .p
-                .act(|vm| Ok(kobo_page::geometry::marked(vm)))
-                .unwrap_or_default(),
+            false => self.p.act(|vm| Ok(marks::marked(vm))).unwrap_or_default(),
         };
         let pixels = self.pixels(&scene, self.top, self.size[1], true);
         self.numbers.paint += used() - before;
@@ -1129,8 +1130,8 @@ impl View {
             let row = p.width as usize * 3;
             for line in p.data.chunks_exact_mut(row).take(d).skip(u) {
                 for dot in line[l * 3..e.max(l) * 3].chunks_exact_mut(3) {
-                    for (c, part) in dot.iter_mut().zip([178u16, 215, 255]) {
-                        *c = (u16::from(*c) * part / 255) as u8;
+                    for (c, blue) in dot.iter_mut().zip([0u16, 122, 255]) {
+                        *c = ((u16::from(*c) * 178 + blue * 77) / 255) as u8;
                     }
                 }
             }

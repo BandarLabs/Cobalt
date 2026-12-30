@@ -1034,7 +1034,7 @@ impl View {
         if self.p.is_aside() {
             return false;
         }
-        let marked = self.p.act(|vm| Ok(kobo_page::geometry::marked(vm)));
+        let marked = self.p.act(|vm| Ok(super::marks::marked(vm)));
         let mut all = String::new();
         let screens: Vec<_> = { self.tiles.plates.iter() }
             .filter(|p| p.way == Way::Screen)
