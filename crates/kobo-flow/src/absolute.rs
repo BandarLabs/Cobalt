@@ -398,6 +398,12 @@ impl Flow {
                 keeps[i] = !t.safe.own[n] && !t.safe.own_unsafe[n];
             }
         }
+        // How large its contents are does not hang on what its place made of it
+        // the last time.
+        let mut limits = look.size.iter().chain(&look.min).chain(&look.max);
+        if self.told.contains_key(&id) && limits.any(|l| crate::block::is_by_contents(*l)) {
+            self.tell(id, [None; 2]);
+        }
         let mut known = [None; 2];
         let mut room = [Room::Most; 2];
         let fills = |i: usize| [look.size[i], look.min[i], look.max[i]].contains(&Len::Stretch);
