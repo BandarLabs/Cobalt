@@ -365,6 +365,8 @@ pub struct Flow {
     /// Skip flex edge walks until the first forced break appears. A
     /// removed break may leave this hint set but cannot change layout.
     has_forced_breaks: bool,
+    /// Some box asks for no break before it or after it.
+    has_kept_breaks: bool,
     /// Some box has columns, so flexible boxes and grids keep which row each
     /// of their items stands in. Pages without columns never do.
     has_columns: bool,
@@ -462,6 +464,7 @@ impl Flow {
     pub fn new(fonts: Rc<dyn Fonts>) -> Flow {
         Flow {
             has_forced_breaks: false,
+            has_kept_breaks: false,
             has_columns: false,
             nodes: store::Store::default(),
             free: Vec::new(),
@@ -535,6 +538,7 @@ impl Flow {
     /// they need for it was not kept before.
     fn note_breaks(&mut self, look: &Look) {
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.has_kept_breaks |= look.avoid_column_before || look.avoid_column_after;
         if look.columns.is_some() && !self.has_columns {
             self.has_columns = true;
             if self.nodes.len() > 0 {

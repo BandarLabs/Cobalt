@@ -286,9 +286,14 @@ impl Flow {
     /// but its hypothetical position in an absolute box is in the fragment
     /// containing that point. A trailing point belongs to the last fragment.
     pub(super) fn fixed_static_point(&self, inside: Id, point: [f32; 2]) -> [f32; 2] {
-        if inside == crate::PAGE || !self.node(inside).look.is_out() {
-            return point;
+        match inside == crate::PAGE || !self.node(inside).look.is_out() {
+            true => point,
+            false => self.point_in_columns(inside, point),
         }
+    }
+    /// Where a point in a box is once that went to its columns, still from where
+    /// the box begins.
+    pub(super) fn point_in_columns(&self, inside: Id, point: [f32; 2]) -> [f32; 2] {
         let Some(slice) = self.slice(inside) else {
             return point;
         };
@@ -595,8 +600,13 @@ impl Flow {
         // Rows of columns that begin somewhere within one, and what goes over
         // all columns from within a block, are for the plan below.
         let is_simple = nested.is_none() && overs.is_empty();
-        let mut strip = match is_simple && (!wrap || (limit.is_some() && top <= 0.0)) {
-            true => self.strip(run, before, [top, bottom], n, limit, fills),
+        // Those in columns begin with the room that is left in the first of these.
+        let rest = nested.filter(|r| r.block_step.is_some() && fills && !wrap);
+        let rest = rest.map(|r| r.stride);
+        let mut strip = match (is_simple || (rest.is_some() && overs.is_empty()))
+            && (!wrap || (limit.is_some() && top <= 0.0))
+        {
+            true => self.strip(run, before, [top, bottom], n, limit, fills, rest),
             false => None,
         };
         let is_strip = strip.is_some();
@@ -822,7 +832,7 @@ impl Flow {
             fit([top, bottom], limit)
         };
         let mut starts = match (&strip, &planned) {
-            (Some(s), _) => (0..s.count).map(|k| top + k as f32 * s.high).collect(),
+            (Some(s), _) => s.starts.clone(),
             (None, Some(p)) => p.starts.clone(),
             (None, None) => split(high),
         };

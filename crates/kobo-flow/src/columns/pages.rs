@@ -613,15 +613,19 @@ impl Flow {
         out
     }
     /// Whether anything in a box that lays out its contents by itself asks for
-    /// a break.
+    /// a break, or for none.
     fn has_breaks_within(&self, id: Id) -> bool {
-        if !self.has_forced_breaks {
+        if !self.has_forced_breaks && !self.has_kept_breaks {
             return false;
         }
         let mut work = vec![id];
         while let Some(i) = work.pop() {
             let n = self.node(i);
-            if i != id && n.look.column_breaks != [false; 2] {
+            let look = &n.look;
+            let asks = look.column_breaks != [false; 2]
+                || look.avoid_column_before
+                || look.avoid_column_after;
+            if i != id && asks {
                 return true;
             }
             if n.look.columns.is_none() {
