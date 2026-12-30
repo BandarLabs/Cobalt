@@ -1,3 +1,4 @@
+@namespace html url(http://www.w3.org/1999/xhtml);
 address, article, aside, blockquote, body, center, dd, details, dialog, dir, div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext, pre, search, section, summary, ul, xmp { display: block; }
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title { display: none; }
 svg title, svg script, svg style { display: inline; }
@@ -5,7 +6,7 @@ svg title, svg script, svg style { display: inline; }
 embed[hidden] { display: inline; width: 0; height: 0; }
 [hidden=until-found i]:not(embed), details:not([open]) > :not(summary:first-of-type) { content-visibility: hidden; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
-@media (scripting) { noscript { display: none !important; } }
+@media (scripting) { html|noscript { display: none !important; } }
 input[type=hidden i], audio:not([controls]) { display: none !important; }
 slot { display: contents; }
 html { color: canvastext; }
