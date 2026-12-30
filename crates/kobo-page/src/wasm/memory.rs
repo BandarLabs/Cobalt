@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 /// The most that one memory may become. More than that is refused as if the
 /// system had none left, which modules are ready for.
-const MOST: usize = 1 << 30;
+pub const MOST: usize = 1 << 30;
 const PAGES: f64 = 65_536.0;
 /// Counts so much more memory as something that the page keeps, so that it is
 /// looked for soon when it is garbage. A module may well have more than a page

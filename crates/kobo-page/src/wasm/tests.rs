@@ -90,6 +90,16 @@ fn both_see_the_same_memory() {
     assert_eq!(said(&mut p, r), "1,4,RangeError");
 }
 #[test]
+fn a_module_that_asks_for_too_much_memory_is_told_so() {
+    let mut p = page();
+    // `(memory 1)`, which names no most, and a function that lets it grow.
+    let r = "var g = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127, 3, 2, 1, 0, 5, 3, 1, 0, 1,
+        7, 5, 1, 1, 103, 0, 0, 10, 8, 1, 6, 0, 32, 0, 64, 0, 11]))).exports.g;
+        [g(16384), g(65535), g(-1), g(1), g(16383), g(0)].join()";
+    assert_eq!(said(&mut p, r), "-1,-1,-1,1,-1,2");
+}
+#[test]
 fn tables_globals_and_values_of_scripts_are_held() {
     let mut p = page();
     let r = "x.count.value = 6; x.table.set(2, x.add1);

@@ -4,12 +4,48 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use wasmi::core::{LimiterError, ResourceLimiter};
 use wasmi::{Memory, MemoryType, Store};
 
 const PAGE: usize = 1 << 16;
 /// With more than this the bytes would be written over with zeros one by one,
 /// and all of them would be real at once.
 const ALIGN: usize = 16;
+
+/// Refuses a memory that would become larger than a room was made. A module is
+/// told of that like of a system that has no memory left. The interpreter by
+/// itself takes it for a mistake of ours and panics.
+///
+/// The number has to be the limit that all rooms of the store are made with.
+#[derive(Debug, Clone, Copy)]
+pub struct Limit(pub usize);
+impl ResourceLimiter for Limit {
+    fn memory_growing(
+        &mut self,
+        _: usize,
+        desired: usize,
+        _: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        Ok(desired <= self.0)
+    }
+    fn table_growing(
+        &mut self,
+        _: usize,
+        _: usize,
+        _: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        Ok(true)
+    }
+    fn instances(&self) -> usize {
+        usize::MAX
+    }
+    fn tables(&self) -> usize {
+        usize::MAX
+    }
+    fn memories(&self) -> usize {
+        usize::MAX
+    }
+}
 
 /// Memory for one module, as large as it may ever get. The system gives real
 /// memory only for what is used of it.
@@ -25,7 +61,8 @@ pub struct Room {
 }
 impl Room {
     /// Makes the memory in a store, which keeps the room for as long as it is
-    /// there itself. `None` if there is not enough for the least it asks for.
+    /// there itself. `None` if there is not enough for the least it asks for. The
+    /// store needs a [`Limit`] of the same number.
     pub fn memory<T: AsMut<Vec<Rc<Room>>>>(
         store: &mut Store<T>,
         ty: MemoryType,
