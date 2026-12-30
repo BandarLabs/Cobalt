@@ -407,7 +407,10 @@ fn input(
         Type::Checkbox | Type::Radio => fixed(13.0 * zoom, 13.0 * zoom),
         Type::Range => field(129.0 * zoom, 16.0 * zoom),
         Type::Color => field(42.0 * zoom, 21.0 * zoom),
-        Type::Image => picture(vm, n),
+        Type::Image => match crate::image::words_for(p, n) {
+            Some(t) => return (Kind::Box, Inside::Text(t)),
+            None => picture(vm, n),
+        },
         Type::File => {
             let b = file_button(vm, fonts, n, font, line);
             field(
