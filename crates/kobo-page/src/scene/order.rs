@@ -747,7 +747,7 @@ impl Painter<'_, '_> {
             .collect();
         let mut k = 0;
         frames.retain(|_| {
-            let base = place.fragments.get(k).map(|f| f.base);
+            let base = place.fragments.get(k).map(|f| f.base - place.moved[1]);
             k += 1;
             let part = base.and_then(|y| tops.iter().rposition(|top| *top <= y));
             part.map_or(0, |p| p + 1) == nth

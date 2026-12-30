@@ -1540,3 +1540,88 @@ fn each_piece_of_a_box_in_columns_shows_as_much_around_it_as_the_margin_says() {
     assert_eq!(page.grey(115, 25), 255);
     assert_eq!(page.grey(105, 65), 255);
 }
+#[test]
+fn the_ground_of_a_column_shows_in_all_of_each_cell_that_begins_there() {
+    let seen = Seen::of(
+        "<style>td{padding:0;width:20px;height:20px}</style>\
+         <table cellspacing=10><col><col style='background:#000'><col>\
+         <tr><td><td><td><tr><td colspan=2><td><tr><td><td colspan=2></table>",
+    );
+    assert_eq!(seen.ink([10, 10, 80, 20]), 400, "one cell of the first row");
+    assert_eq!(seen.ink([0, 30, 100, 40]), 0, "one that began before");
+    assert_eq!(seen.ink([40, 70, 50, 20]), 1000, "one that goes on");
+}
+#[test]
+fn no_rule_of_a_table_goes_through_a_cell_that_spans_several() {
+    let seen = Seen::of(
+        "<style>td{padding:0;width:20px;height:20px}</style><table rules=all>\
+         <tr><td><td><tr><td colspan=2></table>",
+    );
+    assert_eq!(seen.ink([0, 10, 60, 1]), 1);
+    assert_eq!(seen.ink([0, 30, 60, 1]), 0);
+}
+#[test]
+fn the_back_of_a_box_is_what_shows_when_it_is_turned_and_not_when_it_is_mirrored() {
+    let ink = |by: &str| {
+        Seen::of(&format!(
+            "<div style='width:20px;height:20px;background:#000;backface-visibility:hidden;\
+             transform:{by}'></div>"
+        ))
+        .ink([0, 0, 20, 20])
+    };
+    assert_eq!(ink("none"), 400);
+    assert_eq!(ink("scaleX(-1)"), 400);
+    assert_eq!(ink("rotateY(180deg)"), 0);
+    assert_eq!(ink("rotateY(180deg) scaleX(-1)"), 0);
+}
+#[test]
+fn a_field_that_is_as_large_as_its_text_shows_that_text() {
+    let ink = |style: &str| {
+        Seen::of(&format!(
+            "<textarea style='border:0;padding:0;margin:0;resize:none;display:block;{style}'>\
+             Many</textarea>"
+        ))
+        .ink([0, 0, 100, 20])
+    };
+    let told = ink("width:100px;height:40px");
+    assert!(told > 0);
+    assert_eq!(ink("field-sizing:content"), told);
+}
+#[test]
+fn what_is_chosen_has_the_accent_that_the_page_asks_for() {
+    let html = |style: &str| {
+        format!(
+            "<input type=checkbox checked style='margin:0;display:block;width:20px;height:20px;\
+             {style}'>"
+        )
+    };
+    let page = |style: &str| Seen::of(&html(style));
+    assert!(page("accent-color:#000").grey(3, 3) < 20);
+    assert!(page("accent-color:#eee").grey(3, 3) > 200);
+    assert_ne!(page("").grey(3, 3), page("accent-color:#000").grey(3, 3));
+    // A sign on something light is dark, and one on something dark is light.
+    let sign = |style: &str| {
+        let scene = page_of(&html(style)).scene().expect("a page");
+        let found = scene.items.iter().find_map(|i| match i {
+            Item::Drawing { svg, .. } => svg.split("stroke=\"").nth(1)?.get(..7).map(String::from),
+            _ => None,
+        });
+        found.expect("a sign")
+    };
+    assert_eq!(sign("accent-color:#000"), "#ffffff");
+    assert_eq!(sign("accent-color:#eee"), "#000000");
+}
+#[test]
+fn what_is_moved_with_a_block_in_it_paints_its_ground_below_its_text() {
+    let ink = |top: &str| {
+        Seen::of(&format!(
+            "<body style='margin:0'><div style='padding-top:40px;line-height:20px'>\
+             <span style='position:relative;top:{top};background:#ddd'>Many\
+             <b style='display:block'>One</b>Two</span></div>"
+        ))
+    };
+    let still = ink("0").ink([0, 40, 100, 20]);
+    assert!(still > 0);
+    assert_eq!(ink("20px").ink([0, 60, 100, 20]), still);
+    assert_eq!(ink("-20px").ink([0, 20, 100, 20]), still);
+}
