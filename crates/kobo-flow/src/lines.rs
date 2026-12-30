@@ -1248,7 +1248,8 @@ impl Flow {
             true => self.apart(last, id, a, b),
             false => 0.0,
         };
-        if !(Rc::ptr_eq(a, b) || a == b) {
+        let is_same = Rc::ptr_eq(a, b) || a == b;
+        if !is_same && a.keeps_halves() == b.keeps_halves() {
             return more;
         }
         let blank = |c: char| match c.is_ascii_whitespace() {
@@ -1257,18 +1258,25 @@ impl Flow {
         };
         let before = self.letters_before(last.0, last.1)[1].map(blank);
         let start = self.node(id).taken;
-        let (Some(a), Some(c)) = (before, self.letter_at(id, start).map(blank)) else {
+        let (Some(x), Some(c)) = (before, self.letter_at(id, start).map(blank)) else {
             return 0.0;
         };
         if more > 0.0 {
             return more;
         }
-        if a == ' ' && c == ' ' {
+        if x == ' ' && c == ' ' {
             return 0.0;
         }
-        let both: String = [a, c].iter().collect();
-        let (first, second) = both.split_at(a.len_utf8());
-        let of = |t: &str| self.fonts.width(b, t);
+        let font = match is_same {
+            true => b,
+            false => match gives_way(x, c, a, b) {
+                Some(font) => font,
+                None => return 0.0,
+            },
+        };
+        let both: String = [x, c].iter().collect();
+        let (first, second) = both.split_at(x.len_utf8());
+        let of = |t: &str| self.fonts.width(font, t);
         of(&both) - of(first) - of(second)
     }
     /// The room between the last letter of a text up to there and the first
@@ -2148,4 +2156,26 @@ impl Flow {
         run.strut = Strut::default();
         run.lead = false;
     }
+}
+/// The font of the one of two signs that gives up half of its room, where only
+/// one of the two is to keep it and nothing else about their fonts differs.
+fn gives_way<'a>(x: char, y: char, a: &'a Font, b: &'a Font) -> Option<&'a Font> {
+    if !text::draw_near(x, y) {
+        return None;
+    }
+    let (own, other) = match text::is_first_nearer(x, y) {
+        true => (a, b),
+        false => (b, a),
+    };
+    if own.keeps_halves() {
+        return None;
+    }
+    let mut plain = other.clone();
+    if let Some(d) = &mut plain.details {
+        Rc::make_mut(d).keeps_halves = false;
+        if **d == Default::default() {
+            plain.details = None;
+        }
+    }
+    (plain == *own).then_some(own)
 }

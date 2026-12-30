@@ -272,6 +272,10 @@ pub fn draw_near(a: char, b: char) -> bool {
     (closes_wide(a) && (closes_wide(b) || opens_wide(b) || is_empty(b)))
         || (opens_wide(b) && (opens_wide(a) || is_empty(a)))
 }
+/// Of two signs that draw near, whether the first gives up its empty half.
+pub(crate) fn is_first_nearer(a: char, b: char) -> bool {
+    closes_wide(a) && !opens_wide(b)
+}
 /// How much less room two signs take at this place in a text than each by
 /// itself. The font is asked, as it may not have them. For `prefix` only what
 /// the first gives up counts: the second does so on the other side of the cut.
@@ -289,7 +293,7 @@ pub(crate) fn pair_change(
     let (Some(a), Some(b)) = (last, right.chars().next()) else {
         return 0.0;
     };
-    let is_first = closes_wide(a) && !opens_wide(b);
+    let is_first = is_first_nearer(a, b);
     let is_turned = matches!(font.turned(), Turned::Together | Turned::Upright);
     if !draw_near(a, b) || prefix && !is_first || font.keeps_halves() || is_turned {
         return 0.0;
