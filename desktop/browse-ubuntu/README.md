@@ -18,6 +18,27 @@ The build also produces a Debian package for desktop integration. Use PROFILE=qu
 
 Use Ctrl+L to focus the address bar, Ctrl+T and Ctrl+W for tabs, Ctrl+Shift+T to reopen a tab, Ctrl+Shift+N for a private window, Alt+Left and Alt+Right to navigate, Ctrl+F to search, Ctrl+D to bookmark, and Ctrl with +, − or 0 to zoom or reset. Report a Problem saves a local report with the URL. It does not upload anything.
 
+## Profile-guided Linux build
+
+For a native release trained on a local library search page, install Rust’s
+matching profile tool and select the optional `pgo` build.
+
+```sh
+rustup component add llvm-tools-preview
+PROFILE=pgo desktop/browse-ubuntu/build.sh
+```
+
+This compiles the engine twice. The first binary filters books, rebuilds a grid,
+changes selection and scrolls through the bundled page. The second uses those
+execution counts to optimize the Rust code. Training uses a fresh page process
+and no browsing history, live network or benchmark assets. It needs Python 3
+with the GTK bindings listed above. Set `LLVM_PROFDATA` to use an existing
+matching tool. The output archives have `smalt-pgo` in their names.
+The normal build remains the default. Results depend on the processor and
+the profile collected during each build. Check the entire workload mix before
+distributing a trained binary. The Ryzen 5 5600G trials improved reader and
+long-document times, but Angular ran slower in one of the builds.
+
 ## Graphics and isolation
 
 - The Rust painter rasterizes page tiles. GTK uses desktop OpenGL for compositing when available, with a Cairo fallback. SMALT_GRAPHICS_INFO=1 prints the compositor. SMALT_SOFTWARE=1 requests Cairo for the window only.

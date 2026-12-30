@@ -7,21 +7,27 @@ engine="$root/desktop/browse-macos/engine"
 out=${OUT:-"$root/target/ubuntu"}
 profile=${PROFILE:-release}
 case "$profile" in
-    quick|release) ;;
-    *) echo 'PROFILE must be quick or release' >&2; exit 2 ;;
+    quick|release|pgo) ;;
+    *) echo 'PROFILE must be quick, release or pgo' >&2; exit 2 ;;
 esac
 case $(uname -s) in
     Linux) ;;
     *) echo 'Run this build on Linux.' >&2; exit 2 ;;
 esac
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$engine/target"}
-cargo build --locked --profile "$profile" --manifest-path "$engine/Cargo.toml"
+if [ "$profile" = pgo ]; then
+    /usr/bin/python3 "$here/train.py" "$engine/Cargo.toml" "$CARGO_TARGET_DIR/pgo"
+    binary="$CARGO_TARGET_DIR/pgo/browse-engine"
+else
+    cargo build --locked --profile "$profile" --manifest-path "$engine/Cargo.toml"
+    binary="$CARGO_TARGET_DIR/$profile/browse-engine"
+fi
 mkdir -p "$out"
 stage=$(mktemp -d "$out/.smalt.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/usr/lib/smalt"
 install -d "$app"
-install -m755 "$here/smalt" "$CARGO_TARGET_DIR/$profile/browse-engine" "$app/"
+install -m755 "$here/smalt" "$binary" "$app/"
 install -m644 "$here/browser.py" "$here/tiles.py" "$here/wire.py" "$here/smalt.svg" "$root/LICENSE" "$app/"
 "${CC:-cc}" -O2 -Wall -Wextra -fPIC -shared -o "$app/tiles_gl.so" "$here/tiles_gl.c" -lGL
 # Keep a standalone archive for trying the browser without installing it.
