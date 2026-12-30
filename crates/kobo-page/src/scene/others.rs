@@ -141,7 +141,7 @@ mod tests {
         p.end();
         let mut items = Vec::new();
         for _ in 0..4 {
-            items = p.scene().expect("a page").items.iter().cloned().collect();
+            items = p.scene().expect("a page").items.to_vec();
             p.run(Duration::from_millis(100));
         }
         let asked = asked.borrow().clone();

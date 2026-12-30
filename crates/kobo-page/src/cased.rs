@@ -111,7 +111,7 @@ pub fn goes_on(vm: &mut Vm, n: NodeId) -> bool {
         down = false;
         let dom = &page(vm).dom;
         match &dom.node(at).data {
-            Data::Text(t) | Data::CData(t) if t.len() > 0 => {
+            Data::Text(t) | Data::CData(t) if !t.is_empty() => {
                 return ends_inside(&t.slice(t.len().saturating_sub(TAIL), t.len()).to_str());
             }
             Data::Element(e) => {
