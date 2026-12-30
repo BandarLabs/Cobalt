@@ -8,9 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.95
-Articles: read them as a magazine, up to four to a page. The list is one tap away.
-Books: hold a book or an article for its details, or to mark it read, archive or delete it.
-Sleep wallpaper: open Verses once, then choose Poem of the day under Dynamic in Settings.
-Browse: open on Google, Bing, DuckDuckGo or Kagi.
-Launcher: the last tab now says Exit, and the first screen appears whole.
+0.3.96
+Browse: update Browse in App Store, then tap an address to select it or use Clear to erase it.
+Typing: see your words in the search box on the page as you type.
+Web pages: tables and columns follow the layout of more sites.
