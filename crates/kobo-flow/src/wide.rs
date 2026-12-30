@@ -3,7 +3,7 @@
 use crate::block::acts_auto_across;
 use crate::lines::Item;
 use crate::style::{
-    AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, RubyOverhang, Which,
+    AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, Mode, RubyOverhang, Which,
 };
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
@@ -170,12 +170,13 @@ impl Flow {
         (count, width): (Option<u16>, Option<f32>),
     ) -> [f32; 2] {
         let look = self.node(id).look.clone();
-        let goes_over = |flow: &Self, k: Id| {
-            let kid = &flow.node(k).look;
-            kid.column_span_all && !kid.is_out() && !kid.floats() && !flow.is_inline(k)
-        };
-        let (over, own): (Vec<Id>, Vec<Id>) =
-            kids.iter().copied().partition(|&k| goes_over(self, k));
+        let (mut own, mut over) = (Vec::new(), [0.0f32; 2]);
+        for &k in kids {
+            match self.wide_over(k, axis, look.mode, 0) {
+                Some(w) => over = [over[0].max(w[0]), over[1].max(w[1])],
+                None => own.push(k),
+            }
+        }
         let [mut least, mut most] = self.wide_kids(id, &own, axis);
         let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
         let n = f32::from(count.unwrap_or(1).max(1));
@@ -185,11 +186,31 @@ impl Flow {
             None => least = least * n + gap * (n - 1.0),
         }
         most = most * n + gap * (n - 1.0);
-        for k in over {
-            let w = self.wide_outside(k, axis);
-            (least, most) = (least.max(w[0]), most.max(w[1]));
+        [least.max(over[0]), most.max(over[1])]
+    }
+    /// The same for something that goes over all columns, or a block with nothing
+    /// else in it than one that does.
+    fn wide_over(&mut self, id: Id, axis: usize, mode: Mode, deep: usize) -> Option<[f32; 2]> {
+        let n = self.node(id);
+        let look = &n.look;
+        if look.is_out() || look.floats() || self.is_inline(id) || deep > 64 {
+            return None;
         }
-        [least, most]
+        if look.column_span_all {
+            return Some(self.wide_outside(id, axis));
+        }
+        if self.is_closed(id, mode) || look.holds_fixed || !look.size[axis].is_auto() {
+            return None;
+        }
+        let mut kids = n.kids.iter().copied().filter(|&k| !self.is_blank(k));
+        let only = kids.next()?;
+        if kids.next().is_some() {
+            return None;
+        }
+        let w = self.wide_over(only, axis, mode, deep + 1)?;
+        let e = self.edges(id, None);
+        let edges = e.margin_along(axis) + e.inner_along(axis);
+        Some(w.map(|w| w + edges))
     }
     /// How much a box that is as wide as its contents grows by what its edges
     /// take of a room that is known. Without that, shares of it are nothing.
