@@ -91,6 +91,10 @@ struct Desk {
     failed: Vec<String>,
 }
 impl Desk {
+    /// No more of the page comes, and none of it is left here.
+    fn is_all_read(&self) -> bool {
+        self.is_whole && self.text.is_empty()
+    }
     fn take(&mut self, m: Msg) {
         match m.kind {
             b'H' => {
@@ -571,7 +575,9 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         for bytes in more {
             v.p.read_bytes(&bytes);
         }
-        if !is_read && v.desk.borrow().is_whole {
+        // A script in what was just read may have waited for something, and the
+        // rest of the page has come meanwhile. That is read before it ends.
+        if !is_read && v.desk.borrow().is_all_read() {
             is_read = true;
             v.p.end();
         }
@@ -1244,4 +1250,31 @@ fn what_the_window_hands_a_form_reaches_it_and_not_the_cookies() {
     assert_eq!(desk.ui.len(), 2);
     desk.take(Msg::new(b'@', 1).with(""));
     assert_eq!(desk.ui.len(), 2);
+}
+#[cfg(test)]
+#[test]
+fn a_page_does_not_end_before_the_pieces_that_came_while_a_script_waited_are_read() {
+    let (to, from) = std::sync::mpsc::channel();
+    let mut desk = Desk {
+        from,
+        came: VecDeque::new(),
+        text: VecDeque::new(),
+        is_whole: false,
+        ui: VecDeque::new(),
+        open: HashSet::new(),
+        jar: Jar::new(),
+        reply: None,
+        parts: VecDeque::new(),
+        asked: 0,
+        failed: Vec::new(),
+    };
+    to.send(Msg::new(crate::fetch::MORE, 0).with("the rest"))
+        .unwrap();
+    to.send(Msg::new(crate::fetch::END, 0)).unwrap();
+    // This is what a script that waits for an answer does.
+    desk.wait(Duration::ZERO);
+    desk.look();
+    assert!(desk.is_whole && !desk.is_all_read());
+    assert_eq!(desk.text.pop_front().as_deref(), Some(&b"the rest"[..]));
+    assert!(desk.is_all_read());
 }
