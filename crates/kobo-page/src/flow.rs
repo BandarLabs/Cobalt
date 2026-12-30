@@ -171,6 +171,10 @@ impl<'a> Shown<'a> {
     pub fn kids(self, id: Id) -> &'a [Id] {
         self.d.flow.shown_kids(id)
     }
+    /// The same in the order they are painted in.
+    pub fn painted_kids(self, id: Id) -> std::borrow::Cow<'a, [Id]> {
+        self.d.flow.painted_kids(id)
+    }
     /// The boxes that the layout made for one itself.
     pub fn made(self, id: Id) -> &'a [Id] {
         self.d.flow.made(id)

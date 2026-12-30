@@ -1494,7 +1494,7 @@ impl Boxes {
                     found.extend(owner.map(|n| (key, one(n))));
                 }
             }
-            for &k in d.flow.shown_kids(id).iter().rev() {
+            for &k in d.flow.painted_kids(id).iter().rev() {
                 if d.flow.is_hidden(k) {
                     continue;
                 }

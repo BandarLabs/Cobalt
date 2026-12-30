@@ -293,6 +293,8 @@ struct Rare {
     /// Whether no cell in the first row of a table has a line, and none in its
     /// last.
     lineless: [bool; 2],
+    /// Whether that is a table with a single row.
+    has_one_row: bool,
     /// How far floats push in the first line of an item of a list.
     aside: f32,
     /// What stands at the end of its last line, where more is not shown.
@@ -804,6 +806,25 @@ impl Flow {
             true => &[],
             false => self.kids(id),
         }
+    }
+    /// The same in the order they are painted in. The items of a flexible box or
+    /// a grid are painted as they stand there.
+    pub fn painted_kids(&self, id: Id) -> std::borrow::Cow<'_, [Id]> {
+        let kids = self.shown_kids(id);
+        let display = self.node(id).look.display;
+        let order = |k: Id| {
+            let look = &self.node(k).look;
+            match look.is_out() {
+                true => 0,
+                false => look.tracks.as_ref().map_or(0, |t| t.order),
+            }
+        };
+        if !(display.is_flex() || display.is_grid()) || kids.iter().all(|&k| order(k) == 0) {
+            return kids.into();
+        }
+        let mut kids = kids.to_vec();
+        kids.sort_by_key(|&k| order(k));
+        kids.into()
     }
     /// The boxes that were made for one because some of what it holds cannot
     /// stand there by itself, such as the table around rows in a block.
