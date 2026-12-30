@@ -200,9 +200,10 @@ impl Painter<'_, '_> {
     }
     pub(super) fn text(&mut self, id: Id) {
         if let Some(Source::Own(n)) = self.d.source(id) {
-            // It is there for the size of the field, which paints it.
+            // It is there for the size of the field, which paints what is
+            // typed itself, as it does where its size is told.
             if crate::forms::is_text_area(&crate::page::page(self.vm).dom, n) {
-                return;
+                return self.content(self.d.parent(id));
             }
         }
         let owner = self.styled(id);

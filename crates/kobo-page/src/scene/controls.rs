@@ -784,6 +784,20 @@ impl Painter<'_, '_> {
         }
         self.push(Item::Pop);
     }
+    /// The color of what is chosen or full in a control, and one that can be
+    /// told from it for what is drawn on that.
+    fn accent(&mut self, n: NodeId) -> (Color, Color) {
+        use crate::css::color::{Around, Color as Said};
+        let Some(own) = crate::css::accent::of(self.vm, (n, 0)) else {
+            return (FULL, WHITE);
+        };
+        let other = Said::Contrast(Box::new(Said::Known(own))).resolve(&Around::NOBODY);
+        let other = other.and_then(|c| super::read::color(&c.write()));
+        match super::read::color(&own.write()) {
+            Some(own) => (own, other.unwrap_or(WHITE)),
+            None => (FULL, WHITE),
+        }
+    }
     fn tick(&mut self, n: NodeId, t: Type, r: Rect, off: bool) {
         let on = forms::is_checked(page(self.vm), n);
         let side = r.size[0].min(r.size[1]);
@@ -792,19 +806,24 @@ impl Painter<'_, '_> {
             true => FAINT,
             false => c,
         };
+        let (full, ink) = match on {
+            true => self.accent(n),
+            false => (FULL, WHITE),
+        };
         if t == Type::Radio {
             self.fill(round(r, side), WHITE);
-            self.edge(round(r, side), 1.0, faint(if on { FULL } else { EDGE }));
+            self.edge(round(r, side), 1.0, faint(if on { full } else { EDGE }));
             if on {
                 let dot = middle(r, side * 0.62, side * 0.62);
-                self.fill(round(dot, side), faint(FULL));
+                self.fill(round(dot, side), faint(full));
             }
             return;
         }
         let shape = round(r, 2.0 * side / 13.0);
         if on {
-            self.fill(shape, faint(FULL));
-            self.drawn(r, [13.0; 2], "M2.7 6.8 L5.3 9.4 L10.2 3.6", WHITE, 2.0);
+            self.fill(shape, faint(full));
+            let ink = if off { WHITE } else { ink };
+            self.drawn(r, [13.0; 2], "M2.7 6.8 L5.3 9.4 L10.2 3.6", ink, 2.0);
         } else {
             let ground = match off {
                 true => Color([239, 239, 239, 77]),
@@ -903,7 +922,10 @@ impl Painter<'_, '_> {
         );
         match thumb {
             Some(k) => self.piece(k, knob),
-            None => self.fill(round(knob, 8.0), FULL),
+            None => {
+                let (full, _) = self.accent(n);
+                self.fill(round(knob, 8.0), full);
+            }
         }
     }
     /// How far along a slider stands.
@@ -954,7 +976,7 @@ impl Painter<'_, '_> {
         let full = if off {
             Color([203, 203, 203, 255])
         } else {
-            FULL
+            self.accent(n).0
         };
         self.fill(round(track, 4.0), TRACK);
         self.edge(round(track, 4.0), 1.0, TRACK_EDGE);
@@ -999,7 +1021,7 @@ impl Painter<'_, '_> {
         let tint = if kind == Kind::Meter {
             Color([16, 124, 16, 255])
         } else {
-            FULL
+            self.accent(n).0
         };
         let done = match part {
             Some(p) => rect(bar.at[0], bar.at[1], bar.size[0] * p, bar.size[1]),
