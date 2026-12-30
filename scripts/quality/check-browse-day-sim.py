@@ -65,6 +65,8 @@ class Site(http.server.BaseHTTPRequestHandler):
     pages, files = pages()
     # What the site does wrong at the moment: nothing, 'down' or 'cut'.
     fault = None
+    # How often the scripts of a page have asked for something.
+    asked = 0
 
     def log_message(self, *_):
         pass
@@ -75,6 +77,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         status = 200
         if path == '/data.json':
             kind, body = 'application/json', json.dumps(list(range(2000))).encode()
+            Site.asked += 1
         if Site.fault == 'down' and path in self.pages:
             status, body = 503, b'<p>Back soon.'
         self.send_response(status)
@@ -245,15 +248,21 @@ def main():
                 while read_for() < args.hours * 3600 and not problems:
                     path = paths[number % len(paths)]
                     # A site that fails, every seventh time, and is whole again
-                    # when it is asked for the second time.
-                    Site.fault = {3: 'down', 10: 'cut'}.get(number % 14)
+                    # when it is asked for the second time. Not in the first
+                    # round, which leaves a picture of each page.
+                    Site.fault = {3: 'down', 10: 'cut'}.get(number % 14) if number >= len(paths) else None
                     started = time.monotonic()
                     attempt = 0
                     while True:
                         lost = pauses.lost
                         try:
+                            whole, asked = Site.fault is None, Site.asked
                             visit(path, number % 4)
                             Site.fault = None
+                            if whole:
+                                drive('expect-missing The site did not answer')
+                                if path == '/scripts' and Site.asked == asked:
+                                    raise RuntimeError('the scripts of the page did not run')
                             if number < len(paths):
                                 # What each page looked like the first time.
                                 drive(f'shot page{path.replace("/", "-")}')
