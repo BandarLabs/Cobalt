@@ -716,6 +716,15 @@ impl Flow {
                         rows = together(rows);
                     }
                 }
+                if limit.is_none() && !fills {
+                    let more = self.held_in(run, &parts);
+                    if !more.is_empty() {
+                        let deepest = more.iter().filter(|h| h.1).map(|h| h.0[1]);
+                        bottom = deepest.fold(bottom, f32::max);
+                        rows.extend(more.iter().filter(|h| !h.1).map(|h| h.0));
+                        rows = together(rows);
+                    }
+                }
                 (parts, rows)
             }
         };
@@ -1131,10 +1140,12 @@ impl Flow {
                 // Where its far side is what others are measured from, they are
                 // so from the end of its column.
                 let only = only.filter(|_| !(run.mode.vertical && run.mode.from_right));
-                if let Some([_, by]) = only {
+                // One that is not to be cut has its whole height already.
+                if let Some([_, by]) = only.filter(|_| part.divided) {
                     self.node_mut(id).place.size[block] += by;
                 }
-                let split = only.is_none() && (split || !tall.is_empty());
+                let is_whole = only.is_some() || (!part.divided && !tall.is_empty());
+                let split = !is_whole && (split || !tall.is_empty());
                 if !overhang && (split || holds_child) {
                     // At the end of an unconstrained balanced set, an empty
                     // containing block anchors its child in the last column.
@@ -1165,12 +1176,21 @@ impl Flow {
                                 && part.passes_breaks
                                 && self.node(id).look.size[block].is_auto())
                                 || (!fills && limit.is_none() && self.wrapped_rows(id))));
+                    // What it holds stays with it in the one column it is in.
+                    let own = match is_whole {
+                        true => starts.partition_point(|s| *s <= placement + 0.01).max(1),
+                        false => breaks.len(),
+                    };
                     self.node_mut(id).rare().column_slice = Some(Slice {
                         owner: run.owner,
-                        breaks: breaks.clone(),
+                        breaks: match own < breaks.len() {
+                            true => breaks[..own].into(),
+                            false => breaks.clone(),
+                        },
                         mode: run.mode,
                         start: placement,
-                        continuation: (!wrap && !balanced_end).then_some([each + gap, high]),
+                        continuation: (!wrap && !balanced_end && !is_whole)
+                            .then_some([each + gap, high]),
                         trimmed: trimmed.clone(),
                         repeated: match &strip {
                             Some(s) => s.repeated.get(i).copied().unwrap_or_default(),
@@ -1178,7 +1198,10 @@ impl Flow {
                         },
                         fill_lines,
                         again: again(id),
-                        tall: tall.into(),
+                        tall: match is_whole {
+                            true => Rc::default(),
+                            false => tall.into(),
+                        },
                     });
                     stirred[i] = true;
                 }
@@ -1357,6 +1380,100 @@ impl Flow {
                 [y - before, y + f.size[block] + after]
             } else {
                 [y, y]
+            }
+        }
+    }
+    /// Boxes placed by hand in others that stand in the columns: from where to
+    /// where they go before they are divided, and again what is in them that is
+    /// never divided. Columns that are balanced have to have room for them.
+    fn held_in(&mut self, run: &Run, parts: &[Part]) -> Vec<([f32; 2], bool)> {
+        let mut out = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let look = &self.node(part.id).look;
+            if !look.is_out() || look.position == crate::style::Position::Fixed {
+                continue;
+            }
+            let Some(up) = part.up else { continue };
+            let axes = |i: usize| match parts[i].up {
+                Some(u) => Axes::in_box(run.mode, self.node(parts[u].id).place.size),
+                None => Axes::default(),
+            };
+            let block = run.mode.block();
+            let holder = self.holder(part.id);
+            let mut around = Some(up);
+            while around.is_some_and(|a| parts[a].id != holder) {
+                around = around.and_then(|a| parts[a].up);
+            }
+            let Some(around) = around else { continue };
+            let p = &self.node(holder).place;
+            let top = parts[around].from + axes(around).in_flow(p.at, p.moved, p.size[block]);
+            let inset = run.mode.sides(look.inset);
+            let border = run.mode.sides(p.border).before;
+            let at = match (self.len(inset.before, None), inset.after.is_auto()) {
+                (Some(y), _) => top + border + y,
+                // It stands in the flow.
+                (None, true) => part.from + axes(i).offset(self.node(part.id).place.still, 0.0),
+                (None, false) => continue,
+            };
+            let line = p.size[run.mode.line()];
+            self.held_one(part.id, line, at, &mut out, 4);
+        }
+        out
+    }
+    fn held_one(
+        &mut self,
+        id: Id,
+        line: f32,
+        at: f32,
+        out: &mut Vec<([f32; 2], bool)>,
+        deep: usize,
+    ) {
+        let look = self.node(id).look.clone();
+        let mode = look.mode;
+        let (l, b) = (mode.line(), mode.block());
+        if deep == 0 || out.len() >= 1000 || self.lies_across(id, mode) {
+            return;
+        }
+        let e = self.edges(id, Some(line));
+        let m = mode.sides(e.margin);
+        let mut whole = [None; 2];
+        whole[l] = Some(line);
+        let mut room = [crate::Room::Most; 2];
+        room[l] = crate::Room::Is((line - m.along()).max(0.0));
+        let ask = crate::Ask {
+            known: [None; 2],
+            room,
+            whole,
+            own: true,
+            lift: 0.0,
+            loose: false,
+        };
+        let size = self.by_itself(id, ask).size;
+        let top = at + m.before;
+        out.push(([top, top + size[b]], true));
+        if self.goes(id, mode) == pages::Goes::Whole || look.unbroken {
+            out.push(([top, top + size[b]], false));
+            return;
+        }
+        let axes = Axes::in_box(mode, size);
+        for k in self.within_block(id) {
+            let n = self.node(k);
+            if self.is_in_lines(k) || n.look.mode != mode {
+                continue;
+            }
+            let p = &n.place;
+            if n.look.is_out() {
+                let is_static = {
+                    let inset = mode.sides(n.look.inset);
+                    inset.before.is_auto() && inset.after.is_auto()
+                };
+                if self.holder(k) == id && is_static {
+                    let y = top + axes.offset(p.still, 0.0);
+                    self.held_one(k, size[l], y, out, deep - 1);
+                }
+            } else if n.look.unbroken || self.goes(k, mode) == pages::Goes::Whole {
+                let y = top + axes.in_flow(p.at, p.moved, p.size[b]);
+                out.push(([y, y + p.size[b]], false));
             }
         }
     }
