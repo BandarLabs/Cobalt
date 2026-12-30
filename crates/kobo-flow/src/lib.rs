@@ -715,9 +715,10 @@ impl Flow {
             self.trims.insert(id);
         }
         let hands_down = !is_same && old.hands_down_another(&look);
+        let has_turned = old.mode.vertical != look.mode.vertical;
         self.node_mut(id).look = look;
         if hands_down {
-            self.forget_shares_of(id);
+            self.forget_shares_of(id, has_turned);
         }
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {

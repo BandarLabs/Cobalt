@@ -302,6 +302,8 @@ impl Flow {
                     || (matches!(kid.kind, Kind::Box) && look.display == Display::Inline);
                 let has_share = look.size.iter().chain(&look.min).chain(&look.max);
                 let goes = has_share.copied().any(is_share)
+                    // Lines that go the other way are as long as that is.
+                    || self.lies_across(k, n.look.mode)
                     || (matches!(kid.kind, Kind::Replaced(_)) && self.is_stretched(k, 1));
                 if !look.is_out() && (is_passed || goes) {
                     going.push((k, goes));
@@ -342,11 +344,14 @@ impl Flow {
             && !n.look.margin[b].is_auto()
     }
     /// What hangs on a height by the styles alone has to be measured anew once
-    /// that changes, though nothing in it did.
-    pub(crate) fn forget_shares_of(&mut self, id: Id) {
+    /// that changes, though nothing in it did. So has what has lines that go
+    /// the other way than those around it, which are as long as that has room
+    /// for, and all there is in a box that `has_turned` its own.
+    pub(crate) fn forget_shares_of(&mut self, id: Id, has_turned: bool) {
         let mut work = vec![id];
         while let Some(at) = work.pop() {
             let (kids, up) = (self.node(at).kids.clone(), self.node(at).look.display);
+            let vertical = self.node(at).look.mode.vertical;
             for &k in kids.iter() {
                 let n = self.node(k);
                 let look = &n.look;
@@ -356,7 +361,8 @@ impl Flow {
                     || look.size.iter().any(|l| hangs(*l))
                     || (look.size.iter().any(|l| l.is_auto()) && up.is_flex());
                 let has_limits = look.min.iter().chain(&look.max).any(|l| hangs(*l));
-                if matches!(n.kind, Kind::Text(_)) || !(goes_on || has_limits) {
+                let is_across = has_turned || look.mode.vertical != vertical;
+                if matches!(n.kind, Kind::Text(_)) || !(goes_on || has_limits || is_across) {
                     continue;
                 }
                 self.forget_wide(k);
