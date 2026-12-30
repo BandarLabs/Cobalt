@@ -1354,6 +1354,35 @@ mod tests {
     }
 
     #[test]
+    fn a_lazy_picture_is_fetched_where_a_page_is_read_on_after_its_scripts_are_off() {
+        let html = "<!DOCTYPE html><p>words<img loading=lazy src=/one
+             style='position:absolute;top:9000px;width:9px;height:9px'>
+            <script>setTimeout(() => { for (;;); })</script>";
+        // It goes there after that, or while a script keeps it from hearing so.
+        for is_after in [true, false] {
+            let (mut p, desk) = slow(html);
+            p.page().options.slice = Some(Duration::from_millis(1));
+            p.page().options.book = Some(Rc::default());
+            while !p.is_aside() {
+                p.step(Duration::ZERO);
+            }
+            assert!(p.scene().is_some());
+            assert!(desk.borrow().asked.is_empty());
+            if is_after {
+                p.stop_for_memory();
+            }
+            p.scrolled_to(0.0, 8900.0);
+            if !is_after {
+                assert!(desk.borrow().asked.is_empty());
+                p.stop_for_memory();
+            }
+            assert!(p.scene().is_some());
+            let desk = desk.borrow();
+            let asked: Vec<_> = desk.asked.iter().map(|a| &*a.1).collect();
+            assert_eq!(asked, ["https://a.test/one"], "after: {is_after}");
+        }
+    }
+    #[test]
     fn a_lazy_picture_is_fetched_once_it_is_near_and_then_by_the_width_it_is_drawn_at() {
         let options = Options {
             width: 500,

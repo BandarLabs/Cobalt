@@ -71,7 +71,7 @@ fn while_cookies_are_off_browse_sends_what_it_has_always_sent() {
         let mut reader = Reader::with_shelf(&FILES);
         reader.open(PAGE);
         assert!(reader.text().contains("Words sent"), "{}", reader.text());
-        let page = get(PAGE, fetch::MAX_PAGE_BYTES, Some(fetch::ACCEPT));
+        let page = get(PAGE, 4 * 1024 * 1024, Some(fetch::ACCEPT));
         assert_eq!(reader.sent.iter().filter(|t| **t == page).count(), 1);
         for work in &reader.sent {
             let (Task::Fetch { headers, .. } | Task::Post { headers, .. }) = work else {

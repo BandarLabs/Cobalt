@@ -1972,11 +1972,20 @@ impl Dom {
     /// An element has other styles, though nothing in the tree has changed. To
     /// those who read the touches this is as if its `style` had.
     pub fn looks_otherwise(&mut self, n: NodeId) {
+        self.as_if_changed(n, local_name!("style"));
+    }
+    /// An element has another size than its page gives it, by whoever shows
+    /// the page. This is as if its `width` had changed, so what its attributes
+    /// say of its styles is asked for again.
+    pub fn sized_otherwise(&mut self, n: NodeId) {
+        self.as_if_changed(n, local_name!("width"));
+    }
+    fn as_if_changed(&mut self, target: NodeId, name: LocalName) {
         self.step();
-        if self.node(n).connected {
+        if self.node(target).connected {
             self.touches.push(Touch::Attribute {
-                target: n,
-                name: local_name!("style"),
+                target,
+                name,
                 old: None,
                 new: None,
             });
