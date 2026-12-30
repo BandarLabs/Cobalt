@@ -40,7 +40,7 @@ impl Bytes {
             let e = match known {
                 Some(e) => e,
                 None if self.held.len() < SEARCHED && !last => return (String::new(), None),
-                None => match said(&self.held, self.xml, &mut self.search) {
+                None => match said(&self.held, self.xml, last, &mut self.search) {
                     Found::Encoding(e) => e,
                     Found::More if !last => return (String::new(), None),
                     _ => self.usual.unwrap_or_else(|| guess(&self.held)),
@@ -97,7 +97,7 @@ pub fn encoding_of(
     usual: Option<&'static Encoding>,
 ) -> &'static Encoding {
     let known = known(bytes, label);
-    known.unwrap_or_else(|| match said(bytes, xml, &mut Search::default()) {
+    known.unwrap_or_else(|| match said(bytes, xml, true, &mut Search::default()) {
         Found::Encoding(e) => e,
         _ => usual.unwrap_or_else(|| guess(bytes)),
     })
@@ -107,11 +107,12 @@ fn known(bytes: &[u8], label: Option<&str>) -> Option<&'static Encoding> {
     let mark = Encoding::for_bom(bytes).map(|(e, _)| e);
     mark.or_else(|| Encoding::for_label(label?.as_bytes()))
 }
-/// What the page itself says.
-fn said(bytes: &[u8], xml: bool, search: &mut Search) -> Found {
+/// What the page itself says. With `last`, no more of it will come.
+fn said(bytes: &[u8], xml: bool, last: bool, search: &mut Search) -> Found {
     // A declaration counts however long it is, as nothing comes before it.
     let start = &bytes[..bytes.len().min(LONGEST)];
-    if let Some(e) = of_declaration(start) {
+    let declared = of_declaration(start);
+    if let Some(e) = declared.filter(|_| xml || !start.starts_with(b"<?xml")) {
         return Found::Encoding(e);
     }
     let goes_on = start.starts_with(b"<?xml") && !start.contains(&b'>');
@@ -121,7 +122,12 @@ fn said(bytes: &[u8], xml: bool, search: &mut Search) -> Found {
     if xml {
         return Found::Encoding(UTF_8);
     }
-    search.go(bytes)
+    // In HTML it only counts where no tag says otherwise.
+    match search.go(bytes) {
+        Found::Encoding(e) => Found::Encoding(e),
+        Found::More if !last => Found::More,
+        _ => declared.map_or(Found::Nothing, Found::Encoding),
+    }
 }
 /// Text that is good UTF-8 is hardly ever anything else.
 fn guess(bytes: &[u8]) -> &'static Encoding {
@@ -476,6 +482,15 @@ mod tests {
         let long = " ".repeat(2000);
         let page = format!("<?xml version='1.0'{long} encoding='windows-1251'?><p>");
         assert_eq!(name(&page), "windows-1251");
+    }
+    #[test]
+    fn a_tag_that_names_an_encoding_beats_the_declaration_in_front_of_it() {
+        let declared = "<?xml version='1.0' encoding='windows-1251'?>";
+        let page = format!("{declared}<meta charset=windows-1253><p>");
+        assert_eq!(name(&page), "windows-1253");
+        let xml = encoding_of(page.as_bytes(), None, true, None);
+        assert_eq!(xml.name(), "windows-1251");
+        assert_eq!(name(&format!("{declared}<p>")), "windows-1251");
     }
     #[test]
     fn a_mark_in_the_bytes_beats_the_server_which_beats_the_page() {
