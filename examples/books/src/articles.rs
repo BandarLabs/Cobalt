@@ -95,16 +95,6 @@ pub struct State {
     pub checked_at: Option<u64>,
     /// The line under the shelf's bar.
     pub said: Option<Said>,
-    /// The article whose menu is open, by library id. Ids rather than
-    /// places, because a listing that arrives while the menu is open, from a
-    /// Sync, moves every article along.
-    pub menu_open: Option<String>,
-    /// The article Delete is asking about, by library id.
-    pub confirming: Option<String>,
-    /// The article being deleted, until the runtime answers.
-    pub deleting: Option<String>,
-    /// Said on the shelf when a delete did not go through.
-    pub delete_failed: bool,
     /// Articles whose file was replaced by a newer copy since Books last saw
     /// them, by library id, waiting for the record of reading places to be
     /// read so each one's place can go back to its first page.
@@ -125,6 +115,10 @@ pub struct Kept {
     pub described: bool,
     pub read: bool,
     pub archived: bool,
+    /// The size of its picture, nothing by nothing when it has none, and
+    /// `None` until its package has been read for it. A page of the magazine
+    /// is arranged by this without opening any of the articles on it.
+    pub picture: Option<(u32, u32)>,
 }
 
 /// The record as store values of at most `most` bytes each, a line an
@@ -152,7 +146,7 @@ pub fn encode(articles: &BTreeMap<String, Kept>, most: usize) -> Option<Vec<Vec<
             .collect();
         let _ = writeln!(
             line,
-            "{id}\t{}\t{site}\t{}\t{}{}{}",
+            "{id}\t{}\t{site}\t{}\t{}{}{}\t{}",
             kept.bytes,
             kept.saved
                 .map(|saved| saved.to_string())
@@ -160,6 +154,9 @@ pub fn encode(articles: &BTreeMap<String, Kept>, most: usize) -> Option<Vec<Vec<
             if kept.described { "d" } else { "" },
             if kept.read { "r" } else { "" },
             if kept.archived { "a" } else { "" },
+            kept.picture
+                .map(|(width, height)| format!("{width}x{height}"))
+                .unwrap_or_default(),
         );
         let full = parts
             .last()
@@ -185,6 +182,12 @@ pub fn decode(bytes: &[u8]) -> BTreeMap<String, Kept> {
             let site = fields.next()?;
             let saved = fields.next()?;
             let marks = fields.next()?;
+            // Not there in a record an older Books wrote, and passed over by
+            // one that reads this.
+            let picture = fields
+                .next()
+                .and_then(|size| size.split_once('x'))
+                .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)));
             Some((
                 id,
                 Kept {
@@ -194,6 +197,7 @@ pub fn decode(bytes: &[u8]) -> BTreeMap<String, Kept> {
                     described: marks.contains('d'),
                     read: marks.contains('r'),
                     archived: marks.contains('a'),
+                    picture,
                 },
             ))
         })
@@ -474,6 +478,7 @@ mod tests {
                 described: true,
                 read: true,
                 archived: false,
+                picture: Some((1200, 800)),
             },
         );
         articles.insert(
@@ -667,6 +672,7 @@ mod tests {
                         described: true,
                         read: n % 2 == 0,
                         archived: n % 3 == 0,
+                        picture: Some((4032, 3024)),
                     },
                 )
             })

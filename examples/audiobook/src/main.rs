@@ -170,6 +170,13 @@ enum Stage {
     Failed,
 }
 
+impl Stage {
+    /// Whether Back from here shows the books rather than leaving.
+    const fn goes_back_to_the_books(self) -> bool {
+        matches!(self, Self::Player | Self::Failed)
+    }
+}
+
 /// Whether narrated parts are written to the shelf as they arrive.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Keeping {
@@ -403,8 +410,11 @@ impl Audiobook {
             ),
             None => advice.to_owned(),
         };
+        // Back goes to the books. Unclaimed, it closed Audiobooks on somebody
+        // who still had everything else to listen to.
         let screen = ScreenBuilder::new("audiobook-failed")
             .top_bar("Could not create audiobook")
+            .owns_back(true)
             .standard_state(state, message);
         // Resume first because it is the cheaper way forward. Then trying
         // the same topic again when that could help, which keeps the topic:
@@ -1697,7 +1707,7 @@ impl KoboApp for Audiobook {
         // the application. The book keeps playing; the library's first row
         // leads back to it.
         if action == action_id(SHELF)
-            || (self.stage == Stage::Player && action == kobo_sdk::ActionId::BACK)
+            || (action == kobo_sdk::ActionId::BACK && self.stage.goes_back_to_the_books())
         {
             if self.stage == Stage::Player {
                 self.leave_player(context);

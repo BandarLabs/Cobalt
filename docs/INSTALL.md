@@ -90,7 +90,7 @@ lets it confirm a clean start.
 Open the menu at the **bottom right** of the Kobo home screen and choose
 **Cobalt**. The launcher opens with the built-in apps.
 
-To leave Cobalt, choose **Kobo reader** in the launcher. Restarting the Kobo
+To leave Cobalt, choose **Exit** in the launcher. Restarting the Kobo
 also returns to the stock reader.
 
 ### Open the companion on your computer

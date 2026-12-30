@@ -14,16 +14,20 @@
 mod board;
 mod browser_controls;
 mod landscape;
+mod lettering;
 mod loading;
 mod notice;
 mod restart;
+mod story;
+pub use lettering::Cut;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
 pub use restart::{draw_restart, draw_restart_with_appearance};
+pub use story::{draw_stories, Story, StoryArea, StoryCell, StoryLook};
 pub use wallpaper::{
-    draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, DeskData,
-    LogoPlace, NewsEdition, Place as DeskPlace, SleepMoment, SleepScene, Weather as DeskWeather,
-    SLEEPING,
+    draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, AppPage, AppWallpaper,
+    ChosenPicture, DeskData, LogoPlace, NewsEdition, OfferedWallpaper, Place as DeskPlace,
+    SleepMoment, SleepScene, Weather as DeskWeather, SLEEPING,
 };
 pub mod keyboard;
 mod pencil;
@@ -1227,6 +1231,25 @@ impl ActionId {
     #[must_use]
     pub const fn picture_point(self) -> Option<(u32, u32)> {
         if self.0 >> 24 == 0x6d && self.0 != Self::PICTURE_POINT.0 {
+            Some(((self.0 >> 12) & 4095, self.0 & 4095))
+        } else {
+            None
+        }
+    }
+
+    /// The same for a finger held still rather than tapped, on a link of its
+    /// own over the same picture. A link with this action takes no taps, so
+    /// the links under it and the page turns beside them work as they did.
+    ///
+    /// For a picture that holds several things a reader may hold, where one
+    /// [`Screen::hold`] could not say which was meant.
+    pub const PICTURE_HOLD: Self = Self(0x6cff_ffff);
+
+    /// Where on the picture the finger was held, in panel pixels from its
+    /// top left corner.
+    #[must_use]
+    pub const fn picture_hold(self) -> Option<(u32, u32)> {
+        if self.0 >> 24 == 0x6c && self.0 != Self::PICTURE_HOLD.0 {
             Some(((self.0 >> 12) & 4095, self.0 & 4095))
         } else {
             None
@@ -2896,11 +2919,12 @@ impl Screen {
         };
         // Reserved before any content is placed, for the same reason the bottom
         // bar is: a strip taken out from under a page that has already been set
-        // is a strip that eats the last line of it.
+        // is a strip that eats the last line of it. Kept under an overlay too:
+        // a menu that took the count away gave its strip to the page, and a
+        // shelf of covers was drawn again a size larger behind it.
         let position_band = if self
             .page_turns
             .is_some_and(|turns| turns.drawable_position().is_some())
-            && self.overlay.is_none()
             && inline_position.is_none()
             && !scrollable
         {
@@ -3433,7 +3457,13 @@ fn layout_overlay(
             })
             .collect()
     };
-    let mut scratch = Layout::default();
+    // In the face it will be painted in. A row wraps and sizes its title by
+    // this, and one laid out as interface text over a page of a book was then
+    // painted in the book's taller face, past the row it was given.
+    let mut scratch = Layout {
+        prose_face: prose,
+        ..Layout::default()
+    };
     let mut cursor = padding;
     let title_height =
         FontSize::Title.line_height() * i32::try_from(title_lines.len()).unwrap_or(0);
@@ -8107,13 +8137,21 @@ impl Layout {
     /// something else entirely.
     #[must_use]
     pub fn hit_hold(&self, x: i32, y: i32) -> Option<ActionId> {
-        if let Some(action) = self
+        if let Some((rect, action)) = self
             .context_actions
             .iter()
             .rev()
-            .find_map(|(rect, action)| rect.contains(x, y).then_some(*action))
+            .find(|(rect, _)| rect.contains(x, y))
         {
-            return Some(action);
+            if *action != ActionId::PICTURE_HOLD {
+                return Some(*action);
+            }
+            // A bar brought up over the picture is what the finger is on.
+            let bar = self.hit_control(x, y).is_some() && !self.content.contains(x, y);
+            let across = u32::try_from(x - rect.x).ok()?;
+            let down = u32::try_from(y - rect.y).ok()?;
+            return (!bar && across < 4095 && down < 4095)
+                .then_some(ActionId(0x6c00_0000 | (across << 12) | down));
         }
         let hold = self.hold?;
         if !self.content.contains(x, y) || self.hit_control(x, y).is_some() {
@@ -8288,6 +8326,25 @@ impl Layout {
             .find(|node| node.kind.acts_on() == Some(action))
             .map(|node| node.rect)
     }
+}
+
+/// Whether a picture is a page of this panel made a little smaller.
+///
+/// A picture is carried up to a number of bytes, and a whole page of the
+/// larger colour panel is a fortieth over it, so an application sends one
+/// that much smaller. Drawn at its own size it stopped short of three edges
+/// and left them white, a frame around a photograph meant to have none. One
+/// with the panel's own proportions fills the panel instead; anything else,
+/// a web page or a wide photograph among them, is never enlarged.
+fn nearly_the_panel(source: (u32, u32), width: i32, height: i32) -> bool {
+    let (across, down) = (i64::from(source.0), i64::from(source.1));
+    let (width, height) = (i64::from(width), i64::from(height));
+    if width <= 0 || height <= 0 || across >= width || down >= height {
+        return false;
+    }
+    let share = |part: i64, whole: i64| part * 1000 / whole;
+    let (wide, tall) = (share(across, width), share(down, height));
+    wide >= 960 && tall >= 960 && (wide - tall).abs() <= 3
 }
 
 /// The largest `source` can be drawn inside `max_width` by `max_height` without
@@ -12395,7 +12452,12 @@ fn layout_node(
             let ceiling = metrics
                 .tenth_mm(i32::from(*max_height_tenths_mm))
                 .min(bottom.saturating_sub(y).max(0));
-            let (drawn_width, drawn_height) = fit_within(*source, width, ceiling);
+            let (drawn_width, drawn_height) = if *bleed && nearly_the_panel(*source, width, ceiling)
+            {
+                (width, ceiling)
+            } else {
+                fit_within(*source, width, ceiling)
+            };
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -12428,7 +12490,9 @@ fn layout_node(
                         width: scale(link.x + link.width, source.0, drawn_width) - left,
                         height: scale(link.y + link.height, source.1, drawn_height) - top,
                     };
-                    if rect.width > 0 && rect.height > 0 {
+                    if link.action == ActionId::PICTURE_HOLD {
+                        layout.context_actions.push((rect, link.action));
+                    } else if rect.width > 0 && rect.height > 0 {
                         layout.nodes.push(LayoutNode {
                             id: *id,
                             rect,
@@ -14573,6 +14637,31 @@ pub trait Typesetter: Send + Sync {
         _cap: i32,
         _plot: &mut dyn FnMut(i32, i32, u8),
     ) {
+    }
+
+    /// [`Self::measure_initial`] in a chosen cut of the face.
+    ///
+    /// A typesetter with one cut sets every line in it, which is a plainer
+    /// page and never a missing one.
+    fn measure_lettering(&self, text: &str, face: Face, _cut: Cut, cap: i32) -> Option<i32> {
+        self.measure_initial(text, face, cap)
+    }
+
+    /// [`Self::draw_initial`] in a chosen cut of the face.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one line of type and where it goes"
+    )]
+    fn draw_lettering(
+        &self,
+        text: &str,
+        at: (i32, i32),
+        face: Face,
+        _cut: Cut,
+        cap: i32,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        self.draw_initial(text, at.0, at.1, face, cap, plot);
     }
 
     /// Draws `text` in the italic of `face`, as [`Self::draw`] does upright.

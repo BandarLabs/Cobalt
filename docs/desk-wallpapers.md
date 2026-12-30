@@ -21,12 +21,17 @@ every four hours on battery. It excludes your photos, books and calendar.
 Through the day shows moons before 06:00, weather from 06:00, art from
 10:00, daylight from 16:00 and the sky from 19:00.
 
+Apps can add wallpapers of their own to **Dynamic**. Install Verses from the
+App Store and open it once, and **Poem of the day** appears there with a new
+poem each day. It works without Wi-Fi.
+
 | Scene | Auto on external power | On battery or Battery saver |
 | --- | --- | --- |
 | Weather window, The day ahead | 30 minutes | 3 hours |
 | Family frame, Daylight | Hourly | 6 hours |
 | The Cobalt Times, NASA News | Midnight and noon | Midnight and noon |
 | Both moon calendars, The daily print, Space archive, Astronomy, Earth from space, On this day, Botanical almanac, Year in dots, Reading life, Tonight’s sky, Postcards | Local midnight | Local midnight |
+| Poem of the day, from Verses | Local midnight | Local midnight |
 
 Auto switches to the slower schedule when unplugged. Battery saver keeps
 it even on power. Scheduled wakes stop on low battery. On readers without

@@ -162,11 +162,11 @@ impl Books {
                 // fraction of the screen even when the rest of it is empty.
                 page = page.fill().secondary(more.join("     "));
             }
-            let result = page.build();
+            let result = page.clone().build();
             (!result
                 .diagnostics(&metrics, &Chrome::measuring(true))
                 .has_errors())
-            .then_some(result)
+            .then(|| app.under_held(page).build())
         };
         attempt(self, context, &selection).or_else(|| {
             if selection.len() > columns {

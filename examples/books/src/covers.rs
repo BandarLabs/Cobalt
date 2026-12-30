@@ -23,7 +23,7 @@ pub struct Thumb {
 }
 
 impl Thumb {
-    fn from_picture(picture: Picture) -> Self {
+    pub fn from_picture(picture: Picture) -> Self {
         let (width, height) = (picture.width(), picture.height());
         let (grey, colour) = picture.into_planes();
         Self {
