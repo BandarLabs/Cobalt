@@ -288,6 +288,30 @@ optional operator timing. Never substitute command round-trip time.
 Framebuffer snapshots cannot measure optical refresh, ghosting or battery.
 Restore the previous app and keep reader screenshots out of git.
 
+### Observe a list of live pages in Browse
+
+Reserve the reader, use a clean test profile and open a page in Browse with
+the toolbar visible and the keyboard closed. This opt-in run sends real
+keystrokes and navigates to public sites. Set READER to the paired address,
+BUILD to the installed build identifier and OWNER to the name you put in
+the reservation directory’s `owner` file.
+
+```sh
+python tools/browser-benchmark/reader_sweep.py --device "$READER" --build "$BUILD" \
+  --lock-dir /tmp/cobalt-clara-bw.device-lock --lock-owner "$OWNER" \
+  --out target/reader-trial --ids 1 2 10
+```
+
+Omit `--ids` to observe every HTML case. Check the PDF (095) separately.
+The runner never installs software, takes a lock or switches apps. It stops
+on lost ownership, a changed foreground app or a load timeout. Inspect the
+reader before resuming with the same command. Existing observations with
+matching metadata and PNG hashes are skipped, including timeouts. Use a new
+directory for a retry. Keep captures private. A picture can contain a blank
+page or an error. Verify content and interactions separately. Observation
+time includes polling and is unsuitable for comparing speed with Nickel.
+Restore the original session and release the reservation after testing.
+
 ## Existing network probes
 
 Each row of [urls.tsv](urls.tsv) has a stable ID, a public URL, a short text
