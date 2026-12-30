@@ -443,6 +443,7 @@ impl Painter<'_, '_> {
         if turned == Turned::Together {
             let text = text.trim();
             // They stand as near as they can.
+            let font_size = font.size;
             let font = Font {
                 letter: 0.0,
                 word: 0.0,
@@ -457,7 +458,12 @@ impl Painter<'_, '_> {
                 ..font
             });
             let at = [x.max(to.middle - width * by / 2.0), base];
-            standing.push(self.fonts.runs_along(&font, text, at, color, None));
+            let mut runs = self.fonts.runs_along(&font, text, at, color, None);
+            // All of them together are one letter with one mark.
+            if let Some(m) = marks.as_ref().filter(|_| text.chars().any(takes_mark)) {
+                runs.extend(self.mark_beside(m, font_size, &font, [to.middle, y], color));
+            }
+            standing.push(runs);
             return;
         }
         // The signs of a face that are made for lines like this.
@@ -514,21 +520,7 @@ impl Painter<'_, '_> {
                 runs.extend(own);
             }
             if let Some(m) = marks.as_ref().filter(|_| takes_mark(c)) {
-                let size = font.size * MARK;
-                let mark = Font {
-                    size,
-                    ..(**font).clone()
-                };
-                let wide = self.fonts.width(&mark, &m.sign);
-                let x = match m.below {
-                    true => to.middle - font.size / 2.0 - size / 2.0,
-                    false => to.middle + font.size / 2.0 + size / 2.0,
-                };
-                let of = self.fonts.metrics(&mark);
-                let down = (of.ascent - of.descent) / 2.0;
-                let place = [x - wide / 2.0, y + font.size / 2.0 + down];
-                let color = m.color.unwrap_or(color);
-                runs.extend(self.fonts.runs(&mark, &m.sign, place, color));
+                runs.extend(self.mark_beside(m, font.size, font, [to.middle, y], color));
             }
             // Two marks may draw nearer to each other, as they do beside one
             // another.
@@ -539,6 +531,32 @@ impl Painter<'_, '_> {
             at = end;
         }
         standing.push(runs);
+    }
+    /// The mark beside a letter that stands on a line that runs downwards, which
+    /// is so high and has the middle of its upper edge there.
+    fn mark_beside(
+        &self,
+        m: &Marks,
+        high: f32,
+        font: &Font,
+        [middle, y]: [f32; 2],
+        color: Color,
+    ) -> Vec<Run> {
+        let size = high * MARK;
+        let mark = Font {
+            size,
+            ..font.clone()
+        };
+        let wide = self.fonts.width(&mark, &m.sign);
+        let x = match m.below {
+            true => middle - high / 2.0 - size / 2.0,
+            false => middle + high / 2.0 + size / 2.0,
+        };
+        let of = self.fonts.metrics(&mark);
+        let down = (of.ascent - of.descent) / 2.0;
+        let place = [x - wide / 2.0, y + high / 2.0 + down];
+        self.fonts
+            .runs(&mark, &m.sign, place, m.color.unwrap_or(color))
     }
     /// The marks over or under the letters of a line, for `text-emphasis`.
     fn marks_along(
