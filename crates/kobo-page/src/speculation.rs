@@ -62,6 +62,8 @@ struct Speculations {
     early: Vec<Early>,
     /// The rules are about to be looked at.
     is_due: bool,
+    /// The same for a while from now.
+    is_planned: bool,
 }
 impl Part for Speculations {
     fn per_window() -> bool {
@@ -223,11 +225,18 @@ fn file_came(vm: &mut Vm, id: u64, what: &Arrival) {
 /// Has the rules of the running window looked at once the script is done, or a
 /// while after that.
 fn stir(vm: &mut Vm, ms: f64) {
-    if std::mem::replace(&mut part(vm).is_due, true) {
+    let part = part(vm);
+    // A look that is planned for later does not hold up one that is due now.
+    let (is_due, is_planned) = (part.is_due, part.is_planned);
+    if is_due || is_planned && ms > 0.0 {
         return;
     }
     match ms > 0.0 {
-        true => _ = crate::task::after(vm, ms, look, Value::UNDEFINED),
+        true => part.is_planned = true,
+        false => part.is_due = true,
+    }
+    match ms > 0.0 {
+        true => _ = crate::task::after(vm, ms, look_as_planned, Value::UNDEFINED),
         false => crate::task::queue(vm, look, Value::UNDEFINED),
     }
 }
@@ -332,6 +341,10 @@ fn address(vm: &mut Vm, link: NodeId) -> Option<Url> {
     let text = page(vm).dom.attr(link, &local_name!("href"))?.clone();
     let url = crate::html::address(vm, link, &text)?;
     Url::parse(&url, None).filter(rules::is_page)
+}
+fn look_as_planned(vm: &mut Vm, v: Value) -> Res<()> {
+    part(vm).is_planned = false;
+    look(vm, v)
 }
 /// Goes over the rules, and has what they want at once fetched.
 fn look(vm: &mut Vm, _: Value) -> Res<()> {
