@@ -319,15 +319,32 @@ impl Flow {
 
     /// A definite outer column can be used while laying out a taller
     /// inner one. Explicit row layout already has its own constraint.
-    pub(super) fn nested_room(&self, run: &Run, lines: bool) -> Option<Room> {
+    pub(super) fn nested_room(&self, run: &Run, lines: bool, count: usize) -> Option<Room> {
         let node = self.node(run.owner);
         let [stride, used, step] = node.rare.as_ref()?.outer_columns?;
         let inner = &node.look;
         if inner.column_height.is_some() || inner.column_wrap == Some(true) {
             return None;
         }
-        let decoration = run.mode.sides(node.place.border).across()
-            + run.mode.sides(node.place.padding).across();
+        let border = run.mode.sides(node.place.border);
+        let padding = run.mode.sides(node.place.padding);
+        // An auto-height paragraph can continue across rows too. Its bottom
+        // decoration follows the final balanced row, not every outer break.
+        if lines && run.base.is_none() {
+            return (used == 0.0
+                && !run.mode.vertical
+                && !inner.fills
+                && !inner.clones
+                && inner.max[1].is_auto()
+                && border.before + padding.before == 0.0
+                && run.next_y() > stride * count as f32)
+                .then_some(Room {
+                    height: stride,
+                    stride,
+                    block_step: None,
+                });
+        }
+        let decoration = border.across() + padding.across();
         if decoration != 0.0 && !inner.clones {
             return None;
         }
@@ -817,6 +834,42 @@ mod tests {
             f.column_pieces(positioned),
             [[0., 0., 50.], [50., -70., 100.]]
         );
+    }
+
+    #[test]
+    fn a_bottom_border_follows_the_final_balanced_lines() {
+        let (mut f, root) = outer(0.);
+        let inner = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                gap: [Len::ZERO; 2],
+                border: [0., 0., 20., 0.],
+                line_height: Some(20.),
+                ..block(Len::Auto)
+            },
+        );
+        let inline = Look::new(Style {
+            line_height: Some(20.),
+            ..Style::default()
+        });
+        let mut lines = Vec::new();
+        for i in 0..17 {
+            if i != 0 {
+                lines.push(f.add(Kind::Break, inline.clone()));
+            }
+            lines.push(f.add(Kind::Text("x".into()), inline.clone()));
+        }
+        f.set_kids(inner, lines);
+        f.lay_out();
+        // Five lines in each column first, then four and three. The
+        // border fills the last twenty pixels of the second fragment.
+        assert_eq!(
+            f.between_columns(inner),
+            [[25., 0., 100.], [25., 100., 80.]]
+        );
+        assert_eq!(f.column_pieces(inner), [[0., 0., 100.], [50., 0., 100.]]);
     }
 
     #[test]

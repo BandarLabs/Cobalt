@@ -636,7 +636,7 @@ impl Flow {
             && overs.is_empty()
             && (nested_lines || limit.is_none())
         {
-            self.nested_room(run, nested_lines)
+            self.nested_room(run, nested_lines, n)
         } else {
             None
         };
@@ -1439,25 +1439,47 @@ impl Flow {
         } else {
             high
         };
+        let last_row = positions(starts.len() - 1).1;
+        let mut tail = auto_rows.last().map_or(high, |r| r.1);
+        let auto_lines = nested.is_some() && nested_lines && run.base.is_none();
+        if last_row > 0 && (auto_lines || nested.is_some_and(|room| room.block_step.is_some())) {
+            tail = starts[last_row * n..]
+                .iter()
+                .enumerate()
+                .map(|(i, start)| {
+                    starts.get(last_row * n + i + 1).copied().unwrap_or(bottom) - start
+                })
+                .fold(0.0, f32::max);
+        }
+        if let Some(room) = nested.filter(|r| r.block_step.is_some() && last_row > 0) {
+            // A monolithic child can overflow the final outer column.
+            tail = tail.min(room.stride);
+        }
+        let row_height = |row: usize| {
+            if auto_lines && row == last_row {
+                tail
+            } else {
+                auto_rows.get(row).map_or(rule_height, |r| r.1)
+            }
+        };
         let between = (1..starts.len()).filter_map(|c| {
             let (column, row) = positions(c);
             (column > 0).then_some([
                 column as f32 * (each + gap) - gap / 2.0,
                 row_top(row),
-                auto_rows.get(row).map_or(rule_height, |r| r.1),
+                row_height(row),
             ])
         });
         let between: Vec<_> = between.collect();
         if !between.is_empty() {
             self.node_mut(run.owner).rare().between.extend(between);
         }
-        let last_row = positions(starts.len() - 1).1;
         for i in 0..=last_row {
             let used = match last_row {
                 0 => starts.len(),
                 _ => starts.len().saturating_sub(i * n).min(n),
             };
-            let long = auto_rows.get(i).map_or(rule_height, |r| r.1);
+            let long = row_height(i);
             let row = rules::Row {
                 top: row_top(i),
                 bottom: row_top(i) + long,
@@ -1470,20 +1492,6 @@ impl Flow {
         if last_row > 0 && nested.is_none() {
             let rows = (1..=last_row).map(|i| [0.0, row_top(i) - row_gap / 2.0, whole]);
             self.node_mut(run.owner).rare().between_rows.extend(rows);
-        }
-        let mut tail = auto_rows.last().map_or(high, |r| r.1);
-        if last_row > 0 && nested.is_some_and(|room| room.block_step.is_some()) {
-            tail = starts[last_row * n..]
-                .iter()
-                .enumerate()
-                .map(|(i, start)| {
-                    starts.get(last_row * n + i + 1).copied().unwrap_or(bottom) - start
-                })
-                .fold(0.0, f32::max);
-        }
-        if let Some(room) = nested.filter(|r| r.block_step.is_some() && last_row > 0) {
-            // A monolithic child can overflow the final outer column.
-            tail = tail.min(room.stride);
         }
         run.y = row_top(last_row) + tail;
         run.strut = Default::default();
