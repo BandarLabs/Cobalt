@@ -453,6 +453,36 @@ fn row_and_column_rules_fill_layout_gaps() {
     }
 }
 #[test]
+fn a_spanner_covers_only_the_declared_columns() {
+    for (visibility, outside) in [("all", 0), ("between", 255)] {
+        let seen = Seen::of(&format!(
+            "<style>main{{width:100px;height:90px;columns:2;gap:10px;
+                 column-rule:4px solid black;rule-visibility-items:{visibility}}}
+             section{{height:40px;break-inside:avoid}}</style>
+             <main><section></section><div style='column-span:all;height:10px'></div>
+             <section></section><section></section><section></section></main>"
+        ));
+        assert_eq!(seen.grey(50, 45), 255);
+        assert_eq!(seen.grey(105, 45), outside);
+        assert_eq!(seen.grey(105, 65), 0);
+    }
+}
+
+#[test]
+fn a_joined_row_rule_paints_each_column_crossing_once() {
+    let seen = Seen::of(
+        "<style>main{width:100px;height:100px;columns:2;column-height:45px;
+             gap:10px;column-wrap:wrap;rule:10px solid rgba(0,0,0,.5);
+             rule-break:intersection;rule-inset:overlap-join}
+         section{height:45px}</style>
+         <main><section></section><section></section><section></section><section></section></main>",
+    );
+    assert!(near(seen.grey(20, 50), 127));
+    // Two translucent column ends and one continuous row line.
+    assert!(near(seen.grey(50, 50), 31));
+}
+
+#[test]
 fn collapsed_auto_fit_tracks_do_not_create_rules() {
     for rows in [
         "repeat(auto-fit,30px) 30px 30px",
