@@ -1401,3 +1401,42 @@ fn geolocation_is_shared_only_from_the_settings_editor() {
     assert!(reader.runner.app().location_site.is_none());
     assert!(reader.runner.app().form_entry.text().is_empty());
 }
+
+#[test]
+fn geolocation_estimate_fills_the_editor_and_waits_for_share() {
+    let sample =
+        r#"{"geo_city":{"location":{"latitude":10.012,"longitude":-12.367,"accuracy_radius":3}}}"#;
+    let mut reader = Reader::new(&[
+        (HOME, "<script>var ready=1</script>"),
+        (estimate::ENDPOINT, sample),
+    ]);
+    reader.open(HOME);
+    reader.act("settings");
+    reader.act("location");
+    assert!(!reader.asked.iter().any(|url| url == estimate::ENDPOINT));
+    reader.act("estimate-location");
+    assert_eq!(reader.runner.app().form_entry.text(), "10.0, -12.4, 25000");
+    assert_eq!(reader.runner.app().view, View::Settings);
+    reader.act("kb.cancel");
+    assert!(reader.runner.app().location_site.is_none());
+    assert!(reader.runner.app().form_entry.text().is_empty());
+}
+
+#[test]
+fn geolocation_discards_a_late_ip_estimate_after_cancel() {
+    let mut reader = Reader::new(&[(HOME, "<script>var ready=1</script>")]);
+    reader.open(HOME);
+    reader.act("settings");
+    reader.act("location");
+    reader.late = Some(estimate::ENDPOINT);
+    reader.act("estimate-location");
+    let (task, _) = reader.on_their_way.pop().unwrap();
+    reader.act("kb.cancel");
+    reader.act("location");
+    let answer = format!("\0Cobalt-Exchange 200 {}\n\n", estimate::ENDPOINT);
+    let _ = reader
+        .runner
+        .task_outcome(task, TaskOutcome::Completed(answer.into_bytes()));
+    assert!(reader.runner.app().form_entry.text().is_empty());
+    assert!(reader.runner.app().location_hint.is_none());
+}

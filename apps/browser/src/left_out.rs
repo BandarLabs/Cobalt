@@ -1,7 +1,7 @@
 //! What a page asks for that nobody who reads it wants: advertising, and
 //! whatever tells others what they read.
 //!
-//! Our own list covers domains and their subdomains. AdAway lists individual
+//! Our own list covers domains and their subdomains. `AdAway` lists individual
 //! hosts. Both are sorted for lookup directly in read-only memory.
 
 use kobo_page::cookies::Owner;

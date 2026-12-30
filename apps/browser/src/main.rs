@@ -41,6 +41,7 @@ mod bundled_pair_adapter;
 mod css_stage;
 mod decoder;
 mod downloads;
+mod estimate;
 #[cfg(test)]
 mod exchange_tests;
 mod filling;
@@ -516,6 +517,8 @@ struct Browser {
     form_entry: InlineField,
     /// Origin displayed in the native location editor, never a site form.
     location_site: Option<String>,
+    location_lookup: Option<TaskId>,
+    location_hint: Option<&'static str>,
     /// The control of the painted page that is being filled in.
     filling: Option<filling::Filling>,
     /// Ends the time that the last letter of a password can be seen.
@@ -624,6 +627,8 @@ impl Default for Browser {
             view: View::Page,
             address: InlineField::new(kobo_ui::FieldKind::Text),
             location_site: None,
+            location_lookup: None,
+            location_hint: None,
             form_entry: InlineField::new(kobo_ui::FieldKind::Text),
             filling: None,
             peek: None,
@@ -2333,6 +2338,7 @@ impl Browser {
             paginator.break_before_place(place + lead);
         }
         self.editing = None;
+        self.cancel_estimate(context);
         self.location_site = None;
         self.form_entry.close();
         // Wait until the next document arrives. A failed or cancelled
@@ -4245,7 +4251,56 @@ impl Browser {
             && self.panel.as_ref().and_then(search::Panel::editor) == self.editing
     }
 
+    fn cancel_estimate(&mut self, context: &mut Context) {
+        if let Some(task) = self.location_lookup.take() {
+            context.cancel(task);
+        }
+        self.location_hint = None;
+    }
+
+    fn estimate_location(&mut self, context: &mut Context) {
+        if self.location_lookup.is_some() || !self.form_entry.text().is_empty() {
+            return;
+        }
+        // A single framed GET. The page, its cookies and its referrer never
+        // enter this request, and a redirect is a failure, not a second hop.
+        self.location_lookup = estimate::request().and_then(|body| {
+            context.spawn(Task::Post {
+                url: estimate::ENDPOINT.into(),
+                content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+                body,
+                max_bytes: estimate::LIMIT,
+                credential: None,
+                headers: vec![Header::new("X-Cobalt-Exchange", "framed")],
+            })
+        });
+        self.location_hint = Some(if self.location_lookup.is_some() {
+            "Looking up the network’s approximate location…"
+        } else {
+            "IP lookup failed. Enter coordinates or choose a saved city if available."
+        });
+    }
+
     fn handle_form_entry(&mut self, context: &mut Context, action: ActionId, text: Option<&str>) {
+        if self.location_site.is_some() {
+            if text.is_none() && action == action_id("saved-city") {
+                if self.form_entry.text().is_empty() {
+                    self.cancel_estimate(context);
+                    if let Some(city) = estimate::saved_city() {
+                        self.form_entry.open_with(city);
+                        self.location_hint = Some("Weather or time-zone city. Check the point and radius in metres before sharing.");
+                    }
+                }
+                self.show(context);
+                return;
+            }
+            if text.is_none() && action == action_id("estimate-location") {
+                self.estimate_location(context);
+                self.show(context);
+                return;
+            }
+            self.cancel_estimate(context);
+        }
         if let Some(site) = self.location_site.as_deref() {
             if let Some(text) = text {
                 self.form_entry.insert(text);
@@ -4270,6 +4325,8 @@ impl Browser {
                         } else {
                             self.form_entry.open_with(&value);
                             self.form_entry.select_all();
+                            self.location_hint =
+                                Some("Check the coordinates and site permissions.");
                         }
                         kobo_page::control::wipe(&mut value);
                     }
@@ -4747,7 +4804,7 @@ impl Browser {
         let screen = if self
             .scripted
             .as_ref()
-            .and_then(|p| p.location_site())
+            .and_then(scripted::Scripted::location_site)
             .is_some()
         {
             screen
@@ -4793,7 +4850,11 @@ impl Browser {
         } else if self.view != View::Settings {
             return false;
         } else if action == action_id("location") {
-            if let Some(site) = self.scripted.as_ref().and_then(|p| p.location_site()) {
+            if let Some(site) = self
+                .scripted
+                .as_ref()
+                .and_then(scripted::Scripted::location_site)
+            {
                 self.location_site = Some(site);
                 self.form_entry.open_with("");
             }
@@ -5398,25 +5459,35 @@ impl Browser {
     fn browser_content(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         if self.form_entry.is_open() {
             if let Some(site) = &self.location_site {
-                return ScreenBuilder::new("browser-location")
+                let screen = ScreenBuilder::new("browser-location")
                     .top_bar("Share location")
                     .top_bar_action("kb.cancel", "Cancel")
                     .text(format!(
                         "Share with this page at {site} until you leave or reload."
                     ))
-                    .secondary(if self.form_entry.selection().is_some() {
-                        "Could not share. Check the coordinates and site permissions."
-                    } else {
-                        "Latitude, longitude, optional radius in metres (default 10000)."
-                    })
+                    .secondary(self.location_hint.unwrap_or(
+                        "Latitude, longitude, radius in metres. Saved city is offline. Use IP contacts ipaddress.you.",
+                    ))
                     .field(
                         "coordinates",
                         address_with_caret(&self.form_entry),
                         "51.5, -0.12, 5000",
                     )
-                    .button("stop-sharing", "Stop sharing")
-                    .fill()
-                    .keyboard(self.form_entry.keyboard(), "Share");
+                    .button("stop-sharing", "Stop sharing");
+                let screen = if self.location_lookup.is_none() && self.form_entry.text().is_empty()
+                {
+                    if estimate::saved_city().is_some() {
+                        screen.buttons([
+                            ("saved-city", "Saved city"),
+                            ("estimate-location", "Use IP"),
+                        ])
+                    } else {
+                        screen.button("estimate-location", "Estimate from IP via ipaddress.you")
+                    }
+                } else {
+                    screen
+                };
+                return screen.fill().keyboard(self.form_entry.keyboard(), "Share");
             }
             if self.editing_query() {
                 return search::editor(&self.form_entry);
@@ -5650,6 +5721,9 @@ impl KoboApp for Browser {
     }
 
     fn on_key(&mut self, context: &mut Context, press: kobo_sdk::KeyPress) {
+        if self.location_site.is_some() {
+            self.cancel_estimate(context);
+        }
         self.browser_key(context, press);
     }
 
@@ -5682,6 +5756,7 @@ impl KoboApp for Browser {
                 self.downloads = std::mem::take(&mut self.downloads).anew();
             }
             self.address.close();
+            self.cancel_estimate(context);
             self.location_site = None;
             self.form_entry.close();
             self.menu_open = false;
@@ -6174,6 +6249,31 @@ impl KoboApp for Browser {
 
     #[expect(clippy::too_many_lines, reason = "one question for each that asked")]
     fn on_task(&mut self, context: &mut Context, task: TaskId, mut outcome: TaskOutcome) {
+        if self.location_lookup == Some(task) {
+            self.location_lookup = None;
+            if self.location_site.is_some()
+                && self.form_entry.is_open()
+                && self.form_entry.text().is_empty()
+                && self
+                    .scripted
+                    .as_ref()
+                    .and_then(scripted::Scripted::location_site)
+                    == self.location_site
+            {
+                let position = match &outcome {
+                    TaskOutcome::Completed(bytes) => estimate::suggestion(bytes),
+                    _ => None,
+                };
+                self.location_hint = Some(if let Some(text) = position {
+                    self.form_entry.open_with(text);
+                    "Approximate IP location. Check it before sharing. The last number is the radius in metres."
+                } else {
+                    "IP lookup failed. Enter coordinates or choose a saved city if available."
+                });
+                self.show(context);
+            }
+            return;
+        }
         self.keep_cookies(context);
         if let Some((url, by)) = self.handoff.unanswered(task, &outcome) {
             self.led(by, |browser| browser.open(context, &url));
@@ -6432,6 +6532,7 @@ impl KoboApp for Browser {
 
     fn on_background(&mut self, context: &mut Context) {
         if self.location_site.take().is_some() {
+            self.cancel_estimate(context);
             self.form_entry.wipe();
             self.show(context);
         }
