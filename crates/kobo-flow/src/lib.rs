@@ -290,6 +290,9 @@ struct Rare {
     seats: Option<Rc<columns::Seats>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
+    /// Whether no cell in the first row of a table has a line, and none in its
+    /// last.
+    lineless: [bool; 2],
     /// What stands at the end of its last line, where more is not shown.
     end_mark: Option<clamp::Mark>,
 }

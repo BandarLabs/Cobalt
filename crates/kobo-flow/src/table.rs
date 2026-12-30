@@ -124,13 +124,17 @@ impl Flow {
     }
     /// Whether this is a text with nothing in it but white space that is not
     /// shown. Other boxes count for a table even when they are empty.
+    /// Between the parts of a table that is nothing, whatever its style says.
     fn is_white(&self, id: Id) -> bool {
-        matches!(self.node(id).kind, Kind::Text(_)) && self.is_blank(id)
+        let n = self.node(id);
+        let is_white = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12);
+        matches!(&n.kind, Kind::Text(t) if t.bytes().skip(n.taken as usize).all(is_white))
     }
     /// Whether anything stands in a cell that is not placed on its own.
     fn has_contents(&self, id: Id) -> bool {
         let n = self.node(id);
-        (n.kids.iter()).any(|&k| !self.node(k).look.is_out() && !self.is_white(k))
+        let is_nothing = |k: Id| self.is_white(k) && self.is_blank(k);
+        (n.kids.iter()).any(|&k| !self.node(k).look.is_out() && !is_nothing(k))
     }
     /// A box is no longer laid out, so it is not where it was.
     fn leave_out(&mut self, id: Id) {
@@ -735,6 +739,7 @@ impl Flow {
         // How high rows are.
         let mut heights = vec![0.0f32; g.rows.len()];
         let mut bases = vec![0.0f32; g.rows.len()];
+        let mut is_lined = vec![false; g.rows.len()];
         let mut gots = Vec::with_capacity(g.cells.len());
         let mut below = vec![0.0f32; g.rows.len()];
         // Whether anything says how high the table is, and whether that comes
@@ -796,6 +801,7 @@ impl Flow {
             if by_base && c.rows == 1 && goes_along && self.has_contents(c.id) {
                 // One without a line stands on its contents.
                 let up = self.lines_from(c.id, &got, mode)[0];
+                is_lined[c.row] |= up.is_some();
                 let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
                 bases[c.row] = bases[c.row].max(up);
                 below[c.row] = below[c.row].max(tall - up);
@@ -993,10 +999,15 @@ impl Flow {
             _ => [true, false].into_iter().find_map(|is_own| {
                 (g.cells.iter())
                     .filter(|c| c.row == n && (c.rows == 1) == is_own)
-                    .map(|c| tops[n] + heights[n] - self.edge_below(c.id, mode))
+                    .map(|_| tops[n] + heights[n])
                     .reduce(f32::max)
             }),
         };
+        let ends = [is_lined.first(), is_lined.last()];
+        let lineless = ends.map(|l| l == Some(&false));
+        if lineless != [false; 2] || self.node(id).rare.is_some() {
+            self.node_mut(id).rare().lineless = lineless;
+        }
         Got {
             size: mode.of(width, height),
             first: of_row(0),

@@ -350,6 +350,11 @@ impl Flow {
                 return true;
             };
             let look = &n.look;
+            if look.display == Display::Inline && !look.is_out() && !look.floats() {
+                // Among lines nothing has such a size, whatever its style says.
+                at = n.parent;
+                continue;
+            }
             let is_anonymous = matches!(n.kind, Kind::Anonymous);
             let up = self.nodes.get(n.parent as usize).map(|n| n.look.display);
             let is_given = up.is_none_or(|d| d.is_flex() || d.is_grid());
@@ -710,7 +715,7 @@ impl Flow {
             size = self.resized(id, Which::Own, axis, size, Some(line), e);
         }
         let limits = self.bounds(id, axis, Some(line), e);
-        let (least, most) = self.carried(id, axis, limits, [Some(line), base], e);
+        let (least, most) = self.held_by_shape(id, axis, limits, [Some(line), base], e);
         size = size.min(most).max(least);
         if look.display.is_table() && axis == look.mode.line() {
             // It is never narrower than its columns can be.
@@ -1199,8 +1204,15 @@ impl Flow {
             return;
         }
         run.cleared = false;
-        run.first = run.first.or(out.first.map(|f| f + y));
-        run.last = out.last.map(|x| x + y).or(run.last);
+        // Only a table that stands in a line itself makes up for lines that are
+        // not there.
+        let missing = self.node(id).rare.as_ref();
+        let missing = missing.map_or([false; 2], |r| r.lineless);
+        run.first = run
+            .first
+            .or(out.first.filter(|_| !missing[0]).map(|f| f + y));
+        let last = out.last.filter(|_| !missing[1]);
+        run.last = last.map(|x| x + y).or(run.last);
         run.y = y + out.block;
         run.strut = out.trail;
         run.lead = false;
@@ -1679,7 +1691,7 @@ impl Flow {
         let size = self.resized(id, Which::Own, axis, size, ask.whole[axis], e);
         let limits = self.bounds(id, axis, ask.whole[axis], e);
         let wholes = [ask.whole[axis], ask.whole[1 - axis]];
-        let (least, most) = self.carried(id, axis, limits, wholes, e);
+        let (least, most) = self.held_by_shape(id, axis, limits, wholes, e);
         size.min(most).max(least)
     }
     /// The size a box names for itself, held to those of its limits that say so
@@ -1762,6 +1774,23 @@ impl Flow {
         let low = one(look.min[other], Which::Least).map_or(least, |x| x.min(cap).max(least));
         let high = one(look.max[other], Which::Most).map_or(most, |x| x.min(most));
         (low, high.max(low))
+    }
+    /// The same, but the most that carries over does not make the box smaller
+    /// than what is in it where that is the least it can be.
+    pub(crate) fn held_by_shape(
+        &mut self,
+        id: Id,
+        axis: usize,
+        limits: (f32, f32),
+        wholes: [Option<f32>; 2],
+        e: &Edges,
+    ) -> (f32, f32) {
+        let (least, most) = self.carried(id, axis, limits, wholes, e);
+        if most >= limits.1 {
+            return (least, most);
+        }
+        let own = self.past_shape(id, axis, 0.0, wholes[0], e);
+        (least, most.max(own.min(limits.1)))
     }
     /// The size along lines of a box that has a shape, which is no less than
     /// what is in it needs, or than its style makes of that.

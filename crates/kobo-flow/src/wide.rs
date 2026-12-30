@@ -432,7 +432,7 @@ impl Flow {
         let (low, high) = match look.ratio.is_some() {
             true => {
                 let whole = self.known_height(id, 1 - axis);
-                self.carried(id, axis, limits, [None, whole], &e)
+                self.held_by_shape(id, axis, limits, [None, whole], &e)
             }
             false => limits,
         };
