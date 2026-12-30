@@ -344,6 +344,31 @@ impl Flow {
         }
         out
     }
+    /// Where a phrase that has no room on a line of its own ends that line, and
+    /// how wide it is up to there.
+    fn within_phrase(&self, id: Id, from: u32, to: u32, room: f32) -> Option<(u32, f32)> {
+        let n = self.node(id);
+        let Kind::Text(text) = &n.kind else {
+            return None;
+        };
+        let usual = crate::style::Style {
+            breaks: Breaks::Usual,
+            ..n.look.style.clone()
+        };
+        let mut last = None;
+        for (i, next) in text.get(from as usize..to as usize)?.char_indices().skip(1) {
+            let at = from + i as u32;
+            if !text::may_split(&usual, self.letters_before(id, at), next) {
+                continue;
+            }
+            let width = self.width_of(id, from, at);
+            if last.is_some() && width > room {
+                break;
+            }
+            last = Some((at, width));
+        }
+        last
+    }
     /// Whether a piece of text is white space that has room beyond the end of
     /// a line.
     fn is_hanging(&self, id: Id, from: u32, to: u32) -> bool {
@@ -941,6 +966,18 @@ impl Flow {
                                     cut = to - piece.from;
                                     end!(false);
                                     continue;
+                                } else if look.breaks == Breaks::Phrases && wraps {
+                                    // A phrase that is longer than a line is
+                                    // broken like any other text.
+                                    let left = room - line.x;
+                                    if let Some((to, w)) =
+                                        self.within_phrase(id, start, piece.to, left)
+                                    {
+                                        part(w, to, &mut line);
+                                        cut = to - piece.from;
+                                        end!(false);
+                                        continue;
+                                    }
                                 }
                             }
                             let width = known.unwrap_or_else(|| self.width_of(id, start, piece.to));
@@ -1414,7 +1451,12 @@ impl Flow {
         }
         // What stands beyond the end of the line without counting. Where no
         // other line follows it, what has room does count.
-        let [mut hangs, some] = self.hanging(line);
+        let [mut hangs, some] = match owner.ruby_base {
+            // The words that small text stands above go on with those after
+            // them, and no line ends there.
+            true => [0.0; 2],
+            false => self.hanging(line),
+        };
         let free = run.free(y, text::line_height(&*self.fonts, &owner));
         let beyond = (end - hangs - (free.1 - free.0 - indent)).max(0.0);
         hangs += if is_last { some.min(beyond) } else { some };
