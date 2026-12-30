@@ -1341,6 +1341,17 @@ mod tests {
         assert_eq!(asked(html, js), "t, t, ,");
     }
     #[test]
+    fn a_box_that_goes_beyond_its_room_is_put_away_without_another_one_to_go_by() {
+        let html = "<!DOCTYPE html><style>body { margin: 0 }
+            .c { position: relative; width: 200px; height: 50px }
+            .t { position: absolute; top: 0; left: 0; width: 40px; height: 60px;
+                 position-visibility: no-overflow }</style>
+            <div class=c><div class=t></div></div>
+            <div class=c><div class=t id=b style='height: 50px'></div></div>";
+        let js = "[10, 60].map(y => document.elementFromPoint(10, y).id).join()";
+        assert_eq!(asked(html, js), ",b");
+    }
+    #[test]
     fn a_box_does_not_go_by_one_that_has_its_place_only_later() {
         let html = "<!DOCTYPE html><style>body { margin: 0 } div { position: absolute }
             .n { anchor-name: --n } .m { position-anchor: --n; left: anchor(left) }</style>
