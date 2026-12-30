@@ -97,6 +97,9 @@ pub struct Options {
     /// what the reader does opens one then, and one that has nothing to do with
     /// the page is still asked for as another page.
     pub shows_windows: bool,
+    /// Nothing that shows advertisements is let through, so the boxes that
+    /// pages keep for them are closed. See [`crate::mending`].
+    pub closes_ads: bool,
     /// There is room enough to keep the text of scripts as it is. Otherwise it
     /// is packed while nothing else is to do, and what is called for the first
     /// time later on has to wait for its text.
@@ -110,6 +113,9 @@ pub struct Options {
     /// for what scripts have yet to bring. On a slow panel they would only be
     /// in the way of the page.
     pub draws_often: bool,
+    /// Transitions and animations are seen as they go on, and not only their
+    /// end. The feature `movement` has to be there for it.
+    pub moves: bool,
     /// What a script scrolls "smoothly" gets to its place by and by, with many
     /// frames on the way. Without it, everything is there at once: on a slow
     /// panel the way would only be seen as a flicker.
@@ -197,9 +203,11 @@ impl Default for Options {
             popups: false,
             most_windows: 40,
             shows_windows: false,
+            closes_ads: false,
             keeps_scripts: false,
             early: false,
             draws_often: false,
+            moves: false,
             glides: false,
             preloads: false,
             load_waits: None,
@@ -288,6 +296,8 @@ const LIES: Duration = Duration::from_millis(100);
 /// are any. While it loads it changes all the time and nobody sees most of its
 /// frames, but each has to be laid out if a script watches where things are.
 const BETWEEN: u32 = 3;
+/// Between two frames of a page that is out of sight.
+const UNSEEN: Duration = Duration::from_secs(1);
 
 /// Something arrived for the window or worker that is running.
 pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
@@ -354,11 +364,12 @@ pub fn install(vm: &mut Vm) {
     crate::storage::install(vm);
     crate::idb::install(vm);
     crate::sockets::install(vm);
+    crate::stream::install(vm);
     crate::misc::install(vm);
     crate::console::install(vm);
     crate::performance::install(vm);
     crate::streams::install(vm);
-    #[cfg(feature = "wasm-memory")]
+    #[cfg(all(feature = "wasm-memory", not(feature = "wasm")))]
     crate::wasm_memory::install(vm);
     crate::fetch::install(vm);
     crate::xhr::install(vm);
@@ -380,6 +391,12 @@ pub fn install(vm: &mut Vm) {
     crate::sanitizer::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
+    #[cfg(feature = "locked")]
+    crate::locked::install(vm);
+    #[cfg(feature = "wasm")]
+    crate::wasm::install(vm);
+    #[cfg(feature = "gl")]
+    crate::webgl::install(vm);
     crate::notifications::install(vm);
     #[cfg(feature = "offline")]
     crate::offline::install(vm);
@@ -1060,6 +1077,11 @@ impl LivePage {
             true => p.options.frame.max(took * (BETWEEN + 1)),
             false => p.options.frame,
         };
+        // Nobody sees them, but some pages wait for one to go on.
+        let every = match crate::ui::is_hidden(p) {
+            true => every.max(UNSEEN),
+            false => every,
+        };
         wants.then(|| p.tasks.last_frame.map_or(now, |t| t + every))
     }
     fn draws(&mut self, has_more: bool) -> bool {
@@ -1072,6 +1094,11 @@ impl LivePage {
             self.in_frame = self.is_aside();
         }
         is_due
+    }
+    /// Whether something in view is on its way, so that the next frame will look
+    /// otherwise.
+    pub fn is_moving(&mut self) -> bool {
+        crate::css::motion::is_moving(page(&mut self.vm))
     }
     /// Whether it is time to see what has come from the network.
     fn is_late(&mut self) -> bool {
@@ -1209,6 +1236,32 @@ impl LivePage {
             return self.unheard(node, crate::ui::tap_alone);
         }
         self.on_node(node, true, |vm, n| crate::ui::tap(vm, n, (0.0, 0.0)))
+    }
+    /// Whoever is there has left the whole screen by themselves.
+    pub fn leaves_whole_screen(&mut self) {
+        self.later(|p| {
+            _ = p.turn(|vm| {
+                crate::whole::leave_all(vm);
+                Ok(())
+            });
+        });
+    }
+    /// How large the film is that the page asked for in the same way.
+    pub fn film_is(&mut self, node: u32, size: [u32; 2]) {
+        let Some(n) = kobo_dom::NodeId::from_raw(node) else {
+            return;
+        };
+        self.later(move |p| {
+            if p.stopped || p.page().dom.is_free(node) {
+                return;
+            }
+            _ = p.turn(|vm| {
+                crate::windows::in_realm_of(vm, n, |vm| {
+                    crate::media::film_is(vm, n, size);
+                    Ok(())
+                })
+            });
+        });
     }
     /// How the sound is doing that the page asked for in
     /// [`crate::ask::Ask::Sound`]. What the element is that plays it need not
@@ -1411,6 +1464,18 @@ impl LivePage {
         crate::image::hurry(&mut self.vm);
         Some(std::rc::Rc::new(scene))
     }
+    /// The page after `last`, which has to be what [`LivePage::scene`] or this
+    /// gave last. `None` if more is different than how a few boxes are moved or
+    /// faded as a whole: then the page has to be put together again.
+    #[cfg(feature = "movement")]
+    pub fn scene_after(
+        &mut self,
+        last: &kobo_paint::Scene,
+    ) -> Option<std::rc::Rc<kobo_paint::Scene>> {
+        let fonts = self.page().options.book.clone()?;
+        let scene = crate::scene::again::again(&mut self.vm, &fonts, last)?;
+        Some(std::rc::Rc::new(scene))
+    }
     /// The same for a program that may have something better to do. Once `over`
     /// says yes there is no scene, and the rest is left for the next time.
     pub fn scene_unless(
@@ -1525,6 +1590,10 @@ impl LivePage {
     /// together, and how many they still have to decode.
     pub fn developed(&mut self) -> (bool, usize) {
         crate::scene::pictures::made(&mut self.vm)
+    }
+    /// Whether one of those is seen on that screen. The others are made ahead.
+    pub fn awaits_pictures(&mut self) -> bool {
+        crate::scene::pictures::is_awaited(&mut self.vm)
     }
     /// Whether pictures have come that the last scene does not have, and how
     /// many it still waits for.

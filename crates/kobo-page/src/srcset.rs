@@ -416,6 +416,7 @@ mod tests {
         scripts: true,
         grey: 0,
         desk: false,
+        moves: false,
         glides: false,
         letters: crate::css::value::Letters::USUAL,
     };

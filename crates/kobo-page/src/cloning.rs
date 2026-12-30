@@ -217,7 +217,11 @@ fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value], keeps: bool) -> Res<M
             return refuse(vm, "A value that is not an object and is to be transferred");
         };
         let mover = match &vm.heap.head(o).kind {
-            Kind::Buffer(b) if !b.shared && !b.immutable && !b.non_transferable => None,
+            Kind::Buffer(b)
+                if !b.shared && !b.immutable && !b.non_transferable && !b.bytes.is_lent() =>
+            {
+                None
+            }
             Kind::Buffer(_) => return refuse(vm, "A buffer that cannot be transferred"),
             _ => {
                 let found = MOVERS.iter().find(|m| (m.free)(vm, o).is_some());
@@ -285,7 +289,7 @@ fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value], keeps: bool) -> Res<M
             Some(m) => Moved::Packed((m.pack)(vm, o)?),
             None => {
                 let (bytes, max) = match &mut vm.heap.obj_mut(o).kind {
-                    Kind::Buffer(b) => (std::mem::take(&mut b.bytes), b.max),
+                    Kind::Buffer(b) => (b.bytes.take(), b.max),
                     _ => unreachable!("only buffers have no mover"),
                 };
                 typed::detach_buffer(vm, o);
@@ -362,7 +366,7 @@ impl Writer {
                 None => return refuse(vm, "A SharedArrayBuffer"),
             },
             Kind::Buffer(b) if b.detached => return refuse(vm, "A detached ArrayBuffer"),
-            Kind::Buffer(b) => Item::Buffer(b.bytes.clone(), b.max),
+            Kind::Buffer(b) => Item::Buffer(b.bytes.to_vec(), b.max),
             Kind::Typed(t) | Kind::DataView(t) => {
                 let t = **t;
                 let is_view = matches!(&vm.heap.head(o).kind, Kind::DataView(_));

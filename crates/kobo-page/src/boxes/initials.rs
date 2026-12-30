@@ -9,6 +9,15 @@ pub struct Initial {
     pub wanted: bool,
     made: Option<[Id; 2]>,
 }
+/// Only CSS white space can be skipped here. In particular, a form
+/// feed or vertical tab is drawn and can itself be the first letter.
+fn css_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+fn space(c: char) -> bool {
+    css_space(c) || (c.is_whitespace() && !c.is_control())
+}
+
 /// How many bytes at the start of a text belong to its first letter: the
 /// marks around it as well, and white space before it. The second number is
 /// where that white space ends.
@@ -16,9 +25,7 @@ fn first_letter(t: &str) -> Option<(usize, usize)> {
     use unicode_properties::{GeneralCategory as C, UnicodeGeneralCategory};
     use unicode_segmentation::UnicodeSegmentation;
 
-    let from = t.len()
-        - t.trim_start_matches(|c: char| c.is_ascii_whitespace())
-            .len();
+    let from = t.len() - t.trim_start_matches(css_space).len();
     let (mut to, mut at) = (from, from);
     let mut has_letter = false;
     for cluster in t[from..].graphemes(true) {
@@ -36,7 +43,7 @@ fn first_letter(t: &str) -> Option<(usize, usize)> {
             _ if has_letter => false,
             // Spaces between the marks and the letter go with them.
             C::SpaceSeparator if first != '\u{3000}' => to > from,
-            _ if first.is_whitespace() => false,
+            _ if space(first) => false,
             _ => {
                 has_letter = true;
                 true
@@ -224,7 +231,7 @@ impl Work<'_> {
                 d.flow.set_look(k, inner);
             }
             None => {
-                let k = d.add(Kind::Text(letters.into()), inner, (n, 9));
+                let k = d.add(Kind::Text(letters.into()), inner, (n, super::OWN_TEXT));
                 d.flow.set_kids(letter, vec![k]);
             }
         }
@@ -264,11 +271,11 @@ impl Doc {
             match self.flow.kind(k) {
                 Kind::Text(t) => {
                     // A first line with nothing on it has no letter either.
-                    let start = t.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                    let start = t.trim_start_matches(css_space);
                     if look.space.keep_breaks && t[..t.len() - start.len()].contains('\n') {
                         return None;
                     }
-                    if !t.trim().is_empty() {
+                    if !start.trim_start_matches(space).is_empty() {
                         return Some((up, k));
                     }
                 }
@@ -310,6 +317,14 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::first_letter;
+
+    #[test]
+    fn a_visible_control_starts_the_line() {
+        for c in ['\u{b}', '\u{c}', '\u{19}', '\u{85}'] {
+            assert_eq!(first_letter(&format!("{c}Test")), Some((c.len_utf8(), 0)));
+        }
+        assert_eq!(first_letter(" \r\tTest"), Some((4, 3)));
+    }
 
     #[test]
     fn a_first_letter_takes_the_marks_beside_it_along() {

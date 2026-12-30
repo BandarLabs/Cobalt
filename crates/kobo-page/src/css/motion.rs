@@ -5,11 +5,20 @@
 //! start, and a transition is at its new value. Scripts go on when they hear
 //! that a movement is over, so its events come at the times and in the order
 //! they would have with the movement.
+//!
+//! A program with a screen that shows movement has it seen: see [`moving`].
+
+pub(super) mod moving;
+
+#[cfg(feature = "movement")]
+pub use moving::{is_moved, only_layers, painted};
+pub use moving::{is_moving, is_on, met, remember, sample, Stops};
 
 use super::cascade::{self, Key};
 use super::decl::{Block, Name, Val};
 use super::followed;
 use super::matching;
+use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::rules::{has_starting, Rule, What};
 use crate::event::{dispatch, trusted, Target, BUBBLES};
@@ -24,7 +33,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub use super::followed::{meet, steered, Steer};
+pub use super::followed::{is_steered, meet, steered, Steer};
 
 fn longs(names: &[&str]) -> Vec<u16> {
     names.iter().map(|n| props::id(n)).collect()
@@ -36,6 +45,8 @@ struct Ids {
     transition: Vec<u16>,
     opacity: u16,
     visibility: u16,
+    /// Those that move or fade a box as a whole.
+    layers: Vec<u16>,
 }
 fn ids<R>(f: impl FnOnce(&Ids) -> R) -> R {
     thread_local! {
@@ -60,6 +71,7 @@ fn ids<R>(f: impl FnOnce(&Ids) -> R) -> R {
             ]),
             opacity: props::id("opacity"),
             visibility: props::id("visibility"),
+            layers: longs(&["transform", "translate", "rotate", "scale", "opacity"]),
         };
     }
     IDS.with(f)
@@ -285,6 +297,11 @@ pub(super) fn ends(vm: &mut Vm, k: Key) -> Vec<Rc<Rule>> {
     if cascade::plain(vm, k, name).is_none() {
         return Vec::new();
     }
+    // One that is under way lies over the rules by itself.
+    if is_on(page(vm)) && motions(vm).animations.contains_key(&k) {
+        note(vm, k);
+        return Vec::new();
+    }
     // Lists that are still to come are shown as hundreds of boxes that move all
     // the same way, and are looked at again whenever something is put in.
     let is_shared = !motions(vm).off.iter().any(|x| x.0 == k);
@@ -353,6 +370,9 @@ fn find_ends(vm: &mut Vm, k: Key) -> (Vec<Rc<Rule>>, bool) {
             }
             // One that goes with scrolling shows the most when it is in view.
             clearest(&frames)
+        } else if is_on(page(vm)) {
+            // Until its first frame it is where it begins.
+            (a.delay <= 0.0 || a.fills[0]).then(|| a.turned(0.0, 0.0))
         } else if a.is_paused || is_slow(&a) {
             if let Some(rule) = super::moving::held(vm, k, &a, &names) {
                 is_own = true;
@@ -445,6 +465,16 @@ fn clearest(frames: &[Rc<Rule>]) -> Option<f64> {
         }
     }
     best.filter(|_| differs).map(|b| b.0)
+}
+
+/// What lies over the rules of an element and of its parts: which part, the
+/// declarations, and whether they are what transitions are at.
+pub fn laid_over(p: &Page, n: NodeId) -> Vec<(u16, SharedBlock, bool)> {
+    if is_on(p) {
+        return moving::shown(p, n);
+    }
+    let own = crate::animation::shown(p, n);
+    own.map(|b| (0, b, false)).into_iter().collect()
 }
 
 // ---- Telling scripts ----
@@ -553,6 +583,7 @@ pub(super) struct Motions {
     /// The state of the page those that had some were compared in last.
     looked: Option<(u64, u64, (u64, u32, u32))>,
     is_looking: bool,
+    moving: moving::Moving,
 }
 impl Part for Motions {
     fn as_any(&self) -> &dyn Any {
@@ -579,6 +610,7 @@ impl Part for Motions {
         self.found_with.retain(|k, _| !gone(k.0));
         self.ends.retain(|k, _| !gone(k.2));
         self.transitions.retain(|k, _| !gone(k.0 .0));
+        self.moving.freed(gone);
         self.before.retain(|b| !gone(b.of));
         self.fresh.retain(|n| !gone(*n));
         self.coming.retain(|_, c| !gone(c.target.0));
@@ -601,7 +633,7 @@ struct Ends {
 }
 struct FoundWith {
     /// The values, `None` for one that was not shown.
-    values: Option<Rc<dyn Any>>,
+    values: Option<Rc<cascade::Done>>,
     sheets: (u64, u32, u32),
     /// The rules and the marks of the custom properties, where animations go by
     /// nothing else. Values are others after any change further out, and these
@@ -640,8 +672,11 @@ fn can_have_box(vm: &mut Vm, k: Key) -> bool {
     if super::views::is_piece(page(vm), k) {
         return true;
     }
-    cascade::pseudo_name(vm, k.1)
-        .is_none_or(|p| matches!(&*p.name, "before" | "after" | "marker" | "backdrop"))
+    cascade::pseudo_name(vm, k.1).is_none_or(|p| match &*p.name {
+        "details-content" => page(vm).dom.is_html(k.0, &local_name!("details")),
+        "before" | "after" | "marker" | "backdrop" => true,
+        _ => false,
+    })
 }
 /// Whether it is in the page now.
 fn has_box(vm: &mut Vm, k: Key) -> bool {
@@ -652,6 +687,9 @@ fn has_box(vm: &mut Vm, k: Key) -> bool {
         return true;
     };
     let is_there = match &*part.name {
+        // The slot itself stays in the page even when it hides its children.
+        // Unlike generated text, its existence is independent of content.
+        "details-content" => page(vm).dom.is_html(k.0, &local_name!("details")),
         "backdrop" => crate::popover::in_top_layer(page(vm), k.0),
         "marker" => cascade::named(vm, (k.0, 0), "display").contains("list-item"),
         _ if part.is_of_views() => super::views::is_on(vm, k),
@@ -702,6 +740,9 @@ pub(super) fn is_any(p: &Page) -> bool {
 }
 /// Whether frames have to come though nobody asked for one.
 pub fn is_waiting(p: &Page) -> bool {
+    if is_on(p) {
+        return moving::is_waiting(p);
+    }
     p.part_ref::<Motions>().is_some_and(|m| {
         m.heard[1].is_some() && !m.before.is_empty()
             || m.heard[0].is_some() && m.seen != p.dom.version
@@ -734,6 +775,9 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
         return Ok(());
     }
     let p = page(vm);
+    if is_on(p) {
+        return Ok(());
+    }
     let known = |b: &Before| b.of == *target && matches!(b.was, Past::Attrs(_));
     if !p.part::<Motions>().has_room(known) {
         return Ok(());
@@ -805,7 +849,7 @@ pub fn shown(vm: &mut Vm) {
 }
 /// Keeps whether a box was ticked before it is another way.
 pub fn ticked(p: &mut Page, n: NodeId, was: bool) {
-    let is_there = p.dom.node(n).connected;
+    let is_there = p.dom.node(n).connected && !is_on(p);
     let m = p.part::<Motions>();
     if is_there && m.has_room(|b| b.of == n && matches!(b.was, Past::Ticked(_))) {
         let was = Past::Ticked(was);
@@ -915,6 +959,9 @@ pub fn after_move(vm: &mut Vm, kept: Kept) {
 /// Finds the transitions that changes since the last time have begun. A script
 /// that asks for a box or a style between two changes has both of them seen.
 pub fn look(vm: &mut Vm) {
+    if is_on(page(vm)) {
+        return moving::look(vm);
+    }
     let Some(m) = known(vm) else { return };
     if m.is_looking {
         return;
@@ -1015,6 +1062,7 @@ fn leave_behind(vm: &mut Vm) {
 /// What a property was or is, for those a transition of an element is about.
 type Values = Vec<(Name, Going)>;
 /// A value to go to or from.
+#[derive(Clone)]
 pub(super) struct Going {
     pub text: Rc<str>,
     /// It is whatever the color of the letters is. That stays the same when
@@ -1327,7 +1375,9 @@ fn moves(p: &Name) -> bool {
         }) || begins.iter().any(|b| name.starts_with(b))
             || others.contains(&name))
 }
-fn start(vm: &mut Vm, k: Key, way: &Way, was: &Going, now: &Going) {
+/// Plans the events of a transition. `false` when there is none, as there is no
+/// way from one value to the other.
+fn start(vm: &mut Vm, k: Key, way: &Way, was: &Going, now: &Going) -> bool {
     let (p, delay, long, flips) = way.clone();
     let (from, to) = (&*was.text, &*now.text);
     let mut is_told = was.is_told || now.is_told;
@@ -1342,7 +1392,7 @@ fn start(vm: &mut Vm, k: Key, way: &Way, was: &Going, now: &Going) {
     let half = super::between::Op::Mix(0.5);
     let has_way = super::moving::between(vm, k, &p, from, to, half).is_some();
     if from == to || !has_way && !flips {
-        return;
+        return false;
     }
     let now = moment(vm);
     let easing = followed::easing_of(vm, k, &p);
@@ -1382,6 +1432,7 @@ fn start(vm: &mut Vm, k: Key, way: &Way, was: &Going, now: &Going) {
     }
     motions(vm).transitions.insert((k, p), under);
     tell_overlay(vm, &name);
+    true
 }
 /// Has an event sent in so many milliseconds.
 pub(super) fn plan(
@@ -1436,6 +1487,11 @@ fn happen(vm: &mut Vm, id: Value) -> Res<()> {
             }
         }
     }
+    if is_on(page(vm)) {
+        // What a script asks for now is at the end, or has begun.
+        sample(vm);
+        page(vm).tasks.draw();
+    }
     if c.kind == "animationiteration" {
         let all = motions(vm).animations.get_mut(&c.target);
         if let Some(u) = all.and_then(|all| all.iter_mut().find(|u| u.name == c.name)) {
@@ -1485,6 +1541,9 @@ pub(super) fn call_off(vm: &mut Vm, of: Key, u: Under, kind: &'static str) {
 
 /// Finds out in a frame which animations have begun and which are gone.
 pub fn in_frame(vm: &mut Vm) {
+    if is_on(page(vm)) {
+        return moving::in_frame(vm);
+    }
     if known(vm).is_none() {
         return;
     }
@@ -1556,13 +1615,14 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
         let is_there = has_box(vm, k);
         let with = is_there.then(|| cascade::held(vm, k));
         let sheets = cascade::sheets_now(vm);
-        let is = |(a, b): (&Rc<dyn Any>, &Rc<dyn Any>)| Rc::ptr_eq(a, b);
         let before = motions(vm).found_with.get(&k);
         let before = before.filter(|b| b.sheets == sheets && b.values.is_some());
-        let mut same = before.is_some_and(|b| b.values.iter().zip(&with).any(is));
+        let mut same =
+            before.is_some_and(|b| b.values.iter().zip(&with).any(|(a, b)| Rc::ptr_eq(a, b)));
         let rules = before.and_then(|b| b.rules.clone()).filter(|_| !same);
         if let (Some((old, marks)), true) = (&rules, is_there) {
-            same = cascade::ruled_by(vm, k).is_some_and(|(r, m)| m == *marks && is((&r, old)));
+            same =
+                cascade::ruled_by(vm, k).is_some_and(|(r, m)| m == *marks && Rc::ptr_eq(&r, old));
         }
         if same {
             if let Some(b) = motions(vm).found_with.get_mut(&k) {
@@ -2345,6 +2405,23 @@ mod tests {
         p.run(Duration::from_millis(400));
         let log = said(&mut p, "log.slice(-2).join()");
         assert_eq!(log, "start a1 0.015,end a1 0.06");
+    }
+
+    #[test]
+    fn the_details_slot_can_animate_without_generated_text() {
+        let mut p = page(
+            "<style>@keyframes fade { to { opacity: 0 } }
+             ::details-content { animation: fade 20ms }
+             .off::details-content { display: none }
+             </style><details id=a open><summary>s</summary>x</details>
+             <details id=b class=off open><summary>hidden</summary>x</details>
+             <div id=c>x</div>
+             <script>var log = [];
+             document.addEventListener('animationstart',
+               e => log.push(e.target.id + e.pseudoElement));</script>",
+        );
+        p.run(Duration::from_millis(200));
+        assert_eq!(said(&mut p, "log.join()"), "a::details-content");
     }
 
     #[test]

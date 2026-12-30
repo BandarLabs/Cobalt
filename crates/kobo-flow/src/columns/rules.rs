@@ -74,22 +74,22 @@ impl Rows {
         }
         let step = self.each + self.gap;
         for k in 1..count {
-            // Columns beyond those there is room for have a gap only where
-            // they are.
-            let is_there = |r: &&Row| k < self.count || r.used > k;
             let mut parts: Vec<Part> = Vec::with_capacity(self.rows.len());
-            for r in self.rows.iter().filter(is_there) {
-                if r.is_over && k >= self.count {
-                    continue;
-                }
-                let beside = match r.is_over {
-                    true => [true; 2],
-                    false => [r.used >= k, r.used > k],
+            for r in &self.rows {
+                // A spanner covers only the declared columns. A gap from an
+                // overflowing row continues beside it when visibility is all.
+                let covered = r.is_over && k < self.count;
+                let beside = if covered {
+                    [true; 2]
+                } else if k >= self.count && r.used <= k {
+                    [false; 2]
+                } else {
+                    [r.used >= k, r.used > k]
                 };
                 let mut part = Part {
                     from: ways[1].at(r.top),
                     to: ways[1].at(r.bottom),
-                    is_covered: r.is_over,
+                    is_covered: covered,
                     beside,
                     is_between: beside == [true; 2],
                     ..Part::default()
@@ -143,7 +143,9 @@ impl Rows {
                 middle: ways[1].at(w[1].top - self.row_gap / 2.0),
                 wide: self.row_gap,
                 parts,
-                joins: false,
+                // The cross rule is one line. Where both pieces overlap
+                // a column rule, paint that intersection only once.
+                joins: true,
             });
         }
         out

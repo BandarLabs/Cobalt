@@ -245,6 +245,7 @@ struct Node {
     parted: bool,
     wide: [Option<[f32; 2]>; 2],
     done: Option<Box<Done>>,
+    asked: Option<Box<Asked>>,
     rare: Option<Box<Rare>>,
     pieces: Option<Rc<Vec<Piece>>>,
     /// So many bytes of a text stand in a box of their own before it.
@@ -252,6 +253,12 @@ struct Node {
     place: Place,
     is_free: bool,
 }
+
+/// Sizes that were asked for without need of what is within. Every item of a
+/// grid and of a flexible box has some, so they do not go with what is rare:
+/// that is several times as large, and nobody counts it for the page.
+#[derive(Debug, Default)]
+struct Asked(Vec<(Ask, Got)>);
 
 /// What only few boxes have. There is a box for each piece of text on a page, so
 /// it counts how large one is.
@@ -261,8 +268,6 @@ struct Rare {
     made: Vec<Id>,
     /// Half of the borders that a table or a cell shares with others.
     shared: Option<[f32; 4]>,
-    /// Sizes that were asked for without need of what is within.
-    asked: Vec<(Ask, Got)>,
     /// How far down its lines come, from its upper edge, if that is further
     /// than there is room for them.
     lined: f32,
@@ -288,7 +293,7 @@ struct Rare {
     stood_slice: Option<columns::Slice>,
     /// The rows or lanes its items stand in, for as long as the page has columns.
     seats: Option<Rc<columns::Seats>>,
-    /// Height, space used, and gap of an enclosing column.
+    /// Height, space used, and distance to the next enclosing column.
     outer_columns: Option<[f32; 3]>,
     /// What is in its columns stands in those around it already.
     is_in_outer: bool,
@@ -338,11 +343,11 @@ impl Node {
     /// Its size has to be worked out again.
     fn forget(&mut self) {
         self.done = None;
+        self.asked = None;
         self.wide = [None; 2];
         // Only what has a title makes room for it.
         self.place.sunk = 0.0;
         if let Some(r) = &mut self.rare {
-            r.asked = Vec::new();
             r.column_slice = None;
             r.outer_columns = None;
         }
@@ -376,6 +381,9 @@ pub struct Flow {
     has_forced_breaks: bool,
     /// Some box asks for no break before it or after it.
     has_kept_breaks: bool,
+    /// Until the first absolute or fixed box, there is no second
+    /// positioning pass. Removing one can leave this hint set.
+    has_out: bool,
     /// Some box has columns, so flexible boxes and grids keep which row each
     /// of their items stands in. Pages without columns never do.
     has_columns: bool,
@@ -418,6 +426,8 @@ pub struct Flow {
     depth: u32,
     stale: bool,
     reach: std::cell::OnceCell<Vec<[f32; 4]>>,
+    /// The boxes around all pieces of some that run along lines.
+    around: std::cell::RefCell<HashMap<Id, Option<[f32; 4]>>>,
     /// How many boxes were laid out, for whoever wants to know what was kept.
     pub work: u64,
     /// So much of it may be done until a layout ends with what it has.
@@ -474,6 +484,7 @@ impl Flow {
         Flow {
             has_forced_breaks: false,
             has_kept_breaks: false,
+            has_out: false,
             has_columns: false,
             nodes: store::Store::default(),
             free: Vec::new(),
@@ -500,6 +511,7 @@ impl Flow {
             depth: 0,
             stale: true,
             reach: std::cell::OnceCell::new(),
+            around: Default::default(),
             work: 0,
             most: u64::MAX,
             gave_up: false,
@@ -545,7 +557,8 @@ impl Flow {
     }
     /// The first box with columns has all others laid out once more, as what
     /// they need for it was not kept before.
-    fn note_breaks(&mut self, look: &Look) {
+    fn note_look(&mut self, look: &Look) {
+        self.has_out |= look.is_out();
         self.has_forced_breaks |= look.column_breaks != [false; 2];
         self.has_kept_breaks |= look.avoid_column_before || look.avoid_column_after;
         if look.columns.is_some() && !self.has_columns {
@@ -556,7 +569,7 @@ impl Flow {
         }
     }
     pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
-        self.note_breaks(&look);
+        self.note_look(&look);
         let trims = look.trims != [false; 2];
         let kind = self.fitting(kind);
         let node = Node {
@@ -570,6 +583,7 @@ impl Flow {
             parted: false,
             wide: [None; 2],
             done: None,
+            asked: None,
             rare: None,
             pieces: None,
             taken: 0,
@@ -589,7 +603,11 @@ impl Flow {
         if trims {
             self.trims.insert(id);
         }
+        self.count_boxes();
         id
+    }
+    fn count_boxes(&mut self) {
+        self.held.count_boxes(self.nodes.len() - self.free.len());
     }
     /// Takes one box away. Those within stay, for whoever has another place
     /// for them.
@@ -616,6 +634,7 @@ impl Flow {
         n.parent = PAGE;
         n.place = Place::default();
         self.free.push(id);
+        self.count_boxes();
         // Its number will be that of another box.
         for &k in kids.iter() {
             if self.node(k).parent == id {
@@ -708,6 +727,7 @@ impl Flow {
         let is_same = old.style == look.style;
         // It may be turned another way, which changes nothing else here.
         self.reach.take();
+        self.around.take();
         if !is_same {
             let was_set = old.columns.is_some() && look.columns.is_none();
             if was_set || old.display != look.display {
@@ -723,7 +743,7 @@ impl Flow {
             self.touch(id);
         }
         self.stands.remove(&id);
-        self.note_breaks(&look);
+        self.note_look(&look);
         if look.trims != [false; 2] {
             self.trims.insert(id);
         }
@@ -1331,6 +1351,7 @@ impl Flow {
     }
     fn lay_out_once(&mut self) {
         self.reach.take();
+        self.around.take();
         self.depth = 0;
         self.through = 0;
         let Some(root) = self.root else { return };
@@ -1339,7 +1360,9 @@ impl Flow {
         self.gave_up = false;
         self.most = self.work + 20_000 + 200 * self.nodes.len() as u64;
         self.root_block(root);
-        self.place_out(root);
+        if self.has_out {
+            self.place_out(root);
+        }
         self.most = u64::MAX;
     }
     /// Whether boxes stand in a circle and which ones, for whoever looks for
@@ -1375,13 +1398,14 @@ impl Flow {
         if self.stands.get(&id) == Some(&stand) && self.node(id).look == look {
             return;
         }
-        self.note_breaks(&look);
+        self.note_look(&look);
         self.node_mut(id).look = look;
         self.stands.insert(id, stand);
         self.node_mut(id).done = None;
         self.place_one(id);
         self.followed += self.place_out(id);
         self.reach.take();
+        self.around.take();
     }
     pub fn is_stale(&self) -> bool {
         self.stale
@@ -1551,6 +1575,26 @@ impl Flow {
         }
         out.extend(rest);
         out
+    }
+    /// The one rectangle around all of [`Flow::line_boxes`]: its left, top, right
+    /// and bottom. A box that stays on the screen is asked for it once for each
+    /// that stands in it, so it is kept until the next layout.
+    pub fn around_lines(&self, id: Id) -> Option<[f32; 4]> {
+        if let Some(r) = self.around.borrow().get(&id) {
+            return *r;
+        }
+        let all = self.line_boxes(id);
+        let sides = all.iter().map(|r| [r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+        let r = sides.reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
+        self.around.borrow_mut().insert(id, r);
+        r
     }
     /// Whether a box scrolls to the left, and up, from where it is at first:
     /// where its lines, its letters or its items go that way.

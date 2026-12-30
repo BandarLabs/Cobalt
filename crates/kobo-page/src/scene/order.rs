@@ -18,12 +18,35 @@ use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
 use kobo_flow::style::{Display, Position};
 use kobo_flow::{Id, Kind, PAGE};
+use kobo_js::shape::QuickSet;
 use kobo_paint::raster::Blend;
 use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
 /// How far off the edge of its column a cell may begin.
 const NEAR: f32 = 0.6;
+
+/// The blocks in a box along lines, which is painted in parts between them.
+/// There may be thousands, so nothing here goes through all for each of them.
+#[derive(Default)]
+pub(super) struct Parted {
+    blocks: Vec<Id>,
+    known: QuickSet<Id>,
+    /// The numbers of the pieces before the first block, after that and so on.
+    /// Empty until somebody asks.
+    pieces: Vec<Vec<usize>>,
+}
+impl Parted {
+    /// How many blocks there are with this one, if it was not there before.
+    fn add(&mut self, block: Id) -> Option<usize> {
+        if !self.known.insert(block) {
+            return None;
+        }
+        self.pieces.clear();
+        self.blocks.push(block);
+        Some(self.blocks.len())
+    }
+}
 
 #[derive(Debug)]
 pub enum Work {
@@ -482,6 +505,8 @@ impl Painter<'_, '_> {
             self.push(Item::Pop);
         }
         if let Some(l) = layer {
+            #[cfg(feature = "movement")]
+            self.keep_layer(id);
             self.push(Item::layer(l));
             self.work.push(Work::End(
                 self.floor,
@@ -559,7 +584,7 @@ impl Painter<'_, '_> {
         Some(hold.on_page())
     }
     /// What is painted as one because of how it is changed as a whole.
-    fn layer(&mut self, id: Id, skin: &Skin, moved: Moved) -> Option<Layer> {
+    pub(super) fn layer(&mut self, id: Id, skin: &Skin, moved: Moved) -> Option<Layer> {
         let e = skin.effects.as_ref();
         if e.is_none() && moved.matrix.is_none() && skin.mask.is_empty() && skin.stencil.is_none() {
             return None;
@@ -571,6 +596,11 @@ impl Painter<'_, '_> {
             l.opacity = (e.opacity < 1.0).then_some(e.opacity);
             l.matrix = moved.matrix;
             l.lean = moved.lean;
+            #[cfg(feature = "movement")]
+            if self.depth == 0 && e.transform.is_some() && e.glass.is_none() {
+                let k = self.d.key(self.vm, id).filter(|_| self.on == 0);
+                l.mover = k.filter(|k| k.1 == 0).map_or(0, |k| k.0.raw());
+            }
             l.filter = e.filter;
             l.tint.clone_from(&e.tint);
             l.blend = e.blend;
@@ -724,34 +754,36 @@ impl Painter<'_, '_> {
             at = self.d.parent(at);
         }
         for &i in around.iter().rev() {
-            let all = self.parted.entry(i).or_default();
-            if !all.contains(&block) {
-                all.push(block);
-                out.lines.push(Work::Rest(i, all.len()));
+            if let Some(nth) = self.parted.entry(i).or_default().add(block) {
+                out.lines.push(Work::Rest(i, nth));
             }
         }
     }
-    /// Keeps the pieces of a box along lines that stand after so many of the
-    /// blocks in it, and before the next one.
-    fn keep_part(&self, id: Id, nth: usize, frames: &mut Vec<Frame>) {
-        let Some(blocks) = self.parted.get(&id) else {
-            return;
-        };
-        let place = self.d.place(id);
-        let tops: Vec<f32> = (blocks.iter())
-            .map(|&b| self.d.place(b))
-            .map(|p| match p.holder == place.holder {
-                true => p.at[1] - p.moved[1],
-                false => f32::MAX,
-            })
-            .collect();
-        let mut k = 0;
-        frames.retain(|_| {
-            let base = place.fragments.get(k).map(|f| f.base - place.moved[1]);
-            k += 1;
-            let part = base.and_then(|y| tops.iter().rposition(|top| *top <= y));
-            part.map_or(0, |p| p + 1) == nth
-        });
+    /// The pieces of a box along lines that stand after so many of the blocks in
+    /// it, and before the next one. None if it has no blocks.
+    fn part_of(&mut self, id: Id, nth: usize) -> Option<Vec<usize>> {
+        let parted = self.parted.get_mut(&id)?;
+        if parted.pieces.is_empty() {
+            let place = self.d.place(id);
+            // The highest of each block and all after it: these only go down the
+            // page, so the last block above a piece is found at once.
+            let mut tops: Vec<f32> = (parted.blocks.iter())
+                .map(|&b| self.d.place(b))
+                .map(|p| match p.holder == place.holder {
+                    true => p.at[1] - p.moved[1],
+                    false => f32::MAX,
+                })
+                .collect();
+            for i in (1..tops.len()).rev() {
+                tops[i - 1] = tops[i - 1].min(tops[i]);
+            }
+            parted.pieces = vec![Vec::new(); tops.len() + 1];
+            for (i, f) in place.fragments.iter().enumerate() {
+                let y = f.base - place.moved[1];
+                parted.pieces[tops.partition_point(|top| *top <= y)].push(i);
+            }
+        }
+        parted.pieces.get(nth).cloned()
     }
     /// Puts one box where it belongs. False when what is in it comes with it.
     fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool, work: &mut Vec<Block>) -> bool {
@@ -816,11 +848,21 @@ impl Painter<'_, '_> {
     /// context (including its opacity and blending) intact. This moves
     /// backgrounds, borders, outlines and their hit regions together.
     fn painted_frames(&mut self, id: Id) -> Vec<Frame> {
-        let mut frames = self.frames(id);
+        let frames = self.frames(id);
+        self.with_columns(id, frames, |i| i)
+    }
+    /// Moves pieces of a box, of which each says its number, with their columns.
+    fn with_columns(
+        &mut self,
+        id: Id,
+        mut frames: Vec<Frame>,
+        number: impl Fn(usize) -> usize,
+    ) -> Vec<Frame> {
         if self.column_transforms.is_empty() {
             return frames;
         }
         for (index, frame) in frames.iter_mut().enumerate() {
+            let index = number(index);
             let mut offset = [0.0; 2];
             for layer in &mut self.column_transforms {
                 let Some(piece) = self.d.column_ancestor_piece(layer.id, id, index) else {
@@ -868,8 +910,13 @@ impl Painter<'_, '_> {
         let frames = match has_title {
             true => self.grid_frames(id),
             false => {
-                let mut frames = self.painted_frames(id);
-                self.keep_part(id, nth, &mut frames);
+                let frames = match self.part_of(id, nth) {
+                    None => self.painted_frames(id),
+                    Some(some) => {
+                        let frames = self.line_frames(id, Some(&some));
+                        self.with_columns(id, frames, |i| some[i])
+                    }
+                };
                 if frames.is_empty() {
                     return;
                 }
@@ -1289,6 +1336,13 @@ impl Painter<'_, '_> {
         use crate::film;
         let mut address = crate::image::poster(self.vm, n);
         let r = room.rect;
+        if crate::media::is_shown(page(self.vm), n) {
+            self.keep_whole(r);
+            return self.push(Item::Fill {
+                shape: room,
+                brush: Brush::Film(n.raw(), film::DARK),
+            });
+        }
         let size = film::button_on(r.size).filter(|_| film::waits(&page(self.vm).dom, n));
         let Some(size) = size else {
             return self.picture_at(n, room, address);
@@ -1430,21 +1484,77 @@ impl Painter<'_, '_> {
         };
         (to, coarse)
     }
+    /// Leaves a hole for a canvas that the window shows.
+    #[cfg(feature = "gl")]
+    fn is_put(&mut self, n: NodeId, room: Shape) -> bool {
+        let r = room.rect;
+        if !crate::webgl::is_here(self.vm, n) || self.is_coarse(n) {
+            return false;
+        }
+        // One that is seen through gets a sheet of its own, which has no hole
+        // that would give it a shape. So nothing can be around it that cuts
+        // some of it off, or does something else to what is in it.
+        let holds = |s: &Shape| {
+            let ends = |r: &Rect| [r.at[0] + r.size[0], r.at[1] + r.size[1]];
+            let ([l, t], [right, bottom], [x, y]) = (s.rect.at, ends(&s.rect), ends(&r));
+            let is_in = l <= r.at[0] && t <= r.at[1] && x <= right && y <= bottom;
+            is_in && s.radii == [[0.0; 2]; 4]
+        };
+        let mut open = vec![holds(&room)];
+        for i in &self.out().items {
+            match i {
+                Item::Push(l) => open.push(
+                    l.is_only_a_frame() && l.stick.is_none() && l.clip.as_ref().is_none_or(holds),
+                ),
+                Item::Pop => _ = open.pop(),
+                _ => {}
+            }
+        }
+        let is_free = self.depth == 0 && open.iter().all(|is| *is);
+        let Some(is_whole) = crate::webgl::puts(self.vm, n, is_free) else {
+            return false;
+        };
+        let color = if is_whole {
+            crate::film::DARK
+        } else {
+            kobo_paint::scene::Color([0; 4])
+        };
+        self.keep_whole(r);
+        self.push(Item::Fill {
+            shape: room,
+            brush: Brush::Film(n.raw(), color),
+        });
+        true
+    }
+    /// Whether a picture that is drawn larger is to have sharp edges.
+    #[cfg(feature = "gl")]
+    fn is_coarse(&mut self, n: NodeId) -> bool {
+        let k = (n, 0);
+        cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
+            && matches!(
+                &*get(self.vm, k, P::ImageRendering),
+                "pixelated" | "crisp-edges"
+            )
+    }
     /// What a script has drawn on a canvas.
     fn sketch(&mut self, n: NodeId, room: Shape) {
+        #[cfg(feature = "gl")]
+        if self.is_put(n, room) {
+            return;
+        }
         let Some(image) = crate::canvas::pixels::shown(self.vm, n) else {
             return;
         };
         self.keep_whole(room.rect);
         let [w, h] = crate::canvas::pixels::size(page(self.vm), n).map(|x| x as f32);
         let shape = (w > 0.0 && h > 0.0).then(|| w / h);
-        let (to, coarse) = self.placed(n, ([Some(w), Some(h)], shape), room.rect);
+        let (to, pixelated) = self.placed(n, ([Some(w), Some(h)], shape), room.rect);
         self.push(Item::Image {
             image,
             to,
             shown: room,
             repeats: [false; 2],
-            pixelated: coarse,
+            pixelated,
         });
     }
     /// A document in a frame of this one.

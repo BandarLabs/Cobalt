@@ -4,7 +4,8 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 svg title, svg script, svg style { display: inline; }
 [hidden]:not([hidden=until-found i], embed), dialog:not([open], :popover-open) { display: none; }
 embed[hidden] { display: inline; width: 0; height: 0; }
-[hidden=until-found i]:not(embed), details:not([open]) > :not(summary:first-of-type) { content-visibility: hidden; }
+[hidden=until-found i]:not(embed), details:not([open])::details-content { content-visibility: hidden; }
+details::details-content { display: block; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 @media (scripting) { html|noscript { display: none !important; } }
 input[type=hidden i], audio:not([controls]) { display: none !important; }

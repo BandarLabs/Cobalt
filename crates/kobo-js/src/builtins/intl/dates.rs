@@ -91,15 +91,23 @@ fn known_zone(name: &str) -> Option<(String, &'static str)> {
     })
 }
 
+/// Older host databases can keep a separate history for a name that
+/// is now a link. Use the same transitions for both spellings.
+fn primary(name: &str) -> &str {
+    for group in zones::LINKS.split('|') {
+        let mut names = group.split(' ');
+        if let Some(first) = names.next() {
+            if names.any(|n| n == name) {
+                return first;
+            }
+        }
+    }
+    name
+}
+
 /// Whether two names stand for one zone.
 pub(crate) fn same_place(a: &str, b: &str) -> bool {
-    let first = |name: &str| {
-        let mut groups = zones::LINKS.split('|').map(|g| g.split(' '));
-        let own = groups.find(|g| g.clone().any(|n| n == name));
-        own.and_then(|mut g| g.next())
-    };
-    let (x, y) = (first(a), first(b));
-    x.unwrap_or(a) == y.unwrap_or(b)
+    a == b || primary(a) == primary(b)
 }
 
 /// Every zone under its first name.
@@ -161,8 +169,12 @@ pub(crate) fn find_zone(vm: &mut Vm, name: &str) -> Res<(Rc<Zone>, String)> {
     if let Some(zone) = vm.zones.iter().find(|z| z.id() == id) {
         return Ok((zone.clone(), id));
     }
-    let zone = (vm.zone_data)(&id)
-        .and_then(|bytes| Zone::parse_tzif(&bytes))
+    // Preserve the requested identifier for Temporal and Intl, even
+    // when the transitions come from the primary name.
+    let first = primary(&id);
+    let read = |name| (vm.zone_data)(name).and_then(|bytes| Zone::parse_tzif(&bytes));
+    let zone = read(first)
+        .or_else(|| if first == id { None } else { read(&id) })
         .or_else(|| Zone::parse_posix(rule))
         .unwrap_or_else(Zone::utc)
         .with_id(&id);
@@ -1376,6 +1388,25 @@ mod tests {
         assert_eq!(offset_zone("+24:00"), None);
         assert_eq!(offset_zone("+5"), None);
         assert_eq!(offset_text(-90), "-01:30");
+    }
+
+    #[test]
+    fn links_read_the_primary_history_and_keep_their_names() {
+        let mut vm = Vm::new(crate::Limits::default());
+        thread_local! {
+            static READ: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        vm.zone_data = |id| {
+            READ.with(|all| all.borrow_mut().push(id.to_owned()));
+            None
+        };
+        let (_, id) = find_zone(&mut vm, "cet").ok().unwrap();
+        // If the primary file is absent an older system may only have the alias.
+        assert_eq!(READ.with(|all| all.take()), ["Europe/Brussels", "CET"]);
+        assert_eq!(id, "CET");
+        assert!(same_place("MET", &id));
+        assert!(!same_place("Europe/Paris", &id));
+        assert_eq!(primary("Asia/Calcutta"), "Asia/Kolkata");
     }
 
     #[test]

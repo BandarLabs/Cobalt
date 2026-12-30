@@ -128,6 +128,11 @@ shows both paths. Their notices are in `licenses/LICENSE-Rust-dependencies.txt`.
 reader may not start another. `vendor/jpeg-decoder/COBALT-CHANGES.md` lists the
 change, and the copy keeps both licences.
 
+`zune-jpeg` 0.4.21 (MIT, Apache-2.0 or Zlib), which the `image` crate decodes
+JPEG pictures with, is built from a copy in `vendor/zune-jpeg` that ends with a
+damaged picture that it went on with forever. `vendor/zune-jpeg/COBALT-CHANGES.md`
+lists the change, and the copy keeps the licences.
+
 ## AVIF decoder
 
 `heifer-av1-dec` 1.10.0 (MIT or Apache-2.0) is built from a copy in

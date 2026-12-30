@@ -530,9 +530,10 @@ impl Flow {
             self.node_mut(id).done = None;
             return;
         }
-        // Another way for what cannot be laid out so.
-        self.by_itself(id, ask);
+        // The fallback also needs the outer break map while it lays out
+        // nested columns. The last by_columns call cleared it.
         self.node_mut(id).rare().column_slice = Some(slice);
+        self.by_itself(id, ask);
         self.positioned_blocks(id);
     }
 }

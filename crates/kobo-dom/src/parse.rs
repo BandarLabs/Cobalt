@@ -6,6 +6,7 @@
 //! so a script that runs in between finds it where it always is.
 
 use crate::patch::Patch;
+pub use crate::plain::plain_document;
 use crate::stream::{Filter, Pending, Place, Target};
 use crate::text::Text;
 use crate::tree::{

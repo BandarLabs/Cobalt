@@ -54,6 +54,14 @@ pub enum Source {
     Frame(Rc<Rule>, u32),
     Inline(SharedBlock),
 }
+/// The place in line of what a transition is at.
+const PASSING: u32 = u32::MAX;
+impl Hit {
+    /// Whether it is what a transition is at.
+    pub fn is_passing(&self) -> bool {
+        self.moved && self.steps == PASSING
+    }
+}
 impl Source {
     pub fn with<R>(&self, f: impl FnOnce(&decl::Block) -> R) -> R {
         match self {
@@ -346,7 +354,9 @@ fn rule_key((which, hit): &(u16, Hit)) -> Option<RuleKey> {
 
 // Keep the same 2,048-key budget even when a component matches hundreds
 // of rules. A long list should not evict the shorter ones between siblings.
-const REGULAR_SLOTS: usize = 12;
+const SHORT_SLOTS: usize = 16;
+const SHORT_LIMIT: usize = 20;
+const REGULAR_SLOTS: usize = 9;
 const LONG_SLOTS: usize = 2;
 const REGULAR_LIMIT: usize = 128;
 const LONG_LIMIT: usize = 256;
@@ -355,7 +365,7 @@ const LONG_LIMIT: usize = 256;
 #[derive(Default)]
 pub struct Shared {
     groups: QuickMap<u64, Vec<Weak<Group>>>,
-    recent: [Option<Recent>; REGULAR_SLOTS + LONG_SLOTS],
+    recent: [Option<Recent>; SHORT_SLOTS + REGULAR_SLOTS + LONG_SLOTS],
     count: usize,
     /// How many there may be before those that nobody has any more are taken
     /// out.
@@ -550,8 +560,10 @@ fn usual(vm: &mut Vm) -> Rc<Index> {
         return i.clone();
     }
     let screen = super::watch::screen(vm);
+    let ads = page(vm).options.closes_ads.then(crate::mending::ads);
     let s = styles(vm);
-    let all = [include_str!("usual.css"), crate::mending::EVERYWHERE].concat();
+    let ads = ads.as_deref().unwrap_or("");
+    let all = [include_str!("usual.css"), crate::mending::EVERYWHERE, ads].concat();
     let i = index::fixed(&all, 0, &screen, &mut s.pseudos);
     s.usual = Some(i.clone());
     s.questions = None;
@@ -636,6 +648,11 @@ pub fn groups(vm: &mut Vm, n: NodeId) -> Groups {
         return k.groups.clone();
     }
     let groups = gather(vm, n);
+    if motion::is_on(page(vm)) {
+        for (which, _) in groups.iter().filter(|g| g.1.marks() & SLOW != 0) {
+            motion::met(vm, (n, *which));
+        }
+    }
     let kept = Kept {
         groups: groups.clone(),
         done: Vec::new(),
@@ -747,8 +764,8 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         let groups = sorted(vm, std::mem::take(&mut found.all));
         let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
         let p = page(vm);
-        let is_shown = crate::animation::shown(p, n).is_some();
-        if !is_shown && crate::driven::seen(p, n).is_empty() && !groups.iter().any(moves) {
+        let is_shown = !motion::laid_over(p, n).is_empty() || !crate::driven::seen(p, n).is_empty();
+        if !is_shown && !groups.iter().any(moves) {
             return groups;
         }
         let hits = |g: &(u16, Rc<Group>)| {
@@ -773,10 +790,10 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         }
         groups = sorted(vm, found.all.clone());
     }
-    let shown = crate::animation::shown(page(vm), n);
+    let shown = motion::laid_over(page(vm), n);
     let seen = crate::driven::seen(page(vm), n);
     let moves = |g: &(u16, Rc<Group>)| g.1.marks() & MOVES != 0;
-    if shown.is_none() && seen.is_empty() && !groups.iter().any(moves) {
+    if shown.is_empty() && seen.is_empty() && !groups.iter().any(moves) {
         return groups;
     }
     // Which animations it has, and which keyframe is seen, hangs on values it
@@ -798,14 +815,14 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
         }
     }
     let mut count = 0;
-    let mut add = |which: u16, source: Source| {
+    let mut add = |which: u16, source: Source, is_passing: bool| {
         let hit = Hit {
             source,
             author: true,
             depth: 0,
             inline: false,
             moved: true,
-            steps: count,
+            steps: if is_passing { PASSING } else { count },
         };
         count += 1;
         found.all.push((which, hit));
@@ -813,14 +830,14 @@ fn settled(vm: &mut Vm, n: NodeId, mut found: Found) -> Groups {
     for (which, _) in groups.iter().filter(|g| moves(g)) {
         for r in motion::ends(vm, (n, *which)) {
             let stamp = r.stamp.get();
-            add(*which, Source::Frame(r, stamp));
+            add(*which, Source::Frame(r, stamp), false);
         }
     }
-    if let Some(b) = shown {
-        add(0, Source::Inline(b));
+    for (which, b, is_passing) in shown {
+        add(which, Source::Inline(b), is_passing);
     }
     for (which, b) in seen {
-        add(which, Source::Inline(b));
+        add(which, Source::Inline(b), false);
     }
     sorted(vm, found.all)
 }
@@ -1025,12 +1042,18 @@ fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
     // pays to read the sheet position only once per hit.
     let shared = &mut styles(vm).shared;
     let mut save = None;
-    if (21..=LONG_LIMIT).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
-        let hash = all.len() ^ all[all.len() / 2].1.place().1 as usize;
-        let slot = if all.len() <= REGULAR_LIMIT {
-            hash % REGULAR_SLOTS
+    if (3..=LONG_LIMIT).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
+        // The middle often belongs to a common reset sheet. Use the
+        // last rule too, then verify the complete key before sharing.
+        let hash = all.len()
+            ^ all[all.len() / 2].1.place().1 as usize
+            ^ (all[all.len() - 1].1.place().1 as usize).wrapping_mul(31);
+        let slot = if all.len() <= SHORT_LIMIT {
+            hash % SHORT_SLOTS
+        } else if all.len() <= REGULAR_LIMIT {
+            SHORT_SLOTS + hash % REGULAR_SLOTS
         } else {
-            REGULAR_SLOTS + hash % LONG_SLOTS
+            SHORT_SLOTS + REGULAR_SLOTS + hash % LONG_SLOTS
         };
         let recent = &mut shared.recent[slot];
         if let Some(groups) = recent.as_ref().and_then(|r| r.same(&all)) {
@@ -1047,7 +1070,7 @@ fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
             save = Some((slot, rules));
         }
     }
-    if all.len() <= 20 {
+    if all.len() <= SHORT_LIMIT {
         all.sort_by_key(key);
     } else if !all.is_sorted_by_key(key) {
         all.sort_by_cached_key(key);
@@ -1144,12 +1167,12 @@ fn collect(
             ix.starting[which].iter().for_each(|c| look(c, None));
         }
         0 => {
-            let above = s.above(&p.dom, n);
+            let mut above = None;
             let marks = s.marks(&p.dom, n);
             let mut all = |list: Option<&Vec<Candidate>>, word: Option<&[u8]>| {
                 let Some(list) = list else { return };
                 for c in list {
-                    if c.may_be(marks) && above.may_fit(c) {
+                    if c.may_be(marks, &mut above, || s.above(&p.dom, n)) {
                         look(c, word);
                     }
                 }
@@ -1288,7 +1311,7 @@ impl Styles {
         match self.marked.get() {
             Some((of, marks)) if of == n => marks,
             _ => {
-                let marks = index::marks_of(dom, n, &mut Vec::new());
+                let marks = index::marks_of(dom, n);
                 self.marked.set(Some((n, marks)));
                 marks
             }
@@ -1307,10 +1330,16 @@ impl Styles {
             path.push(a);
             at = dom.parent_element(a);
         };
-        let mut names = Vec::new();
         while let Some(a) = path.pop() {
-            names_of(dom, a, &mut names);
-            names.iter().for_each(|n| b.add(*n));
+            speaks::any_name(dom, a, |name| {
+                b.add(name);
+                false
+            });
+            if let Some(e) = dom.element(a) {
+                for attr in &e.attrs {
+                    b.add(speaks::attr_name(&attr.name.local));
+                }
+            }
             all.insert(a, b);
         }
         b
@@ -1320,15 +1349,21 @@ impl Styles {
 // ---- What a change means ----
 
 /// Forgets what is out of date.
+#[inline]
 pub fn fresh(vm: &mut Vm) {
-    // Every question about a style begins with this one.
+    // Most reads in a layout pass see the same tree. Keep the check
+    // independent of the stack space used to process a batch of changes.
     let p = page(vm);
-    let (w, h) = (p.options.width, p.options.height);
-    let at = (p.dom.version, p.states, w, h);
-    let ticks = p.ticks;
-    if p.styled == Some(at) {
-        return;
+    let at = (p.dom.version, p.states, p.options.width, p.options.height);
+    if p.styled != Some(at) {
+        let ticks = p.ticks;
+        refresh(vm, at, ticks);
     }
+}
+
+#[inline(never)]
+fn refresh(vm: &mut Vm, at: (u64, u64, u32, u32), ticks: [u64; 2]) {
+    let (_, _, w, h) = at;
     let s = sheets::sheets(vm);
     let (sheets, whole) = (s.version, s.whole);
     let now = (at.0, at.1, sheets, w, h);
@@ -1394,7 +1429,18 @@ pub fn fresh(vm: &mut Vm) {
     // What has only happened in controls is known to be that.
     let states = now.1.wrapping_sub(old.1) != turned[0];
     let untold = states || now.0.wrapping_sub(old.0) != told.wrapping_add(turned[1]);
-    c.up(touches, states, untold, turned != [0; 2]);
+    let checkbox = if !states
+        && !untold
+        && touches.is_empty()
+        && old.2 == sheets
+        && turned != [0; 2]
+        && !c.page().dom.shadows
+    {
+        crate::forms::only_checkbox(c.page(), before)
+    } else {
+        None
+    };
+    c.up(touches, states, untold, turned != [0; 2], checkbox);
     if c.cut {
         if let Some(w) = watcher {
             vm.heed(&w);
@@ -1502,6 +1548,9 @@ struct Catch<'a> {
     /// Elements whose rules have to be looked for again.
     suspects: Vec<NodeId>,
     suspected: QuickSet<NodeId>,
+    /// Elements for which the same rules hold as before, with something else
+    /// laid over them.
+    moved: Vec<NodeId>,
     /// Elements all of whose insides are among them already.
     wide: QuickSet<NodeId>,
     /// Those about which nothing is known any more, with all in them.
@@ -1549,12 +1598,36 @@ const NO_STATE: [&str; 14] = [
     "transform",
     "width",
 ];
+/// A checkbox can affect this relative selector only at an ancestor.
+/// Siblings, filtered counts and tests of the validity of an unrelated
+/// form all require the general walk.
+fn local_to_checkbox(part: &Piece) -> bool {
+    use kobo_dom::select::{Comb, State};
+    let Piece::Has(list) = part else { return false };
+    list.all.iter().all(|s| {
+        s.parts.iter().all(|p| {
+            matches!(
+                p,
+                Piece::Anchor
+                    | Piece::Comb(Comb::Descendant | Comb::Child)
+                    | Piece::Type { .. }
+                    | Piece::Any(_)
+                    | Piece::Id(_)
+                    | Piece::Class(_)
+                    | Piece::Attr(_)
+                    | Piece::State(State::Checked, _)
+            )
+        })
+    })
+}
+
 /// Kinds of questions that have to be asked of every element again.
 #[derive(Default)]
 struct Wanted {
     state: bool,
     /// Only those that what is in a control has a say in.
     controls: bool,
+    checkbox: Option<NodeId>,
     language: bool,
     way: bool,
     level: bool,
@@ -1570,6 +1643,7 @@ impl<'a> Catch<'a> {
             patience,
             suspects: Vec::new(),
             suspected: QuickSet::default(),
+            moved: Vec::new(),
             wide: QuickSet::default(),
             dropped: QuickSet::default(),
             undone: QuickSet::default(),
@@ -1784,13 +1858,19 @@ impl<'a> Catch<'a> {
             let each = || x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.says_as(b));
             !anew && a.0 == b.0 && (Rc::ptr_eq(&a.1, &b.1) || each())
         };
-        let all = old.len() == new.len() && old.iter().zip(new.iter()).all(|(a, b)| is_as(a, b));
+        // The element itself always comes first. Compare it just once,
+        // then the rules for any pseudo-elements.
         let own = is_as(&old[0], &new[0]);
-        let keys = |g: &Groups| -> Vec<(u16, u64)> {
+        let all = own
+            && old.len() == new.len()
+            && old[1..].iter().zip(&new[1..]).all(|(a, b)| is_as(a, b));
+        // Compare layout keys in order, without allocating two lists on
+        // each change. A paint-only pseudo-element has no layout key.
+        fn keys(g: &Groups) -> impl Iterator<Item = (u16, u64)> + '_ {
             let some = g.iter().filter(|g| g.0 == 0 || g.1.marks() & LAYS != 0);
-            some.map(|g| (g.0, g.1.key())).collect()
-        };
-        let lays = !all && (anew || keys(old) != keys(&new));
+            some.map(|g| (g.0, g.1.key()))
+        }
+        let lays = !all && (anew || keys(old).ne(keys(&new)));
         let s = styles(self.vm);
         let Some(k) = s.kept.get_mut(&n) else { return };
         k.groups = new;
@@ -1798,7 +1878,9 @@ impl<'a> Catch<'a> {
         if lays {
             s.turn(n);
         }
-        if !own {
+        // In a disclosure the children also inherit through
+        // ::details-content. Its rules may change independently of the host.
+        if !own || !all && self.page().dom.is_html(n, &local_name!("details")) {
             self.undo(n);
         }
         if !all && based::is_any() {
@@ -1852,10 +1934,18 @@ impl<'a> Catch<'a> {
     }
 
     /// Goes through all that has happened.
-    fn up(&mut self, touches: Vec<Touch>, states: bool, untold: bool, controls: bool) {
+    fn up(
+        &mut self,
+        touches: Vec<Touch>,
+        states: bool,
+        untold: bool,
+        controls: bool,
+        checkbox: Option<NodeId>,
+    ) {
         let mut wanted = Wanted {
             state: untold,
             controls,
+            checkbox,
             ..Wanted::default()
         };
         let mut text = untold || controls;
@@ -1915,7 +2005,22 @@ impl<'a> Catch<'a> {
                     name,
                     old,
                     new,
-                } => attrs.push((target, name, old, new)),
+                } => match name {
+                    local_name!("style") if old.is_none() && new.is_none() => {
+                        // A view transition adds or removes pseudo-elements on
+                        // its document root. A select can switch between list
+                        // and menu rules. Neither can reuse the old matches.
+                        let dom = &self.page().dom;
+                        if dom.document_element(dom.node(target).doc) == Some(target)
+                            || dom.is_html(target, &local_name!("select"))
+                        {
+                            self.suspect(target);
+                        } else {
+                            self.moved.push(target);
+                        }
+                    }
+                    _ => attrs.push((target, name, old, new)),
+                },
             }
         }
         let runs = self.runs();
@@ -2173,18 +2278,34 @@ impl<'a> Catch<'a> {
             self.suspect(n);
         }
         let Some(far) = f.far() else { return };
+        // A host and its slots can carry a change across trees. Keep the
+        // full walk in that case, including assigned nodes.
+        let shadows = self.page().dom.shadows;
         if !far.within.is_empty() {
-            self.within(n, &far.within);
+            if far.deep || shadows {
+                self.within(n, &far.within);
+            } else {
+                let mut at = self.page().dom.child_elements(n).next();
+                while let Some(k) = at.filter(|_| self.bears(1)) {
+                    if far.within.includes(&self.page().dom, k) {
+                        self.suspect(k);
+                    }
+                    at = next_element(&self.page().dom, k);
+                }
+            }
         }
         if !far.after.is_empty() {
-            let mut names = Vec::new();
             let mut at = next_element(&self.page().dom, n);
             while let Some(s) = at.filter(|_| self.bears(1)) {
-                names_of(&self.page().dom, s, &mut names);
-                if far.after.takes(&names) {
+                if far.after.includes(&self.page().dom, s) {
                     self.suspect(s);
                 }
-                self.within(s, &far.after);
+                if far.inside || shadows {
+                    self.within(s, &far.after);
+                }
+                if !(far.later || shadows) {
+                    break;
+                }
                 at = next_element(&self.page().dom, s);
             }
         }
@@ -2200,10 +2321,8 @@ impl<'a> Catch<'a> {
             all.into_iter().for_each(|b| self.suspect(b));
             return;
         }
-        let mut names = Vec::new();
         for b in all {
-            names_of(&self.page().dom, b, &mut names);
-            if whom.takes(&names) {
+            if whom.includes(&self.page().dom, b) {
                 self.suspect(b);
             }
         }
@@ -2282,6 +2401,7 @@ impl<'a> Catch<'a> {
         // or Some(Some(state)) to ask only elements that can be in it.
         let mut fixed = [None; FIXED / 2];
         let mut open = QuickMap::default();
+        let mut checkbox = w.checkbox;
         for (id, q) in known.iter() {
             let again = match q.about {
                 About::State => {
@@ -2294,6 +2414,9 @@ impl<'a> Catch<'a> {
             };
             let always = q.states || q.out && (w.state || w.controls || w.out);
             if again || always {
+                if checkbox.is_some() && always && !local_to_checkbox(&q.part) {
+                    checkbox = None;
+                }
                 let state = match q.part {
                     Piece::State(s, _) if !always && q.about == About::State => Some(s),
                     _ => None,
@@ -2313,9 +2436,15 @@ impl<'a> Catch<'a> {
         let Some(asks) = p.part_ref::<Styles>().map(|s| &s.asks) else {
             return;
         };
-        for (n, of) in &*asks.0.borrow() {
+        // The default sheet asks these of nearly every element. While
+        // nothing is open, only a previous yes can have changed. Check
+        // across all documents, including shadow hosts in fullscreen.
+        use kobo_dom::select::State;
+        let fullscreen = crate::whole::is_on(p);
+        let popovers = crate::popover::can_match_open(p);
+        let mut visit = |n: &NodeId, of: &Answers| {
             if bits & of.bits == 0 {
-                continue;
+                return;
             }
             for c in &of.list {
                 let id = *c >> 1 & !1;
@@ -2328,9 +2457,32 @@ impl<'a> Catch<'a> {
                     open.get(&id).copied()
                 };
                 let Some(state) = state else { continue };
-                if state.is_none_or(|s| crate::select::can_be(&p.dom, *n, s)) {
+                let again = match state {
+                    Some(State::Fullscreen) => fullscreen || c & 1 != 0,
+                    Some(State::PopoverOpen) => popovers || c & 1 != 0,
+                    Some(s) => crate::select::can_be(&p.dom, *n, s),
+                    None => true,
+                };
+                if again {
                     self.ask.push((*n, *c >> 1));
                 }
+            }
+        };
+        let all = asks.0.borrow();
+        if let Some(n) = checkbox {
+            // Only the box and its containing fieldsets and form can
+            // change validity. A form owner can be outside this subtree.
+            // A descendant :has() may also change on any ancestor.
+            let owner = crate::forms::owner(p, n);
+            let outside = owner.filter(|&f| !p.dom.contains(f, n));
+            for x in std::iter::once(n).chain(p.dom.ancestors(n)).chain(outside) {
+                if let Some(of) = all.get(&x) {
+                    visit(&x, of);
+                }
+            }
+        } else {
+            for (n, of) in &*all {
+                visit(n, of);
             }
         }
     }
@@ -2425,6 +2577,10 @@ impl<'a> Catch<'a> {
             let come = top.iter().filter(|n| !old.contains(n));
             left.chain(come).for_each(|n| self.undo(*n));
         }
+        let mut moved = std::mem::take(&mut self.moved);
+        if styles(self.vm).glance.is_some() {
+            moved.drain(..).for_each(|n| self.suspect(n));
+        }
         let mut all = std::mem::take(&mut self.suspects);
         if let Some(g) = &mut styles(self.vm).glance {
             g.sift(&mut all);
@@ -2443,8 +2599,21 @@ impl<'a> Catch<'a> {
             self.renew(n);
             self.is_over();
         }
+        let mut moved = moved.into_iter();
+        while !self.cut {
+            let Some(n) = moved.next() else { break };
+            if self.suspected.insert(n) {
+                match styles(self.vm).asking.get(&n) {
+                    // Its rules may hold no longer, as some of them ask a
+                    // container.
+                    Some(None) => self.renew(n),
+                    _ => self.move_again(n),
+                }
+                self.is_over();
+            }
+        }
         if self.cut {
-            let mut left: Vec<NodeId> = all.collect();
+            let mut left: Vec<NodeId> = all.chain(moved).collect();
             left.append(&mut self.suspects);
             return self.owe(left);
         }
@@ -2574,15 +2743,9 @@ fn next_element(dom: &Dom, n: NodeId) -> Option<NodeId> {
 /// The elements within one, in shadow trees and slots too, without those that
 /// `known` holds and what is in them.
 fn below(dom: &Dom, top: NodeId, known: &QuickSet<NodeId>) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    let mut work = vec![top];
-    while let Some(n) = work.pop() {
-        if n != top {
-            if known.contains(&n) {
-                continue;
-            }
-            out.push(n);
-        }
+    // Start with the children so a leaf, including an element containing
+    // just text, needs no traversal stack when its style changes.
+    let children = |n: NodeId, work: &mut Vec<NodeId>| {
         work.extend(dom.child_elements(n));
         if dom.shadows {
             if let Some(s) = dom.element(n).and_then(|e| e.shadow) {
@@ -2592,6 +2755,15 @@ fn below(dom: &Dom, top: NodeId, known: &QuickSet<NodeId>) -> Vec<NodeId> {
                 let given = dom.assigned_nodes(n);
                 work.extend(given.into_iter().filter(|&g| dom.is_element(g)));
             }
+        }
+    };
+    let mut out = Vec::new();
+    let mut work = Vec::new();
+    children(top, &mut work);
+    while let Some(n) = work.pop() {
+        if !known.contains(&n) {
+            out.push(n);
+            children(n, &mut work);
         }
     }
     out
@@ -2829,6 +3001,46 @@ mod tests {
     }
 
     #[test]
+    fn restyling_rows_compares_element_and_pseudo_layout_separately() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  .row { width:80px; color:blue; font:10px/10px sans-serif }
+                  .row::before { content:''; display:block; height:3px }
+                  .wide .row { width:120px; color:red }
+                  .ink .row::before { color:green }
+                  .more .row::after { content:''; display:block; height:7px }
+                </style>
+                <main><div class=row>text</div><div class=row><span>text</span></div></main>`;
+                const root = document.querySelector('main');
+                function see(classes) {
+                    root.className = classes;
+                    return [...root.children].map(row => [
+                        row.offsetWidth, row.offsetHeight,
+                        getComputedStyle(row.firstElementChild || row).color,
+                        getComputedStyle(row, '::before').color
+                    ].join('/')).join('|');
+                }"#,
+        );
+        // Both rows contain one 10px line, with or without a child element.
+        for (classes, expected) in [
+            ("", "80/13/rgb(0, 0, 255)/rgb(0, 0, 255)"),
+            ("ink", "80/13/rgb(0, 0, 255)/rgb(0, 128, 0)"),
+            ("ink more", "80/20/rgb(0, 0, 255)/rgb(0, 128, 0)"),
+            ("wide more", "120/20/rgb(255, 0, 0)/rgb(255, 0, 0)"),
+            ("wide", "120/13/rgb(255, 0, 0)/rgb(255, 0, 0)"),
+            ("", "80/13/rgb(0, 0, 255)/rgb(0, 0, 255)"),
+        ] {
+            let script = format!("see('{classes}')");
+            assert_eq!(
+                p.eval(&script).unwrap(),
+                format!("{expected}|{expected}"),
+                "{classes}"
+            );
+        }
+    }
+
+    #[test]
     fn indexed_classes_still_match_the_whole_selector() {
         let mut p = page_of(
             r#"document.body.innerHTML = `
@@ -2854,6 +3066,62 @@ mod tests {
         assert_eq!(
             p.eval("b.className = 'α hit other'; see()").as_deref(),
             Ok("1px,4px,5px")
+        );
+    }
+
+    #[test]
+    fn long_class_lists_keep_late_matches_when_marks_are_full() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>.on .last[data-late] { padding-top: 7px }
+                       .on #end > .last { padding-right: 9px }</style>
+                <div><p id=end><i data-late></i></p></div>`;
+                const el = document.querySelector('i'), box = document.querySelector('div');
+                const many = Array.from({length: 1024}, (_,i) => 'c'+i).join(' ');
+                el.className = many + ' last';
+                function see() {
+                    const s = getComputedStyle(el);
+                    return [s.paddingTop, s.paddingRight].join();
+                }"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("0px,0px"));
+        assert_eq!(
+            p.eval("box.className = 'on'; see()").as_deref(),
+            Ok("7px,9px")
+        );
+        assert_eq!(
+            p.eval("el.className = many + ' α'; see()").as_deref(),
+            Ok("0px,0px")
+        );
+        assert_eq!(
+            p.eval("el.className += ' last'; see()").as_deref(),
+            Ok("7px,9px")
+        );
+        assert_eq!(
+            p.eval("box.className = ''; see()").as_deref(),
+            Ok("0px,0px")
+        );
+    }
+
+    #[test]
+    fn moving_a_connected_sheet_changes_which_rule_wins() {
+        let mut p = page_of(
+            r#"const a = document.createElement('style'), b = document.createElement('style');
+               a.textContent = 'i { padding-left: 17px }';
+               b.textContent = 'i { padding-left: 42px }';
+               document.head.append(a, b);
+               const item = document.createElement('i');
+               document.body.append(item);
+               function padding() { return getComputedStyle(item).paddingLeft; }"#,
+        );
+        assert_eq!(p.eval("padding()").as_deref(), Ok("42px"));
+        assert_eq!(
+            p.eval("document.head.append(a); padding()").as_deref(),
+            Ok("17px")
+        );
+        assert_eq!(
+            p.eval("document.head.append(b); padding()").as_deref(),
+            Ok("42px")
         );
     }
 
@@ -2903,7 +3171,7 @@ mod tests {
         // Both siblings must be using the same *ordered list*, not just
         // individual interned groups within it.
         let s = super::styles(&mut p.vm);
-        let recent = s.shared.recent[super::REGULAR_SLOTS..]
+        let recent = s.shared.recent[super::SHORT_SLOTS + super::REGULAR_SLOTS..]
             .iter()
             .flatten()
             .find(|r| r.rules.len() >= 180)
@@ -2921,6 +3189,235 @@ mod tests {
                 .as_deref(),
             Ok("8px/3px,179px/3px")
         );
+    }
+
+    #[test]
+    fn computed_style_reads_on_distinct_nodes_do_not_exhaust_the_stack() {
+        // In an optimized build a missed field lookup must still return
+        // through a jump. A call per element used to exhaust the JS stack.
+        let mut p = page_of("document.body.innerHTML = '<b></b>'.repeat(5000)");
+        let read = "let total = 0;
+            for (const el of document.querySelectorAll('b'))
+                if (getComputedStyle(el).order === '0') total++;
+            total";
+        assert_eq!(p.eval(read).as_deref(), Ok("5000"));
+    }
+
+    #[test]
+    fn closing_the_last_popover_changes_the_rules_that_matched_it() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+              <style>div:popover-open + b {order: 3}</style>
+              <div popover id=a></div><b id=b></b><div popover id=c></div><b id=d></b>`;
+            function see() { return getComputedStyle(b).order + getComputedStyle(d).order; }"#,
+        );
+        for (script, want) in [
+            ("see()", "00"),
+            ("a.showPopover(); see()", "30"),
+            ("c.showPopover(); see()", "03"),
+            ("c.hidePopover(); see()", "00"),
+            ("document.body.append('text'); a.showPopover(); see()", "30"),
+            ("a.hidePopover(); see()", "00"),
+            ("a.popover='manual'; see()", "00"),
+            ("a.showPopover(); see()", "30"),
+            ("a.hidePopover(); see()", "00"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_checkbox_updates_its_ancestors_siblings_and_external_form() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+             <style>
+              section:has(input:checked) {order:1}
+              input:checked + b {order:2}
+              fieldset:invalid {order:3}
+              form:invalid {order:4}
+             </style>
+             <form id=f></form><fieldset><section>
+              <input id=a type=checkbox form=f required><b></b>
+              <input id=c type=checkbox><b></b>
+             </section></fieldset>`;
+             function see() {
+               return Array.from(document.querySelectorAll('form,fieldset,section,b'),
+                  e=>getComputedStyle(e).order).join('');
+             }"#,
+        );
+        for (script, want) in [
+            ("see()", "43000"),
+            ("a.checked=true; see()", "00120"),
+            ("c.checked=true; see()", "00122"),
+            ("a.checked=false; see()", "43102"),
+            ("a.checked=true; c.checked=false; see()", "00120"),
+            ("a.checked=false; see()", "43000"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_checkbox_can_change_a_previous_sibling_and_filtered_counts() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `<style>
+              b:has(+ input:checked) {order:1}
+              input:nth-child(2 of :checked) {order:2}
+             </style><b></b><input id=a type=checkbox><input id=c type=checkbox checked>`;
+             const read = () => getComputedStyle(document.querySelector('b')).order
+                  + getComputedStyle(c).order;"#,
+        );
+        assert_eq!(p.eval("read()").as_deref(), Ok("00"));
+        assert_eq!(p.eval("a.checked=true; read()").as_deref(), Ok("12"));
+        assert_eq!(p.eval("a.checked=false; read()").as_deref(), Ok("00"));
+    }
+
+    #[test]
+    fn ancestor_attributes_follow_edits_and_moves() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `<style>
+              [DATA-side=left] .tag {order:1}
+              [data-side=right] > .tag {order:2}
+             </style><div id=a><i class=tag></i></div><div id=b data-side=right></div>`;
+             const item = document.querySelector('i'), read = () => getComputedStyle(item).order;"#,
+        );
+        for (script, want) in [
+            ("read()", "0"),
+            ("a.setAttribute('data-side','left'); read()", "1"),
+            ("b.append(item); read()", "2"),
+            ("b.removeAttribute('data-side'); read()", "0"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn short_rule_lists_share_the_sorted_result_until_they_diverge() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `<style>
+             .x {order:1} .y {order:2} .z {order:3} .z::before {content:"test"}
+             </style><i id=a class="z y x"></i><i id=b class="z y x"></i>`;"#,
+        );
+        let page = super::page(&mut p.vm);
+        let id = |s: &str| {
+            page.dom
+                .by_id(page.main_doc(), &super::Text::from(s))
+                .unwrap()
+        };
+        let (a, b) = (id("a"), id("b"));
+        super::fresh(&mut p.vm);
+        let one = super::groups(&mut p.vm, a);
+        let two = super::groups(&mut p.vm, b);
+        assert!(Rc::ptr_eq(&one, &two));
+        assert_eq!(
+            p.eval("a.className='y x'; getComputedStyle(a).order+getComputedStyle(b).order")
+                .as_deref(),
+            Ok("23")
+        );
+    }
+
+    #[test]
+    fn direct_combinators_stop_at_the_children_and_the_next_element() {
+        let mut p = page_of(
+            r#"const repeated = '<span><b></b></span>'.repeat(256);
+               document.body.innerHTML = '<div id=x><span>' + repeated +
+                   '</span>text<span></span></div><!--gap-->text' + repeated;"#,
+        );
+        let page = super::page(&mut p.vm);
+        let n = page
+            .dom
+            .by_id(page.main_doc(), &super::Text::from("x"))
+            .unwrap();
+        let selectors = ".near > span, .near + span, .later ~ span, .inside + span b";
+        let list = kobo_dom::select::parse(selectors, &Default::default()).unwrap();
+        let mut rules = super::speaks::Speaks::default();
+        for s in &list.all {
+            rules.add(s);
+        }
+        let mut visits = |name: &str| {
+            let mut c = super::Catch::new(&mut p.vm);
+            let before = c.patience;
+            c.feel(n, &rules.classes[&super::Text::from(name).loose_key()]);
+            before - c.patience
+        };
+        assert_eq!(visits("near"), 3);
+        assert_eq!(visits("later"), 256);
+        assert_eq!(visits("inside"), 2);
+    }
+
+    #[test]
+    fn direct_and_longer_paths_from_the_same_class_stay_current() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  .on > span { order:1 }
+                  .on em { order:2 }
+                  .on + section { order:3 }
+                  .on + section b { order:4 }
+                  .on + section + section { order:5 }
+                  .on ~ section i { order:6 }
+                  :is(.near + section) > b { z-index:7 }
+                </style>
+                <div id=x><span><em></em></span></div>text<!--gap-->
+                <section><b></b></section><section><i></i></section>`;
+                function see() {
+                    return [...document.querySelectorAll('span, em, section, b, i')].map(
+                        n => getComputedStyle(n).order).join('') + '/' +
+                        getComputedStyle(document.querySelector('b')).zIndex;
+                }"#,
+        );
+        for (script, want) in [
+            ("see()", "000000/auto"),
+            ("x.className='on near'; see()", "123456/7"),
+            ("x.className='near'; see()", "000000/7"),
+            ("x.className=''; see()", "000000/auto"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_class_in_nested_sibling_selectors_and_filtered_counts() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  :is(.hot + section) > b { order:1 }
+                  :where(.hot + section + section) > b { order:2 }
+                  section:has(+ .hot) > b { z-index:3 }
+                  section:nth-child(2 of .hot, .tail) > b { z-index:4 }
+                </style>
+                <div><section id=a><b></b></section>
+                     <section id=b><b></b></section>
+                     <section class=tail><b></b></section></div>`;
+                function see() {
+                    return [...document.querySelectorAll('b')].map(n => {
+                        const s = getComputedStyle(n);
+                        return s.order + '/' + s.zIndex;
+                    }).join();
+                }"#,
+        );
+        for (script, want) in [
+            ("see()", "0/auto,0/auto,0/auto"),
+            ("a.className='hot'; see()", "0/auto,1/auto,2/4"),
+            ("a.className=''; b.className='hot'; see()", "0/3,0/auto,1/4"),
+            ("b.className=''; see()", "0/auto,0/auto,0/auto"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn the_next_slot_can_style_its_assigned_nodes() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = '<div id=x><span></span></div>';
+                const root = x.attachShadow({mode:'open'});
+                root.innerHTML = '<style>.on + slot::slotted(span) { order:5 }</style><i></i><slot></slot>';
+                const marker = root.querySelector('i');
+                function see() { return getComputedStyle(x.firstChild).order; }"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("0"));
+        assert_eq!(p.eval("marker.className='on'; see()").as_deref(), Ok("5"));
+        assert_eq!(p.eval("marker.className=''; see()").as_deref(), Ok("0"));
     }
 
     #[test]

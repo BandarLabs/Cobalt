@@ -56,6 +56,34 @@ pub trait Shell {
     fn sound(&mut self) -> bool {
         false
     }
+    /// Whether this program shows films, where the scene has
+    /// [`kobo_paint::scene::Brush::Film`]. It plays several things at a time
+    /// then, sound as well, each as loud and as fast as the page wants.
+    fn films(&mut self) -> bool {
+        false
+    }
+
+    /// Whether somebody draws what the `WebGL` of a page asks for.
+    #[cfg(feature = "gl")]
+    fn draws_for_pages(&mut self) -> bool {
+        false
+    }
+    /// Whether [`Shell::shows_drawing`] does anything.
+    #[cfg(feature = "gl")]
+    fn shows_drawings(&mut self) -> bool {
+        false
+    }
+    /// Shows this piece of shared memory in the hole that the page leaves for
+    /// this canvas. `is_whole` is for one that nothing is seen through.
+    #[cfg(feature = "gl")]
+    fn shows_drawing(&mut self, _node: u32, _surface: u32, _size: [u32; 2], _is_whole: bool) {}
+    /// Has these commands done, which are written as [`crate::webgl::ops`]
+    /// says. If something is asked in them, the answers come back, and nothing
+    /// otherwise. `None` when nobody draws any more.
+    #[cfg(feature = "gl")]
+    fn draws(&mut self, _commands: &[u8], _asks: bool) -> Option<Vec<u8>> {
+        None
+    }
 
     /// Whether something of a page may fill the whole screen. That is refused
     /// unless a program says that there is a way back from it, as a reader

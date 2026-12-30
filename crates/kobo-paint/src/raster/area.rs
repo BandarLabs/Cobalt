@@ -100,8 +100,11 @@ impl Space {
     pub fn snap(&self, r: &Rect) -> Area {
         let side = |from: f32, length: f32, scale: f32, moved: f32| {
             let a = whole((from * scale + moved).round());
-            let b = whole(((from + length) * scale + moved).round());
-            (a, if length > 0.0 { b.max(a + 1) } else { a })
+            // A vanishing share of flexible space can leave a positive
+            // remainder even though both edges are at the same position.
+            let end = from + length;
+            let b = whole((end * scale + moved).round());
+            (a, if end > from { b.max(a + 1) } else { a })
         };
         let (left, right) = side(r.at[0], r.size[0], self.scale[0], self.moved[0]);
         let (top, bottom) = side(r.at[1], r.size[1], self.scale[1], self.moved[1]);
@@ -131,4 +134,21 @@ impl Space {
             ],
         })
     }
+}
+
+#[test]
+fn a_collapsed_edge_is_empty_but_a_hairline_still_paints() {
+    let space = Space {
+        scale: [1.0; 2],
+        moved: [0.0; 2],
+    };
+    let snap = |size| {
+        space.snap(&Rect {
+            at: [108.0, 50.0],
+            size,
+        })
+    };
+    assert!(snap([3e-6, 100.0]).is_empty());
+    assert!(snap([100.0, 1e-6]).is_empty());
+    assert_eq!(snap([0.1, 0.25]), Area::new(108, 50, 109, 51));
 }

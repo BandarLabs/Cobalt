@@ -399,7 +399,7 @@ impl Codes {
 pub(crate) struct Target {
     shape: ShapeId,
     epoch: u32,
-    /// An object.
+    /// An object from a prototype, or undefined for an absent property.
     value: Value,
     /// If it is a script function that can be called without ado: which code,
     /// and the scope around it. Else [`NOT_QUICK`].
@@ -1944,6 +1944,21 @@ fn pair(ops: &[Op], at: usize) -> Option<Step> {
                 want: true, a: x, ..
             },
         ) if looped && dst == a && x == a => Some(step_test_small::<GE>),
+        (
+            GetVar { depth: a, .. } | GetVarCheck { depth: a, .. },
+            GetVar { depth: b, .. } | GetVarCheck { depth: b, .. },
+        ) if a == b => {
+            let check = matches!(one, GetVarCheck { .. }) || matches!(two, GetVarCheck { .. });
+            match (a, check) {
+                (0, false) => Some(get_vars::<0, false>),
+                (0, true) => Some(get_vars::<0, true>),
+                (1, false) => Some(get_vars::<1, false>),
+                (1, true) => Some(get_vars::<1, true>),
+                (2, false) => Some(get_vars::<2, false>),
+                (2, true) => Some(get_vars::<2, true>),
+                _ => None,
+            }
+        }
         (GetLength { dst, .. }, TestLt { want: true, a, b }) if looped && b == dst && a != dst => {
             Some(length_test)
         }
@@ -1965,6 +1980,30 @@ step! {
         }
         put(regs, w.one::<WIDE>(), v);
         next!()
+    }
+}
+// Two reads from the same scope can share the walk to it. If either needs
+// a check, leave an empty slot to its own instruction. The first value must
+// already be in its register when the second instruction gets its turn.
+step! {
+    fn get_vars<const DEPTH: u32, const CHECK: bool>(m, regs, w, t, $) {
+        let mut e = m.vm.env;
+        for _ in 0..DEPTH {
+            e = m.vm.heap.env(e).parent;
+        }
+        let scope = m.vm.heap.env(e);
+        let first = scope.get(w.n);
+        if CHECK && first.is_empty() {
+            rest!()
+        }
+        put(regs, w.a, first);
+        let other = t[1].get();
+        let second = scope.get(other.n);
+        if CHECK && second.is_empty() {
+            next!()
+        }
+        put(regs, other.a, second);
+        next!(2)
     }
 }
 // The same from any distance.
@@ -2233,8 +2272,24 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
     if cache.holder >= SELF || cache.epoch != m.vm.heap.shapes.epoch {
         return;
     }
-    // A missing property has no holder. Its negative lookup is guarded
-    // by exactly the same receiver shape and prototype epoch as a hit.
+    // Optional fields can be present on one shape and absent on another.
+    // Keep the misses alongside the hits so neither displaces the other.
+    // As for a method, changing the prototype chain invalidates the result.
+    if cache.slot == MISSING && cache.epoch < OWN_WRITE {
+        let missing = Target {
+            shape: cache.shape,
+            epoch: cache.epoch,
+            ..NOTHING
+        };
+        let (n, c) = keep(m.vm, place, known, missing);
+        let run: Step = if place.targets.get() & MIXED != 0 {
+            get_many::<METHOD>
+        } else {
+            get_target::<METHOD>
+        };
+        cell.set(Word { run, c, n, ..w });
+        return;
+    }
     let value = if cache.slot == MISSING {
         Value::UNDEFINED
     } else {
@@ -2490,6 +2545,31 @@ fn property_length(m: &mut Run, start: Obj) -> Option<Value> {
     let vm = &mut *m.vm;
     let ob = vm.heap.obj(start);
     let list = match ob.kind {
+        Kind::Typed(ref view) if ob.realm == vm.heap.realm => {
+            // Only skip the getter on the unshadowed, standard prototype chain.
+            // Even a fixed view may go out of bounds between two loop tests.
+            let shape = ob.shape;
+            let proto = vm.typed_protos[view.kind as usize];
+            let middle = vm.heap.obj(proto).shape;
+            let base = vm.intr.typed_array_proto;
+            let root = vm.heap.obj(base).shape;
+            let shapes = &mut vm.heap.shapes;
+            if shapes.proto(shape) != proto
+                || shapes.proto(middle) != base
+                || shapes.find_quick(shape, Atom::LENGTH).is_some()
+                || shapes.find_quick(middle, Atom::LENGTH).is_some()
+            {
+                return None;
+            }
+            let (slot, attrs) = shapes.find_quick(root, Atom::LENGTH)?;
+            if attrs & attr::ACCESSOR == 0
+                || vm.pair_of(vm.heap.obj(base).slot(slot)).0.as_object()?
+                    != vm.intr.typed_array_length
+            {
+                return None;
+            }
+            return Some(Value::from_usize(vm.typed_len(start).unwrap_or(0)));
+        }
         Kind::Page { class, id } if ob.realm == vm.heap.realm && vm.host_class(class)?.behind => {
             Some((class, id))
         }
@@ -4531,6 +4611,101 @@ mod cache_tests {
     }
 
     #[test]
+    fn adding_two_fields_keeps_coercions_and_accessors() {
+        check(
+            r#"
+            function add(x) { return x.a + x.b; }
+            function run() {
+                const x = {a:2, b:4};
+                for (let i=0; i<300; ++i) {
+                    x.a = i;
+                    if (add(x)!==i+4) return false;
+                }
+                x.a = 1;
+                x.b = "a";
+                if (add(x) !== "1a") return false;
+                let calls=0;
+                x.b = {valueOf(){++calls; return 7;}};
+                if (add(x)!==8 || calls!==1) return false;
+                delete x.b;
+                if (!Number.isNaN(add(x))) return false;
+                Object.defineProperty(x, "b", {get(){++calls; return 9;}});
+                return add(x)===10 && calls===2 && add(Object.create({a:2,b:3}))===5;
+            }
+            run()
+            "#,
+        );
+    }
+
+    #[test]
+    fn paired_captures_check_each_read_and_see_changed_slots() {
+        check(
+            r#"
+            function outer(a, b) {
+                function sum() {
+                    let n = 0;
+                    for (let i = 0; i < 5; ++i) n += (a + b) + (x + y);
+                    return n;
+                }
+                function early() {
+                    for (let i = 0; i < 4; ++i) {
+                        try { sum(); return false }
+                        catch (e) { if (!(e instanceof ReferenceError)) throw e }
+                    }
+                    return true;
+                }
+                if (!early()) return false;
+                let x = a;
+                if (!early()) return false;
+                let y = b;
+                const first = 10 * (a + b);
+                if (sum() !== first) return false;
+                ++a;
+                y += 2;
+                return sum() === first + 15;
+            }
+            outer(1, 4) && outer(8, 3)
+        "#,
+        );
+    }
+
+    #[test]
+    fn typed_length_tracks_overrides_and_buffer_changes() {
+        check(
+            r#"
+            function size(x) { return x.length; }
+            function sum(x) {
+                let s = 0;
+                for (let i = 0; i < x.length; i++) s += x[i];
+                return s;
+            }
+            const b = new ArrayBuffer(8, {maxByteLength:16});
+            const x = new Uint16Array(b, 0, 4), live = new Uint16Array(b);
+            x.set([1, 2, 3, 4]);
+            for (let i = 0; i < 500; i++) if (size(x) !== 4 || sum(x) !== 10) throw 1;
+            Object.defineProperty(x, 'length', {value:2, configurable:true});
+            if (size(x) !== 2 || sum(x) !== 3) throw 2;
+            delete x.length;
+            const proto = Uint16Array.prototype, base = Object.getPrototypeOf(proto);
+            Object.defineProperty(proto, 'length', {value:1, configurable:true});
+            if (size(x) !== 1 || sum(x) !== 1) throw 3;
+            delete proto.length;
+            const desc = Object.getOwnPropertyDescriptor(base, 'length');
+            let calls = 0;
+            Object.defineProperty(base, 'length', {get(){ calls++; return 3; }});
+            if (size(x) !== 3 || sum(x) !== 6 || calls !== 5) throw 4;
+            Object.defineProperty(base, 'length', desc);
+            b.resize(2);
+            if (size(x) !== 0 || size(live) !== 1 || sum(live) !== 1) throw 5;
+            b.resize(12);
+            if (size(x) !== 4 || size(live) !== 6 || sum(x) !== 1) throw 6;
+            b.transfer();
+            size(x) === 0 && size(live) === 0 && sum(x) === 0
+        "#,
+        );
+    }
+
+    #[test]
     fn length_reads_follow_changed_descriptors() {
         check(
             r#"
@@ -4575,6 +4750,52 @@ mod cache_tests {
             a.optional = 26;
             let p = new Proxy({}, {get(){ calls++; return 7 }});
             read(a) === 26 && read(p) === 7 && read(p) === 7 && calls === 4
+        "#,
+        );
+    }
+
+    #[test]
+    fn optional_fields_follow_shape_and_prototype_changes() {
+        check(
+            r#"
+            function read(x) { return x.optional }
+            const proto = {}, a = Object.create(proto), b = Object.create(proto);
+            a.id = 3;
+            b.tag = 4;
+            const own = {optional: 5};
+            for (let i = 0; i < 500; i++) {
+                if (read(a) !== undefined || read(own) !== 5 || read(b) !== undefined) throw 1;
+            }
+            proto.optional = 6;
+            if (read(a) !== 6 || read(b) !== 6 || read(own) !== 5) throw 2;
+            delete proto.optional;
+            delete own.optional;
+            b.optional = 7;
+            if (read(a) !== undefined || read(own) !== undefined || read(b) !== 7) throw 3;
+            let calls = 0;
+            Object.defineProperty(proto, 'optional', {get() { calls++; return this.id }});
+            const p = new Proxy(a, { get() { calls++; return 8 } });
+            for (let i = 0; i < 100; i++) {
+                if (read(a) !== 3 || read(b) !== 7 || read(p) !== 8 || read(own) !== undefined) throw 4;
+            }
+            calls === 200
+        "#,
+        );
+    }
+
+    #[test]
+    fn missing_methods_preserve_receivers_and_errors() {
+        check(
+            r#"
+            function run(x) { return x.action() }
+            const proto = {action() {return this.id}}, a = Object.create(proto), b = {id: 2};
+            a.id = 1;
+            for (let i = 0; i < 50; i++) {
+                if (run(a) !== 1) throw 1;
+                try { run(b); throw 2; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+            b.action = proto.action;
+            run(a) === 1 && run(b) === 2
         "#,
         );
     }

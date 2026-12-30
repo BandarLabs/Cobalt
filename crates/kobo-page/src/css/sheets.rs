@@ -267,20 +267,30 @@ pub fn forget(vm: &mut Vm, doc: NodeId) {
 /// Something has another place now. Where a sheet stands decides which rules
 /// have the last word.
 pub fn moved(vm: &mut Vm, top: NodeId) {
-    let all: Vec<NodeId> = sheets(vm).of.keys().copied().collect();
-    if all.iter().any(|&n| page(vm).dom.contains(top, n)) {
+    let p = page(vm);
+    if p.part_ref::<Sheets>()
+        .is_some_and(|s| s.of.keys().any(|&n| p.dom.contains(top, n)))
+    {
         sheets(vm).order.of = None;
         changed(vm);
     }
 }
 /// Elements left the document, and their sheets with them.
 pub fn removed(vm: &mut Vm) {
-    let s = sheets(vm);
-    let all: Vec<NodeId> = s.of.keys().chain(s.groups.keys()).copied().collect();
-    for n in all {
-        if !page(vm).dom.node(n).connected {
-            drop_sheet(vm, n);
-        }
+    // Most removals leave every sheet in place. Only keep the owners
+    // we need after giving up the borrow to cancel their loads.
+    let p = page(vm);
+    let Some(s) = p.part_ref::<Sheets>() else {
+        return;
+    };
+    let gone: Vec<_> =
+        s.of.keys()
+            .chain(s.groups.keys())
+            .copied()
+            .filter(|&n| !p.dom.node(n).connected)
+            .collect();
+    for n in gone {
+        drop_sheet(vm, n);
     }
 }
 

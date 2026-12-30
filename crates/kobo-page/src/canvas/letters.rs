@@ -15,6 +15,7 @@ use kobo_dom::NodeId;
 use kobo_flow::style::Font;
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_paint::canvas::{self, FillRule, Transform};
+use kobo_paint::scene::{Image, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -246,9 +247,15 @@ fn line(vm: &mut Vm, now: &State, element: Option<NodeId>, text: &str) -> Option
     let down = below_point(vm, now, l.square, l.hanging, l.ideographic);
     Some(Line { words, part, down })
 }
-/// `fillText` and `strokeText`: the outline of the letters. `None` when there
-/// is nothing to draw.
-pub fn drawn(vm: &mut Vm, c: &Call) -> Res<Option<canvas::Path>> {
+/// What a text comes to: the outline of its letters, and those signs that a
+/// program lends pictures for, each with its place among the letters.
+pub struct Drawing {
+    pub outline: Option<canvas::Path>,
+    pub pictures: Vec<(Image, Rect)>,
+    pub place: Transform,
+}
+/// `fillText` and `strokeText`. `None` when there is nothing to draw.
+pub fn drawn(vm: &mut Vm, c: &Call) -> Res<Option<Drawing>> {
     this(vm, c)?;
     need(vm, c, 3)?;
     let v = c.arg(vm, 0);
@@ -272,10 +279,20 @@ pub fn drawn(vm: &mut Vm, c: &Call) -> Res<Option<canvas::Path>> {
     let w = &line.words;
     // One that is too wide is pressed together.
     let press = (most as f32 / w.width.max(1e-3)).min(1.0);
-    let letters = Transform::from_scale(press, 1.0)
+    let place = Transform::from_scale(press, 1.0)
         .post_translate(x as f32 - w.width * press * line.part, y as f32 + line.down)
         .post_concat(flat(&now.place));
-    Ok(canvas::letters(&w.book, &w.runs, &letters))
+    let by = place.sx.hypot(place.ky).max(place.kx.hypot(place.sy));
+    // Pictures have no edge that a line could go along.
+    let (pictures, runs) = match c.data {
+        0 => w.book.apart(&w.runs, by),
+        _ => (Vec::new(), w.runs.clone()),
+    };
+    Ok(Some(Drawing {
+        outline: canvas::letters(&w.book, &runs, &place),
+        pictures,
+        place,
+    }))
 }
 
 /// What `measureText` tells, by the numbers its names come with: how wide the

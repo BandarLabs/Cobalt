@@ -286,7 +286,12 @@ fn get_calendars(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn get_collations(vm: &mut Vm, c: &Call) -> Res<Value> {
     preferred(vm, c, "getCollations", "co", |tag| {
-        super::collator::collations(&tag.language).to_vec()
+        // CollationsOfLocale specifies the root list when no prefix
+        // matches a locale available to the collator.
+        match data::best(tag) {
+            Some((_, matched)) => super::collator::collations(&matched.language).to_vec(),
+            None => vec!["emoji", "eor"],
+        }
     })
 }
 /// Regions where a clock runs to twelve.

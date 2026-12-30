@@ -2995,6 +2995,36 @@ fn value_fits(op: AttrOp, have: &Text, want: &Text, any_case: bool) -> bool {
 
 // ---- Finding ----
 
+/// Repeated document queries often look up different values of the same
+/// attribute in a list near the end of a page. Skip only the prefix with
+/// no such attribute. The values, including duplicates, are always read
+/// again in tree order.
+fn first_attribute(m: &Matcher, root: NodeId, a: &AttrTest) -> Option<NodeId> {
+    let dom = m.dom;
+    let mut saved = dom.before_attr.borrow_mut();
+    let before = saved
+        .as_ref()
+        .filter(|(name, n)| *name == a.name && dom.node(*n).connected && dom.root(*n) == root)
+        .map(|p| p.1);
+    let start = before.map_or_else(|| dom.first(root), |n| dom.following(n, root));
+    let mut prev = before;
+    let mut rest = std::iter::successors(start, |&n| dom.following(n, root));
+    let first = rest.find(|&n| {
+        if !dom.is_element(n) {
+            return false;
+        }
+        if dom.has_attr(n, &a.name) {
+            return true;
+        }
+        prev = Some(n);
+        false
+    });
+    if before != prev {
+        *saved = prev.map(|n| (a.name.clone(), n));
+    }
+    first.into_iter().chain(rest).find(|&n| m.attribute(a, n))
+}
+
 /// The elements below `root` that match, in tree order, at most `most`.
 pub fn find(
     dom: &Dom,
@@ -3006,6 +3036,16 @@ pub fn find(
     let m = Matcher::query(dom, states, root);
     let mut out = Vec::new();
     if let [s] = &list.all[..] {
+        if let [Part::Attr(a)] = &s.parts[..] {
+            if most == 1
+                && a.name == a.lower
+                && matches!(a.ns, NameSpace::Unsaid | NameSpace::None)
+                && dom.document(root).is_some()
+                && dom.node(root).connected
+            {
+                return first_attribute(&m, root, a).into_iter().collect();
+            }
+        }
         // With an identifier in the last compound there are few to look at.
         let id = s.subject().iter().find_map(|p| match p {
             Part::Id(id) => Some(id),
@@ -3041,6 +3081,35 @@ pub fn find(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_document_attribute_search_skips_only_an_unchanged_prefix() {
+        use super::*;
+        let (mut dom, doc) = crate::tests::page(
+            "<main><b></b><i></i><p data-row='one'></p><p data-row='two'></p><p data-row='two'></p></main>"
+        );
+        let main = dom.first(dom.body(doc).unwrap()).unwrap();
+        let children: Vec<_> = dom.children(main).collect();
+        let list = parse("[data-row=two]", &Names::default()).unwrap();
+        let check = |dom: &Dom, want| {
+            assert_eq!(find(dom, &NoStates, doc, &list, 1), vec![want]);
+            assert_eq!(find(dom, &NoStates, doc, &list, usize::MAX)[0], want);
+        };
+        check(&dom, children[3]);
+        assert_eq!(dom.before_attr.borrow().as_ref().unwrap().1, children[1]);
+        dom.remove(children[1]);
+        check(&dom, children[3]);
+        dom.set_attr(children[0], "data-row".into(), Text::from("two"));
+        check(&dom, children[0]);
+        dom.remove(children[0]);
+        check(&dom, children[3]);
+        dom.insert(children[4], main, Some(children[2]));
+        check(&dom, children[4]);
+        dom.set_attr(children[4], "data-row".into(), Text::from("no"));
+        check(&dom, children[3]);
+        dom.set_attr(children[2], "data-row".into(), Text::from("two"));
+        check(&dom, children[2]);
+    }
+
     #[test]
     fn class_tokens_match_only_whole_words() {
         use super::{has_word, Text};

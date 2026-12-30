@@ -24,6 +24,8 @@ pub struct Screen {
     pub whole: bool,
     /// There is a mouse, and what changes is seen at once.
     pub desk: bool,
+    /// Movement is seen, and nobody asked for less of it.
+    pub moves: bool,
     /// Whether what moves is seen moving on it.
     pub glides: bool,
     /// Those of the font that a page begins with.
@@ -647,6 +649,7 @@ impl Screen {
             "inverted-colors" | "forced-colors" => "none",
             "prefers-color-scheme" if self.dark => "dark",
             "prefers-color-scheme" => "light",
+            "prefers-reduced-motion" if self.moves => "no-preference",
             "prefers-reduced-motion" => "reduce",
             "prefers-reduced-transparency"
             | "prefers-reduced-data"
@@ -1174,6 +1177,7 @@ mod tests {
         scripts: true,
         grey: 0,
         desk: false,
+        moves: false,
         glides: false,
         letters: Letters::USUAL,
     };

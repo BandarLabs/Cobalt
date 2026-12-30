@@ -1392,7 +1392,7 @@ impl Wire {
             let why = "a safe page asks nobody over an open line";
             return Some(Err(why.into()));
         }
-        if crate::film::is_part(&request.url) {
+        if !cfg!(feature = "streams") && crate::film::is_part(&request.url) {
             return Some(Err("films are not played".into()));
         }
         match request.url.split_once(':')?.0 {

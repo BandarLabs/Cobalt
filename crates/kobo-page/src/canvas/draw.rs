@@ -402,11 +402,27 @@ pub fn is_in_path(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// `fillText` and `strokeText`.
 pub fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let Some(p) = letters::drawn(vm, c)? else {
+    let Some(all) = letters::drawn(vm, c)? else {
         return Ok(Value::UNDEFINED);
     };
     let context = this(vm, c)?;
     let (node, now) = (context.node, context.now.clone());
+    for (image, to) in &all.pictures {
+        let size = image.size.map(|n| n as f32);
+        if let Some(stamp) = canvas::Stamp::new(image, size) {
+            let to = [to.at[0], to.at[1], to.size[0], to.size[1]];
+            let print = Print {
+                stamp: Arc::new(stamp),
+                foreign: false,
+                space: Space::Srgb,
+            };
+            let drawn = Drawn::Stamp(print, [0.0, 0.0, size[0], size[1]], to);
+            put(vm, node, &now, "fillStyle", all.place, drawn)?;
+        }
+    }
+    let Some(p) = all.outline else {
+        return Ok(Value::UNDEFINED);
+    };
     let (name, drawn) = match c.data {
         0 => ("fillStyle", Drawn::Fill(p, letters::RULE)),
         _ => ("strokeStyle", Drawn::Stroke(p, now.line(vm))),

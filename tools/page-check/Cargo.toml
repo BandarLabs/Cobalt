@@ -14,6 +14,8 @@ path = "../../apps/browser/examples/browse_visual.rs"
 [features]
 # Keep this out of the standard WPT run. See tools/browser-benchmark/wasm_memory.py.
 wasm-memory = ["kobo-page/wasm-memory"]
+# What a program with a large screen has beside what a reader has.
+large = ["kobo-page/wasm", "kobo-page/movement", "kobo-page/large", "kobo-page/gl", "kobo-page/streams"]
 
 [dependencies]
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
@@ -75,5 +77,8 @@ html5ever = { path = "../../vendor/html5ever" }
 # The decoder of AVIF pictures, made to build with this compiler. See
 # vendor/heifer-av1-dec/COBALT-CHANGES.md.
 heifer-av1-dec = { path = "../../vendor/heifer-av1-dec" }
+# The JPEG decoder under most pictures, which went on without end with a damaged
+# one. See vendor/zune-jpeg/COBALT-CHANGES.md.
+zune-jpeg = { path = "../../vendor/zune-jpeg" }
 
 [workspace]

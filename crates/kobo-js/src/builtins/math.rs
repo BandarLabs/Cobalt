@@ -64,7 +64,15 @@ const UNARY: &[(&str, Unary)] = &[
     ("cbrt", libm::cbrt),
     ("cos", libm::cos),
     ("cosh", libm::cosh),
-    ("exp", libm::exp),
+    // libm rounds exp(1) one unit above the nearest double. Use the
+    // same correctly rounded constant we expose as Math.E.
+    ("exp", |x| {
+        if x == 1.0 {
+            std::f64::consts::E
+        } else {
+            libm::exp(x)
+        }
+    }),
     ("expm1", libm::expm1),
     ("fround", number::fround),
     ("f16round", |x| {
@@ -325,6 +333,9 @@ mod tests {
         for (call, wanted) in [
             ("atan(10)", "1.4711276743037347"),
             ("sinh(2)", "3.626860407847019"),
+            ("exp(1)", "2.718281828459045"),
+            ("exp(-1)", "0.36787944117144233"),
+            ("exp(1.0000000000000002) > Math.E", "true"),
             ("expm1(1)", "1.718281828459045"),
             ("atan2(1, 10)", "0.09966865249116204"),
             ("log1p(2)", "1.0986122886681096"),

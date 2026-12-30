@@ -216,6 +216,8 @@ const PART: u8 = 2;
 const DIGIT: u8 = 4;
 /// A byte that ends the quick scan of a string.
 const STOP: u8 = 8;
+/// May begin whitespace or a comment, including the HTML forms.
+const SPACE: u8 = 16;
 
 const TABLE: [u8; 256] = {
     let mut table = [0_u8; 256];
@@ -228,6 +230,9 @@ const TABLE: [u8; 256] = {
             table[i] = PART | DIGIT;
         } else if b == b'"' || b == b'\'' || b == b'\\' || b == b'\n' || b == b'\r' || b >= 0x80 {
             table[i] = STOP;
+        }
+        if b <= b' ' || b >= 0x80 || b == b'/' || b == b'<' || b == b'-' {
+            table[i] |= SPACE;
         }
         i += 1;
     }
@@ -526,7 +531,7 @@ impl<'a> Lexer<'a> {
         // The very first token counts as being on a new line; after that a
         // line has to end.
         let nl = match self.byte(self.pos) {
-            b if TABLE[b as usize] & PART != 0 => false,
+            b if TABLE[b as usize] & SPACE == 0 => self.pos == 0 && TABLE[b as usize] & PART == 0,
             _ => self.space()?,
         };
         let start = self.pos;
@@ -944,6 +949,9 @@ impl<'a> Lexer<'a> {
                     push_point(&mut units, cp);
                 }
                 i = next;
+            } else if self.src[i].is_ascii() {
+                units.push(self.src[i] as u16);
+                i += 1;
             } else {
                 let (cp, len) = decode(self.src, i);
                 push_point(&mut units, cp);

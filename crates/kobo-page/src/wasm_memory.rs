@@ -201,7 +201,7 @@ fn allocate(vm: &mut Vm, old: Option<Obj>, count: u32, max: Option<usize>) -> Re
             unreachable!("memory buffer")
         };
         in_place = max.is_some() && b.max == max;
-        &mut b.bytes
+        b.bytes.own()
     } else {
         &mut fresh
     };
@@ -222,7 +222,7 @@ fn allocate(vm: &mut Vm, old: Option<Obj>, count: u32, max: Option<usize>) -> Re
     // full, just as for a growing ArrayBuffer. GC weighs the actual capacity.
     vm.heap.note(added);
     let data = BufferData {
-        bytes,
+        bytes: bytes.into(),
         non_transferable: true,
         max,
         growth_unit: PAGE as u32,

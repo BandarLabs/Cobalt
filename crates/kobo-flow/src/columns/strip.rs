@@ -240,6 +240,8 @@ struct Flowed {
     floats: Option<[f32; 2]>,
     /// What each piece was moved by at its start and at its end.
     by: Vec<[f32; 2]>,
+    /// Space left in columns by forced breaks between grid rows.
+    forced_rows: f32,
     /// What there is below that, if that does not come of its own edges.
     rest: Option<f32>,
 }
@@ -450,6 +452,7 @@ impl Flow {
             let count = s.count(bottom);
             Some((s, bottom, count))
         };
+        let mut keeps_rows = false;
         let whole = limit.or(Some(deepest.max(1.0)));
         let (strip, bottom, count) = match whole.filter(|_| fills) {
             Some(h) => cut(h)?,
@@ -457,7 +460,7 @@ impl Flow {
                 // As low as it can be without more columns than there are, or
                 // than breaks ask for by themselves.
                 let most = limit.map_or(deepest, |h| h.min(deepest)).max(1.0);
-                let first = cut(most)?;
+                let mut first = cut(most)?;
                 let goal = n.max(if limit.is_none() { first.2 } else { 1 });
                 if first.2 > goal {
                     match limit {
@@ -466,12 +469,30 @@ impl Flow {
                         _ => first,
                     }
                 } else {
-                    let least = (total / goal as f32).max(first.0.tallest()).max(1.0);
+                    let average = total / goal as f32;
+                    let mut least = average.max(first.0.tallest()).max(1.0);
+                    // A single adjustable break can move to either side of
+                    // a group of flex rows. Trying a fraction above the
+                    // average instead would split the row we meant to keep.
+                    if flow.has_kept_breaks
+                        && goal == 2
+                        && !fills
+                        && limit.is_none()
+                        && least == average
+                        && first.2 == 1
+                        && first.0.forced == top
+                    {
+                        if let Some(height) = first.0.flex_balance_height(average) {
+                            keeps_rows = true;
+                            least = height;
+                        }
+                    }
                     flow.lowest(&cut, first, least.min(most), goal)
                 }
             }
         };
-        if count < 2 {
+        // When every break is discouraged, one column can be intentional.
+        if count < 2 && !keeps_rows {
             return None;
         }
         let columns = strip.columns;
@@ -1218,6 +1239,7 @@ impl<'f> Strip<'f> {
             after,
             floats: s.floats,
             by,
+            forced_rows: 0.0,
             rest: None,
         })
     }
@@ -1526,6 +1548,13 @@ impl<'f> Strip<'f> {
         let by_content = up.is_some_and(|u| self.is_lane(self.cuts[u].id))
             && look.tracks.as_ref().is_some_and(|t| t.by_content);
         if !look.size[self.block].is_auto() && !is_part && !by_content {
+            // A forced row break leaves space in the previous column. The
+            // displaced tracks still belong to this grid, even when it has
+            // a definite height. Don't include ordinary overflow or count
+            // space that the rows could use below the last track.
+            if f.forced_rows > NEAR && !self.clips(id) {
+                return (f.end + own).min(least + f.forced_rows).max(least);
+            }
             return least;
         }
         let mut end = f.end;
@@ -1637,7 +1666,19 @@ impl<'f> Strip<'f> {
                         pieces: self.rows_of(&seats, room),
                         ..Kids::default()
                     };
-                    let flowed = self.sequence(Some(i), at, &kids, Some(&rows), can_push)?;
+                    let mut flowed = self.sequence(Some(i), at, &kids, Some(&rows), can_push)?;
+                    if look.display.is_grid() && flow.has_forced_breaks {
+                        // Each offset already includes all earlier breaks.
+                        // Measure only the extra shift from one row to the
+                        // next, after the intervening gap has been removed.
+                        flowed.forced_rows = flowed
+                            .by
+                            .windows(2)
+                            .zip(kids.pieces.iter().skip(1))
+                            .filter(|(_, row)| row.forced)
+                            .map(|(pair, _)| (pair[1][0] - pair[0][1]).max(0.0))
+                            .sum();
+                    }
                     if look.has_lines {
                         self.rows.push((i, flowed.by.clone()));
                     }
@@ -1671,6 +1712,49 @@ impl<'f> Strip<'f> {
         self.finish(Some(i), at, &kids, &flowed);
         Some(flowed)
     }
+    /// For a wrapped flex box filling the set, find the extra room
+    /// needed when the natural balance point is a protected row edge.
+    fn flex_balance_height(&mut self, half: f32) -> Option<f32> {
+        let first = self
+            .cuts
+            .iter()
+            .find(|c| c.up.is_none() && c.what == What::Divided)?;
+        let id = first.id;
+        if !self.flow.wrapped_rows(id)
+            || first.at != self.columns.top
+            || (first.size - 2.0 * half).abs() > NEAR
+            || !self.flow.node(id).look.size[self.block].is_auto()
+        {
+            return None;
+        }
+        let seats = self.flow.node(id).rare.as_ref()?.seats.clone()?;
+        let i = seats.rows.partition_point(|r| r.at < half - NEAR);
+        if i == 0 || (seats.rows.get(i)?.at - half).abs() > NEAR {
+            return None;
+        }
+        let rows = self.rows_of(&seats, Room::default());
+        if !rows[i].avoid
+            || rows.iter().any(|r| r.forced || r.to - r.from > half + NEAR)
+            || rows.windows(2).any(|r| (r[0].to - r[1].from).abs() > NEAR)
+        {
+            return None;
+        }
+        let before = rows[..i].iter().rfind(|r| !r.avoid)?.from;
+        let after = rows[i + 1..]
+            .iter()
+            .find(|r| !r.avoid)
+            .map_or(2.0 * half, |r| r.from);
+        // If rewinding to the earlier break would itself split the
+        // protected row, first make room for that row on a fresh column.
+        // Otherwise use the smaller shift to an allowed row boundary.
+        let together = rows[i].to - before;
+        Some(if before > NEAR && together > half + NEAR {
+            together
+        } else {
+            after.min(2.0 * half - before)
+        })
+    }
+
     fn rows_of(&mut self, seats: &Seats, room: Room) -> Vec<Piece> {
         let mut out: Vec<Piece> = Vec::with_capacity(seats.rows.len());
         for (r, row) in seats.rows.iter().enumerate() {
@@ -1788,13 +1872,25 @@ impl<'f> Strip<'f> {
                 };
                 end = end.min(stop.max(put.end));
             }
+            // A subgrid can lose a gutter at a column break while it still
+            // spans that gutter in the parent. Keep its original contribution
+            // to the parent tracks. Stretching its own box back to the track
+            // edge would put the discarded gutter below its last row.
+            let original = to + (b - a);
+            let lost_gap = s.to > s.from + 1
+                && put.end < original - NEAR
+                && self.columns.index(to) != self.columns.index(original - NEAR)
+                && flow.follows_around(s.id)[1];
+            if lost_gap {
+                end += original - put.end;
+            }
             open.push(Open {
                 cut: mark.cuts,
                 until: s.to,
                 natural: b + margin.after,
                 end,
                 after: margin.after,
-                stretches: s.stretches,
+                stretches: s.stretches && !lost_gap,
             });
         }
         let floor = start + size;
@@ -1852,6 +1948,7 @@ impl<'f> Strip<'f> {
             after: 0.0,
             floats: None,
             by: Vec::new(),
+            forced_rows: 0.0,
             rest: None,
         };
         let mut add = |natural: f32, end: f32| {

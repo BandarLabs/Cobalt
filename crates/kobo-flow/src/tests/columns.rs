@@ -797,6 +797,70 @@ fn a_flex_gutter_does_not_fill_an_extra_column() {
 }
 
 #[test]
+fn balancing_respects_an_avoided_break_only_at_a_flex_row_edge() {
+    use crate::style::{FlexWrap, Tracks};
+    let layout = |heights: [f32; 4], avoid: [bool; 3], height, force| {
+        let (mut f, root) = columns(2, height, false);
+        let parent = add(
+            &mut f,
+            root,
+            Style {
+                display: Display::Flex,
+                tracks: Some(Rc::new(Tracks {
+                    wrap: FlexWrap::Wrap,
+                    ..Tracks::default()
+                })),
+                ..Style::default()
+            },
+        );
+        let item = |width, height, avoid_column_before, forced| Style {
+            size: [Len::Px(width), Len::Px(height)],
+            avoid_column_before,
+            column_breaks: [forced, false],
+            ..block(0.)
+        };
+        add(&mut f, parent, item(100., heights[0], false, false));
+        add(&mut f, parent, item(100., heights[1], avoid[0], false));
+        add(&mut f, parent, item(50., 5., false, false));
+        let third = add(&mut f, parent, item(50., heights[2], avoid[1], force));
+        add(&mut f, parent, item(100., heights[3], avoid[2], false));
+        f.lay_out();
+        (f.place(root).size[1], f.origin(third))
+    };
+    let rows = [25., 50., 25., 50.];
+    for earlier in [false, true] {
+        assert_eq!(
+            layout(rows, [earlier, false, false], Len::Auto, false),
+            (75., [150., 0.])
+        );
+        assert_eq!(
+            layout(rows, [earlier, true, false], Len::Auto, false),
+            (100., [50., 75.])
+        );
+    }
+    let protect = [false, true, false];
+    // A split just inside a row is still allowed. A forced break wins.
+    assert_eq!(
+        layout([25., 50., 25., 51.], protect, Len::Auto, false).0,
+        75.5
+    );
+    assert_eq!(layout(rows, protect, Len::Auto, true), (75., [150., 0.]));
+    assert_eq!(
+        layout(rows, [true; 3], Len::Px(75.), false),
+        (75., [150., 0.])
+    );
+    assert_eq!(
+        layout([5., 95., 20., 10.], protect, Len::Auto, false).0,
+        65.
+    );
+    assert_eq!(
+        layout([10., 65., 25., 50.], protect, Len::Auto, false).0,
+        90.
+    );
+    assert_eq!(layout(rows, [true; 3], Len::Auto, false).0, 150.);
+}
+
+#[test]
 fn forced_flex_row_break_paints_to_the_balanced_column_edge() {
     use crate::style::{FlexWrap, Tracks};
     let (mut f, root) = columns(2, Len::Auto, false);
@@ -1076,6 +1140,128 @@ fn a_gap_that_a_column_ends_in_is_in_neither_piece_of_a_grid() {
         .collect();
     // The second row ends at 120, and a column is 125 high.
     assert_eq!(middles, [vec![60.0], vec![]]);
+}
+
+#[test]
+fn a_forced_grid_row_break_carries_the_last_gutter_into_the_next_fragment() {
+    use crate::style::{List, Most, Template, Track, Tracks};
+    let (mut f, root) = columns(3, Len::Px(72.), true);
+    let track = Track {
+        least: Len::Auto,
+        most: Most::Part(1.),
+    };
+    let rows = Template {
+        before: List {
+            tracks: vec![track; 5],
+            names: vec![Vec::new(); 6],
+        },
+        ..Template::default()
+    };
+    let grid = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            size: [Len::Auto, Len::Px(140.)],
+            gap: [Len::Px(10.); 2],
+            tracks: Some(Rc::new(Tracks {
+                rows,
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    let mut items = Vec::new();
+    for i in 0..5 {
+        items.push(add(
+            &mut f,
+            grid,
+            Style {
+                column_breaks: [i == 1, false],
+                ..block(20.)
+            },
+        ));
+    }
+    f.lay_out();
+    // Row two starts at 72 instead of 30. Its gap is suppressed, and
+    // the remaining gutters move with their rows by exactly 42 pixels.
+    assert_eq!(f.origin(items[1]), [100., 0.]);
+    assert_eq!(
+        f.column_pieces(grid),
+        [[0., 0., 72.], [100., 0., 72.], [200., 0., 38.]]
+    );
+    let gaps: Vec<Vec<f32>> = f
+        .gaps_in_pieces(grid)
+        .iter()
+        .map(|(gaps, _)| gaps.iter().map(|g| g.middle).collect())
+        .collect();
+    assert_eq!(gaps, [vec![], vec![97., 127.], vec![157.]]);
+    f.set_look(items[1], Look::new(block(20.)));
+    f.lay_out();
+    assert_eq!(f.column_pieces(grid), [[0., 0., 72.], [100., 0., 68.]]);
+}
+
+#[test]
+fn suppressing_a_subgrid_gap_does_not_shorten_the_parent_tracks() {
+    use crate::style::{List, Most, Spot, Template, Track, Tracks};
+    let (mut f, root) = columns(2, Len::Px(80.), true);
+    let track = Track {
+        least: Len::Auto,
+        most: Most::Part(1.),
+    };
+    let rows = Template {
+        before: List {
+            tracks: vec![track; 5],
+            names: vec![Vec::new(); 6],
+        },
+        ..Template::default()
+    };
+    let grid = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            size: [Len::Auto, Len::Px(140.)],
+            gap: [Len::Px(10.); 2],
+            tracks: Some(Rc::new(Tracks {
+                rows,
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    let subgrid = add(
+        &mut f,
+        grid,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            gap: [Len::Auto; 2],
+            tracks: Some(Rc::new(Tracks {
+                row: [Spot::Line(2), Spot::Line(5)],
+                rows: Template {
+                    follows: true,
+                    ..Template::default()
+                },
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    f.lay_out();
+    // The subgrid's third row starts at the top of the new column.
+    // The parent's next gutter stays at 110..120 in the unsliced grid.
+    assert_eq!(f.column_pieces(subgrid), [[0., 0., 50.], [100., -30., 20.]]);
+    let pieces = f.gaps_in_pieces(grid);
+    let rows: Vec<f32> = pieces[1]
+        .0
+        .iter()
+        .filter(|g| g.is_row)
+        .map(|g| g.middle)
+        .collect();
+    assert_eq!(rows, [115.]);
 }
 
 #[test]

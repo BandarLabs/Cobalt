@@ -166,6 +166,7 @@ pub fn refresh_for_script(vm: &mut Vm) {
         None => crate::boxes::refresh(vm),
     }
     page(vm).part::<Boxes>().engine = engine;
+    crate::css::motion::remember(vm);
     if let Some(from) = from {
         crate::performance::laid(page(vm), kobo_js::clock::now() - from);
     }

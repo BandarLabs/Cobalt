@@ -95,11 +95,24 @@ struct Rec {
 }
 /// The boxes that styles ask for around what is in an element: before and after
 /// it, the mark of an item of a list, the tick of an option and the arrow of a
-/// control to choose by.
-pub(crate) const EXTRAS: [&str; 5] = ["before", "after", "marker", "checkmark", "picker-icon"];
-type Made = [Option<Id>; 5];
+/// control to choose by, and the contents of details with their own generated text.
+pub(crate) const EXTRAS: [&str; 8] = [
+    "before",
+    "after",
+    "marker",
+    "checkmark",
+    "picker-icon",
+    "details-content",
+    "details-content::before",
+    "details-content::after",
+];
+const DETAILS: usize = 5;
+const SLOT_BEFORE: usize = 6;
+const SLOT_AFTER: usize = 7;
+pub(crate) const OWN_TEXT: u8 = 10;
+type Made = [Option<Id>; EXTRAS.len()];
 /// How the owner of such a box is told which of them it is. The numbers in
-/// between are for a first letter and for the texts of controls.
+/// between are for a first letter. Generated text uses OWN_TEXT.
 fn code_of(i: usize) -> u8 {
     match i {
         0..=2 => i as u8 + 1,
@@ -111,6 +124,9 @@ fn code_of(i: usize) -> u8 {
 struct More {
     /// By their places in [`EXTRAS`].
     made: Made,
+    /// Unlike generated text, the details slot can style real children,
+    /// including when it generates no box of its own.
+    details: Option<Rc<Dress>>,
 }
 impl Rec {
     /// The way its lines go.
@@ -119,7 +135,7 @@ impl Rec {
         dress.map_or(kobo_flow::style::Mode::default(), |d| d.look.mode)
     }
     fn made(&self) -> Made {
-        self.more.as_ref().map_or([None; 5], |m| m.made)
+        self.more.as_ref().map_or([None; EXTRAS.len()], |m| m.made)
     }
     fn make(&mut self, i: usize, id: Option<Id>) {
         if id.is_some() || self.more.is_some() {
@@ -156,6 +172,8 @@ pub struct Boxes {
     all: bool,
     /// The tree, the states and the sheets that the boxes are for.
     seen: Option<(u64, u64, (u64, u32, u32))>,
+    /// What that is by now, if things have only moved since.
+    still: Option<Now>,
     /// How often they were brought up to date, for those who want to know
     /// whether anything can be otherwise than when they looked last.
     times: u32,
@@ -384,11 +402,22 @@ pub fn is_half_done(p: &Page) -> bool {
 }
 
 impl Boxes {
+    /// How many boxes there are in all documents.
+    #[cfg(test)]
+    pub(crate) fn boxes(&self) -> usize {
+        self.held.boxes()
+    }
     pub fn shown(&self, doc: NodeId) -> Option<&Doc> {
         self.docs.get(&doc)
     }
     pub fn id(&self, n: NodeId) -> Option<Id> {
         self.rec(n)?.id
+    }
+    #[cfg(feature = "movement")]
+    pub fn with_parts(&self, n: NodeId) -> [Option<Id>; 3] {
+        let r = self.rec(n);
+        let [before, after, ..] = r.map_or([None; EXTRAS.len()], Rec::made);
+        [r.and_then(|r| r.id), before, after]
     }
     pub fn scrolled_by(&self, n: NodeId) -> [f32; 2] {
         let (x, y) = self.scrolls.get(&n).copied().unwrap_or_default();
@@ -494,7 +523,7 @@ impl Doc {
             if self
                 .owners
                 .get(k as usize)
-                .is_some_and(|o| o.is_some_and(|o| o.1 == 9))
+                .is_some_and(|o| o.is_some_and(|o| o.1 == OWN_TEXT))
             {
                 self.owners[k as usize] = None;
                 self.flow.remove(k);
@@ -519,7 +548,7 @@ impl Doc {
     /// box before or after its contents was made for.
     pub fn touched(&self, id: Id) -> Option<NodeId> {
         match self.owners.get(id as usize)? {
-            Some((n, 0..=2 | 5 | 6 | markers::GROUP..)) => Some(*n),
+            Some((n, 0..=2 | 5..=9 | markers::GROUP..)) => Some(*n),
             _ => None,
         }
     }
@@ -656,7 +685,7 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
                 }
                 x if is_drawn || HINTS.binary_search(&x).is_ok() => bits = mark::OWN,
                 // Text before or after it may say what the attribute does.
-                _ if b.rec(n).is_some_and(|r| r.made() != [None; 5]) => bits = mark::OWN,
+                _ if b.rec(n).is_some_and(|r| r.made() != [None; EXTRAS.len()]) => bits = mark::OWN,
                 _ => {}
             }
             if has_own_size(&p.dom, n) {
@@ -724,6 +753,17 @@ pub fn restyled(p: &mut Page, all: &[NodeId]) {
         all.iter().for_each(|n| b.mark(*n, mark::OWN));
     }
     all.iter().for_each(|n| p.dom.looks_otherwise(*n));
+}
+/// The same, but only how all of each of them is moved and faded is different
+/// from what it was at `was`.
+pub fn moved(p: &mut Page, all: &[NodeId], was: Now) {
+    let b = p.part::<Boxes>();
+    // What one says may have to be written again with its box.
+    let says = |n: &NodeId| (0..3).any(|i| b.counted.contains_key(&(*n, i)));
+    let is_all = (b.seen == Some(was) || b.still == Some(was)) && !all.iter().any(says);
+    restyled(p, all);
+    let now = (p.dom.version, was.1, was.2);
+    p.part::<Boxes>().still = is_all.then_some(now);
 }
 /// A picture has come that styles may have put before or after elements.
 pub fn picture_came(p: &mut Page) {
@@ -1019,7 +1059,7 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) -> bool {
 }
 
 /// The tree, the states and the sheets that boxes are for.
-type Now = (u64, u64, (u64, u32, u32));
+pub type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
     let which = kobo_dom::select::PseudoElement {
@@ -1117,7 +1157,10 @@ impl Work<'_> {
         }
         let main = page(self.vm).main_doc();
         let walk = self.b.walk.take().filter(|_| !self.b.all);
-        if self.b.all || !self.b.marks.is_empty() || walk.is_some() {
+        // Nothing is counted otherwise for what only moves.
+        let is_still = self.b.still.take() == Some(now);
+        let is_still = is_still && self.b.marks.values().all(|m| *m == mark::OWN);
+        if self.b.all || !(is_still || self.b.marks.is_empty()) || walk.is_some() {
             self.b.counts.clear();
         }
         match walk {
@@ -1405,7 +1448,7 @@ impl Work<'_> {
         let t = &*dress.cased(t, false);
         // Its first letter may stand before it.
         let mut kids = d.flow.kids(id).iter().copied();
-        let had = kids.find(|&k| d.of(k).is_some_and(|o| o.1 == 9));
+        let had = kids.find(|&k| d.of(k).is_some_and(|o| o.1 == OWN_TEXT));
         match (had, t.is_empty()) {
             (Some(k), false) => {
                 d.flow.set_kind(k, Kind::Text(t.into()));
@@ -1417,7 +1460,7 @@ impl Work<'_> {
                 d.remove(k);
             }
             (None, false) => {
-                let k = d.add(Kind::Text(t.into()), dress.text.clone(), (n, 9));
+                let k = d.add(Kind::Text(t.into()), dress.text.clone(), (n, OWN_TEXT));
                 d.flow.set_kids(id, vec![k]);
             }
             (None, true) => {}
@@ -1504,25 +1547,29 @@ impl Work<'_> {
             return;
         }
         let up = self.around(n);
-        let outer = up.and_then(|u| self.b.rec(u)).and_then(|r| r.dress.clone());
+        let parent = up.and_then(|u| self.b.rec(u));
         let p = page(self.vm);
+        let slot = parent
+            .and_then(|r| r.more.as_ref()?.details.as_ref())
+            .filter(|_| !cascade::first_summary(&p.dom, n));
+        if slot.is_some_and(|s| s.shows == Shows::None || s.look.skips_contents) {
+            return self.drop_all(n);
+        }
+        let outer = slot
+            .cloned()
+            .or_else(|| parent.and_then(|r| r.dress.clone()));
         match &p.dom.node(n).data {
             Data::Text(t) | Data::CData(t) => {
                 let Some(outer) = outer else { return };
                 let up = p.dom.parent(n);
-                // It is no summary, so closed details do not show it.
                 let t = t.to_str().to_string();
-                let hidden = up.is_some_and(|u| {
-                    p.dom.is_html(u, &local_name!("details"))
-                        && !p.dom.has_attr(u, &local_name!("open"))
-                });
                 self.b.marks.remove(&n);
                 let unseen = up.is_some_and(|u| !formulas::shows_text(&p.dom, u));
                 let shaped = up.and_then(|u| formulas::shaped(&p.dom, u, &t));
                 let is_name = outer.case == look::Case::Name;
                 let shaped = shaped.or_else(|| is_name.then(|| leaning(&t))?);
                 let t = shaped.unwrap_or(t);
-                if hidden || unseen || is_in_columns(&outer, None) {
+                if unseen || is_in_columns(&outer, None) {
                     return self.b.forget(n);
                 }
                 self.text(n, &t, &outer);
@@ -1530,11 +1577,6 @@ impl Work<'_> {
             }
             Data::Element(_) => {}
             _ => return,
-        }
-        let parent = p.dom.parent(n);
-        let details = local_name!("details");
-        if parent.is_some_and(|u| p.dom.is_html(u, &details)) && cascade::is_left_out(self.vm, n) {
-            return self.drop_all(n);
         }
         if deep {
             self.drop_unslotted(n);
@@ -1595,10 +1637,22 @@ impl Work<'_> {
             // shown, as in a field, there are none.
             let r = self.b.rec(n).filter(|r| r.open);
             if trade != Trade::Drawing
-                && r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 5])
+                && r.is_some_and(|r| {
+                    rules.made != 0 || has_initial || r.made() != [None; EXTRAS.len()]
+                })
             {
+                // A slot may change while its host stays the same. Only then
+                // do we need to revisit the children. In particular, moving
+                // ::before or ::after need not restyle a whole disclosure.
+                let slot = |r: &Rec| r.more.as_ref()?.details.clone();
+                let before = r.and_then(slot);
                 self.made(n, rules.made, &dress);
                 work.push(Step::Leave(n));
+                if before.is_some() && before != self.b.rec(n).and_then(slot) {
+                    for k in boxed_kids(&page(self.vm).dom, n) {
+                        work.push(Step::Enter(k, true));
+                    }
+                }
             }
             return;
         }
@@ -1747,12 +1801,29 @@ impl Work<'_> {
                 i.wanted = false;
             }
         }
-        // Only few elements have the last two of them at all.
-        for (i, bit) in [(0usize, 1u8), (1, 2), (3, 16), (4, 32)] {
-            let has = which & bit != 0;
+        // Unlike before and after, the slot is made even without generated
+        // content. A universal rule cannot make it on any other element.
+        let details = crate::css::lays::DETAILS;
+        let slot = which & details != 0 && page(self.vm).dom.is_html(n, &local_name!("details"));
+        let extras = [(0usize, 1u8), (1, 2), (3, 16), (4, 32)];
+        let inside = [(DETAILS, details), (SLOT_BEFORE, 0), (SLOT_AFTER, 0)];
+        let nested = if slot { inside.as_slice() } else { &[] };
+        for (i, bit) in extras.into_iter().chain(nested.iter().copied()) {
             let had = self.b.rec(n).and_then(|r| r.made()[i]);
-            let dress = has.then(|| self.dress_made(n, i, outer));
-            let dress = dress.flatten();
+            let dress = if had.is_none() && !self.b.held.has_room_for_looks() {
+                None
+            } else if i > DETAILS {
+                // Inherit from the slot, including when it has display:contents.
+                let parent = self.b.rec(n).and_then(|r| r.more.as_ref()?.details.clone());
+                parent
+                    .filter(|d| d.shows != Shows::None && !d.look.skips_contents)
+                    .filter(|_| cascade::styled_part(self.vm, n, EXTRAS[i]).is_some())
+                    .and_then(|d| self.dress_made(n, i, &d))
+            } else if which & bit != 0 {
+                self.dress_made(n, i, outer)
+            } else {
+                None
+            };
             let Some(d) = self.doc_of(n) else { return };
             let id = match (dress, had) {
                 (None, None) => None,
@@ -1886,6 +1957,10 @@ impl Work<'_> {
             None,
         );
         self.b.docs.insert(doc, d);
+        if i == DETAILS {
+            self.b.rec_mut(n).more.get_or_insert_default().details = Some(dress.clone());
+            return (dress.shows == Shows::Box).then_some((dress, None, Kind::Box));
+        }
         if dress.shows == Shows::None {
             return None;
         }
@@ -1929,7 +2004,10 @@ impl Work<'_> {
         enum One {
             Made(Option<Id>),
             Of(NodeId),
+            Begin,
+            End(Id),
         }
+        let mut slots = Vec::new();
         let dom = &page(self.vm).dom;
         let is_root = |n: NodeId| dom.document_element(dom.node(n).doc) == Some(n);
         let mut out = Vec::new();
@@ -1941,6 +2019,18 @@ impl Work<'_> {
                     continue;
                 }
                 One::Of(n) => n,
+                One::Begin => {
+                    slots.push(out.len());
+                    continue;
+                }
+                One::End(id) => {
+                    let inside = out.split_off(slots.pop().unwrap());
+                    if let Some(d) = self.b.docs.get_mut(&dom.node(top).doc) {
+                        d.flow.set_kids(id, inside);
+                    }
+                    out.push(id);
+                    continue;
+                }
             };
             let Some(r) = self.b.rec(n) else { continue };
             // What scrolls an element stands beside it, and for the outermost
@@ -1960,7 +2050,28 @@ impl Work<'_> {
                     let made = r.made();
                     work.push(One::Made(made[1]));
                     work.push(One::Made(made[4]));
-                    work.extend(boxed_kids(dom, n).into_iter().rev().map(One::Of));
+                    let mut kids = boxed_kids(dom, n).into_iter();
+                    if made[DETAILS].is_some()
+                        || made[SLOT_BEFORE].is_some()
+                        || made[SLOT_AFTER].is_some()
+                    {
+                        // flat_kids has already moved the first summary to
+                        // the front. Everything else belongs to the slot.
+                        let summary = match kids.as_slice().first() {
+                            Some(&k) if dom.is_html(k, &local_name!("summary")) => kids.next(),
+                            _ => None,
+                        };
+                        work.extend(made[DETAILS].map(One::End));
+                        work.push(One::Made(made[SLOT_AFTER]));
+                        work.extend(kids.rev().map(One::Of));
+                        work.push(One::Made(made[SLOT_BEFORE]));
+                        if made[DETAILS].is_some() {
+                            work.push(One::Begin);
+                        }
+                        work.extend(summary.map(One::Of));
+                    } else {
+                        work.extend(kids.rev().map(One::Of));
+                    }
                     work.push(One::Made(made[0]));
                     work.push(One::Made(made[3]));
                     work.push(One::Made(made[2]));
@@ -2104,7 +2215,8 @@ impl Work<'_> {
         let rec = self.b.rec_mut(n);
         let made = rec.made();
         if let Some(m) = &mut rec.more {
-            m.made = [None; 5];
+            m.made = [None; EXTRAS.len()];
+            m.details = None;
         }
         let id = self.b.rec(n).and_then(|r| r.id);
         if let Some(d) = self.doc_of(n) {

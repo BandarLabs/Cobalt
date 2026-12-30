@@ -9,6 +9,7 @@ use crate::css::cascade::Key;
 use crate::css::decl::{block_of, Block, Decl, Holds, Name};
 use crate::css::easing::Easing;
 use crate::css::matching::Source;
+use crate::css::motion;
 use crate::css::moving::{self, Joins, Rank, Step, Times};
 use crate::css::objects::SharedBlock;
 use crate::css::props;
@@ -1453,6 +1454,56 @@ pub fn is_any(p: &Page) -> bool {
 pub fn time_of(vm: &mut Vm, o: Obj) -> Option<f64> {
     playing::current(vm, o.into())
 }
+/// What scripts have given movement, with its keyframes, which part of the way
+/// each is at, and whether it goes on.
+pub fn at_now(vm: &mut Vm) -> Vec<(Key, motion::Stops, (f64, bool), bool)> {
+    let mut out = Vec::new();
+    let Some(all) = page(vm).part_ref::<Running>().map(|r| r.all.clone()) else {
+        return Vec::new();
+    };
+    for o in all {
+        if playing::is_scrolled(vm, o.into()) {
+            continue;
+        }
+        let runs = playing::state(vm, o.into()) == "running";
+        let time = playing::current(vm, o.into());
+        let (Some(a), Some(time)) = (vm.host_data::<Animation>(o.into()), time) else {
+            continue;
+        };
+        let (order, goes_back) = (a.order, a.rate < 0.0);
+        let (effect, sheet) = (a.effect, a.sheet.clone());
+        // The styles see to their own until a script takes one from them.
+        if let Some(s) = sheet.as_ref().filter(|s| s.is_on) {
+            if !motion::is_steered(vm, s) {
+                continue;
+            }
+        }
+        let Some(e) = vm.host_data::<Effect>(effect) else {
+            continue;
+        };
+        if sheet.is_none() && e.beside.is_some() {
+            continue;
+        }
+        let Some((part, is_before)) = e.times(None).progress(time, goes_back) else {
+            continue;
+        };
+        let runs = runs && !is_before && time < e.end();
+        let easing = Easing::read(&e.easing).unwrap_or(Easing::LINEAR);
+        let part = easing.at(part, is_before);
+        let (target, steps) = (e.target, e.steps.clone());
+        let Some(n) = conv::as_node(vm, target) else {
+            continue;
+        };
+        if !crate::css::cascade::is_styled(vm, n) {
+            continue;
+        }
+        let k = sheet.map_or((n, 0), |s| s.key);
+        let stops = motion::Stops::of(vm, k, &steps);
+        out.push((order, (k, stops, (part, is_before), runs)));
+    }
+    out.sort_by_key(|x| x.0);
+    out.into_iter().map(|x| x.1).collect()
+}
 /// What an element looks like by the animations scripts have given it.
 pub fn shown(p: &Page, n: NodeId) -> Option<SharedBlock> {
     p.part_ref::<Running>()?.shown.get(&n).cloned()
@@ -1469,6 +1520,11 @@ fn changed(vm: &mut Vm) {
 }
 /// Finds out what is to be seen of the animations now.
 fn show(vm: &mut Vm) {
+    if motion::is_on(page(vm)) {
+        motion::sample(vm);
+        page(vm).tasks.draw();
+        return;
+    }
     let mut now: HashMap<NodeId, Vec<Decl>> = HashMap::new();
     let mut held = Vec::new();
     let mut is_held = false;

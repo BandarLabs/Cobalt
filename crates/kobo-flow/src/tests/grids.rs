@@ -317,6 +317,30 @@ fn rows_of_a_grid_in_a_grid_are_as_high_as_those_beside_them() {
 }
 
 #[test]
+fn lines_down_the_page_in_grids_in_grids_know_the_height_of_their_row_at_once() {
+    let mut narrow = grid(Tracks::default());
+    narrow.size[0] = Len::MinContent;
+    let (mut p, g, _) = page(narrow, &[]);
+    let mut outer = Tracks::default();
+    outer.columns.follows = true;
+    outer.rows = template(&[px(10.0)]);
+    let mut inner = Tracks::default();
+    inner.columns.follows = true;
+    inner.rows.follows = true;
+    let outer = p.add(g, grid(outer));
+    let inner = p.add(outer, grid(inner));
+    let mut down = block();
+    down.mode.vertical = true;
+    let k = p.add(inner, down);
+    p.text(k, "a b c");
+    // One letter fits in the row, so there are three lines beside each other.
+    assert_eq!(p.at(g)[2], 30.0);
+    // Nor is it otherwise once all has been laid out before.
+    p.flow.forget();
+    assert_eq!(p.at(g)[2], 30.0);
+}
+
+#[test]
 fn a_box_placed_by_hand_is_measured_from_the_area_it_names() {
     let look = Style {
         position: Position::Relative,

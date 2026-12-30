@@ -303,6 +303,9 @@ impl Part for Frames {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    fn weigh(&self) -> usize {
+        self.of.len() * crate::budget::FRAME
+    }
     fn trace(&self, m: &mut Marker) {
         for f in self.of.values() {
             if let Some(o) = f.front {
@@ -607,6 +610,7 @@ fn begin_empty(
         crate::allow::enter(page(vm), n, doc, &new.origin, false);
     }
     frames(vm).of.insert(n, new);
+    page(vm).charge(crate::budget::FRAME);
 }
 /// A script begins the document of a frame anew. It is not the empty one that a
 /// frame has at first any more, so the next page there gets a window of its own.
@@ -1777,7 +1781,9 @@ fn go_as(
         None => page(vm).options.frames,
     };
     if popup::of(page(vm), n).is_none() {
-        if let Some(film) = crate::film::embedded(&to.url) {
+        // A program that plays what scripts put together shows the player.
+        let film = crate::film::embedded(&to.url);
+        if let Some(film) = film.filter(|_| !cfg!(feature = "streams")) {
             show_made(vm, n, &to.url, Rules::FREE, &film.html());
             return;
         }

@@ -415,6 +415,11 @@ pub fn read(vm: &mut Vm, n: NodeId) -> Res<()> {
     crate::image::cloned(vm, n)
 }
 pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
+    // appendChild and insertBefore can reconnect the subtree before
+    // disconnection is observed. Its sheets survived but changed order.
+    if page(vm).dom.node(top).connected {
+        crate::css::sheets::moved(vm, top);
+    }
     crate::css::sheets::removed(vm);
     crate::css::scheme::removed(vm, top);
     crate::forms::taken(page(vm), top);

@@ -285,6 +285,25 @@ fn a_word_of_very_many_texts_and_a_line_of_very_many_boxes_take_no_longer_for_ea
 }
 
 #[test]
+fn boxes_of_all_layouts_count_together_for_as_long_as_they_are_there() {
+    let held = Rc::new(crate::held::Held::default());
+    let page = || {
+        let mut p = Page::new(block());
+        p.flow.share(held.clone());
+        p
+    };
+    let (mut a, mut b) = (page(), page());
+    let first = a.add(a.root, block());
+    b.add(b.root, block());
+    // Each has a root as well.
+    assert_eq!(held.boxes(), 4);
+    a.flow.remove(first);
+    assert_eq!(held.boxes(), 3);
+    drop(b);
+    assert_eq!(held.boxes(), 1);
+}
+
+#[test]
 fn text_beyond_what_layouts_may_hold_together_ends_with_a_mark() {
     use crate::held::{Held, LETTERS, MARK, PIECES};
     let held = Rc::new(Held::default());
@@ -693,6 +712,23 @@ fn a_box_placed_by_hand_is_measured_from_the_next_one_that_holds_it() {
     assert_eq!(p.at(still), [15.0, 15.0, 10.0, 10.0]);
     assert_eq!(p.at(named), [43.0, 16.0, 20.0, 19.0]);
     assert_eq!(p.at(p.root)[3], 70.0, "they take no room");
+}
+
+#[test]
+fn the_first_positioned_box_can_appear_after_layout() {
+    let mut p = Page::new(block());
+    let id = p.add(p.root, sized(10.0, 8.0));
+    assert_eq!(p.at(id), [0.0, 0.0, 10.0, 8.0]);
+    assert!(!p.flow.has_out);
+    for position in [Position::Absolute, Position::Fixed] {
+        let mut style = sized(10.0, 8.0);
+        style.position = position;
+        style.inset = [Len::Px(5.0), Len::Auto, Len::Auto, Len::Px(7.0)];
+        p.flow.set_look(id, Look::new(style));
+        assert_eq!(p.at(id), [7.0, 5.0, 10.0, 8.0]);
+        p.flow.set_look(id, Look::new(sized(10.0, 8.0)));
+        assert_eq!(p.at(id), [0.0, 0.0, 10.0, 8.0]);
+    }
 }
 
 #[test]
@@ -1417,6 +1453,11 @@ fn a_box_in_lines_goes_all_the_way_across_where_a_block_stands_in_it() {
         [0.0, 28.0, 10.0, 10.0],
     ];
     assert_eq!(p.flow.line_boxes(a), want);
+    // What is kept of them goes with the next layout.
+    assert_eq!(p.flow.around_lines(a), Some([0.0, 0.0, 100.0, 38.0]));
+    p.text(a, " b b b b b b");
+    p.flow.lay_out();
+    assert_eq!(p.flow.around_lines(a), Some([0.0, 0.0, 100.0, 48.0]));
 }
 
 #[test]

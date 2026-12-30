@@ -30,7 +30,7 @@ pub fn kind(vm: &mut Vm, n: NodeId) -> Option<TargetKind> {
         "html" | "body" | "form" | "option" => return None,
         "button" | "summary" => return usable(TargetKind::Press),
         "textarea" => return usable(TargetKind::Entry),
-        "audio" if crate::media::has_bar(p, n) => return Some(TargetKind::Press),
+        "audio" | "video" if crate::media::is_pressed(p, n) => return Some(TargetKind::Press),
         // The page itself shows what there is to choose from.
         "select" if crate::picker::has_own(p, n) => return usable(TargetKind::Press),
         "select" => return usable(TargetKind::Choice),

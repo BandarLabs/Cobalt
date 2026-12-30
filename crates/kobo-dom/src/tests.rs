@@ -644,3 +644,30 @@ fn a_piece_of_a_page_that_nobody_waits_for_any_more_is_not_read_to_the_end() {
     let made = dom.descendants(f).count();
     assert!((1000..6000).contains(&made), "{made}");
 }
+
+#[test]
+fn inserting_a_fragment_and_moving_one_child_updates_each_index() {
+    let (mut dom, doc) = page("<main></main>");
+    let body = dom.body(doc).unwrap();
+    let host = dom.first(body).unwrap();
+    let fragment = dom.make_fragment(doc);
+    let a = dom.make_element(doc, crate::tree::html_name("form"));
+    let b = dom.make_element(doc, crate::tree::html_name("div"));
+    let key = Text::from("item");
+    for child in [a, b] {
+        dom.set_attr(child, local_name!("name"), key.clone());
+        dom.set_attr(child, local_name!("id"), key.clone());
+        dom.append(child, fragment);
+    }
+    assert!(dom.with_id(&key).is_empty());
+    dom.append(fragment, host);
+    assert_eq!(dom.by_id(doc, &key), Some(a));
+    assert_eq!(dom.with_name(&key).count(), 2);
+    assert!(dom.is_known(&key));
+    dom.insert(b, host, Some(a));
+    assert_eq!(dom.by_id(doc, &key), Some(b));
+    dom.remove(a);
+    assert_eq!(dom.with_name(&key).collect::<Vec<_>>(), [b]);
+    dom.remove_attr(b, &local_name!("id"));
+    assert!(dom.with_id(&key).is_empty());
+}

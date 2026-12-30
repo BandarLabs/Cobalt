@@ -139,6 +139,8 @@ pub(crate) struct Run<'a> {
     pub mode: Mode,
     /// Room along lines.
     pub line: f32,
+    /// Distance between adjacent columns of this run, including their gap.
+    pub column_step: f32,
     pub base: Option<f32>,
     pub far: Option<f32>,
     pub floats: &'a mut Floats,
@@ -409,8 +411,8 @@ impl Flow {
                 Kind::Text(t) => {
                     let s = n.look.space;
                     let white = |b: u8| match b {
-                        b' ' | b'\t' | 12 => s.collapse,
-                        b'\n' | b'\r' => s.collapse && !s.keep_breaks,
+                        b' ' | b'\t' | b'\r' => s.collapse,
+                        b'\n' => s.collapse && !s.keep_breaks,
                         _ => false,
                     };
                     if !t.bytes().skip(n.taken as usize).all(white) {
@@ -1304,6 +1306,7 @@ impl Flow {
                 owner: id,
                 mode,
                 line,
+                column_step: 0.0,
                 base,
                 far,
                 floats,
@@ -1663,8 +1666,8 @@ impl Flow {
                 return got;
             }
         }
-        if let Some(r) = &self.node(id).rare {
-            if let Some(x) = r.asked.iter().find(|x| x.0 == ask) {
+        if let Some(all) = &self.node(id).asked {
+            if let Some(x) = all.0.iter().find(|x| x.0 == ask) {
                 return x.1;
             }
         }
@@ -1686,7 +1689,7 @@ impl Flow {
         if self.cut {
             return got;
         }
-        let asked = &mut self.node_mut(id).rare().asked;
+        let asked = &mut self.node_mut(id).asked.get_or_insert_default().0;
         if asked.len() >= 8 {
             asked.remove(0);
         }
@@ -1970,6 +1973,7 @@ impl Flow {
             owner: id,
             mode,
             line,
+            column_step: 0.0,
             base,
             far,
             floats: &mut floats,

@@ -2,7 +2,7 @@
 
 use super::{class, species_this, MAX_BYTES};
 use crate::atom::{sym, Atom};
-use crate::data::{BufferData, Kind};
+use crate::data::{BufferData, Bytes, Kind};
 use crate::value::{Obj, Res, Value};
 use crate::vm::{Call, NativeFn, Vm};
 
@@ -56,7 +56,7 @@ pub(super) fn init(vm: &mut Vm) {
 pub fn detach_buffer(vm: &mut Vm, o: Obj) {
     if let Kind::Buffer(b) = &mut vm.heap.obj_mut(o).kind {
         if !b.shared {
-            b.bytes = Vec::new();
+            b.bytes = Bytes::default();
             b.detached = true;
         }
     }
@@ -103,7 +103,7 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
         .make_buffer(
             proto,
             BufferData {
-                bytes,
+                bytes: bytes.into(),
                 max,
                 shared,
                 ..BufferData::default()
@@ -185,21 +185,21 @@ fn set_size(vm: &mut Vm, o: Obj, n: usize) -> Res<()> {
         let b = vm.buf_mut(o);
         let before = b.bytes.capacity();
         let reserve = if b.growth_unit == 0 {
-            b.bytes.try_reserve(n - old)
+            b.bytes.own().try_reserve(n - old)
         } else {
-            b.bytes.try_reserve_exact(n - old)
+            b.bytes.own().try_reserve_exact(n - old)
         };
         if reserve.is_err() {
             return Err(vm.range_error("Array buffer allocation failed"));
         }
-        b.bytes.resize(n, 0);
+        b.bytes.own().resize(n, 0);
         let grown = b.bytes.capacity() - before;
         vm.heap.note(grown);
     } else {
         let b = vm.buf_mut(o);
-        b.bytes.truncate(n);
+        b.bytes.own().truncate(n);
         if n < b.bytes.capacity() / 4 {
-            b.bytes.shrink_to_fit();
+            b.bytes.own().shrink_to_fit();
         }
     }
     Ok(())
@@ -292,7 +292,7 @@ fn slice_with(vm: &mut Vm, c: &Call, o: Obj, shared: bool) -> Res<Value> {
             .make_buffer(
                 proto,
                 BufferData {
-                    bytes,
+                    bytes: bytes.into(),
                     shared,
                     ..BufferData::default()
                 },
@@ -346,7 +346,7 @@ fn slice_to_immutable(vm: &mut Vm, c: &Call) -> Res<Value> {
         .make_buffer(
             proto,
             BufferData {
-                bytes,
+                bytes: bytes.into(),
                 immutable: true,
                 ..BufferData::default()
             },
@@ -374,7 +374,7 @@ fn transfer(vm: &mut Vm, c: &Call) -> Res<Value> {
     if b.immutable {
         return Err(vm.type_error("The ArrayBuffer is immutable"));
     }
-    if b.non_transferable {
+    if b.non_transferable || b.bytes.is_lent() {
         return Err(vm.type_error("This ArrayBuffer cannot be transferred"));
     }
     let max = if c.data == KEEP { b.max } else { None };

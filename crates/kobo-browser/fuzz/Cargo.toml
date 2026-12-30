@@ -23,6 +23,7 @@ kobo-web-layout = { path = "../../kobo-web-layout" }
 # What readers run is the repository's own copy of these, so that is what has to
 # be tried. A workspace of its own takes nothing from the root manifest.
 [patch.crates-io]
+zune-jpeg = { path = "../../../vendor/zune-jpeg" }
 fontdue = { path = "../../../vendor/fontdue" }
 heifer-av1-dec = { path = "../../../vendor/heifer-av1-dec" }
 html5ever = { path = "../../../vendor/html5ever" }

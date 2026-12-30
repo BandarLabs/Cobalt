@@ -139,9 +139,12 @@ fn is_shut(vm: &mut Vm, n: NodeId) -> bool {
         return false;
     };
     let hosted = dom.element(up).is_some_and(|e| e.shadow.is_some());
+    if dom.is_html(up, &local_name!("details")) && crate::css::cascade::is_left_out(vm, n) {
+        return true;
+    }
     if hosted {
         // Menus often hide the slot and not what is put into it.
-        match dom.assigned_slot(n) {
+        match page(vm).dom.assigned_slot(n) {
             Some(slot) if crate::css::is_shown(vm, slot) => {}
             _ => return true,
         }
@@ -470,6 +473,11 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
                     Case::Words if !is_cut => cased::goes_on(vm, n),
                     _ => begun,
                 };
+                if page(vm).dom.is_html(parent, &local_name!("details"))
+                    && crate::css::cascade::is_left_out(vm, n)
+                {
+                    continue;
+                }
                 let dom = &page(vm).dom;
                 let Data::Text(t) = &dom.node(n).data else {
                     continue;
@@ -545,8 +553,7 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
 }
 /// Whether text right inside an element is not shown, unlike elements in it.
 fn keeps_text(dom: &Dom, n: NodeId) -> bool {
-    let closed = dom.is_html(n, &local_name!("details")) && !dom.has_attr(n, &local_name!("open"));
-    closed || dom.element(n).is_some_and(|e| e.shadow.is_some())
+    dom.element(n).is_some_and(|e| e.shadow.is_some())
 }
 /// Whether an element shows nothing of what it holds.
 fn is_shut_inside(vm: &mut Vm, n: NodeId) -> bool {

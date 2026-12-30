@@ -28,6 +28,8 @@ const MOST: usize = 160 << 20;
 /// Seconds for the scripts of a page, and for the process around them.
 const PATIENCE: &str = "12";
 const LIMIT: Duration = Duration::from_secs(32);
+/// After so long nothing more is begun with a page.
+const ENOUGH: Duration = Duration::from_secs(8);
 
 pub fn random(suite: &Path, paths: &[String]) {
     let number = |i: usize| paths.get(i).and_then(|t| t.parse::<u64>().ok());
@@ -269,7 +271,13 @@ pub fn use_it(p: &mut LivePage, seed: u64) {
     let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
     painter.set_paper(true);
     let mut last = None;
+    // Forty things to do on a very large page may take longer than any one of
+    // them should. It is a single one without an end that is looked for.
+    let begin = Instant::now();
     for _ in 0..40 {
+        if begin.elapsed() > ENOUGH {
+            break;
+        }
         let n = below(1500) as u32;
         let text = || TEXTS[(seed as usize + n as usize) % TEXTS.len()].to_string();
         match below(12) {
@@ -344,6 +352,11 @@ pub fn differs(p: &mut LivePage) -> Option<String> {
         return i < 0 ? '' : `${was[i]} became ${now[i]} of ${name(all[i]).slice(-500)}`;
     })()";
     if p.leaves_text_out() {
+        return None;
+    }
+    // A box that has gone where it fits is to stay there for as long as it can,
+    // so one that is made anew may well stand elsewhere.
+    if p.html().contains("position-try") {
         return None;
     }
     p.eval(LOOK).ok().filter(|t| !t.is_empty())

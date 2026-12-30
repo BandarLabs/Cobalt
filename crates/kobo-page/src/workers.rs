@@ -493,6 +493,10 @@ pub fn is_service(vm: &mut Vm) -> bool {
 }
 /// Whether an interface is for whoever runs now.
 pub fn shows(vm: &mut Vm, name: &str) -> bool {
+    #[cfg(feature = "gl")]
+    if name.starts_with("WebGL") && name != "WebGLContextEvent" {
+        return true;
+    }
     #[cfg(feature = "offline")]
     if crate::offline::NAMES.contains(&name) {
         return true;

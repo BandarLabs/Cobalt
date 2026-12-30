@@ -440,6 +440,9 @@ pub struct Dom {
     /// page, and the version of the tree it is for.
     near: RefCell<Found<(Near, NodeId)>>,
     pub(crate) places: RefCell<Counted>,
+    /// An element up to and including which a document has no attribute
+    /// of this name. Only one position, even in a very large document.
+    pub(crate) before_attr: RefCell<Option<(LocalName, NodeId)>>,
     /// The `base` elements in documents.
     bases: Vec<NodeId>,
     /// The same as `ids` for the elements a window knows by their `name`.
@@ -541,6 +544,7 @@ impl Dom {
             given: RefCell::default(),
             near: RefCell::default(),
             places: RefCell::default(),
+            before_attr: RefCell::default(),
             names: HashMap::new(),
             other_names: HashMap::new(),
             bases: Vec::new(),
@@ -720,6 +724,14 @@ impl Dom {
     /// Gives a node's place back. Only for nodes nothing refers to any more;
     /// its links must lead to nodes freed along with it.
     pub fn free(&mut self, id: NodeId) {
+        if self
+            .before_attr
+            .get_mut()
+            .as_ref()
+            .is_some_and(|p| p.1 == id)
+        {
+            *self.before_attr.get_mut() = None;
+        }
         if self.node(id).connected && self.is_element(id) {
             // It goes along with the whole document it was in.
             self.list(id, false);
@@ -1536,6 +1548,7 @@ impl Dom {
     pub fn has_attr(&self, id: NodeId, name: &LocalName) -> bool {
         self.attr(id, name).is_some()
     }
+    #[inline]
     pub fn attr_ns(&self, id: NodeId, ns: &Namespace, local: &LocalName) -> Option<&Text> {
         let all = &self.element(id)?.attrs;
         Some(&all[all.place(ns, local)?].value)
@@ -1697,6 +1710,15 @@ impl Dom {
         }
         if let Some(v) = &new {
             self.grown += v.bytes() + crate::weight::ATTRIBUTE;
+        }
+        if old.is_none()
+            && self
+                .before_attr
+                .get_mut()
+                .as_ref()
+                .is_some_and(|p| p.0 == name.local)
+        {
+            *self.before_attr.get_mut() = None;
         }
         if name.local == local_name!("class") {
             self.class_changes += 1;
@@ -1963,6 +1985,16 @@ impl Dom {
         }
         self.note_options(&nodes, parent);
         self.step();
+        self.inserted(&nodes, parent, prev, child, quiet);
+    }
+    fn inserted(
+        &mut self,
+        nodes: &[NodeId],
+        parent: NodeId,
+        prev: Option<NodeId>,
+        child: Option<NodeId>,
+        quiet: bool,
+    ) {
         if !quiet
             && (self.telling(parent)
                 || (!self.node(parent).connected
@@ -1972,7 +2004,7 @@ impl Dom {
         {
             self.changes.push(Change::Children {
                 target: parent,
-                added: nodes.clone(),
+                added: nodes.to_vec(),
                 removed: Vec::new(),
                 prev,
                 next: child,
@@ -1983,7 +2015,7 @@ impl Dom {
                 self.changes.push(Change::Filled(parent));
             }
             self.restyled(Some(parent));
-            for n in nodes {
+            for &n in nodes {
                 self.set_connected(n, true);
                 self.touches.push(Touch::Came(n));
                 self.changes.push(Change::Connected(n));
@@ -2004,10 +2036,40 @@ impl Dom {
                     && e.name.ns == ns!(html)
             })
     }
+    /// Once the whole document is known, leave space for its nodes and
+    /// ordinary notifications. Keep growing incrementally when we can
+    /// reuse slots or the document might run out of room.
+    pub(crate) fn prepare_plain(&mut self, nodes: usize, reads: usize) {
+        if self.free == 0 && nodes <= self.room.saturating_sub(self.grown) / crate::weight::ELEMENT
+        {
+            self.nodes.reserve(nodes);
+            self.changes.reserve(nodes + reads);
+        }
+    }
+    /// A fresh leaf in plain markup belongs to this document already. It
+    /// cannot bring options, move a range at the end or leave another parent.
+    /// The parser keeps insertion records only for a whole document, never
+    /// for the private fragment it is still making.
+    pub(crate) fn append_plain(&mut self, n: NodeId, parent: NodeId) {
+        debug_assert_eq!(self.node(n).doc, self.node(parent).doc);
+        debug_assert!(!self.is_html(n, &local_name!("option")));
+        debug_assert!(self.parent(n).is_none() && self.first(n).is_none());
+        let prev = self.node(parent).last;
+        self.link(n, parent, None);
+        self.step();
+        if self.node(parent).connected {
+            self.inserted(&[n], parent, prev, None, false);
+        }
+    }
     pub fn append(&mut self, node: NodeId, parent: NodeId) {
         self.insert(node, parent, None);
     }
     pub(crate) fn link(&mut self, n: NodeId, parent: NodeId, child: Option<NodeId>) {
+        // Removal alone cannot introduce a match. A move also links.
+        if self.before_attr.get_mut().is_some() && self.is_element(n) && self.node(parent).connected
+        {
+            *self.before_attr.get_mut() = None;
+        }
         let prev = match child {
             Some(c) => self.node_mut(c).prev.replace(n),
             None => self.node_mut(parent).last.replace(n),
@@ -2089,6 +2151,7 @@ impl Dom {
     /// like with them. Nobody is told but those who read the touches; whoever
     /// calls this changes them back.
     pub fn swap_attrs(&mut self, n: NodeId, attrs: &mut Attributes) {
+        *self.before_attr.get_mut() = None;
         let on = self.touches.on && self.node(n).connected;
         let Some(e) = self.element_mut(n) else { return };
         std::mem::swap(&mut e.attrs, attrs);
@@ -2321,10 +2384,11 @@ impl Dom {
     }
     /// Marks a subtree, with the shadow trees in it, as in the page or not.
     fn set_connected(&mut self, top: NodeId, connected: bool) {
-        let mut work = vec![top];
+        let mut work = Vec::new();
+        let mut next = Some(top);
         let above = self.parent(top);
         let mut shaded = connected && above.is_some_and(|p| self.node(p).shaded);
-        while let Some(root) = work.pop() {
+        while let Some(root) = next {
             let mut at = Some(root);
             while let Some(n) = at {
                 let me = self.node_mut(n);
@@ -2340,6 +2404,7 @@ impl Dom {
             }
             // The others are the shadow trees in it.
             shaded = connected;
+            next = work.pop();
         }
     }
     /// Puts an element on the lists of what is in documents, or takes it off.

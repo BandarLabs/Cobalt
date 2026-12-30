@@ -127,7 +127,7 @@ impl Flow {
     /// Between the parts of a table that is nothing, whatever its style says.
     fn is_white(&self, id: Id) -> bool {
         let n = self.node(id);
-        let is_white = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12);
+        let is_white = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
         matches!(&n.kind, Kind::Text(t) if t.bytes().skip(n.taken as usize).all(is_white))
     }
     /// Whether anything stands in a cell that is not placed on its own.

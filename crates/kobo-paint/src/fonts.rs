@@ -14,6 +14,7 @@ mod formula;
 mod ink;
 mod letters;
 pub mod matching;
+pub mod pictures;
 mod said;
 mod shape;
 mod signs;
@@ -349,6 +350,7 @@ struct Shelf {
     trying: bool,
     /// See [`FontBook::set_density`]. Nobody has said it while it is 0.
     density: f32,
+    lent: pictures::Lent,
 }
 impl Shelf {
     /// How far the parts of a formula stand from each other in a font.
@@ -453,6 +455,9 @@ impl FontBook {
         self.shelf.borrow_mut().density = density;
     }
 
+    pub fn density(&self) -> f32 {
+        self.density.get()
+    }
     fn heights(&self, size: f32, h: Height) -> Metrics {
         let d = self.density.get();
         let whole = |v: f32| (v * size * d).round() / d;
@@ -570,6 +575,7 @@ impl FontBook {
         let mut shelf = self.shelf.borrow_mut();
         let n = shelf.style(font);
         let style = shelf.styles[n].clone();
+        let more = shelf.lent.more(font.size);
         let mut out: Vec<((usize, f32), Vec<Glyph>, f32)> = Vec::new();
         let mut x = 0.0;
         for piece in shelf.in_order(n, text, leftward) {
@@ -592,6 +598,9 @@ impl FontBook {
                                 });
                             }
                             x += g.ends as f32 * font.letter;
+                            if g.is_lent {
+                                x += more;
+                            }
                         }
                     }
                     x += word.width * font.size;
@@ -695,6 +704,7 @@ impl FontBook {
             return box_shape(f32::from(glyph) / 1000.0);
         }
         let shelf = self.shelf.borrow();
+        let glyph = shelf.lent(face, glyph).map_or(glyph, |[_, own]| own);
         let face = shelf.faces.get(usize::from(face.0))?;
         let mut parsed = ttf_parser::Face::parse(shelf.files[face.file].bytes.get(), 0).ok()?;
         for (tag, v) in &face.axes {
@@ -798,14 +808,17 @@ impl Fonts for FontBook {
     fn width(&self, font: &Font, text: &str) -> f32 {
         let mut shelf = self.shelf.borrow_mut();
         let n = shelf.style(font);
-        let mut sum = 0.0;
+        let (mut sum, mut lent) = (0.0, 0);
         shelf.each_word(n, text, |piece| {
             sum += match piece {
                 shape::Piece::Space(width) => width,
-                shape::Piece::Word(word) => word.width,
+                shape::Piece::Word(word) => {
+                    lent += word.lent;
+                    word.width
+                }
             }
         });
-        sum * font.size
+        sum * font.size + f32::from(lent) * shelf.lent.more(font.size)
     }
     fn letters_in(&self, font: &Font, text: &str) -> usize {
         let mut shelf = self.shelf.borrow_mut();

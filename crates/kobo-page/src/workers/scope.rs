@@ -309,7 +309,7 @@ pub fn install(vm: &mut Vm) {
     crate::console::install(vm);
     crate::performance::install(vm);
     crate::streams::install(vm);
-    #[cfg(feature = "wasm-memory")]
+    #[cfg(all(feature = "wasm-memory", not(feature = "wasm")))]
     crate::wasm_memory::install(vm);
     crate::fetch::install(vm);
     if !service {
@@ -317,10 +317,16 @@ pub fn install(vm: &mut Vm) {
     } else {
         crate::xhr::event_source::install(vm);
     }
+    #[cfg(feature = "wasm")]
+    crate::wasm::install(vm);
     crate::rect::install(vm);
     crate::matrix::install(vm);
     crate::css::typed::install(vm);
     crate::canvas::install_in_worker(vm);
+    #[cfg(feature = "gl")]
+    if !service {
+        crate::webgl::install(vm);
+    }
     #[cfg(feature = "offline")]
     crate::offline::install(vm);
     crate::fonts::install_in_worker(vm);

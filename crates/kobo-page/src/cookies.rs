@@ -244,6 +244,8 @@ pub struct Jar {
     all: Vec<Cookie>,
     turn: u64,
     changed: bool,
+    /// Bytes beyond those that a reader has for them.
+    more: usize,
 }
 /// The first line of what is kept, and the sign between two parts of a line,
 /// which no cookie can have in it.
@@ -371,7 +373,12 @@ impl Jar {
     /// Reads what [`Jar::write`] has written. Whatever is wrong in it is left
     /// out: nobody is better off without the rest.
     pub fn read(text: &str) -> Jar {
-        let mut jar = Jar::new();
+        Jar::read_with(text, 0)
+    }
+    /// The same for a program with room for so many bytes more, now and later.
+    /// On a computer nobody is to be signed out for having read a lot.
+    pub fn read_with(text: &str, more: usize) -> Jar {
+        let mut jar = Jar { more, ..Jar::new() };
         let Some(lines) = text.strip_prefix(HEAD) else {
             return jar;
         };
@@ -467,7 +474,8 @@ impl Jar {
     /// Lets some go where there are too many.
     fn keep_within(&mut self) {
         let weight: usize = self.all.iter().map(Cookie::weigh).sum();
-        if self.all.len() <= MOST_PER_SITE && HEAD.len() + weight <= MOST_IN_ALL {
+        let room = MOST_IN_ALL + self.more;
+        if self.all.len() <= MOST_PER_SITE && HEAD.len() + weight <= room {
             return;
         }
         let time = now();
@@ -481,7 +489,7 @@ impl Jar {
         let (mut count, mut weight) = (0, HEAD.len());
         let stays = self.all.iter().map(|c| {
             let of = sites.entry(owner_of(&c.domain)).or_default();
-            let fits = *of < MOST_PER_SITE && count < MOST && weight + c.weigh() <= MOST_IN_ALL;
+            let fits = *of < MOST_PER_SITE && count < MOST && weight + c.weigh() <= room;
             if fits {
                 *of += 1;
                 count += 1;
@@ -1129,6 +1137,14 @@ mod tests {
         assert!(text <= MOST_IN_ALL && text > MOST_IN_ALL / 10 * 9);
         // The ones that were set last are there.
         assert!(!j.get("https://site399.test/", false).is_empty());
+        // A program with more room for them forgets none of these.
+        let mut large = Jar::read_with(&j.write(), 4 << 20);
+        let count = large.all().len();
+        for i in 0..200 {
+            let url = format!("https://other{i}.test/");
+            large.set(&url, &format!("a={long}"), false);
+        }
+        assert_eq!(large.all().len(), count + 200);
     }
     #[test]
     fn what_was_not_used_for_long_goes_first_and_what_is_for_a_session_before_it() {

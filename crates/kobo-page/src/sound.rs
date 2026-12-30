@@ -26,18 +26,89 @@ pub enum Sound {
     },
     /// It is to be quiet, and may go on from there later.
     Pause(NodeId),
+    /// Asked only of a program that shows films: it goes on from where it is,
+    /// which the program knows better than the page.
+    GoOn(NodeId),
     /// It goes on at this second.
     Seek(NodeId, f64),
     /// The page has no more use for it.
     Stop(NodeId),
     /// Somebody tapped the bar of a sound, to do something about it.
     Open(NodeId),
+    /// Asked only of a program that shows films: how long this is and how
+    /// large, before anybody wants to play it. The answer is [`Now::Ready`].
+    Load { node: NodeId, url: String },
+    /// The same: how loud it is, from 0 to 1, and how fast.
+    Tone {
+        node: NodeId,
+        volume: f64,
+        muted: bool,
+        rate: f64,
+    },
+    /// About a film that a script puts together.
+    #[cfg(feature = "streams")]
+    Stream { node: NodeId, what: Stream },
+}
+/// A film whose pictures and sounds come one by one, each to be decoded and
+/// shown at its time, in billionths of a second. Tracks are known by a number.
+#[cfg(feature = "streams")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stream {
+    /// Such a film is to be shown here.
+    Begin,
+    /// It is to be played from this second.
+    Play(f64),
+    /// What follows of a track is described by this, a sample entry of MP4.
+    Track {
+        lane: u32,
+        is_picture: bool,
+        codec: [u8; 4],
+        entry: Vec<u8>,
+        size: [u32; 2],
+        /// Units to the second that all its times are whole numbers of.
+        scale: u32,
+        /// The name of the key, when it is locked.
+        key: Option<[u8; 16]>,
+    },
+    /// In the order in which they are decoded, with their bytes one after
+    /// another.
+    Samples {
+        lane: u32,
+        samples: Vec<Moment>,
+        /// What says which parts of each sample are locked, as it is written in
+        /// MP4. Of a track that is not locked there is none.
+        locks: Vec<Vec<u8>>,
+        bytes: Vec<u8>,
+    },
+    /// Those that are decoded between these times, both included, are gone.
+    Cut { lane: u32, from: i64, to: i64 },
+    /// The track is gone.
+    Gone(u32),
+    /// Whether nothing more will follow what is there.
+    Whole(bool),
+    /// In seconds, and infinite for what is still being made.
+    Length(f64),
+}
+#[cfg(feature = "streams")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub decoded: i64,
+    pub shown: i64,
+    pub lasts: i64,
+    pub size: u32,
+    pub key: bool,
 }
 impl Sound {
     pub fn node(&self) -> NodeId {
         match self {
-            Sound::Play { node, .. } => *node,
-            Sound::Pause(n) | Sound::Seek(n, _) | Sound::Stop(n) | Sound::Open(n) => *n,
+            Sound::Play { node, .. } | Sound::Load { node, .. } | Sound::Tone { node, .. } => *node,
+            #[cfg(feature = "streams")]
+            Sound::Stream { node, .. } => *node,
+            Sound::Pause(n)
+            | Sound::Seek(n, _)
+            | Sound::Stop(n)
+            | Sound::Open(n)
+            | Sound::GoOn(n) => *n,
         }
     }
 }
@@ -54,6 +125,8 @@ pub struct Heard {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Now {
+    /// It is there to be played, and nobody has started it yet.
+    Ready,
     /// Nothing is heard as the network is behind.
     Waiting,
     Playing,
@@ -100,6 +173,96 @@ pub fn can_play(kind: &str) -> &'static str {
     }
 }
 
+/// The same in a program that shows films, for those and for sound.
+pub fn can_show(kind: &str) -> &'static str {
+    let mut parts = kind.split(';');
+    let name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let known = matches!(
+        &*name,
+        "video/mp4"
+            | "video/x-m4v"
+            | "video/m4v"
+            | "video/quicktime"
+            | "audio/mp4"
+            | "application/vnd.apple.mpegurl"
+            | "application/x-mpegurl"
+            | "audio/mpegurl"
+            | "audio/x-mpegurl"
+    );
+    if !known {
+        return can_play(kind);
+    }
+    let codecs = parts.find_map(|p| {
+        let (name, value) = p.split_once('=')?;
+        let is_it = name.trim().eq_ignore_ascii_case("codecs");
+        is_it.then(|| value.trim().trim_matches('"').to_ascii_lowercase())
+    });
+    const CODECS: &[&str] = &[
+        "avc1.", "avc3.", "hvc1.", "hev1.", "mp4a.40.", "mp4a.67", "mp3", "mp4a.69", "mp4a.6b",
+        "ac-3", "ec-3", "flac",
+    ];
+    match codecs.filter(|c| !c.trim().is_empty()) {
+        Some(all)
+            if all
+                .split(',')
+                .all(|c| CODECS.iter().any(|k| c.trim().starts_with(k))) =>
+        {
+            "probably"
+        }
+        Some(_) => "",
+        None => "maybe",
+    }
+}
+
+/// Whether the computer has a decoder for AV1, which only new ones do.
+#[cfg(feature = "streams")]
+static HAS_AV1: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "streams")]
+pub fn has_av1(yes: bool) {
+    HAS_AV1.store(yes, std::sync::atomic::Ordering::Relaxed);
+}
+/// Whether pieces of this kind can be put together to a film. Scripts ask about
+/// qualities that nobody has, to see whether they get an honest answer.
+#[cfg(feature = "streams")]
+pub fn can_stream(kind: &str) -> bool {
+    let mut parts = kind.split(';').map(str::trim);
+    let name = parts.next().unwrap_or("").to_ascii_lowercase();
+    if !matches!(&*name, "video/mp4" | "audio/mp4") {
+        return false;
+    }
+    let mut codecs = None;
+    for p in parts {
+        let (name, value) = p.split_once('=').unwrap_or((p, ""));
+        let value = value.trim().trim_matches('"').to_ascii_lowercase();
+        let most = |most: f64| value.parse::<f64>().is_ok_and(|v| v <= most);
+        let is_good = match &*name.trim().to_ascii_lowercase() {
+            "codecs" => {
+                codecs = Some(value);
+                true
+            }
+            "width" => most(8192.0),
+            "height" => most(4320.0),
+            "framerate" => most(120.0),
+            "bitrate" => most(400e6),
+            "channels" => most(8.0),
+            "eotf" => matches!(&*value, "bt709" | "smpte2084" | "arib-std-b67"),
+            _ => true,
+        };
+        if !is_good {
+            return false;
+        }
+    }
+    const CODECS: &[&str] = &[
+        "avc1.", "avc3.", "hvc1.", "hev1.", "mp4a.40.", "ac-3", "ec-3", "flac",
+    ];
+    let has_av1 = HAS_AV1.load(std::sync::atomic::Ordering::Relaxed);
+    codecs.is_none_or(|all| {
+        all.split(',')
+            .map(str::trim)
+            .all(|c| CODECS.iter().any(|k| c.starts_with(k)) || has_av1 && c.starts_with("av01."))
+    })
+}
+
 /// No program that plays takes an address longer than this.
 const LONGEST: usize = 2048;
 
@@ -109,6 +272,13 @@ const LONGEST: usize = 2048;
 /// `None` for what is no sound by itself: lists of addresses, and what a
 /// script has made.
 pub fn address(url: &str) -> Option<(String, f64)> {
+    one_address(url, false)
+}
+/// The same for a program that shows films, which takes `.m3u8` too.
+pub fn film_address(url: &str) -> Option<(String, f64)> {
+    one_address(url, true)
+}
+fn one_address(url: &str, takes_lists: bool) -> Option<(String, f64)> {
     let (url, place) = url.split_once('#').unwrap_or((url, ""));
     let url = match url.strip_prefix("http://") {
         // The port that is meant for the one is of no use to the other.
@@ -125,7 +295,7 @@ pub fn address(url: &str) -> Option<(String, f64)> {
     let path = url.split('?').next().unwrap_or(&url).to_ascii_lowercase();
     if [".m3u8", ".m3u", ".pls", ".mpd"]
         .iter()
-        .any(|e| path.ends_with(e))
+        .any(|e| path.ends_with(e) && !(takes_lists && *e == ".m3u8"))
     {
         return None;
     }
@@ -151,7 +321,7 @@ fn seconds(t: &str) -> f64 {
 
 /// Whether the program plays sound, which it says once.
 #[derive(Default)]
-struct Plays(Option<bool>);
+struct Plays(Option<bool>, Option<bool>, bool);
 impl Part for Plays {
     fn as_any(&self) -> &dyn Any {
         self
@@ -166,6 +336,23 @@ pub fn is_on(vm: &mut Vm) -> bool {
     }
     let yes = crate::shell::shell(vm).sound();
     page(vm).part::<Plays>().0 = Some(yes);
+    yes
+}
+/// Whoever is there has played films of this site before, so its pages may start
+/// one by themselves, with its sound.
+pub fn trust(vm: &mut Vm) {
+    page(vm).part::<Plays>().2 = true;
+}
+pub fn is_trusted(vm: &mut Vm) -> bool {
+    page(vm).part::<Plays>().2
+}
+/// Whether the program shows films.
+pub fn films_are_on(vm: &mut Vm) -> bool {
+    if let Some(yes) = page(vm).part::<Plays>().1 {
+        return yes;
+    }
+    let yes = crate::shell::shell(vm).films();
+    page(vm).part::<Plays>().1 = Some(yes);
     yes
 }
 

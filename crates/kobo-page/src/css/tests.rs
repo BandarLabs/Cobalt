@@ -1388,6 +1388,26 @@ fn the_accent_of_an_element_is_a_color_like_any_other() {
     assert_eq!(asks(round, "color"), "rgb(1, 2, 3)");
 }
 #[test]
+fn descendants_follow_changes_to_the_details_slot_alone() {
+    let body = "<style>
+        details { color: black }
+        details::details-content { color: blue }
+        .hot::details-content { color: red }
+        </style><details id=t open><summary>label</summary><div><b>text</b></div></details>";
+    let script = "const child = getComputedStyle(t.querySelector('b'));
+        const label = getComputedStyle(t.querySelector('summary'));
+        const before = child.color;
+        t.className = 'hot';
+        const changed = child.color, summary = label.color;
+        t.className = '';
+        [before, changed, summary, child.color].join('|')";
+    assert_eq!(
+        says(body, script),
+        "rgb(0, 0, 255)|rgb(255, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 255)"
+    );
+}
+
+#[test]
 fn a_slot_has_more_to_say_than_the_tree_within_what_is_slotted() {
     let look = "const r = t.attachShadow({mode: 'open'});
         r.innerHTML = '<style>::slotted(span) { color: green }</style><slot></slot>';
@@ -1429,5 +1449,45 @@ fn a_rule_for_passing_into_another_page_takes_no_words_that_mean_something_else(
             (&of("abc -uA-x"), "abc|-uA-x"),
             (&of("abc, def"), ""),
         ],
+    );
+}
+
+#[test]
+fn old_color_attributes_follow_html_while_style_uses_css() {
+    let body = "<hr id=t color=' TrAnSpArEnT '>";
+    all_say(
+        body,
+        &[
+            (
+                "[cs.color, cs.borderTopStyle].join()",
+                "rgb(128, 128, 128),solid",
+            ),
+            ("t.style.color='transparent'; cs.color", "rgba(0, 0, 0, 0)"),
+            (
+                "t.setAttribute('color', ' #abc '); cs.color",
+                "rgb(170, 187, 204)",
+            ),
+            (
+                "t.setAttribute('color', 'abc'); cs.color",
+                "rgb(10, 11, 12)",
+            ),
+            (
+                "t.setAttribute('color', 'chucknorris'); cs.color",
+                "rgb(192, 0, 0)",
+            ),
+            (
+                "t.setAttribute('color', 'Green'); cs.color",
+                "rgb(0, 128, 0)",
+            ),
+            (
+                "t.setAttribute('color', ''); cs.color",
+                "rgb(128, 128, 128)",
+            ),
+        ],
+    );
+    assert_eq!(super::color::legacy("🟠f").as_deref(), Some("#00000f"));
+    assert_eq!(
+        super::color::legacy(&"f".repeat(200)),
+        super::color::legacy(&"f".repeat(128))
     );
 }
