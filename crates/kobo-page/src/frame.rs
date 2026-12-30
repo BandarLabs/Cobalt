@@ -270,6 +270,8 @@ struct Frames {
 struct Apart {
     frame: NodeId,
     turn: u32,
+    /// A collapsed frame must acquire a visible box before it can load.
+    needs_box: bool,
     to: Navigation,
     from: Option<RealmId>,
 }
@@ -1821,7 +1823,12 @@ fn go_as(
         return;
     }
     if which == Which::Seen && !is_near(page(vm), n, &to.url) {
-        if is_tiny(&page(vm).dom, n) {
+        let needs_box = is_tiny(&page(vm).dom, n);
+        if needs_box
+            && (from_realm.is_some()
+                || to.method != "GET"
+                || !page(vm).dom.is_html(n, &local_name!("iframe")))
+        {
             show_nothing(vm, n, &to.url, rules);
             return;
         }
@@ -1830,6 +1837,7 @@ fn go_as(
         frames(vm).apart.push(Apart {
             frame: n,
             turn,
+            needs_box,
             to,
             from: from_realm,
         });
@@ -1971,24 +1979,57 @@ pub fn look_near(vm: &mut Vm) {
     }
     let mut left = Vec::new();
     let mut all = std::mem::take(&mut frames(vm).apart);
+    // When the budget is tight, frames with a box go before those
+    // waiting for an ancestor to become visible.
+    let mut collapsed = 0;
+    let missing = if all.len() > MOST_APART.saturating_sub(frames(vm).had_apart) {
+        f64::MAX
+    } else {
+        f64::MIN
+    };
     let top =
-        |p: &Page, a: &Apart| crate::layout::element(p, a.frame).map_or(f64::MIN, |b| b.border.y);
+        |p: &Page, a: &Apart| crate::layout::element(p, a.frame).map_or(missing, |b| b.border.y);
     let p = page(vm);
     all.sort_by(|a, b| top(p, a).total_cmp(&top(p, b)));
-    for a in all {
+    for mut a in all {
+        let room = frames(vm).had_apart < MOST_APART;
         let p = page(vm);
         if frame(p, a.frame).is_none_or(|f| f.turn != a.turn) {
             continue;
         }
         let place = crate::layout::element(p, a.frame);
-        let is_seen = place
-            .as_ref()
-            .is_none_or(|b| b.border.width >= 3.0 && b.border.height >= 3.0);
+        let is_seen = !is_tiny(&p.dom, a.frame)
+            && place.as_ref().map_or(!a.needs_box, |b| {
+                b.border.width >= 3.0 && b.border.height >= 3.0
+            });
+        // Layout already revisits pending frames when styles or geometry
+        // change. Keep a bounded set of initial iframe GETs there. A new
+        // navigation invalidates the old turn before it can be fetched.
+        if !is_seen
+            && collapsed < MOST_APART
+            && a.from.is_none()
+            && a.to.method == "GET"
+            && p.dom.is_html(a.frame, &local_name!("iframe"))
+            && room
+        {
+            collapsed += 1;
+            a.needs_box = true;
+            left.push(a);
+            continue;
+        }
         if is_seen && place.is_some() && !crate::image::is_near(p, a.frame, far) {
             left.push(a);
             continue;
         }
-        if is_seen && frames(vm).had_apart < MOST_APART {
+        if is_seen && room {
+            if a.needs_box {
+                let holder = page(vm).dom.node(a.frame).doc;
+                if !crate::csp::may_use(vm, holder, crate::csp::What::Frame, &a.to.url) {
+                    let rules = rules_for(page(vm), a.frame);
+                    show_nothing(vm, a.frame, &a.to.url, rules.of_nobody());
+                    continue;
+                }
+            }
             frames(vm).had_apart += 1;
             fetch(vm, a.frame, a.turn, a.to, a.from);
         } else {
