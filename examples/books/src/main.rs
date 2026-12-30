@@ -579,6 +579,12 @@ struct Books {
     describing: Option<String>,
     /// The reader is getting ready to sleep, so no further book is asked for.
     going_to_sleep: bool,
+    /// Books has just been opened and has not drawn a shelf yet; see
+    /// [`Books::still_starting`].
+    starting: bool,
+    /// The store has answered the last thing Books asks it on starting. It
+    /// answers in order, so everything asked before that is in hand too.
+    store_answered: bool,
     /// Kept covers asked of the store, by store key, with their books.
     loading: BTreeMap<String, String>,
     /// The books whose covers the panel showed last, so memory keeps those.
@@ -684,6 +690,8 @@ impl Books {
             wanted: VecDeque::new(),
             describing: None,
             going_to_sleep: false,
+            starting: false,
+            store_answered: false,
             loading: BTreeMap::new(),
             on_panel: BTreeSet::new(),
             placed: BTreeMap::new(),
@@ -745,7 +753,42 @@ impl Books {
         document.author = known.author.as_deref().map(drawable);
     }
 
+    /// Whether what the shelves are drawn from is still on its way.
+    ///
+    /// The store answers before the card has been listed, so a shelf drawn
+    /// from the first answers is one with no books on it: "No books yet", or
+    /// a lone Articles tile where a computer is paired. Both are wrong, and
+    /// on E Ink both stay up long enough to be read. Until everything is in
+    /// hand Books draws nothing, and the launcher's own screen naming Books
+    /// stays on the panel.
+    fn still_starting(&mut self) -> bool {
+        self.starting = self.starting
+            && !(self.store_answered
+                && self.record != Record::Unread
+                && self.articles.loaded
+                && !self.printed.reading_list()
+                && (self.arrivals.listed || self.library_failed));
+        self.starting
+    }
+
+    /// Draws the first shelf if the answer that just landed was the last one
+    /// it waited for. For answers that change nothing on a shelf already up,
+    /// and so do not draw it again themselves.
+    fn show_once_started(&mut self, context: &mut Context) {
+        if self.starting && matches!(self.view, View::Home | View::Shelf(_)) {
+            self.show(context);
+        }
+    }
+
     fn show(&mut self, context: &mut Context) {
+        let shelves = match self.view {
+            View::Home | View::Shelf(_) => true,
+            View::Opening(index) => !self.opening_is_shown(index),
+            _ => false,
+        };
+        if shelves && self.still_starting() {
+            return;
+        }
         self.on_panel.clear();
         self.settle_magazine(context);
         let screen = match self.view {
@@ -2499,7 +2542,9 @@ impl Books {
     /// Anything but an answer leaves it unread, and nothing is then
     /// concluded or written over for this session.
     fn seen_loaded(&mut self, context: &mut Context, result: StoreResult) {
+        self.store_answered = true;
         let StoreResult::Loaded { value, .. } = result else {
+            self.show_once_started(context);
             return;
         };
         self.arrivals.seen = match value {
@@ -2510,6 +2555,8 @@ impl Books {
         self.note_arrivals(context);
         if self.recent.len() != before && matches!(self.view, View::Home | View::Shelf(_)) {
             self.show(context);
+        } else {
+            self.show_once_started(context);
         }
     }
 
@@ -3338,6 +3385,7 @@ impl KoboApp for Books {
         self.printed.refresh(context);
         context.store().load(arrivals::SEEN);
         if self.documents.is_empty() {
+            self.starting = true;
             context.device().list_library();
         }
         self.show(context);
@@ -3472,6 +3520,7 @@ impl KoboApp for Books {
         let heard = self.printed.on_shelf(context, name, &result);
         if heard != printed::Heard::Elsewhere {
             self.after_printed(context, heard);
+            self.show_once_started(context);
             return;
         }
         if self.book.shelved(context, name, &result) && matches!(self.view, View::Reading) {
@@ -4208,6 +4257,14 @@ mod tests {
         })
     }
 
+    /// The card listed with nothing on it.
+    fn nothing_listed(runner: &mut AppRunner<Books>) -> Vec<Command> {
+        runner.device_result(DeviceResult::Library {
+            entries: Vec::new(),
+            truncated: false,
+        })
+    }
+
     /// Books started fresh, with its saved records handed back the way the
     /// store hands them back after a restart.
     fn started_with(record: Option<Vec<u8>>, recent: Option<Vec<u8>>) -> AppRunner<Books> {
@@ -4367,7 +4424,9 @@ mod tests {
     #[test]
     fn an_empty_library_says_so() {
         let mut runner = AppRunner::new(Books::empty());
-        let screen = shown(runner.start());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        let screen = shown(nothing_listed(&mut runner));
         let text = words(&screen);
         assert!(
             text.contains("No books yet"),
@@ -4383,6 +4442,7 @@ mod tests {
     fn a_card_listing_puts_each_title_on_the_shelf_it_opens_from() {
         let mut runner = AppRunner::new(Books::empty());
         runner.start();
+        answer_start(&mut runner, None, None, None);
         let home = shown(runner.device_result(DeviceResult::Library {
             entries: vec![
                 entry("n/uuid-piranesi", "Piranesi", 1, 0, false),
@@ -6288,6 +6348,7 @@ mod tests {
     fn a_listing_that_stopped_short_says_which_way_it_stopped() {
         let mut runner = AppRunner::new(Books::empty());
         runner.start();
+        answer_start(&mut runner, None, None, None);
         let text = words(&shown(runner.device_result(DeviceResult::Library {
             entries: vec![entry("0/notes.md", "Notes", 2, 80, true)],
             truncated: true,
@@ -6298,6 +6359,7 @@ mod tests {
         let most = u32::try_from(kobo_sdk::permissions::library::MAX_ENTRIES).expect("a count");
         let mut runner = AppRunner::new(Books::empty());
         runner.start();
+        answer_start(&mut runner, None, None, None);
         let home = shown(runner.device_result(DeviceResult::Library {
             entries: a_card_of(most),
             truncated: true,
@@ -6493,6 +6555,7 @@ mod tests {
             (articles::HOSTS, None),
             (articles::PAIRING, None),
             (super::ORDER, order.map(<[u8]>::to_vec)),
+            (magazine::KEY, None),
         ] {
             runner.store_result(StoreResult::Loaded {
                 key: key.into(),
@@ -6806,6 +6869,7 @@ mod tests {
     fn kobo_filters_combine_with_search_without_changing_the_library() {
         let mut runner = AppRunner::new(Books::empty());
         runner.start();
+        answer_start(&mut runner, None, None, None);
         runner.device_result(DeviceResult::Library {
             entries: vec![
                 entry("0/atlas.pdf", "Atlas", 5, 200, true),
@@ -6940,10 +7004,98 @@ mod tests {
         );
     }
 
+    /// The screens Books drew in `commands`, in words.
+    fn drawn(commands: &[Command]) -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::SetScreen(screen) => Some(words(screen)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What the store holds for a reader paired with a computer, answered in
+    /// the order Books asks. Without a computer the reader is told it has no
+    /// books; with one it is shown an Articles tile and nothing else.
+    fn answer_start_paired(runner: &mut AppRunner<Books>, computer: bool) -> Vec<Command> {
+        let pairing = computer.then(|| b"192.168.1.10:9331|abc234".to_vec());
+        let mut commands = Vec::new();
+        for (key, value) in [
+            (READING, None),
+            (DESCRIBED, None),
+            (RECENT, None),
+            (articles::RECORD, None),
+            (articles::HOSTS, None),
+            (articles::PAIRING, pairing),
+            (super::ORDER, None),
+            (magazine::KEY, None),
+        ] {
+            commands.extend(runner.store_result(StoreResult::Loaded {
+                key: key.into(),
+                value,
+            }));
+        }
+        commands.extend(nothing_printed(runner));
+        commands.extend(runner.store_result(StoreResult::Loaded {
+            key: super::arrivals::SEEN.into(),
+            value: None,
+        }));
+        commands
+    }
+
+    #[test]
+    fn books_draws_no_shelf_until_the_card_has_been_listed() {
+        for computer in [true, false] {
+            let mut runner = AppRunner::new(Books::empty());
+            let mut early = runner.start();
+            early.extend(answer_start_paired(&mut runner, computer));
+            assert_eq!(drawn(&early), Vec::<String>::new(), "paired: {computer}");
+
+            let listed = drawn(&runner.device_result(letters(&["A Long Letter"])));
+            assert_eq!(listed.len(), 1, "paired: {computer}: {listed:?}");
+            assert!(listed[0].contains("A Long Letter"), "{listed:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_listed_before_the_store_answers_waits_for_it_and_is_then_drawn_once() {
+        for computer in [true, false] {
+            let mut runner = AppRunner::new(Books::empty());
+            let mut early = runner.start();
+            early.extend(runner.device_result(letters(&["A Long Letter"])));
+            assert_eq!(drawn(&early), Vec::<String>::new(), "paired: {computer}");
+
+            let answered = drawn(&answer_start_paired(&mut runner, computer));
+            assert_eq!(answered.len(), 1, "paired: {computer}: {answered:?}");
+            assert!(answered[0].contains("A Long Letter"), "{answered:?}");
+        }
+    }
+
+    #[test]
+    fn a_store_that_refuses_every_question_still_leaves_a_shelf() {
+        let mut runner = AppRunner::new(Books::empty());
+        let mut commands = runner.start();
+        for _ in 0..10 {
+            commands
+                .extend(runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::Unwritable)));
+        }
+        assert_eq!(drawn(&commands), Vec::<String>::new());
+        let listed = drawn(&runner.device_result(letters(&["A Long Letter"])));
+        assert!(
+            listed
+                .last()
+                .is_some_and(|text| text.contains("A Long Letter")),
+            "{listed:?}"
+        );
+    }
+
     #[test]
     fn an_empty_library_says_how_to_add_books() {
         let mut runner = AppRunner::new(Books::empty());
-        let text = words(&shown(runner.start()));
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        let text = words(&shown(nothing_listed(&mut runner)));
         assert!(text.contains("copy EPUB"), "{text}");
     }
 
@@ -6951,6 +7103,7 @@ mod tests {
     fn a_library_that_could_not_be_listed_offers_to_try_again() {
         let mut runner = AppRunner::new(Books::empty());
         runner.start();
+        answer_start(&mut runner, None, None, None);
         let screen = shown(runner.device_result(DeviceResult::Failed(DeviceError::Backend)));
         let text = words(&screen);
         assert!(text.contains("could not be read"), "{text}");
@@ -8172,7 +8325,9 @@ mod tests {
         books.articles.loaded = true;
         books.view = View::Shelf(Shelf::Articles);
         let mut runner = AppRunner::new(books);
-        let screen = shown(runner.start());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        let screen = shown(nothing_listed(&mut runner));
         let said = words(&screen);
         assert!(said.contains("No articles yet"), "{said}");
         assert!(said.contains("Sync"), "{said}");

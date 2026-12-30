@@ -108,6 +108,11 @@ impl State {
         self.listing = Some(listing);
     }
 
+    /// Whether the list is being read.
+    pub const fn reading_list(&self) -> bool {
+        self.listing.is_some()
+    }
+
     /// Opens `file` once a list that names it has been read.
     pub fn ask_for(&mut self, context: &mut Context, file: &str) {
         self.asked = Some(file.to_owned());
