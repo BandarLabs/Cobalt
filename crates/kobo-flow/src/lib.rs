@@ -714,7 +714,9 @@ impl Flow {
         if look.trims != [false; 2] {
             self.trims.insert(id);
         }
-        let hands_down = !is_same && old.hands_down_another(&look);
+        // One that is in the flow again has no size from its place any more.
+        let was_told = !look.is_out() && self.told.remove(&id).is_some();
+        let hands_down = !is_same && (was_told || old.hands_down_another(&look));
         let has_turned = old.mode.vertical != look.mode.vertical;
         self.node_mut(id).look = look;
         if hands_down {
