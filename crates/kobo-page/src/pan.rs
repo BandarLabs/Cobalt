@@ -271,10 +271,22 @@ fn take(vm: &mut Vm, id: i32) -> Option<Doing> {
     let i = all.iter().position(|f| f.id == id)?;
     Some(all.remove(i).doing)
 }
+/// Whether a finger that scrolls this is still on the glass.
+pub fn is_held(p: &Page, pane: Pane) -> bool {
+    let holds = |f: &Finger| matches!(f.doing, Doing::Scrolling(Some((at, _))) if at == pane);
+    p.part_ref::<Fingers>()
+        .is_some_and(|all| all.0.iter().any(holds))
+}
+/// A finger no longer scrolls. The page hears in the next frame that what it
+/// moved has come to rest.
+fn let_go(vm: &mut Vm, id: i32, is_taken: bool) -> Res<()> {
+    page(vm).tasks.draw();
+    ui::scrolling_ended(vm, id, is_taken)
+}
 /// The button comes up, or the finger leaves the glass.
 pub fn pointer_up(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     match take(vm, id) {
-        Some(Doing::Scrolling(_)) => return ui::scrolling_ended(vm, id, false),
+        Some(Doing::Scrolling(_)) => return let_go(vm, id, false),
         Some(Doing::Sliding(_)) => mouse::slider_left(vm)?,
         _ => {}
     }
@@ -283,7 +295,7 @@ pub fn pointer_up(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
 /// The system took the pointer away.
 pub fn pointer_cancel(vm: &mut Vm, id: i32) -> Res<()> {
     match take(vm, id) {
-        Some(Doing::Scrolling(_)) => return ui::scrolling_ended(vm, id, true),
+        Some(Doing::Scrolling(_)) => return let_go(vm, id, true),
         Some(Doing::Sliding(_)) => mouse::slider_left(vm)?,
         _ => {}
     }
@@ -351,6 +363,31 @@ mod tests {
         draw(&mut p, &[(50.0, 80.0), (50.0, 60.0), (50.0, 40.0)]);
         let told = "movetrue1,pointercancel,movefalse1,endfalse0 0 25";
         assert_eq!(say(&mut p, ENDS), told);
+    }
+    #[test]
+    fn a_page_hears_of_the_end_of_scrolling_once_when_the_finger_has_gone() {
+        let mut p = page_of(BOX);
+        say(&mut p, "s.onscrollend = () => said.push('rests')");
+        let mut id = 0;
+        for y in [80.0, 60.0, 50.0, 40.0] {
+            p.act(|vm| {
+                let at = (50.0, y);
+                let under = crate::geometry::hit(vm, None, at);
+                if y == 80.0 {
+                    id = ui::new_pointer(vm, PointerKind::Touch);
+                }
+                pointer_move(vm, id, under, at)?;
+                match y == 80.0 {
+                    true => pointer_down(vm, id, 0),
+                    false => Ok(()),
+                }
+            });
+            p.pass(Duration::from_millis(400));
+        }
+        assert_eq!(say(&mut p, "said.join()"), "pointercancel");
+        p.act(|vm| pointer_up(vm, id, 0));
+        p.pass(Duration::from_millis(400));
+        assert_eq!(say(&mut p, "said.join()"), "pointercancel,rests");
     }
     #[test]
     fn a_page_that_wants_the_finger_keeps_it() {
