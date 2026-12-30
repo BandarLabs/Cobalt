@@ -1303,7 +1303,7 @@ impl Styles {
         match self.marked.get() {
             Some((of, marks)) if of == n => marks,
             _ => {
-                let marks = index::marks_of(dom, n, &mut Vec::new());
+                let marks = index::marks_of(dom, n);
                 self.marked.set(Some((n, marks)));
                 marks
             }
@@ -1322,10 +1322,11 @@ impl Styles {
             path.push(a);
             at = dom.parent_element(a);
         };
-        let mut names = Vec::new();
         while let Some(a) = path.pop() {
-            names_of(dom, a, &mut names);
-            names.iter().for_each(|n| b.add(*n));
+            speaks::any_name(dom, a, |name| {
+                b.add(name);
+                false
+            });
             all.insert(a, b);
         }
         b
@@ -2211,11 +2212,9 @@ impl<'a> Catch<'a> {
             self.within(n, &far.within);
         }
         if !far.after.is_empty() {
-            let mut names = Vec::new();
             let mut at = next_element(&self.page().dom, n);
             while let Some(s) = at.filter(|_| self.bears(1)) {
-                names_of(&self.page().dom, s, &mut names);
-                if far.after.takes(&names) {
+                if far.after.includes(&self.page().dom, s) {
                     self.suspect(s);
                 }
                 self.within(s, &far.after);
@@ -2234,10 +2233,8 @@ impl<'a> Catch<'a> {
             all.into_iter().for_each(|b| self.suspect(b));
             return;
         }
-        let mut names = Vec::new();
         for b in all {
-            names_of(&self.page().dom, b, &mut names);
-            if whom.takes(&names) {
+            if whom.includes(&self.page().dom, b) {
                 self.suspect(b);
             }
         }
@@ -2905,6 +2902,40 @@ mod tests {
         assert_eq!(
             p.eval("b.className = 'α hit other'; see()").as_deref(),
             Ok("1px,4px,5px")
+        );
+    }
+
+    #[test]
+    fn long_class_lists_keep_late_matches_when_marks_are_full() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>.on .last[data-late] { padding-top: 7px }
+                       .on #end > .last { padding-right: 9px }</style>
+                <div><p id=end><i data-late></i></p></div>`;
+                const el = document.querySelector('i'), box = document.querySelector('div');
+                const many = Array.from({length: 1024}, (_,i) => 'c'+i).join(' ');
+                el.className = many + ' last';
+                function see() {
+                    const s = getComputedStyle(el);
+                    return [s.paddingTop, s.paddingRight].join();
+                }"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("0px,0px"));
+        assert_eq!(
+            p.eval("box.className = 'on'; see()").as_deref(),
+            Ok("7px,9px")
+        );
+        assert_eq!(
+            p.eval("el.className = many + ' α'; see()").as_deref(),
+            Ok("0px,0px")
+        );
+        assert_eq!(
+            p.eval("el.className += ' last'; see()").as_deref(),
+            Ok("7px,9px")
+        );
+        assert_eq!(
+            p.eval("box.className = ''; see()").as_deref(),
+            Ok("0px,0px")
         );
     }
 

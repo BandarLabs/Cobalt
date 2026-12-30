@@ -9,7 +9,7 @@ use super::media::{self, Named};
 use super::registry::Registered;
 use super::rules::{Rule, Rules, Sheet, What};
 use super::speaks::{
-    asks_for_scope, attr_name, class_name, id_name, kind_name, names_of, Name, Speaks,
+    any_name, asks_for_scope, attr_name, class_name, id_name, kind_name, Name, Speaks,
 };
 use kobo_dom::select::{Comb, Part as Piece, PseudoElement, Selector, SelectorList};
 use kobo_dom::{Dom, NodeId};
@@ -114,9 +114,14 @@ fn mark(n: Name) -> u64 {
 /// The names of an element, of its classes, its id and all its attributes as
 /// marks. Most rules in the same drawer ask for one more of these that is not
 /// there, and this tells so without a look at the selector.
-pub fn marks_of(dom: &Dom, n: NodeId, names: &mut Vec<Name>) -> u64 {
-    names_of(dom, n, names);
-    let own = names.iter().fold(0, |all, n| all | mark(*n));
+pub fn marks_of(dom: &Dom, n: NodeId) -> u64 {
+    let mut own = 0;
+    if any_name(dom, n, |name| {
+        own |= mark(name);
+        own == u64::MAX
+    }) {
+        return own;
+    }
     let attrs = dom.element(n).into_iter().flat_map(|e| &e.attrs);
     attrs.fold(own, |all, a| all | mark(attr_name(&a.name.local)))
 }

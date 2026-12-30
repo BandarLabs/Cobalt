@@ -34,20 +34,35 @@ pub fn kind_name(kind: &str) -> Name {
 pub fn attr_name(name: &str) -> Name {
     kind_name(name).rotate_left(13)
 }
-/// All that an element can be found by, [`ANY`] left out.
-pub fn names_of(dom: &Dom, n: NodeId, out: &mut Vec<Name>) {
-    out.clear();
-    let Some(e) = dom.element(n) else { return };
-    out.push(kind_name(&e.name.local));
+/// Visit the names until one suffices. Descendant invalidation and the
+/// selector filters need not allocate a list or finish a long class value.
+pub fn any_name(dom: &Dom, n: NodeId, mut takes: impl FnMut(Name) -> bool) -> bool {
+    let Some(e) = dom.element(n) else {
+        return false;
+    };
+    if takes(kind_name(&e.name.local)) {
+        return true;
+    }
     for a in &e.attrs {
         if a.name.ns.is_empty() {
             if a.name.local == local_name!("class") {
-                out.extend(a.value.loose_word_keys().map(class_name));
-            } else if a.name.local == local_name!("id") {
-                out.push(id_name(a.value.loose_key()));
+                if a.value.loose_word_keys().map(class_name).any(&mut takes) {
+                    return true;
+                }
+            } else if a.name.local == local_name!("id") && takes(id_name(a.value.loose_key())) {
+                return true;
             }
         }
     }
+    false
+}
+/// All that an element can be found by, [`ANY`] left out.
+pub fn names_of(dom: &Dom, n: NodeId, out: &mut Vec<Name>) {
+    out.clear();
+    any_name(dom, n, |name| {
+        out.push(name);
+        false
+    });
 }
 /// What the elements a compound is for can all be found by: the rarest there
 /// is.
@@ -91,8 +106,11 @@ impl Whom {
             self.0.push(n);
         }
     }
-    pub fn takes(&self, names: &[Name]) -> bool {
-        self.is_any() || names.iter().any(|n| self.0.contains(n))
+    fn takes(&self, name: Name) -> bool {
+        self.0.contains(&name)
+    }
+    pub fn includes(&self, dom: &Dom, n: NodeId) -> bool {
+        self.is_any() || any_name(dom, n, |name| self.takes(name))
     }
 }
 /// Who feels a change to an element.
@@ -499,12 +517,10 @@ mod tests {
         let far = one(class(&m, "x", "b x"));
         let far = far.far().expect("it is felt further in");
         assert!(far.after.is_empty());
-        assert!(far.within.takes(&[class_name(Text::from("x").loose_key())]));
-        assert!(!far.within.takes(&[class_name(Text::from("y").loose_key())]));
+        assert!(far.within.takes(class_name(Text::from("x").loose_key())));
+        assert!(!far.within.takes(class_name(Text::from("y").loose_key())));
         let after = one(class(&m, "", "c"));
-        assert!(after
-            .far()
-            .is_some_and(|f| f.after.takes(&[kind_name("i")])));
+        assert!(after.far().is_some_and(|f| f.after.takes(kind_name("i"))));
         assert!(one(class(&m, "d", "")).has);
         assert!(one(class(&m, "e", ""))
             .far()
@@ -535,8 +551,8 @@ mod tests {
             let all = class(&m, name, "");
             assert_eq!(all[0].own, name != "a", "{name}");
             let far = all[0].far().expect("it is felt further in");
-            assert!(far.within.takes(&[class_name(Text::from("x").loose_key())]));
-            assert!(!far.within.takes(&[class_name(Text::from("y").loose_key())]));
+            assert!(far.within.takes(class_name(Text::from("x").loose_key())));
+            assert!(!far.within.takes(class_name(Text::from("y").loose_key())));
         }
         assert!(!asks_for_scope(&of(":scope > a:has(b), :not(:scope)")));
         assert!(asks_for_scope(&of("a:not(:has(:is(:scope)))")));
