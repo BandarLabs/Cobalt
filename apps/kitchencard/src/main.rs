@@ -52,6 +52,8 @@ enum Shape {
 enum View {
     Tonight,
     Browse,
+    /// What a search found.
+    Found,
     Cook,
     Ingredients,
     Finished,
@@ -60,6 +62,8 @@ enum View {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Setting {
     Server,
+    /// Not a setting: the words to look for.
+    Search,
 }
 /// A cooking timer, counted against the clock rather than by the ticks that
 /// redraw it, so time spent asleep or in another app still counts.
@@ -119,6 +123,9 @@ fn timer_name(step: usize, place: usize) -> String {
 enum PendingTask {
     List,
     Detail(usize),
+    Search,
+    /// One recipe picked from what a search found.
+    Chosen,
 }
 
 #[derive(Default)]
@@ -140,6 +147,9 @@ struct Kitchen {
     servings: u32,
     step: usize,
     browse_page: usize,
+    /// What was searched for, and what matched.
+    found: Option<(String, Vec<mealie::Stub>)>,
+    found_page: usize,
     ingredients_page: usize,
     /// Which half of tonight's recipe is shown where it takes two pages.
     tonight_page: usize,
@@ -365,6 +375,63 @@ impl Kitchen {
             headers: Vec::new(),
         }) {
             self.task = Some((id, PendingTask::List));
+            self.task_origin = Some((self.server.clone(), self.credential.clone()));
+        }
+    }
+
+    /// Looks for `words` on the whole server, not only among the recipes kept
+    /// here. Those that are kept show at once, and stay if Mealie is away.
+    fn search(&mut self, context: &mut Context, words: &str) {
+        let wanted = words.to_lowercase();
+        let saved = self
+            .recipes
+            .iter()
+            .filter(|recipe| recipe.name.to_lowercase().contains(&wanted))
+            .map(|recipe| mealie::Stub {
+                slug: recipe.slug.clone(),
+                name: recipe.name.clone(),
+            })
+            .collect();
+        self.found = Some((words.to_owned(), saved));
+        self.found_page = 0;
+        self.view = Some(View::Found);
+        if self.task.is_some() {
+            self.info("Recipes are updating. Search again when they are in.");
+            return;
+        }
+        self.info("Searching Mealie…");
+        self.ask(
+            context,
+            mealie::search_url(&self.server, words),
+            PendingTask::Search,
+        );
+    }
+
+    /// Opens a match: at once if it is kept here, else from Mealie.
+    fn choose(&mut self, context: &mut Context, stub: &mealie::Stub) {
+        if self.recipes.iter().any(|recipe| recipe.slug == stub.slug) {
+            self.select(context, &stub.slug);
+        } else if self.task.is_some() {
+            self.info("Mealie is still answering. Try again in a moment.");
+        } else {
+            self.info(format!("Fetching {}…", stub.name));
+            self.ask(
+                context,
+                mealie::detail_url(&self.server, &stub.slug),
+                PendingTask::Chosen,
+            );
+        }
+    }
+
+    fn ask(&mut self, context: &mut Context, url: String, kind: PendingTask) {
+        if let Some(id) = context.spawn_retrying(Task::Fetch {
+            url,
+            offset: 0,
+            max_bytes: 256 * 1024,
+            credential: Some(Credential::bearer(&self.credential)),
+            headers: Vec::new(),
+        }) {
+            self.task = Some((id, kind));
             self.task_origin = Some((self.server.clone(), self.credential.clone()));
         }
     }
@@ -672,7 +739,12 @@ impl Kitchen {
                 .top_bar_action("sync", "Sync")
                 .top_bar_glyph("settings", "Settings", Glyph::Settings)
         };
-        Self::banner(screen, self.note.as_ref())
+        let screen = Self::banner(screen, self.note.as_ref());
+        if self.recipes.is_empty() {
+            screen
+        } else {
+            screen.field("search", "", "Search all your recipes")
+        }
     }
 
     fn browse_order(&self) -> Vec<usize> {
@@ -747,6 +819,55 @@ impl Kitchen {
         let pages = self.browse_pages(context);
         let page = self.browse_page.min(pages.len().saturating_sub(1));
         self.browse_slice(&pages[page], page, pages.len())
+    }
+
+    fn found_slice(&self, shown: std::ops::Range<usize>, page: usize, count: usize) -> Screen {
+        let (words, stubs) = self
+            .found
+            .as_ref()
+            .map_or(("", &[][..]), |(words, stubs)| (words.as_str(), &stubs[..]));
+        let mut screen = Self::banner(
+            ScreenBuilder::new("kitchencard").top_bar("Search"),
+            self.note.as_ref(),
+        )
+        .field("search", words, "Search all your recipes");
+        if stubs.is_empty() {
+            if self.task.is_none() {
+                screen = screen.empty_state("No recipes match.");
+            }
+            return screen.build();
+        }
+        screen = screen.rows(shown.map(|index| {
+            let stub = &stubs[index];
+            let saved = self.recipes.iter().any(|recipe| recipe.slug == stub.slug);
+            (
+                format!("found-{index}"),
+                stub.name.clone(),
+                if saved { "On this reader" } else { "" },
+                Glyph::Reader,
+            )
+        }));
+        Self::page_controls(screen, page, count).build()
+    }
+
+    fn found_pages(&self, context: &Context) -> Vec<std::ops::Range<usize>> {
+        let total = self.found.as_ref().map_or(0, |(_, stubs)| stubs.len());
+        let mut pages = Vec::new();
+        let mut start = 0;
+        for end in 1..=total {
+            if end - start > 1
+                && !self
+                    .found_slice(start..end, 0, 2)
+                    .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+                    .issues
+                    .is_empty()
+            {
+                pages.push(start..end - 1);
+                start = end - 1;
+            }
+        }
+        pages.push(start..total);
+        pages
     }
 
     fn ingredients_prefix(&self) -> ScreenBuilder {
@@ -980,12 +1101,13 @@ impl Kitchen {
     #[allow(clippy::too_many_lines)] // Each arm is a distinct, small screen.
     fn screen(&self, context: &Context) -> Screen {
         if let Some(setting) = self.editing {
-            let prompt = match setting {
-                Setting::Server => "Mealie HTTPS address",
+            let (title, prompt, submit) = match setting {
+                Setting::Server => ("Kitchen Card settings", "Mealie HTTPS address", "Save"),
+                Setting::Search => ("Find a recipe", "Name or ingredient", "Search"),
             };
             return ScreenBuilder::new("kitchencard")
-                .top_bar("Kitchen Card settings")
-                .text_entry(&self.entry, prompt, "Save")
+                .top_bar(title)
+                .text_entry(&self.entry, prompt, submit)
                 .build();
         }
         let view = self.view.unwrap_or(View::Tonight);
@@ -1020,6 +1142,11 @@ impl Kitchen {
                 self.tonight_screen(context, recipe)
             }
             View::Browse => self.browse_screen(context),
+            View::Found => {
+                let pages = self.found_pages(context);
+                let page = self.found_page.min(pages.len() - 1);
+                self.found_slice(pages[page].clone(), page, pages.len())
+            }
             View::Cook => {
                 let Some(recipe) = self.recipe() else {
                     return ScreenBuilder::new("kitchencard")
@@ -1253,8 +1380,9 @@ impl KoboApp for Kitchen {
         if let Some(setting) = self.editing {
             match self.entry.handle(action) {
                 Some(Typing::Submitted(value)) => {
-                    if !value.is_empty() {
+                    if !value.trim().is_empty() {
                         match setting {
+                            Setting::Search => self.search(context, value.trim()),
                             Setting::Server => {
                                 if value.starts_with("https://") {
                                     self.server = value;
@@ -1301,6 +1429,9 @@ impl KoboApp for Kitchen {
         } else if action == action_id("back") || action == ActionId::BACK {
             if self.view == Some(View::Ingredients) {
                 self.view = Some(View::Cook);
+            } else if self.view == Some(View::Found) {
+                self.note = None;
+                self.view = Some(View::Browse);
             } else {
                 if matches!(self.view, Some(View::Cook | View::Finished)) {
                     self.stop_timers(context);
@@ -1317,6 +1448,22 @@ impl KoboApp for Kitchen {
         } else if action == action_id("browse") {
             self.browse_page = 0;
             self.view = Some(View::Browse);
+        } else if action == action_id("search") {
+            self.entry = TextEntry::new();
+            // Searched again, the words are there to be changed.
+            match (&self.found, self.view) {
+                (Some((words, _)), Some(View::Found)) => self.entry.open_with(words),
+                _ => self.entry.open(),
+            }
+            self.editing = Some(Setting::Search);
+        } else if let Some(stub) = self.found.as_ref().and_then(|(_, stubs)| {
+            stubs
+                .iter()
+                .enumerate()
+                .find(|(index, _)| action == action_id(&format!("found-{index}")))
+                .map(|(_, stub)| stub.clone())
+        }) {
+            self.choose(context, &stub);
         } else if action == action_id("tonight") {
             if self.view == Some(View::Cook) || self.view == Some(View::Finished) {
                 self.stop_timers(context);
@@ -1341,6 +1488,7 @@ impl KoboApp for Kitchen {
                 Some(View::Ingredients) => {
                     (self.ingredients_page, self.ingredients_pages(context).len())
                 }
+                Some(View::Found) => (self.found_page, self.found_pages(context).len()),
                 _ => return,
             };
             let last = count.saturating_sub(1);
@@ -1352,6 +1500,8 @@ impl KoboApp for Kitchen {
             };
             if browsing {
                 self.browse_page = next;
+            } else if self.view == Some(View::Found) {
+                self.found_page = next;
             } else {
                 self.ingredients_page = next;
             }
@@ -1426,6 +1576,7 @@ impl KoboApp for Kitchen {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One arm for each kind of answer.
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         if self.tick == Some(task) {
             self.tick = None;
@@ -1466,6 +1617,20 @@ impl KoboApp for Kitchen {
                     }
                     Some(mut stubs) => {
                         let overflow = stubs.len().saturating_sub(mealie::MAX_RECIPES);
+                        // Tonight's recipe may be an old one a search found.
+                        // Not being among the newest does not mean it is gone,
+                        // so it takes the last place rather than being dropped.
+                        if let Some(recipe) = self.recipe().filter(|recipe| {
+                            overflow > 0
+                                && !stubs[..mealie::MAX_RECIPES]
+                                    .iter()
+                                    .any(|stub| stub.slug == recipe.slug)
+                        }) {
+                            stubs[mealie::MAX_RECIPES - 1] = mealie::Stub {
+                                slug: recipe.slug.clone(),
+                                name: recipe.name.clone(),
+                            };
+                        }
                         stubs.truncate(mealie::MAX_RECIPES);
                         if overflow > 0 {
                             self.info(format!(
@@ -1492,8 +1657,36 @@ impl KoboApp for Kitchen {
                 }
                 self.fetch_detail(context);
             }
+            (PendingTask::Search, TaskOutcome::Completed(bytes)) => {
+                self.offline = false;
+                match (mealie::parse_list(&bytes), &mut self.found) {
+                    (Some(stubs), Some((_, found))) => {
+                        self.note = None;
+                        *found = stubs;
+                    }
+                    (None, _) => self.problem("Mealie's answer was not a recipe list."),
+                    (Some(_), None) => {}
+                }
+            }
+            (PendingTask::Chosen, TaskOutcome::Completed(bytes)) => {
+                match mealie::parse_detail(&bytes) {
+                    Some(recipe) => {
+                        // It takes the place of the oldest kept.
+                        let slug = recipe.slug.clone();
+                        self.recipes.insert(0, recipe);
+                        self.recipes.truncate(mealie::MAX_RECIPES);
+                        self.recipes_origin = Some((self.server.clone(), self.credential.clone()));
+                        self.keep_recipes(context);
+                        self.select(context, &slug);
+                    }
+                    None => self.problem("That recipe arrived unreadable."),
+                }
+            }
             (_, TaskOutcome::Cancelled) => {}
-            (PendingTask::List, TaskOutcome::Failed(error)) => self.fail(error),
+            (
+                PendingTask::List | PendingTask::Search | PendingTask::Chosen,
+                TaskOutcome::Failed(error),
+            ) => self.fail(error),
             (PendingTask::Detail(_), TaskOutcome::Failed(error)) => {
                 if self.imported.is_empty() {
                     self.importing = None;
@@ -1708,6 +1901,100 @@ mod tests {
         assert_eq!(line(runner.app()), [("10 min".into(), "Start".into())]);
     }
 
+    /// Mealie's answer to a search, and to the request for one recipe.
+    fn answered(runner: &mut kobo_sdk::AppRunner<Kitchen>, bytes: &[u8]) -> String {
+        let (task, _) = runner.app().task.expect("a request is out");
+        let _ = runner.task_outcome(task, TaskOutcome::Completed(bytes.to_vec()));
+        drawn(runner.app())
+    }
+
+    fn searching(words: &str) -> kobo_sdk::AppRunner<Kitchen> {
+        let mut app = Kitchen {
+            view: Some(View::Browse),
+            ..cooking()
+        };
+        let mut context = Context::default();
+        app.search(&mut context, words);
+        assert!(context.commands().iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Spawn { work: Task::Fetch { url, .. }, .. }
+                if url.contains("&search=")
+        )));
+        kobo_sdk::AppRunner::new(app)
+    }
+
+    #[test]
+    fn a_search_reaches_the_server_with_its_words_made_safe_for_an_address() {
+        assert_eq!(
+            mealie::search_url("https://mealie.example/", " crème & rice "),
+            "https://mealie.example/api/recipes?perPage=24&page=1&search=cr%C3%A8me%20%26%20rice"
+        );
+    }
+
+    #[test]
+    fn a_match_that_is_not_kept_here_is_fetched_kept_and_opened() {
+        let mut runner = searching("ri");
+        assert!(drawn(runner.app()).contains("Searching Mealie"));
+        let screen = answered(
+            &mut runner,
+            br#"{"items":[{"slug":"risotto","name":"Mushroom risotto"},{"slug":"lemon-chickpeas","name":"Lemon chickpeas"}]}"#,
+        );
+        for words in ["Mushroom risotto", "Lemon chickpeas", "On this reader"] {
+            assert!(screen.contains(words), "{words}: {screen}");
+        }
+        runner.action(action_id("found-0"));
+        answered(
+            &mut runner,
+            br#"{"slug":"risotto","name":"Mushroom risotto","recipeIngredient":[],"recipeInstructions":[{"text":"Stir for 18 minutes."}]}"#,
+        );
+        let app = runner.app();
+        assert_eq!(app.tonight.as_deref(), Some("risotto"));
+        assert_eq!(app.recipes[0].slug, "risotto");
+        assert!(app.recipes.len() <= mealie::MAX_RECIPES);
+        assert_eq!(app.view, Some(View::Tonight));
+    }
+
+    #[test]
+    fn a_search_without_mealie_still_finds_what_is_kept_here() {
+        let mut runner = searching("CHICK");
+        let (task, _) = runner.app().task.expect("a request is out");
+        let _ = runner.task_outcome(task, TaskOutcome::Failed(kobo_sdk::TaskError::Offline));
+        let screen = drawn(runner.app());
+        assert!(screen.contains("Lemon chickpeas"), "{screen}");
+        assert!(screen.contains("Saved recipes still cook."), "{screen}");
+        runner.action(action_id("found-0"));
+        assert_eq!(runner.app().tonight.as_deref(), Some("lemon-chickpeas"));
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_says_so_and_goes_back_to_the_list() {
+        let mut runner = searching("xyz");
+        let screen = answered(&mut runner, br#"{"items":[]}"#);
+        assert!(screen.contains("No recipes match."), "{screen}");
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, Some(View::Browse));
+    }
+
+    /// A sync brings the newest twelve. An old recipe being cooked tonight is
+    /// not among them and is not gone either.
+    #[test]
+    fn a_sync_keeps_tonights_recipe_when_it_is_older_than_the_newest() {
+        let mut app = cooking();
+        let mut context = Context::default();
+        app.sync(&mut context);
+        let items: Vec<String> = (0..20)
+            .map(|n| format!(r#"{{"slug":"new-{n}","name":"New {n}"}}"#))
+            .collect();
+        let mut runner = kobo_sdk::AppRunner::new(app);
+        answered(
+            &mut runner,
+            format!(r#"{{"items":[{}]}}"#, items.join(",")).as_bytes(),
+        );
+        let (stubs, _) = runner.app().importing.as_ref().expect("importing");
+        assert_eq!(stubs.len(), mealie::MAX_RECIPES);
+        assert_eq!(stubs.last().unwrap().slug, "lemon-chickpeas");
+    }
+
     /// Something in the oven from one step, and the next step's own time.
     #[test]
     fn two_timers_run_together_and_the_reader_wakes_for_the_first() {
@@ -1899,6 +2186,21 @@ mod tests {
             ),
             (Some(View::Tonight), cooking()),
             (Some(View::Browse), cooking()),
+            (
+                Some(View::Found),
+                Kitchen {
+                    found: Some((
+                        "rice".to_owned(),
+                        (0..24)
+                            .map(|n| mealie::Stub {
+                                slug: format!("rice-{n}"),
+                                name: format!("Rice with something else, number {n}"),
+                            })
+                            .collect(),
+                    )),
+                    ..cooking()
+                },
+            ),
             (Some(View::Cook), cooking()),
             (
                 Some(View::Cook),

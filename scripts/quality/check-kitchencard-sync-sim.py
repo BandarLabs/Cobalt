@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from simulator_cli import build_cli, verify_cli
@@ -34,6 +35,15 @@ def certificate(private):
     for command in commands:
         subprocess.run(["openssl"] + command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
     return trust
+
+
+def found(words):
+    items = []
+    for detail in sorted(FIXTURES.glob("mealie-detail-*.json")):
+        recipe = json.loads(detail.read_text())
+        if words.lower() in json.dumps([recipe["name"], recipe["recipeIngredient"]]).lower():
+            items.append(dict(slug=recipe["slug"], name=recipe["name"]))
+    return json.dumps(dict(items=items, total=len(items))).encode()
 
 
 def main():
@@ -62,6 +72,10 @@ def main():
             authed.append(self.path)
             if self.path == "/api/users/self":
                 body = b'{"username": "cook"}'
+            elif self.path.startswith("/api/recipes?") and "&search=" in self.path:
+                # Mealie looks through every recipe, so this one answers with
+                # a recipe the list of the newest does not have.
+                body = found(unquote(self.path.split("&search=", 1)[1]))
             elif self.path.startswith("/api/recipes?"):
                 body = (FIXTURES / "mealie-list.json").read_bytes()
             elif self.path == "/api/recipes" or self.path.strip("/") in ("api/recipes",):
@@ -138,13 +152,27 @@ def main():
                 drive("type demo.mealie.io")
                 drive("tap Save", "expect Kitchen Card settings", "expect https://demo.mealie.io")
                 drive("tap Back", "expect No recipes yet")
-                drive("tap Sync Mealie", "wait-for Pick tonight")
+                drive("tap Sync Mealie", "wait-for 3 recipes from Mealie.")
                 capture("kitchen-synced")
                 assert "/api/recipes?perPage=24&page=1" in authed, f"list request missing or unauthenticated: {requests}"
                 assert sum(1 for path in authed if path.startswith("/api/recipes/")) == 3, f"detail requests: {authed}"
                 result["checks"].append("list and 3 detail fetches carried the bearer credential")
-                drive("tap Pick a recipe", "expect Tomato Basil Pasta")
+                drive("expect Tomato Basil Pasta")
                 capture("kitchen-browse")
+                # An ingredient finds a recipe kept here, and a name finds one
+                # only Mealie has, which is then kept and cooked like the rest.
+                drive("tap Search all your recipes", "wait-for Find a recipe")
+                capture("kitchen-search-typing")
+                drive("type garlic", "tap Search", "wait-for Tomato Basil Pasta", "expect On this reader", "expect-missing Overnight Oats")
+                capture("kitchen-search-garlic")
+                drive("tap Back", "wait-for Overnight Oats", "tap Search all your recipes", "wait-for Find a recipe", "type risotto", "tap Search", "wait-for Mushroom Risotto", "expect-missing On this reader")
+                capture("kitchen-search-risotto")
+                drive("tap Mushroom Risotto", "wait-for Serves 4", "expect Tonight's card is saved")
+                capture("kitchen-search-tonight")
+                assert "/api/recipes?perPage=24&page=1&search=risotto" in authed, authed
+                assert "/api/recipes/mushroom-risotto" in authed, authed
+                result["checks"].append("a search found and fetched a recipe outside the synced list")
+                drive("tap Pick recipe", "wait-for Mushroom Risotto", "expect Overnight Oats")
                 drive("tap Lemon Herb Roasted Chicken", "expect Serves")
                 capture("kitchen-tonight")
                 drive("tap Start cooking", "expect Heat the oven")
