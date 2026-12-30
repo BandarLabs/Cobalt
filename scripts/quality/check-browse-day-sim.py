@@ -138,6 +138,24 @@ def weigh(process, state):
             'state_kb': sum(f.stat().st_size for f in state.rglob('*') if f.is_file()) >> 10}
 
 
+class Pauses(threading.Thread):
+    """How long this whole test stood still. A shared machine may stop such work
+    while it is hot or busy, and nothing that is late for that is a fault."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.lost = 0.0
+
+    def run(self):
+        last = time.monotonic()
+        while True:
+            time.sleep(1)
+            now = time.monotonic()
+            if now - last > 10:
+                self.lost += now - last
+            last = now
+
+
 # How much each may still grow from the second fifth of the day to the last.
 # The first fifth fills what is kept on purpose: faces, pages and history.
 ROOM = {'memory_kb': 16 << 10, 'threads': 0, 'files': 4, 'state_kb': 24 << 10}
@@ -165,6 +183,8 @@ def main():
     args = parser.parse_args()
     if not Path('/proc/self/status').exists():
         parser.error('this needs /proc, which only Linux has')
+    # A day that is called off still stops its simulator and says how far it got.
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(RuntimeError('called off')))
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     target = Path(os.environ.get('CARGO_TARGET_DIR', str(ROOT / 'target'))).resolve()
@@ -186,6 +206,8 @@ def main():
         env.pop('KOBO_SIM_OFFLINE', None)
         log_path = output / 'simulator.log'
         problems, rounds, again = [], [], 0
+        pauses = Pauses()
+        pauses.start()
         with log_path.open('w') as log, (output / 'rounds.tsv').open('w') as table:
             process = subprocess.Popen([str(cli), 'dev', '127.0.0.1:0'], cwd=ROOT / 'apps/browser', env=env,
                                        stdout=log, stderr=log, start_new_session=True)
@@ -211,32 +233,41 @@ def main():
                         raise RuntimeError('The simulator did not start:\n' + log_path.read_text()[-3000:])
                     time.sleep(.2)
                 address = found.group(1)
-                drive('wait-for Browse is still new', 'tap-id knows-new', 'wait-for-id samples')
+                drive('wait-for Browse is still new', 'wait-idle 60000', 'tap-id knows-new', 'wait-for-id edit-address', 'wait-idle 60000')
                 browse = browse_in(process.pid)
                 if browse is None:
                     raise RuntimeError('Browse is not among the processes of the simulator')
-                end = time.monotonic() + args.hours * 3600
+                start = time.monotonic() - pauses.lost
+                # The hours are of reading, without what was lost.
+                read_for = lambda: time.monotonic() - start - pauses.lost
                 paths = list(Site.pages)
                 number = 0
-                while time.monotonic() < end and not problems:
+                while read_for() < args.hours * 3600 and not problems:
                     path = paths[number % len(paths)]
                     # A site that fails, every seventh time, and is whole again
                     # when it is asked for the second time.
                     Site.fault = {3: 'down', 10: 'cut'}.get(number % 14)
                     started = time.monotonic()
-                    for attempt in (1, 2):
+                    attempt = 0
+                    while True:
+                        lost = pauses.lost
                         try:
                             visit(path, number % 4)
                             Site.fault = None
+                            if number < len(paths):
+                                # What each page looked like the first time.
+                                drive(f'shot page{path.replace("/", "-")}')
                             if number % 3 == 0:
                                 drive('maybe-tap-id back', 'wait-idle 60000', 'maybe-tap-id forward', 'wait-idle 60000')
                             if number % 9 == 0:
                                 drive('lifecycle background', 'wait 300', 'lifecycle foreground', 'wait-idle 60000')
                             break
                         except (RuntimeError, subprocess.TimeoutExpired) as why:
-                            # A machine that is busy with other work, or paused
-                            # to cool, can make any one step late.
+                            # A machine that is busy with other work can make
+                            # any one step late.
                             Site.fault = None
+                            time.sleep(2)  # For the pause to be seen, if there was one.
+                            attempt += pauses.lost == lost
                             if attempt == 2 or browse_in(process.pid) != browse:
                                 problems.append(f'visit {number} to {path}: {why}')
                             else:
@@ -246,7 +277,7 @@ def main():
                     if browse_in(process.pid) != browse:
                         problems.append(f'Browse ended or was started anew at visit {number} to {path}')
                         break
-                    row = {'visit': number, 'at_s': round(time.monotonic() - end + args.hours * 3600),
+                    row = {'visit': number, 'at_s': round(read_for()), 'paused_s': round(pauses.lost),
                            'took_s': round(time.monotonic() - started, 1), **weigh(browse, private), 'page': path}
                     if not rounds:
                         table.write('\t'.join(row) + '\n')
@@ -269,7 +300,7 @@ def main():
                 process.wait(timeout=10)
                 server.shutdown()
         report = {'status': 'failed' if problems else 'passed', 'hours': args.hours, 'visits': len(rounds),
-                  'tried_again': again, 'problems': problems,
+                  'tried_again': again, 'paused_s': round(pauses.lost), 'problems': problems,
                   'first': rounds[0] if rounds else None, 'last': rounds[-1] if rounds else None}
         (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps(report, indent=2))
