@@ -325,7 +325,9 @@ fn repeat_block<const N: usize>(pixels: &mut [[u8; N]], block: &[[u8; N]; BLOCK]
         part.copy_from_slice(block);
     }
     let tail = parts.into_remainder();
-    tail.copy_from_slice(&block[..tail.len()]);
+    if !tail.is_empty() {
+        tail.copy_from_slice(&block[..tail.len()]);
+    }
 }
 /// Paints one color as far as `amount` says. The processor takes many bytes at
 /// a time only where all of them are treated alike, whichever color of a pixel
@@ -356,6 +358,57 @@ fn over<const N: usize>(color: &mut [[u8; N]], from: &[[u8; N]], through: &[u8],
         *p = of(*p, l).saturating_add(of(s, v));
     }
 }
+/// A span with one effective opacity, including flat stretches of masks.
+fn even<const N: usize>(
+    color: &mut [[u8; N]],
+    alpha: Option<&mut [u8]>,
+    ink: Ink<N>,
+    coverage: u8,
+) {
+    let v = of(coverage, ink.alpha);
+    if v == 255 {
+        solid(color, ink.color);
+        alpha.into_iter().for_each(|a| a.fill(255));
+    } else if v > 0 {
+        tint(color, ink.color, v);
+        for a in alpha.into_iter().flatten() {
+            *a = mix(*a, 255, v);
+        }
+    }
+}
+
+/// For opaque text the glyph mask already gives the effective opacity.
+/// Keep the test on the ink outside the loop over its pixels.
+fn masked<const N: usize>(
+    color: &mut [[u8; N]],
+    alpha: Option<&mut [u8]>,
+    ink: Ink<N>,
+    row: &[u8],
+) {
+    if ink.alpha == 255 {
+        for (p, &v) in color.iter_mut().zip(row) {
+            match v {
+                0 => continue,
+                255 => *p = ink.color,
+                _ => *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v)),
+            }
+        }
+        for (a, &v) in alpha.into_iter().flatten().zip(row) {
+            *a = mix(*a, 255, v);
+        }
+    } else {
+        for (p, &v) in color.iter_mut().zip(row) {
+            if v != 0 {
+                let v = of(v, ink.alpha);
+                *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v));
+            }
+        }
+        for (a, &v) in alpha.into_iter().flatten().zip(row) {
+            *a = mix(*a, 255, of(v, ink.alpha));
+        }
+    }
+}
+
 fn put<const N: usize>(
     color: &mut [[u8; N]],
     alpha: Option<&mut [u8]>,
@@ -364,33 +417,21 @@ fn put<const N: usize>(
 ) {
     match paint {
         Paint::Even(ink) => match amount {
-            Amount::Even(v) => {
-                let v = of(v, ink.alpha);
-                if v == 255 {
-                    solid(color, ink.color);
-                    alpha.into_iter().for_each(|a| a.fill(255));
-                } else if v > 0 {
-                    tint(color, ink.color, v);
-                    for a in alpha.into_iter().flatten() {
-                        *a = mix(*a, 255, v);
-                    }
-                }
-            }
+            Amount::Even(v) => even(color, alpha, ink, v),
+            Amount::Each(row) if row.len() < RUN => masked(color, alpha, ink, row),
             Amount::Each(row) => {
-                for (p, &v) in color.iter_mut().zip(row) {
-                    // Most of the pixels around letters get nothing.
-                    if v == 0 {
-                        continue;
-                    }
-                    let v = of(v, ink.alpha);
-                    if v == 255 {
-                        *p = ink.color;
+                // Clipped backgrounds and box shadows usually have long
+                // flat stretches between their edges. Keep short glyphs
+                // out of this scan.
+                let mut alpha = alpha;
+                for (n, part) in row.chunks(RUN).enumerate() {
+                    let here = n * RUN..n * RUN + part.len();
+                    let a = alpha.as_deref_mut().map(|a| &mut a[here.clone()]);
+                    if is_all(part, part[0]) {
+                        even(&mut color[here], a, ink, part[0]);
                     } else {
-                        *p = std::array::from_fn(|i| mix(p[i], ink.color[i], v));
+                        masked(&mut color[here], a, ink, part);
                     }
-                }
-                for (a, &v) in alpha.into_iter().flatten().zip(row) {
-                    *a = mix(*a, 255, of(v, ink.alpha));
                 }
             }
         },
@@ -459,6 +500,48 @@ fn put<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_text_and_flat_runs_match_pixel_blending() {
+        fn check<const N: usize>(ink_color: [u8; N]) {
+            let mut row: Vec<u8> = (0..=255).collect();
+            for v in [0, 255, 113, 1, 254] {
+                row.extend([v; RUN]);
+            }
+            // Exercise a mixed run with just one differing sample.
+            row.extend([0; RUN]);
+            *row.last_mut().unwrap() = 1;
+            row.extend([255; 13]);
+            for count in [13, RUN - 1, RUN, RUN + 1, row.len()] {
+                let row = &row[..count];
+                for opacity in [0, 1, 127, 254, 255] {
+                    let ink = Ink {
+                        color: ink_color,
+                        alpha: opacity,
+                    };
+                    for layer in [false, true] {
+                        let mut color = vec![[31; N]; count];
+                        let mut alpha = layer.then(|| vec![151; count]);
+                        put(
+                            &mut color,
+                            alpha.as_deref_mut(),
+                            Amount::Each(row),
+                            Paint::Even(ink),
+                        );
+                        for (i, &coverage) in row.iter().enumerate() {
+                            let v = of(coverage, opacity);
+                            assert_eq!(color[i], ink_color.map(|c| mix(31, c, v)));
+                            if let Some(a) = &alpha {
+                                assert_eq!(a[i], mix(151, 255, v));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check([230]);
+        check([9, 170, 254]);
+    }
 
     #[test]
     fn opaque_rectangles_match_separate_rows_in_clipped_layers() {
