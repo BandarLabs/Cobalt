@@ -4703,7 +4703,7 @@ impl Browser {
             .toggle(
                 "block-ads",
                 "Block ads and trackers",
-                "If a site doesn't work, try turning this off.",
+                "Uses AdAway (CC BY 3.0). Turn off if a site breaks.",
                 self.blocks_ads.get(),
             )
             .divider();

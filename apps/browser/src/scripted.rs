@@ -541,6 +541,7 @@ impl Scripted {
             // Charts, posts and questions about cookies come from other sites.
             // Advertisements are left out like all of theirs.
             frames: Frames::Seen,
+            closes_ads: blocks.get(),
             ..Options::default()
         };
         let mut live = LivePage::new(

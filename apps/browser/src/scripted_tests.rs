@@ -1209,6 +1209,7 @@ fn a_page_at_rest_hears_that_something_was_refused() {
 #[test]
 fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
     let page = "<!doctype html><title>News</title><h1>News</h1>\
+        <div data-ad-slot='top'>Sponsored headline</div>\
         <script src='https://www.googletagmanager.com/gtag/js'></script>\
         <script src='https://cdn.example.org/words.js'></script>\
         <script>fetch('https://other.example/g/collect?x=1')\
@@ -1236,6 +1237,7 @@ fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
         "{text}"
     );
     assert!(!text.contains("counted"), "{text}");
+    assert!(!text.contains("Sponsored headline"), "{text}");
     let asked = |part: &str| reader.asked.iter().any(|url| url.contains(part));
     // Its own site may hear that it was read, others may not.
     assert!(asked("words.js") && asked("api.example.com/seen"));
@@ -1250,6 +1252,7 @@ fn a_page_goes_without_what_counts_its_readers_and_is_shown_all_the_same() {
     reader.act("block-ads");
     reader.act("return");
     let text = reader.text();
+    assert!(text.contains("Sponsored headline"), "{text}");
     assert!(text.contains("counted"), "{text}");
     assert!(reader
         .asked

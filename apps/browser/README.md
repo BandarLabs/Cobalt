@@ -66,6 +66,25 @@ For the repeatable desktop comparison with Chrome, see the
 [Web Platform Tests runner](tests/wpt/README.md). It checks the native
 Page painter. Reader deliberately reflows text to fit the panel.
 
+## Ads and tracking
+
+**Settings → Block ads and trackers** is on by default. Turn it off if a page
+breaks. Browse remembers the choice across restarts. The switch controls
+which page requests go out and which ad spaces are hidden. It does not
+change the separate cookie rules.
+
+Browse and Smalt share the same local data. No list service sees the URLs
+you visit. The [domain rules](data/left-out.txt) cover subdomains.
+The [AdAway snapshot](data/adaway.txt) matches exact host names. YouTube
+rules cover separate ad requests and sponsored cards. They leave the player
+and media streams alone, so ads inside a stream can still play.
+
+The [AdAway default blocklist](https://github.com/AdAway/adaway.github.io/blob/40757f166b5d1534e67400b5b93f5c822ae84319/hosts.txt)
+by Kicelo, Dominik Schuermann and [AdAway contributors](https://github.com/AdAway/adaway.github.io/commits/master/hosts.txt)
+is used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+We removed comments, addresses and localhost, sorted the hosts in byte
+order and removed duplicates. The snapshot keeps its own license.
+
 ## Pages without JavaScript
 
 Pages run their scripts on the reader. When a page is slow or misbehaves,

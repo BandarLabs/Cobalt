@@ -1,16 +1,14 @@
 //! What a page asks for that nobody who reads it wants: advertising, and
 //! whatever tells others what they read.
 //!
-//! On a reader this is most of the work of many a page. The list is our own,
-//! made from what pages were seen to ask for. It leaves alone what a page
-//! needs to be read, to sign in, to pay or to comment.
+//! Our own list covers domains and their subdomains. AdAway lists individual
+//! hosts. Both are sorted for lookup directly in read-only memory.
 
 use kobo_page::cookies::Owner;
 use kobo_web_document::Url;
 
-/// One host or domain for each line, which stands for all hosts below it too.
-/// Lines that begin with `#` say what comes after them.
 const LIST: &str = include_str!("../data/left-out.txt");
+const HOSTS: &str = include_str!("../data/adaway.txt");
 
 /// Parts of a path that only counting and matching of visitors have. `track`
 /// is not among them: parcels and pieces of music have such paths.
@@ -36,7 +34,12 @@ const TELLING: [&str; 14] = [
 /// A page of the same owner gets it: whoever opens the site of such a company
 /// wants to read it, and what a shop calls its own files is its own affair.
 pub(crate) fn is_left_out(page: &Url, to: &Url) -> bool {
-    is_on(LIST, page.host(), to.host()) || (is_telling(to.path()) && !is_same_owner(page, to))
+    let host = to.host().trim_end_matches('.');
+    let here = page.host().trim_end_matches('.');
+    is_on(LIST, here, host)
+        || (!is_within(here, host) && listed(HOSTS, host))
+        || is_ad_request(host, to.path())
+        || (is_telling(to.path()) && !is_same_owner(page, to))
 }
 
 /// Whether both addresses belong to one site. What a page tells others about
@@ -54,14 +57,52 @@ fn is_telling(path: &str) -> bool {
     })
 }
 
-fn is_on(list: &str, page: &str, host: &str) -> bool {
-    let entries = || {
-        list.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+/// Check the path on the actual host. A query containing an ad URL, a
+/// player request or a media segment must never match on that alone.
+fn is_ad_request(host: &str, path: &str) -> bool {
+    match host {
+        "youtube.com"
+        | "www.youtube.com"
+        | "m.youtube.com"
+        | "music.youtube.com"
+        | "www.youtube-nocookie.com" => {
+            path.starts_with("/pagead/") || matches!(path, "/api/stats/ads" | "/api/stats/ads/")
+        }
+        "www.facebook.com" | "facebook.com" => matches!(path, "/tr" | "/tr/"),
+        "www.google.com" => path.starts_with("/pagead/"),
+        _ => false,
+    }
+}
+
+/// Each file starts with its credit, then a blank line and sorted ASCII
+/// names. Bisect at line boundaries without a heap index on the reader.
+fn listed(list: &str, host: &str) -> bool {
+    let Some((_, mut rest)) = list.split_once("\n\n") else {
+        return false;
     };
-    let found = entries().find(|entry| is_within(host, entry));
-    found.is_some_and(|entry| !is_within(page, entry))
+    while !rest.is_empty() {
+        let start = rest[..rest.len() / 2].rfind('\n').map_or(0, |i| i + 1);
+        let (name, after) = rest[start..]
+            .split_once('\n')
+            .unwrap_or((&rest[start..], ""));
+        match host.cmp(name) {
+            std::cmp::Ordering::Less => rest = &rest[..start],
+            std::cmp::Ordering::Equal => return true,
+            std::cmp::Ordering::Greater => rest = after,
+        }
+    }
+    false
+}
+
+fn is_on(list: &str, page: &str, host: &str) -> bool {
+    let mut name = host;
+    while let Some((_, parent)) = name.split_once('.') {
+        if listed(list, name) {
+            return !is_within(page, name);
+        }
+        name = parent;
+    }
+    false
 }
 
 /// Whether `host` is `domain` or below it.
@@ -79,11 +120,17 @@ fn is_within(host: &str, domain: &str) -> bool {
 mod tests {
     use super::*;
 
-    const SOME: &str = "# advertising\nads.example\n\n# measuring\nstats.shop.example\n";
+    const SOME: &str = "# domains\n\nads.example\nstats.shop.example\n";
 
     #[test]
     fn a_domain_stands_for_all_hosts_below_it_and_for_no_other() {
-        let is = |host| is_on(SOME, "news.example", host);
+        let is = |host: &str| {
+            is_on(
+                SOME,
+                "news.example",
+                &host.trim_end_matches('.').to_ascii_lowercase(),
+            )
+        };
         assert!(is("ads.example"));
         assert!(is("cdn.ADS.example"));
         assert!(is("a.b.ads.example."));
@@ -124,15 +171,53 @@ mod tests {
     }
 
     #[test]
-    fn every_line_of_the_list_is_a_host_and_there_once() {
-        let mut seen = std::collections::BTreeSet::new();
-        for line in LIST
-            .lines()
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        {
-            let fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-".contains(c);
-            assert!(line.contains('.') && line.chars().all(fine), "{line}");
-            assert!(seen.insert(line), "{line} is there twice");
+    fn the_two_lists_are_sorted_and_searchable_to_the_last_line() {
+        for list in [LIST, HOSTS] {
+            let (_, names) = list.split_once("\n\n").unwrap();
+            let mut previous = "";
+            for name in names.lines() {
+                assert!(
+                    name.contains('.')
+                        && name.bytes().all(|b| b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || b".-".contains(&b)),
+                    "{name}"
+                );
+                assert!(previous < name && listed(list, name), "{name}");
+                previous = name;
+            }
+            assert!(!previous.is_empty());
+            assert!(!listed(list, "localhost") && !listed(list, "zzzz.invalid"));
         }
+    }
+
+    #[test]
+    fn the_player_and_the_film_are_separate_from_ads() {
+        let page = Url::parse("https://www.youtube.com/watch?v=a").unwrap();
+        let blocked = |url| is_left_out(&page, &Url::parse(url).unwrap());
+        for url in [
+            "https://ADS.YouTube.com./ad",
+            "https://www.youtube.com/pagead/interaction/",
+            "https://m.youtube.com/api/stats/ads?x=1",
+            "https://googleads.g.doubleclick.net/pagead/ads",
+            "https://www.facebook.com/tr/?id=1",
+            "https://analytics.163.com/count",
+        ] {
+            assert!(blocked(url), "{url}");
+        }
+        for url in [
+            "https://www.youtube.com/youtubei/v1/player",
+            "https://www.youtube.com/watch?next=/pagead/test",
+            "https://www.youtube.com/api/stats/adsense",
+            "https://www.youtube.com.example/pagead/interaction/",
+            "https://r1.googlevideo.com/videoplayback?id=a",
+            "https://i.ytimg.com/vi/a/default.jpg",
+            "https://accounts.google.com/signin",
+            "https://cdn.analytics.163.com/news",
+        ] {
+            assert!(!blocked(url), "{url}");
+        }
+        let own = Url::parse("https://analytics.163.com/").unwrap();
+        assert!(!is_left_out(&own, &own));
     }
 }
