@@ -45,6 +45,9 @@ impl Net for Answers {
     fn busy(&self) -> bool {
         !self.ready.is_empty()
     }
+    fn can_wait(&self) -> bool {
+        true
+    }
 }
 /// A page that has loaded, with all its frames, and the addresses it wanted.
 fn shown(frames: Frames, body: &str, inner: &'static str) -> (LivePage, Vec<String>) {
@@ -77,9 +80,7 @@ fn shown_saying(
     let mut p = LivePage::new("https://example.com/", options, Box::new(net));
     p.read(&format!("<!doctype html><body>{body}"));
     p.end();
-    for _ in 0..20 {
-        p.run(Duration::from_millis(50));
-    }
+    p.pass(Duration::from_secs(1));
     let asked = asked.borrow().clone();
     (p, asked)
 }
@@ -214,9 +215,7 @@ fn opening(script: &str) -> LivePage {
     p
 }
 fn settle(p: &mut LivePage) {
-    for _ in 0..10 {
-        p.run(Duration::from_millis(50));
-    }
+    p.pass(Duration::from_millis(500));
 }
 fn tab(p: &mut LivePage) {
     let key = crate::ui::Key::named("Tab");
@@ -529,7 +528,12 @@ fn a_frame_knows_the_pages_around_it_unless_its_element_keeps_them_to_itself() {
     let mut p = telling(&from("referrerpolicy=no-referrer"), &[]);
     assert_eq!(ask(&mut p, "told.join()"), format!("null  false {own}"));
     // Only one kind of frame has the attribute.
-    let old = "<frameset><frame referrerpolicy=no-referrer src=https://other.example/></frameset>";
+    // A page that has a body already takes none from the parser.
+    let old = "<script>const set = document.createElement('frameset');
+        const one = set.appendChild(document.createElement('frame'));
+        one.setAttribute('referrerpolicy', 'no-referrer');
+        one.src = 'https://other.example/';
+        document.body.replaceWith(set)</script>";
     let mut p = telling(old, &[]);
     assert_eq!(
         ask(&mut p, "told.join()"),

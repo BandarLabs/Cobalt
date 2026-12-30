@@ -42,6 +42,15 @@ fn a_selectedcontent_shows_the_chosen_option_from_the_start_and_after_every_choi
 }
 
 #[test]
+fn a_list_of_several_shows_all_its_options_before_it_is_on_the_page() {
+    let mut p = page_with("<template id=t></template>");
+    let script = "t.innerHTML = `<select multiple><button><selectedcontent></selectedcontent>
+        </button><option selected>1<option>2</select>`;
+        const all = t.content.querySelector('selectedcontent').children;
+        [...all].map(o => o.localName + o.text + o.selected).join()";
+    assert_eq!(says(&mut p, script), "option1true,option2false");
+}
+#[test]
 fn a_selectedcontent_shows_an_option_that_ends_along_with_its_select() {
     let mut p = page_with(
         "<select><button><selectedcontent id=c></selectedcontent></button>
@@ -161,6 +170,19 @@ fn a_press_opens_a_picker_with_the_focus_on_the_chosen_option_and_another_one_ch
     assert_eq!(touch(&mut p, "s"), "false,s,two");
 }
 #[test]
+fn the_page_around_an_open_picker_can_still_be_touched() {
+    let mut p = page_of(DRAWN, false);
+    let at = |p: &mut LivePage| {
+        let script = "{ const r = before.getBoundingClientRect();
+            document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).id
+            + s.matches(':open') }";
+        say(p, script)
+    };
+    assert_eq!(at(&mut p), "beforefalse");
+    touch(&mut p, "s");
+    assert_eq!(at(&mut p), "beforetrue");
+}
+#[test]
 fn an_option_that_is_off_is_not_chosen_and_the_picker_stays_open() {
     let mut p = page_of(DRAWN, false);
     touch(&mut p, "s");
@@ -268,6 +290,27 @@ fn a_letter_chooses_in_a_control_that_the_program_draws() {
     say(&mut p, "s.focus()");
     p.act(|vm| typing::press(vm, &Key::letter('b'), false));
     assert_eq!(say(&mut p, "s.value"), "banana");
+}
+#[test]
+fn an_option_of_the_first_list_that_a_page_draws_can_have_the_focus() {
+    let html = "<style>select { appearance: base-select }</style>
+        <select size=4><option id=a>one<option>two</select>";
+    let mut p = page_of(html, false);
+    let script = "getComputedStyle(a).display + (a.focus(), document.activeElement.id)";
+    assert_eq!(say(&mut p, script), "flexa");
+}
+#[test]
+fn a_word_that_is_typed_in_one_control_does_not_go_on_in_the_next() {
+    let two = "<select id=s><option>one<option>two</select>";
+    let html = format!("{two}{}", two.replace("id=s", "id=t"));
+    let mut p = page_of(&html, false);
+    for id in ["s", "t"] {
+        say(&mut p, &format!("{id}.focus()"));
+        for c in ['t', 'w'] {
+            p.act(|vm| typing::press(vm, &Key::letter(c), false));
+        }
+    }
+    assert_eq!(say(&mut p, "s.value + t.value"), "twotwo");
 }
 #[test]
 fn the_access_key_of_an_option_chooses_it_and_takes_it_back_among_many() {

@@ -65,7 +65,7 @@ fn seen(p: &mut Page, n: NodeId) -> Seen {
     let value = value_of(p, n);
     if let Some(d) = p.part::<Fields>().draft.take_if(|d| d.n == n) {
         // A script may have set another value since.
-        if forms::sanitized(p, n, &d.text) == value {
+        if as_value(p, n, &d.text) == value {
             let s = Seen {
                 text: d.text.clone(),
                 start: d.start as usize,
@@ -85,6 +85,27 @@ fn seen(p: &mut Page, n: NodeId) -> Seen {
     }
 }
 
+/// The value that comes of what a person has typed. Of a number that is not
+/// written as scripts have to write it, what it means is known all the same.
+fn as_value(p: &Page, n: NodeId, t: &Text) -> Text {
+    if is_area(p, n) || input_type(&p.dom, n) != Type::Number {
+        return forms::sanitized(p, n, t);
+    }
+    let given = t.to_str();
+    let plain = given.strip_prefix('+').unwrap_or(&given);
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let plain = match plain.strip_suffix('.') {
+        Some(whole) if digit(whole.chars().last()) && !whole.contains(['.', 'e', 'E']) => whole,
+        _ => plain,
+    };
+    forms::sanitized(p, n, &Text::from(plain))
+}
+/// A script marks all of a field. That is all that the person sees in it.
+pub fn mark_draft(p: &mut Page, n: NodeId) {
+    if let Some(d) = p.part::<Fields>().draft.as_mut().filter(|d| d.n == n) {
+        (d.start, d.end, d.way) = (0, d.text.len() as u32, Way::None);
+    }
+}
 /// A script gave the field a value, so what was typed is gone.
 pub fn forget(p: &mut Page, n: NodeId) {
     p.part::<Fields>().draft.take_if(|d| d.n == n);
@@ -94,7 +115,7 @@ pub fn is_unread(p: &Page, n: NodeId) -> bool {
     p.part_ref::<Fields>()
         .and_then(|f| f.draft.as_ref())
         .is_some_and(|d| {
-            d.n == n && !d.text.is_empty() && forms::sanitized(p, n, &d.text) == value_of(p, n)
+            d.n == n && !d.text.is_empty() && as_value(p, n, &d.text) == value_of(p, n)
         })
 }
 /// The text field with the focus.
@@ -221,6 +242,12 @@ fn fitting(p: &Page, n: NodeId, s: &Seen, t: &Text) -> Text {
                 .map(|_| u),
         });
         t = Text::from_units(units.collect());
+        let sign = |t: &Text, i: usize| i < t.len() && matches!(t.at(i), 43 | 45);
+        let power = s.start > 0 && matches!(s.text.at(s.start - 1), 69 | 101);
+        if ty == Type::Number && power && sign(&s.text, s.end) && sign(&t, 0) {
+            // The power has its sign already.
+            return Text::new();
+        }
         if !ty.is_text() {
             return t;
         }
@@ -257,7 +284,12 @@ fn put(vm: &mut Vm, n: NodeId, text: &Text, at: usize, taken: Option<(usize, usi
     let p = page(vm);
     begin_edit(p, n);
     let before = selection_of(p, n);
+    let is_number = !is_area(p, n) && input_type(&p.dom, n) == Type::Number;
     match taken {
+        _ if is_number => {
+            let value = as_value(p, n, text);
+            forms::rewrite_value(p, n, &value);
+        }
         Some((at, much)) => forms::splice_value(p, n, text, at as u32, much as u32),
         None => {
             forms::rewrite_value(p, n, text);

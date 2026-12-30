@@ -190,6 +190,10 @@ fn choose(
     room: &Screen,
     is_there: Option<&dyn Fn(&str) -> bool>,
 ) -> Option<Chosen> {
+    // Of several for the same density only the first counts, even if another is
+    // there already.
+    let mut known = std::collections::HashSet::new();
+    all.retain(|c| known.insert(c.1.to_bits()));
     let best = just_enough(&all, room)?;
     let Some(is_there) = is_there.filter(|_| all.len() > 1) else {
         return Some(best);
@@ -458,6 +462,10 @@ mod tests {
         assert_eq!(chosen(""), "a");
         assert_eq!(chosen("bc"), "b");
         assert_eq!(chosen("abc"), "a");
+        // Of two for the same density the second is never taken.
+        let twice = vec![("a".into(), 1.0), ("b".into(), 2.0), ("c".into(), 2.0)];
+        let is_there = |u: &str| u == "c";
+        assert_eq!(choose(twice, &ROOM, Some(&is_there)).unwrap().0, "a");
         // One with too few pixels is no better for being there.
         let fine = Screen { scale: 2.0, ..ROOM };
         let is_there = |u: &str| u == "a";

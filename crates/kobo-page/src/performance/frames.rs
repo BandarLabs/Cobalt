@@ -298,7 +298,7 @@ pub fn ran(vm: &mut Vm, took: Duration) {
     let of = p.ran_in;
     let f = p.part::<Frames>();
     f.running = None;
-    let start = (now - took).max(0.0);
+    let start = super::tenths((now - took).max(0.0));
     if f.start.is_some() && start - f.end > LONG && f.render == 0.0 {
         // Nothing was done for a while: the frame was not late for that.
         let (scripts, input) = (std::mem::take(&mut f.scripts), f.input);

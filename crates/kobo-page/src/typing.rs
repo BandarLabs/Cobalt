@@ -223,6 +223,9 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
     set_mod(vm, key, true);
     if !matches!(&*key.key, "Shift" | "Control" | "Alt" | "Meta") {
         crate::focus::by_keys(page(vm));
+        // Who types between two presses does not mean them as one, and what
+        // was typed is not to be marked and written over by what comes next.
+        page(vm).part::<Ui>().last = None;
     }
     if key.key != "Escape" {
         crate::ui::touch_now(vm);

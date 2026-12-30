@@ -377,7 +377,7 @@ fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
             return Ok(Value::num(vm.to_number(v)?.floor()));
         }
         if let Some(n) = as_node(vm, v).filter(|_| {
-            ["source", "sourceElement", "submitter"]
+            ["source", "sourceElement"]
                 .iter()
                 .any(|n| vm.intern(n) == key)
         }) {

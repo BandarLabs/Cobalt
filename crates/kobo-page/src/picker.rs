@@ -39,9 +39,9 @@ struct Pickers {
     /// What the page was like when their words were last seen to.
     seen: Option<(u64, u64)>,
     held: Option<Held>,
-    /// What was typed in a row, to find an option by, and when the last of it
-    /// was.
-    typed: Option<(String, Instant)>,
+    /// What was typed in a row, to find an option by, when the last of it was,
+    /// and in which control.
+    typed: Option<(String, Instant, NodeId)>,
 }
 impl Part for Pickers {
     fn as_any(&self) -> &dyn Any {
@@ -520,7 +520,7 @@ pub fn key(vm: &mut Vm, key: &Key) -> Res<bool> {
         return inside(vm, (n, picker), n, key);
     }
     match &*key.key {
-        " " if is_typing(vm) => type_on(vm, n, key, false),
+        " " if is_typing(vm, n) => type_on(vm, n, key, false),
         " " | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => open(vm, n, true),
         // Where controls of this kind open by it, that is what is expected.
         "Enter" if !page(vm).options.platform.starts_with("Mac") => open(vm, n, true),
@@ -548,7 +548,7 @@ fn inside(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, key: &Key)
             close(vm, select)?;
             return Ok(true);
         }
-        " " if is_typing(vm) => return type_on(vm, select, key, true),
+        " " if is_typing(vm, select) => return type_on(vm, select, key, true),
         "Enter" | " " => {
             if is_option(page(vm), n) {
                 match is_list {
@@ -683,10 +683,11 @@ fn by_page(vm: &mut Vm, (select, picker): (NodeId, NodeId), n: NodeId, on: bool)
     }
     best.or(far)
 }
-fn is_typing(vm: &mut Vm) -> bool {
+fn is_typing(vm: &mut Vm, select: NodeId) -> bool {
     let p = page(vm);
     let now = p.tasks.now();
-    let last = p.part::<Pickers>().typed.as_ref().map(|t| t.1);
+    let last = p.part::<Pickers>().typed.as_ref();
+    let last = last.filter(|t| t.2 == select).map(|t| t.1);
     last.is_some_and(|t| now.saturating_duration_since(t) < IN_A_ROW)
 }
 /// Goes to the next option that begins with what was typed. The same letter
@@ -696,7 +697,7 @@ fn type_on(vm: &mut Vm, select: NodeId, key: &Key, is_open: bool) -> Res<bool> {
     let Some(t) = key.text() else {
         return Ok(false);
     };
-    let goes_on = is_typing(vm);
+    let goes_on = is_typing(vm, select);
     let p = page(vm);
     let now = p.tasks.now();
     let s = p.part::<Pickers>();
@@ -708,7 +709,7 @@ fn type_on(vm: &mut Vm, select: NodeId, key: &Key, is_open: bool) -> Res<bool> {
     if word.len() < 200 {
         word.push_str(&t.to_lowercase());
     }
-    s.typed = Some((word.clone(), now));
+    s.typed = Some((word.clone(), now, select));
     let mut letters = word.chars();
     let first = letters.next();
     let same = letters.all(|c| Some(c) == first);

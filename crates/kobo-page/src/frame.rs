@@ -254,6 +254,7 @@ struct Frames {
     /// Those whose page is from another site and has yet to be fetched.
     apart: Vec<Apart>,
     late: Vec<Late>,
+    blank: Vec<Blank>,
     /// How many of these were.
     had_apart: usize,
     /// Which sites keep their pages apart from those of their neighbours, by
@@ -271,6 +272,15 @@ struct Apart {
     turn: u32,
     to: Navigation,
     from: Option<RealmId>,
+}
+/// A frame that a script has sent to an empty page, which comes in with the
+/// next task.
+struct Blank {
+    frame: NodeId,
+    turn: u32,
+    to: Navigation,
+    from: Option<RealmId>,
+    stand: Option<Stand>,
 }
 /// What the element of a frame names, once it is known.
 enum Wanted {
@@ -639,6 +649,7 @@ fn remove(vm: &mut Vm, n: NodeId) {
     let mut left = vec![n];
     while let Some(n) = left.pop() {
         kept::forget(vm, n);
+        frames(vm).blank.retain(|b| b.frame != n);
         if let Some(r) = frame(page(vm), n).and_then(|f| f.realm) {
             let _ = vm.in_realm(r, crate::navigation::window_gone);
         }
@@ -1776,30 +1787,21 @@ fn go_as(
         return;
     }
     if to.url.starts_with("about:") || which == Which::None {
-        let origin = origin_for(vm, n, &to.url, from, rules);
-        let base = stand.and_then(|s| s.base);
-        let base = base.filter(|_| to.url.starts_with("about:blank"));
-        let doc = make(vm, n, &to.url, "text/html", base);
-        let maker = from_realm.and_then(|r| page(vm).doc_of(r));
-        let maker = maker.unwrap_or(page(vm).dom.node(n).doc);
-        crate::csp::inherit(page(vm), doc, maker);
-        let referrer = vm.in_realm(by_whom, |vm| says_from(vm, &to, &url));
-        let terms = (origin, rules, referrer.unwrap_or_default());
-        if own {
-            // Whoever opened it listens to the window, and expects to find the
-            // empty page at once.
-            show_text(vm, n, doc, terms, "");
-            if let Some(r) = frame(page(vm), n).and_then(|f| f.realm) {
-                vm.in_realm(
-                    r,
-                    |vm| while matches!(reader::advance(vm, doc), Ok(true)) {},
-                );
-            }
+        if !own && from_realm.is_some() {
+            // The script that sends it there still finds the page that is left.
+            frames(vm).blank.retain(|b| b.frame != n);
+            frames(vm).blank.push(Blank {
+                frame: n,
+                turn,
+                to,
+                from: from_realm,
+                stand,
+            });
+            let node = wrap(vm, n);
+            in_realm_of(vm, n, |vm| crate::task::queue(vm, blank_due, node));
             return;
         }
-        put(vm, n, doc, terms);
-        crate::parsing::read_html(vm, doc, "");
-        shown(vm, n);
+        show_blank(vm, n, to, (from_realm, by_whom), (stand, rules));
         return;
     }
     let holder = page(vm).dom.node(n).doc;
@@ -1835,6 +1837,61 @@ fn go_as(
         return;
     }
     fetch(vm, n, turn, to, from_realm);
+}
+/// The empty page that a script has sent a frame to comes in, unless the frame
+/// has gone elsewhere since.
+fn blank_due(vm: &mut Vm, node: Value) -> Res<()> {
+    let n = conv::node(vm, node)?;
+    let all = &mut frames(vm).blank;
+    let Some(at) = all.iter().position(|b| b.frame == n) else {
+        return Ok(());
+    };
+    let b = all.remove(at);
+    if frame(page(vm), n).is_some_and(|f| f.turn == b.turn) {
+        let by = b.from.filter(|&r| vm.has_realm(r));
+        let by = by.unwrap_or_else(|| realm_around(page(vm), n));
+        let rules = rules_for(page(vm), n);
+        show_blank(vm, n, b.to, (b.from, by), (b.stand, rules));
+    }
+    Ok(())
+}
+/// Shows an empty page, for the window that sends the frame there and the one
+/// that this is done in the name of.
+fn show_blank(
+    vm: &mut Vm,
+    n: NodeId,
+    to: Navigation,
+    (from, by): (Option<RealmId>, RealmId),
+    (stand, rules): (Option<Stand>, Rules),
+) {
+    let Some(url) = Url::parse(&to.url, None) else {
+        return;
+    };
+    let origin = stand.as_ref().map(|s| s.origin.clone());
+    let origin = origin_for(vm, n, &to.url, origin, rules);
+    let base = stand.and_then(|s| s.base);
+    let base = base.filter(|_| to.url.starts_with("about:blank"));
+    let doc = make(vm, n, &to.url, "text/html", base);
+    let maker = from.and_then(|r| page(vm).doc_of(r));
+    let maker = maker.unwrap_or(page(vm).dom.node(n).doc);
+    crate::csp::inherit(page(vm), doc, maker);
+    let referrer = vm.in_realm(by, |vm| says_from(vm, &to, &url));
+    let terms = (origin, rules, referrer.unwrap_or_default());
+    if popup::of(page(vm), n).is_some() {
+        // Whoever opened it listens to the window, and expects to find the
+        // empty page at once.
+        show_text(vm, n, doc, terms, "");
+        if let Some(r) = frame(page(vm), n).and_then(|f| f.realm) {
+            vm.in_realm(
+                r,
+                |vm| while matches!(reader::advance(vm, doc), Ok(true)) {},
+            );
+        }
+        return;
+    }
+    put(vm, n, doc, terms);
+    crate::parsing::read_html(vm, doc, "");
+    shown(vm, n);
 }
 /// Whether the scripts of a frame know already that it goes somewhere.
 fn was_asked(vm: &mut Vm, n: NodeId) -> bool {

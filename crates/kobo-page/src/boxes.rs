@@ -303,6 +303,11 @@ struct Views {
     borrowed: QuickSet<NodeId>,
     /// A script in one of them waits for another size.
     is_watched: bool,
+    /// What those without boxes were taken to be when a style or a picture
+    /// asked. Not a number once they were taken to be this and that.
+    guessed: QuickMap<NodeId, [f64; 2]>,
+    /// One of those guesses was wrong.
+    has_guessed_wrong: bool,
 }
 impl Part for Views {
     fn as_any(&self) -> &dyn Any {
@@ -316,7 +321,20 @@ impl Part for Views {
         self.new.retain(|n| !gone(*n));
         self.unseen.retain(|n| !gone(*n));
         self.borrowed.retain(|n| !gone(*n));
+        self.guessed.retain(|n, _| !gone(*n));
     }
+}
+/// Somebody goes by this size before the frame has a box.
+pub fn guess_view(p: &mut Page, doc: NodeId, size: [f64; 2]) {
+    let guessed = &mut p.part::<Views>().guessed;
+    let known = guessed.entry(doc).or_insert(size);
+    if *known != size {
+        *known = [f64::NAN; 2];
+    }
+}
+/// Whether whoever went by the size of a frame has to look again.
+pub fn has_guessed_wrong(p: &mut Page) -> bool {
+    std::mem::take(&mut p.part::<Views>().has_guessed_wrong)
 }
 pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
     p.part_ref::<Views>()?.of.get(&doc).copied()
@@ -349,6 +367,11 @@ pub fn set(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
 /// Whether the page has more text than can be laid out.
 pub fn leaves_text_out(p: &Page) -> bool {
     p.part_ref::<Boxes>().is_some_and(|b| b.held.is_cut())
+}
+/// Whether nothing was laid out so far.
+pub fn is_new(p: &Page) -> bool {
+    p.part_ref::<Boxes>()
+        .is_some_and(|b| b.fonts.is_some() && b.docs.is_empty())
 }
 pub fn is_on(p: &Page) -> bool {
     p.part_ref::<Boxes>().is_some_and(|b| b.fonts.is_some())
@@ -2177,6 +2200,11 @@ impl Work<'_> {
                     let v = p.part::<Views>();
                     v.of.insert(doc, view);
                     let was_unseen = v.unseen.remove(&doc);
+                    if v.guessed.remove(&doc).is_some_and(|g| g != view) && v.is_watched {
+                        v.has_guessed_wrong = true;
+                        p.tasks.draw();
+                    }
+                    let v = p.part::<Views>();
                     // A window of its own hears of it from whoever sizes it.
                     if is_told
                         && (old.is_some() || was_unseen)

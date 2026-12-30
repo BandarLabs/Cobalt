@@ -1407,6 +1407,12 @@ fn wait_complete(vm: &mut Vm, state: Value, _: Value) -> Res<()> {
         (EVERY, _) => Value::TRUE,
         (SOME, _) => Value::FALSE,
         (FOR_EACH | FIND, _) => Value::UNDEFINED,
+        // Only now is it an array that scripts can have, of its full length.
+        (TO_ARRAY, Some(list)) => {
+            let by = w.by;
+            let all = vm.heap.take_elems(obj(list));
+            vm.in_realm(by, |vm| vm.new_array(all)).into()
+        }
         (_, Some(v)) => v,
         (what, None) => {
             let e = if what == REDUCE {

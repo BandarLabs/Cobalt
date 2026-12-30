@@ -615,10 +615,13 @@ pub fn hit(vm: &mut Vm, near: Option<NodeId>, at: (f64, f64)) -> Option<NodeId> 
     under(vm, doc, at).first().copied()
 }
 /// What was opened over the page is touched wherever its backdrop is, and that
-/// is everywhere below it.
+/// is everywhere below it. What opens by a control to choose by leaves the rest
+/// of the page to be touched, as any popover does.
 fn backdrops(vm: &mut Vm, doc: NodeId, all: &mut Vec<NodeId>) {
     let mut tops = crate::popover::top_layer(page(vm));
-    tops.retain(|&n| page(vm).dom.node(n).doc == doc);
+    let dom = &page(vm).dom;
+    tops.retain(|&n| dom.node(n).doc == doc);
+    tops.retain(|&n| crate::css::based::host_of_picker(dom, n).is_none());
     let mut above = Vec::new();
     for n in tops.into_iter().rev() {
         above.push(n);

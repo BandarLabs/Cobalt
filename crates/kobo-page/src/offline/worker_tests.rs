@@ -608,13 +608,14 @@ fn rules_that_say_nothing_or_too_much_are_refused() {
         oninstall = e => { old = e; e.waitUntil((async () => {
             for (const r of all) said += await e.addRoutes(r).then(() => 1, x => x.name[0]);
         })()); };
-        onmessage = async e => e.source.postMessage(
-            said + ' ' + await old.addRoutes(all[1]).catch(x => x.name));";
+        addEventListener('activate', e => e.waitUntil((async () => {
+            said += ' ' + await old.addRoutes(all[1]).catch(x => x.name);
+            await (await caches.open('a')).put('/said', new Response(said));
+        })()));";
+    // The worker may have ended since, and all that it knew is gone.
     let (_, mut p) = served(worker, &[]);
-    let script = "w.controller.postMessage(1);
-        say(await new Promise(y => w.onmessage = e => y(e.data)))";
-    let script = format!("const w = navigator.serviceWorker; {script}");
-    assert_eq!(heard(&mut p, &script), "TTTTTTTT InvalidStateError");
+    let script = "say(await (await caches.match('/said')).text())";
+    assert_eq!(heard(&mut p, script), "TTTTTTTT InvalidStateError");
 }
 #[test]
 fn the_network_and_a_worker_can_be_asked_at_once() {

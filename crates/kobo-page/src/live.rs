@@ -1170,6 +1170,20 @@ impl LivePage {
             }
         }
     }
+    /// Lets so much time pass on the page's own clock, which is moved on over
+    /// the pauses in between, so that no test has to sit them out. [`Self::run`]
+    /// comes back at once when nothing is due within its time.
+    #[cfg(test)]
+    pub(crate) fn pass(&mut self, time: Duration) {
+        let end = self.now() + time;
+        while self.now() < end {
+            match self.step(Duration::ZERO) {
+                Status::Until(t) => self.page().tasks.skip_to(t.min(end)),
+                Status::Idle | Status::Stopped => self.page().tasks.skip_to(end),
+                Status::Busy | Status::Waiting => {}
+            }
+        }
+    }
     /// Runs a script as if the page had done so, for tests and tools.
     pub fn eval(&mut self, source: &str) -> Result<String, String> {
         let mut out = Err("stopped".to_string());

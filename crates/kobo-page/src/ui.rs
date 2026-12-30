@@ -91,6 +91,9 @@ struct Pointer {
     inactive: bool,
     capture: Option<NodeId>,
     wants_capture: Option<NodeId>,
+    /// It is a finger that scrolls. The page has lost it as a pointer and only
+    /// hears where it goes.
+    scrolls: bool,
 }
 
 pub struct Ui {
@@ -98,7 +101,7 @@ pub struct Ui {
     next_pointer: i32,
     pub mods: Mods,
     /// The last press: where, when, with which button, and how many in a row.
-    last: Option<(NodeId, Instant, i32, i32)>,
+    pub last: Option<(NodeId, Instant, i32, i32)>,
     pub scroll: (f64, f64),
     scroll_told: bool,
     size_told: bool,
@@ -793,6 +796,7 @@ pub fn new_pointer(vm: &mut Vm, kind: PointerKind) -> i32 {
         inactive: false,
         capture: None,
         wants_capture: None,
+        scrolls: false,
     });
     id
 }
@@ -1391,12 +1395,54 @@ fn no_longer(vm: &mut Vm, id: i32) -> Res<()> {
         p.under = None;
     }
     arrive(vm, id)?;
-    if kind == PointerKind::Touch {
+    let scrolls = find(vm, id).is_some_and(|p| p.scrolls);
+    if kind == PointerKind::Touch && !scrolls {
         if let Some(n) = connected(vm, pressed) {
             touch(vm, id, "touchcancel", n)?;
         }
     }
     Ok(())
+}
+/// A finger scrolls from now on. For the page it is no pointer any more, but
+/// it still hears where the finger goes and cannot keep it from that.
+pub fn finger_scrolls(vm: &mut Vm, id: i32) -> Res<()> {
+    let Some(p) = find(vm, id) else { return Ok(()) };
+    let pressed = p.pressed;
+    p.scrolls = true;
+    no_longer(vm, id)?;
+    if let Some(p) = find(vm, id) {
+        p.pressed = pressed;
+    }
+    Ok(())
+}
+/// Such a finger has gone on to a place on the page area.
+pub fn scrolling_moved(vm: &mut Vm, id: i32, at: (f64, f64)) -> Res<()> {
+    let Some(p) = find(vm, id).filter(|p| p.scrolls) else {
+        return Ok(());
+    };
+    p.place = at;
+    let pressed = p.pressed;
+    match connected(vm, pressed) {
+        Some(n) => touch(vm, id, "touchmove", n).map(|_| ()),
+        None => Ok(()),
+    }
+}
+/// It has left the glass, or the system took it away.
+pub fn scrolling_ended(vm: &mut Vm, id: i32, is_taken: bool) -> Res<()> {
+    let Some(p) = find(vm, id).filter(|p| p.scrolls) else {
+        return Ok(());
+    };
+    let pressed = p.pressed;
+    let kind = if is_taken { "touchcancel" } else { "touchend" };
+    let done = match connected(vm, pressed) {
+        Some(n) => touch(vm, id, kind, n).map(|_| ()),
+        None => Ok(()),
+    };
+    if let Some(p) = find(vm, id) {
+        p.scrolls = false;
+    }
+    left(vm, id);
+    done
 }
 /// The host that is in no tree of a host itself.
 fn outermost(dom: &Dom, mut n: NodeId) -> NodeId {
@@ -1419,7 +1465,7 @@ fn touch(vm: &mut Vm, id: i32, kind: &str, n: NodeId) -> Res<bool> {
     let Some(p) = find(vm, id) else {
         return Ok(true);
     };
-    let (place, host) = (p.place, p.host);
+    let (place, host, scrolls) = (p.place, p.host, p.scrolls);
     let at = place_in(vm, n, place);
     let scroll = scroll_around(vm, n);
     let m = ui(vm).mods;
@@ -1428,7 +1474,8 @@ fn touch(vm: &mut Vm, id: i32, kind: &str, n: NodeId) -> Res<bool> {
     let fingers: Vec<(i32, (NodeId, Option<NodeId>), (f64, f64))> = ui(vm)
         .pointers
         .iter()
-        .filter(|p| p.kind == PointerKind::Touch && p.buttons != 0)
+        .filter(|p| p.kind == PointerKind::Touch)
+        .filter(|p| p.buttons != 0 || p.scrolls && (p.id != id || kind == "touchmove"))
         .filter_map(|p| Some((p.id, (p.pressed?, p.host), p.place)))
         .collect();
     let mut all = Vec::new();
@@ -1447,7 +1494,7 @@ fn touch(vm: &mut Vm, id: i32, kind: &str, n: NodeId) -> Res<bool> {
     let lists = [all, here, vec![mine.into()]].map(|l| crate::transfer::touch_list(vm, l));
     let how = How {
         bubbles: true,
-        cancelable: kind != "touchcancel" && crate::event::may_be_canceled(vm, n, kind),
+        cancelable: kind != "touchcancel" && !scrolls && crate::event::may_be_canceled(vm, n, kind),
         composed: true,
     };
     let fields = [
@@ -1669,7 +1716,7 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
             vm.in_realm(r, crate::geometry::tell_resized)?;
         }
     }
-    if !views.is_empty() {
+    if crate::boxes::has_guessed_wrong(page(vm)) || !views.is_empty() {
         crate::css::resized(vm)?;
     }
     crate::boxes::glide::step(vm);

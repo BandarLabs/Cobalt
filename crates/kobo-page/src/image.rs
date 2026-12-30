@@ -374,9 +374,19 @@ pub fn words_for(p: &Page, n: NodeId) -> Option<String> {
     if !image_of(p, n).is_none_or(stands) {
         return None;
     }
-    let t = p.dom.attr(n, &local_name!("alt"))?.to_str();
-    let t = t.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-    (!t.is_empty()).then_some(t)
+    let says = |name| {
+        let t = p.dom.attr(n, &name)?.to_str();
+        let t = t.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+        (!t.is_empty()).then_some(t)
+    };
+    let alt = says(local_name!("alt"));
+    match is_button(&p.dom, n) {
+        // It can be pressed all the same, for which it has to be seen.
+        true => alt
+            .or_else(|| says(local_name!("value")))
+            .or_else(|| Some("Submit".into())),
+        false => alt,
+    }
 }
 /// The address of the picture a film shows before it runs.
 pub fn poster(vm: &mut Vm, n: NodeId) -> Option<String> {
@@ -1861,8 +1871,24 @@ mod tests {
                 f.style.width = '500px'",
         )
         .unwrap();
-        p.run(Duration::from_millis(200));
+        p.pass(Duration::from_millis(500));
         assert_eq!(p.eval(&format!("{ask} + loads")).unwrap(), "l1");
+    }
+    #[test]
+    fn an_image_chooses_again_when_its_frame_is_first_laid_out_at_another_size() {
+        // Nobody asks how large the frame is before that changes.
+        let mut p = quick(
+            "<!DOCTYPE html><iframe id=f style='width:100px'></iframe><script>
+             var loads = [];
+             f.onload = () => {
+               const i = f.contentDocument.images[0];
+               i.onload = () => loads.push(i.currentSrc.split('/').pop());
+               f.style.width = '500px';
+             };
+             f.srcdoc = `<img srcset='/s 100w, /l 500w' sizes=100vw>`;</script>",
+        );
+        p.pass(Duration::from_millis(500));
+        assert_eq!(p.eval("loads.join()").unwrap(), "l");
     }
     #[test]
     fn an_image_that_goes_by_its_width_keeps_that_while_it_is_hidden() {
@@ -1922,6 +1948,25 @@ mod tests {
         let shorter = "let w = a.offsetWidth; a.alt = 'name'; a.offsetWidth < w";
         assert_eq!(p.eval(shorter).unwrap(), "true");
         assert_eq!(p.eval("a.alt = ''; a.offsetWidth").unwrap(), "24");
+    }
+    #[test]
+    fn a_button_without_its_picture_shows_words_to_press() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>input { font: inherit }</style>
+             <input type=image id=a><input type=image id=b alt='a long name'>
+             <img id=c><span id=d>Submit</span><span id=e>a long name</span>",
+        );
+        p.end();
+        p.run(Duration::from_millis(200));
+        let same = "[a.offsetWidth == d.offsetWidth, b.offsetWidth == e.offsetWidth,
+            c.offsetWidth, getComputedStyle(b).borderTopWidth].join()";
+        assert_eq!(p.eval(same).unwrap(), "true,true,0,0px");
     }
     #[test]
     fn the_source_that_a_picture_shows_says_how_large_it_is() {

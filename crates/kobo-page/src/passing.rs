@@ -497,7 +497,8 @@ pub fn covered(vm: &mut Vm) -> Res<()> {
     })
 }
 fn each(vm: &mut Vm, what: fn(&mut Vm, Obj) -> Res<()>) -> Res<()> {
-    for g in going(page(vm)).to_vec() {
+    let all = going(page(vm)).to_vec();
+    for g in all {
         if !crate::frame::is_live(page(vm), g.realm) {
             page(vm).part::<All>().going.retain(|x| x.of != g.of);
             continue;

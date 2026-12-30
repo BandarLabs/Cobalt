@@ -208,9 +208,12 @@ pub fn moved(vm: &mut Vm, top: NodeId, old: NodeId) {
     let p = page(vm);
     let new = p.dom.parent(top).and_then(|n| holder(&p.dom, n));
     let Some(s) = new else { return };
-    if has(&p.dom, top, is_place) || (is_multiple(&p.dom, s) && has(&p.dom, top, is_option)) {
-        later(vm, s);
-    } else if !is_multiple(&p.dom, s) && turned(p, s) {
+    let stale = has(&p.dom, top, is_place)
+        || match is_multiple(&p.dom, s) {
+            true => has(&p.dom, top, is_option),
+            false => turned(p, s),
+        };
+    if stale {
         later(vm, s);
     }
 }
@@ -293,7 +296,7 @@ impl Newcomers {
         let mut done = Ok(());
         for s in self.read {
             let p = page(vm);
-            if p.dom.node(s).connected && (is_multiple(&p.dom, s) || turned(p, s)) {
+            if is_multiple(&p.dom, s) || (p.dom.node(s).connected && turned(p, s)) {
                 done = done.and(update(vm, s));
             }
         }

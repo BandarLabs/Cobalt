@@ -97,12 +97,11 @@ pub fn meta(vm: &mut Vm, n: NodeId) {
     let Some(frame) = frame_of(p, doc).filter(|&f| dom.is_html(f, &local_name!("iframe"))) else {
         return;
     };
-    let is_body =
-        |k| dom.is_html(k, &local_name!("body")) || dom.is_html(k, &local_name!("frameset"));
-    let root = dom.document_element(doc);
-    if root.is_some_and(|r| dom.children(r).any(is_body)) || popup::of(p, frame).is_some() {
+    if popup::of(p, frame).is_some() || crate::held::is_too_late(vm, n) {
         return;
     }
+    let p = page(vm);
+    let dom = &p.dom;
     let says = dom.attr(n, &local_name!("content")).map(|t| t.to_str());
     let Some(list) = says
         .as_deref()
@@ -236,7 +235,7 @@ mod tests {
             "<!doctype html><iframe id=a style='border:0;{style}' srcdoc='{inner}'></iframe>"
         ));
         p.end();
-        p.run(Duration::from_millis(100));
+        p.pass(Duration::from_millis(300));
         p
     }
     fn size(p: &mut LivePage) -> String {

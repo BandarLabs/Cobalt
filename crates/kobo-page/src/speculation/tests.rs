@@ -40,9 +40,7 @@ impl Net for Server {
     }
 }
 fn settle(p: &mut LivePage) {
-    for _ in 0..10 {
-        p.run(Duration::from_millis(50));
-    }
+    p.pass(Duration::from_millis(500));
 }
 fn shown(speculation: bool, body: &str) -> (LivePage, Asked) {
     let options = Options {

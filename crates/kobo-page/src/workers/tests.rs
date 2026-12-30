@@ -823,7 +823,9 @@ fn a_worker_counts_its_own_timers_from_one() {
     let worker = "
         const first = setTimeout(() => postMessage('never'));
         clearTimeout(first);
-        postMessage([first, setInterval(() => {}, 1e6)].join())";
+        const every = setInterval(() => {}, 1e6);
+        clearInterval(every);
+        postMessage([first, every].join())";
     assert_eq!(talk(&page, worker), ["1,2"]);
 }
 #[test]

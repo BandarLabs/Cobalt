@@ -341,10 +341,7 @@ fn is_submit(dom: &Dom, n: NodeId) -> bool {
     if dom.is_html(n, &local_name!("input")) {
         return matches!(input_kind(dom, n), "submit" | "image");
     }
-    dom.is_html(n, &local_name!("button"))
-        && dom
-            .attr(n, &local_name!("type"))
-            .is_none_or(|t| !t.eq_ignore_case("button") && !t.eq_ignore_case("reset"))
+    dom.is_html(n, &local_name!("button")) && crate::forms::says_submit(dom, n)
 }
 /// Whether the address of the page points at this element.
 pub fn is_target(dom: &Dom, n: NodeId) -> bool {

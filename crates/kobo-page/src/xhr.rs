@@ -115,7 +115,17 @@ pub static XHR: Interface = Interface {
     parent: Some(&XHR_EVENT_TARGET),
     make: Some((0, make)),
     attrs: &[
-        on("onreadystatechange"),
+        rw(
+            "onreadystatechange",
+            |vm, c| {
+                this(vm, c.this)?;
+                crate::handler::get(vm, c)
+            },
+            |vm, c| {
+                this(vm, c.this)?;
+                crate::handler::set(vm, c)
+            },
+        ),
         ro("readyState", |vm, c| {
             Ok(Value::from_usize(usize::from(this(vm, c.this)?.state)))
         }),

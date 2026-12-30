@@ -1261,7 +1261,7 @@ mod tests {
         let told = "[all.join(), v.currentSrc, v.networkState].join(' ')";
         assert_eq!(
             p.eval(told).as_deref(),
-            Ok("loadstart,errora,errorb https://example.org/b 3")
+            Ok("loadstartv,errora,errorb https://example.org/b 3")
         );
         // Another one goes on where the list was at its end.
         let more = "var c = document.createElement('source'); c.id = 'c'; c.src = '/c';
@@ -1276,16 +1276,16 @@ mod tests {
     #[test]
     fn a_lazy_player_that_is_far_away_waits() {
         let mut p = page(
-            "<!DOCTYPE html><script>var all = [];</script>
-            <video loading=lazy src=/a onloadstart='all.push(1)'></video>
-            <video id=v loading=lazy src=/b onloadstart='all.push(2)'
+            "<!DOCTYPE html><script>var begun = [];</script>
+            <video loading=lazy src=/a onloadstart='begun.push(1)'></video>
+            <video id=v loading=lazy src=/b onloadstart='begun.push(2)'
             style='position:absolute;top:90000px'></video>",
         );
         p.run(Duration::from_millis(200));
-        assert_eq!(p.eval("all.join()").as_deref(), Ok("1"));
+        assert_eq!(p.eval("begun.join()").as_deref(), Ok("1"));
         assert_eq!(p.eval("v.loading = 'eager'").as_deref(), Ok("eager"));
         p.run(Duration::from_millis(200));
-        assert_eq!(p.eval("all.join()").as_deref(), Ok("1,2"));
+        assert_eq!(p.eval("begun.join()").as_deref(), Ok("1,2"));
     }
     #[test]
     fn tracks_without_a_name_are_found_by_none_and_all_of_scripts_are_turned_on() {

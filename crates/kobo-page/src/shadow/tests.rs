@@ -2,7 +2,11 @@ use crate::live::{LivePage, Options};
 
 fn page(html: &str) -> LivePage {
     let net = Box::new(crate::net::Offline::new());
-    let mut p = LivePage::new("https://a.test/page", Options::default(), net);
+    let options = Options {
+        fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/page", options, net);
     p.read(html);
     p.end();
     p
@@ -54,9 +58,9 @@ fn a_button_outside_belongs_to_the_form_that_the_host_stands_for() {
          shadowrootreferencetarget=f><form id=f><input></form></template></span>",
     );
     let seen = "const f = h.shadowRoot.getElementById('f'); let who = '';
-         f.onsubmit = e => { who = e.composed + (e.submitter === b); e.preventDefault() };
+         f.onsubmit = e => { who = `${e.composed} ${e.submitter === b}`; e.preventDefault() };
          b.click(); [b.form === h, f.elements.length, f.elements[0] === b, who].join()";
-    assert_eq!(says(&mut p, seen), "true,2,true,truetrue");
+    assert_eq!(says(&mut p, seen), "true,2,true,true true");
 }
 #[test]
 fn a_command_is_heard_as_far_as_its_button_can_be_seen() {
