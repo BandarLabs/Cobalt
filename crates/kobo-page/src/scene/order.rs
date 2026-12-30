@@ -1487,6 +1487,7 @@ impl Painter<'_, '_> {
         true
     }
     /// Whether a picture that is drawn larger is to have sharp edges.
+    #[cfg(feature = "gl")]
     fn is_coarse(&mut self, n: NodeId) -> bool {
         let k = (n, 0);
         cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
