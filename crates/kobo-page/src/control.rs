@@ -180,7 +180,7 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
         Kind::Editor => written(p, n),
         Kind::Choice { .. } => String::new(),
         Kind::File => String::new(),
-        _ => forms::value_of(p, n).to_str(),
+        _ => crate::field::shown(p, n).to_str(),
     };
     let hint = attr("placeholder").unwrap_or_default();
     let (label, options) = (label(p, n), options(p, n));
