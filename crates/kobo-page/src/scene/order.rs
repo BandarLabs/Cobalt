@@ -385,8 +385,17 @@ impl Painter<'_, '_> {
             };
             self.stand_still(around);
         }
-        // What it cuts off itself moves along with it.
-        let c = self.clip_around(id);
+        // What it cuts off itself moves along with it, and cuts off as well what
+        // a filter spreads around a box that is not moved.
+        let skin = self.skin(id);
+        let spreads = |e: &skin::Effects| {
+            (e.blur > 0.0 || e.shadow.is_some()) && e.transform.is_none() && e.cut.is_none()
+        };
+        let is_first = skin.clip.is_some() && skin.effects.as_ref().is_some_and(spreads);
+        let c = match is_first {
+            true => self.clip_of(id),
+            false => self.clip_around(id),
+        };
         self.go_to(c);
         if let Some(sheets) = self.sheets(id) {
             return self.space(id, sheets);
