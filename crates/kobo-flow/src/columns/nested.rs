@@ -133,6 +133,22 @@ impl Flow {
                     && self.node(id).look.mode == run.mode
             })
             .map(|height| [height, y.max(0.0) % height, run.column_step]);
+        // A positioned wrapper is laid out again once its containing
+        // block has been split. Its inner columns now have the height
+        // and stride of the outer set, even across that wrapper.
+        let here = here.or_else(|| {
+            if !outer.is_out()
+                || outer.columns.is_some()
+                || run.mode.vertical
+                || self.node(id).look.mode != run.mode
+            {
+                return None;
+            }
+            let slice = self.slice(run.owner)?;
+            let [step, high] = slice.continuation?;
+            let used = slice.start - slice.breaks[slice.first()][0];
+            (high > 0.0 && slice.mode == run.mode).then(|| [high, (used + y).max(0.0) % high, step])
+        });
         let node = self.node_mut(id);
         if node.rare.as_ref().and_then(|r| r.outer_columns) != here {
             node.forget();
