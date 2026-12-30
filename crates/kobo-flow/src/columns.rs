@@ -1114,11 +1114,17 @@ impl Flow {
                 let tall = tall.unwrap_or_default();
                 // One that ends with what reaches out of its column is not in
                 // any other, however high it is.
-                let is_whole = tall.iter().any(|[from, by]| {
-                    let bottom = from + high + by + 0.01;
+                let only = tall.iter().find(|[from, _]| {
+                    let bottom = from + high + 0.01;
                     (from - 0.01..from + high).contains(&placement) && placement + size <= bottom
                 });
-                let split = (split || !tall.is_empty()) && !is_whole;
+                // Where its far side is what others are measured from, they are
+                // so from the end of its column.
+                let only = only.filter(|_| !(run.mode.vertical && run.mode.from_right));
+                if let Some([_, by]) = only {
+                    self.node_mut(id).place.size[block] += by;
+                }
+                let split = only.is_none() && (split || !tall.is_empty());
                 if !overhang && (split || holds_child) {
                     // At the end of an unconstrained balanced set, an empty
                     // containing block anchors its child in the last column.
