@@ -18,12 +18,35 @@ use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
 use kobo_flow::style::{Display, Position};
 use kobo_flow::{Id, Kind, PAGE};
+use kobo_js::shape::QuickSet;
 use kobo_paint::raster::Blend;
 use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
 /// How far off the edge of its column a cell may begin.
 const NEAR: f32 = 0.6;
+
+/// The blocks in a box along lines, which is painted in parts between them.
+/// There may be thousands, so nothing here goes through all for each of them.
+#[derive(Default)]
+pub(super) struct Parted {
+    blocks: Vec<Id>,
+    known: QuickSet<Id>,
+    /// The numbers of the pieces before the first block, after that and so on.
+    /// Empty until somebody asks.
+    pieces: Vec<Vec<usize>>,
+}
+impl Parted {
+    /// How many blocks there are with this one, if it was not there before.
+    fn add(&mut self, block: Id) -> Option<usize> {
+        if !self.known.insert(block) {
+            return None;
+        }
+        self.pieces.clear();
+        self.blocks.push(block);
+        Some(self.blocks.len())
+    }
+}
 
 #[derive(Debug)]
 pub enum Work {
@@ -724,34 +747,36 @@ impl Painter<'_, '_> {
             at = self.d.parent(at);
         }
         for &i in around.iter().rev() {
-            let all = self.parted.entry(i).or_default();
-            if !all.contains(&block) {
-                all.push(block);
-                out.lines.push(Work::Rest(i, all.len()));
+            if let Some(nth) = self.parted.entry(i).or_default().add(block) {
+                out.lines.push(Work::Rest(i, nth));
             }
         }
     }
-    /// Keeps the pieces of a box along lines that stand after so many of the
-    /// blocks in it, and before the next one.
-    fn keep_part(&self, id: Id, nth: usize, frames: &mut Vec<Frame>) {
-        let Some(blocks) = self.parted.get(&id) else {
-            return;
-        };
-        let place = self.d.place(id);
-        let tops: Vec<f32> = (blocks.iter())
-            .map(|&b| self.d.place(b))
-            .map(|p| match p.holder == place.holder {
-                true => p.at[1] - p.moved[1],
-                false => f32::MAX,
-            })
-            .collect();
-        let mut k = 0;
-        frames.retain(|_| {
-            let base = place.fragments.get(k).map(|f| f.base - place.moved[1]);
-            k += 1;
-            let part = base.and_then(|y| tops.iter().rposition(|top| *top <= y));
-            part.map_or(0, |p| p + 1) == nth
-        });
+    /// The pieces of a box along lines that stand after so many of the blocks in
+    /// it, and before the next one. None if it has no blocks.
+    fn part_of(&mut self, id: Id, nth: usize) -> Option<Vec<usize>> {
+        let parted = self.parted.get_mut(&id)?;
+        if parted.pieces.is_empty() {
+            let place = self.d.place(id);
+            // The highest of each block and all after it: these only go down the
+            // page, so the last block above a piece is found at once.
+            let mut tops: Vec<f32> = (parted.blocks.iter())
+                .map(|&b| self.d.place(b))
+                .map(|p| match p.holder == place.holder {
+                    true => p.at[1] - p.moved[1],
+                    false => f32::MAX,
+                })
+                .collect();
+            for i in (1..tops.len()).rev() {
+                tops[i - 1] = tops[i - 1].min(tops[i]);
+            }
+            parted.pieces = vec![Vec::new(); tops.len() + 1];
+            for (i, f) in place.fragments.iter().enumerate() {
+                let y = f.base - place.moved[1];
+                parted.pieces[tops.partition_point(|top| *top <= y)].push(i);
+            }
+        }
+        parted.pieces.get(nth).cloned()
     }
     /// Puts one box where it belongs. False when what is in it comes with it.
     fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool, work: &mut Vec<Block>) -> bool {
@@ -816,11 +841,21 @@ impl Painter<'_, '_> {
     /// context (including its opacity and blending) intact. This moves
     /// backgrounds, borders, outlines and their hit regions together.
     fn painted_frames(&mut self, id: Id) -> Vec<Frame> {
-        let mut frames = self.frames(id);
+        let frames = self.frames(id);
+        self.with_columns(id, frames, |i| i)
+    }
+    /// Moves pieces of a box, of which each says its number, with their columns.
+    fn with_columns(
+        &mut self,
+        id: Id,
+        mut frames: Vec<Frame>,
+        number: impl Fn(usize) -> usize,
+    ) -> Vec<Frame> {
         if self.column_transforms.is_empty() {
             return frames;
         }
         for (index, frame) in frames.iter_mut().enumerate() {
+            let index = number(index);
             let mut offset = [0.0; 2];
             for layer in &mut self.column_transforms {
                 let Some(piece) = self.d.column_ancestor_piece(layer.id, id, index) else {
@@ -868,8 +903,13 @@ impl Painter<'_, '_> {
         let frames = match has_title {
             true => self.grid_frames(id),
             false => {
-                let mut frames = self.painted_frames(id);
-                self.keep_part(id, nth, &mut frames);
+                let frames = match self.part_of(id, nth) {
+                    None => self.painted_frames(id),
+                    Some(some) => {
+                        let frames = self.line_frames(id, Some(&some));
+                        self.with_columns(id, frames, |i| some[i])
+                    }
+                };
                 if frames.is_empty() {
                     return;
                 }

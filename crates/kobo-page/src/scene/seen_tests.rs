@@ -1667,3 +1667,18 @@ fn the_colors_of_rules_go_on_from_one_line_of_a_flexible_box_to_the_next() {
     );
     assert_eq!((page.grey(50, 10), page.grey(50, 40)), (0, 119));
 }
+#[test]
+fn a_box_along_lines_with_thousands_of_blocks_in_it_is_painted_once_between_each_two() {
+    const MANY: usize = 3000;
+    let html = "<span style='background:#ccc'>".to_string() + &"a<div>b</div>".repeat(MANY);
+    let scene = page_of(&(html + "a</span>")).scene().expect("a page");
+    let tops: Vec<f32> = (scene.items.iter())
+        .filter_map(|i| match i {
+            Item::Fill { shape, .. } => Some(shape.rect.at[1]),
+            _ => None,
+        })
+        .collect();
+    // Two lines lie between one piece and the next, each 20 high.
+    assert_eq!(tops.len(), MANY + 1);
+    assert!(tops.windows(2).all(|t| (t[1] - t[0] - 40.0).abs() < 1.0));
+}

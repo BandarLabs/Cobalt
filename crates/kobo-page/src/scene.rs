@@ -100,9 +100,8 @@ pub struct Painter<'a, 'v> {
     stick: Option<Stick>,
     work: Vec<order::Work>,
     column_transforms: Vec<order::ColumnTransform>,
-    /// The blocks in a box along lines, where there are any: it is painted in
-    /// parts then.
-    parted: QuickMap<Id, Vec<Id>>,
+    /// The boxes along lines that have blocks in them, and are painted in parts.
+    parted: QuickMap<Id, order::Parted>,
     size: [f32; 2],
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
@@ -401,6 +400,10 @@ impl<'a, 'v> Painter<'a, 'v> {
                 })
                 .collect();
         }
+        self.line_frames(id, None)
+    }
+    /// The same for a box along lines, or for some of its pieces only.
+    fn line_frames(&mut self, id: Id, some: Option<&[usize]>) -> Vec<Frame> {
         let at = self.line_corner(id);
         let p = self.d.place(id);
         let look = self.d.look(id);
@@ -435,8 +438,13 @@ impl<'a, 'v> Painter<'a, 'v> {
             }
         };
         // A box that goes on over more lines is not painted beyond them.
-        let all = p.fragments.iter().enumerate().take(LINES_OF_BOX);
-        all.map(one).collect()
+        let all = &p.fragments[..p.fragments.len().min(LINES_OF_BOX)];
+        match some {
+            Some(some) => (some.iter())
+                .filter_map(|&i| Some(one((i, all.get(i)?))))
+                .collect(),
+            None => all.iter().enumerate().map(one).collect(),
+        }
     }
 
     // ---- Clips ----
