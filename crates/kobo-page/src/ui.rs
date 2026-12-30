@@ -101,7 +101,7 @@ pub struct Ui {
     next_pointer: i32,
     pub mods: Mods,
     /// The last press: where, when, with which button, and how many in a row.
-    last: Option<(NodeId, Instant, i32, i32)>,
+    pub last: Option<(NodeId, Instant, i32, i32)>,
     pub scroll: (f64, f64),
     scroll_told: bool,
     size_told: bool,

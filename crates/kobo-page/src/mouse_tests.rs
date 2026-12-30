@@ -535,3 +535,24 @@ fn a_link_in_text_that_is_written_leads_nowhere_when_it_is_pressed() {
     drag(&mut p, &[(5.0, 10.0)]);
     assert_eq!(say(&mut p, "said.length"), "0");
 }
+
+#[test]
+fn two_presses_are_no_double_click_when_something_was_typed_between_them() {
+    let mut p = page_of("<input id=a><script>a.addEventListener('dblclick', say)</script>");
+    let types = |p: &mut LivePage, text: &str| {
+        for c in text.chars() {
+            let key = crate::typing::Key::letter(c);
+            p.act(|vm| crate::typing::press(vm, &key, false).map(|_| ()))
+                .expect("the key is heard");
+        }
+    };
+    drag(&mut p, &[(150.0, 10.0)]);
+    types(&mut p, "one");
+    drag(&mut p, &[(150.0, 10.0)]);
+    types(&mut p, "two");
+    assert_eq!(say(&mut p, "a.value + said"), "onetwo");
+    // With nothing between them they are one.
+    drag(&mut p, &[(150.0, 10.0)]);
+    drag(&mut p, &[(150.0, 10.0)]);
+    assert_eq!(say(&mut p, "'' + said"), "dblclick");
+}
