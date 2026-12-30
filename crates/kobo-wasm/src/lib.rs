@@ -11,6 +11,6 @@
 mod room;
 mod sections;
 
-pub use room::Room;
+pub use room::{Limit, Room};
 pub use sections::{Module, OWN, START};
 pub use wasmi;

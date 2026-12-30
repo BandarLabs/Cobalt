@@ -29,7 +29,7 @@ use kobo_wasm::wasmi::{
     self, CompilationMode, Config, Engine, Error, Extern, ExternRef, ExternType, Func, FuncRef,
     FuncType, ResumableCall, StackLimits, Store, Val,
 };
-use kobo_wasm::{Room, OWN, START};
+use kobo_wasm::{Limit, Room, OWN, START};
 use memory::Lent;
 use std::any::Any;
 use std::collections::HashMap;
@@ -43,8 +43,7 @@ const SLICE: u64 = 2_000_000;
 const DEEP: usize = 20_000;
 const STACK: usize = 1 << 20;
 
-#[derive(Default)]
-struct Kept(Vec<Rc<Room>>);
+struct Kept(Vec<Rc<Room>>, Limit);
 impl AsMut<Vec<Rc<Room>>> for Kept {
     fn as_mut(&mut self) -> &mut Vec<Rc<Room>> {
         &mut self.0
@@ -156,7 +155,8 @@ impl Wasm {
                 c.set_stack_limits(l);
             }
             let engine = Engine::new(&c);
-            let store = Store::new(&engine, Kept::default());
+            let mut store = Store::new(&engine, Kept(Vec::new(), Limit(memory::MOST)));
+            store.limiter(|kept| &mut kept.1);
             (engine, store)
         })
     }
