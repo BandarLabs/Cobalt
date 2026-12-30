@@ -258,11 +258,11 @@ where
                         self.active_formatting
                             .borrow_mut()
                             .push(FormatEntry::Marker);
-                        // What is in a template says nothing about the page
-                        // around it.
-                        self.frameset_ok_outside
-                            .borrow_mut()
-                            .push(self.frameset_ok.replace(false));
+                        // A head template does not disqualify a later frameset.
+                        // Once a body is open the template itself is content,
+                        // even if its contents are empty.
+                        let allowed = self.frameset_ok.replace(false) && self.body_elem().is_none();
+                        self.frameset_ok_outside.borrow_mut().push(allowed);
                         self.mode.set(InsertionMode::InTemplate);
                         self.template_modes
                             .borrow_mut()
