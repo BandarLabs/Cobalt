@@ -199,6 +199,9 @@ fn store_list(vm: &mut Vm, o: Obj, t: &TypedData, list: &[Value]) -> Res<()> {
     let done = store_numbers(vm, t, 0, list);
     let rest = &list[done..];
     // The array these came from may let go of them during a conversion.
+    if rest.len() > crate::vm::MANY {
+        vm.reserve(size_of_val(rest))?;
+    }
     vm.heap.temps.extend(rest.iter().filter(|v| v.is_heap()));
     for (i, &v) in rest.iter().enumerate() {
         let mark = vm.mark();
@@ -214,7 +217,7 @@ fn store_list(vm: &mut Vm, o: Obj, t: &TypedData, list: &[Value]) -> Res<()> {
 fn list_of(vm: &mut Vm, source: Value, method: Value) -> Res<Vec<Value>> {
     if let Some(o) = source.as_object() {
         if vm.iterates_plainly(o) {
-            if let Some(list) = vm.plain_elems(o) {
+            if let Some(list) = vm.plain_copy(o)? {
                 return Ok(list);
             }
         }

@@ -671,6 +671,9 @@ pub struct Vm {
 /// Key type of the lexical table.
 pub(crate) type Atom2 = Atom;
 
+/// A list of so many values is worth a look at how much room is left.
+pub(crate) const MANY: usize = 1 << 16;
+
 impl Vm {
     pub fn new(limits: Limits) -> Vm {
         let mut heap = Heap::new();
@@ -1996,7 +1999,7 @@ impl Vm {
         let Some(o) = v.as_object() else {
             return Err(self.type_error("The arguments must be given as an object like an array"));
         };
-        if let Some(list) = self.plain_elems(o) {
+        if let Some(list) = self.plain_copy(o)? {
             return Ok(list);
         }
         let len = self.length_of(o)?;
@@ -2024,6 +2027,15 @@ impl Vm {
             return None;
         }
         Some(ob.elems().to_vec())
+    }
+    /// The same for a list that may be very long. A copy takes as much again as
+    /// the array has, so there has to be room for it.
+    pub fn plain_copy(&mut self, o: Obj) -> Res<Option<Vec<Value>>> {
+        let len = self.heap.obj(o).elems().len();
+        if len > MANY {
+            self.reserve(len * size_of::<Value>())?;
+        }
+        Ok(self.plain_elems(o))
     }
     /// `ToLength(o.length)`
     pub fn length_of(&mut self, o: Obj) -> Res<f64> {
@@ -2169,7 +2181,7 @@ impl Vm {
     pub fn collect(&mut self, v: Value) -> Res<Vec<Value>> {
         if let Some(o) = v.as_object() {
             if self.iterates_plainly(o) {
-                if let Some(list) = self.plain_elems(o) {
+                if let Some(list) = self.plain_copy(o)? {
                     return Ok(list);
                 }
             }

@@ -105,6 +105,11 @@ fn what_takes_too_much_memory_in_one_call_throws() {
         "eval('1+'.repeat(5e6) + '1')",
         "JSON.parse('[' + '1,'.repeat(2e6) + '1]', (k, v) => v)",
         "const a = []; a[0] = a; for (;;) a.push([...a])",
+        "Object.entries(Array(2e6).fill())",
+        "Object.assign({}, Array(2e6).fill(1))",
+        "Uint8Array.from(Array(2e6).fill({}))",
+        "JSON.stringify(null, Array)",
+        "Math.max(...Array(2e6).fill(1))",
     ] {
         let out = run(script);
         let good = match &out {

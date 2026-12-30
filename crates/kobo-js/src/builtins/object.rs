@@ -103,6 +103,14 @@ pub(super) fn is_large_index(vm: &Vm, key: Atom) -> bool {
     }
 }
 
+/// Asks for the room that a snapshot of a long list takes.
+fn room_for_snapshot(vm: &mut Vm, o: Obj) -> Res<()> {
+    match vm.heap.obj(o).elems().len() {
+        len if len > crate::vm::MANY => vm.reserve(len * size_of::<(Atom, Value)>()),
+        _ => Ok(()),
+    }
+}
+
 /// An ordinary object's enumerable properties in order, read all at once.
 /// `None` when looking at them one by one might tell a difference: something
 /// may run a script (a proxy, or a getter unless `getters` allows them) or
@@ -177,6 +185,7 @@ fn listing(vm: &mut Vm, c: &Call, want: Want) -> Res<Value> {
     let v = c.arg(vm, 0);
     let o = vm.to_object(v)?;
     let mut out = Vec::new();
+    room_for_snapshot(vm, o)?;
     if let Some(list) = snapshot(vm, o, false, want == Want::Keys) {
         vm.heap.work(list.len() * 32);
         vm.reserve(list.len() * if want == Want::Entries { 200 } else { 48 })?;
@@ -341,6 +350,7 @@ fn assign(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 fn assign_from(vm: &mut Vm, to: Obj, from: Obj) -> Res<()> {
     let mut next = None;
+    room_for_snapshot(vm, from)?;
     if let Some(list) = snapshot(vm, from, true, false) {
         for (key, v) in list {
             if !quick_put(vm, to, key, v) {
