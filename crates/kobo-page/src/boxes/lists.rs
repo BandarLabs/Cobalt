@@ -208,12 +208,15 @@ pub fn is_odd(vm: &mut Vm, n: NodeId, dress: &Dress) -> bool {
     let is_item = dress.shows == Shows::Box && dress.item;
     let dom = &page(vm).dom;
     let is_usual = dom.is_html(n, &local_name!("li"));
+    let is_list = |up: NodeId| {
+        let all = [local_name!("ol"), local_name!("ul"), local_name!("menu")];
+        all.iter().any(|t| dom.is_html(up, t))
+    };
     // One that stands deeper in its list counts with those beside the box it is
-    // in.
+    // in. Where there is no list at all, what it stands in is taken for one.
     let is_deeper = |up: NodeId| {
-        !["ol", "ul", "menu"]
-            .iter()
-            .any(|t| dom.is_html(up, &LocalName::from(*t)))
+        let around = || std::iter::successors(Some(up), |&n| dom.parent(n));
+        !is_list(up) && around().any(is_list)
     };
     has_numbers(&dress.list.kind)
         && (is_item != is_usual || is_item && dom.parent(n).is_some_and(is_deeper))
