@@ -4611,6 +4611,33 @@ mod cache_tests {
     }
 
     #[test]
+    fn adding_two_fields_keeps_coercions_and_accessors() {
+        check(
+            r#"
+            function add(x) { return x.a + x.b; }
+            function run() {
+                const x = {a:2, b:4};
+                for (let i=0; i<300; ++i) {
+                    x.a = i;
+                    if (add(x)!==i+4) return false;
+                }
+                x.a = 1;
+                x.b = "a";
+                if (add(x) !== "1a") return false;
+                let calls=0;
+                x.b = {valueOf(){++calls; return 7;}};
+                if (add(x)!==8 || calls!==1) return false;
+                delete x.b;
+                if (!Number.isNaN(add(x))) return false;
+                Object.defineProperty(x, "b", {get(){++calls; return 9;}});
+                return add(x)===10 && calls===2 && add(Object.create({a:2,b:3}))===5;
+            }
+            run()
+            "#,
+        );
+    }
+
+    #[test]
     fn paired_captures_check_each_read_and_see_changed_slots() {
         check(
             r#"
