@@ -1716,7 +1716,7 @@ pub fn before_frame(vm: &mut Vm) -> Res<()> {
             vm.in_realm(r, crate::geometry::tell_resized)?;
         }
     }
-    if !views.is_empty() {
+    if crate::boxes::has_guessed_wrong(page(vm)) || !views.is_empty() {
         crate::css::resized(vm)?;
     }
     crate::boxes::glide::step(vm);

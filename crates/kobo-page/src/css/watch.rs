@@ -84,9 +84,14 @@ pub fn screen_of(vm: &mut Vm, doc: NodeId) -> Screen {
             _ => usual,
         }
     };
+    let width = size("width", 300.0, whole.width);
+    let height = size("height", 150.0, whole.height);
+    if has_boxes {
+        crate::boxes::guess_view(page(vm), doc, [width, height]);
+    }
     Screen {
-        width: size("width", 300.0, whole.width),
-        height: size("height", 150.0, whole.height),
+        width,
+        height,
         ..whole
     }
 }
