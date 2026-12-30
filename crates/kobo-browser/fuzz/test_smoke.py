@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 TARGETS = ('parse_html paginate_document decode_image cache_metadata resolve_url sniff_body '
-           'style_tree css_sheet stylesheet_decode url_join').split()
+           'style_tree css_sheet stylesheet_decode url_join script_run page_open').split()
 
 
 class SmokeContract(unittest.TestCase):
@@ -52,9 +52,9 @@ printf '%s\\n' 'stat::number_of_executed_units: 10'
         self.assertEqual(calls, TARGETS)
 
     def test_last_fuzz_crash_is_nonzero(self):
-        result, calls = self.run_smoke('url_join', 'SUMMARY: panic in url join')
+        result, calls = self.run_smoke('page_open', 'SUMMARY: panic in page open')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('SUMMARY: panic in url join', result.stdout+result.stderr)
+        self.assertIn('SUMMARY: panic in page open', result.stdout+result.stderr)
         self.assertEqual(calls, TARGETS)
 
     def test_middle_failure_does_not_hide_later_targets(self):

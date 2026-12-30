@@ -18,7 +18,7 @@ failed=0
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT HUP INT TERM
 for target in parse_html paginate_document decode_image cache_metadata resolve_url sniff_body \
-    style_tree css_sheet stylesheet_decode url_join; do
+    style_tree css_sheet stylesheet_decode url_join script_run page_open; do
     mkdir -p "corpus/$target"
     echo "== $target"
     status=0
