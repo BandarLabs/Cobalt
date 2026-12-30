@@ -519,8 +519,11 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
         8 => Value::bool(e.canceled),
         9 => Value::bool(e.composed),
         _ => {
+            // By the clock of the window that the event is from.
             let at = e.time;
-            Value::num(crate::performance::own(page(vm), at))
+            let of = c.this.as_object().map_or(vm.realm(), |o| vm.realm_of(o));
+            let at = vm.in_realm(of, |vm| crate::performance::own(page(vm), at));
+            Value::num(at)
         }
     })
 }
