@@ -1159,12 +1159,12 @@ fn collect(
             ix.starting[which].iter().for_each(|c| look(c, None));
         }
         0 => {
-            let above = s.above(&p.dom, n);
+            let mut above = None;
             let marks = s.marks(&p.dom, n);
             let mut all = |list: Option<&Vec<Candidate>>, word: Option<&[u8]>| {
                 let Some(list) = list else { return };
                 for c in list {
-                    if c.may_be(marks) && above.may_fit(c) {
+                    if c.may_be(marks, &mut above, || s.above(&p.dom, n)) {
                         look(c, word);
                     }
                 }

@@ -80,8 +80,16 @@ pub struct Candidate {
 }
 impl Candidate {
     /// Whether an element with these marks may have all it must have.
-    pub fn may_be(&self, marks: u64) -> bool {
+    pub fn may_be(
+        &self,
+        marks: u64,
+        above: &mut Option<Bloom>,
+        read: impl FnOnce() -> Bloom,
+    ) -> bool {
+        // Most candidates, including common user-agent rules, need no
+        // names above the subject. Build the filter on the first use.
         self.own & !marks == 0
+            && (self.needs[0] == NOTHING || above.get_or_insert_with(read).may_fit(self))
     }
 }
 const NOTHING: u32 = u32::MAX;
@@ -102,7 +110,7 @@ impl Bloom {
         let one = |bit: u32| self.0[(bit >> 6) as usize] >> (bit & 63) & 1 == 1;
         one(p & 1023) && one(p >> 10)
     }
-    pub fn may_fit(&self, c: &Candidate) -> bool {
+    fn may_fit(&self, c: &Candidate) -> bool {
         c.needs.iter().all(|&p| p == NOTHING || self.has(p))
     }
 }
@@ -958,4 +966,35 @@ pub fn fixed(
     let run = t.runs.into_iter().next().unwrap_or_default();
     run.place.set(place);
     run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ancestor_names_are_requested_only_for_surviving_ancestor_tests() {
+        let mut above = None;
+        let could = |css: &str, marks, above: &mut Option<Bloom>, read: fn() -> Bloom| {
+            let list = kobo_dom::select::parse(css, &Default::default()).unwrap();
+            let s = &list.all[0];
+            let c = Candidate {
+                entry: 0,
+                needs: needs(s),
+                own: asked(s.subject()),
+            };
+            c.may_be(marks, above, read)
+        };
+        let unused: fn() -> Bloom = || panic!("read the ancestors");
+        assert!(could("span.icon", u64::MAX, &mut above, unused));
+        assert!(could("div + span", u64::MAX, &mut above, unused));
+        assert!(!could("div span", 0, &mut above, unused));
+        assert!(could("div > span", u64::MAX, &mut above, || {
+            let mut bloom = Bloom::default();
+            bloom.add(kind_name("div"));
+            bloom
+        }));
+        assert!(!could("section span", u64::MAX, &mut above, unused));
+        assert!(could("div span", u64::MAX, &mut above, unused));
+    }
 }
