@@ -75,7 +75,7 @@ fn lay_out(vm: &mut Vm, all: [NodeId; 2]) -> Res<()> {
 /// Where a node is, `None` for one that has no box.
 fn place(vm: &mut Vm, n: NodeId) -> Option<Placed> {
     let p = page(vm);
-    let doc = p.dom.node(n).doc;
+
     if p.dom.document(n).is_some() {
         let view = match crate::boxes::view_of(p, n) {
             Some(view) => view,
