@@ -817,6 +817,11 @@ impl Boxes {
     pub fn has_box(&self, n: NodeId) -> bool {
         self.rec(n).is_some_and(|r| r.id.is_some())
     }
+    /// Whether an element has no box, but what is in it does.
+    pub fn is_open(&self, n: NodeId) -> bool {
+        self.dress(n)
+            .is_some_and(|d| d.shows == super::look::Shows::Contents)
+    }
     pub fn dress(&self, n: NodeId) -> Option<&super::Dress> {
         self.rec(n)?.dress.as_deref()
     }
@@ -1378,11 +1383,13 @@ impl Boxes {
                 _ if on_top => i32::MAX - (tops.len() - over.unwrap_or(0)) as i32,
                 z if z < 0 => z,
                 z if is_lifted => z.saturating_add(4),
+                // Items are painted one by one with all that is in them.
+                _ if is_item => least.max(3),
                 _ if look.floats() => least.max(2),
                 _ if look.display.is_inline() => 3,
                 _ => least,
             };
-            let least = if is_lifted { 1 } else { rank };
+            let least = if is_lifted || is_item { 1 } else { rank };
             let mut key = Key::clone(if is_lifted { &context } else { &within });
             key.push((rank, turn));
             let shaped = dress.and_then(|x| x.shaped.as_deref());
@@ -1434,6 +1441,7 @@ impl Boxes {
                     (k.clone(), k)
                 }
                 (true, false) => (Rc::new(key.clone()), context),
+                (false, _) if is_item => (Rc::new(key.clone()), context),
                 (false, _) => (within, context),
             };
             // Rows and what holds them are painted within the cells, and it is
