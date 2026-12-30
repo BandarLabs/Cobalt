@@ -988,8 +988,17 @@ impl Flow {
                 })
                 .collect()
         };
+        // What goes over all columns is seen there, unlike what it stands in.
+        let mut over = vec![false; if deep.is_empty() { 0 } else { parts.len() }];
         for (i, part) in parts.iter().enumerate() {
             let id = part.id;
+            if !over.is_empty() {
+                over[i] = part.up.is_some_and(|up| over[up]) || deep.contains(&id);
+            }
+            let trimmed = match over.get(i) {
+                Some(true) => Rc::default(),
+                _ => trimmed.clone(),
+            };
             let mut moved = [0.0; 2];
             let (up, inherited) = part.up.map_or(([0.0; 2], 0.0), |i| gone[i]);
             let from = part.from + inherited;
