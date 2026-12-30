@@ -584,11 +584,13 @@ mod tests {
 
     #[test]
     fn a_frame_that_took_long_is_told_of_with_its_scripts() {
+        // The clock of a page counts in tenths, so that 70 of them may have
+        // been a tenth less.
         let script = "hear(e => {
                 const s = e.scripts.find(s => s.sourceFunctionName == 'slow');
                 if (!s) return;
                 const plain = JSON.parse(JSON.stringify(e));
-                log.push(e.duration >= 70, e.blockingDuration >= 20, s.invoker, s.invokerType,
+                log.push(e.duration >= 69, e.blockingDuration >= 19, s.invoker, s.invokerType,
                     s.duration >= 70, s.window === window, s.windowAttribution, s.sourceURL,
                     s.pauseDuration, plain.scripts.length == e.scripts.length,
                     'window' in plain.scripts[0]) });

@@ -9,7 +9,7 @@ use crate::handler::on;
 use crate::idl::{construct, illegal_this, members, need, op, promised, ro, Interface, INTERFACE};
 use crate::streams::{host_data, resolved};
 use kobo_dom::Text;
-use kobo_js::{Call, Obj, Res, Value, Vm};
+use kobo_js::{Call, Res, Value, Vm};
 
 struct Notification {
     title: Text,
@@ -263,7 +263,7 @@ pub fn shown(vm: &mut Vm, c: &Call) -> Res<Value> {
     if let Some(tag) = conv::member(vm, filter, "tag")? {
         conv::text(vm, tag)?;
     }
-    let none: Obj = vm.new_array(Vec::new());
+    let none: kobo_js::Obj = vm.new_array(Vec::new());
     vm.root(none.into());
     Ok(resolved(vm, none.into()).into())
 }

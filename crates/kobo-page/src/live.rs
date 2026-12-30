@@ -958,11 +958,14 @@ impl LivePage {
         if (self.in_a_row == MANY || self.is_late()) && self.arrive(Duration::ZERO) {
             return Status::Busy;
         }
-        // Nor does what has not been read of it wait, or a timer.
+        // Nor does what has not been read of it wait, or a timer. Each has a turn
+        // of its own: a frame that loads again and again always has something
+        // left to read, and no timer would run.
+        if self.in_a_row == MANY / 2 && self.did(crate::task::run_timer) {
+            return Status::Busy;
+        }
         if self.in_a_row == MANY + MANY / 2
-            && (self.advance()
-                || self.in_a_window(reader::finish_loading)
-                || self.did(crate::task::run_timer))
+            && (self.advance() || self.in_a_window(reader::finish_loading))
         {
             return Status::Busy;
         }
