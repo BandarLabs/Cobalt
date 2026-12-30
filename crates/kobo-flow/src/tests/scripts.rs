@@ -165,6 +165,28 @@ fn fullwidth_marks_share_space_on_the_correct_side_of_a_range() {
     assert_eq!(advances("「」", false, true), [10.0, 10.0]);
     assert_eq!(advances("A》》」", false, true), [10.0, 5.0, 5.0, 10.0]);
     assert_eq!(advances("》」", true, true), [10.0, 10.0]);
+    let across = |a: &str, b: &str, keep_left: bool| {
+        let mut p = Page::new(block());
+        p.flow.fonts = Rc::new(Spaced);
+        let mut keep = along();
+        Rc::make_mut(&mut keep.font).details = Some(Rc::new(FontDetails {
+            keeps_halves: true,
+            ..FontDetails::default()
+        }));
+        let (left, right) = if keep_left {
+            (keep, along())
+        } else {
+            (along(), keep)
+        };
+        p.put(p.root, Kind::Text(a.into()), left);
+        let last = p.put(p.root, Kind::Text(b.into()), right);
+        p.lines(last)[0][0]
+    };
+    assert_eq!(across("）", "）", false), 5.0);
+    assert_eq!(across("）", "）", true), 10.0);
+    assert_eq!(across("（", "（", true), 5.0);
+    assert_eq!(across("（", "（", false), 10.0);
+    assert_eq!(across("A", "V", true), 10.0);
     // A font without contextual adjustments must keep both widths.
     assert_eq!(advances("》」", false, false), [10.0, 10.0]);
 }

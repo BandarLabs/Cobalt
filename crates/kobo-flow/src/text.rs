@@ -237,7 +237,7 @@ fn opens_wide(c: char) -> bool {
 fn middle(c: char) -> bool {
     matches!(c, '\u{3000}' | '・' | '：' | '；')
 }
-fn trims_after(a: char, b: char) -> bool {
+pub(crate) fn trims_after(a: char, b: char) -> bool {
     closes_wide(a) && (closes_wide(b) || middle(b))
 }
 /// Two signs share half a letter of space.
