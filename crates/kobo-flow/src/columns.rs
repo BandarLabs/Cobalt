@@ -428,6 +428,7 @@ impl Flow {
             r.between = Vec::new();
             r.between_rows = Vec::new();
             r.column_rows = None;
+            r.is_in_outer = false;
         }
         let gap = self
             .len(look.gap[1], Some(run.line))
@@ -456,6 +457,13 @@ impl Flow {
                 whole,
                 rows: Vec::new(),
             }));
+        }
+        if !kids.is_empty() && (grid.is_some() || !self.spanners_in(kids, run.mode).is_empty()) {
+            if let Some(outer) = self.outer_of(run) {
+                self.node_mut(id).rare().is_in_outer = true;
+                self.balance(run, kids, n as usize, [each, gap], true, Some(outer));
+                return;
+            }
         }
         // What goes over all columns parts the rest.
         let mut from = 0;
@@ -499,9 +507,9 @@ impl Flow {
                 run,
                 &kids[from..to],
                 n as usize,
-                each,
-                gap,
+                [each, gap],
                 to == kids.len(),
+                None,
             );
             if let Some(&k) = kids.get(to) {
                 self.block(run, k);
@@ -524,7 +532,15 @@ impl Flow {
             from = to + 1;
         }
     }
-    fn balance(&mut self, run: &mut Run, kids: &[Id], n: usize, each: f32, gap: f32, last: bool) {
+    fn balance(
+        &mut self,
+        run: &mut Run,
+        kids: &[Id],
+        n: usize,
+        [each, gap]: [f32; 2],
+        last: bool,
+        outer: Option<sets::Outer>,
+    ) {
         if kids.is_empty() {
             return;
         }
@@ -591,7 +607,11 @@ impl Flow {
             && run.placed[before..]
                 .iter()
                 .all(|&k| self.is_inline(k) || self.node(k).look.is_out());
-        let nested = if top == 0.0 && last && overs.is_empty() && (nested_lines || limit.is_none())
+        let nested = if outer.is_none()
+            && top == 0.0
+            && last
+            && overs.is_empty()
+            && (nested_lines || limit.is_none())
         {
             self.nested_room(run, nested_lines)
         } else {
@@ -602,7 +622,7 @@ impl Flow {
         let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
         // Rows of columns that begin somewhere within one, and what goes over
         // all columns from within a block, are for the plan below.
-        let is_simple = nested.is_none() && overs.is_empty();
+        let is_simple = nested.is_none() && overs.is_empty() && outer.is_none();
         // Those in columns begin with the room that is left in the first of these.
         let rest = nested.filter(|r| r.block_step.is_some() && fills && !wrap);
         let rest = rest.map(|r| r.stride);
@@ -818,7 +838,9 @@ impl Flow {
         // all columns: each set of columns has its own height then.
         let grid = (column_height.or(run.base).or(limit).filter(|_| wrap))
             .map(|high| sets::Grid { high, gap: row_gap });
-        let is_planned = !is_strip && nested.is_none() && (grid.is_some() || !overs.is_empty());
+        let is_planned = !is_strip
+            && nested.is_none()
+            && (grid.is_some() || !overs.is_empty() || outer.is_some());
         let planned = is_planned.then(|| {
             let plan = sets::Plan {
                 count: n,
@@ -827,6 +849,7 @@ impl Flow {
                 bottom,
                 overs: &overs,
                 grid,
+                outer,
                 end: limit.map(|h| top + h),
                 fills,
                 is_last: last,

@@ -290,6 +290,8 @@ struct Rare {
     seats: Option<Rc<columns::Seats>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
+    /// What is in its columns stands in those around it already.
+    is_in_outer: bool,
     /// What stands at the end of its last line, where more is not shown.
     end_mark: Option<clamp::Mark>,
 }
