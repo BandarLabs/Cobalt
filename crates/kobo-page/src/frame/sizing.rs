@@ -84,6 +84,7 @@ fn changed(p: &mut Page, frame: NodeId) {
 /// A `meta` element came or says something else. It counts until the body
 /// begins, and what it said then holds even if it goes.
 pub fn meta(vm: &mut Vm, n: NodeId) {
+    let is_parsing = crate::css::sheets::is_parsing(vm);
     let p = page(vm);
     let dom = &p.dom;
     let is_named = |t: &kobo_dom::Text| {
@@ -100,7 +101,11 @@ pub fn meta(vm: &mut Vm, n: NodeId) {
     let is_body =
         |k| dom.is_html(k, &local_name!("body")) || dom.is_html(k, &local_name!("frameset"));
     let root = dom.document_element(doc);
-    if root.is_some_and(|r| dom.children(r).any(is_body)) || popup::of(p, frame).is_some() {
+    // What the parser has read is followed up a piece at a time, and the body
+    // may have come with the same piece.
+    let is_late = root.is_some_and(|r| dom.children(r).any(is_body))
+        && !(is_parsing && crate::held::is_at_the_top(p, doc, n));
+    if is_late || popup::of(p, frame).is_some() {
         return;
     }
     let says = dom.attr(n, &local_name!("content")).map(|t| t.to_str());

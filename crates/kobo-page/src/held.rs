@@ -49,7 +49,7 @@ fn has_body(p: &Page, doc: NodeId) -> bool {
     p.dom.root_child(doc, &local_name!("body")).is_some()
 }
 /// Whether something has its place before the `body`.
-fn is_at_the_top(p: &Page, doc: NodeId, n: NodeId) -> bool {
+pub fn is_at_the_top(p: &Page, doc: NodeId, n: NodeId) -> bool {
     let root = p.dom.document_element(doc);
     let holder = p.dom.parent(n);
     holder.is_some() && (holder == root || holder == p.dom.root_child(doc, &local_name!("head")))
