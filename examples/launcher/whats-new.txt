@@ -8,9 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.94
-Browse: long articles open whole and save, and menus, columns and tables are drawn more accurately.
-PDFs: zoom with two fingers, fit the page width or read by column.
-Books: headings, notes, tables and vertical text follow the publisher's layout.
-Draft: write a book by chapters and copy them to your computer.
-Live tools: copy files over USB or use the reader as a keyboard, after turning it on in Settings.
+0.3.95
+Articles: read them as a magazine, up to four to a page. The list is one tap away.
+Books: hold a book or an article for its details, or to mark it read, archive or delete it.
+Sleep wallpaper: open Verses once, then choose Poem of the day under Dynamic in Settings.
+Browse: open on Google, Bing, DuckDuckGo or Kagi.
+Launcher: the last tab now says Exit, and the first screen appears whole.

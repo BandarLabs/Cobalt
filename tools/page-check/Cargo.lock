@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.94"
+version = "0.3.95"
 dependencies = [
  "libm",
  "miniz_oxide 0.9.1",
