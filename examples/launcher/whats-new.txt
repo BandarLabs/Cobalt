@@ -8,8 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.93
-Browse: large pages such as Reddit no longer close it, and typing keeps up while a page loads.
-Keyboard: the next key registers while the last one is still being drawn.
-First start: begin with Books, pick a set of apps or choose by interest.
-Web companion: set up a reader, change its settings and back it up from Windows, Linux or a Mac.
+0.3.94
+Browse: long articles open whole and save, and menus, columns and tables are drawn more accurately.
+PDFs: zoom with two fingers, fit the page width or read by column.
+Books: headings, notes, tables and vertical text follow the publisher's layout.
+Draft: write a book by chapters and copy them to your computer.
+Live tools: copy files over USB or use the reader as a keyboard, after turning it on in Settings.
