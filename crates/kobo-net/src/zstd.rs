@@ -351,22 +351,25 @@ fn frame(from: &mut Bytes, out: &mut Vec<u8>, limit: usize) -> Found<()> {
     // Nobody has been given a dictionary.
     let name = from.number([0, 1, 2, 4][usize::from(says & 3)])?;
     sound(name == 0)?;
+    // An absent size lets the frame end at any length. A written zero
+    // promises an empty frame. Only the two-byte field counts from 256
+    // (RFC 8878, section 3.1.1.1.4).
     let length = match says >> 6 {
-        0 if is_single => from.number(1)?,
-        0 => 0,
-        1 => from.number(2)?,
-        2 => from.number(4)?,
+        0 if is_single => Some(from.number(1)?),
+        0 => None,
+        1 => Some(from.number(2)? + 256),
+        2 => Some(from.number(4)?),
         _ => {
             let low = from.number(4)?;
             sound(from.number(4)? == 0).map_err(|_| Wrong::TooLarge)?;
-            low
+            Some(low)
         }
     };
-    if is_single {
-        window = length as u64;
-    }
-    if length > limit {
-        return Err(Wrong::TooLarge);
+    if let Some(n) = length {
+        has_room(out, n, limit)?;
+        if is_single {
+            window = n as u64;
+        }
     }
     sound(window <= WINDOW)?;
     let start = out.len();
@@ -403,7 +406,7 @@ fn frame(from: &mut Bytes, out: &mut Vec<u8>, limit: usize) -> Found<()> {
     if says & 4 != 0 {
         from.take(4)?;
     }
-    Ok(())
+    sound(length.is_none_or(|n| out.len() - start == n))
 }
 fn has_room(out: &[u8], more: usize, limit: usize) -> Found<()> {
     if more > limit.saturating_sub(out.len()) {
@@ -688,6 +691,42 @@ mod tests {
             11 + prose().len()
         );
         assert_eq!(expand(b"", 0), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_written_size_must_fit_just_its_own_frame() {
+        // A final block of repeated bytes, at both ends of the two-byte
+        // content size range. The block header gives the actual run length.
+        let small = [0x28, 0xb5, 0x2f, 0xfd, 0x60, 0, 0, 3, 8, 0, b'a'];
+        let large = [0x28, 0xb5, 0x2f, 0xfd, 0x60, 255, 255, 251, 7, 8, b'b'];
+        assert_eq!(expand(&small, 256), Ok(vec![b'a'; 256]));
+        assert_eq!(expand(&large, 65_791), Ok(vec![b'b'; 65_791]));
+        let both = [small, large].concat();
+        let total = 256 + 65_791;
+        assert_eq!(
+            expand(&both, total),
+            Ok([vec![b'a'; 256], vec![b'b'; 65_791]].concat())
+        );
+        assert_eq!(expand(&both, total - 1), Err(Wrong::TooLarge));
+        let mut longer = small;
+        longer[5] = 1;
+        assert_eq!(expand(&longer, 257), Err(Wrong::Broken));
+        let mut shorter = large;
+        shorter[5] = 254;
+        assert_eq!(expand(&shorter, 65_791), Err(Wrong::Broken));
+    }
+
+    #[test]
+    fn an_omitted_size_is_different_from_zero() {
+        let empty = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0, 1, 0, 0];
+        assert_eq!(expand(&empty, 0), Ok(Vec::new()));
+        // Without the single-segment flag the next byte describes the
+        // window instead, and the same one-byte block is allowed.
+        let mut one = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0, 9, 0, 0, b'x'];
+        assert_eq!(expand(&one, 1), Err(Wrong::Broken));
+        one[4] = 0;
+        assert_eq!(expand(&one, 1), Ok(vec![b'x']));
+        assert_eq!(expand(&one, 0), Err(Wrong::TooLarge));
     }
 
     #[test]
