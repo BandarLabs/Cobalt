@@ -22,10 +22,19 @@ use std::sync::Arc;
 
 /// Bytes for all that scripts draw on in a page, and for the pictures that they
 /// hold ready to be drawn. What is shown of it in greys
-/// has half as much again at most.
-const ROOM: usize = 12 << 20;
+/// has half as much again at most, and in colors as much again. All of it is less
+/// than a page may have beside its heap, or it would lose its scripts and not only a drawing.
+const ROOM: usize = if cfg!(feature = "large") {
+    192 << 20
+} else {
+    12 << 20
+};
 /// For pictures that were drawn before and may be drawn again.
-const STAMPS: usize = 3 << 20;
+const STAMPS: usize = if cfg!(feature = "large") {
+    64 << 20
+} else {
+    3 << 20
+};
 
 struct Sheet {
     /// `None` when there was no room for it.
@@ -230,6 +239,12 @@ pub fn hold(vm: &mut Vm, stamp: Arc<Stamp>) -> Rc<Held> {
 /// Takes what is drawn, which leaves the canvas clear. `None` for one that
 /// cannot have any pixels.
 pub fn take(vm: &mut Vm, n: NodeId) -> Option<Rc<Held>> {
+    #[cfg(feature = "gl")]
+    if crate::webgl::is_here(vm, n) {
+        let image = crate::webgl::shown(vm, n)?;
+        let stamp = Stamp::new(&image, image.size.map(|n| n as f32))?;
+        return Some(hold(vm, Arc::new(stamp)));
+    }
     of(vm, n)?;
     let s = page(vm).part::<Canvases>().all.remove(&n);
     pictures::renewed(vm);
@@ -250,6 +265,10 @@ pub fn is_foreign(vm: &mut Vm, n: NodeId) -> bool {
 }
 /// What is seen of it, if something was drawn on it.
 pub fn shown(vm: &mut Vm, n: NodeId) -> Option<kobo_paint::scene::Image> {
+    #[cfg(feature = "gl")]
+    if crate::webgl::is_here(vm, n) {
+        return crate::webgl::shown(vm, n);
+    }
     let greys = page(vm).options.grey > 0;
     let space = settings(vm, n).held();
     let s = page(vm).part::<Canvases>().all.get_mut(&n)?;
@@ -269,6 +288,16 @@ pub fn shown(vm: &mut Vm, n: NodeId) -> Option<kobo_paint::scene::Image> {
 pub fn stamp(vm: &mut Vm, n: NodeId, scale: [f32; 2]) -> Option<Print> {
     let p = page(vm);
     if p.dom.is_html(n, &LocalName::from("canvas")) {
+        #[cfg(feature = "gl")]
+        if crate::webgl::is_here(vm, n) {
+            let image = crate::webgl::read(vm, n)?;
+            let stamp = Stamp::new(&image, image.size.map(|n| n as f32))?;
+            return Some(Print {
+                stamp: Arc::new(stamp),
+                foreign: false,
+                space: Space::Srgb,
+            });
+        }
         let foreign = is_foreign(vm, n);
         let space = settings(vm, n).held();
         return Some(Print {
@@ -334,8 +363,14 @@ mod tests {
 
     #[test]
     fn many_large_canvases_have_so_much_room_and_the_others_stay_clear() {
+        // A large screen has more room, so it takes larger ones to fill it.
+        let (side, grey) = match cfg!(feature = "large") {
+            true => (2500, 0),
+            false => (700, 4),
+        };
         let options = Options {
-            grey: 4,
+            grey,
+            beside: ROOM * 2,
             book: Some(Rc::new(kobo_paint::FontBook::new())),
             ..Options::default()
         };
@@ -343,16 +378,16 @@ mod tests {
         let mut p = LivePage::new("https://a.test/", options, net);
         p.read("<!DOCTYPE html><body>");
         p.end();
-        let made = p.eval(
-            "let all = []; for (let i = 0; i < 40; i++) {
-                let c = document.createElement('canvas'); c.width = c.height = i ? 700 : 9000;
+        let script = "let all = []; for (let i = 0; i < 40; i++) {
+                let c = document.createElement('canvas'); c.width = c.height = i ? SIDE : 9000;
                 let x = c.getContext('2d'); x.fillRect(10, 10, 400, 400);
                 document.body.append(c); all.push(x.getImageData(300, 300, 1, 1).data[3]);
-            } all[0] + ' ' + all[2] + ' ' + all[39] + ' ' + all.length",
-        );
+            } all[0] + ' ' + all[2] + ' ' + all[39] + ' ' + all.length";
+        let made = p.eval(&script.replace("SIDE", &side.to_string()));
         assert_eq!(made.as_deref(), Ok("255 255 0 40"));
         p.scene().expect("a page");
         let bytes = p.page().part::<Canvases>().bytes();
-        assert!((ROOM / 2..=ROOM / 2 * 3).contains(&bytes), "{bytes}");
+        let most = if grey > 0 { ROOM / 2 * 3 } else { ROOM * 2 };
+        assert!((ROOM / 2..=most).contains(&bytes), "{bytes}");
     }
 }

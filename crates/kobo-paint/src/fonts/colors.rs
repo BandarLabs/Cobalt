@@ -29,6 +29,9 @@ pub(super) type Kept = HashMap<(u16, u16, [u8; 4]), Colored>;
 impl FontBook {
     /// Whether some letters of a face have colors of their own.
     pub fn has_colors(&self, face: FaceId) -> bool {
+        if self.has_pictures(face) {
+            return true;
+        }
         let shelf = self.shelf.borrow();
         let face = shelf.faces.get(usize::from(face.0));
         face.is_some_and(|f| shelf.files[f.file].has_layers)

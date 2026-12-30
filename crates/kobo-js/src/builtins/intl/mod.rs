@@ -967,6 +967,20 @@ mod tests {
     }
 
     #[test]
+    fn collations_fall_back_only_without_a_matching_locale_or_preference() {
+        check(&[
+            (
+                "const orders = tag => new Intl.Locale(tag).getCollations().join();
+                 orders('und-Latn-US')",
+                "emoji,eor",
+            ),
+            ("orders('abcdefgh')", "emoji,eor"),
+            ("orders('und-u-co-phonebk')", "phonebk"),
+            ("orders('de-BR')", "eor,phonebk"),
+        ]);
+    }
+
+    #[test]
     fn languages_that_are_not_there_are_not_claimed() {
         check(&[
             (

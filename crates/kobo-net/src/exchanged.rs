@@ -469,11 +469,20 @@ pub(crate) enum Sending<'a> {
     Coming(&'a Upload),
 }
 
+/// Looks at the head of an answer, as it is written in HTTP/1.1, and says
+/// whether the body is wanted.
+pub type Wanted = fn(head: &[u8]) -> bool;
+
+type Listener<'a> = &'a dyn Fn(&[u8]) -> Result<(), TaskError>;
+
 /// A framed request with everything that belongs to it.
 pub struct Exchange<'a> {
     pub asking: Asking<'a>,
     pub(crate) sign_in: Option<SignedIn<'a>>,
     pub(crate) body: Sending<'a>,
+    pub(crate) wanted: Option<Wanted>,
+    /// Told of the answer as far as it is here, each time more of it is.
+    pub(crate) hears: Option<Listener<'a>>,
     /// Where it is noted how it went, if the application has asked for that.
     pub(crate) way: Option<way::Notes>,
 }
@@ -495,6 +504,8 @@ impl<'a> From<Asking<'a>> for Exchange<'a> {
             asking,
             sign_in: None,
             body: Sending::Text,
+            wanted: None,
+            hears: None,
             way: None,
         }
     }
@@ -531,6 +542,16 @@ impl<'a> Exchange<'a> {
     #[must_use]
     pub fn with_bytes(self, body: Vec<u8>) -> Option<Self> {
         self.with(Sending::Bytes(body))
+    }
+
+    /// Asks `wanted` as soon as the head of the answer is there. One whose body
+    /// is not is [`TaskError::TooLarge`], and nothing more of it is read.
+    #[must_use]
+    pub fn if_wanted(self, wanted: Wanted) -> Self {
+        Self {
+            wanted: Some(wanted),
+            ..self
+        }
     }
 
     /// Takes a body that arrives while it is sent, with the same rules.
@@ -726,7 +747,7 @@ fn is_field(name: &str, value: &[u8]) -> bool {
 }
 
 /// Everything of a framed answer that stands before the body.
-fn front(
+pub(crate) fn front(
     status: u16,
     address: &str,
     headers: &[httparse::Header<'_>],

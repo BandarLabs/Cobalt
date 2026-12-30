@@ -551,7 +551,10 @@ pub const URL_CREATE: Method = op("createObjectURL", 1, |vm, c| {
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let Some(b) = contents(vm, v) else {
-        return Err(vm.type_error("The value is not of type 'Blob'."));
+        return match crate::stream::address(vm, v) {
+            Some(url) => Ok(vm.new_str(&url)),
+            None => Err(vm.type_error("The value is not of type 'Blob'.")),
+        };
     };
     let origin = crate::handler::page_origin(vm);
     let url = format!("blob:{origin}/{}", crate::misc::random_uuid());
@@ -576,6 +579,8 @@ pub const URL_REVOKE: Method = op("revokeObjectURL", 1, |vm, c| {
         // It is another site's.
         return Ok(Value::UNDEFINED);
     }
+    // What a script puts together for a film is none of these.
+    crate::stream::forget(vm, &url);
     let p = page(vm);
     let place = place_of(p, p.realm);
     let is_own = |g: &Given| g.place == place;

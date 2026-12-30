@@ -139,6 +139,8 @@ pub(crate) struct Run<'a> {
     pub mode: Mode,
     /// Room along lines.
     pub line: f32,
+    /// Distance between adjacent columns of this run, including their gap.
+    pub column_step: f32,
     pub base: Option<f32>,
     pub far: Option<f32>,
     pub floats: &'a mut Floats,
@@ -409,8 +411,8 @@ impl Flow {
                 Kind::Text(t) => {
                     let s = n.look.space;
                     let white = |b: u8| match b {
-                        b' ' | b'\t' | 12 => s.collapse,
-                        b'\n' | b'\r' => s.collapse && !s.keep_breaks,
+                        b' ' | b'\t' | b'\r' => s.collapse,
+                        b'\n' => s.collapse && !s.keep_breaks,
                         _ => false,
                     };
                     if !t.bytes().skip(n.taken as usize).all(white) {
@@ -1304,6 +1306,7 @@ impl Flow {
                 owner: id,
                 mode,
                 line,
+                column_step: 0.0,
                 base,
                 far,
                 floats,
@@ -1970,6 +1973,7 @@ impl Flow {
             owner: id,
             mode,
             line,
+            column_step: 0.0,
             base,
             far,
             floats: &mut floats,

@@ -725,3 +725,22 @@ fn a_share_of_a_width_that_is_not_known_goes_by_the_shape_and_what_is_inside() {
         <div class=f id=b><div class=r><div style='width:80px'></div></div></div>";
     assert_eq!(told(html, "a.offsetWidth + ' ' + b.offsetWidth"), "50 80");
 }
+
+#[test]
+fn offset_reads_follow_layout_and_ignore_transforms() {
+    let html = "<div style='position:relative;border:3px solid'>
+        <div id=d style='width:20.499px;height:8px;transform:scale(2);margin-left:7px'></div>
+        <div style='width:80px;line-height:12px'><span id=s>A<br>B</span></div></div>";
+    let ask = "const read=()=>{
+            const lines=s.getClientRects();
+            const spans=lines.length===2 &&
+                s.offsetHeight === Math.round(lines[1].bottom-lines[0].top);
+            return [d.offsetWidth,d.offsetHeight,d.offsetLeft,spans].join(',');
+        };
+        const before=read();
+        d.style.width='33px'; d.style.height='11px';
+        const after=read();
+        d.style.display='none'; [before,after,read()].join('|')";
+    let parts = told(html, ask);
+    assert_eq!(parts, "21,8,7,true|33,11,7,true|0,0,0,true");
+}

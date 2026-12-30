@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Buffers over memory of the host, for a program that runs WebAssembly.
+lent = []
+
 [dependencies]
 unicode-ident = "1"
 libm = "0.2.16"

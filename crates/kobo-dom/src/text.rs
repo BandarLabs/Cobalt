@@ -115,7 +115,7 @@ impl Text {
         *self = out;
     }
     /// Only ASCII has the same representation in Latin-1 and UTF-8.
-    pub(crate) fn markup(&self) -> std::borrow::Cow<'_, str> {
+    pub fn markup(&self) -> std::borrow::Cow<'_, str> {
         if let Text::Latin1(bytes) = self {
             if let Ok(s) = std::str::from_utf8(bytes) {
                 if s.is_ascii() {

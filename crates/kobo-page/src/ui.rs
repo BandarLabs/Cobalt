@@ -138,6 +138,9 @@ pub struct Ui {
     /// Open `details` in the page that others have been compared with. Of
     /// several that come in at once, the first of a name stays open.
     settled: HashSet<NodeId>,
+    /// The page showed a menu of its own when the right button was last used,
+    /// so the program shows none.
+    has_own_menu: bool,
     /// Open `details` whose page was told, or will be, that they opened. That
     /// one comes into the page is news only when it was made open.
     known_open: HashSet<NodeId>,
@@ -167,6 +170,7 @@ impl Default for Ui {
             commanding: 0,
             toggled: Vec::new(),
             settled: HashSet::new(),
+            has_own_menu: false,
             known_open: HashSet::new(),
         }
     }
@@ -1129,7 +1133,11 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32, by_hand: bool) -> Res<()> {
             if button == 0 && crate::picker::pressed(vm, n, s.at, by_hand)? {
                 return Ok(());
             }
-            press(vm, n, hand)
+            press(vm, n, hand)?;
+            if button == 0 {
+                crate::forms::open_list(vm, n);
+            }
+            Ok(())
         })?;
     }
     ask_for_menu(vm, id, button, n)
@@ -1141,8 +1149,13 @@ fn ask_for_menu(vm: &mut Vm, id: i32, button: i32, n: NodeId) -> Res<()> {
         button,
         ..Shot::of(p)
     };
-    if let Some(n) = connected(vm, Some(n)).filter(|_| button == 2) {
-        send(vm, &POINTER_EVENT, "contextmenu", n, s)?;
+    if button != 2 {
+        return Ok(());
+    }
+    ui(vm).has_own_menu = false;
+    if let Some(n) = connected(vm, Some(n)) {
+        let go = send(vm, &POINTER_EVENT, "contextmenu", n, s)?;
+        ui(vm).has_own_menu = !go;
     }
     Ok(())
 }
@@ -1671,6 +1684,11 @@ pub fn resized(vm: &mut Vm, width: u32, height: u32) {
         page(vm).tasks.draw();
     }
 }
+/// Whether the page has shown a menu of its own for the last press of the
+/// right button.
+pub fn has_own_menu(vm: &mut Vm) -> bool {
+    ui(vm).has_own_menu
+}
 /// The page is covered by something else, or comes to the front again.
 pub fn set_hidden(vm: &mut Vm, hidden: bool) -> Res<()> {
     if std::mem::replace(&mut ui(vm).hidden, hidden) == hidden {
@@ -1824,7 +1842,7 @@ pub fn can_activate(p: &Page, n: NodeId) -> bool {
         // One that is for nothing leaves the click to the button around it.
         || (p.dom.is_html(n, &LABEL) && crate::forms::controlled(&p.dom, n).is_some())
         || focus::is_details_summary(p, n)
-        || crate::media::has_bar(p, n)
+        || crate::media::is_pressed(p, n)
 }
 pub fn activate(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     let p = page(vm);
@@ -1854,7 +1872,7 @@ pub fn activate(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
     if p.dom.is_html(n, &LABEL) {
         return through_label(vm, n, e);
     }
-    if crate::media::has_bar(p, n) {
+    if crate::media::is_pressed(p, n) {
         crate::media::bar_pressed(vm, n);
     }
     Ok(())

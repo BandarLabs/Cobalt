@@ -34,20 +34,35 @@ pub fn kind_name(kind: &str) -> Name {
 pub fn attr_name(name: &str) -> Name {
     kind_name(name).rotate_left(13)
 }
-/// All that an element can be found by, [`ANY`] left out.
-pub fn names_of(dom: &Dom, n: NodeId, out: &mut Vec<Name>) {
-    out.clear();
-    let Some(e) = dom.element(n) else { return };
-    out.push(kind_name(&e.name.local));
+/// Visit the names until one suffices. Descendant invalidation and the
+/// selector filters need not allocate a list or finish a long class value.
+pub fn any_name(dom: &Dom, n: NodeId, mut takes: impl FnMut(Name) -> bool) -> bool {
+    let Some(e) = dom.element(n) else {
+        return false;
+    };
+    if takes(kind_name(&e.name.local)) {
+        return true;
+    }
     for a in &e.attrs {
         if a.name.ns.is_empty() {
             if a.name.local == local_name!("class") {
-                out.extend(a.value.loose_word_keys().map(class_name));
-            } else if a.name.local == local_name!("id") {
-                out.push(id_name(a.value.loose_key()));
+                if a.value.loose_word_keys().map(class_name).any(&mut takes) {
+                    return true;
+                }
+            } else if a.name.local == local_name!("id") && takes(id_name(a.value.loose_key())) {
+                return true;
             }
         }
     }
+    false
+}
+/// All that an element can be found by, [`ANY`] left out.
+pub fn names_of(dom: &Dom, n: NodeId, out: &mut Vec<Name>) {
+    out.clear();
+    any_name(dom, n, |name| {
+        out.push(name);
+        false
+    });
 }
 /// What the elements a compound is for can all be found by: the rarest there
 /// is.
@@ -91,8 +106,11 @@ impl Whom {
             self.0.push(n);
         }
     }
-    pub fn takes(&self, names: &[Name]) -> bool {
-        self.is_any() || names.iter().any(|n| self.0.contains(n))
+    fn takes(&self, name: Name) -> bool {
+        self.0.contains(&name)
+    }
+    pub fn includes(&self, dom: &Dom, n: NodeId) -> bool {
+        self.is_any() || any_name(dom, n, |name| self.takes(name))
     }
 }
 /// Who feels a change to an element.
@@ -112,10 +130,13 @@ pub struct Felt {
 }
 #[derive(Clone, Default, Debug)]
 pub struct Far {
-    /// Those in it.
+    /// Its children, and for a deeper selector their descendants too.
     pub within: Whom,
-    /// Those that come after it in the same parent, and those in them.
+    pub deep: bool,
+    /// Its next sibling, possibly further siblings and their descendants.
     pub after: Whom,
+    pub later: bool,
+    pub inside: bool,
 }
 impl Felt {
     pub fn far(&self) -> Option<&Far> {
@@ -124,19 +145,42 @@ impl Felt {
     fn add(&mut self, at: At, subject: Name) {
         match at {
             At::Own => self.own = true,
-            At::Within => self.far.get_or_insert_default().within.add(subject),
-            At::After => self.far.get_or_insert_default().after.add(subject),
+            At::Within { deep } => {
+                let far = self.far.get_or_insert_default();
+                far.within.add(subject);
+                far.deep |= deep;
+            }
+            At::After { later, inside } => {
+                let far = self.far.get_or_insert_default();
+                far.after.add(subject);
+                far.later |= later;
+                far.inside |= inside;
+            }
         }
     }
 }
-/// Where the element that a rule is for is, seen from the one a compound is
-/// about. Only the step next to that compound counts: whatever is beside or
-/// within something in an element is in that element too.
+/// Where the subject may be, seen from the current compound as the
+/// selector is read from right to left.
 #[derive(Clone, Copy, PartialEq)]
 enum At {
     Own,
-    Within,
-    After,
+    Within { deep: bool },
+    After { later: bool, inside: bool },
+}
+impl At {
+    fn across(self, c: Comb) -> Self {
+        match c {
+            Comb::Next | Comb::Later => Self::After {
+                // A + B + C can reach beyond A's immediate neighbour.
+                later: c == Comb::Later || matches!(self, Self::After { .. }),
+                // A + B C reaches into B but never into a sibling of B.
+                inside: matches!(self, Self::Within { .. } | Self::After { inside: true, .. }),
+            },
+            _ => Self::Within {
+                deep: c != Comb::Child || self != Self::Own,
+            },
+        }
+    }
 }
 
 pub type Asked = (Option<AttrTest>, Felt);
@@ -223,7 +267,7 @@ impl Speaks {
         end: Option<&SelectorList>,
     ) {
         for l in start.into_iter().chain(end) {
-            for at in [At::Own, At::Within] {
+            for at in [At::Own, At::Within { deep: true }] {
                 let seen = Seen {
                     at,
                     subject: name_in(s.subject()),
@@ -283,7 +327,7 @@ impl Speaks {
                     self.has_beside |= beside && seen.has;
                     seen.out |= seen.loose;
                     leads |= seen.loose;
-                    seen.at = if beside { At::After } else { At::Within };
+                    seen.at = seen.at.across(*c);
                     from = i + 1;
                 }
                 Part::Id(t) => add(self.ids.entry(t.loose_key()).or_default(), &seen),
@@ -307,7 +351,7 @@ impl Speaks {
                     leads |= out;
                     self.list(l, seen);
                     let inner = Seen {
-                        at: At::Within,
+                        at: At::Within { deep: true },
                         subject: ANY,
                         ..seen
                     };
@@ -499,12 +543,10 @@ mod tests {
         let far = one(class(&m, "x", "b x"));
         let far = far.far().expect("it is felt further in");
         assert!(far.after.is_empty());
-        assert!(far.within.takes(&[class_name(Text::from("x").loose_key())]));
-        assert!(!far.within.takes(&[class_name(Text::from("y").loose_key())]));
+        assert!(far.within.takes(class_name(Text::from("x").loose_key())));
+        assert!(!far.within.takes(class_name(Text::from("y").loose_key())));
         let after = one(class(&m, "", "c"));
-        assert!(after
-            .far()
-            .is_some_and(|f| f.after.takes(&[kind_name("i")])));
+        assert!(after.far().is_some_and(|f| f.after.takes(kind_name("i"))));
         assert!(one(class(&m, "d", "")).has);
         assert!(one(class(&m, "e", ""))
             .far()
@@ -535,8 +577,8 @@ mod tests {
             let all = class(&m, name, "");
             assert_eq!(all[0].own, name != "a", "{name}");
             let far = all[0].far().expect("it is felt further in");
-            assert!(far.within.takes(&[class_name(Text::from("x").loose_key())]));
-            assert!(!far.within.takes(&[class_name(Text::from("y").loose_key())]));
+            assert!(far.within.takes(class_name(Text::from("x").loose_key())));
+            assert!(!far.within.takes(class_name(Text::from("y").loose_key())));
         }
         assert!(!asks_for_scope(&of(":scope > a:has(b), :not(:scope)")));
         assert!(asks_for_scope(&of("a:not(:has(:is(:scope)))")));

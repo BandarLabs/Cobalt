@@ -91,6 +91,8 @@ enum Source {
     Hash(String),
     Inline,
     Eval,
+    /// Only for WebAssembly.
+    WasmEval,
     /// As [`Source::Eval`] for a page that has its texts looked at.
     LookedEval,
     /// Hashes count for what stands in attributes too.
@@ -292,6 +294,7 @@ fn source(word: &str) -> Option<Source> {
             "self" => Source::Own,
             "unsafe-inline" => Source::Inline,
             "unsafe-eval" => Source::Eval,
+            "wasm-unsafe-eval" => Source::WasmEval,
             "trusted-types-eval" => Source::LookedEval,
             "unsafe-hashes" => Source::Hashes,
             "strict-dynamic" => Source::Dynamic,
@@ -784,8 +787,11 @@ struct Asked<'a> {
 }
 impl Asked<'_> {
     fn directive(&self) -> &'static str {
-        match (self.what, self.blocked) {
-            (What::Script, "eval") => "script-src",
+        // An address that is a script is no attribute, though it is asked
+        // about like one.
+        match (self.what, self.blocked, self.whose) {
+            (What::Script, "eval" | "wasm-eval", _) => "script-src",
+            (What::Handler, _, None) => "script-src-elem",
             _ => self.what.names()[0],
         }
     }
@@ -845,6 +851,7 @@ fn judge(
         let whom = match (asked.blocked, asked.what) {
             ("", _) => "a thing without an address",
             ("eval", _) => "to make a script of a text",
+            ("wasm-eval", _) => "WebAssembly",
             ("inline", What::Script) => "a script that stands in the page",
             ("inline", What::Style) => "a style that stands in the page",
             ("inline", What::StyleHere) => "a style in an attribute",
@@ -1517,6 +1524,25 @@ pub fn may_make(vm: &mut Vm, text: &str) -> bool {
         is_named
             || sums.next().is_none() && has(list, &Source::Eval)
             || is_looked && has(list, &Source::LookedEval)
+    })
+}
+/// Whether a page may have WebAssembly.
+#[cfg(feature = "wasm")]
+pub fn may_compile(vm: &mut Vm) -> bool {
+    let Some((doc, all)) = here(vm) else {
+        return true;
+    };
+    let asked = Asked {
+        doc,
+        whose: None,
+        what: What::Script,
+        blocked: "wasm-eval",
+        text: "",
+        line: None,
+        written: None,
+    };
+    judge(vm, &all, &asked, |_, list| {
+        has(list, &Source::Eval) || has(list, &Source::WasmEval)
     })
 }
 /// Makes a script of a text that has been asked about already.

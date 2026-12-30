@@ -153,7 +153,17 @@ fn with_level_lines(
             };
             Kind::Replaced(looked_at::sized(vm, n, whole))
         }
-        "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
+        "video" => match crate::media::film_size(p, n) {
+            Some(size) => {
+                let [w, h] = size.map(|s| s as f32);
+                Kind::Replaced(Natural {
+                    size: [Some(w), Some(h)],
+                    ratio: Some(w / h),
+                    is_field: false,
+                })
+            }
+            None => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
+        },
         "audio" => fixed(300.0, 54.0),
         "iframe" => {
             let axis = d.fits_frame.map(|fit| fit.axis(d.look.mode.vertical));

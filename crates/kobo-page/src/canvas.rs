@@ -5,6 +5,8 @@
 
 pub mod bitmap;
 mod draw;
+#[cfg(feature = "gl")]
+pub(crate) use draw::{may_be_read, source, Source};
 mod letters;
 pub mod offscreen;
 mod path;
@@ -771,6 +773,18 @@ fn image_data(vm: &mut Vm, width: u32, height: u32, numbers: Numbers) -> Res<Val
     let d = points(vm, width, height, numbers)?;
     Ok(new_object(vm, &IMAGE_DATA, d).into())
 }
+/// The size and the points of an `ImageData`. `None` for anything else, and
+/// inside for one whose buffer was handed over.
+#[cfg(feature = "gl")]
+#[allow(clippy::type_complexity)]
+pub fn points_of(vm: &mut Vm, v: Value) -> Option<Option<([u32; 2], Vec<u8>)>> {
+    let d = vm.host_data::<ImageData>(v)?;
+    let (size, data) = ([d.width, d.height], d.data);
+    let bytes = data.as_object().and_then(|o| vm.buffer_bytes(o));
+    let all = size[0] as usize * size[1] as usize * 4;
+    let bytes = bytes.filter(|b| b.len() >= all).map(<[u8]>::to_vec);
+    Some(bytes.map(|b| (size, b)))
+}
 fn this_data<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut ImageData> {
     if vm.host_data::<ImageData>(c.this).is_none() {
         return illegal_this(vm);
@@ -924,6 +938,24 @@ pub fn known_context(vm: &mut Vm, c: &Call) -> Res<Option<Value>> {
     }
     Ok(known)
 }
+/// The same for one that is drawn on by the graphics processor.
+#[cfg(feature = "gl")]
+fn context_in_space(vm: &mut Vm, c: &Call, two: bool, options: Value) -> Res<Value> {
+    let known = known_context(vm, c)?;
+    if known.is_some_and(|v| !crate::webgl::is_context(vm, v)) {
+        return Ok(Value::NULL);
+    }
+    let is_offscreen = offscreen::context_of(vm, c.this).is_some();
+    let node = match is_offscreen {
+        true => offscreen::node(vm, c)?,
+        false => conv::node(vm, c.this)?,
+    };
+    let v = crate::webgl::context(vm, c.this, node, two, options)?;
+    if is_offscreen && v.is_object() {
+        offscreen::set_context(vm, c.this, v);
+    }
+    Ok(v)
+}
 /// `getContext` of both kinds of canvases: the context is the same one each
 /// time, and there is none for a script that wants another kind.
 pub fn context(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -934,7 +966,16 @@ pub fn context(vm: &mut Vm, c: &Call) -> Res<Value> {
     let draws = match &*kind {
         "2d" => true,
         "bitmaprenderer" => false,
-        "webgl" | "webgl2" | "webgpu" => {
+        #[cfg(feature = "gl")]
+        "webgl" | "webgl2" => return context_in_space(vm, c, &kind == "webgl2", options),
+        #[cfg(feature = "gl")]
+        "experimental-webgl" if !is_offscreen => return context_in_space(vm, c, false, options),
+        #[cfg(not(feature = "gl"))]
+        "webgl" | "webgl2" => {
+            known_context(vm, c)?;
+            return Ok(Value::NULL);
+        }
+        "webgpu" => {
             known_context(vm, c)?;
             return Ok(Value::NULL);
         }
@@ -944,6 +985,10 @@ pub fn context(vm: &mut Vm, c: &Call) -> Res<Value> {
     // Reading them may run a script that asks for a context itself.
     let settings = Settings::read(vm, options)?;
     if let Some(v) = known_context(vm, c)? {
+        #[cfg(feature = "gl")]
+        if crate::webgl::is_context(vm, v) {
+            return Ok(Value::NULL);
+        }
         let is_it = vm.host_data::<Context>(v).is_some() == draws;
         return Ok(if is_it { v } else { Value::NULL });
     }
@@ -973,6 +1018,10 @@ pub fn context(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// `width` or `height` was set, which begins everything anew, even if it was
 /// the same before.
 pub fn resized(vm: &mut Vm, n: NodeId) {
+    #[cfg(feature = "gl")]
+    if crate::webgl::resized(vm, n) {
+        return;
+    }
     pixels::clear(vm, n);
     let slot = page(vm).slots.context;
     let known = page(vm).wrapper(n).and_then(|o| vm.own_data(o, slot));
@@ -1008,6 +1057,12 @@ pub fn file(
         .then(|| vm.to_number(quality))
         .transpose()?;
     draw::may_be_read(vm, n)?;
+    #[cfg(feature = "gl")]
+    if crate::webgl::is_here(vm, n) {
+        let image = crate::webgl::read(vm, n);
+        let c = image.and_then(|i| kobo_paint::canvas::Canvas::of(&i));
+        return Ok(c.map(|mut c| c.file(&kind, quality)));
+    }
     Ok(pixels::file(vm, n, &kind, quality))
 }
 
@@ -1056,8 +1111,8 @@ mod tests {
             "30,0,0,30",
         );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
-        // A kind that nobody writes is the one that all can read. Whether photos
-        // are written hangs on what is built together with this.
+        // An unsupported format always falls back to PNG. The browser
+        // enables the JPEG encoder when both packages build together.
         is(
             "c.toDataURL('image/unknown', 0.5).split(';')[0]",
             "data:image/png",

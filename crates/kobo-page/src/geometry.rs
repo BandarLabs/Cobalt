@@ -81,8 +81,11 @@ pub(crate) fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
 fn this_laid_out(vm: &mut Vm, c: &Call) -> Res<NodeId> {
     layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
+    // Asking about skipped content refreshes layout. If it opened a
+    // subtree, finish that second layout even for a non-yielding caller.
     if crate::boxes::unseen::ask(vm, n) {
         layout::wait_for(vm, What::Boxes)?;
+        layout::refresh_for_script(vm);
     }
     Ok(n)
 }
@@ -226,21 +229,21 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
     if visible && crate::css::value(vm, n, "visibility") != "visible" {
         return Ok(Value::FALSE);
     }
-    if opacity {
-        let p = page(vm);
-        let all: Vec<NodeId> = crate::focus::flat_ancestors(p, n)
-            .filter(|&a| p.dom.is_element(a))
-            .collect();
-        for a in std::iter::once(n).chain(all) {
-            if crate::css::value(vm, a, "opacity") == "0" {
-                return Ok(Value::FALSE);
-            }
-        }
+    if opacity && is_see_through(vm, n) {
+        return Ok(Value::FALSE);
     }
     if near && crate::boxes::unseen::is_far_off(vm, n) {
         return Ok(Value::FALSE);
     }
     Ok(Value::TRUE)
+}
+/// Whether an element, or something that it is in, has no opacity at all.
+pub fn is_see_through(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    let all: Vec<NodeId> = crate::focus::flat_ancestors(p, n)
+        .filter(|&a| p.dom.is_element(a))
+        .collect();
+    { all.into_iter() }.any(|a| crate::css::value(vm, a, "opacity") == "0")
 }
 /// Without a layout only the page itself is ever scrolled.
 fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -478,7 +481,10 @@ fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::num(all[c.data as usize].round()));
     }
     if c.data >= 2 {
-        let r = ask(vm, |b, p| b.offset_size(p, n)).unwrap_or_default();
+        // Nothing has run since this_laid_out. Borrow the current layout
+        // in place instead of taking it out of the page for each read.
+        let p = page(vm);
+        let r = p.part_ref::<Boxes>().unwrap().offset_size(p, n);
         let by = zoom_of(vm, n);
         return Ok(Value::num((r[c.data as usize - 2] / by).round()));
     }
@@ -491,7 +497,10 @@ fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
     // Places in a body that is not positioned are told from the page.
     let up = up
         .filter(|&u| Some(u) != body || p.part_ref::<Boxes>().is_some_and(|b| b.is_positioned(u)));
-    let at = ask(vm, |b, p| b.has_box(n).then(|| b.between(p, n, up))).flatten();
+    let at = p
+        .part_ref::<Boxes>()
+        .filter(|b| b.has_box(n))
+        .map(|b| b.between(p, n, up));
     let by = zoom_of(vm, n);
     Ok(Value::num(
         (at.unwrap_or_default()[c.data as usize] / by).round(),

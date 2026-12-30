@@ -238,6 +238,47 @@ impl Flow {
         Some(piece)
     }
 
+    /// A positioned box can start in a column before its containing block.
+    /// There is no block-axis overflow clip from that holder in those columns.
+    /// Only return it when the entire box being painted is before its first
+    /// fragment, leaving boxes spanning the boundary to the ordinary clip.
+    pub fn absent_column_clip(&self, id: Id) -> Option<Id> {
+        if !self.has_columns || !self.has_out {
+            return None;
+        }
+        let node = self.node(id);
+        let p = &node.place;
+        let positioned = if node.look.is_out() { id } else { p.holder };
+        if positioned == crate::PAGE || !self.node(positioned).look.is_out() {
+            return None;
+        }
+        let slice = self.slice(positioned)?;
+        let out = &self.node(positioned).place;
+        let holder = out.holder;
+        if holder == crate::PAGE || self.is_in_lines(id) || self.is_in_lines(holder) {
+            return None;
+        }
+        let area = self.slice(holder)?;
+        let block = area.mode.block();
+        let overflow = self.node(holder).look.overflow;
+        if slice.owner != area.owner
+            || overflow[block] != Overflow::Clip
+            || overflow[area.mode.line()] != Overflow::Visible
+            || slice.first() >= area.first()
+        {
+            return None;
+        }
+        let size = p.size[block];
+        let start = match self.slice(id) {
+            Some(s) if s.owner == area.owner => s.start,
+            Some(_) => return None,
+            // An unsplit child is still relative to the positioned box.
+            None => slice.start + Axes::in_box(area.mode, out.size).in_flow(p.at, p.moved, size),
+        };
+        let edge = area.breaks[area.first()][0];
+        (start >= area.breaks[0][0] && start + size <= edge + 0.01).then_some(holder)
+    }
+
     fn slice(&self, id: Id) -> Option<&Slice> {
         self.node(id).rare.as_ref()?.column_slice.as_ref()
     }
@@ -458,6 +499,7 @@ impl Flow {
         .min(1000.0);
         let whole = run.line;
         let each = ((whole - gap * (n - 1.0)) / n).max(0.0);
+        run.column_step = each + gap;
         let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
         let wraps = look.column_wrap.unwrap_or(look.column_height.is_some());
         let grid = (look.column_height.or(run.base).filter(|_| wraps))
@@ -635,7 +677,7 @@ impl Flow {
             && overs.is_empty()
             && (nested_lines || limit.is_none())
         {
-            self.nested_room(run, nested_lines)
+            self.nested_room(run, nested_lines, n)
         } else {
             None
         };
@@ -1438,25 +1480,47 @@ impl Flow {
         } else {
             high
         };
+        let last_row = positions(starts.len() - 1).1;
+        let mut tail = auto_rows.last().map_or(high, |r| r.1);
+        let auto_lines = nested.is_some() && nested_lines && run.base.is_none();
+        if last_row > 0 && (auto_lines || nested.is_some_and(|room| room.block_step.is_some())) {
+            tail = starts[last_row * n..]
+                .iter()
+                .enumerate()
+                .map(|(i, start)| {
+                    starts.get(last_row * n + i + 1).copied().unwrap_or(bottom) - start
+                })
+                .fold(0.0, f32::max);
+        }
+        if let Some(room) = nested.filter(|r| r.block_step.is_some() && last_row > 0) {
+            // A monolithic child can overflow the final outer column.
+            tail = tail.min(room.stride);
+        }
+        let row_height = |row: usize| {
+            if auto_lines && row == last_row {
+                tail
+            } else {
+                auto_rows.get(row).map_or(rule_height, |r| r.1)
+            }
+        };
         let between = (1..starts.len()).filter_map(|c| {
             let (column, row) = positions(c);
             (column > 0).then_some([
                 column as f32 * (each + gap) - gap / 2.0,
                 row_top(row),
-                auto_rows.get(row).map_or(rule_height, |r| r.1),
+                row_height(row),
             ])
         });
         let between: Vec<_> = between.collect();
         if !between.is_empty() {
             self.node_mut(run.owner).rare().between.extend(between);
         }
-        let last_row = positions(starts.len() - 1).1;
         for i in 0..=last_row {
             let used = match last_row {
                 0 => starts.len(),
                 _ => starts.len().saturating_sub(i * n).min(n),
             };
-            let long = auto_rows.get(i).map_or(rule_height, |r| r.1);
+            let long = row_height(i);
             let row = rules::Row {
                 top: row_top(i),
                 bottom: row_top(i) + long,
@@ -1469,20 +1533,6 @@ impl Flow {
         if last_row > 0 && nested.is_none() {
             let rows = (1..=last_row).map(|i| [0.0, row_top(i) - row_gap / 2.0, whole]);
             self.node_mut(run.owner).rare().between_rows.extend(rows);
-        }
-        let mut tail = auto_rows.last().map_or(high, |r| r.1);
-        if last_row > 0 && nested.is_some_and(|room| room.block_step.is_some()) {
-            tail = starts[last_row * n..]
-                .iter()
-                .enumerate()
-                .map(|(i, start)| {
-                    starts.get(last_row * n + i + 1).copied().unwrap_or(bottom) - start
-                })
-                .fold(0.0, f32::max);
-        }
-        if let Some(room) = nested.filter(|r| r.block_step.is_some() && last_row > 0) {
-            // A monolithic child can overflow the final outer column.
-            tail = tail.min(room.stride);
         }
         run.y = row_top(last_row) + tail;
         run.strut = Default::default();

@@ -11,6 +11,60 @@ pub const EVERYWHERE: &str = "
     [id^=div-gpt-ad] { min-height: 0 !important; height: auto !important }
 ";
 
+/// Boxes for advertisements by the names that pages give them, for a program
+/// that lets none through.
+///
+/// A name has to begin a word, as `ad-slot` also ends that of a thing to
+/// upload with. One that has a heading, a form or a film in it is no such box
+/// but something around the page that is called after one.
+pub fn ads() -> String {
+    const NAMES: [&str; 17] = [
+        "ad-slot",
+        "ad_slot",
+        "adslot",
+        "AdSlot",
+        "ad-container",
+        "ad-wrapper",
+        "ad-unit",
+        "ad-banner",
+        "ad-placeholder",
+        "ad-leaderboard",
+        "ads-container",
+        "ads-wrapper",
+        "top-banner-ad",
+        "advert-",
+        "advertisement",
+        "adsbygoogle",
+        "dfp-ad",
+    ];
+    const OTHERS: [&str; 11] = [
+        "[id^=google_ads_]",
+        "[id^=div-gpt-ad]",
+        "[id^=ad-slot]",
+        "[id^=taboola-]",
+        "[data-ad-slot]",
+        "[data-ad-unit]",
+        "[data-google-query-id]",
+        "[data-component=ad-slot]",
+        "[data-testid=ad-unit]",
+        "[data-concert]",
+        "amp-ad",
+    ];
+    let names = NAMES.map(|n| format!("[class^=\"{n}\"], [class*=\" {n}\"]"));
+    let names = names.join(", ");
+    let holds = "h1, h2, h3, main, article, form, video, iframe[allowfullscreen]";
+    let not = "html, body, main, article, form, video, input, button, a, h1, h2, h3";
+    // Every element of every page is held against these. Each kind stands alone,
+    // so that one without such an attribute is passed over at once, and most
+    // classes are left at the first look, as all the names have these letters.
+    let classes = format!(":is([class*=ad], [class*=Ad]):is({names})");
+    let all = std::iter::once(classes).chain(OTHERS.map(String::from));
+    let all: Vec<String> = all
+        .map(|one| format!("{one}:not({not}):not(:has({holds}))"))
+        .collect();
+    format!("{} {{ display: none !important }}", all.join(", "))
+}
+
 /// A site and the styles that are added to its pages. They are as strong as
 /// those of the browser itself, so only what is `!important` in them holds
 /// against the page.
@@ -23,6 +77,10 @@ pub struct Site {
 /// The player says that no video can be played, puts the video out of sight and
 /// shows buttons that do nothing. In its place the picture of the video is
 /// seen, with the button that every video has here: see [`crate::film`].
+///
+/// A program that plays what scripts put together has no need of it, and there
+/// it would take away the player's own buttons.
+#[cfg(not(feature = "streams"))]
 const YOUTUBE: Site = Site {
     starts: &["https://www.youtube.com/", "https://m.youtube.com/"],
     sheet: "
@@ -41,7 +99,11 @@ const NEW_YORK_TIMES: Site = Site {
         :has(> [data-testid=StandardAd]):not(:has(iframe)) { display: none !important }
     ",
 };
-const ALL: &[Site] = &[YOUTUBE, NEW_YORK_TIMES];
+const ALL: &[Site] = &[
+    #[cfg(not(feature = "streams"))]
+    YOUTUBE,
+    NEW_YORK_TIMES,
+];
 
 /// What there is for the page with this address, by its number in the list.
 pub fn of(address: &str) -> Option<(usize, &'static Site)> {
@@ -70,6 +132,53 @@ mod tests {
         let code = "['div-gpt-ad-1', 'div-gpt-ad-2', 'other']
             .map(i => document.getElementById(i).offsetHeight).join()";
         assert_eq!(p.eval(code).unwrap(), "0,50,330");
+    }
+
+    #[test]
+    fn the_buttons_of_a_player_are_left_where_films_are_shown() {
+        let options = Options {
+            fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let mut p = LivePage::new(
+            "https://www.youtube.com/watch?v=a",
+            options,
+            Box::new(Offline::new()),
+        );
+        p.read("<div class=html5-video-player><div id=bar style='height: 40px'></div></div>");
+        p.end();
+        let shown = if cfg!(feature = "streams") { "40" } else { "0" };
+        assert_eq!(
+            p.eval("document.getElementById('bar').offsetHeight")
+                .unwrap(),
+            shown
+        );
+    }
+
+    #[test]
+    fn boxes_for_advertisements_are_closed_where_none_come() {
+        let look = |closes_ads| {
+            let options = Options {
+                fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+                closes_ads,
+                ..Options::default()
+            };
+            let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+            p.read(
+                "<style>div { height: 9px }</style>
+                 <div class='ad-slot-header__wrapper'><p>Advertisement</p></div>
+                 <div class='x ad-container'></div><div data-ad-slot=1></div>
+                 <div class='AdSlot-styles__Box-sc-1'></div>
+                 <div class='upload-slot load-slot'></div><div class='head-container'></div>
+                 <div class='ad-wrapper'><h2>News</h2></div><div class='adsorption'></div>",
+            );
+            p.end();
+            let code =
+                "[...document.querySelectorAll('body > div')].map(e => e.offsetHeight).join()";
+            p.eval(code).unwrap()
+        };
+        assert_eq!(look(true), "0,0,0,0,9,9,9,9");
+        assert_eq!(look(false), "9,9,9,9,9,9,9,9");
     }
 
     #[test]

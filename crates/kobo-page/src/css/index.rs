@@ -9,7 +9,7 @@ use super::media::{self, Named};
 use super::registry::Registered;
 use super::rules::{Rule, Rules, Sheet, What};
 use super::speaks::{
-    asks_for_scope, attr_name, class_name, id_name, kind_name, names_of, Name, Speaks,
+    any_name, asks_for_scope, attr_name, class_name, id_name, kind_name, Name, Speaks,
 };
 use kobo_dom::select::{Comb, Part as Piece, PseudoElement, Selector, SelectorList};
 use kobo_dom::{Dom, NodeId};
@@ -80,8 +80,16 @@ pub struct Candidate {
 }
 impl Candidate {
     /// Whether an element with these marks may have all it must have.
-    pub fn may_be(&self, marks: u64) -> bool {
+    pub fn may_be(
+        &self,
+        marks: u64,
+        above: &mut Option<Bloom>,
+        read: impl FnOnce() -> Bloom,
+    ) -> bool {
+        // Most candidates, including common user-agent rules, need no
+        // names above the subject. Build the filter on the first use.
         self.own & !marks == 0
+            && (self.needs[0] == NOTHING || above.get_or_insert_with(read).may_fit(self))
     }
 }
 const NOTHING: u32 = u32::MAX;
@@ -102,7 +110,7 @@ impl Bloom {
         let one = |bit: u32| self.0[(bit >> 6) as usize] >> (bit & 63) & 1 == 1;
         one(p & 1023) && one(p >> 10)
     }
-    pub fn may_fit(&self, c: &Candidate) -> bool {
+    fn may_fit(&self, c: &Candidate) -> bool {
         c.needs.iter().all(|&p| p == NOTHING || self.has(p))
     }
 }
@@ -114,9 +122,14 @@ fn mark(n: Name) -> u64 {
 /// The names of an element, of its classes, its id and all its attributes as
 /// marks. Most rules in the same drawer ask for one more of these that is not
 /// there, and this tells so without a look at the selector.
-pub fn marks_of(dom: &Dom, n: NodeId, names: &mut Vec<Name>) -> u64 {
-    names_of(dom, n, names);
-    let own = names.iter().fold(0, |all, n| all | mark(*n));
+pub fn marks_of(dom: &Dom, n: NodeId) -> u64 {
+    let mut own = 0;
+    if any_name(dom, n, |name| {
+        own |= mark(name);
+        own == u64::MAX
+    }) {
+        return own;
+    }
     let attrs = dom.element(n).into_iter().flat_map(|e| &e.attrs);
     attrs.fold(own, |all, a| all | mark(attr_name(&a.name.local)))
 }
@@ -159,6 +172,8 @@ fn needs(s: &Selector) -> [u32; 3] {
             Piece::Id(t) => id_name(t.loose_key()),
             Piece::Class(t) => class_name(t.loose_key()),
             Piece::Type { lower, .. } => kind_name(lower),
+            // Values and namespaces still need the full matcher.
+            Piece::Attr(a) => attr_name(a.lower()),
             _ => continue,
         };
         if above && free < out.len() {
@@ -615,9 +630,28 @@ impl Builder<'_> {
             false => list,
         };
         for (i, s) in list.all.iter().enumerate() {
-            if s.is_invalid() || s.is_deeper() {
+            if s.is_invalid() {
                 continue;
             }
+            // Keep the slot's generated content separate from the host's.
+            // Preserve the original selector for matching and specificity.
+            let nested = if s.is_deeper() {
+                let mut parts = s.subject().iter().filter_map(|p| match p {
+                    Piece::Element(e) => Some(&*e.name),
+                    _ => None,
+                });
+                let name = match (parts.next(), parts.next(), parts.next()) {
+                    (Some("details-content"), Some("before"), None) => "details-content::before",
+                    (Some("details-content"), Some("after"), None) => "details-content::after",
+                    _ => continue,
+                };
+                Some(Rc::new(PseudoElement {
+                    name: name.into(),
+                    arg: None,
+                }))
+            } else {
+                None
+            };
             // Nobody waits for a change in what these are for.
             let starts = self.is_starting;
             if !starts {
@@ -634,7 +668,10 @@ impl Builder<'_> {
             }
             self.index.speaks.scoped |= !is_steady && !starts;
             let entry = self.index.entries.len() as u32;
-            let which = s.element().map_or(0, |p| number(self.pseudos, p));
+            let which = nested
+                .as_ref()
+                .or_else(|| s.element())
+                .map_or(0, |p| number(self.pseudos, p));
             self.index.entries.push(Entry {
                 rule: r.clone(),
                 list: list.clone(),
@@ -931,4 +968,35 @@ pub fn fixed(
     let run = t.runs.into_iter().next().unwrap_or_default();
     run.place.set(place);
     run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ancestor_names_are_requested_only_for_surviving_ancestor_tests() {
+        let mut above = None;
+        let could = |css: &str, marks, above: &mut Option<Bloom>, read: fn() -> Bloom| {
+            let list = kobo_dom::select::parse(css, &Default::default()).unwrap();
+            let s = &list.all[0];
+            let c = Candidate {
+                entry: 0,
+                needs: needs(s),
+                own: asked(s.subject()),
+            };
+            c.may_be(marks, above, read)
+        };
+        let unused: fn() -> Bloom = || panic!("read the ancestors");
+        assert!(could("span.icon", u64::MAX, &mut above, unused));
+        assert!(could("div + span", u64::MAX, &mut above, unused));
+        assert!(!could("div span", 0, &mut above, unused));
+        assert!(could("div > span", u64::MAX, &mut above, || {
+            let mut bloom = Bloom::default();
+            bloom.add(kind_name("div"));
+            bloom
+        }));
+        assert!(!could("section span", u64::MAX, &mut above, unused));
+        assert!(could("div span", u64::MAX, &mut above, unused));
+    }
 }

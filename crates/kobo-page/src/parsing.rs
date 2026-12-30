@@ -167,7 +167,9 @@ pub fn read_document(
     };
     let doc = page(vm).dom.make_document(data);
     if html {
-        read_html(vm, doc, text);
+        if !kobo_dom::parse::plain_document(&mut page(vm).dom, doc, text) {
+            read_html(vm, doc, text);
+        }
         return Some(doc);
     }
     if let Err(e) = kobo_dom::xml::parse_document(&mut page(vm).dom, doc, text) {
@@ -217,9 +219,10 @@ fn parse_from_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     ) {
         return Err(vm.type_error(&format!("'{kind}' is not a type of document to read.")));
     }
-    let text = comply_text(vm, c.this, text, "DOMParser parseFromString")?.to_str();
+    let text = comply_text(vm, c.this, text, "DOMParser parseFromString")?;
     let url = own_url(vm);
-    let doc = read_document(vm, &text, &kind, &url, false).expect("only a strict one fails");
+    let doc =
+        read_document(vm, &text.markup(), &kind, &url, false).expect("only a strict one fails");
     let v = wrap_document(vm, doc);
     crate::changes::settle(vm)?;
     Ok(v)

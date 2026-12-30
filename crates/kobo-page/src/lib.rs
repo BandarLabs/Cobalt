@@ -97,6 +97,8 @@ mod layout_tests;
 pub mod lists;
 pub mod live;
 pub mod location;
+#[cfg(feature = "locked")]
+pub mod locked;
 mod locks;
 #[cfg(test)]
 mod marker_tests;
@@ -151,6 +153,11 @@ pub mod sockets;
 pub mod sound;
 pub mod speculation;
 pub mod storage;
+#[cfg(feature = "streams")]
+pub mod stream;
+#[cfg(not(feature = "streams"))]
+#[path = "stream/none.rs"]
+mod stream;
 pub mod streaming;
 pub mod streams;
 pub mod suffixes;
@@ -172,11 +179,8 @@ mod use_tests;
 #[cfg(test)]
 mod view_tests;
 pub mod viewport;
-#[cfg(feature = "wasm-memory")]
+#[cfg(all(feature = "wasm-memory", not(feature = "wasm")))]
 mod wasm_memory;
-pub mod whole;
-#[cfg(test)]
-mod whole_tests;
 pub mod window;
 pub mod windows;
 pub mod workers;
@@ -225,3 +229,10 @@ pub mod tables;
 pub mod tracks;
 pub mod validity;
 pub mod value_range;
+#[cfg(feature = "wasm")]
+mod wasm;
+#[cfg(feature = "gl")]
+pub mod webgl;
+pub mod whole;
+#[cfg(test)]
+mod whole_tests;

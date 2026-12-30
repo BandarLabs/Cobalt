@@ -205,7 +205,7 @@ impl Vm {
     }
     fn swap_memory(&mut self, o: Obj, memory: &SharedMemory) {
         if let Kind::Buffer(b) = &mut self.heap.obj_mut(o).kind {
-            std::mem::swap(&mut b.bytes, &mut *lock(&memory.0.bytes));
+            std::mem::swap(b.bytes.own(), &mut *lock(&memory.0.bytes));
         }
     }
     /// Lets the other engines run, if there are any, for a moment or until the

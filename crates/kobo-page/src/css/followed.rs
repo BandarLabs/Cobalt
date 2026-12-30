@@ -8,7 +8,7 @@ use super::cascade::{self, Key};
 use super::decl::{Name, Val};
 use super::matching;
 use super::motion::{
-    call_off, follow, is_over, list, listened, look, motions, plan, Animation, Under,
+    call_off, follow, is_over, list, listened, look, motions, moving, plan, Animation, Under,
 };
 use super::props;
 use super::rules::What;
@@ -296,6 +296,18 @@ pub(super) fn is_off(vm: &mut Vm, k: Key, name: &str) -> bool {
     !off.is_empty() && off.iter().any(|x| x.0 == k && *x.1 == *name)
 }
 
+/// Whether a script has the say in a movement.
+pub fn is_steered(vm: &mut Vm, of: &OfSheet) -> bool {
+    let m = motions(vm);
+    let u = match of.is_transition {
+        true => m.transitions.get(&(of.key, Name::of(&of.name))),
+        false => {
+            let all = m.animations.get(&of.key);
+            all.and_then(|all| all.iter().find(|u| u.name == of.name))
+        }
+    };
+    u.is_some_and(|u| u.is_steered)
+}
 /// A script has a movement do something else, so its events come at other
 /// times or not at all.
 pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
@@ -332,6 +344,9 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
         crate::task::cancel(vm, t);
     }
     u.is_steered = true;
+    if let Some(p) = &p {
+        moving::hand_over(vm, k, p);
+    }
     if p.is_none() && to.state != "idle" && to.state != "finished" {
         tell_round(vm, k, &mut u, to.time);
     }

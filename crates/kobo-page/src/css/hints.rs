@@ -162,13 +162,13 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
         for a in &e.attrs {
             let is_size = matches!(&*a.name.local, "width" | "height");
             if a.name.ns == ns!() && !(is_size && by != n) {
-                old(&mut b, dom, n, &a.name.local, a.value.to_str().trim());
+                old(&mut b, dom, n, &a.name.local, &a.value.to_str());
             }
         }
         if by != n {
             for name in [local_name!("width"), local_name!("height")] {
                 if let Some(v) = dom.attr(by, &name) {
-                    old(&mut b, dom, n, &name, v.to_str().trim());
+                    old(&mut b, dom, n, &name, &v.to_str());
                 }
             }
         }
@@ -448,7 +448,8 @@ fn column(b: &mut Block, dom: &Dom, n: NodeId) {
         at = dom.node(k).parent;
     }
 }
-fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
+fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, raw: &str) {
+    let v = raw.trim();
     let Some(tag) = dom.local(n) else { return };
     let cell = matches!(*tag, local_name!("td") | local_name!("th"));
     let row = matches!(&**tag, "tr" | "thead" | "tbody" | "tfoot");
@@ -457,6 +458,11 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
     let lower = v.to_ascii_lowercase();
     let mut set = |p: &str, v: &str| {
         b.set(p, v, false);
+    };
+    let color = |b: &mut Block, property| {
+        if let Some(value) = super::color::legacy(raw) {
+            b.set(property, &value, false);
+        }
     };
     match name {
         "width" | "height" => {
@@ -478,10 +484,14 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
             }
         }
         "bgcolor" if cell || row || matches!(&**tag, "body" | "table") => {
-            set("background-color", &old_color(v));
+            color(b, "background-color");
         }
-        "text" if **tag == *"body" => set("color", &old_color(v)),
-        "color" if **tag == *"font" => set("color", &old_color(v)),
+        "text" if **tag == *"body" => {
+            color(b, "color");
+        }
+        "color" if **tag == *"font" => {
+            color(b, "color");
+        }
         "face" if **tag == *"font" => set("font-family", v),
         "size" if **tag == *"font" => {
             let size = match v.trim_start_matches(['+', '-']).parse::<i32>() {
@@ -617,8 +627,8 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
             set("counter-reset", &to);
         }
         "color" if **tag == *"hr" => {
-            set("color", &old_color(v));
             set("border-style", "solid");
+            color(b, "color");
         }
         "noshade" if **tag == *"hr" => set("border-style", "solid"),
         // One that is filled is nothing but its edges.
@@ -686,7 +696,9 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
                 }
             }
         }
-        "bordercolor" if **tag == *"table" => set("border-color", &old_color(v)),
+        "bordercolor" if **tag == *"table" => {
+            color(b, "border-color");
+        }
         _ => {}
     }
 }
@@ -833,14 +845,6 @@ pub(crate) fn amount(v: &str) -> Option<(f64, bool)> {
 fn dimension(v: &str) -> Option<String> {
     let (n, is_share) = amount(v)?;
     Some(super::value::number(n) + if is_share { "%" } else { "px" })
-}
-/// Colors of old may leave out the `#`.
-fn old_color(v: &str) -> String {
-    let hex = matches!(v.len(), 3 | 6) && v.bytes().all(|b| b.is_ascii_hexdigit());
-    match hex && super::color::parse(v).is_none() {
-        true => format!("#{v}"),
-        false => v.into(),
-    }
 }
 #[cfg(test)]
 mod tests {

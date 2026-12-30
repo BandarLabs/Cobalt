@@ -379,10 +379,20 @@ impl Vm {
         self.make_buffer(
             self.intr.buffer_proto,
             BufferData {
-                bytes,
+                bytes: bytes.into(),
                 ..BufferData::default()
             },
         )
+    }
+    /// An `ArrayBuffer` over memory of the host. The host detaches it when that
+    /// memory is another one.
+    #[cfg(feature = "lent")]
+    pub fn new_lent_buffer(&mut self, lender: Box<dyn crate::data::Lender>) -> Obj {
+        let data = BufferData {
+            bytes: crate::data::Bytes::Lent(lender),
+            ..BufferData::default()
+        };
+        self.make_buffer(self.intr.buffer_proto, data)
     }
     /// The bytes of an `ArrayBuffer` or `SharedArrayBuffer`, or those a view
     /// covers.

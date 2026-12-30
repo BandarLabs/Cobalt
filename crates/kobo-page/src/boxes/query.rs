@@ -1072,6 +1072,13 @@ impl Boxes {
         let Some((d, id)) = self.find(p, n) else {
             return [0.0; 2];
         };
+        // A block contributes one rectangle at its own origin. Keep
+        // the same subpixel rounding as the union of line fragments.
+        if !d.flow.is_in_lines(id) {
+            let [w, h] = wide(d.flow.place(id).size);
+            let r = Way::HERE.rect([0.0, 0.0, w, h]);
+            return [r.width, r.height];
+        }
         let (_, _, all) = Boxes::parts(d, id);
         let r = Way::HERE;
         let all: Vec<Rect> = all.into_iter().map(|x| r.rect(x)).collect();
@@ -1167,6 +1174,9 @@ impl Boxes {
             return [0.0; 2];
         };
         let corner = |id: Id| -> [f64; 2] {
+            if !d.flow.is_in_lines(id) {
+                return wide(d.flow.origin(id));
+            }
             let (from, _, all) = Boxes::parts(d, id);
             let mut at = match from {
                 PAGE => [0.0; 2],

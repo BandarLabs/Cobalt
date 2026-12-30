@@ -86,6 +86,9 @@ impl Bend {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Brush {
     Solid(Color),
+    /// A film is shown here by the program, which finds the element by this
+    /// number. Where there is nobody to show it, it is a plain color.
+    Film(u32, Color),
     /// From one point to another, with places from 0 to 1 along the way.
     Linear {
         from: [f32; 2],
@@ -625,6 +628,26 @@ pub struct Layer {
     pub apart: bool,
     /// Moves along when the page is scrolled past it.
     pub stick: Option<Stick>,
+    /// The number of what a page may move from one picture to the next, so that
+    /// whoever has a sheet for it finds it again. 0 for all others.
+    pub mover: u32,
+}
+impl Layer {
+    /// Nothing happens to what is in such a layer but that it is cut off, so
+    /// each thing in it can be in one of its own.
+    pub fn is_only_a_frame(&self) -> bool {
+        self.opacity.is_none_or(|o| o >= 1.0)
+            && self.matrix.is_none()
+            && self.lean.is_none()
+            && self.filter.is_none()
+            && self.tint.is_none()
+            && self.blur <= 0.0
+            && self.shadow.is_none()
+            && self.corners.is_none()
+            && self.mask.is_none()
+            && self.blend == Blend::Normal
+            && !self.apart
+    }
 }
 
 /// What stands in space gets smaller the further away it is. A flat move is

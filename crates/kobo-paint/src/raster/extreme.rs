@@ -159,6 +159,7 @@ impl Dice {
     }
     fn layer(&mut self, deep: u32) -> Layer {
         Layer {
+            mover: 0,
             clip: self.is(3).then(|| self.shape()),
             opacity: self.is(3).then(|| self.number() / 40.0),
             matrix: self.is(3).then(|| self.numbers()),

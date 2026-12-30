@@ -246,7 +246,7 @@ pub fn expanded_length(body: &[u8], limit: u32) -> Result<usize, TaskError> {
 ///
 /// Every length below comes off the wire, so every step is checked against the
 /// real length rather than trusted and indexed with.
-fn header_length(body: &[u8]) -> Result<usize, TaskError> {
+pub(crate) fn header_length(body: &[u8]) -> Result<usize, TaskError> {
     let fixed = body.get(..FIXED_HEADER).ok_or(TaskError::Unreachable)?;
     if fixed[..2] != MAGIC || fixed[2] != DEFLATE {
         return Err(TaskError::Unreachable);

@@ -308,6 +308,8 @@ intrinsics! {
     promise_resolve, generator_next, function_call, function_apply,
     /// The getter of `Array[Symbol.species]`.
     array_species,
+    /// The original getter of `%TypedArray%.prototype.length`.
+    typed_array_length,
     /// `Error`, for its `stackTraceLimit`.
     error,
     /// `Iterator`.

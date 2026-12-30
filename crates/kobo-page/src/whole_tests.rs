@@ -101,6 +101,30 @@ fn the_reader_leaves_with_a_key_that_the_page_never_hears_of() {
 }
 
 #[test]
+fn a_frame_hears_each_time_that_it_is_larger_or_smaller() {
+    let html = "<script>var log = []</script><iframe id=f width=300 height=150 \
+         style='border:0' srcdoc=\"<script>onresize = () => \
+         parent.log.push(innerWidth + 'x' + innerHeight)</script>\"></iframe>";
+    let options = Options {
+        frames: crate::live::Frames::Seen,
+        book: Some(std::rc::Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let mut p = shown_with(options, html, "").0;
+    // As a program does that shows the page.
+    let mut then = |js: &str| {
+        p.eval(js).expect("the script runs");
+        assert!(p.scene().is_some());
+        p.run(Duration::from_secs(1));
+    };
+    then("log.length");
+    then("f.width = 400, 0");
+    then("f.height = 200, 0");
+    then("document.body.append('x'), 0");
+    assert_eq!(p.eval("log.join()").as_deref(), Ok("400x150,400x200"));
+}
+
+#[test]
 fn a_program_hears_of_the_screen_only_when_something_has_filled_it() {
     let mut p = touched("await box.requestFullscreen(); await drawn()");
     let shell = WithAWayBack::default();

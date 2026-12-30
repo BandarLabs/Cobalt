@@ -282,6 +282,8 @@ pub fn is_moving(b: &Block) -> bool {
 
 /// The bit of `::first-letter` in what [`made_by`] says.
 pub const LETTER: u8 = 4;
+/// The bit of the slot inside a details element.
+pub const DETAILS: u8 = 128;
 /// `::before` is 1 and `::after` 2; those made of parts of a box have the bits
 /// after these, then come those that scroll something, and any other one has
 /// none.
@@ -295,6 +297,7 @@ pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
             "marker" => 8,
             "checkmark" => 16,
             "picker-icon" => 32,
+            "details-content" => DETAILS,
             _ => 0,
         },
         _ => 0,
@@ -314,6 +317,7 @@ mod tests {
             "checkmark",
             "picker-icon",
             "scroll-marker",
+            "details-content",
         ];
         let mut seen = 0;
         for name in names {

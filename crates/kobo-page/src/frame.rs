@@ -1781,7 +1781,9 @@ fn go_as(
         None => page(vm).options.frames,
     };
     if popup::of(page(vm), n).is_none() {
-        if let Some(film) = crate::film::embedded(&to.url) {
+        // A program that plays what scripts put together shows the player.
+        let film = crate::film::embedded(&to.url);
+        if let Some(film) = film.filter(|_| !cfg!(feature = "streams")) {
             show_made(vm, n, &to.url, Rules::FREE, &film.html());
             return;
         }

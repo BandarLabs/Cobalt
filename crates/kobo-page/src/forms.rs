@@ -63,6 +63,9 @@ pub struct Control {
 
 #[derive(Default)]
 pub struct Controls {
+    /// One script assignment can change the state of a checkbox without
+    /// touching any other control. Both ends must match the style pass.
+    checkbox: Option<(NodeId, [u64; 2], [u64; 2])>,
     all: QuickMap<NodeId, Control>,
     /// Forms that controls got from where they stood in the HTML, though the
     /// tree does not show it.
@@ -90,6 +93,7 @@ impl Part for Controls {
         }
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.checkbox = self.checkbox.filter(|(n, _, _)| !gone(*n));
         self.all.retain(|&n, _| !gone(n));
         self.owners.retain(|&a, &mut b| !gone(a) && !gone(b));
         self.files.retain(|&n, _| !gone(n));
@@ -1468,14 +1472,24 @@ fn checked(vm: &mut Vm, c: &Call) -> Res<Value> {
         state(p, n).is_some_and(|c| c.indeterminate)
     }))
 }
+pub(crate) fn only_checkbox(p: &Page, since: [u64; 2]) -> Option<NodeId> {
+    let (n, before, after) = p.part_ref::<Controls>()?.checkbox?;
+    (before == since && after == p.ticks).then_some(n)
+}
+
 fn set_checked_by_script(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_is(vm, c, &INPUT)?;
     let v = c.arg(vm, 0);
     let on = vm.truthy(v);
     let p = page(vm);
     if c.data == 0 {
+        let before = p.ticks;
         control(p, n).checked_dirty = true;
         set_checked(p, n, on);
+        if input_type(&p.dom, n) == Type::Checkbox && p.dom.node(n).connected {
+            let after = p.ticks;
+            p.part::<Controls>().checkbox = Some((n, before, after));
+        }
     } else {
         let field = control(p, n);
         if field.indeterminate != on {
@@ -2445,6 +2459,26 @@ fn open_picker(vm: &mut Vm, n: NodeId) -> Res<()> {
     crate::ui::consume_activation(p);
     crate::ask::ask(vm, crate::ask::Ask::Picker(n));
     Ok(())
+}
+/// Brings up the list of a `select` that has been pressed, on a computer with a
+/// mouse and keys. A reader is told where a finger went and shows the list by
+/// itself. True if `n` is in such an element.
+pub fn open_list(vm: &mut Vm, n: NodeId) -> bool {
+    let p = page(vm);
+    if !p.options.desk {
+        return false;
+    }
+    let list = std::iter::once(n)
+        .chain(p.dom.ancestors(n))
+        .find(|&n| choice::is_select(&p.dom, n));
+    let Some(list) = list else {
+        return false;
+    };
+    if !is_disabled(&p.dom, list) {
+        crate::ui::consume_activation(p);
+        crate::ask::ask(vm, crate::ask::Ask::Picker(list));
+    }
+    true
 }
 /// `input` and `change`, one after the other.
 pub fn changed(vm: &mut Vm, n: NodeId) -> Res<()> {

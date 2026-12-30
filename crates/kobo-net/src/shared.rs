@@ -38,7 +38,7 @@
 
 use super::{
     connect_ready, is_a_pause, Address, Held, Method, Reach, IDLE_CONNECTIONS, IDLE_LIMIT, IO_POLL,
-    JUST_USED, KEPT_PATIENCE, MAX_HEADER_BYTES, RESPONSE_TIMEOUT,
+    JUST_USED, MAX_HEADER_BYTES, RESPONSE_TIMEOUT,
 };
 use crate::exchanged::Verb;
 use crate::moment::Moment;
@@ -51,7 +51,7 @@ use std::future::Future;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -80,6 +80,25 @@ const RESETS_REMEMBERED: Duration = Duration::from_secs(30);
 /// How long a server has to show that it is there, before it is sent a request
 /// that cannot be sent again.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(4);
+
+/// How many milliseconds a shared connection may be silent before the server is
+/// asked whether it is there, and how many more it has to answer that.
+static PATIENCE: AtomicU64 = AtomicU64::new(10_000);
+
+/// Sets how soon a silent connection is asked for a sign of life, and given up
+/// without one. Ten seconds each unless a program says otherwise.
+///
+/// That is right for a reader, whose radio sleeps between packets. On a computer
+/// it only means that one connection that was lost without a word leaves a page
+/// blank for twenty seconds before anything is asked for again.
+pub fn be_patient_for(time: Duration) {
+    let time = u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+    PATIENCE.store(time, Ordering::Relaxed);
+}
+
+fn patience() -> Duration {
+    Duration::from_millis(PATIENCE.load(Ordering::Relaxed))
+}
 
 /// The longest body that is sent this way. A longer one has a connection of its
 /// own: while it leaves over a slow radio nothing else does, not even the
@@ -605,7 +624,7 @@ impl Line {
         let answered = errand.send(request, method, repeats)?;
         let first = errand.progress;
         let limit = (max_bytes as usize).saturating_add(MAX_HEADER_BYTES);
-        let answer = errand.receive(answered, method.framed() == Some(Verb::Head), limit)?;
+        let answer = errand.receive(answered, method, limit)?;
         method.note(|steps| {
             (steps.first, steps.last) = (Some(first), Some(errand.progress));
             steps.speaks = Some("h2");
@@ -728,10 +747,10 @@ impl Inner {
     /// on which nobody does.
     fn check_for_life(&mut self, began: Instant) {
         match self.pinged {
-            Some(asked) if self.heard.max(asked).elapsed() >= KEPT_PATIENCE => {
+            Some(asked) if self.heard.max(asked).elapsed() >= patience() => {
                 self.connection = None;
             }
-            None if self.heard.max(began).elapsed() >= KEPT_PATIENCE => {
+            None if self.heard.max(began).elapsed() >= patience() => {
                 self.ping();
                 self.drive();
             }
@@ -854,11 +873,15 @@ impl<'a> Errand<'a> {
     fn receive(
         &mut self,
         (response, _sending): (http::Response<RecvStream>, Option<SendStream<Bytes>>),
-        is_bodyless: bool,
+        method: &Method<'_>,
         limit: usize,
     ) -> Result<Vec<u8>, Lost> {
         let (head, mut body) = response.into_parts();
         let mut answer = front(&head).map_err(Lost::Real)?;
+        let is_bodyless = method.framed() == Some(Verb::Head);
+        if !body.is_end_stream() && !method.wants(&answer) {
+            return Err(Lost::Real(TaskError::TooLarge));
+        }
         let length = head
             .headers
             .get(http::header::CONTENT_LENGTH)
@@ -873,6 +896,7 @@ impl<'a> Errand<'a> {
         }
         let mut inner = self.line.inner();
         let mut context = Context::from_waker(&self.waker);
+        let mut told = 0;
         loop {
             match body.poll_data(&mut context) {
                 Poll::Ready(Some(Ok(piece))) => {
@@ -894,6 +918,14 @@ impl<'a> Errand<'a> {
                     return Err(Lost::Real(TaskError::Unreachable));
                 }
                 Poll::Pending => {}
+            }
+            if answer.len() > told && method.is_heard() {
+                told = answer.len();
+                // Nobody else has to wait while that is made use of.
+                drop(inner);
+                method.hears(&answer).map_err(Lost::Real)?;
+                inner = self.line.inner();
+                continue;
             }
             // Room for more is only announced when this has run, and running
             // it may bring more, which must not be waited for at the socket.

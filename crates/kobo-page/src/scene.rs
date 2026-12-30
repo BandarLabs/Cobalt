@@ -5,6 +5,8 @@
 //! [`Scene`]: a flat list of things to paint, the lowest first. Nothing is
 //! drawn here, and no picture is decoded before it is on the screen.
 
+#[cfg(feature = "movement")]
+pub mod again;
 pub mod boxes;
 pub mod controls;
 mod cuts;
@@ -125,6 +127,9 @@ pub struct Painter<'a, 'v> {
     /// How many frames it is in.
     depth: u32,
     doc: NodeId,
+    /// The layers of what is on its way.
+    #[cfg(feature = "movement")]
+    layers: HashMap<crate::css::cascade::Key, again::At>,
 }
 
 /// All that is painted of a page. `None` without a layout, and once whoever
@@ -137,7 +142,21 @@ pub fn scene(vm: &mut Vm, fonts: &FontBook) -> Option<Scene> {
         let [w, h] = d.view();
         let size = [size[0].max(w), size[1].max(h)];
         let mut p = Painter::new(vm, tree, d, fonts, size, 0);
-        p.run().then(|| p.done())
+        if !p.run() {
+            return None;
+        }
+        #[cfg(feature = "movement")]
+        {
+            // The buttons on films are told apart by what is around them.
+            let layers = std::mem::take(&mut p.layers);
+            let layers = if p.films.is_empty() {
+                layers
+            } else {
+                HashMap::new()
+            };
+            again::made(p.vm, layers);
+        }
+        Some(p.done())
     })?
 }
 
@@ -192,6 +211,8 @@ impl<'a, 'v> Painter<'a, 'v> {
             named: None,
             depth,
             doc,
+            #[cfg(feature = "movement")]
+            layers: HashMap::new(),
         }
     }
     fn done(mut self) -> Scene {
@@ -449,6 +470,19 @@ impl<'a, 'v> Painter<'a, 'v> {
 
     // ---- Clips ----
 
+    /// Drop only the holder's own overflow clip, keeping its CSS clip and
+    /// all outer clips. An intervening clip must never be removed with it.
+    fn inherited_clip(&self, id: Id, c: u32) -> u32 {
+        if c != 0 {
+            if let Some(holder) = self.d.absent_column_clip(id) {
+                if self.inside.get(&holder) == Some(&c) {
+                    return self.clips[c as usize - 1].up;
+                }
+            }
+        }
+        c
+    }
+
     /// What of the insides of a box is seen, by the boxes that hold it.
     fn clip_in(&mut self, id: Id) -> u32 {
         let mut way = Vec::new();
@@ -466,6 +500,8 @@ impl<'a, 'v> Painter<'a, 'v> {
         while let Some(i) = way.pop() {
             if self.d.is_title(i) {
                 c = self.around_title(i);
+            } else {
+                c = self.inherited_clip(i, c);
             }
             c = self.cut_in(i, c);
             if let Some((shape, corners)) = self.own_clip(i) {
@@ -490,7 +526,7 @@ impl<'a, 'v> Painter<'a, 'v> {
         let c = self.clip_in(holder);
         match self.d.is_title(id) {
             true => self.around_title(id),
-            false => c,
+            false => self.inherited_clip(id, c),
         }
     }
     /// The clips around a title: the box whose border it stands on cuts off its

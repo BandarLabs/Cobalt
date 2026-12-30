@@ -715,6 +715,23 @@ fn a_box_placed_by_hand_is_measured_from_the_next_one_that_holds_it() {
 }
 
 #[test]
+fn the_first_positioned_box_can_appear_after_layout() {
+    let mut p = Page::new(block());
+    let id = p.add(p.root, sized(10.0, 8.0));
+    assert_eq!(p.at(id), [0.0, 0.0, 10.0, 8.0]);
+    assert!(!p.flow.has_out);
+    for position in [Position::Absolute, Position::Fixed] {
+        let mut style = sized(10.0, 8.0);
+        style.position = position;
+        style.inset = [Len::Px(5.0), Len::Auto, Len::Auto, Len::Px(7.0)];
+        p.flow.set_look(id, Look::new(style));
+        assert_eq!(p.at(id), [7.0, 5.0, 10.0, 8.0]);
+        p.flow.set_look(id, Look::new(sized(10.0, 8.0)));
+        assert_eq!(p.at(id), [0.0, 0.0, 10.0, 8.0]);
+    }
+}
+
+#[test]
 fn only_what_has_changed_is_laid_out_again() {
     let mut p = Page::new(block());
     let mut last = 0;

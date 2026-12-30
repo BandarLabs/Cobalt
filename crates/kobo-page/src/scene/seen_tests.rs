@@ -115,6 +115,21 @@ fn near(a: u8, b: u8) -> bool {
 }
 
 #[test]
+fn details_content_paints_a_single_block_below_the_summary() {
+    let expected = Seen::of(
+        "<div>summary</div><div style='background:black;opacity:0.5'>contents<div>more</div></div>",
+    );
+    for state in ["open", ""] {
+        let content = Seen::of(&format!(
+            "<style>summary {{ display:block }}
+             details::details-content {{ content-visibility:visible; background:black; opacity:0.5 }}
+             </style><details {state}><summary>summary</summary>contents<div>more</div></details>"
+        ));
+        assert!(content.0 == expected.0, "details {state}");
+    }
+}
+
+#[test]
 fn a_gradient_uses_the_measured_container_on_the_first_paint() {
     fn gradient(position: &str) -> Seen {
         Seen::of(&format!(
@@ -437,6 +452,36 @@ fn row_and_column_rules_fill_layout_gaps() {
         assert_eq!(s.grey(10, 10), 255, "{layout}");
     }
 }
+#[test]
+fn a_spanner_covers_only_the_declared_columns() {
+    for (visibility, outside) in [("all", 0), ("between", 255)] {
+        let seen = Seen::of(&format!(
+            "<style>main{{width:100px;height:90px;columns:2;gap:10px;
+                 column-rule:4px solid black;rule-visibility-items:{visibility}}}
+             section{{height:40px;break-inside:avoid}}</style>
+             <main><section></section><div style='column-span:all;height:10px'></div>
+             <section></section><section></section><section></section></main>"
+        ));
+        assert_eq!(seen.grey(50, 45), 255);
+        assert_eq!(seen.grey(105, 45), outside);
+        assert_eq!(seen.grey(105, 65), 0);
+    }
+}
+
+#[test]
+fn a_joined_row_rule_paints_each_column_crossing_once() {
+    let seen = Seen::of(
+        "<style>main{width:100px;height:100px;columns:2;column-height:45px;
+             gap:10px;column-wrap:wrap;rule:10px solid rgba(0,0,0,.5);
+             rule-break:intersection;rule-inset:overlap-join}
+         section{height:45px}</style>
+         <main><section></section><section></section><section></section><section></section></main>",
+    );
+    assert!(near(seen.grey(20, 50), 127));
+    // Two translucent column ends and one continuous row line.
+    assert!(near(seen.grey(50, 50), 31));
+}
+
 #[test]
 fn collapsed_auto_fit_tracks_do_not_create_rules() {
     for rows in [
@@ -1528,6 +1573,27 @@ fn the_head_of_a_column_goes_where_the_table_says_and_else_to_the_middle() {
     };
     assert_eq!(head(""), 0);
     assert!(head("text-align:left") > 0);
+}
+#[test]
+fn an_earlier_column_has_no_overflow_clip_from_a_later_holder() {
+    for contain in ["", "contain:size;"] {
+        let seen = Seen::of(&format!(
+            "<div style='overflow:clip;width:80px'>
+             <div style='columns:2;column-fill:auto;gap:0;width:100px;height:100px'>
+              <div style='height:120px'></div>
+              <div style='position:relative;overflow-y:clip;height:50px'>
+               <div style='position:absolute;top:-50px;width:100%;height:300px;{contain}'>
+                <div style='margin-left:100%;width:100%;height:30px;background:black'></div>
+               </div>
+               <div style='position:absolute;top:-10px;width:100%;height:10px;background:black'></div>
+              </div>
+             </div></div>"
+        ));
+        // The first child comes from the previous column. Its ink still
+        // stops at the outer clip. The sibling starts in the holder's column.
+        assert_eq!(seen.ink([50, 70, 50, 30]), 30 * 30, "{contain}");
+        assert_eq!(seen.ink([50, 10, 50, 10]), 0, "{contain}");
+    }
 }
 #[test]
 fn each_piece_of_a_box_in_columns_shows_as_much_around_it_as_the_margin_says() {

@@ -305,6 +305,25 @@ fn bold_and_slanted_text_is_as_wide_as_in_the_faces_it_stands_for() {
 }
 
 #[test]
+fn controls_have_ink_even_in_a_word_in_a_plain_face() {
+    let b = FontBook::new();
+    let f = font("arial", 24.0);
+    for c in ('\0'..='\u{1f}').chain('\u{7f}'..='\u{9f}') {
+        let t = c.to_string();
+        let runs = b.runs(&f, &t, [0.0; 2], Color::default());
+        if matches!(c, '\t' | '\n' | '\r') {
+            assert!(runs.is_empty(), "{c:?}");
+            continue;
+        }
+        assert_eq!(runs.len(), 1, "{c:?}");
+        assert_eq!(runs[0].glyphs.len(), 1, "{c:?}");
+        let path = b.outline(runs[0].face, runs[0].glyphs[0].id).unwrap();
+        assert!(path.bounds().width() > 0.0, "{c:?}");
+        assert!(b.width(&f, &format!("a{c}b")) > b.width(&f, "ab"), "{c:?}");
+    }
+}
+
+#[test]
 fn letters_no_face_has_leave_a_box_as_wide_as_elsewhere() {
     let b = FontBook::new();
     let f = font("arial", 100.0);

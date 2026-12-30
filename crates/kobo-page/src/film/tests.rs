@@ -1,4 +1,7 @@
-use super::{embedded, is_part, Embedded};
+#[cfg(not(feature = "streams"))]
+use super::is_part;
+use super::{embedded, Embedded};
+#[cfg(not(feature = "streams"))]
 use crate::ask::Ask;
 use crate::live::{Frames, LivePage, Options};
 use crate::net::{Arrival, Net, Request};
@@ -173,6 +176,7 @@ fn the_addresses_of_players_tell_where_the_film_is_shown_by_itself() {
     }
 }
 #[test]
+#[cfg(not(feature = "streams"))]
 fn a_player_in_a_frame_is_a_picture_that_leads_to_the_film() {
     let (mut p, asked) = page(
         "https://a.test/",
@@ -192,6 +196,7 @@ fn a_player_in_a_frame_is_a_picture_that_leads_to_the_film() {
     assert!(asks.iter().any(goes), "{asks:?}");
 }
 #[test]
+#[cfg(not(feature = "streams"))]
 fn the_player_of_a_site_that_cannot_play_shows_the_film_and_not_its_error() {
     let html = "<style>.html5-video-player { position: relative; width: 500px; height: 280px }
         .html5-main-video { position: absolute; top: -280px; width: 60px; height: 34px }
@@ -205,6 +210,8 @@ fn the_player_of_a_site_that_cannot_play_shows_the_film_and_not_its_error() {
     assert_eq!(look("https://www.youtube.com/watch?v=a"), "0,280,0");
     assert_eq!(look("https://a.test/"), "-280,34,280");
 }
+// A program that shows films lets a script fetch them.
+#[cfg(not(feature = "streams"))]
 #[test]
 fn no_part_of_a_film_is_fetched() {
     let part = "https://rr1---sn-a.googlevideo.com/videoplayback?id=1";

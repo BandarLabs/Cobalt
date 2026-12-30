@@ -399,7 +399,7 @@ fn byte_streams_reject_nontransferable_views_without_detaching_them() {
     check_byte_stream_buffer("new ArrayBuffer(1).transferToImmutable()", 1);
 }
 
-#[cfg(feature = "wasm-memory")]
+#[cfg(all(feature = "wasm-memory", not(feature = "wasm")))]
 #[test]
 fn wasm_memory_byte_streams_reject_nontransferable_views() {
     check_byte_stream_buffer("new WebAssembly.Memory({initial:1}).buffer", 65536);
@@ -443,7 +443,7 @@ fn check_byte_stream_buffer(source: &str, size: usize) {
     );
 }
 
-#[cfg(not(feature = "wasm-memory"))]
+#[cfg(not(any(feature = "wasm-memory", feature = "wasm")))]
 #[test]
 fn wasm_memory_is_not_advertised_on_ordinary_pages() {
     assert_eq!(asked("", "typeof WebAssembly"), "undefined");
