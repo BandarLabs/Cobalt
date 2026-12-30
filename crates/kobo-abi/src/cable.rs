@@ -1159,7 +1159,7 @@ mod tests {
     use std::time::Duration;
 
     const IDENTITY: Identity<'static> = Identity {
-        product: "Kobo reader",
+        product: "Cobalt on Clara BW",
         serial: "0a1b2c3d",
     };
 
@@ -1239,6 +1239,10 @@ mod tests {
         assert_eq!(line.device(), PathBuf::from("/dev/ttyGS0"));
         assert_eq!(tree.bound(), "11211000.usb");
         let strings = tree.gadget().join("strings").join("0x409");
+        assert_eq!(
+            fs::read_to_string(strings.join("product")).unwrap(),
+            "Cobalt on Clara BW"
+        );
         assert_eq!(
             fs::read_to_string(strings.join("serialnumber")).unwrap(),
             "cobalt0a1b2c3d"

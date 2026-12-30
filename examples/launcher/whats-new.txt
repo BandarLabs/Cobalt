@@ -8,7 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.96
-Browse: update Browse in App Store, then tap an address to select it or use Clear to erase it.
-Typing: see your words in the search box on the page as you type.
-Web pages: tables and columns follow the layout of more sites.
+0.3.97
+Articles: open a saved collection faster after starting Books.
+Reading history: Books remembers which articles you have read or archived when it opens.
+Page turns: tap a wider area near either edge on pages with several articles.

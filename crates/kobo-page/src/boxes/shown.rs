@@ -15,7 +15,9 @@ use kobo_js::Vm;
 /// The picture that is all there is in `content`, but for what is said of it to
 /// those who do not see it.
 pub fn picture(content: &str) -> Option<Picture> {
-    if !content.contains('(') {
+    // A leading string is text even if a function follows it. A long
+    // generated list can be shared by thousands of pseudo-elements.
+    if content.trim_start().starts_with(['\'', '"']) || !content.contains('(') {
         return None;
     }
     let toks = tokens(content);
@@ -110,6 +112,21 @@ mod tests {
             assert_eq!(is(t), "", "{t}");
         }
     }
+    #[test]
+    fn quoted_text_stays_text_before_a_function() {
+        for text in [
+            "'chapter ' counter(section)",
+            r#" "url(cover.png)" attr(title)"#,
+            "'text' linear-gradient(red, blue)",
+        ] {
+            assert!(picture(text).is_none(), "{text}");
+        }
+        assert!(matches!(
+            picture("  url(cover.png) / 'cover'"),
+            Some(Picture::Address(_))
+        ));
+    }
+
     #[test]
     fn a_picture_in_the_place_of_an_element_is_fetched_and_gives_it_its_size() {
         let options = Options {

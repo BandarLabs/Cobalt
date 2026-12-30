@@ -4560,7 +4560,7 @@ fn host_applications(
         }
     }
     watch_for_stale_software(&sender);
-    keep_the_cable_link();
+    keep_the_cable_link(display.profile().model);
     watch_for_developer(&sender);
     live::watch(&sender);
     let mut tools = live::Desk::default();
@@ -13065,16 +13065,17 @@ const OWNER_KEY_FILES: [&str; 2] = ["/root/.ssh/authorized_keys", "/.ssh/authori
 /// drawn: the link is there when the cable is and gone when it is not. See
 /// [`kobod::cable_link`] for when it is offered and `kobo_abi::cable` for
 /// how it treats the USB port. The thread ends with the process.
-fn keep_the_cable_link() {
+fn keep_the_cable_link(model: &'static str) {
     let _ = thread::Builder::new()
         .name("cable-link".to_owned())
-        .spawn(|| {
+        .spawn(move || {
+            let product = kobod::cable_link::product(model);
             let version = fs::read_to_string("/mnt/onboard/.kobo/version").unwrap_or_default();
             let serial = kobod::cable_link::serial(&version);
             let keys = OWNER_KEY_FILES.map(Path::new);
             kobo_abi::cable::serve_live(
                 kobo_abi::cable::Identity {
-                    product: "Kobo reader",
+                    product: &product,
                     serial: &serial,
                 },
                 std::net::SocketAddr::from(([127, 0, 0, 1], 22)),
