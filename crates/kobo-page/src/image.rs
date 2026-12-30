@@ -1865,6 +1865,22 @@ mod tests {
         assert_eq!(p.eval(&format!("{ask} + loads")).unwrap(), "l1");
     }
     #[test]
+    fn an_image_chooses_again_when_its_frame_is_first_laid_out_at_another_size() {
+        // Nobody asks how large the frame is before that changes.
+        let mut p = quick(
+            "<!DOCTYPE html><iframe id=f style='width:100px'></iframe><script>
+             var loads = [];
+             f.onload = () => {
+               const i = f.contentDocument.images[0];
+               i.onload = () => loads.push(i.currentSrc.split('/').pop());
+               f.style.width = '500px';
+             };
+             f.srcdoc = `<img srcset='/s 100w, /l 500w' sizes=100vw>`;</script>",
+        );
+        p.pass(Duration::from_millis(500));
+        assert_eq!(p.eval("loads.join()").unwrap(), "l");
+    }
+    #[test]
     fn an_image_that_goes_by_its_width_keeps_that_while_it_is_hidden() {
         let img = "loading=lazy sizes=auto style='width:50px;height:9px'";
         let mut p = quick(&format!(

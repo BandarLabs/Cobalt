@@ -42,6 +42,15 @@ fn a_selectedcontent_shows_the_chosen_option_from_the_start_and_after_every_choi
 }
 
 #[test]
+fn a_list_of_several_shows_all_its_options_before_it_is_on_the_page() {
+    let mut p = page_with("<template id=t></template>");
+    let script = "t.innerHTML = `<select multiple><button><selectedcontent></selectedcontent>
+        </button><option selected>1<option>2</select>`;
+        const all = t.content.querySelector('selectedcontent').children;
+        [...all].map(o => o.localName + o.text + o.selected).join()";
+    assert_eq!(says(&mut p, script), "option1true,option2false");
+}
+#[test]
 fn a_selectedcontent_shows_an_option_that_ends_along_with_its_select() {
     let mut p = page_with(
         "<select><button><selectedcontent id=c></selectedcontent></button>
