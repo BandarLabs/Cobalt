@@ -528,7 +528,12 @@ fn a_frame_knows_the_pages_around_it_unless_its_element_keeps_them_to_itself() {
     let mut p = telling(&from("referrerpolicy=no-referrer"), &[]);
     assert_eq!(ask(&mut p, "told.join()"), format!("null  false {own}"));
     // Only one kind of frame has the attribute.
-    let old = "<frameset><frame referrerpolicy=no-referrer src=https://other.example/></frameset>";
+    // A page that has a body already takes none from the parser.
+    let old = "<script>const set = document.createElement('frameset');
+        const one = set.appendChild(document.createElement('frame'));
+        one.setAttribute('referrerpolicy', 'no-referrer');
+        one.src = 'https://other.example/';
+        document.body.replaceWith(set)</script>";
     let mut p = telling(old, &[]);
     assert_eq!(
         ask(&mut p, "told.join()"),
