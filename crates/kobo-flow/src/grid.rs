@@ -4,6 +4,7 @@
 //! on how wide it may be. In all pairs here columns come before rows; `ways`
 //! says which side of the page that is.
 
+use crate::block::grows_past_shape;
 use crate::columns::{self, Row, Seat, Seats};
 use crate::places::{follow_names, told_names, Given, Plan, Span};
 use crate::style::{
@@ -911,6 +912,24 @@ impl Flow {
         l.floor = Some(x);
         x
     }
+    /// The same where the grid itself is to be as narrow, or as wide, as what is
+    /// in it: then all of the least that the contents of an item take counts,
+    /// but for what tracks that are held do not let through.
+    fn limited(&mut self, l: &mut Load, axis: usize, slots: &[Slot]) -> f32 {
+        let floor = self.floor(l, axis, false, slots);
+        let look = &self.node(l.id).look;
+        // One that scrolls gets along with nothing.
+        if look.min[axis].is_auto() && !grows_past_shape(look, axis) {
+            return floor;
+        }
+        let least = self.both(l, axis, false)[0];
+        let held = |s: &Slot| match s.track.most {
+            Most::Is(Len::Px(x)) | Most::Fit(Len::Px(x)) => Some(x),
+            _ => None,
+        };
+        let held: Option<f32> = slots[l.span.range()].iter().map(held).sum();
+        least.min(held.unwrap_or(f32::INFINITY)).max(floor)
+    }
     /// The sizes of the tracks of a grid along one direction. `bounds` are
     /// those of the room within it.
     fn size_tracks(
@@ -980,7 +999,8 @@ impl Flow {
                 l.tall = tall.or(l.tall);
             }
             self.stand_together(f, &mut loads, i, false);
-            self.fit_contents(&mut slots, &mut loads, axis, is_rows, gap);
+            let is_asked = !is_rows && matches!(goal, Goal::Least | Goal::Most);
+            self.fit_contents(&mut slots, &mut loads, axis, (is_rows, is_asked), gap);
         }
         for s in &mut slots {
             if s.limit.is_infinite() {
@@ -1166,7 +1186,7 @@ impl Flow {
         slots: &mut [Slot],
         loads: &mut [Load],
         axis: usize,
-        is_rows: bool,
+        (is_rows, is_asked): (bool, bool),
         gap: f32,
     ) {
         let crosses = |slots: &[Slot], l: &Load| slots[l.span.range()].iter().any(Slot::is_part);
@@ -1184,6 +1204,7 @@ impl Flow {
                 let floor = match s.track.least {
                     Len::MinContent => least,
                     Len::MaxContent => most,
+                    _ if is_asked => self.limited(l, axis, slots),
                     _ => self.floor(l, axis, is_rows, slots),
                 };
                 let s = &mut slots[l.span.at];
@@ -1221,7 +1242,11 @@ impl Flow {
                     let [least, most] = self.both(l, axis, is_rows);
                     match phase {
                         0 => {
-                            let need = self.floor(l, axis, is_rows, slots);
+                            let is_auto = |s: &Slot| s.track.least.is_auto();
+                            let need = match is_asked && slots[l.span.range()].iter().any(is_auto) {
+                                true => self.limited(l, axis, slots),
+                                false => self.floor(l, axis, is_rows, slots),
+                            };
                             let beyond = Slot::up_to_contents;
                             share(slots, l, need, gap, false, Slot::by_contents, beyond);
                         }
@@ -1520,9 +1545,14 @@ impl Flow {
                     Some(s) => (AlignItems::of(Some(s), None), safe[i]),
                     None => ([t.justify_items, t.align_items][i], t.safe.items[i]),
                 };
-                let side = match lanes_back[i] {
-                    true => side.map(AlignItems::the_other_way),
-                    false => side,
+                let side = match (side, lanes_back[i]) {
+                    // Where lanes are filled from their ends, nothing said means
+                    // as near to there as it goes.
+                    (None | Some(AlignItems::Stretch), true) if f.plan.stack == Some(i) => {
+                        Some(AlignItems::End)
+                    }
+                    (_, true) => side.map(AlignItems::the_other_way),
+                    _ => side,
                 };
                 let by = match shims[i][n] {
                     _ if m.auto[a] || m.auto[b] || follows[i] => 0.0,

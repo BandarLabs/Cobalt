@@ -3,7 +3,7 @@
 
 use super::{Frame, Goal};
 use crate::places::Span;
-use crate::style::{Lanes, Look};
+use crate::style::{AlignContent, Lanes, Look};
 use crate::{Flow, Id};
 
 /// So many places are looked at for all items together when tracks are sized.
@@ -190,7 +190,13 @@ impl Flow {
         };
         f.sizes[stack] = vec![whole];
         if by_words.is_none() {
-            Self::give_room(f, across, whole);
+            // The last one of a lane has what the box is higher as well, unless
+            // all of them are put somewhere in it.
+            let t = Self::tracks_of(&f.look);
+            let side = [t.justify_content, t.align_content][stack];
+            let is_free = matches!(side, None | Some(AlignContent::Stretch));
+            let room = f.stack_room.filter(|_| is_free).unwrap_or(0.0);
+            Self::give_room(f, across, whole.max(room));
         }
         whole
     }
