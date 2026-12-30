@@ -55,6 +55,11 @@ pub enum State {
     VolumeLocked,
 }
 pub trait States {
+    /// Can a currently false state ever become true for this node?
+    /// Unknown element types and pending custom elements must stay live.
+    fn can_enter(&self, _dom: &Dom, _n: NodeId, _s: State) -> bool {
+        true
+    }
     fn state(&self, _dom: &Dom, _n: NodeId, _s: State) -> bool {
         false
     }
@@ -2246,8 +2251,20 @@ impl<'a> Matcher<'a> {
         }
     }
     fn part(&self, p: &Part, n: NodeId) -> bool {
-        if self.memory.is_some() {
+        if let Some(memory) = self.memory {
             if let Some(q) = p.question() {
+                if let Part::State(state, _) = p {
+                    // Never put impossible states into the list revisited on
+                    // each change to the document. Always ask once, since a
+                    // host may supply the initial state itself.
+                    return memory.known(n, q).unwrap_or_else(|| {
+                        let yes = self.look(p, n);
+                        if yes || self.states.can_enter(self.dom, n, *state) {
+                            memory.keep(n, q, yes);
+                        }
+                        yes
+                    });
+                }
                 return self.remembered(q, n, || self.look(p, n));
             }
         }

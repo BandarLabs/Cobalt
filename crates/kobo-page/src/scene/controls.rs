@@ -403,7 +403,8 @@ impl Painter<'_, '_> {
         } else {
             forms::input_type(&p.dom, n)
         };
-        let value = forms::value_of(p, n).to_str().to_string();
+        let (text, _, end) = crate::field::content(p, n);
+        let value = text.to_str();
         let room = f.area(Area::Content);
         let align = match self.d.look(id).align {
             kobo_flow::style::TextAlign::Center => 0.5,
@@ -427,9 +428,7 @@ impl Painter<'_, '_> {
         };
         let focused = self.is_focused(n);
         let caret = focused.then(|| {
-            let (_, end, _) = forms::selection_of(page(self.vm), n);
-            let all: Vec<u16> = value.encode_utf16().take(end as usize).collect();
-            let before = String::from_utf16_lossy(&all);
+            let before = text.slice(0, (end as usize).min(text.len())).to_str();
             match hidden {
                 true => "\u{2022}".repeat(before.chars().count()),
                 _ => before,

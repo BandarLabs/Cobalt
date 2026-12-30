@@ -242,7 +242,7 @@ impl Setting for f32 {
 }
 
 /// The properties that [`more`] reads.
-pub const MORE: [&str; 14] = [
+pub const MORE: [&str; 15] = [
     "font-feature-settings",
     "font-kerning",
     "font-optical-sizing",
@@ -257,6 +257,7 @@ pub const MORE: [&str; 14] = [
     "font-variant-numeric",
     "font-variant-position",
     "font-variation-settings",
+    "text-spacing-trim",
 ];
 /// Puts into a font what the less common properties say.
 pub fn more(font: &mut Font, mut value: impl FnMut(&str) -> Rc<str>) {
@@ -337,6 +338,7 @@ pub fn more(font: &mut Font, mut value: impl FnMut(&str) -> Rc<str>) {
     d.features.extend(tagged(&value("font-feature-settings")));
     d.axes = tagged(&value("font-variation-settings"));
     d.optical = &*value("font-optical-sizing") != "none";
+    d.keeps_halves = &*value("text-spacing-trim") == "space-all";
     d.fake_bold = &*value("font-synthesis-weight") != "none";
     d.fake_italic = &*value("font-synthesis-style") != "none";
     let adjust = value("font-size-adjust");
@@ -499,6 +501,21 @@ mod tests {
                 Source::Url("https://a.org/css/c.ttf".into()),
             ]
         );
+    }
+
+    #[test]
+    fn spacing_fullwidth_marks_can_be_disabled_and_restored() {
+        let mut font = Font::default();
+        for trim in ["space-all", "normal"] {
+            more(&mut font, |name| {
+                match name {
+                    "text-spacing-trim" => trim,
+                    _ => "normal",
+                }
+                .into()
+            });
+            assert_eq!(font.keeps_halves(), trim == "space-all");
+        }
     }
 
     #[test]

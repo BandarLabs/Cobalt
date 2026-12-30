@@ -191,46 +191,93 @@ fn closes_quote(c: char) -> bool {
     matches!(c, '\u{bb}' | '\u{2019}' | '\u{201d}' | '\u{203a}')
 }
 
-/// Whether the first of two signs gives up the empty half that it has, as each
-/// of them is as wide as a letter though only half of it shows something.
+/// A fullwidth closing mark has room on its right and an opening mark
+/// on its left. When both could give up that room the opening mark does.
+fn closes_wide(c: char) -> bool {
+    matches!(
+        c,
+        '、' | '。'
+            | '，'
+            | '．'
+            | '）'
+            | '］'
+            | '｝'
+            | '｠'
+            | '〉'
+            | '》'
+            | '」'
+            | '』'
+            | '】'
+            | '〕'
+            | '〗'
+            | '〙'
+            | '〛'
+            | '〞'
+            | '〟'
+    )
+}
+fn opens_wide(c: char) -> bool {
+    matches!(
+        c,
+        '（' | '［'
+            | '｛'
+            | '｟'
+            | '〈'
+            | '《'
+            | '「'
+            | '『'
+            | '【'
+            | '〔'
+            | '〖'
+            | '〘'
+            | '〚'
+            | '〝'
+    )
+}
+fn middle(c: char) -> bool {
+    matches!(c, '\u{3000}' | '・' | '：' | '；')
+}
+fn trims_after(a: char, b: char) -> bool {
+    closes_wide(a) && (closes_wide(b) || middle(b))
+}
+/// Two signs share half a letter of space.
 pub fn draw_near(a: char, b: char) -> bool {
-    let closes = |c| {
-        matches!(
-            c,
-            '\u{3001}'
-                | '\u{3002}'
-                | '\u{ff0c}'
-                | '\u{ff0e}'
-                | '\u{ff09}'
-                | '\u{ff3d}'
-                | '\u{ff5d}'
-        ) || matches!(
-            c,
-            '\u{3009}'
-                | '\u{300b}'
-                | '\u{300d}'
-                | '\u{300f}'
-                | '\u{3011}'
-                | '\u{3015}'
-                | '\u{3017}'
-        )
+    trims_after(a, b) || (opens_wide(b) && (opens_wide(a) || closes_wide(a) || middle(a)))
+}
+
+/// Ask the font how much the pair actually gives up. Missing glyphs
+/// and a change of face between the signs can leave both full width.
+/// For the width of a prefix, only count adjustments on the closing
+/// sign. An opening sign gives up its half on the other side of the cut.
+pub(crate) fn pair_change(
+    fonts: &dyn Fonts,
+    font: &Font,
+    text: &str,
+    at: usize,
+    prefix: bool,
+) -> f32 {
+    let Some(left) = text.get(..at) else {
+        return 0.0;
     };
-    let opens = |c| {
-        matches!(c, '\u{ff08}' | '\u{ff3b}' | '\u{ff5b}')
-            || matches!(
-                c,
-                '\u{3008}'
-                    | '\u{300a}'
-                    | '\u{300c}'
-                    | '\u{300e}'
-                    | '\u{3010}'
-                    | '\u{3014}'
-                    | '\u{3016}'
-            )
+    let Some(a) = left.chars().next_back().filter(|&c| c >= '\u{3000}') else {
+        return 0.0;
     };
-    let is_empty = |c| matches!(c, '\u{3000}' | '\u{30fb}');
-    (closes(a) && (closes(b) || opens(b) || is_empty(b)))
-        || (opens(b) && (opens(a) || a == '\u{3000}'))
+    let Some(b) = text[at..].chars().next() else {
+        return 0.0;
+    };
+    let trim = if prefix {
+        trims_after(a, b)
+    } else {
+        draw_near(a, b)
+    };
+    if !trim || font.keeps_halves() || matches!(font.turned(), Turned::Together | Turned::Upright) {
+        return 0.0;
+    }
+    let from = at - a.len_utf8();
+    let to = at + b.len_utf8();
+    fonts.width(font, &text[from..to])
+        - fonts.width(font, &text[from..at])
+        - fonts.width(font, &text[at..to])
 }
 /// Whether a box in the line that comes after this letter stays with it.
 pub(crate) fn keeps(last: Option<char>) -> bool {
@@ -542,10 +589,7 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
         if let (Some(a), Some(&(_, b))) = (last, chars.peek()) {
             // Two signs that draw nearer to each other may be in two pieces.
             if draw_near(a, b) {
-                let both: String = [a, b].iter().collect();
-                let (a, b) = both.split_at(a.len_utf8());
-                let one = |t: &str| fonts.width(font, t);
-                w += one(&both) - one(a) - one(b);
+                w += pair_change(fonts, font, text, to, false);
             }
         }
         out.push(Piece {

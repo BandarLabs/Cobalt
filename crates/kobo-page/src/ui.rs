@@ -2051,6 +2051,12 @@ impl Touched {
 /// A page and what is known of the person at it.
 pub struct WithTouched<'a>(pub &'a Page, pub &'a Touched);
 impl States for WithTouched<'_> {
+    fn can_enter(&self, dom: &Dom, n: NodeId, s: State) -> bool {
+        crate::select::can_be(dom, n, s)
+            || dom
+                .element(n)
+                .is_some_and(|e| e.custom != kobo_dom::CustomState::None)
+    }
     fn state(&self, dom: &Dom, n: NodeId, s: State) -> bool {
         let known = self.1.knows(n, s);
         known.unwrap_or_else(|| self.0.state(dom, n, s))

@@ -408,3 +408,78 @@ fn only_the_explicit_query_action_can_send_a_lone_textarea() {
     assert_eq!(control(&mut p, "q").value, "");
     assert_eq!(say(&mut p, "sent"), "1");
 }
+
+#[test]
+fn editing_a_decimal_keeps_the_point_and_distinguishes_script_assignments() {
+    let mut p = page_of("<input type=number step=any id=n required>");
+    say(&mut p, "n.focus()");
+    p.act(|vm| crate::typing::type_text(vm, "1."));
+    assert_eq!(say(&mut p, "[n.value, n.validity.valid].join()"), "1,true");
+    assert_eq!(control(&mut p, "n").value, "1.");
+    p.act(|vm| crate::typing::type_text(vm, "5e"));
+    let state = "[n.value,n.validity.badInput,n.validity.valueMissing].join()";
+    assert_eq!(say(&mut p, state), ",true,true");
+    p.act(|vm| crate::typing::type_text(vm, "2"));
+    assert_eq!(say(&mut p, "n.valueAsNumber"), "150");
+    say(&mut p, "n.value = '1.'");
+    assert_eq!(say(&mut p, state), ",false,true");
+}
+
+#[test]
+fn rejected_exponent_signs_preserve_the_value_cursor_and_input_count() {
+    use crate::typing::{key_down, key_up, type_text, Key};
+    let mut p = page_of("<input type=number id=n>");
+    say(&mut p, "n.focus(); var count=0; n.oninput=()=>count++");
+    p.act(|vm| {
+        type_text(vm, "1e+1")?;
+        let left = Key::named("ArrowLeft");
+        for _ in 0..2 {
+            key_down(vm, &left, false)?;
+            key_up(vm, &left)?;
+        }
+        type_text(vm, "+-")
+    });
+    assert_eq!(say(&mut p, "[n.valueAsNumber,count].join()"), "10,4");
+    p.act(|vm| {
+        let home = Key::named("Home");
+        key_down(vm, &home, false)?;
+        key_up(vm, &home)?;
+        type_text(vm, "+")
+    });
+    assert_eq!(say(&mut p, "n.valueAsNumber"), "10");
+    assert_eq!(control(&mut p, "n").value, "+1e+1");
+}
+
+#[test]
+fn email_selects_the_displayed_text_and_keeps_range_properties_unavailable() {
+    let mut p = page_of("<input type=email id=i>");
+    say(&mut p, "i.focus()");
+    p.act(|vm| crate::typing::type_text(vm, " foo@bar  "));
+    assert_eq!(say(&mut p, "i.value"), "foo@bar");
+    let selected = "i.select(); getSelection().toString()";
+    assert_eq!(say(&mut p, selected), " foo@bar  ");
+    assert_eq!(say(&mut p, "i.selectionStart === null"), "true");
+    say(&mut p, "i.value = i.value");
+    assert_eq!(say(&mut p, selected), "foo@bar");
+}
+
+#[test]
+fn reader_edits_keep_drafts_in_separate_fields_until_reset_or_clear() {
+    let mut p = page_of("<form id=f><input type=number id=n><input type=email id=i></form>");
+    let n = node(&mut p, "n");
+    let i = node(&mut p, "i");
+    p.fill(n, &Entry::Text("2.".into()));
+    assert_eq!(say(&mut p, "n.value"), "2");
+    p.fill(n, &Entry::Text("2e".into()));
+    p.fill(i, &Entry::Text(" ".into()));
+    assert_eq!(
+        say(&mut p, "[n.validity.badInput,i.validity.badInput].join()"),
+        "true,false"
+    );
+    assert_eq!(control(&mut p, "n").value, "2e");
+    p.fill(n, &Entry::Text(String::new()));
+    assert_eq!(say(&mut p, "n.validity.badInput"), "false");
+    p.fill(n, &Entry::Text("3e".into()));
+    assert_eq!(say(&mut p, "f.reset(); n.validity.badInput"), "false");
+    assert_eq!(control(&mut p, "i").value, "");
+}

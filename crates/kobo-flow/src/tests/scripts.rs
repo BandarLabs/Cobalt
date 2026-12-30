@@ -117,6 +117,59 @@ fn a_reversed_pair_kerns_across_text_nodes_only_when_adjacent() {
 }
 
 #[test]
+fn fullwidth_marks_share_space_on_the_correct_side_of_a_range() {
+    #[derive(Debug)]
+    struct Spaced;
+    impl Fonts for Spaced {
+        fn metrics(&self, font: &Font) -> Metrics {
+            Square.metrics(font)
+        }
+        fn width(&self, font: &Font, s: &str) -> f32 {
+            let width = Square.width(font, s);
+            if font.keeps_halves() {
+                return width;
+            }
+            let pairs = s.chars().zip(s.chars().skip(1));
+            let n = pairs.filter(|&(a, b)| text::draw_near(a, b)).count();
+            width - font.size * 0.5 * n as f32
+        }
+    }
+    let advances = |s: &str, keep: bool, shaped: bool| {
+        let mut p = Page::new(block());
+        if shaped {
+            p.flow.fonts = Rc::new(Spaced);
+        }
+        let mut style = along();
+        if keep {
+            Rc::make_mut(&mut style.font).details = Some(Rc::new(FontDetails {
+                keeps_halves: true,
+                ..FontDetails::default()
+            }));
+        }
+        let id = p.put(p.root, Kind::Text(s.into()), style);
+        p.flow.lay_out();
+        s.char_indices()
+            .map(|(i, c)| {
+                let a = i as u32;
+                let b = a + c.len_utf8() as u32;
+                p.flow.text_boxes(id, a, b)[0].size[0]
+            })
+            .collect::<Vec<_>>()
+    };
+    for s in ["》」", "〟：", "〙・", "｠；", "、。"] {
+        assert_eq!(advances(s, false, true), [5.0, 10.0], "{s}");
+    }
+    for s in ["」「", "《《", "・「", "：〘"] {
+        assert_eq!(advances(s, false, true), [10.0, 5.0], "{s}");
+    }
+    assert_eq!(advances("「」", false, true), [10.0, 10.0]);
+    assert_eq!(advances("A》》」", false, true), [10.0, 5.0, 5.0, 10.0]);
+    assert_eq!(advances("》」", true, true), [10.0, 10.0]);
+    // A font without contextual adjustments must keep both widths.
+    assert_eq!(advances("》」", false, false), [10.0, 10.0]);
+}
+
+#[test]
 fn a_word_that_is_cut_keeps_each_letter_with_its_marks() {
     let font = Font {
         size: 10.0,

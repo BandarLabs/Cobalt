@@ -100,10 +100,7 @@ impl<const N: usize> Surface<N> {
         // many at a time. A page is mostly paper, so this is worth it.
         let mut all = vec![[0; N]; area.pixels()];
         if color.iter().any(|c| *c != 0) {
-            match color.iter().all(|c| *c == color[0]) {
-                true => all.as_flattened_mut().fill(color[0]),
-                false => all.fill(color),
-            }
+            solid(&mut all, color);
         }
         Surface {
             area,
@@ -245,6 +242,26 @@ const RUN: usize = 64;
 pub fn is_all(run: &[u8], v: u8) -> bool {
     run.iter().fold(0, |all, x| all | (x ^ v)) == 0
 }
+/// An opaque grey needs just one byte repeated. For other colors a
+/// three-byte pixel is an awkward width to store one at a time. Copy
+/// 32 together so that whole rows can use wide stores.
+fn solid<const N: usize>(pixels: &mut [[u8; N]], color: [u8; N]) {
+    if color.iter().all(|c| *c == color[0]) {
+        pixels.as_flattened_mut().fill(color[0]);
+        return;
+    }
+    const BLOCK: usize = 32;
+    if pixels.len() < BLOCK {
+        pixels.fill(color);
+        return;
+    }
+    let block = [color; BLOCK];
+    let mut parts = pixels.chunks_exact_mut(BLOCK);
+    for part in &mut parts {
+        part.copy_from_slice(&block);
+    }
+    parts.into_remainder().fill(color);
+}
 /// Paints one color as far as `amount` says. The processor takes many bytes at
 /// a time only where all of them are treated alike, whichever color of a pixel
 /// they are.
@@ -285,10 +302,7 @@ fn put<const N: usize>(
             Amount::Even(v) => {
                 let v = of(v, ink.alpha);
                 if v == 255 {
-                    match ink.color.iter().all(|c| *c == ink.color[0]) {
-                        true => color.as_flattened_mut().fill(ink.color[0]),
-                        false => color.fill(ink.color),
-                    }
+                    solid(color, ink.color);
                     alpha.into_iter().for_each(|a| a.fill(255));
                 } else if v > 0 {
                     tint(color, ink.color, v);
@@ -381,6 +395,20 @@ fn put<const N: usize>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn solid_spans_match_single_pixels_including_the_tail() {
+        for color in [[33, 45, 67], [55; 3], [0; 3]] {
+            for n in [0, 1, 31, 32, 33, 63, 64, 65, 255, 8960] {
+                let mut pixels = vec![[255; 3]; n + 2];
+                solid(&mut pixels[1..=n], color);
+                assert_eq!(pixels[0], [255; 3]);
+                assert_eq!(pixels[n + 1], [255; 3]);
+                let whole = Surface::filled(Area::new(0, 0, n as i32, 1), color);
+                assert_eq!(whole.color, vec![color; n]);
+                assert_eq!(pixels[1..=n], whole.color);
+            }
+        }
+    }
     /// Numbers that come in runs, as the pixels of pictures do.
     fn runs(seed: &mut u32, count: usize) -> Vec<u8> {
         let mut out = Vec::new();
