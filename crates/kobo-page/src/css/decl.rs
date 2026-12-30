@@ -389,7 +389,6 @@ fn tidy(i: u16, text: String) -> String {
             Some(sides) => format!("rect({})", words(&sides.replace(", ", " ")).join(", ")),
             None => text,
         },
-        "contain-intrinsic-width" | "contain-intrinsic-height" => text,
         "counter-increment" => counted(&text, "1"),
         "counter-reset" | "counter-set" => counted(&text, "0"),
         "content" if text.contains("symbols(symbolic ") => without_the_usual(&text),
@@ -412,6 +411,12 @@ fn tidy(i: u16, text: String) -> String {
         },
         "clip-path" | "offset-path" | "shape-outside" | "object-view-box" => shape(name, &text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
+        "content-visibility" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+            if text.starts_with("auto") {
+                LOOKED_AT.with(|t| t.set(true));
+            }
+            text
+        }
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(text)
         }
@@ -488,7 +493,7 @@ fn step(text: &str) -> String {
     all.join(" ")
 }
 /// A shape without what goes without saying in it.
-fn shape(property: &str, text: &str) -> String {
+pub(super) fn shape(property: &str, text: &str) -> String {
     let mut all = words(text);
     for w in &mut all {
         let Some((name, args)) = w.split_once('(') else {
@@ -569,6 +574,26 @@ fn shape(property: &str, text: &str) -> String {
 thread_local! {
     /// Whether any animation was said to go by something else than the clock.
     static TIMELINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether what a box is hangs on where it was, or how large, when the last
+    /// frame was made.
+    static LOOKED_AT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Reads ahead in the text of styles that nobody has asked for yet, since what
+/// a box was like in the first frame counts already.
+pub fn look_ahead(text: &str) -> bool {
+    let is_one = |(i, _): (usize, &str)| {
+        let rest = text.get(i..).unwrap_or_default();
+        rest.starts_with("contain-intrinsic") || rest.starts_with("content-visibility")
+    };
+    let is_any = text.match_indices("cont").any(is_one);
+    if is_any {
+        LOOKED_AT.with(|t| t.set(true));
+    }
+    is_any
+}
+/// Whether frames may have to look where boxes are and how large.
+pub fn has_looked_at() -> bool {
+    LOOKED_AT.with(std::cell::Cell::get)
 }
 /// Whether frames may have to look for animations that go by scrolling.
 pub fn has_timelines() -> bool {

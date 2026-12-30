@@ -160,10 +160,11 @@ pub fn both(name: &str, a: &str, b: &str, op: Op) -> Option<String> {
         let all = shapes::both(name, a, b, op)?;
         // Where neither says that it is in the middle, this one does not.
         let says = |t: &str| t.contains(" at ") || t.contains("(at ");
-        return Some(match says(a) || says(b) {
+        let all = match says(a) || says(b) {
             true => all,
             false => all.replace(" at 50% 50%", ""),
-        });
+        };
+        return Some(super::decl::shape(name, &all));
     }
     halves(&filled(a), &filled(b))
 }
@@ -769,7 +770,7 @@ mod tests {
         );
         assert_eq!(
             mix("clip-path", "inset(10px)", "inset(20px 0px round 4px)", 0.5),
-            "inset(15px 5px 15px 5px round 2px 2px 2px 2px / 2px 2px 2px 2px)"
+            "inset(15px 5px round 2px)"
         );
     }
     #[test]

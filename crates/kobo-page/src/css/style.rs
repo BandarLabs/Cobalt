@@ -363,6 +363,11 @@ fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
 /// Reads the `style` attribute of an element whose page has rules for them, so
 /// that it hears at once of one that they do not allow.
 pub fn ask_about_inline(vm: &mut Vm, n: NodeId) {
+    // One that says what is remembered between frames is read before the first.
+    let dom = &page(vm).dom;
+    if let Some(t) = dom.attr(n, &local_name!("style")) {
+        super::decl::look_ahead(&t.to_str());
+    }
     if crate::csp::has_rules(vm, n) {
         inline_block(vm, n);
     }

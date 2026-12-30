@@ -1353,6 +1353,7 @@ pub fn loose(text: &str, holds: Holds) -> Option<Rc<Rule>> {
 impl Sheet {
     pub fn new(source: &str, base: &str) -> Sheet {
         let text: Rc<str> = kobo_dom::token::preprocess(source).into();
+        super::decl::look_ahead(&text);
         Sheet {
             owner: Cell::new(None),
             owner_rule: RefCell::new(Weak::new()),
@@ -1456,6 +1457,7 @@ impl Sheet {
         }
         *self.names.borrow_mut() = Names::default();
         let text = kobo_dom::token::preprocess(text);
+        super::decl::look_ahead(&text);
         *self.source.borrow_mut() = Some(text.into());
         // Imports have no place in a sheet that a script made.
         drop(self.rules());
