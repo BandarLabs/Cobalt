@@ -8,7 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.97
-Articles: open a saved collection faster after starting Books.
-Reading history: Books remembers which articles you have read or archived when it opens.
-Page turns: tap a wider area near either edge on pages with several articles.
+0.3.98
+Books: see your library as soon as it loads, without a brief empty shelf.
+Opening apps: apps can wait for saved settings before showing their first screen.
+USB MIDI: the Mac app refreshes the default name of a connected reader.
