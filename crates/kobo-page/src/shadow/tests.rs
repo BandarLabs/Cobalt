@@ -94,11 +94,19 @@ fn a_host_is_found_through_other_selectors_only_without_a_default_namespace() {
 
 #[test]
 fn a_place_in_a_fixed_box_that_a_script_may_not_see_is_told_from_the_window() {
-    let mut p = page(
+    // Places are only known where there are letters to lay out.
+    let options = Options {
+        fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+        ..Options::default()
+    };
+    let net = Box::new(crate::net::Offline::new());
+    let mut p = LivePage::new("https://a.test/page", options, net);
+    p.read(
         "<body style='margin:0'><div style='position:relative;margin:30px'><div id=h>
          <template shadowrootmode=closed><div style='position:fixed;left:5px;top:6px;padding:7px'>
          <slot></slot></div></template><p id=t style='margin:0'>x</p></div></div>",
     );
+    p.end();
     let script = "[t.offsetParent, t.offsetLeft, t.offsetTop].join()";
     assert_eq!(says(&mut p, script), ",12,13");
 }

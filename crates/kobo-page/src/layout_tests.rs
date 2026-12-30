@@ -99,7 +99,7 @@ fn a_sticky_box_in_another_one_goes_only_as_far_as_that_has_not_taken_it() {
 #[test]
 fn what_stands_in_sticky_words_goes_along_with_them_before_it_sticks_itself() {
     let html = "<div id=s style='width:200px;height:200px;overflow:hidden'>
-        <div style='height:500px'><div style='height:100px'></div><div style='height:300px'>
+        <div style='height:600px'><div style='height:100px'></div><div style='height:300px'>
         <span id=a style='position:sticky;top:50px'><i id=b
             style='display:block;position:sticky;top:60px;width:100px;height:50px'></i></span>
         </div></div></div>";
@@ -521,7 +521,8 @@ fn the_old_names_of_breaks_tell_pages_from_columns() {
 
 #[test]
 fn a_cell_without_a_line_does_not_push_down_those_that_have_one() {
-    let html = "<style>td{padding:0}</style><table cellspacing=0><tr>
+    // Unless a page says so, cells stand in the middle and on no line at all.
+    let html = "<style>td{padding:0;vertical-align:baseline}</style><table cellspacing=0><tr>
         <td style='padding:50px 0 30px'></td><td><p id=p style='margin:0'>x</p></td></tr></table>";
     assert_eq!(told(html, "'' + p.offsetTop"), "0");
 }

@@ -132,7 +132,10 @@ mod tests {
     fn painted(html: &str) -> (Vec<Item>, Vec<String>) {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let net = Drawings(VecDeque::new(), asked.clone());
-        let options = crate::Options::default();
+        let options = crate::Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
         let mut p = crate::LivePage::new("https://a.test/dir/page", options, Box::new(net));
         p.read(&format!("<!DOCTYPE html>{html}"));
         p.end();

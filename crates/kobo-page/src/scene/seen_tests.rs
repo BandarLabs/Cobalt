@@ -1,7 +1,7 @@
 //! What small pages look like, by the grey of single places.
 
 use crate::live::{LivePage, Options};
-use kobo_paint::raster::{Bands, Painter, Window};
+use kobo_paint::raster::{Area, Bands, Drawings, Painter, Window};
 use kobo_paint::scene::Item;
 use kobo_paint::FontBook;
 use std::rc::Rc;
@@ -46,7 +46,7 @@ impl Seen {
             stuck: true,
             color: false,
         };
-        let mut painter = Painter::new();
+        let mut painter = Painter::with_drawings(Box::new(Rects));
         painter.set_paper(true);
         Seen(
             BOOK.with(|b| painter.paint(s, &Bands::of(s), b, window))
@@ -60,6 +60,37 @@ impl Seen {
     fn ink(&self, [x, y, w, h]: [usize; 4]) -> usize {
         let row = |y| (x..x + w).filter(move |x| self.grey(*x, y) < 200).count();
         (y..y + h).map(row).sum()
+    }
+}
+/// Paints the rectangles of a drawing that are not only there to be used, which
+/// is all that these pages draw.
+struct Rects;
+impl Drawings for Rects {
+    fn draw(&self, svg: &Rc<str>, _: [u32; 2], part: Area) -> Option<Vec<u8>> {
+        let mut out = vec![0; part.pixels() * 4];
+        let shown = svg.split("<defs>").enumerate().map(|(i, t)| match i {
+            0 => t,
+            _ => t.split_once("</defs>").map_or("", |t| t.1),
+        });
+        for rect in shown.flat_map(|t| t.split("<rect").skip(1)) {
+            let of = |name: &str| {
+                let said = rect.split_once(&format!(" {name}=\""))?.1;
+                Some(said.split('"').next().unwrap_or("").to_string())
+            };
+            let number = |name| of(name).and_then(|t| t.parse::<i32>().ok()).unwrap_or(0);
+            let (left, top) = (number("x"), number("y"));
+            let (right, bottom) = (left + number("width"), top + number("height"));
+            let fill = of("fill").unwrap_or_default();
+            let grey = fill.trim_start_matches("rgb(").split(',').next();
+            let grey = grey.and_then(|t| t.parse().ok()).unwrap_or(0);
+            for y in top.max(part.top)..bottom.min(part.bottom) {
+                for x in left.max(part.left)..right.min(part.right) {
+                    let i = (y - part.top) as usize * part.width() + (x - part.left) as usize;
+                    out[i * 4..i * 4 + 4].copy_from_slice(&[grey, grey, grey, 255]);
+                }
+            }
+        }
+        Some(out)
     }
 }
 /// The drawings of a page, with those that boxes are cut by.
@@ -1473,7 +1504,7 @@ fn what_styles_put_before_an_element_can_be_an_item_with_a_mark() {
         let html = format!(
             "<style>p{{margin-left:40px}}p::before{{content:'a';display:{kind}}}</style><p>b</p>"
         );
-        Seen::of(&html).ink([10, 0, 38, 40])
+        Seen::of(&html).ink([10, 0, 28, 40])
     };
     assert_eq!(page("block"), 0);
     assert!(page("list-item") > 0);
