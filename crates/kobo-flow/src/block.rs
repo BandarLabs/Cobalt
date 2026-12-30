@@ -1292,6 +1292,7 @@ impl Flow {
             let known = base.map(|h| h + inner.across());
             let spot = flow.enter_page(id, &e, known, most);
             flow.flow(&mut run, &kids);
+            flow.stand_mark(&mut run);
             let mark = flow.room_for_mark(id, run.first);
             if mark > 0.0 && run.y < mark {
                 run.y = mark;
@@ -1371,6 +1372,25 @@ impl Flow {
         match n.look.display == Display::ListItem && !matches!(n.kind, Kind::Anonymous) {
             true if first.is_none() => crate::text::line_height(&*self.fonts, &n.look),
             _ => 0.0,
+        }
+    }
+    /// The mark of an item goes along with its first line, which floats may
+    /// push in. Keeps in mind how far that is.
+    fn stand_mark(&mut self, run: &mut Run) {
+        let id = run.owner;
+        if self.node(id).look.display != Display::ListItem {
+            return;
+        }
+        let at = run.first.unwrap_or(0.0);
+        let aside = match run.floats.reaches(run.top + at) {
+            true => run.free(at, 0.0).0.max(0.0),
+            false => 0.0,
+        };
+        let n = self.node_mut(id);
+        if aside > 0.0 {
+            n.rare().aside = aside;
+        } else if let Some(r) = &mut n.rare {
+            r.aside = 0.0;
         }
     }
     /// Keeps in mind how far down lines come if that is further than `room`.
@@ -1934,6 +1954,7 @@ impl Flow {
         } else {
             self.flow(&mut run, &kids);
         }
+        self.stand_mark(&mut run);
         let mark = self.room_for_mark(id, run.first);
         run.strut = run.strut.at_end(&look);
         let edge = mode.sides(e.padding).after;
@@ -2155,8 +2176,13 @@ impl Flow {
                         false => held.and_then(|x| by_ratio(x, i)).or(own),
                     }
                 };
+                // One that is a share of its room asks for nothing by itself.
+                let is_loose = is_share(look.size[i]) || is_share(look.max[i]);
                 let one = |l: Len, which: Which, none: f32| {
                     let x = match l {
+                        Len::MinContent if is_loose && matches!(which, Which::Least) => {
+                            Some(edge[i])
+                        }
                         l if is_by_contents(l) => by_itself(),
                         l => self.named(id, l, i, ask.whole[i], &e),
                     };
