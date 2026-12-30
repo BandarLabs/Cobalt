@@ -293,7 +293,7 @@ impl Newcomers {
         let mut done = Ok(());
         for s in self.read {
             let p = page(vm);
-            if p.dom.node(s).connected && (is_multiple(&p.dom, s) || turned(p, s)) {
+            if is_multiple(&p.dom, s) || (p.dom.node(s).connected && turned(p, s)) {
                 done = done.and(update(vm, s));
             }
         }
