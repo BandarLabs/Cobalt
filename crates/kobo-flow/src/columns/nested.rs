@@ -824,6 +824,7 @@ mod tests {
             &mut f,
             root,
             Style {
+                holds_fixed: true,
                 position: Position::Relative,
                 ..block(Len::Px(30.))
             },
@@ -845,6 +846,11 @@ mod tests {
         let second = add(&mut f, positioned, child(100.));
         f.lay_out();
         assert_eq!(f.origin(first), [0., 70.]);
+        assert_eq!(
+            f.column_ancestor_piece(holder, second, 0),
+            Some([50., -70., 0.])
+        );
+        assert!(f.column_pieces(second).is_empty());
         assert_eq!(f.origin(second), [50., 0.]);
         assert_eq!(
             f.column_pieces(positioned),
