@@ -75,6 +75,11 @@ public final class KeysWindow: NSObject, NSWindowDelegate, ObservableObject {
         self.usingCompanion = usingCompanion
         midi.changed = { [weak self] name in
             guard let self else { return }
+            // A name update on the same port must not interrupt a held key.
+            if self.reader != nil, let name {
+                self.reader = name
+                return
+            }
             self.silence()
             self.session = KeysSession()
             self.reader = name
