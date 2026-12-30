@@ -535,3 +535,28 @@ fn a_link_in_text_that_is_written_leads_nowhere_when_it_is_pressed() {
     drag(&mut p, &[(5.0, 10.0)]);
     assert_eq!(say(&mut p, "said.length"), "0");
 }
+#[test]
+fn two_clicks_with_writing_between_them_are_no_double_click() {
+    use crate::typing::{self, Key};
+    let doubled = |between: &str| {
+        let mut p = page_of("<input id=a><script>a.ondblclick = say</script>");
+        p.act(|vm| {
+            let id = ui::new_pointer(vm, PointerKind::Mouse);
+            for key in [between, ""] {
+                let under = crate::geometry::hit(vm, None, (50.0, 10.0));
+                ui::pointer_move(vm, id, under, (50.0, 10.0))?;
+                ui::pointer_down(vm, id, 0)?;
+                ui::pointer_up(vm, id, 0)?;
+                if !key.is_empty() {
+                    typing::key_down(vm, &Key::named(key), false)?;
+                }
+            }
+            Ok(())
+        });
+        say(&mut p, "said.length")
+    };
+    assert_eq!(doubled(""), "1");
+    // Shift may be held while somebody clicks.
+    assert_eq!(doubled("Shift"), "1");
+    assert_eq!(doubled("Backspace"), "0");
+}

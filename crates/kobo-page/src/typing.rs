@@ -223,6 +223,7 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
     set_mod(vm, key, true);
     if !matches!(&*key.key, "Shift" | "Control" | "Alt" | "Meta") {
         crate::focus::by_keys(page(vm));
+        crate::ui::end_clicks(vm);
     }
     if key.key != "Escape" {
         crate::ui::touch_now(vm);

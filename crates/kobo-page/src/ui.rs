@@ -991,6 +991,10 @@ fn bit(button: i32) -> u16 {
         n => 1 << n.clamp(0, 15),
     }
 }
+/// Whoever writes between two clicks does not mean them as one double click.
+pub(crate) fn end_clicks(vm: &mut Vm) {
+    ui(vm).last = None;
+}
 /// Which click in a row a press on `n` is.
 fn count_press(vm: &mut Vm, id: i32, n: NodeId, button: i32) -> i32 {
     let now = page(vm).tasks.now();
