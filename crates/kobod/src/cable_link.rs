@@ -11,6 +11,14 @@
 use std::fs;
 use std::path::Path;
 
+/// The USB product shared by the serial, keyboard and MIDI interfaces.
+/// Host pairing still follows the serial number, even for two identical readers.
+#[must_use]
+pub fn product(model: &str) -> String {
+    let name = model.strip_prefix("Kobo ").unwrap_or(model);
+    format!("Cobalt on {name}")
+}
+
 /// The reader's serial as the cable link announces it: the first field of
 /// the reader's version file, cut down to letters and digits.
 ///
@@ -43,8 +51,23 @@ pub fn key_is_kept(files: &[&Path]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{key_is_kept, serial};
+    use super::{key_is_kept, product, serial};
     use std::fs;
+
+    #[test]
+    fn the_cable_announces_the_model_without_the_kobo_prefix() {
+        for profile in [kobo_profile::CLARA_BW_391, kobo_profile::CLARA_BW_395] {
+            assert_eq!(product(profile.model), "Cobalt on Clara BW");
+        }
+        assert_eq!(
+            product(kobo_profile::LIBRA_COLOUR_390.model),
+            "Cobalt on Libra Colour"
+        );
+        assert_eq!(
+            product(kobo_profile::TOLINO_SHINE_5_T302.model),
+            "Cobalt on Tolino Shine 5"
+        );
+    }
 
     #[test]
     fn the_serial_is_the_first_field_of_the_version_file_and_nothing_else() {

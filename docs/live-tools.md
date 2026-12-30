@@ -5,9 +5,13 @@ is already connected, unplug it and plug it back in.
 
 ## Connect to a computer
 
-Connect a USB data cable while Cobalt is open. Choose how to use the reader
-in **Computer connected**. These options need no pairing or Cobalt app on
-the computer.
+Connect a USB data cable while Cobalt is open. The computer lists the reader
+by model, for example **Cobalt on Clara BW**. Keyboard and MIDI share a
+connection, so macOS may show Keyboard Setup Assistant before you choose a
+mode. You can close it to use MIDI.
+
+In **Computer connected**, choose how to use the reader. These options
+need no pairing or Cobalt app on the computer.
 
 - **Transfer files** takes you back to Kobo. Choose **Return to Kobo**.
   Cobalt asks your apps to save and closes. Some readers restart.
