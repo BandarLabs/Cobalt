@@ -32,7 +32,7 @@ pub enum Source {
     Own(NodeId),
     /// A button or a mark that scrolls something, or the group of the marks,
     /// with its number among the boxes of the element. Below those numbers it is
-    /// the tick before an option or the arrow of a control to choose by, see
+    /// the tick of an option, the arrow of a control or the contents of details, see
     /// [`crate::boxes::EXTRAS`].
     Part(NodeId, u8),
 }
@@ -205,8 +205,8 @@ impl<'a> Shown<'a> {
             2 => Source::After(n),
             3 => Source::Marker(n),
             4 => Source::Initial(n),
-            9 => Source::Own(n),
-            5 | 6 | boxes::markers::GROUP.. => Source::Part(n, which),
+            boxes::OWN_TEXT => Source::Own(n),
+            5..=9 | boxes::markers::GROUP.. => Source::Part(n, which),
             _ if matches!(self.d.flow.kind(id), Kind::Text(_)) => Source::Text(n),
             _ => Source::Element(n),
         })
@@ -226,7 +226,7 @@ impl<'a> Shown<'a> {
                 Source::Initial(_) => "first-letter",
                 Source::Marker(_) => "marker",
                 Source::Part(_, i) if i < boxes::markers::GROUP => {
-                    boxes::EXTRAS[usize::from(i).saturating_sub(2).min(4)]
+                    *boxes::EXTRAS.get(usize::from(i).checked_sub(2)?)?
                 }
                 Source::Text(n) => {
                     // An element without a box of its own still has a say in how
@@ -1446,6 +1446,72 @@ pub(crate) mod tests {
         assert_eq!(texts(&mut p), "cabde");
         p.eval("d.open = false").unwrap();
         assert_eq!(texts(&mut p), "c");
+    }
+
+    #[test]
+    fn the_details_content_slot_obeys_its_own_style_and_keeps_one_summary_outside() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>
+             .show::details-content { content-visibility:visible; color: red }
+             .hide::details-content { display:none }
+             </style><details id=d>a<summary id=s>b</summary><span id=x>c</span><summary>d</summary></details>",
+        );
+        assert_eq!(texts(&mut p), "b");
+        p.eval("d.className='show'").unwrap();
+        assert_eq!(texts(&mut p), "bacd");
+        assert_eq!(p.eval("d.open").unwrap(), "false");
+        assert_eq!(
+            p.eval("getComputedStyle(x).color").unwrap(),
+            "rgb(255, 0, 0)"
+        );
+        assert_ne!(
+            p.eval("getComputedStyle(s).color").unwrap(),
+            "rgb(255, 0, 0)"
+        );
+        assert_eq!(
+            p.eval("getComputedStyle(d, '::details-content').display")
+                .unwrap(),
+            "block"
+        );
+        assert_eq!(p.eval("d.innerText.includes('c')").unwrap(), "true");
+        p.eval("d.className=''; d.open=true").unwrap();
+        assert_eq!(texts(&mut p), "bacd");
+        p.eval("d.className='hide'").unwrap();
+        assert_eq!(texts(&mut p), "b");
+        assert_eq!(p.eval("d.innerText.includes('c')").unwrap(), "false");
+        p.eval("s.remove()").unwrap();
+        assert_eq!(texts(&mut p), "d");
+    }
+
+    #[test]
+    fn the_details_slot_and_its_host_have_separate_generated_text() {
+        let mut p = page_of(
+            r#"<!DOCTYPE html><style>
+            details::before { content: "a" }
+            details::details-content::before { content: attr(data-start) }
+            ::details-content::after { content: "e" }
+            details::after { content: "f" }
+            .flat::details-content { display:contents }
+            </style><details id=d data-start=c open><summary>b</summary>d</details>"#,
+        );
+        assert_eq!(texts(&mut p), "abcdef");
+        p.eval("d.open=false").unwrap();
+        assert_eq!(texts(&mut p), "abf");
+        p.eval("d.open=true; d.dataset.start='x'; d.className='flat'")
+            .unwrap();
+        assert_eq!(texts(&mut p), "abxdef");
+    }
+
+    #[test]
+    fn counters_in_the_details_slot_come_after_the_summary() {
+        let mut p = page_of(
+            r#"<!DOCTYPE html><style>
+            details { counter-reset: item }
+            summary, details::details-content::before, span { counter-increment: item }
+            details::details-content::before, details::details-content::after { content: counter(item) }
+            </style><details open><span>x</span><summary>s</summary></details>"#,
+        );
+        assert_eq!(texts(&mut p), "s2x3");
     }
 
     #[test]

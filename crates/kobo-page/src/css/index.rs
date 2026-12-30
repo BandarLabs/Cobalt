@@ -620,9 +620,28 @@ impl Builder<'_> {
             false => list,
         };
         for (i, s) in list.all.iter().enumerate() {
-            if s.is_invalid() || s.is_deeper() {
+            if s.is_invalid() {
                 continue;
             }
+            // Keep the slot's generated content separate from the host's.
+            // Preserve the original selector for matching and specificity.
+            let nested = if s.is_deeper() {
+                let mut parts = s.subject().iter().filter_map(|p| match p {
+                    Piece::Element(e) => Some(&*e.name),
+                    _ => None,
+                });
+                let name = match (parts.next(), parts.next(), parts.next()) {
+                    (Some("details-content"), Some("before"), None) => "details-content::before",
+                    (Some("details-content"), Some("after"), None) => "details-content::after",
+                    _ => continue,
+                };
+                Some(Rc::new(PseudoElement {
+                    name: name.into(),
+                    arg: None,
+                }))
+            } else {
+                None
+            };
             // Nobody waits for a change in what these are for.
             let starts = self.is_starting;
             if !starts {
@@ -639,7 +658,10 @@ impl Builder<'_> {
             }
             self.index.speaks.scoped |= !is_steady && !starts;
             let entry = self.index.entries.len() as u32;
-            let which = s.element().map_or(0, |p| number(self.pseudos, p));
+            let which = nested
+                .as_ref()
+                .or_else(|| s.element())
+                .map_or(0, |p| number(self.pseudos, p));
             self.index.entries.push(Entry {
                 rule: r.clone(),
                 list: list.clone(),

@@ -224,7 +224,7 @@ impl Work<'_> {
                 d.flow.set_look(k, inner);
             }
             None => {
-                let k = d.add(Kind::Text(letters.into()), inner, (n, 9));
+                let k = d.add(Kind::Text(letters.into()), inner, (n, super::OWN_TEXT));
                 d.flow.set_kids(letter, vec![k]);
             }
         }

@@ -672,8 +672,11 @@ fn can_have_box(vm: &mut Vm, k: Key) -> bool {
     if super::views::is_piece(page(vm), k) {
         return true;
     }
-    cascade::pseudo_name(vm, k.1)
-        .is_none_or(|p| matches!(&*p.name, "before" | "after" | "marker" | "backdrop"))
+    cascade::pseudo_name(vm, k.1).is_none_or(|p| match &*p.name {
+        "details-content" => page(vm).dom.is_html(k.0, &local_name!("details")),
+        "before" | "after" | "marker" | "backdrop" => true,
+        _ => false,
+    })
 }
 /// Whether it is in the page now.
 fn has_box(vm: &mut Vm, k: Key) -> bool {
@@ -684,6 +687,9 @@ fn has_box(vm: &mut Vm, k: Key) -> bool {
         return true;
     };
     let is_there = match &*part.name {
+        // The slot itself stays in the page even when it hides its children.
+        // Unlike generated text, its existence is independent of content.
+        "details-content" => page(vm).dom.is_html(k.0, &local_name!("details")),
         "backdrop" => crate::popover::in_top_layer(page(vm), k.0),
         "marker" => cascade::named(vm, (k.0, 0), "display").contains("list-item"),
         _ if part.is_of_views() => super::views::is_on(vm, k),
@@ -2398,6 +2404,23 @@ mod tests {
         p.run(Duration::from_millis(400));
         let log = said(&mut p, "log.slice(-2).join()");
         assert_eq!(log, "start a1 0.015,end a1 0.06");
+    }
+
+    #[test]
+    fn the_details_slot_can_animate_without_generated_text() {
+        let mut p = page(
+            "<style>@keyframes fade { to { opacity: 0 } }
+             ::details-content { animation: fade 20ms }
+             .off::details-content { display: none }
+             </style><details id=a open><summary>s</summary>x</details>
+             <details id=b class=off open><summary>hidden</summary>x</details>
+             <div id=c>x</div>
+             <script>var log = [];
+             document.addEventListener('animationstart',
+               e => log.push(e.target.id + e.pseudoElement));</script>",
+        );
+        p.run(Duration::from_millis(200));
+        assert_eq!(said(&mut p, "log.join()"), "a::details-content");
     }
 
     #[test]

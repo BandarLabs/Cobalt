@@ -2434,6 +2434,9 @@ pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
 /// is shown, through shadow trees and slots.
 pub fn above(vm: &mut Vm, k: Key) -> Option<Key> {
     if k.1 != 0 {
+        if pseudo_name(vm, k.1).is_some_and(|p| p.name.starts_with("details-content::")) {
+            return Some(details_content(vm, k.0));
+        }
         return Some((k.0, super::views::around(page(vm), k)));
     }
     let dom = &page(vm).dom;
@@ -2444,7 +2447,28 @@ pub fn above(vm: &mut Vm, k: Key) -> Option<Key> {
     if let Some(s) = dom.shadow(p) {
         return Some((s.host, 0));
     }
-    dom.is_element(p).then_some((p, 0))
+    let e = dom.element(p)?;
+    if e.name.local == local_name!("details") && e.name.ns == ns!(html) && !first_summary(dom, k.0)
+    {
+        return Some(details_content(vm, p));
+    }
+    Some((p, 0))
+}
+
+/// Only the first summary is outside the details content slot. Look back
+/// only for summaries, so that all the children together take linear time.
+pub(crate) fn first_summary(dom: &Dom, n: NodeId) -> bool {
+    let summary = |c| dom.is_html(c, &local_name!("summary"));
+    summary(n) && !std::iter::successors(dom.prev(n), |c| dom.prev(*c)).any(summary)
+}
+fn details_content(vm: &mut Vm, n: NodeId) -> Key {
+    thread_local! {
+        static SLOT: Rc<PseudoElement> = Rc::new(PseudoElement {
+            name: "details-content".into(),
+            arg: None,
+        });
+    }
+    (n, SLOT.with(|slot| pseudo(vm, slot)))
 }
 /// The elements from the outermost one that is not done to this one.
 fn line(vm: &mut Vm, k: Key, done: impl Fn(&Styles, &Key) -> bool) -> Vec<Key> {
@@ -3268,16 +3292,15 @@ fn is_beside_tree(dom: &kobo_dom::Dom, n: NodeId) -> bool {
 /// The same, and what closed details do not show.
 pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
     let dom = &page(vm).dom;
-    let parent = dom.parent(n);
-    // Of closed details only the first summary is there.
-    if parent.is_some_and(|p| {
-        dom.is_html(p, &local_name!("details")) && !dom.has_attr(p, &local_name!("open"))
-    }) {
-        // Looking from here, not from the first child, as there may be very many
-        // of them, and each of them asks.
-        let is_summary = |c: NodeId| dom.is_html(c, &local_name!("summary"));
-        let before = std::iter::successors(dom.prev(n), |c| dom.prev(*c));
-        return !is_summary(n) || before.into_iter().any(is_summary);
+    if let Some(d) = dom
+        .parent(n)
+        .filter(|&d| dom.is_html(d, &local_name!("details")))
+    {
+        if !first_summary(dom, n) {
+            let k = details_content(vm, d);
+            return &*value_now(vm, k, props::id("display")) == "none"
+                || &*value_now(vm, k, props::id("content-visibility")) == "hidden";
+        }
     }
     is_beside_tree(dom, n)
 }

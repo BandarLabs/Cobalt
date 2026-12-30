@@ -235,6 +235,7 @@ pub(super) enum Count {
 pub(super) enum Step {
     Enter(NodeId, usize),
     After(NodeId, usize),
+    Slot(NodeId, usize, usize),
     /// The buttons and marks that stand after an element and scroll it.
     Beside(NodeId, usize),
     End(usize),
@@ -278,6 +279,7 @@ impl Work<'_> {
                     self.say(&mut c, (n, 4, named[4]), depth, &all);
                     self.say(&mut c, (n, 1, named[1]), depth, &all);
                 }
+                Step::Slot(n, i, depth) => self.say(&mut c, (n, i, named[i]), depth, &all),
                 Step::Beside(n, depth) => self.say_beside(&mut c, n, depth, false, &all),
                 Step::Enter(n, depth) => {
                     let Some(shows) = self.shows(n) else { continue };
@@ -329,8 +331,35 @@ impl Work<'_> {
         dress.is_some_and(|d| d.counts_alone)
     }
     fn kids_of(&mut self, n: NodeId, depth: usize, work: &mut Vec<Step>) {
-        let kids = boxed_kids(&page(self.vm).dom, n);
-        work.extend(kids.into_iter().rev().map(|k| Step::Enter(k, depth)));
+        let dom = &page(self.vm).dom;
+        let mut kids = boxed_kids(dom, n).into_iter();
+        let Some(slot) = self
+            .b
+            .rec(n)
+            .and_then(|r| r.more.as_ref()?.details.as_ref())
+        else {
+            work.extend(kids.rev().map(|k| Step::Enter(k, depth)));
+            return;
+        };
+        // Just like boxes_in, count the summary before the content slot.
+        let summary = match kids.as_slice().first() {
+            Some(&k) if cascade::first_summary(dom, k) => kids.next(),
+            _ => None,
+        };
+        let boxed = slot.shows == Shows::Box;
+        let within = depth + usize::from(boxed);
+        if boxed {
+            work.push(Step::End(within));
+        }
+        if slot.shows != Shows::None && !slot.look.skips_contents {
+            work.push(Step::Slot(n, super::SLOT_AFTER, within));
+            work.extend(kids.rev().map(|k| Step::Enter(k, within)));
+            work.push(Step::Slot(n, super::SLOT_BEFORE, within));
+        }
+        if boxed {
+            work.push(Step::Slot(n, super::DETAILS, depth));
+        }
+        work.extend(summary.map(|k| Step::Enter(k, depth)));
     }
     /// Where the counters of a document begin that go down to nothing. One walk
     /// tells it for all of them, as each hangs only on what comes after it.
@@ -351,6 +380,7 @@ impl Work<'_> {
                     self.step_made(&mut c, (n, 4, named[4]), depth);
                     self.step_made(&mut c, (n, 1, named[1]), depth);
                 }
+                Step::Slot(n, i, depth) => self.step_made(&mut c, (n, i, named[i]), depth),
                 // The marks that scroll a box count nothing down.
                 Step::Beside(..) => {}
                 Step::Enter(n, depth) => {
@@ -545,7 +575,7 @@ impl Work<'_> {
     }
 }
 /// The numbers that styles know the boxes in [`super::EXTRAS`] by.
-fn named(vm: &mut Vm) -> [u16; 5] {
+fn named(vm: &mut Vm) -> [u16; super::EXTRAS.len()] {
     super::EXTRAS.map(|name| {
         let which = kobo_dom::select::PseudoElement {
             name: name.into(),

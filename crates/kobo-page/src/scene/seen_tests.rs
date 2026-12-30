@@ -115,6 +115,21 @@ fn near(a: u8, b: u8) -> bool {
 }
 
 #[test]
+fn details_content_paints_a_single_block_below_the_summary() {
+    let expected = Seen::of(
+        "<div>summary</div><div style='background:black;opacity:0.5'>contents<div>more</div></div>",
+    );
+    for state in ["open", ""] {
+        let content = Seen::of(&format!(
+            "<style>summary {{ display:block }}
+             details::details-content {{ content-visibility:visible; background:black; opacity:0.5 }}
+             </style><details {state}><summary>summary</summary>contents<div>more</div></details>"
+        ));
+        assert!(content.0 == expected.0, "details {state}");
+    }
+}
+
+#[test]
 fn a_gradient_uses_the_measured_container_on_the_first_paint() {
     fn gradient(position: &str) -> Seen {
         Seen::of(&format!(
