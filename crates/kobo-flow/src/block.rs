@@ -1219,7 +1219,9 @@ impl Flow {
     /// Lays out a block among others, whose floats and margins mix with those
     /// around it.
     fn in_flow(&mut self, id: Id, told: Told, floats: &mut Floats, left: f32, top: f32) -> Out {
-        if let Some(Done::InFlow(t, out)) = self.node(id).done() {
+        // Where columns are filled, what is in it is told about each of them.
+        let is_filled = self.pages.is_some();
+        if let Some(Done::InFlow(t, out)) = self.node(id).done().filter(|_| !is_filled) {
             if t == told && !out.mixed && !floats.reaches(top + out.high) {
                 return out;
             }
