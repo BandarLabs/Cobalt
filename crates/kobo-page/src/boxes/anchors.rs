@@ -706,8 +706,8 @@ impl Boxes {
         let near = fits.clone().find(|a| p.dom.root(a.0) == root);
         near.or_else(|| fits.next())
     }
-    /// Whether nothing around `a` keeps its name to what is in there. That is
-    /// about the names of one tree only.
+    /// Whether nothing around `a` or `one` keeps the name to what is in there.
+    /// That is about the names of one tree only.
     fn is_in_reach(&self, p: &Page, a: NodeId, name: &str, tree: NodeId, one: NodeId) -> bool {
         if self.scoped.is_empty() {
             return true;
@@ -725,10 +725,9 @@ impl Boxes {
                 && said_in(n) == tree
                 && scope().is_some_and(|s| *s == *"all" || s.split(',').any(|w| w.trim() == name))
         };
-        match above(a).find(keeps) {
-            Some(around) => above(one).any(|n| n == around),
-            None => true,
-        }
+        // Neither is it seen from outside of that, nor does what is in there see
+        // the same name outside.
+        above(a).find(keeps) == above(one).find(keeps)
     }
     /// Everything that has a name, by its names and in the order of the page.
     fn by_name(&self, p: &Page, trees: &HashMap<One, NodeId>) -> Names {
