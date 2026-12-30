@@ -187,7 +187,12 @@ jobs:
           set -eu
           for target in $(cargo "+$NIGHTLY" fuzz list); do
             echo "::group::$target"
-            cargo "+$NIGHTLY" fuzz run "$target" -- -max_total_time="${ASKED:-600}" -timeout=30 -rss_limit_mb=2048 -max_len=16384
+            # A module is made of as many bytes as there are. From nothing the
+            # fuzzer stays at a handful for most of its time, which make
+            # modules that do nothing.
+            mkdir -p "corpus/$target"
+            for n in $(seq 24); do head -c 4096 /dev/urandom > "corpus/$target/night-$n"; done
+            cargo "+$NIGHTLY" fuzz run "$target" -- -max_total_time="${ASKED:-600}" -timeout=30 -rss_limit_mb=2048 -max_len=16384 -len_control=0
             echo "::endgroup::"
           done
       - name: Keep any crashing input
