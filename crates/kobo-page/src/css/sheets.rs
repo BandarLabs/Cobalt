@@ -891,7 +891,8 @@ fn blank(vm: &mut Vm, n: NodeId, l: &Load, is_unanswered: bool) -> Sheet {
     let mut sheet = Sheet::new("", &l.head.url);
     sheet.href = Some(l.url.clone());
     sheet.closed = is_unanswered || l.head.is_foreign_to(&own) || has_been_away(l, &own);
-    sheet.is_old = crate::document::is_old(&page(vm).dom, page(vm).dom.node(n).doc);
+    let dom = &page(vm).dom;
+    sheet.is_old = crate::document::is_old(dom, dom.node(n).doc);
     sheet.title = RefCell::new(attr(vm, n, "title").unwrap_or_default());
     let list = attr(vm, n, "media").unwrap_or_default();
     *sheet.media.borrow_mut() = media::parse(&list);

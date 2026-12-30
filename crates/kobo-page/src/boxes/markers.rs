@@ -961,7 +961,7 @@ pub fn under(vm: &mut Vm, n: NodeId, at: (f64, f64)) -> Option<One> {
         return None;
     }
     let doc = p.dom.node(n).doc;
-    let found = crate::geometry::ask(vm, |b, p| b.at(p, doc, at))?;
+    let found = crate::geometry::ask(vm, |b, p| b.at(p, doc, at, false))?;
     let first = found.iter().find(|f| f.is_touched)?;
     let part = first.part.filter(|i| *i != GROUP && first.node == n)?;
     Some((n, part))

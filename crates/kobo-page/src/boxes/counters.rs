@@ -350,6 +350,8 @@ impl Work<'_> {
                     self.step_made(&mut c, (n, 4, named[4]), depth);
                     self.step_made(&mut c, (n, 1, named[1]), depth);
                 }
+                // The marks that scroll a box count nothing down.
+                Step::Beside(..) => {}
                 Step::Enter(n, depth) => {
                     let Some(shows) = self.shows(n) else { continue };
                     let mut within = depth;

@@ -105,7 +105,7 @@ impl Boxes {
         if d.flow.is_in_lines(id) {
             return Some(self.on_lines(p, d, doc, id));
         }
-        let edges = Boxes::edges(d, id);
+        let edges = Boxes::edges_of(d, id);
         let Some(all) = self.split(p, d, doc, id) else {
             let [w, h] = d.flow.place(id).size.map(f64::from);
             let way = self.way(p, d, doc, id, false);
@@ -144,7 +144,7 @@ impl Boxes {
         Some((Way::HERE.then_by(x, y).then_way(piece.way), [w, h]))
     }
     /// Margin, border and padding of a box with a place of its own.
-    fn edges(d: &Doc, id: Id) -> [[f64; 4]; 3] {
+    fn edges_of(d: &Doc, id: Id) -> [[f64; 4]; 3] {
         let place = d.flow.place(id);
         let ([left, top, w, h], [wide, high]) = Boxes::inner(d, id);
         let border = [top, wide - left - w, high - top - h, left];

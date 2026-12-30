@@ -829,10 +829,9 @@ impl Reader<'_> {
                     Holds::Descriptors(VIEW_TRANSITION),
                 ))
             }
+            "property" if p.body.is_none() => property_in_short(src, &p.prelude)?,
             "property" => {
-                let Some(body) = p.body else {
-                    return property_in_short(src, &p.prelude);
-                };
+                let body = p.body?;
                 let name = one_name().filter(|n| n.starts_with("--") && n.len() > 2)?;
                 let b = block_of(&src[body.0..body.1], Holds::Descriptors(PROPERTY));
                 // What is missing or makes no sense is as if it was not said.

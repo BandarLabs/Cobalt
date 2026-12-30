@@ -1803,7 +1803,7 @@ pub fn driven(vm: &mut Vm) -> Vec<Obj> {
 fn stands_still(vm: &Vm, o: Obj, state: &str) -> bool {
     let e = vm.host_data::<Animation>(o.into()).map(|a| a.effect);
     let e = e.and_then(|e| vm.host_data::<Effect>(e));
-    state == "paused" || state == "finished" && e.is_some_and(|e| e.piles)
+    state == "paused" || state == "finished" && e.is_some_and(|e| e.piles_up)
 }
 /// Those that go by the clock and are held somewhere.
 pub fn held_ones(vm: &mut Vm) -> Vec<Obj> {

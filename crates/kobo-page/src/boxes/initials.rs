@@ -195,7 +195,7 @@ impl Work<'_> {
         let which = cascade::pseudo(self.vm, &Rc::new(which));
         let rules = cascade::moving(self.vm, (n, which));
         let outer = self.b.rec(n)?.dress.clone()?;
-        let d_around = d.around(self.b, up);
+        let d_around = d.around(&self.b, up);
         let dress = look::dress(
             self.vm,
             &mut d.wardrobe,

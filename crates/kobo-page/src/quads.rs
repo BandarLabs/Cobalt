@@ -10,7 +10,7 @@ use crate::layout::{self, What};
 use crate::matrix;
 use crate::page::{page, Page};
 use crate::rect;
-use kobo_dom::{ns, NodeId};
+use kobo_dom::NodeId;
 use kobo_js::{Call, Res, Value, Vm};
 
 /// For elements, texts and documents.
@@ -25,7 +25,6 @@ type P = (f64, f64);
 
 /// Where a node is on its page.
 struct Placed {
-    doc: NodeId,
     /// Of a node that has a box, at least one.
     pieces: Vec<Piece>,
     /// How many times as large as it says itself it is drawn. Places in it are
@@ -87,7 +86,6 @@ fn place(vm: &mut Vm, n: NodeId) -> Option<Placed> {
             None => return None,
         };
         return Some(Placed {
-            doc: n,
             pieces: vec![Piece::of_view(view[0], view[1])],
             by: 1.0,
         });
@@ -100,7 +98,7 @@ fn place(vm: &mut Vm, n: NodeId) -> Option<Placed> {
     let found = ask(vm, |b, p| b.pieces(p, n)).flatten();
     if let Some(pieces) = found.filter(|all| !all.is_empty()) {
         let by = of.map_or(1.0, |n| zoom_of(vm, n));
-        return Some(Placed { doc, pieces, by });
+        return Some(Placed { pieces, by });
     }
     if is_text {
         return None;
@@ -108,7 +106,6 @@ fn place(vm: &mut Vm, n: NodeId) -> Option<Placed> {
     let (m, r) = crate::svg::place_in_view(vm, n)?;
     let plane = [m[0], m[1], m[4], m[5], m[12], m[13]];
     Some(Placed {
-        doc,
         pieces: vec![Piece::of_plane(plane, r)],
         by: 1.0,
     })
@@ -298,7 +295,7 @@ mod tests {
             <div id=a style='position:absolute;left:100px;top:50px;width:40px;height:20px;
             transform-origin:0 0;transform:rotate(90deg)'></div>",
         );
-        p.eval(TELL);
+        p.eval(TELL).unwrap();
         let asked = p.eval("tell(a.getBoxQuads()[0])");
         assert_eq!(asked.as_deref(), Ok("100 50,100 90,80 90,80 50"));
         let own = p.eval("tell(a.getBoxQuads({ relativeTo: a })[0])");
@@ -313,7 +310,7 @@ mod tests {
             <div id=a style='position:absolute;left:10px;top:10px;width:50px;height:30px;
             margin:4px;border:3px solid;padding:2px'></div>",
         );
-        p.eval(TELL);
+        p.eval(TELL).unwrap();
         let ask = "['margin', 'border', 'padding', 'content']
             .map(box => a.getBoxQuads({ box })[0].getBounds())
             .map(r => [r.x, r.y, r.width, r.height].join(' ')).join()";
