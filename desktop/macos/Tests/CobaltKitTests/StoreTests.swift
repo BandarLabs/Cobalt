@@ -105,6 +105,25 @@ struct StoreTests {
         #expect(front.updates.isEmpty)
     }
 
+    @Test("Store search uses the display language and still finds the original name and id")
+    func localizedSearch() {
+        let translations = [
+            "Feeds": "RSS akışları",
+            "Keep notes.": "Notlarınızı saklayın.",
+            store.apps["rss"]!.description: "Makaleleri çevrimdışı okuyun.",
+        ]
+        func matches(_ query: String) -> [String] {
+            let front = Storefront.arrange(store: store, installed: nil, catalog: nil, query: query,
+                                           locale: Locale(identifier: "tr")) { translations[$0] ?? $0 }
+            return front.sections.flatMap(\.entries).map(\.id)
+        }
+        #expect(matches(" AKIŞLARI ") == ["rss"])
+        #expect(matches("saklayın") == ["vault"])
+        #expect(matches("çevrimdışı") == ["rss"])
+        #expect(matches("Feeds") == ["rss"])
+        #expect(matches("tide-table") == ["tide-table"])
+    }
+
     @Test("The search looks at names and descriptions, and a kobo with no store still lists what the catalog offers")
     func searchingAndFallingBack() {
         let front = Storefront.arrange(store: store, installed: nil, catalog: nil, query: "OFFLINE")

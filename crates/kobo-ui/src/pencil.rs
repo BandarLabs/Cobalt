@@ -252,17 +252,22 @@ pub(super) fn layout(
                 hit,
                 LayoutKind::Cell(action, CellStyle::Plain, false),
                 vec![format!(
-                    "{} {},{} to {},{}: {}",
-                    if vertical { "Vertical" } else { "Horizontal" },
+                    "{} {},{} {} {},{}: {}",
+                    if vertical {
+                        crate::language::caption("Vertical")
+                    } else {
+                        crate::language::caption("Horizontal")
+                    },
                     edge.from.1 + 1,
                     edge.from.0 + 1,
+                    crate::language::caption("to"),
                     edge.to.1 + 1,
                     edge.to.0 + 1,
                     match edge.state {
-                        0 => "blank",
-                        1 => "single",
-                        2 => "double",
-                        _ => "excluded",
+                        0 => crate::language::caption("blank"),
+                        1 => crate::language::caption("single"),
+                        2 => crate::language::caption("double"),
+                        _ => crate::language::caption("excluded"),
                     }
                 )],
             );
@@ -320,16 +325,25 @@ pub(super) fn layout(
                 rect,
                 LayoutKind::Cell(action, CellStyle::Plain, mark.selected),
                 vec![format!(
-                    "Row {}, column {}, {}",
+                    "{} {}, {} {}, {}",
+                    crate::language::caption("Row"),
                     mark.row + 1,
+                    crate::language::caption("column"),
                     mark.column + 1,
                     match mark.kind {
-                        PencilMarkKind::Island(n) => format!("island {n}"),
-                        PencilMarkKind::Digit { value: 0, .. } => "blank square".into(),
-                        PencilMarkKind::Digit { value, .. } => format!("digit {value}"),
-                        PencilMarkKind::WrongDigit(value) => format!("digit {value}, wrong"),
-                        PencilMarkKind::Candidates(_) => "notes".into(),
-                        _ => "clue".into(),
+                        PencilMarkKind::Island(n) =>
+                            format!("{} {n}", crate::language::caption("island")),
+                        PencilMarkKind::Digit { value: 0, .. } =>
+                            crate::language::caption("blank square").into(),
+                        PencilMarkKind::Digit { value, .. } =>
+                            format!("{} {value}", crate::language::caption("digit")),
+                        PencilMarkKind::WrongDigit(value) => format!(
+                            "{} {value}, {}",
+                            crate::language::caption("digit"),
+                            crate::language::caption("wrong")
+                        ),
+                        PencilMarkKind::Candidates(_) => crate::language::caption("notes").into(),
+                        _ => crate::language::caption("clue").into(),
                     }
                 )],
             );

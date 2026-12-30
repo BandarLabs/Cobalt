@@ -138,6 +138,7 @@ fn start(
                     ));
                 }
                 state.capture_source = program.source.clone();
+                state.words = crate::carried_words(&program.executable)?;
                 state.process_id = Some(child.id());
             }
             return Ok(session);

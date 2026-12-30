@@ -30,19 +30,19 @@ async function wavFile(chunks) {
   return new File([buffer], "Recording.wav", { type: "audio/wav" });
 }
 
-export function microphone({ h, button, desk }, inputs, submit) {
+export function microphone({ h, button, desk, translated, formatMessage }, inputs, submit) {
   if (!navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder ||
       !globalThis.OfflineAudioContext || !globalThis.DataTransfer) {
-    return h("p", { class: "quiet" }, "Microphone recording is unavailable here. Choose an audio or MIDI file below.");
+    return h("p", { class: "quiet" }, translated("Microphone recording is unavailable here. Choose an audio or MIDI file below."));
   }
   const message = h("span", { class: "quiet", role: "status" });
-  const record = button("Record microphone", start);
-  const clear = button("Clear recording", () => {
+  const record = button(translated("Record microphone"), start);
+  const clear = button(translated("Clear recording"), () => {
     inputs.file.value = "";
     inputs.file.dispatchEvent(new Event("input", { bubbles: true }));
   }, { hidden: true });
-  const stop = button("Stop recording", () => finish(true), { hidden: true });
-  const discard = button("Discard recording", () => finish(false), { hidden: true });
+  const stop = button(translated("Stop recording"), () => finish(true), { hidden: true });
+  const discard = button(translated("Discard recording"), () => finish(false), { hidden: true });
   let current;
   const release = session => {
     clearInterval(session.clock);
@@ -54,7 +54,7 @@ export function microphone({ h, button, desk }, inputs, submit) {
     if (!session) return;
     if (keep && session.recorder?.state === "recording") {
       stop.hidden = true;
-      message.textContent = "Preparing recording…";
+      message.textContent = translated("Preparing recording…");
       session.recorder.stop();
       release(session);
       return;
@@ -75,7 +75,7 @@ export function microphone({ h, button, desk }, inputs, submit) {
     record.hidden = inputs.file.disabled = submit.disabled = true;
     clear.disabled = true;
     discard.hidden = false;
-    message.textContent = "Waiting for microphone access…";
+    message.textContent = translated("Waiting for microphone access…");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
       session.stream = stream;
@@ -87,7 +87,7 @@ export function microphone({ h, button, desk }, inputs, submit) {
       recorder.onerror = () => {
         if (session !== current) return;
         finish(false);
-        message.textContent = "Recording stopped unexpectedly. Choose an audio file or try again.";
+        message.textContent = translated("Recording stopped unexpectedly. Choose an audio file or try again.");
       };
       recorder.onstop = async () => {
         release(session);
@@ -101,17 +101,17 @@ export function microphone({ h, button, desk }, inputs, submit) {
           inputs.file.dispatchEvent(new Event("input", { bubbles: true }));
           finish(false);
           clear.hidden = false;
-          message.textContent = "Recording ready. Choose Make score to process it on this computer.";
+          message.textContent = translated("Recording ready. Choose Make score to process it on this computer.");
         } catch {
           if (session !== current) return;
           finish(false);
-          message.textContent = "Couldn’t read this recording. Try a longer take or choose a WAV file.";
+          message.textContent = translated("Couldn’t read this recording. Try a longer take or choose a WAV file.");
         }
       };
       recorder.start();
       stop.hidden = false;
       const began = Date.now();
-      const tick = () => { message.textContent = "Recording · " + Math.floor((Date.now() - began) / 1000) + " s"; };
+      const tick = () => { message.textContent = formatMessage("Recording · {0} s", Math.floor((Date.now() - began) / 1000)); };
       tick();
       session.clock = setInterval(tick, 1000);
       // Bound decoded PCM memory even if the browser is left open.
@@ -119,7 +119,7 @@ export function microphone({ h, button, desk }, inputs, submit) {
     } catch {
       if (current !== session) return;
       finish(false);
-      message.textContent = "Microphone unavailable. Check browser permissions or choose an audio file below.";
+      message.textContent = translated("Microphone unavailable. Check browser permissions or choose an audio file below.");
     }
   }
   inputs.file.addEventListener("input", () => {
@@ -129,5 +129,5 @@ export function microphone({ h, button, desk }, inputs, submit) {
   });
   return h("div", null,
     h("div", { class: "actions" }, record, stop, discard, clear, message),
-    h("p", { class: "quiet" }, "Record up to five minutes. Keep this tab visible while recording. For system audio, choose a saved file."));
+    h("p", { class: "quiet" }, translated("Record up to five minutes. Keep this tab visible while recording. For system audio, choose a saved file.")));
 }

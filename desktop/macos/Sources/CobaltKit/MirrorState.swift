@@ -24,12 +24,14 @@ public struct MirrorState: Equatable, Sendable {
     public init() {}
 
     /// What is on the Kobo, or what it is waiting for.
-    public var line: String {
-        if !on { return "Off" }
-        if !mayRead { return "Waiting for permission to read windows" }
-        if !trouble.isEmpty { return trouble }
-        if !open { return "Open Mirror on your Kobo" }
-        if title.isEmpty { return "Nothing to show yet" }
+    public var line: String { line(in: DisplayLanguage()) }
+
+    public func line(in language: DisplayLanguage) -> String {
+        if !on { return language.text("Off") }
+        if !mayRead { return language.text("Waiting for permission to read windows") }
+        if !trouble.isEmpty { return language.text(trouble) }
+        if !open { return language.text("Open Mirror on your Kobo") }
+        if title.isEmpty { return language.text("Nothing to show yet") }
         return source.isEmpty || source == title ? title : "\(title) · \(source)"
     }
 
@@ -56,12 +58,12 @@ public struct OcrModel: Decodable, Equatable, Sendable {
     }
 
     /// What it is for and what it takes, or how far it has come.
-    public func line(fetching: Bool) -> String {
+    public func line(fetching: Bool, language: DisplayLanguage = DisplayLanguage()) -> String {
         // The last of it is checked against what it should be, which takes a
         // moment with nothing arriving.
-        if fetching { return percent < 100 ? "Downloading, \(percent)%" : "Checking the download" }
-        if here { return "Uses \(megabytes) MB on this Mac." }
-        return "Reads scanned pages, formulas and tables. \(megabytes) MB."
+        if fetching { return percent < 100 ? language.format("Downloading, {0}%", "\(percent)") : language.text("Checking the download") }
+        if here { return language.format("Uses {0} MB on this Mac.", "\(megabytes)") }
+        return language.format("Reads scanned pages, formulas and tables. {0} MB.", "\(megabytes)")
     }
 }
 

@@ -234,7 +234,7 @@ final class Mirroring: NSObject, ObservableObject, NSMenuDelegate {
     private func showItem() {
         guard item == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: PanelApp.mirror.symbol, accessibilityDescription: "Mirror")
+        item.button?.image = NSImage(systemSymbolName: PanelApp.mirror.symbol, accessibilityDescription: "Mirror".cobaltText)
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -255,19 +255,19 @@ final class Mirroring: NSObject, ObservableObject, NSMenuDelegate {
             entry.isEnabled = action != nil
             return entry
         }
-        let line = state.line
+        let line = state.line(in: InterfaceLanguage.presentation)
         let now = entry(line.count > 60 ? line.prefix(59) + "…" : line, nil)
-        let hold = entry("Keep This Page", #selector(toggleHold))
+        let hold = entry("Keep This Page".cobaltText, #selector(toggleHold))
         hold.state = state.held ? .on : .off
         hold.isEnabled = state.canHold
         var entries = [now, .separator(), hold]
         if state.canRefuse {
-            entries.append(entry("Never Show \(state.programName)", #selector(refuseShown)))
+            entries.append(entry(InterfaceLanguage.format("Never Show {0}", state.programName), #selector(refuseShown)))
         }
         entries += [
             .separator(),
-            entry("Open Cobalt", #selector(openWindow)),
-            entry("Turn Off Mirror", #selector(turnOff)),
+            entry("Open Cobalt".cobaltText, #selector(openWindow)),
+            entry("Turn Off Mirror".cobaltText, #selector(turnOff)),
         ]
         return entries
     }

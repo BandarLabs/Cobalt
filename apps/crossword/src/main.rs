@@ -198,7 +198,7 @@ impl Crossword {
                 .action_pair(("confirm-restart", "Restart"), ("board", "Keep playing"))
                 .build(),
             View::Rules => {
-                let pages = context.paginate(RULES, true);
+                let pages = context.paginate(&kobo_sdk::language::say(RULES), true);
                 let page = self.rules_page.min(pages.len().saturating_sub(1));
                 b = b.top_bar(chrome::RULES_LABEL);
                 for paragraph in &pages[page] {
@@ -901,8 +901,12 @@ impl KoboApp for Crossword {
                     if is("rules-previous") {
                         self.rules_page = self.rules_page.saturating_sub(1);
                     } else if is("rules-next") {
-                        self.rules_page = (self.rules_page + 1)
-                            .min(context.paginate(RULES, true).len().saturating_sub(1));
+                        self.rules_page = (self.rules_page + 1).min(
+                            context
+                                .paginate(&kobo_sdk::language::say(RULES), true)
+                                .len()
+                                .saturating_sub(1),
+                        );
                     }
                 }
                 View::Reveal | View::Restart => (),
@@ -967,6 +971,7 @@ fn failure_screen(
         .unwrap_or_else(|| build(None, short))
 }
 fn main() -> ExitCode {
+    kobo_sdk::language::carry(kobo_sdk::words!("../words.tsv"));
     match kobo_sdk::run("crossword", Crossword::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

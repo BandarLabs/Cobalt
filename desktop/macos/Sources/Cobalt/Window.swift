@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Everything in the window: the three places down the side and the one
 /// that is open beside them.
 struct RootView: View {
+    @AppStorage(InterfaceLanguage.key) private var interfaceLanguage = "en"
     @EnvironmentObject private var store: Companion
     @EnvironmentObject private var desk: Desk
 
@@ -34,10 +35,11 @@ struct RootView: View {
                     .navigationSubtitle(store.panelReader ?? "")
             } else {
                 detail
-                    .navigationTitle(store.place == .reader ? Chrome.readerTitle(store.chosen) : store.place.title)
+                    .navigationTitle(store.place == .reader ? store.chosen.reader?.model ?? Place.reader.title.cobaltText : store.place.title.cobaltText)
                     .navigationSubtitle(subtitle)
             }
         }
+        .environment(\.locale, Locale(identifier: interfaceLanguage))
         .sheet(isPresented: $desk.showCommands) {
             CommandReference().environmentObject(store).environmentObject(desk)
         }
@@ -81,7 +83,7 @@ struct RootView: View {
         Chrome.subtitle(for: store.place, connected: store.link == .connected, state: store.state, chosen: store.chosen, send: store.send.info, now: store.clock,
                         wifiReader: store.wifiAppsReader,
                         route: store.wifiAppsReader.flatMap { store.reader.onWifi[$0]?.route } ?? .wifi,
-                        scanning: store.reader.onWifi.values.contains(.looking))
+                        scanning: store.reader.onWifi.values.contains(.looking), language: InterfaceLanguage.presentation)
     }
 
     @ViewBuilder
@@ -92,16 +94,16 @@ struct RootView: View {
                 ProgressView()
             }
         case .lost(let lost):
-            EmptyState(lost.headline, message: lost.detail) {
+            EmptyState(lost.headline(in: InterfaceLanguage.presentation), message: lost.detail) {
                 EmptySymbol("exclamationmark.triangle")
             } actions: {
-                Button("Start Again") { Task { await store.start() } }
+                Button("Start Again".cobaltText) { Task { await store.start() } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
         case .connected:
             if let trouble = store.versionTrouble, trouble.blocks {
-                EmptyState(trouble.headline, message: trouble.detail) {
+                EmptyState(trouble.headline, message: trouble.detail(in: InterfaceLanguage.presentation)) {
                     EmptySymbol("exclamationmark.triangle")
                 }
             } else {
@@ -110,15 +112,15 @@ struct RootView: View {
                 // way every other pane does and scrolls beneath the banner.
                 place.safeAreaInset(edge: .top, spacing: 0) {
                     if let trouble = store.versionTrouble {
-                        Banner(symbol: "exclamationmark.triangle.fill", caution: true, text: trouble.detail) {}
+                        Banner(symbol: "exclamationmark.triangle.fill", caution: true, text: trouble.detail(in: InterfaceLanguage.presentation)) {}
                     } else if let newer = store.newerInstalled, !updateIsSayingSo {
                         // An update has finished under this window, here or
                         // in a terminal. It is said in every place because
                         // it is true in every place, and left out only
                         // where the finished update is on screen saying it.
-                        Banner(symbol: "arrow.down.circle.fill", caution: false, text: "Reopen Cobalt to use version \(newer.installed).") {
+                        Banner(symbol: "arrow.down.circle.fill", caution: false, text: InterfaceLanguage.format("Reopen Cobalt to use version {0}.", "\(newer.installed)")) {
                             if newer.app != nil {
-                                Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
+                                Button(InterfaceLanguage.format("Open Cobalt {0}", "\(newer.installed)")) { Relaunch.open(newer) }
                                     .fixedSize()
                             }
                         }
@@ -189,7 +191,7 @@ struct DropOverlay: View {
     /// name every first reader gets is spoken of as the reader.
     private var words: String {
         guard let reader, reader.lowercased() != "kobo" else { return "Drop to send to your Kobo" }
-        return "Drop to send to “\(reader)”"
+        return InterfaceLanguage.format("Drop to send to “{0}”", "\(reader)")
     }
 }
 
@@ -213,9 +215,8 @@ private struct Banner<Action: View>: View {
                     .symbolRenderingMode(.monochrome)
                     .foregroundStyle(caution ? Color.orange : Color.secondary)
                     .accessibilityHidden(true)
-                Text(text)
+                Text(text.cobaltText)
                     .font(.callout)
-                    .lineLimit(4)
                 Spacer(minLength: 8)
                 action
                     .controlSize(.small)
@@ -250,14 +251,14 @@ struct Sidebar: View {
                 Label {
                     if place == .reader {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(Chrome.readerTitle(store.chosen))
+                            Text(store.chosen.reader?.model ?? Place.reader.title.cobaltText)
                             if let status = readerStatus {
-                                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(status.cobaltText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.vertical, 3)
                     } else {
-                        Text(place.title)
+                        Text(place.title.cobaltText)
                     }
                 } icon: {
                     Image(systemName: symbol(for: place))
@@ -266,10 +267,10 @@ struct Sidebar: View {
                 .tag(SidebarItem.place(place))
             }
             ForEach(store.toolGroups) { group in
-                Section(group.id) {
+                Section(group.id.cobaltText) {
                     ForEach(group.tools) { app in
                         Label {
-                            Text(app.title)
+                            Text(app.title.cobaltText)
                         } icon: {
                             Image(systemName: app.symbol)
                                 .foregroundStyle(.secondary)
@@ -308,7 +309,7 @@ struct Sidebar: View {
         }
         if store.reader.onWifi.values.contains(.looking) { return "Searching…" }
         if let name = store.panelReader, store.reader.onWifi[name] == .missing {
-            return "\(name) · Offline"
+            return InterfaceLanguage.format("{0} · Offline", "\(name)")
         }
         return nil
     }

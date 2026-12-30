@@ -85,8 +85,12 @@ fn every_home_destination_is_reachable_at_all_sizes_and_both_poses() {
                         action_id(&rows[index].action),
                     );
                     app.on_action(&mut context, action);
-                    assert_ne!(app.view, View::Home);
+                    // Language opens a picker of its own over the list.
+                    let picker = rows[index].action == LANGUAGE;
+                    assert_eq!(app.language.open(), picker);
+                    assert_eq!(app.view == View::Home, picker);
                     app.on_action(&mut context, ActionId::BACK);
+                    assert!(!app.language.open());
                     assert_eq!(app.view, View::Home);
                     assert_eq!(app.home_page, page);
                 }

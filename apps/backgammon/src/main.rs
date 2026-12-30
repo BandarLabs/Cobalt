@@ -2127,7 +2127,7 @@ fn rules_pages(game: &Game, context: &Context) -> Vec<Vec<String>> {
             }
         })
         .collect::<Vec<_>>();
-    context.paginate(&rules.join("\n\n"), true)
+    context.paginate(&kobo_sdk::language::say(&rules.join("\n\n")), true)
 }
 
 /// The rules, in as many pages as the text size needs. A page that ran off
@@ -2594,6 +2594,7 @@ fn game_action(game: &mut Game, action: ActionId) -> Option<()> {
 }
 
 fn main() -> ExitCode {
+    kobo_sdk::language::carry(kobo_sdk::words!("../words.tsv"));
     match kobo_sdk::run("backgammon", Game::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

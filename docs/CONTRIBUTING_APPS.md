@@ -31,7 +31,9 @@ Create `apps/<app-id>/` with:
 - a `Cargo.toml` like an existing app's (`apps/morse/Cargo.toml` is a small
   one), with the package named `kobo-<app-id>`;
 - `src/main.rs`, where the runtime identity passed to `kobo_sdk::run` is
-  `<app-id>`. `kobo new` writes a starting point.
+  `<app-id>`. `kobo new` writes a starting point;
+- `words.tsv`, if the app is to be shown in more than English. See
+  [Translate an app](#translate-an-app).
 
 Then add `"apps/<app-id>"` to `members` in the root `Cargo.toml`.
 
@@ -114,6 +116,60 @@ credentials. Setup text is website-only and never enters the signed package.
 The effective registry is assembled from Cobalt's built-in base entries and every
 source-adjacent `apps/*/cobalt-app.json` and
 `examples/*/cobalt-app.json`; duplicate IDs or packages fail closed.
+
+## Translate an app
+
+The owner picks a language in Settings, and an app brings its own
+translations. Write the app in English as usual and put the other languages in
+`apps/<app-id>/words.tsv`, with tabs between the columns:
+
+```text
+en	de	fr
+New game	Neues Spiel	Nouvelle partie
+Remove {0}?	{0} entfernen?	Supprimer {0} ?
+{#0} rows left	Noch {0} Reihen	Encore {0} rangs
+```
+
+The first line names the languages, starting with `en`. The tags are the first
+column of `locales/interface.tsv`. Bring the ones you have: in any other
+language the whole app is shown in English, its shared buttons too, so that no
+screen is in two languages. A table with only `en` in it is a fair start, and
+is what `kobo new` writes.
+
+Carry the table in `main`, before the app runs:
+
+```rust
+fn main() {
+    kobo_sdk::language::carry(kobo_sdk::words!("../words.tsv"));
+    let _ = kobo_sdk::run("example", Example::default());
+}
+```
+
+Nothing changes in the code that draws. The app sends its screens in English,
+and the runtime looks each message up before it measures the page.
+
+- `{0}` stands for any value, such as a title or a name. It is never
+  translated.
+- `{#0}` stands for a number and nothing else. Use it when little text is
+  left around the value, or `{0} rows` would also take "Count the rows".
+- A message has to match whole. Text the table lacks stays in English.
+- Common buttons such as Cancel, Save and Try again need no row. A row of
+  your own stands before the shared one.
+- Text the app paints into a picture or breaks into pages itself never passes
+  the runtime as a message. Ask `kobo_sdk::language::say` for it.
+
+`node tools/app-words.mjs --check` says what is wrong with a table and on which
+line. The Node test suite runs the same check. See an app in a language with
+`COBALT_LANGUAGE=de kobo dev`.
+
+The table travels inside the program. Cobalt releases that know nothing of it
+run the app as before, in English, so a table does not raise the app's minimum
+version. The name and summary in the Store come from Cobalt's own tables.
+
+The apps that were here before this have their translations in Cobalt's
+tables, which stay for the versions people already have. To move one, run
+`node tools/app-words.mjs --take <app-id>`, carry the result, and give the app
+a new version. From then on its new wording goes in its own table.
 
 ## Update an existing app
 

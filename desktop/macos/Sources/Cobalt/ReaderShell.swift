@@ -155,12 +155,12 @@ struct ReaderShell: View {
         let unit = panelWidth / 46
         return VStack(spacing: unit * 4) {
             Image(systemName: "cable.connector").font(.system(size: unit * 10))
-            Text("Computer detected").font(.system(size: unit * 3.8, weight: .bold))
+            Text("Computer detected".cobaltText).font(.system(size: unit * 3.8, weight: .bold))
             HStack(spacing: unit * 2) {
-                Text("Cancel")
+                Text("Cancel".cobaltText)
                     .frame(width: unit * 17, height: unit * 8)
                     .overlay(RoundedRectangle(cornerRadius: unit).strokeBorder(lineWidth: 0.8))
-                Text("Connect")
+                Text("Connect".cobaltText)
                     .foregroundStyle(.white)
                     .frame(width: unit * 19, height: unit * 8)
                     .background(.black, in: RoundedRectangle(cornerRadius: unit))

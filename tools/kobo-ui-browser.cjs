@@ -2,10 +2,12 @@
 // intercepted requests only. No live reader, network or daemon is needed.
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const assets = join(__dirname, "../crates/kobo-cli/src/ui/page");
 const url = "http://127.0.0.1:7800/";
+const table = name => readFileSync(join(__dirname, "../locales", name + ".tsv"), "utf8");
 (async () => {
   const { panels } = await import(pathToFileURL(join(assets, "panels.mjs")));
   const browser = await chromium.launch({ executablePath: process.env.KOBO_TEST_CHROMIUM });
@@ -108,6 +110,17 @@ const url = "http://127.0.0.1:7800/";
         groups: [],
       },
       "/api/state": status,
+      "/api/language": {
+        selected: "en",
+        languages: table("interface")
+          .trimEnd()
+          .split("\n")
+          .map((row) => row.split("\t"))
+          .map(([tag, name]) => ({ tag, name })),
+        catalog: table("web"),
+        storeCaptions: table("store-captions"),
+        storeCatalog: "",
+      },
       "/api/deck": { pages: [], version: "1", icons: ["default"], presets: ["home"], max_pages: 6 },
       "/api/anki/downloads": { enabled: false, files: [] },
       "/api/accounts": {

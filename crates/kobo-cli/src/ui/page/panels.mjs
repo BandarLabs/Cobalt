@@ -1,3 +1,4 @@
+import { interpolate } from "./logic.mjs";
 import { microphone } from "./recording.mjs";
 
 // Each entry owns the fields and actions that appear for one app. Action
@@ -54,7 +55,7 @@ export const panels = [
         "trust-set",
         "Trust certificate",
         { name: certificate, file: file("PEM certificate", ".pem,.crt") },
-        "Only trust certificates from an administrator you know. " + overwrite,
+        ["Only trust certificates from an administrator you know.", overwrite],
       ),
       actions("trust-list", "List trusted certificates"),
       actions("trust-remove", "Remove certificate", { name: certificate }, remove),
@@ -301,26 +302,26 @@ export const panels = [
 // One selection, one CLI plan or push. The first line gives byte lengths
 // for the bounded reader in companions.rs. The browser can stream File
 // objects directly without reading the whole album into JavaScript.
-export function selectionUpload(files, { app, reader, plan, replace, title, fit }) {
+export function selectionUpload(files, { app, reader, plan, replace, title, fit, message = interpolate }) {
   const frame = app === "frame";
   if (app === "wallpaper" && (!files.length || files.some(file => !/\.(png|jpe?g)$/i.test(file.name)))) {
-    throw new Error("Choose JPEG or PNG wallpapers.");
+    throw new Error(message("Choose JPEG or PNG wallpapers."));
   }
-  if (!files.length) throw new Error(frame ? "Choose JPEG, PNG, GIF or WebP photos." : "Choose PDFs or page images.");
-  if (files.length > 512) throw new Error("Choose up to 512 files at once.");
+  if (!files.length) throw new Error(frame ? message("Choose JPEG, PNG, GIF or WebP photos.") : message("Choose PDFs or page images."));
+  if (files.length > 512) throw new Error(message("Choose up to 512 files at once."));
   const names = new Set();
   for (const file of files) {
-    if (!file.size) throw new Error(`${file.name} is empty.`);
-    if (names.has(file.name)) throw new Error(`More than one file is named ${file.name}. Choose files with unique names.`);
+    if (!file.size) throw new Error(message("{0} is empty.", file.name));
+    if (names.has(file.name)) throw new Error(message("More than one file is named {0}. Choose files with unique names.", file.name));
     names.add(file.name);
   }
   const header = new Blob([JSON.stringify(files.map(file => [file.name, file.size])), "\n"]);
-  if (header.size > 65536) throw new Error("Choose fewer files or shorten their names.");
+  if (header.size > 65536) throw new Error(message("Choose fewer files or shorten their names."));
   const query = new URLSearchParams({ app, reader, batch: "1", plan: plan ? "1" : "0", replace: replace ? "1" : "0" });
   if (frame) {
     query.set("album", title.trim());
     query.set("fit", fit);
-  } else if (app === "musicstand") query.set("score", title.trim() || "Sheet music");
+  } else if (app === "musicstand") query.set("score", title.trim() || message("Sheet music"));
   return { query, body: new Blob([header, ...files]) };
 }
 
@@ -400,7 +401,7 @@ export function availableTasks(panel, reader) {
 
 export function renderTasks(ui, definitions, account = false) {
   const tasks = account ? definitions : tasksForComputer(definitions, ui.computer);
-  const { h, select, primary, change, run, reader, upload, feedback, desk } = ui;
+  const { h, select, primary, change, run, reader, upload, feedback, desk, translated, formatMessage } = ui;
   const area = h("div");
   // Only actions using the very same source definition share a selection.
   // A new tool or reader gets a new map, and confirmations are never reused.
@@ -408,9 +409,9 @@ export function renderTasks(ui, definitions, account = false) {
   const current = account ? desk.account : desk.tasks[desk.tool];
   const chosen = tasks.find((task) => task.id === current) || tasks[0];
   const picker = select(
-    account ? "App account" : "Action",
+    translated(account ? "App account" : "Action"),
     chosen.id,
-    tasks.map((task) => [task.id, task.label]),
+    tasks.map((task) => [task.id, translated(task.label)]),
     (id) => {
       if (account) desk.account = id;
       else desk.tasks[desk.tool] = id;
@@ -421,17 +422,19 @@ export function renderTasks(ui, definitions, account = false) {
   const block = h(
     "div",
     { class: "workbench" },
-    tasks.length > 1 && h("label", { class: "panel-field" }, account ? "App account" : "Action", picker),
+    tasks.length > 1 && h("label", { class: "panel-field" }, translated(account ? "App account" : "Action"), picker),
     area,
   );
   function draw(task) {
     const inputs = {};
-    const fields = Object.entries(task.fields).map(([key, { label, options, choices, ...attrs }]) => {
+    const fields = Object.entries(task.fields).map(([key, { label: words, options, choices, ...attrs }]) => {
+      const label = translated(words);
+      if (attrs.placeholder) attrs.placeholder = translated(attrs.placeholder);
       const mounted = ui.volumes.map((r) => [r.volume, r.model + " · " + r.volume]);
       const source = task.fields[key];
       const input = sources.get(source) ?? (
         key === "volume"
-          ? select(label, "", [["", "Choose a connected Kobo"], ...mounted])
+          ? select(label, "", [["", translated("Choose a connected Kobo")], ...mounted])
           : options
             ? select(
                 label,
@@ -442,7 +445,7 @@ export function renderTasks(ui, definitions, account = false) {
                 class: attrs.type === "checkbox" ? "check" : "field",
                 "aria-label": label,
                 autoComplete: "off",
-                required: attrs.type !== "checkbox" && !label.includes("(optional)"),
+                required: attrs.type !== "checkbox" && !words.includes("(optional)"),
                 ...attrs,
               }));
       if (key === "volume") input.required = true;
@@ -464,7 +467,7 @@ export function renderTasks(ui, definitions, account = false) {
       );
     });
     if (inputs.volume && !ui.volumes.length) {
-      area.replaceChildren(h("p", { class: "quiet" }, "Connect your Kobo by USB and choose Connect on the reader. The mounted reader will appear here."));
+      area.replaceChildren(h("p", { class: "quiet" }, translated("Connect your Kobo by USB and choose Connect on the reader. The mounted reader will appear here.")));
       return;
     }
     const clear = () => {
@@ -477,8 +480,8 @@ export function renderTasks(ui, definitions, account = false) {
       const warning =
         task.warning || (inputs.replace?.checked && "This will replace existing items on the reader.");
       const hostAction = task.id.startsWith("mirror-") || task.id.startsWith("keeper-");
-      const target = hostAction ? "this computer" : inputs.volume?.value || reader || "this computer";
-      if (warning && !confirm(task.label + " · " + target + "?\n" + warning)) return;
+      const target = !hostAction && (inputs.volume?.value || reader) || translated("this computer");
+      if (warning && !confirm(translated(task.label) + " · " + target + "?\n" + [warning].flat().map(text => translated(text)).join(" "))) return;
       const data = { reader };
       const files = [];
       for (const [key, input] of Object.entries(inputs)) {
@@ -492,7 +495,7 @@ export function renderTasks(ui, definitions, account = false) {
                 : input.value;
       }
       const downloaded = task.id === "pack-photos" ? () => {
-        preview.replaceChildren(primary("Review pack with photos", () => {
+        preview.replaceChildren(primary(translated("Review pack with photos"), () => {
           picker.value = "pack-folder-check";
           picker.dispatchEvent(new Event("change"));
           sources.get(folder).value = data.output;
@@ -500,7 +503,7 @@ export function renderTasks(ui, definitions, account = false) {
       } : undefined;
       const madeScore = task.id === "music-score" && reader ? () => {
         preview.replaceChildren(h("div", { class: "actions" },
-          primary("Send score to " + reader, () => run(() =>
+          primary(formatMessage("Send score to {0}", reader), () => run(() =>
             change("/api/app/push", { reader, app: "musicstand", generated: data.output }))),
         ));
       } : undefined;
@@ -514,14 +517,14 @@ export function renderTasks(ui, definitions, account = false) {
         data.files = [];
         for (const file of files) {
           const result = await upload("/api/panels/file?name=" + encodeURIComponent(file.name), file, () =>
-            feedback("Uploading " + file.name),
+            feedback(formatMessage("Uploading {0}", file.name)),
           );
           data.files.push(result.upload);
         }
         const response = await change("/api/panels/run", { action: task.id, ...data });
         if (task.id !== "puzzle-preview") return response;
         const { sizes, grids } = response;
-        const canvas = h("canvas", { class: "puzzle", role: "img", "aria-label": "Nonogram preview" });
+        const canvas = h("canvas", { class: "puzzle", role: "img", "aria-label": translated("Nonogram preview") });
         const drawGrid = (side) => {
           const cells = grids[sizes.indexOf(side)];
           const ctx = canvas.getContext("2d");
@@ -535,7 +538,7 @@ export function renderTasks(ui, definitions, account = false) {
         };
         const best = sizes.reduce((a, b) => (Math.abs(b - 9) < Math.abs(a - 9) ? b : a));
         const size = select(
-          "Grid size",
+          translated("Grid size"),
           best,
           sizes.map((n) => [n, n + " × " + n]),
           (v) => drawGrid(Number(v)),
@@ -544,8 +547,8 @@ export function renderTasks(ui, definitions, account = false) {
           class: "field",
           required: true,
           maxLength: 48,
-          "aria-label": "Puzzle name",
-          placeholder: "Puzzle name",
+          "aria-label": translated("Puzzle name"),
+          placeholder: translated("Puzzle name"),
         });
         const source = files[0];
         inputs.file.onchange = () => preview.replaceChildren();
@@ -557,11 +560,11 @@ export function renderTasks(ui, definitions, account = false) {
             { class: "actions" },
             size,
             reader && name,
-            reader && h("label", { class: "tick" }, replace, "Replace puzzles"),
-            reader && primary("Send puzzle", () => {
+            reader && h("label", { class: "tick" }, replace, translated("Replace puzzles")),
+            reader && primary(translated("Send puzzle"), () => {
               if (
                 !name.reportValidity() ||
-                (replace.checked && !confirm("Replace all photo puzzles on " + reader + "?"))
+                (replace.checked && !confirm(formatMessage("Replace all photo puzzles on {0}?", reader)))
               )
                 return;
               run(async () => {
@@ -583,17 +586,17 @@ export function renderTasks(ui, definitions, account = false) {
           ),
         );
         drawGrid(best);
-        return { kept: true, said: reader ? "Choose a grid size to send this puzzle." : "Choose a grid size to preview this puzzle." };
+        return { kept: true, said: reader ? translated("Choose a grid size to send this puzzle.") : translated("Choose a grid size to preview this puzzle.") };
       }, !["browse-on", "browse-off", "pair-tailnet"].includes(task.id), undefined, madeScore || downloaded);
     };
-    const action = primary(account ? "Connect to " + task.service : task.label, submit);
+    const action = primary(account ? formatMessage("Connect to {0}", task.service) : translated(task.label), submit);
     area.replaceChildren(
       task.id === "music-score" && microphone(ui, inputs, action),
       h("div", { class: "panel-fields" }, fields),
       h(
         "div",
         { class: "quiet" },
-        task.hint || (inputs.output ? "Enter a new full path in a folder inside your home folder." : ""),
+        translated(task.hint || (inputs.output ? "Enter a new full path in a folder inside your home folder." : "")),
       ),
       h("div", { class: "actions" }, action),
       preview,
@@ -693,7 +696,7 @@ export function padAction(key) {
 }
 
 export function deckPanel(ui, layout) {
-  const { h, button, primary, select, reader, desk, change, run, feedback, openPanel, shape } = ui;
+  const { h, button, primary, select, reader, desk, change, run, feedback, openPanel, shape, translated, formatMessage } = ui;
   const { pages, version, icons, presets, max_pages } = layout;
   const box = h("div");
   const title = (id) => id.replaceAll("-", " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -721,7 +724,7 @@ export function deckPanel(ui, layout) {
     run(
       () => change("/api/deck", { ...body, version }),
       false,
-      body.action === "preset" ? "Added the " + title(body.preset) + " page." : null,
+      body.action === "preset" ? formatMessage("Added the {0} page.", title(body.preset)) : null,
     );
   const input = (label, props) =>
     h("input", { class: "field", "aria-label": label, autocomplete: "off", ...props });
@@ -735,13 +738,13 @@ export function deckPanel(ui, layout) {
   }
   const presetBox = () => {
     const full = pages.length >= max_pages;
-    const folder = input("Project folder", {
-      placeholder: "Full path to your project",
+    const folder = input(translated("Project folder"), {
+      placeholder: translated("Full path to your project"),
       required: true,
       hidden: true,
     });
     const add = button(
-      "Add preset",
+      translated("Add preset"),
       () => {
         if (!preset.value || (preset.value === "build" && !folder.reportValidity())) return;
         desk.page = title(preset.value);
@@ -751,11 +754,11 @@ export function deckPanel(ui, layout) {
       { disabled: true },
     );
     const preset = select(
-      "Preset",
+      translated("Preset"),
       "",
       [
-        ["", "Choose preset"],
-        ...presets.map((id) => [id, { build: "Build a project", home: "Home controls" }[id] || title(id)]),
+        ["", translated("Choose preset")],
+        ...presets.map((id) => [id, translated({ build: "Build a project", home: "Home controls" }[id] || title(id))]),
       ],
       () => {
         add.disabled = !preset.value;
@@ -772,26 +775,27 @@ export function deckPanel(ui, layout) {
     pad = Math.min(pad, count + 1, 15);
     const key = page.keys[pad - 1];
     const action = padAction(key);
-    const name = input("Page name", { required: true, maxLength: 24, value: pages.length ? "" : "Home" });
-    const label = input("Label", {
+    const name = input(translated("Page name"), { required: true, maxLength: 24, value: pages.length ? "" : translated("Home") });
+    const label = input(translated("Label"), {
+      class: "field pad-label",
       required: true,
       maxLength: 16,
       value: key?.label || "",
-      placeholder: "Calendar",
+      placeholder: translated("Calendar"),
     });
-    const detail = input("Description", { maxLength: 40, value: key?.detail || "", placeholder: "Optional" });
-    const target = input("Target", { required: true, value: action.target, spellcheck: false });
-    const reveal = button("Show", () => {
+    const detail = input(translated("Description"), { maxLength: 40, value: key?.detail || "", placeholder: translated("Optional") });
+    const target = input(translated("Target"), { required: true, value: action.target, spellcheck: false });
+    const reveal = button(translated("Show"), () => {
       target.type = target.type === "password" ? "text" : "password";
-      reveal.textContent = target.type === "password" ? "Show" : "Hide";
+      reveal.textContent = target.type === "password" ? translated("Show") : translated("Hide");
     });
     const kind = select(
-      "Pad action",
+      translated("Pad action"),
       action.kind,
       [
-        ["launch", "Open app"],
-        ["url", "Open website"],
-        ["run", "Run command"],
+        ["launch", translated("Open app")],
+        ["url", translated("Open website")],
+        ["run", translated("Run command")],
       ],
       () => {
         target.value = kind.value === action.kind ? action.target : "";
@@ -802,25 +806,25 @@ export function deckPanel(ui, layout) {
       target.type = kind.value === "url" ? "url" : key && kind.value === "run" ? "password" : "text";
       target.placeholder = {
         url: "https://example.com",
-        launch: "Application name",
-        run: "Command on this computer",
+        launch: translated("Application name"),
+        run: translated("Command on this computer"),
       }[kind.value];
       reveal.hidden = target.type !== "password";
-      reveal.textContent = "Show";
+      reveal.textContent = translated("Show");
     }
     update();
     const preview = h("span", { class: "icon-preview" }, icon(key?.icon));
     const chosen = select(
-      "Icon",
+      translated("Icon"),
       key?.icon || "default",
-      icons.map((id) => [id, title(id)]),
+      icons.map((id) => [id, translated(title(id))]),
       (id) => preview.replaceChildren(icon(id)),
     );
     const check = h("input", { type: "checkbox", checked: key?.confirm ?? true });
     const submit = () => {
       if ((!page.name && !name.reportValidity()) || !label.reportValidity() || !target.reportValidity()) return;
       if (kind.value === "url" && !/^https?:\/\//.test(target.value))
-        return feedback("Enter a website beginning with https:// or http://.", true);
+        return feedback(translated("Enter a web address that starts with http:// or https://."), true);
       desk.page = page.name || name.value.trim();
       desk.pad = pad;
       save({
@@ -837,12 +841,12 @@ export function deckPanel(ui, layout) {
       });
     };
     const pageChoices = pages.map((p, i) => [i, p.name]);
-    if (!page.name) pageChoices.push([index, "New page"]);
-    const pagePicker = select("Page", index, pageChoices, (value) => selectPage(Number(value)));
+    if (!page.name) pageChoices.push([index, translated("New page")]);
+    const pagePicker = select(translated("Page"), index, pageChoices, (value) => selectPage(Number(value)));
     const adding = () => {
       desk.pad = pad = count + 1;
       draw();
-      box.querySelector('[aria-label="Label"]').focus();
+      box.querySelector(".pad-label").focus();
     };
     box.replaceChildren(
       h(
@@ -852,14 +856,14 @@ export function deckPanel(ui, layout) {
           "div",
           { class: "tabs" },
           pagePicker,
-          button("New page", () => selectPage(pages.length), {
+          button(translated("New page"), () => selectPage(pages.length), {
             disabled: !page.name || pages.length >= max_pages,
           }),
         ),
         presetBox(),
       ),
       pages.length >= max_pages
-        ? h("p", { class: "quiet" }, "All " + max_pages + " pages are in use.")
+        ? h("p", { class: "quiet" }, formatMessage("All {0} pages are in use.", max_pages))
         : h("span"),
       h(
         "div",
@@ -871,7 +875,7 @@ export function deckPanel(ui, layout) {
                 "span",
                 { class: "key-heading" },
                 icon(item.icon),
-                item.confirm && h("span", { class: "key-confirm" }, "Ask"),
+                item.confirm && h("span", { class: "key-confirm" }, translated("Ask")),
                 h("span", { class: "pad-number" }, String(i + 1).padStart(2, "0")),
               ),
               h("strong", null, item.label),
@@ -884,7 +888,7 @@ export function deckPanel(ui, layout) {
               class: "pad",
               title: item.detail || item.label,
               "aria-pressed": String(pad === i + 1),
-              "aria-label": "Pad " + (i + 1) + ", " + item.label + (item.confirm ? ", confirmation required" : ""),
+              "aria-label": formatMessage("Pad {0}", i + 1) + ", " + item.label + (item.confirm ? translated(", confirmation required") : ""),
             },
           ),
         ),
@@ -895,17 +899,17 @@ export function deckPanel(ui, layout) {
         h(
           "div",
           { class: "tabs" },
-          count > 0 && count < 15 && button("Add pad", adding),
-          h("span", { class: "quiet" }, count + " of 15 pads"),
+          count > 0 && count < 15 && button(translated("Add pad"), adding),
+          h("span", { class: "quiet" }, formatMessage("{0} of 15 pads", count)),
         ),
         h(
           "div",
           { class: "tabs" },
-          button("Reload", openPanel),
+          button(translated("Reload"), openPanel),
           reader &&
             pages.length > 0 &&
-            button("Send layout", () => {
-              if (confirm("Send the saved layout to " + reader + "? Unsaved edits stay here."))
+            button(translated("Send layout"), () => {
+              if (confirm(formatMessage("Send the saved layout to {0}? Unsaved edits stay here.", reader)))
                 run(() => change("/api/deck", { action: "push", reader }), true);
             }),
         ),
@@ -913,43 +917,43 @@ export function deckPanel(ui, layout) {
       h(
         "div",
         { class: "workbench" },
-        h("h3", null, (key ? "Edit pad " : "Add pad ") + pad),
+        h("h3", null, formatMessage(key ? "Edit pad {0}" : "Add pad {0}", pad)),
         h(
           "div",
           { class: "panel-fields" },
-          !page.name && entry("Page name", name),
-          entry("Label", label),
-          entry("Description", detail),
-          entry("Icon", h("span", { class: "row" }, preview, chosen)),
-          entry("Pad action", kind),
+          !page.name && entry(translated("Page name"), name),
+          entry(translated("Label"), label),
+          entry(translated("Description"), detail),
+          entry(translated("Icon"), h("span", { class: "row" }, preview, chosen)),
+          entry(translated("Pad action"), kind),
         ),
-        entry("Target", h("span", { class: "row" }, target, reveal)),
+        entry(translated("Target"), h("span", { class: "row" }, target, reveal)),
         h(
           "p",
           { class: "quiet deck-explain" },
-          "A paired reader can trigger saved actions on this computer. Commands stay here.",
+          translated("A paired reader can trigger saved actions on this computer. Commands stay here."),
         ),
         h(
           "div",
           { class: "deck-top" },
-          h("label", { class: "tick" }, check, "Ask before running"),
+          h("label", { class: "tick" }, check, translated("Ask before running")),
           h(
             "div",
             { class: "tabs" },
-            button("Cancel", () => {
+            button(translated("Cancel"), () => {
               if (!page.name && pages.length) return selectPage(0);
               pad = desk.pad = Math.min(pad, count || 1);
               feedback("");
               draw();
             }),
-            primary("Save pad", submit),
+            primary(translated("Save pad"), submit),
           ),
         ),
       ),
       h(
         "div",
         { class: "actions" },
-        button("Pair or start Sidekick", () => {
+        button(translated("Pair or start Sidekick"), () => {
           desk.tool = "sidekick";
           openPanel();
         }),

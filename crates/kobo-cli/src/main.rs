@@ -3863,26 +3863,32 @@ fn create_app(name: &str) -> Result<(), String> {
     if root.exists() {
         return Err(format!("{} already exists", root.display()));
     }
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../kobo-sdk")
-        .canonicalize()
-        .map_err(|error| format!("locate local SDK: {error}"))?;
-    let sdk = sdk
-        .to_str()
-        .ok_or("local SDK path is not valid UTF-8")?
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+    let local = |path: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(path)
+            .canonicalize()
+            .map_err(|error| format!("locate local SDK: {error}"))?
+            .to_str()
+            .map(|path| path.replace('\\', "\\\\").replace('"', "\\\""))
+            .ok_or_else(|| "local SDK path is not valid UTF-8".to_owned())
+    };
+    let sdk = local("../kobo-sdk")?;
+    // Cargo takes patches from the workspace being built, and the new
+    // application is one of its own. Without this the SDK does not compile.
+    let fonts = local("../../vendor/fontdue")?;
     fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(
         root.join("Cargo.toml"),
         format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nkobo-sdk = {{ path = \"{sdk}\" }}\n\n[workspace]\n"
+             [dependencies]\nkobo-sdk = {{ path = \"{sdk}\" }}\n\n\
+             [patch.crates-io]\nfontdue = {{ path = \"{fonts}\" }}\n\n[workspace]\n"
         ),
     )
     .map_err(|error| error.to_string())?;
     fs::write(root.join("src/main.rs"), generated_app_source())
         .map_err(|error| error.to_string())?;
+    fs::write(root.join("words.tsv"), TEMPLATE_WORDS).map_err(|error| error.to_string())?;
     println!("created {}", root.display());
     println!("next: cd {name} && kobo dev");
     Ok(())
@@ -3897,6 +3903,10 @@ fn create_app(name: &str) -> Result<(), String> {
 /// event enum grew two variants and every application `kobo new` produced
 /// stopped compiling. A template nothing builds is a template that rots.
 const TEMPLATE: &str = include_str!("../../../examples/hello/src/main.rs");
+
+/// The translations the template carries: a table with nothing but English in
+/// it, for somebody to add columns to.
+const TEMPLATE_WORDS: &str = include_str!("../../../examples/hello/words.tsv");
 
 /// The template with its own front matter removed.
 ///
@@ -3977,6 +3987,9 @@ fn dev_sdk_app(address: &str) -> Result<(), String> {
     let server = server
         .with_capture_source(dev_capture_source(&executable)?)
         .map_err(|error| error.to_string())?;
+    let server = server
+        .with_program(&executable)
+        .map_err(|error| format!("read the application's translations: {error}"))?;
     let mut app = start_dev_app(&executable, &dev_session.socket)?;
     let session = wait_for_app(&server, &mut app)?;
     println!(

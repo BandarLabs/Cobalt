@@ -184,6 +184,10 @@ impl Field {
         }))
     }
 
+    pub fn set_language(&mut self, language: kobo_ui::language::Language) {
+        self.keyboard.set_language(language);
+    }
+
     #[must_use]
     pub fn kind(&self) -> FieldKind {
         self.keyboard.kind()

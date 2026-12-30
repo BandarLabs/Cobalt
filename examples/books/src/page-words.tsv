@@ -1,0 +1,28 @@
+{0} of {1}	{0} de {1}	{0} z {1}	{0} af {1}	{0} von {1}	{0} de {1}	{0}/{1}	{0} sur {1}	{0} di {1}	{0} van {1}	{0} av {1}	{0} z {1}	{0} de {1}	{0} de {1}	{0} din {1}	{0} av {1}	{0} / {1}
+{0}–{1} of {2}	{0}–{1} de {2}	{0}–{1} z {2}	{0}–{1} af {2}	{0}–{1} von {2}	{0}–{1} de {2}	{0}–{1}/{2}	{0}–{1} sur {2}	{0}–{1} di {2}	{0}–{1} van {2}	{0}–{1} av {2}	{0}–{1} z {2}	{0}–{1} de {2}	{0}–{1} de {2}	{0}–{1} din {2}	{0}–{1} av {2}	{0}–{1} / {2}
+Today, {0}:{1}	Avui, {0}:{1}	Dnes, {0}:{1}	I dag, {0}:{1}	Heute, {0}:{1}	Hoy, {0}:{1}	Tänään, {0}:{1}	Aujourd’hui, {0}:{1}	Oggi, {0}:{1}	Vandaag, {0}:{1}	I dag, {0}:{1}	Dzisiaj, {0}:{1}	Hoje, {0}:{1}	Hoje, {0}:{1}	Astăzi, {0}:{1}	Idag, {0}:{1}	Bugün, {0}:{1}
+Yesterday	Ahir	Včera	I går	Gestern	Ayer	Eilen	Hier	Ieri	Gisteren	I går	Wczoraj	Ontem	Ontem	Ieri	I går	Dün
+{0} Jan	{0} gen.	{0}. led	{0}. jan.	{0}. Jan	{0} ene	{0}. tammi	{0} janv.	{0} gen	{0} jan	{0}. jan	{0} sty	{0} jan.	{0} jan.	{0} ian.	{0} jan.	{0} Oca
+{0} Jan {1}	{0} gen. {1}	{0}. led {1}	{0}. jan. {1}	{0}. Jan {1}	{0} ene {1}	{0}. tammi {1}	{0} janv. {1}	{0} gen {1}	{0} jan {1}	{0}. jan {1}	{0} sty {1}	{0} jan. {1}	{0} jan. {1}	{0} ian. {1}	{0} jan. {1}	{0} Oca {1}
+{0} Feb	{0} febr.	{0}. úno	{0}. feb.	{0}. Feb	{0} feb	{0}. helmi	{0} févr.	{0} feb	{0} feb	{0}. feb	{0} lut	{0} fev.	{0} fev.	{0} feb.	{0} feb.	{0} Şub
+{0} Feb {1}	{0} febr. {1}	{0}. úno {1}	{0}. feb. {1}	{0}. Feb {1}	{0} feb {1}	{0}. helmi {1}	{0} févr. {1}	{0} feb {1}	{0} feb {1}	{0}. feb {1}	{0} lut {1}	{0} fev. {1}	{0} fev. {1}	{0} feb. {1}	{0} feb. {1}	{0} Şub {1}
+{0} Mar	{0} març	{0}. bře	{0}. mar.	{0}. Mär	{0} mar	{0}. maalis	{0} mars	{0} mar	{0} mrt	{0}. mar	{0} mar	{0} mar.	{0} mar.	{0} mar.	{0} mars	{0} Mar
+{0} Mar {1}	{0} març {1}	{0}. bře {1}	{0}. mar. {1}	{0}. Mär {1}	{0} mar {1}	{0}. maalis {1}	{0} mars {1}	{0} mar {1}	{0} mrt {1}	{0}. mar {1}	{0} mar {1}	{0} mar. {1}	{0} mar. {1}	{0} mar. {1}	{0} mars {1}	{0} Mar {1}
+{0} Apr	{0} abr.	{0}. dub	{0}. apr.	{0}. Apr	{0} abr	{0}. huhti	{0} avr.	{0} apr	{0} apr	{0}. apr	{0} kwi	{0} abr.	{0} abr.	{0} apr.	{0} apr.	{0} Nis
+{0} Apr {1}	{0} abr. {1}	{0}. dub {1}	{0}. apr. {1}	{0}. Apr {1}	{0} abr {1}	{0}. huhti {1}	{0} avr. {1}	{0} apr {1}	{0} apr {1}	{0}. apr {1}	{0} kwi {1}	{0} abr. {1}	{0} abr. {1}	{0} apr. {1}	{0} apr. {1}	{0} Nis {1}
+{0} May	{0} maig	{0}. kvě	{0}. maj	{0}. Mai	{0} may	{0}. touko	{0} mai	{0} mag	{0} mei	{0}. mai	{0} maj	{0} mai.	{0} mai.	{0} mai	{0} maj	{0} May
+{0} May {1}	{0} maig {1}	{0}. kvě {1}	{0}. maj {1}	{0}. Mai {1}	{0} may {1}	{0}. touko {1}	{0} mai {1}	{0} mag {1}	{0} mei {1}	{0}. mai {1}	{0} maj {1}	{0} mai. {1}	{0} mai. {1}	{0} mai {1}	{0} maj {1}	{0} May {1}
+{0} Jun	{0} juny	{0}. čvn	{0}. jun.	{0}. Jun	{0} jun	{0}. kesä	{0} juin	{0} giu	{0} jun	{0}. jun	{0} cze	{0} jun.	{0} jun.	{0} iun.	{0} juni	{0} Haz
+{0} Jun {1}	{0} juny {1}	{0}. čvn {1}	{0}. jun. {1}	{0}. Jun {1}	{0} jun {1}	{0}. kesä {1}	{0} juin {1}	{0} giu {1}	{0} jun {1}	{0}. jun {1}	{0} cze {1}	{0} jun. {1}	{0} jun. {1}	{0} iun. {1}	{0} juni {1}	{0} Haz {1}
+{0} Jul	{0} jul.	{0}. čvc	{0}. jul.	{0}. Jul	{0} jul	{0}. heinä	{0} juil.	{0} lug	{0} jul	{0}. jul	{0} lip	{0} jul.	{0} jul.	{0} iul.	{0} juli	{0} Tem
+{0} Jul {1}	{0} jul. {1}	{0}. čvc {1}	{0}. jul. {1}	{0}. Jul {1}	{0} jul {1}	{0}. heinä {1}	{0} juil. {1}	{0} lug {1}	{0} jul {1}	{0}. jul {1}	{0} lip {1}	{0} jul. {1}	{0} jul. {1}	{0} iul. {1}	{0} juli {1}	{0} Tem {1}
+{0} Aug	{0} ag.	{0}. srp	{0}. aug.	{0}. Aug	{0} ago	{0}. elo	{0} août	{0} ago	{0} aug	{0}. aug	{0} sie	{0} ago.	{0} ago.	{0} aug.	{0} aug.	{0} Ağu
+{0} Aug {1}	{0} ag. {1}	{0}. srp {1}	{0}. aug. {1}	{0}. Aug {1}	{0} ago {1}	{0}. elo {1}	{0} août {1}	{0} ago {1}	{0} aug {1}	{0}. aug {1}	{0} sie {1}	{0} ago. {1}	{0} ago. {1}	{0} aug. {1}	{0} aug. {1}	{0} Ağu {1}
+{0} Sep	{0} set.	{0}. zář	{0}. sep.	{0}. Sep	{0} sept	{0}. syys	{0} sept.	{0} set	{0} sep	{0}. sep	{0} wrz	{0} set.	{0} set.	{0} sept.	{0} sep.	{0} Eyl
+{0} Sep {1}	{0} set. {1}	{0}. zář {1}	{0}. sep. {1}	{0}. Sep {1}	{0} sept {1}	{0}. syys {1}	{0} sept. {1}	{0} set {1}	{0} sep {1}	{0}. sep {1}	{0} wrz {1}	{0} set. {1}	{0} set. {1}	{0} sept. {1}	{0} sep. {1}	{0} Eyl {1}
+{0} Oct	{0} oct.	{0}. říj	{0}. okt.	{0}. Okt	{0} oct	{0}. loka	{0} oct.	{0} ott	{0} okt	{0}. okt	{0} paź	{0} out.	{0} out.	{0} oct.	{0} okt.	{0} Eki
+{0} Oct {1}	{0} oct. {1}	{0}. říj {1}	{0}. okt. {1}	{0}. Okt {1}	{0} oct {1}	{0}. loka {1}	{0} oct. {1}	{0} ott {1}	{0} okt {1}	{0}. okt {1}	{0} paź {1}	{0} out. {1}	{0} out. {1}	{0} oct. {1}	{0} okt. {1}	{0} Eki {1}
+{0} Nov	{0} nov.	{0}. lis	{0}. nov.	{0}. Nov	{0} nov	{0}. marras	{0} nov.	{0} nov	{0} nov	{0}. nov	{0} lis	{0} nov.	{0} nov.	{0} nov.	{0} nov.	{0} Kas
+{0} Nov {1}	{0} nov. {1}	{0}. lis {1}	{0}. nov. {1}	{0}. Nov {1}	{0} nov {1}	{0}. marras {1}	{0} nov. {1}	{0} nov {1}	{0} nov {1}	{0}. nov {1}	{0} lis {1}	{0} nov. {1}	{0} nov. {1}	{0} nov. {1}	{0} nov. {1}	{0} Kas {1}
+{0} Dec	{0} des.	{0}. pro	{0}. dec.	{0}. Dez	{0} dic	{0}. joulu	{0} déc.	{0} dic	{0} dec	{0}. des	{0} gru	{0} dez.	{0} dez.	{0} dec.	{0} dec.	{0} Ara
+{0} Dec {1}	{0} des. {1}	{0}. pro {1}	{0}. dec. {1}	{0}. Dez {1}	{0} dic {1}	{0}. joulu {1}	{0} déc. {1}	{0} dic {1}	{0} dec {1}	{0}. des {1}	{0} gru {1}	{0} dez. {1}	{0} dez. {1}	{0} dec. {1}	{0} dec. {1}	{0} Ara {1}

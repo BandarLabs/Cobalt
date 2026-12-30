@@ -34,6 +34,7 @@ fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
     }
 }
 fn label(s: &mut Surface, r: Rect, text: &str, selected: bool) {
+    let text = &said(text);
     let size = if kobo_ui::measure_text(text, FontSize::Body).0 < r.width - 8 {
         FontSize::Body
     } else {
@@ -426,7 +427,16 @@ fn inset(r: Rect, x: i32, y: i32) -> Rect {
     rect(r.x + x, r.y + y, r.width - 2 * x, r.height - 2 * y)
 }
 
+/// These screens are drawn straight onto the picture of the reader's own, so
+/// they never pass through the captions an application's screen does.
+fn said(words: &str) -> String {
+    let mut words = words.to_owned();
+    kobod::language::shell_message(super::startup_language(), &mut words);
+    words
+}
+
 fn centered(s: &mut Surface, r: Rect, title: &str, size: FontSize, ink: u8) {
+    let title = &said(title);
     let size = [size, FontSize::Body, FontSize::Note, FontSize::Caption]
         .into_iter()
         .find(|&f| {

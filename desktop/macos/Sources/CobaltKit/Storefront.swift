@@ -172,11 +172,15 @@ public struct Storefront: Equatable, Sendable {
     /// published after this kobo was built, is listed under a heading of
     /// its own with the catalog's words and no pictures. With no reader
     /// there is no catalog, and the store is still all there to read.
-    public static func arrange(store: Store?, installed: [AppEntry]?, catalog: [AppEntry]?, query: String?) -> Storefront {
+    public static func arrange(store: Store?, installed: [AppEntry]?, catalog: [AppEntry]?, query: String?,
+                               locale: Locale = .current, display: (String) -> String = { $0 }) -> Storefront {
         let shelf = Shelf.arrange(installed: installed, catalog: catalog, query: "")
-        let wanted = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let wanted = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(with: locale)
         func matches(_ entry: StoreEntry) -> Bool {
-            wanted.isEmpty || [entry.title, entry.id, entry.summary, entry.description].contains { $0.lowercased().contains(wanted) }
+            wanted.isEmpty || entry.id.lowercased().contains(wanted) ||
+                [entry.title, entry.summary, entry.description].contains {
+                    display($0).lowercased(with: locale).contains(wanted) || $0.lowercased(with: locale).contains(wanted)
+                }
         }
         func entry(for listed: ListedApp?, known: StoreApp?) -> StoreEntry? {
             guard listed != nil || known != nil else { return nil }

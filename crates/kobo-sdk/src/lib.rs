@@ -120,6 +120,7 @@ pub mod imports;
 mod inbox;
 /// Common application and builder types.
 pub mod keyboard;
+pub mod language;
 mod page_memo;
 pub mod provider;
 pub mod samples;

@@ -4,8 +4,13 @@ import SwiftUI
 @MainActor
 public final class LiveWindow: NSObject, NSWindowDelegate {
     private let link: Link
-    public init(command: URL) {
+    private let say: (String) -> String
+
+    /// This library knows no languages of its own. The app hands it `say`,
+    /// which turns each English sentence here into the one to show.
+    public init(command: URL, say: @escaping (String) -> String = { $0 }) {
         self.link = Link(command: command)
+        self.say = say
         super.init()
     }
     private var window: NSWindow?
@@ -16,14 +21,14 @@ public final class LiveWindow: NSObject, NSWindowDelegate {
             if !readers.contains(link.nickname) { link.nickname = readers.first ?? "" }
         }
         if window == nil {
-            let made = NSWindow(contentViewController: NSHostingController(rootView: Controls(link: link)))
-            made.title = "Live Tools"
+            let made = NSWindow(contentViewController: NSHostingController(rootView: Controls(link: link, say: say)))
             made.styleMask = [.titled, .closable, .miniaturizable]
             made.isReleasedWhenClosed = false
             made.delegate = self
             made.center()
             window = made
         }
+        window?.title = say("Live Tools")
         window?.makeKeyAndOrderFront(nil)
     }
 
@@ -33,67 +38,68 @@ public final class LiveWindow: NSObject, NSWindowDelegate {
 
 private struct Controls: View {
     @ObservedObject var link: Link
+    let say: (String) -> String
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                Text("Connection").font(.headline)
+                Text(say("Connection")).font(.headline)
                 Spacer()
-                Picker("Connect over", selection: $link.usb) {
+                Picker(say("Connect over"), selection: $link.usb) {
                     Text("USB").tag(true)
                     Text("Wi-Fi").tag(false)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 150).disabled(link.running)
             }
             Group {
                 if link.readers.isEmpty {
-                    TextField("Saved reader name (optional)", text: $link.nickname)
+                    TextField(say("Saved reader name (optional)"), text: $link.nickname)
                 } else {
-                    Picker("Reader", selection: $link.nickname) {
+                    Picker(say("Reader"), selection: $link.nickname) {
                         ForEach(link.readers, id: \.self) { name in Text(name).tag(name) }
                     }
                 }
-                Picker("Use as", selection: $link.tool) {
-                    ForEach(Tool.allCases) { tool in Text(tool.rawValue).tag(tool) }
+                Picker(say("Use as"), selection: $link.tool) {
+                    ForEach(Tool.allCases) { tool in Text(say(tool.rawValue)).tag(tool) }
                 }.pickerStyle(.segmented).labelsHidden()
                 if link.tool == .window {
                     HStack {
-                        Picker("Share", selection: $link.selected) {
-                            Text("Choose a window").tag(CGWindowID?.none)
+                        Picker(say("Share"), selection: $link.selected) {
+                            Text(say("Choose a window")).tag(CGWindowID?.none)
                             ForEach(link.windows) { source in Text(source.name).tag(Optional(source.id)) }
                         }
-                        Button("Find Windows") { Task { await link.list() } }
+                        Button(say("Find Windows")) { Task { await link.list() } }
                     }
                 } else if link.tool == .organ {
-                    Toggle("Play sound on this Mac", isOn: $link.sound)
+                    Toggle(say("Play sound on this Mac"), isOn: $link.sound)
                 } else if link.tool == .extended {
-                    Text("Shares everything on a second desktop. Requires macOS 14 or later.")
+                    Text(say("Shares everything on a second desktop. Requires macOS 14 or later."))
                 }
             }.disabled(link.running)
             if link.tool == .keyboard && link.ready {
-                TypingArea(link: link).frame(height: 90)
-                    .accessibilityLabel("Type on Kobo")
+                TypingArea(link: link, say: say).frame(height: 90)
+                    .accessibilityLabel(say("Type on Kobo"))
                 HStack {
-                    Button("Paste text") {
+                    Button(say("Paste text")) {
                         if let text = NSPasteboard.general.string(forType: .string) {
                             if text.unicodeScalars.count > 120 || text.contains(where: { $0.isNewline }) {
                                 link.status = "Paste one line of up to 120 characters."
                             } else { Keys.insert(text, into: link) }
                         }
                     }
-                    Button("Switch apps") { link.type("key alt+tab") }
-                    Button("Home") { link.type("key cmd+h") }
+                    Button(say("Switch apps")) { link.type("key alt+tab") }
+                    Button(say("Home")) { link.type("key cmd+h") }
                 }
             }
             Divider()
-            Text(link.status).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(say(link.status)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 if link.ready && link.tool.display {
-                    Button(link.frozen ? "Resume" : "Freeze and Go") { link.freeze() }
+                    Button(link.frozen ? say("Resume") : say("Freeze and Go")) { link.freeze() }
                 }
                 Spacer()
                 if link.running {
-                    Button("Disconnect") { link.stop() }
+                    Button(say("Disconnect")) { link.stop() }
                 } else {
-                    Button("Start") { link.start() }.buttonStyle(.borderedProminent)
+                    Button(say("Start")) { link.start() }.buttonStyle(.borderedProminent)
                         .disabled(link.tool == .window && link.selected == nil)
                 }
             }
@@ -103,9 +109,11 @@ private struct Controls: View {
 
 private struct TypingArea: NSViewRepresentable {
     let link: Link
+    let say: (String) -> String
     func makeNSView(context: Context) -> Keys {
         let view = Keys()
         view.link = link
+        view.say = say
         return view
     }
     func updateNSView(_ nsView: Keys, context: Context) {}
@@ -114,6 +122,7 @@ private struct TypingArea: NSViewRepresentable {
 /// A first responder confined to this window. No keyboard event monitor.
 private final class Keys: NSView {
     weak var link: Link?
+    var say: (String) -> String = { $0 }
     override var acceptsFirstResponder: Bool { true }
     override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
     override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
@@ -126,7 +135,7 @@ private final class Keys: NSView {
         (active ? NSColor.keyboardFocusIndicatorColor : NSColor.separatorColor).setStroke()
         box.lineWidth = 2
         box.stroke()
-        let title = active ? "Typing on Kobo" : "Click here to type on Kobo"
+        let title = say(active ? "Typing on Kobo" : "Click here to type on Kobo")
         (title as NSString).draw(at: NSPoint(x: 18,y: 37), withAttributes: [.foregroundColor: NSColor.labelColor])
     }
     override func keyDown(with event: NSEvent) {

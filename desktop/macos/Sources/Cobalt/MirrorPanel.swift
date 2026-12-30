@@ -19,14 +19,14 @@ private struct MirrorForm: View {
     var body: some View {
         Sections {
             Section {
-                Toggle("Mirror to Kobo", isOn: Binding(
+                Toggle("Mirror to Kobo".cobaltText, isOn: Binding(
                     get: { state.on }, set: { mirroring.set($0) }
                 ))
                 if state.on {
-                    LabeledContent("On your Kobo") {
-                        Text(state.line).multilineTextAlignment(.trailing).lineLimit(2)
+                    LabeledContent("On your Kobo".cobaltText) {
+                        Text(state.line(in: InterfaceLanguage.presentation)).multilineTextAlignment(.trailing).lineLimit(2)
                     }
-                    Toggle("Keep this page", isOn: Binding(
+                    Toggle("Keep this page".cobaltText, isOn: Binding(
                         get: { state.held }, set: { mirroring.hold($0) }
                     ))
                     .disabled(!state.canHold)
@@ -35,7 +35,7 @@ private struct MirrorForm: View {
                 footer("This Mac’s screen is read only while Mirror is open on your Kobo.")
             }
             if state.on, !state.mayRead || !state.mayPicture {
-                Section("Permissions") {
+                Section("Permissions".cobaltText) {
                     if !state.mayRead {
                         permission("Accessibility", "To read the words in the window you are using.") { Eyes.ask() }
                     }
@@ -45,21 +45,21 @@ private struct MirrorForm: View {
                 }
             }
             if let ocr = mirroring.ocr {
-                Section("PDFs") {
+                Section("PDFs".cobaltText) {
                     LabeledContent {
                         if mirroring.fetching {
                             HStack(spacing: 10) {
                                 ProgressView(value: Double(ocr.percent), total: 100).frame(width: 120)
-                                Button("Stop") { mirroring.stopOcr() }
+                                Button("Stop".cobaltText) { mirroring.stopOcr() }
                             }
                         } else if ocr.here {
-                            Button("Remove") { mirroring.removeOcr() }
+                            Button("Remove".cobaltText) { mirroring.removeOcr() }
                         } else {
-                            Button("Download") { mirroring.getOcr() }
+                            Button("Download".cobaltText) { mirroring.getOcr() }
                         }
                     } label: {
-                        Text("OCR Model")
-                        Text(ocr.line(fetching: mirroring.fetching)).monospacedDigit()
+                        Text("OCR Model".cobaltText)
+                        Text(ocr.line(fetching: mirroring.fetching, language: InterfaceLanguage.presentation)).monospacedDigit()
                     }
                     if !mirroring.ocrProblem.isEmpty {
                         Notice(mirroring.ocrProblem, kind: .caution)
@@ -70,9 +70,9 @@ private struct MirrorForm: View {
                 ForEach(mirroring.never, id: \.self) { program in
                     ProgramRow(program: program) { mirroring.refuse(mirroring.never.filter { $0 != program }) }
                 }
-                Button("Add App…", action: add)
+                Button("Add App…".cobaltText, action: add)
             } header: {
-                Text("Never Show")
+                Text("Never Show".cobaltText)
             } footer: {
                 footer("Password managers and private browser windows are never shown.")
             }
@@ -81,15 +81,15 @@ private struct MirrorForm: View {
     }
 
     private func footer(_ words: String) -> some View {
-        Text(words).frame(maxWidth: .infinity, alignment: .leading)
+        Text(words.cobaltText).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func permission(_ name: String, _ why: String, _ ask: @escaping () -> Void) -> some View {
         LabeledContent {
-            Button("Allow…", action: ask)
+            Button("Allow…".cobaltText, action: ask)
         } label: {
-            Text(name)
-            Text(why)
+            Text(name.cobaltText)
+            Text(why.cobaltText)
         }
     }
 
@@ -98,7 +98,7 @@ private struct MirrorForm: View {
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
-        panel.prompt = "Add"
+        panel.prompt = "Add".cobaltText
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
             guard response == .OK else { return }
@@ -127,7 +127,7 @@ private struct ProgramRow: View {
             Button(action: remove) { Image(systemName: "minus.circle") }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .accessibilityLabel("Remove \(name)")
+                .accessibilityLabel(InterfaceLanguage.format("Remove {0}", name))
         }
     }
 }

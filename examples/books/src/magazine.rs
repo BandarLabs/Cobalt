@@ -95,6 +95,12 @@ struct Making {
     read: Vec<(Option<Picture>, String)>,
 }
 
+/// A date or a page count in the reader's language. The magazine draws its
+/// words into the picture, so the runtime never sees them to translate.
+fn said(words: &str) -> String {
+    kobo_sdk::language::help(words, include_str!("page-words.tsv"))
+}
+
 /// The size a page is drawn at: the panel's, or as near as one picture may
 /// be carried to the runtime in colour.
 fn size(context: &Context) -> (u32, u32) {
@@ -323,9 +329,9 @@ impl Books {
         let all = self.members(Shelf::Articles).len();
         let last = before + spread.ids.len();
         let place = if last == before + 1 {
-            format!("{last} of {all}")
+            said(&format!("{last} of {all}"))
         } else {
-            format!("{}\u{2013}{last} of {all}", before + 1)
+            said(&format!("{}\u{2013}{last} of {all}", before + 1))
         };
         let articles = spread
             .ids
@@ -341,6 +347,7 @@ impl Books {
                         .saved
                         .zip(clock_now())
                         .and_then(|(saved, now)| kobo_sdk::when::spoken(saved, now))
+                        .map(|when| said(&when))
                         .unwrap_or_default(),
                 })
             })

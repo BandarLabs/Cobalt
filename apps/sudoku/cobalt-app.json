@@ -3,10 +3,10 @@
   "display_name": "Sudoku",
   "short_label": "Sudoku",
   "summary": "Play 600 original Sudoku puzzles with pencil notes, undo and saved games.",
-  "version": "1.0.25",
+  "version": "1.0.26",
   "glyph": "cell-grid",
   "capabilities": [],
-  "release_notes": "Review restart and resume choices together.",
+  "release_notes": "Read the rules in the language selected on your Kobo.",
   "minimum_cobalt_version": "0.3.44",
   "page_description": "Play 600 original Sudoku puzzles, 200 at each of three difficulties, each with exactly one solution. Pencil notes, undo, an optional mistakes check, and saved games survive reopening."
 }

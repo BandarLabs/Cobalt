@@ -49,12 +49,12 @@ struct ErrandPane: View {
     @ViewBuilder
     private func asking(_ scene: ErrandScene) -> some View {
         if errand == .update, let update = store.computer?.update {
-            FactGrid(facts: [("Installed", "\(update.installed), \(update.channel) channel")])
+            FactGrid(facts: [("Installed", InterfaceLanguage.format("{0}, {1} channel", "\(update.installed)", "\(update.channel)"))])
         }
         if errand == .check, readers.count > 1 {
             FactGrid(facts: []) {
                 GridRow {
-                    Text("Reader").foregroundStyle(.secondary)
+                    Text("Reader".cobaltText).foregroundStyle(.secondary)
                     SavedReaderPicker(readers: readers)
                 }
             }
@@ -62,7 +62,7 @@ struct ErrandPane: View {
             FactGrid(facts: [("Reader", only.name)])
         }
         if nobody {
-            Notice("Set up your Kobo in Reader before checking its connection.")
+            Notice("Set up your Kobo in Reader before checking its connection.".cobaltText)
         } else {
             SaidView(blocks: scene.points.map { .item($0) })
         }
@@ -85,7 +85,7 @@ struct ErrandPane: View {
         if scene.newer != nil {
             // The window that ran the update is the release it replaced.
             // Nothing is wrong with it; it is only not the new one.
-            Notice("You’re still running Cobalt \(store.computer?.kobo ?? "").")
+            Notice(InterfaceLanguage.format("You’re still running Cobalt {0}.", "\(store.computer?.kobo ?? "")"))
         }
         details(scene)
     }
@@ -114,9 +114,9 @@ struct ErrandPane: View {
             if store.errand.starting {
                 ProgressView().controlSize(.small)
             }
-            Button("Cancel", role: .cancel) { store.closeErrand() }
+            Button("Cancel".cobaltText, role: .cancel) { store.closeErrand() }
                 .keyboardShortcut(.cancelAction)
-            Button(scene.verb) { Task { await store.startErrand() } }
+            Button(scene.verb.cobaltText) { Task { await store.startErrand() } }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(store.errand.starting || nobody)
@@ -124,22 +124,22 @@ struct ErrandPane: View {
             EmptyView()
         case .done:
             if let newer = scene.newer {
-                Button("Not Now") { store.closeErrand() }
+                Button("Not Now".cobaltText) { store.closeErrand() }
                     .keyboardShortcut(.cancelAction)
                 if newer.app != nil {
-                    Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
+                    Button(InterfaceLanguage.format("Open Cobalt {0}", "\(newer.installed)")) { Relaunch.open(newer) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 }
             } else {
-                Button("Done") { store.closeErrand() }
+                Button("Done".cobaltText) { store.closeErrand() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
         case .failed:
-            Button("Back") { store.closeErrand() }
+            Button("Back".cobaltText) { store.closeErrand() }
                 .keyboardShortcut(.cancelAction)
-            Button("Try Again") { Task { await store.startErrand() } }
+            Button("Try Again".cobaltText) { Task { await store.startErrand() } }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(store.errand.starting)
@@ -186,7 +186,7 @@ struct SavedReaderPicker: View {
     var readers: [SavedReader]
 
     var body: some View {
-        Picker("Reader", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
+        Picker("Reader".cobaltText, selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
             ForEach(readers) { reader in
                 Text(reader.name).tag(reader.name)
             }

@@ -63,8 +63,8 @@ final class WindowLaunch {
         } catch {
             if !urls.isEmpty {
                 let alert = NSAlert()
-                alert.messageText = "Couldn’t open the selection in Cobalt."
-                alert.informativeText = "Drag it to the open Cobalt window to try again."
+                alert.messageText = "Couldn’t open the selection in Cobalt.".cobaltText
+                alert.informativeText = "Drag it to the open Cobalt window to try again.".cobaltText
                 alert.runModal()
             }
         }
