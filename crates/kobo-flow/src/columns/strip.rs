@@ -282,6 +282,22 @@ impl Flow {
             false => n.boxes.as_ref().unwrap_or(&n.kids),
         }
     }
+    /// The rows of a table with those around them and the cells in them, all of
+    /// which are measured from the table.
+    pub(super) fn within_table(&self, id: Id) -> Vec<Id> {
+        let mut out = Vec::new();
+        let mut work: Vec<Id> = self.inner(id).iter().rev().copied().collect();
+        while let Some(k) = work.pop() {
+            let n = self.node(k);
+            if n.place.holder == id && !self.is_in_lines(k) {
+                out.push(k);
+            }
+            if n.look.display == Display::Row || n.look.display.is_group() {
+                work.extend(self.inner(k).iter().rev());
+            }
+        }
+        out
+    }
     /// All that is measured from a block, in the order of the page.
     pub(super) fn within_block(&self, id: Id) -> Vec<Id> {
         let mut out = Vec::new();
@@ -1344,7 +1360,7 @@ impl<'f> Strip<'f> {
                 && look
                     .tracks
                     .as_ref()
-                    .is_some_and(|t| matches!(t.basis, crate::Len::Px(_)));
+                    .is_some_and(|t| !t.basis.is_auto() && !t.by_content);
             let is_free = look.max[self.block].is_auto() && !is_told;
             return match in_lane && is_cut && is_seen && is_free {
                 true => (end + own).max(least),
@@ -1493,6 +1509,7 @@ impl<'f> Strip<'f> {
         open: &mut Vec<Open>,
     ) -> Placed {
         let c = self.columns;
+        let flow = self.flow;
         let Some(&Row {
             at: start,
             size,
@@ -1530,6 +1547,12 @@ impl<'f> Strip<'f> {
             });
             self.cuts.len() - 1
         });
+        // An item of a flexible box that begins below the start of its row goes
+        // on by itself.
+        let is_loose = up.is_some_and(|u| {
+            let look = &flow.node(self.cuts[u].id).look;
+            look.display.is_flex()
+        });
         for s in rows.seats.in_row(r) {
             let [a, b] = self.local(s.id, axes);
             let margin = self.mode.sides(self.flow.node(s.id).place.margin);
@@ -1537,7 +1560,8 @@ impl<'f> Strip<'f> {
             let to = c.within(at + a - start, room);
             let mut put = self.put(s.id, up, to, room);
             if put.push {
-                if !is_first && c.index(to) == c.index(at) {
+                let is_same = c.index(to) == c.index(at) && !(is_loose && to > at + NEAR);
+                if !is_first && is_same {
                     return push;
                 }
                 self.back_to(mark);
