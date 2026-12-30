@@ -48,11 +48,14 @@ fn a_field_that_takes_a_share_of_a_row_gives_way_to_what_stands_beside_it() {
 }
 
 #[test]
-fn a_field_fills_its_cell_of_a_grid_and_a_tick_does_not() {
+fn a_field_fills_its_cell_of_a_grid_and_so_does_a_tick_which_is_no_picture() {
     let html = "<div style='display:grid;width:300px'><input id=i style='box-sizing:border-box'>
         <input id=t type=checkbox></div>";
     assert_eq!(
-        told(html, "i.offsetWidth + ' ' + (t.offsetWidth < 30)"),
+        told(
+            html,
+            "i.offsetWidth + ' ' + (t.offsetWidth + 2 * parseFloat(getComputedStyle(t).marginLeft) > 295)"
+        ),
         "300 true"
     );
 }
@@ -542,7 +545,8 @@ fn a_field_that_is_held_on_all_sides_is_as_large_as_that_makes_it() {
         style='position:absolute;inset:10px;box-sizing:border-box;margin:0'><input id=b type=checkbox
         style='position:absolute;inset:10px;margin:0'></div>";
     let ask = "[a, b].map(e => e.offsetWidth + ' ' + e.offsetHeight).join()";
-    assert_eq!(told(html, ask), "280 80,13 13");
+    // A tick is no picture either, and only those keep the size they have.
+    assert_eq!(told(html, ask), "280 80,280 80");
 }
 
 #[test]
@@ -595,4 +599,101 @@ fn a_cell_goes_by_the_height_that_it_is_told_and_not_by_limits() {
     let html = "<div style='display:table'><div id=a style='display:table-cell;width:9px;
         height:40px;min-height:50px'></div></div>";
     assert_eq!(told(html, "'' + a.offsetHeight"), "40");
+}
+
+#[test]
+fn a_box_among_items_is_met_first_where_its_order_puts_it_over_the_others() {
+    let html = |order: i32| {
+        format!(
+            "<style>p{{margin:0;width:40px;height:20px}}</style><div style='display:flex'>
+            <p id=a style='order:{order}'></p><p id=b style='margin-left:-40px'></p></div>"
+        )
+    };
+    let ask = "document.elementFromPoint(20, 10).id";
+    assert_eq!(told(&html(0), ask), "b");
+    let ask = "a.style.marginLeft = '-40px'; b.style.marginLeft = 0;
+        document.elementFromPoint(20, 10).id";
+    assert_eq!(told(&html(1), ask), "a");
+}
+
+#[test]
+fn a_field_says_how_long_its_text_is_when_that_does_not_fit() {
+    let html = "<input id=a style='width:100px;padding:0;border:0'>";
+    let ask = "a.value = 'x'.repeat(200); let long = a.scrollWidth > 300;
+        a.value = 'x'; long + ' ' + a.scrollWidth";
+    assert_eq!(told(html, ask), "true 100");
+}
+
+#[test]
+fn a_place_is_told_from_the_nearest_box_around_that_is_not_as_enlarged() {
+    let html = "<div style='position:relative'><div id=b style='padding-top:7px'>
+        <div id=a style='zoom:2;margin-left:3px;height:5px'></div></div></div>";
+    let ask = "[a.offsetParent == b, a.offsetLeft, b.offsetParent == b.parentNode].join()";
+    assert_eq!(told(html, ask), "true,3,true");
+}
+
+#[test]
+fn the_margins_of_several_empty_blocks_in_a_box_along_lines_fall_together() {
+    let blocks = "<div style='margin-top:20px'></div> <div style='margin-top:100px'></div>";
+    let html = format!("<div><span>{blocks} <b id=a>x</b></span></div>");
+    let ask = "'' + a.getBoundingClientRect().top";
+    let alone = told("<div><b id=a>x</b></div>", ask);
+    let below: f64 = told(&html, ask).parse().unwrap();
+    assert_eq!(below - alone.parse::<f64>().unwrap(), 100.0);
+    // An edge of the box makes a line, and that ends what falls together.
+    let html = format!("<div><span style='padding-left:1px'>{blocks} <b id=a>x</b></span></div>");
+    assert!(told(&html, ask).parse::<f64>().unwrap() > 100.0);
+}
+
+#[test]
+fn a_box_with_nothing_but_a_blank_stays_on_the_line_that_ends_with_blanks() {
+    let html = |rest: &str| {
+        format!(
+            "<div style='width:0;font:10px/10px serif'>one <span id=a> </span><b id=b>{rest}</b>\
+             </div>"
+        )
+    };
+    let ask = "[a, b].map(e => e.offsetTop).join()";
+    let tops = told(&html("two"), ask);
+    let tops: Vec<i32> = tops.split(',').map(|t| t.parse().unwrap()).collect();
+    assert_eq!(tops[1] - tops[0], 10, "{tops:?}");
+}
+
+#[test]
+fn a_float_in_lines_that_go_up_stands_where_they_begin() {
+    let html = "<div style='writing-mode:sideways-lr;width:50px;height:100px'>
+        <div id=a style='float:left;width:10px;height:10px'></div>
+        <div id=b style='float:right;width:10px;height:10px'></div></div>";
+    let ask = "[a, b].map(e => e.getBoundingClientRect().top).join()";
+    assert_eq!(told(html, ask), "90,0");
+}
+
+#[test]
+fn a_query_about_the_window_measures_by_the_letters_that_a_page_begins_with() {
+    let html = "<div id=a style='width:100ch'></div>";
+    let ask = "let many = innerWidth * 100 / a.getBoundingClientRect().width;
+        '' + matchMedia(`(min-width:${many - 1}ch) and (max-width:${many + 1}ch)`).matches";
+    assert_eq!(told(html, ask), "true");
+}
+
+#[test]
+fn the_edges_of_a_cell_are_shares_of_the_columns_without_the_room_around_them() {
+    let html = "<style>table{border-spacing:10px 0}td{padding:0}p{margin:0;width:100px}</style>
+        <table><td style='padding-left:50%'><p id=a></p><td><p></table>";
+    let ask = "'' + (a.getBoundingClientRect().left - 10)";
+    assert_eq!(told(html, ask), "105");
+}
+
+#[test]
+fn a_table_among_words_stands_on_its_first_row_though_that_is_empty() {
+    let html = |rows: &str| {
+        format!(
+            "<style>table{{display:inline-table;border-spacing:0}}td{{height:16px;width:9px;
+            padding:0}}</style><div><table id=a>{rows}</table><i id=b
+            style='display:inline-block;height:1px;width:1px'></i></div>"
+        )
+    };
+    let ask = "'' + (b.getBoundingClientRect().bottom - a.getBoundingClientRect().top)";
+    assert_eq!(told(&html("<tr><td><tr><td>"), ask), "16");
+    assert_eq!(told(&html("<tr><td>"), ask), "16");
 }
