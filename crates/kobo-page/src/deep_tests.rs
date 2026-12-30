@@ -185,7 +185,7 @@ fn a_box_that_stays_on_the_screen_is_measured_once_for_all_in_it() {
     let code = "document.body.innerHTML = `<span style='position:sticky;top:0'>${
             '<div><b>x</b></div>'.repeat(3000)}</span>`;
         let found = 0;
-        for (let i = 0; i < 20; i++) found += document.elementsFromPoint(3, 5 + i).length > 2;
+        for (let i = 0; i < 20; i++) found += document.elementsFromPoint(12, 20 + i).length > 2;
         found";
     let start = std::time::Instant::now();
     assert_eq!(p.eval(code).unwrap(), "20");
