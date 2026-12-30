@@ -5,6 +5,7 @@
 
 use kobo_dom::NodeId;
 use kobo_js::Vm;
+use kobo_page::boxes::query::Way;
 use kobo_page::page::page;
 use kobo_page::rect::Rect;
 use kobo_page::{field, forms, geometry};
@@ -24,7 +25,9 @@ fn ends(vm: &mut Vm) -> Option<(NodeId, u32, u32)> {
     let (_, from, to) = field::content(page(vm), n);
     (from < to).then_some((n, from, to))
 }
-/// A box for each marked line. What is scrolled out of the field is not seen.
+/// A box for each marked line. What is scrolled out of the field is not seen: a
+/// field of one line shows its text between its paddings, and a larger one all
+/// the way to its border.
 fn in_field(vm: &mut Vm) -> Vec<Rect> {
     let Some((n, from, to)) = ends(vm) else {
         return Vec::new();
@@ -35,11 +38,15 @@ fn in_field(vm: &mut Vm) -> Vec<Rect> {
         return Vec::new();
     }
     let text = field::shown(p, n);
-    let all = geometry::ask(vm, |b, p| b.typed_rects(p, n, &text, (from, to))).unwrap_or_default();
-    let Some(around) = geometry::box_of(vm, n) else {
+    let told = geometry::ask(vm, |b, p| {
+        let (way, _) = b.border_seen(p, n)?;
+        let seen = Way::plane(way).rect(b.client_told(p, n));
+        Some((b.typed_rects(p, n, &text, (from, to)), seen))
+    });
+    let Some((all, seen)) = told.flatten() else {
         return Vec::new();
     };
-    all.into_iter().filter_map(|r| both(&r, &around)).collect()
+    all.into_iter().filter_map(|r| both(&r, &seen)).collect()
 }
 /// What two boxes have in common.
 fn both(a: &Rect, b: &Rect) -> Option<Rect> {
@@ -115,5 +122,40 @@ mod tests {
 
         p.eval("getSelection().selectAllChildren(text)").unwrap();
         assert_eq!(boxes(&mut p).len(), 1, "the text of the page as before");
+    }
+
+    #[test]
+    fn the_marks_of_a_field_end_where_its_text_does() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(kobo_page::net::Offline::new());
+        let mut p = LivePage::new("https://example.org/", options, net);
+        p.read(
+            "<style>body{margin:0}input,textarea{display:block;box-sizing:content-box;font:16px/20px serif;\
+             width:100px;border:10px solid;padding:5px 12px 5px 40px}</style>\
+             <input id=i value='mmmmmmmmmmmmmmmmmmmmmmmmmmmmmm'>\
+             <textarea id=t style='height:40px'>a\nb\nc\nd\ne\nf</textarea>\
+             <input id=big style='transform:scale(2);transform-origin:0 0' value='mmmmmmmmmmmmmmmmmmmmmmmm'>",
+        );
+        // The end is in sight, and what comes before goes on to the left. There
+        // may be a picture in the padding.
+        for (id, by) in [("i", 1.0), ("big", 2.0)] {
+            p.eval(&format!("{id}.focus(); {id}.select()")).unwrap();
+            let all = boxes(&mut p);
+            let field = edges(&mut p, id);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].x, field[0] + 50.0 * by, "{id}");
+            assert!(all[0].x + all[0].width <= field[2] - 22.0 * by, "{id}");
+            assert!(all[0].width > 90.0 * by, "{id}");
+        }
+        // Lines of a larger field are seen in its padding, but not on its border.
+        p.eval("t.focus(); t.select(); t.scrollTop = 30").unwrap();
+        let all = boxes(&mut p);
+        let field = edges(&mut p, "t");
+        let end = all.iter().map(|r| r.y + r.height).fold(0.0, f64::max);
+        assert!(all.iter().all(|r| r.y >= field[1] + 10.0), "{all:?}");
+        assert!(end > field[3] - 15.0 && end <= field[3] - 10.0, "{end}");
     }
 }
