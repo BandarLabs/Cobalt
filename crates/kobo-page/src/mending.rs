@@ -72,6 +72,7 @@ pub struct Site {
     /// How the addresses of its pages begin.
     starts: &'static [&'static str],
     pub sheet: &'static str,
+    pub ads: &'static str,
 }
 
 /// The player says that no video can be played, puts the video out of sight and
@@ -80,9 +81,27 @@ pub struct Site {
 ///
 /// A program that plays what scripts put together has no need of it, and there
 /// it would take away the player's own buttons.
-#[cfg(not(feature = "streams"))]
 const YOUTUBE: Site = Site {
-    starts: &["https://www.youtube.com/", "https://m.youtube.com/"],
+    starts: &[
+        "https://www.youtube.com/",
+        "https://youtube.com/",
+        "https://m.youtube.com/",
+        "https://music.youtube.com/",
+        "https://www.youtube-nocookie.com/",
+    ],
+    // Keep the player, progress bar, captions and skip controls intact.
+    ads: "
+        ytd-ad-slot-renderer, ytm-ad-slot-renderer, ytd-promoted-video-renderer,
+        ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer,
+        ytd-in-feed-ad-layout-renderer, ytd-companion-slot-renderer,
+        ytd-action-companion-ad-renderer, ytm-promoted-sparkles-web-renderer,
+        ytm-companion-slot-renderer, #player-ads, #masthead-ad {
+            display: none !important
+        }
+    ",
+    #[cfg(feature = "streams")]
+    sheet: "",
+    #[cfg(not(feature = "streams"))]
     sheet: "
         .html5-video-player > :not(.html5-video-container) { display: none !important }
         .html5-video-container { height: 100% !important }
@@ -95,15 +114,12 @@ const YOUTUBE: Site = Site {
 /// it and as high as a third of the screen. It is seen when something comes.
 const NEW_YORK_TIMES: Site = Site {
     starts: &["https://www.nytimes.com/"],
+    ads: "",
     sheet: "
         :has(> [data-testid=StandardAd]):not(:has(iframe)) { display: none !important }
     ",
 };
-const ALL: &[Site] = &[
-    #[cfg(not(feature = "streams"))]
-    YOUTUBE,
-    NEW_YORK_TIMES,
-];
+const ALL: &[Site] = &[YOUTUBE, NEW_YORK_TIMES];
 
 /// What there is for the page with this address, by its number in the list.
 pub fn of(address: &str) -> Option<(usize, &'static Site)> {
@@ -152,6 +168,41 @@ mod tests {
             p.eval("document.getElementById('bar').offsetHeight")
                 .unwrap(),
             shown
+        );
+    }
+
+    #[test]
+    fn youtube_sponsored_cards_follow_the_switch_and_the_site() {
+        let heights = |url, closes_ads| {
+            let options = Options {
+                fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+                closes_ads,
+                ..Options::default()
+            };
+            let mut p = LivePage::new(url, options, Box::new(Offline::new()));
+            p.read(
+                "<style>body > * {display:block; height:20px}</style>
+                <ytd-ad-slot-renderer></ytd-ad-slot-renderer>
+                <div id=player-ads></div><div id=movie_player></div>
+                <ytd-video-renderer></ytd-video-renderer>",
+            );
+            p.end();
+            p.eval(
+                "document.body.append(document.createElement('ytm-ad-slot-renderer'));
+                 Array.from(document.body.children, n => n.offsetHeight).join()",
+            )
+            .unwrap()
+        };
+        for url in [
+            "https://www.youtube.com/watch?v=a",
+            "https://m.youtube.com/",
+        ] {
+            assert_eq!(heights(url, true), "0,0,20,20,0");
+            assert_eq!(heights(url, false), "20,20,20,20,20");
+        }
+        assert_eq!(
+            heights("https://www.youtube.com.example/", true),
+            "20,20,20,20,20"
         );
     }
 
