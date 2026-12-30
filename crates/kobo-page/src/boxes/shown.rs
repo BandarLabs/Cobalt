@@ -15,7 +15,9 @@ use kobo_js::Vm;
 /// The picture that is all there is in `content`, but for what is said of it to
 /// those who do not see it.
 pub fn picture(content: &str) -> Option<Picture> {
-    if !content.contains('(') {
+    // A leading string is text even when a counter or a URL follows.
+    // A single long rule may otherwise be tokenized for every matching box.
+    if content.starts_with(['"', '\'']) || !content.contains('(') {
         return None;
     }
     let toks = tokens(content);
@@ -106,6 +108,8 @@ mod tests {
         assert_eq!(is("url(\"a.png\")"), "a.png");
         assert_eq!(is("url(\"a.png\") / \"a sign\""), "a.png");
         assert_eq!(is("linear-gradient(red, blue)"), "a gradient");
+        assert_eq!(is("'item' counter(a)"), "");
+        assert_eq!(is(r#""image" url(a.png)"#), "");
         for t in ["none", "normal", "\"url(a)\"", "url(a) \"b\"", "counter(a)"] {
             assert_eq!(is(t), "", "{t}");
         }
