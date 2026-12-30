@@ -35,6 +35,9 @@ pub fn of_text(takes: usize) -> usize {
 
 /// What a window costs that has a page of its own.
 pub const WINDOW: usize = 200 << 10;
+/// What a frame costs with the empty page it begins with: a document, and all
+/// that is kept to style it and to lay it out.
+pub const FRAME: usize = 5 << 10;
 pub const LISTENER: usize = 100;
 pub const TASK: usize = 200;
 pub const RECORD: usize = 200;
