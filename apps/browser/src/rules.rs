@@ -36,7 +36,7 @@ pub(crate) fn among(headers: &[(String, String)]) -> Rules {
     };
     headers.iter().filter(counts).cloned().collect()
 }
-fn lasts(header: &&(String, String)) -> bool {
+fn lasts(header: &(String, String)) -> bool {
     !header.0.eq_ignore_ascii_case(ONCE)
 }
 pub(crate) fn without_encoding(rules: &Rules) -> Rules {
@@ -55,7 +55,7 @@ pub(crate) fn encoding(rules: &Rules) -> Option<String> {
 /// and then the page must not be kept either.
 pub(crate) fn behind(page: &[u8], rules: &Rules) -> Option<Vec<u8>> {
     let mut out = page.to_vec();
-    let mut rules = rules.iter().filter(lasts).peekable();
+    let mut rules = rules.iter().filter(|h| lasts(h)).peekable();
     if rules.peek().is_none() {
         return Some(out);
     }
@@ -101,7 +101,7 @@ pub(crate) fn of_kept(page: &[u8]) -> Rules {
     let text = String::from_utf8_lossy(&text);
     let lines = text.lines().filter_map(|l| l.split_once(':'));
     let lines: Vec<_> = lines.map(|(n, v)| (n.into(), v.into())).collect();
-    among(&lines).into_iter().filter(|h| lasts(&h)).collect()
+    among(&lines).into_iter().filter(lasts).collect()
 }
 
 #[cfg(test)]

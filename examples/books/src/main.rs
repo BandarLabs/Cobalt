@@ -31,8 +31,11 @@
 mod arrivals;
 mod articles;
 mod covers;
+mod held;
+mod magazine;
 mod printed;
 mod ranges;
+mod spread;
 mod stats;
 
 use articles::{Kept, Said};
@@ -67,13 +70,6 @@ const RETRY_SAVE: &str = "retry-save";
 const CONTINUE: &str = "continue";
 const SYNC: &str = "sync";
 const ARCHIVED: &str = "archived";
-const MARK_READ: &str = "article-read";
-const MARK_UNREAD: &str = "article-unread";
-const ARCHIVE: &str = "article-archive";
-const RESTORE: &str = "article-restore";
-const DELETE: &str = "article-delete";
-const CONFIRM_DELETE: &str = "confirm-delete";
-const KEEP_ARTICLE: &str = "keep-article";
 const CANCEL_OPEN: &str = "cancel-open";
 const OPEN_AGAIN: &str = "open-again";
 const SEARCH: &str = "search";
@@ -85,7 +81,7 @@ const CLEAR_SEARCH: &str = "clear-search";
 const QUIET_CHECK_EVERY_MS: u64 = 5 * 60 * 1000;
 
 /// Where to send an owner for anything Books cannot open itself.
-const IN_KOBO_READER: &str = "To get there, tap Kobo reader at the foot of the Cobalt home screen.";
+const IN_KOBO_READER: &str = "To get there, tap Exit at the foot of the Cobalt home screen.";
 
 /// Store key for the books opened or arrived most recently, newest first.
 const RECENT: &str = "recent-v1";
@@ -204,6 +200,18 @@ impl Kind {
             Self::Text => "txt",
             Self::Pdf => "pdf",
             Self::Kepub => "kepub",
+        }
+    }
+
+    /// What the format is called in a book's details.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Epub => "EPUB",
+            Self::Markdown => "Markdown",
+            Self::Html => "Web page",
+            Self::Text => "Text",
+            Self::Pdf => "PDF",
+            Self::Kepub => "Kobo Store book",
         }
     }
 
@@ -432,6 +440,17 @@ impl Order {
             Self::Size => "Largest",
         }
     }
+
+    /// The control on the shelf, which says what the shelf is doing without
+    /// a word such as "Sort" in front of it.
+    const fn chip(self) -> &'static str {
+        match self {
+            Self::Recent => "Recent first",
+            Self::Title => "By title",
+            Self::Author => "By author",
+            Self::Size => "Largest first",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -472,7 +491,19 @@ impl Filter {
             Self::Pdf => ("filter-pdf", "PDF"),
         }
     }
+
+    /// The control on the shelf. "All" alone, on a control with nothing
+    /// before it, does not say all of what.
+    const fn chip(self) -> &'static str {
+        match self {
+            Self::All => "All books",
+            _ => self.option().1,
+        }
+    }
 }
+
+/// What goes in one column of a band.
+type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum View {
@@ -483,8 +514,6 @@ enum View {
     Opening(usize),
     Reading,
     Unreadable(usize),
-    /// Asking before an article is deleted, which cannot be undone.
-    ConfirmDelete,
     /// The documents printed to this reader. See [`printed`].
     Printed,
     /// One of them, open.
@@ -565,6 +594,11 @@ struct Books {
     printed: printed::State,
     /// The Articles shelf: what is known about each article, and Sync.
     articles: articles::State,
+    /// The book or article held down, its details and its delete. See
+    /// [`held`].
+    held: held::State,
+    /// The Articles shelf as pages. See [`magazine`].
+    magazine: magazine::State,
     /// Independent saved orders and the current shelf’s search and filter.
     library: Arranged,
     /// Whether this runtime hands a large book over in ranges.
@@ -654,6 +688,8 @@ impl Books {
             on_panel: BTreeSet::new(),
             placed: BTreeMap::new(),
             articles: articles::State::default(),
+            held: held::State::default(),
+            magazine: magazine::State::default(),
             library: Arranged::default(),
             ranges: Ranges::Unasked,
             fetching: None,
@@ -711,6 +747,7 @@ impl Books {
 
     fn show(&mut self, context: &mut Context) {
         self.on_panel.clear();
+        self.settle_magazine(context);
         let screen = match self.view {
             View::Home => self.home(context),
             View::Stats => self.stats_screen(context),
@@ -767,7 +804,6 @@ impl Books {
                 }
             }
             View::Unreadable(index) => self.unreadable(index),
-            View::ConfirmDelete => self.confirm_delete(),
             View::PrintedPage => match self.printed.reading_screen() {
                 Some(page) => page,
                 None => self.printed_or_home(context),
@@ -1086,7 +1122,7 @@ impl Books {
                     .tile_grid(TileShape::Portrait, tiles);
             }
         }
-        screen.build()
+        self.under_held(screen).build()
     }
 
     /// The book being read: its cover, and beside it how far in and the way
@@ -1191,7 +1227,7 @@ impl Books {
                     "Books you add or open appear here.",
                 )
             };
-            return self.shelf_menu(screen, pile).build();
+            return self.under_held(self.shelf_menu(screen, pile)).build();
         }
         let mut screen = self.shelf_prefix(pile, members.len());
         let pages = self.pages(context, pile, members.len());
@@ -1211,7 +1247,7 @@ impl Books {
             let total = u16::try_from(page_count).unwrap_or(u16::MAX);
             screen = screen.page_turns(PREVIOUS, NEXT).page_position(page, total);
         }
-        self.shelf_menu(screen, pile).build()
+        self.under_held(self.shelf_menu(screen, pile)).build()
     }
 
     fn order(&self, pile: Shelf) -> Order {
@@ -1229,59 +1265,56 @@ impl Books {
             return self.notices(screen.top_bar(pile.title()));
         }
         let screen = if self.library.query.is_empty() {
-            screen
-                .top_bar(pile.title())
-                .top_bar_glyph(SEARCH, "Search", Glyph::Search)
+            let screen =
+                screen
+                    .top_bar(pile.title())
+                    .top_bar_glyph(SEARCH, "Search", Glyph::Search);
+            // Another application's shelf, so it stands with the ways off
+            // this one rather than among the controls that arrange it.
+            if pile == Shelf::Library {
+                screen.top_bar_glyph("shelf-audio", "Audiobooks", Glyph::Headphones)
+            } else {
+                screen
+            }
         } else {
             screen
                 .top_bar(format!("Search: {}", self.library.query))
                 .top_bar_action(CLEAR_SEARCH, "Clear")
         };
-        let total = if count == 1 {
-            "1 book".to_owned()
-        } else {
-            format!("{} books", grouped(count))
-        };
-        self.notices(screen).band(
-            BandAlign::Middle,
-            [
-                (
-                    SlotWidth::Natural,
-                    Some(FILTER),
-                    format!("Filter: {}", self.library.filter.option().1),
-                ),
-                (
-                    SlotWidth::Fill,
-                    Some(SORT),
-                    format!("Sort: {}", self.order(pile).label()),
-                ),
-                if pile == Shelf::Library && self.library.query.is_empty() {
-                    (SlotWidth::Natural, Some("shelf-audio"), "Audio".to_owned())
-                } else {
-                    (SlotWidth::Natural, None, total)
-                },
-            ]
-            .map(|(width, action, text)| {
-                (width, move |slot: ScreenBuilder| match action {
-                    Some(action) => slot.inline_action(action, text),
-                    None => slot.secondary(text),
-                })
-            }),
-        )
+        // Which books, and in what order, on two outlined controls that hold
+        // their current value; how many that comes to stands across from them
+        // in the quiet voice, because it is an answer and not a control.
+        let row: [(SlotWidth, Slot); 2] = [
+            (
+                SlotWidth::Fill,
+                Box::new({
+                    let filter = self.library.filter.chip();
+                    let order = self.order(pile).chip();
+                    move |slot| slot.chips([(FILTER, filter, false), (SORT, order, false)])
+                }),
+            ),
+            (
+                SlotWidth::Natural,
+                Box::new(move |slot| slot.secondary(books_word(count))),
+            ),
+        ];
+        self.notices(screen).band(BandAlign::Middle, row)
     }
 
+    /// The values either control can take. The one that stands is on the
+    /// control the list hangs from, so the list does not repeat it.
     fn shelf_menu(&self, screen: ScreenBuilder, pile: Shelf) -> ScreenBuilder {
         match self.library.menu {
             Some(FILTER) => screen.popover(FILTER, |menu| {
-                Filter::for_shelf(pile).iter().fold(menu, |m, f| {
-                    let (id, label) = f.option();
-                    m.button(id, label)
+                Filter::for_shelf(pile).iter().fold(menu, |menu, filter| {
+                    let (id, label) = filter.option();
+                    menu.button(id, label)
                 })
             }),
             Some(SORT) => screen.popover(SORT, |menu| {
                 Order::for_shelf(pile)
                     .iter()
-                    .fold(menu, |m, o| m.button(o.name(), o.label()))
+                    .fold(menu, |menu, order| menu.button(order.name(), order.label()))
             }),
             _ => screen,
         }
@@ -1356,7 +1389,10 @@ impl Books {
                     document.title.clone(),
                     Glyph::Book,
                     move |tile: Tile| {
-                        let tile = tile.with_subtitle(subtitle).with_badge(badge);
+                        let tile = tile
+                            .with_subtitle(subtitle)
+                            .with_badge(badge)
+                            .with_menu(action_id(&held::action(index)));
                         match picture {
                             Some(picture) => tile.with_picture(picture),
                             None => tile,
@@ -1370,7 +1406,7 @@ impl Books {
     /// The banners every list screen carries: a place not kept, and a list
     /// that stopped short.
     fn notices(&self, screen: ScreenBuilder) -> ScreenBuilder {
-        let screen = self.place_notice(screen);
+        let screen = self.delete_notice(self.place_notice(screen));
         if !self.truncated {
             return screen;
         }
@@ -1491,12 +1527,15 @@ impl Books {
     /// lettered from its title, and the title, the site and the day are what
     /// tell one from the next.
     fn article_shelf(&mut self, context: &mut Context, pile: Shelf) -> Screen {
+        if self.shows_magazine(pile) {
+            return self.magazine_page(context);
+        }
         let members = self.members(pile);
         let screen = self.article_prefix(pile);
         if members.is_empty() {
             return self.no_articles(screen, pile);
         }
-        let now = kobo_sdk::clock::SystemClock::reader().now().ok();
+        let now = clock_now();
         let rows: Vec<(String, String)> = members
             .iter()
             .map(|&index| {
@@ -1518,9 +1557,15 @@ impl Books {
                 )
             })
             .collect();
+        let archived = self.archived_row(pile);
         let borrowed: Vec<(&str, &str)> = rows
             .iter()
             .map(|(title, about)| (title.as_str(), about.as_str()))
+            .chain(
+                archived
+                    .as_ref()
+                    .map(|(_, name, count, _)| (*name, count.as_str())),
+            )
             .collect();
         let pages = context.paginate_rows_with_menu_under(
             &borrowed,
@@ -1534,7 +1579,11 @@ impl Books {
             pages
         };
         self.page = self.page.min(pages.len() - 1);
-        let shown = pages[self.page].clone();
+        let mut shown = pages[self.page].clone();
+        // The archive is the last row, after every article, so it is a place
+        // to go on to and never one of the things to read.
+        let archived = archived.filter(|_| shown.last() == Some(&members.len()));
+        shown.retain(|&row| row < members.len());
         // Rows are named by their place on the shelf, which is what a test
         // or a route can see; what they act on is settled by id.
         let mut screen = screen.rows_with_menu(shown.iter().map(|&row| {
@@ -1551,25 +1600,8 @@ impl Books {
                 format!("article-menu-{row}"),
             )
         }));
-        // Only while its row is on the panel: a menu hung off a row on
-        // another page would point at nothing.
-        let open = shown.iter().copied().find(|&row| {
-            self.articles.menu_open.as_deref() == Some(self.documents[members[row]].id.as_str())
-        });
-        if let Some(row) = open {
-            let open = members[row];
-            let mut items = vec![if self.is_unread(open) {
-                (MARK_READ, "Mark read", Glyph::Check)
-            } else {
-                (MARK_UNREAD, "Mark unread", Glyph::News)
-            }];
-            items.push(if pile == Shelf::Archive {
-                (RESTORE, "Move back to Articles", Glyph::Folder)
-            } else {
-                (ARCHIVE, "Archive", Glyph::Folder)
-            });
-            items.push((DELETE, "Delete", Glyph::Trash));
-            screen = screen.row_overflow(format!("article-menu-{row}"), true, items);
+        if let Some(row) = archived {
+            screen = screen.rows([row]);
         }
         if pages.len() > 1 {
             screen = screen.page_turns(PREVIOUS, NEXT).page_position(
@@ -1577,7 +1609,20 @@ impl Books {
                 u16::try_from(pages.len()).unwrap_or(u16::MAX),
             );
         }
-        screen.build()
+        self.under_held(screen).build()
+    }
+
+    /// The way into the archive from the Articles list, once there is one.
+    fn archived_row(&self, pile: Shelf) -> Option<(&'static str, &'static str, String, Glyph)> {
+        let count = self.members(Shelf::Archive).len();
+        (pile == Shelf::Articles && count > 0).then(|| {
+            let count = if count == 1 {
+                "1 article".to_owned()
+            } else {
+                format!("{count} articles")
+            };
+            (ARCHIVED, "Archived", count, Glyph::Folder)
+        })
     }
 
     /// An Articles shelf, or its archive, with nothing on it.
@@ -1591,6 +1636,10 @@ impl Books {
                 )
                 .build();
         }
+        let screen = match self.archived_row(pile) {
+            Some(row) => screen.rows([row]),
+            None => screen,
+        };
         // One thing to type at a time: with a step already on the panel for
         // a sync that failed, how a first article is sent can wait until
         // that one is taken. The shelf still says it is empty, as a quiet
@@ -1616,16 +1665,10 @@ impl Books {
             .top_bar(pile.title())
             .owns_back(true);
         if pile == Shelf::Articles {
-            screen = screen.top_bar_action(SYNC, "Sync");
-            if !self.members(Shelf::Archive).is_empty() {
-                screen = screen.top_bar_action(ARCHIVED, "Archived");
-            }
+            screen = magazine::list_controls(screen, !self.members(pile).is_empty());
         }
-        if self.articles.delete_failed {
-            screen = screen.banner(
-                BannerLevel::Error,
-                "That article could not be deleted. Try again.",
-            );
+        if self.held.failed.is_some() {
+            screen = self.delete_notice(screen);
         } else if let Some(said) = self
             .articles
             .said
@@ -1652,31 +1695,12 @@ impl Books {
     /// an empty shelf makes room for by saying less itself.
     fn says_what_to_run(&self, pile: Shelf) -> bool {
         pile == Shelf::Articles
-            && !self.articles.delete_failed
+            && self.held.failed.is_none()
             && self
                 .articles
                 .said
                 .as_ref()
                 .is_some_and(|said| said.line().next.is_some())
-    }
-
-    fn confirm_delete(&self) -> Screen {
-        let title = self
-            .articles
-            .confirming
-            .as_deref()
-            .and_then(|id| self.documents.iter().find(|document| document.id == id))
-            .map_or("This article", |document| document.title.as_str());
-        ScreenBuilder::new("books-delete")
-            .top_bar("Articles")
-            .owns_back(true)
-            .confirm(
-                "Delete this article?",
-                format!("{title} is removed from this reader."),
-                (CONFIRM_DELETE, "Delete article"),
-                (KEEP_ARTICLE, "Keep article"),
-            )
-            .build()
     }
 
     /// Asks the paired computer for articles waiting there.
@@ -1826,6 +1850,7 @@ impl Books {
                 // Replaced since it was read, or new: read it again.
                 kept.bytes = bytes;
                 kept.described = false;
+                kept.picture = None;
                 changed = true;
             }
         }
@@ -2211,6 +2236,7 @@ impl Books {
     /// is open: reading a cover is the slowest thing Books does, and a page
     /// turn waiting behind it would be the owner's to notice.
     fn read_next(&mut self, context: &mut Context) {
+        self.read_page(context);
         // Each file read asks for the next, and the reader cannot sleep while
         // an answer is owed: a folder of new articles held the power button
         // off until the last of them was read.
@@ -2277,6 +2303,13 @@ impl Books {
                 .as_deref()
                 .and_then(kobo_sdk::when::stamp_millis);
             kept.described = true;
+            kept.picture = Some(
+                description
+                    .cover
+                    .as_deref()
+                    .and_then(|cover| kobo_image::size(cover).ok())
+                    .unwrap_or((0, 0)),
+            );
             self.articles.changed = true;
         }
         let (width, height) = tile_pixels(context);
@@ -2588,17 +2621,10 @@ impl Books {
         if document.kind == Kind::Pdf {
             self.stop_fetching();
             let id = position_id(&document.id);
-            // Fixed-layout documents use the page as the block and the
-            // column as the offset. Older versions only recorded Recents.
+            // The PDF view restores both current and legacy offsets.
             let place = if self.progress.has_read(&id) == Some(true) {
                 let memory = self.progress.memory(&id);
-                (
-                    memory.at,
-                    u8::try_from(memory.within)
-                        .ok()
-                        .filter(|p| *p <= 4)
-                        .unwrap_or(0),
-                )
+                (memory.at, memory.within)
             } else {
                 let page = self
                     .recent
@@ -2833,7 +2859,15 @@ impl Books {
                 }
             })
         } else {
-            kobo_doc::read(document.kind.filename(), bytes)
+            // Markdown dialects share a shelf badge, but need the actual suffix.
+            let name = if document.kind == Kind::Markdown
+                && kobo_doc::sniff(&document.id, &[]) == kobo_doc::Format::Markdown
+            {
+                &document.id
+            } else {
+                document.kind.filename()
+            };
+            kobo_doc::read(name, bytes)
         };
         if let Ok(parsed) = parsed {
             let title = parsed
@@ -2889,12 +2923,12 @@ impl Books {
     fn keep_position(&mut self, context: &mut Context) {
         let Some(id) = &self.reading_id else { return };
         let memory = if let Some(pdf) = &self.pdf {
-            let Some((at, pane)) = pdf.displayed_place() else {
+            let Some((at, within)) = pdf.displayed_place() else {
                 return;
             };
             kobo_read::Memory {
                 at,
-                within: u32::from(pane),
+                within,
                 scale: self.progress.text_scale(),
                 ..Default::default()
             }
@@ -3057,40 +3091,17 @@ impl Books {
 
     /// The Articles shelf's taps. Returns whether the action was one.
     fn article_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        let shelf_of = |books: &Self, id: Option<&str>| {
-            let archived = id.is_some_and(|id| books.kept(id).archived);
-            View::Shelf(if archived {
-                Shelf::Archive
-            } else {
-                Shelf::Articles
-            })
-        };
+        if self.magazine_action(context, action) {
+            return true;
+        }
         if action == action_id(SYNC) {
-            self.articles.delete_failed = false;
             self.sync(context, false);
             self.show(context);
             return true;
         }
         if action == action_id(ARCHIVED) {
             self.page = 0;
-            self.articles.menu_open = None;
-            self.articles.delete_failed = false;
             self.view = View::Shelf(Shelf::Archive);
-            self.show(context);
-            return true;
-        }
-        if self.view == View::ConfirmDelete {
-            let id = self.articles.confirming.clone();
-            if action == action_id(CONFIRM_DELETE) {
-                if let Some(id) = &id {
-                    self.articles.deleting = Some(id.clone());
-                    context.device().remove_article(id.clone());
-                }
-            } else if action != action_id(KEEP_ARTICLE) && action != ActionId::BACK {
-                return false;
-            }
-            self.view = shelf_of(self, id.as_deref());
-            self.articles.confirming = None;
             self.show(context);
             return true;
         }
@@ -3101,97 +3112,24 @@ impl Books {
             return false;
         }
         if action == ActionId::BACK || action == action_id(BACK) {
-            if self.articles.menu_open.take().is_none() {
-                self.view = if pile == Shelf::Archive {
-                    View::Shelf(Shelf::Articles)
-                } else {
-                    View::Home
-                };
-                self.page = 0;
-                self.articles.delete_failed = false;
-            }
+            self.view = if pile == Shelf::Archive {
+                View::Shelf(Shelf::Articles)
+            } else {
+                View::Home
+            };
+            self.page = 0;
             self.show(context);
-            return true;
-        }
-        if self.menu_action(context, action) {
             return true;
         }
         let members = self.members(pile);
         let row_named = |name: &str| {
             (0..members.len()).find(|row| action == action_id(&format!("{name}-{row}")))
         };
-        if let Some(row) = row_named("article-menu") {
-            let id = self.documents[members[row]].id.clone();
-            self.articles.menu_open = if self.articles.menu_open.as_deref() == Some(id.as_str()) {
-                None
-            } else {
-                Some(id)
-            };
-            self.show(context);
-            return true;
-        }
         if let Some(row) = row_named("article") {
-            self.articles.menu_open = None;
             self.open_document(context, members[row]);
             return true;
         }
         false
-    }
-
-    /// A choice from the menu open on one article's row.
-    fn menu_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        let Some(open) = self.articles.menu_open.clone() else {
-            return false;
-        };
-        let change: Option<fn(&mut Kept)> = match action {
-            action if action == action_id(MARK_READ) => Some(|kept| kept.read = true),
-            action if action == action_id(MARK_UNREAD) => Some(|kept| kept.read = false),
-            action if action == action_id(ARCHIVE) => Some(|kept| kept.archived = true),
-            action if action == action_id(RESTORE) => Some(|kept| kept.archived = false),
-            _ => None,
-        };
-        if let Some(change) = change {
-            self.articles.menu_open = None;
-            if let Some(index) = self
-                .documents
-                .iter()
-                .position(|document| document.id == open)
-            {
-                self.mark(context, index, change);
-            }
-            self.show(context);
-            return true;
-        }
-        if action == action_id(DELETE) {
-            self.articles.menu_open = None;
-            self.articles.confirming = Some(open);
-            self.view = View::ConfirmDelete;
-            self.show(context);
-            return true;
-        }
-        false
-    }
-
-    /// The runtime's answer to a delete. The article leaves the shelf only
-    /// once the file is gone, so a refusal never hides one that is still
-    /// there.
-    fn removed(&mut self, context: &mut Context, id: &str, result: &DeviceResult) {
-        if self.articles.deleting.as_deref() == Some(id) {
-            self.articles.deleting = None;
-        }
-        if matches!(result, DeviceResult::Done) {
-            self.documents.retain(|document| document.id != id);
-            self.recent.retain(|recent| recent.id != id);
-            self.articles.kept.remove(id);
-            self.save_articles(context);
-            context.store().save(RECENT, self.recent_record());
-            self.articles.delete_failed = false;
-        } else {
-            self.articles.delete_failed = true;
-        }
-        if matches!(self.view, View::Home | View::Shelf(_)) {
-            self.show(context);
-        }
     }
 
     fn on_listing(&mut self, context: &mut Context, entries: Vec<LibraryEntry>, truncated: bool) {
@@ -3208,7 +3146,6 @@ impl Books {
         // newer copy just delivered opens on its first page.
         self.restart_renewed(context);
         self.want_articles();
-        self.articles.menu_open = None;
         if let Some(id) = self.asked_to_open.take() {
             // An article opened from its notice closes onto its own shelf.
             if articles::is_article(&id) {
@@ -3232,6 +3169,7 @@ impl Books {
         bytes: &[u8],
         progress: &mut dyn FnMut(Screen),
     ) {
+        self.page_read(context, id, Some(bytes));
         if self.describing.as_deref() == Some(id) {
             self.describing = None;
             self.describe(context, id, bytes);
@@ -3270,6 +3208,7 @@ impl Books {
     /// taken for both: a cover that could not be read closed the book the
     /// owner had just tapped.
     fn on_document_refused(&mut self, context: &mut Context, id: &str) {
+        self.page_read(context, id, None);
         if self.describing.as_deref() == Some(id) {
             self.describing = None;
             // Not read, and not worth asking about again on every repaint.
@@ -3310,7 +3249,12 @@ impl Books {
                 return;
             }
         }
-        if matches!(self.view, View::Home | View::Shelf(_)) && self.on_panel.contains(id) {
+        // The page it was read for may be ready now, and has no article on
+        // the panel until it is shown.
+        let magazine = matches!(self.view, View::Shelf(pile) if self.shows_magazine(pile));
+        if magazine
+            || matches!(self.view, View::Home | View::Shelf(_)) && self.on_panel.contains(id)
+        {
             self.show(context);
         } else {
             self.read_next(context);
@@ -3378,6 +3322,7 @@ impl KoboApp for Books {
         context.store().load(articles::HOSTS);
         context.store().load(articles::PAIRING);
         context.store().load(ORDER);
+        context.store().load(magazine::KEY);
         self.printed.refresh(context);
         context.store().load(arrivals::SEEN);
         if self.documents.is_empty() {
@@ -3389,6 +3334,7 @@ impl KoboApp for Books {
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         match key {
             READING => self.reading_loaded(context, result),
+            magazine::KEY => self.magazine_loaded(context, &result),
             key if covers::described_part(key).is_some() => {
                 let index = covers::described_part(key).unwrap_or_default();
                 if index != self.described_parts || self.record != Record::Unread {
@@ -3668,6 +3614,9 @@ impl KoboApp for Books {
         if self.printed_action(context, action) {
             return;
         }
+        if self.held_action(context, action) {
+            return;
+        }
         if self.article_action(context, action) {
             return;
         }
@@ -3697,6 +3646,7 @@ impl KoboApp for Books {
             self.page = 0;
             self.library.query.clear();
             self.library.menu = None;
+            self.held = held::State::default();
             self.library.filter = Filter::All;
             // Keep the startup store queue free for reading positions and covers.
             if shelf == Shelf::KoboReader && self.library.kobo_order.is_none() {
@@ -3752,6 +3702,17 @@ impl KoboApp for Books {
             (0..self.documents.len()).find(|index| action == action_id(&format!("book-{index}")))
         {
             self.open_document(context, index);
+        }
+    }
+
+    fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
+        if self
+            .pdf
+            .as_mut()
+            .is_some_and(|pdf| pdf.held(context, orientation))
+        {
+            self.keep_position(context);
+            self.show(context);
         }
     }
 
@@ -3852,7 +3813,7 @@ impl KoboApp for Books {
             }
             return;
         }
-        if let DeviceRequest::RemoveArticle { id } = request {
+        if let DeviceRequest::RemoveDocument { id } = request {
             self.removed(context, &id, &result);
             return;
         }
@@ -3913,6 +3874,10 @@ fn articles_word(members: &[usize], unread: impl Fn(usize) -> bool) -> String {
         (count, 0) => format!("{count} articles"),
         (_, waiting) => format!("{waiting} unread"),
     }
+}
+
+fn clock_now() -> Option<kobo_sdk::clock::Snapshot> {
+    kobo_sdk::clock::SystemClock::reader().now().ok()
 }
 
 fn now_millis() -> Option<u64> {
@@ -4068,8 +4033,8 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        articles, covers, fixtures, Books, Document, Kind, Shelf, View, CONTINUE, DESCRIBED,
-        READING, RECENT, SHELF_PAGE,
+        articles, covers, fixtures, magazine, Books, Document, Kind, Shelf, View, CONTINUE,
+        DESCRIBED, READING, RECENT, SHELF_PAGE,
     };
     use kobo_sdk::prelude::*;
     use kobo_sdk::{
@@ -4201,6 +4166,7 @@ mod tests {
             (articles::HOSTS, None),
             (articles::PAIRING, None),
             (super::ORDER, None),
+            (magazine::KEY, None),
         ] {
             commands.extend(runner.store_result(StoreResult::Loaded {
                 key: key.into(),
@@ -5347,6 +5313,26 @@ mod tests {
     }
 
     #[test]
+    fn only_an_open_pdf_follows_the_orientation_sensor() {
+        use kobo_sdk::Orientation;
+        let mut runner = AppRunner::new(Books::seeded());
+        runner.start();
+        runner.action(action_id("shelf-library"));
+        open(&mut runner, Kind::Pdf);
+        let landscape = runner.held(Some(Orientation::Landscape));
+        assert!(landscape.contains(&Command::SetOrientation(Orientation::Landscape)));
+        assert!(landscape.iter().any(|command| matches!(command,
+            Command::Spawn {
+                work: kobo_sdk::Task::PdfPage { width, height, .. }, ..
+            } if width > height
+        )));
+        let close = runner.action(ActionId::BACK);
+        assert!(close.contains(&Command::WatchOrientation(false)));
+        assert!(close.contains(&Command::SetOrientation(Orientation::Portrait)));
+        assert!(runner.held(Some(Orientation::Landscape)).is_empty());
+    }
+
+    #[test]
     fn a_document_notice_closes_the_previous_pdf_before_opening_an_article() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
@@ -5391,42 +5377,56 @@ mod tests {
         let mut runner = AppRunner::new(books);
         runner.start();
         let commands = runner.action(action_id(&format!("book-{index}")));
-        let task = commands
+        let proof = commands
             .into_iter()
             .find_map(|cmd| match cmd {
                 Command::Spawn {
                     task,
                     work:
                         kobo_sdk::Task::PdfPage {
-                            page: 9, pane: 2, ..
+                            page: 9, pane: 0, ..
                         },
                 } => Some(task),
                 _ => None,
             })
-            .expect("the saved column");
-        let mut data: Vec<_> = [20_u32, 1, 1, 1]
+            .expect("measure the saved page");
+        let mut data: Vec<_> = [20_u32, 100, 150, 1]
             .into_iter()
             .flat_map(u32::to_be_bytes)
             .collect();
-        data.push(255);
-        let prefetch = runner.task_outcome(task, TaskOutcome::Completed(data.clone()));
-        let next = prefetch
-            .into_iter()
-            .find_map(|cmd| match cmd {
-                Command::Spawn {
-                    task,
-                    work:
-                        kobo_sdk::Task::PdfPage {
-                            page: 9, pane: 3, ..
-                        },
-                } => Some(task),
-                _ => None,
-            })
-            .expect("next column");
-        runner.task_outcome(next, TaskOutcome::Completed(data));
+        data.resize(16 + 15000, 255);
+        let region = |commands: Vec<Command>| {
+            commands
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    Command::Spawn {
+                        task,
+                        work: kobo_sdk::Task::PdfRegion { page: 9, edges, .. },
+                    } => Some((task, edges)),
+                    _ => None,
+                })
+                .expect("render the selected column")
+        };
+        let (task, left) = region(runner.task_outcome(proof, TaskOutcome::Completed(data.clone())));
+        assert_eq!((left[0], left[3]), (0, 10_000));
         assert_eq!(runner.app().progress.memory(&id).within, 2);
+        let (ahead, right) =
+            region(runner.task_outcome(task, TaskOutcome::Completed(data.clone())));
+        assert_eq!((right[1], right[2]), (0, 10_000));
+        let saved = runner.app().progress.memory(&id).within;
+        runner.task_outcome(ahead, TaskOutcome::Completed(data));
+        assert_eq!(runner.app().progress.memory(&id).within, saved);
         runner.action(action_id(kobo_read::action::FORWARD));
-        assert_eq!(runner.app().progress.memory(&id).within, 3);
+        assert_ne!(runner.app().progress.memory(&id).within, saved);
+        runner.action(ActionId::BACK);
+        let commands = runner.action(action_id(&format!("book-{index}")));
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            Command::Spawn {
+                work: kobo_sdk::Task::PdfPage { page: 9, .. },
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -6399,6 +6399,7 @@ mod tests {
             (articles::HOSTS.to_owned(), None),
             (articles::PAIRING.to_owned(), None),
             (super::ORDER.to_owned(), None),
+            (magazine::KEY.to_owned(), None),
         ] {
             runner.store_result(StoreResult::Loaded { key, value });
         }
@@ -6835,7 +6836,7 @@ mod tests {
         runner.action(ActionId::BACK);
         let local = shown(runner.action(action_id("shelf-library")));
         assert_eq!(titles(&local).len(), 2);
-        assert!(words(&local).contains("Sort: Recent"));
+        assert!(words(&local).contains("Recent first"));
         assert_eq!(
             titles(&shown(runner.action(action_id("filter-pdf")))),
             ["Atlas"]
@@ -6879,7 +6880,7 @@ mod tests {
             ]
         );
         assert_eq!(runner.app().library.order, super::Order::Title);
-        assert!(words(&by_title).contains("Sort: Title"));
+        assert!(words(&by_title).contains("By title"));
         let menu = shown(runner.action(action_id(super::SORT)));
         for label in ["Recent", "Title", "Author", "Largest"] {
             assert!(words(&menu).contains(label));
@@ -7148,7 +7149,168 @@ mod tests {
             described: true,
             read,
             archived,
+            picture: None,
         }
+    }
+
+    /// Books on the Articles shelf as a magazine, with every file it asks for
+    /// answered: `a_picture` in each, or a file that cannot be read.
+    fn a_magazine(mut books: Books, colour: bool, readable: bool) -> (AppRunner<Books>, Screen) {
+        books.magazine.on = true;
+        books.view = View::Shelf(Shelf::Articles);
+        let mut runner = AppRunner::new(books).showing_colour(colour);
+        let started = runner.start();
+        let screen = turn_the_pages(&mut runner, started, readable);
+        (runner, screen)
+    }
+
+    /// Answers every file asked for from `commands` on, and gives back the
+    /// last screen shown.
+    fn turn_the_pages(
+        runner: &mut AppRunner<Books>,
+        mut commands: Vec<Command>,
+        readable: bool,
+    ) -> Screen {
+        let mut screen = None;
+        for _ in 0..40 {
+            let mut asked = None;
+            for command in std::mem::take(&mut commands) {
+                match command {
+                    Command::SetScreen(shown) => screen = Some(shown),
+                    Command::Device(DeviceRequest::ReadLibrary { id }) => asked = Some(id),
+                    _ => {}
+                }
+            }
+            let Some(id) = asked else {
+                return screen.expect("a screen");
+            };
+            commands = runner.device_result(if readable {
+                DeviceResult::LibraryDocument {
+                    id,
+                    bytes: a_book_with_a_cover(),
+                }
+            } else {
+                DeviceResult::Failed(kobo_sdk::DeviceError::NotFound)
+            });
+        }
+        panic!("the magazine never stopped asking for files");
+    }
+
+    fn has_a_page(screen: &Screen) -> bool {
+        screen
+            .nodes
+            .iter()
+            .any(|node| matches!(node, kobo_ui::Node::Picture { .. }))
+    }
+
+    #[test]
+    fn the_articles_shelf_is_a_magazine_whose_bar_waits_for_a_tap_at_the_top() {
+        for colour in [false, true] {
+            let (_, screen) = a_magazine(with_articles(), colour, true);
+            assert!(has_a_page(&screen), "colour: {colour}");
+            assert!(screen.auto_hide_top_bar);
+            assert!(words(&screen).contains("List view"));
+        }
+    }
+
+    #[test]
+    fn an_article_that_cannot_be_read_still_has_its_place_in_the_magazine() {
+        let (_, screen) = a_magazine(with_articles(), false, false);
+        assert!(has_a_page(&screen), "{}", words(&screen));
+    }
+
+    #[test]
+    fn the_magazine_and_the_list_lead_to_each_other_and_the_last_used_is_kept() {
+        let mut books = with_articles();
+        books.view = View::Shelf(Shelf::Articles);
+        let mut runner = AppRunner::new(books);
+        runner.start();
+        let turned = runner.action(action_id("articles-magazine"));
+        assert_eq!(saved(&turned, magazine::KEY), Some(b"magazine".to_vec()));
+        let screen = turn_the_pages(&mut runner, turned, true);
+        assert!(has_a_page(&screen));
+        let back = runner.action(action_id("articles-list"));
+        assert_eq!(saved(&back, magazine::KEY), Some(b"list".to_vec()));
+        assert!(!has_a_page(&shown(back)));
+    }
+
+    #[test]
+    fn every_article_is_met_by_turning_the_magazine_to_its_last_page() {
+        let mut books = with_articles();
+        let more: Vec<Document> = (0..9)
+            .map(|n| article(&format!("more{n}"), &format!("One more, number {n}")))
+            .collect();
+        books.documents.extend(more);
+        let (mut runner, _) = a_magazine(books, false, true);
+        for _ in 0..12 {
+            let turned = runner.action(action_id("next"));
+            if turned.iter().any(|c| matches!(c, Command::SetScreen(_))) {
+                turn_the_pages(&mut runner, turned, true);
+            }
+        }
+        let books = runner.app();
+        let met: std::collections::BTreeSet<String> = books.on_panel.iter().cloned().collect();
+        assert!(!met.is_empty(), "the last page shows an article");
+        assert!(books.page > 1, "stopped at page {}", books.page);
+    }
+
+    #[test]
+    fn every_article_on_a_shared_page_can_be_tapped_the_one_at_the_top_included() {
+        let mut books = with_articles();
+        books
+            .documents
+            .extend((0..9).map(|n| article(&format!("more{n}"), &format!("One more, number {n}"))));
+        let (mut runner, mut screen) = a_magazine(books, false, true);
+        let mut shared = 0;
+        for _ in 0..12 {
+            let books = runner.app();
+            let ids = books.on_panel.len();
+            let layout = screen.layout_for(&CLARA_BW_METRICS);
+            let tapped = (0..books.documents.len())
+                .filter(|row| {
+                    let action = action_id(&format!("article-{row}"));
+                    layout.rect_of_action(action).is_some_and(|rect| {
+                        let middle = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+                        layout.hit_test(middle.0, middle.1) == Some(action)
+                    })
+                })
+                .count();
+            if ids > 1 {
+                shared += 1;
+                assert_eq!(tapped, ids, "page {}", books.page);
+            }
+            let turned = runner.action(action_id("next"));
+            if turned.iter().any(|c| matches!(c, Command::SetScreen(_))) {
+                screen = turn_the_pages(&mut runner, turned, true);
+            }
+        }
+        assert!(shared > 0, "no page was shared");
+    }
+
+    #[test]
+    fn the_archive_is_the_last_row_of_the_list_once_something_is_in_it() {
+        let mut books = with_articles();
+        books.view = View::Shelf(Shelf::Articles);
+        let context = Context::default();
+        assert!(books.archived_row(Shelf::Articles).is_none());
+        books
+            .articles
+            .kept
+            .get_mut("0/Articles/read.epub")
+            .expect("kept")
+            .archived = true;
+        let screen = books.article_shelf(&mut Context::default(), Shelf::Articles);
+        let said = words(&screen);
+        assert!(
+            said.contains("Archived") && said.contains("1 article"),
+            "{said}"
+        );
+        drop(context);
+        let mut runner = AppRunner::new(books);
+        runner.start();
+        assert!(
+            words(&shown(runner.action(action_id(super::ARCHIVED)))).contains("One already read")
+        );
     }
 
     /// Books with three articles and one book, every record already read.
@@ -7271,6 +7433,7 @@ mod tests {
         answer(articles::HOSTS.to_owned(), None);
         answer(articles::PAIRING.to_owned(), None);
         answer(super::ORDER.to_owned(), None);
+        answer(magazine::KEY.to_owned(), None);
         answer("printed.index".to_owned(), None);
         // What Books asks last, answered as never kept. No listing follows
         // in this test, so nothing comes of it.
@@ -7348,23 +7511,23 @@ mod tests {
         runner.start();
         let row = row_of(runner.app(), Shelf::Articles, "One already read");
         runner.action(action_id(&format!("article-menu-{row}")));
-        let asked = shown(runner.action(action_id("article-delete")));
+        let asked = shown(runner.action(action_id(super::held::DELETE)));
         assert!(words(&asked).contains("Delete this article?"));
         assert!(
             words(&asked).contains("One already read"),
             "it names what goes"
         );
-        let kept = runner.action(action_id("keep-article"));
+        let kept = runner.action(action_id(super::held::KEEP));
         assert!(!kept.iter().any(|command| matches!(
             command,
-            Command::Device(DeviceRequest::RemoveArticle { .. })
+            Command::Device(DeviceRequest::RemoveDocument { .. })
         )));
         runner.action(action_id(&format!("article-menu-{row}")));
-        runner.action(action_id("article-delete"));
+        runner.action(action_id(super::held::DELETE));
         let confirmed = runner.action(action_id("confirm-delete"));
         assert!(confirmed.iter().any(|command| matches!(
             command,
-            Command::Device(DeviceRequest::RemoveArticle { id }) if id == "0/Articles/read.epub"
+            Command::Device(DeviceRequest::RemoveDocument { id }) if id == "0/Articles/read.epub"
         )));
         assert!(titles_on(runner.app(), Shelf::Articles).contains(&"One already read".to_owned()));
         runner.device_result(DeviceResult::Done);
@@ -7384,7 +7547,7 @@ mod tests {
         runner.start();
         let row = row_of(runner.app(), Shelf::Articles, "One already read");
         runner.action(action_id(&format!("article-menu-{row}")));
-        runner.action(action_id("article-delete"));
+        runner.action(action_id(super::held::DELETE));
         // A Sync lands another article meanwhile, and every place moves.
         let mut documents = vec![article("arrived", "Arrived just now")];
         documents.extend(runner.app().documents.clone());
@@ -7392,7 +7555,7 @@ mod tests {
         let confirmed = runner.action(action_id("confirm-delete"));
         assert!(confirmed.iter().any(|command| matches!(
             command,
-            Command::Device(DeviceRequest::RemoveArticle { id }) if id == "0/Articles/read.epub"
+            Command::Device(DeviceRequest::RemoveDocument { id }) if id == "0/Articles/read.epub"
         )));
     }
 
@@ -7404,12 +7567,169 @@ mod tests {
         runner.start();
         let row = row_of(runner.app(), Shelf::Articles, "One already read");
         runner.action(action_id(&format!("article-menu-{row}")));
-        runner.action(action_id("article-delete"));
+        runner.action(action_id(super::held::DELETE));
         runner.action(action_id("confirm-delete"));
         let said =
             shown(runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend)));
         assert!(words(&said).contains("could not be deleted"));
         assert!(titles_on(runner.app(), Shelf::Articles).contains(&"One already read".to_owned()));
+    }
+
+    /// The library with the dialog up over the book at `index`.
+    fn holding(books: Books, index: usize) -> (AppRunner<Books>, Screen) {
+        let mut runner = AppRunner::new(books);
+        runner.start();
+        let held = shown(runner.action(action_id(&super::held::action(index))));
+        (runner, held)
+    }
+
+    fn library(documents: Vec<Document>) -> Books {
+        let mut books = Books::empty();
+        books.take_documents(documents);
+        books.record = super::Record::Kept;
+        books.view = View::Shelf(Shelf::Library);
+        books
+    }
+
+    #[test]
+    fn holding_a_book_says_what_it_is_and_deletes_it_only_once_asked_twice() {
+        let mut books = library(fixtures());
+        books.documents[0].author = Some("Ada Quill".to_owned());
+        books.documents[0].id = "0/quill.epub".to_owned();
+        let id = books.documents[0].id.clone();
+        let title = books.documents[0].title.clone();
+        let (mut runner, held) = holding(books, 0);
+        for expected in [title.as_str(), "Ada Quill", "Not started", "Open", "Delete"] {
+            assert!(words(&held).contains(expected), "{expected} is missing");
+        }
+        assert!(
+            !words(&held).contains("Archive"),
+            "only articles are archived"
+        );
+        let asked = shown(runner.action(action_id(super::held::DELETE)));
+        assert!(words(&asked).contains("Delete this book?"));
+        let confirmed = runner.action(action_id(super::held::CONFIRM));
+        assert!(confirmed.iter().any(|command| matches!(
+            command,
+            Command::Device(DeviceRequest::RemoveDocument { id: sent }) if *sent == id
+        )));
+        let left = shown(runner.device_result(DeviceResult::Done));
+        assert!(!titles_on(runner.app(), Shelf::Library).contains(&title));
+        assert!(!words(&left).contains("Delete this book?"));
+    }
+
+    /// Back is how anybody leaves a dialog, and from this one it has to leave
+    /// both the book and the shelf where they were.
+    #[test]
+    fn back_from_the_dialog_or_its_question_deletes_nothing_and_stays_on_the_shelf() {
+        for ask in [false, true] {
+            let (mut runner, _) = holding(library(fixtures()), 0);
+            if ask {
+                runner.action(action_id(super::held::DELETE));
+            }
+            let commands = runner.action(ActionId::BACK);
+            assert!(!commands.iter().any(|command| matches!(
+                command,
+                Command::Device(DeviceRequest::RemoveDocument { .. })
+            )));
+            assert_eq!(runner.app().view, View::Shelf(Shelf::Library));
+            assert!(runner.app().held.open.is_none());
+        }
+    }
+
+    /// Deleting the file of a Kobo Store book, or of one a computer syncs,
+    /// would have it come back or leave a stranger's records wrong. The
+    /// dialog says who has it instead of offering a delete that is refused.
+    #[test]
+    fn a_book_something_else_looks_after_is_not_offered_for_deletion() {
+        for (id, kind, expected) in [
+            ("0/bought", Kind::Kepub, "Kobo Store books"),
+            ("1/fanshelf/story.epub", Kind::Epub, "another Cobalt app"),
+            ("3/shared.epub", Kind::Epub, "from your computer"),
+        ] {
+            let mut documents = fixtures();
+            documents.truncate(1);
+            documents[0].id = id.to_owned();
+            documents[0].kind = kind;
+            let mut books = library(documents);
+            books.view = View::Home;
+            let (_, held) = holding(books, 0);
+            assert!(words(&held).contains(expected), "{id}: {}", words(&held));
+            assert!(!words(&held).contains("Delete"), "{id} offers a delete");
+        }
+    }
+
+    /// The hold is on the covers themselves, on the first screen and on the
+    /// shelves, and never without the tap that opens the book.
+    #[test]
+    fn every_cover_can_be_held_as_well_as_tapped() {
+        for view in [View::Home, View::Shelf(Shelf::Library)] {
+            let mut books = library(fixtures());
+            books.view = view;
+            let mut runner = AppRunner::new(books);
+            let screen = shown(runner.start());
+            let layout = screen.layout();
+            let covers: Vec<usize> = (0..runner.app().documents.len())
+                .filter(|index| {
+                    layout
+                        .rect_of_action(action_id(&format!("book-{index}")))
+                        .is_some()
+                })
+                .collect();
+            assert!(!covers.is_empty(), "{view:?} shows no covers");
+            for index in covers {
+                let cover = layout
+                    .rect_of_action(action_id(&format!("book-{index}")))
+                    .expect("a cover");
+                let (x, y) = (cover.x + cover.width / 2, cover.y + cover.height / 2);
+                assert_eq!(
+                    layout.hit_hold(x, y),
+                    Some(action_id(&super::held::action(index))),
+                    "{view:?}, cover {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_dialog_fits_every_panel_at_every_text_size_with_the_longest_title() {
+        let mut documents = vec![article("long", &"A very long title indeed ".repeat(6))];
+        documents.extend(fixtures().into_iter().take(1));
+        documents[1].title = "Another title that runs on and on ".repeat(5);
+        documents[1].author = Some("Somebody With Four Names".to_owned());
+        for (shelf, index) in [(Shelf::Articles, 0), (Shelf::Library, 1)] {
+            let mut books = library(documents.clone());
+            books.articles.loaded = true;
+            books
+                .articles
+                .kept
+                .insert("0/Articles/long.epub".to_owned(), kept(9_000, false, false));
+            books.view = View::Shelf(shelf);
+            let (mut runner, held) = holding(books, index);
+            let asked = shown(runner.action(action_id(super::held::DELETE)));
+            for (name, screen) in [("dialog", held), ("question", asked)] {
+                for (width, height, ppi) in [
+                    (1072, 1448, 300),
+                    (1264, 1680, 300),
+                    (1404, 1872, 227),
+                    (1448, 1072, 300),
+                ] {
+                    for scale in kobo_ui::TextScale::STEPS {
+                        let metrics = kobo_ui::DisplayMetrics::for_panel(width, height, ppi, scale);
+                        let chrome = kobo_ui::Chrome::for_screen(
+                            &screen,
+                            false,
+                            kobo_ui::Chrome::measuring(true).status,
+                        );
+                        let issues = screen.diagnostics(&metrics, &chrome).issues;
+                        assert!(
+                            issues.is_empty(),
+                            "{name} for {shelf:?} at {width} by {height}, {scale:?}: {issues:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn post_of(commands: &[Command]) -> Option<(TaskId, String, String)> {
@@ -7437,6 +7757,7 @@ mod tests {
                 Some(b"192.168.1.10:9331|abc234".to_vec()),
             ),
             (super::ORDER, None),
+            (magazine::KEY, None),
         ] {
             commands.extend(runner.store_result(StoreResult::Loaded {
                 key: key.into(),
@@ -7487,6 +7808,7 @@ mod tests {
                 Some(b"192.168.1.10:9331|abc234".to_vec()),
             ),
             (super::ORDER, None),
+            (magazine::KEY, None),
         ] {
             commands.extend(runner.store_result(StoreResult::Loaded {
                 key: key.into(),

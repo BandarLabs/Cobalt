@@ -71,11 +71,13 @@ tap-id reader-forward
 tap-id reader-forward
 tap-id reader-forward
 tap-id reader-forward
-wait-for This is the end
+wait-idle
+expect lose his place.
+expect-missing This is the end
 clean
 shot gutenbird-offline-end
 # Removing a book asks first; Keep it keeps it, Remove takes it off.
-# Back leaves the book, and the first Back puts the message away.
+# Back leaves the book.
 tap-id 4294967295
 wait-for On this device
 tap-id device-menu-0

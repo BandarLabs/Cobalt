@@ -104,6 +104,8 @@ mod blackbox;
 mod consent;
 #[cfg(feature = "device-write")]
 mod device;
+#[cfg_attr(not(feature = "device-write"), allow(dead_code))]
+mod earlier_owner;
 mod private_place;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod syncthing;
@@ -135,6 +137,11 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    #[cfg(feature = "device-write")]
+    if arguments == ["--live"] {
+        device::live::bridge()?;
+        return Ok(());
+    }
     if arguments.is_empty() {
         print_safety_state();
         return Ok(());

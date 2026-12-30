@@ -11,7 +11,6 @@ tap Articles
 wait-for The Harbour Gazette
 expect Longform Monthly
 expect Notes from the Slipway
-expect Sync
 expect-missing A Walk by the River
 clean
 shot books-articles-shelf
@@ -24,7 +23,7 @@ expect The Harbour Gazette
 clean
 shot books-article-open
 tap-id 4294967295
-wait-for Sync
+wait-for The Harbour Gazette
 expect Harbour wall to be rebuilt after winter storms
 # Archive, from the row's menu, puts an article away under Archived, and
 # Move back to Articles brings it back. Rows are named by their place: the
@@ -46,7 +45,7 @@ wait-for Move back to Articles
 tap Move back to Articles
 wait-for No archived articles
 tap-id 4294967295
-wait-for Sync
+wait-for The Harbour Gazette
 expect The last lighthouse keepers
 expect-missing Archived
 # Delete asks first. Keep article leaves it on the shelf; Delete article
@@ -64,7 +63,7 @@ wait-for Delete
 tap Delete
 wait-for Delete this article?
 tap Delete article
-wait-for Sync
+wait-for The Harbour Gazette
 wait-idle
 expect-missing Measuring tide heights with a pressure sensor
 expect Harbour wall to be rebuilt after winter storms

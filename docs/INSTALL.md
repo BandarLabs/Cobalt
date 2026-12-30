@@ -90,7 +90,7 @@ lets it confirm a clean start.
 Open the menu at the **bottom right** of the Kobo home screen and choose
 **Cobalt**. The launcher opens with the built-in apps.
 
-To leave Cobalt, choose **Kobo reader** in the launcher. Restarting the Kobo
+To leave Cobalt, choose **Exit** in the launcher. Restarting the Kobo
 also returns to the stock reader.
 
 ### Open the companion on your computer
@@ -152,6 +152,9 @@ fails, the previous version stays in place.
   simplest manual install is the USB install above. See [issue #154](https://github.com/BandarLabs/Cobalt/issues/154).
 
 ## Updating
+
+Before an update or repair, [check your backup](companion-cli.md#restore-a-backup).
+Keep separate copies of books and articles on the reader’s drive.
 
 - **Cobalt**: use **Settings → Software update** on the Kobo. Settings also
   switches between Stable and Beta, keeping your apps and data.

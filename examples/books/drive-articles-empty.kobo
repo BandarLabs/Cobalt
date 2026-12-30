@@ -10,11 +10,10 @@ clean
 shot books-articles-home-empty
 tap Articles
 wait-for No articles yet
-expect Sync
 expect-missing Checking your computer
 clean
 shot books-articles-empty
-tap Sync
+tap-id sync
 wait-for Your computer is not answering
 clean
 shot books-articles-computer-away

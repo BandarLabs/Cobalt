@@ -121,7 +121,7 @@ pub(crate) fn parse_styled(
     styles: &BookStyles,
     allowance: Allowance,
 ) -> (Document, bool) {
-    let mut state = State::new(styles.with(&embedded_styles(source)), allowance);
+    let mut state = State::new(styles.for_file(source), allowance);
     let mut rest = source;
     while let Some(at) = rest.find('<') {
         state.words(&rest[..at]);
@@ -148,6 +148,10 @@ pub(crate) fn parse_styled(
 
         let name = element_name(inside);
         let closing = inside.starts_with('/');
+        if let Some(after) = state.skip_or_annotate(&name, inside, rest, styles.complete) {
+            rest = after;
+            continue;
+        }
         if !closing && name == "math" {
             // The whole element, opening tag included, because the renderer
             // reads the tree rather than the text: the children are the
@@ -216,10 +220,6 @@ pub(crate) fn parse_styled(
             rest = skip_nested(rest, &name);
             continue;
         }
-        if !closing && OPAQUE.contains(&name.as_str()) {
-            rest = skip_element(rest, &name);
-            continue;
-        }
         if !closing && name == "div" && class_of(inside).contains("ltx_lstlisting") {
             let after = skip_nested(rest, &name);
             if let Some(code) = listing_text(&rest[..rest.len() - after.len()]) {
@@ -234,6 +234,9 @@ pub(crate) fn parse_styled(
             state.close(&name);
         } else {
             state.open(&name, inside);
+            if name == "span" {
+                state.image_replacement(inside, rest);
+            }
             if name == "div" && has_class(inside, &["ltx_listingline"]) {
                 state.block_style.first_line_indent_em = step_indent(rest);
             }
@@ -241,7 +244,7 @@ pub(crate) fn parse_styled(
     }
     state.words(rest);
     let formulae_as_text = state.formulae_as_text;
-    (state.finish(), formulae_as_text)
+    (state.finish(styles.complete), formulae_as_text)
 }
 
 /// Whether a row of groups belongs to the row of column names under it.
@@ -568,7 +571,26 @@ fn has_class(inside: &str, wanted: &[&str]) -> bool {
 // A parser's state is a handful of flags for what is currently open. Naming
 // each one is what makes the rules legible; grouping them would not.
 #[allow(clippy::struct_excessive_bools)]
+#[derive(Default)]
+pub(crate) struct BlockScope {
+    variables: Vec<(String, String)>,
+    language: Option<String>,
+    role: String,
+    tag: String,
+    id: String,
+    classes: String,
+    parent: BlockStyle,
+    start: usize,
+    separate: bool,
+    title: bool,
+    after: bool,
+    suffix: Option<String>,
+}
+
+#[allow(clippy::struct_excessive_bools)]
 struct State {
+    counters: counters::Counters,
+    ruby: ruby::Annotations,
     builder: Builder,
     text: String,
     spans: Vec<InlineSpan>,
@@ -581,7 +603,7 @@ struct State {
     said_small: bool,
     said_plainly: bool,
     block_style: BlockStyle,
-    block_stack: Vec<(String, BlockStyle)>,
+    block_stack: Vec<BlockScope>,
     stylesheet: Rc<StyleSheet>,
     /// The link being read: where it points, and how much text had been
     /// collected when it opened, so its own words can be taken back out.
@@ -823,6 +845,8 @@ struct Row {
 impl State {
     fn new(stylesheet: Rc<StyleSheet>, allowance: Allowance) -> Self {
         Self {
+            counters: counters::Counters::default(),
+            ruby: ruby::Annotations::default(),
             builder: Builder::keeping_line_breaks(),
             equation: None,
             formulae: BTreeMap::new(),
@@ -883,7 +907,11 @@ impl State {
         if self.text.len() > MAX_BLOCK_TEXT {
             return;
         }
-        let decoded = decode_entities(text);
+        let mut decoded = decode_entities(text);
+        // Remove discretionary breaks before collecting span and link offsets.
+        if self.block_style.hyphens == crate::Hyphens::None {
+            decoded.retain(|ch| ch != '\u{ad}');
+        }
         if self.text.trim().is_empty() && !decoded.trim().is_empty() {
             if let Some(mark) = self.mark.take() {
                 self.synthetic(&mark);
@@ -920,10 +948,11 @@ impl State {
         // stayed behind when the body was lifted out, the runs stopped
         // spelling out the paragraph, and the paragraph lost every emphasis
         // and every typeset formula it had.
-        let begins_a_note = self
-            .note
-            .as_ref()
-            .is_some_and(|note| note.spans_from == self.spans.len());
+        let begins_a_note = self.ruby.starts(self.spans.len())
+            || self
+                .note
+                .as_ref()
+                .is_some_and(|note| note.spans_from == self.spans.len());
         if let Some(last) = self
             .spans
             .last_mut()
@@ -958,6 +987,15 @@ impl State {
     /// its column, and a footnote or a link's words are matched against the
     /// text again later, so in those it is the space it always was.
     fn end_line(&mut self) {
+        // An illustration credit before a heading is sometimes enclosed
+        // in the heading itself. Keep its anchor and its quieter type.
+        if self.caption && self.heading.is_some() && !self.text.trim().is_empty() {
+            let heading = self.heading.take();
+            self.flush();
+            self.heading = heading;
+            self.block_style.page_break_before = false;
+            return;
+        }
         let one_line = self.heading.is_some()
             || self.titling
             || self.note.is_some()
@@ -999,6 +1037,167 @@ impl State {
         }
     }
 
+    fn skip_or_annotate<'a>(
+        &mut self,
+        name: &str,
+        tag: &str,
+        rest: &'a str,
+        epub: bool,
+    ) -> Option<&'a str> {
+        let closing = tag.starts_with('/');
+        if !closing && (name == "rp" || (epub && self.suppressed(name, tag))) {
+            if tag.ends_with('/')
+                || matches!(
+                    name,
+                    "br" | "hr" | "img" | "meta" | "link" | "input" | "source" | "wbr"
+                )
+            {
+                return Some(rest);
+            }
+            return Some(skip_nested(rest, name));
+        }
+        if !closing && OPAQUE.contains(&name) {
+            // An empty XHTML script has no closing tag to skip to. In
+            // ordinary HTML the slash does not close a script element.
+            return Some(if epub && tag.trim_end().ends_with('/') {
+                rest
+            } else {
+                skip_element(rest, name)
+            });
+        }
+        if epub && matches!(name, "ruby" | "rb" | "rt" | "rtc") {
+            if let Some(after) = self.annotation(name, tag, rest) {
+                return Some(after);
+            }
+        }
+        // Plain HTML and unsupported ruby structures keep their fallback.
+        if name == "rt" {
+            self.synthetic(if closing { ")" } else { "(" });
+            return Some(rest);
+        }
+        None
+    }
+
+    fn suppressed(&self, name: &str, tag: &str) -> bool {
+        if attribute(tag, "hidden").is_some() {
+            return true;
+        }
+        if !self.stylesheet.may_hide && !tag.contains("display") && !tag.contains("position") {
+            return false;
+        }
+        let css = self.stylesheet.cascade(name, tag, &self.block_stack);
+        // Some illustrated title pages also contain a transcription
+        // positioned far outside the page for assistive technology. A
+        // small negative margin or an ordinary positioned box stays visible.
+        let (mut hidden, mut absolute, mut off_page) = (false, false, false);
+        for (property, value) in declarations(Some(&css)) {
+            match property.to_ascii_lowercase().as_str() {
+                "display" => hidden = value.eq_ignore_ascii_case("none"),
+                "position" => absolute = value.eq_ignore_ascii_case("absolute"),
+                "left" => {
+                    off_page = [("em", -100.), ("px", -2000.)].iter().any(|(unit, limit)| {
+                        value
+                            .strip_suffix(unit)
+                            .and_then(|n| n.parse::<f32>().ok())
+                            .is_some_and(|n| n <= *limit)
+                    });
+                }
+                _ => {}
+            }
+        }
+        hidden || (absolute && off_page)
+    }
+
+    fn enter_block(&mut self, name: &str, inside: &str, css: &str) {
+        let mut style = block_style_inheriting(&self.block_style, css);
+        if let Some(lang) = element_language(inside) {
+            style.language = Some(lang.to_owned());
+        }
+        if let Some(direction) = attribute(inside, "dir") {
+            if !declarations(Some(css)).any(|(prop, _)| prop.eq_ignore_ascii_case("direction")) {
+                style.right_to_left = direction_value(direction);
+            }
+        }
+        // Resolve physical edges only once direction is known. Logical
+        // start and end already follow the paragraph's reading direction.
+        if style.right_to_left == Some(true) {
+            if let Some((_, edge)) = declarations(Some(css))
+                .filter(|(prop, _)| prop.eq_ignore_ascii_case("text-align"))
+                .last()
+            {
+                if edge.eq_ignore_ascii_case("left") {
+                    style.alignment = TextAlignment::End;
+                } else if edge.eq_ignore_ascii_case("right") {
+                    style.alignment = TextAlignment::Start;
+                }
+            }
+        }
+        let role = attribute(inside, "epub:type")
+            .or_else(|| attribute(inside, "role"))
+            .unwrap_or_default();
+        let has = |values: &[&str]| {
+            role.split_whitespace()
+                .any(|word| values.contains(&word.trim_start_matches("doc-")))
+        };
+        style.contents_entry =
+            self.block_style.contents_entry || has(&["toc"]) || has_class(inside, &["toc"]);
+        let title = has(&["titlepage", "halftitlepage"]);
+        let separate = title
+            || has(&[
+                "dedication",
+                "acknowledgments",
+                "acknowledgements",
+                "copyright-page",
+                "colophon",
+            ]);
+        style.page_break_before |= separate
+            || has(&[
+                "chapter",
+                "part",
+                "preface",
+                "foreword",
+                "introduction",
+                "afterword",
+            ]);
+        self.counters.apply(css, self.block_stack.len());
+        self.block_stack.push(BlockScope {
+            variables: variables::properties(css),
+            language: style.language.clone(),
+            role: role.to_owned(),
+            tag: name.to_owned(),
+            id: attribute(inside, "id").unwrap_or_default().to_owned(),
+            classes: attribute(inside, "class").unwrap_or_default().to_owned(),
+            start: self.builder.document.blocks.len(),
+            separate: separate || style.page_break_before,
+            title,
+            after: separate || style.page_break_after,
+            suffix: self.counters.content(css, "-cobalt-after", inside),
+            parent: std::mem::replace(&mut self.block_style, style),
+        });
+        if let Some(prefix) = self.counters.content(css, "-cobalt-before", inside) {
+            self.synthetic(&prefix);
+        }
+    }
+
+    fn image_replacement(&mut self, inside: &str, rest: &str) {
+        // A no-images conversion can replace either an entire plate or
+        // just the decorated first letter of a paragraph with a span.
+        if self.pre == 0
+            && self.text.trim().is_empty()
+            && self.heading.is_none()
+            && attribute(inside, "id").is_some_and(|id| id.starts_with("img_images_"))
+        {
+            let mut chars = rest.chars();
+            if chars.next().is_some_and(char::is_alphabetic)
+                && chars.as_str().starts_with("</span>")
+            {
+                self.block_style.initial_lines = self.block_style.initial_lines.max(2);
+            } else {
+                self.caption = true;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn open(&mut self, name: &str, inside: &str) {
         // Inside a `<pre>`, nothing but its own end tag changes anything. A
@@ -1009,6 +1208,12 @@ impl State {
                 self.synthetic("\n");
             }
             return;
+        }
+        // A printed index can put dozens of adjacent chapter links in
+        // one paragraph. Split before recording the next anchor so even
+        // entries beyond the inline link limit have a full tap target.
+        if name == "a" && self.block_style.contents_entry && self.starts_next_entry(inside) {
+            self.flush();
         }
         // Noted before the element is interpreted, because whatever this
         // element becomes is where the name points. A name on an element that
@@ -1110,11 +1315,28 @@ impl State {
         }
         if matches!(
             name,
-            "strong" | "b" | "em" | "i" | "u" | "sup" | "sub" | "span" | "small" | "mark"
+            "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "u"
+                | "sup"
+                | "sub"
+                | "span"
+                | "small"
+                | "mark"
+                | "code"
+                | "kbd"
         ) {
             // LaTeXML nests each contributor and their contact details
             // inside a run of spans. Give each a real block boundary.
             if name == "span" && self.note.is_none() {
+                if self.heading.is_some()
+                    && self.text.trim().is_empty()
+                    && has_class(inside, &["caption"])
+                {
+                    self.caption = true;
+                }
                 if has_class(inside, &["ltx_contact"]) {
                     self.flush();
                     self.caption = true;
@@ -1126,18 +1348,9 @@ impl State {
                     }
                 }
             }
-            // In a no-images EPUB the converter puts the original caption
-            // in a span in place of the illustration. Keep these words in
-            // the book, at the same size as a caption under a real plate.
-            if name == "span"
-                && self.text.trim().is_empty()
-                && self.heading.is_none()
-                && attribute(inside, "id").is_some_and(|id| id.starts_with("img_images_"))
-            {
-                self.caption = true;
-            }
             self.inline_stack.push((name.to_owned(), self.inline));
             match name {
+                "code" | "kbd" => self.inline.code = true,
                 "strong" | "b" => self.inline.strong = true,
                 "em" | "i" => self.inline.emphasis = true,
                 "u" => self.inline.underline = true,
@@ -1147,8 +1360,16 @@ impl State {
                 "small" => self.small += 1,
                 _ => {}
             }
-            let declarations = self.stylesheet.declarations_for(name, inside);
+            let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
             apply_inline_style(&mut self.inline, Some(&declarations));
+            if let Some(family) = declarations_for_family(&declarations) {
+                self.inline.family = Some(crate::FamilyKey::of(family));
+            }
+            if self.text.trim().is_empty() {
+                if let Some(lines) = initial_size(&declarations) {
+                    self.block_style.initial_lines = lines;
+                }
+            }
             // A run the stylesheet sets as a block starts a line of its own.
             // A caption's credit is written this way, as a span under the
             // caption's words, and read as the run it is spelled as it was
@@ -1166,6 +1387,12 @@ impl State {
             // on the shelf, a cell is measured as one line of its column, and
             // a footnote or a link's words are matched against the text again
             // later, so in those it is still the space it always was.
+            "br" if self.block_style.contents_entry
+                && self.link.is_none()
+                && self.row.is_none() =>
+            {
+                self.flush();
+            }
             "br" => self.end_line(),
             // A picture cannot be drawn inside a run of text, so what it was
             // described as is the only part that can survive. An `<img>` with
@@ -1198,7 +1425,7 @@ impl State {
             }
             "ul" | "menu" | "dl" | "ol" => {
                 self.flush();
-                let declarations = self.stylesheet.declarations_for(name, inside);
+                let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
                 self.lists.push(name == "ol");
                 // A list that says where its count starts is counted from
                 // there: a procedure continued after a figure opens at six.
@@ -1229,10 +1456,8 @@ impl State {
             }
             "figcaption" => {
                 self.flush();
-                let declarations = self.stylesheet.declarations_for(name, inside);
-                let parent = self.block_style.clone();
-                self.block_stack.push((name.to_owned(), parent.clone()));
-                self.block_style = block_style_inheriting(&parent, &declarations);
+                let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
+                self.enter_block(name, inside, &declarations);
                 self.inline_stack.push((name.to_owned(), self.inline));
                 apply_inline_style(&mut self.inline, Some(&declarations));
                 self.caption = true;
@@ -1304,16 +1529,14 @@ impl State {
             _ => {
                 if let Some(level) = heading_level(name) {
                     self.flush();
-                    let declarations = self.stylesheet.declarations_for(name, inside);
-                    let parent = self.block_style.clone();
-                    self.block_stack.push((name.to_owned(), parent.clone()));
-                    self.block_style = block_style_inheriting(&parent, &declarations);
+                    let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
+                    self.enter_block(name, inside, &declarations);
                     self.inline_stack.push((name.to_owned(), self.inline));
                     apply_inline_style(&mut self.inline, Some(&declarations));
                     self.heading = Some(level);
                 } else if breaks_a_block(name) {
                     self.flush();
-                    let declarations = self.stylesheet.declarations_for(name, inside);
+                    let declarations = self.stylesheet.cascade(name, inside, &self.block_stack);
                     // A block the stylesheet rules off or shades is a thing
                     // set apart from the text: a warning, a summary, a note
                     // to the reader. A page of flat blocks has no box to draw
@@ -1331,13 +1554,22 @@ impl State {
                         // else leaves things as they are.
                         _ => {}
                     }
-                    let parent = self.block_style.clone();
-                    self.block_stack.push((name.to_owned(), parent.clone()));
-                    self.block_style = block_style_inheriting(&parent, &declarations);
+                    self.enter_block(name, inside, &declarations);
                     self.inline_stack.push((name.to_owned(), self.inline));
                     apply_inline_style(&mut self.inline, Some(&declarations));
                 }
             }
+        }
+    }
+
+    fn finish_generated(&mut self, name: &str) {
+        if let Some(suffix) = self
+            .block_stack
+            .last_mut()
+            .filter(|s| s.tag == name)
+            .and_then(|s| s.suffix.take())
+        {
+            self.synthetic(&suffix);
         }
     }
 
@@ -1382,6 +1614,7 @@ impl State {
         }
         if let Some(at) = self.inline_stack.iter().rposition(|(open, _)| open == name) {
             if heading_level(name).is_some() || breaks_a_block(name) {
+                self.finish_generated(name);
                 self.flush();
             }
             let (_, style) = self.inline_stack.remove(at);
@@ -1389,9 +1622,27 @@ impl State {
             if name == "small" {
                 self.small = self.small.saturating_sub(1);
             }
-            if let Some(at) = self.block_stack.iter().rposition(|(open, _)| open == name) {
-                let (_, style) = self.block_stack.remove(at);
-                self.block_style = style;
+            if let Some(at) = self.block_stack.iter().rposition(|scope| scope.tag == name) {
+                let scope = self.block_stack.remove(at);
+                self.counters.leave(self.block_stack.len());
+                self.block_style = scope.parent;
+                let book = &mut self.builder.document;
+                let end = book.blocks.len();
+                if scope.start < end {
+                    if scope.separate {
+                        book.rich
+                            .entry(scope.start)
+                            .or_default()
+                            .style
+                            .page_break_before = true;
+                    }
+                    if scope.after {
+                        book.rich.entry(end - 1).or_default().style.page_break_after = true;
+                    }
+                    if scope.title && book.title_page.is_none() {
+                        book.title_page = Some(scope.start..end);
+                    }
+                }
             }
             return;
         }
@@ -1791,6 +2042,24 @@ impl State {
         }
     }
 
+    fn starts_next_entry(&self, tag: &str) -> bool {
+        if self.row.is_some() || self.link.is_some() || self.note.is_some() {
+            return false;
+        }
+        let Some(href) = attribute(tag, "href") else {
+            return false;
+        };
+        self.builder.document.links.last().is_some_and(|previous| {
+            previous.block == self.builder.len()
+                && previous.at == Some(0)
+                && previous.target != decode_entities(href)
+                && previous
+                    .text
+                    .split_whitespace()
+                    .eq(self.text.split_whitespace())
+        })
+    }
+
     fn flush(&mut self) {
         self.flush_block();
         self.flush_notes();
@@ -1816,6 +2085,9 @@ impl State {
         let text = std::mem::take(&mut self.text);
         let spans = normalise_spans(std::mem::take(&mut self.spans));
         let mut style = self.block_style.clone();
+        let ruby = std::mem::take(&mut self.ruby);
+        style.readings = ruby.readings;
+        style.ruby_anchors = ruby.anchors;
         // Both are taken, whichever is set: a mark left standing would be
         // read as belonging to the next block.
         let said_small = std::mem::take(&mut self.said_small);
@@ -1895,7 +2167,12 @@ impl State {
                 },
                 RichBlock { spans, style },
             );
-        } else if self.quoted > 0 {
+        } else if style.contents_entry && text.trim().eq_ignore_ascii_case("contents") {
+            self.builder.push_rich(
+                Block::Heading { level: 2, text },
+                RichBlock { spans, style },
+            );
+        } else if self.quoted > 0 && !style.contents_entry {
             self.builder
                 .push_rich(Block::Quote(text), RichBlock { spans, style });
         } else {
@@ -2087,11 +2364,11 @@ impl State {
         true
     }
 
-    fn finish(mut self) -> Document {
+    fn finish(mut self, spine_item: bool) -> Document {
         self.end_row();
         self.flush();
         let formulae = std::mem::take(&mut self.formulae);
-        let mut document = self.builder.finish();
+        let mut document = self.builder.finish_part(spine_item);
         // Joined rather than assigned: a book read a file at a time brings the
         // formulae of every file before this one.
         document.formulae.extend(formulae);
@@ -2108,6 +2385,7 @@ impl State {
 /// them, as one sheet.
 pub(crate) struct BookStyles {
     css: String,
+    complete: bool,
     sheet: Rc<StyleSheet>,
 }
 
@@ -2119,7 +2397,48 @@ impl BookStyles {
         }
         Self {
             css: css[..take].to_owned(),
+            complete: false,
             sheet: Rc::new(StyleSheet::parse(&css[..take])),
+        }
+    }
+
+    pub(crate) fn complete(css: &str) -> Self {
+        Self {
+            complete: true,
+            ..Self::new(css)
+        }
+    }
+
+    /// Fixed pages use the same selector matching as reflowable chapters.
+    pub(crate) fn element_css(
+        &self,
+        name: &str,
+        tag: &str,
+        ancestors: &[BlockScope],
+    ) -> (String, BlockScope) {
+        let css = self.sheet.cascade(name, tag, ancestors);
+        let scope = BlockScope {
+            variables: variables::properties(&css),
+            tag: name.to_owned(),
+            language: element_language(tag)
+                .map(str::to_owned)
+                .or_else(|| ancestors.last()?.language.clone()),
+            id: attribute(tag, "id").unwrap_or_default().to_owned(),
+            classes: attribute(tag, "class").unwrap_or_default().to_owned(),
+            role: attribute(tag, "epub:type")
+                .or_else(|| attribute(tag, "role"))
+                .unwrap_or_default()
+                .to_owned(),
+            ..BlockScope::default()
+        };
+        (css, scope)
+    }
+
+    fn for_file(&self, source: &str) -> Rc<StyleSheet> {
+        if self.complete {
+            Rc::clone(&self.sheet)
+        } else {
+            self.with(&embedded_styles(source))
         }
     }
 
@@ -2142,6 +2461,7 @@ impl BookStyles {
 
 #[derive(Clone, Debug, Default)]
 struct StyleSheet {
+    may_hide: bool,
     rules: Vec<CssRule>,
     /// Where in `rules` to look for an element: every rule is under the first
     /// class its selector names, or else its id, or else its tag, so an
@@ -2154,8 +2474,9 @@ struct StyleSheet {
 #[derive(Clone, Debug)]
 struct CssRule {
     selector: String,
+    ancestors: Vec<String>,
     declarations: String,
-    specificity: u8,
+    specificity: (usize, usize, usize),
     order: usize,
 }
 
@@ -2244,16 +2565,21 @@ fn at_rule_keyword(selectors: &str) -> String {
         .to_ascii_lowercase()
 }
 
+mod variables;
+
 impl StyleSheet {
     fn parse(css: &str) -> Self {
         let mut rules = Vec::new();
         collect_rules(&strip_css_comments(css), 0, &mut rules);
         let mut sheet = Self {
+            may_hide: rules
+                .iter()
+                .any(|r| r.declarations.contains("display") || r.declarations.contains("position")),
             rules,
             ..Self::default()
         };
         for (at, rule) in sheet.rules.iter().enumerate() {
-            let (tag, parts) = selector_parts(&rule.selector);
+            let (tag, parts) = selector_parts(simple(&rule.selector));
             let mut class = None;
             let mut id = None;
             for (marker, value) in parts {
@@ -2275,7 +2601,12 @@ impl StyleSheet {
         sheet
     }
 
+    #[cfg(test)]
     fn declarations_for(&self, name: &str, inside: &str) -> String {
+        self.cascade(name, inside, &[])
+    }
+
+    fn cascade(&self, name: &str, inside: &str, ancestors: &[BlockScope]) -> String {
         let classes = attribute(inside, "class").unwrap_or_default();
         let id = attribute(inside, "id").unwrap_or_default();
         // Selectors were lowercased as they were read, so what is looked up
@@ -2284,12 +2615,20 @@ impl StyleSheet {
             .split_whitespace()
             .map(|class| (&self.by_class, class));
         let mut matched: Vec<&CssRule> = words
-            .chain([(&self.by_id, id), (&self.by_tag, name)])
+            .chain([(&self.by_id, id), (&self.by_tag, name), (&self.by_tag, "")])
             .filter(|(rules, _)| !rules.is_empty())
             .filter_map(|(rules, name)| rules.get(&name.to_ascii_lowercase()))
             .flatten()
             .map(|&at| &self.rules[at])
-            .filter(|rule| selector_matches(&rule.selector, name, id, classes))
+            .filter(|rule| {
+                let language =
+                    element_language(inside).or_else(|| ancestors.last()?.language.as_deref());
+                let role = attribute(inside, "epub:type")
+                    .or_else(|| attribute(inside, "role"))
+                    .unwrap_or_default();
+                matches_scoped(&rule.selector, name, id, classes, language, role)
+                    && matches_ancestors(&rule.ancestors, ancestors)
+            })
             .collect();
         matched.sort_unstable_by_key(|rule| (rule.specificity, rule.order));
         // An element that names one class twice was given its rules twice.
@@ -2302,8 +2641,57 @@ impl StyleSheet {
         if let Some(inline) = attribute(inside, "style") {
             result.push_str(inline);
         }
-        result
+        if result.contains('!') {
+            let mut normal = String::new();
+            let mut important = String::new();
+            for declaration in result.split(';') {
+                if let Some((value, _)) = declaration
+                    .rsplit_once('!')
+                    .filter(|(_, flag)| flag.trim().eq_ignore_ascii_case("important"))
+                {
+                    important.push_str(value);
+                    important.push(';');
+                } else {
+                    normal.push_str(declaration);
+                    normal.push(';');
+                }
+            }
+            normal.push_str(&important);
+            result = normal;
+        }
+        variables::resolve(result, ancestors)
     }
+}
+
+mod counters;
+mod ruby;
+
+/// Evaluate the device capabilities known at import time.
+pub(crate) fn screen_media(media: &str) -> bool {
+    media.to_ascii_lowercase().split(',').any(|query| {
+        let mut words = query.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let kind = if matches!(first, "only" | "not") {
+            words.next().unwrap_or_default()
+        } else {
+            first
+        };
+        let matches = !matches!(kind, "print" | "speech" | "braille" | "embossed")
+            && !query
+                .split('(')
+                .filter_map(|part| part.split_once(')'))
+                .filter_map(|(feature, _)| feature.split_once(':'))
+                .any(|(feature, value)| {
+                    matches!(
+                        (feature.trim(), value.trim()),
+                        ("prefers-color-scheme", "dark")
+                            | ("scripting", "enabled")
+                            | ("hover", "hover")
+                            | ("pointer", "fine")
+                    )
+                });
+        matches != (first == "not")
+    })
 }
 
 /// Reads rules from one stylesheet level, following conditional groups.
@@ -2326,7 +2714,14 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
             // the next level. A flat at-rule such as `@font-face` or `@page`
             // carries declarations this parser has no selector for, and is
             // skipped whole.
-            if depth < MAX_AT_RULE_DEPTH
+            if (!selectors
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("@media"))
+                || screen_media(&selectors[6..]))
+                && selectors
+                    .strip_prefix("@supports")
+                    .is_none_or(variables::supports)
+                && depth < MAX_AT_RULE_DEPTH
                 && NESTED_AT_RULES.contains(&at_rule_keyword(selectors).as_str())
             {
                 collect_rules(body, depth + 1, rules);
@@ -2339,22 +2734,69 @@ fn collect_rules(css: &str, depth: usize, rules: &mut Vec<CssRule>) {
             continue;
         }
         for selector in selectors.split(',') {
-            let selector = selector.trim().to_ascii_lowercase();
-            if selector.is_empty()
-                || selector.contains([' ', '>', '+', '~', '[', ':', '*'])
-                || rules.len() >= MAX_CSS_RULES
+            let selector = match selector.trim() {
+                ":root" => "html",
+                s => s,
+            }
+            .to_ascii_lowercase();
+            let initial = selector
+                .strip_suffix("::first-letter")
+                .or_else(|| selector.strip_suffix(":first-letter"));
+            let pseudo = ["before", "after"].into_iter().find_map(|side| {
+                selector
+                    .strip_suffix(side)?
+                    .strip_suffix(':')
+                    .map(|s| (s.trim_end_matches(':'), side))
+            });
+            let selector = pseudo.map_or_else(|| initial.unwrap_or(&selector), |(s, _)| s);
+            if selector.is_empty() || selector.contains(['&', '+']) || rules.len() >= MAX_CSS_RULES
             {
                 continue;
             }
-            let specificity = u8::from(selector.contains('#')) * 100
-                + u8::try_from(selector.matches('.').count())
-                    .unwrap_or(9)
-                    .min(9)
-                    * 10
-                + u8::from(!selector.starts_with(['.', '#']));
+            let mut chain = selector
+                .replace('>', " > ")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if chain.len() > 32 {
+                continue;
+            }
+            let specificity = (
+                selector.matches('#').count(),
+                selector.matches(['.', '[', ':']).count(),
+                chain
+                    .iter()
+                    .filter(|s| s.starts_with(char::is_alphabetic))
+                    .count(),
+            );
+            let Some(selector) = chain.pop() else {
+                continue;
+            };
+            let declarations = if let Some((_, side)) = pseudo {
+                let Some((_, value)) = declarations(Some(body))
+                    .filter(|(key, _)| key.eq_ignore_ascii_case("content"))
+                    .last()
+                else {
+                    continue;
+                };
+                let increment = declarations(Some(body))
+                    .filter(|(k, _)| *k == "counter-increment")
+                    .last()
+                    .map(|(_, v)| format!(";-cobalt-increment:{v}"))
+                    .unwrap_or_default();
+                format!("-cobalt-{side}:{value}{increment}")
+            } else if initial.is_some() {
+                let Some(lines) = initial_size(body) else {
+                    continue;
+                };
+                format!("-cobalt-initial:{lines}")
+            } else {
+                body.to_owned()
+            };
             rules.push(CssRule {
                 selector,
-                declarations: body.to_owned(),
+                ancestors: chain,
+                declarations,
                 specificity,
                 order: rules.len(),
             });
@@ -2375,6 +2817,98 @@ fn selector_parts(selector: &str) -> (&str, impl Iterator<Item = (u8, &str)>) {
         Some((marker, &after[..end]))
     });
     (&selector[..tag_end], parts)
+}
+
+fn simple(selector: &str) -> &str {
+    selector
+        .split([':', '['])
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('*')
+}
+
+fn matches_scoped(
+    selector: &str,
+    name: &str,
+    id: &str,
+    classes: &str,
+    language: Option<&str>,
+    role: &str,
+) -> bool {
+    if !selector_matches(simple(selector), name, id, classes) {
+        return false;
+    }
+    let Some(start) = selector.find(['[', ':']) else {
+        return true;
+    };
+    let extra = &selector[start..];
+    if let Some(tag) = extra
+        .strip_prefix(":lang(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let tag = tag.trim_matches(['\'', '"']);
+        return language.is_some_and(|v| {
+            v.eq_ignore_ascii_case(tag)
+                || v.to_ascii_lowercase()
+                    .strip_prefix(tag)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        });
+    }
+    let Some(attr) = extra.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return false;
+    };
+    let (property, val) = attr
+        .split_once('=')
+        .map_or((attr, None), |(key, value)| (key, Some(value)));
+    let field = match property.trim_end_matches('~') {
+        "class" => classes,
+        "id" => id,
+        "epub|type" | "epub\\:type" | "role" => role,
+        "lang" | "xml|lang" => language.unwrap_or_default(),
+        _ => return false,
+    };
+    let Some(val) = val else {
+        return !field.is_empty();
+    };
+    let value = val.trim_matches(['\'', '"']);
+    if property.ends_with('~') {
+        field
+            .split_whitespace()
+            .any(|w| w.eq_ignore_ascii_case(value))
+    } else {
+        field.eq_ignore_ascii_case(value)
+    }
+}
+
+fn matches_ancestors(chain: &[String], ancestors: &[BlockScope]) -> bool {
+    let mut scopes = ancestors.iter().rev();
+    let mut direct = false;
+    for part in chain.iter().rev() {
+        if part == ">" {
+            direct = true;
+            continue;
+        }
+        let matches = |scope: &BlockScope| {
+            matches_scoped(
+                part,
+                &scope.tag,
+                &scope.id,
+                &scope.classes,
+                scope.language.as_deref(),
+                &scope.role,
+            )
+        };
+        let found = if direct {
+            scopes.next().is_some_and(matches)
+        } else {
+            scopes.any(matches)
+        };
+        if !found {
+            return false;
+        }
+        direct = false;
+    }
+    !direct
 }
 
 fn selector_matches(selector: &str, name: &str, id: &str, classes: &str) -> bool {
@@ -2529,9 +3063,54 @@ fn sets_a_box(source: &str) -> bool {
     })
 }
 
+fn initial_size(css: &str) -> Option<u8> {
+    let mut floated = false;
+    let mut size = None;
+    for (key, value) in declarations(Some(css)) {
+        match key {
+            "initial-letter" | "-webkit-initial-letter" => {
+                return value
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u8>()
+                    .ok()
+                    .map(|lines| lines.min(4))
+            }
+            "float" => floated = matches!(value, "left" | "inline-start"),
+            "font-size" => {
+                size = em_hundredths(value).or_else(|| value.strip_suffix('%')?.parse().ok());
+            }
+            _ => {}
+        }
+    }
+    if !floated {
+        return None;
+    }
+    u8::try_from((size?.saturating_add(50) / 100).clamp(2, 4)).ok()
+}
+
+fn declarations_for_family(css: &str) -> Option<&str> {
+    declarations(Some(css))
+        .filter(|(key, _)| key.eq_ignore_ascii_case("font-family"))
+        .filter_map(|(_, value)| first_family(value))
+        .last()
+}
+
+fn first_family(value: &str) -> Option<&str> {
+    let family = value.split(',').next()?.trim().trim_matches(['\'', '"']);
+    (!family.is_empty() && family.len() <= 128).then_some(family)
+}
+
 fn apply_inline_style(style: &mut InlineStyle, source: Option<&str>) {
     for (name, value) in declarations(source) {
         match name.to_ascii_lowercase().as_str() {
+            "font-variant" | "font-variant-caps" => {
+                style.small_caps = value.eq_ignore_ascii_case("small-caps");
+            }
+            "font-weight" if value == "normal" || value.parse::<u16>().is_ok_and(|n| n < 600) => {
+                style.strong = false;
+            }
+            "font-style" if value == "normal" => style.emphasis = false,
             "font-weight"
                 if value.eq_ignore_ascii_case("bold")
                     || value.parse::<u16>().is_ok_and(|weight| weight >= 600) =>
@@ -2558,16 +3137,135 @@ fn apply_inline_style(style: &mut InlineStyle, source: Option<&str>) {
     }
 }
 
+// Declarations arrive in cascade order. An explicit "avoid" on a byline
+// must be able to undo the general rule starting every h2 on a new page.
+fn apply_break(forced: &mut bool, avoid: &mut bool, value: &str) {
+    match value.to_ascii_lowercase().as_str() {
+        "always" | "page" | "left" | "right" | "recto" | "verso" => {
+            *forced = true;
+            *avoid = false;
+        }
+        "auto" => {
+            *forced = false;
+            *avoid = false;
+        }
+        "avoid" | "avoid-page" => {
+            *forced = false;
+            *avoid = true;
+        }
+        _ => {}
+    }
+}
+
+fn direction_value(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "rtl" => Some(true),
+        "ltr" => Some(false),
+        _ => None,
+    }
+}
+
+fn element_language(tag: &str) -> Option<&str> {
+    attribute(tag, "xml:lang")
+        .or_else(|| attribute(tag, "lang"))
+        .filter(|s| s.len() <= 64)
+}
+
+fn apply_fragmentation(style: &mut BlockStyle, key: &str, value: &str) {
+    match key {
+        "page-break-before" | "break-before" => {
+            apply_break(
+                &mut style.page_break_before,
+                &mut style.keep_previous,
+                value,
+            );
+        }
+        "page-break-after" | "break-after" => {
+            apply_break(&mut style.page_break_after, &mut style.keep_next, value);
+        }
+        "page-break-inside" | "break-inside" => match value.to_ascii_lowercase().as_str() {
+            "avoid" | "avoid-page" => style.avoid_inside = true,
+            "auto" => style.avoid_inside = false,
+            _ => {}
+        },
+        "widows" => {
+            if let Ok(n @ 1..) = value.parse::<u8>() {
+                style.widows = n;
+            }
+        }
+        "orphans" => {
+            if let Ok(n @ 1..) = value.parse::<u8>() {
+                style.orphans = n;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
     let mut style = BlockStyle {
+        vertical: parent.vertical,
+        upright: parent.upright,
+        ruby_under: parent.ruby_under,
+        language: parent.language.clone(),
+        right_to_left: parent.right_to_left,
+        hyphens: parent.hyphens,
+        widows: parent.widows,
+        orphans: parent.orphans,
         alignment: parent.alignment,
+        authored_alignment: parent.authored_alignment,
+        first_line_indent_em: parent.first_line_indent_em,
         line_height_percent: parent.line_height_percent,
         font_family: parent.font_family.clone(),
         ..BlockStyle::default()
     };
     for (name, value) in declarations(Some(source)) {
         match name.to_ascii_lowercase().as_str() {
+            "writing-mode" | "-webkit-writing-mode" | "-epub-writing-mode" => match value {
+                "vertical-rl" => style.vertical = Some(true),
+                "vertical-lr" => style.vertical = Some(false),
+                "horizontal-tb" => style.vertical = None,
+                _ => {}
+            },
+            "text-orientation" | "-webkit-text-orientation" | "-epub-text-orientation" => {
+                style.upright = value == "upright";
+            }
+            "ruby-position" | "-webkit-ruby-position" => {
+                style.ruby_under = matches!(value, "under" | "after");
+            }
+            "direction" => style.right_to_left = direction_value(value),
+            "hyphens" | "-webkit-hyphens" | "-epub-hyphens" => {
+                style.hyphens = match value {
+                    "none" => crate::Hyphens::None,
+                    "manual" => crate::Hyphens::Manual,
+                    "auto" => crate::Hyphens::Auto,
+                    _ => style.hyphens,
+                };
+            }
+            "margin-block" => {
+                let mut parts = value.split_whitespace();
+                let top = parts.next().unwrap_or_default();
+                style.margin_before_em = em_hundredths(top).unwrap_or_default();
+                style.margin_after_em =
+                    em_hundredths(parts.next().unwrap_or(top)).unwrap_or_default();
+            }
+            "-cobalt-initial" | "initial-letter" | "-webkit-initial-letter" => {
+                style.initial_lines = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(0)
+                    .min(4);
+            }
+            "margin" => {
+                let mut parts = value.split_whitespace();
+                let top = parts.next().unwrap_or_default();
+                let bottom = parts.nth(1).unwrap_or(top);
+                style.margin_before_em = em_hundredths(top).unwrap_or_default();
+                style.margin_after_em = em_hundredths(bottom).unwrap_or_default();
+            }
             "text-align" => {
+                style.authored_alignment = true;
                 style.alignment = match value.to_ascii_lowercase().as_str() {
                     "center" => TextAlignment::Center,
                     "right" | "end" => TextAlignment::End,
@@ -2580,34 +3278,23 @@ fn block_style_inheriting(parent: &BlockStyle, source: &str) -> BlockStyle {
                     style.line_height_percent = percent.clamp(80, 250);
                 }
             }
-            "margin-top" => style.margin_before_em = em_hundredths(value).unwrap_or(0),
-            "margin-bottom" => style.margin_after_em = em_hundredths(value).unwrap_or(0),
+            "margin-top" | "margin-block-start" => {
+                style.margin_before_em = em_hundredths(value).unwrap_or(0);
+            }
+            "margin-bottom" | "margin-block-end" => {
+                style.margin_after_em = em_hundredths(value).unwrap_or(0);
+            }
             "text-indent" => {
                 style.first_line_indent_em = em_hundredths(value)
                     .and_then(|value| i16::try_from(value).ok())
                     .unwrap_or(0);
             }
             "font-family" => {
-                let family = value
-                    .split(',')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_matches([' ', '\'', '"']);
-                if !family.is_empty() && family.len() <= 128 {
+                if let Some(family) = first_family(value) {
                     style.font_family = Some(family.to_owned());
                 }
             }
-            "page-break-before" | "break-before"
-                if value.eq_ignore_ascii_case("always") || value.eq_ignore_ascii_case("page") =>
-            {
-                style.page_break_before = true;
-            }
-            "page-break-after" | "break-after"
-                if value.eq_ignore_ascii_case("always") || value.eq_ignore_ascii_case("page") =>
-            {
-                style.page_break_after = true;
-            }
-            _ => {}
+            key => apply_fragmentation(&mut style, key, value),
         }
     }
     style
@@ -2618,14 +3305,45 @@ fn percent(value: &str) -> Option<u16> {
     if let Some(value) = value.strip_suffix('%') {
         return value.trim().parse().ok();
     }
-    let ratio = value.parse::<f32>().ok()?;
+    let ratio = value
+        .strip_suffix("em")
+        .unwrap_or(value)
+        .parse::<f32>()
+        .ok()?;
     u16::try_from((ratio * 100.0).round() as i32).ok()
 }
 
 #[allow(clippy::cast_possible_truncation)]
 fn em_hundredths(value: &str) -> Option<u16> {
-    let value = value.trim().strip_suffix("em")?.trim();
-    let em = value.parse::<f32>().ok()?;
+    let value = value.trim();
+    if value == "0" {
+        return Some(0);
+    }
+    if let Some(expression) = value
+        .strip_prefix("calc(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if expression.contains('(') {
+            return None;
+        }
+        let mut parts = expression.split_whitespace();
+        let left = em_hundredths(parts.next()?)?;
+        let op = parts.next()?;
+        let right = em_hundredths(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        return match op {
+            "+" => Some(left.saturating_add(right).min(2000)),
+            "-" => Some(left.saturating_sub(right)),
+            _ => None,
+        };
+    }
+    // Absolute measures use the CSS initial 16px em before reader scaling.
+    let (number, unit) = [("rem", 1.), ("em", 1.), ("px", 16.), ("pt", 12.)]
+        .into_iter()
+        .find_map(|(suffix, unit)| value.strip_suffix(suffix).map(|n| (n, unit)))?;
+    let em = number.trim().parse::<f32>().ok()? / unit;
     if !(0.0..=20.0).contains(&em) {
         return None;
     }
@@ -3636,6 +4354,36 @@ mod tests {
     }
 
     #[test]
+    fn converted_initials_do_not_turn_prose_into_a_caption() {
+        let doc = parse(
+            r#"<h2><span class="caption">At sea</span><br/>Chapter IV</h2>
+            <p><span id="img_images_a.png">T</span>he wind rose.</p>
+            <p><span id="img_images_b.jpg">The shore</span></p>"#,
+        );
+        assert!(matches!(&doc.blocks[0], Block::Caption(t) if t == "At sea"));
+        assert!(matches!(&doc.blocks[1], Block::Heading {text,..} if text == "Chapter IV"));
+        assert!(matches!(&doc.blocks[2], Block::Paragraph(t) if t == "The wind rose."));
+        assert_eq!(doc.rich[&2].style.initial_lines, 2);
+        assert!(matches!(&doc.blocks[3], Block::Caption(t) if t == "The shore"));
+    }
+
+    #[test]
+    fn an_off_page_transcription_does_not_duplicate_title_art() {
+        let styles = super::BookStyles::complete(
+            r#"section[epub|type~="titlepage"] h1 {position:absolute;left:-999em}"#,
+        );
+        let (doc, _) = super::parse_styled(
+            r#"<section epub:type="titlepage"><h1>Voyage</h1><img src="title.svg" alt="Voyage"/>
+            <p style="position:absolute;left:-1em">Credit</p><p style="left:-999em">After</p></section>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        assert!(
+            matches!(doc.blocks.as_slice(), [Block::Picture{..}, Block::Paragraph(a), Block::Paragraph(b)] if a == "Credit" && b == "After")
+        );
+    }
+
+    #[test]
     fn a_figure_keeps_its_picture_caption_and_following_heading_in_order() {
         let document = parse(
             r#"<p>Before.</p><figure><img src="plate.png" alt="A plate"><figcaption><em>Figure 1.</em> A caption.</figcaption></figure><h2>After</h2>"#,
@@ -4196,6 +4944,167 @@ mod fixed_pitch_tests {
             Block::Preformatted("fn lay() {\n    level();\n}".into()),
             "with its line breaks and its indents"
         );
+    }
+
+    #[test]
+    fn discretionary_breaks_and_physical_edges_follow_publisher_css() {
+        let doc = super::parse(
+            r#"<body dir="rtl"><p style="text-align:left;hyphens:none">re&#xad;turn</p>
+            <p style="-epub-hyphens:manual;text-align:right">re&#xad;turn</p></body>"#,
+        );
+        assert_eq!(doc.blocks[0].text(), Some("return"));
+        assert_eq!(doc.blocks[1].text(), Some("re\u{ad}turn"));
+        assert_eq!(doc.rich[&0].style.alignment, crate::TextAlignment::End);
+        assert_eq!(doc.rich[&1].style.alignment, crate::TextAlignment::Start);
+        assert_eq!(doc.rich[&1].style.hyphens, crate::Hyphens::Manual);
+    }
+
+    #[test]
+    fn paged_screen_preserves_generated_words_fonts_and_break_rules() {
+        let styles = super::BookStyles::new(
+            r#"
+            body{orphans:1;widows:3}
+            @media print and (color) {p {display:none}}
+            @media screen and (prefers-color-scheme: dark) {p {display:none}}
+            @media print, only screen {p {break-inside:avoid;page-break-after:avoid}}
+            p::before {content:"Part "}
+            p::after {content:attr(data-end)}
+            span {font-family:'Ink', serif}
+        "#,
+        );
+        let (doc, _) = super::parse_styled(
+            r#"<body><p data-end="."><span>One</span></p></body>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        assert_eq!(doc.blocks[0].text(), Some("Part One."));
+        let rich = &doc.rich[&0];
+        assert!(rich
+            .spans
+            .iter()
+            .any(|s| s.style.family == Some(crate::FamilyKey::of("ink"))));
+        assert_eq!((rich.style.widows, rich.style.orphans), (3, 1));
+        assert!(rich.style.avoid_inside && rich.style.keep_next);
+    }
+
+    #[test]
+    fn publisher_counters_increment_with_siblings_and_reset_in_each_section() {
+        let styles = super::BookStyles::complete(
+            r#"section {counter-reset:chapter}
+            h2::before{counter-increment:chapter;content:"Part " counter(chapter, decimal-leading-zero) " · "}"#,
+        );
+        let (doc, _) = super::parse_styled(
+            "<section><h2>East</h2><h2>West</h2></section><section><h2>North</h2></section>",
+            &styles,
+            super::Allowance::whole(),
+        );
+        let titles = doc
+            .blocks
+            .iter()
+            .filter_map(crate::Block::text)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            ["Part 01 · East", "Part 02 · West", "Part 01 · North"]
+        );
+    }
+
+    #[test]
+    fn ruby_containers_pair_each_base_and_span_both_sides() {
+        let styles = super::BookStyles::complete(".meaning {ruby-position:under}");
+        let (doc, _) = super::parse_styled(
+            r#"<p><ruby><rb>東</rb><rb>京</rb><rtc><rt>とう</rt><rt>きょう</rt></rtc><rtc class="meaning"><rt rbspan="2">Tokyo</rt></rtc></ruby>駅</p>
+            <p><ruby><ruby>日<rt>に</rt>本<rt>ほん</rt></ruby><rt>Japan</rt></ruby></p>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        assert_eq!(doc.blocks[0].text(), Some("東京駅"));
+        let style = &doc.rich[&0].style;
+        assert_eq!(style.readings, ["とう", "きょう", "Tokyo"]);
+        assert_eq!(
+            style
+                .ruby_anchors
+                .iter()
+                .map(|a| (a.first, a.last, a.under))
+                .collect::<Vec<_>>(),
+            [(0, 0, false), (1, 1, false), (0, 1, true)]
+        );
+        assert_eq!(doc.blocks[1].text(), Some("日本"));
+        let nested = &doc.rich[&1].style;
+        assert_eq!(nested.readings, ["に", "ほん", "Japan"]);
+        assert!(nested.ruby_anchors[0].under && !nested.ruby_anchors[2].under);
+    }
+
+    #[test]
+    fn vertical_ruby_groups_inherit_variables_without_altering_logical_text() {
+        let styles = super::BookStyles::complete(
+            r"
+          :root {--advance: 2em; --dir: vertical-rl}
+          @supports (writing-mode:vertical-rl){body{ writing-mode:var(--dir); }}
+          @supports (display:grid){p{display:none}}
+          p{margin-block-start:calc(var(--advance) - 8px); ruby-position:under}
+          .alternate {--dir:vertical-lr;writing-mode:var(--dir);text-orientation:upright}
+          .end {writing-mode: horizontal-tb; --a:var(--a);text-indent:var(--a);}
+        ",
+        );
+        let (doc, _) = super::parse_styled(
+            r#"<html><body><p>春の<ruby>海<rt>うみ</rt>辺<rt>べ</rt></ruby>。</p>
+          <p class="alternate">風</p><p class="end">末</p></body></html>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        let p = &doc.rich[&0];
+        assert_eq!(doc.blocks[0].text(), Some("春の海辺。"));
+        assert_eq!(p.style.readings, ["うみ", "べ"]);
+        assert_eq!(
+            p.spans.iter().map(|s| s.style.ruby).collect::<Vec<_>>(),
+            [None, Some(0), Some(1), None]
+        );
+        assert_eq!(p.style.vertical, Some(true));
+        assert!(p.style.ruby_under);
+        assert_eq!(p.style.margin_before_em, 150);
+        assert_eq!(doc.rich[&1].style.vertical, Some(false));
+        assert!(doc.rich[&1].style.upright);
+        assert_eq!(doc.rich[&2].style.vertical, None);
+    }
+
+    #[test]
+    fn language_scopes_child_selectors_and_ruby_survive_the_cascade() {
+        let styles = super::BookStyles::complete(
+            r#"
+          section[epub|type~="chapter"] > p:lang(ar) { margin-block: 1.5em 8px; line-height:1.4em; hyphens:none }
+          .skip {display:none} p { text-indent:12pt }
+        "#,
+        );
+        let (doc, _) = super::parse_styled(
+            r#"<html xml:lang="ar-EG" dir="rtl"><body><section epub:type="bodymatter chapter">
+        <p>لغة <span class="skip">Hidden</span>العربية</p>
+        <div><p lang="ja" dir="ltr"><ruby>漢<rp>(</rp><rt>かん</rt><rp>)</rp></ruby></p></div>
+        <p>ثان</p></section></body></html>"#,
+            &styles,
+            super::Allowance::whole(),
+        );
+        let ar = &doc.rich[&0].style;
+        assert_eq!(ar.language.as_deref(), Some("ar-EG"));
+        assert_eq!(ar.right_to_left, Some(true));
+        assert_eq!(ar.hyphens, crate::Hyphens::None);
+        assert_eq!(
+            (
+                ar.margin_before_em,
+                ar.margin_after_em,
+                ar.line_height_percent,
+                ar.first_line_indent_em
+            ),
+            (150, 50, 140, 100)
+        );
+        assert!(!doc.blocks[0].text().unwrap().contains("Hidden"));
+        let jp = &doc.rich[&1].style;
+        assert_eq!(jp.right_to_left, Some(false));
+        assert_eq!(jp.margin_before_em, 0);
+        assert_eq!(doc.blocks[1].text(), Some("漢"));
+        assert_eq!(jp.readings, ["かん"]);
+        assert_eq!(doc.rich[&1].spans[0].style.ruby, Some(0));
+        assert_eq!(doc.rich[&2].style.language, ar.language);
     }
 
     /// Looking rules up by what an element has must find exactly the rules

@@ -89,6 +89,39 @@ fn query_field(doc: &Document, f: &kobo_web_document::Form) -> Option<usize> {
     query
 }
 
+/// Keep the editable query beside the keyboard. The page address is not
+/// another field on this screen, so every key goes to the visible query.
+pub(super) fn editor(entry: &super::InlineField) -> ScreenBuilder {
+    let selected = entry.selection().is_some();
+    let value = if entry.text().is_empty() {
+        String::new()
+    } else {
+        super::address_with_caret(entry)
+    };
+    let builder = ScreenBuilder::new("browser-search-entry")
+        .top_bar("Search")
+        .top_bar_action("kb.cancel", "Cancel")
+        .fill()
+        .field(QUERY, value, "Search the web")
+        .field_clear("query-clear");
+    builder
+        .grid(
+            5,
+            false,
+            [
+                (
+                    "query-select",
+                    if selected { "Selected" } else { "Select all" },
+                ),
+                ("kb.home", "|<"),
+                ("kb.left", "<"),
+                ("kb.right", ">"),
+                ("kb.end", ">|"),
+            ],
+        )
+        .keyboard(entry.keyboard(), "Search")
+}
+
 impl Panel {
     pub(super) fn new(loaded: &Loaded, context: &mut Context) -> Option<Self> {
         let doc = &loaded.document;

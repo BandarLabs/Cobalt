@@ -133,6 +133,8 @@ pub enum Meaning {
     Bar(TopBarState),
     /// The page is to be turned, forward or back.
     Turn { forward: bool },
+    /// Drag the enlarged picture, including diagonally.
+    Pan(ActionId),
     /// Nothing at all.
     Nothing,
 }
@@ -171,6 +173,11 @@ pub fn meaning(
     };
     if let Some(state) = bar {
         return Meaning::Bar(state);
+    }
+    if layout.pans_picture() {
+        return layout
+            .hit_pan(from, to)
+            .map_or(Meaning::Nothing, Meaning::Pan);
     }
     direction(from, to, tap_drift(metrics))
         .map_or(Meaning::Nothing, |forward| Meaning::Turn { forward })

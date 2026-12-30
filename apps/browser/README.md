@@ -18,7 +18,7 @@ or computer for banking and payments.
 
 ## Reading and navigation
 
-Browse opens Bing unless you choose **Set as home** on another page. Words typed in the address bar search Bing. Open **More → Page tools** for Bookmarks, History and Downloads.
+Browse opens Bing. Choose Google, DuckDuckGo or Kagi under **Settings → Start page**, or **Set as home** on any other page. Words typed in the address bar are searched on the site chosen in Settings. Open **More → Page tools** for Bookmarks, History and Downloads.
 
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that
@@ -87,11 +87,12 @@ scripts, and holds pages too large for the reader. If the computer does
 not answer within a minute, or has no book for the page, export runs on
 the Kobo as below, with no extra message.
 
-Export on the Kobo uses the page already open. It includes available
-cached pictures and never resubmits a form or needs a paired computer.
-If Browse could not keep the complete source or could not find an article,
-it explains why the page was not saved. For large pages, use Send to Kobo
-from your computer.
+Export on the Kobo uses the same article in Page view and Reader, even
+when the text view shows only part of a long page. It includes available
+cached pictures and never resubmits a form. If the page is still loading,
+go back to the page, wait for it to finish and choose **Export to Reader**
+again. If Browse could not keep the complete source or find an article,
+it explains why the page was not saved.
 
 ## Downloads
 

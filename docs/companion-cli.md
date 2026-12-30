@@ -1,5 +1,7 @@
 # Use Cobalt from your computer
 
+For typing, MIDI and display sharing on a Mac, see [Live Tools](live-tools.md).
+
 Run `kobo` in a terminal to choose an owner task by number:
 
 1. Set up a reader over USB. Connect the reader and choose **Connect** on its
@@ -78,6 +80,8 @@ processes alone.
   **Previously sent** after you removed it from the Kobo, use **Check and
   resend** or run `kobo send FILE --to books --resend`. An identical copy is
   left alone. A different file with the same name can be replaced.
+  Books reads `.md` and `.markdown` with tables, task lists and footnotes.
+  Use `.commonmark` for the core grammar and its HTML comment rules.
 - **Reader Settings** has display, sleep, wallpaper, Wi-Fi, time zone,
   dictionary, update and backup controls. Check release notes before
   requesting an update. With a Kobo mounted over USB you can also manage
@@ -104,9 +108,27 @@ coordinates to Open-Meteo. An agenda is a tab-separated text file of up to
 
 #### Restore a backup
 
-Open **Backups** for the saved reader or **Restore** on the mounted Kobo.
-Close Cobalt on the reader. Leave the folder blank for the latest backup
-or enter the full path to a specific backup folder under your home folder.
+A Cobalt backup includes saved app data, settings, app accounts, dictionaries
+and Sync folders. Keep the backup private. Store apps may need to download
+again, and websites in Browse may ask you to sign in again.
+
+**Copy your reading files separately.** The `Books` and `Articles` folders
+at the top of the Kobo drive are outside the backup. Keep those files with
+their original names and paths so Books can find your reading positions.
+
+These commands make a backup, show the newest copy and preview a restore.
+Close Cobalt on the reader before the preview.
+
+```sh
+kobo backup
+kobo backup last
+kobo restore --dry-run
+```
+
+In the browser companion, open **Backups** for the saved reader or **Restore**
+on the mounted Kobo. Close Cobalt on the reader. Leave the folder blank
+for the latest backup or enter the full path to a specific backup folder
+under your home folder.
 Choose **Preview Restore** and check the target and planned changes. The
 preview leaves reader data alone. Confirm **Restore** to back up the current
 data and replace it with the saved app data, accounts and settings.
@@ -771,10 +793,14 @@ that answers and is not the reader is left alone for an hour. A book is
 never delivered on the strength of an address: the reader has to give its
 own serial.
 
-A book sent to a named reader, with `--reader NAME`, goes only to that
-reader. An article goes to the reader a command with no target goes to: the
-one saved reader, or the one `KOBO_READER` names. With several saved and no
-`KOBO_READER`, `kobo queue send --reader NAME` says where.
+A file or article sent with `--reader NAME` waits for that particular Kobo.
+If you forget the reader, pair the same Kobo again to resume delivery.
+To cancel the send, check the number with `kobo queue list` and run
+`kobo queue remove NUMBER`.
+
+An item without a named destination goes to the only saved reader or the
+one `KOBO_READER` names. With several saved and no `KOBO_READER`, choose
+one with `kobo queue send --reader NAME`.
 
 Articles go before books and each kind goes oldest first, so a large book
 does not hold up something clipped to read tonight. A sync with a short

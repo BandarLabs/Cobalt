@@ -8,7 +8,7 @@
 //! the way the light is, rather than something to be made again in each.
 //!
 //! Prose is also set with its lines chosen together rather than filled one
-//! at a time, and in an English book, justified lines break long words with
+//! at a time, and in supported languages, justified lines break long words with
 //! a hyphen where that keeps the spacing even.
 
 use crate::{action, Outcome, Reader};
@@ -67,7 +67,7 @@ pub fn hyphenation_for(language: Option<&str>) -> Option<Hyphenation> {
     let tag = language?.trim().to_ascii_lowercase().replace('_', "-");
     let mut parts = tag.split('-');
     if parts.next()? != "en" {
-        return None;
+        return Hyphenation::of_language(&tag);
     }
     Some(match parts.next() {
         Some("gb" | "uk" | "au" | "nz" | "ie" | "za" | "in") => Hyphenation::BritishEnglish,
@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn english_books_are_hyphenated_by_the_spelling_their_tag_names_and_others_are_not() {
+    fn books_are_hyphenated_by_the_spelling_their_tag_names() {
         assert_eq!(hyphenation_for(Some("en")), Some(Hyphenation::UsEnglish));
         assert_eq!(hyphenation_for(Some("en-US")), Some(Hyphenation::UsEnglish));
         assert_eq!(
@@ -176,7 +176,7 @@ mod tests {
             hyphenation_for(Some("en-AU")),
             Some(Hyphenation::BritishEnglish)
         );
-        assert_eq!(hyphenation_for(Some("fr")), None);
+        assert_eq!(hyphenation_for(Some("fr")), Some(Hyphenation::French));
         assert_eq!(hyphenation_for(Some("eng")), None);
         assert_eq!(hyphenation_for(None), None);
     }

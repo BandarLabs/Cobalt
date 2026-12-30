@@ -33,15 +33,24 @@ fn page(
     roots: &[PathBuf],
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
-    let Task::PdfPage {
+    let (Task::PdfPage {
         id,
         shelf,
         page,
         width,
         height,
-        pane,
         colour,
-    } = work
+        ..
+    }
+    | Task::PdfRegion {
+        id,
+        shelf,
+        page,
+        width,
+        height,
+        colour,
+        ..
+    }) = work
     else {
         return Err(TaskError::Denied);
     };
@@ -75,6 +84,11 @@ fn page(
     #[cfg(all(target_os = "linux", target_arch = "arm"))]
     let bin = Path::new("/worker");
     let mut command = Command::new(bin);
+    let (pane, edges) = match work {
+        Task::PdfPage { pane, .. } => (*pane, None),
+        Task::PdfRegion { edges, .. } => (0, Some(edges)),
+        _ => return Err(TaskError::Denied),
+    };
     command
         .env_clear()
         .current_dir("/")
@@ -88,6 +102,9 @@ fn page(
         .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Some(edges) = edges {
+        command.args(edges.iter().map(u16::to_string));
+    }
     #[cfg(all(target_os = "linux", target_arch = "arm"))]
     let (mut child, trace) = if kobo_abi::sandbox::Sandbox::pdf_worker(&jail.0)
         .map_err(|_| TaskError::Denied)?

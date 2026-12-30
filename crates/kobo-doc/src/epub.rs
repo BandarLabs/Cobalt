@@ -27,10 +27,59 @@
 //! book that will not open on account of one broken link in its front matter.
 //! Only a file with no readable text at all is refused.
 
+mod fixed;
+
+/// Internal plate names survive the same block and anchor indexing as text.
+pub const FIXED_PREFIX: &str = "epub-fixed:";
+
+/// A synthetic spread is composed at pagination time, after orientation is known.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SpreadPolicy {
+    #[default]
+    Auto,
+    Both,
+    Landscape,
+    None,
+}
+
+impl SpreadPolicy {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "none" => Self::None,
+            "auto" => Self::Auto,
+            "landscape" => Self::Landscape,
+            "portrait" | "both" => Self::Both,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub fn enabled(self, landscape: bool) -> bool {
+        match self {
+            Self::Auto | Self::Landscape => landscape,
+            Self::Both => true,
+            Self::None => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageSide {
+    Left,
+    Right,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Spread {
+    pub policy: SpreadPolicy,
+    pub side: PageSide,
+}
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use kobo_html::{attribute, decode_entities, element_name, skip_element};
+use kobo_html::{attribute, decode_entities, element_name};
 
 use crate::html::skip_bracketed;
 use crate::zip::{self, Archive};
@@ -118,6 +167,9 @@ fn rename_formulae(
 /// the `<title>` of chapter four is "Chapter Four".
 fn name_the_book(builder: &mut Builder, package: &Package) {
     builder.document.is_epub = true;
+    builder.document.reflow_spread = Some(package.spread);
+    builder.document.right_to_left = package.rtl;
+    builder.document.subtitle.clone_from(&package.subtitle);
     if let Some(title) = &package.title {
         builder.set_title(title);
     }
@@ -192,6 +244,9 @@ fn offer_opening(
         let mut preview = Builder::keeping_line_breaks();
         preview.document.is_epub = first.is_epub;
         preview.document.language.clone_from(&first.language);
+        preview.document.title_page.clone_from(&first.title_page);
+        preview.document.author.clone_from(&first.author);
+        preview.document.subtitle.clone_from(&first.subtitle);
         preview.document.blocks = blocks.to_vec();
         preview.document.rich = first
             .rich
@@ -256,8 +311,7 @@ fn parse_spine(
     let package_at = find_package(&archive).ok_or(Fault::NotABook)?;
     let package = read_package(&text_of(&archive.read(&package_at)?));
     let base = directory_of(&package_at);
-    let publisher_styles = stylesheets_of(&archive, &package, &base);
-    let book_styles = crate::html::BookStyles::new(&publisher_styles.css);
+    let mut publisher_styles = stylesheets_of(&archive, &package, &base);
 
     let mut builder = Builder::keeping_line_breaks();
     name_the_book(&mut builder, &package);
@@ -282,31 +336,35 @@ fn parse_spine(
     let allowance = crate::html::Allowance::whole();
     let total = package.reading_order().count().clamp(1, MAX_PARTS);
     let mut reported = 0;
-    for (i, id) in package.reading_order().enumerate() {
+    let mut plates = fixed::Plates::default();
+    let mut side = package.recto();
+    for (i, (spine_index, id, fixed)) in package.reading_order().enumerate() {
         report_progress(&mut opening, &mut reported, i, total);
         if parts >= MAX_PARTS {
             truncated = true;
             break;
         }
-        let Some(item) = package.manifest.get(id) else {
-            // A spine entry naming nothing is a broken book, not a reason to
-            // refuse the chapters that are fine.
+        let Some(item) = package.readable(id, fixed) else {
             continue;
         };
-        if !is_readable(&item.media_type, &item.href) {
-            continue;
-        }
         let name = resolve(&base, &item.href);
         let Ok(bytes) = archive.read(&name) else {
             continue;
         };
-        let (part, _) = crate::html::parse_styled(
-            &strip_toc(&text_of(&bytes)),
-            &book_styles,
-            crate::html::Allowance {
-                pictures: allowance.pictures.saturating_sub(formulae.len()),
-            },
-        );
+        let (xml, mut part) = if fixed && fixed::bitmap(&item.media_type) {
+            (String::new(), plates.raster(bytes))
+        } else {
+            let xml = text_of(&bytes);
+            let part = plates.parse(
+                &archive,
+                &name,
+                &xml,
+                publisher_styles.chapter(&xml, &name),
+                fixed || item.media_type == "image/svg+xml",
+                allowance.pictures.saturating_sub(formulae.len()),
+            );
+            (xml, part)
+        };
         truncated |= part.truncated;
         if part.blocks.is_empty() {
             // An empty file (a cover page holding only an image) should not
@@ -325,18 +383,12 @@ fn parse_spine(
         // is rewritten to name the archive member instead. A picture the
         // archive does not hold becomes its own description, which is what a
         // book with a broken link should read as.
-        let mut part = part;
+        set_leaf(&mut builder.document, &mut part, &xml, start);
         let inside = directory_of(&name);
         let renamed = rename_formulae(&mut part, parts, &mut formulae, &mut presented_formulae);
         let positions = append_part(&mut builder, &mut part, &inside, &renamed);
-        // The names inside this file are only unique within it -- most books
-        // number their sections from one in every chapter -- so each is keyed
-        // by the file it was written in before it joins the book's own map.
-        for (id, at) in part.anchors {
-            if let Some(&target) = positions.get(at) {
-                anchors.insert(format!("{name}#{id}"), target);
-            }
-        }
+        side = package.place_leaf(&mut builder.document, start, spine_index, side);
+        index_anchors(&mut anchors, &name, part.anchors, &positions, builder.len());
         // A link's target was written relative to this file too, and its
         // fragment is the whole point: a footnote marker points at a place
         // inside a chapter, not at the chapter. One that names only the
@@ -364,6 +416,9 @@ fn parse_spine(
                 *offer,
             );
         }
+        if let Some(original) = package.fallback_source(id, item) {
+            starts.push((resolve(&base, original), start));
+        }
         starts.push((name, start));
         parts += 1;
     }
@@ -371,25 +426,314 @@ fn parse_spine(
     if parts == 0 {
         return Err(Fault::NotABook);
     }
-    builder.set_contents(contents_of(&archive, &package, &base, &starts, &anchors));
     name_the_files(&mut anchors, &mut links, &starts);
-    builder.set_anchors(anchors);
     builder.set_links(links);
+    finish_navigation(&mut builder, &archive, &package, &base, &starts, &anchors);
+    builder.set_anchors(anchors);
     builder.set_outside(outside);
-    builder.set_images(images_of(&archive, &builder));
-    builder.set_fonts(fonts_of(
-        &archive,
-        &package,
-        &base,
-        &publisher_styles.font_families,
-    ));
-    let mut document = builder.finish();
+    builder.document.plate_art = plates.art.layers;
+    builder.set_images(plates.images);
+    let mut document = publisher_styles.complete(&archive, &package, &base, builder);
     // The formulae the chapters referred to, which no archive member
     // corresponds to and which nothing has drawn yet.
     document.formulae = formulae;
     document.presented_formulae = presented_formulae;
     document.truncated |= truncated;
     Ok(document)
+}
+
+fn finish_navigation(
+    builder: &mut Builder,
+    archive: &Archive<'_>,
+    package: &Package,
+    base: &str,
+    starts: &[(String, usize)],
+    anchors: &BTreeMap<String, usize>,
+) {
+    let (mut contents, landmarks, print_pages) =
+        contents_of(archive, package, base, starts, anchors);
+    // A generated label can include the plate caption that the converter
+    // nested inside the heading. Keep the destination above the caption,
+    // but use the chapter name in the reading controls and saved passages.
+    for entry in &mut contents {
+        if let Some([Block::Caption(caption), Block::Heading { text, .. }, ..]) =
+            builder.blocks().get(entry.block..)
+        {
+            if entry
+                .title
+                .strip_prefix(caption)
+                .and_then(|s| s.strip_prefix(' '))
+                == Some(text.as_str())
+            {
+                entry.title.clone_from(text);
+            }
+        }
+    }
+    separate_heading_numbers(&mut builder.document, &mut contents, anchors);
+    builder.set_contents(contents);
+    builder.document.landmarks = landmarks;
+    builder.document.print_pages = print_pages;
+}
+
+// Some exports fuse a heading and its number even in the navigation.
+// Require a matching, separated anchor at the same location before
+// inserting a space. Leave multi-run headings and links alone.
+fn separate_heading_numbers(
+    book: &mut Document,
+    contents: &mut [Contents],
+    anchors: &BTreeMap<String, usize>,
+) {
+    let mut boundaries = BTreeMap::new();
+    for (target, &block) in anchors {
+        let Some((_, id)) = target.rsplit_once('#') else {
+            continue;
+        };
+        let Some((label, n)) = id.split_once(['_', '-']) else {
+            continue;
+        };
+        if !(3..=32).contains(&label.len())
+            || !label.chars().all(char::is_alphabetic)
+            || n.is_empty()
+            || n.len() > 12
+            || !(n.bytes().all(|v| v.is_ascii_digit()) || n.chars().all(|c| "IVXLCDM".contains(c)))
+        {
+            continue;
+        }
+        boundaries.insert(
+            (block, format!("{label}{n}").to_ascii_lowercase()),
+            label.len(),
+        );
+    }
+    for entry in contents {
+        let Some(&split) = boundaries.get(&(
+            entry.block,
+            entry.title.trim_end_matches('.').to_ascii_lowercase(),
+        )) else {
+            continue;
+        };
+        let at = entry.block
+            + usize::from(matches!(
+                book.blocks.get(entry.block),
+                Some(Block::Caption(_))
+            ));
+        let Some(Block::Heading { text, .. }) = book.blocks.get_mut(at) else {
+            continue;
+        };
+        if *text != entry.title
+            || !text.is_char_boundary(split)
+            || book.links.iter().any(|l| l.block == at)
+        {
+            continue;
+        }
+        if let Some(rich) = book.rich.get_mut(&at) {
+            if let [span] = rich.spans.as_mut_slice() {
+                if span.text != *text || span.formula.is_some() {
+                    continue;
+                }
+                span.text.insert(split, ' ');
+            } else if !rich.spans.is_empty() {
+                continue;
+            }
+        }
+        text.insert(split, ' ');
+        entry.title.clone_from(text);
+    }
+}
+
+fn index_anchors(
+    anchors: &mut BTreeMap<String, usize>,
+    name: &str,
+    local: BTreeMap<String, usize>,
+    positions: &[usize],
+    end: usize,
+) {
+    // IDs are local to a file. A terminal anchor before the next spine
+    // item points beyond the seam. The outer builder drops it at book end.
+    for (id, at) in local {
+        let target = positions.get(at).copied().unwrap_or(end + 1);
+        anchors.insert(format!("{name}#{id}"), target);
+    }
+}
+
+/// Use the book's structural vocabulary before guessing from a heading.
+/// Only the opening container can describe a whole spine item.
+fn leaf_type(xml: &str) -> Option<&str> {
+    let mut rest = xml;
+    while let Some((_, tail)) = rest.split_once('<') {
+        let (tag, after) = tail.split_once('>')?;
+        rest = after;
+        match element_name(tag).as_str() {
+            "body" | "section" | "article" | "div" | "main" if !tag.starts_with('/') => {
+                for value in [semantic_type(tag), attribute(tag, "role")]
+                    .into_iter()
+                    .flatten()
+                {
+                    for word in value.split_whitespace() {
+                        let role = word.strip_prefix("doc-").unwrap_or(word);
+                        if matches!(
+                            role,
+                            "titlepage"
+                                | "halftitlepage"
+                                | "dedication"
+                                | "acknowledgments"
+                                | "acknowledgements"
+                                | "copyright-page"
+                                | "epigraph"
+                                | "preface"
+                                | "foreword"
+                                | "chapter"
+                                | "part"
+                                | "introduction"
+                                | "afterword"
+                                | "colophon"
+                        ) {
+                            return Some(role);
+                        }
+                    }
+                }
+            }
+            "p" | "h1" | "h2" | "h3" | "table" | "img" => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn set_leaf(book: &mut Document, part: &mut Document, xml: &str, start: usize) {
+    let role = leaf_type(xml);
+    let count = part.blocks.len();
+    if role.is_some() {
+        part.rich.entry(0).or_default().style.page_break_before = true;
+    }
+    if matches!(
+        role,
+        Some(
+            "dedication"
+                | "acknowledgments"
+                | "acknowledgements"
+                | "copyright-page"
+                | "epigraph"
+                | "halftitlepage"
+                | "colophon"
+        )
+    ) {
+        part.rich
+            .entry(count - 1)
+            .or_default()
+            .style
+            .page_break_after = true;
+    }
+    if book.title_page.is_some() {
+        return;
+    }
+    let range = match role {
+        Some("titlepage") => part.title_page.clone().unwrap_or(0..count),
+        _ if part.title_page.is_some() => part.title_page.clone().unwrap_or(0..count),
+        None if start <= 12 => {
+            let Some(range) = inferred_title(book, part) else {
+                return;
+            };
+            range
+        }
+        _ => return,
+    };
+    if !(1..=6).contains(&range.len())
+        || part.links.iter().any(|link| range.contains(&link.block))
+        || !part.blocks[range.clone()].iter().all(|block| {
+            matches!(block, Block::Heading { .. } | Block::Paragraph(_))
+                && block.text().is_some_and(|text| text.len() <= 256)
+        })
+        || part
+            .rich
+            .range(range.clone())
+            .any(|(_, r)| r.spans.iter().any(|span| span.formula.is_some()))
+    {
+        return;
+    }
+    book.title_page = Some(start + range.start..start + range.end);
+    part.rich
+        .entry(range.start)
+        .or_default()
+        .style
+        .page_break_before = true;
+    // A rule closes the leaf. Start the text after it on the next page.
+    if matches!(part.blocks.get(range.end), Some(Block::Rule)) && range.end + 1 < count {
+        part.rich
+            .entry(range.end + 1)
+            .or_default()
+            .style
+            .page_break_before = true;
+    }
+    // A horizontal rule already closes some title leaves. Leave it with
+    // the title, so it cannot be paginated on an otherwise empty page.
+    if !matches!(part.blocks.get(range.end), Some(Block::Rule)) {
+        part.rich
+            .entry(range.end - 1)
+            .or_default()
+            .style
+            .page_break_after = true;
+    }
+}
+
+/// An unmarked title must agree with the package and occupy a distinct
+/// group of headings. Punctuation differs between OPF and typeset text.
+fn inferred_title(book: &Document, part: &Document) -> Option<std::ops::Range<usize>> {
+    let key = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let title = key(book.title.as_deref()?);
+    let start = part
+        .blocks
+        .iter()
+        .take(4)
+        .position(|b| matches!(b, Block::Heading { level: 1, .. }))?;
+    let end = start
+        + part.blocks[start..]
+            .iter()
+            .take(7)
+            .take_while(|b| matches!(b, Block::Heading { .. }))
+            .count();
+    if title.is_empty() {
+        return None;
+    }
+    let first = key(part.blocks[start].text()?);
+    let second = part
+        .blocks
+        .get(start + 1)
+        .and_then(Block::text)
+        .unwrap_or_default();
+    if first != title && first + &key(second) != title {
+        return None;
+    }
+    // Older conversions put a byline in a paragraph, or force every h2
+    // (including the byline) onto a fresh page. Keep the short group intact.
+    let byline = |s: &str| {
+        let mut words = s.split_whitespace();
+        words.next().is_some_and(|w| w.eq_ignore_ascii_case("by")) && words.next().is_some()
+    };
+    let end = if end == start + 1
+        && byline(second)
+        && matches!(part.blocks.get(end), Some(Block::Paragraph(_)))
+    {
+        end + 1
+    } else {
+        end
+    };
+    if end < part.blocks.len()
+        && !matches!(part.blocks[end], Block::Rule)
+        && !(end > start + 1
+            && byline(second)
+            && matches!(
+                part.blocks[end],
+                Block::Row { .. } | Block::Heading { .. } | Block::Rule
+            ))
+    {
+        return None;
+    }
+    Some(start..end)
 }
 
 fn chapter_link(
@@ -407,17 +751,181 @@ fn chapter_link(
     Some(link)
 }
 
+// Retain notes only when the main text refers to them. Bound both the
+// number of files inflated and the aggregate source retained for parsing.
+fn load_supplements(
+    archive: &Archive<'_>,
+    package: &Package,
+    base: &str,
+    styles: &mut PublisherStyles,
+    book: &mut Document,
+) {
+    let wanted: std::collections::BTreeSet<_> = book
+        .links
+        .iter()
+        .filter(|&link| book.destination(link).is_none())
+        .map(|link| link.target.split('#').next().unwrap_or_default())
+        .collect();
+    let mut left = 512 * 1024;
+    let files = package
+        .spine
+        .iter()
+        .filter(|(_, linear)| !linear)
+        .filter_map(|(id, _)| package.readable(id, false))
+        .map(|item| resolve(base, &item.href))
+        .filter(|file| wanted.contains(file.as_str()))
+        .take(32);
+    for file in files {
+        if book.auxiliary.contains_key(&file) {
+            continue;
+        }
+        let Ok(bytes) = archive.read(&file) else {
+            continue;
+        };
+        if bytes.len() > left {
+            continue;
+        }
+        left -= bytes.len();
+        let xml = text_of(&bytes);
+        let (mut part, _) = crate::html::parse_styled(
+            &xml,
+            styles.chapter(&xml, &file),
+            crate::html::Allowance { pictures: 0 },
+        );
+        if !part.blocks.is_empty() {
+            part.anchors.retain(|_, at| *at < part.blocks.len());
+            part.is_epub = true;
+            book.auxiliary.insert(file, part);
+        }
+    }
+}
+
 const MAX_STYLESHEET_BYTES: usize = 256 * 1024;
 
 #[derive(Default)]
 struct PublisherStyles {
-    css: String,
-    font_families: BTreeMap<String, String>,
+    sheets: BTreeMap<String, String>,
+    font_families: BTreeMap<String, FontRule>,
+    cached: Option<(String, crate::html::BookStyles)>,
+}
+
+impl PublisherStyles {
+    fn complete(
+        &mut self,
+        archive: &Archive<'_>,
+        package: &Package,
+        base: &str,
+        mut builder: Builder,
+    ) -> Document {
+        let images = images_of(archive, &mut builder);
+        builder.set_images(images);
+        builder.set_fonts(fonts_of(archive, package, base, &self.font_families));
+        let mut document = builder.finish();
+        load_supplements(archive, package, base, self, &mut document);
+        document
+    }
+
+    // Keep only the last compiled cascade. Most consecutive spine items
+    // link the same sheets. Cache size never scales with chapter count.
+    fn chapter(&mut self, xml: &str, name: &str) -> &crate::html::BookStyles {
+        let mut css = String::new();
+        let base = directory_of(name);
+        let mut linked = false;
+        let mut screen_style = true;
+        for_each_element(xml, |tag, attrs, closing, before| {
+            if css.len() >= MAX_STYLESHEET_BYTES {
+                return;
+            }
+            if tag == "link" && !closing {
+                let rel = attribute(attrs, "rel").unwrap_or_default();
+                let has = |word| rel.split_whitespace().any(|r| r.eq_ignore_ascii_case(word));
+                if !has("stylesheet") || has("alternate") {
+                    return;
+                }
+                linked = true;
+                if attribute(attrs, "media").is_some_and(|m| !crate::html::screen_media(m)) {
+                    return;
+                }
+                if let Some(href) = attribute(attrs, "href") {
+                    self.append(&mut css, &resolve(&base, &decode_entities(href)), 0);
+                }
+            } else if tag == "style" && !closing {
+                screen_style = attribute(attrs, "media").is_none_or(crate::html::screen_media);
+            } else if tag == "style" && screen_style {
+                read_font_faces(before, &base, &mut self.font_families);
+                append_css(&mut css, before);
+            }
+        });
+        // Some older exports contain only a body fragment and a single
+        // unlinked stylesheet. Never pool unrelated manifest entries.
+        if !linked && self.sheets.len() == 1 && !xml.to_ascii_lowercase().contains("<html") {
+            let local = std::mem::take(&mut css);
+            if let Some((sheet, _)) = self.sheets.first_key_value() {
+                self.append(&mut css, sheet, 0);
+            }
+            append_css(&mut css, &local);
+        }
+        if self.cached.as_ref().is_some_and(|(old, _)| old != &css) {
+            self.cached = None;
+        }
+        &self
+            .cached
+            .get_or_insert_with(|| {
+                let sheet = crate::html::BookStyles::complete(&css);
+                (css, sheet)
+            })
+            .1
+    }
+
+    fn append(&self, css: &mut String, name: &str, depth: u8) {
+        if depth > 4 || css.len() >= MAX_STYLESHEET_BYTES {
+            return;
+        }
+        let Some(sheet) = self.sheets.get(name) else {
+            return;
+        };
+        let mut rest = sheet.trim_start();
+        // Imports must precede ordinary rules. Limit both fan-out and depth
+        // even if a book recursively imports an empty sheet.
+        for _ in 0..6 {
+            if !rest.starts_with("@import ") && !rest.starts_with("@charset ") {
+                break;
+            }
+            let Some((directive, tail)) = rest.split_once(';') else {
+                break;
+            };
+            rest = tail.trim_start();
+            if let Some(url) = directive.strip_prefix("@import ") {
+                let url = url
+                    .trim()
+                    .trim_start_matches("url(")
+                    .trim_end_matches(')')
+                    .trim_matches([' ', '"', '\'']);
+                if !url.contains(':') {
+                    self.append(css, &resolve(&directory_of(name), url), depth + 1);
+                }
+            }
+        }
+        append_css(css, rest);
+    }
+}
+
+fn append_css(css: &mut String, text: &str) {
+    let mut take = text
+        .len()
+        .min(MAX_STYLESHEET_BYTES.saturating_sub(css.len()));
+    while !text.is_char_boundary(take) {
+        take -= 1;
+    }
+    if take > 0 {
+        css.push_str(&text[..take]);
+        css.push('\n');
+    }
 }
 
 fn stylesheets_of(archive: &Archive<'_>, package: &Package, base: &str) -> PublisherStyles {
     let mut styles = PublisherStyles::default();
-    let mut css = String::new();
+    let mut total = 0;
     for item in package.manifest.values() {
         let is_css_name = std::path::Path::new(&item.href)
             .extension()
@@ -435,7 +943,7 @@ fn stylesheets_of(archive: &Archive<'_>, package: &Package, base: &str) -> Publi
             &directory_of(&stylesheet_name),
             &mut styles.font_families,
         );
-        let left = MAX_STYLESHEET_BYTES.saturating_sub(css.len());
+        let left = MAX_STYLESHEET_BYTES.saturating_sub(total);
         if left == 0 {
             break;
         }
@@ -443,16 +951,24 @@ fn stylesheets_of(archive: &Archive<'_>, package: &Package, base: &str) -> Publi
         while !text.is_char_boundary(take) {
             take -= 1;
         }
-        css.push_str(&text[..take]);
-        css.push('\n');
+        total += take;
+        styles
+            .sheets
+            .insert(stylesheet_name, text[..take].to_owned());
     }
-    styles.css = css;
     styles
+}
+
+#[derive(Clone, Default)]
+struct FontRule {
+    family: String,
+    bold: bool,
+    italic: bool,
 }
 
 /// Reads the small part of `@font-face` needed to connect a CSS family name
 /// to its archive asset. Unknown descriptors and remote/data URLs are ignored.
-fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, String>) {
+fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, FontRule>) {
     let lower = css.to_ascii_lowercase();
     let mut at = 0usize;
     while let Some(found) = lower[at..].find("@font-face") {
@@ -465,12 +981,21 @@ fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, String
         };
         let body = &css[open + 1..close];
         let mut family = None;
-        let mut source = None;
+        let mut rule = FontRule::default();
+        let mut sources = Vec::new();
         for declaration in body.split(';') {
             let Some((name, value)) = declaration.split_once(':') else {
                 continue;
             };
             match name.trim().to_ascii_lowercase().as_str() {
+                "font-weight" => {
+                    rule.bold = value.trim().eq_ignore_ascii_case("bold")
+                        || value
+                            .trim()
+                            .parse::<u16>()
+                            .is_ok_and(|weight| weight >= 600);
+                }
+                "font-style" => rule.italic = matches!(value.trim(), "italic" | "oblique"),
                 "font-family" => {
                     let value = value.trim().trim_matches(['\'', '"']);
                     if !value.is_empty() && value.len() <= 128 {
@@ -479,12 +1004,12 @@ fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, String
                 }
                 "src" => {
                     let value_lower = value.to_ascii_lowercase();
-                    if let Some(start) = value_lower.find("url(") {
+                    for (start, _) in value_lower.match_indices("url(") {
                         let inside = &value[start + 4..];
                         if let Some(end) = inside.find(')') {
                             let url = inside[..end].trim().trim_matches(['\'', '"']);
                             if !url.starts_with("data:") && !url.contains("://") {
-                                source = Some(resolve(base, url));
+                                sources.push(resolve(base, url));
                             }
                         }
                     }
@@ -492,8 +1017,11 @@ fn read_font_faces(css: &str, base: &str, families: &mut BTreeMap<String, String
                 _ => {}
             }
         }
-        if let (Some(source), Some(family)) = (source, family) {
-            families.entry(source).or_insert(family);
+        if let Some(family) = family {
+            rule.family = family;
+            for source in sources {
+                families.entry(source).or_insert_with(|| rule.clone());
+            }
         }
         at = close + 1;
     }
@@ -514,7 +1042,7 @@ fn fonts_of(
     archive: &Archive<'_>,
     package: &Package,
     base: &str,
-    families: &BTreeMap<String, String>,
+    families: &BTreeMap<String, FontRule>,
 ) -> BTreeMap<String, EmbeddedFont> {
     let mut fonts = BTreeMap::new();
     let mut total = 0usize;
@@ -529,16 +1057,30 @@ fn fonts_of(
         let Ok(bytes) = archive.read(&name) else {
             continue;
         };
-        if bytes.len() > MAX_ONE_FONT_BYTES || total.saturating_add(bytes.len()) > MAX_FONT_BYTES {
+        let limit = MAX_ONE_FONT_BYTES.min(MAX_FONT_BYTES.saturating_sub(total));
+        if bytes.len() > MAX_ONE_FONT_BYTES || limit == 0 {
             continue;
         }
+        // Charge expanded outlines to the same budget as uncompressed fonts.
+        let bytes = if bytes.starts_with(b"wOFF") || bytes.starts_with(b"wOF2") {
+            let Some(outline) = kobo_faces::woff::open(&bytes, limit) else {
+                continue;
+            };
+            outline
+        } else if bytes.len() <= limit {
+            bytes
+        } else {
+            continue;
+        };
         total += bytes.len();
-        let family = families.get(&name).cloned();
+        let rule = families.get(&name);
         fonts.insert(
             name,
             EmbeddedFont {
                 media_type: item.media_type.clone(),
-                family,
+                family: rule.map(|r| r.family.clone()),
+                bold: rule.is_some_and(|r| r.bold),
+                italic: rule.is_some_and(|r| r.italic),
                 bytes,
             },
         );
@@ -631,8 +1173,10 @@ fn contents_of(
     base: &str,
     starts: &[(String, usize)],
     anchors: &BTreeMap<String, usize>,
-) -> Vec<Contents> {
-    let from_nav = package
+) -> (Vec<Contents>, Vec<Contents>, Vec<Contents>) {
+    let mut landmarks = Vec::new();
+    let mut pages = Vec::new();
+    let mut from_nav = package
         .nav
         .as_ref()
         .and_then(|id| package.manifest.get(id))
@@ -640,24 +1184,59 @@ fn contents_of(
         .and_then(|name| {
             let bytes = archive.read(&name).ok()?;
             let inside = directory_of(&name);
-            Some(read_nav(&text_of(&bytes), &inside))
+            let xml = text_of(&bytes);
+            landmarks = resolve_nav(
+                read_nav_kind(&xml, &inside, "landmarks"),
+                starts,
+                anchors,
+                false,
+            );
+            pages = resolve_nav(
+                read_nav_kind(&xml, &inside, "page-list"),
+                starts,
+                anchors,
+                false,
+            );
+            Some(read_nav(&xml, &inside))
         })
         .unwrap_or_default();
-    let raw = if from_nav.is_empty() {
-        package
-            .ncx
-            .as_ref()
-            .and_then(|id| package.manifest.get(id))
-            .map(|item| resolve(base, &item.href))
-            .and_then(|name| {
-                let bytes = archive.read(&name).ok()?;
+    if landmarks.is_empty() {
+        let guide = package
+            .guide
+            .iter()
+            .map(|(label, href)| (label.clone(), resolve(base, href), fragment_of(href), 0))
+            .collect();
+        landmarks = resolve_nav(guide, starts, anchors, false);
+    }
+    if from_nav.is_empty() || pages.is_empty() {
+        if let Some(item) = package.ncx.as_ref().and_then(|id| package.manifest.get(id)) {
+            let name = resolve(base, &item.href);
+            if let Ok(bytes) = archive.read(&name) {
                 let inside = directory_of(&name);
-                Some(read_ncx(&text_of(&bytes), &inside))
-            })
-            .unwrap_or_default()
-    } else {
-        from_nav
-    };
+                let xml = text_of(&bytes);
+                if from_nav.is_empty() {
+                    from_nav = read_ncx(&xml, &inside, "navpoint");
+                }
+                if pages.is_empty() {
+                    let targets = read_ncx(&xml, &inside, "pagetarget");
+                    pages = resolve_nav(targets, starts, anchors, false);
+                }
+            }
+        }
+    }
+    (
+        resolve_nav(from_nav, starts, anchors, true),
+        landmarks,
+        pages,
+    )
+}
+
+fn resolve_nav(
+    raw: Vec<(String, String, Option<String>, u8)>,
+    starts: &[(String, usize)],
+    anchors: &BTreeMap<String, usize>,
+    fallback: bool,
+) -> Vec<Contents> {
     raw.into_iter()
         .filter_map(|(title, file, fragment, depth)| {
             let title = collapse(&title);
@@ -668,9 +1247,13 @@ fn contents_of(
             // only true one: Gutenberg puts every chapter of a novel in one
             // file and separates them by name alone, so resolving to the file
             // would put the whole contents on page one.
+            let has_fragment = fragment.is_some();
             let block = fragment
                 .and_then(|fragment| anchors.get(&format!("{file}#{fragment}")).copied())
                 .or_else(|| {
+                    if has_fragment && !fallback {
+                        return None;
+                    }
                     starts
                         .iter()
                         .find(|(name, _)| *name == file)
@@ -693,16 +1276,31 @@ fn contents_of(
 /// contents. The marking is `epub:type`, but the prefix is chosen by whoever
 /// wrote the file, so the attribute is matched by its local name.
 fn read_nav(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> {
+    read_nav_kind(xml, base, "toc")
+}
+
+fn read_nav_kind(xml: &str, base: &str, kind: &str) -> Vec<(String, String, Option<String>, u8)> {
     let mut found = Vec::new();
     let mut in_toc = false;
     let mut depth: u8 = 0;
     let mut nav_depth = 0usize;
     let mut href: Option<String> = None;
+    let mut label = String::new();
+    let mut alternate = None;
     for_each_element(xml, |name, inside, closing, before| {
+        if href.is_some() {
+            label.push_str(before);
+        }
         match (closing, name) {
             (false, "nav") => {
                 nav_depth += 1;
-                if !in_toc && is_toc_nav(inside) {
+                if !in_toc
+                    && ((kind == "toc" && is_toc_nav(inside))
+                        || semantic_type(inside).is_some_and(|v| {
+                            v.split_whitespace()
+                                .any(|word| word.eq_ignore_ascii_case(kind))
+                        }))
+                {
                     in_toc = true;
                     nav_depth = 1;
                     depth = 0;
@@ -721,11 +1319,21 @@ fn read_nav(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> 
             (true, "ol") if in_toc => depth = depth.saturating_sub(1),
             (false, "a") if in_toc => {
                 href = attribute(inside, "href").map(decode_entities);
+                label.clear();
+                alternate = attribute(inside, "aria-label").map(decode_entities);
+            }
+            (false, "img") if href.is_some() => {
+                if let Some(alt) = attribute(inside, "alt").or_else(|| attribute(inside, "title")) {
+                    label.push_str(alt);
+                }
             }
             (true, "a") if in_toc => {
                 if let Some(target) = href.take() {
                     found.push((
-                        decode_entities(before),
+                        alternate
+                            .take()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| decode_entities(&label)),
                         resolve(base, &target),
                         fragment_of(&target),
                         depth.saturating_sub(1),
@@ -738,16 +1346,26 @@ fn read_nav(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> 
     found
 }
 
+fn semantic_type(tag: &str) -> Option<&str> {
+    let key = tag.split_whitespace().find_map(|word| {
+        let key = word.split('=').next()?;
+        (key == "type" || key.ends_with(":type")).then_some(key)
+    })?;
+    attribute(tag, key)
+}
+
 /// Whether this `nav` is the one holding the table of contents.
 fn is_toc_nav(inside: &str) -> bool {
-    inside.split_whitespace().any(|word| {
-        let mut parts = word.splitn(2, '=');
-        let key = parts.next().unwrap_or_default();
-        let local = key.rsplit(':').next().unwrap_or(key);
-        local == "type"
-            && parts
-                .next()
-                .is_some_and(|value| value.trim_matches(['"', '\'']).eq_ignore_ascii_case("toc"))
+    [
+        (semantic_type(inside), "toc"),
+        (attribute(inside, "role"), "doc-toc"),
+    ]
+    .iter()
+    .any(|(value, token)| {
+        value.is_some_and(|v| {
+            v.split_whitespace()
+                .any(|word| word.eq_ignore_ascii_case(token))
+        })
     })
 }
 
@@ -759,7 +1377,7 @@ fn is_toc_nav(inside: &str) -> bool {
 /// sections. Each point instead claims its place in the list the moment it
 /// opens, and the label and target are written into that place as they arrive,
 /// which keeps the contents in the order the book states them.
-fn read_ncx(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> {
+fn read_ncx(xml: &str, base: &str, kind: &str) -> Vec<(String, String, Option<String>, u8)> {
     let mut found: Vec<(Option<String>, Option<String>, u8)> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut in_label = false;
@@ -769,12 +1387,12 @@ fn read_ncx(xml: &str, base: &str) -> Vec<(String, String, Option<String>, u8)> 
         // matching them the way the file does finds nothing at all.
         let local = name.rsplit(':').next().unwrap_or(name);
         match (closing, local) {
-            (false, "navpoint") => {
+            (false, tag) if tag == kind => {
                 let depth = u8::try_from(stack.len()).unwrap_or(u8::MAX);
                 stack.push(found.len());
                 found.push((None, None, depth));
             }
-            (true, "navpoint") => {
+            (true, tag) if tag == kind => {
                 stack.pop();
             }
             (false, "navlabel") => in_label = true,
@@ -826,9 +1444,15 @@ const MAX_ONE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 /// A book's archive holds cover art, publisher marks and the stylesheet's own
 /// decorations that no page refers to, so the blocks decide what is worth
 /// carrying rather than the manifest.
-fn images_of(archive: &Archive<'_>, builder: &Builder) -> BTreeMap<String, Vec<u8>> {
-    let mut images: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut total = 0usize;
+fn images_of(archive: &Archive<'_>, builder: &mut Builder) -> BTreeMap<String, Vec<u8>> {
+    let mut images = std::mem::take(&mut builder.document.images);
+    let mut total = images.values().map(Vec::len).sum::<usize>()
+        + builder
+            .document
+            .plate_art
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>();
     for block in builder.blocks() {
         let Block::Picture { name, .. } = block else {
             continue;
@@ -847,63 +1471,6 @@ fn images_of(archive: &Archive<'_>, builder: &Builder) -> BTreeMap<String, Vec<u
         images.insert(name.clone(), bytes);
     }
     images
-}
-
-/// Removes a table of contents printed into the middle of the book.
-///
-/// A book's contents is navigation, not prose, and the reader now has the real
-/// one on a screen of its own. Left in, it arrives as a wall of chapter
-/// numbers: Project Gutenberg writes its contents as a `<p class="toc">` full
-/// of links separated by line breaks, and a line break is folded into a space
-/// by the paginator, so sixty-one chapter numbers become one paragraph. That
-/// paragraph was the first thing a reader saw on opening Pride and Prejudice.
-///
-/// Marked by three different conventions and any of them will do: the EPUB 3
-/// semantic `epub:type`, the publishing ARIA role, and the class Gutenberg
-/// actually writes. Only the element's own text goes -- the rest of the file
-/// is left exactly as it was, because a contents block sits inside a title
-/// page often enough that dropping the whole file would take the title with
-/// it.
-fn strip_toc(xml: &str) -> String {
-    let mut out = String::with_capacity(xml.len());
-    let mut rest = xml;
-    while let Some(at) = rest.find('<') {
-        let (before, tail) = rest.split_at(at);
-        out.push_str(before);
-        let Some(end) = tail.find('>') else {
-            out.push_str(tail);
-            return out;
-        };
-        let inside = &tail[1..end];
-        let name = element_name(inside);
-        if !inside.starts_with('/') && is_contents_element(inside) {
-            rest = skip_element(&tail[end + 1..], &name);
-            continue;
-        }
-        out.push_str(&tail[..=end]);
-        rest = &tail[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Whether an element is marked as a table of contents.
-fn is_contents_element(inside: &str) -> bool {
-    for (key, wanted) in [("type", "toc"), ("role", "doc-toc"), ("class", "toc")] {
-        let Some(value) = attribute(inside, key) else {
-            continue;
-        };
-        // `class` and `epub:type` are both space-separated lists, so the mark
-        // has to be one of the words: a `class="tocsomething"` is not a table
-        // of contents, and neither is `class="not-toc"`.
-        if value
-            .split_whitespace()
-            .any(|word| word.eq_ignore_ascii_case(wanted))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// The part of an href after the `#`, when it names one.
@@ -1104,12 +1671,15 @@ fn root_file(xml: &str) -> Option<String> {
 /// One file listed in the package's manifest.
 struct Item {
     href: String,
+    fallback: Option<String>,
     media_type: String,
 }
 
 /// What the package document says.
+#[derive(Default)]
 struct Package {
     title: Option<String>,
+    subtitle: Option<String>,
     author: Option<String>,
     language: Option<String>,
     publisher: Option<String>,
@@ -1117,6 +1687,12 @@ struct Package {
     manifest: BTreeMap<String, Item>,
     /// Spine entries in order, each with whether it is part of the main flow.
     spine: Vec<(String, bool)>,
+    spread: SpreadPolicy,
+    sides: BTreeMap<usize, PageSide>,
+    spread_overrides: BTreeMap<usize, SpreadPolicy>,
+    pre_paginated: bool,
+    rtl: Option<bool>,
+    layout_overrides: BTreeMap<usize, bool>,
     /// The identifier of the EPUB 3 navigation document, when the manifest
     /// marks one with `properties="nav"`.
     nav: Option<String>,
@@ -1128,6 +1704,7 @@ struct Package {
     /// it. The navigation document is preferred when there is one, and the NCX
     /// is what the great majority of Project Gutenberg's books actually carry.
     ncx: Option<String>,
+    guide: Vec<(String, String)>,
     /// The manifest identifier marked `properties="cover-image"`, which is
     /// how EPUB 3 names its cover.
     cover_image: Option<String>,
@@ -1138,7 +1715,138 @@ struct Package {
     cover_page: Option<String>,
 }
 
+// OPF identifiers and their references have XML token whitespace rules.
+fn package_id(value: &str) -> String {
+    decode_entities(value).trim().to_owned()
+}
+
 impl Package {
+    fn recto(&self) -> PageSide {
+        if self.rtl == Some(true) {
+            PageSide::Left
+        } else {
+            PageSide::Right
+        }
+    }
+
+    fn place_leaf(
+        &self,
+        doc: &mut Document,
+        start: usize,
+        index: usize,
+        side: PageSide,
+    ) -> PageSide {
+        let policy = self
+            .spread_overrides
+            .get(&index)
+            .copied()
+            .unwrap_or(self.spread);
+        doc.spine_policies.insert(start, policy);
+        if let Some(side) = self.sides.get(&index) {
+            doc.spine_sides.insert(start, *side);
+        }
+        if !matches!(doc.blocks.get(start),Some(Block::Picture{name,..}) if name.starts_with(FIXED_PREFIX))
+        {
+            return self.recto();
+        }
+        let side = self.sides.get(&index).copied().unwrap_or(side);
+        doc.spreads.insert(start, Spread { policy, side });
+        match side {
+            PageSide::Left => PageSide::Right,
+            PageSide::Right => PageSide::Left,
+            PageSide::Center => self.recto(),
+        }
+    }
+
+    fn placement(&mut self, inside: &str) {
+        for prop in attribute(inside, "properties")
+            .unwrap_or_default()
+            .split_whitespace()
+        {
+            let at = self.spine.len();
+            let side = match prop.strip_prefix("rendition:").unwrap_or(prop) {
+                "page-spread-left" => PageSide::Left,
+                "page-spread-right" => PageSide::Right,
+                "page-spread-center" => PageSide::Center,
+                _ => {
+                    if let Some(policy) = prop
+                        .strip_prefix("rendition:spread-")
+                        .and_then(SpreadPolicy::parse)
+                    {
+                        self.spread_overrides.insert(at, policy);
+                    }
+                    continue;
+                }
+            };
+            self.sides.insert(at, side);
+        }
+    }
+
+    fn add_reference(&mut self, tag: &str) {
+        let Some(href) = attribute(tag, "href").map(decode_entities) else {
+            return;
+        };
+        let kind = attribute(tag, "type").unwrap_or_default();
+        if kind.eq_ignore_ascii_case("cover") {
+            self.cover_page = Some(href.clone());
+        }
+        let title = attribute(tag, "title").unwrap_or(kind);
+        if self.guide.len() < MAX_CONTENTS && !title.is_empty() {
+            self.guide.push((decode_entities(title), href));
+        }
+    }
+
+    fn add_item(&mut self, inside: &str) {
+        let id = attribute(inside, "id").map(package_id);
+        let href = attribute(inside, "href").map(decode_entities);
+        if let (Some(id), Some(href)) = (id, href) {
+            // `properties` is a space-separated list, so `nav` has to
+            // be matched as one of its words: a stylesheet marked
+            // `navigation-only` is not the navigation document.
+            let properties = attribute(inside, "properties").unwrap_or_default();
+            if properties.split_whitespace().any(|word| word == "nav") {
+                self.nav = Some(id.clone());
+            }
+            if properties
+                .split_whitespace()
+                .any(|word| word == "cover-image")
+            {
+                self.cover_image = Some(id.clone());
+            }
+            self.manifest.insert(
+                id,
+                Item {
+                    href,
+                    fallback: attribute(inside, "fallback").map(package_id),
+                    media_type: attribute(inside, "media-type")
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
+                },
+            );
+        }
+    }
+
+    fn fallback_source(&self, id: &str, item: &Item) -> Option<&str> {
+        let original = self.manifest.get(id)?;
+        (original.href != item.href).then_some(&original.href)
+    }
+
+    fn readable(&self, id: &str, fixed: bool) -> Option<&Item> {
+        // A foreign spine item can name an XHTML alternative. Bound the
+        // walk even for a cyclic manifest or a long chain repeated in the spine.
+        let mut item = self.manifest.get(id)?;
+        for _ in 0..32 {
+            if (fixed && fixed::bitmap(&item.media_type))
+                || item.media_type == "image/svg+xml"
+                || is_readable(&item.media_type, &item.href)
+            {
+                return Some(item);
+            }
+            item = self.manifest.get(item.fallback.as_ref()?)?;
+        }
+        None
+    }
+
     /// The identifiers to read, in order.
     ///
     /// Entries marked `linear="no"` are outside the reading flow (a cover
@@ -1146,37 +1854,36 @@ impl Package {
     /// book whose *every* entry is marked that way is a book somebody's tool
     /// mislabelled, and honouring the marking there yields nothing at all, so
     /// in that case the marking is ignored and the whole spine is read.
-    fn reading_order(&self) -> impl Iterator<Item = &String> {
+    fn reading_order(&self) -> impl Iterator<Item = (usize, &String, bool)> {
         let any_linear = self.spine.iter().any(|(_, linear)| *linear);
         self.spine
             .iter()
-            .filter(move |(_, linear)| *linear || !any_linear)
-            .map(|(id, _)| id)
+            .enumerate()
+            .filter(move |(_, (_, linear))| *linear || !any_linear)
+            .map(|(index, (id, _))| {
+                (
+                    index,
+                    id,
+                    *self
+                        .layout_overrides
+                        .get(&index)
+                        .unwrap_or(&self.pre_paginated),
+                )
+            })
     }
 }
 
 /// Reads the package document.
 fn read_package(xml: &str) -> Package {
-    let mut package = Package {
-        title: None,
-        author: None,
-        language: None,
-        publisher: None,
-        modified: None,
-        manifest: BTreeMap::new(),
-        spine: Vec::new(),
-        nav: None,
-        ncx: None,
-        cover_image: None,
-        cover_meta: None,
-        cover_page: None,
-    };
+    let mut package = Package::default();
     // The same element names appear in more than one place (`<title>` is in
     // the metadata and also in a `<guide>` reference) so the section matters.
     let mut in_metadata = false;
     // A `<meta>` names what it holds in its opening tag and holds it before
     // its closing one, so the name is kept until the value arrives.
     let mut meta_property = None;
+    let mut titles = Titles::default();
+    let mut creators = Vec::new();
     for_each_element(xml, |name, inside, closing, before| {
         // A namespace prefix is chosen by whoever wrote the file. `dc:title`
         // and a `title` under a default Dublin Core namespace are the same
@@ -1186,11 +1893,13 @@ fn read_package(xml: &str) -> Package {
         match (closing, local) {
             (false, "metadata") => in_metadata = true,
             (true, "metadata") => in_metadata = false,
-            (true, "title") if in_metadata && package.title.is_none() => {
-                package.title = Some(decode_entities(before));
-            }
-            (true, "creator") if in_metadata && package.author.is_none() => {
-                package.author = Some(decode_entities(before));
+            (false, "title") if in_metadata => titles.begin(inside),
+            (true, "title") if in_metadata => titles.finish(before),
+            (true, "creator") if in_metadata && creators.len() < 16 => {
+                let name = collapse(&decode_entities(before));
+                if !name.is_empty() && !creators.contains(&name) {
+                    creators.push(name);
+                }
             }
             (true, "language") if in_metadata && package.language.is_none() => {
                 package.language = Some(decode_entities(before));
@@ -1200,65 +1909,101 @@ fn read_package(xml: &str) -> Package {
             }
             (false, "meta") if in_metadata => {
                 meta_property = attribute(inside, "property").map(decode_entities);
+                if meta_property.as_deref() == Some("title-type") {
+                    titles.refining = attribute(inside, "refines")
+                        .and_then(|s| s.strip_prefix('#'))
+                        .map(decode_entities);
+                }
                 if attribute(inside, "name").is_some_and(|name| name == "cover") {
                     package.cover_meta = attribute(inside, "content").map(decode_entities);
                 }
             }
             (true, "meta") => {
+                if meta_property.as_deref() == Some("rendition:spread") {
+                    package.spread = SpreadPolicy::parse(before.trim()).unwrap_or_default();
+                }
+                if meta_property.as_deref() == Some("rendition:layout") {
+                    package.pre_paginated = before.trim() == "pre-paginated";
+                }
+                if meta_property.as_deref() == Some("title-type") {
+                    titles.refine(before.trim());
+                }
                 if meta_property.take().as_deref() == Some("dcterms:modified")
                     && package.modified.is_none()
                 {
                     package.modified = Some(decode_entities(before));
                 }
             }
-            (false, "item") => {
-                let id = attribute(inside, "id").map(decode_entities);
-                let href = attribute(inside, "href").map(decode_entities);
-                if let (Some(id), Some(href)) = (id, href) {
-                    // `properties` is a space-separated list, so `nav` has to
-                    // be matched as one of its words: a stylesheet marked
-                    // `navigation-only` is not the navigation document.
-                    let properties = attribute(inside, "properties").unwrap_or_default();
-                    if properties.split_whitespace().any(|word| word == "nav") {
-                        package.nav = Some(id.clone());
-                    }
-                    if properties
-                        .split_whitespace()
-                        .any(|word| word == "cover-image")
-                    {
-                        package.cover_image = Some(id.clone());
-                    }
-                    package.manifest.insert(
-                        id,
-                        Item {
-                            href,
-                            media_type: attribute(inside, "media-type")
-                                .unwrap_or_default()
-                                .to_ascii_lowercase(),
-                        },
-                    );
-                }
-            }
-            (false, "reference")
-                if attribute(inside, "type")
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("cover")) =>
-            {
-                package.cover_page = attribute(inside, "href").map(decode_entities);
-            }
+            (false, "item") => package.add_item(inside),
+            (false, "reference") => package.add_reference(inside),
             (false, "spine") => {
-                package.ncx = attribute(inside, "toc").map(decode_entities);
+                package.rtl = match attribute(inside, "page-progression-direction") {
+                    Some("rtl") => Some(true),
+                    Some("ltr") => Some(false),
+                    _ => None,
+                };
+                package.ncx = attribute(inside, "toc").map(package_id);
             }
             (false, "itemref") => {
-                if let Some(id) = attribute(inside, "idref").map(decode_entities) {
+                if let Some(id) = attribute(inside, "idref").map(package_id) {
                     let linear = attribute(inside, "linear")
                         .is_none_or(|value| !value.eq_ignore_ascii_case("no"));
+                    if let Some(fixed) =
+                        attribute(inside, "properties").and_then(fixed::override_layout)
+                    {
+                        package.layout_overrides.insert(package.spine.len(), fixed);
+                    }
+                    package.placement(inside);
                     package.spine.push((id, linear));
                 }
             }
             _ => {}
         }
     });
+    if !creators.is_empty() {
+        package.author = Some(creators.join(", "));
+    }
+    titles.apply(&mut package);
     package
+}
+
+/// Reading Systems 3.3 §5.3 gives the first dc:title priority. A
+/// refinement can name a later title as a subtitle in either XML order.
+#[derive(Default)]
+struct Titles {
+    id: Option<String>,
+    refining: Option<String>,
+    values: Vec<(Option<String>, String)>,
+    subtitle: Option<String>,
+}
+
+impl Titles {
+    fn begin(&mut self, tag: &str) {
+        self.id = attribute(tag, "id").map(decode_entities);
+    }
+
+    fn finish(&mut self, text: &str) {
+        if self.values.len() < 64 && !text.trim().is_empty() {
+            self.values
+                .push((self.id.take(), collapse(&decode_entities(text))));
+        }
+    }
+
+    fn refine(&mut self, kind: &str) {
+        if kind == "subtitle" {
+            self.subtitle = self.refining.take();
+        }
+    }
+
+    fn apply(self, book: &mut Package) {
+        let mut titles = self.values.into_iter();
+        book.title = titles.next().map(|(_, text)| text);
+        if let Some(wanted) = self.subtitle {
+            book.subtitle = titles
+                .find(|(id, _)| id.as_ref() == Some(&wanted))
+                .map(|(_, text)| text);
+        }
+    }
 }
 
 /// Whether a manifest entry is something with words in it.
@@ -1269,7 +2014,9 @@ fn read_package(xml: &str) -> Package {
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn is_readable(media_type: &str, href: &str) -> bool {
     if !media_type.is_empty() {
-        return media_type.contains("xhtml") || media_type.contains("text/html");
+        return media_type.contains("xhtml")
+            || media_type.contains("text/html")
+            || media_type == "application/x-dtbook+xml";
     }
     let path = href.split(['#', '?']).next().unwrap_or(href);
     let lower = path.to_ascii_lowercase();
@@ -1302,6 +2049,18 @@ fn for_each_element(xml: &str, mut visit: impl FnMut(&str, &str, bool, &str)) {
         }
         let name = element_name(inside);
         visit(&name, inside, inside.starts_with('/'), before);
+        // XML exports often protect an entire SVG stylesheet with
+        // CDATA. Pass it as text, without treating its contents as tags.
+        if name == "style" && !inside.starts_with('/') && !inside.ends_with('/') {
+            if let Some(data) = rest.trim_start().strip_prefix("<![CDATA[") {
+                if let Some((css, tail)) = data.split_once("]]>") {
+                    if let Some(after) = tail.trim_start().strip_prefix("</style>") {
+                        visit("style", "/style", true, css);
+                        rest = after;
+                    }
+                }
+            }
+        }
         // A tag that closes itself both opens and closes. Without this, the
         // text after `<title/>` would be read as the title's content.
         if inside.ends_with('/') && !inside.starts_with('/') {
@@ -1343,7 +2102,7 @@ fn resolve(base: &str, href: &str) -> String {
             other => parts.push(other),
         }
     }
-    parts.join("/")
+    zip::canonical_path(parts.join("/"))
 }
 
 /// Undoes percent escapes, leaving anything that is not one alone.
@@ -2046,6 +2805,359 @@ mod tests {
         )
     }
 
+    #[test]
+    fn only_a_repeated_caption_is_removed_from_a_chapter_label() {
+        let package = opf(
+            r#"<itemref idref="chapter"/>"#,
+            r#"<item id="chapter" href="c.xhtml"/><item id="n" properties="nav" href="nav.xhtml"/>"#,
+        );
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            (
+                "OEBPS/c.xhtml",
+                br#"<h2 id="a"><span class="caption">Home.</span><br/>Chapter I</h2>
+                <h2 id="b"><span class="caption">Away.</span><br/>Chapter II</h2>
+                <h2 id="c"><a id="PART_XIV"/><span class="caption">Return.</span><br/>PARTXIV.</h2>
+                <h2 id="d">PARTXV.</h2>"#,
+            ),
+            (
+                "OEBPS/nav.xhtml",
+                br#"<nav epub:type="toc"><a href="c.xhtml#a">Home. Chapter I</a>
+                <a href="c.xhtml#b">Away. A new voyage</a>
+                <a href="c.xhtml#c">Return. PARTXIV.</a>
+                <a href="c.xhtml#d">PARTXV.</a></nav>"#,
+            ),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.contents[0].title, "Chapter I");
+        assert_eq!(doc.contents[0].block, 0);
+        assert_eq!(doc.contents[1].title, "Away. A new voyage");
+        assert_eq!(doc.contents[2].title, "PART XIV.");
+        assert_eq!(doc.blocks[5].text(), Some("PART XIV."));
+        assert_eq!(doc.contents[3].title, "PARTXV.");
+    }
+
+    #[test]
+    fn epub_ids_and_paths_resolve_across_xml_whitespace_and_unicode_spellings() {
+        let package = opf(
+            r#"<itemref idref=" chapter "/>"#,
+            r#"<item id="chapter " href="cafe%CC%81.xhtml"/><item id="n" properties="nav" href="nav.xhtml"/>"#,
+        );
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/café.xhtml", br#"<html><head><script src="empty.js"/></head><body><p>Welcome</p><h2 id="c">Coffee</h2></body></html>"#),
+            ("OEBPS/nav.xhtml", r#"<nav epub:type="toc"><a href="café.xhtml#c">At the table</a></nav>"#.as_bytes()),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.blocks[0].text(), Some("Welcome"));
+        assert_eq!(doc.contents[0].title, "At the table");
+        assert_eq!(doc.contents[0].block, 1);
+    }
+
+    #[test]
+    fn legacy_dtbook_spine_items_keep_their_headings_and_paragraphs() {
+        let package = opf(
+            r#"<itemref idref="legacy"/>"#,
+            r#"<item id="legacy" media-type="application/x-dtbook+xml" href="chapter.xml"/>"#,
+        );
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/chapter.xml", b"<dtbook><book><bodymatter><level1><h1>North</h1><p>The coast.</p></level1></bodymatter></book></dtbook>"),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.blocks[0].text(), Some("North"));
+        assert_eq!(doc.blocks[1].text(), Some("The coast."));
+    }
+
+    #[test]
+    fn guide_and_ncx_resolve_a_marked_blank_and_a_print_page() {
+        let package = opf(
+            r#"<itemref idref="blank"/><itemref idref="a"/>"#,
+            r#"<item id="a" href="a.xhtml"/><item id="blank" href="blank.xhtml"/><item id="n" href="nav/old.ncx"/>"#,
+        ).replace("<spine>",r#"<spine toc="n">"#)
+         .replace("</package>",r#"<guide><reference type="text" title="Begin" href="a.xhtml#p"/></guide></package>"#);
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/blank.xhtml",br#"<html><body class="blank-page"></body></html>"#),
+            ("OEBPS/a.xhtml",br#"<p id="p">Beginning</p>"#),
+            ("OEBPS/nav/old.ncx",br#"<ncx><pageList><pageTarget><navLabel><text>ix</text></navLabel><content src="../a.xhtml#p"/></pageTarget></pageList></ncx>"#),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert!(matches!(&doc.blocks[0], Block::Picture {alt, ..} if alt.is_empty()));
+        assert_eq!(doc.landmarks[0].title, "Begin");
+        assert_eq!(doc.landmarks[0].block, 2);
+        assert_eq!(doc.print_pages[0].title, "ix");
+        assert_eq!(doc.print_pages[0].block, 2);
+    }
+
+    #[test]
+    fn a_bitmap_spine_and_a_local_svg_image_keep_their_art_instead_of_fallback_text() {
+        let package = opf(
+            r#"<itemref idref="bitmap" properties="rendition:layout-pre-paginated"/><itemref idref="svg"/>"#,
+            r#"<item id="bitmap" media-type="image/jpeg" href="art.jpg" fallback="alt"/>
+            <item id="svg" media-type="image/svg+xml" href="art/page.svg"/>
+            <item id="alt" href="fallback.xhtml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/art.jpg",&[255,216,255,217]),
+            ("OEBPS/fallback.xhtml",b"<p>Fallback</p>"),
+            ("OEBPS/art/page.svg",br#"<svg viewBox="0 0 80 80"><style>.label {font-size:20px}</style><style type="text/css"><![CDATA[.label {letter-spacing:2px}]]></style><defs><filter id="blur"><feGaussianBlur/></filter></defs><image href="../art.jpg"/><text class="label">Plate</text></svg>"#),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.images["epub-fixed:0"], [255, 216, 255, 217]);
+        let svg = std::str::from_utf8(&doc.images["epub-fixed:1"]).unwrap();
+        assert!(svg.contains("data:image/jpeg;base64,"));
+        assert!(svg.contains("font-size:20px"));
+        assert!(svg.contains("letter-spacing:2px"));
+        assert!(!svg.contains("<style") && !svg.contains("<filter"));
+    }
+
+    #[test]
+    fn fixed_position_resolves_insets_padding_and_stacking_before_paint() {
+        let package = opf(
+            r#"<itemref idref="one" properties="rendition:layout-pre-paginated"/>"#,
+            r#"<item id="one" media-type="application/xhtml+xml" href="one.xhtml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/one.xhtml",br#"<meta name="viewport" content="width=400,height=600"/>
+            <body><div style="position:absolute; top:calc(10vh + 10px); left:10vw; right:10%; height:120px; padding:10px; box-sizing:border-box; z-index:2; background-color:silver; transform:rotate(5deg)">
+            <p style="position:absolute; inset-inline-start:10%; inset-block-start:1em; font-size:20px">Front</p></div>
+            <div style="position:absolute;inset:10% 5%;background-color:white">Back</div></body>"#),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        let svg = std::str::from_utf8(&doc.images["epub-fixed:0"]).unwrap();
+        assert!(
+            svg.contains(r#"x="40" y="70" width="320" height="120""#),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(r#"x="80" y="120""#) && svg.contains("rotate(5)"),
+            "{svg}"
+        );
+        assert!(
+            svg.find(">Back<").unwrap() < svg.find(">Front<").unwrap(),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn fixed_pages_share_bitmap_layers_and_place_text_from_the_far_edges() {
+        let package = opf(
+            r#"<itemref idref="one" properties="rendition:layout-pre-paginated"/>"#,
+            r#"<item id="one" media-type="application/xhtml+xml" href="one.xhtml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/p.jpg",&[255,216,255,217]),
+            ("OEBPS/one.xhtml",r#"<meta name="viewport" content="width=400,height=600"/>
+            <body style="background-image:url(p.jpg)"><img src="p.jpg"/>
+            <p style="right:10%;bottom:10%;width:100px;height:60px;text-align:right;font-size:20px;font-family:Ink;font-style:italic">Caption</p>
+            <p style="writing-mode:vertical-rl;font-size:20px">山水</p></body>"#.as_bytes())]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.plate_art.len(), 1);
+        let svg = std::str::from_utf8(&doc.images["epub-fixed:0"]).unwrap();
+        assert_eq!(svg.matches("epub-art-0").count(), 2, "{svg}");
+        assert!(
+            svg.contains(r#"x="360" y="500""#) && svg.contains(r#"font-family="Ink""#),
+            "{svg}"
+        );
+        assert!(svg.contains(">山</text>") && svg.contains(">水</text>"));
+    }
+
+    #[test]
+    fn mixed_layout_respects_spine_overrides_blank_pages_and_svg() {
+        let package = opf(
+            r#"<itemref idref="a"/><itemref idref="blank"/><itemref idref="art"/><itemref idref="text" properties="rendition:layout-reflowable"/>"#,
+            r#"<item id="a" href="a.xhtml"/><item id="blank" href="blank.xhtml"/>
+            <item id="art" href="art.svg" media-type="image/svg+xml"/>
+            <item id="text" href="b.xhtml"/>"#,
+        ).replace("</metadata>",r#"<meta property="rendition:layout">pre-paginated</meta></metadata>"#)
+         .replace("<spine>",r#"<spine page-progression-direction="rtl">"#);
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/a.xhtml",br#"<html><head><meta name="viewport" content="width=500, height=300"/><style>.label {left:20%; top:40px; font-size:22px}</style></head><body><p class="label" id="title">A &amp; B</p></body></html>"#),
+            ("OEBPS/blank.xhtml",b"<html><body></body></html>"),
+            ("OEBPS/art.svg",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 50"><circle cx="9" cy="10" r="5"/></svg>"#),
+            ("OEBPS/b.xhtml",b"<p>Afterword</p>"),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.right_to_left, Some(true));
+        assert_eq!(doc.blocks.len(), 7);
+        assert_eq!(doc.anchors["OEBPS/a.xhtml#title"], 0);
+        assert_eq!(doc.anchors["OEBPS/blank.xhtml"], 2);
+        assert_eq!(doc.spreads[&0].side, super::PageSide::Left);
+        assert_eq!(doc.spreads[&2].side, super::PageSide::Right);
+        assert!(!doc.spreads.contains_key(&6));
+        assert_eq!(doc.blocks[6].text(), Some("Afterword"));
+        let svg = std::str::from_utf8(&doc.images["epub-fixed:0"]).unwrap();
+        assert!(
+            svg.contains("0 0 500 300")
+                && svg.contains("A &amp; B")
+                && svg.contains(r#"x="100" y="62""#),
+            "{svg}"
+        );
+        assert!(doc.images.contains_key("epub-fixed:2"));
+        assert!(!doc.truncated);
+    }
+
+    #[test]
+    fn spine_fallback_preserves_links_and_stops_on_cycles() {
+        let package = opf(
+            r#"<itemref idref="a"/><itemref idref="bad"/><itemref idref="foreign"/>"#,
+            r#"<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+            <item id="bad" href="broken.bin" media-type="application/octet-stream" fallback="bad"/>
+            <item id="foreign" href="page.bin" media-type="application/octet-stream" fallback="other"/>
+            <item id="other" href="page.dat" media-type="application/octet-stream" fallback="b"/>
+            <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/a.xhtml", br#"<p><a href="page.bin">Turn</a></p>"#),
+            ("OEBPS/b.xhtml", b"<p>Alternative text.</p>"),
+        ]);
+        let book = parse(&bytes).unwrap();
+        let at = book.destination(&book.links[0]).unwrap();
+        assert_eq!(book.blocks[at].text(), Some("Alternative text."));
+        assert_eq!(book.anchors["OEBPS/b.xhtml"], at);
+    }
+
+    #[test]
+    fn a_chapter_anchor_at_the_file_seam_lands_on_the_next_heading() {
+        let package = opf(
+            r#"<itemref idref="a"/><itemref idref="b"/>"#,
+            r#"<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+            <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let bytes=archive(&[("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/a.xhtml",br##"<h1>A Book</h1><h2>By A. Writer</h2><hr/><p class="toc"><a href="#next">A chapter</a></p><p><a id="next"></a></p>"##),
+            ("OEBPS/b.xhtml",br#"<h2>A chapter</h2><p>Prose.</p><a id="end"></a>"#)]);
+        let book = parse(&bytes).unwrap();
+        assert_eq!(book.title_page, Some(0..2));
+        let at = book.destination(&book.links[0]).unwrap();
+        assert_eq!(book.blocks[at].text(), Some("A chapter"));
+        assert!(!book.anchors.contains_key("OEBPS/b.xhtml#end"));
+    }
+
+    #[test]
+    fn each_spine_item_uses_its_own_cascade_and_navigation() {
+        let package = opf(
+            r#"<itemref idref="a"/><itemref idref="b"/><itemref idref="n" linear="no"/>"#,
+            r#"<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+            <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+            <item id="n" href="notes.xhtml" media-type="application/xhtml+xml"/>
+            <item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+            <item id="first" href="styles/a.css" media-type="text/css"/>
+            <item id="second" href="b.css" media-type="text/css"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/a.xhtml",br#"<html><link rel="stylesheet" href="styles/a.css"/>
+                <section epub:type="titlepage"><h1>A Book</h1><p>by An Author</p></section>
+                <section epub:type="chapter" class="opening"><p class="lead" id="start" style="text-align:center">First <a href="notes.xhtml#note">1</a></p></section></html>"#),
+            ("OEBPS/b.xhtml",br#"<html><link rel="stylesheet" href="b.css"/><p class="lead">Second</p></html>"#),
+            ("OEBPS/styles/a.css",b"@import '../b.css'; .opening .lead {text-align:left!important; margin: 1em 0 2em; font-variant:small-caps} .lead::first-letter {float:left; font-size:3em}"),
+            ("OEBPS/b.css",b".lead {text-align:right;line-height:1.4}"),
+            ("OEBPS/nav.xhtml",br#"<nav epub:type="landmarks"><a href="a.xhtml#start">Start reading</a></nav>
+                <nav epub:type="page-list"><a href="a.xhtml#start">iv</a><a href="b.xhtml">1</a><a href="a.xhtml#missing">2</a></nav>"#),
+            ("OEBPS/notes.xhtml",br#"<p id="note">A note outside normal page turns.</p>"#)
+        ]);
+        let book = parse(&bytes).unwrap();
+        assert_eq!(book.title_page, Some(0..2));
+        assert_eq!(book.blocks.len(), 5);
+        let first = &book.rich[&2];
+        assert!(first.style.page_break_before);
+        assert_eq!(first.style.initial_lines, 3);
+        assert_eq!(first.style.line_height_percent, 140);
+        assert_eq!(first.style.margin_after_em, 200);
+        assert!(first.spans[0].style.small_caps);
+        assert_eq!(first.style.alignment, crate::TextAlignment::Start);
+        assert_eq!(book.rich[&4].style.alignment, crate::TextAlignment::End);
+        assert_eq!(book.rich[&4].style.initial_lines, 0);
+        assert_eq!(book.landmarks[0].block, 2);
+        assert_eq!(book.print_pages.len(), 2);
+        assert_eq!(book.print_pages[1].block, 4);
+        assert_eq!(book.auxiliary["OEBPS/notes.xhtml"].anchors["note"], 0);
+    }
+
+    #[test]
+    fn refined_titles_and_the_books_own_break_rules_survive_the_spine() {
+        let package = opf(
+            r#"<itemref idref="title"/><itemref idref="empty"/><itemref idref="thanks"/>"#,
+            r#"<item id="title" href="title.xhtml" media-type="application/xhtml+xml"/>
+               <item id="empty" href="empty.xhtml" media-type="application/xhtml+xml"/>
+               <item id="thanks" href="thanks.xhtml" media-type="application/xhtml+xml"/>
+               <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
+        ).replace("<dc:title>A Book</dc:title>", r##"
+            <dc:title id="name">A Book</dc:title>
+            <meta refines="#sub" property="title-type">subtitle</meta>
+            <meta refines="#name" property="title-type">main</meta>
+            <dc:title id="sub">A second line</dc:title>"##);
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            (
+                "OEBPS/title.xhtml",
+                br#"<style>h2 {page-break-before: always}
+                .no-break {page-break-before: avoid}</style>
+                <h1>A Book</h1><h3 id="sub">A second line</h3>
+                <h2 class="no-break">by A Person</h2>"#,
+            ),
+            ("OEBPS/empty.xhtml", b"<body><p> </p></body>"),
+            (
+                "OEBPS/thanks.xhtml",
+                br#"<body epub:type="frontmatter acknowledgments">
+                <p>With thanks</p><p>To my family.</p></body>"#,
+            ),
+            (
+                "OEBPS/nav.xhtml",
+                br#"<nav epub:type="frontmatter toc"><ol>
+                <li><a href="title.xhtml">Title</a></li>
+                <li><a href="title.xhtml#sub">Second line</a></li>
+                <li><a href="thanks.xhtml">With <span>thanks</span></a></li>
+                </ol></nav>"#,
+            ),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.title.as_deref(), Some("A Book"));
+        assert_eq!(doc.subtitle.as_deref(), Some("A second line"));
+        assert_eq!(doc.title_page, Some(0..3));
+        assert!(!doc.rich[&2].style.page_break_before);
+        assert!(doc.rich[&2].style.page_break_after);
+        assert_eq!(doc.contents.len(), 3);
+        assert_eq!(doc.contents[1].block, 1);
+        assert_eq!(doc.contents[2].title, "With thanks");
+        assert_eq!(doc.contents[2].block, 4);
+        assert!(doc.rich[&4].style.page_break_before);
+        assert!(doc.rich[&5].style.page_break_after);
+    }
+
+    #[test]
+    fn a_later_main_refinement_cannot_displace_the_first_title() {
+        let book = read_package(
+            r##"<metadata><dc:title>First</dc:title>
+            <dc:title id="second">Second</dc:title>
+            <meta refines="#second" property="title-type">main</meta></metadata>"##,
+        );
+        assert_eq!(book.title.as_deref(), Some("First"));
+    }
+
+    #[test]
+    fn a_label_can_name_a_navigation_entry_with_only_an_image() {
+        let entries = read_nav(
+            r#"<nav role="doc-toc"><ol><li>
+            <a href="one.xhtml" aria-label="Part One"><img src="one.png"/></a>
+            </li></ol></nav>"#,
+            "",
+        );
+        assert_eq!(entries[0].0, "Part One");
+    }
+
     fn a_book() -> Vec<u8> {
         let package = opf(
             r#"<itemref idref="one"/><itemref idref="two"/>"#,
@@ -2224,6 +3336,35 @@ mod tests {
         assert_eq!(font.media_type, "font/otf");
         assert_eq!(font.family.as_deref(), Some("Publisher Serif"));
         assert_eq!(font.bytes, bytes);
+    }
+
+    #[test]
+    fn compressed_faces_use_local_fallbacks_and_expand_before_registration() {
+        let package = opf(
+            r#"<itemref idref="one"/>"#,
+            r#"
+            <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+            <item id="css" href="book.css" media-type="text/css"/>
+            <item id="first" href="broken.woff" media-type="font/woff"/>
+            <item id="book" href="book.woff" media-type="font/woff"/>
+            <item id="display" href="display.woff2" media-type="font/woff2"/>"#,
+        );
+        let book = archive(&[
+            ("META-INF/container.xml",CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/one.xhtml",b"<p>Reading</p>"),
+            ("OEBPS/book.css",b"@font-face{font-family:Ink;src:url(broken.woff),url(book.woff)} @font-face{font-family:Ink; font-style:italic;src:url(display.woff2)}"),
+            ("OEBPS/broken.woff",b"wOFF"),
+            ("OEBPS/book.woff",include_bytes!("../../../docs/fonts/Literata-Regular.woff")),
+            ("OEBPS/display.woff2",include_bytes!("../../kobo-text/fonts/world/CobaltText.woff2")),
+        ]);
+        let doc = parse(&book).unwrap();
+        assert_eq!(doc.fonts.len(), 2);
+        assert!(doc.fonts["OEBPS/display.woff2"].italic);
+        for face in doc.fonts.values() {
+            assert_eq!(face.family.as_deref(), Some("Ink"));
+            assert!(face.bytes.starts_with(&[0, 1, 0, 0]) || face.bytes.starts_with(b"OTTO"));
+        }
     }
 
     #[test]
@@ -2420,7 +3561,7 @@ mod tests {
     }
 
     #[test]
-    fn a_contents_printed_into_the_book_is_not_read_as_prose() {
+    fn line_separated_contents_keep_one_target_per_row() {
         // Gutenberg writes its contents as a paragraph of links separated by
         // line breaks, and a line break folds into a space, so sixty-one
         // chapter numbers arrive as one paragraph. It was the first thing a
@@ -2446,7 +3587,7 @@ mod tests {
             .filter_map(|block| block.text())
             .collect();
         assert!(
-            !words.iter().any(|text| text.contains("Chapter I.")),
+            words.contains(&"Chapter I.") && words.contains(&"Chapter II."),
             "the contents was read as prose: {words:?}"
         );
         assert!(
@@ -2457,6 +3598,22 @@ mod tests {
             words.iter().any(|text| text.contains("A Book")),
             "the title went with it: {words:?}"
         );
+    }
+
+    #[test]
+    fn adjacent_contents_links_keep_their_own_anchors_and_leave_prose_alone() {
+        let book = crate::html::parse(
+            r##"<p class="toc">
+            <a id="first" href="#one">I., </a> <a id="second" href="#two">II.</a></p>
+            <p><a href="#one">This</a> <a href="#two">sentence</a> stays together.</p>"##,
+        );
+        assert_eq!(book.anchors["first"], 0);
+        assert_eq!(book.anchors["second"], 1);
+        assert_eq!(
+            book.links.iter().map(|link| link.block).collect::<Vec<_>>(),
+            [0, 1, 2, 2]
+        );
+        assert_eq!(book.blocks[2].text(), Some("This sentence stays together."));
     }
 
     #[test]
@@ -3288,7 +4445,7 @@ mod tests {
         // The older list says the same, for the readers that look there.
         let archive = Archive::open(&bytes).expect("an archive");
         let ncx = text_of(&archive.read("OEBPS/toc.ncx").expect("the older list"));
-        let older = read_ncx(&ncx, "OEBPS/");
+        let older = read_ncx(&ncx, "OEBPS/", "navpoint");
         assert_eq!(older.len(), lines.len());
         assert!(older
             .iter()

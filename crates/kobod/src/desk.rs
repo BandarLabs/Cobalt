@@ -1,6 +1,8 @@
 //! Sleep pictures never run application code. Keep private inputs local,
 //! read only the chosen source, and keep the network off the paint path.
-use kobo_ui::{DeskData, DeskPlace, SleepMoment, SleepScene as Scene};
+use kobo_ui::{
+    AppWallpaper, DeskData, DeskPlace, OfferedWallpaper, SleepMoment, SleepScene as Scene,
+};
 use std::{
     fs,
     io::Read,
@@ -239,6 +241,62 @@ fn family(root: &Path, now: SleepMoment, desk: bool, data: &mut DeskData) {
     }
 }
 
+/// The wallpaper `id` offers for the day it is, from the record it keeps in
+/// its own store under `state`.
+#[must_use]
+pub fn offered(state: &Path, id: &str, label: &str, now: SleepMoment) -> Option<OfferedWallpaper> {
+    let record = read(&state.join(id).join(AppWallpaper::KEY), 256 * 1024)?;
+    OfferedWallpaper::of(id, label, &record, now)
+}
+
+/// Every wallpaper an installed application offers, for Settings to list.
+///
+/// The records are looked for first, so a reader with fifty applications and
+/// one of these checks one signature and not fifty.
+#[must_use]
+pub fn all_offered(root: &Path, now: SleepMoment) -> Vec<OfferedWallpaper> {
+    let state = root.join("state");
+    offering(&state)
+        .into_iter()
+        .filter_map(|id| {
+            let label = crate::app_store::installed_label_of(root, &id)?;
+            offered(&state, &id, &label, now)
+        })
+        .collect()
+}
+
+/// The applications with a wallpaper record under `state`, by id, installed
+/// or not: a removed application's record stays with the rest of its data.
+#[must_use]
+pub fn offering(state: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = fs::read_dir(state)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| kobo_protocol::valid_app_id(id))
+        .filter(|id| {
+            state
+                .join(id)
+                .join(AppWallpaper::KEY)
+                .symlink_metadata()
+                .is_ok_and(|record| record.is_file())
+        })
+        .take(64)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The wallpaper of the application the owner chose one from. Nothing when
+/// it has been removed or its record cannot be read.
+fn chosen_app(root: &Path, now: SleepMoment) -> Option<OfferedWallpaper> {
+    let choice = record(&root.join("state/settings/sleep-picture-choice"))?;
+    let id = OfferedWallpaper::app_of(&choice)?;
+    let label = crate::app_store::installed_label_of(root, id)?;
+    offered(&root.join("state"), id, &label, now)
+}
+
 /// Choose an available offline alternative if the owner has no saved city.
 #[must_use]
 pub fn resolve(root: &Path, choice: Scene, now: SleepMoment, desk: bool) -> Scene {
@@ -288,6 +346,7 @@ pub fn local(root: &Path, scene: Scene, now: SleepMoment, desk: bool) -> DeskDat
             }
         }
         Scene::Sky | Scene::Weather | Scene::Daylight => data.place = place(root),
+        Scene::App => data.app = chosen_app(root, now),
         _ => {}
     }
     data
@@ -345,5 +404,41 @@ mod tests {
         ] {
             assert!(event(row).is_none());
         }
+    }
+
+    #[test]
+    fn a_wallpaper_is_read_from_its_own_application_and_only_while_that_is_installed() {
+        let root = std::env::temp_dir().join(format!("desk-apps-{}", std::process::id()));
+        let state = root.join("state");
+        for app in ["verses", "todo", "settings"] {
+            fs::create_dir_all(state.join(app)).unwrap();
+        }
+        let written = AppWallpaper {
+            title: "Poem of the day".into(),
+            hint: "A new poem each day.".into(),
+            pages: vec![kobo_ui::AppPage {
+                heading: "Hope".into(),
+                lines: vec!["Hope is the thing with feathers".into()],
+                ..kobo_ui::AppPage::default()
+            }],
+        };
+        fs::write(
+            state.join("verses").join(AppWallpaper::KEY),
+            written.encode(),
+        )
+        .unwrap();
+        fs::write(state.join("settings/sleep-picture-choice"), "app.verses").unwrap();
+        let now = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 0,
+        };
+        assert_eq!(offering(&state), ["verses"]);
+        let offer = offered(&state, "verses", "Verses", now).unwrap();
+        assert_eq!(offer.page.heading, "Hope");
+        // Nothing is installed under this root, so the record left behind is
+        // neither listed nor shown.
+        assert!(all_offered(&root, now).is_empty());
+        assert_eq!(local(&root, Scene::App, now, false).app, None);
+        fs::remove_dir_all(root).unwrap();
     }
 }

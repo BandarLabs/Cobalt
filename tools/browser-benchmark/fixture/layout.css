@@ -1,0 +1,10 @@
+body { margin: 0; color: #123456; }
+main { --unit: 10px; }
+.columns { width: 210px; height: 20px; gap: var(--unit); }
+.columns > div { background: green; }
+#grid { display: grid; grid-template-columns: 1fr 1fr; }
+#flex { display: flex; }
+#flex > div { flex: 1; }
+#query { container-type: inline-size; width: 180px; }
+@container (width > 160px) { #query > div { height: 23px; } }
+@media (width < 600px) { main { padding-left: calc(2 * var(--unit)); } }

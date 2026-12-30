@@ -1014,8 +1014,11 @@ impl Store {
         } else {
             "Keep Cobalt open until this finishes.".to_owned()
         };
+        // Back leaves the install under way and returns to the page it was
+        // asked for on. Unclaimed, it closed App Store in the middle of one.
         ScreenBuilder::new("store-working")
             .top_bar("App Store")
+            .owns_back(true)
             .splash(Some(Glyph::Download), format!("{action} {title}"), detail)
             .build()
     }

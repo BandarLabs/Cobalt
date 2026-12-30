@@ -34,6 +34,7 @@ mod detect;
 mod developer;
 mod devsession;
 mod dict;
+mod draft;
 mod drive;
 mod exports;
 mod feeds;
@@ -45,6 +46,7 @@ mod frame_recovery;
 mod harden;
 mod host_release;
 mod kept_apps;
+mod live;
 mod menu;
 mod mirror;
 mod musicstand;
@@ -470,6 +472,15 @@ impl SmokeStage {
 
 fn main() -> ExitCode {
     let arguments = env::args().skip(1).collect::<Vec<_>>();
+    if arguments.first().is_some_and(|arg| arg == "live") {
+        return match live::run(&arguments[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("kobo: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // One verb decides its own exit code. Every other command either worked or
     // did not, and flattening the reader's status to "something failed" would
     // make `kobo shell` the one thing here that cannot be tested for in a
@@ -1698,6 +1709,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "stash" => stash::command(&arguments[1..]),
         "sync" => sync::command(&arguments[1..]),
         "sidekick" => sidekick::command(&arguments[1..]),
+        "draft" => draft::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
         "feeds" => feeds::command(&arguments[1..]),
         "convert" => pdf::command(&arguments[1..]),
@@ -9508,6 +9520,7 @@ const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR]
                            \u{20}                 (--script PATH | --step 'tap Search' ...)\n\
                            steps: tap LABEL | tap-id ACTION | tap-at X,Y | type TEXT | shot NAME | expect TEXT\n\
                            \u{20}       expect-missing TEXT | wait-for TEXT | wait-for-id ACTION | clean | dump\n\
+                           \u{20}       page-until TEXT (turn forward up to 256 times)\n\
                            \u{20}       lifecycle foreground|background | scenario NAME | wait MS | wait-idle [MS]\n\
                            \u{20}       notice TITLE (an article arriving, as a companion announces one)\n\
                            \u{20}       keys TEXT | key NAME (a connected keyboard: key alt+tab, key escape)\n\
@@ -10383,6 +10396,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   post login --gateway URL --token-file PATH  Sign Post in to a Hermes gateway
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
+  draft sync --out DIR [--watch]  Copy saved books and drafts from a reader
   export --app APP --out DIR  Receive a copy an app prepared for you
   mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
@@ -10474,6 +10488,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "convert",
     "deck",
     "dict",
+    "draft",
     "export",
     "feeds",
     "fieldbook",

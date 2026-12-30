@@ -47,6 +47,7 @@ fn skipped() -> Duration {
 /// The page is to have the time it has on the reader.
 pub static PACED: AtomicBool = AtomicBool::new(false);
 const HOPS: usize = 8;
+const NOT_SAVED: &str = "not saved";
 /// Says what kind of device asks and nothing about whose it is.
 const AGENT: &str = "Mozilla/5.0 (Linux; E-Reader)";
 
@@ -100,7 +101,7 @@ impl Saved {
         let mut method = &*r.method;
         for _ in 0..HOPS {
             let Some((status, kind, file)) = self.all.get(&Saved::key(method, &url)) else {
-                return Err("not saved".into());
+                return Err(NOT_SAVED.into());
             };
             if file.is_empty() {
                 (url, method) = (kind.split('#').next().unwrap_or("").into(), "GET");
@@ -317,6 +318,8 @@ pub struct Seen {
     preflights: usize,
     bytes: usize,
     pub failed: Vec<String>,
+    /// Only requests absent from a replay, grouped by initiator by the driver.
+    pub missing_initiators: Vec<String>,
     /// What was sent for, in that order.
     order: Vec<(u64, Rank)>,
     /// The addresses by number, and which answer was handed over last.
@@ -377,8 +380,8 @@ struct Web {
     /// Those that are on their way for so long, and when each is there.
     late: Vec<(Instant, u64, Result<Answer, String>)>,
     wanted: VecDeque<(u64, Request)>,
-    /// What was asked, and whether a style sheet was wanted.
-    open: HashMap<u64, (String, bool)>,
+    /// What was asked, whether a style sheet was wanted, and what requested it.
+    open: HashMap<u64, (String, bool, &'static str)>,
     came: VecDeque<(u64, Arrival)>,
     into: Sender<(u64, Result<Answer, String>)>,
     from: Receiver<(u64, Result<Answer, String>)>,
@@ -429,7 +432,7 @@ impl Web {
             };
             let styles = r.headers.iter().any(wants);
             self.open
-                .insert(id, (format!("{} {}", r.method, r.url), styles));
+                .insert(id, (format!("{} {}", r.method, r.url), styles, r.initiator));
             let (into, kept) = (self.into.clone(), self.kept.clone());
             if let Some(s) = &self.saved {
                 let answer = s.answer(&r);
@@ -473,7 +476,7 @@ impl Web {
         }
     }
     fn took(&mut self, id: u64, got: Result<Answer, String>, at: Instant) {
-        let (what, styles) = self.open.remove(&id).unwrap_or_default();
+        let (what, styles, initiator) = self.open.remove(&id).unwrap_or_default();
         self.send(at);
         if self.dropped.remove(&id) {
             return;
@@ -486,6 +489,9 @@ impl Web {
         let a = match got {
             Ok(a) => a,
             Err(why) => {
+                if self.saved.is_some() && why == NOT_SAVED {
+                    seen.missing_initiators.push(initiator.to_owned());
+                }
                 seen.failed.push(format!("{what}: {why}"));
                 self.came.push_back((id, Arrival::Failed(why)));
                 return;
@@ -1195,4 +1201,27 @@ fn one(s: &Settings, address: &str) {
     if s.html {
         println!("{snapshot}");
     }
+}
+
+#[test]
+fn replay_reports_missing_scripts_by_initiator_and_ignores_cancellations() {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut web = Web::new("https://example.test".into(), LARGEST, seen.clone());
+    web.delay = None;
+    web.saved = Some(Rc::new(Saved {
+        dir: PathBuf::new(),
+        page: "https://example.test/".into(),
+        all: HashMap::new(),
+    }));
+    let mut script = Request::get("https://example.test/modules?part=1");
+    script.initiator = "script";
+    web.start(1, script);
+    web.start(2, Request::get("https://example.test/cancelled"));
+    web.cancel(2);
+    assert!(matches!(
+        web.poll(Duration::ZERO),
+        Some((1, Arrival::Failed(_)))
+    ));
+    assert!(web.poll(Duration::ZERO).is_none());
+    assert_eq!(seen.borrow().missing_initiators, ["script"]);
 }

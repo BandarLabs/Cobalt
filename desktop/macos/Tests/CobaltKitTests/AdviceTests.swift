@@ -359,6 +359,8 @@ struct SendingTests {
         #expect(Advice.waitingFacts(book, readers: 2, now: now) == "EPUB · 1.2 MB · for “study” · 1 day ago")
         let notes: WaitingItem = decoded(#"{"id": "c", "title": "Notes", "file": "Notes.md", "kind": "book", "bytes": 900}"#)
         #expect(Advice.waitingFacts(notes, readers: 1, now: now) == "Document · 900 bytes")
+        let missing: WaitingItem = decoded(#"{"title":"Notes","kind":"book","reader_missing":true}"#)
+        #expect(Advice.waitingFacts(missing, readers: 1, now: now) == "Document · Reader no longer saved. Pair it again to send.")
         // A list from before things had kinds or sizes still reads.
         let old: WaitingItem = decoded(#"{"title": "Tides", "site": "example.org"}"#)
         #expect(Advice.waitingFacts(old, readers: 1, now: now) == "Article · example.org")
@@ -366,6 +368,21 @@ struct SendingTests {
         // A kind this app has not heard of is drawn, as an article, and not left out.
         let newer: WaitingItem = decoded(#"{"id": "d", "title": "A recording", "kind": "audiobook"}"#)
         #expect(newer.kind == .article)
+    }
+
+    @Test("Send Now respects the single default reader, a chosen reader and a forgotten reader")
+    func sendingWaiting() {
+        var info: SendInfo = decoded(#"{"readers":[{"name":"study"}],"waiting":[{"title":"Notes","reader":"study"}]}"#)
+        #expect(info.canSendWaiting(to: ""))
+        info.readers.append(decoded(#"{"name":"desk"}"#))
+        #expect(!info.canSendWaiting(to: "desk"))
+        #expect(info.canSendWaiting(to: "study"))
+        info.waiting = [decoded(#"{"title":"Notes","reader_missing":true}"#)]
+        #expect(!info.canSendWaiting(to: "desk"))
+        info.waiting.append(decoded(#"{"title":"News"}"#))
+        #expect(info.canSendWaiting(to: "desk"))
+        info.readers = []
+        #expect(!info.canSendWaiting(to: ""))
     }
 
     @Test("Files kept for an app are listed by what they are and the app, and say why the reader would not take them")

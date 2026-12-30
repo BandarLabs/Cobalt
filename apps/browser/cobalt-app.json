@@ -3,9 +3,9 @@
   "display_name": "Browse",
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
-  "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page. Browse is still new: some sites may look wrong or stop working, so use your phone or computer for banking and payments.",
-  "version": "0.1.30",
-  "release_notes": "Very long pages open, such as Wikipedia's longest articles. Menus and tips stand where their pages put them, and dates and numbers follow each language. Browse says once that it is still new: do banking on your phone or computer.",
+  "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
+  "version": "0.1.35",
+  "release_notes": "Choose Google, Bing, DuckDuckGo or Kagi as your start page in Settings. Words typed in the address bar are searched on the same site.",
   "glyph": "reader",
   "capabilities": [
     "network",

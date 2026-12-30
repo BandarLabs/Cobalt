@@ -41,6 +41,7 @@ import {
   tileStanding,
   uploadRefusal,
   waitingFacts,
+  waitingFor,
   webAddress,
   whyFailed,
 } from "/logic.mjs";
@@ -930,6 +931,7 @@ function openPanel() {
         });
     });
     return [
+      h("p", { class: "quiet" }, "The Books and Articles folders on your Kobo drive are outside this backup. Copy them separately."),
       group(row("Last backup", data.taken ? new Date(data.taken).toLocaleString() : "No backup yet",
         data.bytes ? fileSize(data.bytes) : null)),
       h("div", { class: "actions" },
@@ -2460,7 +2462,7 @@ function drawSend() {
 
   const waiting = local.info?.waiting ?? [];
   const background = local.info?.background;
-  const forReader = waiting.filter(item => !item.reader || item.reader === reader);
+  const forReader = waiting.filter(item => waitingFor(item, reader));
   const removable = forReader.filter(item => item.id && item.reader === reader);
   queueArea.replaceChildren(...[
     waiting.length > 0 && h("h2", null, "Waiting for the Reader"),
@@ -2468,7 +2470,7 @@ function drawSend() {
       h("li", null,
         h("div", null, h("span", { class: "name" }, item.title)),
         h("p", { class: "about" }, waitingDescription(item, saved.length)),
-        note(item.refused, true),
+        note(item.reader_missing ? "Reader no longer saved. Pair it again to send." : item.refused, true),
         // A kobo command from before things could be removed gives them no
         // name to remove them by, and then nothing is offered.
         item.id && h("div", { class: "does" }, button("Remove", () => forgetWaiting([item]), { disabled: busy || local.removing, "aria-label": `Remove ${item.title} from the queue` }))))),

@@ -1466,7 +1466,7 @@ impl Scripted {
             Led::Older(request) => {
                 let mut desk = self.desk.borrow_mut();
                 desk.open -= 1;
-                desk.wanted.push_front((id, request));
+                desk.wanted.push_front((id, *request));
                 drop(desk);
                 return self.work_behind(context);
             }
@@ -1658,9 +1658,10 @@ impl Scripted {
             && !owner_is_waiting()
     }
 
-    /// The document as it is now.
-    pub(crate) fn html(&mut self) -> String {
-        self.live.html()
+    /// A first screen can be painted before the end of the document.
+    /// Never bind just that first part into an article.
+    pub(crate) fn article_html(&mut self) -> Option<String> {
+        self.live.loading().read.then(|| self.live.html())
     }
 
     /// The page as it is to be painted, if it can be.
