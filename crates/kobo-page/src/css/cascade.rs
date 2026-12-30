@@ -224,6 +224,8 @@ pub struct Styles {
     met_told: bool,
     /// Some sheets say from where elements come into view.
     pub(super) has_starting: bool,
+    /// Rules of this page ask about scroll buttons, markers or their targets.
+    pub(super) has_steering: bool,
     /// The elements the person points at or that have the focus.
     pub(super) touched: Option<Rc<Touched>>,
     /// The same as it was when all answers that hang on it alone were given.
@@ -1695,7 +1697,9 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     let root = page(vm).dom.root(n);
     rules_of(vm, root);
     // So does which mark is that of what is seen, and which button leads on.
-    if containers::matter(page(vm)) || super::steers::is_any() {
+    // A different page on this thread may have had scroll markers. Making
+    // this one lay out before getAnimations() can lose a pending transition.
+    if containers::matter(page(vm)) || styles(vm).has_steering {
         return true;
     }
     super::value::has_shares_of_containers() && {
@@ -3532,6 +3536,28 @@ mod tests {
         assert_eq!(&*value(&mut p.vm, b, "letter-spacing"), "8px");
         let told = p.eval("getComputedStyle(document.querySelector('u')).letterSpacing");
         assert_eq!(told.expect("it is told"), "4px");
+    }
+    #[test]
+    fn scroll_controls_only_force_layout_in_the_page_that_asks_for_them() {
+        for selector in [
+            "a::scroll-marker",
+            "a:target-current",
+            "div:has(a:target-before)",
+        ] {
+            let mut p = read(&format!(
+                "<style>{selector} {{ color: red }}</style><div><a id=a href='#a'>a</a></div>"
+            ));
+            let a = by_id(&mut p, "a");
+            assert!(super::hangs_on_boxes(&mut p.vm, a), "{selector}");
+        }
+        let mut p = read(
+            "<style>#a { left: 0; position: relative; transition: left 1s linear }
+             .moving #a { left: 40px }</style><div id=a>move</div>",
+        );
+        let a = by_id(&mut p, "a");
+        assert!(!super::hangs_on_boxes(&mut p.vm, a));
+        let count = p.eval("document.body.className = 'moving'; document.getAnimations().length");
+        assert_eq!(count.as_deref(), Ok("1"));
     }
     #[test]
     fn shares_of_a_container_hang_on_the_layout_only_where_there_is_one() {
