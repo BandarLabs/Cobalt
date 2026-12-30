@@ -351,6 +351,8 @@ pub struct FontDetails {
     pub adjust: Option<(Letters, Option<f32>)>,
     /// How letters stand on lines that run downwards.
     pub turned: Turned,
+    /// Keep the empty halves of adjacent fullwidth punctuation (space-all).
+    pub keeps_halves: bool,
 }
 /// `text-orientation` and `text-combine-upright`, for text that is written
 /// from top to bottom.
@@ -384,10 +386,14 @@ impl Default for FontDetails {
             fake_italic: true,
             adjust: None,
             turned: Turned::Mixed,
+            keeps_halves: false,
         }
     }
 }
 impl Font {
+    pub fn keeps_halves(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.keeps_halves)
+    }
     pub fn turned(&self) -> Turned {
         self.details.as_ref().map_or(Turned::Mixed, |d| d.turned)
     }

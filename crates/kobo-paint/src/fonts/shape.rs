@@ -824,7 +824,7 @@ fn shape(
             x += advance;
             let second = text[info.cluster as usize..].chars().nth(1);
             if let (Some(a), Some(b)) = (first, second.filter(|_| !leftward)) {
-                if draw_near(a, b) {
+                if !style.keeps_halves && draw_near(a, b) {
                     x -= p.x_advance as f32 * em / 2.0;
                 }
             }

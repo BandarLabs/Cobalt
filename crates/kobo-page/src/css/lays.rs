@@ -172,6 +172,7 @@ const MOVING: &[&str] = &[
     "text-indent",
     "text-justify",
     "text-orientation",
+    "text-spacing-trim",
     "text-transform",
     "text-wrap-mode",
     "text-wrap-style",

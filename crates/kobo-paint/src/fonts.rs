@@ -243,6 +243,7 @@ struct Style {
     /// How wide a space is, and whether that depends on what is beside it.
     space: f32,
     space_kerns: bool,
+    keeps_halves: bool,
     /// Signs may come from the family of the interface.
     interface: bool,
     /// What its first face says of formulas, once somebody has asked: nothing
@@ -1073,6 +1074,7 @@ impl Shelf {
             candidates,
             space: 0.0,
             space_kerns: false,
+            keeps_halves: details.keeps_halves,
             formula: OnceCell::new(),
             interface,
         }

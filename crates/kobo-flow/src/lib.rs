@@ -1485,7 +1485,11 @@ impl Flow {
             };
             // The spaces in it may be wider than usual, or gone.
             match width(whole) {
-                all if all > 0.0 => width(part) / all * own,
+                all if all > 0.0 => {
+                    let change =
+                        text::pair_change(&*self.fonts, &n.look.font, whole, part.len(), true);
+                    (width(part) + change) / all * own
+                }
                 _ => 0.0,
             }
         };

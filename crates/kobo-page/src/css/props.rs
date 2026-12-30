@@ -487,11 +487,13 @@ const IDLE: &[&str] = &[
     "ruby-position",
     "shape-image-threshold",
     "text-autospace",
-    "text-spacing-trim",
     "white-space-trim",
 ];
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
+    // These also change the spacing at the ends of lines.
+    ("text-spacing-trim", "space-first"),
+    ("text-spacing-trim", "trim-"),
     ("background-image", "element("),
     ("shape-outside", "url("),
     ("shape-outside", "linear-gradient("),
