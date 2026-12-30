@@ -5,6 +5,13 @@ wait-for Start game
 expect No clock
 clean
 shot computer-setup
+tap-id engine-source
+wait-for Licences and source
+expect Stockfish 10
+clean
+shot computer-licences
+tap Back
+wait-for Start game
 tap-id start-computer
 wait-for Kobo
 expect You

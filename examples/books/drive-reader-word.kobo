@@ -1,4 +1,4 @@
-# A finger held on a word of River.epub looks the word up. The simulator has
+# A finger held on a word of River.epub opens the selection menu. The simulator has
 # no dictionary installed, so the screen says so and shows the command that
 # adds one. From there the word is highlighted and given a note, and both are
 # still in the book after a restart.
@@ -11,6 +11,21 @@ wait-for Marker 1
 input touch 3 47 0;3 57 9;3 53 520;3 54 771;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
+wait-for Look up
+expect Highlight
+expect Add note
+expect Search in book
+expect Marker 1
+shot books-word-menu
+tap Look up
+wait-for No definition found.
+expect move
+expect Marker 1
+tap Back to selection
+wait-for Look up
+tap Look up
+wait-for Add a dictionary
+tap Add a dictionary
 wait-for No dictionary on this reader has this word.
 expect move
 expect kobo dict install FILE
@@ -35,16 +50,22 @@ tap-id reader-controls
 wait-for Page 1 of
 tap-id reader-highlights
 wait-for Highlights and notes
-expect move: seen at dusk
+expect move
+expect seen at dusk
 shot books-word-notes
-tap move: seen at dusk
+tap seen at dusk
 wait-for Marker 1
-# Back from a definition goes back to the page, not out of the book.
+# A tap outside the selection dismisses it and keeps the current page.
 input touch 3 47 0;3 57 9;3 53 520;3 54 771;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for Edit note
-tap-id 4294967295
+tap Remove highlight
+wait-for Delete note and highlight
+tap Keep note
+wait-for Edit note
+tap-at 120,1220
+expect-missing Edit note
 wait-for Marker 1
 expect-missing Continue reading
 # The highlight and its note come back after a restart.
@@ -58,4 +79,32 @@ tap-id reader-controls
 wait-for Page 1 of
 tap-id reader-highlights
 wait-for Highlights and notes
-expect move: seen at dusk
+expect move
+expect seen at dusk
+
+# Hold "wooden", then slide to "bench" before lifting the same finger.
+tap seen at dusk
+wait-for Marker 1
+input touch 3 47 0;3 57 10;3 53 460;3 54 975;0 0 0
+wait 700
+input touch 3 53 460;3 54 805;0 0 0
+wait 120
+input touch 3 57 -1;0 0 0
+wait-for Remove highlight
+expect Marker 1
+shot books-word-sweep
+# A sweep is saved on release. Move the end handle over "faces".
+input touch 3 47 0;3 57 11;3 53 501;3 54 756;0 0 0
+input touch 3 53 501;3 54 698;0 0 0
+input touch 3 57 -1;0 0 0
+wait-for Remove highlight
+shot books-word-adjusted
+tap-at 120,1220
+expect-missing Remove highlight
+wait-for Marker 1
+tap-id reader-controls
+wait-for Page 1 of
+tap-id reader-highlights
+wait-for Highlights and notes
+expect wooden bench faces
+expect seen at dusk

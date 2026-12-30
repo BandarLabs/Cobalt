@@ -3,11 +3,15 @@
   "display_name": "Browse",
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
-  "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can render JavaScript pages and optionally handle interactive maps and forms.",
-  "version": "0.1.1",
-  "release_notes": "Shorter bars leave more room for the page. Inline code keeps its spacing and links stay aligned when reading justified text.",
+  "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
+  "version": "0.1.34",
+  "release_notes": "Choose Google, Bing, DuckDuckGo or Kagi as your start page in Settings. Words typed in the address bar are searched on the same site.",
   "glyph": "reader",
   "capabilities": [
-    "network"
+    "network",
+    "frontlight-control",
+    "audio",
+    "bluetooth-audio",
+    "bluetooth-control"
   ]
 }

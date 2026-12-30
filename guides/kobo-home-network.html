@@ -26,8 +26,14 @@ readers: Kobo Clara BW, firmware 4.46. It joined a tailnet and pinged a computer
 <p>Paperterm, Sidekick, Deck and the Articles shelf in Books call your computer. They need no certificate from you. With Tailscale on the computer, pair:</p>
 <pre><code>kobo stream init     # Paperterm
 kobo sidekick init   # Sidekick, Deck, Books and Paperterm</code></pre>
-<p>The reader is given two hosts: the computer's address on your home network, for the same Wi-Fi, and its tailnet name, for any network while Tailscale is on at both ends. Each app tries the one that answered it last first.</p>
-<p>To pair while the reader is away, first save the tailnet address its screen shows, then pair:</p>
+<p>New pairings try Tailscale first, then your home Wi-Fi. Each app remembers which address worked last. Choose <strong>Use Tailscale only</strong> when pairing in Sidekick to leave out the Wi-Fi address.</p>
+<h2>Leave your Mac at home</h2>
+<ol>
+  <li>Turn on Tailscale on both devices while they’re on the same Wi-Fi. Open Cobalt on your paired Kobo. The Mac learns its private address when it checks the reader’s identity. Look for <strong>Connected via Tailscale</strong> on the Reader screen or run <code>kobo readers find</code> again.</li>
+  <li>Plug in your Mac, leave Cobalt open and choose <strong>Settings → General → Keep this Mac awake while plugged in</strong>. The display can sleep. Keep a MacBook’s lid open. From a terminal, you can leave <code>kobo sidekick keep --stay-awake</code> running instead.</li>
+  <li>On the road, connect your Kobo to Wi-Fi and complete any sign-in page. Keep Tailscale on. Your Mac can reconnect when the Kobo wakes. Both devices need permission to reach each other on your tailnet. You don’t need to share the network or forward any ports.</li>
+</ol>
+<p>If you’re already away and the Mac never learned your Kobo’s address, check it in the reader’s Tailscale app before pairing by hand. For example,</p>
 <pre><code>kobo pair kobo --device 100.64.0.7
 kobo stream init</code></pre>
 <p>Once that address is saved, <code>kobo send</code> and <code>kobo clip</code> reach the reader from any network while Cobalt is open on it. See <a href="../send-books-to-kobo-over-wifi/">Send books and articles to a Kobo over Wi-Fi</a>.</p>

@@ -96,8 +96,8 @@ fn fractional_percent_and_em_lengths_round_to_the_nearest_pixel_and_count_per_bl
     assert_eq!((h, length_rounded(&s)), (128, 4));
     let (h, s) = paint("1.62em", 2); // 32.4px
     assert_eq!((h, length_rounded(&s)), (64, 2));
-    let (h, s) = paint("1.12em", 2); // 22.4px rounds to 22, then the 24px natural floor applies
-    assert_eq!((h, length_rounded(&s)), (48, 2));
+    let (h, s) = paint("1.12em", 2); // 22.4px rounds to 22. Explicit leading may be tighter than normal.
+    assert_eq!((h, length_rounded(&s)), (44, 2));
 }
 #[test]
 fn an_inherited_fractional_length_keeps_its_computed_size() {

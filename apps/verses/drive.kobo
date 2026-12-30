@@ -1,10 +1,6 @@
-# Today's poem is PoetryDB's when the reader is online and a bundled one when
-# it is not, so the route asserts what both share: the day's heading and a
-# quote card made from the page on screen. The poem is up once the middle of
-# the page, which offers the card, is.
+# sweep: offline
+# Make a quote card from the bundled poem of the day.
 wait-for-id poem-menu
-# Today's poem is drawn again when PoetryDB answers, and a screen drawn
-# again starts with its bar out of sight, so the touch waits for it.
 wait-idle 3000
 # The bar is out of sight on a poem until the top is touched.
 tap-at 536,12

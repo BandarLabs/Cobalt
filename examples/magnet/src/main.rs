@@ -346,14 +346,14 @@ impl Magnet {
     /// no control at all: pressing it costs a refresh and returns the same
     /// screen, which reads as the application having missed the tap.
     fn controls(&self, builder: ScreenBuilder) -> Screen {
-        let builder = builder.button(
+        let builder = builder.compact_primary(
             NEXT_EDGE,
             format!("Sweep the {}", self.sweeping.next().label()),
         );
         if self.changes == 0 {
             builder.build()
         } else {
-            builder.button(RESET, "Reset the count").build()
+            builder.bottom_action(RESET, "Reset the count").build()
         }
     }
 }
@@ -492,6 +492,12 @@ mod tests {
     /// The diagram, as the runtime would hand it back.
     fn drawn() -> TilePicture {
         TilePicture::new(DIAGRAM, DIAGRAM_WIDTH, DIAGRAM_HEIGHT)
+    }
+
+    /// A screen written out, with the answer's sentences run together. In
+    /// type each has a line to itself wherever the instruction takes two.
+    fn on_one_line(screen: &str) -> String {
+        screen.replace("\\n", " ")
     }
 
     fn watching(magnet_present: bool) -> Magnet {
@@ -642,7 +648,7 @@ mod tests {
         app.observe(true);
         let text = format!("{:?}", app.screen(Some(drawn())));
         assert!(
-            text.contains("Found on the top edge. 3 changes so far."),
+            on_one_line(&text).contains("Found on the top edge. 3 changes so far."),
             "{text}"
         );
         assert!(!text.contains("Hold a magnet"), "{text}");
@@ -665,7 +671,7 @@ mod tests {
         let text = format!("{:?}", app.screen(Some(drawn())));
         assert!(!text.contains("nothing yet"), "{text}");
         assert!(
-            text.contains("Found on the top edge. 0 changes so far."),
+            on_one_line(&text).contains("Found on the top edge. 0 changes so far."),
             "{text}"
         );
         // The store answering after the sensor does not take it back.

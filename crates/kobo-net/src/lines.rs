@@ -7,7 +7,7 @@
 //! never wake the panel, and an application exit drops every retained socket.
 
 use super::{
-    connect, content_length, head, header, transfer_is_chunked, Address, Held, Method,
+    connect, content_length, head, header, transfer_is_chunked, Address, Held, Method, Reach,
     RequestOptions, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS, RESPONSE_TIMEOUT,
 };
 use kobo_protocol::TaskError;
@@ -77,7 +77,7 @@ impl Default for LineStreams {
         Self {
             state: Mutex::new(StreamState::default()),
             budget: Arc::new(StreamBudget::default()),
-            connector: Arc::new(connect),
+            connector: Arc::new(|address, cancelled| connect(address, Reach::Anywhere, cancelled)),
         }
     }
 }
@@ -536,6 +536,7 @@ impl LineStreams {
             credential,
             headers,
             streaming: true,
+            partial: false,
         };
         let response = response_head(&mut held, &address, &method, cancellation)?;
         let status = response.status;

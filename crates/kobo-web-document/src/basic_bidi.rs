@@ -64,11 +64,38 @@ fn controls(scope: Scope) -> (&'static str, &'static str) {
     }
 }
 
-pub(crate) fn reorder_scoped(
+#[cfg(test)]
+fn reorder_scoped(
     lines: &mut Lines,
     runs: &[(&str, bool)],
     direction: Direction,
     scopes: &[&[Scope]],
+) -> Vec<bool> {
+    reorder_flow(lines, runs, direction, scopes, false)
+}
+
+fn append_source(text: &mut String, source: &str, pre: bool) {
+    // Collapsed source newlines are spaces, not bidi paragraph
+    // boundaries. Preserve byte offsets used to map the shaped runs.
+    if !pre && source.contains(['\n', '\r', '\t']) {
+        text.extend(source.chars().map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        }));
+    } else {
+        text.push_str(source);
+    }
+}
+
+pub(crate) fn reorder_flow(
+    lines: &mut Lines,
+    runs: &[(&str, bool)],
+    direction: Direction,
+    scopes: &[&[Scope]],
+    pre: bool,
 ) -> Vec<bool> {
     let mut mirrored = vec![false; lines.glyphs.len()];
     let mut text = String::new();
@@ -84,7 +111,7 @@ pub(crate) fn reorder_scoped(
             text.push_str(controls(*scope).0);
         }
         bases.push(text.len());
-        text.push_str(run.0);
+        append_source(&mut text, run.0, pre);
         active = next;
     }
     for scope in active.iter().rev() {

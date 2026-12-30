@@ -40,7 +40,7 @@ pub const ARTICLES: &str = "Articles";
 pub const BOOKS: &str = "Books";
 
 /// Where the runtime reads notice records from, on the reader.
-const DEVICE_INBOX: &str = "/mnt/onboard/.adds/cobalt/state/notices/inbox";
+pub(crate) const DEVICE_INBOX: &str = "/mnt/onboard/.adds/cobalt/state/notices/inbox";
 const DEVICE_ARTICLES: &str = "/mnt/onboard/Articles";
 
 /// How long one article's copy may take. A book is at most a few megabytes
@@ -851,6 +851,7 @@ impl Waiting {
 pub fn enqueue(queue: &Path, article: &Article, reader: Option<&str>) -> Result<Waiting, String> {
     make_private_folder(queue)
         .map_err(|error| format!("could not make the queue at {}: {error}", queue.display()))?;
+    crate::queue::watch_by_default();
     let waiting = Waiting {
         id: unique(),
         title: article.title.clone(),
@@ -916,6 +917,7 @@ pub enum Kept {
 pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
     make_private_folder(queue)
         .map_err(|error| format!("could not make the queue at {}: {error}", queue.display()))?;
+    crate::queue::watch_by_default();
     let held = waiting(queue);
     if let Some(same) = held.iter().find(|waiting| {
         waiting.held == Held::Book
@@ -1146,6 +1148,7 @@ pub struct KeptForApp<'a> {
 pub fn enqueue_app(queue: &Path, kept: &KeptForApp<'_>) -> Result<Waiting, String> {
     make_private_folder(queue)
         .map_err(|error| format!("could not make the queue at {}: {error}", queue.display()))?;
+    crate::queue::watch_by_default();
     let held: u64 = waiting(queue).iter().map(|waiting| waiting.bytes).sum();
     if held.saturating_add(kept.bytes) > MOST_WAITING_BYTES {
         return Err(crate::console::unsupported(format!(

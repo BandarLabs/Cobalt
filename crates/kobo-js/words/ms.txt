@@ -1,0 +1,158 @@
+ms||MY BN SG|
+%locale
+accounts ¤#;(¤#)
+signs USD=USD JPY=JP¥ CAD=CAD MXN=MXN PHP=PHP MYR=RM
+compact 3=K 6=J 9=B 12=T
+compact-long 3=_ribu 6=_juta 9=_bilion 12=_trilion
+twelve yes
+am PG
+pm PTG
+dates d/M/y|M-y|d-M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|d/MM/yy
+weekday E, @^d=d E
+two-digits dd/MM/y|MM-y|dd/MM
+join-long _pada_
+months Januari,Februari,Mac,April,Mei,Jun,Julai,Ogos,September,Oktober,November,Disember
+short-months Jan,Feb,Mac,Apr,Mei,Jun,Jul,Ogo,Sep,Okt,Nov,Dis
+days Ahad,Isnin,Selasa,Rabu,Khamis,Jumaat,Sabtu
+short-days Ahd,Isn,Sel,Rab,Kha,Jum,Sab
+%lists
+_dan_;_dan_;,_
+=
+,_;,_;,_
+_atau_;,_atau_;,_
+=
+=
+,_;,_;,_
+_dan_;_dan_;,_
+_;_;_
+%relative
+0=sekarang;dalam # saat;# saat lalu
+0=sekarang;dlm # saat;# saat lalu
+0=sekarang;dlm # saat;# saat lalu
+0=pada minit ini;dalam # minit;# minit lalu
+0=pada minit ini;dlm # min;# min lalu
+0=pada minit ini;dlm # min;# min lalu
+0=jam ini;dalam # jam;# jam lalu
+0=jam ini;dlm # jam;# jam lalu
+0=jam ini;dlm # jam;# jam lalu
+-2=kelmarin|-1=semalam|0=hari ini|1=esok|2=lusa;dalam # hari;# hari lalu
+-2=kelmarin|-1=semalam|0=hari ini|1=esok|2=lusa;dlm # hari;# hari lalu
+-2=kelmarin|-1=semlm|0=hari ini|1=esok|2=lusa;dlm # hari;# hari lalu
+-1=minggu lalu|0=minggu ini|1=minggu depan;dalam # minggu;# minggu lalu
+-1=mgu lepas|0=mgu ini|1=mgu depan;dlm # mgu;# mgu lalu
+-1=mgu lepas|0=mgu ini|1=mgu depan;dlm # mgu;# mgu lalu
+-1=bulan lalu|0=bulan ini|1=bulan depan;dalam # bulan;# bulan lalu
+-1=bln lalu|0=bln ini|1=bln depan;dlm # bln;# bln lalu
+-1=bln lalu|0=bln ini|1=bln depan;dlm # bln;# bulan lalu
+-1=suku tahun lalu|0=suku tahun ini|1=suku tahun seterusnya;dalam # suku tahun;# suku tahun lalu
+-1=suku lepas|0=suku ini|1=suku seterusnya;dlm # suku thn;# suku thn lalu
+-1=suku lepas|0=suku ini|1=suku seterusnya;dlm # suku thn;# suku thn lalu
+-1=tahun lalu|0=tahun ini|1=tahun depan;dalam # tahun;# tahun lalu
+-1=thn lepas|0=thn ini|1=thn depan;dalam # thn;# thn lalu
+-1=thn lepas|0=thn ini|1=thn depan;dalam # thn;# thn lalu
+%units
+# ekar
+# bit;;#bit
+# bait;;#B
+# darjah Celsius;#°C
+# sentimeter;# cm
+# hari;;# h
+# darjah;;#°
+# darjah Fahrenheit;#°F
+# auns cecair;# fl oz;#fl oz
+# kaki;# ka;#'
+# gelen;# gal
+# gigabit;# Gb;#Gb
+# gigabait;# GB;#GB
+# gram;# g
+# hektar;# ha
+# jam;# j
+# inci;# in;#"
+# kilobit;# kb;#kb
+# kilobait;# kB;#kB
+# kilogram;# kg
+# kilometer;# km
+# liter;# l
+# megabit;# Mb;#Mb
+# megabait;# MB;#MB
+# meter;# m
+# mikrosaat;# μs
+# batu;# bt
+# batu-skandinavia;# smi
+# mililiter;# mL
+# milimeter;# mm
+# milisaat;# ms
+# minit;# min
+# bulan;# bln
+# nanosaat;# ns
+# auns;# oz;# auns
+# peratus;#%
+# petabait;# PB;#PB
+# paun;# lb;# paun
+# saat;;# s
+# stone;# st
+# terabit;# Tb;#Tb
+# terabait;# TB;#TB
+# minggu;# mgu
+# ela
+# tahun;# thn
+%per
+@ per 
+=
+=
+=
+=
+@ setiap sentimeter;=;=
+@ setiap hari;@/h;=
+=
+=
+=
+@ sekaki;=;@/ka
+@ segelen;=;=
+=
+=
+@ setiap gram;=;=
+=
+@ sejam;=;=
+@ seinci;=;@/in
+=
+=
+@ setiap kilogram;=;=
+@ setiap kilometer;=;=
+@ setiap liter;=;=
+=
+=
+@ setiap meter;=;=
+=
+=
+=
+=
+=
+=
+@ setiap minit;=;=
+@ setiap bulan;=;=
+=
+@ setiap auns;=;@/oz
+=
+=
+@ setiap paun;=;@/lb
+@ sesaat;@/s;=
+=
+=
+=
+@ setiap minggu;=;=
+=
+@ setiap tahun;=;=
+%speeds
+# kilometer sejam;# kmj
+# liter sekilometer;# L/km
+# meter sesaat;# m/s
+# batu segelen;# bpg
+# batu sejam;# bsj
+%dates
+ce=TM
+bce=S.M.
+%names
+Emiriah Arab Bersatu;Argentina;Austria;Australia;Bosnia dan Herzegovina;Bangladesh;Belgium;Bulgaria;Brazil;Kanada;Switzerland;Chile;China;Colombia;Cyprus;Czechia;Jerman;Denmark;Algeria;Estonia;Mesir;Sepanyol;Ethiopia;Finland;Perancis;United Kingdom;Greece;Hong Kong SAR China;Croatia;Hungary;Indonesia;Ireland;Israel;India;Iraq;Iran;Iceland;Itali;Jepun;Kenya;Korea Selatan;Sri Lanka;Lithuania;Luxembourg;Latvia;Maghribi;Mexico;Malaysia;Nigeria;Belanda;Norway;Nepal;New Zealand;Peru;Filipina;Pakistan;Poland;Portugal;Romania;Serbia;Rusia;Arab Saudi;Sweden;Singapura;Slovenia;Slovakia;Thailand;Tunisia;Turkiye;Taiwan;Tanzania;Ukraine;Amerika Syarikat;Venezuela;Vietnam;Afrika Selatan
+Afrikaans;Amharic;Arab;Bulgaria;Benggali;Catalonia;Czech;Denmark;Jerman;Greek;Inggeris;Inggeris British;Inggeris AS;Sepanyol;Estonia;Parsi;Finland;Filipina;Perancis;Gujarat;Ibrani;Hindi;Croatia;Hungary;Indonesia;Itali;Jepun;Kannada;Korea;Lithuania;Latvia;Malayalam;Marathi;Melayu;Bokmal Norway;Belanda;Punjabi;Poland;Portugis;Portugis Brazil;Portugis Eropah;Romania;Rusia;Slovak;Slovenia;Serbia;Sweden;Swahili;Tamil;Telugu;Thai;Turki;Ukraine;Urdu;Vietnam;Cina;Cina Ringkas;Cina Tradisional
+Dolar Australia;Real Brazil;Dolar Kanada;Franc Switzerland;Yuan Cina;Euro;Paun British;Rupee India;Yen Jepun;Won Korea Selatan;Rubel Rusia;Krona Sweden;Lira Turki;Dolar AS

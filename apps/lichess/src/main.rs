@@ -187,6 +187,7 @@ enum Route {
     ChallengeSetup,
     Challenge,
     ComputerSetup,
+    EngineSource,
     Game,
 }
 
@@ -544,6 +545,7 @@ struct Lichess {
     selected_rated: bool,
     computer_side: ChallengeSide,
     computer_clock: ComputerClock,
+    computer_skill: u8,
     local_game: bool,
     tasks: BTreeMap<TaskId, Pending>,
     retired_tasks: BTreeMap<TaskId, Pending>,
@@ -622,6 +624,7 @@ impl Default for Lichess {
             selected_rated: true,
             computer_side: ChallengeSide::White,
             computer_clock: ComputerClock::Untimed,
+            computer_skill: 20,
             local_game: false,
             tasks: BTreeMap::new(),
             retired_tasks: BTreeMap::new(),
@@ -701,6 +704,7 @@ impl Lichess {
             Route::ChallengeSetup => self.challenge_setup_screen(),
             Route::Challenge => self.challenge_screen(),
             Route::ComputerSetup => self.computer_setup_screen(),
+            Route::EngineSource => Self::engine_source_screen(),
             Route::Game => self.game_screen(context),
         };
         context.set_screen(screen.with_own_back(self.route != Route::Home));
@@ -1318,10 +1322,31 @@ impl Lichess {
             .build()
     }
 
+    fn engine_source_screen() -> Screen {
+        // The Store pins the source to the build commit. Local builds may
+        // have unpublished edits, so only point to the project for those.
+        let (link, caption) = match option_env!("COBALT_LICHESS_SOURCE_SHA") {
+            Some(sha) => (
+                format!("https://github.com/BandarLabs/Cobalt/tree/{sha}"),
+                "Source and licences for this build",
+            ),
+            None => (
+                "https://github.com/BandarLabs/Cobalt".to_owned(),
+                "Cobalt project and licences",
+            ),
+        };
+        ScreenBuilder::new("lichess-engine-source")
+            .top_bar("Licences and source")
+            .text("Stockfish 10, modified for Cobalt. © Stockfish developers. GPLv3 or later.")
+            .text("Cobalt is licensed under AGPLv3. Both come without warranty.")
+            .code(link, caption)
+            .build()
+    }
+
     fn computer_setup_screen(&self) -> Screen {
         ScreenBuilder::new("lichess-computer-setup")
             .top_bar("Computer")
-            .secondary("Offline · Casual")
+            .secondary("Offline · Stockfish 10")
             .section("Side")
             .segmented(
                 position(&ChallengeSide::ALL, &self.computer_side),
@@ -1336,7 +1361,17 @@ impl Lichess {
                     .into_iter()
                     .map(|clock| (clock.action(), clock.label())),
             )
+            .section("Strength")
+            .segmented(
+                position(&[0, 10, 20], &self.computer_skill),
+                [
+                    ("skill-easy", "Easy"),
+                    ("skill-club", "Club"),
+                    ("skill-strong", "Strong"),
+                ],
+            )
             .primary_button("start-computer", "Start game")
+            .button("engine-source", "Licences and source")
             .build()
     }
 
@@ -1434,7 +1469,9 @@ impl Lichess {
         {
             menu.push(("reconnect-board".to_owned(), "Reconnect".to_owned()));
         }
-        let turn = if !game.active() {
+        let turn = if game.state.status == "mate" {
+            "Checkmate"
+        } else if !game.active() {
             "Finished"
         } else if !live {
             "Reconnecting"
@@ -1442,13 +1479,19 @@ impl Lichess {
             "Move sent"
         } else if game.my_turn() {
             "Your move"
+        } else if self.local_game {
+            "Kobo is thinking"
         } else {
             "Opponent's move"
         };
         let your_active = live && game.active() && game.my_turn();
         let opponent_active = live && game.active() && !game.my_turn();
         let game_kind = if game.rated { "Rated" } else { "Casual" };
-        let check = if game.check { " · Check" } else { "" };
+        let check = if game.active() && game.check {
+            " · Check"
+        } else {
+            ""
+        };
         // A game without a clock shows none, rather than a chip that never
         // moves, and nothing on the screen changes between moves. The owner's
         // clock gives way to Undo instead of to nothing: the board is sized to
@@ -1643,6 +1686,9 @@ impl Lichess {
     }
 
     fn validate_account(&mut self, context: &mut Context) {
+        if self.local_game && self.route == Route::Game {
+            return;
+        }
         if self.has_pending(|pending| matches!(pending, Pending::Account)) {
             return;
         }
@@ -1681,8 +1727,9 @@ impl Lichess {
     fn schedule_account_retry(&mut self, context: &mut Context) {
         // Two stream reads plus the game clock leave one slot for the owner.
         // Credential polling would consume that slot for fifteen seconds.
-        if ((self.session.is_some() || self.seek_waiting)
-            && matches!(self.account, AccountState::Ready(_)))
+        if (self.local_game && self.route == Route::Game)
+            || ((self.session.is_some() || self.seek_waiting)
+                && matches!(self.account, AccountState::Ready(_)))
             || self.suspended
             || self
                 .has_pending(|pending| matches!(pending, Pending::Account | Pending::AccountRetry))
@@ -1804,6 +1851,9 @@ impl Lichess {
     }
 
     fn retry_deferred_event(&mut self, context: &mut Context) {
+        if self.local_game && self.route == Route::Game {
+            return;
+        }
         if self.deferred_event_next {
             self.next_event(context);
         }
@@ -1886,6 +1936,9 @@ impl Lichess {
     }
 
     fn schedule_event_reconnect(&mut self, context: &mut Context) {
+        if self.local_game && self.route == Route::Game {
+            return;
+        }
         self.event_open = false;
         self.deferred_event_next = false;
         if self.suspended {
@@ -2583,11 +2636,26 @@ impl Lichess {
         );
     }
 
+    // An account may already be connected when offline play starts. Stop
+    // long polls too, without treating the local board as a server stream.
+    fn pause_online_reads(&mut self, context: &mut Context) {
+        if self.local_game {
+            self.close_network_reads_preserving_local_game(context, false);
+        } else {
+            self.close_live_reads(context);
+        }
+        self.deferred_event_open = false;
+        if self.account == AccountState::Checking {
+            self.account = AccountState::Unknown;
+        }
+    }
+
     fn start_computer_game(&mut self, context: &mut Context) {
         // A game against the computer never touches the account, so the board
         // says You rather than the Lichess username: that name is the owner's
         // to share, and it would otherwise sit under every photograph of a
         // reader playing offline.
+        self.pause_online_reads(context);
         let owner = "You".to_owned();
         self.notice = None;
         let color = self.computer_side.resolve();
@@ -2635,7 +2703,7 @@ impl Lichess {
             game.timed = clock_ms.is_some();
             // Playing Black means the computer opens, before the board is
             // first drawn, so the owner never sees a board waiting on nobody.
-            if !game.my_turn() && !Self::play_computer_reply(game) {
+            if !game.my_turn() && !self.play_computer_reply(context, &mut |_| {}) {
                 self.notice = Some(Notice::error("Computer move failed"));
             }
         }
@@ -2734,11 +2802,29 @@ impl Lichess {
 
     /// Plays the computer's move, charging its thinking time to its clock.
     /// Returns false only when the move it chose could not be applied.
-    fn play_computer_reply(game: &mut Game) -> bool {
-        let started = Instant::now();
-        let Some(reply) = chess::tiny_move(&game.fen) else {
+    fn play_computer_reply(&mut self, context: &Context, progress: &mut dyn FnMut(Screen)) -> bool {
+        let Some(game) = &self.game else {
+            return false;
+        };
+        let mut started = Instant::now();
+        let reply = chess::computer_move(
+            &game.initial_fen,
+            &game.state.moves,
+            &game.fen,
+            self.computer_skill,
+            || {
+                // Let the panel paint the owner's move while Stockfish searches.
+                // Book and forced replies need only the final refresh.
+                progress(self.game_screen(context).with_own_back(true));
+                started = Instant::now();
+            },
+        );
+        let Some(game) = &mut self.game else {
+            return false;
+        };
+        let Some(reply) = reply else {
             Self::finish_local_position(game);
-            return true;
+            return !game.active();
         };
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if game.commit_turn_time(elapsed_ms) {
@@ -2765,37 +2851,40 @@ impl Lichess {
         });
     }
 
-    fn apply_local_move(&mut self, context: &mut Context, movement: String) {
-        let elapsed_ms = u64::try_from(self.clock.waited().as_millis()).unwrap_or(u64::MAX);
-        let active = {
-            let Some(game) = self.game.as_mut().filter(|game| game.active()) else {
-                return;
-            };
-            if game.commit_turn_time(elapsed_ms) {
-                false
-            } else {
-                let mut state = game.state.clone();
-                state.moves.push(movement);
-                if game.apply(state).is_none() {
-                    self.notice = Some(Notice::error("Move failed"));
-                    return;
-                }
-                Self::finish_local_position(game);
-                if game.active() && !Self::play_computer_reply(game) {
-                    self.notice = Some(Notice::error("Computer move failed"));
-                    return;
-                }
-                game.active()
-            }
+    fn apply_local_move(
+        &mut self,
+        context: &mut Context,
+        movement: String,
+        progress: &mut dyn FnMut(Screen),
+    ) {
+        let Some(game) = self.game.as_mut().filter(|game| game.active()) else {
+            return;
         };
+        let elapsed_ms = u64::try_from(self.clock.waited().as_millis()).unwrap_or(u64::MAX);
+        if !game.commit_turn_time(elapsed_ms) {
+            let mut state = game.state.clone();
+            state.moves.push(movement);
+            if game.apply(state).is_none() {
+                self.notice = Some(Notice::error("Move failed"));
+                return;
+            }
+            Self::finish_local_position(game);
+        }
         self.selected = None;
         self.promotion = None;
         self.pending_move = None;
         self.notice = None;
-        if !active {
-            self.result_dismissed = false;
+        // The elapsed time just committed belongs to the owner. The next
+        // board already shows the computer's clock as active.
+        self.clock.stop(context);
+        if game.active() && !self.play_computer_reply(context, progress) {
+            self.notice = Some(Notice::error("Computer move failed"));
         }
-        self.reset_clock(context, self.local_clock_runs());
+        if !self.computer_game_in_progress() {
+            self.result_dismissed = false;
+        } else if self.local_clock_runs() {
+            self.clock.start(context);
+        }
     }
 
     fn send_action(&mut self, context: &mut Context, action: GameAction, work: Option<Task>) {
@@ -2900,7 +2989,12 @@ impl Lichess {
         self.invalid_until_tick = self.total_ticks.saturating_add(2);
     }
 
-    fn choose_game_square(&mut self, context: &mut Context, square: String) {
+    fn choose_game_square(
+        &mut self,
+        context: &mut Context,
+        square: String,
+        progress: &mut dyn FnMut(Screen),
+    ) {
         if self.pending_action.is_some()
             || self.pending_move.is_some()
             || self.promotion.is_some()
@@ -2966,7 +3060,7 @@ impl Lichess {
         self.invalid_square = None;
         self.notice = None;
         if self.local_game {
-            self.apply_local_move(context, movement);
+            self.apply_local_move(context, movement, progress);
             return;
         }
         self.send_action(
@@ -3183,6 +3277,7 @@ impl Lichess {
             .set("seek_rated", self.seek_rated)
             .set("computer_side", self.computer_side.api_value())
             .set("computer_clock", self.computer_clock.stored())
+            .set("computer_skill", u32::from(self.computer_skill))
             .build()
             .to_json()
             .into_bytes()
@@ -3219,6 +3314,11 @@ impl Lichess {
         self.seek_rated = rated;
         self.computer_side = side;
         self.computer_clock = clock;
+        self.computer_skill = match value.get("computer_skill").and_then(Value::as_i64) {
+            Some(0) => 0,
+            Some(10) => 10,
+            _ => 20,
+        };
         true
     }
 
@@ -4790,11 +4890,20 @@ impl KoboApp for Lichess {
         }
     }
 
+    fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        self.on_action_with_progress(context, action, &mut |_| {});
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "action dispatch is a flat exhaustive mapping from stable UI identifiers to state transitions"
     )]
-    fn on_action(&mut self, context: &mut Context, action: ActionId) {
+    fn on_action_with_progress(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        progress: &mut dyn FnMut(Screen),
+    ) {
         if self.credential.is_open() {
             if self.credential.on_action(context, action).is_some() {
                 self.show(context);
@@ -4830,7 +4939,13 @@ impl KoboApp for Lichess {
                 self.selected = None;
                 self.route = match self.route {
                     Route::Solve | Route::PuzzleResult => Route::Puzzles,
-                    Route::Game if self.local_game => Route::Home,
+                    Route::EngineSource => Route::ComputerSetup,
+                    Route::Game if self.local_game => {
+                        if matches!(self.account, AccountState::Ready(_)) {
+                            self.open_event_stream(context);
+                        }
+                        Route::Home
+                    }
                     Route::Pairing => Route::Online,
                     Route::Game
                     | Route::ChallengePlayer
@@ -4870,6 +4985,9 @@ impl KoboApp for Lichess {
         } else if action == action_id("play-online") {
             self.online_page = 0;
             self.route = Route::Online;
+            if self.local_game && !self.event_open {
+                self.validate_account(context);
+            }
         } else if action == action_id("how-to-play") {
             self.help_page = 0;
             self.route = Route::HowTo;
@@ -4894,16 +5012,26 @@ impl KoboApp for Lichess {
             self.validate_account(context);
         } else if action == action_id("play-computer") {
             if self.computer_game_in_progress() {
+                self.pause_online_reads(context);
                 self.route = Route::Game;
                 self.reset_clock(context, self.local_clock_runs());
             } else {
                 self.notice = None;
                 self.route = Route::ComputerSetup;
             }
+        } else if action == action_id("engine-source") {
+            self.route = Route::EngineSource;
         } else if action == action_id("start-computer") {
             self.start_computer_game(context);
         } else if let Some(side) = computer_side_action(action) {
             self.computer_side = side;
+            self.save_preferences(context);
+        } else if let Some((_, skill)) =
+            [("skill-easy", 0), ("skill-club", 10), ("skill-strong", 20)]
+                .into_iter()
+                .find(|(name, _)| action_id(name) == action)
+        {
+            self.computer_skill = skill;
             self.save_preferences(context);
         } else if let Some(clock) = computer_clock_action(action) {
             self.computer_clock = clock;
@@ -5081,7 +5209,7 @@ impl KoboApp for Lichess {
                 if promotion.choices.contains(&choice) {
                     let movement = format!("{}{}{}", promotion.from, promotion.to, choice);
                     if self.local_game {
-                        self.apply_local_move(context, movement);
+                        self.apply_local_move(context, movement, progress);
                     } else if let Some(game) = self.game.as_ref() {
                         self.send_action(
                             context,
@@ -5135,7 +5263,7 @@ impl KoboApp for Lichess {
             context.store().save(PUZZLE_KEY, self.encode_puzzles());
         } else if let Some(square) = square_action(action) {
             match self.route {
-                Route::Game => self.choose_game_square(context, square),
+                Route::Game => self.choose_game_square(context, square, progress),
                 Route::Solve => {
                     self.choose_puzzle_square(square);
                     context.store().save(PUZZLE_KEY, self.encode_puzzles());
@@ -5152,7 +5280,8 @@ impl KoboApp for Lichess {
                 self.total_ticks = self.total_ticks.saturating_add(1);
                 let elapsed_ms = u64::try_from(self.clock.waited().as_millis()).unwrap_or(u64::MAX);
                 self.finish_expired_clock(context, elapsed_ms);
-                if self.total_ticks % (8 * 60) == 0
+                if !self.local_game
+                    && self.total_ticks % (8 * 60) == 0
                     && (self.game.as_ref().is_some_and(Game::active) || self.seek_task.is_some())
                 {
                     Self::keep_live(context);
@@ -5439,6 +5568,19 @@ fn position<T: PartialEq>(all: &[T], value: &T) -> usize {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--licenses")
+    {
+        println!(
+            "{}\n{}\n{}\n{}",
+            include_str!("../../../third_party/stockfish/README.md"),
+            include_str!("../../../third_party/stockfish/AUTHORS"),
+            include_str!("../../../licenses/LICENSE-Stockfish.txt"),
+            include_str!("../../../LICENSE")
+        );
+        return ExitCode::SUCCESS;
+    }
     match kobo_sdk::run("lichess", Lichess::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -6032,6 +6174,7 @@ mod tests {
             seek_rated: false,
             computer_side: ChallengeSide::Black,
             computer_clock: ComputerClock::Thirty,
+            computer_skill: 10,
             ..Lichess::default()
         };
         let saved = app.encode_preferences();
@@ -6040,6 +6183,7 @@ mod tests {
         assert!(!restarted.seek_rated);
         assert_eq!(restarted.computer_side, ChallengeSide::Black);
         assert_eq!(restarted.computer_clock, ComputerClock::Thirty);
+        assert_eq!(restarted.computer_skill, 10);
 
         assert!(!app.decode_preferences(
             br#"{"version":1,"seek_rated":true,"computer_side":"purple","computer_clock":"none"}"#
@@ -6155,8 +6299,196 @@ mod tests {
     }
 
     #[test]
-    fn computer_game_plays_locally_without_network_tasks() {
+    fn offline_clock_never_renews_the_live_wifi_or_wake_hold() {
         let mut app = ready_app();
+        app.computer_clock = ComputerClock::Ten;
+        let mut context = Context::default();
+        app.next_event(&mut context);
+        assert!(app.has_pending(|p| matches!(p, Pending::EventNext)));
+        app.start_computer_game(&mut context);
+        assert!(!app.event_open);
+        assert!(!app.has_pending(|p| matches!(p, Pending::EventNext)));
+        let close = *app
+            .tasks
+            .iter()
+            .find(|(_, p)| matches!(p, Pending::EventClose))
+            .unwrap()
+            .0;
+        app.on_task(&mut context, close, TaskOutcome::Completed(Vec::new()));
+        assert!(!app.has_pending(|p| matches!(p, Pending::EventRetry | Pending::EventOpen)));
+        let tick = context
+            .commands()
+            .iter()
+            .find_map(|cmd| match cmd {
+                Command::Spawn {
+                    task,
+                    work: kobo_sdk::Task::Sleep { seconds: 1 },
+                } => Some(*task),
+                _ => None,
+            })
+            .unwrap();
+        app.total_ticks = 479;
+        app.on_task(&mut context, tick, TaskOutcome::Completed(Vec::new()));
+        assert_eq!(app.total_ticks, 480);
+        assert!(!context.commands().iter().any(|cmd| matches!(
+            cmd,
+            Command::Device(DeviceRequest::HoldWifi { .. } | DeviceRequest::KeepAwake { .. })
+        )));
+        app.on_suspend(&mut context);
+        app.on_resume(&mut context);
+        assert!(!app.has_pending(|p| matches!(p, Pending::Account | Pending::AccountRetry)));
+    }
+
+    #[test]
+    fn the_engine_source_is_available_at_every_text_size() {
+        for text_scale in TextScale::STEPS {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..CLARA_BW_METRICS
+            };
+            for screen in [
+                ready_app().computer_setup_screen(),
+                Lichess::engine_source_screen(),
+            ] {
+                let check = screen.diagnostics(&metrics, &Chrome::measuring(true));
+                assert!(!check.has_errors(), "{text_scale:?} {:?}", check.issues);
+            }
+        }
+    }
+
+    #[test]
+    fn the_thinking_board_charges_the_time_already_spent_only_to_the_player() {
+        let mut app = Lichess {
+            computer_clock: ComputerClock::Ten,
+            ..Lichess::default()
+        };
+        let mut context = Context::default();
+        app.start_computer_game(&mut context);
+        let tick = context
+            .commands()
+            .iter()
+            .find_map(|cmd| match cmd {
+                Command::Spawn {
+                    task,
+                    work: kobo_sdk::Task::Sleep { seconds: 1 },
+                } => Some(*task),
+                _ => None,
+            })
+            .unwrap();
+        app.on_task(&mut context, tick, TaskOutcome::Completed(Vec::new()));
+        app.on_action(&mut context, action_id("square-f2"));
+        let mut thinking = None;
+        app.on_action_with_progress(&mut context, action_id("square-f4"), &mut |screen| {
+            thinking = Some(screen);
+        });
+        let shown = format!("{:?}", thinking.unwrap());
+        assert!(
+            shown.contains("09:59") && shown.contains("10:00"),
+            "{shown}"
+        );
+        assert_eq!(app.game.as_ref().unwrap().state.white_ms, 599_000);
+        assert!(app.clock.is_running());
+        assert!(app.clock.waited().is_zero());
+    }
+
+    #[test]
+    fn a_mating_move_goes_straight_to_the_result() {
+        let mut app = app_with_game(&["f2f3", "e7e5", "g2g4"], Color::Black);
+        app.local_game = true;
+        let mut runner = AppRunner::new(app);
+        runner.action(action_id("square-d8"));
+        let commands = runner.action_with_progress(action_id("square-h4"), &mut |_| {
+            panic!("checkmate needs no reply");
+        });
+        let result = painted(commands).expect("game over");
+        assert_eq!(result.overlay.unwrap().title, "Black won by checkmate");
+        assert!(!runner.app().clock.is_running());
+    }
+
+    #[test]
+    fn an_off_book_reply_leaves_the_board_identical_in_both_schemes() {
+        let mut runner = AppRunner::new(ready_app());
+        runner.action(action_id("play-computer"));
+        runner.action(action_id("start-computer"));
+        runner.action(action_id("square-f2"));
+        let before = std::time::Instant::now();
+        let mut intermediate = Vec::new();
+        let commands = runner.action_with_progress(action_id("square-f4"), &mut |screen| {
+            intermediate.push(screen);
+        });
+        let [moved] = intermediate.as_slice() else {
+            panic!("expected one board before search");
+        };
+        assert!(moved.overlay.is_none());
+        assert!(format!("{moved:?}").contains("White · Kobo is thinking · Casual · f4"));
+        let cells = moved
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::Grid { cells, .. } => Some(cells),
+                _ => None,
+            })
+            .unwrap();
+        let marked = cells
+            .iter()
+            .filter(|cell| cell.selected)
+            .map(|cell| (cell.action, cell.glyph))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            marked,
+            [
+                (action_id("square-f4"), Some(Glyph::ChessWhitePawn)),
+                (action_id("square-f2"), None),
+            ]
+        );
+        let screen = painted(commands).expect("reply");
+        assert!(format!("{screen:?}").contains("White · Your move · Casual · "));
+        let game = runner.app().game.as_ref().unwrap();
+        assert_eq!(game.state.moves.len(), 2);
+        assert!(game.my_turn());
+        eprintln!(
+            "Offline reply including app update took {:?}",
+            before.elapsed()
+        );
+        let metrics = CLARA_BW_METRICS;
+        let render = |scheme| {
+            let mut frame = kobo_ui::Surface::new(1072, 1448);
+            let chrome = Chrome {
+                scheme,
+                ..Chrome::default()
+            };
+            kobo_ui::render_with(&screen, &metrics, &chrome, &mut frame, None);
+            frame.pixels
+        };
+        let light = render(kobo_ui::Scheme::Light);
+        let dark = render(kobo_ui::Scheme::Dark);
+        assert_ne!(light[0], dark[0]);
+        let layout = screen.layout_with(&metrics, &Chrome::default());
+        let mut count = 0;
+        for node in layout.nodes {
+            if matches!(
+                node.kind,
+                LayoutKind::Cell(
+                    _,
+                    kobo_ui::CellStyle::BoardDark | kobo_ui::CellStyle::BoardLight,
+                    _
+                )
+            ) {
+                count += 1;
+                let r = node.rect;
+                for y in r.y..r.y + r.height {
+                    let start = usize::try_from(y * 1072 + r.x).unwrap();
+                    let row = start..start + usize::try_from(r.width).unwrap();
+                    assert_eq!(&light[row.clone()], &dark[row]);
+                }
+            }
+        }
+        assert_eq!(count, 64);
+    }
+
+    #[test]
+    fn computer_game_plays_locally_without_network_tasks() {
+        let mut app = Lichess::default();
         let mut context = Context::default();
         app.on_action(&mut context, action_id("play-computer"));
         assert_eq!(app.route, Route::ComputerSetup);
@@ -6173,7 +6505,9 @@ mod tests {
         )));
 
         app.on_action(&mut context, action_id("square-e2"));
-        app.on_action(&mut context, action_id("square-e4"));
+        app.on_action_with_progress(&mut context, action_id("square-e4"), &mut |_| {
+            panic!("a book reply should need only one refresh");
+        });
         let game = app.game.as_ref().expect("game");
         assert_eq!(game.state.moves.first().map(String::as_str), Some("e2e4"));
         assert_eq!(game.state.moves.len(), 2);
@@ -6251,6 +6585,12 @@ mod tests {
         assert_eq!(moves.len(), 2);
         runner.action(ActionId::BACK);
         assert_eq!(runner.app().route, Route::Home);
+        assert!(
+            runner.app().deferred_event_open
+                || runner
+                    .app()
+                    .has_pending(|p| matches!(p, Pending::EventOpen))
+        );
         let commands = runner.action(action_id("play-computer"));
         assert_eq!(runner.app().route, Route::Game);
         assert_eq!(
@@ -6878,7 +7218,7 @@ mod tests {
 
     #[test]
     fn computer_game_cancel_keeps_playing_and_draw_finishes_locally() {
-        let mut app = ready_app();
+        let mut app = Lichess::default();
         let mut context = Context::default();
         app.on_action(&mut context, action_id("play-computer"));
         app.on_action(&mut context, action_id("start-computer"));
@@ -6897,6 +7237,46 @@ mod tests {
     }
 
     #[test]
+    fn dismissing_checkmate_keeps_the_result_on_the_board() {
+        let mut app = ready_app();
+        let mut context = Context::default();
+        app.start_computer_game(&mut context);
+        let game = app.game.as_mut().unwrap();
+        let mut state = game.state.clone();
+        state.moves = ["f2f3", "e7e5", "g2g4", "d8h4"].map(str::to_owned).into();
+        game.apply(state).unwrap();
+        Lichess::finish_local_position(game);
+        assert_eq!(
+            app.game_screen(&context).overlay.unwrap().title,
+            "Black won by checkmate"
+        );
+
+        app.on_action(&mut context, action_id("dismiss-result"));
+        let screen = app.game_screen(&context);
+        assert!(screen.overlay.is_none());
+        for text_scale in TextScale::STEPS {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..CLARA_BW_METRICS
+            };
+            let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+            let lines: Vec<_> = layout.nodes.iter().flat_map(|n| &n.text_lines).collect();
+            assert!(
+                lines.iter().any(|line| line.contains("Checkmate")),
+                "{text_scale:?} {lines:?}"
+            );
+            assert!(!lines.iter().any(|line| line.ends_with(" · Check")));
+        }
+    }
+
+    #[test]
+    fn check_in_a_live_game_still_shows_whose_move_it_is() {
+        let app = app_with_game(&["e2e4", "d7d5", "f1b5"], Color::Black);
+        let board = format!("{:?}", app.game_screen(&Context::default()));
+        assert!(board.contains("Black · Your move · Rated · Bb5 · Check"));
+    }
+
+    #[test]
     fn closing_a_result_keeps_the_final_board_open() {
         let mut app = ready_app();
         let mut context = Context::default();
@@ -6906,7 +7286,9 @@ mod tests {
         app.on_action(&mut context, action_id("dismiss-result"));
         assert_eq!(app.route, Route::Game);
         assert!(app.game.is_some());
-        assert!(app.game_screen(&Context::default()).overlay.is_none());
+        let screen = app.game_screen(&context);
+        assert!(screen.overlay.is_none());
+        assert!(format!("{screen:?}").contains("White · Finished · Casual"));
     }
 
     #[test]

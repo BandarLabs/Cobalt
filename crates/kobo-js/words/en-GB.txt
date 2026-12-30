@@ -1,0 +1,144 @@
+en||GB IM JE GG|en
+%locale
+signs USD=US$ JPY=JP¥
+compact 3=k 6=m 9=bn 12=tn
+twelve no
+am am
+pm pm
+dates dd/MM/y|MM/y|dd/MM|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|dd/MM/y
+weekday E, @^2=E @^d=E d
+short-months Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sept,Oct,Nov,Dec
+%lists
+_and_;_and_;,_
+=
+,_;,_;,_
+_or_;_or_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
+%relative
+
+0=now;in # sec;# sec ago
+0=now;in # sec;# sec ago
+
+0=this minute;in # min;# min ago
+0=this minute;in # min;# min ago
+
+0=this hour;in # hr;# hr ago
+0=this hour;in # hr;# hr ago
+
+
+-1=yesterday|0=today|1=tomorrow;1in # day|5in # days;1# day ago|5# days ago
+
+-1=last wk|0=this wk|1=next wk;in # wk;# wk ago
+-1=last wk|0=this wk|1=next wk;in # wk;# wk ago
+
+-1=last mo|0=this mo|1=next mo;in # mo;# mo ago
+-1=last mo|0=this mo|1=next mo;in # mo;# mo ago
+
+-1=last qtr.|0=this qtr.|1=next qtr.;in # qtr;# qtr ago
+-1=last qtr.|0=this qtr.|1=next qtr.;in # qtr;# qtr ago
+
+-1=last yr|0=this yr|1=next yr;in # yr;# yr ago
+-1=last yr|0=this yr|1=next yr;in # yr;# yr ago
+%units
+
+
+
+
+1# centimetre|5# centimetres;# cm;#cm
+
+
+1# degree Fahrenheit|5# degrees Fahrenheit;#°F
+1# US fluid ounce|5# US fluid ounces;# US fl oz;#US fl oz
+
+1# US gallon|5# US gallons;# US gal;#USgal
+
+
+
+
+1# hour|5# hours;1# hr|5# hrs;#h
+
+
+
+
+1# kilometre|5# kilometres;# km;#km
+1# litre|5# litres;# l;#l
+
+
+1# metre|5# metres;# m;#m
+
+
+1# Scandinavian mile|5# Scandinavian miles;# smi;#smi
+1# millilitre|5# millilitres;# ml;#ml
+1# millimetre|5# millimetres;# mm;#mm
+
+1# minute|5# minutes;1# min|5# mins;#m
+
+
+
+# per cent;#%
+
+1# pound|5# pounds;# lb;#lb
+1# second|5# seconds;1# sec|5# secs;#s
+# stone;# st;#st
+
+
+
+
+
+%per
+
+
+
+
+
+
+
+
+
+
+
+=
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=;@/min;@/min
+
+
+
+
+
+=
+
+
+
+
+
+
+
+%speeds
+1# kilometre per hour|5# kilometres per hour;# km/h;#km/h
+1# litre per kilometre|5# litres per kilometre;# l/km;#l/km
+1# metre per second|5# metres per second;# m/s;#m/s
+1# mile per US gallon|5# miles per US gallon;# mpg US;#mpgUS
+

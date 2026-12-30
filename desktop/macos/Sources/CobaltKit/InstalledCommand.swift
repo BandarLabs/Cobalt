@@ -30,6 +30,45 @@ public enum InstalledCommand {
         if exists(beside) {
             return beside
         }
+        return launcher(environment: environment, home: home, exists: exists, read: read) ?? beside
+    }
+
+    public struct InstalledApp: Equatable, Sendable {
+        public let url: URL
+        public let version: String
+
+        public init(url: URL, version: String) {
+            self.url = url
+            self.version = version
+        }
+    }
+
+    /// A development build can have its own command next to it. To switch
+    /// back, open the selected release with its matching command.
+    public static func installedApp(
+        beside bundle: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> InstalledApp? {
+        let executable: (URL) -> Bool = { FileManager.default.isExecutableFile(atPath: $0.path) }
+        let read: (URL) -> String? = { try? String(contentsOf: $0, encoding: .utf8) }
+        guard let launcher = launcher(environment: environment, home: home, exists: executable, read: read) else { return nil }
+        let root = launcher.deletingLastPathComponent().deletingLastPathComponent()
+        guard let selected = read(root.appendingPathComponent("current"))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              selected.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]*/) != nil else { return nil }
+        let host = root.appendingPathComponent("hosts").appendingPathComponent(selected)
+        let app = host.appendingPathComponent("Cobalt.app", isDirectory: true)
+        guard app.resolvingSymlinksInPath().path != bundle.resolvingSymlinksInPath().path,
+              executable(host.appendingPathComponent("kobo")),
+              executable(app.appendingPathComponent("Contents/MacOS/Cobalt")),
+              Bundle(url: app)?.bundleIdentifier == "io.github.bandarlabs.cobalt",
+              let version = SelfUpdate.versionOnDisk(of: app), !version.isEmpty else { return nil }
+        return InstalledApp(url: app, version: version)
+    }
+
+    private static func launcher(
+        environment: [String: String], home: URL, exists: (URL) -> Bool, read: (URL) -> String?
+    ) -> URL? {
         if let recorded = read(home.appendingPathComponent(record))?
             .trimmingCharacters(in: .whitespacesAndNewlines),
             recorded.hasPrefix("/") {
@@ -41,6 +80,6 @@ public enum InstalledCommand {
         let data = environment["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent(".local/share")
         let launcher = data.appendingPathComponent("kobo/launcher/kobo")
-        return exists(launcher) ? launcher : beside
+        return exists(launcher) ? launcher : nil
     }
 }

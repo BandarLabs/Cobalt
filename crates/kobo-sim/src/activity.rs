@@ -23,7 +23,7 @@ impl From<&Task> for Kind {
                 kobo_protocol::UpdateMethod::Put => Self::Put,
                 kobo_protocol::UpdateMethod::Patch => Self::Patch,
             },
-            Task::ReadFile { .. } => Self::File,
+            Task::ReadFile { .. } | Task::PdfPage { .. } | Task::PdfRegion { .. } => Self::File,
             Task::Sleep { .. } => Self::Sleep,
         }
     }
@@ -90,8 +90,11 @@ impl Activity {
     /// gap between network completion and handling the returned document.
     pub fn sent(&mut self, message: &Message) {
         if let Message::TaskOutcome { task, outcome } = message {
-            self.active.remove(task);
+            // What is about an open connection was never counted as work: it
+            // listens for as long as the application runs.
+            let is_work = self.active.remove(task).is_some();
             match outcome {
+                _ if !is_work => {}
                 TaskOutcome::Completed(_) => self.completed = self.completed.saturating_add(1),
                 TaskOutcome::Failed(_) => self.failed = self.failed.saturating_add(1),
                 TaskOutcome::Cancelled => self.cancelled = self.cancelled.saturating_add(1),
@@ -101,6 +104,7 @@ impl Activity {
             message,
             Message::Action { .. }
                 | Message::TextHold { .. }
+                | Message::TextSweep { .. }
                 | Message::DeviceResult(_)
                 | Message::TaskOutcome { .. }
                 | Message::StoreResult(_)

@@ -3,7 +3,7 @@
 //! The lines keep their own ragged ends and stand together as a block centred
 //! on the page by its longest line, so a short lyric does not hang off the
 //! left margin with half the panel empty beside it. The title is in the
-//! reading face's italic and the poet beneath it in roman, both standing where
+//! reading face's bold and the poet beneath it in italic, both standing where
 //! the lines stand, and the poem opens with its first letter set down into the
 //! first two lines. Every page of a poem is set from one [`VerseSetting`],
 //! worked out once for the whole poem, so turning a page does not move the
@@ -21,7 +21,7 @@ pub const STANZA_BREAK: u16 = 75;
 /// Verse leading, as a percentage of the reading face's line height. The
 /// reading face opens lines up for an hour of prose; a stanza set that way
 /// reads almost double spaced.
-pub const VERSE_LEADING: u16 = 88;
+pub const VERSE_LEADING: u16 = 82;
 
 /// How many lines a poem's first letter is set down into.
 pub const INITIAL_LINES: u8 = 2;
@@ -62,7 +62,13 @@ impl VerseSetting {
                     indent_em: kobo_ui::verse_indent(
                         stanzas,
                         column,
-                        stanza_presentation(Self::default(), true, false),
+                        stanza_presentation(
+                            Self::default(),
+                            stanzas
+                                .first()
+                                .is_some_and(|lines| lines.len() >= usize::from(INITIAL_LINES)),
+                            false,
+                        ),
                         Face::Reading,
                     ),
                 }
@@ -99,24 +105,40 @@ fn italic(text: &str) -> Vec<RichTextSpan> {
 }
 
 impl ScreenBuilder {
-    /// A poem's title, in italic, and its poet beneath it, standing where its
-    /// lines will stand.
+    /// Set the title in bold and the poet in italic at the stanza margin.
     #[must_use]
     pub fn verse_head(self, title: &str, poet: &str, setting: VerseSetting) -> Self {
         // One paragraph, the title its first line, so the two are a verse
         // line apart and not two paragraphs with the gap between blocks.
         let head = format!("{title}\n{poet}");
-        let mut spans = italic(title);
-        spans.truncate(usize::from(!title.is_empty()));
+        let mut spans = Vec::new();
+        if !title.is_empty() {
+            spans.push(RichTextSpan {
+                start: 0,
+                end: title.len(),
+                presentation: TextPresentation {
+                    strong: true,
+                    ..TextPresentation::default()
+                },
+            });
+        }
+        if !poet.is_empty() {
+            spans.push(RichTextSpan {
+                start: title.len() + 1,
+                end: head.len(),
+                presentation: TextPresentation {
+                    emphasis: true,
+                    ..TextPresentation::default()
+                },
+            });
+        }
         self.rich_text(
             head,
             spans,
             ParagraphPresentation {
                 start_indent_em: setting.indent_em,
                 line_height_percent: VERSE_LEADING,
-                // A line's air between the head and the poem, as a page of
-                // verse leaves under its title.
-                margin_after_em: 100,
+                margin_after_em: 35,
                 ..ParagraphPresentation::PLAIN
             },
         )
@@ -138,7 +160,11 @@ impl ScreenBuilder {
         self.rich_text(
             lines.join("\n"),
             Vec::new(),
-            stanza_presentation(setting, opens, after_break),
+            stanza_presentation(
+                setting,
+                opens && lines.len() >= usize::from(INITIAL_LINES),
+                after_break,
+            ),
         )
     }
 
@@ -152,7 +178,7 @@ impl ScreenBuilder {
             ParagraphPresentation {
                 start_indent_em: setting.indent_em,
                 line_height_percent: VERSE_LEADING,
-                margin_before_em: 100,
+                margin_before_em: 35,
                 ..ParagraphPresentation::PLAIN
             },
         )

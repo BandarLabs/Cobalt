@@ -276,3 +276,65 @@ fn a_listing_of_one_document_too_many_is_refused_at_both_ends() {
         Err(ProtocolError::InvalidValue("library listing"))
     );
 }
+
+#[test]
+fn pdf_page_tasks_require_a_bounded_raster_and_a_new_runtime() {
+    let work = Task::PdfPage {
+        id: "0/Atlas.pdf".into(),
+        shelf: false,
+        page: 2,
+        width: 1072,
+        height: 1448,
+        pane: 4,
+        colour: false,
+    };
+    assert!(work.is_sendable());
+    let request = Message::Spawn {
+        task: TaskId(3),
+        work: work.clone(),
+    };
+    let current = frame(VERSION, request.clone());
+    assert_eq!(decode(&encode(&current).unwrap()).unwrap(), current);
+    assert!(encode(&frame(PDF_VERSION - 1, request)).is_err());
+    let mut invalid = work;
+    if let Task::PdfPage { colour, .. } = &mut invalid {
+        *colour = true;
+    }
+    assert!(!invalid.is_sendable());
+}
+
+#[test]
+fn pdf_regions_are_versioned_and_bounded() {
+    let mut work = Task::PdfRegion {
+        id: "0/Piers.pdf".into(),
+        shelf: false,
+        page: 5,
+        width: 900,
+        height: 1200,
+        edges: [20, 900, 7000, 10_000],
+        colour: true,
+    };
+    let message = Message::Spawn {
+        task: TaskId(7),
+        work: work.clone(),
+    };
+    let current = frame(PDF_REGION_VERSION, message.clone());
+    let mut wire = encode(&current).unwrap();
+    assert_eq!(decode(&wire).unwrap(), current);
+    assert!(encode(&frame(PDF_REGION_VERSION - 1, message)).is_err());
+    // The last two bytes before the colour flag are the lower edge.
+    let end = wire.len();
+    wire[end - 3..end - 1].copy_from_slice(&10_001_u16.to_be_bytes());
+    assert!(decode(&wire).is_err());
+    for area in [
+        [0, 0, 0, 1],
+        [0, 2, 1, 1],
+        [0, 0, 10_001, 1],
+        [0, 0, 1, 10_001],
+    ] {
+        if let Task::PdfRegion { edges, .. } = &mut work {
+            *edges = area;
+        }
+        assert!(!work.is_sendable());
+    }
+}

@@ -188,7 +188,7 @@ fn every_device_request_round_trips() {
         DeviceRequest::MarkNoticesRead,
         DeviceRequest::ClearNotices,
         DeviceRequest::OpenNotice { id: 7 },
-        DeviceRequest::RemoveArticle {
+        DeviceRequest::RemoveDocument {
             id: "0/Articles/River.epub".to_owned(),
         },
     ];
@@ -1799,6 +1799,60 @@ fn a_block_indent_and_an_initial_travel_from_protocol_eighteen() {
     assert_eq!((quiet.start_indent_em, quiet.initial_lines), (0, 0));
 }
 
+fn wrapped_paragraph(wrapping: kobo_ui::Wrapping) -> Screen {
+    Screen::new(
+        5,
+        vec![Node::RichText {
+            id: kobo_ui::NodeId(1),
+            text: "It was the best of times, it was the worst of times".to_owned(),
+            spans: Vec::new(),
+            links: Vec::new(),
+            presentation: kobo_ui::ParagraphPresentation {
+                alignment: kobo_ui::ParagraphAlignment::Justify,
+                wrapping,
+                ..kobo_ui::ParagraphPresentation::default()
+            },
+            selection: None,
+            formulae: Vec::new(),
+        }],
+    )
+}
+
+/// How a book's lines are broken reaches a runtime that breaks them that
+/// way, alongside the alignment it shares a byte with, and an older runtime
+/// is sent the alignment it has always read.
+#[test]
+fn how_a_paragraph_is_wrapped_travels_from_protocol_twenty_one() {
+    for wrapping in [
+        kobo_ui::Wrapping::LineByLine,
+        kobo_ui::Wrapping::WholeParagraph,
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish),
+        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
+    ] {
+        let sent = paragraph_of(&decoded_at(SWEEP_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(sent.wrapping, wrapping);
+        assert_eq!(sent.alignment, kobo_ui::ParagraphAlignment::Justify);
+        let older = paragraph_of(&decoded_at(PDF_VERSION, wrapped_paragraph(wrapping)));
+        assert_eq!(older.wrapping, kobo_ui::Wrapping::LineByLine);
+        assert_eq!(older.alignment, kobo_ui::ParagraphAlignment::Justify);
+    }
+}
+
+#[test]
+fn epub_margins_and_continued_lines_travel_only_with_protocol_twenty_one() {
+    let mut screen = wrapped_paragraph(kobo_ui::Wrapping::WholeParagraph).with_reading(true);
+    screen.book_margins = true;
+    if let Node::RichText { presentation, .. } = &mut screen.nodes[0] {
+        presentation.continues = true;
+    }
+    let current = decoded_at(SWEEP_VERSION, screen.clone());
+    assert!(current.reading && current.book_margins);
+    assert!(paragraph_of(&current).continues);
+    let older = decoded_at(PDF_VERSION, screen);
+    assert!(older.reading && !older.book_margins);
+    assert!(!paragraph_of(&older).continues);
+}
+
 #[test]
 fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
     let every = kobo_ui::TextPresentation {
@@ -1931,8 +1985,10 @@ fn listed_at(version: u8, glyph: Glyph) -> Glyph {
 
 #[test]
 fn the_glyphs_added_with_protocol_eighteen_are_the_thirty_four_application_marks_and_the_bell() {
-    assert_eq!(app_marks().count(), 35);
-    assert!(app_marks().any(|glyph| glyph == Glyph::Bell));
+    let later = [Glyph::Screens];
+    let marks: Vec<Glyph> = app_marks().filter(|mark| !later.contains(mark)).collect();
+    assert_eq!(marks.len(), 35);
+    assert!(marks.contains(&Glyph::Bell));
 }
 
 #[test]
@@ -2063,7 +2119,7 @@ fn notices_cannot_be_sent_or_asked_for_at_a_protocol_from_before_them() {
         Message::DeviceRequest(DeviceRequest::MarkNoticesRead),
         Message::DeviceRequest(DeviceRequest::ClearNotices),
         Message::DeviceRequest(DeviceRequest::OpenNotice { id: 1 }),
-        Message::DeviceRequest(DeviceRequest::RemoveArticle {
+        Message::DeviceRequest(DeviceRequest::RemoveDocument {
             id: "0/Articles/River.epub".to_owned(),
         }),
     ] {
@@ -2086,7 +2142,7 @@ fn an_article_removal_naming_no_library_document_is_refused_at_the_encoder() {
         let frame = Frame {
             version: VERSION,
             request_id: 0,
-            message: Message::DeviceRequest(DeviceRequest::RemoveArticle { id: id.to_owned() }),
+            message: Message::DeviceRequest(DeviceRequest::RemoveDocument { id: id.to_owned() }),
         };
         assert!(encode(&frame).is_err(), "{id:?} was encoded");
     }
@@ -2108,7 +2164,11 @@ fn a_notice_without_a_title_or_with_a_runaway_one_is_refused_at_both_ends() {
 
 #[test]
 fn compact_actions_keep_their_emphasis_on_the_wire() {
-    for emphasis in [kobo_ui::Emphasis::Inline, kobo_ui::Emphasis::CompactPrimary] {
+    for emphasis in [
+        kobo_ui::Emphasis::Inline,
+        kobo_ui::Emphasis::CompactPrimary,
+        kobo_ui::Emphasis::Outlined,
+    ] {
         let frame = Frame {
             version: VERSION,
             request_id: 42,

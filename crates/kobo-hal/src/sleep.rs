@@ -368,10 +368,20 @@ impl KernelSleep {
     /// Time since boot including time asleep, which the monotonic clock
     /// leaves out. The difference between the two is the sleep.
     fn since_boot(&self) -> Option<Duration> {
-        let text = fs::read_to_string(&self.uptime).ok()?;
-        let seconds = text.split_whitespace().next()?.parse::<f64>().ok()?;
-        Duration::try_from_secs_f64(seconds).ok()
+        since_boot_in(&self.uptime)
     }
+}
+
+/// How long ago the reader started, counting the time it has slept since.
+#[must_use]
+pub fn since_boot() -> Option<Duration> {
+    since_boot_in(Path::new(UPTIME))
+}
+
+fn since_boot_in(uptime: &Path) -> Option<Duration> {
+    let text = fs::read_to_string(uptime).ok()?;
+    let seconds = text.split_whitespace().next()?.parse::<f64>().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// Where the kernel's own log is read, one record to a read.

@@ -37,14 +37,14 @@ expect White · That move is not allowed
 clean
 shot computer-illegal
 tap-id square-e4
-wait-for White · Your move · Casual · Nf6
+wait-for White · Your move · Casual · c5
 expect-missing not allowed
 clean
 shot computer-first-reply
 # Undo takes back the owner's move and the computer's reply together.
 tap-id take-back
 expect White · Your move · Casual
-expect-missing Nf6
+expect-missing c5
 tap-id take-back
 expect Nothing to take back yet
 # Before both sides have moved, the game can be aborted instead of resigned.
@@ -108,14 +108,14 @@ expect-missing Offer draw
 expect-missing Draw agreed
 clean
 shot computer-next-game
-# A queen left for the knight puts the computer well ahead, and it turns
-# a draw down: the game goes on, and the offer waits for the next move.
-tap-id square-e2
-tap-id square-e4
+# Leave a bishop for the g-pawn. With a piece in hand the computer
+# declines a draw and the offer waits for the next move.
+tap-id square-d2
+tap-id square-d4
 wait-for White · Your move · Casual · Nf6
-tap-id square-d1
-tap-id square-h5
-wait-for White · Your move · Casual · Nxh5
+tap-id square-c1
+tap-id square-h6
+wait-for White · Your move · Casual · gxh6
 tap-id game-menu
 tap-id offer-draw
 wait-for White · Kobo declined the draw

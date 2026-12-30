@@ -89,7 +89,8 @@ done
 for platform in macos-x86_64 macos-arm64; do
     bundle="$DIST/host-binaries/$platform/Cobalt.app"
     for required in Contents/Info.plist Contents/MacOS/Cobalt \
-        Contents/Resources/Cobalt.icns Contents/_CodeSignature/CodeResources; do
+        Contents/MacOS/cobalt-extract Contents/MacOS/cobalt-mirror Contents/Resources/Cobalt.icns \
+        Contents/_CodeSignature/CodeResources; do
         [ -f "$bundle/$required" ] || {
             echo "missing Mac app file $bundle/$required" >&2
             exit 1
@@ -104,18 +105,20 @@ for platform in macos-x86_64 macos-arm64; do
     cp -R "$bundle" "$package/Cobalt.app"
     find "$package" -type d -exec chmod 755 {} +
     find "$package" -type f -exec chmod 644 {} +
-    chmod 755 "$package/Cobalt.app/Contents/MacOS/Cobalt"
+    chmod 755 "$package/Cobalt.app/Contents/MacOS/Cobalt" \
+        "$package/Cobalt.app/Contents/MacOS/cobalt-extract" \
+        "$package/Cobalt.app/Contents/MacOS/cobalt-mirror"
     asset="$DIST/cobalt-app-$VERSION-$platform.tar.gz"
     tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
         -cf - -C "$package" . | gzip -n -9 > "$asset"
 done
 
-# Windows ships no importer, which is unix-only for now, and no updater,
-# because install.sh is a shell script that does not run on Windows.
+# The shell updater only runs on Mac and Linux.
 platform=windows-x86_64
 binary="$DIST/host-binaries/$platform/kobo.exe"
 sidekick="$DIST/host-binaries/$platform/kobo-sidekickd.exe"
-for required in "$binary" "$sidekick"; do
+importer="$DIST/host-binaries/$platform/flashcards-import.exe"
+for required in "$binary" "$sidekick" "$importer"; do
     [ -f "$required" ] || {
         echo "missing host binary $required" >&2
         exit 1
@@ -125,6 +128,7 @@ package="$build_root/$platform"
 mkdir -p "$package/licenses"
 cp "$binary" "$package/kobo.exe"
 cp "$sidekick" "$package/kobo-sidekickd.exe"
+cp "$importer" "$package/flashcards-import.exe"
 cp LICENSE "$package/LICENSE"
 cp THIRD-PARTY.md "$package/THIRD-PARTY.md"
 cp licenses/LICENSE-Rust-dependencies.txt \
@@ -134,7 +138,7 @@ cp licenses/LICENSE-Rust-dependencies.txt \
     printf 'source https://github.com/BandarLabs/Cobalt/commit/%s\n' "$SOURCE_SHA"
     printf 'release train immutable beta candidate, promotable unchanged to stable\n'
     printf 'host platform %s\n' "$platform"
-    printf 'commands kobo,kobo-sidekickd\n'
+    printf 'commands kobo,kobo-sidekickd,flashcards-import\n'
 } > "$package/SOURCE.txt"
 asset="$DIST/kobo-$VERSION-$platform.tar.gz"
 tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \

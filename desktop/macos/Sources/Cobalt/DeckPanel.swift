@@ -2,6 +2,41 @@ import AppKit
 import CobaltKit
 import SwiftUI
 
+private let deckIcons: [(name: String, symbol: String)] = [
+    ("default", "square.grid.2x2"),
+    ("play", "play"),
+    ("pause", "pause"),
+    ("next", "forward.end"),
+    ("previous", "backward.end"),
+    ("volume-up", "speaker.wave.3"),
+    ("volume-down", "speaker.wave.1"),
+    ("headphones", "headphones"),
+    ("music", "music.note"),
+    ("timer", "clock"),
+    ("power", "power"),
+    ("lock", "lock"),
+    ("app", "app"),
+    ("web", "globe"),
+    ("mail", "envelope"),
+    ("note", "note.text"),
+    ("calendar", "calendar"),
+    ("folder", "folder"),
+    ("terminal", "terminal"),
+    ("test", "testtube.2"),
+    ("check", "checkmark.circle"),
+    ("keyboard", "keyboard"),
+    ("build", "square.stack"),
+    ("status", "chart.bar"),
+    ("download", "arrow.down.circle"),
+    ("refresh", "arrow.clockwise"),
+    ("light", "lightbulb"),
+    ("book", "book"),
+    ("photo", "photo"),
+    ("settings", "gearshape"),
+    ("search", "magnifyingglass"),
+    ("chat", "bubble.left"),
+]
+
 struct DeckPanel: View {
     let target: ToolTarget
     @EnvironmentObject private var session: ToolSession
@@ -20,12 +55,11 @@ struct DeckPanel: View {
         Sections {
             Section("On This Mac") {
                 if let page, let layout {
+                    pagePicker(layout).pickerStyle(.menu)
                     HStack {
-                        Picker("Page", selection: $selected) {
-                            ForEach(layout.pages) { Text($0.name).tag($0.name) }
-                        }
                         Button("New Page…") { editing = PadDraft(page: "", number: 1, key: nil) }
-                            .disabled(layout.pages.count >= 6)
+                            .disabled(layout.pages.count >= 32)
+                        presets
                     }
                     pads(page)
                     Text("Changes are saved on this Mac. A paired Deck picks them up automatically.")
@@ -35,10 +69,7 @@ struct DeckPanel: View {
                     HStack {
                         Button("Add First Pad…") { editing = PadDraft(page: "Home", number: 1, key: nil) }
                             .buttonStyle(.borderedProminent)
-                        Menu("Use Preset") {
-                            Button("Home Controls") { preset("home") }
-                            Button("Build a Project…") { preset("build") }
-                        }.fixedSize()
+                        presets
                     }
                 } else if problem.isEmpty { ProgressView().controlSize(.small) }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.secondary) }
@@ -73,40 +104,79 @@ struct DeckPanel: View {
         }
     }
 
-    private func pads(_ page: DeckLayout.Page) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
-            ForEach(1...15, id: \.self) { number in
-                let pad = number <= page.keys.count ? page.keys[number - 1] : nil
-                let next = number == page.keys.count + 1
-                Button {
-                    editing = PadDraft(page: page.name, number: number, key: pad)
-                } label: {
-                    VStack(spacing: 4) {
-                        if let pad {
-                            Text(pad.label).font(.body.weight(.medium)).lineLimit(2)
-                            if pad.confirm { Image(systemName: "checkmark.shield").font(.caption) }
-                        } else {
-                            Image(systemName: next ? "plus" : "circle.fill").font(next ? .body : .system(size: 3))
-                        }
-                    }.frame(maxWidth: .infinity, minHeight: 56)
+    private func pagePicker(_ layout: DeckLayout) -> some View {
+        Picker("Page", selection: $selected) {
+            ForEach(layout.pages) { Text($0.name).tag($0.name) }
+        }
+    }
+
+    private var presets: some View {
+        Menu("Add Preset") {
+            ForEach(["Media", "Focus", "Apps", "Home", "Build"], id: \.self) { name in
+                Button(name == "Build" ? "Build a Project…" : name == "Home" ? "Home Controls" : name) {
+                    preset(name)
                 }
-                .disabled(pad == nil && !next)
-                .accessibilityLabel("Pad \(number), \(pad?.label ?? (next ? "Add pad" : "Empty"))")
-                .help(pad?.detail ?? (next ? "Add a pad" : "Fill the preceding pads first"))
+                .disabled(layout?.pages.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame } == true)
+            }
+        }
+        .fixedSize()
+        .disabled((layout?.pages.count ?? 0) >= 32)
+        .help("Add a new page of editable shortcuts. Existing pages stay as they are.")
+    }
+
+    private func pads(_ page: DeckLayout.Page) -> some View {
+        let count = page.keys.count
+        let columns = count <= 4 ? 2 : count <= 9 ? 3 : 4
+        let gap: CGFloat = columns == 2 ? 14 : columns == 3 ? 10 : 8
+        let height: CGFloat = columns == 2 ? 126 : columns == 3 ? 100 : 78
+        return VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap) {
+                ForEach(page.keys.indices, id: \.self) { index in
+                    let pad = page.keys[index]
+                    let symbol = deckIcons.first { $0.name == pad.icon }?.symbol ?? "square.grid.2x2"
+                    Button {
+                        editing = PadDraft(page: page.name, number: index + 1, key: pad)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 3) {
+                                Image(systemName: symbol).font(.title2)
+                                Spacer(minLength: 0)
+                                if pad.confirm { Image(systemName: "checkmark.shield").font(.caption2) }
+                                Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit())
+                            }
+                            Spacer(minLength: 0)
+                            Text(pad.label).font(.body.bold()).lineLimit(2).minimumScaleFactor(0.75)
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
+                        .foregroundStyle(index == 0 ? Color(nsColor: .windowBackgroundColor) : Color.primary)
+                        .background(index == 0 ? Color.primary : Color(nsColor: .controlBackgroundColor),
+                                    in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(.primary, lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Pad \(index + 1), \(pad.label)\(pad.confirm ? ", confirmation required" : "")")
+                    .help(pad.detail)
+                }
+            }
+            if count < 15 {
+                Button("Add Pad…") { editing = PadDraft(page: page.name, number: count + 1, key: nil) }
             }
         }.padding(.vertical, 6)
     }
 
     private func preset(_ name: String) {
-        let folder = name == "build" ? chooseFiles([], many: false, folders: true, prompt: "Choose Project").first : nil
-        guard name != "build" || folder != nil else { return }
-        session.submit(target, "Creating layout…", ToolCommand(["deck", "init", "--preset", name], in: folder),
-                       success: "Layout created. Select a pad to review its action.")
+        let folder = name == "Build" ? chooseFiles([], many: false, folders: true, prompt: "Choose Project").first : nil
+        guard name != "Build" || folder != nil else { return }
+        selected = name
+        session.submit(target, "Adding page…", ToolCommand(["deck", "add-page", "--preset", name.lowercased()], in: folder),
+                       success: "Page added. Select a pad to review its action.")
     }
 
     private func load() async {
         do {
-            let data = desk.rendering ? Data(#"{"command":"deck show","version":1,"data":{"pages":[{"name":"Home","keys":[{"label":"Play","detail":"Start music","run":"","confirm":false},{"label":"Pause","detail":"Pause music","run":"","confirm":false},{"label":"Next","detail":"Next song","run":"","confirm":false}]}]}}"#.utf8)
+            let data = desk.rendering ? Data(#"{"command":"deck show","version":1,"data":{"pages":[{"name":"Home","keys":[{"label":"Play","icon":"play","detail":"Start music","run":"","confirm":false},{"label":"Pause","icon":"pause","detail":"Pause music","run":"","confirm":false},{"label":"Next","icon":"next","detail":"Next song","run":"","confirm":false}]}]}}"#.utf8)
                 : try await ToolCommand(["deck", "show", "--editor"]).run()
             let value: DeckLayout = try ToolCommand.decode(data, for: "deck show")
             guard !Task.isCancelled else { return }
@@ -139,6 +209,12 @@ private struct PadEditor: View {
                 else { LabeledContent("Page", value: pad.page) }
                 TextField("Label", text: $pad.label, prompt: Text("Up to 16 characters"))
                 TextField("Description", text: $pad.detail, prompt: Text("Optional, up to 40 characters"))
+                Picker("Icon", selection: $pad.icon) {
+                    ForEach(deckIcons, id: \.name) { icon in
+                        Label(icon.name.replacingOccurrences(of: "-", with: " ").capitalized,
+                              systemImage: icon.symbol).tag(icon.name)
+                    }
+                }
                 Picker("Action", selection: $pad.kind) {
                     Text("Open App").tag("launch")
                     Text("Open Website").tag("url")

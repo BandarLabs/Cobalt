@@ -1,0 +1,73 @@
+# Requires the native page worker alongside kobo.
+# python3 scripts/check-apps-sim.py books --bare --seed-root examples/books/fixtures/pdf --route examples/books/fixtures/pdf/reading.kobo
+wait-for Library
+tap Library
+wait-for Ferries
+tap Ferries
+wait-for-id pdf-menu
+wait-idle
+shot whole
+tap-id pdf-menu
+wait-for Trim margins
+shot controls
+tap-id pdf-trim
+wait-idle
+shot trimmed
+tap-id pdf-menu
+tap-id pdf-width
+wait-idle
+shot width
+tap-id pdf-menu
+expect Part 1 of 2
+shot width-options
+tap-id pdf-zoom
+wait-idle
+shot columns
+tap-id pdf-menu
+expect Part 1 of 6
+shot column-options
+tap Resume
+tap-id reader-forward
+wait-idle
+tap-id reader-forward
+wait-idle
+shot lower-left
+tap-id reader-forward
+wait-idle
+shot upper-right
+tap-id pdf-menu
+expect Part 4 of 6
+tap Close
+wait-for Ferries
+tap Ferries
+wait-for-id pdf-menu
+wait-idle
+shot reopened
+tap-id pdf-menu
+expect Part 4 of 6
+tap Resume
+tap-id reader-forward
+wait-idle
+tap-id reader-forward
+wait-idle
+shot lower-right
+tap-id reader-forward
+wait-idle
+shot second-page
+tap-id pdf-menu
+expect 2 / 2
+expect Part 1 of 6
+tap Resume
+tap-id reader-back
+wait-idle
+shot returned
+tap-id pdf-menu
+expect 1 / 2
+expect Part 6 of 6
+tap-id pdf-fit
+wait-idle
+tap-id pdf-menu
+tap-id pdf-trim
+wait-idle
+shot original
+clean

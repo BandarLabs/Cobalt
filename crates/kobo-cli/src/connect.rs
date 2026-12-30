@@ -291,6 +291,9 @@ pub fn identity_script() -> String {
          echo \"serial=${{version%%,*}}\"\n\
          echo \"firmware=$(echo \"$version\" | cut -d, -f3)\"\n\
          echo \"model=$(cat /sys/devices/soc0/machine 2>/dev/null || true)\"\n\
+         if [ -d /sys/class/net/tailscale0 ]; then\n\
+           ip -4 addr show dev tailscale0 2>/dev/null | awk '/inet / {{split($2,a,\"/\"); print \"tailscale=\" a[1]; exit}}'\n\
+         fi\n\
          if [ -d '{INSTALL_DIRECTORY}' ]; then\n\
            echo \"cobalt=$(cat '{INSTALL_DIRECTORY}/VERSION' 2>/dev/null || echo present)\"\n\
          else\n\
@@ -401,6 +404,8 @@ pub struct Identity {
     /// read the rest, as `type base64`. None when the login could not say.
     /// It is what [`crate::reader_keys`] holds a saved reader to.
     pub host_key: Option<String>,
+    /// The reader's own tunnel address, reported during this same login.
+    pub tailscale: Option<Ipv4Addr>,
 }
 
 impl Identity {
@@ -423,6 +428,9 @@ impl Identity {
                 "serial" => identity.serial = value,
                 "firmware" => identity.firmware = value,
                 "cobalt" => identity.cobalt = value,
+                "tailscale" if kobo_stream::is_tailnet_address(&value) => {
+                    identity.tailscale = value.parse().ok();
+                }
                 "battery" => percent = Some(value),
                 "battery_status" => status = value,
                 "cable" => cables.push(value),
@@ -540,6 +548,27 @@ mod tests {
         assert!(!valid_subnet("192.168.one"));
         assert!(!valid_subnet(""));
         assert!(!valid_subnet("192.168.1;reboot"));
+    }
+
+    #[test]
+    fn only_tailnet_ipv4_addresses_are_learned_from_the_tunnel() {
+        for address in [
+            "100.63.255.255",
+            "100.128.0.0",
+            "192.168.1.2",
+            "example.ts.net",
+            "100.65.1.2/32",
+            "fd7a:115c:a1e0::1",
+        ] {
+            assert_eq!(
+                Identity::parse(&format!("tailscale={address}")).tailscale,
+                None
+            );
+        }
+        assert_eq!(
+            Identity::parse("tailscale=100.127.9.42").tailscale,
+            Some("100.127.9.42".parse().unwrap())
+        );
     }
 
     #[test]

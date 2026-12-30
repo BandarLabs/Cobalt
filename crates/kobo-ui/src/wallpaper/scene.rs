@@ -9,15 +9,21 @@ use crate::{with_typesetter, Face, Surface};
 macro_rules! scenes {
     ($($variant:ident => ($id:literal, $title:literal, $hint:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum SleepScene { $($variant),+ }
+        pub enum SleepScene {
+            $($variant,)+
+            /// A page an application wrote. Which application is in the kept
+            /// choice and what it wrote in the caller's [`super::DeskData`],
+            /// so it is offered beside [`Self::ALL`] and is not in it.
+            App,
+        }
         impl SleepScene {
             pub const ALL: [Self; [$(Self::$variant),+].len()] = [$(Self::$variant),+];
             #[must_use]
-            pub const fn name(self) -> &'static str { match self { $(Self::$variant => $id),+ } }
+            pub const fn name(self) -> &'static str { match self { $(Self::$variant => $id,)+ Self::App => "app" } }
             #[must_use]
-            pub const fn title(self) -> &'static str { match self { $(Self::$variant => $title),+ } }
+            pub const fn title(self) -> &'static str { match self { $(Self::$variant => $title,)+ Self::App => "From an app" } }
             #[must_use]
-            pub const fn hint(self) -> &'static str { match self { $(Self::$variant => $hint),+ } }
+            pub const fn hint(self) -> &'static str { match self { $(Self::$variant => $hint,)+ Self::App => "Written by an app on this reader." } }
         }
     };
 }
@@ -34,7 +40,7 @@ scenes! {
     Earth => ("earth", "Earth from space", "The latest available NASA EPIC photograph, dated at capture."),
     Astronomy => ("astronomy", "Astronomy", "A new astronomy photograph and a little of its story each day."),
     News => ("paper", "NASA News", "Photography and headlines from NASA, twice daily."),
-    Newspaper => ("newspaper", "Morning paper", "Choose an English edition and up to three sections. Personal use only."),
+    Newspaper => ("newspaper", "The Cobalt Times", "Live headlines over Wi-Fi. An illustrated almanac offline. Personal use only."),
     Family => ("family", "Family frame", "Rotates through your Frame photos, visible while asleep."),
     History => ("history", "On this day", "An event from this date in Wikipedia’s history feed."),
     Botanical => ("botanical", "Botanical almanac", "A different illustrated plant study each day."),
@@ -42,7 +48,7 @@ scenes! {
     Reading => ("reading", "Reading life", "Your Books cover, progress, streak and chosen line. Visible while asleep."),
     Sky => ("sky", "Tonight’s sky", "Stars and planets at 9 pm, with approximate local moonrise."),
     Postcards => ("postcards", "Postcards", "A new landscape and place each day."),
-    Schedule => ("schedule", "Through the day", "Weather at dawn, art by day, sunset at dusk, stars at night."),
+    Schedule => ("schedule", "Through the day", "06:00 weather, 10:00 art, 16:00 daylight, 19:00 stars, midnight moons."),
     StaticRandom => ("random-static", "Random pictures", "A different wallpaper on each sleep. Includes your sent pictures."),
 }
 
@@ -134,6 +140,9 @@ impl SleepScene {
     /// The scene `name` names, if it names one.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
+        if super::OfferedWallpaper::app_of(name).is_some() {
+            return Some(Self::App);
+        }
         Self::ALL.into_iter().find(|scene| scene.name() == name)
     }
 
@@ -169,6 +178,12 @@ impl SleepScene {
         let ground = match self {
             Self::MoonsNight => Ground::Night,
             Self::MoonsPaper => Ground::Paper,
+            // An app that was removed, or whose record cannot be read,
+            // leaves the reader a calendar and never a blank page.
+            Self::App => match &data.app {
+                Some(offer) => return offer.draw(surface, colour, moment, note),
+                None => Ground::Paper,
+            },
             _ => return super::desk::draw(self, surface, colour, moment, note, data),
         };
         draw_almanac(surface, colour, moment, note, ground);
@@ -329,7 +344,7 @@ pub(super) struct Palette {
 
 /// Fills the whole of `surface` with `rgb`, with a colour plane when
 /// `colour`, so that every later mark lands in both.
-pub(super) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
+pub(crate) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
     surface.clear(luminance(rgb));
     surface.chroma = colour.then(|| {
         let mut plane = Vec::with_capacity(surface.width * surface.height * 3);
@@ -341,7 +356,7 @@ pub(super) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
 }
 
 /// Mixes `rgb` into one pixel by `coverage`, in grey on a grey panel.
-pub(super) fn put(surface: &mut Surface, x: i32, y: i32, rgb: [u8; 3], coverage: u8) {
+pub(crate) fn put(surface: &mut Surface, x: i32, y: i32, rgb: [u8; 3], coverage: u8) {
     if surface.chroma.is_some() {
         surface.blend_colour(x, y, rgb, coverage);
     } else {
@@ -462,6 +477,29 @@ pub(super) fn foot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn through_the_day_turns_to_the_sky_at_seven_and_moons_at_local_midnight() {
+        let mut at = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 330,
+        };
+        let day = at.day_number();
+        for (hour, expected) in [
+            (0, SleepScene::MoonsNight),
+            (6, SleepScene::Weather),
+            (10, SleepScene::Museum),
+            (16, SleepScene::Daylight),
+            (19, SleepScene::Sky),
+            (24, SleepScene::MoonsNight),
+        ] {
+            let boundary = at.instant(day, hour);
+            at.unix = boundary - 1;
+            assert_eq!(SleepScene::Schedule.next_refresh(at, false), Some(boundary));
+            at.unix += 1;
+            assert_eq!(SleepScene::Schedule.resolve(at, false), expected);
+        }
+    }
 
     #[test]
     fn shuffle_changes_at_boundaries_and_never_discloses_private_data() {

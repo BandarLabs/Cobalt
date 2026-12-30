@@ -11,7 +11,8 @@
 
 use crate::board::{Ask, Asking, Board, Choice, Decision};
 use crate::deck::Deck;
-use crate::http::{read_request, respond_json, Request};
+use crate::http::{read_request, read_request_within, respond_json, Request, MAX_REQUEST};
+use crate::mirror::{self, Mirror};
 use crate::state;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -92,43 +93,21 @@ fn run_mode(sample: bool) -> Result<(), String> {
                 .map_err(|error| format!("bind 127.0.0.1:{hook_port}: {error}"))?,
         )
     };
-    let reader = TcpListener::bind(("0.0.0.0", reader_port))
-        .map_err(|error| format!("bind 0.0.0.0:{reader_port}: {error}"))?;
+    let reader = TcpListener::bind((READER_ADDRESS, reader_port))
+        .map_err(|error| format!("bind {READER_ADDRESS}:{reader_port}: {error}"))?;
     if sample {
         println!("Sidekick sample is ready. Open Sidekick on your reader and choose Received.\nNo agent integration is required. This sample cannot run commands.\nPress Ctrl-C to stop.");
-        let sample_board = Arc::clone(&board);
-        std::thread::spawn(move || {
-            let answer = sample_board.submit(sample_question(), state::ASK_PATIENCE);
-            if answer == Decision::Chose(vec!["Received".to_owned()]) {
-                println!("Received on your reader. The connection check is complete. Press Ctrl-C to stop.");
-            } else {
-                println!("No confirmation received. Run the sample again when your reader is ready. Press Ctrl-C to stop.");
-            }
-        });
+        ask_sample(Arc::clone(&board));
     } else {
         println!("sidekick: hooks on 127.0.0.1:{hook_port}, reader on 0.0.0.0:{reader_port} (TLS)");
     }
-    let hook_board = Arc::clone(&board);
-    std::thread::spawn(move || {
-        let Some(hooks) = hooks else { return };
-        let crowd = Crowd::new(MOST_HOOKS);
-        for stream in hooks.incoming().flatten() {
-            // Refusal is closing the connection: the hook errors out, prints
-            // nothing, and its agent falls back to the terminal prompt.
-            let Some(seat) = crowd.admit() else { continue };
-            let board = Arc::clone(&hook_board);
-            std::thread::spawn(move || {
-                let _seat = seat;
-                let mut stream = stream;
-                let _ = stream.set_read_timeout(Some(READ_PATIENCE));
-                let _ = stream.set_write_timeout(Some(WRITE_PATIENCE));
-                if let Ok(request) = read_request(&mut stream) {
-                    hook_route(&board, &request, &mut stream);
-                }
-            });
-        }
-    });
     let pairing = Arc::new(identity.pairing);
+    let shown = Arc::new(Mirror::new());
+    if let Some(hooks) = hooks {
+        let (board, mirror) = (Arc::clone(&board), Arc::clone(&shown));
+        let pairing = Arc::clone(&pairing);
+        std::thread::spawn(move || listen_here(&hooks, &board, &mirror, &pairing));
+    }
     let tls = Arc::new(tls);
     let crowd = Crowd::new(MOST_READERS);
     for stream in reader.incoming().flatten() {
@@ -136,6 +115,7 @@ fn run_mode(sample: bool) -> Result<(), String> {
         let board = Arc::clone(&board);
         let deck = deck.clone();
         let pairing = Arc::clone(&pairing);
+        let mirror = Arc::clone(&shown);
         let tls = Arc::clone(&tls);
         std::thread::spawn(move || {
             let _seat = seat;
@@ -150,6 +130,16 @@ fn run_mode(sample: bool) -> Result<(), String> {
                     }
                     if !sample && request.path() == "/browser/render" {
                         crate::browser::route(&request, &mut stream);
+                        return;
+                    }
+                    if !sample && request.path() == "/browser/export" {
+                        crate::browser::export::route(&request, &mut stream);
+                        return;
+                    }
+                    // Not in the sample, which promises the reader nothing
+                    // but its own question.
+                    if !sample && request.path().starts_with("/mirror") {
+                        mirror::reader_route(&mirror, &pairing, peer, &request, &mut stream);
                         return;
                     }
                     if let (Some(peer), "/articles/sync") = (peer, request.path()) {
@@ -168,6 +158,69 @@ fn run_mode(sample: bool) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// Where the reader's listener is bound: every IPv4 interface, so a reader
+/// reaches it on the home network and, while Tailscale is on at both ends,
+/// at this computer's tailnet name or address from anywhere. Nothing past
+/// the TLS handshake is served to a reader that has not paired, so the
+/// tailnet is treated no differently from the home network.
+const READER_ADDRESS: std::net::Ipv4Addr = std::net::Ipv4Addr::UNSPECIFIED;
+
+/// Puts the sample's question up and says when it is answered.
+fn ask_sample(board: Arc<Board>) {
+    std::thread::spawn(move || {
+        let answer = board.submit(sample_question(), state::ASK_PATIENCE);
+        if answer == Decision::Chose(vec!["Received".to_owned()]) {
+            println!(
+                "Received on your reader. The connection check is complete. Press Ctrl-C to stop."
+            );
+        } else {
+            println!("No confirmation received. Run the sample again when your reader is ready. Press Ctrl-C to stop.");
+        }
+    });
+}
+
+/// Answers the programs on this computer: agents' hooks with a question, and
+/// whatever is showing the reader a page.
+fn listen_here(
+    hooks: &TcpListener,
+    board: &Arc<Board>,
+    mirror: &Arc<Mirror>,
+    pairing: &Arc<String>,
+) {
+    let crowd = Crowd::new(MOST_HOOKS);
+    for stream in hooks.incoming().flatten() {
+        // Refusal is closing the connection: the hook errors out, prints
+        // nothing, and its agent falls back to the terminal prompt.
+        let Some(seat) = crowd.admit() else { continue };
+        let board = Arc::clone(board);
+        let mirror = Arc::clone(mirror);
+        let pairing = Arc::clone(pairing);
+        std::thread::spawn(move || {
+            let _seat = seat;
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(READ_PATIENCE));
+            let _ = stream.set_write_timeout(Some(WRITE_PATIENCE));
+            if let Ok(request) = read_request_within(&mut stream, most_from_here) {
+                if request.path().starts_with("/mirror") {
+                    mirror::local_route(&mirror, &pairing, &request, &mut stream);
+                } else {
+                    hook_route(&board, &request, &mut stream);
+                }
+            }
+        });
+    }
+}
+
+/// The largest body a program on this computer may post to `path`. Only a
+/// page for Mirror is more than a question's worth.
+fn most_from_here(path: &str) -> usize {
+    if path == "/mirror/show" {
+        kobo_mirror_format::MOST_BYTES
+    } else {
+        MAX_REQUEST
+    }
 }
 
 /// Admission to one listener: a count of live connection threads, bounded.
@@ -544,6 +597,16 @@ fn ask_json(ask: &Ask) -> kobo_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reader_on_the_tailnet_reaches_the_same_listener_as_one_at_home() {
+        // Bound to every interface, which includes the tailnet's, rather
+        // than to whichever address the home network gave this computer.
+        assert!(super::READER_ADDRESS.is_unspecified());
+        let listener = std::net::TcpListener::bind((super::READER_ADDRESS, 0)).expect("bound");
+        let port = listener.local_addr().expect("an address").port();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    }
+
     use super::{
         articles_answer, articles_route_with, hook_route, reader_route, reader_route_with_deck,
     };

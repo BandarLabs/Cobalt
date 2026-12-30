@@ -237,6 +237,7 @@ impl Reader {
         keys.push(key(0));
         keys.push((action::GO_TO_GO.to_owned(), "Go".to_owned(), turns));
         ScreenBuilder::new("reader-go-to")
+            .reading(true)
             .top_bar(kobo_ui::drawable_in(title, Face::Text))
             .heading("Go to page")
             .secondary(standing)
@@ -250,9 +251,6 @@ impl Reader {
             .stepper_ends(notch > 0, notch < 100)
             .stepper_track(u8::try_from(notch).unwrap_or(100))
             .grid_with_selection(3, false, keys)
-            // One way off the screen that goes nowhere, pinned where a bar
-            // would be so the keys above it can never push it off the panel.
-            .bottom_action(action::BOOK, "Back to the book")
             .build()
     }
 }
@@ -503,6 +501,38 @@ mod tests {
         // the stepper named.
         press(&mut reader, "2");
         assert_eq!(stepper(&reader).0, format!("Page 2 of {pages}"));
+    }
+
+    #[test]
+    fn the_page_keypad_keeps_full_tap_targets_around_the_unboxed_digits() {
+        use kobo_ui::{CellStyle, LayoutKind};
+        let panel = DisplayMetrics::for_panel(1072, 1448, 300, kobo_ui::TextScale::default());
+        let mut reader = book();
+        reader.restore(Memory::default(), &panel);
+        reader.act(action::GO_TO, &panel);
+        press(&mut reader, "2");
+        let layout = reader
+            .screen("A Letter")
+            .layout_with(&panel, &kobo_ui::Chrome::with_back(true));
+        for key in Reader::go_to_keys() {
+            let action = kobo_sdk::action_id(&key);
+            let digit = layout
+                .nodes
+                .iter()
+                .find(|node| node.kind == LayoutKind::Cell(action, CellStyle::Plain, false))
+                .unwrap()
+                .rect;
+            assert!(digit.height >= panel.touch_target_minimum());
+            for x in [digit.x + 1, digit.x + digit.width - 2] {
+                assert_eq!(layout.hit_test(x, digit.y + digit.height / 2), Some(action));
+            }
+        }
+        assert!(layout.nodes.iter().any(|node| node.kind
+            == LayoutKind::Cell(
+                kobo_sdk::action_id(action::GO_TO_GO),
+                CellStyle::Plain,
+                true
+            )));
     }
 
     #[test]

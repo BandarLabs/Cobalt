@@ -4,8 +4,8 @@
   "short_label": "Inkling",
   "summary": "Solve a fresh five-letter puzzle each day.",
   "page_description": "A daily five-letter word puzzle you can play anywhere, with or without Wi-Fi.",
-  "version": "0.2.10",
-  "release_notes": "From 2027 no daily word repeats until every word has been used.",
+  "version": "0.2.11",
+  "release_notes": "Open statistics or switch puzzle dates from the same menu.",
   "minimum_cobalt_version": "0.3.34",
   "glyph": "letter-check",
   "capabilities": []

@@ -11,11 +11,15 @@ name = "kobo-store"
 path = "src/main.rs"
 
 [dependencies]
+kobo-bundles = { path = "../../crates/kobo-bundles" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 qrcodegen = "1.8"
 
 [dev-dependencies]
+kobo-image = { path = "../../crates/kobo-image" }
+kobo-profile = { path = "../../crates/kobo-profile" }
+kobo-text = { path = "../../crates/kobo-text" }
 kobo-catalog = { path = "../../crates/kobo-catalog" }
 
 [lints]

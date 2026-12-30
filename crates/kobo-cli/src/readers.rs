@@ -23,6 +23,9 @@ pub struct SavedReader {
     pub serial: String,
     /// Addresses it has answered from, most recently confirmed first.
     pub addresses: Vec<String>,
+    /// Learned from the paired reader. Keep separate from manual addresses
+    /// so switching off Tailscale also stops automatic tunnel probes.
+    pub tailscale: Option<std::net::Ipv4Addr>,
     /// Whether pairing completed with this serial.
     pub paired: bool,
 }
@@ -75,6 +78,9 @@ impl Store {
                         reader.addresses.push(value.to_owned());
                     }
                 }
+                "tailscale" if kobo_stream::is_tailnet_address(value) => {
+                    reader.tailscale = value.parse().ok();
+                }
                 "paired" => reader.paired = value == "yes",
                 _ => {}
             }
@@ -92,6 +98,9 @@ impl Store {
             let _ = writeln!(out, "serial = {}", reader.serial);
             for address in &reader.addresses {
                 let _ = writeln!(out, "address = {address}");
+            }
+            if let Some(ip) = reader.tailscale {
+                let _ = writeln!(out, "tailscale = {ip}");
             }
             out.push_str(if reader.paired {
                 "paired = yes\n"
@@ -140,6 +149,9 @@ impl Store {
             .iter_mut()
             .find(|reader| reader.serial == serial)
         {
+            if reader.tunnel_at(address) && !reader.addresses.iter().any(|a| a == address) {
+                return;
+            }
             reader.addresses.retain(|a| a != address);
             reader.addresses.insert(0, address.to_owned());
             forget_oldest_lease(&mut reader.addresses);
@@ -152,6 +164,7 @@ impl Store {
             nickname: nickname.to_owned(),
             serial: serial.to_owned(),
             addresses: vec![address.to_owned()],
+            tailscale: None,
             paired: false,
         });
     }
@@ -234,6 +247,19 @@ pub(crate) fn is_home_lease(address: &str) -> bool {
 }
 
 impl SavedReader {
+    pub fn tunnel_at(&self, host: &str) -> bool {
+        self.tailscale.is_some_and(|ip| host.parse() == Ok(ip))
+    }
+
+    /// A learned route is useful only while both the pin and the tunnel
+    /// exist. Never infer a pairing from a peer name or a CGNAT address.
+    pub fn tunnel(&self) -> Option<String> {
+        let ip = self.tailscale?;
+        crate::reader_keys::kept(&self.serial)?;
+        let local = crate::tailnet::detect(&crate::tailnet::Installed)?;
+        (ip.to_string() != local.address).then(|| ip.to_string())
+    }
+
     /// Whether this reader has ever answered from the network whose first
     /// three octets are `subnet`.
     ///
@@ -257,6 +283,7 @@ impl SavedReader {
             nickname: String::new(),
             serial: String::new(),
             addresses: Vec::new(),
+            tailscale: None,
             paired: false,
         }
     }
@@ -276,18 +303,13 @@ The readers saved on this computer, which commands reach by name with
            is what kobo readers prints with nothing after it. It asks no
            reader anything, so it shows no battery level. --json prints it
            for a program.
-  find     Look for each saved reader on this Wi-Fi and save the address it
-           answers from now, which is how a reader that took a new address
-           is found again. A reader found is shown with its battery level as
-           it was when found, and \"charging\" while a cable gives it power. A
-           reader that reports no battery shows none. Only a network a reader
-           has been seen on is searched. A reader that does not answer on
-           Wi-Fi and is plugged into this computer is shown as \"on the
-           cable\", and commands reach it there. A reader that is asleep or
-           on another network, and not plugged in, is reported as not found.
-           --json prints it for a program, with how each one answered as
-           \"via\": \"wifi\" or \"cable\" and each battery as
-           {\"percent\": 64, \"charging\": false} or null.
+  find     Look for saved readers over Tailscale, Wi-Fi or USB. When your
+           Kobo is awake, Cobalt shows the connection and battery level.
+           Before travelling, turn on Tailscale on both devices while they
+           share a Wi-Fi network. Cobalt learns your Kobo’s private address.
+           --json includes \"via\" (\"wifi\", \"tailscale\" or \"cable\") and a
+           battery reading like {\"percent\": 64, \"charging\": false}.
+           Both are null if the reader is offline.
   rename   Give a saved reader another name. Nothing on the reader changes,
            and it does not have to be awake.
   forget   Take a reader out of the ones saved here. The reader keeps Cobalt
@@ -383,6 +405,7 @@ pub struct Located {
     pub nickname: String,
     /// The address it answers from now; none when it was not found.
     pub address: Option<String>,
+    pub via_tailscale: bool,
     /// The address it was saved at before, when it has moved.
     pub moved_from: Option<String>,
     /// Its battery, read in the login that found it. None when it was not
@@ -402,7 +425,7 @@ impl Located {
             } else {
                 address
             }),
-            "via": self.address.as_ref().map(|_| if self.on_cable() { "cable" } else { "wifi" }),
+            "via": self.address.as_ref().map(|_| if self.on_cable() { "cable" } else if self.via_tailscale { "tailscale" } else { "wifi" }),
             "moved_from": self.moved_from,
             "battery": self.battery.map(crate::connect::Battery::json),
         })
@@ -443,8 +466,14 @@ pub fn find_all() -> Vec<Located> {
             }
             Located {
                 nickname: reader.nickname.clone(),
+                via_tailscale: address.as_deref().is_some_and(|host| {
+                    reader.tunnel_at(host) || host.to_ascii_lowercase().ends_with(".ts.net")
+                }),
                 moved_from: before.filter(|before| {
-                    !on_cable && address.as_ref().is_some_and(|now| now != before)
+                    !on_cable
+                        && address
+                            .as_ref()
+                            .is_some_and(|now| now != before && !reader.tunnel_at(now))
                 }),
                 address,
                 battery,
@@ -480,12 +509,12 @@ fn found_lines(found: &[Located]) -> Vec<String> {
         .map(|reader| {
             let name = format!("{:width$}", reader.nickname);
             let Some(address) = &reader.address else {
-                return format!(
-                    "{name}  not found on this Wi-Fi. Wake it, and check it is on the same network."
-                );
+                return format!("{name}  offline. Wake your Kobo and check Wi-Fi or Tailscale.");
             };
             let mut line = if reader.on_cable() {
                 format!("{name}  on the cable")
+            } else if reader.via_tailscale {
+                format!("{name}  {address} via Tailscale")
             } else {
                 format!("{name}  {address}")
             };
@@ -635,6 +664,33 @@ pub fn keep_address(path: &Path, serial: &str, address: &str) {
     }
 }
 
+/// A disconnected reader may have no tunnel today. Keep the last address
+/// for its next trip, replacing it only on proof from the same saved key.
+pub fn learn_tunnel(config: &Path, identity: &crate::connect::Identity) {
+    let (Some(ip), Some(key)) = (identity.tailscale, identity.host_key.as_deref()) else {
+        return;
+    };
+    let _held = changing();
+    let keys = crate::reader_keys::Keys::load(&crate::reader_keys::path_in(config));
+    if keys.of(&identity.serial) != Some(key) {
+        return;
+    }
+    let path = config.join("readers");
+    let Ok(mut store) = Store::load(&path) else {
+        return;
+    };
+    if let Some(reader) = store
+        .readers
+        .iter_mut()
+        .find(|r| r.serial == identity.serial)
+    {
+        if reader.tailscale != Some(ip) {
+            reader.tailscale = Some(ip);
+            let _ = store.save(&path);
+        }
+    }
+}
+
 /// Resolves a saved nickname to an address that provably is that reader.
 ///
 /// Stored addresses are tried first, but an answer is accepted only when the
@@ -643,18 +699,25 @@ pub fn keep_address(path: &Path, serial: &str, address: &str) {
 /// serial is looked up fresh, which is how a reader is found after its
 /// address changed. Nothing here ever falls back to the first reader found.
 ///
-/// A reader that is nowhere to be found is almost always asleep, so the sweep
-/// is repeated for as long as `pause` allows: the first pause tells the owner
-/// to wake it, and the reader is usually back before the second. Only the
-/// sweep is repeated, because a reader that wakes on its old lease answers it
-/// as well, and the sweep costs a fraction of a second per silent address
-/// where an SSH attempt on a saved one costs ten.
+/// While waiting for a sleeping reader, check the tunnel again as well
+/// as the local network. A reader travelling abroad can wake on either.
 ///
 /// `probe` reads the serial answering at one address; `sweep` reads every
 /// serial answering on the local network beside its address.
 pub fn resolve_saved(
     store: &mut Store,
     nickname: &str,
+    probe: impl FnMut(&str) -> Option<String>,
+    sweep: impl FnMut() -> Vec<(String, String)>,
+    pause: impl FnMut() -> bool,
+) -> Result<String, String> {
+    resolve_with_tunnel(store, nickname, SavedReader::tunnel, probe, sweep, pause)
+}
+
+pub(crate) fn resolve_with_tunnel(
+    store: &mut Store,
+    nickname: &str,
+    mut route: impl FnMut(&SavedReader) -> Option<String>,
     mut probe: impl FnMut(&str) -> Option<String>,
     mut sweep: impl FnMut() -> Vec<(String, String)>,
     mut pause: impl FnMut() -> bool,
@@ -678,9 +741,10 @@ pub fn resolve_saved(
     };
     let serial = reader.serial.clone();
     crate::reader_keys::clear_refused(&serial);
-    for address in reader.addresses.clone() {
-        if probe(&address).as_deref() == Some(serial.as_str()) {
-            return Ok(address);
+    let tunnel = route(reader);
+    for address in tunnel.iter().chain(&reader.addresses) {
+        if probe(address).as_deref() == Some(serial.as_str()) {
+            return Ok(address.clone());
         }
     }
     let mut waited = false;
@@ -694,6 +758,12 @@ pub fn resolve_saved(
             break found.len();
         }
         waited = true;
+        // A Kobo waking away from home will never appear in a LAN sweep.
+        if let Some(address) = route(reader) {
+            if probe(&address).as_deref() == Some(serial.as_str()) {
+                return Ok(address);
+            }
+        }
     };
     // Something said it was this reader and could not prove it. That is
     // the answer, and it is not "asleep": waking the reader changes nothing
@@ -727,6 +797,7 @@ mod tests {
         let found = [
             Located {
                 nickname: "clara".into(),
+                via_tailscale: false,
                 address: Some("192.168.1.23".into()),
                 moved_from: Some("192.168.1.11".into()),
                 battery: Some(crate::connect::Battery {
@@ -736,6 +807,7 @@ mod tests {
             },
             Located {
                 nickname: "libra2".into(),
+                via_tailscale: false,
                 address: Some("192.168.1.40".into()),
                 moved_from: None,
                 battery: Some(crate::connect::Battery {
@@ -745,18 +817,21 @@ mod tests {
             },
             Located {
                 nickname: "forma".into(),
+                via_tailscale: false,
                 address: Some("192.168.1.41".into()),
                 moved_from: None,
                 battery: None,
             },
             Located {
                 nickname: "sage".into(),
+                via_tailscale: false,
                 address: None,
                 moved_from: None,
                 battery: None,
             },
             Located {
                 nickname: "nia".into(),
+                via_tailscale: false,
                 address: Some("usb-nia".into()),
                 moved_from: None,
                 battery: Some(crate::connect::Battery {
@@ -771,7 +846,7 @@ mod tests {
                 "clara   192.168.1.23  (was 192.168.1.11)  battery 64%, charging",
                 "libra2  192.168.1.40  battery 20%",
                 "forma   192.168.1.41",
-                "sage    not found on this Wi-Fi. Wake it, and check it is on the same network.",
+                "sage    offline. Wake your Kobo and check Wi-Fi or Tailscale.",
                 "nia     on the cable  battery 71%, charging",
             ]
         );
@@ -814,7 +889,8 @@ mod tests {
             [USAGE.find("\n  find ").expect("find")..USAGE.find("\n  rename ").expect("rename")];
         assert!(find.contains("battery level"), "{find}");
         assert!(find.contains("\"charging\""), "{find}");
-        assert!(find.contains("on the\n           cable"), "{find}");
+        assert!(find.contains("\"cable\""), "{find}");
+        assert!(find.contains("\"tailscale\""), "{find}");
     }
 
     fn words(input: &[&str]) -> Vec<String> {
@@ -869,6 +945,7 @@ mod tests {
             nickname: "kobo".to_owned(),
             serial: "N111".to_owned(),
             addresses: vec!["192.168.1.20".to_owned(), "kobo.tailnet.ts.net".to_owned()],
+            tailscale: None,
             paired: true,
         };
         assert!(reader.seen_on("192.168.1"));
@@ -895,6 +972,91 @@ mod tests {
         let path = folder.join("readers");
         store().save(&path).expect("the store is saved");
         path
+    }
+
+    #[test]
+    fn only_a_saved_key_can_teach_or_replace_a_tunnel() {
+        let path = saved_at("tailscale");
+        let config = path.parent().unwrap();
+        let mut answer =
+            crate::connect::Identity::parse("serial=N365410043013\ntailscale=100.87.0.7\n");
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyOfTheClara";
+        answer.host_key = Some(key.to_owned());
+        learn_tunnel(config, &answer);
+        assert_eq!(Store::load(&path).unwrap(), store());
+        crate::reader_keys::pin_in(config, &answer.serial, Some(key)).unwrap();
+        learn_tunnel(config, &answer);
+        let known = Store::load(&path).unwrap();
+        assert!(known.readers[0].tunnel_at("100.87.0.7"));
+        assert!(known.readers[1].tailscale.is_none());
+        assert_eq!(
+            crate::reader_keys::pinned_in(config, "100.87.0.7"),
+            Some(answer.serial.clone())
+        );
+        keep_address(&path, &answer.serial, "100.87.0.7");
+        answer.tailscale = Some("100.87.0.8".parse().unwrap());
+        answer.host_key = Some("ssh-ed25519 stranger".to_owned());
+        learn_tunnel(config, &answer);
+        assert_eq!(Store::load(&path).unwrap(), known);
+        answer.host_key = Some(key.to_owned());
+        learn_tunnel(config, &answer);
+        let updated = Store::load(&path).unwrap();
+        assert!(updated.readers[0].tunnel_at("100.87.0.8"));
+        assert_eq!(updated.readers[0].addresses, ["192.168.1.23"]);
+        assert_eq!(crate::reader_keys::pinned_in(config, "100.87.0.7"), None);
+        Store::default().save(&path).unwrap();
+        learn_tunnel(config, &answer);
+        assert!(Store::load(&path).unwrap().readers.is_empty());
+        std::fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn a_travelling_reader_can_wake_after_the_first_lookup() {
+        let mut routes = [None, Some("100.88.1.4".to_owned())].into_iter();
+        let mut attempts = Vec::new();
+        let found = resolve_with_tunnel(
+            &mut store(),
+            "clara",
+            |_| routes.next().unwrap(),
+            |host| {
+                attempts.push(host.to_owned());
+                (host == "100.88.1.4").then(|| "N365410043013".to_owned())
+            },
+            Vec::new,
+            || true,
+        )
+        .unwrap();
+        assert_eq!(found, "100.88.1.4");
+        assert_eq!(attempts, ["192.168.1.23", "100.88.1.4"]);
+    }
+
+    #[test]
+    fn the_tunnel_is_first_but_must_answer_as_the_right_reader() {
+        for away in [true, false] {
+            let mut attempts = Vec::new();
+            let found = resolve_with_tunnel(
+                &mut store(),
+                "clara",
+                |_| Some("100.88.1.4".to_owned()),
+                |host| {
+                    attempts.push(host.to_owned());
+                    Some(
+                        if away || host == "192.168.1.23" {
+                            "N365410043013"
+                        } else {
+                            "N418999999999"
+                        }
+                        .to_owned(),
+                    )
+                },
+                || panic!("no sweep"),
+                || false,
+            )
+            .unwrap();
+            assert_eq!(attempts[0], "100.88.1.4");
+            assert_eq!(found, if away { "100.88.1.4" } else { "192.168.1.23" });
+            assert_eq!(attempts.len(), if away { 1 } else { 2 });
+        }
     }
 
     #[test]
@@ -1118,7 +1280,7 @@ mod tests {
         assert!(error.starts_with("target: "), "{error}");
         assert!(error.contains("\"clara\" is not answering"), "{error}");
         assert!(error.contains("Wake your Kobo"), "{error}");
-        assert!(error.contains("Cobalt Settings"), "{error}");
+        assert!(error.contains("Tailscale"), "{error}");
         assert!(error.contains("USB data cable"), "{error}");
         assert!(!error.contains("router"), "{error}");
     }

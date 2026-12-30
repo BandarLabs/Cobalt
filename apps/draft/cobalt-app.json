@@ -3,10 +3,10 @@
   "display_name": "Draft",
   "short_label": "Draft",
   "summary": "Write on a quiet page with a Bluetooth keyboard or the keys on the panel.",
-  "page_description": "A page to write on with a Bluetooth keyboard or the keys on the panel, upright or sideways. Drafts are kept as you type and copy to your computer as plain text.",
-  "version": "0.2.1",
+  "page_description": "Write a book one chapter at a time, or start a loose draft. Draft keeps your writing on your reader and can sync plain text copies to your computer.",
+  "version": "0.2.5",
   "minimum_cobalt_version": "0.3.56",
-  "release_notes": "Words that could not be saved come back when their draft is opened again, until a save of them succeeds.",
+  "release_notes": "Write books one chapter at a time or keep loose drafts. Choose a keyboard layout in Bluetooth settings. The active line stays near the middle as you type. Sync plain text copies with the updated Mac app or CLI.",
   "glyph": "note",
   "capabilities": [
     "bluetooth-control"

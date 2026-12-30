@@ -1217,6 +1217,25 @@ fn every_library_page_fits_while_a_book_plays() {
     }
 }
 
+/// A book that could not be made is not the end of the books that were, so
+/// Back goes to them. What was interrupted is kept: only starting over retires
+/// it.
+#[test]
+fn back_from_a_book_that_could_not_be_made_goes_to_the_books() {
+    let runner = kobo_sdk::AppRunner::with_metrics(Audiobook::default(), CLARA_BW_METRICS);
+    let mut context = runner.context();
+    let mut app = Audiobook {
+        stage: Stage::Failed,
+        ..Audiobook::default()
+    };
+    assert!(
+        app.screen(&context).owns_back,
+        "the reader closes Audiobooks on Back instead"
+    );
+    app.on_action(&mut context, kobo_sdk::ActionId::BACK);
+    assert_eq!(app.stage, Stage::Library);
+}
+
 /// A file that will not decode says so and what to do, with a way to try
 /// again and a way back, and none of the player's controls, which could do
 /// nothing for it. Back leaves nothing listed as playing.
@@ -1248,4 +1267,34 @@ fn a_book_that_will_not_decode_says_what_to_do_instead_of_offering_a_player() {
     );
     app.listed(&context, &entries, false);
     assert!(!format!("{:?}", app.screen(&context)).contains("Now playing"));
+}
+
+#[test]
+fn player_artwork_keeps_its_colour_only_on_colour_panels() {
+    let rgb = [208, 32, 76].repeat(120 * 150);
+    let png = kobo_image::encode_png_rgb(120, 150, &rgb).unwrap();
+    let colour = super::cover_picture(&png, true).unwrap();
+    assert_eq!(colour.colour(), Some(rgb.as_slice()));
+    let bw = super::cover_picture(&png, false).unwrap();
+    assert!(bw.colour().is_none());
+    assert_eq!(bw.grey(), colour.grey());
+}
+
+#[test]
+fn arrival_opens_only_the_requested_listed_book() {
+    let mut app = Audiobook::default();
+    let mut context = Context::default();
+    let book = entry("0/Audiobooks/Seaside.mp3", "Seaside", 1, 1, 1024);
+    for id in ["0/Other.mp3", &book.id] {
+        app.on_open_document(&mut context, id.to_owned());
+        app.on_device_result(
+            &mut context,
+            kobo_sdk::DeviceRequest::ListAudio,
+            kobo_sdk::DeviceResult::AudioLibrary {
+                entries: vec![book.clone()],
+                truncated: false,
+            },
+        );
+        assert_eq!(app.playing.as_deref(), (id == book.id).then_some(id));
+    }
 }

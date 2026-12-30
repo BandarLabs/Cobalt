@@ -1,0 +1,216 @@
+//! Margins beside floats, and what is taken out of lines or cut off them.
+
+use super::*;
+
+fn float(w: f32, h: f32) -> Style {
+    Style {
+        float: Float::Left,
+        ..sized(w, h)
+    }
+}
+fn below(margin: f32) -> Style {
+    Style {
+        clear: Clear {
+            left: true,
+            right: true,
+        },
+        margin: [Len::Px(margin), Len::ZERO, Len::ZERO, Len::ZERO],
+        ..block()
+    }
+}
+
+#[test]
+fn the_margin_of_what_goes_below_a_float_does_not_move_the_float() {
+    let mut p = Page::new(block());
+    let outer = p.add(p.root, block());
+    let side = p.add(outer, float(60.0, 10.0));
+    let lower = p.add(outer, below(14.0));
+    p.text(lower, "a");
+    assert_eq!(p.at(side), [0.0, 0.0, 60.0, 10.0]);
+    assert_eq!(p.at(lower)[1], 10.0);
+    // Beside the float it goes out through what is around both.
+    let mut look = below(14.0);
+    look.clear = Clear::default();
+    p.flow.set_look(lower, Look::new(look));
+    assert_eq!(p.at(outer)[1], 14.0);
+    assert_eq!(p.at(side)[1], 14.0);
+}
+
+#[test]
+fn margins_of_an_empty_box_below_a_float_stay_in_what_is_around_it() {
+    let mut p = Page::new(block());
+    let mut look = block();
+    look.margin[2] = Len::Px(5.0);
+    let outer = p.add(p.root, look);
+    p.add(outer, float(60.0, 10.0));
+    let mut look = below(4.0);
+    look.margin[2] = Len::Px(12.0);
+    p.add(outer, look);
+    let next = p.add(p.root, sized(10.0, 10.0));
+    // Its own twelve end eight further down than where it stands.
+    assert_eq!(p.at(outer), [0.0, 0.0, 100.0, 18.0]);
+    assert_eq!(p.at(next)[1], 23.0);
+}
+
+#[test]
+fn a_box_taken_out_of_a_line_would_stand_where_the_line_has_come_to() {
+    let mut p = Page::new(Style {
+        align: TextAlign::Center,
+        ..block()
+    });
+    p.text(p.root, "aa ");
+    let mut look = sized(1.0, 1.0);
+    look.position = Position::Absolute;
+    look.was_inline = true;
+    let out = p.add(p.root, look.clone());
+    // The space goes at the end of the line.
+    assert_eq!(p.at(out)[..2], [60.0, 0.0]);
+    look.was_inline = false;
+    p.flow.set_look(out, Look::new(look));
+    assert_eq!(p.at(out)[..2], [0.0, 10.0], "a block begins a line");
+}
+
+#[test]
+fn a_block_may_begin_and_end_with_the_letters_of_its_lines() {
+    let mut p = Page::new(block());
+    let mut look = block();
+    look.line_height = Some(30.0);
+    look.trim = [Some(Edge::Letters), Some(Edge::Line)];
+    let b = p.add(p.root, look);
+    let t = p.text(b, "a");
+    // Ten of the letter in thirty: ten above, and two below its line.
+    assert_eq!(p.at(b), [0.0, 0.0, 100.0, 8.0]);
+    assert_eq!(p.lines(t)[0][1], 0.0);
+}
+
+#[test]
+fn the_margin_of_the_last_box_goes_out_unless_a_least_height_goes_past_it() {
+    let mut p = Page::new(block());
+    let mut look = block();
+    look.min[1] = Len::Px(1.0);
+    let outer = p.add(p.root, look.clone());
+    let mut last = sized(10.0, 10.0);
+    last.margin[2] = Len::Px(12.0);
+    p.add(outer, last);
+    let next = p.add(p.root, sized(10.0, 10.0));
+    assert_eq!(p.at(outer)[3], 10.0);
+    assert_eq!(p.at(next)[1], 22.0);
+    look.min[1] = Len::Px(20.0);
+    p.flow.set_look(outer, Look::new(look.clone()));
+    assert_eq!(p.at(next)[1], 20.0, "the margin ends within the box");
+    look.min[1] = Len::Auto;
+    look.max[1] = Len::Px(5.0);
+    p.flow.set_look(outer, Look::new(look));
+    assert_eq!(p.at(next)[1], 5.0);
+}
+
+#[test]
+fn an_inline_box_parted_by_a_block_has_a_part_on_the_lines_before_and_after() {
+    let mut p = Page::new(block());
+    p.text(p.root, "a");
+    let long = p.add(p.root, along());
+    p.add(long, sized(20.0, 30.0));
+    p.text(p.root, "b");
+    p.flow.lay_out();
+    let parts = p.flow.line_boxes(long);
+    let places: Vec<_> = parts.iter().map(|r| [r[0], r[1], r[2]]).collect();
+    assert_eq!(
+        places,
+        [[10.0, 0.0, 0.0], [0.0, 10.0, 100.0], [0.0, 40.0, 0.0]]
+    );
+}
+
+#[test]
+fn others_stand_on_the_lower_margin_of_a_block_that_scrolls() {
+    let stands = |change: &dyn Fn(&mut Style)| {
+        let mut p = Page::new(block());
+        p.text(p.root, "a");
+        let mut look = block();
+        look.display = Display::InlineBlock;
+        let small = p.add(p.root, look);
+        let mut look = block();
+        look.margin[2] = Len::Px(4.0);
+        change(&mut look);
+        let inner = p.add(small, look);
+        p.text(inner, "b");
+        p.flow.lay_out();
+        (p.at(small)[1], p.at(p.root)[3])
+    };
+    let plain = stands(&|_| {});
+    let hidden = stands(&|l| l.overflow = [Overflow::Hidden; 2]);
+    let alone = stands(&|l| (l.apart, l.display) = (true, Display::FlowRoot));
+    assert_eq!(plain, (0.0, 14.0));
+    // Below the line there is room for the lower parts of the letter beside it.
+    assert_eq!(hidden, (0.0, 16.0));
+    assert_eq!(alone, hidden);
+}
+
+#[test]
+fn shares_in_the_edges_of_a_narrow_block_are_of_the_lines_around_it() {
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.size[0] = Len::Px(40.0);
+    s.padding = [Len::Part(0.1); 4];
+    let outer = p.add(p.root, s);
+    let mut s = block();
+    s.margin[0] = Len::Part(0.5);
+    let inner = p.add(outer, s);
+    p.text(inner, "a");
+    // Ten on each side, and half of forty above what is within.
+    assert_eq!(p.at(outer), [0.0, 0.0, 60.0, 50.0]);
+    assert_eq!(p.at(inner), [10.0, 30.0, 40.0, 10.0]);
+    // The margin goes out through a block without edges just the same.
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.size[0] = Len::Px(40.0);
+    let outer = p.add(p.root, s);
+    let mut s = block();
+    s.margin[0] = Len::Part(0.5);
+    let inner = p.add(outer, s);
+    p.text(inner, "a");
+    assert_eq!(p.at(inner)[1], 20.0);
+}
+
+#[test]
+fn a_box_placed_by_hand_that_is_too_large_for_its_room_stays_within_that_of_the_box_around_it() {
+    let stands = |high: f32, is_unsafe: bool| {
+        let mut p = Page::new(block());
+        let mut around = sized(100.0, 100.0);
+        around.position = Position::Relative;
+        let around = p.add(p.root, around);
+        let mut s = sized(10.0, high);
+        s.position = Position::Absolute;
+        s.inset = [Len::Px(20.0), Len::Auto, Len::Px(10.0), Len::ZERO];
+        let mut t = Tracks {
+            align_self: Some(AlignItems::Center),
+            ..Tracks::default()
+        };
+        t.safe.own_unsafe[1] = is_unsafe;
+        s.tracks = Some(Rc::new(t));
+        let k = p.add(around, s);
+        p.at(k)[1]
+    };
+    assert_eq!(stands(20.0, false), 45.0);
+    assert_eq!(stands(80.0, false), 15.0);
+    assert_eq!(stands(95.0, false), 5.0);
+    assert_eq!(stands(120.0, false), 0.0);
+    assert_eq!(stands(120.0, true), -5.0);
+}
+
+#[test]
+fn items_below_each_other_stand_on_a_line_that_runs_down_the_page() {
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.display = Display::Flex;
+    s.tracks = Some(Rc::new(Tracks {
+        direction: FlexDirection::Column,
+        align_items: Some(AlignItems::Baseline),
+        ..Tracks::default()
+    }));
+    let f = p.add(p.root, s);
+    let a = p.add(f, sized(10.0, 10.0));
+    let mut s = sized(10.0, 10.0);
+    s.margin[3] = Len::Px(7.0);
+    let b = p.add(f, s);
+    assert_eq!((p.at(a)[0], p.at(b)[0]), (7.0, 7.0));
+}

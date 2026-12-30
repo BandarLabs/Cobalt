@@ -714,6 +714,7 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
         vec![
             crate::readers::Located {
                 nickname: "kobo".into(),
+                via_tailscale: false,
                 address: Some("192.168.1.23".into()),
                 moved_from: Some("192.168.1.11".into()),
                 battery: Some(crate::connect::Battery {
@@ -723,12 +724,14 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
             },
             crate::readers::Located {
                 nickname: "kitchen".into(),
+                via_tailscale: false,
                 address: None,
                 moved_from: None,
                 battery: None,
             },
             crate::readers::Located {
                 nickname: "desk".into(),
+                via_tailscale: false,
                 address: Some("usb-desk".into()),
                 moved_from: None,
                 battery: None,
@@ -1277,6 +1280,16 @@ fn a_received_file_is_kept_under_a_safe_name_and_matched_to_the_app_that_opens_i
     assert_eq!(names, ["musicstand", "needles", "books"]);
     assert!(pdf["choices"][0]["purpose"].is_string());
     assert_eq!(pdf["choices"][0]["replaces"], Value::Null);
+
+    for (name, replaces) in [
+        ("study.apkg", Value::Null),
+        ("all.COLPKG", json!("collection of decks")),
+        ("collection.apkg", json!("collection of decks")),
+    ] {
+        let reply = page.post_bytes(&format!("/api/send/file?name={name}"), b"deck");
+        assert_eq!(reply.json()["app"]["name"], "flashcards");
+        assert_eq!(reply.json()["app"]["replaces"], replaces);
+    }
 
     // A name that tries to leave its folder, hide, or pass as an option
     // arrives as a plain file name in the folder made for it.
@@ -2447,5 +2460,632 @@ fn installing_over_wifi_is_a_job_that_runs_the_install_command_for_the_saved_rea
     assert_eq!(
         desk.commands(),
         ["apps install vault musicstand --reader kobo"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_uploads_use_only_the_requested_saved_reader_and_a_private_drop() {
+    let (running, desk) = running("browser-file");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for path in [
+        "/api/app/file?app=frame&reader=attic&name=a.jpg",
+        "/api/app/file?app=shell&reader=kobo&name=a.jpg",
+        "/api/app/file?app=frame&reader=kobo&fit=other&name=a.jpg",
+    ] {
+        assert_eq!(page.post_bytes(path, b"photo").status, 400);
+    }
+    assert!(desk.commands().is_empty());
+    let reply = page.post_bytes(
+        "/api/app/file?app=wallpaper&reader=kobo&name=..%2F--picture.jpg",
+        b"photo",
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().unwrap());
+    assert_eq!(report["ok"], true);
+    let commands = desk.commands();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].starts_with("wallpaper add "));
+    assert!(commands[0].ends_with("/picture.jpg --reader kobo"));
+}
+
+#[test]
+fn only_a_background_service_can_change_login_or_stop_from_the_page() {
+    let (running, _desk) = running("service-control");
+    let page = running.open();
+    assert_eq!(page.get("/api/state").json()["daemon"], false);
+    for action in ["status", "stop", "no-such-action"] {
+        assert_eq!(
+            page.post("/api/service", &json!({"action":action}).to_string())
+                .status,
+            400
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sidekick_panel_uses_fixed_actions_and_pairs_only_a_saved_reader() {
+    let (running, desk) = running("sidekick-web");
+    let page = running.open();
+    let ask = |action: &str| {
+        page.post(
+            "/api/helper",
+            &json!({"what":"sidekick","action":action,"reader":"kobo"}).to_string(),
+        )
+    };
+    assert_eq!(ask("pair").status, 400);
+    assert_eq!(ask("run --foreground").status, 400);
+    assert!(desk.commands().is_empty());
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for action in ["pair", "run", "test", "stop"] {
+        let id = ask(action).json()["job"].as_u64().unwrap();
+        assert_eq!(page.finished(id)["ok"], true);
+    }
+    assert_eq!(
+        desk.commands(),
+        [
+            "sidekick init --reader kobo",
+            "sidekick run",
+            "sidekick test",
+            "sidekick stop"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn wallabag_and_api_keys_keep_secrets_on_standard_input() {
+    let (running, desk) = running("panel-sign-in");
+    let page = running.open();
+    let accounts = page.get("/api/accounts").json();
+    assert_eq!(
+        accounts["accounts"].as_array().unwrap().len(),
+        crate::account::ACCOUNTS.len() + 1
+    );
+    let connect = |value: &Value| page.post("/api/apps/connect", &value.to_string());
+    let mut data = json!({"app":"readlater","reader":"kobo","username":"ada","client":"abc",
+        "server":"https://reader.example","secret":"client-secret","token":" password "});
+    assert_eq!(connect(&data).status, 400);
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for key in ["server", "secret", "token", "username", "client"] {
+        let mut missing = data.clone();
+        missing[key] = json!("");
+        assert_eq!(connect(&missing).status, 400);
+    }
+    data["server"] = json!("http://reader.example");
+    assert_eq!(connect(&data).status, 400);
+    assert!(desk.commands().is_empty());
+    data["server"] = json!("https://reader.example/");
+    let job = connect(&data).json()["job"].as_u64().unwrap();
+    let done = page.finished(job);
+    assert_eq!(done["ok"], true);
+    let input = || fs::read_to_string(desk.root.join("kobo.input")).unwrap();
+    assert_eq!(input(), r#"["client-secret"," password "]"#);
+    assert_eq!(desk.commands(),["connect readlater --server https://reader.example --client-id abc --username ada --stdin --reader kobo"]);
+    assert!(!done.to_string().contains("client-secret"));
+    let body = json!({"action":"key-set","reader":"kobo","name":"openai","token":"fixture-key"});
+    let job = page.post("/api/panels/run", &body.to_string()).json()["job"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(page.finished(job)["ok"], true);
+    assert_eq!(
+        desk.commands()[1],
+        "secret set openai --stdin --reader kobo"
+    );
+    assert_eq!(input(), "fixture-key");
+}
+
+#[cfg(unix)]
+#[test]
+fn panel_actions_check_reader_file_type_and_single_use_before_starting() {
+    let (running, desk) = running("panel-actions");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let run = |data: Value| page.post("/api/panels/run", &data.to_string());
+    for data in [
+        json!({"action":"shell"}),
+        json!({"action":"key-remove","reader":"kobo","name":"--all"}),
+        json!({"action":"key-list","reader":"attic"}),
+        json!({"action":"feed-send","reader":"kobo"}),
+        json!({"action":"pack-export","reader":"kobo","output":"../bad.csv"}),
+        json!({"action":"pack-folder-send","reader":"kobo","folder":"../birds"}),
+        json!({"action":"pack-folder-check","folder":"--sim"}),
+        json!({"action":"wallpaper-agenda","reader":"kobo","folder":"/tmp/events.tsv"}),
+    ] {
+        assert!(matches!(run(data).status, 400 | 404));
+    }
+    let file = |name: &str| {
+        page.post_bytes(&format!("/api/panels/file?name={name}"), b"test")
+            .json()["upload"]
+            .as_u64()
+            .unwrap()
+    };
+    let package_id = file("Deck.apkg");
+    assert_eq!(
+        run(json!({"action":"cards-merge","files":[package_id,file("wrong.pdf")]})).status,
+        400
+    );
+    assert_eq!(
+        run(json!({"action":"cards-merge","files":[package_id,file("original.cobfc")]})).status,
+        404
+    );
+    let args = |id| json!({"action":"feed-send","reader":"kobo","files":[id]});
+    assert_eq!(run(args(file("foo.exe"))).status, 400);
+    assert!(desk.commands().is_empty());
+    let id = file("feed.opml");
+    let response = run(args(id));
+    assert_eq!(
+        page.finished(response.json()["job"].as_u64().unwrap())["ok"],
+        true
+    );
+    assert_eq!(run(args(id)).status, 404);
+    let commands = desk.commands();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].starts_with("feeds push "));
+    assert!(commands[0].ends_with("/feed.opml --reader kobo"));
+    let agenda = file("events.tsv");
+    let args = json!({"action":"wallpaper-agenda","reader":"kobo","files":[agenda]});
+    let response = run(args.clone());
+    assert_eq!(
+        page.finished(response.json()["job"].as_u64().unwrap())["ok"],
+        true
+    );
+    assert_eq!(run(args).status, 404);
+    let commands = desk.commands();
+    assert!(commands[1].starts_with("wallpaper agenda "));
+    assert!(commands[1].ends_with("/events.tsv --reader kobo"));
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_status_retains_the_nested_folders_in_the_commands_pretty_json() {
+    let (running, desk) = running("sync-pretty");
+    let page = running.open();
+    let status = json!({
+        "format": "kobo-sync-status",
+        "running": true,
+        "folders": [{"id":"kobo-books","path":"/home/ada/Books","errors":0}],
+    });
+    std::fs::write(
+        desk.root.join("kobo.stdout"),
+        serde_json::to_string_pretty(&status).unwrap(),
+    )
+    .unwrap();
+    let response = page.get("/api/reader/read?what=sync");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.json(), status);
+    assert_eq!(desk.commands(), ["sync status --json"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn mirror_exclusions_take_one_app_name_and_ocr_and_login_use_fixed_commands() {
+    let (running, desk) = running("panel-connections");
+    let page = running.open();
+    let post = |action: &str, application: &str| {
+        page.post(
+            "/api/panels/run",
+            &json!({"action": action, "application": application}).to_string(),
+        )
+    };
+    for invalid in [
+        "",
+        "  ",
+        "--help",
+        "Slack\nMail",
+        "../Desktop/Mail",
+        r"C:\Mail",
+        &"x".repeat(257),
+    ] {
+        assert_eq!(post("mirror-never", invalid).status, 400);
+        assert_eq!(post("mirror-allow", invalid).status, 400);
+    }
+    assert!(desk.commands().is_empty());
+    let cases = [
+        ("mirror-list", "mirror never"),
+        ("mirror-never", "mirror never Text Editor"),
+        ("mirror-allow", "mirror allow Text Editor"),
+        ("mirror-ocr", "mirror ocr"),
+        ("mirror-ocr-get", "mirror ocr get"),
+        ("mirror-ocr-remove", "mirror ocr remove"),
+        ("keeper-status", "sidekick background status"),
+        ("keeper-on", "sidekick background on"),
+        ("keeper-off", "sidekick background off"),
+    ];
+    for (action, expected) in cases {
+        let response = post(action, " Text Editor ");
+        let done = page.finished(response.json()["job"].as_u64().unwrap());
+        assert_eq!(done["ok"], true);
+        assert_eq!(desk.commands().last().unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_or_model_download_can_stop_with_its_child_but_other_work_cannot() {
+    use std::time::{Duration, Instant};
+
+    let (running, desk) = running("panel-stop");
+    let page = running.open();
+    let stop = |id| page.post("/api/job/stop", &json!({"id":id}).to_string());
+    assert_eq!(page.post("/api/job/stop", "{}").status, 400);
+    assert_eq!(stop(100_u64).status, 409);
+    // The grandchild holds the output pipe open. Both processes must stop
+    // for the relay threads to finish and the job to release its slot.
+    crate::test_programs::write(
+        &desk.root.join("kobo"),
+        b"#!/bin/sh\nsleep 15 &\necho ready\nwait\n",
+        0o755,
+    )
+    .unwrap();
+    for (path, request, label) in [
+        (
+            "/api/helper",
+            json!({"what":"sidekick","action":"test"}),
+            "Stop waiting",
+        ),
+        (
+            "/api/panels/run",
+            json!({"action":"mirror-ocr-get"}),
+            "Stop download",
+        ),
+    ] {
+        let job = page.post(path, &request.to_string()).json()["job"]
+            .as_u64()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = page.get(&format!("/api/job?id={job}")).json();
+            if status["text"] == "ready\n" && status["cancel"] == label {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let summaries = page.get("/api/state").json();
+        assert_eq!(
+            summaries["jobs"].as_array().unwrap().last().unwrap()["cancel"],
+            label
+        );
+        assert_eq!(stop(job).status, 200);
+        let result = page.finished(job);
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["stopped"], true);
+        assert!(result["cancel"].is_null());
+        assert_eq!(stop(job).status, 409);
+        assert!(Instant::now() < deadline);
+    }
+    let (release, held) = std::sync::mpsc::channel();
+    let id = running
+        .shared
+        .jobs
+        .start(
+            Kind::Reader,
+            "Installing Cobalt",
+            None,
+            move |_| {
+                let _ = held.recv();
+                Finish {
+                    ok: true,
+                    code: None,
+                }
+            },
+            || {},
+        )
+        .unwrap();
+    assert_eq!(stop(id).status, 409);
+    release.send(()).unwrap();
+    assert_eq!(page.finished(id)["ok"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn mirror_is_shown_web_addresses_and_never_a_path_typed_as_one() {
+    let (running, desk) = running("panel-mirror");
+    let page = running.open();
+    let show = |address: &str| {
+        page.post(
+            "/api/panels/run",
+            &json!({"action":"mirror-page","address":address}).to_string(),
+        )
+    };
+    for refused in [
+        "",
+        "/etc/hosts",
+        "--help",
+        "file:///etc/hosts",
+        "example.org",
+    ] {
+        assert_eq!(show(refused).status, 400, "{refused}");
+    }
+    assert!(desk.commands().is_empty());
+    let response = show("https://example.org/a?b=c d");
+    page.finished(response.json()["job"].as_u64().unwrap());
+    assert_eq!(desk.commands(), ["mirror show https://example.org/a?b=c d"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn mirror_is_turned_on_and_off_from_the_page_as_it_is_from_a_terminal() {
+    let (running, desk) = running("panel-mirror-switch");
+    let page = running.open();
+    for word in ["on", "hold", "follow", "status", "off"] {
+        let body = json!({"action": format!("mirror-{word}")}).to_string();
+        let response = page.post("/api/panels/run", &body);
+        page.finished(response.json()["job"].as_u64().unwrap());
+    }
+    assert_eq!(
+        desk.commands(),
+        [
+            "mirror on",
+            "mirror hold",
+            "mirror follow",
+            "mirror status",
+            "mirror off"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn anki_downloads_are_opt_in_and_replacing_the_collection_requires_consent() {
+    use std::fs;
+    let (running, desk) = running("anki-web");
+    let page = running.open();
+    fs::write(
+        desk.root.join("config/readers"),
+        "reader = clara\nserial = N365410043013\naddress = 192.168.1.20\npaired = yes\n",
+    )
+    .unwrap();
+    let folder = desk.root.join("home/Downloads");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("before.apkg"), b"old").unwrap();
+    let request = |action: &str, name: &str| {
+        page.post(
+            "/api/anki/downloads",
+            &json!({"action":action,"name":name}).to_string(),
+        )
+    };
+    assert_eq!(
+        request("list", "").json(),
+        json!({"enabled":false,"files":[]})
+    );
+    assert_eq!(
+        request("enable", "").json(),
+        json!({"enabled":true,"files":[]})
+    );
+    for name in [
+        "one.COLPKG",
+        "collection.apkg",
+        ".pending.apkg",
+        "draft.apkg.part",
+        "notes.txt",
+    ] {
+        fs::write(folder.join(name), b"test").unwrap();
+    }
+    std::os::unix::fs::symlink(folder.join("before.apkg"), folder.join("link.apkg")).unwrap();
+    assert_eq!(
+        request("list", "").json()["files"],
+        json!(["collection.apkg", "one.COLPKG"])
+    );
+    for name in ["../one.COLPKG", "before.apkg", "link.apkg"] {
+        assert_eq!(request("import", name).status, 400);
+    }
+    assert_eq!(
+        request("ignore", "one.COLPKG").json()["files"],
+        json!(["collection.apkg"])
+    );
+    assert_eq!(request("import", "one.COLPKG").status, 400);
+    let offered = request("import", "collection.apkg").json();
+    assert_eq!(offered["app"]["name"], "flashcards");
+    assert_eq!(offered["app"]["replaces"], "collection of decks");
+    let mut body = json!({"upload":offered["upload"],"to":"flashcards","reader":"clara"});
+    assert_eq!(page.post("/api/send/start", &body.to_string()).status, 400);
+    assert!(desk.commands().is_empty());
+    body["replace"] = json!(true);
+    let job = page.post("/api/send/start", &body.to_string()).json();
+    let report = page.finished(job["job"].as_u64().unwrap());
+    assert!(report["text"]
+        .as_str()
+        .unwrap()
+        .contains("send collection.apkg --to flashcards --replace --reader clara"));
+    assert_eq!(
+        request("disable", "").json(),
+        json!({"enabled":false,"files":[]})
+    );
+    assert!(!desk.root.join("config/offer-anki-downloads").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn web_send_queues_a_book_or_converted_pdf_for_the_chosen_reader() {
+    let (running, desk) = running("send-book-options");
+    let page = running.open();
+    std::fs::write(
+        desk.root.join("config/readers"),
+        "reader = clara\nserial = N365410043013\naddress = 192.168.1.20\npaired = yes\n",
+    )
+    .expect("saved readers");
+    std::fs::write(desk.root.join("cobalt-extract"), b"").expect("stand-in helper");
+    for (name, convert, command) in [
+        (
+            "Dune.epub",
+            false,
+            "send Dune.epub --to books --reader clara --later",
+        ),
+        (
+            "Proof.PDF",
+            true,
+            "send Proof.PDF --to books --reader clara --as-epub --later",
+        ),
+    ] {
+        let offer = page
+            .post_bytes(&format!("/api/send/file?name={name}"), b"document")
+            .json();
+        if convert {
+            assert_eq!(offer["can_convert"], true);
+        }
+        let body = json!({"upload": offer["upload"], "reader": "clara", "to": "books", "later": true, "as_epub": convert});
+        let reply = page.post("/api/send/start", &body.to_string());
+        page.finished(reply.json()["job"].as_u64().expect("a job"));
+        assert_eq!(desk.commands().last().expect("command"), command);
+    }
+}
+
+#[test]
+fn unsupported_send_options_refuse_before_consuming_the_upload() {
+    let (running, desk) = running("send-options-refused");
+    let page = running.open();
+    let pdf = page
+        .post_bytes("/api/send/file?name=Score.pdf", b"%PDF-1.4")
+        .json();
+    assert_eq!(pdf["can_convert"], false);
+    let note = page
+        .post_bytes("/api/send/file?name=Note.md", b"text")
+        .json();
+    for body in [
+        json!({"upload":pdf["upload"], "to":"books", "as_epub":true}),
+        json!({"upload":pdf["upload"], "to":"books", "later":"true"}),
+        json!({"upload":pdf["upload"], "to":"musicstand", "later":true}),
+        json!({"upload":pdf["upload"], "to":"musicstand", "resend":true}),
+        json!({"upload":pdf["upload"], "to":"books", "resend":true,"later":true}),
+        json!({"upload":pdf["upload"], "to":"books", "resend":"true"}),
+        json!({"upload":pdf["upload"], "later":true}),
+        json!({"upload":note["upload"], "to":"books", "as_epub":true}),
+    ] {
+        assert_eq!(
+            page.post("/api/send/start", &body.to_string()).status,
+            400,
+            "{body}"
+        );
+    }
+    assert!(desk.commands().is_empty());
+    let body = json!({"upload":pdf["upload"], "to":"books", "resend":true});
+    let reply = page.post("/api/send/start", &body.to_string());
+    page.finished(reply.json()["job"].as_u64().expect("a job"));
+    // The stand-in command is a shell script, which Windows cannot start.
+    #[cfg(unix)]
+    assert_eq!(desk.commands(), ["send Score.pdf --to books --resend"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn web_send_validates_article_options_and_runs_clip() {
+    let (running, desk) = running("send-article-options");
+    let page = running.open();
+    let address = "https://example.org/read";
+    for options in [
+        json!({"url":address,"pictures":"--out"}),
+        json!({"url":address,"pictures":true}),
+        json!({"url":address,"later":"yes"}),
+    ] {
+        assert_eq!(
+            page.post("/api/send/address", &options.to_string()).status,
+            400
+        );
+    }
+    assert!(desk.commands().is_empty());
+    for (pictures, flag) in [
+        ("colour", " --colour"),
+        ("none", " --no-pictures"),
+        ("grey", ""),
+    ] {
+        let body = json!({"url":address,"pictures":pictures,"later":true});
+        let reply = page.post("/api/send/address", &body.to_string());
+        page.finished(reply.json()["job"].as_u64().expect("a job"));
+        assert_eq!(
+            desk.commands().last().expect("command"),
+            &format!("clip {address}{flag} --later")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pairing_needs_an_explicit_local_address_name_and_confirmation() {
+    let (running, desk) = running("web-pair-reader");
+    let page = running.open();
+    let pair = |name: &str, address: &str, confirmed: bool| {
+        page.post(
+            "/api/readers/pair",
+            &json!({"name":name,"address":address,"confirmed":confirmed}).to_string(),
+        )
+    };
+    for address in [
+        "",
+        "localhost",
+        "8.8.8.8",
+        "127.0.0.1",
+        "100.128.0.1",
+        "--help",
+    ] {
+        assert_eq!(pair("Clara", address, true).status, 400);
+    }
+    assert_eq!(pair("--help", "192.168.0.10", true).status, 400);
+    assert_eq!(pair("Clara", "192.168.0.10", false).status, 400);
+    assert!(desk.commands().is_empty());
+    for address in ["192.168.0.10", "100.64.2.1"] {
+        let job = pair("Clara", address, true).json()["job"].as_u64().unwrap();
+        page.finished(job);
+        let report = page.get(&format!("/api/job?id={job}")).json();
+        assert_eq!(report["operation"], "pair");
+    }
+    assert_eq!(
+        desk.commands(),
+        [
+            "pair Clara --device 192.168.0.10",
+            "pair Clara --device 100.64.2.1"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_can_be_previewed_on_usb_or_wifi_and_cannot_skip_the_backup() {
+    let (running, desk) = running("web-restore");
+    let page = running.open();
+    let mount = desk.plug("restore-usb", CLARA_BW, Some("0.3.37"));
+    save(&desk, "N365000000013", "Clara");
+    let restore = |body: Value| page.post("/api/reader/restore", &body.to_string());
+    for body in [
+        json!({"reader":"Clara","action":"restore"}),
+        json!({"reader":"Clara","action":"preview","volume":mount}),
+        json!({"reader":"Clara","action":"preview","folder":"../other"}),
+        json!({"reader":"Clara","action":"restore","confirmed":true,"folder":false}),
+        json!({"reader":"Clara","action":"--no-backup"}),
+        json!({"action":"preview"}),
+    ] {
+        assert_eq!(restore(body).status, 400);
+    }
+    assert!(desk.commands().is_empty());
+    for body in [
+        json!({"reader":"Clara","action":"preview"}),
+        json!({"volume":mount,"action":"preview"}),
+        json!({"volume":mount,"action":"restore","confirmed":true}),
+    ] {
+        let response = restore(body);
+        assert_eq!(response.status, 200, "{}", response.body);
+        page.finished(response.json()["job"].as_u64().unwrap());
+    }
+    let lines = desk.commands();
+    assert_eq!(
+        lines[0],
+        "restore --non-interactive --dry-run --reader Clara"
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "restore --non-interactive --dry-run --volume {}",
+            mount.display()
+        )
+    );
+    assert_eq!(
+        lines[2],
+        format!(
+            "restore --non-interactive --yes --volume {}",
+            mount.display()
+        )
     );
 }

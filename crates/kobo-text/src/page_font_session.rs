@@ -51,41 +51,17 @@ impl PageFontSession {
     /// Returns the font parser's error if bundled bytes are damaged.
     pub fn bundled() -> Result<Self, &'static str> {
         let mut session = Self::from_bytes(crate::TEXT_FONT, crate::DISPLAY_FONT)?;
-        session.add_fallback(include_bytes!("../fonts/NotoSans-Cyrillic.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/CobaltHeadphones.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/NotoSansDevanagari.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/KoboPage-arabic.ttf"))?;
-        session.add_fallback(include_bytes!("../fonts/KoboPage-hebrew.ttf"))?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-arabic-bold.ttf"),
-            true,
-            false,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-hebrew-bold.ttf"),
-            true,
-            false,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-cyrillic-bold.ttf"),
-            true,
-            false,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-cyrillic-italic.ttf"),
-            false,
-            true,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-cyrillic-bolditalic.ttf"),
-            true,
-            true,
-        )?;
-        session.add_styled_fallback(
-            include_bytes!("../fonts/KoboPage-devanagari-bold.ttf"),
-            true,
-            false,
-        )?;
+        session.add_fallback(kobo_faces::NOTO_SANS_CYRILLIC)?;
+        session.add_fallback(kobo_faces::COBALT_HEADPHONES)?;
+        session.add_fallback(kobo_faces::NOTO_SANS_DEVANAGARI)?;
+        session.add_fallback(kobo_faces::KOBO_PAGE_ARABIC)?;
+        session.add_fallback(kobo_faces::KOBO_PAGE_HEBREW)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_ARABIC_BOLD, true, false)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_HEBREW_BOLD, true, false)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_CYRILLIC_BOLD, true, false)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_CYRILLIC_ITALIC, false, true)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_CYRILLIC_BOLDITALIC, true, true)?;
+        session.add_styled_fallback(kobo_faces::KOBO_PAGE_DEVANAGARI_BOLD, true, false)?;
         Ok(session)
     }
 
@@ -96,13 +72,12 @@ impl PageFontSession {
     pub fn from_bytes(regular: &[u8], bold: &[u8]) -> Result<Self, &'static str> {
         Ok(Self {
             regular: crate::shared_font(regular)?,
-            bold: if bold == crate::MONO_BOLD_FONT
-                && !(cfg!(debug_assertions)
-                    && std::env::var("KOBO_SIM_EAGER_MONO_BOLD").as_deref() == Ok("1"))
+            bold: if cfg!(debug_assertions)
+                && std::env::var("KOBO_SIM_EAGER_MONO_BOLD").as_deref() == Ok("1")
             {
-                Font::from_bytes_lazy(bold, FontSettings::default())?
-            } else {
                 Font::from_bytes(bold, FontSettings::default())?
+            } else {
+                Font::from_bytes_lazy(bold, FontSettings::default())?
             },
             italic: None,
             bold_italic: None,
@@ -123,8 +98,8 @@ impl PageFontSession {
     pub fn set_italic(&mut self, italic: &[u8], bold_italic: &[u8]) -> Result<(), &'static str> {
         let italic_bytes = italic;
         let bold_italic_bytes = bold_italic;
-        let italic = Font::from_bytes(italic, FontSettings::default())?;
-        let bold_italic = Font::from_bytes(bold_italic, FontSettings::default())?;
+        let italic = Font::from_bytes_lazy(italic, FontSettings::default())?;
+        let bold_italic = Font::from_bytes_lazy(bold_italic, FontSettings::default())?;
         self.italic_bytes = Some(italic_bytes.to_vec());
         self.bold_italic_bytes = Some(bold_italic_bytes.to_vec());
         self.italic = Some(italic);
@@ -154,10 +129,33 @@ impl PageFontSession {
             return Err("fallback face budget exceeded");
         }
         self.fallback
-            .push(Font::from_bytes(bytes, FontSettings::default())?);
+            .push(Font::from_bytes_lazy(bytes, FontSettings::default())?);
         self.fallback_bytes.push(bytes.to_vec());
         self.fallback_styles.push((bold, italic));
         Ok(())
+    }
+
+    /// Load only the Indic scripts used by this piece of text. Glyphs are shaped
+    /// together with their vowel signs using the selected face's OpenType tables.
+    pub fn add_indic_fallbacks(&mut self, text: &str) {
+        for (start, face) in [
+            (0x900, kobo_faces::NOTO_SANS_DEVANAGARI),
+            (0x980, kobo_faces::NOTO_SANS_BENGALI_REGULAR),
+            (0xa00, kobo_faces::NOTO_SANS_GURMUKHI_REGULAR),
+            (0xa80, kobo_faces::NOTO_SANS_GUJARATI_REGULAR),
+            (0xb80, kobo_faces::NOTO_SANS_TAMIL_REGULAR),
+            (0xc00, kobo_faces::NOTO_SANS_TELUGU_REGULAR),
+            (0xc80, kobo_faces::NOTO_SANS_KANNADA_REGULAR),
+            (0xd00, kobo_faces::NOTO_SANS_MALAYALAM_REGULAR),
+        ] {
+            if text
+                .chars()
+                .any(|c| (start..start + 128).contains(&u32::from(c)))
+                && !self.fallback_bytes.iter().any(|b| b == face)
+            {
+                self.add_optional_fallback_bytes(face.to_vec());
+            }
+        }
     }
 
     /// Load one optional external coverage face without changing the session on failure.
@@ -525,6 +523,20 @@ impl PageFontSession {
 #[cfg(test)]
 mod tests {
     use super::PageFontSession;
+
+    #[test]
+    fn search_language_names_have_shaped_glyphs() {
+        let names = "हिन्दी বাংলা తెలుగు मराठी தமிழ் ગુજરાતી ಕನ್ನಡ മലയാളം ਪੰਜਾਬੀ";
+        let mut fonts = PageFontSession::from_bytes(crate::TEXT_FONT, crate::DISPLAY_FONT).unwrap();
+        fonts.add_indic_fallbacks(names);
+        for name in names.split_whitespace() {
+            let shaped = fonts.shape(name, 35, false, false).unwrap();
+            assert!(
+                !shaped.is_empty() && shaped.iter().all(|g| !g.glyph.missing),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn missing_scripts_draw_boxes_without_poisoning_later_text() {

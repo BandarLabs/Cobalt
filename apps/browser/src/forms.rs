@@ -123,7 +123,14 @@ fn field_title(field: &Field) -> Option<(String, String)> {
             label.clone(),
             if *checked { "On" } else { "Off" }.to_owned(),
         )),
-        Field::Submit { value, .. } => Some((value.clone(), "Submit this form".to_owned())),
+        Field::Submit { value, .. } => Some((
+            if value.is_empty() {
+                "Submit".into()
+            } else {
+                value.clone()
+            },
+            "Submit this form".to_owned(),
+        )),
         Field::Hidden { .. } => None,
     }
 }
@@ -362,7 +369,8 @@ pub fn body(form: &Form, submit: Option<usize>) -> Option<String> {
             } if submit == Some(index) => Some((name, value.as_str())),
             _ => None,
         };
-        if let Some((name, value)) = value {
+        if let Some((name, value)) = value.and_then(|(name, value)| Some((sent_name(name)?, value)))
+        {
             pairs.push(format!(
                 "{}={}",
                 encode_form_component(name),
@@ -371,6 +379,95 @@ pub fn body(form: &Form, submit: Option<usize>) -> Option<String> {
         }
     }
     Some(pairs.join("&"))
+}
+
+/// What a form says now, for the controls of the page it came from. Empty for
+/// a page that runs no scripts, whose controls carry no numbers.
+pub fn entries(form: &Form) -> Vec<(u32, kobo_page::fill::Entry)> {
+    use kobo_page::fill::{unmark_name, Entry};
+    form.fields
+        .iter()
+        .filter_map(|field| {
+            let (name, entry) = match field {
+                Field::Text {
+                    name,
+                    value,
+                    readonly: false,
+                    ..
+                }
+                | Field::TextArea {
+                    name,
+                    value,
+                    readonly: false,
+                    ..
+                } => (name, Entry::Text(value.clone())),
+                Field::Checkbox { name, checked, .. } => (name, Entry::Checked(*checked)),
+                Field::Select {
+                    name,
+                    options,
+                    chosen: Some(chosen),
+                    ..
+                } => (name, Entry::Chosen(options.get(*chosen)?.value.clone())),
+                _ => return None,
+            };
+            Some((unmark_name(name)?.0, entry))
+        })
+        .collect()
+}
+
+/// Whether there is one thing to write in the form and nothing else to fill
+/// in, so that Return can only mean to send it.
+pub fn asks_one_thing(form: &Form) -> bool {
+    let mut asked = form
+        .fields
+        .iter()
+        .filter(|field| !matches!(field, Field::Hidden { .. } | Field::Submit { .. }));
+    matches!(asked.next(), Some(Field::Text { .. })) && asked.next().is_none()
+}
+
+/// The control that sends the form: this button, or its first one, or else a
+/// field to press Return in.
+pub fn sender(form: &Form, submit: Option<usize>) -> Option<u32> {
+    let number = |field: &Field| {
+        let name = match field {
+            Field::Submit { name, .. } => name.as_ref()?,
+            Field::Text { name, .. } | Field::Checkbox { name, .. } => name,
+            _ => return None,
+        };
+        Some(kobo_page::fill::unmark_name(name)?.0)
+    };
+    match submit.or_else(|| default_submit(form)) {
+        Some(at) => number(form.fields.get(at)?),
+        None => form
+            .fields
+            .iter()
+            .filter(|field| matches!(field, Field::Text { .. }))
+            .find_map(number),
+    }
+}
+
+/// The name to send for a control: without the number that leads back to it,
+/// when the scripts that would have sent the form are no longer there.
+fn sent_name(name: &str) -> Option<&str> {
+    kobo_page::fill::unmark_name(name).map_or(Some(name), |(_, own)| own)
+}
+
+pub(super) enum Target {
+    Get(kobo_web_document::Url),
+    Review(usize, Option<usize>),
+    Post(kobo_web_document::Url, String),
+    /// One that is written in another way than most forms, which it names.
+    Written(kobo_web_document::Url, String, std::sync::Arc<Vec<u8>>),
+}
+
+pub(super) fn post_target(form: &Form, selected: Option<usize>) -> Option<Target> {
+    if form.method != kobo_web_document::Method::Post
+        || form.action.scheme() != kobo_web_document::Scheme::Https
+    {
+        return None;
+    }
+    let data = body(form, selected.or_else(|| default_submit(form)))?;
+    Some(Target::Post(form.action.without_fragment(), data))
 }
 
 pub fn get_url(form: &Form, submit: Option<usize>) -> Option<kobo_web_document::Url> {
@@ -593,6 +690,7 @@ mod tests {
                     radio: true,
                 },
                 Field::Checkbox {
+                    image: None,
                     name: "only".into(),
                     value: "yes".into(),
                     label: "Only".into(),
@@ -623,7 +721,7 @@ mod tests {
             urlencoded: true,
             fields: vec![Field::Text {
                 name: "q".into(),
-                value: "x".repeat(4096),
+                value: "x".repeat(kobo_web_document::url::MAX_URL_LEN),
                 label: "Search".into(),
                 search: true,
                 maxlength: None,

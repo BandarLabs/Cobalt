@@ -77,6 +77,7 @@ pub fn sniff(name: &str, bytes: &[u8]) -> Format {
         (".epub", Format::Epub),
         (".md", Format::Markdown),
         (".markdown", Format::Markdown),
+        (".commonmark", Format::Markdown),
         (".htm", Format::Html),
         (".html", Format::Html),
         (".xhtml", Format::Html),
@@ -113,7 +114,18 @@ pub fn sniff(name: &str, bytes: &[u8]) -> Format {
 pub fn read(name: &str, bytes: &[u8]) -> Result<Document, epub::Fault> {
     match sniff(name, bytes) {
         Format::Epub => epub::parse(bytes),
-        Format::Markdown => Ok(markdown::parse(&String::from_utf8_lossy(bytes))),
+        Format::Markdown => {
+            let source = String::from_utf8_lossy(bytes);
+            let name = name.split(['?', '#']).next().unwrap_or(name);
+            if name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("commonmark"))
+            {
+                Ok(markdown::parse_commonmark(&source))
+            } else {
+                Ok(markdown::parse(&source))
+            }
+        }
         Format::Html => Ok(html::parse(&String::from_utf8_lossy(bytes))),
         Format::Text => Ok(text::parse(&String::from_utf8_lossy(bytes))),
     }
@@ -278,6 +290,15 @@ pub fn item_mark_len(text: &str) -> usize {
     if text.starts_with("[x] ") || text.starts_with("[ ] ") {
         return 4;
     }
+    // A label a paper gives its hypotheses: "(ii) ", "(H2) ".
+    if let Some((label, _)) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(") "))
+    {
+        if (1..=5).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return label.len() + 3;
+        }
+    }
     let mut characters = text.char_indices();
     let Some((_, first)) = characters.next() else {
         return 0;
@@ -287,7 +308,7 @@ pub fn item_mark_len(text: &str) -> usize {
     } else if first.is_ascii_digit() {
         let digits = text.bytes().take_while(u8::is_ascii_digit).count();
         match text.as_bytes().get(digits) {
-            Some(b'.' | b')') if digits <= 4 => digits + 1,
+            Some(b'.' | b')') if digits <= 9 => digits + 1,
             _ => return 0,
         }
     } else {
@@ -299,11 +320,35 @@ pub fn item_mark_len(text: &str) -> usize {
     }
 }
 
+/// A local lookup key. Runs stay copyable without copying a family name
+/// for every change of emphasis. Keys never cross the protocol boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct FamilyKey(u64);
+
+impl FamilyKey {
+    #[must_use]
+    pub fn of(family: &str) -> Self {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut key = DefaultHasher::new();
+        for byte in family.bytes() {
+            key.write_u8(byte.to_ascii_lowercase());
+        }
+        Self(key.finish())
+    }
+}
+
 /// Inline emphasis retained from HTML/XHTML instead of flattened away.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InlineStyle {
+    /// Index of the pronunciation for this base run in its block.
+    pub ruby: Option<u16>,
+    pub family: Option<FamilyKey>,
+    pub strikethrough: bool,
+    pub task: Option<bool>,
     pub strong: bool,
+    pub small_caps: bool,
+    pub code: bool,
     pub emphasis: bool,
     pub underline: bool,
     pub superscript: bool,
@@ -346,6 +391,21 @@ const FORMULA_PICTURE_EM_F32: f32 = 48.0;
 #[must_use]
 pub fn draw_formula(latex: &str) -> Option<Vec<u8>> {
     kobo_html::math::raster(latex, FORMULA_PICTURE_EM_F32)
+}
+
+#[cfg(feature = "raster")]
+pub use kobo_html::math::{Line as FormulaLine, Room as FormulaRoom};
+
+/// Typesets one formula at exactly the size and place `room` describes.
+///
+/// [`draw_formula`] is for somebody who does not know yet how large the page
+/// will want it. A reader with the page in front of it does know, and a
+/// formula drawn at its own size keeps strokes as black as the letters it
+/// stands between.
+#[cfg(feature = "raster")]
+#[must_use]
+pub fn draw_formula_in(latex: &str, room: &FormulaRoom) -> Option<Vec<u8>> {
+    kobo_html::math::raster_in(latex, room)
 }
 
 /// How big a formula's picture should be drawn, for a given reading em.
@@ -391,13 +451,46 @@ pub enum TextAlignment {
     Justify,
 }
 
+/// Where the publisher permits a word to break.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hyphens {
+    #[default]
+    Auto,
+    Manual,
+    None,
+}
+
+/// The first and last base markers survive whitespace folding and inline styling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RubyAnchor {
+    pub first: u16,
+    pub last: u16,
+    pub under: bool,
+}
+
 /// Safe publisher styling that affects one reflowable block.
 // Four independent facts about a block, any of which may be true with any
 // other: where the page breaks round it, and how it is set.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockStyle {
+    /// Vertical progression, true for right-to-left columns.
+    pub vertical: Option<bool>,
+    pub upright: bool,
+    pub ruby_under: bool,
+    pub readings: Vec<String>,
+    pub ruby_anchors: Vec<RubyAnchor>,
+    /// The language named by a fenced code block.
+    pub code_language: Option<String>,
+    /// Closest language tag, falling back to publication metadata.
+    pub language: Option<String>,
+    /// None asks the typesetter to infer direction from the text.
+    pub right_to_left: Option<bool>,
+    pub hyphens: Hyphens,
     pub alignment: TextAlignment,
+    pub authored_alignment: bool,
+    pub contents_entry: bool,
+    pub initial_lines: u8,
     /// Percent of the selected face's natural line height.
     pub line_height_percent: u16,
     /// Before/after spacing in hundredths of an em.
@@ -405,6 +498,12 @@ pub struct BlockStyle {
     pub margin_after_em: u16,
     pub first_line_indent_em: i16,
     pub font_family: Option<String>,
+    /// Minimum lines below and above a split, inherited from the container.
+    pub widows: u8,
+    pub orphans: u8,
+    pub avoid_inside: bool,
+    pub keep_next: bool,
+    pub keep_previous: bool,
     pub page_break_before: bool,
     pub page_break_after: bool,
     /// The block is small print: a paragraph the document set wholly in
@@ -422,15 +521,32 @@ pub struct BlockStyle {
 impl Default for BlockStyle {
     fn default() -> Self {
         Self {
+            vertical: None,
+            upright: false,
+            ruby_under: false,
+            readings: Vec::new(),
+            ruby_anchors: Vec::new(),
             alignment: TextAlignment::Start,
+            language: None,
+            right_to_left: None,
+            hyphens: Hyphens::Auto,
+            authored_alignment: false,
+            contents_entry: false,
+            initial_lines: 0,
             line_height_percent: 100,
             margin_before_em: 0,
             margin_after_em: 0,
             first_line_indent_em: 0,
             font_family: None,
+            widows: 2,
+            orphans: 2,
+            avoid_inside: false,
+            keep_next: false,
+            keep_previous: false,
             page_break_before: false,
             page_break_after: false,
             small_print: false,
+            code_language: None,
             fixed_pitch: false,
         }
     }
@@ -496,10 +612,35 @@ impl Block {
 /// Something to read, and what is known about it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Document {
+    /// Spine placement of pre-paginated leaves by block index.
+    pub spreads: BTreeMap<usize, epub::Spread>,
+    /// The default when a continuous prose book can use facing columns.
+    pub reflow_spread: Option<epub::SpreadPolicy>,
+    /// Effective policy at each spine boundary, including item overrides.
+    pub spine_policies: BTreeMap<usize, epub::SpreadPolicy>,
+    /// Explicit placement at an item boundary, before pagination.
+    pub spine_sides: BTreeMap<usize, epub::PageSide>,
+    /// Reflowable EPUB pages use book margins and default to justified prose.
+    pub is_epub: bool,
+    /// Physical page progression is independent of the language of the text.
+    pub right_to_left: Option<bool>,
+    /// Standalone text and Markdown share the reading shelf and book gutters.
+    pub is_text_book: bool,
+    /// Cell-local runs and alignment, indexed by the row's block number.
+    pub table_styles: BTreeMap<usize, Vec<RichBlock>>,
+    /// A short, standalone title leaf in the spine. The original blocks and
+    /// their anchors stay addressable, including a separately named subtitle.
+    pub title_page: Option<std::ops::Range<usize>>,
+    /// EPUB 3 title explicitly refined as a subtitle.
+    pub subtitle: Option<String>,
     /// From the file itself, never from its name. A title guessed from a
     /// filename is wrong often enough to be worse than nothing.
     pub title: Option<String>,
     pub author: Option<String>,
+    /// The language the book says its text is in, as a tag such as `en-GB`,
+    /// when it says. Read for the breaking of long words, which follows a
+    /// language's own rules and is wrong when applied to any other.
+    pub language: Option<String>,
     pub blocks: Vec<Block>,
     /// Whether something was left out because a limit was reached.
     ///
@@ -519,6 +660,11 @@ pub struct Document {
     ///
     /// [`parts`]: Document::parts
     pub contents: Vec<Contents>,
+    /// Publisher navigation, kept separate from chapter boundaries.
+    pub landmarks: Vec<Contents>,
+    pub print_pages: Vec<Contents>,
+    /// Linked nonlinear XHTML, deliberately outside normal page turns.
+    pub auxiliary: BTreeMap<String, Document>,
     /// Every named place in the book, and the block it names.
     ///
     /// A fragment is how one part of a book points at another: a table of
@@ -540,6 +686,9 @@ pub struct Document {
     /// drawing them rather than to the parser. A book of four hundred
     /// engravings should not cost four hundred decodes to open.
     pub images: BTreeMap<String, Vec<u8>>,
+    /// Local bitmap layers shared by fixed XHTML pages. Decoded by the
+    /// vector renderer only when it draws the page.
+    pub plate_art: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
     /// The LaTeX behind each formula the text refers to, keyed as its picture
     /// is keyed in [`images`].
     ///
@@ -579,11 +728,19 @@ pub struct Document {
     /// them were flattened to plain text, so the words stayed and the going
     /// there did not. Kept in reading order.
     pub links: Vec<Link>,
+    /// Where an EPUB points outside itself, to a page on the web.
+    ///
+    /// Apart from `links`, because a book is mostly read where nothing can be
+    /// fetched, and one full of citations would be full of underlined words
+    /// that leave it. Whoever opens the book says whether these are offered.
+    pub outside: Vec<Link>,
 }
 
 /// One font declared by an EPUB package.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EmbeddedFont {
+    pub italic: bool,
+    pub bold: bool,
     /// MIME type from the package manifest, when it supplied one.
     pub media_type: String,
     /// Family named by the publisher's `@font-face`, when one refers to this
@@ -600,6 +757,10 @@ pub struct Link {
     /// The block the words sit in, as an index into [`Document::blocks`].
     pub block: usize,
     pub text: String,
+    /// Where in the block's text the words begin, in bytes, for a format that
+    /// says. The same words are often in a paragraph twice with only one of
+    /// them a link, and a note's mark is a figure that any number may hold.
+    pub at: Option<usize>,
     /// What it points at, in the same spelling [`Document::anchors`] uses.
     ///
     /// A target that is not in the anchors is one this book cannot reach: a
@@ -610,10 +771,47 @@ pub struct Link {
 }
 
 impl Document {
+    fn text_book(mut self) -> Self {
+        self.is_text_book = true;
+        let headings = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(block, item)| match item {
+                Block::Heading { level, text } => Some(Contents {
+                    block,
+                    title: text.clone(),
+                    depth: level.saturating_sub(1),
+                }),
+                _ => None,
+            })
+            .take(2048)
+            .collect::<Vec<_>>();
+        if matches!(
+            self.blocks.as_slice(),
+            [
+                Block::Heading { level: 1, .. },
+                Block::Heading { level: 1, .. },
+                ..
+            ]
+        ) {
+            self.title_page = Some(0..1);
+        }
+        if headings.len() > 1 {
+            self.contents = headings;
+        }
+        self
+    }
+
     /// Where a link goes, when it goes somewhere in this book.
     #[must_use]
     pub fn destination(&self, link: &Link) -> Option<usize> {
-        self.anchors.get(&link.target).copied()
+        let target = if self.is_text_book {
+            link.target.strip_prefix('#').unwrap_or(&link.target)
+        } else {
+            &link.target
+        };
+        self.anchors.get(target).copied()
     }
 }
 
@@ -756,8 +954,11 @@ impl Builder {
     ///
     /// Recorded against the block it will become, the same way an anchor is,
     /// because the words of a link are part of a paragraph that has not been
-    /// pushed yet.
-    pub(crate) fn record_link(&mut self, text: &str, target: &str) {
+    /// pushed yet. `before` is what that paragraph says up to the link.
+    pub(crate) fn record_link(&mut self, before: &str, text: &str, target: &str) {
+        let start = collapse(before).len();
+        let spaced = before.ends_with(char::is_whitespace) || text.starts_with(char::is_whitespace);
+        let at = start + usize::from(start > 0 && spaced);
         let text = collapse(text);
         if text.is_empty() || target.trim().is_empty() || self.document.links.len() >= MAX_LINKS {
             return;
@@ -765,6 +966,7 @@ impl Builder {
         self.document.links.push(Link {
             block: self.document.blocks.len(),
             text,
+            at: Some(at),
             target: target.to_owned(),
         });
     }
@@ -772,6 +974,11 @@ impl Builder {
     /// Replaces the links, once a caller has resolved their targets.
     pub(crate) fn set_links(&mut self, links: Vec<Link>) {
         self.document.links = links;
+    }
+
+    /// Records the links that leave the book for the web.
+    pub(crate) fn set_outside(&mut self, links: Vec<Link>) {
+        self.document.outside = links;
     }
 
     /// Records the pictures the book refers to.
@@ -931,6 +1138,13 @@ impl Builder {
         }
     }
 
+    pub(crate) fn set_language(&mut self, language: &str) {
+        let language = language.trim();
+        if !language.is_empty() && self.document.language.is_none() {
+            self.document.language = Some(language.to_owned());
+        }
+    }
+
     pub(crate) fn set_author(&mut self, author: &str) {
         let author = collapse(author);
         if !author.is_empty() && self.document.author.is_none() {
@@ -938,7 +1152,12 @@ impl Builder {
         }
     }
 
-    pub(crate) fn finish(mut self) -> Document {
+    pub(crate) fn finish(self) -> Document {
+        self.finish_part(false)
+    }
+
+    pub(crate) fn finish_part(mut self, continues: bool) -> Document {
+        let original = self.document.blocks.len();
         // The contents were recorded against the blocks as they arrived, and
         // stripping the licence off the front of a Gutenberg book moves every
         // one of them. Shifting them here rather than resolving them later is
@@ -954,32 +1173,55 @@ impl Builder {
             self.document.blocks.pop();
         }
         let kept = self.document.blocks.len();
+        self.document.title_page = self.document.title_page.take().and_then(|range| {
+            let start = range.start.checked_sub(removed_from_front)?;
+            let end = range.end.checked_sub(removed_from_front)?;
+            (start < end && end <= kept).then_some(start..end)
+        });
         // An entry whose target was inside the licence, or past the end after
         // the trailing marks came off, no longer names anything in the book.
         // It is dropped rather than clamped to the nearest block, because a
         // contents line that silently goes to the wrong chapter is worse than
         // one that is not offered at all.
-        self.document.contents.retain_mut(|entry| {
-            let Some(block) = entry.block.checked_sub(removed_from_front) else {
-                return false;
-            };
-            entry.block = block;
-            block < kept
-        });
+        for index in [
+            &mut self.document.contents,
+            &mut self.document.landmarks,
+            &mut self.document.print_pages,
+        ] {
+            index.retain_mut(|entry| {
+                let Some(block) = entry.block.checked_sub(removed_from_front) else {
+                    return false;
+                };
+                entry.block = block;
+                block < kept
+            });
+        }
         self.document.anchors = std::mem::take(&mut self.document.anchors)
             .into_iter()
             .filter_map(|(name, at)| {
                 let at = at.checked_sub(removed_from_front)?;
-                (at < kept).then_some((name, at))
+                // Split EPUBs can leave the anchor at EOF, immediately
+                // before the following file's chapter heading.
+                (at < kept || (continues && at == kept && at + removed_from_front == original))
+                    .then_some((name, at))
             })
             .collect();
-        self.document.links.retain_mut(|link| {
-            let Some(block) = link.block.checked_sub(removed_from_front) else {
-                return false;
-            };
-            link.block = block;
-            block < kept
-        });
+        for links in [&mut self.document.links, &mut self.document.outside] {
+            links.retain_mut(|link| {
+                let Some(block) = link.block.checked_sub(removed_from_front) else {
+                    return false;
+                };
+                link.block = block;
+                block < kept
+            });
+        }
+        self.document.table_styles = std::mem::take(&mut self.document.table_styles)
+            .into_iter()
+            .filter_map(|(at, cells)| {
+                let at = at.checked_sub(removed_from_front)?;
+                (at < kept).then_some((at, cells))
+            })
+            .collect();
         self.document.rich = std::mem::take(&mut self.document.rich)
             .into_iter()
             .filter_map(|(at, rich)| {

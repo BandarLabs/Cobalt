@@ -56,7 +56,9 @@ left out rather than substituted. See [data/SOURCES.md](data/SOURCES.md).
 
 ## Permissions
 
-None. Grimoire runs offline.
+- `frontlight-control`: the light button on a reading page.
+
+Grimoire runs offline.
 
 ## Development
 

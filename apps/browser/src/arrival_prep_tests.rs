@@ -670,7 +670,7 @@ fn foreign_absent_or_mismatched_source_stays_unestablished() {
 #[test]
 fn capture_refuses_over_the_ceiling_and_a_big_arrival_is_never_bound() {
     let max = kobo_web_document::Limits::DEFAULT.max_input_bytes;
-    assert_eq!(max, 2 * 1024 * 1024);
+    assert_eq!(max, 4 * 1024 * 1024);
     assert!(ArrivalSource::capture(&vec![b'x'; max], max).is_some());
     assert!(ArrivalSource::capture(&vec![b'x'; max + 1], max).is_none());
     let mut big = FIXTURE.to_vec();
@@ -698,6 +698,7 @@ fn the_retained_source_never_outlives_admission_or_navigation() {
         ObservationInput::Markup { len: FIXTURE.len() },
         false,
         false,
+        None,
     );
     let drops = std::rc::Rc::clone(&runner.app().frame_drops);
     let weak = {
@@ -759,6 +760,7 @@ fn real_preparation_is_a_preparation_but_production_installs_null() {
         ObservationInput::Markup { len: FIXTURE.len() },
         false,
         false,
+        None,
     );
     let _doc = stage.admit_parsed(parsed, &SYNTHETIC_METRICS, false);
     assert_eq!(

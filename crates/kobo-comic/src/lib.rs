@@ -306,7 +306,11 @@ pub fn page(bytes: &[u8], comic: &Comic, index: usize) -> Result<kobo_image::Pic
     page_with_colour(bytes, comic, index, false)
 }
 
-pub(crate) fn page_with_colour(
+/// Decode an uncached cover or page, retaining RGB only for colour panels.
+///
+/// # Errors
+/// Returns the same archive and image errors as [`page`].
+pub fn page_with_colour(
     bytes: &[u8],
     comic: &Comic,
     index: usize,

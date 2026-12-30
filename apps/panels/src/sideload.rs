@@ -37,7 +37,7 @@ impl Panels {
         }
     }
 
-    pub(super) fn load_sample(&mut self) {
+    pub(super) fn load_sample(&mut self, colour: bool) {
         if self.library.is_none()
             || self.local_load.is_some()
             || self.import.is_some()
@@ -48,14 +48,17 @@ impl Panels {
         }
         self.route = Route::Import;
         self.notice = None;
-        self.preview_comic(include_bytes!("../assets/a-small-garden.cbz").to_vec());
+        self.preview_comic(
+            include_bytes!("../assets/a-small-garden.cbz").to_vec(),
+            colour,
+        );
     }
 
-    fn preview_comic(&mut self, bytes: Vec<u8>) {
+    fn preview_comic(&mut self, bytes: Vec<u8>, colour: bool) {
         let preview = archive::inspect(&bytes)
             .map_err(|error| error.to_string())
             .and_then(|comic| {
-                let thumbnail = super::previews::from_comic(&bytes, &comic);
+                let thumbnail = super::previews::from_comic(&bytes, &comic, colour);
                 // The title the computer sent it under beats a guess: a CBZ
                 // with no ComicInfo used to arrive as "Added comic".
                 let title = comic
@@ -152,7 +155,7 @@ impl Panels {
         match load.advance(context, result) {
             ShelfProgress::Done => {
                 let bytes = self.local_load.take().expect("active local load").take();
-                self.preview_comic(bytes);
+                self.preview_comic(bytes, context.panel_shows_colour());
                 if self.adding {
                     if let Some(import) = &mut self.import {
                         let _ = import.begin(context);

@@ -252,6 +252,16 @@ fn a_command_wraps_at_its_spaces_and_never_after_a_slash_or_a_hyphen() {
 }
 
 #[test]
+fn wrapped_listing_keeps_indent_and_combining_marks_with_their_base() {
+    let code = "  e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}";
+    let width = measure_text_in("000", FontSize::Body, Face::Mono).0;
+    let lines = wrap_command(code, width, FontSize::Body);
+    assert_eq!(lines.concat(), code);
+    assert!(lines.len() > 1);
+    assert!(lines.iter().all(|s| !s.starts_with('\u{301}')));
+}
+
+#[test]
 fn a_word_wider_than_the_column_is_broken_between_characters_and_every_character_kept() {
     let path = "/Users/someone/Library/Application Support/Cobalt";
     let (cell, _) = measure_text_in("0", FontSize::Body, Face::Mono);

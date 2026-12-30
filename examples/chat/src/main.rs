@@ -331,7 +331,7 @@ impl Chat {
         }
 
         if on_latest && self.view != View::Waiting && self.can_retry() {
-            screen = screen.button(RETRY, "Try again");
+            screen = screen.outlined_button(RETRY, "Try again");
         }
         if on_latest && self.view != View::Waiting && self.conversation.reply_cut_short() {
             screen = screen.button(CONTINUE, "Continue the answer");

@@ -1,0 +1,111 @@
+es||CO|es-419
+%locale
+decimal ,
+group .
+money ¤ #
+signs * USD=US$ XPF=CFPF COP=$
+time H:mm:ss
+hour H
+am a. m.
+pm p. m.
+dates d/M/y|M/y|d/M|d 'de' MMM 'de' y|MMM 'de' y|d 'de' MMM|d 'de' MMMM 'de' y|MMMM 'de' y|d 'de' MMMM|EEEE, d 'de' MMMM 'de' y|d/MM/y|d/MM/yy
+weekday E, @^s3S=E, d MMM y^d=E d
+short-alone ene.,feb.,mar.,abr.,may.,jun.,jul.,ago.,sept.,oct.,nov.,dic.
+narrow-days d,l,m,m,j,v,s
+%units
+
+
+
+
+
+1# día|5# días
+
+
+
+
+
+
+
+
+
+1# hora|5# horas;# h
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1# milisegundo|5# milisegundos;# ms
+1# minuto|5# minutos;# min
+1# mes|5# meses
+
+
+
+
+
+1# segundo|5# segundos;# s
+
+
+
+1# semana|5# semanas;1# sem.|5# sems.
+
+1# año|5# años;# a.
+%per
+
+
+
+
+
+
+=;@/día;@/día
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+@/mes;@/mes;@/m.
+
+
+
+
+
+
+
+
+
+@/sem.;@/sem.;@/sem.
+
+=;@/año;@/año
+%names
+;;;;Bosnia y Herzegovina;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;punyabí;;;;;;;;;;;suajili;;;;;;;;;;
+

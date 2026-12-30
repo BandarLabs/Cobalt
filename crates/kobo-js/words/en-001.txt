@@ -1,0 +1,5 @@
+en||001 150 AT BE CH CY DE DK FI IL MT NL SE SI|en-GB
+%locale
+accounts ¤#
+compact 3=K 6=M 9=B 12=T
+weekday E, @^d=E d

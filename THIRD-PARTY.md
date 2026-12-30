@@ -2,8 +2,8 @@
 
 Cobalt is licensed under the GNU Affero General Public License, version 3. It
 links code and embeds fonts written by other people, all under permissive
-licences or compatible GPL terms, so a binary built from this tree can be
-redistributed under the AGPL as long as the notices below travel with it.
+licences or compatible copyleft terms. The GPL-covered parts of a combined
+work retain their GPL terms under section 13 of both licences.
 
 ## Rust dependencies
 
@@ -16,15 +16,17 @@ cargo metadata --format-version 1 --all-features
 
 | Selected licence | Crates |
 | --- | --- |
-| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
-| MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `html-escape`, `memchr`, `new_debug_unreachable`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `simd-adler32`, `vt100`, `zip` |
+| Apache-2.0 | dependencies that offer Apache-2.0 as an alternative, including `image`, `jpeg-decoder`, `http`, `rustls`, `rustix`, `errno`, `linux-raw-sys`, `libc`, `png`, `flate2`, `ttf-parser`, and their transitive dependencies |
+| MIT | `bytes`, `byteorder-lite`, `derive_more`, `dom_query`, `dom_smoothie`, `extended`, `gjson`, `h2`, `html-escape`, `memchr`, `memoffset`, `new_debug_unreachable`, `nix`, `nom`, `phf`, `phf_shared`, `precomputed-hash`, `pulldown-cmark`, `pulldown-cmark-escape`, `qrcodegen`, `rustbus`, `simd-adler32`, `slab`, `tokio`, `tokio-util`, `tracing`, `tracing-core`, `vt100`, `zip` |
 | Apache-2.0 and ISC | `ring` |
 | ISC | `rustls-webpki`, `untrusted` |
-| BSD-3-Clause | `rusty-opus`, `subtle` |
+| BSD-3-Clause | `alloc-no-stdlib`, `alloc-stdlib`, `brotli-decompressor`, `curve25519-dalek`, `ed25519-dalek`, `rusty-opus`, `subtle` |
 | MPL-2.0 | `symphonia` and its `symphonia-*` crates; `cssparser`, `selectors`, `dtoa-short` |
 | CDLA-Permissive-2.0 | `webpki-roots` |
-| GPL-3.0-or-later | `shakmaty` |
+| Apache-2.0 and Unicode-3.0 | `idna_mapping`, whose tables are made from the Unicode data files |
+| GPL-3.0-or-later | `shakmaty`, `kobo-stockfish` |
 | Zlib | `foldhash` |
+| Unicode-3.0 | `icu_collections`, `icu_locale`, `icu_locale_core`, `icu_locale_data`, `icu_provider`, `icu_segmenter`, `icu_segmenter_data`, `litemap`, `potential_utf`, `tinystr`, `writeable`, `yoke`, `zerofrom`, `zerotrie`, `zerovec` |
 
 Proc-macro and build-script crates (`unicode-ident` and its dependents, `cc`,
 and similar) run at compile time only; no code from them ships in a binary, so
@@ -35,6 +37,16 @@ notices in `licenses/LICENSE-Rust-dependencies.txt`. That includes `ring`'s
 Apache-2.0 and ISC terms and the CDLA-Permissive-2.0 agreement for the Mozilla
 CA data bundled by `webpki-roots`. The GPL-3.0-or-later terms selected for
 `shakmaty` ship separately in `licenses/LICENSE-shakmaty.txt`.
+
+## Stockfish 10
+
+The offline opponent in Lichess links a modified [Stockfish 10](third_party/stockfish/README.md)
+under [GPLv3 or later](licenses/LICENSE-Stockfish.txt). See the [authors](third_party/stockfish/AUTHORS)
+and individual source headers for attribution. The Store build links to its
+exact source revision under **Play the computer → Licences and source**.
+Run `kobo-lichess --licenses` for the engine notices and licence texts.
+The ARM build statically links the GCC runtime libraries under the
+[GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html).
 
 ## Audio dependencies
 
@@ -47,6 +59,28 @@ pure Rust port of libopus whose notice carries the Xiph.Org copyright; it is
 behind the `opus` feature of `kobo-audio`, on by default, so a build can leave
 it out. The `minimp3` C decoder, and the `slice-ring-buffer` advisory it
 carried, are gone.
+
+## Network dependencies
+
+The runtime unpacks answers that a server sent with Brotli with
+`brotli-decompressor` 6.4.2 (offered under BSD-3-Clause or MIT; BSD-3-Clause is
+selected) and the `alloc-no-stdlib` 3.0.0 and `alloc-stdlib` 0.3.0 crates it
+takes its memory through (BSD-3-Clause). They are built without their `unsafe`
+features. The `brotli` 9.1.5 encoder (BSD-3-Clause and MIT) packs what the tests
+unpack and is in no binary.
+
+Requests that share a connection speak HTTP/2 with `h2` 0.4.19 (MIT). It brings
+`tokio` 1.55.0, `tokio-util` 0.7.19, `tracing` 0.1.44, `tracing-core` 0.1.36 and
+`slab` 0.4.12 (MIT), and `atomic-waker` 1.1.2, `fnv` 1.0.7 and `futures-sink`
+0.3.34 (MIT or Apache-2.0; Apache-2.0 is selected). Of `tokio` only the traits
+for reading and writing are built. There is no async runtime, and `tracing` is
+compiled out of release builds.
+
+Connections that stay open are waited for with `poll`, which the standard library
+does not have, through `rustix` 1.1.6 with `linux-raw-sys` 0.12.1 (offered under
+Apache-2.0 with the LLVM exception, Apache-2.0 or MIT) and `errno` 0.3.15 (MIT or
+Apache-2.0). Apache-2.0 is selected for all three. What is said over such
+connections is read and written by Cobalt's own code.
 
 ## QR code dependency
 
@@ -73,16 +107,42 @@ resource limits, remaining release checks and the dependency assessment.
 
 ## Web article dependencies
 
-`kobo clip`, on the owner's computer, finds the article in a web page with
-`dom_smoothie` 0.20.0 (MIT), a reader-mode extractor, and the HTML parser and
-selector engine it is built on: `dom_query` 0.30.0 (MIT), `html5ever` and its
-`markup5ever`, `tendril`, `string_cache` and `web_atoms` crates (MIT or
-Apache-2.0), and `selectors`, `cssparser` and `dtoa-short` (MPL-2.0). The
-MPL-2.0 crates are used unmodified and their source is public, as with
-`symphonia` above. Only the `kobo-article` crate depends on them, and only
-`kobo-cli` depends on that, so no reader or app build links any of them;
-`cargo tree -i dom_smoothie --workspace` shows the one path. Their notices
-are in `licenses/LICENSE-Rust-dependencies.txt`.
+`kobo clip` on the owner's computer, and Browse's Export to Reader on the
+reader, find the article in a web page with `dom_smoothie` 0.20.0 (MIT), a
+reader-mode extractor, and the HTML parser and selector engine it is built on:
+`dom_query` 0.30.0 (MIT), `html5ever` and its `markup5ever`, `tendril`,
+`string_cache` and `web_atoms` crates (MIT or Apache-2.0), and `selectors`,
+`cssparser` and `dtoa-short` (MPL-2.0). The MPL-2.0 crates are used unmodified
+and their source is public, as with `symphonia` above. `dom_smoothie` is built
+from a copy in `vendor/dom_smoothie` with one fix that keeps a page from
+stopping Browse; `vendor/dom_smoothie/COBALT-CHANGES.md` lists it and the
+copy keeps its MIT notice. Only the `kobo-article` crate depends on these
+crates, and `kobo-cli` and the Browse app depend on that, so the Browse
+package on a reader links them; `cargo tree -i dom_smoothie --workspace`
+shows both paths. Their notices are in `licenses/LICENSE-Rust-dependencies.txt`.
+
+## JPEG decoder
+
+`jpeg-decoder` 0.3.2 (MIT or Apache-2.0) is built from a copy in
+`vendor/jpeg-decoder` that decodes on one thread, because an application on a
+reader may not start another. `vendor/jpeg-decoder/COBALT-CHANGES.md` lists the
+change, and the copy keeps both licences.
+
+## AVIF decoder
+
+`heifer-av1-dec` 1.10.0 (MIT or Apache-2.0) is built from a copy in
+`vendor/heifer-av1-dec` that builds with this project's compiler and can leave
+out what a small grey picture does not show.
+`vendor/heifer-av1-dec/COBALT-CHANGES.md` lists the changes, and the copy keeps
+both licences. Its one dependency is `bytemuck` (Zlib, Apache-2.0 or MIT),
+which the drawing library uses too.
+
+## Allocator
+
+`dlmalloc` 0.2.14 (MIT or Apache-2.0) hands out memory in Browse on a reader.
+It is built from a copy in `vendor/dlmalloc` that leaves large pieces to the
+system. `vendor/dlmalloc/COBALT-CHANGES.md` lists the change, and the copy
+keeps both licences.
 
 ## Bundled content
 
@@ -92,6 +152,7 @@ are in `licenses/LICENSE-Rust-dependencies.txt`.
 | `pubquiz` | Question packs the owner downloads from Open Trivia DB (the bundled questions are original) | Creative Commons Attribution-ShareAlike 4.0; the app carries `QUESTION-DATA-LICENSE.md` and stores it beside each cached pack |
 | `verses` | Short poems by Emily Dickinson, William Blake and Percy Bysshe Shelley | Public domain; source and publication year are retained with each poem |
 | Runtime (`kobo-ui`) | Desk wallpaper photographs and artwork, [credits and feed terms](licenses/WALLPAPERS.md#desk-editions) | The Met Open Access (CC0), US National Archives, NASA and mission partner media terms |
+| Launcher and App Store (`kobo-bundles`) | Nine wood engravings drawn by John Tenniel and cut by the Dalziel brothers for *Alice's Adventures in Wonderland* (1865) and *Through the Looking-Glass* (1871) (`crates/kobo-bundles/art`), from scans on Wikimedia Commons, reduced to ink on paper. The flat colours under the ink on colour readers were added for Cobalt | Public domain; the scans are listed in `crates/kobo-bundles/art/source/SOURCES.md` |
 | Runtime (`kobo-ui`) | The Moon's near side, 128 pixels square (`crates/kobo-ui/src/wallpaper/near-side.grey`), drawn on the Moons sleep wallpapers. Projected as seen from Earth from the 1024 by 512 colour map in NASA's CGI Moon Kit (Scientific Visualization Studio, from Lunar Reconnaissance Orbiter Camera data), reduced to grey and its contrast stretched | Public domain, as a work of NASA |
 
 ## Test fixtures
@@ -138,12 +199,61 @@ the artifacts that contain them.
 | Atkinson Hyperlegible (Regular and Bold, with a plain zero) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-AtkinsonHyperlegible.txt`; the change in `licenses/SOURCE-AtkinsonHyperlegible.md` |
 | DejaVu Sans Mono | Bitstream Vera and Arev fonts licence | `crates/kobo-text/fonts/LICENSE-DejaVu.txt` |
 | Literata (Regular, SemiBold and Italic, Latin subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Literata.txt`; subset recipe in `licenses/SOURCE-Literata.md` |
+| Noto Sans Bengali, Gujarati, Gurmukhi, Kannada, Malayalam, Tamil and Telugu | SIL Open Font License 1.1 | `crates/kobo-text/fonts/indic/OFL.txt` and `crates/kobo-text/fonts/indic/README.md` |
 | Cobalt Han (Noto Sans SC subset) | SIL Open Font License 1.1 | `crates/kobo-text/fonts/LICENSE-Cobalt-Han.txt` and `crates/kobo-text/fonts/subset_han.py` |
 | Cobalt Japanese (derived Noto Sans CJK JP subset) | SIL Open Font License 1.1 | `licenses/LICENSE-Cobalt-Japanese-font.txt`; source and deterministic subset recipe in `licenses/SOURCE-Cobalt-Japanese-font.md` |
+| KaTeX formula fonts, in books and Browse, from the package `ratex-katex-fonts` (MIT) | SIL Open Font License 1.1 | `licenses/LICENSE-Formula-fonts.txt` |
 
 Both licences permit embedding and redistribution. The OFL forbids selling the font on
 its own and requires the reserved name to be kept, which embedding does not
 touch.
+
+## Hyphenation patterns
+
+The runtime (`kobo-ui`) embeds six hyphenation pattern files from the
+hyph-utf8 package ([hyphenation.org](http://www.hyphenation.org/tex)), used
+to break long words in books that ask for it. Each file keeps its original
+header with the copyright and licence notice; the notices are also in
+`licenses/LICENSE-Hyphenation-patterns.txt`.
+
+| Patterns | Copyright | Licence | File |
+| --- | --- | --- | --- |
+| US English | Gerard D.C. Kuiken, 1990, 2004, 2005 | Copying and distribution, with or without modification, permitted provided the copyright notice and the notice are preserved | `crates/kobo-ui/src/hyphenation/en-us.txt` |
+| British English | Dominik Wujastyk, Graham Toal, 1992, 1996, 2005, 2016 | MIT | `crates/kobo-ui/src/hyphenation/en-gb.txt` |
+| French | 1994-2002 Daniel Flipo, Bernard Gaulle, 2016 Arthur Reutenauer | MIT | `crates/kobo-ui/src/hyphenation/fr.txt` |
+| Spanish | 1993, 1997 Javier Bezos, 2001-2019 Javier Bezos, CervanTeX | MIT | `crates/kobo-ui/src/hyphenation/es.txt` |
+| Italian | 2008-2011 Claudio Beccari | MIT | `crates/kobo-ui/src/hyphenation/it.txt` |
+| Portuguese | 1987, 1994, 1996, 2015 Pedro J. de Rezende, 1996, 2015 J. Joao Dias Almeida, 2024 Leonardo Araujo and Aline Benevides | BSD-3-Clause | `crates/kobo-ui/src/hyphenation/pt.txt` |
+
+French, Spanish, Italian and Portuguese use the [upstream TeX patterns](https://github.com/hyphenation/tex-hyphen/tree/5684c0f51c0b81133db2efbe60a408b4155a3ff5/hyph-utf8/tex/generic/hyph-utf8/patterns/tex) with one entry per line.
+
+## Fonts and locale data of Browse
+
+Browse paints web pages with Liberation Sans, whose letters are as wide as
+those of the faces most pages ask for. It is under the SIL Open Font License
+1.1, see `licenses/LICENSE-LiberationSans.txt`; the files are in
+`crates/kobo-paint/fonts`.
+
+For emoji, signs, mathematics and scripts that Liberation Sans lacks, among
+them Korean, Thai, Khmer, Burmese and Tibetan, it has fourteen subsets of the
+Noto fonts under the same licence, see `crates/kobo-text/fonts/world/OFL.txt`.
+What each has and how it is made is in `crates/kobo-text/fonts/NOTO-SUBSETS.md`.
+
+Where a line of Thai, Lao, Khmer or Burmese may end is found with the word
+lists of `icu_segmenter`, under the Unicode License v3.
+
+The script engine (`crates/kobo-js`) carries names of months, units, eras,
+currencies and languages, and patterns for numbers and dates, taken from the
+Unicode locale data (CLDR). They are under the Unicode License v3, see
+`licenses/LICENSE-Unicode-locale-data.txt`.
+
+Which addresses belong to one owner, and so which site a cookie is for, is
+told by the Public Suffix List of publicsuffix.org, unmodified in
+`crates/kobo-page/data/public_suffix_list.dat`, and by `suffixes.txt` beside
+it, which is made from it. Both are under the Mozilla Public License 2.0.
+
+Files packed with Brotli are read with the word list that RFC 7932 defines in
+its Appendix A, in `crates/kobo-faces/data/brotli-words.bin`.
 
 ## Flashcards host conversion
 
@@ -250,3 +360,7 @@ copyright notice, conditions and disclaimer are reproduced verbatim in
 installed on the reader with Cobalt. The corresponding source is
 <https://github.com/tailscale/tailscale/tree/v1.104.7>, and the digests are
 listed in [`apps/tailscale/THIRD-PARTY.md`](apps/tailscale/THIRD-PARTY.md).
+
+## PDF rendering
+
+The separate PDF worker links MuPDF. See [source and licence information](tools/pdf/NOTICE.md).

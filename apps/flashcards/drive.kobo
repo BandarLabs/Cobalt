@@ -3,8 +3,8 @@
 wait-for No collection yet
 clean
 shot flashcards-empty
-tap Start with the sample
-wait-for Choose a deck
+tap Try a sample deck
+wait-for Choose decks
 expect Getting started
 expect 6 due
 clean
@@ -12,6 +12,7 @@ shot flashcards-decks
 # A card answered Again comes back at the end of the session, and the last
 # card leaves a "Done for today" that says when the next ones are due.
 tap Getting started
+tap-id start-review
 wait-for 1 of 6
 tap-id answer
 # The answer is read under its question.

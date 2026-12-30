@@ -12,7 +12,7 @@ mod sideload;
 use library::{Kept, Library};
 mod transfer;
 
-use kobo_bookview::comic::{ComicView, Outcome as ComicOutcome, SaveState};
+use kobo_bookview::comic::{ComicView, Opening, Outcome as ComicOutcome, SaveState};
 use kobo_opds::{Feed, ImageSource, Publication};
 use kobo_sdk::imports::{Format, Import, Stage as ImportStage};
 use kobo_sdk::keyboard::{TextEntry, Typing};
@@ -568,13 +568,22 @@ impl Panels {
     }
 
     fn set_cover(&mut self, context: &mut Context, bytes: &[u8]) {
-        if let Ok(picture) = kobo_image::decode(bytes) {
-            self.cover = context.put_picture(
-                COVER,
-                picture.width(),
-                picture.height(),
-                picture.grey().to_vec(),
-            );
+        // The catalogue gives us the original, which can exceed the RGB
+        // transfer limit. Fit to the 42 mm preview before sending the pixels.
+        let height = u32::try_from(context.metrics().tenth_mm(420))
+            .unwrap_or(1)
+            .max(1);
+        if let Ok(picture) = kobo_image::decode_for_panel(bytes, context.panel_shows_colour())
+            .and_then(|p| {
+                p.fit(
+                    u32::try_from(context.metrics().width.max(1)).unwrap_or(1),
+                    height,
+                )
+            })
+        {
+            let (width, height) = (picture.width(), picture.height());
+            let (grey, colour) = picture.into_planes();
+            self.cover = context.put_picture_shown(COVER, width, height, grey, colour);
         }
     }
 
@@ -610,7 +619,21 @@ impl Panels {
         mut kept: Kept,
         memory: Option<&[u8]>,
     ) -> bool {
-        let mut view = match ComicView::open(context, bytes, &kept.title) {
+        let colour = self
+            .identity
+            .as_ref()
+            .is_some_and(kobo_sdk::DeviceIdentity::colour_panel);
+        let draft = self
+            .progress
+            .get(&progress_key(&kept.key))
+            .filter(|draft| draft.status() != DraftStatus::Saved)
+            .map(|draft| draft.bytes().to_vec());
+        let opening = Opening {
+            colour,
+            right_to_left: Some(kept.rtl),
+            memory: draft.as_deref().or(memory),
+        };
+        let mut view = match ComicView::open_at(context, bytes, &kept.title, &opening) {
             Ok(view) => view,
             Err(error) => {
                 self.notice = Some(error.to_string());
@@ -618,38 +641,24 @@ impl Panels {
                 return false;
             }
         };
-        if self
-            .identity
-            .as_ref()
-            .is_some_and(kobo_sdk::DeviceIdentity::colour_panel)
-        {
-            view.set_colour(context, true);
-        }
         kept.pages = view.reader().comic().pages.len();
         if let Some(title) = &view.reader().comic().metadata.title {
             kept.title.clone_from(title);
-        }
-        if view.reader().comic().metadata.right_to_left.is_none() {
-            view.set_direction(context, kept.rtl);
-        }
-        if let Some(draft) = self
-            .progress
-            .get(&progress_key(&kept.key))
-            .filter(|draft| draft.status() != DraftStatus::Saved)
-        {
-            view.restore(context, Some(draft.bytes()));
-        } else if memory.is_some() {
-            view.restore(context, memory);
         }
         kept.rtl = view.reader().memory().right_to_left;
         if !self.remember(context, kept.clone()) {
             self.route = Route::Library;
             return false;
         }
-        if let Ok(picture) = view.cover_preview() {
-            self.previews.staged =
-                previews::encode(&picture).map(|bytes| (kept.key.clone(), bytes));
-            self.previews.publish(context, &kept.key);
+        // The cover is a whole page to decode, and was made when the comic
+        // was added. It is made again only where it may have been made grey,
+        // before this reader was known to show colour.
+        if colour || !self.previews.has(&kept.key) {
+            if let Ok(picture) = view.cover_preview() {
+                self.previews.staged =
+                    previews::encode(&picture).map(|bytes| (kept.key.clone(), bytes));
+                self.previews.publish(context, &kept.key);
+            }
         }
         self.opened = Some(kept);
         self.library_page = 0;
@@ -1112,7 +1121,7 @@ impl KoboApp for Panels {
             } else if action == action_id("load-sideload") {
                 self.load_volume(context);
             } else if action == action_id("sample-comic") {
-                self.load_sample();
+                self.load_sample(context.panel_shows_colour());
             }
             self.show(context);
             return;
@@ -1125,7 +1134,7 @@ impl KoboApp for Panels {
                 self.help_from_sent = true;
                 self.route = Route::ImportHelp;
             } else if action == action_id("sample-comic") {
-                self.load_sample();
+                self.load_sample(context.panel_shows_colour());
             } else if action == action_id("sent-next") {
                 self.sent_page += 1;
             } else if action == action_id("sent-previous") {
@@ -1283,7 +1292,7 @@ impl KoboApp for Panels {
                 context.store().load(LIBRARY);
             }
         } else if action == action_id("sample-comic") {
-            self.load_sample();
+            self.load_sample(context.panel_shows_colour());
         } else if action == action_id("load-sideload") {
             self.load_sideload(context);
         } else if action == action_id("show-download") {
@@ -1373,6 +1382,13 @@ impl KoboApp for Panels {
                 }
             }
             self.show(context);
+            return;
+        }
+        if self
+            .view
+            .as_mut()
+            .is_some_and(|view| view.woke(context, task, &outcome))
+        {
             return;
         }
         let Some((_, awaiting)) = self.task.take_if(|(known, _)| *known == task) else {

@@ -9,7 +9,10 @@ use std::fmt;
 
 /// Longest URL accepted, in bytes. Longer ones are refused, not truncated,
 /// because a truncated URL is a different address.
-pub const MAX_URL_LEN: usize = 4096;
+///
+/// As long as a runtime takes them today. Large sites name all the parts of a
+/// script in its address, and that comes to thousands of bytes.
+pub const MAX_URL_LEN: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Scheme {
@@ -254,6 +257,39 @@ impl Url {
             Some(port) => format!("{}://{}:{port}", self.scheme.as_str(), self.host),
             None => format!("{}://{}", self.scheme.as_str(), self.host),
         }
+    }
+
+    /// Choose the smallest same-origin width candidate that covers the slot,
+    /// or the widest available below it. Keep Reader's source and work bounds.
+    #[must_use]
+    pub fn responsive_image(&self, src: &Self, list: &str, slot: u32) -> Option<(u32, Self)> {
+        if list.contains("data:") {
+            return None;
+        }
+        list.split(',')
+            .take(24)
+            .filter_map(|item| {
+                let mut words = item.split_ascii_whitespace();
+                let href = words.next()?;
+                let width = words.next()?.strip_suffix('w')?.parse::<u32>().ok()?;
+                if words.next().is_some() || !(320..=1280).contains(&width) {
+                    return None;
+                }
+                let url = self.join(href).ok()?;
+                // It takes the reader three times as long as a JPEG.
+                if url.is_avif() && !src.is_avif() {
+                    return None;
+                }
+                (url.scheme == src.scheme && url.host == src.host && url.port == src.port)
+                    .then_some((width, url))
+            })
+            .max_by_key(|(width, _)| (*width >= slot, std::cmp::Reverse(width.abs_diff(slot))))
+    }
+
+    /// Whether its path ends as those of AVIF pictures do.
+    fn is_avif(&self) -> bool {
+        let end = self.path.rsplit_once('.').map(|(_, end)| end);
+        end.is_some_and(|end| end.eq_ignore_ascii_case("avif"))
     }
 
     /// Whether two addresses name the same document, ignoring fragments.

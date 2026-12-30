@@ -252,12 +252,12 @@ impl ProviderSetup {
         }
         screen = screen.field(ADDRESS, &self.address, "Add server address");
         if self.endpoint == Endpoint::Account {
-            screen = screen.button(ACCOUNT, "Account details");
+            screen = screen.rows([(ACCOUNT, "Account details", "", crate::Glyph::Person)]);
         }
         screen = if self.task.is_some() || self.connection == Connection::AwaitingValidation {
             screen
                 .secondary("Checking connection…")
-                .button(CANCEL, "Cancel check")
+                .outlined_button(CANCEL, "Cancel check")
         } else {
             screen
                 .secondary(if self.connection == Connection::Verified {
@@ -265,7 +265,7 @@ impl ProviderSetup {
                 } else {
                     "Check the connection before loading your library."
                 })
-                .button(TEST, "Check connection")
+                .primary_button(TEST, "Check connection")
         };
         if self.sample {
             screen = screen.bottom_action(SAMPLE, "Try a sample");

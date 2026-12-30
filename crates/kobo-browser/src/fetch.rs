@@ -6,9 +6,10 @@
 //! response that arrived without a type, and relative links are resolved
 //! against the address that was asked for.
 
-/// The most of a page that is read. Larger pages are cut here and say so;
-/// a page this size is hundreds of screens on a reader.
-pub const MAX_PAGE_BYTES: u32 = 2 * 1024 * 1024;
+/// The most of a page that is read, where the runtime sends that much. The
+/// longest articles of an encyclopaedia are three megabytes, and whoever wants
+/// to read one has nothing from being told that it is long.
+pub const MAX_PAGE_BYTES: u32 = 16 * 1024 * 1024;
 
 /// Sent as `Accept`. Only what this browser can set as pages.
 pub const ACCEPT: &str = "text/html,application/xhtml+xml,text/plain;q=0.9";
@@ -22,6 +23,32 @@ pub enum Kind {
     Plain,
     /// Something this browser cannot show, named for the reader.
     Unsupported(&'static str),
+}
+
+/// The elements a page may begin with. Pages leave out everything above the
+/// first one they need, so any of them can be the start of a file.
+const TAGS: &str = " a abbr address article aside audio b base big blockquote body br button \
+    canvas center code dd del details dialog div dl dt em fieldset figure font footer form \
+    frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins label li link \
+    main marquee math menu meta nav noscript object ol p picture pre s script search section \
+    select small span strong style sub sup svg table template textarea time title tt u ul var \
+    video ";
+
+/// Whether lower case text begins with the tag of an element there is. What
+/// follows the name matters: a text may well begin with `<mathematical ...>`.
+fn opens_a_tag(text: &[u8]) -> bool {
+    let Some(text) = text.strip_prefix(b"<") else {
+        return false;
+    };
+    let name: &[u8] = text
+        .split(|byte| !byte.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let ends = text
+        .get(name.len())
+        .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'));
+    let known = std::str::from_utf8(name).is_ok_and(|name| TAGS.split(' ').any(|tag| tag == name));
+    ends && !name.is_empty() && known
 }
 
 /// Reads the kind of a response from its first bytes.
@@ -54,25 +81,8 @@ pub fn sniff(body: &[u8]) -> Kind {
         .position(|byte| !byte.is_ascii_whitespace())
         .map_or(&[][..], |at| &head[at..]);
     let lower: Vec<u8> = start.iter().take(512).map(u8::to_ascii_lowercase).collect();
-    let markup = [
-        &b"<!doctype html"[..],
-        b"<html",
-        b"<head",
-        b"<body",
-        b"<title",
-        b"<meta",
-        b"<p",
-        b"<div",
-        b"<h1",
-        b"<!--",
-        b"<?xml",
-        b"<table",
-        b"<a ",
-        b"<br",
-        b"<script",
-        b"<style",
-    ];
-    if markup.iter().any(|tag| lower.starts_with(tag)) {
+    let markup = ["<!doctype html", "<!--", "<?xml"];
+    if markup.iter().any(|tag| lower.starts_with(tag.as_bytes())) || opens_a_tag(&lower) {
         return Kind::Html;
     }
     if lower
@@ -128,8 +138,8 @@ impl Failure {
                 "Network access for Browse is turned off in Settings.".into(),
             ),
             Self::Refused => (
-                "The site wants you to sign in",
-                "This page is only shown to signed-in visitors, and Browse cannot sign in yet.".into(),
+                "The site refused access",
+                "The site may require sign-in or a browser check.".into(),
             ),
             Self::Busy { retry_after_seconds } => (
                 "The site asked to wait",
@@ -170,7 +180,14 @@ mod tests {
             b"<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">",
             b"<!-- generated --><html>",
             b"<p>A fragment of a page",
+            b"<math display='block'><mi>x</mi></math>",
+            b"<BLOCKQUOTE>Given a number</BLOCKQUOTE>",
             b"Server banner\n<html><body>late start",
+            b"<button onclick='go()'>Go</button>",
+            b"<link rel=stylesheet href=a.css><main>",
+            b"<svg viewBox='0 0 9 9'></svg>",
+            b"<h2>Second</h2>",
+            b"<hr/>",
         ] {
             assert_eq!(
                 sniff(body),
@@ -183,6 +200,9 @@ mod tests {
 
     #[test]
     fn text_without_markup_is_plain() {
+        assert_eq!(sniff(b"<mathematical expression>"), Kind::Plain);
+        assert_eq!(sniff(b"<p.name@example.com> wrote:"), Kind::Plain);
+        assert_eq!(sniff(b"<> is not equal to ="), Kind::Plain);
         assert_eq!(sniff(b"RFC 9110\n\nHTTP Semantics"), Kind::Plain);
         assert_eq!(sniff(b"{\"ok\": true}"), Kind::Plain);
         assert_eq!(sniff(b""), Kind::Plain);

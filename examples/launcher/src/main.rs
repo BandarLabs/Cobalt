@@ -22,6 +22,9 @@ use kobo_sdk::{
 use std::process::ExitCode;
 
 mod notices;
+use kobo_bundles::welcome;
+#[cfg(test)]
+mod welcome_tests;
 mod whats_new;
 
 /// One entry in the launcher.
@@ -79,8 +82,8 @@ const ENTRIES: &[Entry] = &[
         name: "settings",
         title: "Settings",
         label: "Settings",
-        summary: "Connect Wi-Fi, headphones, speakers and keyboards.",
-        needs: "Changes the device's Wi-Fi and Bluetooth radios.",
+        summary: "Adjust display and sleep settings.",
+        needs: "Manages Wi-Fi and Bluetooth.",
         glyph: Glyph::Settings,
         on_tab_bar: true,
     },
@@ -88,8 +91,8 @@ const ENTRIES: &[Entry] = &[
         name: "books",
         title: "Books",
         label: "Books",
-        summary: "The documents already on this device.",
-        needs: "Reads the books already on the card. It does not write.",
+        summary: "Open your library.",
+        needs: "Reads books without changing the files.",
         glyph: Glyph::Book,
         on_tab_bar: true,
     },
@@ -97,7 +100,7 @@ const ENTRIES: &[Entry] = &[
         name: "store",
         title: "App Store",
         label: "App Store",
-        summary: "Install, update and remove public Cobalt apps over Wi-Fi.",
+        summary: "Install, update or remove apps.",
         needs: "Uses Wi-Fi to refresh Cobalt's signed GitHub app catalog.",
         glyph: Glyph::Download,
         on_tab_bar: false,
@@ -106,7 +109,7 @@ const ENTRIES: &[Entry] = &[
         name: "terminal",
         title: "Terminal",
         label: "Terminal",
-        summary: "A shell on the panel, with keys that send rather than collect.",
+        summary: "Open a shell.",
         needs: "Runs commands on this device. File changes can survive a reboot.",
         glyph: Glyph::Terminal,
         on_tab_bar: false,
@@ -122,6 +125,8 @@ enum View {
     /// visible answer reads as a tap that was missed.
     Starting(usize),
     Leaving,
+    /// The welcome a new owner sees once, before the grid.
+    Welcome,
     /// The Notifications list, on this page, perhaps asking whether to clear
     /// it.
     Notices {
@@ -140,7 +145,36 @@ fn opening(name: &str) -> String {
 }
 
 #[derive(Default)]
+struct Startup {
+    catalogue: bool,
+    order: bool,
+    start_page: bool,
+}
+
+/// The key that says the welcome has been seen or skipped.
+const WELCOMED: &str = "welcome";
+const START_PAGE: &str = "start-page";
+
+/// Working out whether this is somebody's first look at Cobalt.
+///
+/// An owner who has opened an app has an order of recent apps, so every
+/// start but the first few is settled by the one key the launcher reads
+/// anyway. Only a reader without one is asked the rest, one key at a time.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Newcomer {
+    #[default]
+    Unsettled,
+    /// No recent apps. Asked whether the welcome was already seen.
+    AskedWelcomed,
+    /// Nor that. Asked whether an earlier release's notes were put away,
+    /// which only somebody who has used Cobalt before can have done.
+    AskedNotes,
+    Settled,
+}
+
+#[derive(Default)]
 struct Launcher {
+    startup: Option<Startup>,
     view: View,
     /// Which page of entries is showing.
     ///
@@ -164,6 +198,11 @@ struct Launcher {
     recent: Vec<String>,
     /// Store-installed applications discovered from verified manifests.
     installed: Vec<AppInfo>,
+    /// Compatible updates in the last signed catalog for this channel.
+    updates: usize,
+    /// Wait for the first grid before reading the cache, including on a
+    /// new reader, where the welcome can install apps before we get there.
+    check_updates: bool,
     /// Runtime-owned model and version facts, absent until the daemon replies.
     identity: Option<DeviceIdentity>,
     /// The runtime's notices, absent until it sends them. Absent also means
@@ -187,14 +226,34 @@ struct Launcher {
     /// no room for them between the bars. Only a sheet that is up can be
     /// put away, and only putting it away says the notes were seen.
     sheet_up: bool,
+    newcomer: Newcomer,
+    books_first: bool,
+    /// The welcome, while it is showing.
+    welcome: Option<Box<welcome::Welcome>>,
 }
 
 impl Launcher {
     fn show(&mut self, context: &mut Context) {
+        // The first tappable grid must already have its final order. Wait
+        // for the app list, recent order and choice of start page.
+        if let Some(startup) = &self.startup {
+            if !startup.catalogue || !startup.order || !startup.start_page {
+                return;
+            }
+            self.startup = None;
+            if self.books_first && matches!(self.view, View::Home) && self.unseen.is_none() {
+                self.open_books(context);
+                return;
+            }
+        }
         let screen = match self.view {
             View::Home => self.home(context),
             View::Starting(index) => self.starting(index),
             View::Leaving => Self::leaving(),
+            View::Welcome => match &mut self.welcome {
+                Some(welcome) => welcome.screen(context),
+                None => self.home(context),
+            },
             View::Notices { page, asking } => notices::screen(
                 context,
                 self.notices
@@ -208,6 +267,10 @@ impl Launcher {
         };
         self.sheet_up = matches!(self.view, View::Home) && screen.overlay.is_some();
         context.set_screen(screen);
+        if self.check_updates && matches!(self.view, View::Home) {
+            self.check_updates = false;
+            context.applications().cached_catalog();
+        }
     }
 
     /// The entries on each page, for the panel this is actually running on.
@@ -297,14 +360,15 @@ impl Launcher {
         let position = self.installed.iter().position(|app| app.id == "browser")?;
         context
             .metrics()
-            .nav_labels_fit(&["Apps", "Books", "Browse", "Settings", "Kobo reader"])
+            .nav_labels_fit(&["Apps", "Books", "Browse", "Settings", "Exit"])
             .then_some(ENTRIES.len() + position)
     }
 
-    fn app_grid(screen: ScreenBuilder, entries: Vec<(DisplayEntry, bool)>) -> ScreenBuilder {
+    fn app_grid(&self, screen: ScreenBuilder, entries: Vec<(DisplayEntry, bool)>) -> ScreenBuilder {
         screen.tile_grid(
             TileShape::Square,
             entries.into_iter().map(|(entry, busy)| {
+                let badge = entry.name == "store" && self.updates > 0;
                 (
                     opening(&entry.name),
                     entry.label,
@@ -313,7 +377,14 @@ impl Launcher {
                     // one left running. A grid reserves the line for all its
                     // tiles once any has one, so a caption that came and went
                     // moved the whole grid each time an app was left open.
-                    move |tile: Tile| tile.with_caption(if busy { "Resume" } else { " " }),
+                    move |tile: Tile| {
+                        let tile = tile.with_caption(if busy { "Resume" } else { " " });
+                        if badge {
+                            tile.with_badge(self.updates.to_string())
+                        } else {
+                            tile
+                        }
+                    },
                 )
             }),
         )
@@ -359,21 +430,29 @@ impl Launcher {
         // The bell first, so it holds the trailing edge, and the count of new
         // ones beside it, so the place the owner looks never moves.
         if let Some(list) = &self.notices {
-            screen = screen.top_bar_glyph(notices::OPEN_LIST, "Notifications", Glyph::Bell);
-            if let Some(label) = notices::unread_label(list) {
+            // Leave one of the two controls for changing the start page.
+            let unread = notices::unread_label(list);
+            if !self.books_first || unread.is_none() {
+                screen = screen.top_bar_glyph(notices::OPEN_LIST, "Notifications", Glyph::Bell);
+            }
+            if let Some(label) = unread {
                 screen = screen.top_bar_action(notices::OPEN_LIST, label);
             }
+        }
+        if self.books_first {
+            screen = screen.top_bar_action("start-apps", "Start with Apps");
         }
         let mut tabs = vec![
             ("home", "Apps", Glyph::App),
             ("books", "Books", Glyph::Book),
             ("settings", "Settings", Glyph::Settings),
-            ("reader", "Kobo reader", Glyph::Reader),
+            ("reader", "Exit", Glyph::Reader),
         ];
         if self.browser_tab(context).is_some() {
             tabs.insert(2, ("open-browser", "Browse", Glyph::Globe));
         }
-        let screen = Self::app_grid(screen, entries)
+        let screen = self
+            .app_grid(screen, entries)
             .page_turns("previous", "next")
             .page_position(page_number, page_count)
             .nav_bar_marked(0, tabs);
@@ -412,8 +491,6 @@ impl Launcher {
                 entry.title,
                 format!("{} {}", entry.summary, entry.needs),
             )
-            // A normal recovery action is content-width; the persistent
-            // bottom band is reserved for destinations, not this one verb.
             .button("back", "Back")
             .build()
     }
@@ -421,8 +498,11 @@ impl Launcher {
     fn leaving() -> kobo_sdk::Screen {
         ScreenBuilder::new("launcher-leaving")
             .top_bar("Returning")
-            .heading("Returning to the Kobo reader")
-            .text("The reader takes about half a minute to start and rescan.")
+            .splash(
+                Some(Glyph::Reader),
+                "Returning to the Kobo reader",
+                "The reader takes about half a minute to start and rescan.",
+            )
             .build()
     }
 
@@ -493,6 +573,7 @@ impl KoboApp for Launcher {
     }
 
     fn on_start(&mut self, context: &mut Context) {
+        self.check_updates = true;
         context.applications().installed();
         context.device().read_identity();
         // Asked only when there are notes for this version to show. Every
@@ -500,6 +581,9 @@ impl KoboApp for Launcher {
         // notes of its own, costs the store nothing.
         if self.release.notes().is_some() {
             context.store().load(whats_new::SEEN);
+        }
+        if self.startup.is_some() {
+            context.store().load(START_PAGE);
         }
         context.store().load(RECENT);
         self.show(context);
@@ -513,7 +597,30 @@ impl KoboApp for Launcher {
     /// probably cannot be written either, and a sheet that could not record
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == START_PAGE {
+            if let Some(startup) = &mut self.startup {
+                self.books_first = matches!(result, StoreResult::Loaded { value: Some(bytes), .. } if bytes == b"books");
+                startup.start_page = true;
+                self.show(context);
+            }
+            return;
+        }
         if key == RECENT {
+            // Nothing recent and a store that can say so: perhaps a new
+            // owner. The first paint waits for one or two more small reads
+            // rather than drawing the grid and taking it away again.
+            if self.startup.is_some()
+                && self.newcomer == Newcomer::Unsettled
+                && matches!(result, StoreResult::Loaded { value: None, .. })
+            {
+                self.newcomer = Newcomer::AskedWelcomed;
+                context.store().load(WELCOMED);
+                return;
+            }
+            self.newcomer = Newcomer::Settled;
+            if let Some(startup) = &mut self.startup {
+                startup.order = true;
+            }
             // A store that cannot be read leaves the catalogue's own order,
             // which is what every launcher before this one showed.
             if let StoreResult::Loaded {
@@ -526,14 +633,35 @@ impl KoboApp for Launcher {
                     .take(RECENT_KEPT)
                     .map(str::to_owned)
                     .collect();
-                if matches!(self.view, View::Home) && !self.recent.is_empty() {
-                    self.show(context);
-                }
+            }
+            if matches!(self.view, View::Home)
+                && (self.startup.is_some() || !self.recent.is_empty())
+            {
+                self.show(context);
+            }
+            return;
+        }
+        if key == WELCOMED {
+            if self.newcomer != Newcomer::AskedWelcomed {
+                return;
+            }
+            if matches!(result, StoreResult::Loaded { value: None, .. }) {
+                self.newcomer = Newcomer::AskedNotes;
+                context.store().load(whats_new::SEEN);
+            } else {
+                self.settle(context, false);
             }
             return;
         }
         if key != whats_new::SEEN {
             return;
+        }
+        if self.newcomer == Newcomer::AskedNotes {
+            let new = matches!(result, StoreResult::Loaded { value: None, .. });
+            self.settle(context, new);
+            if new {
+                return;
+            }
         }
         let StoreResult::Loaded { value, .. } = result else {
             return;
@@ -590,8 +718,12 @@ impl KoboApp for Launcher {
     /// The catalogue can have changed while the panel was elsewhere: the Store
     /// is one of the applications the owner can leave for, and it installs.
     fn on_foreground(&mut self, context: &mut Context) {
-        if !matches!(self.view, View::Home | View::Notices { .. }) {
+        self.check_updates = true;
+        if !matches!(self.view, View::Home | View::Notices { .. } | View::Welcome) {
             self.view = View::Home;
+        }
+        if let Some(welcome) = &mut self.welcome {
+            welcome.returned(context);
         }
         context.applications().installed();
         context.device().read_identity();
@@ -599,6 +731,11 @@ impl KoboApp for Launcher {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(welcome) = &mut self.welcome {
+            let outcome = welcome.act(context, action);
+            self.welcomed(context, outcome);
+            return;
+        }
         if self.sheet_action(context, action) {
             return;
         }
@@ -606,6 +743,7 @@ impl KoboApp for Launcher {
             return;
         }
         if action == action_id("home") {
+            self.check_updates = true;
             // Apps tapped while already on Apps goes to its first page, as
             // the tab a reader is on does everywhere else.
             if matches!(self.view, View::Home) {
@@ -621,10 +759,15 @@ impl KoboApp for Launcher {
             context.launch(ENTRIES[SETTINGS].name);
             return;
         }
-        if action == action_id("books") {
-            self.view = View::Starting(BOOKS);
+        if self.books_first && action == action_id("start-apps") && matches!(self.view, View::Home)
+        {
+            self.books_first = false;
+            context.store().save(START_PAGE, "apps");
             self.show(context);
-            context.launch(ENTRIES[BOOKS].name);
+            return;
+        }
+        if action == action_id("books") {
+            self.open_books(context);
             return;
         }
         if action == action_id("next") || action == action_id("previous") {
@@ -671,6 +814,9 @@ impl KoboApp for Launcher {
     fn on_notices(&mut self, context: &mut Context, list: kobo_sdk::NoticeList) {
         let open = list.open;
         self.notices = Some(list);
+        if self.welcome.is_some() {
+            return;
+        }
         if open {
             self.open_notices(context);
             return;
@@ -688,10 +834,42 @@ impl KoboApp for Launcher {
         request: DeviceRequest,
         result: DeviceResult,
     ) {
+        if request == DeviceRequest::ReadAppCatalog {
+            // Count the same entries as the Store's Updates tab, even if
+            // an added permission keeps one out of Update all.
+            self.updates = match result {
+                DeviceResult::Apps { entries } => entries
+                    .iter()
+                    .filter(|app| {
+                        !matches!(app.id.as_str(), "settings" | "terminal")
+                            && app.has_update()
+                            && app.is_compatible_with(env!("CARGO_PKG_VERSION"))
+                    })
+                    .count(),
+                _ => 0,
+            };
+            if matches!(self.view, View::Home) {
+                self.show(context);
+            }
+            return;
+        }
         if let (DeviceRequest::OpenNotice { .. }, DeviceResult::Failed(_)) = (&request, &result) {
             self.notice_trouble = Some("That article is no longer on this reader.");
             self.show(context);
             return;
+        }
+        if let Some(welcome) = &mut self.welcome {
+            let outcome = welcome.answered(context, &request, &result);
+            self.welcomed(context, outcome);
+        }
+        if request == DeviceRequest::ListInstalledApps {
+            if let Some(startup) = &mut self.startup {
+                startup.catalogue = true;
+            }
+            if !matches!(result, DeviceResult::Apps { .. }) {
+                self.show(context);
+                return;
+            }
         }
         match (request, result) {
             (DeviceRequest::ListInstalledApps, DeviceResult::Apps { mut entries }) => {
@@ -702,6 +880,9 @@ impl KoboApp for Launcher {
                         .then_with(|| left.id.cmp(&right.id))
                 });
                 self.installed = entries;
+                if let Some(welcome) = &mut self.welcome {
+                    welcome.has(&self.installed);
+                }
                 self.page = self.page.min(self.pages(context).len() - 1);
                 self.show(context);
             }
@@ -715,6 +896,67 @@ impl KoboApp for Launcher {
 }
 
 impl Launcher {
+    /// Decides between the welcome and the grid, and draws whichever it is.
+    fn settle(&mut self, context: &mut Context, new: bool) {
+        self.newcomer = Newcomer::Settled;
+        if let Some(startup) = &mut self.startup {
+            startup.order = true;
+        }
+        if new {
+            let mut welcome = Box::<welcome::Welcome>::default();
+            welcome.has(&self.installed);
+            welcome.begin(context);
+            self.welcome = Some(welcome);
+            self.view = View::Welcome;
+        }
+        self.show(context);
+    }
+
+    fn open_books(&mut self, context: &mut Context) {
+        self.view = View::Starting(BOOKS);
+        self.show(context);
+        context.launch(ENTRIES[BOOKS].name);
+    }
+
+    /// Does what the welcome asked for after a tap or an answer.
+    fn welcomed(&mut self, context: &mut Context, outcome: welcome::Outcome) {
+        match outcome {
+            welcome::Outcome::Stay => {}
+            welcome::Outcome::Show => self.show(context),
+            welcome::Outcome::Settings => context.launch(ENTRIES[SETTINGS].name),
+            welcome::Outcome::Books => {
+                self.books_first = true;
+                context.store().save(START_PAGE, "books");
+                self.finish_setup(context, Vec::new());
+                self.open_books(context);
+            }
+            welcome::Outcome::Finished(installed) => {
+                self.finish_setup(context, installed);
+                self.show(context);
+            }
+        }
+    }
+
+    fn finish_setup(&mut self, context: &mut Context, installed: Vec<String>) {
+        self.welcome = None;
+        context.store().save(WELCOMED, "done");
+        // The notes tell somebody what changed since they last
+        // looked. Everything here is new to a new owner.
+        self.unseen = None;
+        if let Some(notes) = self.release.notes() {
+            context.store().save(whats_new::SEEN, notes.version.clone());
+        }
+        // What was just chosen is what they will look for first.
+        if !installed.is_empty() {
+            self.recent = installed;
+            self.recent.truncate(RECENT_KEPT);
+            context.store().save(RECENT, self.recent.join("\n"));
+        }
+        self.view = View::Home;
+        self.page = 0;
+        context.applications().installed();
+    }
+
     /// Puts the sheet away for good. Returns whether `action` was its own.
     ///
     /// Its button and the runtime's Back both close it, and either is the
@@ -845,9 +1087,12 @@ impl Launcher {
 /// sheet can be drawn and driven between releases, when the notes are for
 /// the version that comes next. A release build never reads it.
 fn launcher() -> Launcher {
+    let launcher = Launcher {
+        startup: Some(Startup::default()),
+        ..Launcher::default()
+    };
     #[cfg(debug_assertions)]
     {
-        let launcher = Launcher::default();
         Launcher {
             release: launcher
                 .release
@@ -856,7 +1101,7 @@ fn launcher() -> Launcher {
         }
     }
     #[cfg(not(debug_assertions))]
-    Launcher::default()
+    launcher
 }
 
 fn main() -> ExitCode {
@@ -1359,6 +1604,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn returning_to_the_reader_centres_the_wait_message() {
+        for (name, metrics) in panels() {
+            let layout = Launcher::leaving().layout_with(&metrics, &Chrome::measuring(false));
+            let title = layout
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, LayoutKind::SplashTitle))
+                .expect("centred return message");
+            assert!(title.rect.y > metrics.height / 4, "{name}");
+        }
+    }
+
     /// A launch the runtime cannot satisfy leaves the panel on this screen and
     /// tells the launcher nothing, by design, ending the session over one
     /// missing entry would cost the owner the reader and every other running
@@ -1616,6 +1874,92 @@ mod tests {
         }
     }
 
+    fn store_badge(screen: &kobo_sdk::Screen) -> &str {
+        let tiles = screen
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::TileGrid { tiles, .. } => Some(tiles),
+                _ => None,
+            })
+            .expect("app grid");
+        let store = action_id(&opening("store"));
+        assert!(tiles
+            .iter()
+            .all(|tile| tile.action == store || tile.badge.is_empty()));
+        &tiles
+            .iter()
+            .find(|tile| tile.action == store)
+            .expect("App Store")
+            .badge
+    }
+
+    #[test]
+    fn store_badge_counts_compatible_updates_and_clears_on_return() {
+        let mut runner = AppRunner::new(Launcher::default());
+        let start = runner.start();
+        assert!(start
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Device(DeviceRequest::ReadAppCatalog))));
+        assert!(!start
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Device(DeviceRequest::RefreshAppCatalog))));
+        assert_eq!(store_badge(&painted(start)), "");
+        let names = ["Browse", "Frame", "Current", "Too new", "Ahead"];
+        runner.device_result(installed(&names));
+        runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend));
+        let DeviceResult::Apps { mut entries } = installed(&[
+            "Browse",
+            "Frame",
+            "Current",
+            "Too new",
+            "Ahead",
+            "Available",
+            "Terminal",
+        ]) else {
+            unreachable!()
+        };
+        for entry in &mut entries {
+            entry.version = "1.0.1".to_owned();
+        }
+        entries[0].capabilities.push("audio".to_owned());
+        entries[2].version = "1.0.0".to_owned();
+        entries[3].minimum_cobalt_version = "99.0.0".to_owned();
+        entries[4].version = "0.9.0".to_owned();
+        entries[5].installed_version = None;
+        let grid = painted(runner.device_result(DeviceResult::Apps { entries }));
+        assert_eq!(store_badge(&grid), "2");
+        assert_eq!(runner.app().installed.len(), names.len());
+        let open = runner.action(action_id(&opening("store")));
+        assert!(open
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Launch(id) if id == "store")));
+        runner.lifecycle(Lifecycle::Background);
+        let back = runner.lifecycle(Lifecycle::Foreground);
+        assert!(back
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Device(DeviceRequest::ReadAppCatalog))));
+        runner.device_result(installed(&names));
+        runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend));
+        let cleared = painted(runner.device_result(installed(&names)));
+        assert_eq!(store_badge(&cleared), "");
+    }
+
+    #[test]
+    fn an_unreadable_catalog_removes_a_stale_badge_and_leaves_the_grid() {
+        let mut runner = AppRunner::new(Launcher {
+            updates: 5,
+            ..Launcher::default()
+        });
+        assert_eq!(store_badge(&painted(runner.start())), "5");
+        runner.device_result(installed(&["Chess"]));
+        runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend));
+        let grid =
+            painted(runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Integrity)));
+        assert_eq!(store_badge(&grid), "");
+        assert!(first_page(&grid).iter().any(|label| label == "Chess"));
+    }
+
     #[test]
     fn default_grid_uses_the_extra_height_of_a_larger_panel() {
         let names: Vec<_> = (1..=20).map(|i| format!("App {i}")).collect();
@@ -1773,6 +2117,33 @@ mod tests {
             first_page(&painted(left)),
             ["Verses", "Chess", "App Store", "Terminal", "Almanac"]
         );
+    }
+
+    #[test]
+    fn first_grid_waits_for_both_the_order_and_the_catalogue() {
+        for order_first in [true, false] {
+            let mut runner = AppRunner::new(super::launcher());
+            let commands = runner.start();
+            let notes = asks_what_was_seen(&commands);
+            assert!(repainted(commands).is_none());
+            if notes {
+                runner.store_result(seen(Some(env!("CARGO_PKG_VERSION"))));
+            }
+            runner.store_result(StoreResult::Loaded {
+                key: super::START_PAGE.to_owned(),
+                value: None,
+            });
+            let apps = installed(&["Verses", "Chess"]);
+            let order = recent(Some("chess"));
+            let commands = if order_first {
+                assert!(repainted(runner.store_result(order)).is_none());
+                runner.device_result(apps)
+            } else {
+                assert!(repainted(runner.device_result(apps)).is_none());
+                runner.store_result(order)
+            };
+            assert_eq!(first_page(&painted(commands))[0], "Chess");
+        }
     }
 
     #[test]
@@ -2579,6 +2950,18 @@ Tailscale: the app shows how much data the reader has received and sent.
             .nodes
             .iter()
             .any(|node| node.text_lines.iter().any(|line| line.contains(words)))
+    }
+
+    #[test]
+    fn unread_notices_leave_room_for_the_start_page_choice() {
+        let mut runner = AppRunner::new(Launcher {
+            books_first: true,
+            ..Launcher::default()
+        });
+        let _ = runner.start();
+        let home = painted(runner.notices(kept(false)));
+        assert!(says(&home, "1 new"));
+        assert!(says(&home, "Start with Apps"));
     }
 
     #[test]

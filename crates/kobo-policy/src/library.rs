@@ -143,20 +143,13 @@ pub enum Kind {
     Markdown,
     Html,
     Text,
-    /// Listed, and not openable on this device.
-    ///
-    /// Nothing here parses PDF, and the honest answer on a shelf is to show
-    /// the book with the reason rather than to hide it or to open something
-    /// that is not it.
+    /// Opened one page at a time by the runtime PDF worker.
     Pdf,
     /// A Kobo Store book, listed and not openable yet.
     ///
     /// Kepub is EPUB with the stock reader's own spans threaded through the
     /// markup. Opening one as plain EPUB shows the spans, so it is listed with
-    /// its real title from the database and refused on a tap, which is the
-    /// same answer PDF already gives. These are the books most readers own
-    /// most of, so hiding them would make the shelf look empty rather than
-    /// honest.
+    /// its real title from the database and opened in the Kobo reader.
     Kepub,
 }
 
@@ -177,7 +170,7 @@ impl Kind {
     /// Whether the built-in reader can page this.
     #[must_use]
     pub const fn is_readable(self) -> bool {
-        !matches!(self, Self::Pdf | Self::Kepub)
+        !matches!(self, Self::Kepub)
     }
 
     /// The kind a file name implies, if it implies one.
@@ -189,6 +182,7 @@ impl Kind {
             (".epub", Self::Epub),
             (".md", Self::Markdown),
             (".markdown", Self::Markdown),
+            (".commonmark", Self::Markdown),
             (".html", Self::Html),
             (".htm", Self::Html),
             (".xhtml", Self::Html),
@@ -416,7 +410,7 @@ pub fn read_range_with_stock_in(
     range_of(&path, offset, length)
 }
 
-fn locate_with_stock_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
+pub(crate) fn locate_with_stock_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
     let Some(path) = id.strip_prefix("n/") else {
         return resolve_in(roots, id);
     };
@@ -577,6 +571,7 @@ fn title_of(name: &str) -> String {
         ".kepub.epub",
         ".epub",
         ".markdown",
+        ".commonmark",
         ".md",
         ".xhtml",
         ".html",
@@ -728,47 +723,55 @@ pub fn resolve_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
 /// them.
 pub const ARTICLES_FOLDER: &str = "Articles";
 
-/// Why an article could not be deleted.
+/// The roots an owner puts books on: the reader's own storage and a memory
+/// card, by their place in [`ROOTS`].
+///
+/// The other two answer to somebody else. Cobalt's data root holds shelves
+/// that applications keep count of, and [`SYNCED_BOOKS`] is receive-only:
+/// the engine would take a book deleted there for a copy it has to mend.
+const OWNER_ROOTS: [&str; 2] = ["0", "2"];
+
+/// Why a book or an article could not be deleted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Removal {
-    /// The identifier names nothing deletable: no such file, or a file
-    /// outside the articles folder.
-    NotAnArticle,
+    /// The identifier names nothing deletable: no such file, one a listing
+    /// would not have shown, or one that is not the owner's to delete here.
+    NotDeletable,
     /// The file is there and the card would not let it go.
     Refused,
 }
 
-/// Deletes one delivered article, the only write the library allows.
+/// Deletes one book or article, the only write the library allows.
 ///
-/// Only an EPUB directly inside [`ARTICLES_FOLDER`] on the first root, the
-/// card, and never through a link: the folder holds only what a computer
-/// delivered, so nothing the owner copied on can be reached by a mistake in
-/// Books or by an identifier somebody edited.
+/// Only a file [`resolve_in`] would hand over for reading, on one of the
+/// [`OWNER_ROOTS`], and never through a link: the path as written has to be
+/// the path on the disk, so an identifier somebody edited cannot reach
+/// outside what the owner sees on the shelf. The stock reader's own store of
+/// purchases is hidden, so nothing in it resolves.
 ///
 /// # Errors
 ///
-/// [`Removal::NotAnArticle`] for anything else, [`Removal::Refused`] when
+/// [`Removal::NotDeletable`] for anything else, [`Removal::Refused`] when
 /// the file system will not remove it.
-pub fn remove_article(roots: &[PathBuf], id: &str) -> Result<(), Removal> {
-    let card = roots.first().ok_or(Removal::NotAnArticle)?;
-    let name = id
-        .strip_prefix("0/")
-        .and_then(|relative| relative.strip_prefix(ARTICLES_FOLDER))
-        .and_then(|rest| rest.strip_prefix('/'))
-        .ok_or(Removal::NotAnArticle)?;
-    if name.is_empty()
-        || name.contains('/')
-        || name.starts_with('.')
-        || Kind::from_name(name) != Some(Kind::Epub)
-    {
-        return Err(Removal::NotAnArticle);
+pub fn remove_document(roots: &[PathBuf], id: &str) -> Result<(), Removal> {
+    let (index, relative) = id.split_once('/').ok_or(Removal::NotDeletable)?;
+    if !OWNER_ROOTS.contains(&index) {
+        return Err(Removal::NotDeletable);
     }
-    let folder = card.join(ARTICLES_FOLDER);
-    let path = folder.join(name);
-    let metadata = fs::symlink_metadata(&path).map_err(|_| Removal::NotAnArticle)?;
-    let folder_metadata = fs::symlink_metadata(&folder).map_err(|_| Removal::NotAnArticle)?;
-    if !metadata.file_type().is_file() || !folder_metadata.file_type().is_dir() {
-        return Err(Removal::NotAnArticle);
+    let root = index
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| roots.get(index))
+        .and_then(|root| fs::canonicalize(root).ok())
+        .ok_or(Removal::NotDeletable)?;
+    let path = root.join(relative);
+    // Resolving follows links and tidies "." and "//" away, so a path that
+    // comes back changed was not one a listing wrote.
+    if resolve_in(roots, id).as_deref() != Some(path.as_path())
+        || wire_path(&root, &path).as_deref() != Some(relative)
+        || (index == "0" && is_runtime_log(&path, &root))
+    {
+        return Err(Removal::NotDeletable);
     }
     fs::remove_file(&path).map_err(|_| Removal::Refused)
 }
@@ -821,6 +824,8 @@ pub fn read_in(roots: &[PathBuf], id: &str) -> Option<Vec<u8>> {
 
 mod nickel {
     use super::{clip_title, Entry, Kind, Listing, MAX_ENTRIES, ROOTS};
+    use std::cell::OnceCell;
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
     const DATABASE: &str = "/mnt/onboard/.kobo/KoboReader.sqlite";
@@ -832,6 +837,49 @@ mod nickel {
     pub fn merge(listing: &mut Listing) {
         let roots: Vec<PathBuf> = ROOTS.iter().map(PathBuf::from).collect();
         merge_from(listing, Path::new(DATABASE), &roots, None);
+    }
+
+    /// `at_home` is whether the folder of downloaded books is where the card
+    /// says it is, worked out for the first row that asks.
+    fn volume_path(
+        content_id: &str,
+        mime: &str,
+        downloaded: bool,
+        card: Option<&Path>,
+        at_home: &OnceCell<bool>,
+    ) -> Option<PathBuf> {
+        let named =
+            content_id
+                .strip_prefix("file://")
+                .map(|path| match (card, path.strip_prefix(CARD)) {
+                    (Some(card), Some(inside)) => card.join(inside),
+                    _ => PathBuf::from(path),
+                });
+        // Store rows can carry a bare volume id instead of a file URL.
+        // Restrict this lookup to a single ASCII identifier, and never
+        // follow links from a copied database into another directory.
+        named.or_else(|| {
+            if !downloaded
+                || !mime.eq_ignore_ascii_case("application/x-kobo-epub+zip")
+                || content_id.is_empty()
+                || content_id.len() > 128
+                || !content_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return None;
+            }
+            let root = card.unwrap_or_else(|| Path::new(CARD));
+            let dir = root.join(".kobo/kepub");
+            let path = dir.join(content_id);
+            let at_home = || {
+                *at_home.get_or_init(|| match (dir.canonicalize(), root.canonicalize()) {
+                    (Ok(dir), Ok(root)) => dir == root.join(".kobo/kepub"),
+                    _ => false,
+                })
+            };
+            (path.symlink_metadata().ok()?.is_file() && at_home()).then_some(path)
+        })
     }
 
     /// Adds the stock library's titles to a walk of `roots`.
@@ -853,11 +901,35 @@ mod nickel {
         ) else {
             return;
         };
-        let Ok(mut statement) = connection.prepare(
+        // Nickel also stores recommendations, previews and chapter records in
+        // content. A title and ContentType alone do not establish membership.
+        // Older cards lack some of these columns. Only use predicates the
+        // database supports, without reading account or reading-history data.
+        let Ok(schema) = connection.prepare("SELECT * FROM content LIMIT 0") else {
+            return;
+        };
+        let mut query = String::from(
             "SELECT ContentID, Title, MimeType, IsDownloaded, ___FileSize
              FROM content
              WHERE ContentType = '6' AND Title IS NOT NULL AND Title != ''",
-        ) else {
+        );
+        if schema.column_index("BookID").is_ok() {
+            query.push_str(" AND BookID IS NULL");
+        }
+        if schema.column_index("Accessibility").is_ok() {
+            // Nickel's library access codes include purchases and loans.
+            // Keep owned cloud books even when they are not downloaded.
+            // A -1 row without a local book can be a recommendation.
+            query.push_str(
+                " AND (Accessibility IN (1, 2, 8, 9)
+                    OR ((Accessibility IS NULL OR Accessibility = -1)
+                        AND (lower(IsDownloaded) IN ('true', '1') OR ContentID LIKE 'file://%')))",
+            );
+        }
+        if schema.column_index("___ExpirationStatus").is_ok() {
+            query.push_str(" AND (___ExpirationStatus IS NULL OR ___ExpirationStatus <> 3)");
+        }
+        let Ok(mut statement) = connection.prepare(&query) else {
             return;
         };
         let Ok(rows) = statement.query_map([], |row| {
@@ -871,6 +943,8 @@ mod nickel {
         }) else {
             return;
         };
+        let walked = Walked::new(listing, roots);
+        let at_home = OnceCell::new();
         for row in rows.flatten() {
             if listing.entries.len() >= MAX_ENTRIES {
                 listing.truncated = true;
@@ -880,12 +954,7 @@ mod nickel {
             if mime.to_ascii_lowercase().contains("mp3") {
                 continue;
             }
-            let named = content_id.strip_prefix("file://").map(|path| {
-                match (card, path.strip_prefix(CARD)) {
-                    (Some(card), Some(inside)) => card.join(inside),
-                    _ => PathBuf::from(path),
-                }
-            });
+            let named = volume_path(&content_id, &mime, downloaded, card, &at_home);
             if named.as_deref().is_some_and(skipped_internal) {
                 continue;
             }
@@ -895,7 +964,7 @@ mod nickel {
                 }
             }
             let path = named.as_deref().filter(|path| path.is_file());
-            if let Some(listed) = path.and_then(|path| already_listed(listing, path, roots)) {
+            if let Some(listed) = path.and_then(|path| walked.place_of(path)) {
                 // The walk named it after its file. The stock reader read the
                 // book's own title when it was copied on, and a sideloaded
                 // `austen_pride_v2` is "Pride and Prejudice" there.
@@ -958,15 +1027,43 @@ mod nickel {
         }
     }
 
-    /// Where the walk already listed this file, if it did.
-    fn already_listed(listing: &Listing, path: &Path, roots: &[PathBuf]) -> Option<usize> {
-        let real = path.canonicalize().ok()?;
-        roots.iter().enumerate().find_map(|(index, root)| {
-            let root = root.canonicalize().ok()?;
-            let relative = real.strip_prefix(&root).ok()?.to_str()?;
-            let id = format!("{index}/{relative}");
-            listing.entries.iter().position(|entry| entry.id == id)
-        })
+    /// What the walk listed, for asking whether a file the stock library
+    /// names is already there.
+    ///
+    /// Asked once for every title in the stock library. Each time used to
+    /// resolve every root on the disk again and compare the answer with every
+    /// entry of the listing, so a card of a thousand books paid for half a
+    /// million comparisons and thousands of looks at folders that had not
+    /// moved.
+    pub(super) struct Walked {
+        /// Each root as it really is, `None` for one that is not there.
+        roots: Vec<Option<PathBuf>>,
+        places: HashMap<String, usize>,
+    }
+
+    impl Walked {
+        /// Made before anything from the stock library is added. What is
+        /// added is filed under `n/`, which is no root's number, so nothing
+        /// that comes later could be an answer.
+        pub(super) fn new(listing: &Listing, roots: &[PathBuf]) -> Self {
+            let mut places = HashMap::with_capacity(listing.entries.len());
+            for (place, entry) in listing.entries.iter().enumerate() {
+                places.entry(entry.id.clone()).or_insert(place);
+            }
+            Self {
+                roots: roots.iter().map(|root| root.canonicalize().ok()).collect(),
+                places,
+            }
+        }
+
+        /// Where the walk already listed this file, if it did.
+        pub(super) fn place_of(&self, path: &Path) -> Option<usize> {
+            let real = path.canonicalize().ok()?;
+            self.roots.iter().enumerate().find_map(|(index, root)| {
+                let relative = real.strip_prefix(root.as_ref()?).ok()?.to_str()?;
+                self.places.get(&format!("{index}/{relative}")).copied()
+            })
+        }
     }
 
     fn kobo_protocol_id_ok(id: &str) -> bool {
@@ -1144,6 +1241,7 @@ mod tests {
         let root = scratch("kinds");
         for name in [
             "Bleak House.epub",
+            "core.commonmark",
             "notes.md",
             "page.html",
             "plain.txt",
@@ -1163,6 +1261,7 @@ mod tests {
             found,
             [
                 ("Bleak House", Kind::Epub),
+                ("core", Kind::Markdown),
                 ("notes", Kind::Markdown),
                 ("page", Kind::Html),
                 ("plain", Kind::Text),
@@ -1494,10 +1593,8 @@ mod tests {
     }
 
     #[test]
-    fn pdfs_are_listed_and_declared_unreadable() {
-        // Nothing on the device parses PDF. Hiding them would lose books the
-        // owner can see over USB; claiming they open would be a lie.
-        assert!(!Kind::Pdf.is_readable());
+    fn pdfs_are_opened_a_page_at_a_time() {
+        assert!(Kind::Pdf.is_readable());
         assert_eq!(Kind::Pdf.badge(), "PDF");
         for kind in [Kind::Epub, Kind::Markdown, Kind::Html, Kind::Text] {
             assert!(kind.is_readable(), "{kind:?} should page in the reader");
@@ -1782,55 +1879,86 @@ mod tests {
     }
 
     #[test]
-    fn only_an_epub_directly_in_the_articles_folder_can_be_deleted() {
-        let card = scratch("articles");
-        let articles = card.join("Articles");
-        fs::create_dir_all(articles.join("Kept")).expect("the articles folder");
-        fs::write(articles.join("River.epub"), b"article").expect("an article");
-        fs::write(articles.join("notes.txt"), b"notes").expect("a note");
-        fs::write(articles.join("Kept").join("Deep.epub"), b"deeper").expect("a nested book");
-        fs::write(card.join("Bleak House.epub"), b"a book").expect("a book");
-        let roots = [card.clone()];
+    fn only_a_book_the_owner_put_there_can_be_deleted() {
+        let top = scratch("deletable");
+        let roots: Vec<PathBuf> = ["card", "data", "memory", "synced"]
+            .iter()
+            .map(|name| top.join(name))
+            .collect();
+        let write = |root: usize, name: &str| {
+            let path = roots[root].join(name);
+            fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+            fs::write(&path, b"a book").expect("a file");
+            path
+        };
+        let kept = [
+            write(0, "photo.jpg"),
+            write(0, "kobod.txt"),
+            write(0, ".kobo/kepub/bought.epub"),
+            write(0, ".half.epub"),
+            write(1, "gutenbird/Emma.epub"),
+            write(3, "Shared.epub"),
+        ];
         for id in [
-            "0/Bleak House.epub",
-            "0/Articles/notes.txt",
-            "0/Articles/Kept/Deep.epub",
-            "0/Articles/../Bleak House.epub",
-            "1/Articles/River.epub",
-            "0/Articles/Missing.epub",
-            "0/Articles/",
+            "0/photo.jpg",
+            "0/kobod.txt",
+            "0/.kobo/kepub/bought.epub",
+            "0/.half.epub",
+            "0/Missing.epub",
+            "0/Articles",
+            "0/",
+            "1/gutenbird/Emma.epub",
+            "3/Shared.epub",
+            "2/../synced/Shared.epub",
+            "00/Bleak House.epub",
+            "7/Bleak House.epub",
+            "Bleak House.epub",
         ] {
             assert_eq!(
-                super::remove_article(&roots, id),
-                Err(super::Removal::NotAnArticle),
+                super::remove_document(&roots, id),
+                Err(super::Removal::NotDeletable),
                 "{id}"
             );
         }
-        assert!(card.join("Bleak House.epub").exists());
-        assert!(articles.join("Kept").join("Deep.epub").exists());
-        assert_eq!(
-            super::remove_article(&roots, "0/Articles/River.epub"),
-            Ok(())
-        );
-        assert!(!articles.join("River.epub").exists());
+        assert!(kept.iter().all(|path| path.exists()));
+        for (root, name) in [
+            (0, "Bleak House.epub"),
+            (0, "Articles/River.epub"),
+            (0, "Calibre/Dickens/Hard Times.pdf"),
+            (2, "Notes.txt"),
+        ] {
+            let path = write(root, name);
+            assert_eq!(
+                super::remove_document(&roots, &format!("{root}/{name}")),
+                Ok(()),
+                "{name}"
+            );
+            assert!(!path.exists(), "{name}");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_article_that_is_a_link_to_a_book_elsewhere_is_not_followed() {
-        let card = scratch("articles-link");
-        fs::create_dir_all(card.join("Articles")).expect("the articles folder");
-        fs::write(card.join("Bleak House.epub"), b"a book").expect("a book");
+    fn a_book_reached_through_a_link_is_not_deleted_and_neither_is_the_link() {
+        let card = scratch("deletable-link");
+        fs::create_dir_all(card.join("Shelf")).expect("a folder");
+        fs::write(card.join("Shelf").join("Bleak House.epub"), b"a book").expect("a book");
         std::os::unix::fs::symlink(
-            card.join("Bleak House.epub"),
-            card.join("Articles").join("Bleak House.epub"),
+            card.join("Shelf").join("Bleak House.epub"),
+            card.join("Linked.epub"),
         )
-        .expect("a link");
-        assert_eq!(
-            super::remove_article(&[card.clone()], "0/Articles/Bleak House.epub"),
-            Err(super::Removal::NotAnArticle)
-        );
-        assert!(card.join("Bleak House.epub").exists());
+        .expect("a link to the book");
+        std::os::unix::fs::symlink(card.join("Shelf"), card.join("Other"))
+            .expect("a link to its folder");
+        for id in ["0/Linked.epub", "0/Other/Bleak House.epub"] {
+            assert_eq!(
+                super::remove_document(&[card.clone()], id),
+                Err(super::Removal::NotDeletable),
+                "{id}"
+            );
+        }
+        assert!(card.join("Shelf").join("Bleak House.epub").exists());
+        assert!(card.join("Linked.epub").exists());
     }
 
     #[test]
@@ -1858,6 +1986,135 @@ mod tests {
             .map(|entry| entry.title.as_str())
             .collect();
         assert_eq!(titles, ["Cloud Atlas"]);
+    }
+
+    #[test]
+    fn the_stock_shelf_omits_catalog_entries_but_keeps_owned_cloud_books() {
+        let card = scratch("stock-membership");
+        let database = card.join("KoboReader.sqlite");
+        let kepubs = card.join(".kobo/kepub");
+        fs::create_dir_all(&kepubs).unwrap();
+        fs::write(kepubs.join("local"), b"local book").unwrap();
+        fs::write(kepubs.join("abc-123"), b"store book").unwrap();
+        fs::write(kepubs.join("preview"), b"sample").unwrap();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE content (
+                    ContentID TEXT, Title TEXT, MimeType TEXT DEFAULT 'application/x-kobo-epub+zip',
+                    IsDownloaded TEXT, ___FileSize INTEGER DEFAULT 0, ContentType TEXT DEFAULT '6',
+                    Accessibility INTEGER, BookID TEXT, ___ExpirationStatus INTEGER
+                );
+                INSERT INTO content (ContentID, Title, IsDownloaded, Accessibility, BookID, ___ExpirationStatus) VALUES
+                    ('abc-123', 'Bare volume', 'true', 1, NULL, 0),
+                    ('a', 'Owned', 'false', 1, NULL, 0),
+                    ('b', 'Purchased', '0', 2, NULL, NULL),
+                    ('c', 'Borrowed', '1', 8, NULL, 0),
+                    ('d', 'Subscription', 'true', 9, NULL, 0),
+                    ('e', 'Recommendation', 'false', 4, NULL, 0),
+                    ('f', 'Preview', 'true', 6, NULL, 0),
+                    ('g', 'Chapter', 'true', 1, 'a', 0),
+                    ('h', 'Expired', 'false', 1, NULL, 3),
+                    ('i', 'Suggestion', 'false', -1, NULL, 0),
+                    ('file:///mnt/onboard/.kobo/kepub/local', 'Local', 'true', -1, NULL, 0),
+                    ('file:///mnt/onboard/.kobo/kepub/preview', 'Sample', 'true', 6, NULL, 0);",
+            )
+            .unwrap();
+        let mut listing = super::Listing::default();
+        super::nickel::merge_from(
+            &mut listing,
+            &database,
+            std::slice::from_ref(&card),
+            Some(&card),
+        );
+        let titles: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|entry| (entry.title.as_str(), entry.on_card))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("Bare volume", true),
+                ("Borrowed", false),
+                ("Local", true),
+                ("Owned", false),
+                ("Purchased", false),
+                ("Subscription", false),
+            ]
+        );
+    }
+
+    /// Where a file was found before the walk was indexed: every root
+    /// resolved and every entry compared, for every title asked about.
+    #[cfg(unix)]
+    fn found_the_long_way(
+        listing: &super::Listing,
+        path: &std::path::Path,
+        roots: &[PathBuf],
+    ) -> Option<usize> {
+        let real = path.canonicalize().ok()?;
+        roots.iter().enumerate().find_map(|(index, root)| {
+            let root = root.canonicalize().ok()?;
+            let relative = real.strip_prefix(&root).ok()?.to_str()?;
+            let id = format!("{index}/{relative}");
+            listing.entries.iter().position(|entry| entry.id == id)
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_walk_listed_is_found_in_the_same_place_as_when_every_entry_was_compared() {
+        let base = scratch("walked");
+        let card = base.join("card");
+        // A root inside another, the way the folder of synced books is
+        // inside the card and under a folder the walk of the card skips.
+        let synced = card.join(".adds/cobalt/sync/books");
+        let other = base.join("other");
+        fs::create_dir_all(card.join("Fiction/Long")).expect("folders");
+        fs::create_dir_all(&synced).expect("folders");
+        fs::create_dir_all(&other).expect("folders");
+        let mut files = Vec::new();
+        for (folder, name) in [
+            (card.clone(), "same.epub"),
+            (card.join("Fiction"), "same.epub"),
+            (card.join("Fiction/Long"), "caf\u{e9}.epub"),
+            (card.join("Fiction"), "photo.jpg"),
+            (synced.clone(), "same.epub"),
+            (synced.clone(), "only here.txt"),
+            (other.clone(), "same.epub"),
+        ] {
+            let file = folder.join(name);
+            fs::write(&file, name).expect("a file");
+            files.push(file);
+        }
+        files.push(card.join("gone.epub"));
+        // A root reached through a link, and a file reached by another way
+        // round, are the same places they really are.
+        std::os::unix::fs::symlink(&other, base.join("linked")).expect("a link");
+        files.push(base.join("linked/same.epub"));
+        let roots = [
+            card.clone(),
+            base.join("not there"),
+            synced,
+            other,
+            base.join("linked"),
+        ];
+        let listing = list_in(&roots);
+        let walked = super::nickel::Walked::new(&listing, &roots);
+        let mut found = 0;
+        for file in &files {
+            let place = walked.place_of(file);
+            assert_eq!(
+                place,
+                found_the_long_way(&listing, file, &roots),
+                "{}",
+                file.display()
+            );
+            found += usize::from(place.is_some());
+        }
+        let _ = fs::remove_dir_all(base);
+        assert!(found >= 6, "only {found} of the books were found at all");
     }
 
     #[test]

@@ -15,6 +15,7 @@ use crate::style_syntax::{media_fit, MediaFit};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaContext {
     viewport_width_px: u32,
+    pub(crate) viewport_height_px: Option<u32>,
     /// MEASUREMENT-ONLY prototype: host asserts a light colour scheme. Default false = legacy.
     light_scheme: bool,
 }
@@ -28,9 +29,16 @@ impl MediaContext {
         } else {
             Some(Self {
                 viewport_width_px,
+                viewport_height_px: None,
                 light_scheme: false,
             })
         }
+    }
+    /// Set the visible CSS page height independently of the document extent.
+    #[must_use]
+    pub fn with_height(mut self, height: u32) -> Self {
+        self.viewport_height_px = (height > 0).then_some(height);
+        self
     }
     #[must_use]
     pub const fn with_light_scheme(mut self) -> Self {

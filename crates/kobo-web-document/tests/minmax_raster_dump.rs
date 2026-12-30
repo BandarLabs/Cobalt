@@ -1,4 +1,5 @@
-//! art82: rasterize engine output for the first 12 ACCEPTED min/max rows of `art80/cases_engine.tsv`. Writes /`tmp/art82_N.rgba` (w+20 x 30, white).
+//! Rasterize the first 12 accepted min/max rows of `art80/cases_engine.tsv`.
+//! Write `art82_N.rgba` (w+20 x 30, white), HTML and case IDs in the system temporary directory.
 use kobo_web_document::{
     box_tree::BoxTree, css_background::paint_backgrounds, display_list::Rgb, parse_style_tree,
     Limits,
@@ -6,6 +7,7 @@ use kobo_web_document::{
 #[test]
 #[expect(clippy::many_single_char_names)]
 fn raster() {
+    let dir = std::env::temp_dir();
     let mut n = 0;
     for l in std::fs::read_to_string(fixture("art80")).unwrap().lines() {
         let mut p = l.splitn(3, '\t');
@@ -28,9 +30,9 @@ fn raster() {
             .unwrap()
             .rasterize(w + 20, 30, Rgb(255, 255, 255))
             .unwrap();
-        std::fs::write(format!("/tmp/art82_{n}.rgba"), px).unwrap();
-        std::fs::write(format!("/tmp/art82_{n}.html"), html).unwrap();
-        std::fs::write(format!("/tmp/art82_{n}.case"), c).unwrap();
+        std::fs::write(dir.join(format!("art82_{n}.rgba")), px).unwrap();
+        std::fs::write(dir.join(format!("art82_{n}.html")), html).unwrap();
+        std::fs::write(dir.join(format!("art82_{n}.case")), c).unwrap();
         n += 1;
         if n == 12 {
             break;

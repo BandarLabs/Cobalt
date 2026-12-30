@@ -18,6 +18,8 @@ A public-domain poem each day, set as a reading page.
 - A new public-domain poem every day. With no network, the day's poem comes
   from 556 bundled poems by 113 poets, from Wyatt and Shakespeare to Hardy,
   Dickinson, Yeats and Millay.
+- Poems open with a two-line drop cap when the first stanza has room.
+  The longest line sets the left margin for the whole poem.
 - Sonnets and short poems sit whole on one page. Longer poems turn the page
   between stanzas. Tap the sides of the page to turn it, and touch the top to
   bring the bar back.

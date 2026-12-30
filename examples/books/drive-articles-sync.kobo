@@ -10,7 +10,7 @@ expect-missing Checking your computer
 expect-missing Nothing new
 companion clip crates/kobo-article/fixtures/synthetic-news.html --url https://news.example.org/harbour --no-pictures --later
 companion clip crates/kobo-article/fixtures/synthetic-blog.html --url https://blog.example.org/rivers --no-pictures --later
-tap Sync
+tap-id sync
 wait-for 2 articles arrived
 wait-for Harbour wall to be rebuilt after winter storms
 expect Measuring tide heights with a pressure sensor
@@ -18,7 +18,7 @@ expect Measuring tide heights with a pressure sensor
 wait 4500
 clean
 shot books-articles-synced
-tap Sync
+tap-id sync
 wait-for Nothing new
 clean
 shot books-articles-nothing-new

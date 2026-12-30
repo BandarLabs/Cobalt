@@ -8,7 +8,8 @@ wait-for Page 1 of
 tap-id reader-marking
 wait-for Tap a paragraph to mark it
 tap Marker 2
-wait-for Marked: Marker 2
+wait-for Marked
+expect Marker 2
 tap Back to the book
 wait-idle
 expect-missing Page 1 of

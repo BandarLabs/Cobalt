@@ -6,9 +6,7 @@ mod saved;
 use game::{Progress, PUZZLES};
 use kobo_sdk::game::{self as chrome, Menu, Tap};
 use kobo_sdk::keyboard::{Keyboard, Pressed};
-use kobo_sdk::{
-    action_id, ActionId, Context, DialogAction, Glyph, KoboApp, Screen, ScreenBuilder, StoreResult,
-};
+use kobo_sdk::{action_id, ActionId, Context, Glyph, KoboApp, Screen, ScreenBuilder, StoreResult};
 use kobo_state::draft::{Draft, Status};
 use std::process::ExitCode;
 
@@ -188,20 +186,16 @@ impl Crossword {
             View::Entry => self.entry_screen(b),
             View::Clues => self.clues_screen(b, context),
             View::Reveal => b
-                .confirmation(
-                    "Reveal square?",
-                    "Adds one reveal.",
-                    DialogAction::new("confirm-reveal", "Reveal"),
-                    DialogAction::new("board", "Keep playing"),
-                )
+                .heading("Reveal square?")
+                .text("Adds one reveal.")
+                .divider()
+                .action_pair(("confirm-reveal", "Reveal"), ("board", "Keep playing"))
                 .build(),
             View::Restart => b
-                .confirmation(
-                    "Restart puzzle?",
-                    "Clear the letters.",
-                    DialogAction::new("confirm-restart", "Restart"),
-                    DialogAction::new("board", "Keep playing"),
-                )
+                .heading("Restart puzzle?")
+                .text("Clear the letters.")
+                .divider()
+                .action_pair(("confirm-restart", "Restart"), ("board", "Keep playing"))
                 .build(),
             View::Rules => {
                 let pages = context.paginate(RULES, true);

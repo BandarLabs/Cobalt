@@ -8,18 +8,11 @@
 //! been. Nothing here moves a pixel: layout never sees colour, so a page an
 //! application paginated on its own is the same page on both kinds of panel.
 //!
-//! The panels in question are Kaleido 3, which is what every colour Kobo
-//! carries: sixteen greys under a printed colour filter, 4096 colours, and
-//! colour at half the resolution of the greys. Three things follow and shape
-//! everything in this module. Colours are pale, because the filter sits over
-//! ink that is never brighter than paper, so a palette tuned for a phone comes
-//! out dull; every shade below is one of the 4096 the panel can resolve, so
-//! what is sent is what is drawn rather than what a controller rounds it to.
-//! Colour is coarse, so it goes on bands and fills a few millimetres across
-//! and never on text, whose tone is always decided by what it sits on. And
-//! colour is never the only signal: a banner keeps its mark and a selection
-//! keeps its bar, because a reader who cannot tell red from green, or whose
-//! panel has faded, loses nothing.
+//! Clara Colour and Libra Colour use Kaleido 3. Colour detail has half
+//! the linear resolution of monochrome detail. Use broad marks and fills,
+//! keep UI labels neutral, and keep a symbol or shape for each state.
+//! The palette uses a 16-level RGB grid for consistency with the simulator.
+//! Exact hues and contrast depend on the reader and lighting.
 
 use crate::{tone, BannerLevel, Percent, Signal};
 
@@ -52,7 +45,7 @@ pub enum Appearance {
 /// Closed, like the glyph set, and for the same reason: an application that
 /// could send a colour could send an illegible one, and nothing short of
 /// drawing every screen on every panel would catch it. Each name carries two
-/// shades chosen here, once, against the panel: a tint for a band that carries
+/// shades chosen here, once, against the panel: a tint for a selection that carries
 /// ink text, and a strong shade for a fill that carries paper text, each with
 /// at least seven to one contrast against its text before the filter takes
 /// its share.
@@ -201,20 +194,18 @@ const _: () = assert!(
 /// under the other kind of text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shades {
-    /// For a band with ink text on it: the top bar, a banner.
+    /// For a small field with ink on it, such as a selected square.
     pub tint: [u8; 3],
     /// For a fill with paper text on it, and for marks: the primary control,
     /// a selected destination, a switch that is on.
     pub strong: [u8; 3],
 }
 
-/// The sixteen levels a Kaleido 3 panel resolves in each channel, as the
+/// The sixteen levels the simulator models in each channel, as the
 /// 8-bit values that land exactly on them.
 ///
-/// A channel value that is not one of these is rounded by the controller to
-/// the nearest that is, so a shade built from any other values is not the
-/// shade that reaches the panel. Every shade in this module is checked
-/// against this at compile time.
+/// The simulator rounds to the nearest level. The palette is checked
+/// against the same grid at compile time.
 pub const PANEL_LEVEL: u8 = 17;
 
 /// The grey of a dark chess or draughts square on a greyscale panel: the
@@ -235,6 +226,14 @@ const fn shades(tint: [u8; 3], strong: [u8; 3]) -> Shades {
         "a strong shade must be one of the panel's 4096 colours"
     );
     Shades { tint, strong }
+}
+
+const fn wash(colour: [u8; 3]) -> [u8; 3] {
+    assert!(
+        on_panel(colour),
+        "a wash must be one of the panel's 4096 colours"
+    );
+    colour
 }
 
 impl Accent {
@@ -311,6 +310,30 @@ impl Accent {
             Self::Blue => shades([0x88, 0xBB, 0xFF], [0x11, 0x33, 0x88]),
             Self::Purple => shades([0xBB, 0x99, 0xEE], [0x44, 0x22, 0x88]),
             Self::Brown => shades([0xDD, 0xBB, 0x99], [0x55, 0x33, 0x11]),
+        }
+    }
+
+    /// The accent's lightest shade: the wash behind words a reader marked.
+    ///
+    /// A highlight or notice can sit behind several lines of body type.
+    /// Each wash is about as light as the grey one a
+    /// greyscale panel draws, so marked words read as easily in colour as
+    /// they do in grey, and far enough from its neighbours in hue that two
+    /// highlights on one page are told apart after the filter has flattened
+    /// them. On a dark screen the frame's reversal turns each into a deep
+    /// shade of the same hue under paper-coloured type.
+    #[must_use]
+    pub const fn wash(self) -> [u8; 3] {
+        match self {
+            Self::Cobalt => wash([0xBB, 0xCC, 0xEE]),
+            Self::Red => wash([0xFF, 0xBB, 0xBB]),
+            Self::Orange => wash([0xFF, 0xCC, 0x99]),
+            Self::Amber => wash([0xFF, 0xEE, 0x88]),
+            Self::Green => wash([0xBB, 0xEE, 0xBB]),
+            Self::Teal => wash([0xAA, 0xEE, 0xEE]),
+            Self::Blue => wash([0xBB, 0xDD, 0xFF]),
+            Self::Purple => wash([0xDD, 0xCC, 0xFF]),
+            Self::Brown => wash([0xEE, 0xDD, 0xCC]),
         }
     }
 }
@@ -455,7 +478,19 @@ impl Palette {
         }
     }
 
+    /// Large app marks can carry the same ink from a grid to the opening
+    /// screen. Unbranded screens, small icons and labels keep ordinary ink.
+    pub(crate) const fn app_mark(self) -> Paint {
+        if self.accent.is_some() {
+            self.emphasis()
+        } else {
+            Paint::Grey(tone::INK)
+        }
+    }
+
     /// A banner's field, by what it is telling the reader.
+    /// Use the lighter wash behind sentences. The saturated tints are for
+    /// small selections and can overpower a page at full column width.
     ///
     /// These are the platform's colours rather than the application's, for
     /// the same reason every phone draws its own red for an error: a reader
@@ -468,15 +503,14 @@ impl Palette {
         }
         match level {
             BannerLevel::Info => Paint::Grey(tone::SURFACE),
-            BannerLevel::Attention => Paint::Colour(Accent::Amber.shades().tint),
-            BannerLevel::Success => Paint::Colour(Accent::Green.shades().tint),
-            BannerLevel::Error => Paint::Colour(Accent::Red.shades().tint),
+            BannerLevel::Attention => Paint::Grey(tone::PAPER),
+            BannerLevel::Success => Paint::Colour(Accent::Green.wash()),
+            BannerLevel::Error => Paint::Colour(Accent::Red.wash()),
         }
     }
 
-    /// The heavy bar down an attention banner's leading edge. Ink on a grey
-    /// panel; amber's strong shade on a colour one, so the edge and the field
-    /// are one colour at two weights rather than a black bar on yellow.
+    /// The caution symbol, or the leading rule when there is no symbol.
+    /// The words stay on paper on colour readers.
     #[must_use]
     pub const fn banner_edge(self) -> Paint {
         if self.colour() {
@@ -499,6 +533,21 @@ impl Palette {
             Paint::Colour(self.shades().tint)
         } else {
             Paint::Grey(tone::SURFACE)
+        }
+    }
+
+    /// The wash behind words the reader marked.
+    ///
+    /// The quiet surface grey on a greyscale panel, whatever the highlight
+    /// asked for, which is the wash every highlight had before one could name
+    /// a colour. On a colour panel a highlight that names an accent takes that
+    /// accent's wash, and one that names none stays grey: the colour is the
+    /// highlight's own, never the screen's, so two on one page can differ.
+    #[must_use]
+    pub const fn highlight(self, tint: Option<Accent>) -> Paint {
+        match tint {
+            Some(accent) if self.colour() => Paint::Colour(accent.wash()),
+            _ => Paint::Grey(tone::SURFACE),
         }
     }
 
@@ -554,14 +603,14 @@ impl Palette {
 
     /// The field under a text entry whose value was refused.
     ///
-    /// The platform's red tint on a colour panel, so the field itself says
+    /// The platform's red wash on a colour panel, so the field itself says
     /// what the note under it says in words. Paper on a greyscale panel, which
     /// is what the inside of a field has always been, so painting it changes
     /// nothing there.
     #[must_use]
     pub const fn field_error(self) -> Paint {
         if self.colour() {
-            Paint::Colour(Accent::Red.shades().tint)
+            Paint::Colour(Accent::Red.wash())
         } else {
             Paint::Grey(tone::PAPER)
         }

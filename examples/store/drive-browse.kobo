@@ -90,14 +90,14 @@ wait-for Built in
 # that works takes the banner away.
 scenario offline
 tap-id refresh
-wait-for The list could not be updated
+wait-for Showing the last saved catalog
 expect Connect to Wi-Fi and refresh.
 expect All
 shot store-refresh-offline
 scenario normal
 tap-id refresh
 wait-idle
-expect-missing The list could not be updated
+expect-missing Showing the last saved catalog
 # A reader that is full keeps the app off and says what to check, with Try
 # again on the app's page.
 tap-id filter-available

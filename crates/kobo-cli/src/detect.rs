@@ -111,17 +111,10 @@ impl Companion {
 
     /// What choosing this app means, for a file several apps open.
     ///
-    /// Books is only ever one of several when a PDF is involved, and there
-    /// the plain "for books and documents" would promise more than happens:
-    /// Books shows the PDF on its shelf and sends the owner to the Kobo's own
-    /// reader to turn its pages. The choice says that before it is made, not
-    /// after the file has landed.
     #[must_use]
     pub fn offer(self) -> String {
         match self {
-            Self::Books => "Books, to read as a document: Books lists a PDF and the Kobo's own \
-                            reader opens it"
-                .to_owned(),
+            Self::Books => "Books, to read the original document on your Kobo".to_owned(),
             _ => format!("{}, for {}", self.title(), self.purpose()),
         }
     }
@@ -204,7 +197,10 @@ pub fn candidates(path: &Path) -> Vec<Companion> {
             Some("apkg" | "colpkg") => &[Companion::Flashcards],
             // `.kepub.epub` ends in `.epub` too, and goes the same way: Books
             // lists it and the Kobo's own reader opens it.
-            Some("epub" | "txt" | "html" | "htm" | "xhtml") => &[Companion::Books],
+            Some(
+                "epub" | "txt" | "html" | "htm" | "xhtml" | "mp3" | "m4b" | "m4a" | "ogg" | "oga"
+                | "opus" | "flac" | "wav" | "mp3z",
+            ) => &[Companion::Books],
             Some("md" | "markdown") => &[Companion::Vault],
             Some("pdf") => &PDF,
             _ => &[],
@@ -417,6 +413,8 @@ mod tests {
     #[test]
     fn a_book_or_a_plain_document_goes_to_books_and_fanshelf_no_longer_claims_it() {
         for name in [
+            "Seaside.MP3",
+            "Story.m4b",
             "novel.epub",
             "Novel.EPUB",
             "purchase.kepub.epub",
@@ -453,7 +451,7 @@ mod tests {
                 );
                 assert!(listed.contains("--to books"), "{listed}");
                 assert!(
-                    listed.contains("Books lists a PDF and the Kobo's own reader opens it"),
+                    listed.contains("read the original document on your Kobo"),
                     "the Books choice has to say who turns the pages: {listed}"
                 );
             }

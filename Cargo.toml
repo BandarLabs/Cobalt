@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/kobo-bundles",
     "crates/kobo-browser",
     "crates/kobo-web-document",
     "crates/kobo-web-layout",
@@ -7,6 +8,7 @@ members = [
     "crates/kobo-app-store",
     "crates/kobo-article",
     "crates/kobo-audio",
+    "crates/kobo-avif",
     "crates/kobo-bookview",
     "crates/kobo-cli",
     "crates/kobo-catalog",
@@ -23,7 +25,14 @@ members = [
     "crates/kobo-hal",
     "crates/kobo-html",
     "crates/kobo-image",
+    "crates/kobo-dom",
+    "crates/kobo-js",
+    "crates/kobo-faces",
+    "crates/kobo-flow",
+    "crates/kobo-page",
+    "crates/kobo-paint",
     "crates/kobo-json",
+    "crates/kobo-mirror-format",
     "crates/kobo-net",
     "crates/kobo-opml",
     "crates/kobo-opds",
@@ -33,13 +42,17 @@ members = [
     "crates/kobo-profile",
     "crates/kobo-read",
     "crates/kobo-protocol",
+    "crates/kobo-screen",
     "crates/kobo-sdk",
     "crates/kobo-shell",
     "crates/kobo-stream",
+    "crates/kobo-svg",
     "crates/kobo-state",
+    "crates/kobo-stockfish",
     "crates/kobo-sidekickd",
     "crates/kobo-sim",
     "crates/kobo-smoke",
+    "crates/kobo-spare",
     "crates/kobo-tap",
     "crates/kobo-ui",
     "crates/kobo-guard",
@@ -70,6 +83,7 @@ members = [
     "apps/birds",
     "apps/browser",
     "apps/calibre-web",
+    "apps/stash",
     "apps/crossword",
     "apps/draft",
     "apps/deck",
@@ -84,6 +98,7 @@ members = [
     "apps/kitchencard",
     "apps/lichess",
     "apps/logicpack",
+    "apps/mirror",
     "apps/morse",
     "apps/musicstand",
     "apps/needles",
@@ -109,7 +124,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.3.74"
+version = "0.3.95"
 edition = "2021"
 rust-version = "1.85.1"
 license = "AGPL-3.0-only"
@@ -132,8 +147,67 @@ opt-level = 1
 [profile.dev.package.kobo-text]
 opt-level = 1
 
+# Exercise the full 200,000-attribute input within the parser test's
+# time limit on Windows runners, with debug assertions still enabled.
+[profile.test.package.html5ever]
+opt-level = 2
+
+[profile.test.package.kobo-dom]
+opt-level = 1
+
+# Unoptimised MSVC frames overflow the test threads before the layout and
+# script depth guards can run. Match host CI without enlarging the stacks
+# or disabling debug assertions and overflow checks.
+[profile.test.package.kobo-flow]
+opt-level = 1
+
+[profile.test.package.kobo-js]
+opt-level = 1
+
+# Exercise the full generated-content layout within its five-second
+# budget on Windows, including debug assertions.
+[profile.test.package.kobo-page]
+opt-level = 2
+
 [profile.dev.package.fontdue]
 opt-level = 1
+
+# The drawing library asserts that its colors are numbers. A release build does
+# not, where one that is none becomes black. Tests with random drawings are to
+# try what readers run.
+[profile.dev.package.resvg]
+debug-assertions = false
+
+[profile.dev.package.kobo-bundles]
+opt-level = 1
+
+# A walk of every welcome screen unpacks each picture many hundred times.
+[profile.dev.package.kobo-image]
+opt-level = 1
+
+[profile.dev.package.image]
+opt-level = 1
+
+[profile.dev.package.png]
+opt-level = 1
+
+[profile.dev.package.fdeflate]
+opt-level = 1
+
+# Without debug assertions these fonts are built into the app, as they are in
+# a release. With them they are read from the disk as they are needed, which
+# the simulator refuses an app, and every formula stayed a line of text there.
+[profile.dev.package.ratex-katex-fonts]
+debug-assertions = false
+
+[profile.dev.package.rust-embed]
+debug-assertions = false
+
+[profile.dev.package.rust-embed-impl]
+debug-assertions = false
+
+[profile.dev.package.rust-embed-utils]
+debug-assertions = false
 
 [profile.release]
 codegen-units = 1
@@ -146,3 +220,25 @@ strip = "symbols"
 # reading a book and being killed for the memory. See vendor/fontdue/COBALT-CHANGES.md.
 [patch.crates-io]
 fontdue = { path = "vendor/fontdue" }
+# The article extractor, with one check made safe on text in any script:
+# Browse runs it on pages from anywhere when exporting to the reader. See
+# vendor/dom_smoothie/COBALT-CHANGES.md.
+dom_smoothie = { path = "vendor/dom_smoothie" }
+# The JPEG decoder that can shrink a photograph as it reads it, kept to one
+# thread: an application may not start another. See
+# vendor/jpeg-decoder/COBALT-CHANGES.md.
+jpeg-decoder = { path = "vendor/jpeg-decoder" }
+# The shapes under every drawing (SVG), with the unwraps a number in a file can
+# reach made safe: release builds end at a panic. See
+# vendor/tiny-skia-path/COBALT-CHANGES.md.
+tiny-skia-path = { path = "vendor/tiny-skia-path" }
+# The reader of web pages, with a tag of very many attributes read in the time
+# their number asks for. See vendor/html5ever/COBALT-CHANGES.md.
+html5ever = { path = "vendor/html5ever" }
+# The decoder of AVIF pictures, made to build with this compiler, and able to
+# leave out what a small grey picture does not show. See
+# vendor/heifer-av1-dec/COBALT-CHANGES.md.
+heifer-av1-dec = { path = "vendor/heifer-av1-dec" }
+# The allocator of Browse on the reader, which leaves large pieces to the
+# system. See vendor/dlmalloc/COBALT-CHANGES.md.
+dlmalloc = { path = "vendor/dlmalloc" }

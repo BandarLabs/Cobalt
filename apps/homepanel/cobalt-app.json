@@ -4,8 +4,8 @@
   "short_label": "Home",
   "summary": "Control saved Home Assistant tiles from a low-power panel. Needs an account. Home Assistant must be on HTTPS.",
   "page_description": "Keep your favorite Home Assistant controls on a simple, low-power panel.",
-  "version": "0.2.13",
-  "release_notes": "Tiles use the names and units Home Assistant gives them, and tapping a tile no longer moves the others.",
+  "version": "0.2.14",
+  "release_notes": "Choose how to enter the server address during setup.",
   "glyph": "house",
   "capabilities": [
     "network"

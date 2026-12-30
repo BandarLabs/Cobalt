@@ -1112,3 +1112,221 @@ fn a_scan_says_it_is_looking_until_its_results_are_read() {
     let words = format!("{:?}", player.bluetooth_screen(&context));
     assert!(!words.contains("Scanning"), "{words}");
 }
+
+#[test]
+fn a_connected_speaker_leads_and_pauses_before_disconnect() {
+    let mut player = loaded(2);
+    let mut context = crate::Context::default();
+    let speaker = BluetoothDevice {
+        name: "Speaker".into(),
+        address: "11:22:33:44:55:66".into(),
+        ..headphones(true)
+    };
+    for enabled in [false, true] {
+        player.on_device_result(
+            &mut context,
+            &DeviceRequest::ReadBluetooth,
+            &DeviceResult::Bluetooth {
+                available: true,
+                enabled,
+                devices: vec![headphones(false), speaker.clone()],
+                restart_on_exit: false,
+            },
+        );
+        assert_eq!(player.connected_output(), enabled.then_some(&speaker));
+    }
+    player.playback = AudioPlaybackState::Playing;
+    player.view = super::View::Bluetooth;
+    assert!(player.press(&mut context, action_id(super::DEVICE_ACTIONS[0])));
+    assert_eq!(
+        sent(&mut context),
+        vec![
+            DeviceRequest::PauseAudio,
+            DeviceRequest::DisconnectBluetooth {
+                address: speaker.address
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_failed_pair_cannot_connect_on_a_late_reply() {
+    let mut player = loaded(2);
+    let mut context = crate::Context::default();
+    player.devices = vec![headphones(false)];
+    player.view = super::View::Bluetooth;
+    player.autoplay = super::PlayIntent::Autoplay;
+    assert!(player.press(&mut context, action_id(super::DEVICE_ACTIONS[0])));
+    let pair = sent(&mut context).pop().unwrap();
+    assert!(matches!(pair, DeviceRequest::PairBluetooth { .. }));
+    player.on_device_result(
+        &mut context,
+        &pair,
+        &DeviceResult::Failed(crate::DeviceError::Backend),
+    );
+    player.on_device_result(&mut context, &pair, &DeviceResult::Done);
+    assert!(sent(&mut context).is_empty());
+    assert_eq!(player.autoplay, super::PlayIntent::Manual);
+}
+
+#[test]
+fn leaving_the_picker_cancels_waiting_play() {
+    let mut player = loaded(2);
+    let mut context = crate::Context::default();
+    player.view = super::View::Bluetooth;
+    player.autoplay = super::PlayIntent::Autoplay;
+    assert!(player.press(&mut context, crate::ActionId::BACK));
+    player.on_device_result(
+        &mut context,
+        &DeviceRequest::ReadBluetooth,
+        &DeviceResult::Bluetooth {
+            available: true,
+            enabled: true,
+            devices: vec![headphones(true)],
+            restart_on_exit: false,
+        },
+    );
+    assert!(sent(&mut context).is_empty());
+    assert_eq!(player.autoplay, super::PlayIntent::Manual);
+}
+
+#[test]
+fn opening_an_mp3_reads_duration_before_pairing() {
+    let mut player = AudioPlayer::library("0/Audiobooks/Check.mp3", "Check");
+    let mut context = crate::Context::default();
+    player.open_book(&mut context);
+    let requests = sent(&mut context);
+    assert!(matches!(
+        requests.as_slice(),
+        [
+            DeviceRequest::LoadAudio { .. },
+            DeviceRequest::ReadBluetooth
+        ]
+    ));
+    let mut reading = DeviceResult::Audio {
+        available: true,
+        state: AudioPlaybackState::Loading,
+        position_ms: 0,
+        duration_ms: 0,
+        volume: 70,
+    };
+    player.on_device_result(&mut context, &requests[0], &reading);
+    player.on_device_result(
+        &mut context,
+        &requests[1],
+        &DeviceResult::Bluetooth {
+            available: true,
+            enabled: false,
+            devices: vec![],
+            restart_on_exit: false,
+        },
+    );
+    reading = DeviceResult::Audio {
+        available: true,
+        state: AudioPlaybackState::Ready,
+        position_ms: 0,
+        duration_ms: 4000,
+        volume: 70,
+    };
+    player.on_device_result(&mut context, &DeviceRequest::ReadAudio, &reading);
+    assert_eq!(sent(&mut context), [DeviceRequest::ReadAudioDetail]);
+    assert!(format!("{:?}", player.screen()).contains("0:00 of 0:04"));
+    player.play(&mut context);
+    assert_eq!(
+        sent(&mut context),
+        [DeviceRequest::SetBluetooth { enabled: true }]
+    );
+}
+
+/// A stream that has loaded and plays, with a length unless it is a station.
+fn streaming(duration_ms: u32) -> (AudioPlayer, crate::Context) {
+    let mut player = AudioPlayer::stream("https://example.com/talk.mp3", "A talk");
+    player.loaded = super::LoadState::Loaded;
+    player.playback = AudioPlaybackState::Playing;
+    player.duration_ms = duration_ms;
+    player.position_ms = 65_000;
+    player.bluetooth_known = true;
+    player.bluetooth_enabled = super::Switch::On;
+    player.devices = vec![headphones(true)];
+    (player, crate::Context::default())
+}
+
+fn answer(player: &AudioPlayer, state: AudioPlaybackState) -> DeviceResult {
+    DeviceResult::Audio {
+        available: true,
+        state,
+        position_ms: player.position_ms,
+        duration_ms: player.duration_ms,
+        volume: 70,
+    }
+}
+
+#[test]
+fn sound_that_waits_for_the_network_can_be_paused_and_goes_on_by_itself() {
+    let (mut player, mut context) = streaming(600_000);
+    let waiting = answer(&player, AudioPlaybackState::Loading);
+    player.on_device_result(&mut context, &DeviceRequest::ReadAudio, &waiting);
+    let drawn = format!("{:?}", player.screen());
+    assert!(drawn.contains("Loading\u{2026}"), "{drawn}");
+    assert!(player.is_running());
+    sent(&mut context);
+    player.press(&mut context, action_id("audio-play"));
+    assert_eq!(sent(&mut context), [DeviceRequest::PauseAudio]);
+
+    // Left alone, the next reading says that it plays, and nothing is asked
+    // of the listener or sent for them.
+    let playing = answer(&player, AudioPlaybackState::Playing);
+    player.on_device_result(&mut context, &DeviceRequest::ReadAudio, &playing);
+    assert!(player.is_playing());
+    assert!(sent(&mut context).is_empty());
+}
+
+#[test]
+fn a_station_shows_how_long_it_has_played_and_is_never_moved_to_its_beginning() {
+    let (mut player, mut context) = streaming(0);
+    let drawn = format!("{:?}", player.screen());
+    assert!(drawn.contains("1:05"), "{drawn}");
+    assert!(!drawn.contains(" of "), "{drawn}");
+    player.press(&mut context, action_id("audio-forward-30"));
+    player.press(&mut context, action_id("audio-back-30"));
+    player.playback = AudioPlaybackState::Paused;
+    player.paused_since = Instant::now().checked_sub(Duration::from_secs(7_200));
+    player.press(&mut context, action_id("audio-play"));
+    assert_eq!(sent(&mut context), [DeviceRequest::PlayAudio]);
+}
+
+#[test]
+fn a_stream_lost_to_the_network_says_so_and_plays_on_from_its_place() {
+    let (mut player, mut context) = streaming(600_000);
+    player.on_device_result(
+        &mut context,
+        &DeviceRequest::ReadAudio,
+        &DeviceResult::Failed(crate::DeviceError::TimedOut),
+    );
+    let drawn = format!("{:?}", player.screen());
+    assert!(drawn.contains("The sound stopped arriving"), "{drawn}");
+    assert!(!drawn.contains("headphones"), "{drawn}");
+    sent(&mut context);
+    player.press(&mut context, action_id("audio-play"));
+    assert_eq!(sent(&mut context), [DeviceRequest::PlayAudio]);
+}
+
+#[test]
+fn a_load_that_fails_after_it_was_answered_can_be_tried_again() {
+    let (mut player, mut context) = streaming(0);
+    player.loaded = super::LoadState::Unloaded;
+    player.playback = AudioPlaybackState::Idle;
+    let load = DeviceRequest::LoadAudio {
+        source: AudioSource::Stream("https://example.com/talk.mp3".to_owned()),
+    };
+    let loading = answer(&player, AudioPlaybackState::Loading);
+    player.on_device_result(&mut context, &load, &loading);
+    player.on_device_result(
+        &mut context,
+        &DeviceRequest::ReadAudio,
+        &DeviceResult::Failed(crate::DeviceError::NotFound),
+    );
+    sent(&mut context);
+    player.press(&mut context, action_id("audio-play"));
+    assert_eq!(sent(&mut context), [load]);
+}

@@ -140,3 +140,152 @@ fn capture_review_pages_when_requested() {
         .unwrap();
     }
 }
+
+fn studio(count: usize) -> App {
+    let pads = [
+        ("Play", "play"),
+        ("Pause", "pause"),
+        ("Next", "next"),
+        ("Notes", "note"),
+        ("Web", "web"),
+        ("Music", "music"),
+        ("Louder", "volume-up"),
+        ("Quieter", "volume-down"),
+        ("Timer", "timer"),
+        ("Mail", "mail"),
+        ("Search", "search"),
+        ("Calendar", "calendar"),
+        ("Files", "folder"),
+        ("Build", "build"),
+        ("Test", "test"),
+    ];
+    let keys = pads
+        .iter()
+        .take(count)
+        .enumerate()
+        .map(|(i, (label, icon))| format!(r#"{{"id":"{i}","label":"{label}","icon":"{icon}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let deck = decode(&format!(r#"{{"version":"1","pages":[{{"name":"Studio","keys":[{keys}]}},{{"name":"Focus","keys":[{{"id":"16","label":"Clock","icon":"timer"}}]}}]}}"#)).unwrap();
+    App {
+        view: View::Grid,
+        address: "studio.local".into(),
+        confirmed: true,
+        deck,
+        ..App::default()
+    }
+}
+
+#[test]
+fn page_picker_remembers_the_page_even_when_the_layout_is_reordered() {
+    let mut runner = AppRunner::new(studio(6));
+    runner.action(action_id("page-settings"));
+    assert!(runner.app().page_menu);
+    let menu = runner
+        .app()
+        .grid()
+        .layout_with(&CLARA_BW_METRICS, &Chrome::default());
+    assert!(menu.rect_of_action(action_id("switch-1")).is_some());
+    runner.action(action_id("switch-1"));
+    assert!(!runner.app().page_menu);
+    assert_eq!(runner.app().page, 1);
+    assert_eq!(runner.app().active_page.as_deref(), Some("Focus"));
+    let mut restored = studio(4);
+    restored.active_page = runner.app().active_page.clone();
+    restored.restore_page();
+    assert_eq!(restored.page, 1);
+    restored.deck.pages.reverse();
+    restored.restore_page();
+    assert_eq!(restored.page, 0);
+    runner.action(action_id("page-Studio"));
+    assert_eq!(runner.app().page, 0);
+}
+
+#[test]
+fn studio_keys_have_distinct_targets_and_configured_icons() {
+    use kobo_ui::{render_all, PictureCache, Surface};
+    kobo_text::install(CLARA_BW_METRICS).unwrap();
+    for count in 1..=15 {
+        let app = studio(count);
+        let cells = pad_cells(&app.deck.pages[0]);
+        assert_eq!(cells[0].2, Some(Glyph::Play));
+        assert!(cells[0].3 && cells.iter().skip(1).all(|key| !key.3));
+        let screen = app.grid();
+        let metrics = CLARA_BW_METRICS;
+        let chrome = Chrome::measuring(false);
+        let layout = screen.layout_with(&metrics, &chrome);
+        for index in 0..count {
+            let rect = layout
+                .rect_of_action(action_id(&format!("press-{index}")))
+                .unwrap();
+            assert!(rect.y + rect.height <= metrics.height);
+        }
+        if let Some(path) = std::env::var_os("DECK_PREVIEW") {
+            let mut surface = Surface::new(
+                usize::try_from(metrics.width).unwrap(),
+                usize::try_from(metrics.height).unwrap(),
+            );
+            render_all(
+                &screen,
+                &metrics,
+                &chrome,
+                &PictureCache::default(),
+                &mut surface,
+                None,
+            );
+            let png = kobo_image::encode_png_grey(
+                u32::try_from(surface.width).unwrap(),
+                u32::try_from(surface.height).unwrap(),
+                &surface.pixels,
+            )
+            .unwrap();
+            std::fs::write(
+                std::path::Path::new(&path).join(format!("studio-{count}.png")),
+                png,
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn twenty_pages_keep_the_grid_clear_and_the_last_page_reachable() {
+    let mut app = studio(8);
+    for i in 3..=20 {
+        let mut page = app.deck.pages[0].clone();
+        page.name = format!("Lighting controls for room {i}");
+        app.deck.pages.push(page);
+    }
+    let mut runner = AppRunner::new(app);
+    runner.action(action_id("page-settings"));
+    for i in 0..4 {
+        let screen = runner.app().grid();
+        let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::default());
+        for text_scale in TextScale::STEPS {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..CLARA_BW_METRICS
+            };
+            let errors: Vec<_> = screen
+                .diagnostics(&metrics, &Chrome::measuring(true))
+                .issues
+                .into_iter()
+                .filter(|issue| issue.severity == DiagnosticSeverity::Error)
+                .collect();
+            assert!(errors.is_empty(), "{text_scale:?} page {i}: {errors:?}");
+        }
+        for j in 0..5 {
+            assert!(layout
+                .rect_of_action(action_id(&format!("switch-{}", i * 5 + j)))
+                .is_some());
+        }
+        runner.action(action_id("pages-next"));
+    }
+    runner.action(action_id("switch-19"));
+    assert_eq!(runner.app().page, 19);
+    runner.action(action_id("page-settings"));
+    assert_eq!(runner.app().menu_page, 3);
+    runner.action(ActionId::BACK);
+    assert!(!runner.app().page_menu);
+    assert_eq!(runner.app().page, 19);
+}

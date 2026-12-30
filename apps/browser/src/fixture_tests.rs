@@ -171,16 +171,39 @@ fn visit(path: &str) -> AppRunner<Browser> {
     let url = Url::parse(&format!("https://localhost{path}")).expect("url");
     runner.app_mut().retry = Some(url.clone());
     runner.action(action_id("retry"));
-    let task = runner.app().pending.as_ref().expect("fetching").task;
-    let outcome = match kobo_net::fetch(&url.to_string(), fetch::MAX_PAGE_BYTES) {
-        Ok(body) => TaskOutcome::Completed(body),
-        Err(error) => TaskOutcome::Failed(error),
-    };
-    runner.task_outcome(task, outcome);
+    // An older runtime can refuse the final-address option. Drive the
+    // fallback as well, including a redirect refused by both requests.
+    for _ in 0..2 {
+        let Some(pending) = runner.app().pending.as_ref() else {
+            break;
+        };
+        let task = pending.task;
+        let result = kobo_net::fetch_from_controlled(
+            &url.to_string(),
+            0,
+            // As much as a runtime sends to an application that it has told of
+            // nothing longer.
+            4 * 1024 * 1024,
+            None,
+            &[],
+            kobo_net::RequestOptions {
+                report_address: pending.report_address,
+                ..Default::default()
+            },
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        runner.task_outcome(
+            task,
+            result.map_or_else(TaskOutcome::Failed, TaskOutcome::Completed),
+        );
+    }
     runner
 }
 
 fn shows(runner: &AppRunner<Browser>) -> String {
+    if runner.app().downloads.visible {
+        return "download offer".into();
+    }
     match &runner.app().view {
         View::Page => format!(
             "page: {}",
@@ -206,7 +229,7 @@ fn every_kind_of_server_reply_ends_on_a_screen_that_says_what_happened() {
         ("/moved", "page: Fixture page"),
         ("/mislabelled", "page: Fixture page"),
         ("/text", "page: localhost"),
-        ("/pdf", "unsupported: a PDF"),
+        ("/pdf", "download offer"),
         ("/gone", "failed: NotFound"),
         // A body cut short of its Content-Length, or a connection dropped
         // mid-header, is a host that did not answer usefully.
@@ -214,14 +237,13 @@ fn every_kind_of_server_reply_ends_on_a_screen_that_says_what_happened() {
         ("/drop", "failed: Unreachable"),
         // A body longer than its Content-Length is read to the length.
         ("/long", "page: Fixture page"),
-        // 16 MB of gzip in 16 KB stops at the page ceiling, not in memory.
+        // 16 MB of gzip in 16 KB stops at what can be sent, not in memory.
         ("/bomb", "failed: TooLarge"),
         // The runtime gives up after five redirects and does not say why,
         // so a loop reads as a host that did not answer.
         ("/loop", "failed: Unreachable"),
         // Only the fixture host is routable here, so a redirect elsewhere
-        // is refused. On a device it is followed, and the page's links are
-        // resolved against the address asked for (see README, Limits).
+        // is refused even when retried without the address option.
         ("/away", "failed: Denied"),
     ];
     for (path, want) in expected {

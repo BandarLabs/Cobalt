@@ -89,7 +89,7 @@ fn a_pressed_switch_row_covers_the_first_letter_of_its_label() {
     );
 }
 
-/// A screen with one outlined button, rendered, and the button's rect.
+/// A screen with one button, rendered, and the button's rect.
 fn rendered_button(emphasis: Emphasis) -> (Surface, Rect) {
     let screen = Screen::new(
         1,
@@ -188,56 +188,34 @@ fn control_sheet() {
 }
 
 #[test]
-fn a_button_has_its_corners_taken_off() {
-    // Square corners on a full-width outlined rectangle is what an HTML
-    // form looked like in 1996, and it is most of why these read as
-    // wireframes rather than as controls.
-    for emphasis in [Emphasis::Normal, Emphasis::Primary] {
-        let (surface, rect) = rendered_button(emphasis);
-        let at = |x: i32, y: i32| {
-            surface.pixels[usize::try_from(y * CLARA_BW_METRICS.width + x).expect("inside")]
-        };
-        assert_eq!(
-            at(rect.x, rect.y),
-            tone::PAPER,
-            "{emphasis:?} kept a square corner"
-        );
-        assert_ne!(
-            at(rect.x + rect.width / 2, rect.y),
-            tone::PAPER,
-            "{emphasis:?} has no top edge"
-        );
+fn the_primary_action_has_a_fill_and_rounded_corners() {
+    let (surface, rect) = rendered_button(Emphasis::Primary);
+    let at = |x: i32| surface.pixels[usize::try_from(rect.y * CLARA_BW_METRICS.width + x).unwrap()];
+    assert_eq!(at(rect.x), tone::PAPER);
+    assert_eq!(at(rect.x + rect.width / 2), tone::INK);
+}
+
+#[test]
+fn a_secondary_action_rules_only_its_words_and_keeps_the_edges_clear() {
+    let (surface, rect) = rendered_button(Emphasis::Normal);
+    let at =
+        |x: i32, y: i32| surface.pixels[usize::try_from(y * CLARA_BW_METRICS.width + x).unwrap()];
+    for y in rect.y..rect.y + rect.height {
+        assert_eq!(at(rect.x, y), tone::PAPER);
+        assert_eq!(at(rect.x + rect.width - 1, y), tone::PAPER);
     }
-}
-
-#[test]
-fn a_buttons_outline_is_heavier_than_a_rule() {
-    // A rule separates two things and wants to be quiet. An outline says
-    // where a finger may go and wants to be found. At the same weight the
-    // button read as one more line on the page.
-    let (surface, rect) = rendered_button(Emphasis::Normal);
-    let column = rect.x + rect.width / 2;
-    let ink = (rect.y..rect.y + rect.height)
-        .take_while(|y| {
-            surface.pixels[usize::try_from(y * CLARA_BW_METRICS.width + column).expect("inside")]
-                != tone::PAPER
-        })
-        .count();
-    let expected = usize::try_from(CLARA_BW_METRICS.button_border()).expect("a border");
-    assert_eq!(ink, expected, "the top edge is {ink} pixels");
-}
-
-#[test]
-fn an_outlined_button_is_not_filled_in() {
-    // The border is the difference between the shape and the same shape
-    // inset, so it must leave the middle of the control alone.
-    let (surface, rect) = rendered_button(Emphasis::Normal);
-    let middle = rect.y + rect.height / 2;
-    let at = |x: i32| {
-        surface.pixels[usize::try_from(middle * CLARA_BW_METRICS.width + x).expect("inside")]
-    };
-    assert_eq!(at(rect.x + rect.width / 4), tone::PAPER);
-    assert_ne!(at(rect.x), tone::PAPER, "the left edge went missing");
+    let width = measure_text("Add", FontSize::Body).0;
+    let left = rect.x + (rect.width - width) / 2;
+    let line = FontSize::Body.line_height();
+    let bottom = rect.y + (rect.height - line) / 2 + line;
+    let thickness = (CLARA_BW_METRICS.rule_thickness() + 1) / 2;
+    for y in bottom - thickness..bottom {
+        assert_eq!(at(left - 1, y), tone::PAPER);
+        assert!((left..left + width).all(|x| at(x, y) == tone::INK));
+        assert_eq!(at(left + width, y), tone::PAPER);
+    }
+    assert_eq!(at(left, rect.y), tone::PAPER);
+    assert_eq!(at(left, rect.y + rect.height - 1), tone::PAPER);
 }
 
 #[test]
@@ -512,6 +490,7 @@ fn state_written_into_a_label_is_caught_where_a_state_field_exists() {
                 Tile::new(ActionId(1), "Moby-Dick", Glyph::Book).with_state(TileState::Held),
                 Tile::new(ActionId(2), "Ulysses (1922)", Glyph::Book),
                 Tile::new(ActionId(3), "Emma (annotated edition)", Glyph::Book),
+                Tile::new(ActionId(4), "Reference (AB-123)", Glyph::Book),
             ],
             shape: TileShape::Portrait,
         }],
@@ -579,6 +558,14 @@ fn a_second_primary_action_is_caught() {
             .iter()
             .any(|issue| issue.kind == LayoutIssueKind::MultiplePrimaryActions)
     };
+    let mut disabled = primary(Emphasis::Primary);
+    if let Node::Button { state, .. } = &mut disabled {
+        *state = ControlState::Disabled;
+    }
+    assert!(!Screen::new(1, vec![first.clone(), disabled])
+        .validate(&CLARA_BW_METRICS)
+        .iter()
+        .any(|issue| issue.kind == LayoutIssueKind::MultiplePrimaryActions));
     assert!(fired(Emphasis::Primary), "two primaries is no decision");
     assert!(!fired(Emphasis::Normal), "one primary is the whole point");
 }

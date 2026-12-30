@@ -1,0 +1,12 @@
+#!/bin/sh
+case "$1" in
+    devices)
+        echo 'Device AA:BB:CC:DD:EE:FF Failed Speaker'
+        echo 'Device 11:22:33:44:55:66 Desk Keys'
+        ;;
+    info)
+        echo "Device $2"
+        printf '\tAlias: Failed Speaker (not available)\n\tIcon: audio-card\n\tPaired: yes\n'
+        ;;
+    *) exit 1 ;;
+esac

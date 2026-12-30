@@ -1,0 +1,7 @@
+en||IE|en-001
+%locale
+accounts ¤#;(¤#)
+am a.m.
+pm p.m.
+dates d/M/y|MM/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE d MMMM y|d MMM y|dd/MM/y
+weekday E, @^sl3=E @^d=E d

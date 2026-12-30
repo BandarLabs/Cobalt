@@ -332,6 +332,8 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
       - name: Install the ring C cross-compiler
         run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
+      - uses: ./.github/actions/stockfish-cxx
+        if: matrix.package == 'kobo-lichess'
       - name: Load the release tool
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -339,6 +341,7 @@ jobs:
           path: trusted
       - name: Build and verify every registered app
         env:
+          COBALT_LICHESS_SOURCE_SHA: ${{ github.sha }}
           CC_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
           CFLAGS_armv7_unknown_linux_musleabihf: -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         run: |
@@ -651,6 +654,25 @@ jobs:
           cp \
             dist/apps/cobalt-app-catalog-provenance.json \
             "dist/apps/cobalt-app-catalog-provenance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - name: Wait for the companion commands used by Store setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node tools/companion-versions.mjs)"
+          [ -n "$version" ] || exit 0
+          # The platform and catalog builds can run together. A tag alone
+          # may point at a draft or a release with no downloadable CLI.
+          deadline=$((SECONDS + 5400))
+          until gh release view "beta-v$version" --json isDraft,assets \
+            --jq 'select(.isDraft == false) | .assets[].name' | \
+            grep -Fx 'cobalt-host-manifest.txt' >/dev/null; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Publish beta-v$version before updating the Store, then rerun Publish apps." >&2
+              exit 1
+            fi
+            echo "Waiting for beta-v$version to publish the companion tools."
+            sleep 60
+          done
       - name: Publish the fixed app channel
         env:
           GH_TOKEN: ${{ github.token }}

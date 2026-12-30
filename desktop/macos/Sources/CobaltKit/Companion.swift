@@ -39,6 +39,9 @@ public struct ReaderDesk: Equatable, Sendable {
     /// How many looks nobody asked for have come back in a row with a saved
     /// reader still missing. Each one lengthens the wait before the next.
     public var quietLooks = 0
+    /// A failed request to the Mac helper does not prove the reader is offline.
+    /// Allow one retry before dropping a previously confirmed connection.
+    var missedRefresh = false
     /// A look nobody asked for is out and has not answered.
     public var lookingQuietly = false
     /// How many looks have set out, asked for or not. An answer is taken
@@ -53,21 +56,35 @@ public struct ReaderDesk: Equatable, Sendable {
     public var wifiChanging = false
 }
 
-/// Where a saved reader stands, on Wi-Fi or on its cable.
+public enum ReaderRoute: String, Equatable, Sendable {
+    case wifi, tailscale, cable
+
+    public var name: String {
+        switch self {
+        case .wifi: "Wi-Fi"
+        case .tailscale: "Tailscale"
+        case .cable: "USB"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .wifi: "wifi"
+        case .tailscale: "network"
+        case .cable: "cable.connector"
+        }
+    }
+}
+
+/// The route and battery come from the same successful check.
 public enum WifiPlace: Equatable, Sendable {
     case looking
-    /// It answered at this address, with its battery as it was then. The
-    /// battery is kept here and nowhere else, so looking again clears it
-    /// with the address and a reading is never shown after the look it
-    /// came from. `cable` says it answered down the cable it is plugged in
-    /// by and not over Wi-Fi. Everything that needs a reader to be there
-    /// works the same either way, so only what is said about it differs.
-    case at(String, battery: Battery? = nil, cable: Bool = false)
+    case at(String, battery: Battery? = nil, route: ReaderRoute = .wifi)
     case missing
 
-    public var usesCable: Bool {
-        if case .at(_, _, true) = self { return true }
-        return false
+    public var route: ReaderRoute? {
+        if case .at(_, _, let route) = self { return route }
+        return nil
     }
 }
 
@@ -135,6 +152,7 @@ public struct BrowserDesk: Equatable, Sendable {
 
 /// How far a file has got on its way to the reader.
 public enum FileStage: Equatable, Sendable {
+    case pdf(URL)
     case idle(problem: String)
     case uploading(name: String, size: Int64, sent: Int64)
     /// The server has the file and the owner has something to decide: which
@@ -191,6 +209,8 @@ public final class Companion: ObservableObject {
     @Published public var place: Place {
         didSet { panel = nil }
     }
+    private var dismissedInstalls: Set<String> = []
+    public var pdfConversion: CommandLifetime?
     @Published public private(set) var chosenVolume: String?
     @Published public private(set) var reader = ReaderDesk()
     @Published public private(set) var apps = AppsDesk()
@@ -237,7 +257,7 @@ public final class Companion: ObservableObject {
     /// The update this window started by itself, while it runs. It is no
     /// place's, so nothing shows it, until the owner opens the errand that
     /// updates this computer and it becomes that errand's.
-    public internal(set) var backgroundUpdate: Int?
+    @Published public internal(set) var backgroundUpdate: Int?
 
     public init(
         place: Place = .reader,
@@ -284,15 +304,17 @@ public final class Companion: ObservableObject {
     }
 
     /// The saved reader the Apps place reaches over Wi-Fi when nothing is
-    /// plugged in: the one the panels are about if it answered there, or
-    /// else the first saved reader that did.
+    /// plugged in. Keep a named destination even during a reboot. A different
+    /// reader answering first must not become the target for an install.
     public var wifiAppsReader: String? {
         guard chosen == .none else { return nil }
         let answered = { (name: String) -> Bool in
             if case .at = self.reader.onWifi[name] { return true }
             return false
         }
-        if let name = panelReader, answered(name) { return name }
+        if !send.reader.isEmpty, saved.contains(where: { $0.name == send.reader }) {
+            return answered(send.reader) ? send.reader : nil
+        }
         return saved.first { answered($0.name) }?.name
     }
 
@@ -381,6 +403,9 @@ public final class Companion: ObservableObject {
     /// up is the one thing that really is lost, because the app is what is
     /// sending it.
     public var quitQuestion: QuitQuestion? {
+        if pdfConversion != nil {
+            return QuitQuestion(title: "A PDF is still converting.", detail: "Quitting cancels the conversion and removes its temporary files.", stay: "Keep Open", leave: "Quit")
+        }
         if case .uploading(let name, _, _) = send.file {
             return QuitQuestion(
                 title: "\(name) is still uploading.",
@@ -486,7 +511,7 @@ public final class Companion: ObservableObject {
 
     /// Asks what an install or a removal would change, and shows it.
     public func prepareFirstInstall() async {
-        guard let device = chosen.reader, device.supported, device.cobalt == nil,
+        guard let device = chosen.reader, !dismissedInstalls.contains(device.volume), device.supported, device.cobalt == nil,
               device.standing == .absent, device.cobaltProblem == nil,
               device.writable != false, computer?.release != nil, state?.blocked.isEmpty == true,
               reader.plan == nil, reader.repair == nil, reader.job == nil, !reader.ejecting,
@@ -510,6 +535,7 @@ public final class Companion: ObservableObject {
     }
 
     public func closePlan() {
+        if let open = reader.plan, !open.plan.undo { dismissedInstalls.insert(open.volume) }
         reader.plan = nil
         reader.error = ""
     }
@@ -668,20 +694,21 @@ public final class Companion: ObservableObject {
 
     /// Looks for every saved reader on this Wi-Fi.
     ///
-    /// Asked by itself when the Reader place opens with nothing plugged in,
-    /// at most once a minute, and by Scan for Devices whenever the owner likes. A
-    /// reader that took a new address is found by its serial and saved at
-    /// it, so commands and sends reach it again too.
+    /// Initial discovery and Find Readers share the same serial check as
+    /// automatic refresh. A manual search takes priority over a pending one.
     public func lookForSavedReaders(again: Bool = false) async {
         guard let client, !saved.isEmpty else { return }
         if reader.onWifi.values.contains(.looking) { return }
-        if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < 60,
+        if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < Self.connectedRefreshInterval,
            saved.allSatisfy({ reader.onWifi[$0.name] != nil }) { return }
         reader.scanError = ""
         let previous = reader.onWifi
         reader.lookedAt = now()
         // The owner asking is a fresh start for the looks made unasked.
-        if again { reader.quietLooks = 0 }
+        if again {
+            reader.quietLooks = 0
+            reader.missedRefresh = false
+        }
         for link in saved where reader.onWifi[link.name] == nil || again {
             reader.onWifi[link.name] = .looking
         }
@@ -706,50 +733,54 @@ public final class Companion: ObservableObject {
         }
     }
 
-    /// Looks again, unasked, for saved readers that did not answer.
-    ///
-    /// A reader asleep when the place opened wakes later, and nothing told
-    /// the window: its row said it was not found until the owner pressed
-    /// Scan for Devices, with the reader awake beside them. The app calls
-    /// this every few seconds while it is in front, and with `atOnce` when
-    /// it comes to the front, which is when the owner has likely just woken
-    /// the reader.
-    ///
-    /// It asks only after the place has looked once, while nothing is
-    /// plugged in and a saved reader is not known to be on Wi-Fi. Each look
-    /// that leaves one missing lengthens the wait before the next, up to a
-    /// minute, so a reader left in a drawer costs little. Nobody asked for
-    /// this look, so no row turns to looking while it is out, and one that
-    /// fails leaves the rows as they were and puts nothing in the place's
-    /// error, which is for things the owner asked for.
-    public func lookForMissingReaders(atOnce: Bool = false) async {
-        guard link == .connected, let client, chosen == .none else { return }
-        guard let last = reader.lookedAt, !reader.lookingQuietly else { return }
-        guard !reader.onWifi.values.contains(.looking), savedReaderIsMissing else { return }
+    /// Discovery is the only source of live battery and connection data.
+    /// Refresh without replacing the visible reader with a scanning row.
+    /// The helper verifies the saved serial even if the IP address changed.
+    public func refreshSavedReadersIfNeeded(atOnce: Bool = false) async {
+        guard canDiscoverSavedReaders, let client, let last = reader.lookedAt,
+              !reader.lookingQuietly, !reader.onWifi.values.contains(.looking) else { return }
+        let wasMissing = savedReaderIsMissing
         if atOnce { reader.quietLooks = 0 }
-        let wait = atOnce ? Self.quietLookFloor : Self.quietLookWait(after: reader.quietLooks)
-        guard now().timeIntervalSince(last) >= wait else { return }
+        let interval = wasMissing || reader.missedRefresh
+            ? Self.quietLookWait(after: reader.quietLooks) : Self.connectedRefreshInterval
+        let elapsed = now().timeIntervalSince(last)
+        guard elapsed < 0 || elapsed >= (atOnce ? Self.quietLookFloor : interval) else { return }
+
+        let previous = saved
         reader.lookedAt = now()
         reader.lookingQuietly = true
         defer { reader.lookingQuietly = false }
         reader.looks += 1
         let look = reader.looks
         let answer = try? await client.findSavedReaders()
-        // The owner may have pressed Scan for Devices while this was out,
-        // and their look may already be back. It shows its own rows and
-        // brings its own answer, which is the newer one whichever of the
-        // two arrives last. So this look leaves the rows alone, and the
-        // waits between unasked looks too, which the owner's look reset.
-        guard look == reader.looks else { return }
-        // The look made on coming to the front stands where the place's own
-        // look stood: the first wait after it is the shortest one.
+        // A manual scan, rename, removal or USB mount supersedes this request.
+        guard look == reader.looks, !Task.isCancelled, canDiscoverSavedReaders, saved == previous else { return }
         guard let answer else {
-            reader.quietLooks = atOnce ? 0 : reader.quietLooks + 1
+            if reader.missedRefresh || elapsed >= 2 * Self.connectedRefreshInterval {
+                reader.onWifi = [:]
+                reader.scanError = "Couldn’t check the connection. Cobalt will try again automatically."
+                settle()
+            }
+            reader.missedRefresh = true
+            reader.quietLooks = wasMissing && !atOnce ? reader.quietLooks + 1 : 0
             return
         }
+        // A newly disconnected Kobo gets a prompt first retry, even if a
+        // different saved reader has been asleep for a long time.
+        let disconnected = answer.found.contains { found in
+            guard case .at = reader.onWifi[found.name] else { return false }
+            return found.address == nil
+        }
         place(answer)
-        reader.quietLooks = savedReaderIsMissing && !atOnce ? reader.quietLooks + 1 : 0
+        reader.quietLooks = savedReaderIsMissing && !disconnected && !atOnce ? reader.quietLooks + 1 : 0
     }
+
+    public var canDiscoverSavedReaders: Bool {
+        link == .connected && !saved.isEmpty && !awaitingReader && chosen == .none
+            && Advice.absence(state) == .none && versionTrouble?.blocks != true
+    }
+
+    static let connectedRefreshInterval: TimeInterval = 30
 
     /// The shortest time between two looks, however they were asked for
     /// short of Scan for Devices. Coming to the front twice in a moment is
@@ -773,10 +804,11 @@ public final class Companion: ObservableObject {
 
     /// Takes what a look for the saved readers came back with.
     private func place(_ answer: FoundAnswer) {
+        reader.missedRefresh = false
         state?.saved = answer.saved
         var places: [String: WifiPlace] = [:]
         for found in answer.found {
-            places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery, cable: found.via == "cable") } ?? .missing
+            places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery, route: found.via.flatMap(ReaderRoute.init(rawValue:)) ?? .wifi) } ?? .missing
         }
         reader.scanError = ""
         reader.onWifi = places
@@ -1306,7 +1338,7 @@ public final class Companion: ObservableObject {
 
     /// Takes a file the owner chose or dropped, and gets it as far as it
     /// can go without a decision from them.
-    public func offer(file: URL) async {
+    public func offer(file: URL, original: Bool = false) async {
         guard let client else { return }
         let name = file.lastPathComponent
         if send.job?.running == true || isUploading {
@@ -1324,6 +1356,10 @@ public final class Companion: ObservableObject {
         }
         guard let size = values?.fileSize.map(Int64.init) else {
             send.file = .idle(problem: "\(name) could not be read. Check that it is still where it was.")
+            return
+        }
+        if !original, file.pathExtension.lowercased() == "pdf", size > 0 {
+            send.file = .pdf(file)
             return
         }
         let refusal = Advice.uploadRefusal(name: name, size: size, limit: computer?.uploadLimit)
@@ -1371,6 +1407,7 @@ public final class Companion: ObservableObject {
     }
 
     public func cancelFile() {
+        pdfConversion?.cancel()
         send.file = .idle(problem: "")
         if send.jobFor == .file, send.job?.running != true {
             send.job = nil
@@ -1630,6 +1667,7 @@ public final class Companion: ObservableObject {
     /// plugged in now.
     private func settle() {
         let readers = state?.readers ?? []
+        if state != nil { dismissedInstalls.formIntersection(readers.map(\.volume)) }
         if let volume = chosenVolume, !readers.contains(where: { $0.volume == volume }) { chosenVolume = nil }
         if let plan = reader.plan, chosen.reader?.volume != plan.volume { reader.plan = nil }
         if let repair = reader.repair, chosen.reader?.volume != repair.volume { reader.repair = nil }

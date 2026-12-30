@@ -13,19 +13,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const NOTICE: &str = "flashcards-import is an unofficial host-only converter for the documented Anki package subset. It links pinned Anki rslib under AGPL-3.0-or-later, is not affiliated with Ankitects, and contains no upstream logos. Its Cobalt bundle output is neutral and the Kobo app links no Anki code.";
-const FORMATS: &str = "Supported imports: APKG (merge) and COLPKG (explicit replace), as Anki
-exports them today, with or without Support older Anki versions ticked, and
-from older Anki releases. Collection schema 11 or 14 through 18.
+const FORMATS: &str = "Decks (.apkg) merge into the reader collection.
+Collections (.colpkg or collection.apkg) require --replace.
+Current and legacy exports are supported for schemas 11 and 14 through 18.
+For newer packages, export with Support older Anki versions enabled.
 
-Not supported: packages from an Anki newer than this helper knows (tick
-Support older Anki versions in Anki's export window), schemas 12 and 13,
-encrypted archives, JavaScript or add-on template filters. Used media must be
-supported by the reader; a card side with multiple images is refused.
+Basic, reversed, cloze and supported image occlusion cards work offline.
+Static GIF and WebP convert on the computer. Multiple images share one
+illustration. Audio and video attachments are retained without playback.
+Scripts never run. Unsupported add-on filters, active templates, animations,
+encrypted packages and schemas 12 and 13 are refused.
 
-The reader starts from the imported due queue and schedules every card it
-grades itself. Grades are saved to a separate Cobalt review log; exporting
-that log does not update Anki scheduling.
-For full limits, see docs/FLASHCARDS_COMPATIBILITY.md.";
+The computer resizes large images. Large collections load pictures on demand. Grades stay on the Kobo. Exporting a log does not update Anki scheduling.
+For technical details, see docs/FLASHCARDS_COMPATIBILITY.md.";
 const ANKI_NOTICE: &str = include_str!("../../../licenses/NOTICE-Flashcards-Anki.md");
 const ANKI_LICENSE: &str = include_str!("../../../licenses/LICENSE-Anki.txt");
 const ANKI_SOURCE: &str = include_str!("../../../licenses/SOURCE-Flashcards-Anki.md");
@@ -167,6 +167,32 @@ fn run(arguments: &[String]) -> Result<(), String> {
         report.image_bearing_notes,
         report.sound_bearing_notes,
     );
+    let added = match (mode, report.added) {
+        (ImportMode::ReplaceColpkg, _) => "Collection replaced".to_owned(),
+        (_, 0) => "No new cards".to_owned(),
+        (_, 1) => "1 card added".to_owned(),
+        (_, count) => format!("{count} cards added"),
+    };
+    println!("Flashcards: {added} · {} total", report.cards);
+    let mut notes = Vec::new();
+    for (code, note) in [
+        (
+            "static-template",
+            "Interactive cards use static study fields.",
+        ),
+        ("combined-images", "Grouped images appear together."),
+        ("font-fallback", "Missing glyphs appear as Unicode numbers."),
+    ] {
+        if report.diagnostics.iter().any(|d| d.code == code) {
+            notes.push(note);
+        }
+    }
+    if report.sound_bearing_notes > 0 {
+        notes.push("Audio is stored without playback.");
+    }
+    if !notes.is_empty() {
+        println!("Study note: {}", notes.join(" "));
+    }
     println!("bundle sha256: {}", report.bundle_sha256);
     if let Some(line) = merged_line(&report.merge_diagnostics) {
         println!("{line}");

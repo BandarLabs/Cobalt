@@ -94,7 +94,7 @@ fn receive(
     Ok((offer, bytes))
 }
 
-fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
     let before = fs::symlink_metadata(path)
         .map_err(|_| "No export is ready. Choose Export in the app first.")?;
     if !before.file_type().is_file() || before.len() > maximum as u64 {
@@ -145,6 +145,14 @@ fn remote_read(
     data: bool,
 ) -> Result<Vec<u8>, String> {
     let script = remote_script(app, key, maximum, data);
+    receive_script(host, script, maximum)
+}
+
+pub(crate) fn receive_script(
+    host: &str,
+    script: String,
+    maximum: usize,
+) -> Result<Vec<u8>, String> {
     let mut command = super::remote_shell_command(&format!("root@{host}"));
     let mut child = command
         .stdin(Stdio::piped())
@@ -191,7 +199,7 @@ fn remote_read(
     Ok(bytes)
 }
 
-fn filename(title: &str, app: &str) -> String {
+pub(crate) fn filename(title: &str, app: &str) -> String {
     let mut name = String::new();
     for character in title.chars().take(80) {
         let character = if character.is_alphanumeric() || matches!(character, '-' | '_' | ' ') {

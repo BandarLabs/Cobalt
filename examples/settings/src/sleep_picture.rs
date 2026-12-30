@@ -10,12 +10,12 @@
 //! panel at every sleep. Sleep has to be quick and certain, so Settings does the slow part once.
 //! Dynamic scenes and shuffle are rendered by the runtime as needed.
 
-use kobo_sdk::NewsEdition;
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, ChosenPicture, Context, Glyph, LogoPlace, PictureHandle,
     Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, SleepMoment, SleepScene,
     StoreError, StoreResult, Surface, Tile, TilePicture, TileShape, TileState,
 };
+use kobo_sdk::{NewsEdition, OfferedWallpaper};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The store key holding which picture was chosen: a blob name, [`COBALT`]
@@ -157,6 +157,8 @@ pub struct Picker {
     battery_only: bool,
     edition: NewsEdition,
     editor: Option<NewsEdition>,
+    /// What installed applications offer, once the runtime has looked.
+    offers: Vec<OfferedWallpaper>,
     thumbnails: BTreeMap<String, TilePicture>,
     unreadable: BTreeSet<String>,
     reading: Option<(Reading, ShelfDownload)>,
@@ -191,6 +193,7 @@ impl Picker {
         // The choices first: answers come back in order, so the fit is
         // known before the first thumbnail is drawn for it.
         context.store().load(CHOICE);
+        context.store().load(OfferedWallpaper::KEY);
         self.editor = None;
         context.store().load(MODE);
         context.store().load(NewsEdition::KEY);
@@ -205,6 +208,9 @@ impl Picker {
         match self.chosen.as_deref() {
             None => SHIPPED[0].1.to_owned(),
             Some(COBALT) => "Cobalt".to_owned(),
+            Some(name) if self.offer(name).is_some() => self
+                .offer(name)
+                .map_or_else(String::new, |offer| offer.title.clone()),
             Some(name) if SleepScene::from_name(name).is_some() => SleepScene::from_name(name)
                 .map_or_else(String::new, |scene| scene.title().to_owned()),
             Some(name) if name.starts_with(SHIPPED_PREFIX) => SHIPPED
@@ -231,6 +237,17 @@ impl Picker {
             } => Some(value.as_slice()),
             _ => None,
         };
+        if key == OfferedWallpaper::KEY {
+            self.offers = kept.map(OfferedWallpaper::decode_all).unwrap_or_default();
+            // The list may have been drawn before the applications answered.
+            if let Some(listed) = &mut self.listed {
+                let offers: Vec<_> = offered(&self.offers).collect();
+                listed.retain(|candidate| OfferedWallpaper::app_of(&candidate.name).is_none());
+                listed.splice(1..1, offers);
+                self.turn_to_chosen();
+            }
+            return true;
+        }
         if key == NewsEdition::KEY {
             self.edition = kept
                 .and_then(|v| std::str::from_utf8(v).ok())
@@ -262,6 +279,11 @@ impl Picker {
         self.dynamic = self.chosen.as_deref().is_some_and(dynamic);
         self.turn_to_chosen();
         true
+    }
+
+    fn offer(&self, name: &str) -> Option<&OfferedWallpaper> {
+        let app = OfferedWallpaper::app_of(name)?;
+        self.offers.iter().find(|offer| offer.app == app)
     }
 
     /// Takes one shelf answer. True when it was this page's.
@@ -378,7 +400,7 @@ impl Picker {
             )
         });
         ScreenBuilder::new("settings-newspaper")
-            .top_bar("The Morning Paper")
+            .top_bar("The Cobalt Times")
             .owns_back(true)
             .section("English edition")
             .chips(countries)
@@ -519,12 +541,16 @@ impl Picker {
         let chosen = self.chosen.as_deref().unwrap_or(DEFAULT);
         screen = screen.segmented(usize::from(self.dynamic), TABS);
         if self.dynamic {
-            let hint = SleepScene::from_name(chosen)
-                .filter(|s| s.dynamic())
-                .map_or(
-                    "Updates while asleep. Some scenes use Wi-Fi or your chosen city.",
-                    SleepScene::hint,
-                );
+            let hint = match self.offer(chosen) {
+                Some(offer) => format!("{} From {}.", offer.hint, offer.label),
+                None => SleepScene::from_name(chosen)
+                    .filter(|s| s.dynamic())
+                    .map_or(
+                        "Updates while asleep. Some scenes use Wi-Fi or your chosen city.",
+                        SleepScene::hint,
+                    )
+                    .to_owned(),
+            };
             screen = screen
                 .secondary(hint)
                 .segmented(usize::from(self.battery_only), MODES)
@@ -656,6 +682,9 @@ impl Picker {
             name: COBALT.to_owned(),
             label: "Cobalt".to_owned(),
         }];
+        // Then what the owner's own applications add, before the scenes every
+        // reader has: they installed these, and would look here for them.
+        listed.extend(offered(&self.offers));
         // The scenes beside it: like it they are drawn and need nothing on
         // the shelf, so they are offered on every reader.
         listed.extend(SleepScene::ALL.map(|scene| Candidate {
@@ -793,8 +822,8 @@ impl Picker {
                 }
             }
             Reading::Thumbnail(name) => match thumbnail(bytes, context, self.fit) {
-                Some((grey, width, height)) => {
-                    self.put_thumbnail(context, name, grey, width, height);
+                Some(picture) => {
+                    self.put_thumbnail(context, name, picture);
                 }
                 None => {
                     self.unreadable.insert(name);
@@ -853,30 +882,29 @@ impl Picker {
             usize::try_from(width).unwrap_or(1),
             usize::try_from(height).unwrap_or(1),
         );
-        // Drawn in grey: a thumbnail is a reminder of the picture, and grey
-        // is what every panel and every runtime takes.
+        let colour = context.panel_shows_colour();
+        let moment = SleepMoment {
+            unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|since| i64::try_from(since.as_secs()).ok())
+                .unwrap_or(0),
+            offset_minutes: kobo_sdk::clock::reader_offset_minutes(),
+        };
         match SleepScene::from_name(&name) {
-            Some(scene) => scene.draw_with(
-                &mut surface,
-                false,
-                SleepMoment {
-                    unix: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .ok()
-                        .and_then(|since| i64::try_from(since.as_secs()).ok())
-                        .unwrap_or(0),
-                    offset_minutes: kobo_sdk::clock::reader_offset_minutes(),
-                },
-                None,
-                &kobo_sdk::DeskData::preview(scene),
-            ),
-            None => kobo_sdk::draw_sleeping(&mut surface, false),
+            Some(scene) => {
+                let mut data = kobo_sdk::DeskData::preview(scene);
+                data.app = self.offer(&name).cloned();
+                scene.draw_with(&mut surface, colour, moment, None, &data);
+            }
+            None => kobo_sdk::draw_sleeping(&mut surface, colour),
         }
-        let small = kobo_image::Picture::from_grey(
-            u32::try_from(width).unwrap_or(1),
-            u32::try_from(height).unwrap_or(1),
-            surface.pixels,
-        )
+        let width = u32::try_from(width).unwrap_or(1);
+        let height = u32::try_from(height).unwrap_or(1);
+        let small = match surface.chroma {
+            Some(rgb) if colour => kobo_image::Picture::from_rgb(width, height, rgb),
+            _ => kobo_image::Picture::from_grey(width, height, surface.pixels),
+        }
         .ok()
         .and_then(|picture| {
             let (box_width, box_height) = thumbnail_box(context);
@@ -884,8 +912,7 @@ impl Picker {
         });
         match small {
             Some(picture) => {
-                let (width, height) = (picture.width(), picture.height());
-                self.put_thumbnail(context, name, picture.into_grey(), width, height);
+                self.put_thumbnail(context, name, picture);
             }
             None => {
                 self.unreadable.insert(name);
@@ -894,22 +921,24 @@ impl Picker {
         self.pump(context);
     }
 
-    fn put_thumbnail(
-        &mut self,
-        context: &mut Context,
-        name: String,
-        grey: Vec<u8>,
-        width: u32,
-        height: u32,
-    ) {
+    fn put_thumbnail(&mut self, context: &mut Context, name: String, picture: kobo_image::Picture) {
+        let (width, height) = (picture.width(), picture.height());
+        let (grey, colour) = picture.into_planes();
         let handle = PictureHandle(FIRST_HANDLE + self.next_handle);
         self.next_handle = (self.next_handle + 1) % 0x100;
-        if let Some(picture) = context.put_picture(handle, width, height, grey) {
+        if let Some(picture) = context.put_picture_shown(handle, width, height, grey, colour) {
             self.thumbnails.insert(name, picture);
         } else {
             self.unreadable.insert(name);
         }
     }
+}
+
+fn offered(offers: &[OfferedWallpaper]) -> impl Iterator<Item = Candidate> + '_ {
+    offers.iter().map(|offer| Candidate {
+        name: offer.name(),
+        label: offer.title.clone(),
+    })
 }
 
 /// The action a tile sends: its blob's name, made into an action name.
@@ -983,16 +1012,13 @@ fn thumbnail_box(context: &Context) -> (u32, u32) {
 /// A small copy of what the panel would show: the panel's shape, covered
 /// or bordered as `fit` says, so the owner sees the crop or the border
 /// before choosing rather than after the reader sleeps.
-fn thumbnail(bytes: &[u8], context: &Context, fit: Fit) -> Option<(Vec<u8>, u32, u32)> {
+fn thumbnail(bytes: &[u8], context: &Context, fit: Fit) -> Option<kobo_image::Picture> {
     let (width, height) = thumbnail_box(context);
-    let decoded = kobo_image::decode(bytes).ok()?;
+    let decoded = kobo_image::decode_for_panel(bytes, context.panel_shows_colour()).ok()?;
     // The border at the thumbnail's scale, so it keeps its share.
     let panel = u32::try_from(context.metrics().width).unwrap_or(1).max(1);
     let mat = u32::try_from(context.metrics().screen_margin()).unwrap_or(0) * width / panel;
-    let picture =
-        kobo_image::sleep::placed(&decoded, (width, height), fit.border(mat.max(1))).ok()?;
-    let (width, height) = (picture.width(), picture.height());
-    Some((picture.into_grey(), width, height))
+    kobo_image::sleep::placed(&decoded, (width, height), fit.border(mat.max(1))).ok()
 }
 
 /// `bytes` prepared as the sleeping picture of a `width` by `height` panel,
@@ -1020,6 +1046,21 @@ mod tests {
 
     fn png(width: u32, height: u32, grey: u8) -> Vec<u8> {
         kobo_image::encode_png_grey(width, height, &vec![grey; (width * height) as usize]).unwrap()
+    }
+
+    #[test]
+    fn wallpaper_thumbnails_follow_the_panel() {
+        let png = kobo_image::encode_png_rgb(80, 80, &[34, 158, 222].repeat(80 * 80)).unwrap();
+        for colour in [true, false] {
+            let ctx = kobo_sdk::AppRunner::new(crate::Settings::default())
+                .showing_colour(colour)
+                .context();
+            let picture = thumbnail(&png, &ctx, Fit::Fill).unwrap();
+            assert_eq!(picture.colour().is_some(), colour);
+            if let Some(rgb) = picture.colour() {
+                assert_eq!(&rgb[..3], &[34, 158, 222]);
+            }
+        }
     }
 
     #[test]
@@ -1067,6 +1108,75 @@ mod tests {
         assert_eq!(saves(&commands), [(FIT.to_owned(), "whole".to_owned())]);
         assert!(format!("{commands:?}").contains("ShelfRead"));
         assert!(picker.busy());
+    }
+
+    #[test]
+    fn a_wallpaper_an_application_added_is_offered_first_and_chosen_by_its_application() {
+        let offer = OfferedWallpaper {
+            app: "verses".to_owned(),
+            label: "Verses".to_owned(),
+            title: "Poem of the day".to_owned(),
+            hint: "A new poem each day.".to_owned(),
+            page: kobo_sdk::AppPage {
+                heading: "Hope".to_owned(),
+                lines: vec!["Hope is the thing with feathers".to_owned()],
+                ..kobo_sdk::AppPage::default()
+            },
+        };
+        let answer = StoreResult::Loaded {
+            key: OfferedWallpaper::KEY.to_owned(),
+            value: Some(OfferedWallpaper::encode_all(&[offer])),
+        };
+        // The runtime looks through every application for these, so its
+        // answer comes before the shelf's list or after it.
+        for late in [false, true] {
+            let mut picker = Picker {
+                chosen: Some(COBALT.to_owned()),
+                ..Picker::default()
+            };
+            let mut context = Context::default();
+            if !late {
+                assert!(picker.on_load(OfferedWallpaper::KEY, &answer));
+            }
+            picker.on_shelf(&mut context, &StoreResult::Shelf(Vec::new()));
+            if late {
+                assert!(picker.on_load(OfferedWallpaper::KEY, &answer));
+            }
+            let names: Vec<&str> = picker
+                .listed
+                .iter()
+                .flatten()
+                .map(|candidate| candidate.label.as_str())
+                .collect();
+            assert_eq!(names[..2], ["Cobalt", "Poem of the day"], "late: {late}");
+            picker.dynamic = true;
+            assert!(picker.on_action(&mut context, action_id(&tile_action("app.verses"))));
+            assert!(saves(&context.take_commands())
+                .contains(&(CHOICE.to_owned(), "app.verses".to_owned())));
+            assert_eq!(picker.summary(), "Poem of the day");
+        }
+    }
+
+    #[test]
+    fn a_wallpaper_whose_application_was_removed_is_no_longer_offered() {
+        let mut picker = Picker {
+            chosen: Some("app.verses".to_owned()),
+            ..Picker::default()
+        };
+        picker.on_load(
+            OfferedWallpaper::KEY,
+            &StoreResult::Loaded {
+                key: OfferedWallpaper::KEY.to_owned(),
+                value: Some(Vec::new()),
+            },
+        );
+        picker.on_shelf(&mut Context::default(), &StoreResult::Shelf(Vec::new()));
+        assert!(!picker
+            .listed
+            .iter()
+            .flatten()
+            .any(|candidate| candidate.name.starts_with("app.")));
+        assert_eq!(picker.summary(), "From an app");
     }
 
     fn saves(commands: &[kobo_sdk::Command]) -> Vec<(String, String)> {

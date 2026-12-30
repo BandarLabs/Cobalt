@@ -68,7 +68,8 @@ place kept. Or make one from a topic with your own accounts.
    kobo setup
    ```
 
-2. Plug the reader in, open its storage and copy audiobooks into a folder
+2. Send an audio file with `kobo send story.m4b` and tap its arrival notification,
+   or open Books → Library → Audio. For USB, copy audiobooks into a folder
    called `Audiobooks`. One file is one book; a folder of numbered files is
    one book with a part per file. The folder can be anywhere the reader's
    own books go, including the SD card.

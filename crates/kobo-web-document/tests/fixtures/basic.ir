@@ -227,6 +227,7 @@ blocks:
     Rule,
     Image(
         ImageRef {
+            local: None,
             src: Url {
                 scheme: Https,
                 host: "notes.example",

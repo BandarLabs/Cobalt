@@ -1,0 +1,176 @@
+es||ES IC EA|
+%locale
+decimal ,
+group .
+least 2
+percent # %
+money # ¤
+signs * USD=US$ EUR=€ VND=₫ XPF=CFPF THB=฿
+compact 3=~mil 6=~M 10:9=~mil~M 12=~B
+compact-long 3=_mil 6=1_millón|5_millones 9=_mil_millones 12=1_billón|5_billones
+time H:mm:ss
+hour H
+am a. m.
+pm p. m.
+dates d/M/y|M/y|d/M|d MMM y|MMM y|d MMM|d 'de' MMMM 'de' y|MMMM 'de' y|d 'de' MMMM|EEEE, d 'de' MMMM 'de' y|d MMM y|d/M/yy
+weekday E, @^s3L=E, d 'de' MMM 'de' y^d=E d
+two-digits dd/MM/y|M/y|d/M
+months enero,febrero,marzo,abril,mayo,junio,julio,agosto,septiembre,octubre,noviembre,diciembre
+short-months ene,feb,mar,abr,may,jun,jul,ago,sept,oct,nov,dic
+narrow-months E,F,M,A,M,J,J,A,S,O,N,D
+days domingo,lunes,martes,miércoles,jueves,viernes,sábado
+short-days dom,lun,mar,mié,jue,vie,sáb
+narrow-days D,L,M,X,J,V,S
+%lists
+_y_;_y_;,_
+=
+=
+_o_;_o_;,_
+=
+=
+_y_;_y_;,_
+_y_;,_;,_
+_;_;_
+%relative
+0=ahora;1dentro de # segundo|5dentro de # segundos;1hace # segundo|5hace # segundos
+0=ahora;dentro de # s;hace # s
+0=ahora;dentro de # s;hace # s
+0=este minuto;1dentro de # minuto|5dentro de # minutos;1hace # minuto|5hace # minutos
+0=este minuto;dentro de # min;hace # min
+0=este minuto;dentro de # min;hace # min
+0=esta hora;1dentro de # hora|5dentro de # horas;1hace # hora|5hace # horas
+0=esta hora;dentro de # h;hace # h
+0=esta hora;dentro de # h;hace # h
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;1dentro de # día|5dentro de # días;1hace # día|5hace # días
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;dentro de # d;hace # d
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;dentro de # d;hace # d
+-1=la semana pasada|0=esta semana|1=la próxima semana;1dentro de # semana|5dentro de # semanas;1hace # semana|5hace # semanas
+-1=sem. ant.|0=esta sem.|1=próx. sem.;dentro de # sem.;hace # sem.
+-1=sem. ant.|0=esta sem.|1=próx. sem.;dentro de # sem.;hace # sem.
+-1=el mes pasado|0=este mes|1=el próximo mes;1dentro de # mes|5dentro de # meses;1hace # mes|5hace # meses
+-1=el mes pasado|0=este mes|1=el próximo mes;dentro de # m;hace # m
+-1=el mes pasado|0=este mes|1=el próximo mes;dentro de # m;hace # m
+-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre;1dentro de # trimestre|5dentro de # trimestres;1hace # trimestre|5hace # trimestres
+-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre;dentro de # trim.;hace # trim.
+-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre;dentro de # trim.;hace # trim.
+-1=el año pasado|0=este año|1=el próximo año;1dentro de # año|5dentro de # años;1hace # año|5hace # años
+-1=el año pasado|0=este año|1=el próximo año;dentro de # a;hace # a
+-1=el año pasado|0=este año|1=el próximo año;dentro de # a;hace # a
+%units
+1# acre|5# acres;# ac;#ac
+1# bit|5# bits;# b;#b
+1# byte|5# bytes;# B;#B
+1# grado Celsius|5# grados Celsius;# °C;#°C
+1# centímetro|5# centímetros;# cm;#cm
+1# día|5# días;# d;#d
+1# grado|5# grados;#°
+1# grado Fahrenheit|5# grados Fahrenheit;# °F;#°F
+1# onza líquida|5# onzas líquidas;# fl oz;#fl oz
+1# pie|5# pies;# ft;#ft
+1# galón|5# galones;# gal;#gal
+1# gigabit|5# gigabits;# Gb;#Gb
+1# gigabyte|5# gigabytes;# GB;#GB
+1# gramo|5# gramos;# g;#g
+1# hectárea|5# hectáreas;# ha;#ha
+1# hora|5# horas;# h;#h
+1# pulgada|5# pulgadas;# in;#in
+1# kilobit|5# kilobits;# kb;#kb
+1# kilobyte|5# kilobytes;# kB;#kB
+1# kilogramo|5# kilogramos;# kg;#kg
+1# kilómetro|5# kilómetros;# km;#km
+1# litro|5# litros;# l;#l
+1# megabit|5# megabits;# Mb;#Mb
+1# megabyte|5# megabytes;# MB;#MB
+1# metro|5# metros;# m;#m
+1# microsegundo|5# microsegundos;# μs;#μs
+1# milla|5# millas;# mi;#mi
+1# milla escandinava|5# millas escandinavas;# mi esc.;#mi esc
+1# mililitro|5# mililitros;# ml
+1# milímetro|5# milímetros;# mm;#mm
+1# milisegundo|5# milisegundos;# ms;#ms
+1# minuto|5# minutos;# min;#min
+1# mes|5# meses;# m.;#m
+1# nanosegundo|5# nanosegundos;# ns;#ns
+1# onza|5# onzas;# oz;#oz
+# por ciento;# %
+1# petabyte|5# petabytes;# PB;#PB
+1# libra|5# libras;# lb;#lb
+1# segundo|5# segundos;# s;#s
+1# stone|5# stones;# st;#st
+1# terabit|5# terabits;# Tb;#Tb
+1# terabyte|5# terabytes;# TB;#TB
+1# semana|5# semanas;# sem.;#sem
+1# yarda|5# yardas;# yd;#yd
+1# año|5# años;# a;#a
+%per
+@ por 
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+%speeds
+1# kilómetro por hora|5# kilómetros por hora;# km/h;#km/h
+1# litro por kilómetro|5# litros por kilómetro;# l/km;#l/km
+1# metro por segundo|5# metros por segundo;# m/s;#m/s
+1# milla por galón|5# millas por galón;# mi/gal;#mi/gal
+1# milla por hora|5# millas por hora;# mi/h;#mi/h
+%dates
+ce=después de Cristo/d. C./d. C.
+bce=antes de Cristo/a. C./a. C.
+cop=AM
+shaka=saka
+ah=AH
+roc=minguo
+broc=antes de RDC
+islamic=muharram,safar,rabiʻ I,rabiʻ II,jumada I,jumada II,rajab,shaʻban,ramadán,shawwal,dhuʻl-qiʻdah,dhuʻl-hijjah
+islamic.short=muh.,saf.,rab. I,rab. II,jum. I,jum. II,raj.,sha.,ram.,shaw.,dhuʻl-q.,dhuʻl-h.
+hebrew=tishri,heshvan,kislev,tevet,shevat,adar I,adar,nisan,iyar,sivan,tamuz,av,elul,adar II
+persian=farvardin,ordibehesht,khordad,tir,mordad,shahrivar,mehr,aban,azar,dey,bahman,esfand
+coptic=tout,baba,hator,kiahk,toba,amshir,baramhat,baramouda,bashans,paona,epep,mesra,nasie
+ethiopic=meskerem,tekemt,hedar,tahsas,ter,yekatit,megabit,miazia,genbot,sene,hamle,nehasse,pagumen
+indian=chaitra,vaisakha,jyaistha,asadha,sravana,bhadra,asvina,kartika,agrahayana,pausa,magha,phalguna
+%names
+Emiratos Árabes Unidos;Argentina;Austria;Australia;Bosnia y Herzegovina;Bangladés;Bélgica;Bulgaria;Brasil;Canadá;Suiza;Chile;China;Colombia;Chipre;Chequia;Alemania;Dinamarca;Argelia;Estonia;Egipto;España;Etiopía;Finlandia;Francia;Reino Unido;Grecia;RAE de Hong Kong (China);Croacia;Hungría;Indonesia;Irlanda;Israel;India;Irak;Irán;Islandia;Italia;Japón;Kenia;Corea del Sur;Sri Lanka;Lituania;Luxemburgo;Letonia;Marruecos;México;Malasia;Nigeria;Países Bajos;Noruega;Nepal;Nueva Zelanda;Perú;Filipinas;Pakistán;Polonia;Portugal;Rumanía;Serbia;Rusia;Arabia Saudí;Suecia;Singapur;Eslovenia;Eslovaquia;Tailandia;Túnez;Turquía;Taiwán;Tanzania;Ucrania;Estados Unidos;Venezuela;Vietnam;Sudáfrica
+afrikáans;amárico;árabe;búlgaro;bengalí;catalán;checo;danés;alemán;griego;inglés;inglés británico;inglés estadounidense;español;estonio;persa;finés;filipino;francés;guyaratí;hebreo;hindi;croata;húngaro;indonesio;italiano;japonés;canarés;coreano;lituano;letón;malayálam;maratí;malayo;noruego bokmal;neerlandés;punyabí;polaco;portugués;portugués de Brasil;portugués de Portugal;rumano;ruso;eslovaco;esloveno;serbio;sueco;suajili;tamil;telugu;tailandés;turco;ucraniano;urdu;vietnamita;chino;chino simplificado;chino tradicional
+1dólar australiano|5dólares australianos;1real brasileño|5reales brasileños;1dólar canadiense|5dólares canadienses;1franco suizo|5francos suizos;1yuan renminbi|5yuanes renminbi;1euro|5euros;1libra esterlina|5libras esterlinas;1rupia india|5rupias indias;1yen japonés|5yenes japoneses;1won surcoreano|5wons surcoreanos;1rublo ruso|5rublos rusos;1corona sueca|5coronas suecas;1lira turca|5liras turcas;1dólar estadounidense|5dólares estadounidenses

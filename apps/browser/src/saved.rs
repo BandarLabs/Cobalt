@@ -29,6 +29,12 @@ pub enum Heard {
     Unreadable { url: String },
 }
 
+/// What a kept sheet goes by. No page has such an address, so that one is
+/// never opened in place of the other.
+pub fn sheet_key(url: &str) -> String {
+    format!("sheet {url}")
+}
+
 pub struct Saved {
     /// `None` until the stored index has been read.
     index: Option<Index>,
@@ -58,7 +64,7 @@ impl Default for Saved {
 }
 
 /// The reader's clock at the offset the runtime was started with, or none.
-fn reader_clock() -> Box<dyn Clock> {
+pub(crate) fn reader_clock() -> Box<dyn Clock> {
     let minutes = std::env::var("KOBO_UTC_OFFSET_MINUTES")
         .ok()
         .and_then(|value| value.parse::<i16>().ok())
@@ -123,6 +129,19 @@ impl Saved {
         self.save_index(context);
     }
 
+    /// Keeps a style sheet beside the pages that use it, unless it is there.
+    /// Many pages of a site share one, and it seldom changes.
+    pub fn keep_sheet(&mut self, context: &mut Context, url: &str, bytes: &[u8]) {
+        let key = sheet_key(url);
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        match self.index.as_mut() {
+            Some(index) if index.find(&key).is_some_and(|kept| kept.bytes == size) => {
+                index.touch(&key);
+            }
+            _ => self.keep(context, &key, bytes),
+        }
+    }
+
     /// Records that `url` was read, so its copy is kept longer.
     pub fn touch(&mut self, context: &mut Context, url: &str) {
         if let Some(index) = self.index.as_mut() {
@@ -154,6 +173,16 @@ impl Saved {
     /// taken as nobody's.
     pub fn stop_reading(&mut self, url: &str) {
         self.downloads.retain(|(_, reading, _)| reading != url);
+    }
+
+    pub fn clear(&mut self, context: &mut Context) {
+        self.uploads.clear();
+        self.downloads.clear();
+        self.index = Some(Index::default());
+        self.save_index(context);
+        // The normal orphan sweep is confined to page blobs, including any
+        // interrupted writes. It leaves downloaded books and fonts alone.
+        context.shelf().list();
     }
 
     fn save_index(&self, context: &mut Context) {

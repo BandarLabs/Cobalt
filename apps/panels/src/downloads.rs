@@ -368,7 +368,11 @@ impl Panels {
         let result = archive::inspect(&download.received)
             .map_err(|error| error.to_string())
             .and_then(|comic| {
-                let thumbnail = super::previews::from_comic(&download.received, &comic);
+                let thumbnail = super::previews::from_comic(
+                    &download.received,
+                    &comic,
+                    context.panel_shows_colour(),
+                );
                 let import = Import::new(&pending.title, Format::Cbz, download.received.clone())?;
                 let kept = Kept {
                     key: import.receipt().digest.clone(),

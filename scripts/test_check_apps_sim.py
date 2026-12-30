@@ -36,6 +36,15 @@ class SimulatorRunnerTests(unittest.TestCase):
             route.write_text('# sweep: computer\n')
             self.assertTrue(runner.route_directive(route)['computer'])
 
+    def test_offline_routes_cannot_depend_on_a_live_site(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            route = Path(temporary) / 'drive.kobo'
+            route.write_text('# sweep: offline\n')
+            self.assertTrue(runner.route_directive(route)['offline'])
+            route.write_text('# sweep: offline needs https://example.com/\n')
+            with self.assertRaises(ValueError):
+                runner.route_directive(route)
+
     def test_a_run_a_site_refused_as_too_many_requests_is_told_from_a_failure(self):
         refused = 'shot listing\ntask 1 failed: RateLimited(60)\nkobo: line 9: wait-for 1 of: waited 10s\n'
         self.assertIsNotNone(runner.RATE_LIMITED.search(refused))

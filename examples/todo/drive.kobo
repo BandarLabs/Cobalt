@@ -5,14 +5,14 @@ expect Write down the first thing to do.
 clean
 shot todo-empty
 tap Add a task
-wait-for New item
+wait-for New task
 type water the fern
 expect water the fern
 clean
 shot todo-new
 tap Add
 wait-for Added
-expect New item
+expect New task
 type buy milk
 tap Add
 expect Added

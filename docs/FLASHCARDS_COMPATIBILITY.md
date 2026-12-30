@@ -102,8 +102,8 @@ replacement mode when all of the following are true:
 - `media` is the JSON filename map of the older layout or the zstd-compressed
   protobuf list of the current one, and media members have numeric names;
 - collection schema is **11 or 14 through 18**; and
-- every used card template can be completed by pinned Anki rslib without
-  JavaScript or an external/add-on filter.
+- each template either renders through the pinned Anki rslib or has a
+  supported static representation. Scripts and add-on code never execute.
 
 The importer opens the copied collection with Anki rslib pinned at
 `9e32ad8849068510a82273889c21b22e1acf0949`. That executes upstream integrity
@@ -133,7 +133,16 @@ unburying therefore come from upstream. Suspended, still-buried, and non-due
 cards do not enter the queue. Existing rslib card ordinals drive cloze
 rendering, including multi-cloze notes.
 
-Both sides are rendered with rslib's existing-card service. A partial upstream
+The importer recognizes specific field layouts of Cloze Overlapping, Replace,
+Image Occlusion Enhanced and Image Occlusion. It reads their study fields
+directly, uses Anki's cloze parser, and composites supported SVG or rectangular
+masks onto the original illustration. These are static cards. Optional extra
+fields retain text and the first available local illustration when the answer
+has no media. Remote thumbnails are never fetched. For characters missing from
+the reader fonts, the display copy can show Unicode numbers. Original fields
+remain in the note.
+
+Other templates use rslib's existing-card service. A partial upstream
 render is first used to detect filters that rslib reserves for external code;
 such add-on filters reject the package. Source templates containing script,
 active embedded documents, JavaScript URLs, or event handlers are rejected.
@@ -200,22 +209,17 @@ compiler with `cargo +1.88.0`. CI tests and audits both lockfiles. Install
 
 Media names are NFC-normalized and path components, controls, duplicate
 normalized names, duplicate JSON keys, and content/name conflicts are refused.
-Image bytes must match an explicit supported filename extension; disguised or
-extensionless image data is rejected rather than silently treated as a generic
-attachment. Media references on each card side come from rslib's media
-extractor. The app uses the question-side list before reveal and prefers
-answer-only media after reveal. Because the current screen has one image slot,
-a side that renders more than one image occurrence is rejected instead of
-dropping or lexicographically reordering images. Any rendered media reference
-missing from the package rejects import; diagnostics never stand in for bytes.
-Referenced formats outside supported image, retained audio, and retained video
-types also reject import instead of disappearing as generic attachments.
+The helper checks media signatures and normalizes supported JPEG, PNG,
+single-frame GIF and static WebP illustrations to JPEG or PNG. It composites
+transparency over paper when resizing. Animated GIF and WebP are refused.
+The original archive is unchanged. Large packages may omit unreferenced
+media, downscale images or convert PNG illustrations to grayscale. Images
+already on the reader are kept when a new deck needs additional space.
 
-PNG and JPEG are decoded on the host through Cobalt's bounded image decoder
-before publication and again from digest-verified bundle bytes during
-verification. GIF and WebP are **not advertised or decoded** and are rejected;
-this avoids claiming bounded animation/frame support that the device build
-does not contain. Audio/video are retained as non-playing attachments.
+Up to 16 images on a card side are combined in source order into one
+illustration. The reader verifies and displays one image at a time, preferring
+answer-only media after reveal. A missing required image stops the import.
+Audio and video are retained without playback.
 Executable add-on media (`.js`, `.mjs`, `.cjs`, `.html`, `.wasm`) is rejected.
 
 Accepted SVG is UTF-8 XML with at most 20,000 nodes and bounded intrinsic
@@ -289,15 +293,19 @@ The log is not presented as an Anki scheduler round trip.
 
 The reader rejects path traversal, absolute paths, backslashes, controls,
 directories, symlinks, duplicate members, suspicious expansion ratios, more
-than 8,192 archive entries, a compressed package over 32 MiB, an expanded
-archive over 116 MiB, a collection over 64 MiB, a media file over 4 MiB, a
-512 KiB SVG source, or a bundle over 32 MiB. The decoded manifest and media
-payload are capped at 16 MiB and 48 MiB respectively, and every payload byte
-must belong to one sorted, contiguous, SHA-256-checked media record. Manifests
-enforce sorted unique identifiers, bounded record counts, valid references,
-exact queue counts, and canonical side-media unions. The due queue is capped at
-512 cards so device-side SVG binding checks and a review session remain
-bounded. Publication and Kobo staging use synced partial files, digest checks,
+than 8,192 archive entries, an expanded archive over 576 MiB, an Anki
+database over 64 MiB, a source media file over 32 MiB, a published media
+file over 4 MiB, or an SVG source over 512 KiB.
+The Mac upload service accepts up to 512 MiB. The standalone importer checks
+expanded data separately from the size of the compressed package. Small collections continue to use
+version 4 with a 32 MiB file, 16 MiB manifest and 48 MiB decoded media ceiling.
+Version 5 uses a compressed index and seekable media. A collection must fit
+the reader’s 32-bit offsets (under 4 GiB), available storage and host memory.
+The decoded index can be up to 32 MiB. A collection can contain up to
+100,000 cards and 65,536 media records. The computer verifies the entire
+file. The reader checks the index digest and contiguous offsets on open
+and verifies each illustration before display, including the source and
+rendered image of an SVG. Publication and Kobo staging use synced partial files, digest checks,
 and atomic rename.
 
 The private owner-deck equivalence test is opt-in so the package and its media

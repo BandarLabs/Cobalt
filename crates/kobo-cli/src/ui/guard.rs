@@ -85,6 +85,7 @@ pub struct Session {
     /// The port the server is listening on, which every rule names.
     pub port: u16,
     launch: Mutex<Option<String>>,
+    tickets: Mutex<Vec<(std::time::Instant, String)>>,
     cookie: String,
     request: String,
     app: String,
@@ -110,6 +111,7 @@ impl Session {
         Ok(Self {
             port,
             launch: Mutex::new(Some(secret()?)),
+            tickets: Mutex::default(),
             cookie: secret()?,
             request: secret()?,
             app: secret()?,
@@ -128,8 +130,27 @@ impl Session {
             .map(|token| format!("http://127.0.0.1:{}/?token={token}", self.port))
     }
 
+    /// A fresh, short-lived link for a subsequent browser, without
+    /// invalidating tabs that are already open.
+    pub(super) fn ticket(&self) -> Result<String, String> {
+        let token = secret()?;
+        let mut tickets = self.tickets.lock().map_err(|_| "Session unavailable")?;
+        if tickets.len() >= 16 {
+            tickets.remove(0);
+        }
+        tickets.push((std::time::Instant::now(), token.clone()));
+        Ok(format!("http://127.0.0.1:{}/?token={token}", self.port))
+    }
+
     /// Spends the launch token if `offered` is it.
     pub fn exchange(&self, offered: &str) -> Exchange {
+        if let Ok(mut tickets) = self.tickets.lock() {
+            tickets.retain(|(at, _)| at.elapsed().as_secs() < 120);
+            if let Some(index) = tickets.iter().position(|(_, held)| same(offered, held)) {
+                tickets.swap_remove(index);
+                return Exchange::Granted;
+            }
+        }
         let Ok(mut launch) = self.launch.lock() else {
             return Exchange::Refused;
         };
@@ -202,7 +223,7 @@ impl Session {
 ///
 /// 256 bits, so guessing is not an attack worth describing, and hex, so the
 /// value needs no escaping in an address, a cookie or a header.
-fn secret() -> Result<String, String> {
+pub(super) fn secret() -> Result<String, String> {
     use ring::rand::SecureRandom as _;
     use std::fmt::Write as _;
     let mut bytes = [0_u8; 32];

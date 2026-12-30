@@ -60,7 +60,7 @@ impl Page {
     }
     fn all() -> [(&'static str, &'static str); 4] {
         [
-            ("today", "Today"),
+            ("today", "Track"),
             ("streaks", "Streaks"),
             ("manage", "Manage"),
             ("stats", "Stats"),
@@ -342,7 +342,7 @@ impl Habits {
                             "Nothing due",
                             "Add a habit, or return when one is due.",
                         )
-                        .button("add", "Add a habit");
+                        .primary_button("add", "Add a habit");
                 } else {
                     let (start, end, page, pages) = Self::page_bounds(self.today_page, due.len());
                     let visible = &due[start..end];
@@ -513,21 +513,18 @@ impl Habits {
                         }
                     ))
                     .text(week)
-                    .button("settings", "Settings");
+                    .rows([("settings", "Settings", "", Glyph::Settings)]);
             }
             Page::Settings => {
                 s = s
-                    .rows([(
-                        "local",
-                        "Stored on this reader",
-                        "Works without network access.",
-                        Glyph::Settings,
-                    )])
+                    .heading_at_level(2, "Stored on this reader")
                     .text("A missed day breaks a streak.")
                     .text("A skipped day keeps it.")
-                    .text("Completions never leave this reader.")
-                    .button("backup", "Export a backup")
-                    .button("import-backup", "Import a backup");
+                    .section("Backups")
+                    .rows([
+                        ("backup", "Export a backup", "", Glyph::Download),
+                        ("import-backup", "Import a backup", "", Glyph::Folder),
+                    ]);
             }
         }
         s.build()
@@ -682,8 +679,10 @@ impl Habits {
                     if habits.len() == 1 { "habit" } else { "habits" }
                 ))
                 .text("Replace removes the habits on this reader. Merge keeps them and adds days from the backup when the name matches.")
-                .button("import-replace", "Replace habits on this reader")
-                .button("import-merge", "Merge with habits on this reader")
+                .rows([
+                    ("import-merge", "Merge with habits on this reader", "Keep current habits and add missing days", Glyph::Plus),
+                    ("import-replace", "Replace habits on this reader", "Remove current habits first", Glyph::Refresh),
+                ])
                 .build(),
         }
     }

@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 kobo-json = { path = "../../crates/kobo-json" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-stockfish = { path = "../../crates/kobo-stockfish" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 shakmaty = "=0.27.3"
 

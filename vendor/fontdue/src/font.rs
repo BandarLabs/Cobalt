@@ -203,9 +203,15 @@ pub struct Font {
 // Cobalt opt-in: retain source and compile only requested glyphs, using the
 // upstream Geometry path unchanged. The FIFO holds <=1 MiB of outline storage
 // and <=256 glyphs. Oversize single glyphs are served but never retained.
+/// The face's own bytes, kept when outlines are read from them on demand.
+#[cfg(feature = "std")]
+type LazySource = Option<std::borrow::Cow<'static, [u8]>>;
+#[cfg(not(feature = "std"))]
+type LazySource = Option<()>;
+
 #[cfg(feature = "std")]
 struct LazyGeometry {
-    bytes: Vec<u8>,
+    bytes: std::borrow::Cow<'static, [u8]>,
     loaded: Vec<bool>,
     cache: std::sync::Mutex<(
         std::collections::VecDeque<(u16, std::sync::Arc<Glyph>, usize)>,
@@ -266,7 +272,7 @@ impl Font {
         data: Data,
         settings: FontSettings,
     ) -> FontResult<Font> {
-        Self::from_bytes_impl(&data, settings, false)
+        Self::from_bytes_impl(&data, settings, None)
     }
 
     /// Cobalt opt-in, full-coverage bounded lazy outline geometry.
@@ -275,16 +281,24 @@ impl Font {
         data: Data,
         settings: FontSettings,
     ) -> FontResult<Font> {
-        Self::from_bytes_impl(&data, settings, true)
+        let owned = std::borrow::Cow::Owned(data.to_vec());
+        Self::from_bytes_impl(&data, settings, Some(owned))
+    }
+
+    /// Cobalt opt-in: [`Self::from_bytes_lazy`] for a face built into the
+    /// program, which is read where it is instead of being copied.
+    #[cfg(feature = "std")]
+    pub fn from_static_lazy(data: &'static [u8], settings: FontSettings) -> FontResult<Font> {
+        Self::from_bytes_impl(data, settings, Some(std::borrow::Cow::Borrowed(data)))
     }
 
     #[inline(never)]
-    fn from_bytes_impl(data: &[u8], settings: FontSettings, lazy: bool) -> FontResult<Font> {
-        #[cfg(not(feature = "std"))]
-        let lazy = {
-            let _ = lazy;
-            false
-        };
+    fn from_bytes_impl(
+        data: &[u8],
+        settings: FontSettings,
+        source: LazySource,
+    ) -> FontResult<Font> {
+        let lazy = source.is_some();
         let hash = crate::hash::hash(&data);
 
         let face = match Face::parse(&data, settings.collection_index) {
@@ -393,15 +407,13 @@ impl Font {
 
         Ok(Font {
             #[cfg(feature = "std")]
-            lazy: if lazy {
-                Some(std::sync::Arc::new(LazyGeometry {
-                    bytes: data.to_vec(),
+            lazy: source.map(|bytes| {
+                std::sync::Arc::new(LazyGeometry {
+                    bytes,
                     loaded,
                     cache: std::sync::Mutex::new((std::collections::VecDeque::new(), 0)),
-                }))
-            } else {
-                None
-            },
+                })
+            }),
             name,
             glyphs,
             char_to_glyph,

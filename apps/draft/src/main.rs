@@ -14,6 +14,8 @@
 //! computer from its menu.
 
 mod keyboards;
+mod layout;
+mod library;
 mod manuscript;
 mod pages;
 mod shelf;
@@ -26,9 +28,11 @@ use kobo_sdk::keyboard::{Keyboard, Pressed, TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, DeviceRequest, DeviceResult, Glyph, Key, KeyPress,
     KoboApp, LandscapeTurn, Orientation, ParagraphPresentation, Position, RichTextSpan, Screen,
-    ScreenBuilder, StoreResult, TextPresentation, TextScale,
+    ScreenBuilder, StoreResult, TaskId, TaskOutcome, TextPresentation, TextScale,
 };
 use kobo_state::record::{self, Schema};
+use kobo_state::writing::{Books, BOOKS_KEY};
+use library::{Naming, NEW_BOOK};
 use manuscript::{Edit, Manuscript};
 use pages::{Page, Pages};
 use shelf::{piece_key, Saver, Shelf, LIST_KEY};
@@ -71,6 +75,7 @@ const ENTER: &str = "Enter";
 /// What the writer chose, kept between sessions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Settings {
+    layout: layout::Layout,
     /// Whether the keys are drawn on the panel.
     keys: bool,
     /// Whether the reader is on its side.
@@ -94,6 +99,7 @@ impl Default for Settings {
         Self {
             // Shown until a key arrives from a real keyboard, because a
             // blank page with no keys and no keyboard is a dead end.
+            layout: layout::US,
             keys: true,
             sideways: false,
             other_side: false,
@@ -113,6 +119,9 @@ impl Settings {
             .set("keys", self.keys)
             .set("sideways", self.sideways)
             .set("other_side", self.other_side);
+        if self.layout != layout::US {
+            record = record.set("layout", self.layout.id);
+        }
         if let Some(open) = self.open {
             record = record.set("open", open.to_string());
         }
@@ -133,6 +142,12 @@ impl Settings {
         let flag = |key: &str| restored.payload.get(key).and_then(Value::as_bool);
         let defaults = Self::default();
         Self {
+            layout: restored
+                .payload
+                .get("layout")
+                .and_then(Value::as_str)
+                .and_then(layout::by_id)
+                .unwrap_or(layout::US),
             keys: flag("keys").unwrap_or(defaults.keys),
             sideways: flag("sideways").unwrap_or(defaults.sideways),
             other_side: flag("other_side").unwrap_or(defaults.other_side),
@@ -179,6 +194,7 @@ enum Menu {
     #[default]
     Closed,
     List,
+    New,
     Page,
     Row(u32),
 }
@@ -193,9 +209,6 @@ struct Writing {
     shown: usize,
     /// The last page as it was last set, so drawing it again costs nothing.
     last: Page,
-    /// The count at the foot of the page. It moves when a paragraph ends
-    /// and when a page is turned, never under a sentence being typed.
-    counted: usize,
     /// How many pieces of this draft the store has been given.
     staged: usize,
     /// Whether the list of drafts has been saved with this draft in it.
@@ -212,28 +225,40 @@ struct Opening {
     to_copy: bool,
 }
 
+// The four startup reads can complete independently and in any order.
+#[allow(clippy::struct_excessive_bools)]
 struct Draft {
     view: View,
     /// The screen Back returns to from the keyboards and from a copy.
     behind: View,
     settings: Settings,
     shelf: Shelf,
+    books: Books,
+    books_read: bool,
+    books_damaged: bool,
+    book: Option<usize>,
+    moving: Option<u32>,
     /// Every key in the store: as it listed them, and as changed since.
     keys: BTreeSet<String>,
     settings_read: bool,
     list_read: bool,
     keys_read: bool,
     saver: Saver,
+    /// A bounded wait also saves unfinished words when the writer pauses.
+    checkpoint: Option<TaskId>,
     writing: Option<Writing>,
     opening: Option<Opening>,
     keyboard: Keyboard,
     menu: Menu,
     deleting: Option<u32>,
     /// The draft being given a name, while the field for it is open.
-    renaming: Option<u32>,
+    renaming: Option<Naming>,
     name_entry: TextEntry,
     list_page: usize,
+    selected_row: Option<u32>,
     keyboards: Keyboards,
+    composer: layout::Composer,
+    title_keys: Option<Keyboard>,
     copy: Option<Export>,
     /// One line said over the list of drafts, about the last thing asked.
     notice: Option<String>,
@@ -253,11 +278,17 @@ impl Default for Draft {
             behind: View::Drafts,
             settings: Settings::default(),
             shelf: Shelf::default(),
+            books: Books::default(),
+            books_read: false,
+            books_damaged: false,
+            book: None,
+            moving: None,
             keys: BTreeSet::new(),
             settings_read: false,
             list_read: false,
             keys_read: false,
             saver: Saver::default(),
+            checkpoint: None,
             writing: None,
             opening: None,
             keyboard: Keyboard::new(),
@@ -266,7 +297,10 @@ impl Default for Draft {
             renaming: None,
             name_entry: TextEntry::new(),
             list_page: 0,
+            selected_row: None,
             keyboards: Keyboards::default(),
+            composer: layout::Composer::default(),
+            title_keys: None,
             copy: None,
             notice: None,
             unreadable: "",
@@ -277,6 +311,8 @@ impl Default for Draft {
 }
 
 /// What is said when one draft cannot be read.
+const STORE_UNREADABLE: &str =
+    "Draft could not read storage. Reopen Draft to try again. Your writing was left in place.";
 const DRAFT_UNREADABLE: &str = "This draft could not be read. It has been left as it is.";
 /// What is said when the list of drafts was written by a later release.
 const LIST_TOO_NEW: &str = "Update Draft to open the drafts on this reader.";
@@ -336,6 +372,9 @@ impl Draft {
     /// What the draft with `id` is called: the name the writer gave it, or
     /// else its first line, as `first_line` says it now.
     fn called(&self, id: u32, first_line: String) -> String {
+        if let Some(title) = self.chapter_title(id) {
+            return title;
+        }
         self.shelf
             .get(id)
             .and_then(|entry| entry.name.clone())
@@ -366,7 +405,14 @@ impl Draft {
         // The line's words do not change its height, so any will do.
         let foot = self.foot(ScreenBuilder::new(APP), "0 words").build();
         let size = self.settings.size;
-        move |paragraphs: &[(u32, &str)]| measuring.paginate_page(paragraphs, Some(&foot), size)
+        let panel_keys = self.settings.keys;
+        move |paragraphs: &[(u32, &str)]| {
+            if panel_keys {
+                measuring.paginate_page(paragraphs, Some(&foot), size)
+            } else {
+                pages::typewriter(paragraphs, measuring.metrics(), size)
+            }
+        }
     }
 
     /// Sets the whole draft again, after the page changed shape.
@@ -379,7 +425,6 @@ impl Draft {
         paragraphs.push(&last);
         writing.last = writing.pages.lay_out(&paragraphs, &setter);
         writing.shown = writing.pages.count() - 1;
-        writing.counted = writing.words.words();
     }
 
     /// Follows a key at the end of the draft: sets the last pages again,
@@ -399,11 +444,13 @@ impl Draft {
         // A key pressed while reading back is a key pressed to write, so
         // the page being written comes back.
         writing.shown = writing.pages.count() - 1;
-        if edit == Edit::Paragraph || reading_back {
-            writing.counted = writing.words.words();
-        }
         if edit == Edit::Paragraph || (edit == Edit::Typed && word_ended) {
             self.save_point(context, edit == Edit::Paragraph);
+        } else if edit == Edit::Typed && self.checkpoint.is_none() {
+            self.checkpoint = context.spawn(kobo_sdk::Task::Sleep { seconds: 2 });
+            if self.checkpoint.is_none() {
+                self.save_point(context, false);
+            }
         }
         self.show(context);
     }
@@ -426,8 +473,8 @@ impl Draft {
         let pieces = writing.words.pieces();
         for gone in pieces..writing.staged {
             let key = piece_key(writing.id, gone);
-            self.saver.forget(&key, context);
             self.keys.remove(&key);
+            self.saver.retire(key);
         }
         let first_changed = writing.staged.saturating_sub(1).min(pieces - 1);
         for piece in first_changed..pieces {
@@ -438,16 +485,18 @@ impl Draft {
             );
             self.keys.insert(key);
         }
+        let resized = pieces != writing.staged;
         writing.staged = pieces;
-        if describe || !writing.listed {
+        if describe || !writing.listed || resized {
             let changed = self.shelf.describe(
                 writing.id,
                 writing.words.title(),
                 writing.words.words(),
                 now,
             );
-            if changed || !writing.listed {
-                self.saver.put(LIST_KEY, self.shelf.encode());
+            let pieces_changed = self.shelf.note_pieces(writing.id, pieces);
+            if changed || !writing.listed || pieces_changed {
+                self.saver.put_index(LIST_KEY, self.shelf.encode());
                 writing.listed = true;
             }
         }
@@ -456,11 +505,13 @@ impl Draft {
 
     /// Whether another draft can be started.
     fn has_room(&self) -> bool {
-        self.keys
-            .iter()
-            .filter(|key| shelf::piece_of(key).is_some())
-            .count()
-            < shelf::MAX_PIECES
+        self.shelf.can_add()
+            && self
+                .keys
+                .iter()
+                .filter(|key| shelf::piece_of(key).is_some())
+                .count()
+                < shelf::MAX_PIECES
     }
 
     fn new_draft(&mut self, context: &mut Context) {
@@ -488,13 +539,13 @@ impl Draft {
         staged: usize,
         listed: bool,
     ) {
+        self.book = self.books.containing(id);
         self.writing = Some(Writing {
             id,
             words,
             pages: Pages::default(),
             shown: 0,
             last: Page::new(),
-            counted: 0,
             staged,
             listed,
         });
@@ -511,6 +562,10 @@ impl Draft {
     fn open(&mut self, context: &mut Context, id: u32, to_copy: bool) {
         let keys = self.keys.iter().cloned().collect::<Vec<_>>();
         let expected = shelf::pieces_of(id, &keys);
+        if expected > kobo_sdk::MAX_STORE_KEYS || !self.shelf.complete(id, expected) {
+            self.could_not_open(context);
+            return;
+        }
         self.opening = Some(Opening {
             id,
             expected,
@@ -553,22 +608,24 @@ impl Draft {
             ) => String::from_utf8(bytes).ok(),
             _ => None,
         };
-        let Some(text) = text else {
-            self.opening = None;
-            // Not the draft to come back to, or every start would open on
-            // this message.
-            self.settings.open = None;
-            self.stage_settings();
-            self.saver.flush(context);
-            self.unreadable = DRAFT_UNREADABLE;
-            self.view = View::Unreadable;
-            self.show(context);
+        let Some(text) = text.filter(|piece| piece.ends_with('\n') && !piece.contains('\0')) else {
+            self.could_not_open(context);
             return;
         };
         opening.pieces.push(text);
         if opening.pieces.len() == opening.expected {
             self.finish_opening(context);
         }
+    }
+
+    fn could_not_open(&mut self, context: &mut Context) {
+        self.opening = None;
+        self.settings.open = None;
+        self.stage_settings();
+        self.saver.flush(context);
+        self.unreadable = DRAFT_UNREADABLE;
+        self.view = View::Unreadable;
+        self.show(context);
     }
 
     fn finish_opening(&mut self, context: &mut Context) {
@@ -581,8 +638,22 @@ impl Draft {
             self.saver
                 .loaded(&piece_key(opening.id, piece), text.into_bytes());
         }
-        let listed = self.shelf.get(opening.id).is_some();
+        if words.is_blank() && self.shelf.get(opening.id).is_some_and(|e| e.words > 0) {
+            self.could_not_open(context);
+            return;
+        }
+        // Recover a save interrupted after the text landed but before
+        // the index did. Only trust pieces after reading and validating
+        // the entire draft. Legacy lists have no stored piece count.
+        let entry = self.shelf.get(opening.id);
+        let listed = entry.is_some();
+        let recovered = entry.is_some_and(|e| {
+            (e.pieces != 0 && staged > e.pieces) || (e.words == 0 && !words.is_blank())
+        });
         self.begin_writing(context, opening.id, words, staged, listed);
+        if recovered {
+            self.save_point(context, true);
+        }
         if opening.to_copy {
             self.copy(context, View::Drafts);
         } else {
@@ -592,9 +663,10 @@ impl Draft {
 
     /// Leaves the page for the list of drafts.
     fn close_page(&mut self, context: &mut Context) {
+        self.composer.clear();
         self.save_point(context, true);
         if let Some(writing) = self.writing.take() {
-            if writing.words.is_blank() {
+            if writing.words.is_blank() && self.book.is_none() {
                 // Nothing on it, so nothing to keep and nothing to list. A
                 // page that never reached the store leaves no trace there.
                 if writing.listed || writing.staged > 0 {
@@ -607,7 +679,8 @@ impl Draft {
         self.settings.open = None;
         self.stage_settings();
         self.saver.flush(context);
-        self.saver.release_settled(&[LIST_KEY, SETTINGS_KEY]);
+        self.saver
+            .release_settled(&[LIST_KEY, SETTINGS_KEY, BOOKS_KEY]);
         self.view = View::Drafts;
         self.menu = Menu::Closed;
         self.list_page = 0;
@@ -626,15 +699,17 @@ impl Draft {
             self.keys.remove(&key);
         }
         if self.shelf.get(id).is_some() {
+            self.detach(id);
             self.shelf.remove(id);
-            self.saver.put(LIST_KEY, self.shelf.encode());
+            self.saver.put_index(LIST_KEY, self.shelf.encode());
         }
         self.saver.flush(context);
     }
 
     /// Decides what to open on, once the store has said what is here.
     fn begin(&mut self, context: &mut Context) {
-        if !(self.settings_read && self.list_read && self.keys_read) || self.view != View::Starting
+        if !(self.settings_read && self.list_read && self.keys_read && self.books_read)
+            || self.view != View::Starting
         {
             return;
         }
@@ -644,8 +719,10 @@ impl Draft {
             return;
         }
         let keys = self.keys.iter().cloned().collect::<Vec<_>>();
-        if self.shelf.reconcile(&keys) {
-            self.saver.put(LIST_KEY, self.shelf.encode());
+        let recovered = self.shelf.reconcile(&keys);
+        self.books.reconcile(&mut self.shelf);
+        if recovered {
+            self.saver.put_index(LIST_KEY, self.shelf.encode());
             self.saver.flush(context);
         }
         // A reader that has already said how it is held is believed over
@@ -667,7 +744,7 @@ impl Draft {
         {
             Some(id) => self.open(context, id, false),
             // Nothing written yet, so the first thing shown is a page.
-            None if self.shelf.is_empty() => self.new_draft(context),
+            None if self.shelf.is_empty() && !self.books_damaged => self.new_draft(context),
             None => {
                 self.view = View::Drafts;
                 self.show(context);
@@ -679,6 +756,7 @@ impl Draft {
     /// where Back goes afterwards.
     fn copy(&mut self, context: &mut Context, from: View) {
         // Saved first, so the copy and the reader agree.
+        self.composer.clear();
         self.save_point(context, true);
         self.menu = Menu::Closed;
         let Some(writing) = self.writing.as_ref() else {
@@ -777,13 +855,10 @@ impl Draft {
         let measuring = context.measuring(self.orientation());
         let screen = match self.view {
             View::Starting | View::Opening => ScreenBuilder::new(APP).top_bar("Draft").build(),
-            View::Drafts if self.renaming.is_some() => ScreenBuilder::new(APP)
-                .top_bar("Rename")
-                .text_entry(&self.name_entry, "Draft name", "Save")
-                .build(),
+            View::Drafts if self.renaming.is_some() => self.naming_screen(),
             View::Drafts => self.drafts(&measuring),
             View::Page => self.page(context),
-            View::Keyboards => self.keyboards.screen(&measuring),
+            View::Keyboards => self.keyboards.screen(&measuring, self.settings.layout),
             View::Copy => self
                 .copy
                 .as_ref()
@@ -799,96 +874,6 @@ impl Draft {
         context.set_screen(screen);
     }
 
-    fn drafts(&self, measuring: &Context) -> Screen {
-        let now = self.clock.now().ok();
-        let entries = self.shelf.newest_first();
-        let head = || {
-            let mut screen = ScreenBuilder::new(APP)
-                .top_bar("Drafts")
-                .top_bar_action(NEW, "New")
-                .top_bar_overflow(
-                    LIST_MORE,
-                    self.menu == Menu::List,
-                    [(KEYBOARD, "Bluetooth keyboard")]
-                        .into_iter()
-                        .chain(self.turn_items()),
-                );
-            if let Some(notice) = &self.notice {
-                screen = screen.banner(BannerLevel::Info, notice.clone());
-            }
-            screen
-        };
-        if entries.is_empty() {
-            return head()
-                .empty_state("No drafts.")
-                .primary_button(NEW, "New draft")
-                .build()
-                .with_own_back(self.menu != Menu::Closed);
-        }
-        let rows = entries
-            .iter()
-            .map(|entry| {
-                let when = now
-                    .filter(|_| entry.updated > 0)
-                    .and_then(|now| kobo_sdk::when::spoken(entry.updated, now));
-                let count = word_count(entry.words);
-                (
-                    entry.id,
-                    measuring.one_line_row_with_menu(entry.shown(), false),
-                    when.map_or_else(|| count.clone(), |when| format!("{when} · {count}")),
-                )
-            })
-            .collect::<Vec<_>>();
-        let measured = rows
-            .iter()
-            .map(|(_, title, summary)| (title.as_str(), summary.as_str()))
-            .collect::<Vec<_>>();
-        let pages = measuring.paginate_rows_with_menu_under(
-            &measured,
-            false,
-            Position::AtTheFoot,
-            &head().build(),
-        );
-        let page = self.list_page.min(pages.len().saturating_sub(1));
-        let shown = pages
-            .get(page)
-            .into_iter()
-            .flatten()
-            .filter_map(|index| rows.get(*index))
-            .collect::<Vec<_>>();
-        let mut screen = head().rows_with_menu(shown.iter().map(|(id, title, summary)| {
-            (
-                format!("open-{id}"),
-                title.clone(),
-                summary.clone(),
-                Glyph::Note,
-                format!("menu-{id}"),
-            )
-        }));
-        if let Menu::Row(id) = self.menu {
-            if shown.iter().any(|(shown, _, _)| *shown == id) {
-                screen = screen.row_overflow(
-                    format!("menu-{id}"),
-                    true,
-                    [
-                        (format!("rename-{id}"), "Rename", Glyph::Tag),
-                        (format!("copy-{id}"), "Copy to computer", Glyph::Download),
-                        (format!("delete-{id}"), "Delete", Glyph::Trash),
-                    ],
-                );
-            }
-        }
-        if pages.len() > 1 {
-            screen = screen.page_turns(LIST_EARLIER, LIST_LATER).page_position(
-                u16::try_from(page + 1).unwrap_or(u16::MAX),
-                u16::try_from(pages.len()).unwrap_or(u16::MAX),
-            );
-        }
-        self.confirming(screen)
-            .build()
-            .with_own_back(self.menu != Menu::Closed || self.deleting.is_some())
-    }
-
     /// Adds the question asked before a draft is deleted, when one is being.
     fn confirming(&self, screen: ScreenBuilder) -> ScreenBuilder {
         let Some(id) = self.deleting else {
@@ -901,8 +886,12 @@ impl Draft {
             .map(|writing| self.called(id, writing.words.title()))
             .or_else(|| self.shelf.get(id).map(|entry| entry.shown().to_owned()))
             .unwrap_or_default();
-        screen.confirm(
-            "Delete this draft?",
+        screen.confirm_loss(
+            if self.book.is_some() {
+                "Delete this chapter?"
+            } else {
+                "Delete this draft?"
+            },
             title,
             (DELETE_YES, "Delete"),
             (DELETE_NO, "Keep"),
@@ -955,7 +944,14 @@ impl Draft {
                     (SMALLER, "Smaller text"),
                     (KEYBOARD, "Bluetooth keyboard"),
                     (COPY, "Copy to computer"),
-                    (DELETE, "Delete draft"),
+                    (
+                        DELETE,
+                        if self.book.is_some() {
+                            "Delete chapter"
+                        } else {
+                            "Delete draft"
+                        },
+                    ),
                 ]),
             );
         let dim = TextPresentation {
@@ -980,11 +976,16 @@ impl Draft {
             screen = screen.rich_text(text, spans, ParagraphPresentation::PLAIN);
         }
         if writing.words.is_blank() {
-            let hint = "Touch the top of the page for the menu.";
-            screen = screen.rich_text(hint, dimmed(hint), ParagraphPresentation::PLAIN);
+            let hint = self
+                .chapter_title(writing.id)
+                .unwrap_or_else(|| "Touch the top of the page for the menu.".into());
+            screen = screen.rich_text(hint.as_str(), dimmed(&hint), ParagraphPresentation::PLAIN);
+            if self.book.is_none() && !self.books_damaged && !writing.listed {
+                screen = screen.inline_action(NEW_BOOK, "New book");
+            }
         }
         let line = if at_the_end {
-            word_count(writing.counted)
+            word_count(writing.words.words())
         } else {
             format!("Page {} of {pages}", writing.shown + 1)
         };
@@ -1015,7 +1016,6 @@ impl Draft {
             return;
         }
         writing.shown = to;
-        writing.counted = writing.words.words();
         self.show(context);
     }
 
@@ -1053,6 +1053,14 @@ impl Draft {
                 self.menu = Menu::Closed;
             }
             self.show(context);
+        } else if action == action_id(NEW_BOOK)
+            && self
+                .writing
+                .as_ref()
+                .is_some_and(|w| w.words.is_blank() && !w.listed)
+            && !self.books_damaged
+        {
+            self.start_book_here(context);
         } else if action == action_id(PAGE_MORE) {
             self.menu = if self.menu == Menu::Page {
                 Menu::Closed
@@ -1076,6 +1084,7 @@ impl Draft {
         } else if action == action_id(SMALLER) {
             self.resize(context, false);
         } else if action == action_id(KEYBOARD) {
+            self.composer.clear();
             self.save_point(context, true);
             self.menu = Menu::Closed;
             self.behind = View::Page;
@@ -1119,6 +1128,15 @@ impl Draft {
         }
     }
 
+    fn hide_panel_keys(&mut self, context: &mut Context) {
+        if self.settings.keys {
+            self.settings.keys = false;
+            self.stage_settings();
+            self.saver.flush(context);
+            self.lay_out(context);
+        }
+    }
+
     fn type_text(&mut self, context: &mut Context, typed: &str) {
         let Some(writing) = self.writing.as_mut() else {
             return;
@@ -1131,7 +1149,10 @@ impl Draft {
                 changed => edit = changed,
             }
         }
-        let word_ended = typed.chars().last().is_some_and(char::is_whitespace);
+        // A sentence can end without a following space or time for the next checkpoint.
+        let word_ended = typed.chars().last().is_some_and(|c| {
+            c.is_whitespace() || matches!(c, '.' | '!' | '?' | '…' | '。' | '！' | '？')
+        });
         self.edited(context, edit, word_ended);
     }
 
@@ -1162,33 +1183,36 @@ impl Draft {
     fn rename(&mut self, context: &mut Context, id: u32, typed: &str) {
         let name = manuscript::title_of(&typed.split_whitespace().collect::<Vec<_>>().join(" "));
         let first_line = self.shelf.get(id).map(|entry| entry.title.clone());
-        let name = (Some(&name) != first_line.as_ref()).then_some(name);
+        let name = (self.book.is_some() || Some(&name) != first_line.as_ref()).then_some(name);
         if self.shelf.rename(id, name) {
-            self.saver.put(LIST_KEY, self.shelf.encode());
+            self.saver.put_index(LIST_KEY, self.shelf.encode());
             self.saver.flush(context);
         }
     }
 
-    /// The field a draft's name is typed in, while it is open.
-    fn naming_action(&mut self, context: &mut Context, id: u32, action: ActionId) {
-        if action == ActionId::BACK {
-            self.name_entry.close();
-            self.renaming = None;
-        } else {
-            match self.name_entry.handle(action) {
-                Some(Typing::Submitted(name)) => {
-                    self.renaming = None;
-                    self.rename(context, id, &name);
-                }
-                Some(Typing::Changed) => {}
-                Some(_) => self.renaming = None,
-                None => return,
-            }
-        }
-        self.show(context);
+    fn row_action(&self, action: ActionId) -> Option<(u32, &'static str)> {
+        let ids = self
+            .shelf
+            .newest_first()
+            .iter()
+            .filter(|entry| {
+                self.moving.is_none()
+                    && (self.books.containing(entry.id) == self.book
+                        || (self.book.is_none()
+                            && action == action_id(&format!("menu-{}", entry.id))))
+            })
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>();
+        ids.into_iter().find_map(|id| {
+            ["open", "menu", "rename", "copy", "delete"]
+                .into_iter()
+                .find(|verb| action == action_id(&format!("{verb}-{id}")))
+                .map(|verb| (id, verb))
+        })
     }
 
     fn drafts_action(&mut self, context: &mut Context, action: ActionId) {
+        self.selected_row = None;
         if let Some(id) = self.renaming {
             self.naming_action(context, id, action);
             return;
@@ -1204,9 +1228,10 @@ impl Draft {
             self.show(context);
             return;
         }
-        if action == ActionId::BACK {
-            self.menu = Menu::Closed;
-        } else if action == action_id(NEW) {
+        if self.library_action(context, action) {
+            return;
+        }
+        if action == action_id(NEW) && self.book.is_none() && self.moving.is_none() {
             self.new_draft(context);
             return;
         } else if action == action_id(LIST_MORE) {
@@ -1229,20 +1254,12 @@ impl Draft {
         } else if action == action_id(LIST_EARLIER) {
             self.list_page = self.list_page.saturating_sub(1);
         } else if action == action_id(LIST_LATER) {
-            self.list_page = self.list_page.saturating_add(1);
+            self.list_page = self
+                .list_page
+                .saturating_add(1)
+                .min(self.last_list_page(context));
         } else {
-            let ids = self
-                .shelf
-                .newest_first()
-                .iter()
-                .map(|entry| entry.id)
-                .collect::<Vec<_>>();
-            let Some((id, verb)) = ids.into_iter().find_map(|id| {
-                ["open", "menu", "rename", "copy", "delete"]
-                    .into_iter()
-                    .find(|verb| action == action_id(&format!("{verb}-{id}")))
-                    .map(|verb| (id, verb))
-            }) else {
+            let Some((id, verb)) = self.row_action(action) else {
                 return;
             };
             match verb {
@@ -1260,10 +1277,16 @@ impl Draft {
                     let shown = self
                         .shelf
                         .get(id)
-                        .map(|entry| entry.shown().to_owned())
+                        .map(|entry| {
+                            if self.book.is_some() {
+                                entry.name.clone().unwrap_or_default()
+                            } else {
+                                entry.shown().to_owned()
+                            }
+                        })
                         .unwrap_or_default();
-                    self.name_entry.open_with(shown);
-                    self.renaming = Some(id);
+                    self.start_name(shown);
+                    self.renaming = Some(Naming::Draft(id));
                 }
                 "menu" => {
                     self.menu = if self.menu == Menu::Row(id) {
@@ -1289,17 +1312,29 @@ impl KoboApp for Draft {
         context.watch_orientation(true);
         context.store().load(SETTINGS_KEY);
         context.store().load(LIST_KEY);
+        context.store().load(BOOKS_KEY);
         context.store().list();
         self.show(context);
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        self.composer.clear();
         match self.view {
             View::Starting | View::Opening => {}
             View::Drafts => self.drafts_action(context, action),
             View::Page => self.page_action(context, action),
             View::Keyboards => {
-                if action == ActionId::BACK {
+                let measuring = context.measuring(self.orientation());
+                let before = self.settings.layout;
+                if self
+                    .keyboards
+                    .layout_action(&measuring, action, &mut self.settings.layout)
+                {
+                    if self.settings.layout != before {
+                        self.stage_settings();
+                        self.saver.flush(context);
+                    }
+                } else if action == ActionId::BACK {
                     self.view = self.behind;
                 } else if !self.keyboards.act(context, action) {
                     return;
@@ -1319,7 +1354,7 @@ impl KoboApp for Draft {
                 self.show(context);
             }
             View::Unreadable => {
-                if action == ActionId::BACK {
+                if action == ActionId::BACK && self.unreadable == DRAFT_UNREADABLE {
                     self.unreadable = "";
                     self.view = View::Drafts;
                     self.show(context);
@@ -1329,6 +1364,24 @@ impl KoboApp for Draft {
     }
 
     fn on_key(&mut self, context: &mut Context, press: KeyPress) {
+        if self.view == View::Keyboards && !press.repeat {
+            let action = match press.key {
+                Key::Escape => ActionId::BACK,
+                Key::PageDown | Key::Right => action_id(keyboards::LATER),
+                Key::PageUp | Key::Left => action_id(keyboards::EARLIER),
+                _ => return,
+            };
+            self.on_action(context, action);
+            return;
+        }
+        if self.view == View::Drafts {
+            if let Some(target) = self.renaming {
+                self.title_key(context, target, press);
+            } else if !press.repeat {
+                self.library_key(context, press);
+            }
+            return;
+        }
         if self.view != View::Page || self.deleting.is_some() || self.saver.failure().is_some() {
             return;
         }
@@ -1338,17 +1391,27 @@ impl KoboApp for Draft {
         if press.repeat && press.key != Key::Backspace {
             return;
         }
-        if let Some(character) = press.typed() {
-            // A real keyboard is here, so the keys on the panel give their
-            // room back to the page. Show keys brings them back.
-            if self.settings.keys {
-                self.settings.keys = false;
-                self.stage_settings();
-                self.saver.flush(context);
-                self.lay_out(context);
+        if self.menu == Menu::Closed
+            && !press.repeat
+            && library::new_book_key(press)
+            && self
+                .writing
+                .as_ref()
+                .is_some_and(|w| !w.listed && w.words.is_blank())
+            && !self.books_damaged
+        {
+            self.hide_panel_keys(context);
+            self.page_action(context, action_id(NEW_BOOK));
+            return;
+        }
+        if let Some(text) = self.composer.input(self.settings.layout, press) {
+            let keys = self.settings.keys;
+            self.hide_panel_keys(context);
+            if !text.is_empty() {
+                self.type_text(context, &text);
+            } else if keys {
+                self.show(context);
             }
-            let mut buffer = [0; 4];
-            self.type_text(context, character.encode_utf8(&mut buffer));
             return;
         }
         match press.key {
@@ -1360,8 +1423,15 @@ impl KoboApp for Draft {
                 self.edited(context, edit, true);
             }
             Key::Backspace => self.erase(context, press.modifiers.is_shortcut()),
-            Key::PageUp => self.turn_page(context, false),
-            Key::PageDown => self.turn_page(context, true),
+            // Words are only ever added at the end, so an arrow has no caret to
+            // move and turns the page, which small keyboards have no other key
+            // for. Held with another key it is a shortcut, and not this one.
+            Key::Left | Key::Up | Key::PageUp if !press.modifiers.is_shortcut() => {
+                self.turn_page(context, false);
+            }
+            Key::Right | Key::Down | Key::PageDown if !press.modifiers.is_shortcut() => {
+                self.turn_page(context, true);
+            }
             Key::Escape => {
                 self.close_page(context);
                 self.show(context);
@@ -1389,9 +1459,40 @@ impl KoboApp for Draft {
         }
     }
 
+    fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if self.checkpoint == Some(task) {
+            self.checkpoint = None;
+            if self.view == View::Page {
+                self.save_point(context, false);
+            }
+            return;
+        }
+        if self.keyboards.on_task(context, task, &outcome) && self.view == View::Keyboards {
+            self.show(context);
+        }
+    }
+
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
         if self.view == View::Page {
             self.turn_page(context, forward);
+        } else if self.view == View::Keyboards {
+            self.on_action(
+                context,
+                action_id(if forward {
+                    keyboards::LATER
+                } else {
+                    keyboards::EARLIER
+                }),
+            );
+        } else if self.view == View::Drafts
+            && self.menu == Menu::Closed
+            && self.renaming.is_none()
+            && self.deleting.is_none()
+        {
+            self.drafts_action(
+                context,
+                action_id(if forward { LIST_LATER } else { LIST_EARLIER }),
+            );
         }
     }
 
@@ -1416,6 +1517,18 @@ impl KoboApp for Draft {
                 self.settings_read = true;
                 self.begin(context);
             }
+            BOOKS_KEY => {
+                if let StoreResult::Loaded { value, .. } = result {
+                    match Books::restore(value.as_deref()) {
+                        Ok(books) => self.books = books,
+                        Err(_) => self.books_damaged = true,
+                    }
+                } else {
+                    self.unreadable = STORE_UNREADABLE;
+                }
+                self.books_read = true;
+                self.begin(context);
+            }
             LIST_KEY => {
                 if let StoreResult::Loaded { value, .. } = &result {
                     match Shelf::restore(value.as_deref()) {
@@ -1428,6 +1541,8 @@ impl KoboApp for Draft {
                         // are what say which drafts exist.
                         Err(_) => {}
                     }
+                } else {
+                    self.unreadable = STORE_UNREADABLE;
                 }
                 self.list_read = true;
                 self.begin(context);
@@ -1456,7 +1571,9 @@ impl KoboApp for Draft {
         }
         // Whatever was staged while that write was out goes now.
         self.saver.flush(context);
-        if failed_before != self.saver.failure().is_some() && self.view == View::Page {
+        if failed_before != self.saver.failure().is_some()
+            && matches!(self.view, View::Page | View::Drafts)
+        {
             self.show(context);
         }
     }
@@ -1476,9 +1593,9 @@ impl KoboApp for Draft {
                 self.keys_read = true;
                 self.begin(context);
             }
-            // A store that will not even list is one with nothing in it
-            // that can be opened, and a page can still be written on.
+            // Without a reliable list even a fresh-looking ID might overwrite a draft.
             StoreResult::Denied(_) if !self.keys_read => {
+                self.unreadable = STORE_UNREADABLE;
                 self.keys_read = true;
                 self.begin(context);
             }
@@ -1487,10 +1604,12 @@ impl KoboApp for Draft {
     }
 
     fn on_background(&mut self, context: &mut Context) {
+        self.composer.clear();
         self.save_point(context, true);
     }
 
     fn on_suspend(&mut self, context: &mut Context) {
+        self.composer.clear();
         self.save_point(context, true);
     }
 
@@ -1499,6 +1618,7 @@ impl KoboApp for Draft {
     }
 
     fn on_exit(&mut self, context: &mut Context) {
+        self.composer.clear();
         self.save_point(context, true);
     }
 }

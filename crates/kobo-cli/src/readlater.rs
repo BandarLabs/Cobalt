@@ -123,7 +123,7 @@ fn collect(arguments: &[String], readers: bool) -> Result<Collected, String> {
     Ok(found)
 }
 
-fn checked_server(server: &str) -> Result<String, String> {
+pub(crate) fn checked_server(server: &str) -> Result<String, String> {
     let server = server.trim().trim_end_matches('/');
     if !server.starts_with("https://")
         || !kobo_sdk::permissions::credentials::servers::valid_server(server)
@@ -231,7 +231,7 @@ pub(crate) fn connect(arguments: &[String]) -> Result<(), String> {
     })
 }
 
-fn read_sign_in(input: impl std::io::Read) -> Result<(String, String), String> {
+pub(crate) fn read_sign_in(input: impl std::io::Read) -> Result<(String, String), String> {
     let invalid = "Enter your Wallabag client secret and password.";
     let pair: (String, String) =
         serde_json::from_reader(input.take(32_768)).map_err(|_| invalid)?;

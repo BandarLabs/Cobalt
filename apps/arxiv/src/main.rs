@@ -36,7 +36,7 @@ use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, Glyph, KoboApp, RowLead, Screen, ScreenBuilder,
     ShelfDownload, ShelfProgress, StoreResult, Task, TaskError, TaskId, TaskOutcome,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
@@ -131,6 +131,16 @@ const MAX_KEPT: usize = 96;
 /// few illustrations can exceed a megabyte. Allow a full transport packet
 /// and keep the existing incomplete-article warning for longer responses.
 const FULL_TEXT_BYTES: u32 = 4 * 1024 * 1024;
+
+// Bound both the download and the number of markup tokens the reader must
+// allocate. A dense table or MathML document can fit millions of tiny tags.
+// The longest papers seen carry about 150,000, a thousand formulae or more
+// each written out twice, and those are papers somebody wants to read.
+fn within_render_budget(bytes: &[u8]) -> bool {
+    const MAX_TAGS: usize = 200_000;
+    bytes.len() <= FULL_TEXT_BYTES as usize
+        && bytes.iter().filter(|&&b| b == b'<').nth(MAX_TAGS).is_none()
+}
 
 /// The headings arXiv's subjects are offered under, in arXiv's own order.
 ///
@@ -722,6 +732,7 @@ struct Kept {
 #[derive(Clone, Debug)]
 enum AbstractBlock {
     Title(String),
+    Authors(String),
     Fact(String),
     Body(String),
 }
@@ -729,23 +740,62 @@ enum AbstractBlock {
 impl AbstractBlock {
     fn text(&self) -> &str {
         match self {
-            Self::Title(text) | Self::Fact(text) | Self::Body(text) => text,
+            Self::Title(text) | Self::Authors(text) | Self::Fact(text) | Self::Body(text) => text,
         }
     }
     fn with_text(&self, text: String) -> Self {
         match self {
             Self::Title(_) => Self::Title(text),
+            Self::Authors(_) => Self::Authors(text),
             Self::Fact(_) => Self::Fact(text),
             Self::Body(_) => Self::Body(text),
         }
     }
-    fn add(&self, screen: ScreenBuilder) -> ScreenBuilder {
+    fn add(&self, screen: ScreenBuilder, first: bool) -> ScreenBuilder {
         match self {
             Self::Title(text) => screen.heading(text.clone()),
+            Self::Authors(text) => screen.text(text.clone()),
             Self::Fact(text) => screen.secondary(text.clone()),
-            Self::Body(text) => screen.text(text.clone()),
+            Self::Body(text) => screen.rich_text(
+                text.clone(),
+                Vec::new(),
+                kobo_sdk::ParagraphPresentation {
+                    line_height_percent: 107,
+                    margin_before_em: if first { 0 } else { 23 },
+                    ..kobo_sdk::ParagraphPresentation::PLAIN
+                },
+            ),
         }
     }
+}
+
+/// Keep a lone word on the last line with its neighbour if the pair fits.
+/// The listing, stored title and top bar keep the original spelling.
+fn abstract_title(title: &str, context: &Context) -> String {
+    let Some((before, last)) = title.rsplit_once(' ') else {
+        return title.to_owned();
+    };
+    let lines = |text: &str| {
+        let screen = ScreenBuilder::new("arxiv-title").heading(text).build();
+        screen
+            .layout_for(&context.metrics())
+            .nodes
+            .into_iter()
+            .find(|node| node.id == screen.nodes[0].id())
+            .map(|node| node.text_lines)
+            .unwrap_or_default()
+    };
+    let original = lines(title);
+    if original.last().is_some_and(|line| line == last) {
+        let paired = format!("{before}\u{a0}{last}");
+        let wrapped = lines(&paired);
+        if wrapped.len() == original.len()
+            && wrapped.last().is_some_and(|line| line.contains('\u{a0}'))
+        {
+            return paired;
+        }
+    }
+    title.to_owned()
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -817,9 +867,11 @@ struct Arxiv {
     listing_offline: bool,
     /// How far back listings reach.
     window: Window,
-    /// Set when Keep was pressed from an abstract, so that the fetch it
-    /// started ends in the library rather than only on the screen.
-    keep_when_fetched: bool,
+    /// Saves outlive their abstract. Each owns the paper it was requested for,
+    /// even when a different listing has replaced the one it came from.
+    saving: BTreeMap<TaskId, Paper>,
+    /// A background failure belongs in Library, not on another paper.
+    library_error: Option<String>,
     /// Every paper kept for offline reading, newest first.
     library: Vec<Kept>,
     /// Whether the open paper was reached from the library rather than a
@@ -871,20 +923,28 @@ struct Arxiv {
     opening: Option<String>,
     /// A rendering kept before figures were, on its way off the shelf.
     loading: Option<ShelfDownload>,
-    /// Whether the rendering being read came from that older kind of file,
-    /// which is the moment to rewrite it with its figures.
-    from_legacy: bool,
-    /// Which paper the transfer in flight is for, since a shelf answer names
-    /// only the blob.
-    transferring: Option<String>,
     /// The reading position of the open paper, loaded before the paper is and
     /// held until the reader can be given it.
     place: Option<Memory>,
 }
 
+const NO_RENDERING: &str = "arXiv has no readable rendering of this paper, only a PDF.";
+
 /// Said when Keep fetched a paper longer than the reader fetches whole.
 const TOO_LONG_TO_KEEP: &str =
     "This paper is too long to keep for offline reading. Full text shows its beginning.";
+
+/// Reads a kept place back without the light level kept beside it.
+///
+/// Until this app could change the front light, its light button moved a
+/// number and nothing else, and that number was saved. Obeying it now would
+/// dim the lamp, or put it out, on opening a book. The page takes the level
+/// the lamp is already at instead.
+fn kept_place(bytes: &[u8]) -> Memory {
+    let mut place = Memory::decode(bytes);
+    place.light = None;
+    place
+}
 
 /// The store key a paper's reading position is written under.
 fn place_key(id: &str) -> String {
@@ -1216,31 +1276,40 @@ impl Arxiv {
         }
     }
 
-    /// Asks for arXiv's HTML rendering of the open paper.
     fn ask_full_text(&mut self, context: &mut Context) {
-        let Some(paper) = self.paper() else {
+        let Some(id) = self.paper().map(|paper| paper.id.clone()) else {
             return;
         };
-        let url = format!("{}/{}", html_base(), escape_path(&paper.id));
-        // Asked for now rather than when the rendering lands, so that the
-        // place is already in hand by the time there is a document to put
-        // it into. The store is on the same machine and the paper is at the
-        // other end of the internet, so the race is not close.
-        let id = paper.id.clone();
+        if self.is_offline(&id) {
+            self.read_from_shelf(context, id);
+            return;
+        }
         self.ask_place(context, &id);
-        self.trouble = None;
         self.truncated = false;
         self.formulae_as_text = false;
-        match context.spawn_retrying(Task::Fetch {
-            url,
+        if let Some(task) = self.fetch_paper(context, &id) {
+            self.task = Some((task, Awaiting::FullText));
+        }
+    }
+
+    fn fetch_paper(&mut self, context: &mut Context, id: &str) -> Option<TaskId> {
+        self.trouble = None;
+        let task = context.spawn_retrying(Task::Fetch {
+            url: format!("{}/{}", html_base(), escape_path(id)),
             offset: 0,
             max_bytes: FULL_TEXT_BYTES,
             credential: None,
             headers: Vec::new(),
-        }) {
-            Some(task) => self.task = Some((task, Awaiting::FullText)),
-            None => self.trouble = Some("This paper is already loading.".to_owned()),
+        });
+        if task.is_none() {
+            self.trouble = Some("Another paper is loading. Try again.".to_owned());
         }
+        task
+    }
+
+    fn saving_paper(&self) -> bool {
+        self.paper()
+            .is_some_and(|paper| self.saving.values().any(|saved| saved.id == paper.id))
     }
 
     /// Opens the abstract with its title and facts kept in their own type levels.
@@ -1253,11 +1322,18 @@ impl Arxiv {
 
     fn reflow_abstract(&mut self, context: &Context) {
         let Some(paper) = self.paper() else { return };
-        let blocks = std::iter::once(AbstractBlock::Title(paper.title.clone()))
+        let blocks = std::iter::once(AbstractBlock::Title(abstract_title(&paper.title, context)))
             .chain(
                 fact_lines(paper, now())
                     .into_iter()
-                    .map(AbstractBlock::Fact),
+                    .enumerate()
+                    .map(|(index, text)| {
+                        if index == 0 && !paper.authors.is_empty() {
+                            AbstractBlock::Authors(text)
+                        } else {
+                            AbstractBlock::Fact(text)
+                        }
+                    }),
             )
             .chain(
                 paper
@@ -1303,8 +1379,8 @@ impl Arxiv {
 
     fn abstract_fits(&self, context: &Context, blocks: &[AbstractBlock]) -> bool {
         let mut screen = self.abstract_prefix();
-        for block in blocks {
-            screen = block.add(screen);
+        for (index, block) in blocks.iter().enumerate() {
+            screen = block.add(screen, index == 0);
         }
         screen
             .bottom_action_marked(FULL_TEXT, "Full text", Glyph::Book)
@@ -1731,6 +1807,25 @@ impl Arxiv {
         )
     }
 
+    // A date filter cannot recover a missing listing. Offer a way to
+    // reconnect alongside Retry when the reader is offline.
+    fn listing_failure(&self, screen: ScreenBuilder) -> Screen {
+        if self.listing_offline {
+            let failure = kobo_sdk::Failure::of(TaskError::Offline);
+            screen
+                .standard_state(failure.state, failure.advice)
+                .action_pair(
+                    (RETRY_LISTING, "Try again"),
+                    (kobo_sdk::JOIN_WIFI, "Join Wi-Fi"),
+                )
+        } else {
+            screen
+                .error_state(self.trouble.clone().unwrap_or_default())
+                .primary_button(RETRY_LISTING, "Try again")
+        }
+        .build()
+    }
+
     fn listing(&self, context: &Context) -> Screen {
         let title = self
             .query
@@ -1739,21 +1834,7 @@ impl Arxiv {
         let mut screen = ScreenBuilder::new("arxiv-listing").top_bar(title);
         let failed = self.papers.is_empty() && self.trouble.is_some();
         if failed && !self.waiting_for(Awaiting::Listing) {
-            // A listing that never arrived is not a listing with nothing in
-            // it, so it is drawn as the failure it is, with the way out of
-            // it. Off the network that is Join Wi-Fi beside Try again: the
-            // banner here used to say "Join Wi-Fi and try again" and offer
-            // only Try again, which fails the same way on a reader with no
-            // network. The date window is not offered either, since no date
-            // range brings a listing back that the network never sent.
-            return if self.listing_offline {
-                screen.failure_state(kobo_sdk::Failure::of(TaskError::Offline), RETRY_LISTING)
-            } else {
-                screen
-                    .error_state(self.trouble.clone().unwrap_or_default())
-                    .primary_button(RETRY_LISTING, "Try again")
-            }
-            .build();
+            return self.listing_failure(screen);
         }
         if let Some(trouble) = &self.trouble {
             screen = screen.banner(BannerLevel::Attention, trouble.clone());
@@ -1859,6 +1940,9 @@ impl Arxiv {
                 .build();
         }
         let mut screen = self.abstract_prefix();
+        if self.saving_paper() {
+            return screen.activity("Saving for offline reading", None).build();
+        }
         if self.waiting_for(Awaiting::FullText) {
             return screen.activity("Fetching the full text", None).build();
         }
@@ -1866,8 +1950,8 @@ impl Arxiv {
             return screen.activity("Opening the kept paper", None).build();
         }
         let page = self.page.min(self.pages.len().saturating_sub(1));
-        for block in self.pages.get(page).into_iter().flatten() {
-            screen = block.add(screen);
+        for (index, block) in self.pages.get(page).into_iter().flatten().enumerate() {
+            screen = block.add(screen, index == 0);
         }
         // Keeping is offered from the paper rather than from the reader,
         // because the reader's bar belongs to reading and every application
@@ -1908,6 +1992,7 @@ impl Arxiv {
 
     fn show(&mut self, context: &mut Context) {
         if self.view == View::Paper
+            && !self.saving_paper()
             && !self.waiting_for(Awaiting::FullText)
             && self.loading.is_none()
             && self.opening.is_none()
@@ -2059,20 +2144,17 @@ impl Arxiv {
         self.reveal = None;
     }
 
-    fn took_full_text(&mut self, context: &mut Context, bytes: &[u8]) {
-        let Ok(html) = std::str::from_utf8(bytes) else {
-            self.trouble = Some("That rendering was not text.".to_owned());
-            return;
-        };
+    fn took_full_text(&mut self, context: &mut Context, bytes: &[u8], legacy: bool) {
         let Some(paper) = self.paper().cloned() else {
             return;
         };
-        let legacy = std::mem::take(&mut self.from_legacy);
-        // Cut by the same rule every reader of web pages on this device uses,
-        // which for arXiv is the `<article>` LaTeXML wraps the paper in.
-        // Whether the paper arrived whole is still read from that tag: a
-        // rendering cut off at the byte ceiling has no closing one.
-        let body = kobo_html::article::main_content(html);
+        let (mut body, truncated) = match rendering(bytes) {
+            Ok(result) => result,
+            Err(message) => {
+                self.trouble = Some(message.to_owned());
+                return;
+            }
+        };
         // Handed to the reader whole. It parses the markup into the paper's
         // own structure -- its sections, its emphasis, its figures and their
         // captions -- and fetches the figures itself, one at a time, against
@@ -2093,18 +2175,20 @@ impl Arxiv {
         // that outran it opens at the top, which is where it would have
         // opened anyway.
         let memory = self.place.take().unwrap_or_default();
+        let original_len = body.len();
+        body.push_str(PAPER_STYLE);
         if !self.book.open_html(context, &body, &origin, memory) {
             self.formulae_as_text = false;
-            self.trouble =
-                Some("arXiv has no readable rendering of this paper, only a PDF.".to_owned());
+            self.trouble = Some(NO_RENDERING.to_owned());
             return;
         }
+        body.truncate(original_len);
         self.book.set_web_source(&origin);
         self.formulae_as_text = self.book.formulae_as_text();
         // A rendering cut off at the byte ceiling has no closing tag, which is
         // the honest signal: the fetched bytes are markup, and a paper can sit
         // at the transport limit with every word of it delivered.
-        self.truncated = !paper_body(html).contains("</article>");
+        self.truncated = truncated;
         self.book.mark_truncated(self.truncated);
         self.page = 0;
         self.view = View::FullText;
@@ -2117,28 +2201,14 @@ impl Arxiv {
         // time it is read, which is the one moment its rendering is already
         // in hand. Online, the figures come with it; offline, the new file is
         // no worse than the old one.
-        if legacy && !self.truncated && self.keep_on_device(context, &paper.id) {
-            self.upgrading.insert(paper.id.clone());
-        }
-        if std::mem::take(&mut self.keep_when_fetched) {
-            // Keep was the errand, not reading, so the reader stays on the
-            // abstract it was tapped from. Opening the full text used to hide
-            // the one sentence saying a paper could not be kept.
-            if self.fetched.is_some() {
-                self.keep_paper(context);
-            } else {
-                // Half a paper is not worth a place in a library that exists
-                // to be read without a network.
-                self.trouble = Some(TOO_LONG_TO_KEEP.to_owned());
-            }
-            // The book goes without its place being written: it was opened at
-            // that place and never read, and writing it would only repeat it.
-            self.book.close(context);
-            self.truncated = false;
-            self.formulae_as_text = false;
-            self.fetched = None;
-            self.view = View::Paper;
-            self.open_abstract(context);
+        if legacy
+            && !self.truncated
+            && self
+                .fetched
+                .as_deref()
+                .is_some_and(|body| self.keeper.keep_markup(context, &paper.id, &origin, body))
+        {
+            self.upgrading.insert(paper.id);
         }
     }
 
@@ -2207,37 +2277,78 @@ impl Arxiv {
         let Some(paper) = self.paper().cloned() else {
             return;
         };
-        if self.is_kept(&paper.id) {
+        if self.saving_paper() || self.is_kept(&paper.id) {
             return;
         }
+        if let Some(body) = self.fetched.take() {
+            self.trouble = self.store_paper(context, &paper, &body).err();
+            self.fetched = Some(body);
+        } else if let Err(reason) = self.check_library() {
+            self.trouble = Some(reason.to_owned());
+        } else if let Some(task) = self.fetch_paper(context, &paper.id) {
+            self.saving.insert(task, paper);
+        }
+    }
+
+    fn check_library(&self) -> Result<(), &'static str> {
         if self.library.len() >= MAX_KEPT || self.keeper.is_full() {
-            self.trouble = Some(
-                "The library is full. Remove a paper from it before keeping another.".to_owned(),
-            );
-            return;
+            return Err("The library is full. Remove a paper from it before keeping another.");
         }
         if self.keeper.failed {
-            self.trouble = Some(
-                "Nothing new can be kept until the library is saved. Open Library and tap \
-                 Try again."
-                    .to_owned(),
-            );
-            return;
+            return Err("Nothing new can be kept until the library is saved. Open Library and tap Try again.");
         }
-        let Some(size) = self.fetched.as_ref().map(String::len) else {
-            // What gets kept is the rendering, and from the abstract there
-            // is not one yet. Rather than telling somebody to press Full
-            // text and then press Keep again, fetch it and keep it when it
-            // lands: the two taps were always going to be the same errand.
-            self.keep_when_fetched = true;
-            self.ask_full_text(context);
-            return;
+        Ok(())
+    }
+
+    fn save_problem(&mut self, id: &str, reason: String) {
+        if self.paper().is_some_and(|active| active.id == id) {
+            self.trouble = Some(reason);
+        } else {
+            let message = format!("Could not save {id}. {reason}");
+            if self.view == View::Library {
+                self.trouble = Some(message);
+            } else {
+                self.library_error = Some(message);
+            }
+        }
+    }
+
+    /// Validate a background download without replacing the active reader,
+    /// changing its place, or fetching its figures a second time.
+    fn finish_save(
+        &mut self,
+        context: &mut Context,
+        paper: &Paper,
+        outcome: TaskOutcome,
+    ) -> Result<(), String> {
+        let bytes = match outcome {
+            TaskOutcome::Completed(bytes) => bytes,
+            TaskOutcome::Failed(error) => return Err(explain(error, Awaiting::FullText)),
+            TaskOutcome::Cancelled => return Ok(()),
         };
-        if !self.keep_on_device(context, &paper.id) {
-            // Refused because the reader is full, the one reason left by the
-            // time the checks above have passed.
-            self.trouble = Some(NO_ROOM.to_owned());
-            return;
+        let (body, truncated) = rendering(&bytes)?;
+        if truncated {
+            return Err(TOO_LONG_TO_KEEP.to_owned());
+        }
+        if kobo_doc::html::parse(&body).blocks.is_empty() {
+            return Err(NO_RENDERING.to_owned());
+        }
+        self.store_paper(context, paper, &body)
+    }
+
+    fn store_paper(
+        &mut self,
+        context: &mut Context,
+        paper: &Paper,
+        body: &str,
+    ) -> Result<(), String> {
+        if self.is_kept(&paper.id) {
+            return Ok(());
+        }
+        self.check_library()?;
+        let origin = format!("{}/{}", html_base(), escape_path(&paper.id));
+        if !self.keeper.keep_markup(context, &paper.id, &origin, body) {
+            return Err(NO_ROOM.to_owned());
         }
         self.pending.insert(paper.id.clone());
         // Listed as soon as the work starts rather than when it finishes, so
@@ -2251,23 +2362,12 @@ impl Arxiv {
                 id: paper.id.clone(),
                 title: paper.title.clone(),
                 authors: paper.byline(),
-                bytes: u32::try_from(size).unwrap_or(u32::MAX),
+                bytes: u32::try_from(body.len()).unwrap_or(u32::MAX),
                 progress: None,
             },
         );
         self.save_library(context);
-    }
-
-    /// Hands the open paper's rendering to the keeper, which fetches its
-    /// figures beside it and writes the lot to the shelf as one file.
-    fn keep_on_device(&mut self, context: &mut Context, id: &str) -> bool {
-        let Some(body) = self.fetched.as_deref() else {
-            return false;
-        };
-        // The same address the rendering was read from, so the figures it
-        // names resolve exactly as they do when the paper is open.
-        let origin = format!("{}/{}", html_base(), escape_path(id));
-        self.keeper.keep_markup(context, id, &origin, body)
+        Ok(())
     }
 
     /// Whether a kept paper opens with no network.
@@ -2424,13 +2524,19 @@ impl Arxiv {
             ..Paper::default()
         }];
         self.open = Some(0);
-        self.trouble = None;
-        self.ask_place(context, &kept.id);
         self.view = View::Paper;
-        if self.keeper.open(context, &kept.id) {
-            self.opening = Some(kept.id);
+        self.read_from_shelf(context, kept.id);
+    }
+
+    /// The caller owns the navigation history. Opening from the abstract
+    /// keeps its listing and metadata intact.
+    fn read_from_shelf(&mut self, context: &mut Context, id: String) {
+        self.trouble = None;
+        self.ask_place(context, &id);
+        if self.keeper.open(context, &id) {
+            self.opening = Some(id);
         } else {
-            self.open_legacy(context, &kept.id);
+            self.open_legacy(context, &id);
         }
     }
 
@@ -2439,8 +2545,6 @@ impl Arxiv {
         let mut download = ShelfDownload::new(blob_key(id)).at_most(FULL_TEXT_BYTES as usize);
         download.start(context);
         self.loading = Some(download);
-        self.transferring = Some(id.to_owned());
-        self.from_legacy = true;
     }
 
     /// Gives back everything the open paper was costing.
@@ -2449,11 +2553,25 @@ impl Arxiv {
         self.save_place(context);
         self.book.close(context);
         self.opening = None;
+        self.loading = None;
         self.keeper.stop_opening();
         self.truncated = false;
         self.formulae_as_text = false;
         self.fetched = None;
     }
+}
+
+// Apply at read time so existing downloads use the same spacing as new
+// papers. The HTML reader measures these margins before paginating.
+const PAPER_STYLE: &str = "<style>p { margin-top: 0.18em; }</style>";
+
+fn rendering(bytes: &[u8]) -> Result<(String, bool), &'static str> {
+    if !within_render_budget(bytes) {
+        return Err("This paper is too complex to display. Try the PDF instead.");
+    }
+    let html = std::str::from_utf8(bytes).map_err(|_| "That rendering was not text.")?;
+    let truncated = !paper_body(html).contains("</article>");
+    Ok((kobo_html::article::main_content(html), truncated))
 }
 
 /// Narrows a rendered paper to the paper.
@@ -2607,7 +2725,7 @@ impl KoboApp for Arxiv {
     /// arXiv's wordmark is red. The bar takes the same colour so the reader
     /// knows which archive this is.
     fn accent(&self) -> Option<kobo_sdk::Accent> {
-        Some(kobo_sdk::Accent::Red)
+        Some(kobo_sdk::Accent::Cobalt)
     }
 
     fn on_start(&mut self, context: &mut Context) {
@@ -2692,6 +2810,11 @@ impl KoboApp for Arxiv {
         }
 
         if action == ActionId::BACK {
+            // Discard late replies for the view we are leaving. Keep requests
+            // are independent and finish in the background.
+            if let Some((task, _)) = self.task.take() {
+                context.cancel(task);
+            }
             self.trouble = None;
             match self.view {
                 View::Subjects => return,
@@ -2708,8 +2831,7 @@ impl KoboApp for Arxiv {
                     self.group = None;
                 }
                 View::Paper => {
-                    self.opening = None;
-                    self.keeper.stop_opening();
+                    self.close_paper(context);
                     // A paper opened out of the library goes back to the
                     // library, because the listing behind it is the one
                     // synthesised to hold it and has nothing else in it.
@@ -2745,7 +2867,7 @@ impl KoboApp for Arxiv {
         }
 
         if action == action_id(LIBRARY) {
-            self.trouble = None;
+            self.trouble = self.library_error.take();
             self.library_page = 0;
             self.managing = false;
             self.view = View::Library;
@@ -3085,15 +3207,12 @@ impl KoboApp for Arxiv {
             match download.advance(context, &result) {
                 ShelfProgress::Done => {
                     let bytes = self.loading.take().expect("a download in progress").take();
-                    self.transferring = None;
-                    self.took_full_text(context, &bytes);
+                    self.took_full_text(context, &bytes, true);
                     self.show(context);
                     return;
                 }
                 ShelfProgress::Failed(_) => {
                     self.loading = None;
-                    self.transferring = None;
-                    self.from_legacy = false;
                     self.trouble =
                         Some("That kept paper could not be read back from the card.".to_owned());
                     self.show(context);
@@ -3124,9 +3243,10 @@ impl KoboApp for Arxiv {
                 // A miss is the ordinary answer for a paper never opened
                 // before, and `Memory::default` is exactly the right place to
                 // start one.
-                let place = value
-                    .as_deref()
-                    .map_or_else(Memory::default, Memory::decode);
+                let mut place = value.as_deref().map_or_else(Memory::default, kept_place);
+                // The lamp was read when the paper opened, and may have answered
+                // before the place did.
+                place.light = self.book.memory().and_then(|open| open.light);
                 // Usually the place gets here first and is waiting when the
                 // paper arrives. When the paper wins the race instead, it is
                 // already open at page one, and putting it back is the whole
@@ -3192,7 +3312,7 @@ impl Arxiv {
         match heard {
             Heard::Elsewhere | Heard::Quiet => return,
             Heard::Changed => self.kept_changed(context),
-            Heard::Opened(id, kept) => {
+            Heard::Opened(id, mut kept) => {
                 if self.opening.as_deref() != Some(id.as_str())
                     || self.paper().is_none_or(|paper| paper.id != id)
                 {
@@ -3200,6 +3320,7 @@ impl Arxiv {
                 }
                 self.opening = None;
                 let memory = self.place.take().unwrap_or_default();
+                kept.html.push_str(PAPER_STYLE);
                 if self.book.open_kept(context, kept, memory) {
                     self.truncated = false;
                     self.formulae_as_text = self.book.formulae_as_text();
@@ -3223,11 +3344,7 @@ impl Arxiv {
                 if self.pending.remove(&id) {
                     self.library.retain(|kept| kept.id != id);
                     self.save_library(context);
-                    self.trouble = Some(if why == NO_ROOM {
-                        NO_ROOM.to_owned()
-                    } else {
-                        format!("That paper could not be kept. {why}")
-                    });
+                    self.save_problem(&id, why.to_owned());
                 }
             }
         }
@@ -3275,7 +3392,7 @@ impl Arxiv {
                 self.pending.remove(&id);
                 self.library.retain(|kept| kept.id != id);
                 rewrite = true;
-                self.trouble = Some(NO_ROOM.to_owned());
+                self.save_problem(&id, NO_ROOM.to_owned());
             }
             self.upgrading.retain(|id| self.keeper.is_kept(id));
         }
@@ -3300,6 +3417,13 @@ impl Arxiv {
             }
         }
 
+        if let Some(paper) = self.saving.remove(&task) {
+            if let Err(reason) = self.finish_save(context, &paper, outcome) {
+                self.save_problem(&paper.id, reason);
+            }
+            self.show(context);
+            return;
+        }
         let Some((waiting, awaiting)) = self.task else {
             return;
         };
@@ -3313,12 +3437,9 @@ impl Arxiv {
                     self.took_listing(&bytes);
                     self.after_listing(context);
                 }
-                Awaiting::FullText => self.took_full_text(context, &bytes),
+                Awaiting::FullText => self.took_full_text(context, &bytes, false),
             },
             TaskOutcome::Failed(error) => {
-                // A keep whose fetch failed is over; the next Full text is
-                // for reading.
-                self.keep_when_fetched = false;
                 self.listing_offline = awaiting == Awaiting::Listing && error == TaskError::Offline;
                 self.trouble = Some(explain(error, awaiting));
             }
@@ -3546,7 +3667,7 @@ mod tests {
                     .iter()
                     .filter_map(|block| match (kind, block) {
                         (0, super::AbstractBlock::Title(t))
-                        | (1, super::AbstractBlock::Fact(t))
+                        | (1, super::AbstractBlock::Authors(t) | super::AbstractBlock::Fact(t))
                         | (2, super::AbstractBlock::Body(t)) => Some(t.as_str()),
                         _ => None,
                     })
@@ -4138,6 +4259,15 @@ mod tests {
 
     /// A paper cut off at the byte ceiling has no closing tag, and what did
     /// arrive is still the paper.
+    #[test]
+    fn dense_markup_is_rejected_before_parsing_a_download_or_cached_paper() {
+        assert!(!super::within_render_budget(&b"<i>".repeat(200_001)));
+        let mut plain = vec![b'a'; super::FULL_TEXT_BYTES as usize];
+        assert!(super::within_render_budget(&plain));
+        plain.push(b'a');
+        assert!(!super::within_render_budget(&plain));
+    }
+
     #[test]
     fn a_rendering_cut_off_before_its_closing_tag_is_still_the_paper() {
         let cut = &RENDERED[..RENDERED.find("The first sentence.").unwrap() + 10];
@@ -5011,6 +5141,46 @@ mod tests {
         );
     }
 
+    /// The light button moved a number and not the lamp before this app could
+    /// change the light, so a place may carry a level nobody ever saw.
+    #[test]
+    fn a_light_level_kept_before_the_button_worked_leaves_the_lamp_alone() {
+        let rendering = "<article><p>A paragraph of text.</p></article>";
+        for the_place_comes_first in [true, false] {
+            let mut runner = AppRunner::new(Arxiv::default());
+            let old = StoreResult::Loaded {
+                key: place_key(&paper().id),
+                value: Some(
+                    Memory {
+                        light: Some(0),
+                        ..Memory::default()
+                    }
+                    .encode(),
+                ),
+            };
+            let mut commands = Vec::new();
+            if the_place_comes_first {
+                runner.app_mut().papers = vec![paper()];
+                runner.app_mut().open = Some(0);
+                commands.extend(runner.store_result(old.clone()));
+            }
+            commands.extend(opened_on(&mut runner, rendering));
+            commands
+                .extend(runner.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 }));
+            if !the_place_comes_first {
+                commands.extend(runner.store_result(old));
+            }
+            assert_eq!(runner.app().book.memory().expect("open").light, Some(40));
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    Command::Device(kobo_sdk::DeviceRequest::SetFrontlight { .. })
+                )),
+                "opening it moved the lamp"
+            );
+        }
+    }
+
     /// Answers the keeper's request for its index as a reader with nothing
     /// kept yet would.
     fn keeper_ready(runner: &mut AppRunner<Arxiv>) {
@@ -5246,6 +5416,187 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_abstract_keeps_its_paragraphs_and_gives_authors_more_contrast() {
+        let mut runner = AppRunner::new(Arxiv::default());
+        let title = "Finding Your Place in a Research Paper";
+        runner.app_mut().papers = vec![Paper {
+            title: title.into(),
+            summary: "First paragraph.\n\nSecond paragraph.".into(),
+            ..paper()
+        }];
+        runner.start();
+        runner.action(action_id("paper-0"));
+        let screen = runner.app().reading();
+        let paragraphs: Vec<_> = screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                kobo_sdk::Node::RichText {
+                    text, presentation, ..
+                } => Some((
+                    text.as_str(),
+                    presentation.line_height_percent,
+                    presentation.margin_before_em,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            paragraphs,
+            [
+                ("First paragraph.", 107, 23),
+                ("Second paragraph.", 107, 23)
+            ]
+        );
+        assert!(screen.nodes.iter().any(
+            |node| matches!(node, kobo_sdk::Node::Text{text,..} if *text == paper().byline())
+        ));
+        let heading = screen
+            .nodes
+            .iter()
+            .find(|node| matches!(node, kobo_sdk::Node::Heading { .. }))
+            .unwrap();
+        let layout = screen.layout_for(&kobo_sdk::CLARA_BW_METRICS);
+        let lines = &layout
+            .nodes
+            .iter()
+            .find(|node| node.id == heading.id())
+            .unwrap()
+            .text_lines;
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines.last().unwrap().split_whitespace().count() >= 2,
+            "{lines:?}"
+        );
+        assert_eq!(runner.app().paper().unwrap().title, title);
+    }
+
+    fn two_papers() -> AppRunner<Arxiv> {
+        let mut runner = AppRunner::new(Arxiv {
+            view: View::Listing,
+            papers: vec![
+                paper(),
+                Paper {
+                    id: "2401.00002v1".into(),
+                    title: "Another paper".into(),
+                    ..paper()
+                },
+            ],
+            ..Arxiv::default()
+        });
+        runner.start();
+        keeper_ready(&mut runner);
+        runner.action(action_id("paper-0"));
+        runner
+    }
+
+    #[test]
+    fn saving_one_paper_can_finish_while_reading_another() {
+        let mut runner = two_papers();
+        runner.action(action_id(KEEP));
+        let save = *runner.app().saving.keys().next().unwrap();
+        runner.action(ActionId::BACK);
+        runner.action(action_id("paper-1"));
+        runner.action(action_id(FULL_TEXT));
+        let read = runner.app().task.unwrap().0;
+        runner.task_outcome(
+            read,
+            TaskOutcome::Completed(b"<article><p>Second text.</p></article>".to_vec()),
+        );
+        let commands = runner.task_outcome(
+            save,
+            TaskOutcome::Completed(b"<article><p>First text.</p></article>".to_vec()),
+        );
+        let (_, bytes) = written(&commands).expect("the original save finished");
+        let file = KeptFile::decode(&bytes).unwrap();
+        assert!(file.html.contains("First text."));
+        assert!(file.origin.ends_with(&paper().id));
+        assert_eq!(runner.app().library[0].id, paper().id);
+        assert_eq!(runner.app().library[0].title, paper().title);
+        assert_eq!(runner.app().view, View::FullText);
+        assert_eq!(runner.app().paper().unwrap().id, "2401.00002v1");
+        assert!(
+            document_text(runner.app_mut().book.reader_mut().unwrap().document())
+                .contains("Second text.")
+        );
+    }
+
+    #[test]
+    fn a_failed_background_save_does_not_put_a_pdf_warning_on_another_paper() {
+        let mut runner = two_papers();
+        runner.action(action_id(KEEP));
+        let save = *runner.app().saving.keys().next().unwrap();
+        runner.action(ActionId::BACK);
+        runner.action(action_id("paper-1"));
+        runner.task_outcome(save, TaskOutcome::Failed(TaskError::NotFound));
+        assert!(runner.app().trouble.is_none());
+        assert!(runner.app().saving.is_empty());
+        runner.action(ActionId::BACK);
+        runner.action(ActionId::BACK);
+        runner.action(action_id(LIBRARY));
+        assert!(runner
+            .app()
+            .trouble
+            .as_deref()
+            .unwrap()
+            .contains(&paper().id));
+    }
+
+    #[test]
+    fn leaving_full_text_before_it_arrives_ignores_a_late_reply() {
+        let mut runner = two_papers();
+        runner.action(action_id(FULL_TEXT));
+        let read = runner.app().task.unwrap().0;
+        runner.action(ActionId::BACK);
+        runner.action(action_id("paper-1"));
+        runner.task_outcome(
+            read,
+            TaskOutcome::Completed(b"<article><p>First text.</p></article>".to_vec()),
+        );
+        assert_eq!(runner.app().view, View::Paper);
+        assert!(runner.app().book.memory().is_none());
+        assert_eq!(runner.app().paper().unwrap().id, "2401.00002v1");
+    }
+
+    #[test]
+    fn full_text_on_an_offline_abstract_uses_the_shelf_and_preserves_the_listing() {
+        let mut runner = two_papers();
+        let html = b"<article><p>First paragraph.</p><p>Second paragraph.</p></article>";
+        runner.action(action_id(KEEP));
+        let save = *runner.app().saving.keys().next().unwrap();
+        let commands = runner.task_outcome(save, TaskOutcome::Completed(html.to_vec()));
+        let (name, bytes) = written(&commands).unwrap();
+        acknowledge(&mut runner, &name, &bytes);
+        assert!(runner.app().is_offline(&paper().id));
+        let commands = runner.action(action_id(FULL_TEXT));
+        assert!(fetched_url(&commands).is_none());
+        assert!(commands.iter().any(|command| matches!(command,
+            Command::Store(StoreRequest::ShelfRead {name: requested,..}) if *requested == name)));
+        let commands = runner.store_result(StoreResult::ShelfRead {
+            name,
+            offset: 0,
+            size: u32::try_from(bytes.len()).unwrap(),
+            bytes,
+        });
+        assert!(fetched_url(&commands).is_none());
+        assert_eq!(runner.app().view, View::FullText);
+        let offline = runner.app_mut().book.reader_mut().unwrap().document();
+        assert_eq!(offline.rich[&1].style.margin_before_em, 18);
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Paper);
+        assert_eq!(runner.app().paper().unwrap().summary, paper().summary);
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Listing);
+        assert_eq!(runner.app().papers.len(), 2);
+        runner.action(action_id("paper-1"));
+        runner.action(action_id(FULL_TEXT));
+        let read = runner.app().task.unwrap().0;
+        runner.task_outcome(read, TaskOutcome::Completed(html.to_vec()));
+        let online = runner.app_mut().book.reader_mut().unwrap().document();
+        assert_eq!(online.rich[&1].style.margin_before_em, 18);
+    }
+
     /// Keeping from the abstract fetches the paper rather than refusing.
     #[test]
     fn keeping_from_an_abstract_fetches_the_paper_and_then_keeps_it() {
@@ -5264,7 +5615,7 @@ mod tests {
         assert!(asked, "Keep from the abstract fetched nothing");
         assert!(!runner.app().is_kept(&paper().id), "kept before it arrived");
 
-        let task = runner.app().task.expect("no fetch").0;
+        let task = *runner.app().saving.keys().next().expect("no fetch");
         let commands = runner.task_outcome(
             task,
             TaskOutcome::Completed(b"<article><p>Words.</p></article>".to_vec()),
@@ -5330,7 +5681,7 @@ mod tests {
         runner.start();
         keeper_ready(&mut runner);
         runner.action(action_id(KEEP));
-        let task = runner.app().task.expect("no fetch").0;
+        let task = *runner.app().saving.keys().next().expect("no fetch");
         runner.task_outcome(
             task,
             TaskOutcome::Completed(b"<article><p>Half of a pa".to_vec()),

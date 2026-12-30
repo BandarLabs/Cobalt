@@ -539,6 +539,9 @@ fn reading_margins_and_shelf_columns_fit_the_effective_panel_scale() {
     let clara = DisplayMetrics::for_panel(1072, 1448, 300, TextScale::Default);
     let libra = DisplayMetrics::for_panel(1264, 1680, 300, TextScale::Default);
     assert_eq!(clara.page_gutter(Face::Reading), 71);
+    assert_eq!(clara.epub_page_area(false).width, 1072 - 2 * 53);
+    let wide = DisplayMetrics::for_panel(1680, 1264, 300, TextScale::Default);
+    assert!((wide.epub_page_area(false).width - wide.readable_width()).abs() <= 1);
     assert_eq!(clara.book_page_area(false).width, 1072 - 2 * 71);
     assert_eq!(
         clara.prose_area_in(false, false, Face::Reading).width,
@@ -1053,6 +1056,30 @@ fn button_hit_testing_respects_touch_target() {
 }
 
 #[test]
+fn outlining_preserves_the_target_and_disabled_state() {
+    let button = |state, emphasis| {
+        Screen::new(
+            7,
+            vec![Node::Button {
+                id: NodeId(1),
+                action: ActionId(2),
+                label: "Keep".into(),
+                state,
+                emphasis,
+            }],
+        )
+    };
+    let plain = button(ControlState::Enabled, Emphasis::Normal);
+    let outlined = button(ControlState::Enabled, Emphasis::Outlined);
+    let disabled = button(ControlState::Disabled, Emphasis::Outlined);
+    let rect = plain.layout().nodes[0].rect;
+    assert_eq!(outlined.layout().nodes[0].rect, rect);
+    assert_eq!(disabled.layout().nodes[0].rect, rect);
+    assert_eq!(outlined.hit_test(rect.x + 1, rect.y + 1), Some(ActionId(2)));
+    assert_eq!(disabled.hit_test(rect.x + 1, rect.y + 1), None);
+}
+
+#[test]
 fn a_disabled_button_is_visible_but_not_tappable() {
     let screen = Screen::new(
         7,
@@ -1136,9 +1163,8 @@ fn dirty_render_leaves_other_pixels_untouched() {
     };
     let mut surface = Surface::new(300, 300);
     surface.clear(77);
-    // On the button's left edge, halfway down it: the corners are rounded
-    // now, so a point near one is outside the shape and would prove
-    // nothing either way.
+    // Repaint just one pixel of the line under the action. The adjacent
+    // pixels on the same line must retain their original value.
     let rect = screen
         .layout_for(&metrics)
         .nodes
@@ -1146,7 +1172,9 @@ fn dirty_render_leaves_other_pixels_untouched() {
         .find(|node| matches!(node.kind, LayoutKind::Button(..)))
         .expect("a button")
         .rect;
-    let (x, y) = (rect.x, rect.y + rect.height / 2);
+    let line = FontSize::Body.line_height();
+    let x = rect.x + rect.width / 2;
+    let y = rect.y + (rect.height - line) / 2 + line - 1;
     render_with(
         &screen,
         &metrics,
@@ -1162,6 +1190,8 @@ fn dirty_render_leaves_other_pixels_untouched() {
     let at =
         |x: i32, y: i32| surface.pixels[usize::try_from(y * metrics.width + x).expect("inside")];
     assert_eq!(at(x, y), tone::INK);
+    assert_eq!(at(x - 1, y), 77);
+    assert_eq!(at(x + 1, y), 77);
     assert_eq!(at(0, 0), 77);
 }
 

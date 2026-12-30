@@ -292,7 +292,7 @@ pub(crate) enum PrepOutcome {
 /// One arrival's parse: the semantic `Document` and, when the stage is enabled and the arrival fits the input
 /// ceiling, the owned source the parse (and, in tests, the observation) actually consumed, plus that slice's
 /// (address, length). Private fields and one constructor, so a Document and a source can only be paired here.
-/// The disabled path is the exact existing `parse_document(bytes, ..)` call with no capture and no allocation.
+/// Reader applies embedded visibility rules on all panels, even with staging disabled.
 pub(crate) struct ParsedArrival {
     document: Document,
     source: Option<ArrivalSource>,
@@ -308,17 +308,16 @@ impl ParsedArrival {
         url: &kobo_web_document::Url,
         enabled: bool,
         coloured: bool,
+        media: Option<kobo_web_document::MediaContext>,
     ) -> Self {
         let limits = kobo_web_document::Limits::DEFAULT;
         let source = enabled
             .then(|| ArrivalSource::capture(bytes, limits.max_input_bytes))
             .flatten();
         let parse_bytes: &[u8] = source.as_ref().map_or(bytes, |s| s.as_slice());
-        let document = if coloured {
-            kobo_web_document::parse_coloured_document(parse_bytes, url, &limits)
-        } else {
-            kobo_web_document::parse_document(parse_bytes, url, &limits)
-        };
+        let document =
+            kobo_web_document::parse_reader_document(parse_bytes, url, &limits, coloured, media);
+
         let consumed = source
             .as_ref()
             .map(|s| (s.as_slice().as_ptr() as usize, s.as_slice().len()));
@@ -339,6 +338,7 @@ impl ParsedArrival {
         input: crate::arrival_observation::ObservationInput,
         old_loaded_present: bool,
         coloured: bool,
+        media: Option<kobo_web_document::MediaContext>,
     ) -> Self {
         let limits = kobo_web_document::Limits::DEFAULT;
         let source = enabled
@@ -352,6 +352,7 @@ impl ParsedArrival {
             input,
             old_loaded_present,
             coloured,
+            media,
         );
         let consumed = source.as_ref().map(|_| observation.consumed);
         Self {

@@ -11,6 +11,8 @@ use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use kobo_sim::process::AppProcess;
+
 mod account;
 mod app_sends;
 mod apps;
@@ -32,6 +34,7 @@ mod detect;
 mod developer;
 mod devsession;
 mod dict;
+mod draft;
 mod drive;
 mod exports;
 mod feeds;
@@ -43,13 +46,16 @@ mod frame_recovery;
 mod harden;
 mod host_release;
 mod kept_apps;
+mod live;
 mod menu;
+mod mirror;
 mod musicstand;
 mod needles;
 mod nonograms;
 mod owner_start;
 mod package;
 mod panels;
+mod pdf;
 mod post;
 mod publish;
 mod queue;
@@ -65,6 +71,7 @@ mod runtime_dev;
 mod sent_history;
 mod server_secret;
 mod shared;
+mod stash;
 mod stream_demo;
 mod stream_status;
 mod vault;
@@ -465,6 +472,15 @@ impl SmokeStage {
 
 fn main() -> ExitCode {
     let arguments = env::args().skip(1).collect::<Vec<_>>();
+    if arguments.first().is_some_and(|arg| arg == "live") {
+        return match live::run(&arguments[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("kobo: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // One verb decides its own exit code. Every other command either worked or
     // did not, and flattening the reader's status to "something failed" would
     // make `kobo shell` the one thing here that cannot be tested for in a
@@ -663,6 +679,9 @@ const SEND_USAGE: &str = concat!(
     targets::target_choice!(),
     "\n       kobo send FILE --later\n",
     "       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
+    "       kobo send FILE --to books --resend\n",
+    "       kobo send FILE.pdf --as-epub [--later]\n",
+    "       kobo convert FILE.pdf --out BOOK.epub\n",
     "       kobo send --retry\n",
     "\n",
     "Sends a file or folder to the app on the reader that opens it, adds it to\n",
@@ -684,9 +703,11 @@ const SEND_USAGE: &str = concat!(
     "\n",
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
-    "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
+    "opens PDFs a page at a time. Kobo EPUBs use the Kobo's own reader.\n",
     "A file sent to Books under the name of one already there replaces it,\n",
     "and the same file sent again is left as it is.\n",
+    "--resend checks Books again even if this computer has a receipt. Use it\n",
+    "after removing a book. An identical copy on the reader is left alone.\n",
     "Look for new books in Books > Recent on supported readers.\n",
     "\n",
     "Print to Kobo saves page images in Books > Printed. On your Kobo, turn on\n",
@@ -729,10 +750,17 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         .file
         .ok_or_else(|| console::usage("Choose a file to send. Example: kobo send book.epub"))?;
     let path = Path::new(&file);
+    if options.as_epub {
+        return send_converted(path, &target, options.later, options.resend, &target_words);
+    }
     let folder = path.is_dir();
     let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
         return Ok(());
     };
+
+    if options.resend && (chosen != detect::Companion::Books || folder) {
+        return Err(console::usage("--resend takes one file for Books."));
+    }
 
     // Preview is local by definition: it renders or checks for the owner's
     // eyes on this computer, so target flags are a misunderstanding.
@@ -763,7 +791,14 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     // A book waits as a file in a folder. Every other app's file waits
     // with the app's own command, which is run once the reader is back.
     if chosen == detect::Companion::Books {
-        return send_to_books(&file, &target, options.later, &target_words);
+        return send_to_books(
+            &file,
+            &target,
+            options.later,
+            options.resend,
+            &target_words,
+            None,
+        );
     }
     let Some((reader_label, device_flags, target_label)) =
         app_destination(chosen, &file, &target.resolve()?, options.later)?
@@ -783,9 +818,12 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     };
     let receipts_path = receipts::receipts_path();
     let mut ledger = receipts::Receipts::load(&receipts_path)?;
-    if sha
-        .as_ref()
-        .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
+    // A deck is merged into a mutable collection. A receipt for the input
+    // cannot tell us whether a later replacement still contains that deck.
+    if chosen != detect::Companion::Flashcards
+        && sha
+            .as_ref()
+            .is_some_and(|sha| ledger.find(chosen.name(), &target_label, sha).is_some())
     {
         println!(
             "{file} is unchanged since it was sent to {} on {reader_label}, so there is \
@@ -907,7 +945,7 @@ fn books_destination(
 /// not there.
 ///
 /// The same steps as any send, in the same order: the file is hashed, a
-/// receipt for the same bytes answers without touching the reader, the
+/// receipt for the same bytes answers locally unless --resend was requested, the
 /// selection is kept for `--retry` until the send is acknowledged, and the
 /// receipt is written only for what is on the reader. A book left waiting
 /// has no receipt, so sending it again finds it waiting and says so, where a
@@ -916,11 +954,19 @@ fn send_to_books(
     file: &str,
     target: &targets::TargetArgs,
     later: bool,
+    resend: bool,
     target_words: &str,
+    original_pdf: Option<&str>,
 ) -> Result<(), String> {
     let path = Path::new(file);
+    let file = original_pdf.unwrap_or(file);
     let (destination, reader_label, target_label) = books_destination(&target.resolve()?, later)?;
-    console::Console::progress(&format!("preparing {file} for Books"));
+    let destination_name = if kobo_policy::audio_library::Kind::from_name(file).is_some() {
+        "Audiobooks"
+    } else {
+        "Books"
+    };
+    console::Console::progress(&format!("preparing {file} for {destination_name}"));
     let sha = if path.is_dir() {
         None
     } else {
@@ -928,18 +974,23 @@ fn send_to_books(
     };
     let receipts_path = receipts::receipts_path();
     let mut ledger = receipts::Receipts::load(&receipts_path)?;
-    if sha
-        .as_ref()
-        .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
+    // A local receipt outlives a book removed on the reader. Only skip this
+    // shortcut on explicit request. The device still checks the content.
+    if !resend
+        && sha
+            .as_ref()
+            .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
     {
         println!(
-            "{file} is unchanged since it was sent to Books on {reader_label}, so there is \
+            "{file} is unchanged since it was sent to {destination_name} on {reader_label}, so there is \
              nothing to send."
         );
         return Ok(());
     }
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
+        as_epub: original_pdf.is_some(),
+        resend,
         file: file.to_owned(),
         app: Some("books".to_owned()),
         target: target_words.to_owned(),
@@ -1184,6 +1235,8 @@ fn send_dispatch(
 ) -> Result<(), String> {
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending {
+        as_epub: false,
+        resend: false,
         file: file.to_owned(),
         app: Some(chosen.name().to_owned()),
         target: target_words.to_owned(),
@@ -1288,22 +1341,35 @@ fn send_arguments(arguments: &[String]) -> Result<(Vec<String>, String), String>
     let pending_path = receipts::pending_path();
     let pending = receipts::Pending::load(&pending_path)?
         .ok_or_else(|| console::target("nothing is waiting to be retried"))?;
-    let mut rebuilt = vec![pending.file.clone(), "--replace".to_owned()];
+    let rebuilt = retry_arguments(&pending);
+    console::Console::progress(&format!("retrying the kept send of {}", pending.file));
+    Ok((rebuilt, pending.target))
+}
+
+fn retry_arguments(pending: &receipts::Pending) -> Vec<String> {
+    let mut rebuilt = vec![pending.file.clone()];
+    if pending.resend {
+        rebuilt.push("--resend".to_owned());
+    }
+    if pending.as_epub {
+        rebuilt.push("--as-epub".to_owned());
+    } else if !pending.resend {
+        rebuilt.push("--replace".to_owned());
+    }
     // The kept file is sent as it was named, folder or not.
     if let Some(app) = pending.app.clone() {
         rebuilt.push("--to".to_owned());
         rebuilt.push(app);
     }
+    // The only target with spaces is a saved name such as Clara BW.
     rebuilt.extend(
         pending
             .target
-            .split(' ')
+            .splitn(2, ' ')
             .filter(|word| !word.is_empty())
             .map(str::to_owned),
     );
-    console::Console::progress(&format!("retrying the kept send of {}", pending.file));
-    let words = pending.target.clone();
-    Ok((rebuilt, words))
+    rebuilt
 }
 
 /// Writes a diagnostic report: redacted by default, `--include-paths` when
@@ -1371,6 +1437,8 @@ fn target_words(arguments: &[String]) -> String {
     reason = "each flag is an independent request from the command line"
 )]
 struct SendOptions {
+    resend: bool,
+    as_epub: bool,
     file: Option<String>,
     app: Option<String>,
     preview: bool,
@@ -1379,6 +1447,26 @@ struct SendOptions {
     later: bool,
     out: Option<String>,
     profile: Option<String>,
+}
+
+fn send_converted(
+    path: &Path,
+    target: &targets::TargetArgs,
+    later: bool,
+    resend: bool,
+    target_words: &str,
+) -> Result<(), String> {
+    let original = path.to_str().ok_or("Invalid filename")?;
+    pdf::send_copy(path, |output| {
+        send_to_books(
+            output.to_str().ok_or("Invalid filename")?,
+            target,
+            later,
+            resend,
+            target_words,
+            Some(original),
+        )
+    })
 }
 
 impl SendOptions {
@@ -1397,6 +1485,8 @@ impl SendOptions {
                             .clone(),
                     );
                 }
+                "--resend" if !options.resend => options.resend = true,
+                "--as-epub" if !options.as_epub => options.as_epub = true,
                 "--preview" if !options.preview => options.preview = true,
                 "--replace" if !options.replace => options.replace = true,
                 "--later" if !options.later => options.later = true,
@@ -1424,6 +1514,25 @@ impl SendOptions {
                 }
                 _ => return Err(console::usage("Send one file or folder at a time.")),
             }
+        }
+        if options.resend
+            && (options.later
+                || options.preview
+                || options.replace
+                || options.app.as_deref().is_some_and(|app| app != "books"))
+        {
+            return Err(console::usage(
+                "Use --resend for an immediate send to Books.",
+            ));
+        }
+        if options.as_epub
+            && (options.preview
+                || options.replace
+                || options.profile.is_some()
+                || options.out.is_some()
+                || options.app.as_deref().is_some_and(|a| a != "books"))
+        {
+            return Err("Use --as-epub with Books, or use kobo convert for a local copy.".into());
         }
         Ok(options)
     }
@@ -1496,15 +1605,11 @@ fn send_preview(
         detect::Companion::Parser => parser_command(&["inspect".to_owned(), file.to_owned()]),
         detect::Companion::Vault => vault::command(&["preview".to_owned(), file.to_owned()]),
         detect::Companion::Needles => {
-            let out = out.ok_or_else(|| {
-                console::usage(format!("a {app_name} preview needs --out DIRECTORY"))
-            })?;
-            needles::command(&[
-                "preview".to_owned(),
-                file.to_owned(),
-                "--out".to_owned(),
-                out.to_owned(),
-            ])
+            let mut forwarded = vec!["preview".to_owned(), file.to_owned()];
+            if let Some(out) = out {
+                forwarded.extend(["--out".to_owned(), out.to_owned()]);
+            }
+            needles::command(&forwarded)
         }
         detect::Companion::MusicStand => {
             println!(
@@ -1585,6 +1690,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "deck" => deck::command(&arguments[1..]),
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
+        "mirror" => mirror::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
         "appearance" => wallpaper::appearance_command(&arguments[1..]),
@@ -1600,10 +1706,13 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "readers" => readers::command(&arguments[1..]),
         "dict" => dict::command(&arguments[1..]),
         "vault" => vault::command(&arguments[1..]),
+        "stash" => stash::command(&arguments[1..]),
         "sync" => sync::command(&arguments[1..]),
         "sidekick" => sidekick::command(&arguments[1..]),
+        "draft" => draft::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
         "feeds" => feeds::command(&arguments[1..]),
+        "convert" => pdf::command(&arguments[1..]),
         "send" => send_file(&arguments[1..]),
         "report" => report_command(&arguments[1..]),
         "fieldbook" => fieldbook::command(&arguments[1..]),
@@ -1668,6 +1777,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "update" => update_host(&arguments[1..]),
         "setup" => setup_device(&arguments[1..]),
         "apps" => apps::command(&arguments[1..]),
+        "daemon" => ui::daemon::command(&arguments[1..]),
         "ui" => ui::command(&arguments[1..]),
         "deploy" => deploy_package(&arguments[1..]),
         "secret" => secret_command(&arguments[1..]),
@@ -1974,7 +2084,7 @@ fn wifi_trace_command(arguments: &[String]) -> Result<(), String> {
 ///
 /// A computer on a tailnet is reachable there too, so its tailnet name and
 /// address go into the certificate without being asked for, and the reader is
-/// given the tailnet name after the local address: see [`tailnet::plan`].
+/// given the tailnet name before the local address: see [`tailnet::plan`].
 fn stream_init(arguments: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: kobo stream init [--sim | --device IP | --reader NAME] \
                          [--host ADDRESS ...] [--tailnet]";
@@ -2127,6 +2237,7 @@ fn stream_pair_reader(
         store.record_pairing(&identity.serial, reader, nickname);
         store.save(&path)?;
         reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
+        readers::learn_tunnel(&clip_delivery::config_root(), &identity);
     }
     // Said once the reader actually holds the pairing, which the mint used to
     // claim before anyone knew whether this point would be reached.
@@ -2319,6 +2430,7 @@ fn pair_command(arguments: &[String]) -> Result<(), String> {
     store.name(&identity.serial, &address, &name)?;
     store.save(&path)?;
     let replaced = reader_keys::pin(&identity.serial, identity.host_key.as_deref())?;
+    readers::learn_tunnel(&clip_delivery::config_root(), &identity);
     println!(
         "{}",
         saved_reader_line(&identity.summary(), &name, &address)
@@ -2643,11 +2755,10 @@ const STREAM_USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME
                          running on the port; anything else listening there is left alone.\n\
                          \n\
                          init gives the reader where to reach this computer:\n\
-                         \x20 (neither)       This computer's address on the network it is on, which works while\n\
-                         \x20                 the reader is on the same network. When this computer is on a\n\
-                         \x20                 tailnet, its Tailscale name as well, which works from any network\n\
-                         \x20                 while Tailscale is on here and on the reader. Paperterm tries the\n\
-                         \x20                 one that last answered first, then the other.\n\
+                         \x20 (neither)       With Tailscale on, Paperterm tries this computer’s tailnet name\n\
+                         \x20                 first, then its local address. It remembers which worked last.\n\
+                         \x20                 For use away from home, turn on Tailscale on both devices\n\
+                         \x20                 before pairing.\n\
                          \x20 --tailnet       This computer's Tailscale name only.\n\
                          \x20 --host ADDRESS  The address or name you give, only. Repeat it to name more in the\n\
                          \x20                 certificate; the reader is given the first, or the Tailscale\n\
@@ -3866,7 +3977,7 @@ fn dev_sdk_app(address: &str) -> Result<(), String> {
     let server = server
         .with_capture_source(dev_capture_source(&executable)?)
         .map_err(|error| error.to_string())?;
-    let mut app = AppChild::spawn(&executable, &dev_session.socket)?;
+    let mut app = start_dev_app(&executable, &dev_session.socket)?;
     let session = wait_for_app(&server, &mut app)?;
     println!(
         "Kobo app simulator: http://{}",
@@ -3883,7 +3994,7 @@ fn dev_sdk_app(address: &str) -> Result<(), String> {
         "Library apps read documents from {}.",
         kobo_sim::simulated_library_root().display()
     );
-    serve_app(&server, session, &mut app, &executable, &dev_session.socket)
+    serve_app(&server, session, app, &executable, &dev_session.socket)
 }
 
 fn dev_capture_source(executable: &Path) -> Result<kobo_sim::CaptureSource, String> {
@@ -4045,52 +4156,14 @@ fn json_string_field(line: &str, field: &str) -> Option<String> {
     None
 }
 
-struct AppChild {
-    child: Option<Child>,
-}
-
-impl AppChild {
-    fn spawn(executable: &Path, socket: &Path) -> Result<Self, String> {
-        let mut command = Command::new(executable);
-        command
-            .env("KOBO_SOCKET", socket)
-            .env("KOBO_SIM_CALLBACKS", "1");
-        if let Some(minutes) = kobo_sim::reader_offset_for_app() {
-            command.env(
-                kobo_policy::clock::READER_OFFSET_VARIABLE,
-                minutes.to_string(),
-            );
-        }
-        let child = command
-            .spawn()
-            .map_err(|error| format!("launch {}: {error}", executable.display()))?;
-        Ok(Self { child: Some(child) })
-    }
-
-    fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
-        self.child.as_mut().map_or(Ok(None), |child| {
-            child
-                .try_wait()
-                .map_err(|error| format!("inspect application: {error}"))
-        })
-    }
-}
-
-impl Drop for AppChild {
-    fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        if child.try_wait().ok().flatten().is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
+fn start_dev_app(executable: &Path, socket: &Path) -> Result<AppProcess, String> {
+    AppProcess::start(executable, socket)
+        .map_err(|error| format!("launch {}: {error}", executable.display()))
 }
 
 fn wait_for_app(
     server: &kobo_sim::AppServer,
-    app: &mut AppChild,
+    app: &mut AppProcess,
 ) -> Result<kobo_sim::AppSession, String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -4100,8 +4173,8 @@ fn wait_for_app(
         {
             return Ok(session);
         }
-        if let Some(status) = app.try_wait()? {
-            return Err(format!("application exited before connecting: {status}"));
+        if let Some(ended) = ended(app)? {
+            return Err(format!("before connecting, {ended}"));
         }
         if Instant::now() >= deadline {
             return Err(
@@ -4112,14 +4185,20 @@ fn wait_for_app(
     }
 }
 
+fn ended(app: &mut AppProcess) -> Result<Option<kobo_sim::process::Ended>, String> {
+    app.ended()
+        .map_err(|error| format!("inspect application: {error}"))
+}
+
 fn serve_app(
     server: &kobo_sim::AppServer,
     session: kobo_sim::AppSession,
-    app: &mut AppChild,
+    app: AppProcess,
     executable: &Path,
     socket: &Path,
 ) -> Result<(), String> {
     let mut session = session;
+    let mut app = app;
     loop {
         server
             .try_serve_one(&session)
@@ -4127,17 +4206,17 @@ fn serve_app(
         if session.take_restart_request() {
             // The old process is stopped before the new one starts, so the
             // app reads back only what it saved, as after a reader restarts.
-            drop(std::mem::replace(app, AppChild { child: None }));
-            *app = AppChild::spawn(executable, socket)?;
-            session = wait_for_app(server, app)?;
+            drop(app);
+            app = start_dev_app(executable, socket)?;
+            session = wait_for_app(server, &mut app)?;
             println!("Application restarted.");
             continue;
         }
-        if let Some(status) = app.try_wait()? {
-            return if status.success() {
+        if let Some(ended) = ended(&mut app)? {
+            return if ended.broken.is_none() && ended.status.success() {
                 Ok(())
             } else {
-                Err(format!("application exited with {status}"))
+                Err(ended.to_string())
             };
         }
         thread::sleep(Duration::from_millis(10));
@@ -4405,7 +4484,11 @@ fn parse_app_link(arguments: &[String]) -> Result<(&str, &str), String> {
 /// address, and the reason is kept for the search to give. A saved reader
 /// seen for the first time since keys were kept has its key kept now.
 fn identify_device(host: &str) -> Option<connect::Identity> {
-    identify_any(host).filter(|identity| reader_keys::admit(host, identity))
+    let identity = identify_any(host)?;
+    // Only a previously pinned key can teach a route during discovery.
+    // admit may establish a first pin for readers saved by older versions.
+    readers::learn_tunnel(&clip_delivery::config_root(), &identity);
+    reader_keys::admit(host, &identity).then_some(identity)
 }
 
 /// What answers at `host`, with the key it showed and nothing judged.
@@ -4786,7 +4869,7 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
         );
     }
     let script = log_script(request.lines, request.follow);
-    let mut command = remote_shell_command(&remote);
+    let mut command = remote_ssh_command(&remote, SshUse::Logs);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::inherit())
@@ -4935,7 +5018,7 @@ fn shell_command(arguments: &[String]) -> Result<ExitCode, String> {
 /// told to try again.
 fn interactive_shell(remote: &str) -> Result<ExitCode, String> {
     eprintln!("opening a session on {remote}; exit or Ctrl-D to leave");
-    let status = remote_ssh_command(remote, Tty::Yes)
+    let status = remote_ssh_command(remote, SshUse::Terminal)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -5225,8 +5308,19 @@ fn device_build_command(package: &str, features: Option<&str>) -> Result<Command
     if let Some(features) = features {
         command.args(["--features", features]);
     }
+    if UNWINDING.contains(&package) {
+        command.args(["--config", "profile.release.panic=\"unwind\""]);
+    }
     Ok(command)
 }
+
+/// Programs that go on after a panic, where all others end.
+///
+/// Browse decodes files that anybody may have made, with decoders that others
+/// have written. One of those that stumbles is to cost a page that picture and
+/// not its reader the page. This makes a program about a twentieth larger, so
+/// it is for those that have such a place and catch what happens there.
+const UNWINDING: &[&str] = &["kobo-browser"];
 
 #[derive(Clone)]
 enum RemoteProgram {
@@ -5901,25 +5995,22 @@ pub fn device_key_path() -> Option<PathBuf> {
 /// that was set up correctly. `IdentitiesOnly` prevents a busy SSH agent from
 /// exhausting the reader's authentication attempts before this key is tried.
 fn remote_shell_command(remote: &str) -> Command {
-    remote_ssh_command(remote, Tty::No)
+    remote_ssh_command(remote, SshUse::Background)
 }
 
-/// Whether the reader should be given a terminal.
-///
-/// Every other caller wants `No`: a script is piped in and read back, and a
-/// terminal would echo the script into the output. `Yes` exists for the one
-/// verb that hands the session to a person, where line editing, job control
-/// and a prompt are the whole point.
+/// A script always needs ssh -T. When it follows logs it also needs
+/// the local console so Ctrl-C reaches ssh on Windows.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tty {
-    No,
-    Yes,
+enum SshUse {
+    Background,
+    Logs,
+    Terminal,
 }
 
-fn remote_ssh_command(remote: &str, tty: Tty) -> Command {
+fn remote_ssh_command(remote: &str, purpose: SshUse) -> Command {
     shaped_ssh_command(
         remote,
-        tty,
+        purpose,
         reader_keys::options_for(host_of(remote)),
         cable::Sharing::Shared,
     )
@@ -5935,7 +6026,7 @@ fn host_of(remote: &str) -> &str {
 fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
     shaped_ssh_command(
         remote,
-        Tty::No,
+        SshUse::Background,
         Some(reader_keys::seeing_options(seen)),
         cable::Sharing::Alone,
     )
@@ -5952,15 +6043,15 @@ fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
 /// a saved reader's commands share: see [`shared`].
 fn shaped_ssh_command(
     remote: &str,
-    tty: Tty,
+    purpose: SshUse,
     keys: Option<Vec<String>>,
     sharing: cable::Sharing,
 ) -> Command {
-    let mut command = plain_ssh_command(tty, keys.clone());
+    let mut command = plain_ssh_command(purpose, keys.clone());
     let host = host_of(remote);
     let held_to_a_kept_key = keys.is_some();
     let keeper = move |options: Vec<String>| {
-        let mut keeper = plain_ssh_command(Tty::No, keys);
+        let mut keeper = plain_ssh_command(SshUse::Background, keys);
         keeper.args(options).arg(remote);
         keeper
     };
@@ -5981,11 +6072,19 @@ fn shaped_ssh_command(
 }
 
 /// [`shaped_ssh_command`] before it is told where to connect.
-fn plain_ssh_command(tty: Tty, keys: Option<Vec<String>>) -> Command {
-    let mut command = Command::new("ssh");
+fn plain_ssh_command(purpose: SshUse, keys: Option<Vec<String>>) -> Command {
+    let mut command = if purpose == SshUse::Background {
+        console::background_command("ssh")
+    } else {
+        Command::new("ssh")
+    };
     command
         .args([
-            if tty == Tty::Yes { "-t" } else { "-T" },
+            if purpose == SshUse::Terminal {
+                "-t"
+            } else {
+                "-T"
+            },
             "-o",
             "BatchMode=yes",
             "-o",
@@ -6354,6 +6453,43 @@ impl BuiltPackage {
     }
 }
 
+fn package_pdf(members: &mut Vec<package::Member>) -> Result<(), String> {
+    let pdf = workspace_device_binary("cobalt-pdf");
+    let mut build = Command::new("sh");
+    build
+        .current_dir(workspace_manifest().parent().expect("workspace root"))
+        .args(["tools/pdf/build.sh", "arm"])
+        .arg(&pdf);
+    if std::env::var_os("CC_armv7_unknown_linux_musleabihf").is_none() {
+        build.env("CC_armv7_unknown_linux_musleabihf", find_device_cc()?);
+    }
+    run_status(&mut build, "build PDF worker")?;
+    verify_arm_elf(&pdf)?;
+    members.push(package::Member {
+        path: format!("{}/bin/cobalt-pdf", package::INSTALL_ROOT),
+        bytes: fs::read(&pdf).map_err(|error| format!("read {}: {error}", pdf.display()))?,
+        program: true,
+    });
+    members.push(text_member(
+        "licenses/MUPDF.md",
+        include_str!("../../../tools/pdf/NOTICE.md"),
+        false,
+    ));
+    members.push(text_member(
+        "licenses/MUPDF-AGPL.txt",
+        include_str!("../../../LICENSE"),
+        false,
+    ));
+    let notices = pdf.with_extension("notices");
+    members.push(package::Member {
+        path: format!("{}/licenses/MUPDF-COMPONENTS.txt", package::INSTALL_ROOT),
+        bytes: fs::read(&notices)
+            .map_err(|error| format!("read {}: {error}", notices.display()))?,
+        program: false,
+    });
+    Ok(())
+}
+
 /// Builds every device binary and packs them into the archive an owner
 /// installs.
 ///
@@ -6393,6 +6529,7 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
             program: true,
         });
     }
+    package_pdf(&mut members)?;
     // The Syncthing engine is deliberately not a member of this package.
     //
     // It is 27.9 MB, which was 44% of the release and took the archive from
@@ -7461,7 +7598,7 @@ fn run_remote_shell_by_key(remote: &str, script: &str) -> Result<RemoteShellOutp
     // saying so afterwards, as below, would be too late there.
     let mut command = shaped_ssh_command(
         remote,
-        Tty::No,
+        SshUse::Background,
         reader_keys::options_for(host_of(remote)),
         cable::Sharing::Alone,
     );
@@ -9383,6 +9520,7 @@ const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR]
                            \u{20}                 (--script PATH | --step 'tap Search' ...)\n\
                            steps: tap LABEL | tap-id ACTION | tap-at X,Y | type TEXT | shot NAME | expect TEXT\n\
                            \u{20}       expect-missing TEXT | wait-for TEXT | wait-for-id ACTION | clean | dump\n\
+                           \u{20}       page-until TEXT (turn forward up to 256 times)\n\
                            \u{20}       lifecycle foreground|background | scenario NAME | wait MS | wait-idle [MS]\n\
                            \u{20}       notice TITLE (an article arriving, as a companion announces one)\n\
                            \u{20}       keys TEXT | key NAME (a connected keyboard: key alt+tab, key escape)\n\
@@ -10225,12 +10363,14 @@ Getting started:
                          on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
                          apps, set up your browsers and send things to it
+  daemon start | open | status | stop | enable | disable  Manage the browser companion
   update [--channel stable|beta]  Update this kobo command
 
 Send things to your apps. These go to the reader kobo setup saved; add
 --reader NAME, --device IP or --sim to send somewhere else:
   send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
                          Books wait for a sleeping reader. For Print to Kobo, see send --help.
+  convert FILE.pdf --out BOOK.epub  Save a local EPUB on Mac
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
   musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
@@ -10242,6 +10382,8 @@ Send things to your apps. These go to the reader kobo setup saved; add
                          Check and install a reader update or change automatic updates
   timezone status | set ZONE | clear | list  The reader's time zone
   vault find | init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
+  stash sync DIR     Merge read state and tags, then send your Web Clipper folder
+  stash push DIR     Send the folder without editing notes on this computer
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
   panels push COMIC.cbz  A comic for Panels
@@ -10254,7 +10396,9 @@ Send things to your apps. These go to the reader kobo setup saved; add
   post login --gateway URL --token-file PATH  Sign Post in to a Hermes gateway
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
+  draft sync --out DIR [--watch]  Copy saved books and drafts from a reader
   export --app APP --out DIR  Receive a copy an app prepared for you
+  mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
   stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
@@ -10341,14 +10485,17 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "birds",
     "clip",
     "connect",
+    "convert",
     "deck",
     "dict",
+    "draft",
     "export",
     "feeds",
     "fieldbook",
     "flashcards",
     "frame",
     "help",
+    "mirror",
     "musicstand",
     "needles",
     "nonograms",
@@ -10366,10 +10513,12 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "sidekick",
     "appearance",
     "sleep",
+    "stash",
     "stream",
     "sync",
     "trust",
     "ui",
+    "daemon",
     "timezone",
     "update",
     "updates",

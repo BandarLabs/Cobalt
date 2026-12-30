@@ -362,7 +362,7 @@ impl Linkwarden {
             }
             screen = screen.command("kobo connect linkwarden");
             if self.server_check == ServerCheck::Unchecked {
-                screen = screen.primary_button("check-again", "Check again");
+                screen = screen.outlined_button("check-again", "Check again");
             }
             screen = screen
                 .field("server-address", &self.draft, "https://linkwarden.example")
@@ -375,7 +375,7 @@ impl Linkwarden {
                     screen.field_hint("The address you open Linkwarden at, starting with https://");
             }
             screen
-                .button("saved-token", "Use saved token")
+                .outlined_button("saved-token", "Use saved token")
                 .owns_back(true)
                 .build()
         };

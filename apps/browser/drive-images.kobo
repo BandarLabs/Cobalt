@@ -1,3 +1,5 @@
+wait-for Browse is still new
+tap-id knows-new
 wait-for Search the web
 tap-id samples
 wait-for Sample pages
@@ -11,7 +13,7 @@ shot native-image-page
 tap-id browser-more
 tap-id navigate
 tap-id links
-expect links on this page
+expect 1 link on this page
 shot native-image-links
 tap-id link-0
 wait-for Notes on reading from paper screens

@@ -1,11 +1,15 @@
 # Frame
 
-Turn a Kobo into a low-power black-and-white photo frame.
+Turn a Kobo into a low-power photo frame.
 
 <table>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/frame.png" alt="A photo filling the screen"><br>A photo filling the screen</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/companion-preview.png" alt="Comparing crop and pad on the computer"><br>Comparing crop and pad on the computer</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/settings.png" alt="Choose a slideshow mode and interval"><br>Choose a slideshow mode and interval</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/details.png" alt="Check the album and transfer status"><br>Check the album and transfer status</td>
 </tr>
 </table>
 
@@ -91,11 +95,11 @@ from the reader and checking every photo.
 - Up to 500 photos and 150 MB of prepared images.
 - Source files up to 32 MB and 50 million pixels.
 - HEIC and HEIF are not supported. Convert them to JPEG first.
-- In Frame mode the reader stays awake while Frame is on screen. The first
-  time after Frame opens, Cobalt asks whether to turn off auto-sleep. The
-  power button still puts the reader to sleep, and leaving Frame or opening
-  another app lets it sleep on its own again. Below 15% battery the reader is
-  allowed to sleep unless it is charging.
+- In Frame mode the reader stays awake while Frame is on screen. Cobalt asks
+  before Frame turns auto-sleep off. The power button still puts the reader to
+  sleep, and leaving Frame or opening another app lets it sleep on its own
+  again. Below 15% battery the reader is allowed to sleep unless it is
+  charging.
 - Staying awake costs battery even though the panel holds the photo without
   power: the processor and Wi-Fi stay on. Keep the reader on its charger for a
   frame that runs for days.

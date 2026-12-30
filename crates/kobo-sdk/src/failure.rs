@@ -374,18 +374,18 @@ impl<'a> Service<'a> {
             // it the home network told an owner whose reader was on their
             // tailnet, away from home, to go home.
             Cause::AwayFromHome if self.named_by_one_word() => (
-                format!("{name} did not answer. The reader must be on the same Wi-Fi as it, or on your tailnet with Tailscale on, and the server must be running."),
+                format!("{name} did not answer. Check that the server is running. Join the same Wi-Fi or connect to your tailnet with Tailscale."),
                 true,
                 StandardState::Error,
             ),
             Cause::AwayFromHome => (
-                format!("{name} did not answer. It is on your home network, so the reader must be at home on the same Wi-Fi, and the server must be running."),
+                format!("{name} did not answer. Join your home network and check that the server is running."),
                 true,
                 StandardState::Error,
             ),
             Cause::Unreachable => (
                 // No "try again later" beside the Try again the banner carries.
-                format!("{name} did not answer, or its certificate is not one this reader trusts."),
+                format!("{name} did not answer or its certificate could not be verified. Check the server address."),
                 true,
                 StandardState::Error,
             ),
@@ -494,7 +494,15 @@ impl ScreenBuilder {
     /// only it knows where that leads.
     #[must_use]
     pub fn problem_state(self, problem: &Problem, retry: impl AsRef<str>) -> Self {
-        let screen = self.standard_state(problem.state, &problem.message);
+        let title = match problem.cause {
+            Cause::Unreachable | Cause::AwayFromHome => "Can’t reach the server",
+            Cause::TimedOut => "Connection timed out",
+            Cause::RateLimited => "Too many requests",
+            Cause::NotFound => "Address not found",
+            Cause::TooLarge => "File too large",
+            _ => problem.state.title(),
+        };
+        let screen = self.splash(Some(problem.state.glyph()), title, &problem.message);
         match (problem.state, problem.retryable) {
             (StandardState::Offline, _) => {
                 screen.buttons([(JOIN_WIFI, "Join Wi-Fi"), (retry.as_ref(), "Try again")])

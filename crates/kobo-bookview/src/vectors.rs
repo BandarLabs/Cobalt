@@ -1,5 +1,5 @@
 //! Static plots exported from PDF. The viewport is enough for pagination.
-//! Parse paths and rasterize on the decode worker only when the page is near.
+//! Parse paths and rasterize only when the page is near.
 use kobo_image::Picture;
 use resvg::{tiny_skia, usvg};
 
@@ -51,19 +51,72 @@ pub(super) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((side(width), side(height)))
 }
 
+// A fixed page may position every glyph. A substitute with wider letters
+// overprints its neighbours. Keep publisher aliases local to this drawing.
+fn page_fonts(
+    document: Option<&kobo_doc::Document>,
+    svg: &str,
+) -> std::sync::Arc<usvg::fontdb::Database> {
+    use std::sync::Arc;
+    use usvg::fontdb::{Source, Style, Weight};
+    let mut db = super::diagrams::fonts();
+    // Phonetic Extensions include the literal small capitals used in
+    // some fixed editions, even when the embedded face lacks them.
+    if svg
+        .chars()
+        .any(|c| matches!(c, '\u{250}'..='\u{2af}' | '\u{1d00}'..='\u{1dbf}'))
+    {
+        use kobo_faces::packed;
+        if let Some(text) = packed::open(packed::TEXT) {
+            Arc::make_mut(&mut db).load_font_data(text.to_vec());
+        }
+    }
+    let Some(doc) = document.filter(|d| d.is_epub && svg.contains("font-family")) else {
+        return db;
+    };
+    for font in doc.fonts.values().take(32) {
+        let Some(family) = font
+            .family
+            .as_ref()
+            .filter(|name| svg.contains(name.as_str()))
+        else {
+            continue;
+        };
+        if !(font.bytes.starts_with(b"OTTO") || font.bytes.starts_with(&[0, 1, 0, 0])) {
+            continue;
+        }
+        let local = Arc::make_mut(&mut db);
+        for id in local.load_font_source(Source::Binary(Arc::new(font.bytes.clone()))) {
+            let Some(mut face) = local.face(id).cloned() else {
+                continue;
+            };
+            local.remove_face(id);
+            face.families = vec![(family.clone(), usvg::fontdb::Language::English_UnitedStates)];
+            face.weight = if font.bold {
+                Weight::BOLD
+            } else {
+                Weight::NORMAL
+            };
+            face.style = if font.italic {
+                Style::Italic
+            } else {
+                Style::Normal
+            };
+            local.push_face_info(face);
+        }
+    }
+    db
+}
+
 #[allow(clippy::cast_precision_loss, reason = "the raster fits the panel")]
-pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
-    use usvg::roxmltree::{Document, ParsingOptions};
+pub(super) fn draw_with_fonts(
+    bytes: &[u8],
+    fit: (u32, u32),
+    document: Option<&kobo_doc::Document>,
+) -> Option<Picture> {
     dimensions(bytes)?;
     let svg = std::str::from_utf8(bytes).ok()?;
-    let doc = Document::parse_with_options(
-        svg,
-        ParsingOptions {
-            nodes_limit: 100_000,
-            ..ParsingOptions::default()
-        },
-    )
-    .ok()?;
+    let doc = kobo_svg::parse(svg, 100_000).ok()?;
     if !doc.root_element().has_tag_name("svg") {
         return None;
     }
@@ -107,27 +160,31 @@ pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
         }
     }
     let area = std::sync::atomic::AtomicU64::new(0);
+    let bitmap = |data: std::sync::Arc<Vec<u8>>| {
+        let (w, h) = kobo_image::size(&data).ok()?;
+        let pixels = u64::from(w) * u64::from(h);
+        if area.fetch_add(pixels, std::sync::atomic::Ordering::Relaxed) + pixels
+            > kobo_image::MAX_PIXELS
+        {
+            return None;
+        }
+        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(usvg::ImageKind::PNG(data))
+        } else if data.starts_with(&[255, 216]) {
+            Some(usvg::ImageKind::JPEG(data))
+        } else {
+            None
+        }
+    };
     let options = usvg::Options {
-        fontdb: super::diagrams::fonts(),
+        fontdb: page_fonts(document, svg),
         font_family: "Literata".into(),
         image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, data, _| {
-                let (w, h) = kobo_image::size(&data).ok()?;
-                let pixels = u64::from(w) * u64::from(h);
-                if area.fetch_add(pixels, std::sync::atomic::Ordering::Relaxed) + pixels
-                    > kobo_image::MAX_PIXELS
-                {
-                    return None;
-                }
-                if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    Some(usvg::ImageKind::PNG(data))
-                } else if data.starts_with(&[255, 216]) {
-                    Some(usvg::ImageKind::JPEG(data))
-                } else {
-                    None
-                }
+            resolve_string: Box::new(|name, _| {
+                // No filesystem or network fallback, even for nested SVG.
+                bitmap(document?.plate_art.get(name)?.clone())
             }),
+            resolve_data: Box::new(|_, data, _| bitmap(data)),
         },
         ..Default::default()
     };
@@ -152,6 +209,38 @@ pub(super) fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
+
+    fn draw(bytes: &[u8], fit: (u32, u32)) -> Option<Picture> {
+        draw_with_fonts(bytes, fit, None)
+    }
+
+    #[test]
+    fn a_publisher_family_is_only_available_in_its_own_drawing() {
+        let mut doc = kobo_doc::Document {
+            is_epub: true,
+            ..Default::default()
+        };
+        doc.fonts.insert(
+            "type.ttf".into(),
+            kobo_doc::EmbeddedFont {
+                family: Some("Plate Serif".into()),
+                bytes: kobo_text::SERIF_FONT.to_vec(),
+                bold: false,
+                italic: false,
+                media_type: "font/ttf".into(),
+            },
+        );
+        let svg = r#"<text style="font-family:Plate Serif">ᴀᴛʟᴀꜱ</text>"#;
+        let local = page_fonts(Some(&doc), svg);
+        let has = |db: &usvg::fontdb::Database, name: &str| {
+            db.faces()
+                .any(|f| f.families.iter().any(|(family, _)| family == name))
+        };
+        assert!(has(&local, "Plate Serif"));
+        assert!(has(&local, "Cobalt Text"));
+        assert!(!has(&page_fonts(None, svg), "Plate Serif"));
+    }
 
     #[test]
     fn plot_uses_the_viewport_and_only_local_glyphs() {
@@ -176,5 +265,66 @@ mod tests {
             (200, 100)
         )
         .is_none());
+    }
+
+    /// A picture in a book that refers to itself once ended the whole app.
+    fn refused(svg: &str) {
+        assert!(draw(svg.as_bytes(), (90, 90)).is_none());
+    }
+
+    #[test]
+    fn three_masks_that_use_each_other_are_not_drawn() {
+        refused(include_str!("../../kobo-svg/drawings/three-masks.svg"));
+    }
+
+    #[test]
+    fn three_clip_paths_that_use_each_other_are_not_drawn() {
+        refused(include_str!("../../kobo-svg/drawings/three-clip-paths.svg"));
+    }
+
+    #[test]
+    fn a_pattern_inside_the_shape_it_fills_is_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/pattern-in-its-own-fill.svg"
+        ));
+    }
+
+    #[test]
+    fn a_clip_path_and_a_mask_that_use_each_other_are_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/clip-path-and-mask.svg"
+        ));
+    }
+
+    #[test]
+    fn a_ring_through_a_clip_path_a_mask_and_a_pattern_is_not_drawn() {
+        refused(include_str!(
+            "../../kobo-svg/drawings/clip-path-mask-and-pattern.svg"
+        ));
+    }
+
+    #[test]
+    fn nine_thousand_nested_groups_are_not_drawn() {
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{}<rect width="9" height="9"/>{}</svg>"#,
+            "<g>".repeat(9000),
+            "</g>".repeat(9000)
+        ));
+    }
+
+    #[test]
+    fn a_long_chain_of_masks_that_never_closes_is_not_drawn() {
+        let mut chain = String::new();
+        for at in 0..500 {
+            let next = at + 1;
+            write!(
+                chain,
+                r#"<mask id="{at}"><path d="M0 0h9v9z" mask="url(#{next})"/></mask>"#
+            )
+            .unwrap();
+        }
+        refused(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{chain}<mask id="500"><path d="M0 0h9v9z"/></mask><rect width="9" height="9" mask="url(#0)"/></svg>"#
+        ));
     }
 }

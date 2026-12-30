@@ -27,6 +27,8 @@ pub fn unmodelled_default_tag(tag: &str) -> Option<&'static str> {
 #[repr(usize)]
 pub enum RefusalReason {
     InputBytes,
+    /// The page has more nodes than `Limits::max_nodes`, or, for the page view, nests them deeper
+    /// than `dom::MAX_PAGE_DEPTH`. Either way it was not taken in whole.
     DomNodes,
     DroppedAttributes,
     DroppedText,
@@ -116,10 +118,10 @@ impl RefusalReason {
     /// there. Everything else is a modelling shortfall on a document we did see.
     pub const STATES: [RenderStatus; 26] = [
         RenderStatus::Incomplete,  // InputBytes: the document was cut off
-        RenderStatus::Incomplete,  // DomNodes: the node cap stopped the parse
+        RenderStatus::Incomplete, // DomNodes: the node cap stopped the parse, or the depth cap the styling
         RenderStatus::Approximate, // DroppedAttributes
         RenderStatus::Approximate, // DroppedText
-        RenderStatus::Incomplete,  // Encoding: the bytes could not be verified
+        RenderStatus::Incomplete, // Encoding: the bytes could not be verified
         RenderStatus::Approximate, // Quirks
         RenderStatus::Approximate, // MissingStylesheet
         RenderStatus::Approximate, // StylesheetCount

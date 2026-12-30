@@ -336,7 +336,7 @@ impl Sidekick {
             .section(section)
             .text(address)
             .spacer(Space::Small)
-            .button(REPAIR, "Change pairing")
+            .outlined_button(REPAIR, "Change pairing")
             .build()
     }
 
@@ -963,8 +963,8 @@ fn read_address(typed: &str) -> Option<String> {
 fn poll_trouble(error: TaskError, address: &str) -> String {
     match error {
         TaskError::Unauthorized => "Your computer did not accept this pairing code. Run kobo sidekick init on it, or choose Change pairing.".to_owned(),
-        TaskError::Unreachable => "Your computer is not answering. Start kobo sidekick run on it. After a first pairing, reopen Cobalt once.".to_owned(),
-        TaskError::TimedOut => "Your computer took too long to answer. It may be asleep.".to_owned(),
+        TaskError::Unreachable => "Your computer is not answering. Start kobo sidekick run on it. Retrying automatically.".to_owned(),
+        TaskError::TimedOut => "Wake your computer if it’s asleep. Retrying automatically.".to_owned(),
         TaskError::NotFound => format!("Something other than Sidekick answered at {address}. Check the address kobo sidekick init printed."),
         other => Failure::of(other).advice.to_owned(),
     }

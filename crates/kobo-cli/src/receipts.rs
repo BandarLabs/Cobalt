@@ -209,6 +209,10 @@ mod tests {
 /// so a retry is one word rather than the whole command again.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Pending {
+    /// Repeat a requested check against the reader even if a local receipt exists.
+    pub resend: bool,
+    /// Convert the source PDF again on retry. The temporary EPUB is gone.
+    pub as_epub: bool,
     /// The file as named on the command line.
     pub file: String,
     /// The companion chosen for it, when the choice was settled.
@@ -222,23 +226,32 @@ impl Pending {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let mut pending = Pending {
+            resend: false,
+            as_epub: false,
             file: String::new(),
             app: None,
             target: String::new(),
         };
+        let mut target_recorded = false;
         for line in text.lines() {
             let Some((key, value)) = line.trim().split_once('=') else {
                 continue;
             };
             let value = value.trim();
             match key.trim() {
+                "resend" => pending.resend = value == "true",
+                "as_epub" => pending.as_epub = value == "true",
                 "send" => value.clone_into(&mut pending.file),
                 "app" => pending.app = (!value.is_empty()).then(|| value.to_owned()),
-                "target" => value.clone_into(&mut pending.target),
+                "target" => {
+                    target_recorded = true;
+                    value.clone_into(&mut pending.target);
+                }
                 _ => {}
             }
         }
-        (!pending.file.is_empty() && !pending.target.is_empty()).then_some(pending)
+        // An explicit empty target means the saved reader.
+        (!pending.file.is_empty() && target_recorded).then_some(pending)
     }
 
     /// Writes the pending send back out.
@@ -246,6 +259,12 @@ impl Pending {
     pub fn render(&self) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();
+        if self.resend {
+            out.push_str("resend = true\n");
+        }
+        if self.as_epub {
+            out.push_str("as_epub = true\n");
+        }
         let _ = writeln!(out, "send = {}", self.file);
         let _ = writeln!(out, "app = {}", self.app.as_deref().unwrap_or_default());
         let _ = writeln!(out, "target = {}", self.target);
@@ -294,6 +313,8 @@ mod pending_tests {
     #[test]
     fn a_pending_send_round_trips_and_clears() {
         let pending = Pending {
+            resend: false,
+            as_epub: false,
             file: "a.png".to_owned(),
             app: Some("frame".to_owned()),
             target: "--reader clara".to_owned(),
@@ -306,6 +327,18 @@ mod pending_tests {
         assert!(Pending::load(&path).expect("loads").is_some());
         Pending::clear(&path);
         assert!(Pending::load(&path).expect("loads").is_none());
+    }
+
+    #[test]
+    fn retry_converts_the_original_pdf_for_the_default_reader() {
+        let pending = Pending {
+            resend: true,
+            as_epub: true,
+            file: "source document.pdf".to_owned(),
+            app: Some("books".to_owned()),
+            target: String::new(),
+        };
+        assert_eq!(Pending::parse(&pending.render()), Some(pending));
     }
 
     #[test]

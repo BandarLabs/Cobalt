@@ -230,7 +230,10 @@ fn empty_short_and_shrinking_collections_have_no_stale_page() {
                 assert_reachable(&screen, metrics);
                 assert_eq!(row_actions(&screen).len(), count);
                 assert!(screen.page_turns.is_none());
-                assert!(screen.nav_bar.is_none());
+                assert_eq!(
+                    screen.nav_bar.is_some(),
+                    matches!(view, View::Shelf) && count > 0
+                );
             }
         }
     }
@@ -295,7 +298,10 @@ fn resume_download_selection_and_preview_fit_at_every_text_size() {
         assert_reachable(&screen, metrics);
         turn(&mut runner, &mut screen, action_id("page-next"));
         let second = screen.clone();
-        let work = row_actions(&screen)[0];
+        let work = row_actions(&screen)
+            .into_iter()
+            .find(|id| *id != action_id("resume"))
+            .unwrap();
         turn(&mut runner, &mut screen, work);
         turn(&mut runner, &mut screen, action_id("shelf"));
         assert_eq!(screen, second);

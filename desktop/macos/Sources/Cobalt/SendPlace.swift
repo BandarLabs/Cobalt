@@ -192,6 +192,8 @@ private struct FileWell: View {
                 SendStatus(job: job)
             } else {
                 switch store.send.file {
+                case .pdf(let file):
+                    PDFChoice(file: file).id(file)
                 case .idle(let problem):
                     idle(problem)
                 case .uploading(let name, let size, let sent):
@@ -301,7 +303,7 @@ private struct WaitingSection: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(Chrome.waitingHeading(readers: info.readers, chosen: store.send.reader))
                 Spacer(minLength: 8)
-                if !info.waiting.isEmpty {
+                if info.canSendWaiting(to: store.send.reader) {
                     Button("Send Now") { Task { await store.sendQueue() } }
                         .controlSize(.small)
                         .disabled(busy)
@@ -309,7 +311,7 @@ private struct WaitingSection: View {
                 }
             }
         } footer: {
-            if let background = info.background, background.supported, !info.waiting.isEmpty {
+            if let background = info.background, background.supported, info.waiting.contains(where: { !$0.readerMissing }) {
                 // When it goes without being asked, which is the one thing
                 // somebody looking at a list of waiting things wants to know.
                 Text(background.on ? "Sends automatically when your Kobo reconnects, even if Cobalt is closed." : "Keep Cobalt open to send these items when your Kobo reconnects.")

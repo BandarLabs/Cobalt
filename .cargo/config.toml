@@ -14,5 +14,12 @@
 #
 # `kobo build --device` finds it under any of its usual names and says which
 # package to install when there is none.
+#
+# NEON is the processor's vector unit. The target leaves it out because armv7
+# makes it optional, and every reader Cobalt runs on has it: Cortex-A7, A9 and
+# A53 with NEON throughout. With it the compiler fills, blends, compares and
+# converts pixels sixteen at a time. It never uses it for floating point here,
+# whose rounding differs, so text measures the same with or without.
 [target.armv7-unknown-linux-musleabihf]
 linker = "rust-lld"
+rustflags = ["-C", "target-feature=+neon"]
