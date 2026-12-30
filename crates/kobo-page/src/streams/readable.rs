@@ -77,11 +77,11 @@ impl Request {
         match self {
             Request::Promise(p) => {
                 vm.root(p.into());
-                // The answer is of the window that the promise is from.
-                let own = vm.realm_of(p);
+                // The answer is of the window whose function gave the chunk or
+                // closed the stream, whoever has asked.
                 let answer = |vm: &mut Vm, v: Value, is_done: bool| {
                     vm.root(v);
-                    let r = vm.in_realm(own, |vm| vm.iter_result(v, is_done));
+                    let r = vm.iter_result(v, is_done);
                     vm.resolve_promise(p, r);
                 };
                 match got {
