@@ -31,8 +31,6 @@ enum Step<'a> {
 }
 struct Steps<'a> {
     depth: usize,
-    nodes: usize,
-    reads: usize,
     steps: Vec<Step<'a>>,
     attrs: Vec<(Cow<'a, str>, Cow<'a, str>)>,
 }
@@ -161,8 +159,6 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
     }
     let mut out = Steps {
         depth: 0,
-        nodes: 0,
-        reads: 0,
         // Reserve for short repeated fragments, without committing memory
         // proportional to an unvalidated string or a single long text node.
         steps: Vec::with_capacity((b.len() / 12).min(128)),
@@ -173,7 +169,6 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
     while at < b.len() {
         if b[at] != b'<' {
             let end = t[at..].find('<').map_or(b.len(), |n| at + n);
-            out.nodes += 1;
             out.steps.push(Step::Text(spelled(&t[at..end])?));
             at = end;
             continue;
@@ -251,8 +246,6 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
             }
             out.attrs.push((name, value));
         }
-        out.nodes += 1;
-        out.reads += usize::from(first != out.attrs.len() && matches!(&*name, "img" | "input"));
         out.steps.push(Step::Open {
             name: name.clone(),
             attrs: out.attrs.len() - first,
@@ -308,8 +301,26 @@ pub fn plain_document(dom: &mut Dom, doc: NodeId, text: &str) -> bool {
     if all.depth + 2 >= DEEPEST || !matches!(all.steps.first(), Some(Step::Open { .. })) {
         return false;
     }
-    // Include the implied html, head and body. Each node sends Connected.
-    dom.prepare_plain(all.nodes + 3, all.reads);
+    // The reserved slot and the document alone. A shared tree grows
+    // across many parses, where its ordinary doubling costs less. Count
+    // only here so fragments never pay for sizing the document.
+    if dom.table_len() == 2 {
+        let mut nodes = 3; // implied html, head and body
+        let mut reads = 0;
+        for step in &all.steps {
+            match step {
+                Step::Close => continue,
+                Step::Open { name, attrs, .. }
+                    if *attrs > 0 && matches!(&**name, "img" | "input") =>
+                {
+                    reads += 1
+                }
+                _ => {}
+            }
+            nodes += 1;
+        }
+        dom.prepare_plain(nodes, reads);
+    }
     // No doctype. Unlike a fragment, this tree keeps all its changes.
     dom.document_mut(doc).expect("the empty document").quirks = crate::Quirks::Quirks;
     let html = dom.make_element(doc, html_name("html"));
@@ -579,9 +590,17 @@ mod tests {
         assert!(accepted > 140);
     }
 
+    fn fresh() -> (Dom, NodeId) {
+        let (old, doc) = inert();
+        let mut dom = Dom::new();
+        let doc = dom.make_document(old.document(doc).unwrap().clone());
+        assert_eq!(dom.table_len(), 2);
+        (dom, doc)
+    }
+
     #[test]
     fn repeated_rows_keep_all_plain_document_notifications() {
-        let (mut dom, doc) = inert();
+        let (mut dom, doc) = fresh();
         let text = "<li><input checked><label onclick='go()'>one</label></li>".repeat(128);
         assert!(plain_document(&mut dom, doc, &text));
         let mut connected = 0;
@@ -600,7 +619,7 @@ mod tests {
 
     #[test]
     fn a_small_budget_does_not_reserve_a_whole_large_document() {
-        let (mut dom, doc) = inert();
+        let (mut dom, doc) = fresh();
         dom.room = dom.grown + crate::weight::ELEMENT * 4;
         let text = "<br>".repeat(8192);
         assert!(plain_document(&mut dom, doc, &text));
