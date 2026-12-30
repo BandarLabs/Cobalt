@@ -100,7 +100,7 @@ fn with_level_lines(
     if e.name.ns == ns!(svg) {
         return match &*tag {
             "svg" => {
-                let kind = drawing(vm, n, d.look.style.font.size);
+                let kind = drawing(vm, n);
                 (enlarged(vm, n, kind), Inside::Nothing)
             }
             _ => kids,
@@ -138,7 +138,7 @@ fn with_level_lines(
             let root = shown.and_then(|doc| p.dom.document_element(doc));
             match (shown, root) {
                 // It is as large as the drawing that it shows, like a picture.
-                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
+                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r),
                 (Some(_), _) if has("data") => fixed(300.0, 150.0),
                 _ if &*tag == "embed" => fixed(300.0, 150.0),
                 _ => return kids,
@@ -432,20 +432,27 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
         }),
     }
 }
-fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
+fn drawing(vm: &mut Vm, n: NodeId) -> Kind {
     let attr = |vm: &mut Vm, name: &str| {
         let own = page(vm).dom.attr(n, &LocalName::from(name));
         own.map(|t| t.to_str().to_string())
     };
     let mut one = |name: &str| {
-        let t = attr(vm, name)?;
-        let (x, unit) = crate::svg::shape::number(&t)?;
-        let each = match unit.trim() {
-            "%" => return None,
-            "em" => f64::from(em),
-            unit => crate::svg::shape::dots(vm, Some(n), unit, 0.0)?,
-        };
-        Some((x * each) as f32)
+        // Width and height as presentation hints can depend on the page,
+        // but the drawing's natural dimensions cannot. Accept one literal
+        // number or absolute length only. SVG lists also allow commas.
+        let mut t = attr(vm, name)?;
+        t.make_ascii_lowercase();
+        let t = t.trim_ascii();
+        if t.starts_with(',') {
+            return None;
+        }
+        let (x, unit) = crate::svg::shape::number(t)?;
+        if x < 0.0 || unit == "%" {
+            return None;
+        }
+        let px = (x * crate::svg::shape::dots(vm, None, unit, 0.0)?) as f32;
+        px.is_finite().then_some(px)
     };
     let (w, h) = (one("width"), one("height"));
     let frame = attr(vm, "viewBox").map(|t| crate::svg::numbers(&t));
@@ -551,6 +558,27 @@ mod tests {
         fn decode(&mut self, _: &str, _: Option<&[u8]>, _: [u32; 2], _: bool) -> Option<Image> {
             None
         }
+    }
+
+    #[test]
+    fn a_drawing_gets_its_natural_size_only_from_absolute_lengths() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read("<!doctype html><style>svg{width:auto;height:auto}</style><svg id=art></svg>");
+        p.end();
+        let ask = "['101.6Q',' 1e2pX ','-0cm','+10','2em','1vw','0%','-1',',10','10 px'].map(x=>{
+            art.setAttribute('width', x);
+            art.setAttribute('height', x);
+            return art.clientWidth + 'x' + art.clientHeight;
+        }).join()";
+        assert_eq!(
+            p.eval(ask).as_deref(),
+            Ok("96x96,100x100,0x0,10x10,300x150,300x150,300x150,300x150,300x150,300x150")
+        );
     }
 
     #[test]
