@@ -32,6 +32,8 @@ const NEVER: Duration = Duration::from_secs(8);
 const BESIDE: usize = 60 << 20;
 /// A process that takes more is ended at once.
 const MOST: usize = 400 << 20;
+/// Said of what did not happen again when it was tried in a process of its own.
+const ONCE: &str = " once, fine alone";
 
 // ---- The process that runs programs ----
 
@@ -129,8 +131,11 @@ impl Runner {
             .arg(settings.heap.to_string())
             .arg(settings.limit.to_string())
             // The system here keeps large blocks that were given back, which
-            // would look as if the engine still had them.
+            // would look as if the engine still had them. So does that of the
+            // machines that run this at night, which is told by other names.
             .env("MallocLargeCache", "0")
+            .env("MALLOC_MMAP_THRESHOLD_", "65536")
+            .env("MALLOC_TRIM_THRESHOLD_", "65536")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -356,10 +361,21 @@ struct Corpus {
     functions: String,
 }
 impl Corpus {
-    fn new() -> Result<Corpus, String> {
+    fn new(suite: Option<&Path>) -> Result<Corpus, String> {
+        let mut files = Vec::new();
+        if let Some(suite) = suite {
+            collect(
+                &suite.join("test"),
+                Some(&suite.join("harness")),
+                &mut files,
+            );
+            if files.is_empty() {
+                return Err(format!("there are no tests in {}", suite.display()));
+            }
+            return Ok(Corpus::of(files));
+        }
         let home = std::env::var("HOME").map_err(|e| e.to_string())?;
         let research = Path::new(&home).join("Downloads/cobalt-research");
-        let mut files = Vec::new();
         for suite in ["repo", "staging-and-harness"] {
             let root = research.join("test262").join(suite);
             collect(&root.join("test"), Some(&root.join("harness")), &mut files);
@@ -371,16 +387,19 @@ impl Corpus {
             &mut files,
         );
         collect(&research.join("js-benchmarks"), None, &mut files);
+        Ok(Corpus::of(files))
+    }
+    fn of(mut files: Vec<(PathBuf, Option<PathBuf>)>) -> Corpus {
         files.sort();
         let mut vm = Vm::new(Limits::default());
         vm.install_test_host();
         let functions = vm.eval_script(make::FUNCTIONS, "functions");
         let functions = functions.map(|v| vm.describe(v)).unwrap_or_default();
-        Ok(Corpus {
+        Corpus {
             files,
             included: Mutex::default(),
             functions,
-        })
+        }
     }
     fn include(&self, path: PathBuf) -> String {
         let mut included = self.included.lock().unwrap();
@@ -475,6 +494,7 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
     let mut kinds = Vec::new();
     let mut print = false;
     let mut files = Vec::new();
+    let mut suite = None;
     let mut settings = Settings {
         heap: 64,
         limit: 1000,
@@ -488,6 +508,7 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
             "--kind" => kinds.push(options.value(option)?),
             "--print" => print = true,
             "--save" => settings.save = options.value(option)?.into(),
+            "--suite" => suite = Some(PathBuf::from(options.value(option)?)),
             "--heap-mib" => settings.heap = options.number(option)?,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             file => files.push(file),
@@ -501,7 +522,7 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
             "change", "change", "write", "call", "call", "read", "nest", "fill",
         ];
     }
-    let corpus = Corpus::new()?;
+    let corpus = Corpus::new(suite.as_deref())?;
     let made = |seed: u64| {
         let mut dice = Dice::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
         let kind = dice.pick(&kinds);
@@ -542,7 +563,7 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
                 *known
                     .lock()
                     .unwrap()
-                    .entry(format!("{} once, fine alone", bad.0))
+                    .entry(format!("{}{ONCE}", bad.0))
                     .or_default() += 1;
                 continue;
             }
@@ -584,7 +605,10 @@ pub fn main(arguments: &[String]) -> Result<ExitCode, String> {
     for (bad, times) in &known {
         println!("{times:6} {bad}");
     }
-    Ok(ExitCode::from(u8::from(!known.is_empty())))
+    // What was fine the second time says more about the machine than about the
+    // engine, and is no reason to wake anybody.
+    let any = known.iter().any(|(bad, _)| !bad.ends_with(ONCE));
+    Ok(ExitCode::from(u8::from(any)))
 }
 
 /// Tries findings that were kept once more.

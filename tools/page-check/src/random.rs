@@ -66,6 +66,7 @@ pub fn random(suite: &Path, paths: &[String]) {
     // What is left behind is in the system's folder for such files.
     let _ = std::fs::remove_dir_all(&work);
     println!("{} pages, {bad} with a fault", seed - first);
+    std::process::exit(i32::from(bad > 0));
 }
 
 fn list(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -145,12 +146,14 @@ fn fault(page: &Path, work: &Path, seed: u64) -> Option<String> {
         .args(["0", "--heap", "64", "--break", &seed.to_string()])
         .env("PATIENCE", PATIENCE)
         .env("MallocLargeCache", "0")
+        .env("MALLOC_MMAP_THRESHOLD_", "65536")
+        .env("MALLOC_TRIM_THRESHOLD_", "65536")
         .stdout(Stdio::null())
         .stderr(to)
         .spawn()
         .expect("this program starts");
     let start = Instant::now();
-    let mut looked = None;
+    let (mut looked, mut was_over) = (None, false);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -168,7 +171,9 @@ fn fault(page: &Path, work: &Path, seed: u64) -> Option<String> {
                 looked = Some(Instant::now());
                 held(child.id()).map_or(has, |h| h + BASE)
             });
-            held.filter(|h| *h > MOST)
+            // What it needs for a moment, as while a screen is painted, is gone
+            // when somebody looks again.
+            held.filter(|h| std::mem::replace(&mut was_over, *h > MOST) && *h > MOST)
                 .map(|h| format!("takes {} MB", h >> 20))
         };
         if why.is_some() {
@@ -359,6 +364,12 @@ const BASE: usize = 25 << 20;
 /// tell. This computer keeps much of what was given back for a while, and that
 /// is no fault of a page.
 fn held(process: u32) -> Option<usize> {
+    // Here that is all but the program's own file, which counts as [`BASE`].
+    if let Ok(t) = std::fs::read_to_string(format!("/proc/{process}/status")) {
+        let line = t.lines().find_map(|l| l.strip_prefix("RssAnon:"))?;
+        let number = line.trim().trim_end_matches(" kB").parse::<usize>();
+        return number.ok().map(|n| n * 1024);
+    }
     let out = Command::new("vmmap")
         .args(["--summary", &process.to_string()])
         .output()
