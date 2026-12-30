@@ -1487,8 +1487,10 @@ impl Flow {
         }
         let mut stood = Vec::new();
         for (n, &(k, spans)) in f.plan.items.iter().enumerate() {
-            let here = (spans[1].at, shims[1][n].is_none(), spans[0].at);
-            let there = (spans[1].end(), shims[1][n].is_some(), spans[0].end());
+            // One that shares the last line of its rows is not on their first.
+            let shares = |is_end: bool| shims[1][n].is_some_and(|s| s.0 == is_end);
+            let here = (spans[1].at, !shares(false), spans[0].at);
+            let there = (spans[1].end(), shares(true), spans[0].end());
             let ends = [here < first_at, there > last_at];
             if !keeps && ends == [false; 2] {
                 continue;
