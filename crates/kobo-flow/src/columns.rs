@@ -1204,7 +1204,34 @@ impl Flow {
                     by(axes.offset(p.still, 0.0))
                 };
                 moved = [x, y];
+                let start = from + axes.offset(p.still, 0.0);
                 p.still = [p.still[0] + x, p.still[1] + y];
+                // A static position inside an anonymous table box already
+                // moved with its row. Keep its logical offset as well so a
+                // positioned child can continue past the end of that column.
+                if !direct && !positioned && part.up.is_some() && starts.len() > 1 {
+                    let holder = self.holder(id);
+                    if holder != crate::PAGE && {
+                        let display = self.node(holder).look.display;
+                        display.is_table() || display.is_group() || display == Display::Row
+                    } {
+                        self.node_mut(id).rare().stood_slice = Some(Slice {
+                            owner: run.owner,
+                            breaks: breaks.clone(),
+                            mode: run.mode,
+                            start,
+                            continuation: (!wrap).then_some([each + gap, high]),
+                            around,
+                            trimmed: trimmed.clone(),
+                            repeated: [0.; 3],
+                            ends: f32::INFINITY,
+                            fill_lines: false,
+                            again: Rc::default(),
+                            tall: Rc::default(),
+                        });
+                        stirred[i] = true;
+                    }
+                }
             } else {
                 let offset = axes.in_flow(p.at, p.moved, p.size[block]);
                 let at = from + offset;

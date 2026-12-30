@@ -1575,6 +1575,38 @@ fn the_head_of_a_column_goes_where_the_table_says_and_else_to_the_middle() {
     assert!(head("text-align:left") > 0);
 }
 #[test]
+fn an_absolute_wrapper_passes_column_breaks_to_an_inner_set() {
+    let seen = Seen::of(
+        "<style>section{columns:2;column-fill:auto;gap:0}
+          div{position:relative}article{position:absolute}</style>
+         <section style='width:100px;height:100px'><div><article>
+          <section style='width:50px'><div style='height:400px'>
+           <article style='height:400px;width:25px;background:black'></article>
+          </div></section>
+         </article></div></section>",
+    );
+    assert_eq!(seen.ink([0, 0, 100, 100]), 10000);
+    assert_eq!(seen.ink([0, 100, 100, 40]), 0);
+}
+
+#[test]
+fn a_static_position_between_rows_continues_from_its_own_column() {
+    for display in ["table", "table-row-group"] {
+        let seen = Seen::of(&format!(
+            "<div style='columns:4;column-fill:auto;gap:0;width:100px;height:100px'>
+             <div style='display:{display};position:relative'>
+              <div style='display:table-row'><div style='width:25px;height:120px'></div></div>
+              <div style='position:absolute;width:100%;height:70%;background:black'></div>
+              <div style='display:table-row'><div style='height:280px'></div></div>
+             </div></div>"
+        ));
+        assert_eq!(seen.ink([0, 0, 100, 100]), 25 * 280, "{display}");
+        assert_eq!(seen.ink([25, 0, 25, 20]), 0, "{display}");
+        assert_eq!(seen.ink([0, 100, 100, 40]), 0, "{display}");
+    }
+}
+
+#[test]
 fn an_earlier_column_has_no_overflow_clip_from_a_later_holder() {
     for contain in ["", "contain:size;"] {
         let seen = Seen::of(&format!(
