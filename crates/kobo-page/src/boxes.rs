@@ -14,6 +14,7 @@ pub(crate) mod foreign;
 pub mod formulas;
 pub use formulas::{is_in as is_in_formula, leaning};
 pub mod clips;
+pub mod fitting;
 pub mod glide;
 pub mod grid;
 mod initials;
@@ -22,16 +23,21 @@ pub mod look;
 pub mod looked_at;
 pub mod markers;
 pub mod numerals;
+pub mod quads;
 pub mod query;
+mod quotes;
+mod ready;
 pub mod remembered;
 pub mod resized;
 pub mod scroll;
 pub mod shapes;
+pub mod shown;
 mod signs;
 pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+mod tongues;
 pub mod typed;
 pub mod unseen;
 
@@ -40,6 +46,7 @@ use crate::css::containers;
 use crate::css::matching;
 use crate::css::matrix::M;
 use crate::page::{page, Page, Part};
+use crate::scene::read::Picture;
 use kobo_dom::{local_name, ns, Change, Data, Dom, LocalName, NodeId, SlotAssignment};
 use kobo_flow::style::Display;
 use kobo_flow::text::Fonts;
@@ -48,6 +55,7 @@ use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::watch::Watcher;
 use kobo_js::{Res, Vm};
 use look::{Dress, Shows, Trade, Wardrobe};
+pub use numerals::usual_name;
 use sizes::Inside;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -65,6 +73,9 @@ pub struct Doc {
     initials: QuickMap<NodeId, initials::Initial>,
     /// The items of lists whose marks have styles of their own.
     pub signs: QuickMap<NodeId, lists::Sign>,
+    /// The numbers of the items, once a page counts them in another way than
+    /// one after the other.
+    pub numbers: Option<QuickMap<NodeId, i32>>,
     /// The styles of the boxes made before and after what is in an element.
     pub(crate) made: QuickMap<Id, Rc<Dress>>,
     /// Boxes that stand in a drawing, and the way from the corner of each to
@@ -179,10 +190,14 @@ pub struct Boxes {
     named: QuickSet<(NodeId, u8)>,
     /// Those that keep the names of others to what is in them.
     scoped: QuickSet<NodeId>,
+    /// The tree whose sheets had them do so, where that may be another one.
+    scope_trees: QuickMap<NodeId, NodeId>,
     /// Those that say in what order the things in them are gone through. Some
     /// may have said so only once.
     pub(crate) reading: QuickSet<NodeId>,
     placed: QuickMap<(NodeId, u8), anchors::Placed>,
+    /// Those of them that are not shown where they stand now.
+    veiled: QuickSet<(NodeId, u8)>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
     /// documents that had their turn.
@@ -246,8 +261,10 @@ impl Part for Boxes {
         self.shifted.retain(|n| !gone(*n));
         self.pictured.retain(|n| !gone(*n));
         self.anchored.retain(|n| !gone(n.0));
+        self.veiled.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(n.0));
         self.scoped.retain(|n| !gone(*n));
+        self.scope_trees.retain(|n, _| !gone(*n));
         self.reading.retain(|n| !gone(*n));
         self.placed.retain(|n, _| !gone(n.0));
         self.scrolls.retain(|n, _| !gone(*n));
@@ -280,6 +297,10 @@ struct Views {
     of: QuickMap<NodeId, [f64; 2]>,
     /// Those that have another one since their windows were told.
     new: Vec<NodeId>,
+    /// Those in frames that had no box yet when they were looked at.
+    unseen: QuickSet<NodeId>,
+    /// Those that were laid out in a window that is not theirs, to measure them.
+    borrowed: QuickSet<NodeId>,
     /// A script in one of them waits for another size.
     is_watched: bool,
 }
@@ -293,6 +314,8 @@ impl Part for Views {
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|n, _| !gone(*n));
         self.new.retain(|n| !gone(*n));
+        self.unseen.retain(|n| !gone(*n));
+        self.borrowed.retain(|n| !gone(*n));
     }
 }
 pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
@@ -424,6 +447,7 @@ impl Doc {
             owners: Vec::new(),
             initials: QuickMap::default(),
             signs: QuickMap::default(),
+            numbers: None,
             made: HashMap::default(),
             foreign: HashMap::default(),
         }
@@ -782,6 +806,7 @@ pub fn refresh(vm: &mut Vm) {
     };
     crate::viewport::settle(vm);
     crate::picker::catch_up(vm);
+    unseen::settle(vm);
     let (watcher, over) = watch(vm);
     if !matching::is_fresh(vm) {
         // The rules of some elements are not known yet.
@@ -838,6 +863,7 @@ pub fn refresh(vm: &mut Vm) {
     w.lay_out();
     w.place_containers();
     w.ask_again(now);
+    w.fit_frames(now);
     if w.cut {
         let mut b = w.b;
         b.half_done = true;
@@ -978,9 +1004,11 @@ fn beside(vm: &mut Vm, i: usize) -> u16 {
 }
 impl Work<'_> {
     /// Containers may be of another size than the styles in them were told.
-    /// Each round settles at least the outermost of those that are left.
+    /// Each round settles at least the outermost of those that are left. Where
+    /// many are in each other it goes on only as long as that is so.
     fn ask_again(&mut self, now: Now) {
-        while self.b.rounds < 8 {
+        let mut settled = 0;
+        while self.b.rounds < 64 {
             if self.cut {
                 // Nobody knows how large they are.
                 return;
@@ -993,6 +1021,16 @@ impl Work<'_> {
             let all = containers::measured(self.vm, sizes);
             if all.is_empty() {
                 return;
+            }
+            if self.b.rounds >= 8 {
+                let dom = &page(self.vm).dom;
+                let outermost = all.iter().map(|&n| dom.ancestors(n).count()).min();
+                let outermost = outermost.unwrap_or(0);
+                if self.b.rounds > 8 && outermost <= settled {
+                    // This one still goes by what they were told.
+                    self.b.rounds = 64;
+                }
+                settled = outermost;
             }
             for &n in &all {
                 matching::resized(self.vm, n);
@@ -1500,6 +1538,9 @@ impl Work<'_> {
             old.as_ref(),
         );
         let same = old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &dress));
+        if d.numbers.is_none() && lists::is_odd(vm, n, &dress) {
+            d.numbers = Some(QuickMap::default());
+        }
         // Those within ask it, so it is told before them.
         let kind = dress
             .container
@@ -1712,16 +1753,20 @@ impl Work<'_> {
             self.b.rec_mut(n).make(i, id);
         }
         let list = &outer.list;
-        let is_item = outer.look.display == Display::ListItem;
+        let is_item = outer.item && outer.shows == Shows::Box;
         let sign = (is_item && which & 8 != 0).then(|| self.sign(n, outer));
-        let marks = is_item && list.inside;
+        let marks = is_item && lists::is_inside(outer);
         let text = match sign.as_ref().map(|s| &s.says) {
             _ if !marks => None,
             Some(lists::Says::Text(t)) => Some(t.clone()),
             Some(lists::Says::Nothing) => None,
             _ => lists::mark(self.vm, n, &list.kind),
         };
-        let look = sign.as_ref().map_or(&outer.text, |s| &s.dress.text).clone();
+        let dress = match &sign {
+            Some(s) => Some(s.dress.clone()),
+            None if text.is_some() => Some(lists::dress(self.vm, None, outer)),
+            None => None,
+        };
         let had = self.b.rec(n).and_then(|r| r.made()[2]);
         let Some(d) = self.doc_of(n) else { return };
         match sign {
@@ -1732,18 +1777,24 @@ impl Work<'_> {
             self.b.counted.remove(&(n, 2));
         }
         let Some(d) = self.doc_of(n) else { return };
-        let id = match (text, had) {
+        let id = match (text.zip(dress), had) {
             (None, None) => None,
             (None, Some(id)) => {
                 d.remove(id);
                 None
             }
-            (Some(t), Some(id)) => {
-                d.flow.set_kind(id, Kind::Text(t.into()));
-                d.flow.set_look(id, look);
+            (Some((t, dress)), had) => {
+                let look = dress.look.clone();
+                let id = match had {
+                    Some(id) => {
+                        d.flow.set_look(id, look);
+                        id
+                    }
+                    None => d.add(Kind::Box, look, (n, 3)),
+                };
+                self.own_text(n, id, &t, &dress);
                 Some(id)
             }
-            (Some(t), None) => Some(d.add(Kind::Text(t.into()), look, (n, 3))),
         };
         self.b.rec_mut(n).make(2, id);
     }
@@ -1766,6 +1817,7 @@ impl Work<'_> {
             );
             self.b.docs.insert(doc, d);
         }
+        dress = lists::dress(self.vm, Some((n, which)), &dress);
         self.b.counted.remove(&(n, 2));
         let says = match &*dress.content {
             "" | "normal" => lists::Says::Usual,
@@ -1827,6 +1879,8 @@ impl Work<'_> {
                 let kind = sizes::picture_at(self.vm, &address);
                 return Some((Some(String::new()), kind));
             }
+        } else if let Some(Picture::Gradient(_)) = shown::picture(&dress.content) {
+            return Some((Some(String::new()), sizes::any_size()));
         }
         if counters::is_counted(&dress.content) {
             // It is written once all that is before it is there.
@@ -2101,6 +2155,9 @@ impl Work<'_> {
                 };
                 let old = view_of(p, doc);
                 let Some(view) = view else {
+                    if old.is_none() {
+                        page(self.vm).part::<Views>().unseen.insert(doc);
+                    }
                     if self.b.docs.contains_key(&doc) {
                         // Those without a box of their own know of others.
                         if let Some(r) = page(self.vm).dom.document_element(doc) {
@@ -2112,12 +2169,20 @@ impl Work<'_> {
                 };
                 let is_new = !self.b.docs.contains_key(&doc);
                 let waits = self.b.anew.as_mut().is_some_and(|d| d.insert(doc));
-                if old != Some(view) {
+                let v = page(self.vm).part::<Views>();
+                let is_borrowed = !v.borrowed.is_empty() && v.borrowed.remove(&doc);
+                if old != Some(view) || is_borrowed {
+                    let is_told = old != Some(view);
                     let p = page(self.vm);
                     let v = p.part::<Views>();
                     v.of.insert(doc, view);
+                    let was_unseen = v.unseen.remove(&doc);
                     // A window of its own hears of it from whoever sizes it.
-                    if old.is_some() && own.is_none() && !v.new.contains(&doc) {
+                    if is_told
+                        && (old.is_some() || was_unseen)
+                        && own.is_none()
+                        && !v.new.contains(&doc)
+                    {
                         v.new.push(doc);
                         p.tasks.draw();
                     }

@@ -1631,6 +1631,17 @@ pub fn refuses_text(vm: &mut Vm, sink: &str, text: &Text) -> bool {
     }
     refused
 }
+/// Whether a list as in a policy names the origin of a page. `own` is what
+/// `'self'` stands for in it.
+pub fn is_listed(list: &str, own: &str, whom: &str) -> bool {
+    let list: Vec<Source> = list.split_ascii_whitespace().filter_map(source).collect();
+    let p = Policy {
+        own: Url::parse(own, None),
+        ..Policy::default()
+    };
+    list.contains(&Source::Any)
+        || Url::parse(whom, None).is_some_and(|whom| p.names(&list, &whom, true))
+}
 /// Tells the servers that want to know it what a script was that has come to a
 /// document. `text` is `None` for one that the page itself must not look into.
 pub fn tell_of_script(vm: &mut Vm, doc: NodeId, url: &str, text: Option<&[u8]>) {

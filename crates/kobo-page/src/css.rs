@@ -1,5 +1,6 @@
 //! Style sheets, `element.style` and `getComputedStyle`.
 
+pub mod accent;
 pub mod areas;
 pub mod asking;
 pub mod based;
@@ -8,6 +9,7 @@ pub mod cascade;
 pub mod color;
 pub mod compute;
 pub mod containers;
+mod corners;
 pub mod cssom;
 pub mod customs;
 pub mod decl;
@@ -88,10 +90,7 @@ fn register(vm: &mut Vm, c: &Call) -> Res<Value> {
             None => Ok(None),
         }
     };
-    if conv::member(vm, dict, "inherits")?.is_none() {
-        return Err(vm.type_error("It must be said whether the property inherits."));
-    }
-    let inherits = conv::member_bool(vm, dict, "inherits", false)?;
+    let inherits = conv::member_bool(vm, dict, "inherits", true)?;
     let initial = text(vm, "initialValue")?;
     let Some(name) = text(vm, "name")? else {
         return Err(vm.type_error("The property needs a name."));

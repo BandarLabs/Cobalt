@@ -206,24 +206,8 @@ impl Flow {
             p.level = base.number();
         }
         let number = |p: &Part| Level::new(p.level).unwrap_or(base);
-        // Two boxes beside each other that keep their order to themselves do
-        // not become one stretch of text, though nothing stands in between.
-        let mut given: Vec<Level> = Vec::with_capacity(line.parts.len());
-        let mut which: Vec<Option<usize>> = Vec::with_capacity(line.parts.len());
-        for (i, p) in line.parts.iter().enumerate() {
-            let level = number(p);
-            if let (Some(prev), Some(&last)) = (i.checked_sub(1), given.last()) {
-                let gap = levels.between(line.parts[prev].at, p.at);
-                if let Some(gap) = gap.filter(|&g| g < last && g < level) {
-                    given.push(gap);
-                    which.push(None);
-                }
-            }
-            given.push(level);
-            which.push(Some(i));
-        }
-        let order = BidiInfo::reorder_visual(&given);
-        let mut order: Vec<usize> = order.into_iter().filter_map(|i| which[i]).collect();
+        let given: Vec<Level> = line.parts.iter().map(number).collect();
+        let mut order = visual(&line.parts, &given, levels);
         if mode.reversed {
             order.reverse();
         }
@@ -406,6 +390,31 @@ impl Flow {
         out.push(to);
         out
     }
+}
+
+/// The order in which the parts are seen. What stands around an isolated text
+/// goes the way of the text outside of it, and keeps it apart from what is
+/// beside it even where both go the same way. No part of the line shows it, so
+/// it takes a place of its own for as long as the parts are put in order.
+fn visual(parts: &[Part], given: &[Level], levels: &Levels) -> Vec<usize> {
+    let mut all: Vec<Level> = Vec::with_capacity(given.len());
+    let mut of: Vec<Option<usize>> = Vec::with_capacity(given.len());
+    for (i, (part, level)) in parts.iter().zip(given).enumerate() {
+        if let Some((before, last)) = i
+            .checked_sub(1)
+            .and_then(|b| parts.get(b).zip(given.get(b)))
+        {
+            let least = levels.between(before.at, part.at);
+            if let Some(l) = least.filter(|l| l < last && l < level) {
+                all.push(l);
+                of.push(None);
+            }
+        }
+        all.push(*level);
+        of.push(Some(i));
+    }
+    let order = BidiInfo::reorder_visual(&all);
+    order.into_iter().filter_map(|i| of[i]).collect()
 }
 
 /// The boxes around a part, the innermost first.

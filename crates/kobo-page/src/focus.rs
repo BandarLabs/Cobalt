@@ -379,7 +379,7 @@ pub fn is_focusable(p: &Page, n: NodeId) -> bool {
         && !is_disabled(p, n)
         && !is_hidden_input(p, n)
         && is_shown(p, n)
-        && !crate::boxes::unseen::is_left_out(p, n)
+        && !crate::boxes::unseen::is_shut_away(p, n)
         && !is_inert(p, n)
 }
 /// A document that is a drawing has nothing else to give the focus to.
@@ -452,6 +452,10 @@ pub fn delegate(p: &mut Page, root: NodeId) -> Option<NodeId> {
 
 /// Gives an element the focus. False when it cannot have it.
 pub fn focus(vm: &mut Vm, n: NodeId, visible: bool) -> Res<bool> {
+    if crate::css::containers::is_any(page(vm)) {
+        // How large a box around it is may decide whether it is shown.
+        crate::layout::refresh_for_script(vm);
+    }
     panes::look(vm, n);
     let to = area_of(page(vm), n);
     let Some(to) = to.filter(|&to| is_styled_to_show(vm, to)) else {

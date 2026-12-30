@@ -1173,6 +1173,21 @@ fn a_box_that_is_cut_by_the_order_of_the_text_has_two_pieces() {
 }
 
 #[test]
+fn an_isolated_text_stays_apart_from_one_beside_it_that_goes_the_same_way() {
+    // Both are to the left within themselves, but the line goes to the right,
+    // so the first of them stands first.
+    let mut p = Page::new(sized(300.0, 50.0));
+    let mut s = along();
+    s.bidi = Bidi::Isolate;
+    let span = p.add(p.root, s);
+    p.text(span, "\u{5d0}");
+    let two = p.text(p.root, "\u{5d1}");
+    seen(&mut p, &[two]);
+    assert_eq!(p.lines(span), [[0.0, 0.0, 10.0, 10.0]]);
+    assert_eq!(p.lines(two), [[10.0, 0.0, 10.0, 10.0]]);
+}
+
+#[test]
 fn a_block_that_says_so_turns_its_own_letters_around() {
     let mut style = sized(300.0, 50.0);
     style.mode.reversed = true;
@@ -2203,6 +2218,42 @@ fn a_single_monolithic_track_keeps_its_parent_whole() {
         p.flow.lay_out();
         assert!(p.flow.column_pieces(tracks).is_empty());
     }
+}
+
+#[test]
+fn a_title_and_columns_of_a_box_without_a_say_for_contents_make_it_no_higher_and_no_wider() {
+    let mut p = Page::new(block());
+    let alone = |s: Style| Style {
+        ignores_contents: [true; 2],
+        ..s
+    };
+    let f = p.add(
+        p.root,
+        alone(Style {
+            framed: true,
+            ..sized(50.0, 1.0)
+        }),
+    );
+    let a = p.add(
+        f,
+        Style {
+            title: true,
+            ..block()
+        },
+    );
+    p.text(a, "abc");
+    let columns = |width| {
+        alone(Style {
+            columns: Some((Some(3), Some(20.0))),
+            gap: [Len::Px(5.0); 2],
+            size: [width, Len::Auto],
+            ..block()
+        })
+    };
+    let least = p.add(p.root, columns(Len::MinContent));
+    let most = p.add(p.root, columns(Len::MaxContent));
+    assert_eq!(p.at(f)[3], 1.0);
+    assert_eq!([p.at(least)[2], p.at(most)[2]], [0.0, 70.0]);
 }
 
 fn part(display: Display) -> Style {

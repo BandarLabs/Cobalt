@@ -1818,9 +1818,15 @@ impl Flow {
         self.title(id, Some(line_size - inner.along()), &ask, &e);
         let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
+        // Where contents do not count, a title on the border does not either.
+        let mut sized = e;
+        if look.ignores_contents[b] {
+            sized.border[mode.side_before()] -= sized.sunk[b];
+            sized.sunk[b] = 0.0;
+        }
         let mut named = ask.known[b];
         if named.is_none() && ask.own {
-            named = self.named_own(id, b, ask.whole[b], &e).or_else(|| {
+            named = self.named_own(id, b, ask.whole[b], &sized).or_else(|| {
                 match (look.size[b], ask.room[b]) {
                     (Len::Stretch, Room::Is(r)) => {
                         Some(self.resized(id, Which::Own, b, r, ask.whole[b], &e))
@@ -1840,7 +1846,7 @@ impl Flow {
             });
         }
         let (mut least, most) = match ask.own && ask.known[b].is_none() {
-            true => self.bounds(id, b, ask.whole[b], &e),
+            true => self.bounds(id, b, ask.whole[b], &sized),
             false => (inner.across(), f32::INFINITY),
         };
         let base = named
@@ -1927,13 +1933,13 @@ impl Flow {
         // It is still there to be put somewhere if it has no say in the size.
         let held = content;
         if look.ignores_contents[b] {
-            // The title on a border is part of what is within.
-            content = (look.instead[b] - e.sunk[b]).max(0.0);
+            // A title on the border counts for nothing either.
+            content = look.instead[b] - e.sunk[b];
         }
         let mut size = named.unwrap_or_else(|| match ask.own {
             true => {
                 let natural = content + inner.across();
-                self.resized(id, Which::Own, b, natural, ask.whole[b], &e)
+                self.resized(id, Which::Own, b, natural, ask.whole[b], &sized)
             }
             false => content + inner.across(),
         });
@@ -1945,7 +1951,7 @@ impl Flow {
             true => {
                 let natural = content + inner.across();
                 let limits = (least, most);
-                self.limits_by(id, b, line_size, natural, limits, ask.whole[b], &e)
+                self.limits_by(id, b, line_size, natural, limits, ask.whole[b], &sized)
             }
             false => (least, most),
         };
@@ -2057,10 +2063,11 @@ impl Flow {
         let look = self.node(id).look.clone();
         for i in 0..2 {
             // One that is not to go by its contents has no size of its own.
-            if look.ignores_contents[i] {
-                if !look.keeps_natural[i] {
-                    natural.size[i] = Some(look.instead[i]);
-                }
+            // A field is as large as an empty one then, which whoever measured
+            // it has seen to.
+            let is_kept = natural.is_field && look.keeps_natural[i];
+            if look.ignores_contents[i] && !is_kept {
+                natural.size[i] = Some(look.instead[i]);
                 natural.ratio = None;
             }
         }

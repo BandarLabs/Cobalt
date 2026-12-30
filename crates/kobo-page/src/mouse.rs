@@ -4,6 +4,8 @@
 //! None of this is for a tap of a finger, which says nothing but what it
 //! touched.
 
+mod pull;
+
 use crate::editing::{self, Unit};
 use crate::event::{fire, Target};
 use crate::focus::{editing_host, flat_ancestors};
@@ -55,6 +57,8 @@ enum Doing {
         from: At,
     },
     Carrying(Load),
+    /// A box is made larger or smaller by its corner.
+    Pulling(pull::Pull),
 }
 #[derive(Clone, Copy)]
 enum Held {
@@ -110,6 +114,7 @@ impl Part for Mouse {
             Doing::Sliding { slider, .. } => vec![*slider],
             Doing::Writing { field, .. } => vec![*field],
             Doing::Holding { what, .. } => vec![what.node()],
+            Doing::Pulling(p) => vec![p.of],
             Doing::Carrying(l) => {
                 let field = match l.source {
                     Some(Source::Typed(n, ..)) => Some(n),
@@ -150,6 +155,11 @@ pub fn pressed(vm: &mut Vm, n: NodeId, s: Shot, typed: Option<(NodeId, usize)>) 
         slide(vm, slider, at)?;
         return Ok(true);
     }
+    if let Some(pull) = pull::grab(vm, n, at) {
+        *doing(vm) = Doing::Pulling(pull);
+        return Ok(true);
+    }
+    let p = page(vm);
     if let Some((field, letter)) = typed.filter(|t| p.dom.node(t.0).connected) {
         return pressed_in_field(vm, field, letter, s);
     }
@@ -384,6 +394,12 @@ pub fn moved(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
             slide(vm, slider, at)?;
             Ok(false)
         }
+        Doing::Pulling(mut pull) => {
+            let at = ui::place_in(vm, pull.of, s.place);
+            pull.to(vm, at)?;
+            *doing(vm) = Doing::Pulling(pull);
+            Ok(false)
+        }
         Doing::Holding { what, from } if far(from) => {
             let begun = begin(vm, what, Shot { place: from, ..s })?;
             if begun {
@@ -454,6 +470,7 @@ pub fn let_go(vm: &mut Vm, under: Option<NodeId>, s: Shot) -> Res<bool> {
             has_slid(vm, slider, &before)?;
             Ok(false)
         }
+        Doing::Pulling(pull) => Ok(pull.has_moved),
         Doing::Carrying(l) => {
             let over = l.over;
             *doing(vm) = Doing::Carrying(l);

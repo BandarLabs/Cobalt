@@ -54,7 +54,7 @@ const LONG: &[Long] = longs! {
     "backface-visibility" "" "visible" "visible | hidden";
     "background-attachment" "" "scroll" "[ scroll | fixed | local ]#";
     "background-blend-mode" "" "normal" "<blend>#";
-    "background-clip" "" "border-box" "[ <box> | text | border-area ]#";
+    "background-clip" "" "border-box" "[ <box> | [ border-area || text ] ]#";
     "background-color" "c" "transparent" "<color>";
     "background-image" "c" "none" "[ none | <image> ]#";
     "background-origin" "" "padding-box" "<box>#";
@@ -159,7 +159,7 @@ const LONG: &[Long] = longs! {
     "counter-increment" "" "none" "none | [ <name> <integer>? ]+";
     "counter-reset" "" "none" "none | [ [ <name> | reversed( <name> ) ] <integer>? ]+";
     "counter-set" "" "none" "none | [ <name> <integer>? ]+";
-    "cursor" "i" "auto" "[ [ <image> ] [ <number> <number> ]? , ]* [ auto | default | none | context-menu | help | pointer | progress | wait | cell | crosshair | text | vertical-text | alias | copy | move | no-drop | not-allowed | grab | grabbing | e-resize | n-resize | ne-resize | nw-resize | s-resize | se-resize | sw-resize | w-resize | ew-resize | ns-resize | nesw-resize | nwse-resize | col-resize | row-resize | all-scroll | zoom-in | zoom-out | -webkit-grab | -webkit-grabbing | -webkit-zoom-in | -webkit-zoom-out ]";
+    "cursor" "i" "auto" "[ [ <cursor-image> ] [ <number> <number> ]? , ]* [ auto | default | none | context-menu | help | pointer | progress | wait | cell | crosshair | text | vertical-text | alias | copy | move | no-drop | not-allowed | grab | grabbing | e-resize | n-resize | ne-resize | nw-resize | s-resize | se-resize | sw-resize | w-resize | ew-resize | ns-resize | nesw-resize | nwse-resize | col-resize | row-resize | all-scroll | zoom-in | zoom-out | -webkit-grab | -webkit-grabbing | -webkit-zoom-in | -webkit-zoom-out ]";
     "cx" "" "0px" "<lp>";
     "cy" "" "0px" "<lp>";
     "d" "" "none" "none | path( <path-data> )";
@@ -168,6 +168,7 @@ const LONG: &[Long] = longs! {
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "empty-cells" "i" "show" "show | hide";
     "field-sizing" "" "fixed" "fixed | content";
+    "frame-sizing" "" "auto" "auto | content-width | content-height | content-block-size | content-inline-size";
     "fill" "ic" "rgb(0, 0, 0)" "<paint>";
     "fill-opacity" "i" "1" "<opacity>";
     "fill-rule" "i" "nonzero" "nonzero | evenodd";
@@ -241,6 +242,7 @@ const LONG: &[Long] = longs! {
     "lighting-color" "c" "rgb(255, 255, 255)" "<color>";
     "line-break" "i" "auto" "auto | loose | normal | strict | anywhere";
     "line-height" "i" "normal" "normal | <lnp+>";
+    "link-parameters" "" "none" "none | param( <any> )#";
     "list-style-image" "ic" "none" "none | <image>";
     "list-style-position" "i" "outside" "inside | outside";
     "list-style-type" "i" "disc" "none | <string> | <counter-style>";
@@ -323,7 +325,7 @@ const LONG: &[Long] = longs! {
     "position-area" "" "none" "none | <area>";
     "position-try-fallbacks" "" "none" "none | [ [ <dashed> || <turns> ] | <area> ]#";
     "position-try-order" "" "normal" "normal | most-width | most-height | most-block-size | most-inline-size";
-    "position-visibility" "" "anchors-visible" "always | [ anchors-valid || anchors-visible || no-overflow ]";
+    "position-visibility" "" "anchor-visible" "always | [ [ anchor-valid | anchors-valid ] || [ anchor-visible | anchors-visible ] || no-overflow ]";
     "print-color-adjust" "i" "economy" "economy | exact";
     "quotes" "i" "auto" "auto | none | match-parent | [ <string> <string> ]+";
     "r" "" "0px" "<lp+>";
@@ -491,7 +493,6 @@ const IDLE: &[&str] = &[
     "font-palette",
     "hanging-punctuation",
     "image-orientation",
-    "position-visibility",
     "white-space-trim",
 ];
 /// Values of others for which the same holds.
@@ -540,6 +541,8 @@ pub enum How {
     /// `border-inline` and `border-block`: both sides the same.
     BorderPair,
     Radius,
+    /// Radii of some corners and then their shapes.
+    Corners,
     BorderImage,
     Position,
     Font,
@@ -599,6 +602,14 @@ const SHORT: &[Short] = shorts! {
     "border-left" Line, "border-left-width" "border-left-style" "border-left-color";
     "border-radius" Radius, "border-top-left-radius" "border-top-right-radius" "border-bottom-right-radius" "border-bottom-left-radius";
     "border-right" Line, "border-right-width" "border-right-style" "border-right-color";
+    "border-top-radius" Radius, "border-top-left-radius" "border-top-right-radius";
+    "border-right-radius" Radius, "border-top-right-radius" "border-bottom-right-radius";
+    "border-bottom-radius" Radius, "border-bottom-left-radius" "border-bottom-right-radius";
+    "border-left-radius" Radius, "border-top-left-radius" "border-bottom-left-radius";
+    "border-block-start-radius" Radius, "border-start-start-radius" "border-start-end-radius";
+    "border-block-end-radius" Radius, "border-end-start-radius" "border-end-end-radius";
+    "border-inline-start-radius" Radius, "border-start-start-radius" "border-end-start-radius";
+    "border-inline-end-radius" Radius, "border-start-end-radius" "border-end-end-radius";
     "border-style" Sides, "border-top-style" "border-right-style" "border-bottom-style" "border-left-style";
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
@@ -628,6 +639,23 @@ const SHORT: &[Short] = shorts! {
     "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height" "column-wrap";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
+    "corner" Corners, "border-top-left-radius" "border-top-right-radius" "border-bottom-right-radius" "border-bottom-left-radius" "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
+    "corner-top" Corners, "border-top-left-radius" "border-top-right-radius" "corner-top-left-shape" "corner-top-right-shape";
+    "corner-right" Corners, "border-top-right-radius" "border-bottom-right-radius" "corner-top-right-shape" "corner-bottom-right-shape";
+    "corner-bottom" Corners, "border-bottom-left-radius" "border-bottom-right-radius" "corner-bottom-left-shape" "corner-bottom-right-shape";
+    "corner-left" Corners, "border-top-left-radius" "border-bottom-left-radius" "corner-top-left-shape" "corner-bottom-left-shape";
+    "corner-block-start" Corners, "border-start-start-radius" "border-start-end-radius" "corner-start-start-shape" "corner-start-end-shape";
+    "corner-block-end" Corners, "border-end-start-radius" "border-end-end-radius" "corner-end-start-shape" "corner-end-end-shape";
+    "corner-inline-start" Corners, "border-start-start-radius" "border-end-start-radius" "corner-start-start-shape" "corner-end-start-shape";
+    "corner-inline-end" Corners, "border-start-end-radius" "border-end-end-radius" "corner-start-end-shape" "corner-end-end-shape";
+    "corner-top-left" Corners, "border-top-left-radius" "corner-top-left-shape";
+    "corner-top-right" Corners, "border-top-right-radius" "corner-top-right-shape";
+    "corner-bottom-right" Corners, "border-bottom-right-radius" "corner-bottom-right-shape";
+    "corner-bottom-left" Corners, "border-bottom-left-radius" "corner-bottom-left-shape";
+    "corner-start-start" Corners, "border-start-start-radius" "corner-start-start-shape";
+    "corner-start-end" Corners, "border-start-end-radius" "corner-start-end-shape";
+    "corner-end-start" Corners, "border-end-start-radius" "corner-end-start-shape";
+    "corner-end-end" Corners, "border-end-end-radius" "corner-end-end-shape";
     "corner-shape" Sides, "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
     "corner-top-shape" Pair, "corner-top-left-shape" "corner-top-right-shape";
     "corner-right-shape" Pair, "corner-top-right-shape" "corner-bottom-right-shape";

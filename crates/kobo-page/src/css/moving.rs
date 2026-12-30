@@ -703,10 +703,23 @@ pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
             let syntax = cascade::syntax_of(vm, k, n)?;
             match () {
                 _ if syntax.trim() == "*" => return None,
-                _ if syntax.contains("<transform-") => "transform",
+                _ if syntax.contains("<transform-list>") => "transform",
+                _ if syntax.contains("<transform-function>+") => "transform",
+                _ if syntax.contains("<transform-function>") => "transform-function",
                 _ => "--",
             }
         }
+    })
+}
+/// Whether a custom property takes one function to move a box and a list of
+/// them, too.
+fn takes_either(vm: &mut Vm, k: Key, p: &Name) -> bool {
+    let Name::Custom(n) = p else {
+        return false;
+    };
+    cascade::syntax_of(vm, k, n).is_some_and(|s| {
+        let has_list = s.contains("<transform-list>");
+        has_list && s.split('|').any(|x| x.trim() == "<transform-function>")
     })
 }
 /// Whether a page wants words for sizes mixed with lengths. What moves in the
@@ -718,6 +731,13 @@ fn mixes_words(vm: &mut Vm, k: Key) -> bool {
 /// What lies between two values of a property.
 pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
     let name = kind(vm, k, p)?;
+    if name == "transform" && takes_either(vm, k, p) {
+        // One function alone is not a list of one there.
+        let is_one = |t: &str| super::decl::words(t).len() == 1;
+        if is_one(a) != is_one(b) {
+            return None;
+        }
+    }
     if sized::may_be(name) && sized::is_for(a, b, || mixes_words(vm, k)) {
         return sized::both(a, b, op);
     }

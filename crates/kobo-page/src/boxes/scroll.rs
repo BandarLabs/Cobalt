@@ -307,7 +307,7 @@ impl Boxes {
             // What only scripts can scroll shows nobody that there is more.
             let says = |n: NodeId| self.dress(n).map(|d| d.overflow);
             let body = match pane {
-                Pane::Window(doc) => p.dom.body(doc),
+                Pane::Window(doc) => self.giving_body(p, doc),
                 Pane::Element(_) => None,
             };
             let own = says(n).filter(|o| body.is_none() || *o != [Overflow::Visible; 2]);
@@ -589,7 +589,8 @@ pub fn boxed(p: &Page, n: NodeId) -> Option<NodeId> {
     let mut all = std::iter::once(n).chain(p.dom.ancestors(n));
     all.find(|&a| b.has_box(a))
 }
-fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
+/// What scrolls around an element in its own document, the nearest first.
+pub fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
     let b = p.part_ref::<Boxes>();
     b.map_or(Vec::new(), |b| b.panes_around(p, n))
 }

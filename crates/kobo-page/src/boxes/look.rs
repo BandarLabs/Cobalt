@@ -274,6 +274,8 @@ pub struct Dress {
     pub is_sized: bool,
     /// What is in it is left out, unless a script asks where it is.
     pub skips: bool,
+    /// That is so only while nobody is near.
+    pub is_auto: bool,
     /// The place in the page is not kept by where this is.
     pub no_anchor: bool,
     /// What scrolls around it begins there.
@@ -299,6 +301,10 @@ pub struct Dress {
     spacings: [f32; 2],
     /// Styles in it may ask how large it is.
     pub container: Option<Rc<Kind>>,
+    /// It is an item of a list, however it is laid out otherwise.
+    pub item: bool,
+    /// The page has a say in how the items of lists are counted here.
+    pub counts: bool,
     /// What a pseudo-element says.
     pub content: Rc<str>,
     /// What it says about where scrolling comes to rest.
@@ -317,9 +323,23 @@ pub struct Dress {
     pub bare: bool,
     /// A control as large as what is in it, by `field-sizing`.
     pub fits: bool,
+    /// Counters and quotation marks in it are not told to what is outside.
+    pub counts_alone: bool,
+    /// It is kept apart in some way, so that a page does not take over what
+    /// its outermost elements say.
+    pub contained: bool,
+    /// Which way a frame is as large as its page, by `frame-sizing`.
+    pub fits_frame: Option<crate::frame::sizing::Fit>,
     pub(super) env: Env,
     lines_fixed: bool,
     pub(super) customs: Rc<Customs>,
+}
+/// How a box is kept apart from the rest of the page.
+#[derive(Clone, Copy, Default)]
+struct Keeps {
+    layout: bool,
+    /// Nothing in it is seen beyond its edge.
+    paint: bool,
 }
 /// How a box stands in space, which few say anything of.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -445,6 +465,7 @@ pub fn dress(
                 ^ super::remembered::mark(page(vm), k.0)
                 ^ super::beside::mark(page(vm), k.0)
                 ^ (u64::from(super::unseen::is_asked(page(vm), k.0)) << 40)
+                ^ (u64::from(super::unseen::matters(page(vm), k.0)) << 41)
                 ^ (trade as u64 * 1000 + u64::from(k.1))
                 ^ language.as_ref().map_or(0, |l| {
                     let mut h = std::hash::DefaultHasher::new();
@@ -647,7 +668,7 @@ fn note(p: &mut Page, k: Key, d: &Dress) {
     }
     if k.1 == 0 {
         super::remembered::note(p, k.0, d);
-        super::unseen::note(p, k.0, d.skips);
+        super::unseen::note(p, k.0, d.skips, d.is_auto);
     }
 }
 
@@ -684,6 +705,7 @@ fn make(
         is_lazy: false,
         is_sized: false,
         skips: false,
+        is_auto: false,
         no_anchor: false,
         begins: false,
         visible: up.is_none_or(|u| u.visible),
@@ -705,6 +727,8 @@ fn make(
         kana: up.is_some_and(|u| u.kana),
         spacings: up.map_or([0.0; 2], |u| u.spacings),
         container: None,
+        item: false,
+        counts: false,
         content: "".into(),
         snap: None,
         awaits: None,
@@ -714,6 +738,9 @@ fn make(
         reads: false,
         bare: false,
         fits: false,
+        counts_alone: false,
+        contained: false,
+        fits_frame: None,
         env: base.env,
         lines_fixed: up.is_some_and(|u| u.lines_fixed),
         customs: match (own_customs, up) {
@@ -777,10 +804,9 @@ fn make(
     let mut told = [false; 2];
     let mut no_anchor = false;
     let mut begins = false;
+    let mut keeps = Keeps::default();
     // Nothing in it has to do with how things around it are laid out.
     let mut alone = false;
-    // Nothing in it is seen beyond its edge.
-    let mut cuts = false;
     let mut clamps = false;
     let mut on_line = false;
     let mut folds = false;
@@ -866,12 +892,14 @@ fn make(
                     s.ignores_contents[1] |= has("inline-size");
                 }
                 if has("strict") || has("content") || has("layout") || has("paint") {
-                    (s.holds, s.holds_fixed) = (true, true);
                     alone = true;
-                    s.apart = !has("paint") || has("layout");
-                    cuts |= has("strict") || has("content") || has("paint");
-                    display = true;
                 }
+                let both = has("strict") || has("content");
+                keeps.layout |= both || has("layout");
+                keeps.paint |= both || has("paint");
+                d.counts_alone |= both || has("style");
+                d.contained |= &*t != "none";
+                display = true;
             }
             "container-type" => {
                 let t = c.text(name);
@@ -881,6 +909,13 @@ fn make(
                 } else if has("inline-size") {
                     s.ignores_contents[usize::from(m.vertical)] = true;
                 }
+                if s.ignores_contents != [false; 2] {
+                    d.counts_alone = true;
+                    d.contained = true;
+                }
+                // Which place such a box got is asked by what is in it, so that
+                // may not have a say in anything around it.
+                d.counts_alone |= has("anchored");
                 if &*t != "normal" {
                     display = true;
                     alone = true;
@@ -897,12 +932,15 @@ fn make(
             "scroll-initial-target" => begins = &*c.text(name) == "nearest",
             "content-visibility" => {
                 let t = c.text(name);
-                s.skips_contents = &*t == "hidden";
+                d.is_auto = &*t == "auto" && k.1 == 0 && page(c.vm).options.glides;
+                let far = d.is_auto && !super::unseen::matters(page(c.vm), k.0);
+                s.skips_contents = &*t == "hidden" || far;
                 skips = s.skips_contents;
                 d.is_lazy = &*t == "auto" && k.1 == 0;
                 if &*t != "visible" {
-                    (s.holds, s.holds_fixed, s.apart) = (true, true, true);
-                    (display, cuts) = (true, true);
+                    (keeps.layout, keeps.paint) = (true, true);
+                    (d.counts_alone, d.contained) = (true, true);
+                    display = true;
                     alone = true;
                 }
             }
@@ -1254,13 +1292,21 @@ fn make(
             | "transform-box" | "offset-path" => turns = true,
             "list-style-type" => d.list.kind = c.text(name),
             "list-style-position" => d.list.inside = &*c.text(name) == "inside",
+            "counter-reset" | "counter-increment" | "counter-set" if !d.counts => {
+                d.counts =
+                    c.text(name).contains("list-item") && cascade::is_authored(c.vm, k, &[p]);
+            }
             "content" => d.content = c.text(name),
             "anchor-name" => d.anchor_name = c.text(name),
             "anchor-scope" => d.anchor_scope = c.text(name),
             "reading-flow" => d.reads = &*c.text(name) != "normal",
             "field-sizing" => d.fits = &*c.text(name) == "content",
+            "frame-sizing" => d.fits_frame = crate::frame::sizing::Fit::read(&c.text(name)),
             "appearance" => d.bare = &*c.text(name) == "none",
-            "position-area" | "position-anchor" | "position-try-fallbacks" => {
+            "position-area"
+            | "position-anchor"
+            | "position-try-fallbacks"
+            | "position-visibility" => {
                 d.anchored |= speaks_of_it(name, &c.text(name));
             }
 
@@ -1530,25 +1576,40 @@ fn make(
             d.level = d.level.or(Some(0));
         }
     }
-    let contained = s.holds_fixed
-        && s.holds
-        && names
-            .iter()
-            .any(|&p| matches!(props::long(p).name, "contain" | "content-visibility"));
+    // Neither a run of text nor most parts of a table or of ruby can be kept
+    // apart from what is around them.
+    let can_part = match s.display {
+        _ if d.shows == Shows::Contents => false,
+        Display::Inline => trade.is_one_thing(),
+        Display::RubyText => false,
+        Display::Cell | Display::Caption => true,
+        o => !o.is_table_part(),
+    };
+    let is_kept = can_part && (keeps.layout || keeps.paint);
+    if is_kept {
+        (s.holds, s.holds_fixed, s.closed) = (true, true, true);
+        s.apart = keeps.layout;
+    }
     // What has no size of its own cannot do without what is in it.
     let (skippable, sizable) = match s.display {
         _ if d.shows == Shows::Contents => (false, false),
         Display::Inline => [trade.is_one_thing(); 2].into(),
-        Display::Cell => (true, skips),
+        Display::RubyText => (false, false),
+        Display::Cell => (false, false),
         Display::Caption => (true, true),
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
     d.no_anchor = no_anchor;
     d.begins = begins && k.1 == 0;
     d.skips = s.skips_contents && skippable && k.1 == 0;
+    d.is_auto &= skippable;
+    if d.is_auto {
+        // Nothing is to jump when it is left out for a while.
+        d.remembers = [true; 2];
+    }
     s.unseen = d.skips && super::unseen::is_asked(page(c.vm), k.0);
     s.skips_contents &= skippable && !s.unseen;
-    if skips {
+    if skips && skippable {
         s.ignores_contents = [true; 2];
     }
     d.is_sized = s.ignores_contents != [false; 2];
@@ -1562,10 +1623,13 @@ fn make(
         s.ignores_contents = [false; 2];
     }
     if s.ignores_contents != [false; 2] && k.1 == 0 {
-        let is_choice = page(c.vm).dom.is_html(k.0, &local_name!("select"));
-        s.keeps_natural = told.map(|t| is_choice && !t);
+        let dom = &page(c.vm).dom;
+        let is_field = dom.is_html(k.0, &local_name!("select"))
+            || dom.is_html(k.0, &local_name!("input"))
+            || dom.is_html(k.0, &local_name!("textarea"));
+        s.keeps_natural = told.map(|t| is_field && !t);
     }
-    if contained && s.display == Display::Block {
+    if is_kept && s.display == Display::Block {
         s.display = Display::FlowRoot;
     }
     if alone && s.display.is_grid() {
@@ -1614,24 +1678,18 @@ fn make(
         });
     }
     d.overflow = s.overflow;
-    let is_part = s.display.is_table_part() && s.display != Display::Cell;
-    if cuts && s.display != Display::Inline && !is_part {
+    if is_kept && keeps.paint && s.display != Display::Inline {
         s.overflow = s.overflow.map(|o| match o {
             Overflow::Visible => Overflow::Clip,
             o => o,
         });
     }
-    let is_body = matches!(trade, Trade::Body | Trade::OldBody);
-    let is_kept = is_body
-        && names.iter().any(|&p| props::long(p).name == "contain")
-        && &*c.text("contain") != "none";
     match trade {
         // The window shows what would be cut off here.
         Trade::Root => s.overflow = [Overflow::Visible; 2],
         Trade::Body | Trade::OldBody
-            // A body that is contained in any way keeps it for itself.
-            if up.is_some_and(|u| u.overflow == [Overflow::Visible; 2])
-                && !is_kept =>
+            if !d.contained
+                && up.is_some_and(|u| u.overflow == [Overflow::Visible; 2] && !u.contained) =>
         {
             s.overflow = [Overflow::Visible; 2];
         }
@@ -1669,11 +1727,11 @@ fn make(
     }
     // An item without a mark is a block like others: with nothing in it, it
     // takes no room.
-    if s.display == Display::ListItem
-        && &*d.list.kind == "none"
-        && &*c.text("list-style-image") == "none"
-    {
-        s.display = Display::Block;
+    if d.item && &*d.list.kind == "none" && &*c.text("list-style-image") == "none" {
+        d.item = false;
+        if s.display == Display::ListItem {
+            s.display = Display::Block;
+        }
     }
     s.tracks = tracks.map(|t| shared(c.kept, t));
     let same = up.filter(|u| *u.look.font == font);
@@ -1787,13 +1845,18 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
                 (false, false) => Display::InlineFlex,
             }
         }
-        t if t.contains("list-item") => match t.contains("inline") {
-            true => Display::Inline,
-            false => {
-                s.closed = t.contains("flow-root");
-                Display::ListItem
+        t if t.contains("list-item") => {
+            d.item = true;
+            match (t.contains("inline"), t.contains("flow-root")) {
+                (true, true) => Display::InlineBlock,
+                (true, false) => Display::Inline,
+                // One without anything in it is still as high as its mark.
+                (false, is_closed) => {
+                    s.closed = is_closed;
+                    Display::ListItem
+                }
             }
-        },
+        }
         // It never goes into the block after it, and stands before that as one.
         "run-in" | "run-in ruby" => Display::Block,
         "run-in flow-root" | "run-in math" => Display::FlowRoot,
@@ -1899,7 +1962,7 @@ pub(super) fn align_items(t: &str) -> Option<AlignItems> {
         "right" => AlignItems::Right,
         "flow-start" | "flex-start" => AlignItems::FlexStart,
         "flow-end" | "flex-end" => AlignItems::FlexEnd,
-        "center" => AlignItems::Center,
+        "center" | "anchor-center" => AlignItems::Center,
         "baseline" if t.starts_with("last") => AlignItems::LastBaseline,
         "baseline" => AlignItems::Baseline,
         "stretch" => AlignItems::Stretch,

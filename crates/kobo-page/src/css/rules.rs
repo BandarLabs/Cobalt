@@ -830,15 +830,16 @@ impl Reader<'_> {
                 ))
             }
             "property" => {
-                let name = one_name().filter(|n| n.starts_with("--") && n.len() > 2)?;
-                let body = p.body?;
-                let b = block_of(&src[body.0..body.1], Holds::Descriptors(PROPERTY));
-                let syntax = string_of(&b.value("syntax"))?;
-                let inherits = match &*b.value("inherits") {
-                    "true" => true,
-                    "false" => false,
-                    _ => return None,
+                let Some(body) = p.body else {
+                    return property_in_short(src, &p.prelude);
                 };
+                let name = one_name().filter(|n| n.starts_with("--") && n.len() > 2)?;
+                let b = block_of(&src[body.0..body.1], Holds::Descriptors(PROPERTY));
+                // What is missing or makes no sense is as if it was not said.
+                let syntax = string_of(&b.value("syntax"));
+                let syntax = syntax.filter(|s| super::registry::is_syntax(s));
+                let syntax = syntax.unwrap_or_else(|| "*".into());
+                let inherits = &*b.value("inherits") != "false";
                 // One that holds nothing is not one that is not there.
                 let initial = b.find(&super::decl::Name::Custom("initial-value".into()));
                 let initial = initial.map(|d| d.val.shown().to_string());
@@ -1026,6 +1027,25 @@ fn add_name(names: &mut Names, prefix: Option<&str>, uri: &str) {
             names.prefixes.push((p.into(), ns));
         }
     }
+}
+/// `@property` without a block. All that it does not say is as usual.
+fn property_in_short(src: &str, prelude: &[Tok]) -> Option<What> {
+    let at = prelude.iter().position(|t| t.t != Token::White)?;
+    let Token::Ident(name) = &prelude[at].t else {
+        return None;
+    };
+    if !name.starts_with("--") || name.len() < 3 {
+        return None;
+    }
+    let rest = decl::verbatim(src, &prelude[at + 1..]);
+    let (syntax, initial) = super::registry::in_short(rest)?;
+    super::registry::check(&syntax, initial.as_deref()).ok()?;
+    Some(What::Property {
+        name: name.to_string(),
+        syntax,
+        inherits: true,
+        initial,
+    })
 }
 fn string_of(s: &str) -> Option<String> {
     match &value::tokens(s)[..] {

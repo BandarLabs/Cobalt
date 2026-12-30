@@ -161,8 +161,20 @@ pub enum Area {
     Content,
     /// Only where there are letters.
     Text,
+    /// Only where its border is.
+    Edge,
+    /// Where its border is and where there are letters.
+    EdgeAndText,
     /// Everywhere, also beside the box.
     Everywhere,
+}
+impl Area {
+    pub fn is_in_letters(self) -> bool {
+        matches!(self, Area::Text | Area::EdgeAndText)
+    }
+    pub fn is_in_edge(self) -> bool {
+        matches!(self, Area::Edge | Area::EdgeAndText)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
@@ -420,6 +432,8 @@ fn area(t: Option<&str>, or: Area) -> Area {
         Some("stroke-box" | "view-box") => Area::Border,
         Some("no-clip") => Area::Everywhere,
         Some("text") => Area::Text,
+        Some("border-area") => Area::Edge,
+        Some("border-area text" | "text border-area") => Area::EdgeAndText,
         _ => or,
     }
 }
@@ -757,7 +771,16 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
                 word(nth(4, i)).as_deref(),
                 if both { Area::Border } else { Area::Padding },
             ),
-            clip: area(word(nth(5, i)).as_deref(), Area::Border),
+            clip: {
+                let mut c = nth(5, i);
+                let first = c.word();
+                c.at += 1;
+                match (first.as_deref(), c.word().is_some()) {
+                    // Only these two are ever said together.
+                    (Some("border-area" | "text"), true) => Area::EdgeAndText,
+                    (one, _) => area(one, Area::Border),
+                }
+            },
             still: false,
             blend: Blend::Normal,
             by_light: false,
@@ -885,6 +908,13 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         && e.cut.is_none()
         && e.blend == Blend::Normal;
     (!plain).then_some(e)
+}
+/// Where the shadow of a list of filters lies from what throws it, and how much
+/// further it goes than that.
+pub fn cast(t: &str) -> Option<([f32; 2], f32)> {
+    let shadow = filter(t).shadow.filter(|s| s.color.0[3] > 0)?;
+    // Further out than three of these nothing is left of it.
+    Some((shadow.offset, shadow.sigma * 3.0))
 }
 /// Grayscale, brightness, contrast and invert that change nothing.
 pub(super) const PLAIN: [f32; 4] = [0.0, 1.0, 1.0, 0.0];

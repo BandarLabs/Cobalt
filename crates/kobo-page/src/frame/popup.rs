@@ -13,7 +13,6 @@ use super::{ask_to_leave, begin_empty, ensure, frame, frame_at, frames, go, leav
 use super::{may_open, remove, window_of};
 use super::{Frame, NodeId, Rules};
 use crate::ask::Navigation;
-use crate::event::{fire, Target, QUIET};
 use crate::focus::integer;
 use crate::page::{page, Page, Part};
 use crate::windows::{seen_from, Origin, MAIN};
@@ -390,7 +389,7 @@ pub fn set_place(vm: &mut Vm, what: impl FnOnce(&mut Place)) {
         // a frame gets another size.
         page(vm).states += 1;
         crate::layout::changed(page(vm));
-        let told = |vm: &mut Vm, _| fire(vm, Target::Obj(vm.global), "resize", QUIET).map(|_| ());
+        let told = |vm: &mut Vm, _| crate::geometry::tell_resized(vm);
         crate::task::queue(vm, told, Value::UNDEFINED);
     }
 }

@@ -560,7 +560,7 @@ fn shown_with(s: &str, around: &Around) -> Option<String> {
 /// another one for.
 fn hangs_on_styles(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    text.contains("currentcolor") || text.contains("light-dark")
+    text.contains("currentcolor") || text.contains("light-dark") || crate::css::accent::is_in(&text)
 }
 /// Whether a color is worked out with a length that depends on a font, which a
 /// canvas without a place on a page has none for.
@@ -584,7 +584,12 @@ fn told_here(vm: &mut Vm, c: &Call, text: &str) -> Res<Option<Rc<str>>> {
         current: b.color,
         dark: b.dark,
     });
-    Ok(shown_with(text, &around.unwrap_or(PLAIN)).map(Rc::from))
+    let around = around.unwrap_or(PLAIN);
+    if let Some(n) = element.filter(|_| crate::css::accent::is_in(&text.to_ascii_lowercase())) {
+        let text = crate::css::accent::filled(vm, (n, 0), "", text);
+        return Ok(shown_with(&text, &around).map(Rc::from));
+    }
+    Ok(shown_with(text, &around).map(Rc::from))
 }
 /// What a canvas without a place on a page has around it.
 const PLAIN: Around = Around {

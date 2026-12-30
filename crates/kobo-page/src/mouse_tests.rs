@@ -296,6 +296,24 @@ fn a_carried_thing_keeps_a_list_of_what_it_holds() {
     assert_eq!(say(&mut p, script), "string,2,1,text/plain,Files,true,0,0");
 }
 #[test]
+fn a_box_is_made_larger_by_its_corner_where_its_style_says_so() {
+    let mut p = page_of(
+        "<style>#a { width: 100px; height: 100px; padding: 5px; overflow: auto }</style>
+         <div id=a style='resize: both'></div>",
+    );
+    drag(&mut p, &[(108.0, 108.0), (128.0, 158.0)]);
+    assert_eq!(say(&mut p, "a.style.width + a.style.height"), "120px150px");
+    say(&mut p, "a.style = 'resize: inline'");
+    drag(&mut p, &[(108.0, 108.0), (128.0, 158.0)]);
+    assert_eq!(say(&mut p, "a.style.width + a.style.height"), "120px");
+    // Neither from its middle, nor where nothing is said.
+    say(&mut p, "a.style = 'resize: both'");
+    drag(&mut p, &[(50.0, 50.0), (128.0, 158.0)]);
+    say(&mut p, "a.style.resize = ''");
+    drag(&mut p, &[(108.0, 108.0), (128.0, 158.0)]);
+    assert_eq!(say(&mut p, "a.style.width + a.style.height"), "");
+}
+#[test]
 fn a_part_of_a_drawing_that_is_used_again_hears_of_the_mouse_there() {
     let mut p = page_of(
         "<style>body{margin:0}</style><svg width=300 height=100 style='display:block'><defs>

@@ -1359,6 +1359,14 @@ impl Dom {
         });
         see(given)
     }
+    /// What a slot shows of something given to it: that itself, or if it is a
+    /// slot of another tree, what that one holds.
+    pub fn handed_on(&self, given: NodeId) -> Vec<NodeId> {
+        match self.is_slot(given) && self.shadow(self.root(given)).is_some() {
+            true => self.flattened_nodes(given),
+            false => vec![given],
+        }
+    }
     /// What shows up in a slot after slots in slots have been resolved, and
     /// the slot's own content where nothing is assigned.
     pub fn flattened_nodes(&self, slot: NodeId) -> Vec<NodeId> {

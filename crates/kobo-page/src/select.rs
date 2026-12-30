@@ -328,7 +328,7 @@ fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
             html(&local_name!("slot"))
                 && dom.shadow(dom.root(n)).is_some_and(|s| {
                     dom.children(s.host)
-                        .any(|c| dom.assigned_slot(c) == Some(n))
+                        .any(|c| dom.assigned_slot(c) == Some(n) && !dom.handed_on(c).is_empty())
                 })
         }
         State::Target => is_target(dom, n),
