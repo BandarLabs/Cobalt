@@ -98,10 +98,11 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
         },
         loose,
     };
+    if page(vm).dom.is_html(n, &local_name!("select")) {
+        s.loose = !draws_itself(vm, n);
+    }
     let p = page(vm);
-    if p.dom.is_html(n, &local_name!("select")) {
-        s.loose = true;
-    } else if p.dom.is_html(n, &local_name!("option")) {
+    if p.dom.is_html(n, &local_name!("option")) {
         s.loose = false;
     }
     if !is_drawn_text(&p.dom, n) {
@@ -114,6 +115,10 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
         s.display = Display::None;
     }
     s
+}
+/// Whether a page draws a `select` itself, with what stands in its button.
+fn draws_itself(vm: &mut Vm, select: NodeId) -> bool {
+    crate::css::value(vm, select, "appearance") == "base-select"
 }
 /// What stands in the line like a letter, so that spaces beside it count.
 fn is_replaced(dom: &Dom, n: NodeId) -> bool {
@@ -382,15 +387,13 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
         return Text::new();
     }
     let mut out = Out::default();
-    let p = page(vm);
-    let dom = &p.dom;
+    let dom = &page(vm).dom;
     let choice = [local_name!("select"), local_name!("option")];
     let near = std::iter::successors(dom.parent(top), |&n| dom.parent(n))
         .find(|&n| choice.iter().any(|c| dom.is_html(n, c)));
     // One that the page draws itself shows what stands in its button.
-    let loose = near.is_some_and(|n| {
-        dom.is_html(n, &choice[0]) && !crate::picker::is_drawn_by_page(p, n)
-    });
+    let near = near.filter(|&n| dom.is_html(n, &choice[0]));
+    let loose = near.is_some_and(|n| !draws_itself(vm, n));
     let own = match is_root {
         true => Style {
             display: Display::Block,
