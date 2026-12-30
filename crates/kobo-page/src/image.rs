@@ -1958,7 +1958,8 @@ mod tests {
         let net = Box::new(crate::net::Offline::new());
         let mut p = LivePage::new("https://a.test/", options, net);
         p.read(
-            "<!DOCTYPE html><input type=image id=a><input type=image id=b alt='a long name'>
+            "<!DOCTYPE html><style>input { font: inherit }</style>
+             <input type=image id=a><input type=image id=b alt='a long name'>
              <img id=c><span id=d>Submit</span><span id=e>a long name</span>",
         );
         p.end();

@@ -163,10 +163,16 @@ pub(super) fn add(vm: &mut Vm, n: NodeId, all: &mut Vec<(u16, Hit)>) {
         for (_, h) in all.iter().filter(|h| h.1.author) {
             h.source.with(|_| ());
         }
+    } else if !is_any() && dom.is_html(n, &local_name!("option")) {
+        // Somebody may ask about an option before anything else.
+        if let Some(select) = select_around(dom, n) {
+            matching::groups(vm, select);
+        }
     }
     if !is_any() {
         return;
     }
+    let dom = &page(vm).dom;
     let of = match is_select(dom, n) {
         true => Some(n),
         false => select_around(dom, n),

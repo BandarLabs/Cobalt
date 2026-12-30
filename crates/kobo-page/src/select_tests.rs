@@ -296,8 +296,8 @@ fn an_option_of_the_first_list_that_a_page_draws_can_have_the_focus() {
     let html = "<style>select { appearance: base-select }</style>
         <select size=4><option id=a>one<option>two</select>";
     let mut p = page_of(html, false);
-    let script = "a.focus(); document.activeElement.id";
-    assert_eq!(say(&mut p, script), "a");
+    let script = "getComputedStyle(a).display + (a.focus(), document.activeElement.id)";
+    assert_eq!(say(&mut p, script), "flexa");
 }
 #[test]
 fn a_word_that_is_typed_in_one_control_does_not_go_on_in_the_next() {
