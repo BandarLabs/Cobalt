@@ -454,8 +454,9 @@ pub fn dress(
     let outer = up.map_or(0, |u| Rc::as_ptr(u) as usize);
     let language = language(vm, k);
     // Shares of a container that has grown are longer.
-    let around = cascade::above(vm, k)
-        .filter(|_| crate::css::value::has_shares_of_containers())
+    let around = crate::css::value::has_shares_of_containers()
+        .then(|| cascade::above(vm, k))
+        .flatten()
         .map_or(0, |u| {
             let [w, h] = crate::css::containers::around(page(vm), u.0, [0.0; 2]);
             w.to_bits() ^ h.to_bits().rotate_left(1)
@@ -481,7 +482,7 @@ pub fn dress(
         note(page(vm), k, &d.1);
         // The same looks, whoever they were made for.
         return match old {
-            Some(o) if **o == *d.1 => o.clone(),
+            Some(o) if Rc::ptr_eq(o, &d.1) || **o == *d.1 => o.clone(),
             _ => d.1.clone(),
         };
     }

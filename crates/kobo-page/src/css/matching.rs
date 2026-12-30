@@ -354,7 +354,9 @@ fn rule_key((which, hit): &(u16, Hit)) -> Option<RuleKey> {
 
 // Keep the same 2,048-key budget even when a component matches hundreds
 // of rules. A long list should not evict the shorter ones between siblings.
-const REGULAR_SLOTS: usize = 12;
+const SHORT_SLOTS: usize = 16;
+const SHORT_LIMIT: usize = 20;
+const REGULAR_SLOTS: usize = 9;
 const LONG_SLOTS: usize = 2;
 const REGULAR_LIMIT: usize = 128;
 const LONG_LIMIT: usize = 256;
@@ -363,7 +365,7 @@ const LONG_LIMIT: usize = 256;
 #[derive(Default)]
 pub struct Shared {
     groups: QuickMap<u64, Vec<Weak<Group>>>,
-    recent: [Option<Recent>; REGULAR_SLOTS + LONG_SLOTS],
+    recent: [Option<Recent>; SHORT_SLOTS + REGULAR_SLOTS + LONG_SLOTS],
     count: usize,
     /// How many there may be before those that nobody has any more are taken
     /// out.
@@ -1040,12 +1042,18 @@ fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
     // pays to read the sheet position only once per hit.
     let shared = &mut styles(vm).shared;
     let mut save = None;
-    if (21..=LONG_LIMIT).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
-        let hash = all.len() ^ all[all.len() / 2].1.place().1 as usize;
-        let slot = if all.len() <= REGULAR_LIMIT {
-            hash % REGULAR_SLOTS
+    if (3..=LONG_LIMIT).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
+        // The middle often belongs to a common reset sheet. Use the
+        // last rule too, then verify the complete key before sharing.
+        let hash = all.len()
+            ^ all[all.len() / 2].1.place().1 as usize
+            ^ (all[all.len() - 1].1.place().1 as usize).wrapping_mul(31);
+        let slot = if all.len() <= SHORT_LIMIT {
+            hash % SHORT_SLOTS
+        } else if all.len() <= REGULAR_LIMIT {
+            SHORT_SLOTS + hash % REGULAR_SLOTS
         } else {
-            REGULAR_SLOTS + hash % LONG_SLOTS
+            SHORT_SLOTS + REGULAR_SLOTS + hash % LONG_SLOTS
         };
         let recent = &mut shared.recent[slot];
         if let Some(groups) = recent.as_ref().and_then(|r| r.same(&all)) {
@@ -1062,7 +1070,7 @@ fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
             save = Some((slot, rules));
         }
     }
-    if all.len() <= 20 {
+    if all.len() <= SHORT_LIMIT {
         all.sort_by_key(key);
     } else if !all.is_sorted_by_key(key) {
         all.sort_by_cached_key(key);
@@ -1327,6 +1335,11 @@ impl Styles {
                 b.add(name);
                 false
             });
+            if let Some(e) = dom.element(a) {
+                for attr in &e.attrs {
+                    b.add(speaks::attr_name(&attr.name.local));
+                }
+            }
             all.insert(a, b);
         }
         b
@@ -1336,15 +1349,21 @@ impl Styles {
 // ---- What a change means ----
 
 /// Forgets what is out of date.
+#[inline]
 pub fn fresh(vm: &mut Vm) {
-    // Every question about a style begins with this one.
+    // Most reads in a layout pass see the same tree. Keep the check
+    // independent of the stack space used to process a batch of changes.
     let p = page(vm);
-    let (w, h) = (p.options.width, p.options.height);
-    let at = (p.dom.version, p.states, w, h);
-    let ticks = p.ticks;
-    if p.styled == Some(at) {
-        return;
+    let at = (p.dom.version, p.states, p.options.width, p.options.height);
+    if p.styled != Some(at) {
+        let ticks = p.ticks;
+        refresh(vm, at, ticks);
     }
+}
+
+#[inline(never)]
+fn refresh(vm: &mut Vm, at: (u64, u64, u32, u32), ticks: [u64; 2]) {
+    let (_, _, w, h) = at;
     let s = sheets::sheets(vm);
     let (sheets, whole) = (s.version, s.whole);
     let now = (at.0, at.1, sheets, w, h);
@@ -1410,7 +1429,18 @@ pub fn fresh(vm: &mut Vm) {
     // What has only happened in controls is known to be that.
     let states = now.1.wrapping_sub(old.1) != turned[0];
     let untold = states || now.0.wrapping_sub(old.0) != told.wrapping_add(turned[1]);
-    c.up(touches, states, untold, turned != [0; 2]);
+    let checkbox = if !states
+        && !untold
+        && touches.is_empty()
+        && old.2 == sheets
+        && turned != [0; 2]
+        && !c.page().dom.shadows
+    {
+        crate::forms::only_checkbox(c.page(), before)
+    } else {
+        None
+    };
+    c.up(touches, states, untold, turned != [0; 2], checkbox);
     if c.cut {
         if let Some(w) = watcher {
             vm.heed(&w);
@@ -1568,12 +1598,36 @@ const NO_STATE: [&str; 14] = [
     "transform",
     "width",
 ];
+/// A checkbox can affect this relative selector only at an ancestor.
+/// Siblings, filtered counts and tests of the validity of an unrelated
+/// form all require the general walk.
+fn local_to_checkbox(part: &Piece) -> bool {
+    use kobo_dom::select::{Comb, State};
+    let Piece::Has(list) = part else { return false };
+    list.all.iter().all(|s| {
+        s.parts.iter().all(|p| {
+            matches!(
+                p,
+                Piece::Anchor
+                    | Piece::Comb(Comb::Descendant | Comb::Child)
+                    | Piece::Type { .. }
+                    | Piece::Any(_)
+                    | Piece::Id(_)
+                    | Piece::Class(_)
+                    | Piece::Attr(_)
+                    | Piece::State(State::Checked, _)
+            )
+        })
+    })
+}
+
 /// Kinds of questions that have to be asked of every element again.
 #[derive(Default)]
 struct Wanted {
     state: bool,
     /// Only those that what is in a control has a say in.
     controls: bool,
+    checkbox: Option<NodeId>,
     language: bool,
     way: bool,
     level: bool,
@@ -1874,10 +1928,18 @@ impl<'a> Catch<'a> {
     }
 
     /// Goes through all that has happened.
-    fn up(&mut self, touches: Vec<Touch>, states: bool, untold: bool, controls: bool) {
+    fn up(
+        &mut self,
+        touches: Vec<Touch>,
+        states: bool,
+        untold: bool,
+        controls: bool,
+        checkbox: Option<NodeId>,
+    ) {
         let mut wanted = Wanted {
             state: untold,
             controls,
+            checkbox,
             ..Wanted::default()
         };
         let mut text = untold || controls;
@@ -2333,6 +2395,7 @@ impl<'a> Catch<'a> {
         // or Some(Some(state)) to ask only elements that can be in it.
         let mut fixed = [None; FIXED / 2];
         let mut open = QuickMap::default();
+        let mut checkbox = w.checkbox;
         for (id, q) in known.iter() {
             let again = match q.about {
                 About::State => {
@@ -2345,6 +2408,9 @@ impl<'a> Catch<'a> {
             };
             let always = q.states || q.out && (w.state || w.controls || w.out);
             if again || always {
+                if checkbox.is_some() && always && !local_to_checkbox(&q.part) {
+                    checkbox = None;
+                }
                 let state = match q.part {
                     Piece::State(s, _) if !always && q.about == About::State => Some(s),
                     _ => None,
@@ -2364,9 +2430,9 @@ impl<'a> Catch<'a> {
         let Some(asks) = p.part_ref::<Styles>().map(|s| &s.asks) else {
             return;
         };
-        for (n, of) in &*asks.0.borrow() {
+        let mut visit = |n: &NodeId, of: &Answers| {
             if bits & of.bits == 0 {
-                continue;
+                return;
             }
             for c in &of.list {
                 let id = *c >> 1 & !1;
@@ -2382,6 +2448,23 @@ impl<'a> Catch<'a> {
                 if state.is_none_or(|s| crate::select::can_be(&p.dom, *n, s)) {
                     self.ask.push((*n, *c >> 1));
                 }
+            }
+        };
+        let all = asks.0.borrow();
+        if let Some(n) = checkbox {
+            // Only the box and its containing fieldsets and form can
+            // change validity. A form owner can be outside this subtree.
+            // A descendant :has() may also change on any ancestor.
+            let owner = crate::forms::owner(p, n);
+            let outside = owner.filter(|&f| !p.dom.contains(f, n));
+            for x in std::iter::once(n).chain(p.dom.ancestors(n)).chain(outside) {
+                if let Some(of) = all.get(&x) {
+                    visit(&x, of);
+                }
+            }
+        } else {
+            for (n, of) in &*all {
+                visit(n, of);
             }
         }
     }
@@ -3044,6 +3127,96 @@ mod tests {
             p.eval("document.querySelector('b').style.marginLeft = '8px'; see()")
                 .as_deref(),
             Ok("8px/3px,179px/3px")
+        );
+    }
+
+    #[test]
+    fn a_checkbox_updates_its_ancestors_siblings_and_external_form() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+             <style>
+              section:has(input:checked) {order:1}
+              input:checked + b {order:2}
+              fieldset:invalid {order:3}
+              form:invalid {order:4}
+             </style>
+             <form id=f></form><fieldset><section>
+              <input id=a type=checkbox form=f required><b></b>
+              <input id=c type=checkbox><b></b>
+             </section></fieldset>`;
+             function see() {
+               return Array.from(document.querySelectorAll('form,fieldset,section,b'),
+                  e=>getComputedStyle(e).order).join('');
+             }"#,
+        );
+        for (script, want) in [
+            ("see()", "43000"),
+            ("a.checked=true; see()", "00120"),
+            ("c.checked=true; see()", "00122"),
+            ("a.checked=false; see()", "43102"),
+            ("a.checked=true; c.checked=false; see()", "00120"),
+            ("a.checked=false; see()", "43000"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_checkbox_can_change_a_previous_sibling_and_filtered_counts() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `<style>
+              b:has(+ input:checked) {order:1}
+              input:nth-child(2 of :checked) {order:2}
+             </style><b></b><input id=a type=checkbox><input id=c type=checkbox checked>`;
+             const read = () => getComputedStyle(document.querySelector('b')).order
+                  + getComputedStyle(c).order;"#,
+        );
+        assert_eq!(p.eval("read()").as_deref(), Ok("00"));
+        assert_eq!(p.eval("a.checked=true; read()").as_deref(), Ok("12"));
+        assert_eq!(p.eval("a.checked=false; read()").as_deref(), Ok("00"));
+    }
+
+    #[test]
+    fn ancestor_attributes_follow_edits_and_moves() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `<style>
+              [DATA-side=left] .tag {order:1}
+              [data-side=right] > .tag {order:2}
+             </style><div id=a><i class=tag></i></div><div id=b data-side=right></div>`;
+             const item = document.querySelector('i'), read = () => getComputedStyle(item).order;"#,
+        );
+        for (script, want) in [
+            ("read()", "0"),
+            ("a.setAttribute('data-side','left'); read()", "1"),
+            ("b.append(item); read()", "2"),
+            ("b.removeAttribute('data-side'); read()", "0"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn short_rule_lists_share_the_sorted_result_until_they_diverge() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `<style>
+             .x {order:1} .y {order:2} .z {order:3} .z::before {content:"test"}
+             </style><i id=a class="z y x"></i><i id=b class="z y x"></i>`;"#,
+        );
+        let page = super::page(&mut p.vm);
+        let id = |s: &str| {
+            page.dom
+                .by_id(page.main_doc(), &super::Text::from(s))
+                .unwrap()
+        };
+        let (a, b) = (id("a"), id("b"));
+        super::fresh(&mut p.vm);
+        let one = super::groups(&mut p.vm, a);
+        let two = super::groups(&mut p.vm, b);
+        assert!(Rc::ptr_eq(&one, &two));
+        assert_eq!(
+            p.eval("a.className='y x'; getComputedStyle(a).order+getComputedStyle(b).order")
+                .as_deref(),
+            Ok("23")
         );
     }
 

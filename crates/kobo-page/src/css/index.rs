@@ -172,6 +172,8 @@ fn needs(s: &Selector) -> [u32; 3] {
             Piece::Id(t) => id_name(t.loose_key()),
             Piece::Class(t) => class_name(t.loose_key()),
             Piece::Type { lower, .. } => kind_name(lower),
+            // Values and namespaces still need the full matcher.
+            Piece::Attr(a) => attr_name(a.lower()),
             _ => continue,
         };
         if above && free < out.len() {

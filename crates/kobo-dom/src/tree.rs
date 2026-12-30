@@ -1536,6 +1536,7 @@ impl Dom {
     pub fn has_attr(&self, id: NodeId, name: &LocalName) -> bool {
         self.attr(id, name).is_some()
     }
+    #[inline]
     pub fn attr_ns(&self, id: NodeId, ns: &Namespace, local: &LocalName) -> Option<&Text> {
         let all = &self.element(id)?.attrs;
         Some(&all[all.place(ns, local)?].value)

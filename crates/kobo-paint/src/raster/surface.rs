@@ -243,6 +243,25 @@ impl<const N: usize> Surface<N> {
             } else {
                 (area.height(), area.width())
             };
+            // An opaque rectangle needs no blending. Prepare the RGB
+            // pattern once for all its rows, including clipped tiles.
+            if ink.alpha == 255 && count >= BLOCK {
+                let block = [ink.color; BLOCK];
+                let grey = ink.color.iter().all(|c| *c == ink.color[0]);
+                for row in 0..rows {
+                    let from = start + row * stride;
+                    let pixels = &mut self.color[from..from + count];
+                    if grey {
+                        pixels.as_flattened_mut().fill(ink.color[0]);
+                    } else {
+                        repeat_block(pixels, &block);
+                    }
+                    if let Some(a) = &mut self.alpha {
+                        a[from..from + count].fill(255);
+                    }
+                }
+                return;
+            }
             for row in 0..rows {
                 let from = start + row * stride;
                 let span = from..from + count;
@@ -305,7 +324,8 @@ fn repeat_block<const N: usize>(pixels: &mut [[u8; N]], block: &[[u8; N]; BLOCK]
     for part in &mut parts {
         part.copy_from_slice(block);
     }
-    parts.into_remainder().fill(block[0]);
+    let tail = parts.into_remainder();
+    tail.copy_from_slice(&block[..tail.len()]);
 }
 /// Paints one color as far as `amount` says. The processor takes many bytes at
 /// a time only where all of them are treated alike, whichever color of a pixel
@@ -439,6 +459,40 @@ fn put<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_rectangles_match_separate_rows_in_clipped_layers() {
+        fn compare<const N: usize>(color: [u8; N]) {
+            let all = Area::new(-5, -4, 114, 16);
+            for width in [31, 32, 33, 63, 64, 83, 119] {
+                let clip = Clip {
+                    all,
+                    area: Area::new(-5, -2, width - 5, 12),
+                    shapes: vec![],
+                };
+                let mut fast = Surface::clear(all);
+                let mut rows = Surface::clear(all);
+                let ink = Ink { color, alpha: 255 };
+                fast.fill(&clip, all, ink);
+                for y in all.top..all.bottom {
+                    rows.lay(
+                        &clip,
+                        [all.left, y],
+                        all.right - all.left,
+                        Amount::Even(255),
+                        Paint::Even(ink),
+                    );
+                }
+                assert_eq!(fast.color, rows.color);
+                assert_eq!(fast.alpha, rows.alpha);
+                assert_eq!(fast.laid, rows.laid);
+                assert_eq!(fast.work, rows.work);
+            }
+        }
+        compare([21]);
+        compare([59; 3]);
+        compare([10, 49, 210]);
+    }
 
     #[test]
     fn solid_spans_match_single_pixels_including_the_tail() {
