@@ -115,7 +115,17 @@ pub static XHR: Interface = Interface {
     parent: Some(&XHR_EVENT_TARGET),
     make: Some((0, make)),
     attrs: &[
-        on("onreadystatechange"),
+        rw(
+            "onreadystatechange",
+            |vm, c| {
+                this(vm, c.this)?;
+                crate::handler::get(vm, c)
+            },
+            |vm, c| {
+                this(vm, c.this)?;
+                crate::handler::set(vm, c)
+            },
+        ),
         ro("readyState", |vm, c| {
             Ok(Value::from_usize(usize::from(this(vm, c.this)?.state)))
         }),
@@ -563,6 +573,13 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
         ..Ask::get(url)
     };
     if x.sync {
+        if !may_wait(vm) {
+            let x = of::<Xhr>(vm, o);
+            (x.sent, x.state) = (false, DONE);
+            forget(x);
+            let why = "The page's own rules do not allow it to wait for an answer.";
+            return Err(crate::error::dom_error(vm, "NetworkError", why));
+        }
         return send_now(vm, o, ask).map(|()| Value::UNDEFINED);
     }
     let size = x.upload_size;
@@ -580,13 +597,25 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
     set_timer(vm, o);
     Ok(Value::UNDEFINED)
 }
+/// Whether the document whose scripts run now may stand still for a request.
+/// A worker keeps nobody waiting.
+fn may_wait(vm: &mut Vm) -> bool {
+    let doc = page(vm).document;
+    let Some(doc) = doc.filter(|_| !crate::workers::is_worker(vm)) else {
+        return true;
+    };
+    crate::allow::may(vm, doc, "sync-xhr") && crate::document_policy::may_wait(vm, doc)
+}
 fn send_now(vm: &mut Vm, o: Obj, ask: Ask) -> Res<()> {
     let ms = of::<Xhr>(vm, o).timeout;
     let limit = (ms != 0).then(|| Duration::from_millis(u64::from(ms)));
     let got = if crate::workers::is_worker(vm) {
         crate::workers::wait_for(vm, o, ask, limit)?
     } else {
-        load::now(vm, ask, limit)
+        let from = kobo_js::clock::now();
+        let got = load::now(vm, ask, limit);
+        crate::performance::waited(page(vm), kobo_js::clock::now() - from);
+        got
     };
     answered(vm, o, got)
 }

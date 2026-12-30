@@ -312,11 +312,15 @@ fn compare(vm: &mut Vm) -> bool {
         let (slow, values, was) = see(vm, k);
         has_begun |= stop(vm, k, |p| slow.iter().all(|s| s.0 != *p));
         let Some(was) = was else { continue };
-        for (s, (p, (to, by_letters))) in slow.iter().zip(values) {
+        for (s, (p, to)) in slow.iter().zip(values) {
             let old = was.values.iter().find(|v| v.0 == p).map(|v| v.1.clone());
             // Nothing was said of it before.
-            let (old, went_by_them) = old.unwrap_or_else(|| (unsaid(vm, k, &p), false));
-            if old != to && !(by_letters && went_by_them) {
+            let old = old.unwrap_or_else(|| Going {
+                text: unsaid(vm, k, &p),
+                by_letters: false,
+                is_told: false,
+            });
+            if old.text != to.text && !(to.by_letters && old.by_letters) {
                 pass(vm, k, s.clone(), old, to, now);
                 has_begun = true;
             }
@@ -361,11 +365,17 @@ pub fn hand_over(vm: &mut Vm, k: Key, p: &Name) {
     }
 }
 /// Has one property go from what it was to what it is to be.
-fn pass(vm: &mut Vm, k: Key, way: Way, was: Rc<str>, to: Rc<str>, now: f64) {
+fn pass(vm: &mut Vm, k: Key, way: Way, was: Going, to: Going, now: f64) {
     let (p, delay, long, flips) = way;
     let own = all(vm).passing.entry(k).or_default();
     let old = own.iter().position(|o| o.p == p).map(|i| own.remove(i));
-    let from = old.as_ref().map_or(was, |o| o.at(now));
+    let from = old.as_ref().map_or(was.text, |o| o.at(now));
+    let going = |text: &Rc<str>, is_told| Going {
+        text: text.clone(),
+        by_letters: false,
+        is_told,
+    };
+    let (told, to) = ([was.is_told, to.is_told], to.text);
     let (mut long, mut delay, mut share, mut back) = (long, delay, 1.0, from.clone());
     if let Some(o) = old.filter(|o| *o.back == *to) {
         share = (o.part(now) * o.share + 1.0 - o.share).abs().min(1.0);
@@ -374,7 +384,7 @@ fn pass(vm: &mut Vm, k: Key, way: Way, was: Rc<str>, to: Rc<str>, now: f64) {
         back = o.to;
     }
     let of = (p.clone(), delay, long, flips);
-    if from == to || !start(vm, k, &of, &from, &to) {
+    if from == to || !start(vm, k, &of, &going(&from, told[0]), &going(&to, told[1])) {
         if let Some(u) = motions(vm).transitions.remove(&(k, p)) {
             call_off(vm, k, u, "transitioncancel");
         }
@@ -430,7 +440,7 @@ impl Stops {
     }
     /// What an element is at after this part of the way, `out` being what others
     /// have made of it before.
-    pub fn at(&self, vm: &mut Vm, k: Key, t: f64, out: &mut Vec<Decl>) {
+    pub fn at(&self, vm: &mut Vm, k: Key, t: (f64, bool), out: &mut Vec<Decl>) {
         let mut names: Vec<&Name> = Vec::new();
         for s in self.0.iter().flat_map(|s| &s.says) {
             if !names.contains(&&s.0) {
@@ -496,7 +506,7 @@ impl Stops {
 }
 /// The keyframes of an animation as an element has them.
 fn stops_of(vm: &mut Vm, k: Key, a: &Animation) -> Option<Rc<Stops>> {
-    let rule = matching::frames(vm, k.0, &a.name)?;
+    let rule = matching::frames(vm, k, &a.name)?;
     let ways = ["animation-timing-function", "animation-composition"];
     let made = (
         Rc::as_ptr(&rule) as usize,
@@ -523,10 +533,10 @@ fn stops_of(vm: &mut Vm, k: Key, a: &Animation) -> Option<Rc<Stops>> {
 }
 /// Which part of its way an animation is at so long after it began, `None`
 /// where nothing is to be seen of it, and whether that is about to change.
-fn part_of(a: &Animation, since: f64) -> (Option<f64>, bool) {
+fn part_of(a: &Animation, since: f64) -> (Option<(f64, bool)>, bool) {
     let time = moving::whole_steps(since + a.delay);
     let at = moving::times(a).progress(time, false);
-    (at.map(|x| x.0), since >= 0.0 && since < a.length())
+    (at, since >= 0.0 && since < a.length())
 }
 // ---- Frames ----
 

@@ -348,8 +348,13 @@ fn a_frame_that_a_script_has_yet_to_fill_is_no_first_screen() {
     assert!(!shows(&mut p));
     net.answer("list", "text/html", paragraphs(9).as_bytes());
     assert!(!shows(&mut p));
-    let Status::Until(t) = p.step(Duration::ZERO) else {
-        panic!("a timer runs");
+    // A frame may be due just now, and only after that there is time to wait.
+    let waits = (0..100).find_map(|_| match p.step(Duration::ZERO) {
+        Status::Busy => None,
+        other => Some(other),
+    });
+    let Some(Status::Until(t)) = waits else {
+        panic!("a timer runs, and not {waits:?}");
     };
     p.page().tasks.skip_to(t);
     assert!(shows(&mut p));

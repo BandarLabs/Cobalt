@@ -34,6 +34,8 @@ pub enum Edit {
     },
     /// Takes the marked text away; it went to the clipboard.
     Cut,
+    /// Takes the marked text away; it was carried to another place.
+    Taken,
     /// Puts something from the clipboard in: its text, and the HTML of it when
     /// it was copied from this page.
     Paste(Text, Option<Text>),
@@ -49,6 +51,7 @@ impl Edit {
             Edit::Paragraph => "insertParagraph",
             Edit::Line => "insertLineBreak",
             Edit::Cut => "deleteByCut",
+            Edit::Taken => "deleteByDrag",
             Edit::Paste(..) => "insertFromPaste",
             Edit::Fallen(_) => "insertFromDrop",
             Edit::Delete { back, unit } => match (back, if marked { Char } else { *unit }) {
@@ -787,6 +790,8 @@ pub fn end_of(dom: &Dom, host: NodeId, first: bool) -> Point {
 pub fn select_all(vm: &mut Vm) {
     let host = place(vm).map(|p| p.0);
     let p: &mut Page = page(vm);
+    // One that has the focus needs no caret in it yet.
+    let host = host.or_else(|| focus::focused(p).filter(|&n| editing_host(p, n) == Some(n)));
     let doc = p.doc();
     let Some(n) = host.or_else(|| p.dom.body(doc)) else {
         return;

@@ -33,7 +33,7 @@ const LONG: &[Long] = longs! {
     "align-content" "" "normal" "normal | <baseline> | [ [ safe | unsafe ]? <content-position> ] | space-between | space-around | space-evenly | stretch";
     "align-items" "" "normal" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> ] ]";
     "align-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> ] ]";
-    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
+    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top | -webkit-baseline-middle";
     "anchor-name" "" "none" "none | <dashed>#";
     "anchor-scope" "" "none" "none | all | <dashed>#";
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
@@ -54,7 +54,7 @@ const LONG: &[Long] = longs! {
     "backface-visibility" "" "visible" "visible | hidden";
     "background-attachment" "" "scroll" "[ scroll | fixed | local ]#";
     "background-blend-mode" "" "normal" "<blend>#";
-    "background-clip" "" "border-box" "[ <box> | text | border-area ]#";
+    "background-clip" "" "border-box" "[ <box> | [ border-area || text ] ]#";
     "background-color" "c" "transparent" "<color>";
     "background-image" "c" "none" "[ none | <image> ]#";
     "background-origin" "" "padding-box" "<box>#";
@@ -64,6 +64,7 @@ const LONG: &[Long] = longs! {
     "background-size" "" "auto" "[ cover | contain | [ <lp+> | auto ]{1,2} ]#";
     "baseline-shift" "" "0px" "<lp> | sub | super | top | center | bottom";
     "baseline-source" "" "auto" "auto | first | last";
+    "block-ellipsis" "" "no-ellipsis" "no-ellipsis | ellipsis | <string>";
     "block-size" "" "auto" "<size>";
     "border-block-end-color" "c" "currentcolor" "<color>";
     "border-block-end-style" "" "none" "<line-style>";
@@ -144,6 +145,7 @@ const LONG: &[Long] = longs! {
     "contain-intrinsic-width" "" "none" "auto? [ none | <length+> ]";
     "container-name" "" "none" "none | <container-name>+";
     "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state || anchored ]";
+    "continue" "" "normal" "normal | discard | collapse | -webkit-legacy";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
     "corner-bottom-left-shape" "" "round" "<corner-shape>";
@@ -157,25 +159,27 @@ const LONG: &[Long] = longs! {
     "counter-increment" "" "none" "none | [ <name> <integer>? ]+";
     "counter-reset" "" "none" "none | [ [ <name> | reversed( <name> ) ] <integer>? ]+";
     "counter-set" "" "none" "none | [ <name> <integer>? ]+";
-    "cursor" "i" "auto" "[ [ <image> ] [ <number> <number> ]? , ]* [ auto | default | none | context-menu | help | pointer | progress | wait | cell | crosshair | text | vertical-text | alias | copy | move | no-drop | not-allowed | grab | grabbing | e-resize | n-resize | ne-resize | nw-resize | s-resize | se-resize | sw-resize | w-resize | ew-resize | ns-resize | nesw-resize | nwse-resize | col-resize | row-resize | all-scroll | zoom-in | zoom-out | -webkit-grab | -webkit-grabbing | -webkit-zoom-in | -webkit-zoom-out ]";
+    "cursor" "i" "auto" "[ [ <cursor-image> ] [ <number> <number> ]? , ]* [ auto | default | none | context-menu | help | pointer | progress | wait | cell | crosshair | text | vertical-text | alias | copy | move | no-drop | not-allowed | grab | grabbing | e-resize | n-resize | ne-resize | nw-resize | s-resize | se-resize | sw-resize | w-resize | ew-resize | ns-resize | nesw-resize | nwse-resize | col-resize | row-resize | all-scroll | zoom-in | zoom-out | -webkit-grab | -webkit-grabbing | -webkit-zoom-in | -webkit-zoom-out ]";
     "cx" "" "0px" "<lp>";
     "cy" "" "0px" "<lp>";
-    "d" "" "none" "none | path( <string> )";
+    "d" "" "none" "none | path( <path-data> )";
     "direction" "i" "ltr" "ltr | rtl";
     "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | grid-lanes | inline-grid-lanes | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "empty-cells" "i" "show" "show | hide";
     "field-sizing" "" "fixed" "fixed | content";
+    "frame-sizing" "" "auto" "auto | content-width | content-height | content-block-size | content-inline-size";
     "fill" "ic" "rgb(0, 0, 0)" "<paint>";
     "fill-opacity" "i" "1" "<opacity>";
     "fill-rule" "i" "nonzero" "nonzero | evenodd";
     "filter" "c" "none" "none | <filter>+";
     "fit-tolerance" "" "normal" "normal | infinite | <lp+>";
-    "flex-basis" "" "auto" "content | <size>";
+    "flex-basis" "" "auto" "content | <size> | <calc-size-basis>";
     "flex-direction" "" "row" "row | row-reverse | column | column-reverse";
     "flex-grow" "" "0" "<number+>";
+    "flex-line-count" "" "1" "<integer1>";
     "flex-shrink" "" "1" "<number+>";
-    "flex-wrap" "" "nowrap" "nowrap | wrap | wrap-reverse";
+    "flex-wrap" "" "nowrap" "nowrap | [ wrap | wrap-reverse ] || balance";
     "float" "" "none" "none | left | right | inline-start | inline-end";
     "flood-color" "c" "rgb(0, 0, 0)" "<color>";
     "flood-opacity" "" "1" "<opacity>";
@@ -208,6 +212,8 @@ const LONG: &[Long] = longs! {
     "grid-auto-rows" "" "auto" "<track-size>+";
     "grid-column-end" "" "auto" "<grid-line>";
     "grid-column-start" "" "auto" "<grid-line>";
+    "grid-lanes-direction" "" "normal" "normal | [ row | column ] [ fill-reverse track-reverse? | track-reverse fill-reverse? ]?";
+    "grid-lanes-pack" "" "normal" "normal | dense";
     "grid-row-end" "" "auto" "<grid-line>";
     "grid-row-start" "" "auto" "<grid-line>";
     "grid-template-areas" "" "none" "none | <strings>";
@@ -220,7 +226,7 @@ const LONG: &[Long] = longs! {
     "hyphens" "i" "manual" "none | manual | auto";
     "image-orientation" "i" "from-image" "from-image | none";
     "image-rendering" "i" "auto" "auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast | optimizespeed | optimizequality";
-    "initial-letter" "" "normal" "normal | [ <number1> <integer1>? ]";
+    "initial-letter" "" "normal" "normal | [ <number1> && [ drop | raise ] ] | [ <number1> <integer1>? ]";
     "inline-size" "" "auto" "<size>";
     "inset-block-end" "" "auto" "<inset>";
     "inset-block-start" "" "auto" "<inset>";
@@ -235,8 +241,8 @@ const LONG: &[Long] = longs! {
     "letter-spacing" "i" "normal" "normal | <lp>";
     "lighting-color" "c" "rgb(255, 255, 255)" "<color>";
     "line-break" "i" "auto" "auto | loose | normal | strict | anywhere";
-    "line-clamp" "" "none" "none | <integer1>";
     "line-height" "i" "normal" "normal | <lnp+>";
+    "link-parameters" "" "none" "none | param( <any> )#";
     "list-style-image" "ic" "none" "none | <image>";
     "list-style-position" "i" "outside" "inside | outside";
     "list-style-type" "i" "disc" "none | <string> | <counter-style>";
@@ -248,15 +254,15 @@ const LONG: &[Long] = longs! {
     "margin-left" "" "0px" "<margin>";
     "margin-right" "" "0px" "<margin>";
     "margin-top" "" "0px" "<margin>";
-    "margin-trim" "" "none" "none | block | block-start | block-end | inline | inline-start | inline-end";
+    "margin-trim" "" "none" "none | <block-ends>";
     "marker-end" "i" "none" "none | <url>";
     "marker-mid" "i" "none" "none | <url>";
     "marker-start" "i" "none" "none | <url>";
-    "mask-clip" "" "border-box" "[ <geometry-box> | no-clip | text | border | padding | content ]#";
+    "mask-clip" "" "border-box" "[ <box> | fill-box | stroke-box | view-box | no-clip | text | border | padding | content ]#";
     "mask-composite" "" "add" "[ add | subtract | intersect | exclude | source-over | source-out | source-in | xor ]#";
     "mask-image" "c" "none" "[ none | <image> ]#";
     "mask-mode" "" "match-source" "[ alpha | luminance | match-source ]#";
-    "mask-origin" "" "border-box" "[ <geometry-box> | border | padding | content ]#";
+    "mask-origin" "" "border-box" "[ <box> | fill-box | stroke-box | view-box | border | padding | content ]#";
     "mask-position" "" "0% 0%" "<position>#";
     "mask-repeat" "" "repeat" "[ repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2} ]#";
     "mask-size" "" "auto" "[ cover | contain | [ <lp+> | auto ]{1,2} ]#";
@@ -267,6 +273,7 @@ const LONG: &[Long] = longs! {
     "max-block-size" "" "none" "<max-size>";
     "max-height" "" "none" "<max-size>";
     "max-inline-size" "" "none" "<max-size>";
+    "max-lines" "" "auto" "<integer1> || auto";
     "max-width" "" "none" "<max-size>";
     "min-block-size" "" "0px" "<size>";
     "min-height" "" "auto" "<size>";
@@ -275,6 +282,7 @@ const LONG: &[Long] = longs! {
     "mix-blend-mode" "" "normal" "<blend> | plus-darker | plus-lighter";
     "object-fit" "" "fill" "fill | contain | cover | none | scale-down";
     "object-position" "" "50% 50%" "<position>";
+    "object-view-box" "" "none" "none | inset( <lp>{1,4} <corners>? ) | xywh( <lp>{2} <lp+>{2} <corners>? ) | rect( [ <lp> | auto ]{4} <corners>? )";
     "offset-anchor" "" "auto" "auto | <position>";
     "offset-distance" "" "0px" "<lp>";
     "offset-path" "" "none" "none | [ [ <ray> | <url> | path( <path-data> ) | <basic-shape> ] || <geometry-box> ]";
@@ -289,11 +297,12 @@ const LONG: &[Long] = longs! {
     "outline-width" "" "medium" "<line-width>";
     "overflow-anchor" "" "auto" "auto | none";
     "overflow-block" "" "visible" "visible | hidden | clip | scroll | auto";
-    "overflow-clip-margin" "" "0px" "<box> || <length+>";
+    "overflow-clip-margin" "" "0px" "<box> || <length>";
     "overflow-inline" "" "visible" "visible | hidden | clip | scroll | auto";
     "overflow-wrap" "i" "normal" "normal | break-word | anywhere";
     "overflow-x" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
     "overflow-y" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
+    "overlay" "" "none" "none | auto";
     "overscroll-behavior-block" "" "auto" "contain | none | auto | chain";
     "overscroll-behavior-inline" "" "auto" "contain | none | auto | chain";
     "overscroll-behavior-x" "" "auto" "contain | none | auto | chain";
@@ -316,10 +325,12 @@ const LONG: &[Long] = longs! {
     "position-area" "" "none" "none | <area>";
     "position-try-fallbacks" "" "none" "none | [ [ <dashed> || <turns> ] | <area> ]#";
     "position-try-order" "" "normal" "normal | most-width | most-height | most-block-size | most-inline-size";
-    "position-visibility" "" "anchors-visible" "always | [ anchors-valid || anchors-visible || no-overflow ]";
+    "position-visibility" "" "anchor-visible" "always | [ [ anchor-valid | anchors-valid ] || [ anchor-visible | anchors-visible ] || no-overflow ]";
     "print-color-adjust" "i" "economy" "economy | exact";
     "quotes" "i" "auto" "auto | none | match-parent | [ <string> <string> ]+";
     "r" "" "0px" "<lp+>";
+    "reading-flow" "" "normal" "normal | source-order | flex-visual | flex-flow | grid-rows | grid-columns | grid-order | grid-lanes-order | grid-lanes-track";
+    "reading-order" "" "0" "<integer>";
     "resize" "" "none" "none | both | horizontal | vertical | block | inline";
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";
@@ -341,6 +352,7 @@ const LONG: &[Long] = longs! {
     "ry" "" "auto" "auto | <lp+>";
     "scale" "" "none" "none | <np>{1,3}";
     "scroll-behavior" "" "auto" "auto | smooth";
+    "scroll-initial-target" "" "none" "none | nearest";
     "scroll-margin-block-end" "" "0px" "<length>";
     "scroll-margin-block-start" "" "0px" "<length>";
     "scroll-margin-bottom" "" "0px" "<length>";
@@ -349,6 +361,7 @@ const LONG: &[Long] = longs! {
     "scroll-margin-left" "" "0px" "<length>";
     "scroll-margin-right" "" "0px" "<length>";
     "scroll-margin-top" "" "0px" "<length>";
+    "scroll-marker-group" "" "none" "none | [ [ before | after ] [ links | tabs ]? ]";
     "scroll-padding-block-end" "" "auto" "auto | <lp+>";
     "scroll-padding-block-start" "" "auto" "auto | <lp+>";
     "scroll-padding-bottom" "" "auto" "auto | <lp+>";
@@ -360,6 +373,7 @@ const LONG: &[Long] = longs! {
     "scroll-snap-align" "" "none" "[ none | start | end | center ]{1,2}";
     "scroll-snap-stop" "" "normal" "normal | always";
     "scroll-snap-type" "" "none" "none | [ [ x | y | block | inline | both ] [ mandatory | proximity ]? ]";
+    "scroll-target-group" "" "none" "none | auto";
     "scroll-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "scroll-timeline-name" "" "none" "[ none | <dashed> ]#";
     "scrollbar-color" "ic" "auto" "auto | <color>{2}";
@@ -388,14 +402,15 @@ const LONG: &[Long] = longs! {
     "text-autospace" "i" "normal" "normal | auto | no-autospace | [ ideograph-alpha || ideograph-numeric || punctuation ] || [ insert | replace ]";
     "text-box-edge" "i" "auto" "auto | alphabetic | [ text | ideographic | ideographic-ink | cap | ex ] [ text | ideographic | ideographic-ink | alphabetic ]?";
     "text-box-trim" "" "none" "none | trim-start | trim-end | trim-both";
-    "text-combine-upright" "i" "none" "none | all | [ digits <integer1>? ]";
+    "text-combine-upright" "i" "none" "none | all";
     "text-decoration-color" "c" "currentcolor" "<color>";
+    "text-decoration-inset" "" "0px" "auto | <lp>{1,2}";
     "text-decoration-line" "" "none" "none | [ underline || overline || line-through || blink ] | spelling-error | grammar-error";
     "text-decoration-skip-ink" "i" "auto" "auto | none | all";
     "text-decoration-style" "" "solid" "solid | double | dotted | dashed | wavy";
     "text-decoration-thickness" "" "auto" "auto | from-font | <lp>";
     "text-emphasis-color" "ic" "currentcolor" "<color>";
-    "text-emphasis-position" "i" "over" "auto | [ [ over | under ] && [ right | left ]? ]";
+    "text-emphasis-position" "i" "auto" "auto | [ [ over | under ] && [ right | left ]? ]";
     "text-emphasis-style" "i" "none" "none | [ [ filled | open ] || [ dot | circle | double-circle | triangle | sesame ] ] | <string>";
     "text-indent" "i" "0px" "<lp> && hanging? && each-line?";
     "text-justify" "i" "auto" "auto | none | inter-word | inter-character | distribute";
@@ -426,18 +441,17 @@ const LONG: &[Long] = longs! {
     "unicode-bidi" "" "normal" "normal | embed | isolate | bidi-override | isolate-override | plaintext";
     "user-select" "" "auto" "auto | text | none | contain | all";
     "vector-effect" "" "none" "none | non-scaling-stroke | non-scaling-size | non-rotation | fixed-position";
-    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | -webkit-baseline-middle | <lp>";
     "view-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "view-timeline-inset" "" "auto" "[ [ auto | <lp> ]{1,2} ]#";
     "view-timeline-name" "" "none" "[ none | <dashed> ]#";
     "view-transition-class" "" "none" "none | <name>+";
-    "view-transition-name" "" "none" "none | <name>";
+    "view-transition-name" "" "none" "none | auto | match-element | <name>";
     "visibility" "i" "visible" "visible | hidden | collapse";
     "white-space-collapse" "i" "collapse" "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces";
     "white-space-trim" "" "none" "none | discard-before || discard-after || discard-inner";
     "widows" "i" "2" "<integer1>";
     "width" "" "auto" "<size>";
-    "will-change" "" "auto" "auto | [ scroll-position | contents | <ident> ]#";
+    "will-change" "" "auto" "auto | <will-change>#";
     "word-break" "i" "normal" "normal | break-all | keep-all | manual | auto-phrase | break-word";
     "word-spacing" "i" "0px" "normal | <lp>";
     "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl | tb-lr";
@@ -477,16 +491,8 @@ const EXTRA: &[(&str, &str)] = &[
 /// goes by it.
 const IDLE: &[&str] = &[
     "font-palette",
-    "font-variant-emoji",
     "hanging-punctuation",
     "image-orientation",
-    "interpolate-size",
-    "mask-mode",
-    "position-visibility",
-    "ruby-align",
-    "ruby-position",
-    "shape-image-threshold",
-    "text-autospace",
     "white-space-trim",
 ];
 /// Values of others for which the same holds.
@@ -495,8 +501,6 @@ const IDLE_VALUES: &[(&str, &str)] = &[
     ("text-spacing-trim", "space-first"),
     ("text-spacing-trim", "trim-"),
     ("background-image", "element("),
-    ("shape-outside", "url("),
-    ("shape-outside", "linear-gradient("),
     ("background-image", "paint("),
 ];
 /// Whether a property with this value makes no difference to a page.
@@ -540,6 +544,8 @@ pub enum How {
     /// `border-inline` and `border-block`: both sides the same.
     BorderPair,
     Radius,
+    /// Radii of some corners and then their shapes.
+    Corners,
     BorderImage,
     Position,
     Font,
@@ -548,10 +554,14 @@ pub enum How {
     Flex,
     GridLines,
     GridTemplate,
+    GridLanes,
     Grid,
     ListStyle,
     Place(&'static str),
     WhiteSpace,
+    /// How many lines are shown, and what stands at the end of them. True for the
+    /// old property that only knows the number.
+    Clamp(bool),
     All,
 }
 pub struct Short {
@@ -595,6 +605,14 @@ const SHORT: &[Short] = shorts! {
     "border-left" Line, "border-left-width" "border-left-style" "border-left-color";
     "border-radius" Radius, "border-top-left-radius" "border-top-right-radius" "border-bottom-right-radius" "border-bottom-left-radius";
     "border-right" Line, "border-right-width" "border-right-style" "border-right-color";
+    "border-top-radius" Radius, "border-top-left-radius" "border-top-right-radius";
+    "border-right-radius" Radius, "border-top-right-radius" "border-bottom-right-radius";
+    "border-bottom-radius" Radius, "border-bottom-left-radius" "border-bottom-right-radius";
+    "border-left-radius" Radius, "border-top-left-radius" "border-bottom-left-radius";
+    "border-block-start-radius" Radius, "border-start-start-radius" "border-start-end-radius";
+    "border-block-end-radius" Radius, "border-end-start-radius" "border-end-end-radius";
+    "border-inline-start-radius" Radius, "border-start-start-radius" "border-end-start-radius";
+    "border-inline-end-radius" Radius, "border-start-end-radius" "border-end-end-radius";
     "border-style" Sides, "border-top-style" "border-right-style" "border-bottom-style" "border-left-style";
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
@@ -621,9 +639,26 @@ const SHORT: &[Short] = shorts! {
     "rule-inset-junction" Both("column-rule-inset-junction"), "column-rule-inset-junction-start" "column-rule-inset-junction-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
     "rule-inset-start" Both("column-rule-inset-start"), "column-rule-inset-cap-start" "column-rule-inset-junction-start" "row-rule-inset-cap-start" "row-rule-inset-junction-start";
     "rule-inset-end" Both("column-rule-inset-end"), "column-rule-inset-cap-end" "column-rule-inset-junction-end" "row-rule-inset-cap-end" "row-rule-inset-junction-end";
-    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
+    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height" "column-wrap";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
+    "corner" Corners, "border-top-left-radius" "border-top-right-radius" "border-bottom-right-radius" "border-bottom-left-radius" "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
+    "corner-top" Corners, "border-top-left-radius" "border-top-right-radius" "corner-top-left-shape" "corner-top-right-shape";
+    "corner-right" Corners, "border-top-right-radius" "border-bottom-right-radius" "corner-top-right-shape" "corner-bottom-right-shape";
+    "corner-bottom" Corners, "border-bottom-left-radius" "border-bottom-right-radius" "corner-bottom-left-shape" "corner-bottom-right-shape";
+    "corner-left" Corners, "border-top-left-radius" "border-bottom-left-radius" "corner-top-left-shape" "corner-bottom-left-shape";
+    "corner-block-start" Corners, "border-start-start-radius" "border-start-end-radius" "corner-start-start-shape" "corner-start-end-shape";
+    "corner-block-end" Corners, "border-end-start-radius" "border-end-end-radius" "corner-end-start-shape" "corner-end-end-shape";
+    "corner-inline-start" Corners, "border-start-start-radius" "border-end-start-radius" "corner-start-start-shape" "corner-end-start-shape";
+    "corner-inline-end" Corners, "border-start-end-radius" "border-end-end-radius" "corner-start-end-shape" "corner-end-end-shape";
+    "corner-top-left" Corners, "border-top-left-radius" "corner-top-left-shape";
+    "corner-top-right" Corners, "border-top-right-radius" "corner-top-right-shape";
+    "corner-bottom-right" Corners, "border-bottom-right-radius" "corner-bottom-right-shape";
+    "corner-bottom-left" Corners, "border-bottom-left-radius" "corner-bottom-left-shape";
+    "corner-start-start" Corners, "border-start-start-radius" "corner-start-start-shape";
+    "corner-start-end" Corners, "border-start-end-radius" "corner-start-end-shape";
+    "corner-end-start" Corners, "border-end-start-radius" "corner-end-start-shape";
+    "corner-end-end" Corners, "border-end-end-radius" "corner-end-end-shape";
     "corner-shape" Sides, "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
     "corner-top-shape" Pair, "corner-top-left-shape" "corner-top-right-shape";
     "corner-right-shape" Pair, "corner-top-right-shape" "corner-bottom-right-shape";
@@ -643,11 +678,14 @@ const SHORT: &[Short] = shorts! {
     "grid" Grid, "grid-template-rows" "grid-template-columns" "grid-template-areas" "grid-auto-rows" "grid-auto-columns" "grid-auto-flow";
     "grid-area" GridLines, "grid-row-start" "grid-column-start" "grid-row-end" "grid-column-end";
     "grid-column" GridLines, "grid-column-start" "grid-column-end";
+    "grid-lanes" GridLanes, "grid-template-columns" "grid-template-rows" "grid-template-areas" "grid-lanes-direction";
     "grid-row" GridLines, "grid-row-start" "grid-row-end";
     "grid-template" GridTemplate, "grid-template-rows" "grid-template-columns" "grid-template-areas";
     "inset" Sides, "top" "right" "bottom" "left";
     "inset-block" Pair, "inset-block-start" "inset-block-end";
     "inset-inline" Pair, "inset-inline-start" "inset-inline-end";
+    "line-clamp" Clamp(false), "max-lines" "block-ellipsis" "continue";
+    "-webkit-line-clamp" Clamp(true), "max-lines" "block-ellipsis" "continue";
     "list-style" ListStyle, "list-style-position" "list-style-image" "list-style-type";
     "margin" Sides, "margin-top" "margin-right" "margin-bottom" "margin-left";
     "margin-block" Pair, "margin-block-start" "margin-block-end";
@@ -679,6 +717,7 @@ const SHORT: &[Short] = shorts! {
     "text-wrap" By("<'text-wrap-mode'> || <'text-wrap-style'>"), "text-wrap-mode" "text-wrap-style";
     "transition" Layers("<'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'> || <'transition-layer-property'>"),
         "transition-property" "transition-duration" "transition-timing-function" "transition-delay" "transition-behavior";
+    "vertical-align" By("<'baseline-source'> || <'alignment-baseline'> || <'baseline-shift'>"), "baseline-source" "alignment-baseline" "baseline-shift";
     "view-timeline" Layers("<'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]?"), "view-timeline-name" "view-timeline-axis" "view-timeline-inset";
     "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode" "white-space-trim";
     "-webkit-text-stroke" By("<'-webkit-text-stroke-width'> || <'-webkit-text-stroke-color'>"), "-webkit-text-stroke-width" "-webkit-text-stroke-color";
@@ -698,7 +737,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("-webkit-column-break-before", "break-before"),
     ("-webkit-column-break-inside", "break-inside"),
     ("font-width", "font-stretch"),
-    ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-align-content", "align-content"),
     ("-webkit-align-items", "align-items"),
     ("-webkit-align-self", "align-self"),
@@ -1136,6 +1174,9 @@ fn is_new_break(word: &str) -> bool {
 }
 /// A value as it is said today. `None` where an old name does not know it.
 pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    if name.eq_ignore_ascii_case("mask-composite") && !is_new_way(value) {
+        return None;
+    }
     let Some(always) = always_of(name) else {
         return Some(value);
     };
@@ -1144,6 +1185,15 @@ pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
         v if is_new_break(v) => None,
         _ => Some(value),
     }
+}
+/// Whether the ways to put masks together have their names of today. The others
+/// are only known under the old name of that property.
+fn is_new_way(value: &str) -> bool {
+    let is_old = |w: &str| {
+        let w = w.trim().to_ascii_lowercase();
+        w.starts_with("source-") || w == "xor"
+    };
+    !value.split(',').any(is_old)
 }
 /// The other way round, where an old name has another word for it or none.
 pub fn to_old(name: &str, value: &str) -> Option<&'static str> {

@@ -183,6 +183,9 @@ impl Flow {
     /// push the whole set past a tall child in a later column.
     pub(super) fn placed_inner_blocks(&self, id: Id) -> bool {
         let node = self.node(id);
+        if node.rare.as_ref().is_some_and(|r| r.is_in_outer) {
+            return true;
+        }
         node.look.columns.is_some()
             && node.look.size[1].is_auto()
             && !node.look.mode.vertical
@@ -197,6 +200,23 @@ impl Flow {
                 .kids
                 .iter()
                 .any(|&child| self.column_owner(child) == Some(id))
+    }
+
+    /// The columns around those that are laid out just now, where rows of these
+    /// or what goes over them have to heed them.
+    pub(super) fn outer_of(&self, run: &Run) -> Option<super::sets::Outer> {
+        let node = self.node(run.owner);
+        let [high, used, gap] = node.rare.as_ref()?.outer_columns?;
+        let edge = |e: [f32; 4]| run.mode.sides(e);
+        let (border, padding) = (edge(node.place.border), edge(node.place.padding));
+        let across = border.along() + padding.along();
+        let first = high - used - border.before - padding.before;
+        let is_fine = !run.mode.vertical && !node.look.clones && high > 1.0;
+        is_fine.then_some(super::sets::Outer {
+            first: if first > 1.0 { first } else { first + high },
+            high,
+            step: run.line + across + gap,
+        })
     }
 
     /// A definite outer column can be used while laying out a taller

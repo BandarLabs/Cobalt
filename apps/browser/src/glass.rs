@@ -129,9 +129,12 @@ impl Glass {
         let room = PageMode::viewport(metrics, "", zoom)?;
         let scale = scale(metrics, zoom) / wide;
         let tops = cuts(&scene, room.1 as f32 / scale, 0.0);
+        let mut painter = Painter::with_drawings(Box::new(Drawn::default()));
+        // A reader has electronic paper, whether it shows colors or greys.
+        painter.set_paper(true);
         Some(Self {
             bands: Bands::of(&scene),
-            painter: RefCell::new(Painter::with_drawings(Box::new(Drawn::default()))),
+            painter: RefCell::new(painter),
             last: RefCell::new(None),
             scene,
             fonts,

@@ -1,6 +1,7 @@
 //! Where an animation is: when it plays, waits, stands still, goes back and is
 //! over. Times are milliseconds, or hundredths where it goes by scrolling.
 
+use super::replaced::Replaced;
 use super::{effect, show, this, Animation, Effect, Running};
 use crate::conv;
 use crate::css::motion::{steered, Steer};
@@ -67,7 +68,8 @@ impl Line {
     fn step(&self, time: f64) -> f64 {
         match self.is_scrolled {
             true => timelines::tidy(time),
-            false => whole_steps(time),
+            // Nobody is to be told that it is less than nothing by nothing.
+            false => whole_steps(time) + 0.0,
         }
     }
 }
@@ -528,13 +530,14 @@ pub fn cancel(vm: &mut Vm, v: Value) -> Res<()> {
             vm.reject_promise(p, why);
         }
         let old = this(vm, v)?.finished.as_object().expect("a promise");
-        if is_pending(vm, old) {
+        if is_pending(vm, old) && !this(vm, v)?.is_told {
             let why = why(vm);
             mark_handled(vm, old);
             vm.reject_promise(old, why);
         }
         let fresh = vm.new_promise().into();
-        this(vm, v)?.finished = fresh;
+        let a = this(vm, v)?;
+        (a.finished, a.is_told) = (fresh, false);
         let now = line(vm, v).now;
         this(vm, v)?.told_at = Some(now);
         crate::task::queue(vm, |vm, v| happened(vm, v, "cancel"), v);
@@ -639,11 +642,11 @@ pub fn finish_up(vm: &mut Vm, v: Value, has_jumped: bool, at_once: bool) -> Res<
     let before = time_by(vm, v, &line);
     this(vm, v)?.before = before;
     let is_over = state(vm, v) == "finished";
-    let finished = this(vm, v)?.finished.as_object().expect("a promise");
-    let is_told = !is_pending(vm, finished);
+    let is_told = this(vm, v)?.is_told;
     if !is_over && is_told {
         let fresh = vm.new_promise().into();
-        this(vm, v)?.finished = fresh;
+        let a = this(vm, v)?;
+        (a.finished, a.is_told) = (fresh, false);
     } else if is_over && !is_told {
         match at_once {
             true => is_finished(vm, v)?,
@@ -653,10 +656,12 @@ pub fn finish_up(vm: &mut Vm, v: Value, has_jumped: bool, at_once: bool) -> Res<
     Ok(())
 }
 fn is_finished(vm: &mut Vm, v: Value) -> Res<()> {
-    let finished = this(vm, v)?.finished.as_object().expect("a promise");
-    if state(vm, v) != "finished" || !is_pending(vm, finished) {
+    let a = this(vm, v)?;
+    let (finished, is_told) = (a.finished.as_object().expect("a promise"), a.is_told);
+    if is_told || state(vm, v) != "finished" {
         return Ok(());
     }
+    this(vm, v)?.is_told = true;
     vm.resolve_promise(finished, v);
     let now = line(vm, v).now;
     this(vm, v)?.told_at = Some(now);
@@ -681,7 +686,7 @@ pub fn follow_all(vm: &mut Vm, all: &[Obj]) -> Res<()> {
     }
     Ok(())
 }
-fn happened(vm: &mut Vm, v: Value, kind: &str) -> Res<()> {
+pub(super) fn happened(vm: &mut Vm, v: Value, kind: &str) -> Res<()> {
     let time = current(vm, v);
     let time = time_told(vm, time, v);
     vm.root(time);
@@ -739,8 +744,15 @@ pub fn settle(vm: &mut Vm, v: Value) -> Res<()> {
     let o = v.as_object().expect("an animation");
     let known = &mut page(vm).part::<Running>().all;
     known.retain(|&a| a != o);
-    if state != "idle" && (state != "finished" || stays(vm, v)) {
-        page(vm).part::<Running>().all.push(o);
+    let is_gone = this(vm, v)?.replaced == Replaced::Gone;
+    if state != "idle" && !is_gone && (state != "finished" || stays(vm, v)) {
+        let known = page(vm).part::<Running>();
+        known.all.push(o);
+        // It may have the say in all that others move, or they in what it does.
+        if state == "finished" && known.all.len() > 1 {
+            known.may_replace = true;
+            page(vm).tasks.draw();
+        }
     }
     if left.is_finite() {
         let id = crate::task::after(vm, left, over, v);
@@ -762,10 +774,38 @@ fn stays(vm: &mut Vm, v: Value) -> bool {
 }
 fn over(vm: &mut Vm, v: Value) -> Res<()> {
     let old = std::mem::replace(&mut page(vm).no_checkpoint, true);
-    let done = over_now(vm, v);
+    let done = over_now(vm, v).and_then(|()| over_with(vm, v));
     page(vm).no_checkpoint = old;
     done?;
     crate::script::checkpoint(vm)
+}
+/// Those that are over at the same time as another one are over before anybody
+/// hears of either, or one would seem to be left alone for a moment.
+fn over_with(vm: &mut Vm, v: Value) -> Res<()> {
+    for o in page(vm).part::<Running>().all.clone() {
+        let one = o.into();
+        let is_due = vm
+            .host_data::<Animation>(one)
+            .is_some_and(|a| a.timer.is_some() && one != v);
+        if is_due && state(vm, one) == "finished" {
+            if let Some(id) = this(vm, one)?.timer.take() {
+                crate::task::cancel(vm, id);
+            }
+            over_now(vm, one)?;
+        }
+    }
+    for v in super::replaced::look(vm) {
+        // Whoever waits for the end of one hears of that first.
+        crate::task::microtask(
+            vm,
+            |vm, v| {
+                crate::task::queue(vm, super::replaced::tell, v);
+                Ok(())
+            },
+            v,
+        );
+    }
+    Ok(())
 }
 fn over_now(vm: &mut Vm, v: Value) -> Res<()> {
     this(vm, v)?.timer = None;

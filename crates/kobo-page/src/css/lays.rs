@@ -56,15 +56,26 @@ const MOVING: &[&str] = &[
     "container-type",
     "content",
     "content-visibility",
+    "counter-increment",
+    "counter-reset",
+    "counter-set",
+    "corner-bottom-left-shape",
+    "corner-bottom-right-shape",
+    "corner-top-left-shape",
+    "corner-top-right-shape",
     "overflow-anchor",
+    "overflow-clip-margin",
+    "scroll-initial-target",
     "direction",
     "display",
     "field-sizing",
     "filter",
     "fit-tolerance",
+    "frame-sizing",
     "flex-basis",
     "flex-direction",
     "flex-grow",
+    "flex-line-count",
     "flex-shrink",
     "flex-wrap",
     "float",
@@ -81,6 +92,7 @@ const MOVING: &[&str] = &[
     "font-variant-alternates",
     "font-variant-caps",
     "font-variant-east-asian",
+    "font-variant-emoji",
     "font-variant-ligatures",
     "font-variant-numeric",
     "font-variant-position",
@@ -91,6 +103,8 @@ const MOVING: &[&str] = &[
     "grid-auto-rows",
     "grid-column-end",
     "grid-column-start",
+    "grid-lanes-direction",
+    "grid-lanes-pack",
     "grid-row-end",
     "grid-row-start",
     "grid-template-areas",
@@ -121,6 +135,7 @@ const MOVING: &[&str] = &[
     "min-height",
     "min-width",
     "mix-blend-mode",
+    "object-view-box",
     "offset-anchor",
     "offset-distance",
     "offset-path",
@@ -143,20 +158,30 @@ const MOVING: &[&str] = &[
     "position-area",
     "position-try-fallbacks",
     "position-try-order",
+    "position-visibility",
     "quotes",
+    "reading-flow",
     "right",
     "rotate",
     "row-gap",
     "row-rule-style",
+    "ruby-align",
     "ruby-overhang",
+    "ruby-position",
     "scale",
+    "margin-trim",
     "table-layout",
     "hyphenate-character",
     "hyphenate-limit-chars",
     "hyphens",
-    "line-clamp",
+    "max-lines",
+    "block-ellipsis",
+    "continue",
     "orphans",
+    "shape-image-threshold",
     "shape-margin",
+    "scroll-marker-group",
+    "scroll-target-group",
     "scroll-snap-align",
     "scroll-snap-stop",
     "scroll-snap-type",
@@ -164,6 +189,7 @@ const MOVING: &[&str] = &[
     "tab-size",
     "text-align",
     "text-align-last",
+    "text-autospace",
     "text-box-edge",
     "text-box-trim",
     "text-combine-upright",
@@ -180,10 +206,11 @@ const MOVING: &[&str] = &[
     "-webkit-text-security",
     "top",
     "transform",
+    "transform-box",
     "transform-origin",
     "transform-style",
     "translate",
-    "vertical-align",
+    "view-transition-name",
     "visibility",
     "widows",
     "white-space-collapse",
@@ -200,6 +227,9 @@ const MOVING: &[&str] = &[
     "-webkit-box-align",
     "-webkit-box-flex",
 ];
+
+/// What [`made_by`] says of the buttons and marks that scroll something.
+pub const STEERS: u8 = 64;
 
 /// Whether a longhand is one of them.
 pub fn moves(long: u16) -> bool {
@@ -221,6 +251,26 @@ pub fn moves(long: u16) -> bool {
     }
     ALL.with(|a| a[long as usize])
 }
+thread_local! {
+    static OUTSIDE: u16 = props::id("shape-outside");
+    static ROUND: [u16; 4] = [
+        "border-top-left-radius",
+        "border-top-right-radius",
+        "border-bottom-right-radius",
+        "border-bottom-left-radius",
+    ]
+    .map(props::id);
+}
+/// The longhand by which lines go along the shape of a float.
+pub fn outside() -> u16 {
+    OUTSIDE.with(|p| *p)
+}
+/// Whether a longhand rounds a corner. That moves nothing but the lines beside
+/// a float that has [`outside`], and elsewhere pages change it often.
+pub fn rounds(long: u16) -> bool {
+    let side = props::physical(long, false, false, false);
+    ROUND.with(|all| all.contains(&side))
+}
 /// Whether something in a block may move a box. A custom property may be put
 /// into any other.
 pub fn is_moving(b: &Block) -> bool {
@@ -230,15 +280,21 @@ pub fn is_moving(b: &Block) -> bool {
     })
 }
 
+/// The bit of `::first-letter` in what [`made_by`] says.
+pub const LETTER: u8 = 4;
 /// `::before` is 1 and `::after` 2; those made of parts of a box have the bits
-/// after these, and any other one has none.
+/// after these, then come those that scroll something, and any other one has
+/// none.
 pub fn made_by(p: Option<&std::rc::Rc<PseudoElement>>) -> u8 {
     match p {
+        Some(p) if p.steers() => STEERS,
         Some(p) if p.arg.is_none() => match &*p.name {
             "before" => 1,
             "after" => 2,
-            "first-letter" => 4,
+            "first-letter" => LETTER,
             "marker" => 8,
+            "checkmark" => 16,
+            "picker-icon" => 32,
             _ => 0,
         },
         _ => 0,
@@ -249,6 +305,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_kind_of_made_box_is_told_apart_from_the_others() {
+        let names = [
+            "before",
+            "after",
+            "first-letter",
+            "marker",
+            "checkmark",
+            "picker-icon",
+            "scroll-marker",
+        ];
+        let mut seen = 0;
+        for name in names {
+            let one = made_by(Some(&std::rc::Rc::new(PseudoElement {
+                name: name.into(),
+                arg: None,
+            })));
+            assert!(one != 0 && seen & one == 0, "{name}");
+            seen |= one;
+        }
+    }
+    #[test]
     fn the_names_that_move_boxes_are_known() {
         for n in MOVING {
             assert!(matches!(props::find(n), Some(props::Prop::Long(_))), "{n}");
@@ -258,5 +335,10 @@ mod tests {
             assert!(moves(props::id(name)), "{name}");
         }
         assert!(!moves(props::id("color")));
+        for name in ["border-top-left-radius", "border-end-end-radius"] {
+            let p = props::id(name);
+            assert!(rounds(p) && !moves(p), "{name}");
+        }
+        assert!(!rounds(props::id("border-top-width")));
     }
 }

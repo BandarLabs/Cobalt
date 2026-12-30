@@ -13,11 +13,8 @@ use kobo_dom::NodeId;
 use kobo_flow::{Id, PAGE};
 use kobo_paint::scene::Lean;
 
-/// So many boxes in one space are followed outward. Nobody builds more.
-const MOST: usize = 32;
-
 /// Where a point comes to be, with how near it is.
-fn put(m: &M, [x, y]: [f64; 2]) -> [f64; 4] {
+pub(super) fn put(m: &M, [x, y]: [f64; 2]) -> [f64; 4] {
     std::array::from_fn(|i| m[i] * x + m[4 + i] * y + m[12 + i])
 }
 /// What of a place in space is seen from the front: three rows of three.
@@ -57,25 +54,31 @@ fn tangent(p: &Plane, at: [f64; 2]) -> ([f32; 6], Option<Lean>) {
 pub fn flat(m: &M, at: [f64; 2]) -> [f32; 6] {
     tangent(&plane(m), at).0
 }
+/// Whether the eye looks at the back of a box. One that is only mirrored shows
+/// its front all the same, and one that is turned inside out does not.
 pub fn turned_away(m: &M) -> bool {
-    size(&plane(m)) < 0.0
+    size(&plane(m)) * swell(m) < 0.0
 }
-/// One after the way back from another.
-fn within(outer: &Plane, p: &Plane) -> Option<Plane> {
-    let d = size(outer);
-    if d.abs() < 1e-12 {
-        return None;
-    }
-    let o = outer;
-    let part = |r: usize, c: usize| {
-        let [i, j] = [(r + 1) % 3, (r + 2) % 3];
-        let [k, l] = [(c + 1) % 3, (c + 2) % 3];
-        (o[i][k] * o[j][l] - o[i][l] * o[j][k]) / d
-    };
-    let back: Plane = std::array::from_fn(|r| std::array::from_fn(|c| part(c, r)));
-    Some(std::array::from_fn(|r| {
-        std::array::from_fn(|c| (0..3).map(|i| back[r][i] * p[i][c]).sum())
-    }))
+/// Whether a box has any width and height as it is seen.
+pub(super) fn is_seen(m: &M) -> bool {
+    size(&plane(m)).abs() > 1e-9
+}
+/// Whether there is no way back from a move, as from one that makes all flat.
+/// Nothing of a box is painted then, also not from its edge.
+pub(super) fn is_nothing(m: &M) -> bool {
+    let size = swell(m);
+    size == 0.0 || !size.is_finite()
+}
+/// By how much a move makes everything larger, which is less than nothing where
+/// it mirrors it.
+fn swell(m: &M) -> f64 {
+    let whole = |i: usize, j: usize| m[i] * m[4 + j] - m[j] * m[4 + i];
+    let rest = |i: usize, j: usize| m[8 + i] * m[12 + j] - m[8 + j] * m[12 + i];
+    whole(0, 1) * rest(2, 3) - whole(0, 2) * rest(1, 3)
+        + whole(0, 3) * rest(1, 2)
+        + whole(1, 2) * rest(0, 3)
+        - whole(1, 3) * rest(0, 2)
+        + whole(2, 3) * rest(0, 1)
 }
 /// How a box is painted that stands in space.
 #[derive(Clone, Copy, Default)]
@@ -88,105 +91,69 @@ pub(super) struct Moved {
 
 impl Painter<'_, '_> {
     fn turned(&mut self, id: Id) -> Option<Turned> {
-        if id == PAGE {
+        // What stands on a line is no box that could lean.
+        if id == PAGE || self.d.is_in_lines(id) {
             return None;
         }
         self.skin(id).effects.as_ref()?.turned.clone()
     }
-    fn middle(&mut self, id: Id) -> [f64; 2] {
+    /// What moves a box itself.
+    pub(super) fn own_move(&mut self, id: Id) -> Option<M> {
+        let skin = self.skin(id);
+        let own = skin.effects.as_ref()?.transform.clone()?;
+        (!self.d.is_in_lines(id)).then(|| self.whole(id, &own))
+    }
+    /// How what is in a box is seen by the eye that is over it.
+    pub(super) fn lens(&mut self, id: Id) -> Option<M> {
+        let (far, eye) = self.turned(id)?.seen_from?;
         let r = self.frames(id).first().copied().unwrap_or_default().border;
-        [0, 1].map(|i| f64::from(r.at[i] + r.size[i] / 2.0))
+        let at = [0, 1].map(|i| f64::from(r.at[i] + eye[i].of(r.size[i])));
+        let mut p = ONE;
+        p[11] = -1.0 / f64::from(far.max(1.0));
+        Some(about(at, &p))
     }
-    /// The place of a box in the space it is in, if it is in one.
-    fn in_space(&mut self, id: Id) -> Option<M> {
-        // From the box outward as long as boxes share a space, and then from
-        // the outermost one inward again.
-        let mut way = vec![id];
-        let mut outer = self.d.parent(id);
-        let first = self.turned(outer);
-        let mut around = first.clone();
-        while way.len() < MOST {
-            match &around {
-                Some(t) if t.keeps => way.push(outer),
-                _ => break,
-            }
-            outer = self.d.parent(outer);
-            around = self.turned(outer);
-        }
-        let mut m = ONE;
-        for (i, id) in way.iter().copied().enumerate().rev() {
-            let up = self.d.parent(id);
-            let seen_from = match i {
-                0 => first.clone(),
-                _ => self.turned(up),
-            };
-            if let Some((far, eye)) = seen_from.and_then(|t| t.seen_from) {
-                let r = self.frames(up).first().copied().unwrap_or_default().border;
-                let at = [0, 1].map(|i| f64::from(r.at[i] + eye[i].of(r.size[i])));
-                let mut p = ONE;
-                p[11] = -1.0 / f64::from(far.max(1.0));
-                m = times(&m, &about(at, &p));
-            }
-            let skin = self.skin(id);
-            let moves = skin.effects.as_ref().and_then(|e| e.transform.clone());
-            if let Some(t) = moves.filter(|_| !self.d.is_in_lines(id)) {
-                let t = self.whole(id, &t);
-                m = times(&m, &t);
-            }
-        }
-        (way.len() > 1 || first.is_some()).then_some(m)
+    /// All that moves a box which shares no space with the one around it.
+    pub(super) fn full(&mut self, id: Id) -> M {
+        let own = self.own_move(id).unwrap_or(ONE);
+        let up = self.d.parent(id);
+        self.lens(up).map_or(own, |eye| times(&eye, &own))
     }
-    /// How a box is moved from where it would be.
+    /// How a box is moved from where it would be. What shares the space of the
+    /// box around it is a sheet of its own, unless it lies flat in that.
     pub(super) fn moved(&mut self, id: Id, skin: &Skin) -> Moved {
         let e = skin.effects.as_ref();
-        let own = e.and_then(|e| e.transform.as_ref());
-        let own = own.filter(|_| !self.d.is_in_lines(id)).cloned();
-        let has_no_back = e.is_some_and(|e| e.turned.as_ref().is_some_and(|t| t.no_back));
-        // Most boxes are in no space, and nothing is asked of their parents
-        // but this.
-        let up = self.d.parent(id);
-        let is_kept = self.keeps(up);
-        if own.is_none() && !has_no_back && !is_kept {
+        let own = e
+            .is_some_and(|e| e.transform.is_some() || e.turned.as_ref().is_some_and(|t| t.no_back));
+        if !own || self.d.is_in_lines(id) {
             return Moved::default();
         }
+        let m = self.full(id);
+        self.laid(id, &m)
+    }
+    /// How a box is laid onto the page that all of this moves.
+    pub(super) fn laid(&mut self, id: Id, m: &M) -> Moved {
+        let skin = self.skin(id);
+        let turned = skin.effects.as_ref().and_then(|e| e.turned.as_ref());
+        let is_away = turned.is_some_and(|t| t.no_back) && turned_away(m);
         let r = self.frames(id).first().copied().unwrap_or_default().border;
-        let space = self.in_space(id);
-        let m = match (&own, space) {
-            (_, Some(m)) => m,
-            (Some(t), None) => self.whole(id, t),
-            (None, None) => return Moved::default(),
-        };
-        let mut p = plane(&m);
-        if is_kept {
-            // It is painted within its parent, which is moved already.
-            let around = self.in_space(up).or_else(|| {
-                let skin = self.skin(up);
-                let t = skin.effects.as_ref()?.transform.clone()?;
-                Some(self.whole(up, &t))
-            });
-            if let Some(q) = around.and_then(|o| within(&plane(&o), &p)) {
-                p = q;
-            }
-            // What is behind the eye has no sign that tells it.
-            let k = p[2][0] * f64::from(r.at[0]) + p[2][1] * f64::from(r.at[1]) + p[2][2];
-            if k < 0.0 {
-                p = p.map(|r| r.map(|x| -x));
-            }
-        }
         let middle = [0, 1].map(|i| f64::from(r.at[i] + r.size[i] / 2.0));
-        let (f, lean) = tangent(&p, middle);
+        let (f, lean) = tangent(&plane(m), middle);
         let still = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let near = f.iter().zip(still).all(|(a, b)| (a - b).abs() < 1e-4);
         let good = f.iter().all(|x| x.is_finite());
         Moved {
             matrix: (good && !(near && lean.is_none())).then_some(f),
             lean: lean.filter(|_| good),
-            is_away: has_no_back && turned_away(&m),
+            is_away: is_away || is_nothing(m),
         }
     }
     /// All that moves a box, about the corner of the page.
     fn whole(&mut self, id: Id, moves: &Moves) -> M {
-        let r = self.frames(id).first().copied().unwrap_or_default().border;
+        let f = self.frames(id).first().copied().unwrap_or_default();
+        let r = match moves.by_content {
+            true => f.area(super::skin::Area::Content),
+            false => f.border,
+        };
         let along = if moves.is_along {
             self.d.along(id)
         } else {
@@ -194,25 +161,19 @@ impl Painter<'_, '_> {
         };
         moves.whole(r.at, r.size, along)
     }
-    fn keeps(&mut self, id: Id) -> bool {
+    pub(super) fn keeps(&mut self, id: Id) -> bool {
         self.turned(id).is_some_and(|t| t.keeps)
-    }
-    /// How near the middle of a box is, among those in one space.
-    pub(super) fn nearness(&mut self, id: Id) -> f64 {
-        let at = self.middle(id);
-        let m = self.in_space(id).unwrap_or(ONE);
-        (put(&m, at)[2] * 100.0).round() / 100.0
-    }
-    /// Whether what is in a box is painted by how near it is.
-    pub(super) fn has_space(&mut self, id: Id) -> bool {
-        self.keeps(id)
     }
 }
 /// A move about a place.
 pub fn about(at: [f64; 2], m: &M) -> M {
+    about_in([at[0], at[1], 0.0], m)
+}
+/// The same about a place that may be in front of the page.
+pub fn about_in(at: [f64; 3], m: &M) -> M {
     let (mut there, mut home) = (ONE, ONE);
-    (there[12], there[13]) = (at[0], at[1]);
-    (home[12], home[13]) = (-at[0], -at[1]);
+    there[12..15].copy_from_slice(&at);
+    home[12..15].copy_from_slice(&at.map(|x| -x));
     times(&times(&there, m), &home)
 }
 
@@ -226,7 +187,7 @@ pub(crate) fn keeps_space(vm: &mut kobo_js::Vm, k: crate::css::cascade::Key) -> 
     {
         return false;
     }
-    const FLAT: [(&str, &str); 9] = [
+    const FLAT: [(&str, &str); 10] = [
         ("opacity", "1"),
         ("filter", "none"),
         ("backdrop-filter", "none"),
@@ -235,6 +196,7 @@ pub(crate) fn keeps_space(vm: &mut kobo_js::Vm, k: crate::css::cascade::Key) -> 
         ("mask-image", "none"),
         ("mix-blend-mode", "normal"),
         ("isolation", "auto"),
+        ("view-transition-name", "none"),
         ("overflow-x", "visible"),
     ];
     let mut all = FLAT.iter();

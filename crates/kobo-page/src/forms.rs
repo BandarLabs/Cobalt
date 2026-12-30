@@ -15,6 +15,7 @@ use crate::lists::{new_list, Query, HTML_COLLECTION, NODE_LIST, RADIO_NODE_LIST}
 use crate::number;
 use crate::page::{page, wrap, wrap_or_null, Page, Part};
 use crate::reflect::{put, INPUT_TYPE};
+use crate::shadow::targets;
 use crate::{dates, validity};
 use kobo_dom::{local_name, ns, Dom, LocalName, Near, NodeId, Text};
 use kobo_js::data::Kind;
@@ -256,7 +257,13 @@ pub enum ButtonType {
     Button,
 }
 pub fn button_type(p: &Page, n: NodeId) -> ButtonType {
-    let dom = &p.dom;
+    type_of_button(&p.dom, n)
+}
+/// Whether a `button` sends the form that it is in.
+pub fn says_submit(dom: &Dom, n: NodeId) -> bool {
+    type_of_button(dom, n) == ButtonType::Submit
+}
+fn type_of_button(dom: &Dom, n: NodeId) -> ButtonType {
     match dom.attr(n, &local_name!("type")) {
         Some(t) if t.eq_ignore_case("reset") => ButtonType::Reset,
         Some(t) if t.eq_ignore_case("button") => ButtonType::Button,
@@ -318,7 +325,8 @@ pub fn owner(p: &Page, n: NodeId) -> Option<NodeId> {
     }
     if listed && dom.node(n).connected {
         if let Some(id) = dom.attr(n, &local_name!("form")) {
-            return dom.by_id(dom.root(n), id).filter(is_form);
+            let named = dom.by_id(dom.root(n), id);
+            return named.and_then(|f| dom.meant_by(f)).filter(is_form);
         }
     }
     let given = p
@@ -395,6 +403,12 @@ pub fn taken(p: &mut Page, top: NodeId) {
 /// The controls a form lists, in the order of the tree.
 pub fn controls_of(p: &Page, form: NodeId) -> Vec<NodeId> {
     let dom = &p.dom;
+    if targets::outermost(dom, form) != dom.root(form) {
+        let all = targets::around(dom, form).into_iter();
+        return all
+            .filter(|&n| is_listed(dom, n) && owner(p, n) == Some(form))
+            .collect();
+    }
     dom.descendants(dom.root(form))
         .filter(|&n| is_listed(dom, n) && owner(p, n) == Some(form))
         .collect()
@@ -555,13 +569,40 @@ pub fn shows_own_text(dom: &Dom, n: NodeId) -> bool {
 /// Gives an input or text area a value. The cursor goes to its end when it is
 /// a new one.
 pub fn set_value(p: &mut Page, n: NodeId, t: &Text) {
+    if put_value(p, n, t) {
+        crate::value_range::replaced(p, n);
+    }
+}
+/// The same when the new value is the old one with so much taken out of it at a
+/// place, and something else put there.
+pub fn splice_value(p: &mut Page, n: NodeId, t: &Text, at: u32, removed: u32) {
+    let old = value_of(p, n).len() as u32;
+    if put_value(p, n, t) {
+        // Of what was put in, some may not have been fit for the field.
+        let kept = old.saturating_sub(removed);
+        let added = (value_of(p, n).len() as u32).saturating_sub(kept);
+        crate::value_range::edited(p, n, at, removed, added);
+    }
+}
+/// The same when nobody says what was done to it, as when an edit is undone or a
+/// keyboard hands over all of the text: then it is another in one place only.
+pub fn rewrite_value(p: &mut Page, n: NodeId, t: &Text) {
+    let old = value_of(p, n);
+    if put_value(p, n, t) {
+        let new = value_of(p, n);
+        crate::value_range::compared(p, n, &old, &new);
+    }
+}
+/// Says whether it is another value than before.
+fn put_value(p: &mut Page, n: NodeId, t: &Text) -> bool {
     let old = value_of(p, n);
     let new = sanitized(p, n, t);
+    let is_new = new != old;
     let c = control(p, n);
     c.dirty = true;
     c.by_user = false;
     c.draft = None;
-    if new != old {
+    if is_new {
         c.start = new.len() as u32;
         c.end = c.start;
         c.way = Way::None;
@@ -570,6 +611,7 @@ pub fn set_value(p: &mut Page, n: NodeId, t: &Text) {
     // Lists and selectors may ask about values.
     p.dom.version += 1;
     crate::boxes::refilled(p, n);
+    is_new
 }
 
 pub fn is_checked(p: &Page, n: NodeId) -> bool {
@@ -823,6 +865,9 @@ pub fn attribute_changed(
     match &**name {
         "type" => type_changed(p, n, type_of_word(old), ty),
         "value" => {
+            if state(p, n).is_none_or(|c| !c.dirty) && old != new {
+                crate::value_range::replaced(p, n);
+            }
             if let Some(c) = p.part::<Controls>().all.get_mut(&n) {
                 if !c.dirty {
                     c.value = None;
@@ -861,6 +906,10 @@ pub fn attribute_changed(
 fn type_changed(p: &mut Page, n: NodeId, from: Type, to: Type) {
     if from == to {
         return;
+    }
+    crate::value_range::let_go(p, n);
+    if to.can_be_read_only() && !from.can_be_read_only() {
+        crate::focus::is_written_in(p, n);
     }
     let attr = p.dom.attr(n, &local_name!("value")).cloned();
     let own = state(p, n).and_then(|c| c.value.clone());
@@ -1035,6 +1084,7 @@ pub fn install(vm: &mut Vm) {
             op("select", 0, select_all),
             op("setSelectionRange", 2, set_range),
             op("setRangeText", 1, set_range_text),
+            op("createValueRange", 2, value_range),
             op("showPicker", 0, show_picker),
         ],
     );
@@ -1060,6 +1110,7 @@ pub fn install(vm: &mut Vm) {
             op("select", 0, select_all),
             op("setSelectionRange", 2, set_range),
             op("setRangeText", 1, set_range_text),
+            op("createValueRange", 2, value_range),
         ],
     );
     add(vm, &LABEL, &[ro("control", label_control)], &[]);
@@ -1149,6 +1200,7 @@ fn form(vm: &mut Vm, c: &Call) -> Res<Value> {
         Some(_) if is_listed(dom, n) => form_owner(p, n),
         _ => return illegal_this(vm),
     };
+    let f = f.map(|f| targets::seen_from(dom, n, f));
     Ok(wrap_or_null(vm, f))
 }
 /// The control a label is for.
@@ -1156,13 +1208,16 @@ pub fn controlled(dom: &Dom, label: NodeId) -> Option<NodeId> {
     if let Some(id) = dom.attr(label, &local_name!("for")) {
         return dom
             .by_id(dom.root(label), id)
+            .and_then(|n| dom.meant_by(n))
             .filter(|&n| is_labelable(dom, n));
     }
-    dom.descendants(label).find(|&n| is_labelable(dom, n))
+    let mut meant = { dom.descendants(label) }.filter_map(|n| dom.meant_by(n));
+    meant.find(|&n| is_labelable(dom, n))
 }
 fn label_control(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_is(vm, c, &LABEL)?;
-    let found = controlled(&page(vm).dom, n);
+    let dom = &page(vm).dom;
+    let found = controlled(dom, n).map(|x| targets::seen_from(dom, n, x));
     Ok(wrap_or_null(vm, found))
 }
 fn labels(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1188,9 +1243,8 @@ fn labels(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// The labels that are for a control, in the order of the tree.
 pub fn labels_of(p: &Page, n: NodeId) -> Vec<NodeId> {
     let dom = &p.dom;
-    let root = dom.root(n);
-    std::iter::once(root)
-        .chain(dom.descendants(root))
+    targets::around(dom, n)
+        .into_iter()
         .filter(|&l| dom.is_html(l, &local_name!("label")) && controlled(dom, l) == Some(n))
         .collect()
 }
@@ -1557,7 +1611,8 @@ pub fn step_by(p: &mut Page, n: NodeId, count: f64, down: bool) -> bool {
 }
 fn list(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_is(vm, c, &INPUT)?;
-    let found = list_of(&page(vm).dom, n);
+    let dom = &page(vm).dom;
+    let found = list_of(dom, n).map(|x| targets::seen_from(dom, n, x));
     Ok(wrap_or_null(vm, found))
 }
 /// The `datalist` with what a page suggests for an input.
@@ -1568,6 +1623,7 @@ pub fn list_of(dom: &Dom, n: NodeId) -> Option<NodeId> {
     dom.attr(n, &local_name!("list"))
         .filter(|_| takes)
         .and_then(|id| dom.by_id(dom.root(n), id))
+        .and_then(|d| dom.meant_by(d))
         .filter(|&d| dom.is_html(d, &local_name!("datalist")))
 }
 fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1607,6 +1663,12 @@ fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {
             "The reader has not touched the page.",
         ));
     }
+    if is_select && crate::picker::is_own(vm, n) {
+        crate::ui::consume_activation(page(vm));
+        crate::picker::open(vm, n, false)?;
+        return Ok(Value::UNDEFINED);
+    }
+    let p = page(vm);
     if is_input(&p.dom, n) || p.dom.is_html(n, &local_name!("select")) {
         crate::ask::ask(vm, crate::ask::Ask::Picker(n));
         crate::ui::consume_activation(page(vm));
@@ -1734,6 +1796,9 @@ fn set_area_default(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// The text that a field begins with has changed. Where some of it went, the
 /// cursor stays within what was left before anything new came.
 pub fn children_changed(p: &mut Page, n: NodeId, added: &[NodeId], removed: &[NodeId]) {
+    if is_text_area(&p.dom, n) && state(p, n).is_none_or(|c| !c.dirty) {
+        crate::value_range::replaced(p, n);
+    }
     let has_cursor = |c: &Control| !c.dirty && (c.start, c.end) != (0, 0);
     if removed.is_empty() || !is_text_area(&p.dom, n) || !state(p, n).is_some_and(has_cursor) {
         return;
@@ -1922,7 +1987,7 @@ fn set_range_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     value.splice(start as usize, (end - start) as usize, &new);
     let new_len = new.len() as u32;
     let new_end = start + new_len;
-    set_value(p, n, &value);
+    splice_value(p, n, &value, start, end - start);
     match &*mode.to_str() {
         "select" => (sel_start, sel_end) = (start, new_end),
         "start" => (sel_start, sel_end) = (start, start),
@@ -1946,6 +2011,19 @@ fn set_range_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     (c.start, c.end, c.way) = (sel_start, sel_end, Way::None);
     selection_moved(vm, n, before, true);
     Ok(Value::UNDEFINED)
+}
+
+fn value_range(vm: &mut Vm, c: &Call) -> Res<Value> {
+    conv::this_element(vm, c)?;
+    crate::idl::need(vm, c, 2)?;
+    match selectable(vm, c)? {
+        Some(n) => crate::value_range::create(vm, c, n),
+        None => Err(dom_error(
+            vm,
+            "NotSupportedError",
+            "Nothing can be marked in this kind of field.",
+        )),
+    }
 }
 
 // ---- output, progress and meter ----
@@ -2135,6 +2213,10 @@ fn in_order(words: &[String], hidden: bool) -> bool {
 /// Puts one control back to what the HTML says.
 pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
+    if state(p, n).is_some_and(|c| c.dirty) {
+        crate::value_range::replaced(p, n);
+    }
+    let marked = p.part::<Controls>().all.get(&n).map(|c| (c.start, c.end));
     p.dom.version += 1;
     crate::boxes::refilled(p, n);
     match p.dom.local(n).map(|l| &**l) {
@@ -2157,7 +2239,10 @@ pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
                 };
             }
         }
-        Some("select") => choice::reset(p, n),
+        Some("select") => {
+            choice::reset(p, n);
+            crate::selected::chosen(vm, n)?;
+        }
         Some("output") => {
             if let Some(t) = control(p, n).value.take() {
                 p.dom.set_text(n, t);
@@ -2165,6 +2250,14 @@ pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
             }
         }
         _ => custom_reset(vm, n)?,
+    }
+    let p = page(vm);
+    let is_text = is_text_area(&p.dom, n) || is_input(&p.dom, n);
+    if let Some((start, end)) = marked.filter(|m| is_text && m.1 > 0) {
+        // The caret stays where it was as far as there is text.
+        let most = value_of(p, n).len() as u32;
+        let c = control(p, n);
+        (c.start, c.end) = (start.min(most), end.min(most));
     }
     Ok(())
 }
@@ -2322,7 +2415,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
             }
         }
         Type::Button => {
-            let said = p.dom.has_attr(n, &local_name!("type"));
+            let said = p.dom.attr(n, &local_name!("type"));
+            let said = said.is_some_and(|t| t.eq_ignore_case("button"));
             if !input && !said && owner(p, n).is_some() {
                 // It might have been meant to send the form, so it does nothing.
                 return Ok(());
@@ -2332,7 +2426,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
         _ if ty.is_temporal() => return open_picker(vm, n),
         _ => return Ok(()),
     }
-    crate::popover::press(vm, n)
+    let on = crate::event::data(vm, e).target_node();
+    crate::popover::press(vm, n, on)
 }
 /// A tap on a control that is filled in by choosing brings up what there is to
 /// choose from, once for each time that the reader touched the page.
@@ -2446,12 +2541,12 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
         && crate::focus::focused(p) == Some(n);
     let entered = how == "insertText";
     if field && entered && matches!(input_type(&p.dom, n), Type::Email | Type::Number) {
-        crate::field::put(vm, n, value, value.len());
+        crate::field::put(vm, n, value, value.len(), None);
     } else {
         if field {
             crate::field::begin_edit(p, n);
         }
-        set_value(p, n, value);
+        rewrite_value(p, n, value);
         control(p, n).by_user = true;
     }
     let data = conv::value(vm, value);
@@ -2489,9 +2584,43 @@ pub fn choose_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
         return Ok(());
     }
     if choice::pick(p, select, n) {
+        crate::selected::chosen(vm, select)?;
         changed(vm, select)?;
     }
     Ok(())
+}
+
+/// Chooses an option and none beside it, as a mouse does in a list.
+pub fn choose_alone_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    let Some(select) = choice::select_of(&p.dom, n) else {
+        return Ok(());
+    };
+    if is_disabled(&p.dom, select) || choice::is_disabled(&p.dom, n) {
+        return Ok(());
+    }
+    if choice::pick_alone(p, select, n) {
+        crate::selected::chosen(vm, select)?;
+        changed(vm, select)?;
+    }
+    Ok(())
+}
+/// Chooses an option of a list by a key, or takes that back if it was.
+pub fn turn_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
+    let p = page(vm);
+    let Some(select) = choice::select_of(&p.dom, n) else {
+        return Ok(());
+    };
+    let is_one = !p.dom.has_attr(select, &local_name!("multiple"));
+    if !is_one || !choice::is_selected(p, n) {
+        return choose_by_user(vm, n);
+    }
+    if is_disabled(&p.dom, select) || choice::is_disabled(&p.dom, n) {
+        return Ok(());
+    }
+    choice::unpick(p, select);
+    crate::selected::chosen(vm, select)?;
+    changed(vm, select)
 }
 
 // ---- Custom elements that are controls ----

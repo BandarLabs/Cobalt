@@ -6,6 +6,7 @@
 //! since.
 
 use super::clients;
+use super::cookies;
 use super::events::{self, Sender, What};
 use super::jobs::{self, Job, Kind};
 use super::registry::{self, key_of, registry, server_of, Slot, State, Via, SLOTS, VIAS};
@@ -51,6 +52,7 @@ pub struct Home {
     entries: Vec<(u32, Obj)>,
     workers: Vec<(u32, Obj)>,
     preloads: Vec<(u32, Obj)>,
+    managers: Vec<(u32, Obj)>,
     ready: Option<Obj>,
     /// Messages from workers may be heard now.
     pub started: bool,
@@ -69,7 +71,8 @@ impl Part for Home {
     }
     fn trace(&self, m: &mut Marker) {
         let all = self.entries.iter().chain(&self.workers);
-        all.chain(&self.preloads).for_each(|o| m.object(o.1));
+        let all = all.chain(&self.preloads).chain(&self.managers);
+        all.for_each(|o| m.object(o.1));
         self.ready.iter().for_each(|&o| m.object(o));
     }
 }
@@ -244,6 +247,18 @@ pub static REGISTRATION: Interface = Interface {
                 Ok(wish(vm, &key, &scope, Kind::Unregister))
             })
         }),
+        op("showNotification", 1, |vm, c| {
+            promised(vm, |vm| {
+                this_entry(vm, c)?;
+                crate::notifications::show(vm, c)
+            })
+        }),
+        op("getNotifications", 0, |vm, c| {
+            promised(vm, |vm| {
+                this_entry(vm, c)?;
+                crate::notifications::shown(vm, c)
+            })
+        }),
     ],
     ..INTERFACE
 };
@@ -257,6 +272,15 @@ fn slot(vm: &mut Vm, c: &Call) -> Res<Value> {
     let at = c.data as usize;
     let id = this_entry(vm, c)?.workers.get(at).copied().flatten();
     Ok(worker_or_null(vm, id))
+}
+fn manager(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let id = this_entry(vm, c)?.id;
+    if let Some(o) = home(vm).managers.iter().find(|p| p.0 == id) {
+        return Ok(o.1.into());
+    }
+    let o = new_object(vm, &cookies::MANAGER, cookies::Manager(id));
+    home(vm).managers.push((id, o));
+    Ok(o.into())
 }
 /// The object of the running window for a registration that there is.
 pub fn registration(vm: &mut Vm, id: u32) -> Option<Obj> {
@@ -454,26 +478,30 @@ pub static CONTAINER: Interface = Interface {
         on("onmessageerror"),
     ],
     methods: &[
-        op("register", 1, |vm, c| promised(vm, |vm| register(vm, c))),
+        op("register", 1, |vm, c| {
+            promised(vm, |vm| at_home(vm, c, |vm| register(vm, c)))
+        }),
         op("getRegistration", 0, |vm, c| {
             promised(vm, |vm| {
-                this_single(vm, c, &CONTAINER)?;
-                let key = own_key(vm)?;
-                let v = c.arg(vm, 0);
-                let address = match v.is_undefined() {
-                    true => String::new(),
-                    false => conv::usv(vm, v)?.to_str(),
-                };
-                let Some(url) = resolve(vm, &address, None) else {
-                    return crate::url_class::refuse(vm);
-                };
-                if url.origin() != crate::handler::page_origin(vm) {
-                    let message = "The address is of another site.";
-                    return Err(dom_error(vm, "SecurityError", message));
-                }
-                let id = registry(page(vm)).matching(&key, &url.href()).map(|r| r.id);
-                let v = registration_or_undefined(vm, id);
-                Ok(resolved(vm, v).into())
+                at_home(vm, c, |vm| {
+                    this_single(vm, c, &CONTAINER)?;
+                    let key = own_key(vm)?;
+                    let v = c.arg(vm, 0);
+                    let address = match v.is_undefined() {
+                        true => String::new(),
+                        false => conv::usv(vm, v)?.to_str(),
+                    };
+                    let Some(url) = resolve(vm, &address, None) else {
+                        return crate::url_class::refuse(vm);
+                    };
+                    if url.origin() != crate::handler::page_origin(vm) {
+                        let message = "The address is of another site.";
+                        return Err(dom_error(vm, "SecurityError", message));
+                    }
+                    let id = registry(page(vm)).matching(&key, &url.href()).map(|r| r.id);
+                    let v = registration_or_undefined(vm, id);
+                    Ok(found_later(vm, v))
+                })
             })
         }),
         op("getRegistrations", 0, |vm, c| {
@@ -487,7 +515,7 @@ pub static CONTAINER: Interface = Interface {
                 let own = own.map(Value::from).collect();
                 let list = conv::frozen(vm, own)?;
                 vm.root(list);
-                Ok(resolved(vm, list).into())
+                Ok(found_later(vm, list))
             })
         }),
         op("startMessages", 0, |vm, c| {
@@ -498,6 +526,32 @@ pub static CONTAINER: Interface = Interface {
     ],
     ..INTERFACE
 };
+/// A promise that is kept by a task, as with what has to be looked up. Pages
+/// count on what comes meanwhile, such as the rest of themselves.
+fn found_later(vm: &mut Vm, v: Value) -> Value {
+    vm.root(v);
+    let promise = vm.new_promise();
+    let job = vm.new_array(vec![promise.into(), v]);
+    let keep = |vm: &mut Vm, job: Value| {
+        let all = vm.collect(job)?;
+        if let Some(p) = all[0].as_object() {
+            vm.resolve_promise(p, all[1]);
+        }
+        Ok(())
+    };
+    task::queue(vm, keep, job.into());
+    promise.into()
+}
+/// Does something as the window that an object is from. A script may call what
+/// another window of its site has lent it, and the addresses it gives are meant
+/// from there.
+fn at_home(vm: &mut Vm, c: &Call, run: impl FnOnce(&mut Vm) -> Res<Value>) -> Res<Value> {
+    let r = c.this.as_object().map(|o| vm.realm_of(o));
+    match r.filter(|&r| r != vm.realm() && vm.has_realm(r)) {
+        Some(r) => vm.in_realm(r, run),
+        None => run(vm),
+    }
+}
 /// Under which name the running window keeps things. One in a sandbox has
 /// nothing here at all.
 fn check_live(vm: &mut Vm) -> Res<()> {
@@ -517,7 +571,7 @@ fn own_key(vm: &mut Vm) -> Res<String> {
     registry::know(vm, &key);
     Ok(key)
 }
-fn resolve(vm: &mut Vm, address: &str, base: Option<&Url>) -> Option<Url> {
+pub fn resolve(vm: &mut Vm, address: &str, base: Option<&Url>) -> Option<Url> {
     let mut url = match base {
         Some(base) => Url::parse(address, Some(base)),
         None => {
@@ -704,6 +758,12 @@ fn navigator_member() -> Attr {
 pub fn install(vm: &mut Vm) {
     for i in [&SERVICE_WORKER, &REGISTRATION, &CONTAINER, &PRELOAD] {
         crate::idl::install(vm, i);
+    }
+    // Other workers know nothing of cookies.
+    if !crate::workers::is_worker(vm) || crate::workers::is_service(vm) {
+        crate::idl::install(vm, &cookies::MANAGER);
+        let proto = crate::idl::install(vm, &REGISTRATION);
+        members(vm, proto, &[ro("cookies", manager)], &[]);
     }
     let of = crate::location::navigator(vm);
     let nav = crate::idl::install(vm, of);

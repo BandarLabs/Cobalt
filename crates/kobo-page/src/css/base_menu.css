@@ -1,0 +1,6 @@
+select { box-sizing: border-box; display: inline-flex; gap: 0.5em; padding-block: 0.25em; padding-inline: 0.5em; border: 1px solid currentcolor; border-radius: 0.5em; background-color: transparent; color: inherit; font: inherit; letter-spacing: inherit; word-spacing: inherit; line-height: inherit; text-shadow: inherit; text-rendering: inherit; text-transform: initial; text-indent: initial; text-align: initial; white-space: initial; align-items: initial; min-inline-size: calc-size(auto, max(size, 24px)); min-block-size: calc-size(auto, max(size, 24px, 1lh)); cursor: default; user-select: none; }
+select:enabled:hover { background-color: color-mix(in oklab, currentcolor 10%, transparent); }
+select:enabled:active { background-color: color-mix(in oklab, currentcolor 20%, transparent); }
+select:disabled { color: color-mix(in oklab, currentcolor 50%, transparent); cursor: not-allowed; }
+select > button:first-child { all: unset; display: contents; }
+select::picker-icon { content: counter(fake-counter-name, disclosure-open); display: block; margin-inline-start: auto; }

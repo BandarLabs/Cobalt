@@ -273,3 +273,32 @@ fn a_box_whose_contents_are_left_out_for_a_while_is_where_it_was_afterwards() {
     settle(&mut p);
     assert_eq!(say(&mut p, "s.scrollTop"), "120");
 }
+
+#[test]
+fn a_pane_that_has_to_rest_finds_the_only_place_though_it_is_out_of_sight_both_ways() {
+    let of = |how: &str| {
+        let mut p = page_of(
+            &format!(
+                "<style>#s {{ width: 100px; height: 100px; overflow: hidden;
+                scroll-snap-type: both {how} }} #a {{ width: 30px; padding: 110px }}
+                #b {{ height: 30px; scroll-snap-align: start }}</style>
+                <div id=s><div id=a><div id=b></div></div></div>"
+            ),
+            false,
+        );
+        say(&mut p, "[s.scrollLeft, s.scrollTop].join()")
+    };
+    assert_eq!(of("mandatory"), "110,110");
+    assert_eq!(of("proximity"), "0,0");
+}
+#[test]
+fn a_box_may_scroll_one_way_and_be_cut_off_the_other() {
+    let mut p = page_of(
+        "<div id=s style='width: 100px; height: 100px; overflow: auto clip'>
+         <div style='width: 300px; height: 300px'></div></div>",
+        false,
+    );
+    let script =
+        "s.scrollTo(50, 60); [getComputedStyle(s).overflow, s.scrollLeft, s.scrollTop].join()";
+    assert_eq!(say(&mut p, script), "auto clip,50,0");
+}

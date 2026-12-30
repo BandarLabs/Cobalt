@@ -80,7 +80,7 @@ pub fn is_shown_whole(p: &Page, n: NodeId) -> bool {
     is_whole(p, n) || top_in(p, p.dom.node(n).doc).is_some_and(holds)
 }
 /// The hosts of the trees that a node is in.
-fn hosts(p: &Page, n: NodeId) -> Vec<NodeId> {
+pub(crate) fn hosts(p: &Page, n: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     let mut at = n;
     while let Some(s) = p.dom.shadow(p.dom.root(at)) {
@@ -97,8 +97,7 @@ fn top_in(p: &Page, doc: NodeId) -> Option<NodeId> {
 fn is_enabled(vm: &mut Vm, doc: NodeId) -> bool {
     let p = page(vm);
     crate::legacy::is_seen(p, doc)
-        && frame::may_fill(p, doc)
-        && crate::permissions::is_allowed(p, "fullscreen")
+        && crate::allow::has(p, doc, "fullscreen")
         && crate::shell::shell(vm).may_fill()
 }
 /// Whether an element can do so just now, whoever asks for it.
@@ -137,7 +136,8 @@ fn ask(vm: &mut Vm, c: &Call) -> Res<Value> {
         if !crate::legacy::is_seen(page(vm), doc) {
             return Err(vm.type_error("The document is not being looked at."));
         }
-        let ready = is_of_a_kind(page(vm), n)
+        let ready = crate::allow::may(vm, doc, "fullscreen")
+            && is_of_a_kind(page(vm), n)
             && is_ready(vm, n)
             && in_realm_of(vm, n, |vm| crate::ui::activation(page(vm)).1);
         if ready {

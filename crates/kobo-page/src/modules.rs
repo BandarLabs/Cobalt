@@ -13,6 +13,11 @@ use kobo_js::{Import, Marker, ModuleId, Obj, Phase, Res, Script, Throw, Value, V
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
+mod how;
+#[cfg(test)]
+mod tests;
+pub use how::{How, Known};
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
     JavaScript,
@@ -53,6 +58,15 @@ impl Type {
             Type::Text => true,
         }
     }
+    /// What the server is told that would be welcome.
+    fn wanted(self) -> &'static str {
+        match self {
+            Type::JavaScript => "*/*",
+            Type::Json => "application/json,*/*;q=0.5",
+            Type::Css => "text/css,*/*;q=0.1",
+            Type::Text => "text/plain,*/*;q=0.5",
+        }
+    }
 }
 /// The address asked for, and what it should be.
 type Key = (String, Type);
@@ -64,6 +78,20 @@ enum Entry {
     Ready(ModuleId),
 }
 
+/// What a module asks for.
+#[derive(Clone)]
+struct Needs {
+    /// In the order the engine knows it.
+    keys: Vec<Key>,
+    by: Asker,
+}
+/// The script that wants a module, as far as servers hear of it.
+#[derive(Clone, Default)]
+pub struct Asker {
+    pub how: How,
+    /// Its address, or empty when it is the page that wants the module.
+    pub from: String,
+}
 /// Whose wish a graph is.
 #[derive(Clone, Copy)]
 pub enum For {
@@ -73,6 +101,11 @@ pub enum For {
     Import(Obj, Phase),
     /// A worker's: it runs this and nothing before it.
     Worker,
+    /// That of a shadow tree for a style sheet, by the number of its place.
+    Sheet(u32),
+    /// That of a scope which makes sound, by the number of its job.
+    #[cfg(feature = "sound")]
+    Worklet(u32),
 }
 /// `None` when something could not be fetched, `Err` when something could not
 /// be read.
@@ -95,8 +128,7 @@ struct Graph {
 #[derive(Default)]
 pub struct Modules {
     map: HashMap<Key, Entry>,
-    /// What each module asks for, in the order the engine knows it.
-    needs: HashMap<ModuleId, Vec<Key>>,
+    needs: HashMap<ModuleId, Needs>,
     /// Modules whose imports the engine has been told of, all the way down.
     complete: HashSet<ModuleId>,
     graphs: Vec<Graph>,
@@ -105,9 +137,16 @@ pub struct Modules {
     last: u32,
     /// What linking a module threw, so that it is the same every time.
     unlinked: HashMap<ModuleId, Value>,
+    /// The style sheets that modules of that kind are.
+    sheets: HashMap<ModuleId, Value>,
     pub import_map: ImportMap,
     /// What the files under way should be, for those where somebody said so.
     sums: HashMap<Key, String>,
+    /// How those under way were asked for.
+    asked: HashMap<Key, How>,
+    /// Said just before a module is asked for that a worklet wishes for.
+    #[cfg(feature = "sound")]
+    for_worklet: bool,
 }
 impl Part for Modules {
     fn per_window() -> bool {
@@ -126,6 +165,7 @@ impl Part for Modules {
             }
         }
         self.unlinked.values().for_each(|v| m.value(*v));
+        self.sheets.values().for_each(|v| m.value(*v));
         let mut promises: Vec<For> = self.graphs.iter().map(|g| g.whose).collect();
         for (_, w, f) in &self.done {
             if let Some(Err(v)) = f {
@@ -153,8 +193,9 @@ pub fn resolve(vm: &mut Vm, base: &str, specifier: &str) -> Res<String> {
 /// Reads the text of a module and finds out what it imports.
 fn read(vm: &mut Vm, script: Script) -> Result<ModuleId, Throw> {
     let base = script.base.unwrap_or(script.name).to_string();
+    let how = How::numbered(script.by);
     let m = vm.parse_module(script)?;
-    let mut needs = Vec::new();
+    let mut keys = Vec::new();
     for (specifier, attributes) in vm.module_requests(m) {
         if let Some((key, _)) = attributes.iter().find(|a| a.0 != "type") {
             return Err(vm.syntax_error(&format!("Import attribute '{key}' is not supported")));
@@ -163,9 +204,10 @@ fn read(vm: &mut Vm, script: Script) -> Result<ModuleId, Throw> {
         let Some(kind) = Type::of(vm, &attributes) else {
             return Err(vm.type_error("There are no modules of this type"));
         };
-        needs.push((url, kind));
+        keys.push((url, kind));
     }
-    modules(vm).needs.insert(m, needs);
+    let by = Asker { how, from: base };
+    modules(vm).needs.insert(m, Needs { keys, by });
     Ok(m)
 }
 
@@ -191,27 +233,35 @@ pub fn inline(vm: &mut Vm, script: Script, whose: For) -> Res<()> {
 }
 /// Gets the module at an address, with all it imports. With an `integrity` it
 /// has to be the very file that describes.
-pub fn fetch(vm: &mut Vm, url: &str, kind: Type, integrity: &str, whose: For) {
+pub fn fetch(vm: &mut Vm, (url, kind): (&str, Type), integrity: &str, by: &Asker, whose: For) {
     let g = new_graph(vm, whose);
     let key = (url.to_string(), kind);
     if !integrity.is_empty() && !modules(vm).map.contains_key(&key) {
         modules(vm).sums.insert(key.clone(), integrity.into());
     }
     graph(vm, g).root_key = Some(key.clone());
-    want(vm, g, key, &mut Vec::new());
+    want(vm, g, key, by, &mut Vec::new());
     let next = root_of(vm, g);
     look(vm, g, next);
     finish(vm, &[g]);
 }
 
-/// The same for a module that is there already, as if it had just come.
-pub fn given(vm: &mut Vm, url: &str, got: Result<(Head, Vec<u8>), String>, whose: For) -> Res<()> {
+/// The same for a module that is there already, as if it had just come. It was
+/// asked for like this, and so is what it imports.
+pub fn given(
+    vm: &mut Vm,
+    url: &str,
+    got: Result<(Head, Vec<u8>), String>,
+    how: How,
+    whose: For,
+) -> Res<()> {
     let g = new_graph(vm, whose);
     let key = (url.to_string(), Type::JavaScript);
     let of = graph(vm, g);
     of.root_key = Some(key.clone());
     of.waiting.insert(key.clone());
     modules(vm).map.insert(key.clone(), Entry::Fetching);
+    modules(vm).asked.insert(key.clone(), how);
     arrived(vm, key, got)
 }
 
@@ -255,25 +305,60 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
     }
 }
 
+/// The digest that the import map has for the file at an address.
+pub fn mapped_sums(vm: &mut Vm, url: &str) -> Option<String> {
+    modules(vm).import_map.integrity.get(url).cloned()
+}
+/// Whether something that is imported has a digest, where the page wants one for
+/// everything. What a script element or a worker begins with has been asked about
+/// by then.
+fn is_described(vm: &mut Vm, g: u32, key: &Key) -> bool {
+    let of = graph(vm, g);
+    let is_begin = matches!(of.whose, For::Script(_) | For::Worker);
+    let dest = match key.1 {
+        _ if is_begin && of.root_key.as_ref() == Some(key) => return true,
+        Type::JavaScript => "script",
+        Type::Css => "style",
+        Type::Json | Type::Text => return true,
+    };
+    let Some(doc) = page(vm).document else {
+        return true;
+    };
+    let given = modules(vm).sums.get(key).cloned();
+    let sums = given.or_else(|| mapped_sums(vm, &key.0));
+    let sums = (&*sums.unwrap_or_default(), true);
+    crate::fetch::required::may_bring(vm, doc, dest, &key.0, sums)
+}
 /// Notes that a graph needs what is behind `key`, and asks for it if nobody
 /// has.
-fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
+fn want(vm: &mut Vm, g: u32, key: Key, by: &Asker, next: &mut Vec<ModuleId>) {
     let is_there = modules(vm).map.contains_key(&key);
     let of_worker = matches!(graph(vm, g).whose, For::Worker);
+    #[cfg(feature = "sound")]
+    let for_worklet = matches!(graph(vm, g).whose, For::Worklet(_));
     let allowed = is_there || may_import(vm, (&key.0, None), key.1, of_worker);
+    let is_bare = !is_there && allowed && !is_described(vm, g, &key);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
         Some(Entry::Wrong(_)) => graph(vm, g).wrong = true,
         Some(Entry::Fetching) => {
             graph(vm, g).waiting.insert(key);
         }
+        // To a worklet it is one that did not come.
+        #[cfg(feature = "sound")]
+        None if !allowed && for_worklet => graph(vm, g).failed = true,
         None if !allowed => {
             let e = vm.type_error("The page's own rules do not allow this module");
             modules(vm).map.insert(key, Entry::Wrong(e.value()));
             graph(vm, g).wrong = true;
         }
+        None if is_bare => graph(vm, g).failed = true,
         None => {
-            ask_for(vm, &key, of_worker);
+            #[cfg(feature = "sound")]
+            {
+                modules(vm).for_worklet = for_worklet;
+            }
+            ask_for(vm, &key, by, of_worker);
             graph(vm, g).waiting.insert(key);
         }
     }
@@ -289,12 +374,16 @@ fn from_kept(vm: &mut Vm, job: Value) -> Res<()> {
     let got = crate::workers::kept_module(vm, &url).ok_or_else(|| "it is gone".to_string());
     arrived(vm, (url, kind), got)
 }
-fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
+fn ask_for(vm: &mut Vm, key: &Key, by: &Asker, of_worker: bool) {
     let mut request = Request::get(&key.0);
     request.initiator = "script";
     request.rank = Rank::Later;
-    request.headers.push(("Accept".into(), "*/*".into()));
-    request.across("");
+    request
+        .headers
+        .push(("Accept".into(), key.1.wanted().into()));
+    by.how.say_in(&mut request, &by.from);
+    #[cfg(feature = "sound")]
+    let for_worklet = std::mem::take(&mut modules(vm).for_worklet);
     #[cfg(feature = "offline")]
     if crate::workers::is_service(vm) {
         // What it has had before is there without the network.
@@ -308,6 +397,10 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
         request.credentials = false;
     }
     request.dest = match key.1 {
+        #[cfg(feature = "sound")]
+        Type::JavaScript if for_worklet => "audioworklet",
+        #[cfg(feature = "offline")]
+        Type::JavaScript if crate::workers::is_service(vm) => "serviceworker",
         Type::JavaScript => "script",
         Type::Css => "style",
         Type::Json => "json",
@@ -315,18 +408,28 @@ fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
     };
     if let Some(maker) = crate::workers::maker_doc(vm).filter(|_| of_worker) {
         request.ways = crate::csp::Ways::of(page(vm), maker, crate::csp::What::Worker);
+        // What a worker needs before it runs goes by the rules of its maker.
+        if request.policy.is_empty() {
+            request.policy = crate::fetch::policy::of_doc(page(vm), maker);
+        }
     }
-    let request = page(vm).sign(request);
+    let maker = crate::workers::speaks_for(vm).filter(|_| of_worker);
+    let p = page(vm);
+    let request = match maker {
+        Some(maker) => p.sign_for(maker, request),
+        None => p.sign(request),
+    };
     let id = page(vm).wire.borrow_mut().start(request);
     page(vm)
         .scripts
         .expect(id, crate::script::Coming::Module(key.0.clone(), key.1));
     modules(vm).map.insert(key.clone(), Entry::Fetching);
+    modules(vm).asked.insert(key.clone(), by.how);
 }
 /// Fetches one module and nothing that it imports, for whoever is going to want
 /// it. Tells whether it is there, or `None` when that is yet to be seen, for
 /// which see [`crate::preload::module_came`].
-pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str) -> Option<bool> {
+pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str, how: How) -> Option<bool> {
     let key = (url.to_string(), kind);
     match modules(vm).map.get(&key) {
         // One that cannot be read has come all the same.
@@ -336,7 +439,11 @@ pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str) -> Option<bool
             if !integrity.is_empty() {
                 modules(vm).sums.insert(key.clone(), integrity.into());
             }
-            ask_for(vm, &key, false);
+            let by = Asker {
+                how,
+                ..Asker::default()
+            };
+            ask_for(vm, &key, &by, false);
             None
         }
     }
@@ -359,9 +466,11 @@ fn look(vm: &mut Vm, g: u32, mut next: Vec<ModuleId>) {
             continue;
         }
         graph(vm, g).order.push(m);
-        let needs = modules(vm).needs.get(&m).cloned().unwrap_or_default();
-        for key in needs {
-            want(vm, g, key, &mut next);
+        let Some(needs) = modules(vm).needs.get(&m).cloned() else {
+            continue;
+        };
+        for key in needs.keys {
+            want(vm, g, key, &needs.by, &mut next);
         }
     }
 }
@@ -378,6 +487,7 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
         }
     }
     let all = modules(vm);
+    let how = all.asked.remove(&key).unwrap_or_default();
     let given = all.sums.remove(&key);
     let sums = given.or_else(|| all.import_map.integrity.get(&key.0).cloned());
     #[cfg(feature = "offline")]
@@ -392,6 +502,7 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
             if (200..300).contains(&head.status)
                 && key.1.accepts(&mime)
                 && sums.is_none_or(|s| crate::fetch::sha::matches(&body, &s))
+                && crate::fetch::sha::is_as_sent(&head.headers, &body)
             {
                 let url = if head.url.is_empty() {
                     key.0.clone()
@@ -399,7 +510,8 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
                     head.url.clone()
                 };
                 let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
-                match made(vm, text.into_owned(), &url, key.1) {
+                let how = how.after(&head.headers);
+                match made(vm, text.into_owned(), &url, key.1, how) {
                     Ok(m) => Some(Entry::Ready(m)),
                     Err(t) if t.is_stopped() => {
                         // Those who wait for it are told that it is broken.
@@ -447,23 +559,61 @@ pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) 
     finish(vm, &touched);
     cut
 }
-fn made(vm: &mut Vm, text: String, url: &str, kind: Type) -> Res<ModuleId> {
+fn made(vm: &mut Vm, text: String, url: &str, kind: Type, how: How) -> Res<ModuleId> {
     let v = match kind {
-        Type::JavaScript => return read(vm, Script::new(text, url)),
+        Type::JavaScript => {
+            let script = Script {
+                by: how.number(),
+                ..Script::new(text, url)
+            };
+            return read(vm, script);
+        }
         Type::Json => vm.parse_json(&text)?,
         Type::Text => vm.new_str(&text),
-        Type::Css => sheet(vm, &text)?,
+        Type::Css => new_sheet(vm, &text, url)?,
     };
-    Ok(vm.value_module(url, v))
+    let m = vm.value_module(url, v);
+    if kind == Type::Css {
+        modules(vm).sheets.insert(m, v);
+    }
+    Ok(m)
 }
-/// A style sheet made the way a script would make one.
-fn sheet(vm: &mut Vm, text: &str) -> Res<Value> {
+/// The style sheet at an address, when it is there or need not be fetched as
+/// the address is all there is to it.
+pub fn sheet_at(vm: &mut Vm, url: &str) -> Res<Option<Value>> {
+    let key = (url.to_string(), Type::Css);
+    let is_new = !modules(vm).map.contains_key(&key);
+    if is_new && url.starts_with("data:") && may_import(vm, (url, None), Type::Css, false) {
+        let read = crate::url::Url::parse(url, None);
+        if let Some((mime, body)) = read.and_then(|u| crate::fetch::data::read(&u)) {
+            let head = Head {
+                status: 200,
+                reason: "OK".into(),
+                url: url.into(),
+                headers: vec![("Content-Type".into(), mime.write())],
+            };
+            arrived(vm, key.clone(), Ok((head, body)))?;
+        }
+    }
+    let all = modules(vm);
+    Ok(match all.map.get(&key) {
+        Some(Entry::Ready(m)) => all.sheets.get(m).copied(),
+        _ => None,
+    })
+}
+/// A style sheet made the way a script would make one, whose addresses go by
+/// that of its file.
+pub fn new_sheet(vm: &mut Vm, text: &str, url: &str) -> Res<Value> {
     let name = vm.intern("CSSStyleSheet");
     let ctor = vm.get(vm.global, name)?;
     let Some(c) = ctor.as_object() else {
         return Err(vm.type_error("There are no style sheets here"));
     };
-    let sheet = vm.construct(c, &[], c)?;
+    let init = vm.new_object();
+    vm.root(init.into());
+    let (name, url) = (vm.intern("baseURL"), vm.new_str(url));
+    vm.put_new(init, name, url, kobo_js::shape::attr::ALL);
+    let sheet = vm.construct(c, &[init.into()], c)?;
     vm.root(sheet);
     let replace = vm.intern("replaceSync");
     let text = vm.new_str(text);
@@ -497,6 +647,11 @@ fn finish(vm: &mut Vm, touched: &[u32]) {
 /// Hands somebody what they wished for. `id` tells the wishes of imports apart.
 fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
     match whose {
+        #[cfg(feature = "sound")]
+        For::Worklet(job) => {
+            let found = found.map(|f| f.and_then(|m| link(vm, m)));
+            crate::audio::module_ready(vm, job, found);
+        }
         For::Script(_) | For::Worker => {
             let found = match found {
                 Some(Ok(m)) => Some(link(vm, m)),
@@ -506,6 +661,13 @@ fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
                 For::Script(job) => crate::script::module_ready(vm, job, found),
                 _ => crate::workers::module_ready(vm, found),
             }
+        }
+        For::Sheet(job) => {
+            let sheet = match found {
+                Some(Ok(m)) => modules(vm).sheets.get(&m).copied(),
+                _ => None,
+            };
+            crate::shadow::sheets::came(vm, job, sheet);
         }
         For::Import(..) => {
             modules(vm).done.push((id, whose, found));
@@ -534,7 +696,7 @@ fn first_wrong(vm: &mut Vm, g: &Graph) -> Option<Value> {
             },
         };
         if seen.insert(m) {
-            let needs = all.needs.get(&m).into_iter().flatten();
+            let needs = all.needs.get(&m).into_iter().flat_map(|n| &n.keys);
             work.extend(needs.rev().cloned().map(At::Key));
         }
     }
@@ -543,8 +705,8 @@ fn first_wrong(vm: &mut Vm, g: &Graph) -> Option<Value> {
 /// Tells the engine which module each import stands for.
 fn tie(vm: &mut Vm, order: &[ModuleId]) {
     for &m in order {
-        let needs = modules(vm).needs.remove(&m).unwrap_or_default();
-        for (i, key) in needs.iter().enumerate() {
+        let needs = modules(vm).needs.remove(&m).map(|n| n.keys);
+        for (i, key) in needs.iter().flatten().enumerate() {
             if let Some(&Entry::Ready(to)) = modules(vm).map.get(key) {
                 vm.set_request(m, i, to);
             }
@@ -585,19 +747,20 @@ pub fn on_import(vm: &mut Vm, import: Import) -> Res<()> {
             crate::document::base_url(vm, doc)
         };
         let url = resolve(vm, &base, &import.specifier)?;
+        let by = Asker {
+            how: How::numbered(import.by),
+            from: base,
+        };
         match Type::of(vm, &import.attributes) {
-            Some(kind) => Ok((url, kind)),
+            Some(kind) => Ok((url, kind, by)),
             None => Err(vm.type_error("There are no modules of this type")),
         }
     };
     match wish(vm) {
-        Ok((url, kind)) => fetch(
-            vm,
-            &url,
-            kind,
-            "",
-            For::Import(import.promise, import.phase),
-        ),
+        Ok((url, kind, by)) => {
+            let whose = For::Import(import.promise, import.phase);
+            fetch(vm, (&url, kind), "", &by, whose);
+        }
         Err(t) if t.is_stopped() => return Err(t),
         Err(t) => vm.reject_promise(import.promise, t.value()),
     }

@@ -83,13 +83,15 @@ impl Mime {
         if self.is_xml() {
             return "application/xml".into();
         }
-        const SHOWN: [&str; 22] = [
+        const SHOWN: [&str; 23] = [
             "text/html",
             "text/css",
             "text/plain",
             "text/vtt",
             "image/png",
             "image/jpeg",
+            // Not a registered name, but a common one.
+            "image/jpg",
             "image/gif",
             "image/webp",
             "image/avif",

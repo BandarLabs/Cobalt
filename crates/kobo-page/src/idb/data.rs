@@ -12,8 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::rc::Rc;
 
-/// How many bytes one origin may keep in all its databases.
+/// How many bytes one origin may keep in all its databases, and how many where
+/// scripts have memory enough to do something with them.
 pub const QUOTA: usize = 10 << 20;
+pub const LARGE_QUOTA: usize = 32 << 20;
+/// How much memory that is.
+pub const LARGE_HEAP: usize = 128 << 20;
 /// What a record or an index entry takes besides its keys and value.
 const RECORD: usize = 100;
 const ENTRY: usize = 60;

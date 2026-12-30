@@ -66,10 +66,21 @@
 //! forgets to leave it out is refused instead of giving a password to somebody
 //! else. It is only taken from the browser, no key that the owner has installed
 //! is ever sent this way, and nothing here keeps it.
+//!
+//! # How a request went
+//!
+//! A frame may also ask when each step of the request was taken, with a line
+//! `:way` in front of its headers. Then the answer has such a line too, right
+//! behind the first: see [`crate::Told`]. An application asks only where the
+//! runtime has said that it knows the word.
 
-use super::{has_origin, whole_body, TaskError, Upload, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS};
+use super::{
+    expanded, has_origin, unwrapped, way, Coding, TaskError, Told, Upload, MAX_HEADER_BYTES,
+    MAX_RESPONSE_HEADERS,
+};
 use std::borrow::Cow;
 use std::fmt;
+use std::time::{Instant, SystemTime};
 
 /// The `content_type` of a `Post` whose body is a framed request.
 ///
@@ -218,7 +229,7 @@ impl<'a> Asking<'a> {
         read.sign_in.is_none().then_some(read.asking)
     }
 
-    fn read(framed: &'a str) -> Option<(Self, Option<SignedIn<'a>>)> {
+    fn read(framed: &'a str) -> Option<(Self, Option<SignedIn<'a>>, bool)> {
         let mut rest = framed.strip_prefix(ASKED)?;
         let mut next = || {
             let (line, after) = rest.split_once('\n')?;
@@ -235,6 +246,10 @@ impl<'a> Asking<'a> {
             }
             None => None,
         };
+        let is_timed = line == way::WANTED;
+        if is_timed {
+            line = next()?;
+        }
         loop {
             if line.is_empty() {
                 break;
@@ -251,14 +266,14 @@ impl<'a> Asking<'a> {
             body: rest,
         };
         (framed.len() - rest.len() <= MAX_REQUEST_HEAD && asking.is_allowed())
-            .then_some((asking, sign_in))
+            .then_some((asking, sign_in, is_timed))
     }
 
     /// Writes the body of the `Post` that asks for this, or `None` when the
     /// runtime would refuse it.
     #[must_use]
     pub fn framed(&self) -> Option<String> {
-        self.written(None)
+        self.written(None, false)
     }
 
     /// The same, with what signs its owner in to the site it goes to. The
@@ -266,16 +281,27 @@ impl<'a> Asking<'a> {
     /// offered to.
     #[must_use]
     pub fn framed_as(&self, sign_in: &SignIn) -> Option<String> {
-        self.written(Some(sign_in))
+        self.written(Some(sign_in), false)
     }
 
-    fn written(&self, sign_in: Option<&SignIn>) -> Option<String> {
+    /// The same as either, and asks how the request went, which
+    /// [`Exchanged::told`] reads from the answer. A runtime that has not
+    /// offered that refuses such a frame.
+    #[must_use]
+    pub fn framed_with_way(&self, sign_in: Option<&SignIn>) -> Option<String> {
+        self.written(sign_in, true)
+    }
+
+    fn written(&self, sign_in: Option<&SignIn>, is_timed: bool) -> Option<String> {
         if !self.is_allowed() {
             return None;
         }
         let mut framed = format!("{ASKED}{}\n", self.verb.as_str());
         if let Some(sign_in) = sign_in {
             framed.extend([SIGNED_IN, &sign_in.origin, " ", &sign_in.value, "\n"]);
+        }
+        if is_timed {
+            framed.extend([way::WANTED, "\n"]);
         }
         for (name, value) in &self.headers {
             framed.extend([*name, ": ", *value, "\n"]);
@@ -457,6 +483,8 @@ pub struct Exchange<'a> {
     pub(crate) wanted: Option<Wanted>,
     /// Told of the answer as far as it is here, each time more of it is.
     pub(crate) hears: Option<Listener<'a>>,
+    /// Where it is noted how it went, if the application has asked for that.
+    pub(crate) way: Option<way::Notes>,
 }
 
 /// By hand for the same reason as that of [`Asking`].
@@ -478,6 +506,7 @@ impl<'a> From<Asking<'a>> for Exchange<'a> {
             body: Sending::Text,
             wanted: None,
             hears: None,
+            way: None,
         }
     }
 }
@@ -487,9 +516,10 @@ impl<'a> Exchange<'a> {
     /// says who the owner is.
     #[must_use]
     pub fn parse(framed: &'a str) -> Option<Self> {
-        let (asking, sign_in) = Asking::read(framed)?;
+        let (asking, sign_in, is_timed) = Asking::read(framed)?;
         Some(Self {
             sign_in,
+            way: is_timed.then(way::Notes::default),
             ..Self::from(asking)
         })
     }
@@ -626,7 +656,8 @@ impl<'a> Exchanged<'a> {
     /// belong to the server, which could have written a frame.
     #[must_use]
     pub fn parse(bytes: &'a [u8]) -> Option<Self> {
-        let (first, mut rest) = line(bytes.strip_prefix(ANSWERED)?)?;
+        let (first, rest) = line(bytes.strip_prefix(ANSWERED)?)?;
+        let (_, mut rest) = way::split(rest);
         let (status, address) = std::str::from_utf8(first).ok()?.split_once(' ')?;
         if status.len() != 3 || !status.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -659,6 +690,17 @@ impl<'a> Exchanged<'a> {
             headers,
             body: rest,
         })
+    }
+
+    /// How the request went whose answer this is, if it has asked for that and
+    /// the runtime knows. `sent` is when it was given to the runtime: whatever
+    /// seems to have happened before that is not believed.
+    ///
+    /// Only for the answer to a framed request, as [`Self::parse`] is.
+    #[must_use]
+    pub fn told(bytes: &[u8], sent: Instant) -> Option<Told> {
+        let (_, rest) = line(bytes.strip_prefix(ANSWERED)?)?;
+        way::read(way::split(rest).0?, sent, Instant::now(), SystemTime::now())
     }
 
     /// Every value sent under `name`, in order. `Set-Cookie` is the header
@@ -762,6 +804,8 @@ fn any_front(
 /// is refused, because half a list of cookies is not one to act on. So is a
 /// body that does not fit when all of it is wanted.
 ///
+/// `way` is where it was noted how the request went, for one that has asked.
+///
 /// The body is moved inside the memory it arrived in whenever it needed no
 /// unpacking, so that a picture of several megabytes is not held twice.
 pub(crate) fn frame(
@@ -770,8 +814,9 @@ pub(crate) fn frame(
     address: &str,
     limit: u32,
     whole: bool,
+    way: Option<&way::Notes>,
 ) -> Result<Vec<u8>, TaskError> {
-    let (front, head_end, unpacked) = {
+    let (mut front, head_end, unpacked) = {
         let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
         let mut parsed = httparse::Response::new(&mut headers);
         let head_end = match parsed.parse(&response) {
@@ -788,8 +833,17 @@ pub(crate) fn frame(
             204 | 304 => Cow::Owned(Vec::new()),
             // Nobody is shown what a redirect says under its address. One
             // that cannot be read is no reason to lose the way onward.
-            300..=399 => whole_body(parsed.headers, sent, limit).unwrap_or(Cow::Owned(Vec::new())),
-            _ => whole_body(parsed.headers, sent, limit)?,
+            300..=399 => unwrapped(parsed.headers, sent)
+                .and_then(|sent| expanded(parsed.headers, sent, limit))
+                .unwrap_or(Cow::Owned(Vec::new())),
+            _ => {
+                let sent = unwrapped(parsed.headers, sent)?;
+                if let Some(way) = way {
+                    let is_packed = Coding::of(parsed.headers)? != Coding::Identity;
+                    way.note(|steps| steps.packed = is_packed.then_some(sent.len()));
+                }
+                expanded(parsed.headers, sent, limit)?
+            }
         };
         if body.len() > limit as usize {
             return Err(TaskError::TooLarge);
@@ -800,6 +854,12 @@ pub(crate) fn frame(
         };
         (front, head_end, unpacked)
     };
+    if let Some(way) = way {
+        let first = front.iter().position(|&byte| byte == b'\n');
+        let at = first.map_or(front.len(), |end| end + 1);
+        let told = way.line(Instant::now(), SystemTime::now());
+        front.splice(at..at, told.into_bytes());
+    }
     let room = (limit as usize)
         .checked_sub(front.len())
         .ok_or(TaskError::TooLarge)?;
@@ -825,7 +885,7 @@ mod tests {
     const LIMIT: u32 = 64 * 1024;
 
     fn framed(response: &[u8]) -> Result<Vec<u8>, TaskError> {
-        frame(response.to_vec(), Verb::Get, HERE, LIMIT, false)
+        frame(response.to_vec(), Verb::Get, HERE, LIMIT, false, None)
     }
 
     fn asked(rest: &str) -> String {
@@ -835,9 +895,9 @@ mod tests {
     #[test]
     fn a_body_that_is_wanted_whole_is_refused_rather_than_cut() {
         let response = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789".to_vec();
-        let long = frame(response.clone(), Verb::Get, HERE, LIMIT, true).unwrap();
+        let long = frame(response.clone(), Verb::Get, HERE, LIMIT, true, None).unwrap();
         let fits = u32::try_from(long.len()).unwrap();
-        let framed = |limit, whole| frame(response.clone(), Verb::Get, HERE, limit, whole);
+        let framed = |limit, whole| frame(response.clone(), Verb::Get, HERE, limit, whole, None);
         assert_eq!(framed(fits, true), Ok(long));
         assert_eq!(framed(fits - 1, true), Err(TaskError::TooLarge));
         let cut = framed(fits - 1, false).unwrap();
@@ -910,6 +970,66 @@ mod tests {
             format!("{sign_in:?} {read:?}"),
             "SignIn(example.org:443) Exchange { asking: Asking { verb: Get, headers: 1, body: 0 }, signs_in: true, .. }"
         );
+    }
+
+    #[test]
+    fn a_request_that_asks_how_it_went_says_so_in_front_of_its_headers() {
+        let sign_in = SignIn::of_page("https://a.example/", "Bearer abc").unwrap();
+        let asking = Asking {
+            verb: Verb::Get,
+            headers: vec![("Accept", "*/*")],
+            body: "",
+        };
+        for sign_in in [None, Some(&sign_in)] {
+            let framed = asking.framed_with_way(sign_in).unwrap();
+            assert!(framed.ends_with("\n:way\nAccept: */*\n\n"));
+            let read = Exchange::parse(&framed).unwrap();
+            assert!(read.way.is_some() && read.asking == asking);
+            assert_eq!(read.signs_in(), sign_in.is_some());
+        }
+        assert!(Exchange::parse(&asking.framed().unwrap())
+            .unwrap()
+            .way
+            .is_none());
+        for bad in [
+            "GET\n:way\n:way\n\n",
+            "GET\nAccept: a\n:way\n\n",
+            "GET\n:way 1\n\n",
+        ] {
+            assert!(Exchange::parse(&asked(bad)).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn how_a_request_went_is_told_apart_from_all_that_a_server_says() {
+        let sent = std::time::Instant::now();
+        let response = b"HTTP/1.1 200 OK\r\nway: at=1\r\nContent-Length: 2\r\n\r\nhi";
+        let notes = crate::way::Notes::default();
+        notes.note(|steps| {
+            (steps.asked, steps.speaks) = (Some(std::time::Instant::now()), Some("http/1.1"));
+        });
+        let timed = frame(
+            response.to_vec(),
+            Verb::Get,
+            HERE,
+            LIMIT,
+            false,
+            Some(&notes),
+        )
+        .unwrap();
+        let told = Exchanged::told(&timed, sent).unwrap();
+        assert!(told.asked.is_some_and(|at| at >= sent));
+        assert_eq!(
+            (told.speaks, told.line, told.packed),
+            (Some("http/1.1"), None, None)
+        );
+        // Whoever reads the answer finds the same in it as without that.
+        let plain = framed(response).unwrap();
+        assert!(Exchanged::parse(&timed) == Exchanged::parse(&plain));
+        assert!(Exchanged::parse(&timed).is_some_and(|read| read.headers.len() == 2));
+        assert_eq!(Exchanged::told(&plain, sent), None);
+        // And no server can say it in the place of the runtime.
+        assert!(framed(b"HTTP/1.1 200 OK\r\n:way at=1: 2\r\n\r\n").is_err());
     }
 
     #[test]
@@ -1207,7 +1327,14 @@ mod tests {
         );
         let cut = |limit: usize| {
             let limit = u32::try_from(limit).unwrap();
-            frame(response.clone().into_bytes(), Verb::Get, HERE, limit, false)
+            frame(
+                response.clone().into_bytes(),
+                Verb::Get,
+                HERE,
+                limit,
+                false,
+                None,
+            )
         };
         let whole = cut(LIMIT as usize).unwrap().len();
         let front = whole - 500;
@@ -1263,7 +1390,7 @@ mod tests {
             let response = format!(
                 "HTTP/1.1 {status} None\r\nContent-Encoding: gzip\r\nContent-Length: 90\r\n\r\n"
             );
-            let bytes = frame(response.into_bytes(), verb, HERE, LIMIT, false).unwrap();
+            let bytes = frame(response.into_bytes(), verb, HERE, LIMIT, false, None).unwrap();
             let seen = Exchanged::parse(&bytes).unwrap();
             assert_eq!((seen.status, seen.body), (status, &b""[..]));
             assert_eq!(seen.header("content-length"), Some(&b"90"[..]));

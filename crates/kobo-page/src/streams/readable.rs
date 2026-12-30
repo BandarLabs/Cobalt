@@ -77,17 +77,16 @@ impl Request {
         match self {
             Request::Promise(p) => {
                 vm.root(p.into());
+                // The answer is of the window whose function gave the chunk or
+                // closed the stream, whoever has asked.
+                let answer = |vm: &mut Vm, v: Value, is_done: bool| {
+                    vm.root(v);
+                    let r = vm.iter_result(v, is_done);
+                    vm.resolve_promise(p, r);
+                };
                 match got {
-                    Got::Chunk(v) => {
-                        vm.root(v);
-                        let r = vm.iter_result(v, false);
-                        vm.resolve_promise(p, r);
-                    }
-                    Got::Close(v) => {
-                        vm.root(v);
-                        let r = vm.iter_result(v, true);
-                        vm.resolve_promise(p, r);
-                    }
+                    Got::Chunk(v) => answer(vm, v, false),
+                    Got::Close(v) => answer(vm, v, true),
                     Got::Error(e) => vm.reject_promise(p, e),
                 }
                 Ok(())
@@ -260,7 +259,8 @@ pub static DEFAULT_READER: Interface = Interface {
             if of::<Reader>(vm, r).stream.is_none() {
                 return released_promise(vm);
             }
-            let p = vm.new_promise();
+            let own = vm.realm_of(r);
+            let p = vm.in_realm(own, |vm| vm.new_promise());
             vm.root(p.into());
             read(vm, r, Request::Promise(p))?;
             Ok(p.into())

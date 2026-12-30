@@ -145,7 +145,8 @@ pub fn part_of(dom: &Dom, n: NodeId, said: &Said) -> Option<Sum> {
         "msup" => Part::Scripts([false, true]),
         "msubsup" => Part::Scripts([true, true]),
         "mmultiscripts" => Part::Many,
-        "mprescripts" => Part::Mark,
+        // Anywhere else it is a row like any element that nobody knows.
+        "mprescripts" if is_among_scripts(dom, n) => Part::Mark,
         "munder" | "mover" | "munderover" => {
             let has = [&**tag != "mover", &**tag != "munder"];
             Part::Limits(has, [under_mark(dom, n), over_mark(dom, n)])
@@ -177,6 +178,11 @@ pub fn part_of(dom: &Dom, n: NodeId, said: &Said) -> Option<Sum> {
         open: said.open,
         cramped: said.cramped,
     })
+}
+fn is_among_scripts(dom: &Dom, n: NodeId) -> bool {
+    let up = dom.parent(n).filter(|u| is_in(dom, *u));
+    up.and_then(|u| dom.local(u))
+        .is_some_and(|t| &**t == "mmultiscripts")
 }
 fn under_mark(dom: &Dom, n: NodeId) -> bool {
     is(dom, n, "accentunder").unwrap_or(false)
@@ -455,7 +461,11 @@ mod tests {
     use std::rc::Rc;
 
     fn page_of(body: &str) -> Page {
+        page_with(body, false)
+    }
+    fn page_with(body: &str, fits_formulas: bool) -> Page {
         let options = Options {
+            fits_formulas,
             width: 600,
             height: 800,
             book: Some(Rc::new(kobo_paint::FontBook::new())),
@@ -556,17 +566,24 @@ mod tests {
     #[test]
     fn a_long_formula_goes_on_in_the_next_line_and_one_that_cannot_gets_smaller() {
         let many = "<mi>a</mi><mo>+</mo>".repeat(40);
-        let mut p = page_of(&format!(
+        let long = format!(
             "<div style='width:300px'><math display=block id=m>{many}<mi id=z>z</mi></math></div>"
-        ));
+        );
+        // Who does not ask for that gets one long line at its own size.
+        let mut p = page_of(&long);
+        let (m, z) = (sides(&mut p, "m"), sides(&mut p, "z"));
+        assert!(z[2] > 500.0 && z[1] < 30.0, "{z:?}");
+        assert!(is_near(m[2] - m[0], 300.0) && m[0] == 0.0, "{m:?}");
+        let mut p = page_with(&long, true);
         let (m, z) = (sides(&mut p, "m"), sides(&mut p, "z"));
         assert!(z[2] <= 301.0 && z[1] > 40.0, "{z:?}");
         assert!(m[3] >= z[3] - 1.0, "{m:?} {z:?}");
         let cells = "<mtd><mn>1234567</mn></mtd>".repeat(5);
-        let mut p = page_of(&format!(
+        let table = format!(
             "<div style='width:300px'><math display=block><mtable id=t><mtr>{cells}</mtr>
              </mtable></math></div>"
-        ));
+        );
+        let mut p = page_with(&table, true);
         let t = sides(&mut p, "t");
         assert!(t[0] >= -1.0 && t[2] <= 301.5, "{t:?}");
         // With more room it has its own size again.
@@ -772,5 +789,54 @@ mod tests {
         };
         let [a, b, c, d] = ["a", "b", "c", "d"].map(|e| high(&mut p, e));
         assert!(a == b && c > a + 5.0 && d > a + 25.0, "{a} {b} {c} {d}");
+    }
+    #[test]
+    fn what_a_formula_does_not_know_is_a_row_without_signs_of_its_own() {
+        let mut p = page_of(
+            "<math><mrow id=a><mn>1</mn><mn>2</mn></mrow><mfenced id=b><mn>1</mn><mn>2</mn></mfenced>
+             <mprescripts id=c><mn>1</mn><mn>2</mn></mprescripts></math>",
+        );
+        let wide = |p: &mut Page, e| {
+            let s = sides(p, e);
+            s[2] - s[0]
+        };
+        let [a, b, c] = ["a", "b", "c"].map(|e| wide(&mut p, e));
+        assert!(a > 5.0 && is_near(a, b) && is_near(a, c), "{a} {b} {c}");
+    }
+    #[test]
+    fn a_cell_over_no_rows_goes_down_to_the_last_one() {
+        let mut p = page_of(
+            "<math><mtable><mtr><mtd rowspan=0 id=a><mn>1</mn></mtd><mtd id=b><mn>2</mn></mtd></mtr>
+             <mtr><mtd><mn>3</mn></mtd></mtr><mtr id=c><mtd><mn>4</mn></mtd></mtr></mtable></math>",
+        );
+        let [a, b, c] = ["a", "b", "c"].map(|e| sides(&mut p, e));
+        assert!(
+            is_near(a[1], b[1]) && is_near(a[3], c[3]),
+            "{a:?} {b:?} {c:?}"
+        );
+    }
+    #[test]
+    fn what_stands_in_a_part_of_a_formula_is_a_block_and_does_not_float() {
+        let mut p = page_of(
+            "<math><mtext id=m><span id=a style='float:right'>a</span><span id=b>b</span></mtext>
+             </math>",
+        );
+        // Only the layout makes a block of it: scripts read what the page said,
+        // and what floats is a block anywhere.
+        let said = "[a,b].map(e=>getComputedStyle(e).display).join()";
+        assert_eq!(p.eval(said).as_deref(), Ok("block,inline"));
+        let [a, b] = ["a", "b"].map(|e| sides(&mut p, e));
+        assert!(is_near(a[0], b[0]) && b[1] >= a[3] - 1.0, "{a:?} {b:?}");
+    }
+    #[test]
+    fn a_link_in_a_formula_says_how_it_is_related() {
+        let mut p = page_of("<math><a id=a href='#' rel='noopener x'><mi>x</mi></a></math>");
+        let said = "a.relList.add('noreferrer');a.referrerPolicy='origin';\
+                    [a.rel,a.relList.length,a.relList.supports('noopener'),\
+                    a.getAttribute('referrerpolicy')].join()";
+        assert_eq!(
+            p.eval(said).as_deref(),
+            Ok("noopener x noreferrer,3,true,origin")
+        );
     }
 }

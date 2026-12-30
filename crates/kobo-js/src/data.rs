@@ -84,6 +84,15 @@ pub struct Place {
     pub column: u32,
 }
 
+/// Where a function was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionPlace {
+    pub place: Place,
+    /// How far from the beginning of its text, as scripts count.
+    pub at: u32,
+    pub function: String,
+}
+
 pub struct RegExpData {
     pub source: Str,
     pub flags: crate::regexp::Flags,
@@ -195,6 +204,10 @@ pub struct BufferData {
     pub growth_unit: u32,
     /// What it is known by to those that wait at a place in it, or 0.
     pub id: u64,
+    /// The buffer whose memory this one shows. It has no bytes of its own then,
+    /// and only its marks and its limit are looked at. That one never shows
+    /// another's.
+    pub of: Option<Obj>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

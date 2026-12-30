@@ -241,7 +241,10 @@ static CANVAS_METHODS: &[Method] = &[
             vm,
             |vm, both| {
                 let all = conv::sequence(vm, both)?;
-                vm.call(all[0], Value::UNDEFINED, &[all[1]]).map(|_| ())
+                match vm.call(all[0], Value::UNDEFINED, &[all[1]]) {
+                    Err(t) if !t.is_stopped() => crate::script::report_of(vm, all[0], t.value()),
+                    r => r.map(|_| ()),
+                }
             },
             both,
         );
@@ -250,6 +253,31 @@ static CANVAS_METHODS: &[Method] = &[
 ];
 fn still(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_is(vm, c, &MARQUEE)?;
+    Ok(Value::UNDEFINED)
+}
+/// How often a marquee goes round: without end, which is -1, unless it says a
+/// number.
+fn rounds(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_is(vm, c, &MARQUEE)?;
+    let said = page(vm).dom.attr(n, &local_name!("loop"));
+    let said = said.and_then(crate::focus::integer).filter(|&i| i >= 1);
+    Ok(Value::num(f64::from(said.unwrap_or(-1))))
+}
+fn set_rounds(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let n = this_is(vm, c, &MARQUEE)?;
+    let v = c.arg(vm, 0);
+    let i = vm.to_int32(v)?;
+    if i == 0 || i < -1 {
+        return Err(crate::error::dom_error(
+            vm,
+            "IndexSizeError",
+            "It cannot go round so often.",
+        ));
+    }
+    page(vm)
+        .dom
+        .set_attr(n, local_name!("loop"), i.to_string().into());
+    crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
 }
 static MAP_ATTRS: &[Attr] = &[ro("areas", |vm, c| {
@@ -272,7 +300,7 @@ pub fn install(vm: &mut Vm) {
     crate::idl::members(vm, proto, MAP_ATTRS, &[]);
     let proto = crate::idl::install(vm, &MARQUEE);
     let still = [op("start", 0, still), op("stop", 0, still)];
-    crate::idl::members(vm, proto, &[], &still);
+    crate::idl::members(vm, proto, &[rw("loop", rounds, set_rounds)], &still);
 }
 
 /// Whether a document is one the reader is looking at: that of the page or

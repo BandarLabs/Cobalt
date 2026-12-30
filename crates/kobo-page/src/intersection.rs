@@ -1,5 +1,7 @@
 //! `IntersectionObserver`.
 
+use crate::boxes::query::Way;
+use crate::boxes::Boxes;
 use crate::conv;
 use crate::error::dom_error;
 use crate::idl::{illegal_this, need, op, ro, Interface, INTERFACE};
@@ -420,10 +422,18 @@ fn lengthened(r: &Rect, by: f64) -> Rect {
 }
 
 /// How a target stands to the root of its observer.
+#[derive(Default)]
 struct Sight {
     root: Rect,
     target: Rect,
     shared: Option<Rect>,
+    /// The page it is on may not know what the root is like.
+    is_strange: bool,
+}
+/// Tables never scroll, whatever their style says.
+fn is_table(p: &Page, n: NodeId) -> bool {
+    let dress = p.part_ref::<Boxes>().and_then(|b| b.dress(n));
+    dress.is_some_and(|d| d.look.display.is_table())
 }
 /// The rectangle a root shows, before any margin. An element that cuts its
 /// contents off shows them only where it does not.
@@ -446,21 +456,62 @@ pub fn root_rect(p: &Page, root: Option<NodeId>) -> Rect {
             }
         },
         Some(r) => layout::element(p, r).map_or(Rect::default(), |b| match b.clip {
-            Some(c) => c.rect,
-            None => b.border,
+            Some(c) if !is_table(p, r) => c.rect,
+            _ => b.border,
         }),
     }
 }
+/// The part of a box that is left by what cuts it off: its sides, for one that
+/// scrolls or hides the rest, and its `clip-path`. `None` if nothing does, and
+/// `None` in it if nothing is left.
+fn clipped(vm: &mut Vm, n: NodeId, sides: Option<Rect>) -> Option<Option<Rect>> {
+    match (crate::boxes::shapes::left_by_clip(vm, n), sides) {
+        (None, None) => None,
+        (None, Some(r)) => Some(Some(r)),
+        (Some(left), None) => Some(left),
+        (Some(left), Some(r)) => Some(left.and_then(|l| r.shared(&l))),
+    }
+}
+/// How a target that is no box but a part of a drawing is seen: all of it, what
+/// the drawing leaves of it, and the drawing.
+fn drawn(vm: &mut Vm, n: NodeId) -> Option<(Rect, Option<Rect>, Option<NodeId>)> {
+    let r = crate::svg::hit::painted_in_view(vm, n)?;
+    let mut seen = Some(r);
+    let mut at = Some(n);
+    // Up to the drawing, which is a box like any other.
+    while let Some(e) = at {
+        let p = page(vm);
+        if layout::element(p, e).is_some() {
+            break;
+        }
+        if let Some(left) = crate::svg::hit::left_by_clip(vm, e) {
+            seen = seen.zip(left).and_then(|(r, l)| r.shared(&l));
+        }
+        at = crate::focus::flat_parent(page(vm), e).filter(|&u| page(vm).dom.is_element(u));
+    }
+    Some((r, seen, at))
+}
+/// Whether the page in view may know how a target stands to its own window.
+fn is_own_site(p: &Page, doc: NodeId) -> bool {
+    let of = |doc| crate::frame::origin_of_doc(p, doc);
+    let all = of(doc).zip(of(p.main_doc()));
+    all.is_none_or(|(a, b)| a.may_look(b))
+}
 /// The standard's "compute the intersection of a target element and the root",
 /// going from box to box as they are laid out inside one another.
-fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
-    let root = grown(&root_rect(p, o.root), &o.margin);
-    let mut out = Sight {
-        root,
-        target: Rect::default(),
-        shared: None,
-    };
+fn sight(vm: &mut Vm, o: &Options, n: NodeId) -> Sight {
+    let mut out = Sight::default();
+    let p = page(vm);
     let doc = p.dom.node(n).doc;
+    // How the window of the page around it is made is nothing for a page of
+    // another site, and it cannot see beyond that window either.
+    let is_strange = o.root.is_none() && !is_own_site(p, doc);
+    let none = [Length::Pixels(0.0); 4];
+    let (margin, scroll_margin) = match is_strange {
+        true => (none, none),
+        false => (o.margin, o.scroll_margin),
+    };
+    let whole = root_rect(p, o.root);
     if o.root.is_some_and(|r| p.dom.node(r).doc != doc && r != doc) {
         return out;
     }
@@ -471,27 +522,33 @@ fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
         return out;
     }
     let is_there = p.dom.node(n).connected && !crate::boxes::unseen::is_left_out(p, n);
-    let Some(b) = layout::element(p, n).filter(|_| is_there) else {
+    if !is_there {
+        return out;
+    }
+    let found = match layout::element(p, n) {
+        Some(b) => Some((b.border, Some(b.border), b.container)),
+        None => drawn(vm, n),
+    };
+    let Some((target, mut seen, mut at)) = found else {
         return out;
     };
-    out.target = b.border;
-    let mut seen = Some(b.border);
-    let mut at = b.container;
     let mut doc = doc;
-    // From the document of the target to the one the walk has come to.
-    let (mut x, mut y) = (0.0, 0.0);
+    // The frames gone through, with what was left of the target before each.
+    let mut ways: Vec<(Way, Rect)> = Vec::new();
     while at.is_none() || at != element {
-        if let Some((clip, container)) = at.and_then(|c| layout::around(p, c)) {
-            if let Some(clip) = clip {
-                let shows = match clip.scrolls {
+        if let Some((clip, container)) = at.and_then(|c| layout::around(page(vm), c)) {
+            let own = at.unwrap_or(n);
+            if let Some(left) = clipped(vm, own, clip.map(|c| c.rect)) {
+                let scrolls = clip.is_some_and(|c| c.scrolls);
+                let shows = left.map(|sides| match scrolls {
                     // Many pages scroll in a box as good as the window.
-                    true if clip.rect.height > view / 2.0 => {
-                        lengthened(&grown(&clip.rect, &o.scroll_margin), further)
+                    true if sides.height > view / 2.0 => {
+                        lengthened(&grown(&sides, &scroll_margin), further)
                     }
-                    true => grown(&clip.rect, &o.scroll_margin),
-                    false => clip.rect,
-                };
-                seen = seen.and_then(|r| r.shared(&shows));
+                    true => grown(&sides, &scroll_margin),
+                    false => sides,
+                });
+                seen = seen.zip(shows).and_then(|(r, shows)| r.shared(&shows));
             }
             at = container;
             continue;
@@ -505,6 +562,7 @@ fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
         }
         // The page's own window is the root. A frame is looked through on the
         // way there.
+        let p = page(vm);
         let Some(f) = crate::frame::around(p, doc) else {
             break;
         };
@@ -512,14 +570,56 @@ fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
             return out;
         };
         let shows = b.clip.map_or(b.border, |c| c.rect);
-        seen = seen
-            .map(|r| r.moved(shows.x, shows.y))
-            .and_then(|r| r.shared(&grown(&shows, &o.scroll_margin)));
-        (x, y) = (x + shows.x, y + shows.y);
+        let content = p.part_ref::<Boxes>().and_then(|own| own.content_way(p, f));
+        let (way, [w, h]) = content.unwrap_or_else(|| {
+            let way = Way::plane([1.0, 0.0, 0.0, 1.0, shows.x, shows.y]);
+            (way, [shows.width, shows.height])
+        });
+        let window = Rect::new(0.0, 0.0, w, h);
+        let left = seen.and_then(|r| r.shared(&grown(&window, &scroll_margin)));
+        ways.push((way, left.unwrap_or_default()));
+        // One that is seen from the side has nothing to see on it.
+        let left = left.filter(|_| way.undo((0.0, 0.0)).is_some());
+        seen = left.map(|r| way.rect([r.x, r.y, r.width, r.height]));
         (at, doc) = (b.container, p.dom.node(f).doc);
     }
-    let root = lengthened(&root, further);
-    out.shared = seen.and_then(|r| r.shared(&root)).map(|r| r.moved(-x, -y));
+    out.root = grown(&whole, &margin);
+    out.target = target;
+    out.is_strange = is_strange;
+    let mut root = Some(out.root);
+    if let Some(r) = element {
+        if let Some(left) = crate::boxes::shapes::left_by_clip(vm, r) {
+            root = root.zip(left).and_then(|(a, b)| a.shared(&b));
+        }
+    } else {
+        // The window scrolls as well.
+        root = root.map(|r| grown(&r, &scroll_margin));
+    }
+    let root = root.map(|r| lengthened(&r, further));
+    out.shared = seen.zip(root).and_then(|(r, root)| r.shared(&root));
+    // Back to what the document of the target calls these places.
+    for (way, before) in ways.into_iter().rev() {
+        out.shared = out.shared.and_then(|r| {
+            let corners = [
+                (r.x, r.y),
+                (r.x + r.width, r.y),
+                (r.x + r.width, r.y + r.height),
+                (r.x, r.y + r.height),
+            ];
+            let mut all = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for at in corners {
+                let (x, y) = way.undo(at)?;
+                all = [all[0].min(x), all[1].min(y), all[2].max(x), all[3].max(y)];
+            }
+            let [left, top, right, bottom] = all;
+            before.shared(&Rect::new(left, top, right - left, bottom - top))
+        });
+    }
     out
 }
 
@@ -548,10 +648,10 @@ pub fn look(vm: &mut Vm, now: f64) {
             let p = page(vm);
             // Nothing is ever shown of a document without a window.
             let doc = p.dom.node(n).doc;
-            if !crate::legacy::is_seen(p, doc) {
+            if !crate::legacy::is_seen(p, doc) && options.root.is_none() {
                 continue;
             }
-            let s = sight(p, &options, n);
+            let s = sight(vm, &options, n);
             let is_in = s.shared.is_some();
             let shared = s.shared.unwrap_or_default();
             let ratio = match s.target.area() {
@@ -559,16 +659,20 @@ pub fn look(vm: &mut Vm, now: f64) {
                 _ => f64::from(u8::from(is_in)),
             };
             let passed = options.thresholds.iter().filter(|&&t| is_in && t <= ratio);
-            let visible = options.visibility && is_in && layout::is_uncovered(p, n);
-            let news = (passed.count(), is_in, visible);
+            let passed = passed.count();
+            // Less of it than the least that was asked for counts as none.
+            let is_in = passed > 0;
+            let visible = options.visibility && is_in && is_uncovered(vm, n, shared);
+            let news = (passed, is_in, visible);
             if last == Some(news) {
                 continue;
             }
-            if let Some(w) = p.part::<Sights>().on.get_mut(&o) {
-                w.targets[i].last = Some(news);
+            let watch = page(vm).part::<Sights>().on.get_mut(&o);
+            if let Some(t) = watch.and_then(|w| w.targets.get_mut(i)) {
+                t.last = Some(news);
             }
             let mark = vm.mark();
-            let e = entry(vm, now, &s, shared, (ratio, visible), n);
+            let e = entry(vm, now, &s, shared, (ratio, is_in, visible), n);
             if let Some(o) = vm.host_data_mut::<Observer>(o.into()) {
                 o.queue.push(e);
             }
@@ -581,20 +685,39 @@ pub fn look(vm: &mut Vm, now: f64) {
         }
     }
 }
-fn entry(vm: &mut Vm, now: f64, s: &Sight, shared: Rect, how: (f64, bool), n: NodeId) -> Value {
+/// Whether all that is in sight of a target is seen as it is.
+fn is_uncovered(vm: &mut Vm, n: NodeId, area: Rect) -> bool {
+    match layout::own(page(vm)).is_some() {
+        true => crate::uncovered::is_uncovered(vm, n, area),
+        false => layout::is_uncovered(page(vm), n),
+    }
+}
+/// `how` is how much of it is in sight, whether that is enough, and whether
+/// nothing is over it.
+fn entry(
+    vm: &mut Vm,
+    now: f64,
+    s: &Sight,
+    shared: Rect,
+    how: (f64, bool, bool),
+    n: NodeId,
+) -> Value {
     let target = wrap(vm, n);
     let mut rects = [Value::NULL; 3];
-    for (v, r) in rects.iter_mut().zip([s.root, s.target, shared]) {
-        *v = rect::read_only(vm, r);
-        vm.root(*v);
+    for (i, r) in [s.root, s.target, shared].into_iter().enumerate() {
+        if i == 0 && s.is_strange {
+            continue;
+        }
+        rects[i] = rect::read_only(vm, r);
+        vm.root(rects[i]);
     }
     let all = [
-        Value::num(now),
+        Value::num(crate::performance::own(page(vm), now)),
         rects[0],
         rects[1],
         rects[2],
-        Value::bool(s.shared.is_some()),
         Value::bool(how.1),
+        Value::bool(how.2),
         Value::num(how.0),
         target,
     ];
@@ -624,14 +747,18 @@ fn tell_all(vm: &mut Vm, ours: bool, mut list: std::vec::IntoIter<Obj>) -> Res<(
         let records = vm.new_array(records);
         vm.root(records.into());
         let args = [records.into(), o.into()];
+        let what = || crate::performance::What::Callback("IntersectionObserverCallback", f);
+        let first = crate::performance::script_enters(vm, what);
         let call = |vm: &mut Vm| rest::script(vm, ours, |vm| vm.call(f, o.into(), &args));
-        let done = rest::then(vm, ours, &[f], call, |vm, r, kept| {
+        let done = rest::then(vm, ours, &[f], call, move |vm, r, kept| {
             let ours = rest::takes(vm);
             match r {
                 Err(t) if !t.is_stopped() => crate::script::report_of(vm, kept[0], t.value())?,
                 r => _ = r?,
             }
-            rest::nothing(rest::opened(vm, ours, crate::script::checkpoint))
+            let done = rest::nothing(rest::opened(vm, ours, crate::script::checkpoint));
+            crate::performance::script_ends(vm, first);
+            done
         });
         if vm.is_parked() {
             let left: Vec<Value> = list.as_slice().iter().map(|&o| o.into()).collect();

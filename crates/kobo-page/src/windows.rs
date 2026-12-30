@@ -437,13 +437,30 @@ pub fn seen_from(vm: &mut Vm, of: RealmId, by: RealmId) -> Value {
 }
 /// The realm of the script that is running, which a function of another window
 /// was called from.
-pub fn caller(vm: &Vm) -> RealmId {
-    let r = vm.script_realm().unwrap_or(vm.realm());
+///
+/// A function that a script gave away may be native itself, such as a bound
+/// `postMessage`. No script runs then, or only the one that set things off,
+/// and it is the window that gave the function away which has called.
+pub fn caller(vm: &mut Vm) -> RealmId {
+    let depth = vm.depth();
+    let given = page(vm).rest.callers.last().copied();
+    let given = given.filter(|g| g.0 >= depth).map(|g| g.1);
+    let r = given.or(vm.script_realm()).unwrap_or(vm.realm());
     if vm.has_realm(r) {
         r
     } else {
         vm.realm()
     }
+}
+/// Calls back what a script of window `by` has given away.
+pub fn called_for<T>(vm: &mut Vm, by: RealmId, run: impl FnOnce(&mut Vm) -> T) -> T {
+    let depth = vm.depth();
+    let list = &mut page(vm).rest.callers;
+    let before = list.len();
+    list.push((depth, by));
+    let out = run(vm);
+    page(vm).rest.callers.truncate(before);
+    out
 }
 /// Whether scripts of one window may look into another.
 pub fn may_look(p: &Page, from: RealmId, into: RealmId) -> bool {
@@ -467,6 +484,9 @@ pub fn make(vm: &mut Vm, doc: NodeId, origin: Origin, scripting: bool) -> RealmI
             d.has_window = scripting;
         }
         crate::live::install(vm);
+        if let Some(add) = page(vm).each_window {
+            add(vm);
+        }
         let registry = crate::custom::of_window(vm);
         page(vm).dom.set_registry(doc, registry);
     });

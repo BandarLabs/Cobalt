@@ -16,6 +16,14 @@ pub fn functions(a: &str, b: &str, op: Op) -> Option<String> {
     if a.is_empty() && b.is_empty() {
         return Some("none".into());
     }
+    // A custom property may hold either such a list or something else.
+    let is_list = |l: &[String]| l.iter().all(|f| parts(f).is_some());
+    if !is_list(&a) || !is_list(&b) {
+        return match is_list(&a) || is_list(&b) {
+            true => None,
+            false => zip(&a.join(" "), &b.join(" "), op, false),
+        };
+    }
     if op == Op::Add {
         return Some([a, b].concat().join(" "));
     }
@@ -38,6 +46,21 @@ pub fn functions(a: &str, b: &str, op: Op) -> Option<String> {
         out.push(made);
     }
     Some(out.join(" "))
+}
+/// A custom property that holds one function, or several with commas between
+/// them. None is put behind another there.
+pub fn alone(a: &str, b: &str, op: Op) -> Option<String> {
+    let (a, b) = (super::commas(a), super::commas(b));
+    if a.len() != b.len() {
+        return None;
+    }
+    let is_one = |f: &str| words(f).len() == 1;
+    let all = a.iter().zip(&b).map(|(x, y)| match is_one(x) && is_one(y) {
+        true => one(x, y, op),
+        false => None,
+    });
+    let all: Vec<String> = all.collect::<Option<_>>()?;
+    Some(all.join(", "))
 }
 fn parts(f: &str) -> Option<(String, Vec<&str>)> {
     let (name, args) = f.split_once('(')?;
@@ -89,6 +112,7 @@ fn one(a: &str, b: &str, op: Op) -> Option<String> {
         }
         (Some("scale"), Some("scale")) => {
             let (p, q) = (all_three(&m, &x, "1"), all_three(&n, &y, "1"));
+            let (x_args, y_args) = (x.len(), y.len());
             let mut all = [0.0; 3];
             for (i, s) in all.iter_mut().enumerate() {
                 *s = op.factors(plain(&p[i])?, plain(&q[i])?);
@@ -102,7 +126,10 @@ fn one(a: &str, b: &str, op: Op) -> Option<String> {
                 return Some(format!("{name}({})", number(all[i])));
             }
             let [x, y, z] = all.map(number);
+            // Two that say it once for both ways go on doing so.
+            let is_short = x_args == 1 && y_args == 1 && m == "scale" && n == "scale";
             Some(match is_flat {
+                true if is_short => format!("scale({x})"),
                 true => format!("scale({x}, {y})"),
                 false => format!("scale3d({x}, {y}, {z})"),
             })
@@ -114,6 +141,12 @@ fn one(a: &str, b: &str, op: Op) -> Option<String> {
                 return Some(format!("rotate({}deg)", number(op.numbers(p.1, q.1))));
             }
             let ([x, y, z], angle) = turns(p, q, op);
+            // Of two that turn about different lines only the one that turns
+            // within the plane was left.
+            let is_free = m != "rotate3d" && n != "rotate3d";
+            if is_free && x == 0.0 && y == 0.0 && z != 0.0 {
+                return Some(format!("rotate({}deg)", number(angle * z.signum())));
+            }
             let [x, y, z, angle] = [x, y, z, angle].map(precise);
             Some(format!("rotate3d({x}, {y}, {z}, {angle}deg)"))
         }
@@ -211,6 +244,16 @@ fn turns(a: Turn, b: Turn, op: Op) -> Turn {
     }
     if u.iter().zip(v).all(|(p, q)| (p - q).abs() < 1e-6) {
         return (u, op.numbers(a.1, b.1));
+    }
+    // Neither does one that goes all the way round.
+    if let Op::Mix(_) = op {
+        let is_whole = |angle: f64| angle % 360.0 == 0.0;
+        if is_whole(a.1) {
+            return (v, op.numbers(0.0, b.1));
+        }
+        if is_whole(b.1) {
+            return (u, op.numbers(a.1, 0.0));
+        }
     }
     let of = |axis: [f64; 3], angle: f64| -> Q {
         let (s, c) = (angle.to_radians() / 2.0).sin_cos();
@@ -328,48 +371,32 @@ fn matrices(a: &M, b: &M, flat: bool, op: Op) -> Option<M> {
     Some(together(&all))
 }
 fn flat_ones(a: &M, b: &M, op: Op) -> Option<M> {
+    /// It is stretched first, then slanted along x, turned and moved.
     struct Flat {
         moved: [f64; 2],
         scale: [f64; 2],
+        slant: f64,
         angle: f64,
-        rest: [f64; 4],
     }
     let read = |m: &M| -> Option<Flat> {
-        let (mut r11, mut r12, mut r21, mut r22) = (m[0], m[1], m[4], m[5]);
-        let det = r11 * r22 - r12 * r21;
+        let [a, b, c, d] = [m[0], m[1], m[4], m[5]];
+        let det = a * d - b * c;
         if det == 0.0 || !det.is_finite() {
             return None;
         }
-        let mut scale = [r11.hypot(r12), r21.hypot(r22)];
         // It is turned over along the axis that is further from its place.
-        if det < 0.0 {
-            if r11 < r22 {
-                scale[0] = -scale[0];
-            } else {
-                scale[1] = -scale[1];
-            }
-        }
-        if scale[0] != 0.0 {
-            (r11, r12) = (r11 / scale[0], r12 / scale[0]);
-        }
-        if scale[1] != 0.0 {
-            (r21, r22) = (r21 / scale[1], r22 / scale[1]);
-        }
-        let angle = r12.atan2(r11);
-        if angle != 0.0 {
-            // Turned back, so that only the slant is left.
-            let (sn, cs) = (-r12, r11);
-            let (m11, m12, m21, m22) = (r11, r12, r21, r22);
-            r11 = cs * m11 + sn * m21;
-            r12 = cs * m12 + sn * m22;
-            r21 = -sn * m11 + cs * m21;
-            r22 = -sn * m12 + cs * m22;
-        }
+        let wide = match det < 0.0 && a < d {
+            true => -a.hypot(b),
+            false => a.hypot(b),
+        };
+        let (cs, sn) = (a / wide, b / wide);
+        // The other axis turned back, so that only the slant is left.
+        let (along, high) = (cs * c + sn * d, cs * d - sn * c);
         Some(Flat {
             moved: [m[12], m[13]],
-            scale,
-            angle: angle.to_degrees(),
-            rest: [r11, r12, r21, r22],
+            scale: [wide, high],
+            slant: along / high,
+            angle: sn.atan2(cs).to_degrees(),
         })
     };
     let (mut p, mut q) = (read(a)?, read(b)?);
@@ -377,6 +404,7 @@ fn flat_ones(a: &M, b: &M, op: Op) -> Option<M> {
         // Turned over along one axis in one and the other in the other, one of
         // them is turned halfway round.
         if (p.scale[0] < 0.0 && q.scale[1] < 0.0) || (p.scale[1] < 0.0 && q.scale[0] < 0.0) {
+            // What is slanted stays so: both of its sides change.
             p.scale = p.scale.map(|s| -s);
             p.angle += if p.angle < 0.0 { 180.0 } else { -180.0 };
         }
@@ -394,13 +422,8 @@ fn flat_ones(a: &M, b: &M, op: Op) -> Option<M> {
             }
         }
     }
-    let one = |i: usize| match (op, i) {
-        (Op::Mix(_), _) => op.numbers(p.rest[i], q.rest[i]),
-        (_, 0 | 3) => p.rest[i] + q.rest[i] - 1.0,
-        _ => p.rest[i] + q.rest[i],
-    };
     let mut slant = ONE;
-    (slant[0], slant[1], slant[4], slant[5]) = (one(0), one(1), one(2), one(3));
+    slant[4] = op.numbers(p.slant, q.slant);
     let scale = [0, 1].map(|i| match op {
         Op::Mix(_) => op.numbers(p.scale[i], q.scale[i]),
         _ => p.scale[i] + q.scale[i] - 1.0,

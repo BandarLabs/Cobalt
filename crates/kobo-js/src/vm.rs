@@ -438,6 +438,9 @@ pub struct Script<'a> {
     pub base: Option<&'a str>,
     /// Lines and columns before it, when it is part of a file.
     pub start: (u32, u32),
+    /// Whatever the host wants to know when the script calls `import()`; see
+    /// [`Import::by`].
+    pub by: u32,
 }
 impl<'a> Script<'a> {
     pub fn new(text: impl Into<Cow<'a, str>>, name: &'a str) -> Script<'a> {
@@ -446,6 +449,7 @@ impl<'a> Script<'a> {
             name,
             base: None,
             start: (0, 0),
+            by: 0,
         }
     }
     pub(crate) fn source(self, module: Option<u32>) -> crate::code::Source {
@@ -455,6 +459,7 @@ impl<'a> Script<'a> {
             module,
             from: self.base.map(Rc::from),
             start: self.start,
+            by: self.by,
             lines: Default::default(),
         }
     }
@@ -465,6 +470,9 @@ impl<'a> Script<'a> {
 pub struct Import {
     /// What the specifier is resolved against.
     pub referrer: String,
+    /// What the host has said of the script in [`Script::by`]. Text that a
+    /// script makes up goes by what was said of that one.
+    pub by: u32,
     pub specifier: String,
     pub attributes: Vec<(String, String)>,
     /// To be handed back to [`Vm::finish_import`].
@@ -643,6 +651,8 @@ pub struct Vm {
         Rc<crate::regexp::Program>,
     >,
     pub agent_can_suspend: bool,
+    /// How scripts wait for each other where they take turns.
+    pub waits: Option<crate::agents::Waits>,
     pub(crate) agents: crate::agents::Agents,
     /// Arrays `join` is busy with, so that one inside itself ends.
     pub joining: Vec<Obj>,
@@ -742,6 +752,7 @@ impl Vm {
             kept: Vec::new(),
             regexp_cache: std::collections::HashMap::new(),
             agent_can_suspend: true,
+            waits: None,
             agents: Default::default(),
             joining: Vec::new(),
             signal: crate::interp::Signal::Return,
@@ -803,6 +814,11 @@ impl Vm {
     }
     pub fn heap_bytes(&self) -> usize {
         self.heap.bytes
+    }
+    /// How much the scripts may still take, for work of the host that can do
+    /// with less.
+    pub fn heap_left(&self) -> usize {
+        self.limits.heap.saturating_sub(self.heap.bytes)
     }
     /// For long work of the host while a script waits for it: tells whether
     /// the script is to be ended. `None` when no script runs, or nothing could
@@ -2041,11 +2057,13 @@ impl Vm {
     pub fn iter_open_async(&mut self, v: Value) -> Res<IterRec> {
         match self.method(v, sym::ASYNC_ITERATOR)? {
             Some(f) => self.iter_from_method(v, f),
-            None => {
-                let r = self.iter_open(v)?;
-                crate::builtins::iterator::async_from_sync(self, r)
-            }
+            None => self.iter_open_wrapped(v),
         }
+    }
+    /// The same for what is known to have no asynchronous iterator.
+    pub fn iter_open_wrapped(&mut self, v: Value) -> Res<IterRec> {
+        let r = self.iter_open(v)?;
+        crate::builtins::iterator::async_from_sync(self, r)
     }
     /// The next value, or `None` at the end.
     pub fn iter_step(&mut self, r: &IterRec) -> Res<Option<Value>> {
@@ -2383,6 +2401,39 @@ impl Vm {
             line: line as u32,
             column: column as u32,
         })
+    }
+    /// Where a function was written that a script has given to the host.
+    pub fn function_place(&self, f: Value) -> Option<crate::data::FunctionPlace> {
+        let mut at = f.as_object()?;
+        // A function can be bound again and again.
+        for _ in 0..100 {
+            match &self.heap.head(at).kind {
+                Kind::Bound(b) => at = b.target,
+                Kind::Closure { func, .. } => {
+                    let f = self.funcs.get(*func as usize)?;
+                    let start = f.text_start;
+                    let (line, column) = f.source.line(start);
+                    let before = f.source.text.part(0, start as usize);
+                    // Scripts count the units of UTF-16.
+                    let units = before.iter().map(|b| match b {
+                        0x80..=0xBF => 0,
+                        0xF0.. => 2,
+                        _ => 1,
+                    });
+                    return Some(crate::data::FunctionPlace {
+                        place: crate::data::Place {
+                            name: f.source.name.clone(),
+                            line: line as u32,
+                            column: column as u32,
+                        },
+                        at: units.sum(),
+                        function: self.heap.atoms.text(f.name),
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
     }
     /// Remembers this place for [`Vm::place_of`], as `throw` does.
     pub fn throw_here(&mut self) {

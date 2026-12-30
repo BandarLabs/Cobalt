@@ -216,7 +216,7 @@ fn frames_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Frame> {
     let ways = cascade::named(vm, k, "animation-timing-function");
     let ways = list(&ways);
     let usual = ways[i % ways.len()];
-    let Some(rule) = matching::frames(vm, k.0, name) else {
+    let Some(rule) = matching::frames(vm, k, name) else {
         return Vec::new();
     };
     let What::Keyframes { rules, .. } = &rule.what else {
@@ -347,6 +347,9 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
     if let Some(p) = &p {
         moving::hand_over(vm, k, p);
     }
+    if p.is_none() && to.state != "idle" && to.state != "finished" {
+        tell_round(vm, k, &mut u, to.time);
+    }
     if to.state == "idle" {
         let kind = match p {
             Some(_) => "transitioncancel",
@@ -390,6 +393,21 @@ pub fn steered(vm: &mut Vm, of: &OfSheet, to: &Steer) {
         Some(p) => _ = motions(vm).transitions.insert((k, p), u),
         None => put_back(vm, k, u),
     }
+}
+/// One that is sent to another of its rounds has come to that one now, if
+/// scripts know that it has begun.
+fn tell_round(vm: &mut Vm, k: Key, u: &mut Under, time: f64) {
+    let Some(a) = &u.by else { return };
+    let since = time - a.delay;
+    if since < 0.0 || a.duration < 50.0 {
+        return;
+    }
+    let round = (since / a.duration).floor();
+    if round != u.round && !u.owes[0] && round > 0.0 && round < a.count {
+        let elapsed = round * a.duration / 1e3;
+        plan(vm, k, "animationiteration", &u.name, elapsed, 0.0);
+    }
+    u.round = round;
 }
 fn put_back(vm: &mut Vm, k: Key, u: Under) {
     if let Some(all) = motions(vm).animations.get_mut(&k) {

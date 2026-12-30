@@ -33,6 +33,8 @@ struct Signal {
     priority: Option<Priority>,
     /// Signals that have their priority from this one.
     followers: Vec<Obj>,
+    /// The page is being told that the priority is another one.
+    is_changing: bool,
 }
 impl HostData for Signal {
     fn as_any(&self) -> &dyn Any {
@@ -112,6 +114,7 @@ pub fn new_signal_with(vm: &mut Vm, proto: Obj, priority: Option<Priority>) -> O
         dependent: false,
         priority,
         followers: Vec::new(),
+        is_changing: false,
     };
     let o = vm.new_with(proto, Kind::host(data));
     vm.root(o.into());
@@ -288,6 +291,11 @@ pub fn set_priority(vm: &mut Vm, o: Obj, p: Priority) -> Vec<(Obj, Priority)> {
         }
     }
     out
+}
+/// Notes whether listeners hear of a new priority now, and gives what was noted.
+pub fn is_changing(vm: &mut Vm, o: Obj, now: bool) -> bool {
+    let s = vm.host_data_mut::<Signal>(o.into());
+    s.is_some_and(|s| std::mem::replace(&mut s.is_changing, now))
 }
 pub fn follow_priority(vm: &mut Vm, o: Obj, source: Value) {
     if let Some(s) = vm.host_data_mut::<Signal>(source) {

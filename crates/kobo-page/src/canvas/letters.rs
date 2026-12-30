@@ -117,7 +117,7 @@ pub fn length(text: &str) -> Option<String> {
 
 /// The font that the context has now. A chart writes a hundred words in one of
 /// a few fonts, so those that were read are kept.
-fn font(vm: &mut Vm, now: &State) -> Font {
+fn font(vm: &mut Vm, now: &State, element: Option<NodeId>) -> Font {
     thread_local! {
         static ALL: RefCell<HashMap<String, Font>> = RefCell::default();
     }
@@ -154,6 +154,12 @@ fn font(vm: &mut Vm, now: &State) -> Font {
         }
         font.details = font.details.or(old);
     }
+    let forms = forms(vm, now, element);
+    if !forms.is_empty() {
+        let mut details = font.details.as_deref().cloned().unwrap_or_default();
+        details.forms = forms;
+        font.details = Some(std::rc::Rc::new(details));
+    }
     for (room, name) in [&mut font.letter, &mut font.word]
         .into_iter()
         .zip(["letterSpacing", "wordSpacing"])
@@ -170,6 +176,19 @@ fn font(vm: &mut Vm, now: &State) -> Font {
         *room = compute::share(&text, &env, 0.0).unwrap_or(0.0) as f32;
     }
     font
+}
+/// The language whose forms of the letters are wanted: the one that the context
+/// was told, or else that of the text around the canvas.
+fn forms(vm: &mut Vm, now: &State, element: Option<NodeId>) -> &'static str {
+    match now.text(vm, "lang") {
+        Some(t) if t != "inherit" => return read::forms_of(&t),
+        _ => {}
+    }
+    let Some(n) = element else { return "" };
+    let p = page(vm);
+    let own = crate::focus::flat_ancestors(p, n)
+        .find_map(|a| p.dom.attr(a, &kobo_dom::local_name!("lang")));
+    own.map_or("", |t| read::forms_of(&t.to_str()))
 }
 fn is_leftward(vm: &mut Vm, now: &State, element: Option<NodeId>) -> bool {
     match now.text(vm, "direction").as_deref() {
@@ -221,7 +240,7 @@ fn below_point(
 }
 fn line(vm: &mut Vm, now: &State, element: Option<NodeId>, text: &str) -> Option<Line> {
     let leftward = is_leftward(vm, now, element);
-    let font = font(vm, now);
+    let font = font(vm, now, element);
     let words = fonts::words(vm, &font, &spaced(text), Some(leftward))?;
     let part = part_before(vm, now, leftward);
     let l = &words.lines;
@@ -321,7 +340,7 @@ pub fn measure(vm: &mut Vm, c: &Call) -> Res<Value> {
         None => {
             let leftward = is_leftward(vm, &now, element);
             let part = f64::from(part_before(vm, &now, leftward));
-            let mut m = guessed(&spaced(&text), f64::from(font(vm, &now).size));
+            let mut m = guessed(&spaced(&text), f64::from(font(vm, &now, element).size));
             let square = [m[7] as f32, m[8] as f32];
             let down = below_point(vm, &now, square, m[9] as f32, m[11] as f32);
             m[1] += m[0] * part;

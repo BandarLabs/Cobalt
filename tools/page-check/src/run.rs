@@ -26,6 +26,45 @@ const MARK: &str = "\x1dreport\x1d";
 /// How long to wait for a connection before looking at the page again.
 const MOMENT: Duration = Duration::from_millis(20);
 
+/// So much sound is made at a time.
+const SOUND: Duration = Duration::from_millis(10);
+
+/// Asks a page for its sound as something that plays it would.
+struct Speaker {
+    /// Up to where it has asked.
+    to: Instant,
+    samples: Vec<f32>,
+}
+impl Speaker {
+    const RATE: f64 = 48_000.0;
+    fn new(p: &mut LivePage) -> Speaker {
+        p.set_sound_means(kobo_page::audio::Means {
+            rate: Self::RATE,
+            channels: 2,
+            delay: 0.0,
+            free: true,
+        });
+        Speaker {
+            to: p.now(),
+            samples: vec![0.0; 2 * 480],
+        }
+    }
+    /// Whether there is more to play, and whether anything was played now.
+    fn play(&mut self, p: &mut LivePage) -> (bool, bool) {
+        let now = p.now();
+        let (mut plays, mut did) = (p.plays_sound(), false);
+        while plays && self.to + SOUND <= now {
+            plays = p.pull_sound(Self::RATE, 2, &mut self.samples);
+            self.to += SOUND;
+            did = true;
+        }
+        if !plays {
+            self.to = now;
+        }
+        (plays, did)
+    }
+}
+
 /// Where the server for `WebSocket` listens, which runs once in each process.
 fn port() -> u16 {
     static PORT: OnceLock<u16> = OnceLock::new();
@@ -141,6 +180,9 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         zone_data: crate::zones::data,
         frames: kobo_page::live::Frames::All,
         popups: true,
+        most_windows: 200,
+        kept_pages: 4,
+        speculation: true,
         ..Options::default()
     };
     let clock = files.clock.clone();
@@ -157,7 +199,9 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     SKIPPED.set(Duration::ZERO);
     p.vm.clock = || kobo_js::clock::date() + SKIPPED.get().as_millis() as f64;
     p.vm.def_fn(global, "__report", 1, report);
-    p.vm.def_fn(global, "__act", 1, crate::driver::act);
+    crate::driver::join(&mut p.vm);
+    // Pages in frames and in windows that are opened have a driver too.
+    state(&mut p.vm).each_window = Some(crate::driver::join);
     let tools = p.vm.new_object();
     p.vm.def_value(
         global,
@@ -179,6 +223,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     let end = Instant::now() + s.limit;
     let mut outcome = None;
     let mut console = Vec::new();
+    let mut speaker = Speaker::new(&mut p);
     while outcome.is_none() {
         clock.now.set(Some(p.now()));
         let status = p.step(Duration::from_millis(50));
@@ -191,6 +236,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         if outcome.is_some() {
             break;
         }
+        let (plays, did) = speaker.play(&mut p);
         for a in p.asks() {
             if let Ask::Socket(s) = a {
                 lines.ask(s);
@@ -212,8 +258,12 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
             }
             status = Status::Busy;
         }
+        if did {
+            // Scripts may have run for it, and be waited for.
+            status = Status::Busy;
+        }
         match status {
-            Status::Idle => {
+            Status::Idle if !plays => {
                 outcome = Some(Outcome::broken(
                     8,
                     format!("nothing left to do; {}", console.join(" | ")),
@@ -222,12 +272,14 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
             Status::Stopped => outcome = Some(Outcome::broken(7, console.join(" | "))),
             // Nothing but timers is left, and answers that are to come late, so
             // there is nothing to wait for.
-            Status::Until(_) | Status::Waiting if !clock.is_open.get() => {
+            Status::Until(_) | Status::Waiting | Status::Idle if !clock.is_open.get() => {
                 let timer = match status {
                     Status::Until(t) => Some(t),
                     _ => None,
                 };
-                let next = [timer, clock.next.get()].into_iter().flatten().min();
+                // Sound goes on in small steps, so that scripts can have a say.
+                let sound = plays.then(|| p.now() + SOUND);
+                let next = [timer, clock.next.get(), sound].into_iter().flatten().min();
                 if let Some(t) = next {
                     p.page().tasks.skip_to(t);
                     SKIPPED.set(p.page().tasks.ahead());

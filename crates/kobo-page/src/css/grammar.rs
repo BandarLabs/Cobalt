@@ -8,6 +8,7 @@
 //! reads furthest wins, so their order does not matter.
 
 use super::color::Color;
+use super::sized::Resized;
 use super::value::{self, is_math, numeric, Calc, Cur, Env, Kind};
 use kobo_dom::token::{write_ident, write_string, Tok, Token};
 use std::cell::RefCell;
@@ -55,12 +56,20 @@ const NAMED: &[(&str, &str)] = &[
         "<single-image> | light-dark( [ none | <image> ] , [ none | <image> ] ) | image-set( <choice># ) | -webkit-image-set( <choice># )",
     ),
     (
+        "cursor-image",
+        "<url> | light-dark( [ none | <cursor-image> ] , [ none | <cursor-image> ] ) | image-set( <url-choice># ) | -webkit-image-set( <url-choice># )",
+    ),
+    (
         "single-image",
         "<url> | <gradient> | cross-fade( <faded># ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( [ <url> | <color> ] )",
     ),
     (
         "choice",
         "[ <single-image> | light-dark( [ none | <image> ] , [ none | <image> ] ) | <string> ] [ <resolution> || type( <string> ) ]?",
+    ),
+    (
+        "url-choice",
+        "[ <url> | <string> ] [ <resolution> || type( <string> ) ]?",
     ),
     (
         "faded",
@@ -180,21 +189,21 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "size",
-        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
+        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | <calc-size>",
     ),
     (
         "max-size",
-        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
+        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | <calc-size-max>",
     ),
     ("inset", "auto | <lp>"),
     ("margin", "auto | <lp>"),
     (
         "content-position",
-        "center | start | end | flex-start | flex-end",
+        "center | start | end | flow-start | flow-end | flex-start | flex-end",
     ),
     (
         "self-place",
-        "center | start | end | self-start | self-end | flex-start | flex-end",
+        "center | start | end | self-start | self-end | flow-start | flow-end | flex-start | flex-end",
     ),
     (
         "self-position",
@@ -673,6 +682,9 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         "length+" => numeric(cur, &[Length], zero, false),
         "lp" => numeric(cur, &[Length, Percent], None, false),
         "lp+" => numeric(cur, &[Length, Percent], zero, false),
+        "calc-size" => Resized::read(cur, &["auto"]).map(|r| r.write()),
+        "calc-size-max" => Resized::read(cur, &[]).map(|r| r.write()),
+        "calc-size-basis" => Resized::read(cur, &["auto", "content"]).map(|r| r.write()),
         "number" => numeric(cur, &[Number], None, false),
         "number+" => numeric(cur, &[Number], zero, false),
         "number1" => numeric(cur, &[Number], Some(1.0), false),
@@ -785,6 +797,39 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             _ => None,
         },
+        // Both ends of a box, one after the other, are written as one word.
+        "block-ends" => {
+            let mut ends = [false; 2];
+            while let Some(w) = cur.word() {
+                let i = match &*w {
+                    "block" if ends == [false; 2] => {
+                        cur.at += 1;
+                        return Some(w);
+                    }
+                    "block-start" => 0,
+                    "block-end" => 1,
+                    _ => break,
+                };
+                if std::mem::replace(&mut ends[i], true) {
+                    return None;
+                }
+                cur.at += 1;
+            }
+            let word = match ends {
+                [true, true] => "block",
+                [true, false] => "block-start",
+                [false, true] => "block-end",
+                [false, false] => return None,
+            };
+            Some(word.into())
+        }
+        // Properties, of which a few words are none.
+        "will-change" => kind("name", cur).filter(|w| {
+            let is = |x: &&str| w.eq_ignore_ascii_case(x);
+            !["auto", "all", "will-change"].iter().any(is)
+        }),
+        // Those of the engine's own are not for a page to say.
+        "view-type" => kind("name", cur).filter(|w| !w.starts_with("-ua-")),
         "dashed" => match cur.next()? {
             Token::Ident(s) if s.starts_with("--") => Some(escaped(s)),
             _ => None,
@@ -1361,6 +1406,10 @@ pub fn resolve_one(cur: &mut Cur, env: &Env, percent: Option<Kind>) -> Option<St
             Calc::Num(n.value, u)
         }
         Token::Function(f) if is_math(&f.to_ascii_lowercase()) => Calc::read(cur, percent)?.0,
+        Token::Function(f) if f.eq_ignore_ascii_case("calc-size") => {
+            let r = Resized::read(cur, &["auto", "content"])?;
+            return Some(r.resolve(env).write());
+        }
         _ => return None,
     };
     Some(match c.resolve(env) {
@@ -1483,6 +1532,17 @@ mod tests {
         assert!(text("<image>", "light-dark(none, none)").is_some());
         assert_eq!(text("<image>", "light-dark(red, none)"), None);
         assert_eq!(text("<image>", "light-dark(none)"), None);
+        // A pointer is no place for what has no size.
+        assert!(text("<cursor-image>", "image-set(url(a) 1x)").is_some());
+        assert!(text("<cursor-image>", "light-dark(url(a), url(b))").is_some());
+        assert_eq!(text("<cursor-image>", "linear-gradient(red, blue)"), None);
+        assert_eq!(
+            text(
+                "<cursor-image>",
+                "light-dark(url(a), linear-gradient(red, blue))"
+            ),
+            None
+        );
         assert!(text("<image>", "image-set(light-dark(url(a), url(b)) 1x)").is_some());
         // Around a circle the bare zero that most write is one as well.
         assert_eq!(

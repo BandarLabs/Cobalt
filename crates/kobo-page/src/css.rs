@@ -1,12 +1,15 @@
 //! Style sheets, `element.style` and `getComputedStyle`.
 
+pub mod accent;
 pub mod areas;
 pub mod asking;
+pub mod based;
 pub mod between;
 pub mod cascade;
 pub mod color;
 pub mod compute;
 pub mod containers;
+mod corners;
 pub mod cssom;
 pub mod customs;
 pub mod decl;
@@ -29,13 +32,18 @@ pub mod rules;
 pub mod scheme;
 pub mod sheets;
 mod shorter;
+pub mod sized;
 pub mod speaks;
+pub mod steers;
 pub mod style;
 #[cfg(test)]
 mod tests;
 pub mod typed;
 pub mod value;
+pub mod views;
 pub mod watch;
+pub mod whence;
+pub mod will;
 
 use crate::conv;
 use crate::error::dom_error;
@@ -82,10 +90,7 @@ fn register(vm: &mut Vm, c: &Call) -> Res<Value> {
             None => Ok(None),
         }
     };
-    if conv::member(vm, dict, "inherits")?.is_none() {
-        return Err(vm.type_error("It must be said whether the property inherits."));
-    }
-    let inherits = conv::member_bool(vm, dict, "inherits", false)?;
+    let inherits = conv::member_bool(vm, dict, "inherits", true)?;
     let initial = text(vm, "initialValue")?;
     let Some(name) = text(vm, "name")? else {
         return Err(vm.type_error("The property needs a name."));
@@ -162,6 +167,8 @@ fn escape(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// The window has another size.
 pub fn resized(vm: &mut Vm) -> Res<()> {
+    // Whoever hears of it finds that images have chosen by the new size.
+    crate::image::room_changed(vm)?;
     watch::look(vm)
 }
 

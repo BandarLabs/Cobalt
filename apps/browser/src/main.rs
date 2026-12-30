@@ -5524,6 +5524,7 @@ impl KoboApp for Browser {
             jar::Cookies::open(context);
         }
         self.kept.cookies().signs_in = context.may_sign_in();
+        self.kept.cookies().tells_the_way = context.tells_the_way();
         context.device().read_identity();
         self.view = View::Start;
         let mut font = kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2 * 1024 * 1024);

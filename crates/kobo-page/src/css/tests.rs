@@ -931,6 +931,90 @@ fn a_corner_may_be_bent_in_another_way_than_round() {
     );
 }
 #[test]
+fn only_what_is_open_over_the_page_says_that_it_is_there() {
+    all_say(
+        "<div id=t popover style='overlay: auto'><i id=i style='overlay: inherit'></i></div>",
+        &[
+            ("t.style.overlay + ' ' + cs.overlay", "auto none"),
+            ("t.showPopover(); cs.overlay", "auto"),
+            ("t.showPopover(); getComputedStyle(i).overlay", "none"),
+            ("t.showPopover(); t.hidePopover(); cs.overlay", "none"),
+        ],
+    );
+    let style = "display: block; transition: overlay 60s step-end allow-discrete";
+    all_say(
+        &format!("<div id=t popover style='{style}'></div>"),
+        &[
+            ("cs.overlay; t.showPopover(); cs.overlay", "none"),
+            // It takes its time to go as well.
+            (
+                "t.style.transition = 'none'; t.showPopover(); const all = [cs.overlay];
+                 t.style.transition = ''; t.style.transition = 'overlay 60s allow-discrete';
+                 all.push(cs.overlay); t.hidePopover(); all.push(cs.overlay); all.join()",
+                "auto,auto,auto",
+            ),
+        ],
+    );
+}
+#[test]
+fn sides_that_are_added_to_keep_their_shares() {
+    let script = "const a = t.animate({ top: ['100px', '20%'], left: ['100px', '20%'] },
+            { duration: 100, composite: 'add' });
+        a.pause(); a.currentTime = 50; cs.top + ' ' + cs.left";
+    all_say(
+        "<div id=t style='top: 10%; left: 10%'></div>",
+        &[(script, "calc(20% + 50px) calc(20% + 50px)")],
+    );
+}
+#[test]
+fn text_whose_lines_go_another_way_stands_in_a_box_of_its_own() {
+    all_say(
+        "<div><span id=t></span></div>",
+        &[
+            ("cs.display", "inline"),
+            (
+                "t.style.writingMode = 'vertical-rl'; cs.display",
+                "inline-block",
+            ),
+            // What is around it goes the same way then.
+            (
+                "t.parentNode.style.writingMode = t.style.writingMode = 'vertical-rl'; cs.display",
+                "inline",
+            ),
+            (
+                "t.parentNode.style.writingMode = 'vertical-rl'; cs.writingMode + ' ' + cs.display",
+                "vertical-rl inline",
+            ),
+        ],
+    );
+}
+#[test]
+fn the_ends_of_flexible_boxes_are_told_as_those_of_any_flow() {
+    all_say(
+        "<div style='justify-items: legacy center'><p id=t></p></div>",
+        &[
+            (
+                "t.style.alignSelf = 'safe flex-end'; t.style.alignSelf + '|' + cs.alignSelf",
+                "safe flex-end|safe flow-end",
+            ),
+            (
+                "t.style.placeContent = 'flex-start'; cs.placeContent",
+                "flow-start",
+            ),
+            (
+                "t.style.justifyItems = 'flow-end'; cs.justifyItems",
+                "flow-end",
+            ),
+            // What a parent says for all in it goes further in, all else stays.
+            ("cs.justifyItems", "legacy center"),
+            (
+                "cs.justifyItems; t.parentNode.style.justifyItems = 'left'; cs.justifyItems",
+                "normal",
+            ),
+        ],
+    );
+}
+#[test]
 fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
     let page = "<p id=t style='color: rgb(0, 0, 255)'>x</p>";
     let of = |name: &str, given: &str| format!("t.style.{name} = '{given}'; cs.{name}");
@@ -946,6 +1030,10 @@ fn a_computed_value_says_what_was_meant_in_its_shortest_way() {
         ),
         ("textDecorationThickness", "calc(200% - 0px)", "200%"),
         ("caretColor", "auto", "rgb(0, 0, 255)"),
+        ("lineClamp", "ellipsis auto 3", "3 auto"),
+        ("lineClamp", "no-ellipsis 4", "4 no-ellipsis"),
+        ("lineClamp", "none", "none"),
+        ("webkitLineClamp", "2", "2"),
         ("outlineWidth", "2.5px", "2px"),
         ("fontSizeAdjust", "cap-height calc(-0.5)", "cap-height 0"),
         (
@@ -1170,4 +1258,176 @@ fn features_of_a_font_are_told_in_the_shortest_way_in_a_rule_for_it() {
     let page = "<style>@font-face { font-family: a; src: url(a); font-feature-settings: 'smcp' off, 'liga' 1 }</style><p id=t>x";
     let said = "[...document.fonts][0].featureSettings";
     all_say(page, &[(said, "\"smcp\" 0, \"liga\"")]);
+}
+
+#[test]
+fn a_path_is_told_from_where_it_begins_to_count_and_has_to_be_one() {
+    all_say(
+        "<svg><path id=t style='d:path(\"m 10 5  h 40 z l 1 2\")'></path></svg>",
+        &[
+            ("cs.d", "path(\"M 10 5 H 50 Z L 11 7\")"),
+            ("t.style.d", "path(\"m 10 5 h 40 Z l 1 2\")"),
+            ("CSS.supports('d','path(\"5 5\")')", "false"),
+            ("t.style.d='none';cs.d", "none"),
+        ],
+    );
+}
+#[test]
+fn rounds_that_pile_up_go_on_from_where_the_last_one_ended() {
+    let held = |syntax: &str, from: &str, to: &str| {
+        format!(
+            "CSS.registerProperty({{name: '--v', syntax: '{syntax}', inherits: false,
+             initialValue: '{from}'}}); const a = t.animate({{'--v': ['{from}', '{to}']}},
+             {{duration: 1000, iterations: 3, iterationComposite: 'accumulate'}});
+             a.pause(); a.currentTime = 2500;
+             a.effect.iterationComposite + ' ' + cs.getPropertyValue('--v')"
+        )
+    };
+    for (syntax, from, to, want) in [
+        ("<length>", "0px", "100px", "250px"),
+        ("<number>#", "0, 50", "100, 100", "250, 275"),
+        (
+            "<transform-list>",
+            "translateX(0px) scale(3)",
+            "translateX(100px) scale(4)",
+            "translateX(250px) scale(9.5)",
+        ),
+        (
+            "<transform-function>",
+            "translateX(0px)",
+            "translateX(100px)",
+            "translateX(250px)",
+        ),
+    ] {
+        let told = says("<p id=t></p>", &held(syntax, from, to));
+        assert_eq!(told, format!("accumulate {want}"), "{syntax}");
+    }
+}
+#[test]
+fn a_box_that_a_script_holds_between_two_sizes_is_as_large_as_that() {
+    let page = "<style>@keyframes grow { from { width: 200px } to { width: 100px } }
+        div { container-type: inline-size; animation: grow 1s linear paused }
+        p { color: rgb(1, 1, 1) } @container (width < 160px) { p { color: rgb(2, 2, 2) } }
+        </style><div id=box><p id=t></p></div>";
+    let look = "const was = cs.color; box.getAnimations()[0].currentTime = 500;
+        [was, cs.color, box.offsetWidth].join()";
+    all_say(page, &[(look, "rgb(1, 1, 1),rgb(2, 2, 2),150")]);
+}
+#[test]
+fn a_type_need_not_say_all_there_is_to_say() {
+    let page = "<style>@property --a <length>: 3px; @property --b { syntax: '<length>' }
+        #t { --b: red; color: rgb(3, 3, 3); height: var(--b, 7px) }</style><p id=t></p>";
+    let look = "[cs.getPropertyValue('--a'), cs.getPropertyValue('--b'), cs.height,
+        document.styleSheets[0].cssRules[1].cssText].join()";
+    let want = "3px,,7px,@property --b { syntax: \"<length>\"; inherits: true; }";
+    all_say(page, &[(look, want)]);
+}
+#[test]
+fn sizes_that_hang_on_other_things_come_to_what_those_are() {
+    let page = "<style>@property --c { syntax: '<color>'; inherits: true; initial-value: red }
+        body { margin: 0; writing-mode: vertical-rl; text-orientation: upright; font-size: 20px }
+        #t { width: 3ch; color-scheme: dark; --c: canvas; background-color: var(--c) }
+        #f { writing-mode: horizontal-tb; float: left }
+        #i { width: 1px; min-width: calc(50px - 0%) }</style>
+        <p id=t></p><div id=f><div id=i></div></div>";
+    let look = "[cs.width, cs.backgroundColor, cs.getPropertyValue('--c'), f.offsetWidth,
+        matchMedia('(max-aspect-ratio: 0/0)').matches].join('|')";
+    // A zero that stands goes down as far as this font goes above and below a
+    // line, which is 22 pixels at this size.
+    let want = "66px|rgb(18, 18, 18)|rgb(18, 18, 18)|50|true";
+    all_say(page, &[(look, want)]);
+}
+#[test]
+fn what_a_variable_has_instead_must_be_able_to_stand_in_a_declaration() {
+    let good = |v: &str| says("", &format!("CSS.supports('color', '{v}')"));
+    assert_eq!(good("var(--a, (;))"), "true");
+    assert_eq!(good("var(--a,)"), "true");
+    for v in ["var(--a, ;)", "var(--a, !)", "var(--a, !important)"] {
+        assert_eq!(good(v), "false", "{v}");
+    }
+}
+#[test]
+fn an_important_layer_that_is_reverted_leaves_what_earlier_layers_say() {
+    let body = "<style>@layer { #t { color: green } }
+        @layer { #t { color: red !important; color: revert-layer !important } }
+        @layer { #t { color: red; color: red !important } }</style><p id=t>";
+    assert_eq!(says(body, "cs.color"), "rgb(0, 128, 0)");
+}
+#[test]
+fn a_slot_that_was_given_an_empty_slot_has_nothing() {
+    let asks = |given: &str| {
+        let body = format!(
+            "<div id=o><template shadowrootmode=open><div id=h
+            ><template shadowrootmode=open><style>slot {{ color: red }}
+            :has-slotted {{ color: green }}</style><slot></slot></template><slot></slot></div>
+            </template>{given}</div>"
+        );
+        let script = "var h = document.getElementById('o').shadowRoot.getElementById('h');
+            getComputedStyle(h.shadowRoot.querySelector('slot')).color";
+        says(&body, script)
+    };
+    assert_eq!(asks("<b></b>"), "rgb(0, 128, 0)");
+    assert_eq!(asks(""), "rgb(255, 0, 0)");
+}
+#[test]
+fn the_accent_of_an_element_is_a_color_like_any_other() {
+    let body = "<style>div { accent-color: #261200; color: rgb(1, 2, 3) }
+        #t { background: AccentColor; fill: AccentColorText }</style>";
+    let asks = |style: &str, name: &str| {
+        let body = format!("{body}<div><p id=t style='{style}'>");
+        says(&body, &format!("cs.{name}"))
+    };
+    assert_eq!(asks("", "backgroundColor"), "rgb(38, 18, 0)");
+    assert_eq!(asks("", "fill"), "rgb(255, 255, 255)");
+    let own = "color: red; accent-color: currentcolor";
+    assert_eq!(asks(own, "backgroundColor"), "rgb(255, 0, 0)");
+    // One that names itself is that of what is around it.
+    let same = "accent-color: AccentColor";
+    assert_eq!(asks(same, "backgroundColor"), "rgb(38, 18, 0)");
+    let round = "color: AccentColor; accent-color: currentcolor";
+    assert_eq!(asks(round, "color"), "rgb(1, 2, 3)");
+}
+#[test]
+fn a_slot_has_more_to_say_than_the_tree_within_what_is_slotted() {
+    let look = "const r = t.attachShadow({mode: 'open'});
+        r.innerHTML = '<style>::slotted(span) { color: green }</style><slot></slot>';
+        const b = t.firstChild, s = b.attachShadow({mode: 'open'});
+        s.innerHTML = '<style>:host { color: red; top: 1px }</style>';
+        [getComputedStyle(b).color, getComputedStyle(b).top].join()";
+    assert_eq!(
+        says("<div id=t><span>x</span></div>", look),
+        "rgb(0, 128, 0),1px"
+    );
+}
+#[test]
+fn symbols_say_only_what_does_not_go_without_saying() {
+    let look = "t.style.content = `counter(a, symbols(symbolic 'symbols(symbolic ')) 'b'`;
+        const said = t.style.content;
+        t.style.cursor = 'linear-gradient(red), pointer';
+        [said, t.style.cursor].join('|')";
+    assert_eq!(
+        says("<div id=t></div>", look),
+        "counter(a, symbols(\"symbols(symbolic \")) \"b\"|"
+    );
+}
+#[test]
+fn a_rule_for_passing_into_another_page_takes_no_words_that_mean_something_else() {
+    let of = |types: &str| {
+        format!(
+            "(() => {{ const s = new CSSStyleSheet; s.replaceSync('@view-transition {{ types: {types} }}'); \
+             return s.cssRules[0].types.join('|') }})()"
+        )
+    };
+    all_say(
+        "<p id=t>x",
+        &[
+            (&of("abc xyz"), "abc|xyz"),
+            (&of("abc\\\\ xyz"), "abc xyz"),
+            (&of("nOnE"), ""),
+            (&of("abc none"), ""),
+            (&of("abc -ua-x"), ""),
+            (&of("abc -uA-x"), "abc|-uA-x"),
+            (&of("abc, def"), ""),
+        ],
+    );
 }

@@ -2,9 +2,12 @@
 
 use super::pictures::{Art, Gallery};
 use super::read::{is_clear, Picture, Shadow, Size};
-use super::skin::{Area, BorderPicture, Cut, Fit, Layer as Back, Reach, Repeat, Skin, Slice};
+use super::skin::{
+    Area, BorderPicture, Clipping, Cut, Fit, Layer as Back, Reach, Repeat, Skin, Slice, Within,
+};
+use kobo_flow::style::Radius;
 use kobo_paint::raster::Blend;
-use kobo_paint::scene::{Brush, Image, Item, Layer, LineStyle, Rect, Shape, Stick};
+use kobo_paint::scene::{Brush, Color, Image, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
 /// Things to paint, the lowest first, and where to put the pictures among
@@ -97,10 +100,13 @@ pub fn common(a: Rect, b: Rect) -> Rect {
     }
 }
 
+/// Farther from a box than anything of it goes.
+const FAR: f32 = 1e5;
 impl Frame {
     pub fn area(&self, a: Area) -> Rect {
         match a {
-            Area::Border => self.border,
+            Area::Border | Area::Edge | Area::EdgeAndText => self.border,
+            Area::Everywhere => inset(self.border, [-FAR; 4]),
             Area::Padding | Area::Text => inset(self.border, self.widths),
             Area::Content => {
                 let all = std::array::from_fn(|i| self.widths[i] + self.padding[i]);
@@ -111,15 +117,10 @@ impl Frame {
     /// The same with corners as round as those of the box are there.
     pub fn shape(&self, skin: &Skin, a: Area) -> Shape {
         let rect = self.area(a);
-        let Some(radii) = &skin.radii else {
+        let Some(radii) = skin.radii.as_ref().filter(|_| a != Area::Everywhere) else {
             return plain(rect);
         };
-        let mut outer = corners(radii, self.border.size);
-        for (i, sides) in [[0, 3], [0, 1], [2, 1], [2, 3]].into_iter().enumerate() {
-            if sides.iter().any(|s| self.open[*s]) {
-                outer[i] = [0.0; 2];
-            }
-        }
+        let outer = corners(radii, self.border.size, self.open);
         let within = |n: usize, x: f32, y: f32| {
             let (r, k) = (outer[n], skin.bends[n].shrinks());
             let r = [r[0] - x * k, r[1] - y * k];
@@ -131,7 +132,7 @@ impl Frame {
             }
         };
         let e: [f32; 4] = std::array::from_fn(|i| match a {
-            Area::Border => 0.0,
+            Area::Border | Area::Edge | Area::EdgeAndText | Area::Everywhere => 0.0,
             Area::Padding | Area::Text => self.widths[i],
             Area::Content => self.widths[i] + self.padding[i],
         });
@@ -150,10 +151,26 @@ impl Frame {
 /// No corner is as large as this. Pages ask for the largest number there is to
 /// have the ends of a box round, and two of those have no sum.
 const ROUND: f32 = 1e9;
-/// The radii of a box, less where two of them would meet.
-fn corners(radii: &[[Size; 2]; 4], size: [f32; 2]) -> [[f32; 2]; 4] {
-    let mut r: [[f32; 2]; 4] =
-        std::array::from_fn(|i| std::array::from_fn(|j| radii[i][j].of(size[j]).clamp(0.0, ROUND)));
+/// The radii of a box, less where two of them would meet. There is no corner
+/// where a box is open, and so nothing that others could meet.
+fn corners(radii: &[[Size; 2]; 4], size: [f32; 2], open: [bool; 4]) -> [[f32; 2]; 4] {
+    corners_of(radii, size, size, open)
+}
+/// The same where shares are not those of the box itself.
+fn corners_of(
+    radii: &[[Size; 2]; 4],
+    whole: [f32; 2],
+    size: [f32; 2],
+    open: [bool; 4],
+) -> [[f32; 2]; 4] {
+    let mut r: [[f32; 2]; 4] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| radii[i][j].of(whole[j]).clamp(0.0, ROUND))
+    });
+    for (r, sides) in r.iter_mut().zip([[0, 3], [0, 1], [2, 1], [2, 3]]) {
+        if sides.into_iter().any(|s: usize| open[s]) {
+            *r = [0.0; 2];
+        }
+    }
     let sides = [
         (size[0], r[0][0] + r[1][0]),
         (size[1], r[1][1] + r[2][1]),
@@ -187,6 +204,23 @@ pub fn grown(s: Shape, by: f32) -> Shape {
         bends: s.bends,
     }
 }
+/// The same with round corners that keep more of their looks.
+pub fn swollen(s: Shape, by: f32) -> Shape {
+    let grown = grown(s, by);
+    let size = s.rect.size;
+    let one = |r: [f32; 2]| match r[0] > 0.0 && r[1] > 0.0 {
+        true => {
+            let share = |i: usize| 2.0 * r[i] / size[i].max(1.0);
+            let covers = share(0).min(share(1));
+            r.map(|x| crate::boxes::clips::corner(x, by, covers))
+        }
+        false => r,
+    };
+    Shape {
+        radii: s.radii.map(one),
+        ..grown
+    }
+}
 
 /// The background of a box with the shadows under it and on it.
 pub fn grounds(
@@ -198,13 +232,37 @@ pub fn grounds(
 ) {
     let edge = f.shape(skin, Area::Border);
     for s in skin.shadows.iter().rev().filter(|s| !s.inset) {
-        out.push(shadow(edge, s));
+        cast(out, edge, f, s);
     }
     background(out, skin, f, whole, art);
     let inner = f.shape(skin, Area::Padding);
     for s in skin.shadows.iter().rev().filter(|s| s.inset) {
-        out.push(shadow(inner, s));
+        cast(out, inner, f, s);
     }
+}
+/// The shadow of one piece of a box. It is that of the box as a whole, of which
+/// nothing is seen beyond the sides where the box goes on elsewhere.
+fn cast(out: &mut Sink, shape: Shape, f: &Frame, s: &Shadow) {
+    if f.open == [false; 4] {
+        return out.push(shadow(shape, s));
+    }
+    let far = s.offset[0].abs().max(s.offset[1].abs()) + s.spread.abs() + 3.0 * s.blur + 1.0;
+    let beyond = |s: usize, open: f32, closed: f32| match f.open[s] {
+        true => -open,
+        false => -closed,
+    };
+    let sides =
+        |open: f32, closed: f32| -> [f32; 4] { std::array::from_fn(|s| beyond(s, open, closed)) };
+    let whole = Shape {
+        rect: inset(shape.rect, sides(far, 0.0)),
+        ..shape
+    };
+    let clip = Layer {
+        clip: Some(plain(inset(shape.rect, sides(0.0, 2.0 * far)))),
+        ..Layer::default()
+    };
+    out.items
+        .extend([Item::layer(clip), shadow(whole, s), Item::Pop]);
 }
 /// Everything of a box but its outline. `whole` is the box its pictures are
 /// laid out in, when that is another one, as with the rows of a table.
@@ -429,18 +487,43 @@ pub fn background(
     art: &mut dyn Gallery,
 ) {
     if !is_clear(skin.background) && skin.background_clip != Area::Text {
-        out.push(Item::Fill {
+        let fill = Item::Fill {
             shape: f.shape(skin, skin.background_clip),
             brush: Brush::Solid(skin.background),
-        });
+        };
+        on_edge(out, skin, f, skin.background_clip, |out| out.push(fill));
     }
     for l in skin.layers.iter().rev() {
         if l.clip == Area::Text {
             continue;
         }
         let shown = f.shape(skin, l.clip);
-        layer(out, l, whole.unwrap_or(f).area(l.origin), shown, art);
+        let room = whole.unwrap_or(f).area(l.origin);
+        on_edge(out, skin, f, l.clip, |out| layer(out, l, room, shown, art));
     }
+}
+/// Paints something and, where it is meant for the border alone, takes away
+/// what lies within that.
+fn on_edge(out: &mut Sink, skin: &Skin, f: &Frame, clip: Area, paint: impl FnOnce(&mut Sink)) {
+    if !clip.is_in_edge() {
+        return paint(out);
+    }
+    let own = Layer {
+        apart: true,
+        ..Layer::default()
+    };
+    let less = Layer {
+        blend: Blend::Erase,
+        ..Layer::default()
+    };
+    out.push(Item::layer(own));
+    paint(out);
+    let inner = Item::Fill {
+        shape: f.shape(skin, Area::Padding),
+        brush: Brush::Solid(Color([0, 0, 0, 255])),
+    };
+    out.items
+        .extend([Item::layer(less), inner, Item::Pop, Item::Pop]);
 }
 /// One picture of a background, laid out in `room`.
 pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn Gallery) {
@@ -478,6 +561,10 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
     let mut step = [0.0; 2];
     let mut at = [0.0; 2];
     for i in 0..2 {
+        // Less than a dot cannot be told apart, and would only be many.
+        if l.repeat[i] == Repeat::Yes {
+            tile[i] = tile[i].max(1.0);
+        }
         let free = room.size[i] - tile[i];
         at[i] = room.at[i] + l.at[i].of(free);
         match l.repeat[i] {
@@ -666,15 +753,44 @@ pub fn fitted(
 pub fn outline(out: &mut Sink, skin: &Skin, f: &Frame) {
     let Some(o) = &skin.outline else { return };
     let edge = f.shape(skin, Area::Border);
+    let by = o.offset + o.width;
+    let mut shape = grown(edge, by);
+    // However far inside it is, its two sides meet in the middle at most.
+    for i in 0..2 {
+        let least = 2.0 * o.width;
+        if by < 0.0 && shape.rect.size[i] < least {
+            shape.rect.size[i] = least;
+            shape.rect.at[i] = edge.rect.at[i] + edge.rect.size[i] / 2.0 - o.width;
+        }
+    }
     out.push(Item::Border {
-        shape: grown(edge, o.offset + o.width),
+        shape,
         widths: [o.width; 4],
         styles: [o.style; 4],
         colors: [o.color; 4],
     });
 }
 
-/// What of a box a `clip-path` leaves.
+/// What of a box a `clip-path` leaves. `margin` is what is around it.
+pub fn clip(l: &mut Layer, c: &Clipping, f: &Frame, margin: [f32; 4], skin: &Skin) {
+    let area = match c.within {
+        Within::Margin | Within::Border => Area::Border,
+        Within::Padding => Area::Padding,
+        Within::Content => Area::Content,
+    };
+    let mut edge = f.shape(skin, area);
+    if c.within == Within::Margin {
+        edge.rect = inset(edge.rect, margin.map(|m| -m));
+        for (r, sides) in edge.radii.iter_mut().zip([[3, 0], [1, 0], [1, 2], [3, 2]]) {
+            *r = [0, 1].map(|i| kobo_flow::style::round_with(r[i], margin[sides[i]]));
+        }
+    }
+    match &c.shape {
+        Some(s) => cut(l, s, edge.rect),
+        None => l.clip = Some(edge),
+    }
+}
+/// What a shape leaves of a box.
 pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
     let [w, h] = r.size;
     match c {
@@ -683,22 +799,16 @@ pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
             let rect = inset(r, std::array::from_fn(|i| sides[i].of(wide(i))));
             l.clip = Some(Shape {
                 rect,
-                radii: corners(radii, rect.size),
+                radii: corners_of(radii, r.size, rect.size, [false; 4]),
                 bends: Default::default(),
             });
         }
         Cut::Ellipse(radii, at, circle) => {
             let c = [at[0].of(w), at[1].of(h)];
-            let near = |i: usize| c[i].abs().min((r.size[i] - c[i]).abs());
-            let whole = [w, h];
-            let both = w.hypot(h) / std::f32::consts::SQRT_2;
-            let r_of = |i: usize| match &radii[if *circle { 0 } else { i }] {
-                Some(s) if *circle => s.of(both),
-                Some(s) => s.of(whole[i]),
-                None if *circle => near(0).min(near(1)),
-                None => near(i),
-            };
-            let radii = [r_of(0).max(0.0), r_of(1).max(0.0)];
+            let across = w.hypot(h) / std::f32::consts::SQRT_2;
+            let whole = if *circle { [across; 2] } else { [w, h] };
+            let radii = [0, 1].map(|i| radii[i].within(whole[i]));
+            let radii = Radius::both(&radii, c, r.size, *circle);
             l.clip = Some(Shape {
                 rect: Rect {
                     at: [r.at[0] + c[0] - radii[0], r.at[1] + c[1] - radii[1]],
@@ -708,15 +818,19 @@ pub fn cut(l: &mut Layer, c: &Cut, r: Rect) {
                 bends: Default::default(),
             });
         }
-        Cut::Polygon(all) => {
+        Cut::Polygon(all, is_odd) => {
+            l.is_odd = *is_odd;
             let one = |p: &[Size; 2]| [r.at[0] + p[0].of(w), r.at[1] + p[1].of(h)];
             l.corners = Some(all.iter().map(one).collect());
         }
-        Cut::Line(t) => {
+        Cut::Line(t, zoom) => {
             // Of a line that is none nothing is seen.
             let all = crate::boxes::along::ring(t, [f64::from(w), f64::from(h)]);
             let all = all.unwrap_or_default().into_iter();
-            l.corners = Some(all.map(|p| [r.at[0] + p[0], r.at[1] + p[1]]).collect());
+            let one = |p: [f32; 2]| [r.at[0] + p[0] * zoom, r.at[1] + p[1] * zoom];
+            l.corners = Some(all.map(one).collect());
+            let args = t.split_once('(').map_or("", |a| a.1);
+            l.is_odd = args.trim_start().starts_with("evenodd");
         }
     }
 }
@@ -735,14 +849,21 @@ mod tests {
     fn a_path_cuts_a_box_with_the_holes_that_are_in_it() {
         let c = "path(evenodd, \"M0 0h9v9h-9z M3 3h3v3h-3z\")";
         let mut l = Layer::default();
-        cut(&mut l, &Cut::Line(c.into()), rect(10.0, 20.0, 50.0, 50.0));
+        cut(
+            &mut l,
+            &Cut::Line(c.into(), 1.0),
+            rect(10.0, 20.0, 50.0, 50.0),
+        );
         let all = l.corners.take().unwrap();
         let sides = all.iter().zip(all.iter().skip(1));
         let area: f32 = sides.map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f32>() / 2.0;
         assert_eq!((all[0], area.abs()), ([10.0, 20.0], 72.0));
         cut(
             &mut l,
-            &Cut::Line("shape(from center, hline to right, vline to bottom)".into()),
+            &Cut::Line(
+                "shape(from center, hline to right, vline to bottom)".into(),
+                1.0,
+            ),
             rect(0.0, 0.0, 50.0, 40.0),
         );
         assert_eq!(l.corners.unwrap()[1], [50.0, 20.0]);
@@ -750,10 +871,10 @@ mod tests {
     #[test]
     fn corners_that_would_meet_become_a_half_circle() {
         let r = std::array::from_fn(|_| [Size::Sum(999.0, 0.0), Size::Sum(999.0, 0.0)]);
-        assert_eq!(corners(&r, [100.0, 40.0]), [[20.0; 2]; 4]);
+        assert_eq!(corners(&r, [100.0, 40.0], [false; 4]), [[20.0; 2]; 4]);
         // The largest number there is, which is how pages ask for round ends.
         let r = std::array::from_fn(|_| [Size::Sum(f32::MAX, 0.0), Size::Sum(f32::MAX, 0.0)]);
-        for r in corners(&r, [100.0, 40.0]).into_iter().flatten() {
+        for r in corners(&r, [100.0, 40.0], [false; 4]).into_iter().flatten() {
             assert!((r - 20.0).abs() < 0.01, "{r}");
         }
     }
@@ -776,7 +897,7 @@ mod tests {
             nth: 0,
             still: false,
             blend: Blend::Normal,
-            less: false,
+            by_light: false,
         };
         struct One;
         impl Gallery for One {
@@ -796,10 +917,49 @@ mod tests {
         assert_eq!((*to, *repeats), (rect(90.0, 10.0, 10.0, 10.0), [false; 2]));
     }
     #[test]
+    fn a_box_cut_to_one_of_its_parts_keeps_its_round_corners() {
+        let mut skin = Skin::plain();
+        skin.radii = Some(std::array::from_fn(|_| {
+            [Size::Sum(20.0, 0.0), Size::Sum(20.0, 0.0)]
+        }));
+        let f = Frame {
+            border: rect(10.0, 10.0, 100.0, 100.0),
+            widths: [5.0; 4],
+            ..Frame::default()
+        };
+        let cut_to = |within| {
+            let mut l = Layer::default();
+            let c = Clipping {
+                shape: None,
+                within,
+            };
+            clip(&mut l, &c, &f, [20.0; 4], &skin);
+            l.clip.expect("a shape")
+        };
+        let inner = cut_to(Within::Padding);
+        assert_eq!(inner.rect, rect(15.0, 15.0, 90.0, 90.0));
+        assert_eq!(inner.radii, [[15.0; 2]; 4]);
+        let outer = cut_to(Within::Margin);
+        assert_eq!(outer.rect, rect(-10.0, -10.0, 140.0, 140.0));
+        assert_eq!(outer.radii, [[40.0; 2]; 4]);
+    }
+    #[test]
+    fn a_share_in_a_round_inset_is_one_of_the_whole_box() {
+        let mut l = Layer::default();
+        let part = || Size::Sum(0.0, 0.1);
+        let c = Cut::Inset(
+            std::array::from_fn(|_| Size::Sum(20.0, 0.0)),
+            std::array::from_fn(|_| [part(), part()]),
+        );
+        cut(&mut l, &c, rect(0.0, 0.0, 100.0, 100.0));
+        assert_eq!(l.clip.expect("a shape").radii, [[10.0; 2]; 4]);
+    }
+    #[test]
     fn a_circle_cut_out_of_a_box_reaches_the_nearest_side() {
         let mut l = Layer::default();
         let half = || [Size::Sum(0.0, 0.5), Size::Sum(0.0, 0.5)];
-        let c = Cut::Ellipse([None, None], half(), true);
+        let near = || crate::scene::skin::Wide::To(Radius::NEAR);
+        let c = Cut::Ellipse([near(), near()], half(), true);
         cut(&mut l, &c, rect(0.0, 0.0, 40.0, 20.0));
         let clip = l.clip.expect("a shape");
         assert_eq!(clip.rect, rect(10.0, 0.0, 20.0, 20.0));

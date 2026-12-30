@@ -32,7 +32,7 @@ impl Part for Known {
 /// Paths shorter than this are read as quickly as looked for.
 const SHORT: usize = 100;
 
-fn value(vm: &mut Vm, n: NodeId, name: &str) -> String {
+pub(super) fn value(vm: &mut Vm, n: NodeId, name: &str) -> String {
     cascade::named(vm, (n, 0), name).to_string()
 }
 /// The same for what few elements have, without a look at what is around them.
@@ -49,11 +49,32 @@ fn back(m: &M, at: P) -> Option<P> {
 /// The elements of a drawing at a place in view, the topmost first.
 pub fn under(vm: &mut Vm, svg: NodeId, at: P) -> Vec<NodeId> {
     let m = super::to_screen(vm, svg, true);
+    let mut work = Vec::new();
+    push_kids(vm, svg, &m, None, 0, &mut work);
+    walk(vm, work, at)
+}
+/// What an element that uses another one shows of it at a place in view: the
+/// element that is touched there and all around it, as far as they are used.
+pub fn used_at(vm: &mut Vm, n: NodeId, at: P) -> Vec<NodeId> {
+    let m = super::to_screen(vm, n, true);
+    let Some((what, by)) = used(vm, n) else {
+        return Vec::new();
+    };
+    let m = times(&m, &by);
+    let mut work = Vec::new();
+    match is(&page(vm).dom, what, "symbol") {
+        true => push_kids(vm, what, &m, None, 1, &mut work),
+        false => work.push((what, m, None, 1)),
+    }
+    let found = walk(vm, work, at);
+    let dom = &page(vm).dom;
+    let up = |k: &NodeId| dom.parent(*k).filter(|_| *k != what);
+    std::iter::successors(found.first().copied(), up).collect()
+}
+fn walk(vm: &mut Vm, mut work: Vec<Work>, at: P) -> Vec<NodeId> {
     let mut out = Vec::new();
     // What is used may use others, twice each.
     let mut left = 100_000u32;
-    let mut work = Vec::new();
-    push_kids(vm, svg, &m, None, 0, &mut work);
     while let Some((n, m, stands_for, deep)) = work.pop() {
         left = left.saturating_sub(1);
         if left == 0 {
@@ -79,11 +100,31 @@ pub fn under(vm: &mut Vm, svg: NodeId, at: P) -> Vec<NodeId> {
         let told = stands_for.unwrap_or(n);
         let touch = value(vm, n, "pointer-events").to_ascii_lowercase();
         if touch == "bounding-box" {
-            let r = shape::bounds(vm, n);
+            let r = match &*tag {
+                // One within another has the place that it was given.
+                "svg" => {
+                    let (w, h) = shape::size_of(vm, n);
+                    let x = length(vm, n, "x").unwrap_or(0.0);
+                    let y = length(vm, n, "y").unwrap_or(0.0);
+                    Some(crate::rect::Rect::new(x, y, w, h))
+                }
+                _ => shape::bounds(vm, n),
+            };
             let is_in = back(&m, at).zip(r).is_some_and(|((x, y), r)| {
                 (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
             });
-            out.extend(is_in.then_some(told));
+            if is_in {
+                // Of a text it is the part whose letter is there.
+                let letter = match tag == "text" {
+                    true => back(&m, at).and_then(|p| {
+                        let laid = super::text::of(vm, n);
+                        let i = laid.signs.iter().rposition(|s| s.holds(p))?;
+                        laid.owner(i)
+                    }),
+                    false => None,
+                };
+                out.push(stands_for.or(letter).unwrap_or(n));
+            }
         }
         match &*tag {
             "svg" => {
@@ -175,7 +216,7 @@ fn push_kids(
 }
 /// Whether what an element is filled with, and the line around it, can be
 /// touched.
-fn takes(vm: &mut Vm, n: NodeId, touch: &str) -> [bool; 2] {
+pub(super) fn takes(vm: &mut Vm, n: NodeId, touch: &str) -> [bool; 2] {
     let mut painted = |name: &str| value(vm, n, name) != "none";
     let mut out = match touch {
         "none" | "bounding-box" => return [false; 2],
@@ -215,9 +256,49 @@ fn is_on_shape(vm: &mut Vm, n: NodeId, tag: &str, touch: &str, m: &M, at: P) -> 
     }
     stroke && is_on_line(vm, n, &outline, m, p)
 }
-fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
+pub(super) fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
     let wide = value(vm, n, "stroke-width");
     shape::read(vm, n, "stroke-width", &wide).map_or(1.0, |w| w.max(0.0))
+}
+/// Where all that is drawn of a part of a drawing is seen, its line included.
+pub fn painted_in_view(vm: &mut Vm, n: NodeId) -> Option<crate::rect::Rect> {
+    const LINED: [&str; 9] = [
+        "rect", "circle", "ellipse", "line", "path", "polygon", "polyline", "text", "tspan",
+    ];
+    let (m, mut r) = super::place_in_view(vm, n)?;
+    let has_line = LINED.iter().any(|t| is(&page(vm).dom, n, t));
+    if has_line && value(vm, n, "stroke") != "none" {
+        r = r.grown([line_width(vm, n) / 2.0; 4]);
+    }
+    Some(super::around(&m, r))
+}
+/// The rectangle around what the clip path that a part of a drawing names lets
+/// through, in view. `None` in it is nothing, and `None` alone means that there
+/// is none.
+pub fn left_by_clip(vm: &mut Vm, n: NodeId) -> Option<Option<crate::rect::Rect>> {
+    let clip = own(vm, n, "clip-path").filter(|c| c.starts_with("url("))?;
+    let by = named_by(vm, n, &clip)?;
+    let mut m = super::to_screen(vm, n, true);
+    let units = page(vm).dom.attr(by, &LocalName::from("clipPathUnits"));
+    if units.is_some_and(|t| t.to_str() == "objectBoundingBox") {
+        let b = shape::bounds(vm, n)?;
+        let mut into = crate::css::matrix::ONE;
+        (into[0], into[5], into[12], into[13]) = (b.width, b.height, b.x, b.y);
+        m = times(&m, &into);
+    }
+    let kids: Vec<NodeId> = page(vm).dom.children(by).collect();
+    let mut all: Option<crate::rect::Rect> = None;
+    for k in kids {
+        let Some(r) = shape::bounds(vm, k) else {
+            continue;
+        };
+        let r = match moved_by(vm, k) {
+            Some(own) => super::around(&times(&m, &own), r),
+            None => super::around(&m, r),
+        };
+        all = Some(all.map_or(r, |a| crate::boxes::query::joined(&[a, r])));
+    }
+    Some(all)
 }
 /// Whether a point is nowhere near a path, which is known without reading it
 /// once more.
@@ -229,6 +310,8 @@ fn is_far(vm: &mut Vm, n: NodeId, m: &M, p: P, wide: f64) -> bool {
     let Some([l, t, r, b]) = box_of(vm, n) else {
         return true;
     };
+    // One that does not grow with the drawing does with a `zoom` of the page.
+    let wide = wide * super::zoom_of(vm, n).max(1.0);
     let room = line_room(m, wide) + 1.0;
     p.0 < l - room || p.0 > r + room || p.1 < t - room || p.1 > b + room
 }
@@ -295,8 +378,10 @@ pub fn is_on_line(vm: &mut Vm, n: NodeId, outline: &Outline, m: &M, p: P) -> boo
     let steady = own(vm, n, "vector-effect").as_deref() == Some("non-scaling-stroke");
     let (mut outline, mut p) = (std::borrow::Cow::Borrowed(outline), p);
     if steady {
-        // Its line is drawn where it is seen and not in the drawing.
-        let mut m = *m;
+        // Its line is drawn where it is seen and not in the drawing, though a
+        // `zoom` makes that wider too.
+        let less = 1.0 / super::zoom_of(vm, n);
+        let mut m = times(&crate::matrix::plane([less, 0.0, 0.0, less, 0.0, 0.0]), m);
         (m[12], m[13]) = (0.0, 0.0);
         let [x, y, ..] = moved(&m, [p.0, p.1, 0.0, 1.0]);
         (p, outline) = ((x, y), std::borrow::Cow::Owned(outline.placed(&m)));
@@ -385,7 +470,7 @@ fn is_in_clip(vm: &mut Vm, n: NodeId, m: &M, at: P, deep: u32) -> bool {
     is_in_path(vm, by, m, at, bounds, deep)
 }
 /// The clip path that an element names.
-fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
+pub(super) fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
     let id = clip.split_once('#')?.1.split(['"', ')']).next()?;
     let dom = &page(vm).dom;
     let found = dom.by_id(dom.root(n), &id.into());
@@ -426,8 +511,12 @@ pub fn is_in_clip_of_box(
     let Some(by) = named_by(vm, n, clip) else {
         return true;
     };
-    let r = crate::rect::Rect::new(0.0, 0.0, spot.size[0], spot.size[1]);
-    is_in_path(vm, by, &crate::css::matrix::ONE, spot.at, Some(r), 0)
+    // What is in a clip path tells its lengths as if nothing were enlarged.
+    let zoom = cascade::base(vm, (n, 0)).zoom;
+    let [w, h] = spot.size.map(|x| x / zoom);
+    let r = crate::rect::Rect::new(0.0, 0.0, w, h);
+    let at = (spot.at.0 / zoom, spot.at.1 / zoom);
+    is_in_path(vm, by, &crate::css::matrix::ONE, at, Some(r), 0)
 }
 /// Whether a place is in a clip path, for what has these bounds.
 fn is_in_path(
@@ -444,15 +533,17 @@ fn is_in_path(
     }
     let mut m = *m;
     let of_box = dom.attr(by, &LocalName::from("clipPathUnits"));
-    if of_box.is_some_and(|u| &*u.to_str() == "objectBoundingBox") {
+    let of_box = of_box.is_some_and(|u| &*u.to_str() == "objectBoundingBox");
+    // It is moved in the units of what it cuts, not in shares of the box.
+    if let Some(own) = moved_by(vm, by) {
+        m = times(&m, &own);
+    }
+    if of_box {
         let Some(r) = bounds else {
             return false;
         };
         let own = [r.width, 0.0, 0.0, r.height, r.x, r.y];
         m = times(&m, &crate::matrix::plane(own));
-    }
-    if let Some(own) = moved_by(vm, by) {
-        m = times(&m, &own);
     }
     if !is_in_clip(vm, by, &m, at, deep + 1) {
         return false;

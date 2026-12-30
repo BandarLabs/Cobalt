@@ -12,6 +12,7 @@ use crate::forms::{self, Type};
 use crate::page::{page, Page};
 use kobo_dom::{local_name, ns, Data, LocalName, NodeId, Text};
 use kobo_js::Vm;
+use std::collections::HashMap;
 
 /// How far elements in elements are followed, and lists of names to others.
 const DEEPEST: usize = 200;
@@ -104,14 +105,17 @@ fn has(list: &str, word: &str) -> bool {
 }
 /// An attribute that says something.
 fn said(p: &Page, n: NodeId, name: &str) -> Option<String> {
-    let t = p.dom.attr(n, &LocalName::from(name))?;
+    let own = p.dom.attr(n, &LocalName::from(name));
+    let t = own.or_else(|| crate::internals::says(p, n, name))?;
     Some(choice::collapse(t).to_str()).filter(|t| !t.is_empty())
 }
 
 /// What an element is, by the words that `role` has. An element that is there
 /// for its looks alone is `generic`.
 pub fn role(vm: &mut Vm, n: NodeId) -> &'static str {
-    let own = page(vm).dom.attr(n, &local_name!("role"));
+    let p = page(vm);
+    let own = p.dom.attr(n, &local_name!("role"));
+    let own = own.or_else(|| crate::internals::says(p, n, "role"));
     let words = own.map(|t| t.to_str().to_ascii_lowercase());
     for word in words.iter().flat_map(|t| t.split_ascii_whitespace()) {
         let Some(role) = known(word) else {
@@ -124,13 +128,30 @@ pub fn role(vm: &mut Vm, n: NodeId) -> &'static str {
             _ => return role,
         }
     }
-    by_element(vm, n)
+    let own = by_element(vm, n);
+    let is_button = own == "button" && page(vm).dom.is_html(n, &local_name!("button"));
+    if !is_button && own != "generic" {
+        return own;
+    }
+    if let Some(role) = focus::group::role(vm, n, is_button) {
+        return role;
+    }
+    if is_button || !page(vm).dom.has_attr(n, &local_name!("popover")) {
+        return own;
+    }
+    // What comes up over the page is at least something that belongs together,
+    // and until then it is not there for anybody.
+    match cascade::is_shown(vm, n) {
+        true => "group",
+        false => "none",
+    }
 }
 fn known(word: &str) -> Option<&'static str> {
     has(ROLES, word).then_some(())?;
     Some(match word {
         "img" => "image",
         "presentation" => "none",
+        "directory" => "list",
         _ => ROLES.split(' ').find(|r| *r == word)?,
     })
 }
@@ -334,6 +355,9 @@ struct Walk<'v> {
     left: u32,
     /// The elements that are being named, one for the sake of the other.
     path: Vec<NodeId>,
+    /// Those that another element has said are its own, with that one, once
+    /// somebody had to know.
+    moved: Option<HashMap<NodeId, NodeId>>,
 }
 impl Walk<'_> {
     fn new(vm: &mut Vm) -> Walk<'_> {
@@ -341,7 +365,34 @@ impl Walk<'_> {
             vm,
             left: MOST,
             path: Vec::new(),
+            moved: None,
         }
+    }
+    /// The element that has taken this one from where it stands. One that is
+    /// hidden takes none.
+    fn owner(&mut self, n: NodeId) -> Option<NodeId> {
+        let name = LocalName::from("aria-owns");
+        if self.moved.is_none() {
+            let p = page(self.vm);
+            let mut all = HashMap::new();
+            let owners: Vec<_> = { p.dom.descendants(p.dom.root(n)) }
+                .filter(|&o| p.dom.has_attr(o, &name))
+                .collect();
+            for o in owners {
+                let hidden = |p: &Page, a| said(p, a, "aria-hidden").as_deref() == Some("true");
+                let p = page(self.vm);
+                let mut up = std::iter::successors(Some(o), |&a| p.dom.composed_parent(a));
+                if up.any(|a| hidden(p, a)) || !cascade::is_shown(self.vm, o) {
+                    continue;
+                }
+                let of = crate::reflect::referred(page(self.vm), o, &name);
+                for t in of.into_iter().flatten() {
+                    all.entry(t).or_insert(o);
+                }
+            }
+            self.moved = Some(all);
+        }
+        self.moved.as_ref()?.get(&n).copied()
     }
     fn name(&mut self, n: NodeId, how: How) -> String {
         if self.left == 0 || self.path.len() >= DEEPEST {
@@ -393,7 +444,10 @@ impl Walk<'_> {
     }
     /// The names of those that `aria-labelledby` leads to.
     fn of_others(&mut self, n: NodeId) -> Option<String> {
-        let all = crate::reflect::referred(page(self.vm), n, &"aria-labelledby".into())?;
+        let p = page(self.vm);
+        let all = crate::reflect::referred(p, n, &"aria-labelledby".into());
+        let all = all.or_else(|| crate::internals::labelled_by(p, n))?;
+        let all: Vec<_> = all.into_iter().filter_map(|l| p.dom.meant_by(l)).collect();
         let mut out = Vec::new();
         for l in all {
             let unseen = !cascade::is_shown(self.vm, l) || !self.is_seen(l);
@@ -538,8 +592,25 @@ impl Walk<'_> {
             None if p.dom.is_slot(n) => p.dom.flattened_nodes(n),
             None => p.dom.children(n).collect(),
         };
+        // Only what has a name can be moved, which most of a page has not.
+        let named = inside.iter().copied();
+        let named: Vec<_> = named
+            .filter(|&c| p.dom.has_attr(c, &local_name!("id")))
+            .collect();
         let own = crate::reflect::referred(p, n, &"aria-owns".into());
-        inside.extend(own.into_iter().flatten());
+        for c in named {
+            if self
+                .owner(c)
+                .is_some_and(|o| o != n && !self.path.contains(&c))
+            {
+                inside.retain(|&x| x != c);
+            }
+        }
+        for c in own.into_iter().flatten() {
+            if cascade::is_shown(self.vm, c) {
+                inside.push(c);
+            }
+        }
         let says = how.unseen || self.is_seen(n);
         for c in inside {
             if self.left == 0 {
@@ -659,6 +730,20 @@ mod tests {
     }
 
     #[test]
+    fn a_popover_belongs_together_once_it_is_seen_and_is_nothing_before() {
+        is("<div popover ask>a</div>", "none", "");
+        is(
+            "<div popover ask style='display: block'>a</div>",
+            "group",
+            "",
+        );
+        is(
+            "<nav popover ask style='display: block'>a</nav>",
+            "navigation",
+            "",
+        );
+    }
+    #[test]
     fn the_elements_are_in_the_order_in_which_they_are_looked_for() {
         assert!(ELEMENTS.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(ELEMENTS.iter().all(|e| has(ROLES, e.1)));
@@ -706,6 +791,42 @@ mod tests {
              <a ask href=#>book</a>",
             "link",
             "New book!",
+        );
+    }
+    #[test]
+    fn what_another_element_owns_is_named_there_and_no_longer_where_it_stands() {
+        is(
+            "<p role=heading ask>Slow <b id=x>car</b></p><p aria-owns=x>The</p>",
+            "heading",
+            "Slow",
+        );
+        is(
+            "<p role=heading ask>Slow <b id=x>car</b></p><p hidden aria-owns=x>The</p>",
+            "heading",
+            "Slow car",
+        );
+        is(
+            "<a href=# ask aria-owns=x>Home</a><div hidden><b id=x>away</b></div>",
+            "link",
+            "Home",
+        );
+    }
+    #[test]
+    fn a_custom_element_says_what_it_is_unless_an_attribute_does() {
+        let made = "<script>customElements.define('x-y', class extends HTMLElement { \
+            constructor() { super(); const i = this.attachInternals(); \
+            i.role = 'switch'; i.ariaLabel = 'Light' } })</script>";
+        is(&format!("{made}<x-y ask></x-y>"), "switch", "Light");
+        let told = format!("{made}<x-y ask role=button aria-label=Lamp></x-y>");
+        is(&told, "button", "Lamp");
+    }
+    #[test]
+    fn a_label_that_names_a_host_is_that_of_the_element_inside() {
+        is(
+            "<span id=h><template shadowrootmode=open shadowrootreferencetarget=x>no \
+             <i id=x>yes</i></template></span><button ask aria-labelledby=h>Go</button>",
+            "button",
+            "yes",
         );
     }
     #[test]

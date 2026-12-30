@@ -21,12 +21,13 @@ pub use service::{
 
 use crate::budget::TASK;
 use crate::cloning::{write, Message};
+use crate::embedding::Embeds;
 use crate::error::dom_error;
 use crate::event::{trusted, Target, CANCELABLE, ERROR_EVENT, EVENT_TARGET, QUIET};
 use crate::fetch::load::{Answer, Ask, Awaited, Stage};
 use crate::handler::on;
 use crate::idl::{construct, illegal_this, need, op, plain_data, ro, Interface, INTERFACE};
-use crate::modules::{For, Found};
+use crate::modules::{For, Found, How, Known};
 use crate::net::{Arrival, Head, Mode, Request};
 use crate::page::{page, Page, Part};
 use crate::rest::{opened, Aside};
@@ -34,6 +35,7 @@ use crate::task::Run;
 use crate::trusted::{comply_as, Kind as Trusted};
 use crate::windows::{Origin, MAIN};
 use crate::{conv, messaging, script, task};
+use kobo_js::agents::Ticket;
 use kobo_js::{Call, Ended, Marker, Obj, RealmId, Res, Script, Value, Vm};
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
@@ -86,9 +88,9 @@ impl kobo_js::data::HostData for SharedObject {
     }
 }
 
-/// So many are there at once. Each has a library of its own, and most pages
-/// want one or two.
-const MOST: usize = 8;
+/// So many are there at once. Most pages want one or two. What they keep is
+/// weighed besides, so that few large ones find no room for more either.
+const MOST: usize = 24;
 /// How long a worker goes on before something else has a turn, once the page is
 /// there and while it still loads.
 const SLICE: Duration = Duration::from_millis(100);
@@ -103,6 +105,9 @@ const WEIGHED: usize = 4;
 /// longer than a turn of the page one thing it does may take in all.
 const CHANCES: u32 = 3;
 const PATIENCE: u32 = 4;
+/// How long a shared worker goes on that wants to outlive those who have it, so
+/// that the next page of its site finds it as the last one has left it.
+const LINGERS: Duration = Duration::from_secs(30);
 /// How many files are fetched because a script names them.
 const FILES: usize = 64;
 
@@ -154,11 +159,14 @@ enum Wait {
     /// where they were asked for, in case one fails.
     Files(VecDeque<String>, Value),
     Request(Box<Asked>),
+    /// Another script that wakes it at its place in shared memory, or this
+    /// moment.
+    Woken(Ticket, Option<Instant>),
 }
 impl Wait {
     fn trace(&self, m: &mut Marker) {
         match self {
-            Wait::Rest => {}
+            Wait::Rest | Wait::Woken(..) => {}
             Wait::Files(_, v) => m.value(*v),
             Wait::Request(a) => m.object(a.object),
         }
@@ -198,10 +206,17 @@ struct Worker {
     owner: RealmId,
     /// Others who have connected to it, for one that is shared.
     more: Vec<RealmId>,
+    /// It is to outlive those who have it, and until when it does once all of
+    /// them have gone.
+    lingers: bool,
+    until: Option<Instant>,
     /// Whose worker it is, which is not what it is itself when its script is in
     /// its address.
     site: Origin,
     origin: Origin,
+    /// Under which name its maker keeps things. A shared one is not the same
+    /// below another site.
+    place: String,
     secure: bool,
     /// Its page or its own server says what it may ask for.
     ruled: bool,
@@ -254,8 +269,11 @@ impl Worker {
             kind,
             owner,
             more: Vec::new(),
+            lingers: false,
+            until: None,
             site,
             origin,
+            place: String::new(),
             secure: false,
             ruled: false,
             source: None,
@@ -426,6 +444,12 @@ fn known(p: &Page) -> Option<&Workers> {
 
 // ---- What others ask ----
 
+/// Whether a window has a worker that goes on.
+pub fn has_owner(p: &Page, r: RealmId) -> bool {
+    let mut all = known(p).into_iter().flat_map(|w| &w.all);
+    all.any(|w| w.is_alive() && (w.owner == r || w.more.contains(&r)))
+}
+
 /// What a realm knows about being a worker's.
 #[derive(Default)]
 struct Scope {
@@ -499,6 +523,11 @@ pub fn turn_of(vm: &mut Vm) -> u32 {
 pub fn maker_of(p: &Page, r: RealmId) -> Option<RealmId> {
     known(p)?.at(r).map(|w| w.owner)
 }
+/// Whether a realm is that of a worker which belongs to its maker alone.
+pub fn is_made_for_one(p: &Page, r: RealmId) -> bool {
+    let w = known(p).and_then(|all| all.at(r));
+    w.is_some_and(|w| matches!(w.kind, Kind::Dedicated(_)))
+}
 /// Whether a realm is that of a worker whose tasks may run.
 pub fn is_live(p: &Page, r: RealmId) -> bool {
     known(p).is_some_and(|w| w.at(r).is_some_and(|w| !w.closing))
@@ -538,6 +567,15 @@ pub fn maker_doc(vm: &mut Vm) -> Option<kobo_dom::NodeId> {
     page(vm).doc_of(owner)
 }
 
+/// Whoever has made the module worker that runs, if that is like no other site,
+/// as its script stands in its address. What it needs before it runs is brought
+/// in the name of its maker.
+pub fn speaks_for(vm: &mut Vm) -> Option<RealmId> {
+    let r = vm.realm();
+    let w = known(page(vm))?.at(r)?;
+    (w.module && w.origin != w.site).then_some(w.owner)
+}
+
 // ---- Making one ----
 
 fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
@@ -557,6 +595,13 @@ fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
     } else {
         read_options(vm, options)?
     };
+    let lingers = match shared && !named {
+        true => match conv::member(vm, options, "extendedLifetime")? {
+            Some(v) => vm.truthy(v),
+            None => false,
+        },
+        false => false,
+    };
     let Some(url) = crate::url_class::found(vm, &address) else {
         return crate::url_class::refuse(vm);
     };
@@ -565,6 +610,7 @@ fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
         url,
         module,
         credentials,
+        lingers,
     };
     if shared {
         return make_shared(vm, c, plan);
@@ -581,6 +627,7 @@ struct Plan {
     url: String,
     module: bool,
     credentials: usize,
+    lingers: bool,
 }
 fn make_shared(vm: &mut Vm, c: &Call, plan: Plan) -> Res<Value> {
     let [port, other] = messaging::new_pair(vm);
@@ -588,13 +635,17 @@ fn make_shared(vm: &mut Vm, c: &Call, plan: Plan) -> Res<Value> {
     let o = v.as_object().expect("just made");
     let connect = write(vm, Value::NULL, &[other.into()])?;
     let (own, r) = (page(vm).origin.clone(), vm.realm());
+    let place = crate::blob::place_of(page(vm), r);
     let there = workers(page(vm)).all.iter_mut().find(|w| {
         let shared = matches!(w.kind, Kind::Shared(_));
         let same = w.asked_for == plan.url && w.name == plan.name && w.site == own;
-        shared && same && w.is_alive() && !w.closing
+        shared && same && w.place == place && w.is_alive() && !w.closing
     });
     let id = match there {
-        Some(w) if (w.module, w.credentials) != (plan.module, plan.credentials) => {
+        Some(w)
+            if (w.module, w.credentials, w.lingers)
+                != (plan.module, plan.credentials, plan.lingers) =>
+        {
             let line = format!(
                 "The shared worker {} runs already, and in another way.",
                 plan.url
@@ -611,7 +662,11 @@ fn make_shared(vm: &mut Vm, c: &Call, plan: Plan) -> Res<Value> {
             if let Kind::Shared(all) = &mut w.kind {
                 all.push((o, r));
             }
-            w.more.push(r);
+            match w.until.take() {
+                // Nobody had it any more.
+                Some(_) => w.owner = r,
+                None => w.more.push(r),
+            }
             w.id
         }
         None => {
@@ -630,6 +685,9 @@ fn next_id(vm: &mut Vm) -> u32 {
 }
 /// The place of `same-origin` in the list of what `credentials` can be.
 const SAME_SITE: usize = 1;
+/// That of `omit`, and that of `include`.
+const NOBODY: usize = 0;
+const ANYBODY: usize = 2;
 fn read_options(vm: &mut Vm, options: Value) -> Res<(String, bool, usize)> {
     // The members of a dictionary are read in the order of their names.
     let credentials = match conv::member(vm, options, "credentials")? {
@@ -677,6 +735,7 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         url,
         module,
         credentials,
+        lingers,
     } = plan;
     let room = has_room(vm);
     let secure = crate::window::is_secure(vm);
@@ -702,6 +761,9 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         _ => "worker",
     };
     request.mode = Mode::SameOrigin;
+    // One that is no module is asked for as if nothing had been said.
+    request.credentials = !module || credentials != NOBODY;
+    let place = crate::blob::place_of(p, owner);
     workers(p).all.push(Worker {
         name,
         asked_for,
@@ -709,6 +771,8 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
         module,
         credentials,
         secure,
+        place,
+        lingers,
         ..Worker::new(id, kind, owner, site, origin)
     });
     let wrong = match (room, elsewhere) {
@@ -784,11 +848,13 @@ fn remove(p: &mut Page, id: u32) {
 /// Lets go of all that is under way in a realm.
 fn leave(p: &mut Page, r: RealmId) {
     p.tasks.forget(r);
+    crate::fetch::load::window_gone(p, r);
     p.wire.borrow_mut().cancel_all(r);
     messaging::forget(p, r);
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
     crate::locks::window_gone(p, r);
+    crate::blob::window_gone(p, r);
     #[cfg(feature = "offline")]
     crate::offline::registry::left(p, r);
     owner_gone(p, r);
@@ -798,6 +864,9 @@ pub fn owner_gone(p: &mut Page, r: RealmId) {
     if known(p).is_none() {
         return;
     }
+    // One that outlives those who have it needs somebody to act for meanwhile.
+    let until = p.tasks.now() + LINGERS;
+    let keeper = (r != MAIN).then(|| (p.origin_of(MAIN).cloned(), crate::blob::place_of(p, MAIN)));
     let all = workers(p);
     for w in &mut all.all {
         w.more.retain(|&o| o != r);
@@ -807,11 +876,27 @@ pub fn owner_gone(p: &mut Page, r: RealmId) {
         // One that is shared goes on for the others who have it.
         if w.owner == r && !w.more.is_empty() {
             w.owner = w.more.remove(0);
+        } else if w.owner == r && w.lingers && w.is_alive() {
+            let is_near =
+                |k: &(Option<Origin>, String)| k.0.as_ref() == Some(&w.site) && k.1 == w.place;
+            if keeper.as_ref().is_some_and(is_near) {
+                (w.owner, w.until) = (MAIN, Some(until));
+            }
         }
     }
     let of = all.all.iter().filter(|w| w.owner == r);
     let of: Vec<u32> = of.map(|w| w.id).collect();
     for id in of {
+        end(p, id);
+        remove(p, id);
+    }
+}
+/// Ends those that have outlived all who had them for long enough.
+fn end_late(p: &mut Page, now: Instant) {
+    let all = workers(p).all.iter();
+    let late = all.filter(|w| w.until.is_some_and(|t| t <= now));
+    let late: Vec<u32> = late.map(|w| w.id).collect();
+    for id in late {
         end(p, id);
         remove(p, id);
     }
@@ -1092,16 +1177,44 @@ fn script_came(p: &mut Page, id: u32, got: Got) {
     if head.url.is_empty() {
         head.url = w.url.clone();
     }
+    let asked = w.url.clone();
     let moved = !w.url.starts_with("data:") && crate::url::origin(&head.url) != w.origin.text();
     if moved || !(w.module || is_script(&head, &head.url)) {
         let why = "there is no script at its address";
         return fail(p, id, why.into());
     }
+    let (owner, next) = (w.owner, Embeds::read(&head.url, &head.headers));
+    let is_made = !head.url.starts_with("http");
+    let alone = matches!(w.kind, Kind::Dedicated(_));
+    let around = p
+        .doc_of(owner)
+        .map_or(Embeds::Anything, |d| crate::csp::embeds(p, d));
+    let tells = p
+        .doc_of(owner)
+        .map_or(Embeds::Anything, |d| crate::embedding::told(p, d).tells);
+    let is_careless = alone && !is_made && next == Embeds::Anything;
+    let (holds, tells) = (around != Embeds::Anything, tells != Embeds::Anything);
+    if is_careless && (holds || tells) {
+        let it = crate::embedding::Withheld {
+            realm: owner,
+            what: "worker initialization",
+            url: asked,
+            dest: None,
+            holds,
+            tells,
+        };
+        p.wire.borrow_mut().withhold(it);
+    }
+    if is_careless && holds {
+        let why = "it takes in anything, and the page around it does not";
+        return fail(p, id, why.into());
+    }
+    let Some(w) = workers(p).get(id) else { return };
     w.url = head.url.clone();
     // Where the page or the worker has rules, a file is asked for when the
     // worker names it, and not before anybody has looked whether it may.
     let owner = w.owner;
-    let has_own = head.header(crate::csp::HEADER).is_some();
+    let has_own = head.header(crate::csp::HEADER).is_some() || next != Embeds::Anything;
     let ruled = has_own || p.doc_of(owner).is_some_and(|d| crate::csp::any_for(p, d));
     // Another service worker may be asked for its files than for its maker's.
     #[cfg(feature = "offline")]
@@ -1239,6 +1352,7 @@ fn is_due(p: &Page, w: &Worker, now: Instant) -> bool {
                 !matches!(next, Some(File::Coming))
             }
             Wait::Request(a) => a.got.is_some() || a.until.is_some_and(|t| t <= now),
+            Wait::Woken(ticket, until) => ticket.is_woken() || until.is_some_and(|t| t <= now),
         };
     }
     !w.arrived.is_empty() || p.tasks.is_due(r)
@@ -1259,6 +1373,7 @@ pub fn next(p: &mut Page) -> Option<u32> {
     }
     end_lost(p);
     let now = p.tasks.now();
+    end_late(p, now);
     let all = known(p)?;
     let due = all.all.iter().filter(|w| is_due(p, w, now)).map(|w| w.id);
     // They come round in the order they were made in.
@@ -1279,14 +1394,22 @@ pub fn next_hungry(p: &mut Page) -> Option<u32> {
 /// When a worker has something to do that is not due yet.
 pub fn next_timer(p: &Page) -> Option<Instant> {
     let all = known(p)?.all.iter();
-    all.filter_map(|w| match w.layers.last() {
-        Some(Layer {
-            wait: Wait::Request(a),
-            ..
-        }) => a.until,
-        Some(_) => None,
-        None => p.tasks.next_of(w.realm?),
+    all.flat_map(|w| {
+        let own = match w.layers.last() {
+            Some(Layer {
+                wait: Wait::Request(a),
+                ..
+            }) => a.until,
+            Some(Layer {
+                wait: Wait::Woken(_, until),
+                ..
+            }) => *until,
+            Some(_) => None,
+            None => w.realm.and_then(|r| p.tasks.next_of(r)),
+        };
+        [own, w.until]
     })
+    .flatten()
     .min()
 }
 
@@ -1397,6 +1520,7 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     w.answered = 0;
     let (url, origin, owner) = (w.url.clone(), w.origin.clone(), w.owner);
     let head = w.source.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    let maker = matches!(w.kind, Kind::Dedicated(_)).then_some(owner);
     let scope = Scope {
         worker: id,
         secure: w.secure,
@@ -1412,6 +1536,7 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     if let Some(maker) = page(vm).doc_of(owner) {
         crate::csp::worker(page(vm), doc, &url, &head, maker);
     }
+    let is_apart = crate::isolation::of_worker(vm, doc, maker);
     let (r, natives) = vm.new_realm(|vm| {
         let (global, r) = (vm.global, vm.realm());
         let p = page(vm);
@@ -1421,9 +1546,11 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
             d.realm = r;
         }
         *p.part::<Scope>() = scope;
+        crate::isolation::set(p, is_apart);
         vm.natives_again(natives, scope::install)
     });
-    let module = workers(page(vm)).get(id).is_some_and(|w| w.module);
+    let asked = workers(page(vm)).get(id).map(|w| (w.module, w.credentials));
+    let (module, credentials) = asked.unwrap_or((false, SAME_SITE));
     let p = page(vm);
     p.tasks.add_worker(r);
     // Whoever can wait for an answer never has to begin again, nor does a
@@ -1450,7 +1577,15 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     };
     vm.in_realm(r, |vm| {
         if module {
-            crate::modules::given(vm, &url, Ok((head, body)), For::Worker)?;
+            let how = How {
+                known: match credentials {
+                    NOBODY => Known::None,
+                    ANYBODY => Known::All,
+                    _ => Known::Own,
+                },
+                ..How::default()
+            };
+            crate::modules::given(vm, &url, Ok((head, body)), how, For::Worker)?;
         } else {
             let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
             let done = match vm.ready_part(Script::new(text, &url)) {
@@ -1590,6 +1725,15 @@ fn go_on(vm: &mut Vm, mut l: Layer) -> Res<Value> {
             }
             crate::rest::go_on(vm, l.aside, Some(told.map(|()| Value::UNDEFINED)))
         }
+        Wait::Woken(ticket, _) => {
+            let how = match ticket.is_woken() {
+                true => "ok",
+                false => "timed-out",
+            };
+            let how = vm.new_str(how);
+            vm.root(how);
+            crate::rest::go_on(vm, l.aside, Some(Ok(how)))
+        }
     }
 }
 /// The script of a worker has run, and it hears of messages from now on.
@@ -1667,7 +1811,8 @@ pub fn after(
     let mut wrong = None;
     if let Some(aside) = aside {
         let wait = asked.unwrap_or(Wait::Rest);
-        let rests = matches!(wait, Wait::Rest);
+        // Whoever is to wake it may still have to hear of it.
+        let rests = matches!(wait, Wait::Rest | Wait::Woken(..));
         w.layers.push(Layer { aside, wait });
         if rests {
             show(page(vm), id);
@@ -1861,7 +2006,12 @@ fn run_file(vm: &mut Vm, url: &str) -> Res<Value> {
     if muted {
         page(vm).scripts.muted.insert(from.clone());
     }
-    vm.eval_part(Script::new(&*text, &from))
+    // Its imports would tell others where it is from.
+    let base = muted.then_some("about:blank");
+    vm.eval_part(Script {
+        base,
+        ..Script::new(&*text, &from)
+    })
 }
 /// Waits for the answer to a request that a script wants to have before it goes
 /// on. An error of the engine means that it is given later.
@@ -1913,6 +2063,22 @@ pub fn wait_for(vm: &mut Vm, object: Obj, ask: Ask, limit: Option<Duration>) -> 
     }
 }
 type Finished = Result<(Answer, Vec<u8>), String>;
+/// Whether whoever runs may wait for another script. The windows of the page and
+/// the workers that others need meanwhile may not.
+pub fn may_wait(vm: &mut Vm) -> bool {
+    page(vm).part_ref::<Scope>().is_some_and(|s| !s.service)
+}
+/// Has the running script put aside until its ticket is called, or for as long
+/// as it says. `false` when it cannot be.
+pub fn wait_woken(vm: &mut Vm, ticket: Ticket, limit: Option<Duration>) -> bool {
+    if !vm.can_park_here() {
+        return false;
+    }
+    let p = page(vm);
+    let until = limit.and_then(|l| p.tasks.now().checked_add(l));
+    workers(p).asked = Some(Wait::Woken(ticket, until));
+    true
+}
 /// What came for the script that was put aside until then.
 fn answer_came(vm: &mut Vm, id: u32, got: Got) {
     // It is taken out, as the load looks at the page itself.

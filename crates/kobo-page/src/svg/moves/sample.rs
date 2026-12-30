@@ -69,22 +69,25 @@ pub fn computed(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Option<String
     let says = b.value(name);
     let k = (n, 0);
     match &*says {
-        "inherit" => {
+        t if t == "inherit" || t == "currentcolor" && name == "color" => {
             let up = page(vm).dom.composed_parent(n)?;
             return super::style(vm, up, name)
                 .or_else(|| Some(cascade::named(vm, (up, 0), name).to_string()));
         }
-        "currentcolor" if name != "color" => {
+        "currentcolor" => {
             let own = super::style(vm, n, "color");
             return own.or_else(|| Some(cascade::named(vm, k, "color").to_string()));
         }
         _ => {}
     }
     let base = cascade::base(vm, k);
-    let out = crate::css::compute::value(vm, k, props::id(name), &says, "", &base);
+    // The colour of the letters is known before all else and not asked for
+    // there, so this one is read like any other.
+    let asked = if name == "color" { "stop-color" } else { name };
+    let out = crate::css::compute::value(vm, k, props::id(asked), &says, "", &base);
     Some(out)
 }
-fn is_color(name: &str) -> bool {
+pub fn is_color(name: &str) -> bool {
     matches!(
         name,
         "color" | "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color"
@@ -148,6 +151,26 @@ fn is_of_numbers(name: &str) -> bool {
             | "exponent"
     )
 }
+/// Those that say the same twice when they are told only one number.
+fn is_pair(name: &str) -> bool {
+    matches!(
+        name,
+        "order" | "kernelUnitLength" | "stdDeviation" | "radius" | "baseFrequency"
+    )
+}
+const TURNS: [(&str, f64); 3] = [
+    ("deg", 1.0),
+    ("rad", 180.0 / std::f64::consts::PI),
+    ("grad", 0.9),
+];
+/// What a number with a unit is in dots, or in degrees.
+fn measure(vm: &mut Vm, n: NodeId, name: &str, v: f64, unit: &str) -> Option<f64> {
+    if name == "orient" {
+        let own = TURNS.iter().find(|t| t.0.eq_ignore_ascii_case(unit));
+        return Some(v * own.map_or(1.0, |t| t.1));
+    }
+    shape::read(vm, n, name, &format!("{}{unit}", number(v)))
+}
 /// `None` for what is no value of that name.
 fn parse(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Option<Worth> {
     let text = text.trim();
@@ -167,6 +190,25 @@ fn parse(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Option<Worth> {
         let is_wrong = steps.is_empty() && !matches!(text, "" | "none");
         return (!is_wrong).then_some(Path(steps));
     }
+    if name == "viewBox" {
+        // Four numbers and nothing else are a frame.
+        let all = shape::whole_list(text).filter(|all| all.len() == 4)?;
+        return Some(Numbers(
+            all.into_iter().map(|v| (v, String::new())).collect(),
+        ));
+    }
+    if name == "orient" {
+        let told = shape::number(text).and_then(|(v, unit)| {
+            let is_known = unit.is_empty() || TURNS.iter().any(|t| t.0.eq_ignore_ascii_case(unit));
+            is_known.then(|| Numbers(vec![(v, unit.to_string())]))
+        });
+        return Some(told.unwrap_or_else(|| Text(text.into())));
+    }
+    if text.starts_with("calc(") && text.ends_with(')') && !is_of_numbers(name) {
+        if let Some(v) = shape::read(vm, n, name, text) {
+            return Some(Numbers(vec![(v, String::new())]));
+        }
+    }
     const UNITS: [&str; 10] = ["", "%", "em", "ex", "px", "in", "cm", "mm", "pt", "pc"];
     let mut all = Vec::new();
     let words = text.split(|c: char| c.is_ascii_whitespace() || c == ',');
@@ -181,6 +223,9 @@ fn parse(vm: &mut Vm, n: NodeId, name: &str, text: &str) -> Option<Worth> {
                 return is_right.then(|| Text(text.into()));
             }
         }
+    }
+    if all.len() == 1 && is_pair(name) {
+        all.push(all[0].clone());
     }
     Some(match all.is_empty() {
         true => Text(text.into()),
@@ -219,6 +264,39 @@ fn from_corner(all: &[(char, [f64; 7])]) -> Vec<(char, [f64; 7])> {
     }
     out
 }
+/// Where each step of a path ends that is told from the corner on.
+fn ends_of(all: &[(char, [f64; 7])]) -> Vec<(f64, f64)> {
+    let (mut at, mut start) = ((0.0, 0.0), (0.0, 0.0));
+    let mut out = Vec::with_capacity(all.len());
+    for (c, v) in all {
+        at = match c {
+            'M' | 'L' | 'T' => (v[0], v[1]),
+            'H' => (v[0], at.1),
+            'V' => (at.0, v[0]),
+            'C' => (v[4], v[5]),
+            'S' | 'Q' => (v[2], v[3]),
+            'A' => (v[5], v[6]),
+            _ => start,
+        };
+        if *c == 'M' {
+            start = at;
+        }
+        out.push(at);
+    }
+    out
+}
+/// Which way a path looks at its end when that is a curve: from the last point
+/// that bends it. The lines that we make of a curve miss that by a little.
+fn last_way(all: &[(char, [f64; 7])]) -> Option<f64> {
+    let (c, v) = all.last()?;
+    let (from, to) = match c {
+        'C' => ((v[2], v[3]), (v[4], v[5])),
+        'S' | 'Q' => ((v[0], v[1]), (v[2], v[3])),
+        _ => return None,
+    };
+    let (x, y): (f64, f64) = (to.0 - from.0, to.1 - from.1);
+    (x != 0.0 || y != 0.0).then(|| y.atan2(x).to_degrees())
+}
 impl Worth {
     /// Both added up, each so many times. `None` when they are too different.
     fn with(
@@ -244,18 +322,16 @@ impl Worth {
                 Numbers(out)
             }
             (Path(a), Path(b)) if a.len() == b.len() => {
-                let same = a.iter().zip(b).all(|(a, b)| a.0 == b.0);
-                let (a, b) = match same {
-                    true => (a.clone(), b.clone()),
-                    false => (from_corner(a), from_corner(b)),
-                };
+                // What lies between two is told from the corner on, however
+                // those two were told.
+                let (a, b) = (from_corner(a), from_corner(b));
                 let mut out = Vec::with_capacity(a.len());
                 for ((c, x), (d, y)) in a.into_iter().zip(b) {
                     if c != d {
                         return None;
                     }
                     let mut v: [f64; 7] = std::array::from_fn(|i| sum(x[i], y[i]));
-                    if c.eq_ignore_ascii_case(&'a') {
+                    if c == 'A' {
                         // The two that are said by yes and no.
                         for i in [3, 4] {
                             v[i] = f64::from(u8::from(v[i] != 0.0));
@@ -281,7 +357,10 @@ impl Worth {
             Path(all) => shape::joined(all),
             Numbers(all) => {
                 // These are told as whole numbers.
-                let whole = matches!(name, "numOctaves" | "targetX" | "targetY" | "z-index");
+                let whole = matches!(
+                    name,
+                    "numOctaves" | "targetX" | "targetY" | "z-index" | "order"
+                );
                 let one = |(v, u): &(f64, String)| match whole {
                     true => number(v.round()) + u,
                     false => number(*v) + u,
@@ -543,7 +622,7 @@ fn one(vm: &mut Vm, s: &Spec, a: &Act, n: NodeId, name: &str, under: &Worth) -> 
     for t in &told.all {
         all.push(parse(vm, n, name, t)?);
     }
-    let mut dots = |v: f64, unit: &str| shape::read(vm, n, name, &format!("{}{unit}", number(v)));
+    let mut dots = |v: f64, unit: &str| measure(vm, n, name, v, unit);
     if told.from_there {
         all.insert(0, under.clone());
     }
@@ -569,13 +648,24 @@ fn one(vm: &mut Vm, s: &Spec, a: &Act, n: NodeId, name: &str, under: &Worth) -> 
         pace.times = pace.times.filter(|t| t.len() == many);
     }
     let (i, t) = pace.at(a.part, many, &|i| ways[i]);
-    let mut dots = |v: f64, unit: &str| shape::read(vm, n, name, &format!("{}{unit}", number(v)));
+    let mut dots = |v: f64, unit: &str| measure(vm, n, name, v, unit);
     let mut out = match t == 0.0 {
         true => all[i].clone(),
         false => all[i].with(1.0 - t, &all[i + 1], t, &mut dots)?,
     };
+    // A dot is as long with its name as without it, and the value has the one
+    // of the two that it is nearer to.
+    let near = if t < 0.5 { i } else { (i + 1).min(many - 1) };
+    if let (Numbers(own), Numbers(near)) = (&mut out, &all[near]) {
+        for (own, near) in own.iter_mut().zip(near) {
+            let is_plain = |u: &str| matches!(u, "" | "px");
+            if t > 0.0 && is_plain(&own.1) && is_plain(&near.1) {
+                own.1.clone_from(&near.1);
+            }
+        }
+    }
     let sums = attr(&page(vm).dom, s.node, "accumulate").is_some_and(|a| a == "sum");
-    let mut dots = |v: f64, unit: &str| shape::read(vm, n, name, &format!("{}{unit}", number(v)));
+    let mut dots = |v: f64, unit: &str| measure(vm, n, name, v, unit);
     if sums && a.round > 0.0 && !told.from_there {
         if let Some(w) = out.with(1.0, &all[many - 1], a.round, &mut dots) {
             out = w;
@@ -592,10 +682,12 @@ fn one(vm: &mut Vm, s: &Spec, a: &Act, n: NodeId, name: &str, under: &Worth) -> 
 /// What `animateTransform` makes of a list of transforms.
 fn turned(vm: &mut Vm, s: &Spec, a: &Act, under: &str) -> Option<String> {
     let told = told(vm, s.node)?;
-    let kind = attr(&page(vm).dom, s.node, "type").unwrap_or_default();
-    let kind = match &*kind {
-        "scale" | "rotate" | "skewX" | "skewY" => &*kind,
-        _ => "translate",
+    let kind = attr(&page(vm).dom, s.node, "type");
+    let kind = match kind.as_deref() {
+        Some(k @ ("translate" | "scale" | "rotate" | "skewX" | "skewY")) => k,
+        // One that names no kind there is moves nothing.
+        Some(_) => return None,
+        None => "translate",
     };
     let read = |t: &str| -> Option<Vec<f64>> {
         let all = shape::whole_list(t)?;
@@ -670,13 +762,23 @@ fn along(vm: &mut Vm, s: &Spec, a: &Act, under: Option<M>) -> Option<(M, bool)> 
         .children(s.node)
         .find(|&k| super::super::is(dom, k, "mpath"));
     let mut way: Option<Outline> = None;
+    let mut of_path: Option<NodeId> = None;
+    // The path as it is written, from whose steps some things are known better
+    // than from its outline.
+    let mut steps: Vec<(char, [f64; 7])> = Vec::new();
     if let Some(m) = named {
         let id = written(dom, m, "href")?;
         let id = id.trim().strip_prefix('#')?;
         let of = dom.by_id(dom.root(m), &id.into())?;
+        of_path = super::super::is(dom, of, "path").then_some(of);
         way = Some(shape::outline(vm, of));
     } else if let Some(d) = attr(dom, s.node, "path") {
+        steps = from_corner(&shape::steps(&d).0);
         way = Some(Outline::of_path(&d));
+    }
+    if let Some(of) = of_path {
+        let d = shape::path_of(vm, of);
+        steps = from_corner(&shape::steps(&d).0);
     }
     // Places that are told one by one are those of a line.
     let is_line = way.is_none();
@@ -717,6 +819,8 @@ fn along(vm: &mut Vm, s: &Spec, a: &Act, under: Option<M>) -> Option<(M, bool)> 
     let corners: Vec<(f64, f64)> = way.0.iter().flatten().copied().collect();
     let first = *corners.first()?;
     let far = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let jumps = attr(&page(vm).dom, s.node, "calcMode").is_some_and(|m| m == "discrete");
+    let mut stands = None;
     let at = match &points {
         Some(p) => {
             let pace = Pace::read(vm, s.node, Mode::Paced, p.len())?;
@@ -724,6 +828,14 @@ fn along(vm: &mut Vm, s: &Spec, a: &Act, under: Option<M>) -> Option<(M, bool)> 
             let (i, t) = pace.at(a.part, p.len(), &|i| (p[i + 1] - p[i]).abs());
             let next = p.get(i + 1).copied().unwrap_or(p[i]);
             whole * (p[i] + (next - p[i]) * t)
+        }
+        // One that jumps goes from the end of one step to that of the next.
+        None if jumps && !steps.is_empty() => {
+            let ends = ends_of(&steps);
+            let pace = Pace::read(vm, s.node, Mode::Discrete, ends.len())?;
+            let (i, _) = pace.at(a.part, ends.len(), &|_| 1.0);
+            stands = Some(*ends.get(i)?);
+            Outline::of_path(&shape::joined(&steps[..=i])).length()
         }
         None => {
             // The corners of a curve that we made of lines are none of its own.
@@ -739,10 +851,16 @@ fn along(vm: &mut Vm, s: &Spec, a: &Act, under: Option<M>) -> Option<(M, bool)> 
             before + next * t
         }
     };
-    let ((mut x, mut y), angle) = match whole > 0.0 {
+    let ((mut x, mut y), mut angle) = match whole > 0.0 {
         true => way.along(at),
         false => (first, 0.0),
     };
+    if at >= whole {
+        angle = last_way(&steps).unwrap_or(angle);
+    }
+    if let Some(p) = stands {
+        (x, y) = p;
+    }
     let sums = attr(&page(vm).dom, s.node, "accumulate").is_some_and(|a| a == "sum");
     if sums && !from_there {
         let end = corners.last().copied().unwrap_or(first);
@@ -834,6 +952,63 @@ mod tests {
         assert_eq!(said(&mut p, "c.endElement(); r.y.animVal.value"), "0");
     }
     #[test]
+    fn a_colour_that_moves_takes_along_what_is_painted_with_it() {
+        let mut p = page(
+            "<rect id=r width=10 height=5 color=red fill=currentColor>
+             <animate attributeName=color from=red to=lime dur=4s /></rect>",
+        );
+        let at = "s.pauseAnimations(); s.setCurrentTime(1); const c = getComputedStyle(r);
+             c.color + c.fill";
+        assert_eq!(said(&mut p, at), "rgb(191, 64, 0)rgb(191, 64, 0)");
+    }
+    #[test]
+    fn angles_and_pairs_of_numbers_go_over_into_each_other() {
+        let mut p = page(
+            "<marker id=m orient=0deg><animate attributeName=orient from=0deg to=200grad dur=4s />
+             </marker><feGaussianBlur id=b stdDeviation=5>
+             <animate attributeName=stdDeviation from=5 to='40 10' dur=4s /></feGaussianBlur>",
+        );
+        let at = "s.pauseAnimations(); s.setCurrentTime(2);
+             [m.orientAngle.animVal.value, b.stdDeviationX.animVal, b.stdDeviationY.animVal].join()";
+        assert_eq!(said(&mut p, at), "90,22.5,7.5");
+    }
+    #[test]
+    fn a_movement_forgets_when_it_was_begun_once_time_goes_back_before_that() {
+        let mut p = page(
+            "<rect id=r><animate id=a attributeName=x from=30 to=90 dur=3s begin=indefinite
+               fill=freeze /></rect>",
+        );
+        let at = "s.pauseAnimations(); s.setCurrentTime(1); a.beginElement();
+             s.setCurrentTime(2); const all = [r.x.animVal.value];
+             s.setCurrentTime(1.5); all.push(r.x.animVal.value);
+             s.setCurrentTime(0); all.push(r.x.animVal.value);
+             s.setCurrentTime(2); all.push(r.x.animVal.value); all.join()";
+        assert_eq!(said(&mut p, at), "50,40,0,0");
+    }
+    #[test]
+    fn what_begins_a_movement_may_happen_before_the_page_is_loaded() {
+        let mut p = page(
+            "<rect id=r><set id=a attributeName=x to=5 begin=indefinite />
+             <set attributeName=y to=6 begin=a.beginEvent /></rect>
+             <script>document.getElementById('a').beginElement()</script>",
+        );
+        p.run(std::time::Duration::from_millis(50));
+        assert_eq!(
+            said(&mut p, "r.x.animVal.value + ',' + r.y.animVal.value"),
+            "5,6"
+        );
+    }
+    #[test]
+    fn a_movement_that_jumps_stands_where_the_steps_of_its_path_end() {
+        let mut p = page(
+            "<rect id=r width=10 height=10><animateMotion calcMode=discrete dur=3s fill=freeze
+               path='M0,0 C50,0 50,100 100,100 L200,100' /></rect>",
+        );
+        let at = "s.pauseAnimations(); [0.5, 1.5, 2.5, 3].map(t => (s.setCurrentTime(t),
+            m = r.getCTM(), m.e + ' ' + m.f)).join()";
+        assert_eq!(said(&mut p, at), "0 0,100 100,200 100,200 100");
+    }
+    #[test]
     fn those_who_listen_are_told_when_a_movement_begins_and_ends() {
         let mut p = page(
             "<rect id=r><animate id=a attributeName=x to=5 begin=indefinite dur=20ms
@@ -846,6 +1021,18 @@ mod tests {
         );
         p.run(std::time::Duration::from_millis(200));
         assert_eq!(said(&mut p, "log.join()"), "beginEvent,1,endEvent");
+    }
+    #[test]
+    fn who_starts_a_movement_may_ask_to_hear_of_it_afterwards() {
+        let mut p = page(
+            "<rect><set id=a begin=indefinite attributeName=x to=20 dur=5s /></rect>
+             <script>const log = []</script>",
+        );
+        let code = "a.beginElement(); a.addEventListener('beginEvent', e => log.push(e.type)); \
+                    log.length";
+        assert_eq!(said(&mut p, code), "0");
+        p.run(std::time::Duration::from_millis(50));
+        assert_eq!(said(&mut p, "log.join()"), "beginEvent");
     }
     #[test]
     fn an_element_goes_along_a_path_and_looks_the_way_it_goes() {

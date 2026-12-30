@@ -7,7 +7,7 @@ use super::rules::{Rule, Sheet, What};
 use crate::event::{fire, Target, QUIET};
 use crate::net::{Arrival, Head, Rank, Request};
 use crate::page::{page, Part};
-use kobo_dom::{local_name, LocalName, NodeId, Text};
+use kobo_dom::{local_name, Data, Dom, LocalName, NodeId, Text};
 use kobo_js::{Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -284,7 +284,25 @@ pub fn removed(vm: &mut Vm) {
     }
 }
 
+/// Whether a node is an instruction in front of an XML document that names a
+/// sheet, which is as good as a link to it.
+pub fn is_instruction(dom: &Dom, n: NodeId) -> bool {
+    let is_one = match &dom.node(n).data {
+        Data::Instruction(b) => b.0.to_str() == "xml-stylesheet",
+        _ => false,
+    };
+    is_one
+        && dom.parent(n).is_some_and(|up| {
+            let doc = dom.document(up);
+            doc.is_some_and(|d| !d.html)
+        })
+}
 fn attr(vm: &mut Vm, n: NodeId, name: &str) -> Option<String> {
+    if let Data::Instruction(b) = &page(vm).dom.node(n).data {
+        let all = kobo_dom::instruction::attributes(&b.1);
+        let own = all.into_iter().find(|a| a.0.to_str() == name);
+        return own.map(|a| a.1.to_str());
+    }
     let name = LocalName::from(name);
     page(vm).dom.attr(n, &name).map(Text::to_str)
 }
@@ -312,6 +330,32 @@ fn adopt(vm: &mut Vm, n: NodeId, sheet: Rc<Sheet>, alternate: bool) {
     }
     changed(vm);
 }
+/// A `<meta http-equiv=default-style>` came into the page. It names the sheets
+/// with a title that are in use from now on.
+pub fn meta(vm: &mut Vm, n: NodeId) {
+    let is_one = attr(vm, n, "http-equiv").is_some_and(|t| t.eq_ignore_ascii_case("default-style"));
+    if !is_one {
+        return;
+    }
+    let name = attr(vm, n, "content").unwrap_or_default();
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    if name.is_empty() || p.dom.root(n) != doc {
+        return;
+    }
+    let all = sheets(vm);
+    let own = all.of.iter().filter(|(n, _)| !all.enabled.contains(n));
+    let own: Vec<(NodeId, Rc<Sheet>)> = own.map(|(&n, s)| (n, s.clone())).collect();
+    all.preferred.insert(doc, name.clone());
+    all.order.of = None;
+    for (n, sheet) in own {
+        let title = sheet.title.borrow();
+        if !title.is_empty() && page(vm).dom.node(n).doc == doc {
+            sheet.disabled.set(*title != name);
+        }
+    }
+    changed(vm);
+}
 /// Whether this document fetches anything.
 fn is_shown(vm: &mut Vm, n: NodeId) -> bool {
     let p = page(vm);
@@ -321,7 +365,7 @@ fn is_shown(vm: &mut Vm, n: NodeId) -> bool {
 /// Fetches what the sheets of a page need that was read before a frame had it.
 pub fn frame_shown(vm: &mut Vm, doc: NodeId) -> Res<()> {
     let dom = &page(vm).dom;
-    let is_link = |n: NodeId| dom.is_html(n, &local_name!("link"));
+    let is_link = |n: NodeId| dom.is_html(n, &local_name!("link")) || is_instruction(dom, n);
     let all = dom.descendants(doc);
     let all: Vec<NodeId> = all.filter(|&n| is_link(n) || dom.is_style(n)).collect();
     for n in all {
@@ -461,6 +505,13 @@ fn end_of_all(vm: &mut Vm, g: &Rc<Group>) -> Res<()> {
     if was_blocking {
         page(vm).scripts.sheets -= 1;
     }
+    if !page(vm).dom.is_element(n) {
+        // An instruction hears of nothing.
+        if !was_blocking {
+            crate::reader::hold_load(vm, false);
+        }
+        return Ok(());
+    }
     if page(vm).dom.is_html(n, &local_name!("link")) {
         if !was_blocking {
             crate::reader::hold_load(vm, false);
@@ -543,8 +594,10 @@ fn fetch_import(vm: &mut Vm, sheet: &Rc<Sheet>, r: Rc<Rule>, g: &Rc<Group>) {
         at = above.and_then(|r| r.home());
     }
     let mut request = request(&url, asking.across.as_deref());
-    request.policy = asking.policy.unwrap_or("");
+    request.policy = asking.policy.unwrap_or(sheet.policy());
     request.told = sheet.href.as_ref().map_or("", |_| &*sheet.base).into();
+    // What a sheet names that the page may not read is not for it to hear of.
+    request.initiator = if sheet.closed { "" } else { "css" };
     start(vm, g, Whose::Import(r), request);
 }
 /// What is asked for a sheet. `across` is what `crossorigin` says, if it is
@@ -577,7 +630,7 @@ fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
     load.refused = !match load.whose {
         Whose::Link => crate::csp::may_show(vm, g.owner, sheet, &load.url),
         _ => crate::csp::may_use_here(vm, sheet, &load.url),
-    };
+    } || !is_described(vm, g.owner, &load);
     if load.refused {
         sheets(vm).ready.push(load);
         let read_it = |vm: &mut Vm, _| {
@@ -588,8 +641,12 @@ fn start(vm: &mut Vm, g: &Rc<Group>, whose: Whose, mut request: Request) {
         crate::task::queue(vm, read_it, Value::UNDEFINED);
         return;
     }
+    let blocks = crate::held::would_hold(page(vm), g.owner, g.blocks.get());
     let request = page(vm).sign(request);
     let id = page(vm).wire.borrow_mut().start(request);
+    if blocks {
+        page(vm).wire.borrow_mut().holds_paint(id);
+    }
     sheets(vm).loading.insert(id, load);
 }
 /// A script put an `@import` into a sheet.
@@ -620,6 +677,11 @@ pub fn import_inserted(vm: &mut Vm, sheet: &Rc<Sheet>, r: &Rc<Rule>) {
 }
 
 fn is_sheet_link(vm: &mut Vm, n: NodeId) -> Option<bool> {
+    if !page(vm).dom.is_element(n) {
+        let alternate = attr(vm, n, "alternate").is_some_and(|t| t == "yes");
+        let good = is_instruction(&page(vm).dom, n) && is_css(attr(vm, n, "type"));
+        return good.then_some(alternate);
+    }
     let rel = attr(vm, n, "rel")?.to_ascii_lowercase();
     let has = |w: &str| rel.split_ascii_whitespace().any(|x| x == w);
     let alternate = has("alternate");
@@ -634,7 +696,7 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
     let shown = page(vm).dom.node(n).connected && is_shown(vm, n);
     let href = attr(vm, n, "href").filter(|h| !h.is_empty());
     let own = is_sheet_link(vm, n);
-    if own.is_none() {
+    if own.is_none() && page(vm).dom.is_element(n) {
         crate::preload::link(vm, n);
     }
     let (Some(alternate), Some(href), true) = (own, href, shown) else {
@@ -646,9 +708,10 @@ pub fn link(vm: &mut Vm, n: NodeId) -> Res<()> {
         drop_sheet(vm, n);
         return Ok(());
     }
-    let doc = page(vm).dom.node(n).doc;
-    let base = crate::document::base_url(vm, doc);
-    let Some(url) = crate::url::resolve(&base, &href) else {
+    let Some(url) = crate::html::address(vm, n, &href.as_str().into()) else {
+        if !page(vm).dom.is_element(n) {
+            return Ok(());
+        }
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| tell(vm, v, "error"), v);
         return Ok(());
@@ -774,6 +837,10 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
         l.head.url = l.url.clone();
     }
     let n = l.group.owner;
+    // What did not come is a sheet all the same, with nothing in it. What the
+    // page itself does not want is none.
+    let is_missing = !l.refused && (failed || !(200..300).contains(&l.head.status));
+    let is_unanswered = failed;
     if !failed && crate::csp::went_on(&l.url, &l.head.url) {
         let what = crate::csp::What::Sheet;
         failed = !crate::csp::may_go_on(vm, Some(n), what, (&l.head.url, &l.url));
@@ -783,7 +850,11 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
             // A sheet that one of its imports is missing from has failed too,
             // though all that is there of it counts.
             l.group.failed.set(true);
-            if matches!(l.whose, Whose::Link) {
+            if matches!(l.whose, Whose::Link) && is_missing {
+                let sheet = blank(vm, n, &l, is_unanswered);
+                let alternate = is_sheet_link(vm, n).unwrap_or(false);
+                adopt(vm, n, Rc::new(sheet), alternate);
+            } else if matches!(l.whose, Whose::Link) {
                 if let Some(s) = sheets(vm).of.remove(&n) {
                     s.owner.set(None);
                     sheets(vm).order.of = None;
@@ -813,6 +884,47 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
     }
     end_of_one(vm, &l.group)
 }
+/// The sheet of a link whose file could not be had. Whether that is there is
+/// nobody's business if another site was asked or none answered.
+fn blank(vm: &mut Vm, n: NodeId, l: &Load, is_unanswered: bool) -> Sheet {
+    let own = crate::handler::page_origin(vm);
+    let mut sheet = Sheet::new("", &l.head.url);
+    sheet.href = Some(l.url.clone());
+    sheet.closed = is_unanswered || l.head.is_foreign_to(&own) || has_been_away(l, &own);
+    let dom = &page(vm).dom;
+    sheet.is_old = crate::document::is_old(dom, dom.node(n).doc);
+    sheet.title = RefCell::new(attr(vm, n, "title").unwrap_or_default());
+    let list = attr(vm, n, "media").unwrap_or_default();
+    *sheet.media.borrow_mut() = media::parse(&list);
+    sheet
+}
+/// Whether another site was asked first and sent it back here.
+fn has_been_away(l: &Load, own: &str) -> bool {
+    l.url != l.head.url && !l.url.starts_with("data:") && crate::url::origin(&l.url) != own
+}
+/// Whether somebody asks for the file of a sheet over leave from its site, and
+/// the digest that it is to have.
+fn asked_how(vm: &mut Vm, n: NodeId, whose: &Whose) -> Option<(bool, String)> {
+    match whose {
+        Whose::Link => Some((
+            attr(vm, n, "crossorigin").is_some(),
+            attr(vm, n, "integrity").unwrap_or_default(),
+        )),
+        Whose::Import(r) => match &r.what {
+            What::Import { asking, .. } => {
+                let integrity = asking.integrity.clone().unwrap_or_default();
+                Some((asking.across.is_some(), integrity))
+            }
+            _ => None,
+        },
+    }
+}
+/// Whether it has a digest where the page wants one for every sheet.
+fn is_described(vm: &mut Vm, n: NodeId, l: &Load) -> bool {
+    let (is_lent, integrity) = asked_how(vm, n, &l.whose).unwrap_or_default();
+    let doc = page(vm).dom.node(n).doc;
+    crate::fetch::required::may_bring(vm, doc, "style", &l.url, (&integrity, is_lent))
+}
 /// Makes a sheet of an answer, unless it is none.
 fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let kind = l.head.kind();
@@ -831,25 +943,17 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     if !good || !(200..300).contains(&l.head.status) {
         return None;
     }
-    let mut closed = !same;
-    let says = match &l.whose {
-        Whose::Link => Some((
-            attr(vm, n, "crossorigin").is_some(),
-            attr(vm, n, "integrity").unwrap_or_default(),
-        )),
-        Whose::Import(r) => match &r.what {
-            What::Import { asking, .. } => {
-                let integrity = asking.integrity.clone().unwrap_or_default();
-                Some((asking.across.is_some(), integrity))
-            }
-            _ => None,
-        },
-    };
-    if let Some((is_across, integrity)) = says {
+    let mut closed = !same || has_been_away(l, &own);
+    if let Some((is_across, integrity)) = asked_how(vm, n, &l.whose) {
         closed &= !is_across;
-        if !integrity.is_empty() && (closed || !crate::fetch::sha::matches(&l.body, &integrity)) {
+        if crate::fetch::sha::names_any(&integrity)
+            && (closed || !crate::fetch::sha::matches(&l.body, &integrity))
+        {
             return None;
         }
+    }
+    if !crate::fetch::sha::is_as_sent(&l.head.headers, &l.body) {
+        return None;
     }
     let fallback = own_charset(&l.body)
         .or_else(|| {
@@ -864,6 +968,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     let text = crate::script::decode_as(&l.body, kind, &fallback);
     let mut sheet = Sheet::new(&text, &l.head.url);
     sheet.href = Some(l.url.clone());
+    sheet.policy = crate::fetch::policy::of_answer(&l.head.headers);
     sheet.closed = closed;
     sheet.is_old = quirks;
     match &l.whose {

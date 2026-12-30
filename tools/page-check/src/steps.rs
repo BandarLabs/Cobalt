@@ -280,12 +280,15 @@ pub fn take(s: &Settings) {
         std::process::exit(1);
     });
     let script: Vec<&str> = script.lines().filter(|l| !l.starts_with("//")).collect();
+    let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
+    // The greys are those of a reader.
+    painter.set_paper(true);
     let mut r = Reader {
         p: l.p,
         seen: l.seen,
         script: script.join("\n"),
         top: 0.0,
-        painter: Painter::with_drawings(Box::new(crate::pictures::Pens::new())),
+        painter,
         went: Vec::new(),
     };
     r.follow();

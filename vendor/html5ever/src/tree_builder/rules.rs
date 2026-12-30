@@ -258,7 +258,11 @@ where
                         self.active_formatting
                             .borrow_mut()
                             .push(FormatEntry::Marker);
-                        self.frameset_ok.set(false);
+                        // What is in a template says nothing about the page
+                        // around it.
+                        self.frameset_ok_outside
+                            .borrow_mut()
+                            .push(self.frameset_ok.replace(false));
                         self.mode.set(InsertionMode::InTemplate);
                         self.template_modes
                             .borrow_mut()
@@ -302,6 +306,9 @@ where
                             self.expect_to_close(local_name!("template"));
                             self.clear_active_formatting_to_marker();
                             self.template_modes.borrow_mut().pop();
+                            if let Some(ok) = self.frameset_ok_outside.borrow_mut().pop() {
+                                self.frameset_ok.set(ok);
+                            }
                             self.mode.set(self.reset_insertion_mode());
                         }
                         ProcessResult::Done

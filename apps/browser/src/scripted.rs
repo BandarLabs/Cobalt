@@ -33,7 +33,7 @@ use kobo_page::calm::Calm;
 use kobo_page::control::Control;
 use kobo_page::fill::Entry;
 use kobo_page::live::{Frames, LivePage, Options, Status};
-use kobo_page::net::{Arrival, Head, Net, Rank, Request};
+use kobo_page::net::{Arrival, Head, Net, Passed, Rank, Request};
 use kobo_page::shell::{self, set_shell, Change, Shell};
 use kobo_page::sound::{Heard, Sound};
 use kobo_page::Text;
@@ -256,6 +256,8 @@ struct Desk {
     open: usize,
     dropped: Vec<u64>,
     came: VecDeque<(u64, Arrival)>,
+    /// What happened to its requests on their way, for scripts that ask.
+    ways: Vec<(u64, Passed)>,
     /// The pictures on the screen that are on their way, and since when.
     seen: Vec<(u64, Instant)>,
 }
@@ -302,6 +304,7 @@ impl Net for Counter {
         let mut desk = self.0.borrow_mut();
         desk.wanted.retain(|w| w.0 != id);
         desk.came.retain(|c| c.0 != id);
+        desk.ways.retain(|w| w.0 != id);
         desk.dropped.push(id);
     }
     fn hurry(&mut self, id: u64, rank: Rank) {
@@ -315,6 +318,9 @@ impl Net for Counter {
     }
     fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
         self.0.borrow_mut().came.pop_front()
+    }
+    fn passed(&mut self) -> Vec<(u64, Passed)> {
+        std::mem::take(&mut self.0.borrow_mut().ways)
     }
     fn busy(&self) -> bool {
         self.0.borrow().busy()
@@ -515,6 +521,7 @@ impl Scripted {
             scripting,
             // A page made for a desk is shown whole, as phones do it.
             small_screen: true,
+            fits_formulas: true,
             zone: Rc::new(Zone::system()),
             zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
             ahead: AHEAD,
@@ -1262,6 +1269,8 @@ impl Scripted {
                 continue;
             }
             if let Some(answer) = self.used_again(&way) {
+                let kept = Passed::Kept { asked: false };
+                self.desk.borrow_mut().ways.push((id, kept));
                 self.takes(id, sheet, url, answer);
                 continue;
             }
@@ -1271,6 +1280,7 @@ impl Scripted {
                     .and_then(|r| Key::of(&self.url.origin(), r));
                 let questions = key.map(|key| self.kept.fresh().questions(&key));
                 errand.asks_whether(questions.unwrap_or_default());
+                errand.goes_now();
             }
             let long = self.long.contains(&id);
             let length = if long { most } else { FILE };
@@ -1327,6 +1337,13 @@ impl Scripted {
         };
         let key = Key::of(&self.url.origin(), errand.request()?)?;
         self.kept.fresh().find(&key)
+    }
+
+    /// Keeps what has happened to a request on its way until the page asks for
+    /// what has come.
+    fn happened(&self, id: u64, passed: Vec<Passed>) {
+        let all = passed.into_iter().map(|what| (id, what));
+        self.desk.borrow_mut().ways.extend(all);
     }
 
     /// Hands the page an answer in full.
@@ -1425,9 +1442,23 @@ impl Scripted {
         let request = errand.request();
         let mut key = request.and_then(|r| Some((Key::of(&origin, r)?, r.picture, r.rank)));
         let whether = errand.asked_whether().cloned();
+        let mut passed = errand.passed(&outcome);
         let led = errand.taken(&mut self.kept.cookies(), outcome);
         match led {
-            Led::On(errand) => {
+            Led::On(mut errand) => {
+                if let Some(head) = errand.turned() {
+                    let last = passed.iter().find_map(|what| match what {
+                        Passed::Last(at) => Some(*at),
+                        _ => None,
+                    });
+                    passed.push(Passed::LedOn {
+                        // An older Cobalt does not say, but it was no later.
+                        at: last.unwrap_or_else(Instant::now),
+                        head,
+                        to: errand.url(),
+                    });
+                    self.happened(id, passed);
+                }
                 // For the page it is still the same request.
                 self.sent_on.push_back((id, sheet, *errand));
                 return self.work_behind(context);
@@ -1469,7 +1500,9 @@ impl Scripted {
                         return self.work_behind(context);
                     };
                     answer = same;
+                    passed.push(Passed::Kept { asked: true });
                 }
+                self.happened(id, passed);
                 if let Some((key, is_picture, rank)) = key {
                     self.kept.fresh().keep(key, &answer, is_picture, rank);
                 }
@@ -2020,5 +2053,20 @@ pub(crate) mod tests {
         line.hurry(1, Rank::Seen);
         let next = || desk.borrow_mut().next(|_| true).map(|next| next.0);
         assert_eq!(next(), None);
+    }
+
+    #[test]
+    fn what_happened_on_the_way_is_told_once_and_not_of_what_nobody_waits_for() {
+        use kobo_page::net::{Net, Passed};
+        let desk = std::rc::Rc::new(std::cell::RefCell::new(super::Desk::default()));
+        let mut line = super::Counter(desk.clone());
+        for id in [1, 2] {
+            let kept = Passed::Kept { asked: false };
+            desk.borrow_mut().ways.push((id, kept));
+        }
+        line.cancel(1);
+        let told = line.passed();
+        assert!(matches!(told[..], [(2, Passed::Kept { asked: false })]));
+        assert!(line.passed().is_empty());
     }
 }

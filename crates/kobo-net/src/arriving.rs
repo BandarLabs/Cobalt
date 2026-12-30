@@ -115,6 +115,11 @@ impl<'a> Arriving<'a> {
                     Alloc::default(),
                     Alloc::default(),
                 ))),
+                Coding::Zstd => {
+                    // This is only unpacked once all of it is here.
+                    self.is_wanted = false;
+                    return Ok(());
+                }
             };
             let front = front(status, self.address, parsed.headers)?;
             let head = Exchanged::parse(&front).ok_or(TaskError::Unreachable)?;

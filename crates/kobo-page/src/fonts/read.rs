@@ -9,7 +9,7 @@ use crate::css::rules::FONT_FACE;
 use crate::css::value::{tokens, Cur, Env};
 use crate::url::Url;
 use kobo_dom::token::Token;
-use kobo_flow::style::{Font, FontDetails, Letters};
+use kobo_flow::style::{Font, FontDetails, Letters, Pictured};
 use kobo_paint::fonts::matching::{names, Slope, Span};
 use kobo_paint::fonts::web::{Rule, Source};
 use std::rc::Rc;
@@ -44,11 +44,7 @@ pub fn rule(b: &Block, base: &str) -> Rule {
         _ => false,
     };
     Rule {
-        weight: pair(
-            &text("font-weight"),
-            &|w| compute::font_weight(w, 400.0) as f32,
-            400.0,
-        ),
+        weight: weights(&text("font-weight")),
         stretch: pair(&stretch, &self::stretch, 100.0),
         slope: slope(&text("font-style")),
         letters: letters(&b.value("unicode-range")).into(),
@@ -68,6 +64,22 @@ pub fn descriptors() -> Block {
     Block::new(Holds::Descriptors(FONT_FACE))
 }
 
+/// The weights a face is for. Arithmetic may come to one that there is none of,
+/// and then nothing is said.
+fn weights(t: &str) -> (f32, f32) {
+    let all = crate::css::decl::words(t);
+    let one = |w: &String| match w.contains('(') {
+        true => compute::plain_number(w).unwrap_or(400.0),
+        false => compute::font_weight(w, 400.0),
+    };
+    let all: Vec<f64> = all.iter().map(one).collect();
+    if !all.iter().all(|w| (1.0..=1000.0).contains(w)) {
+        return (400.0, 400.0);
+    }
+    let a = all.first().map_or(400.0, |w| *w as f32);
+    let b = all.get(1).map_or(a, |w| *w as f32);
+    (a.min(b), a.max(b))
+}
 fn stretch(t: &str) -> f32 {
     match t {
         "ultra-condensed" => 50.0,
@@ -253,15 +265,18 @@ pub const MORE: [&str; 15] = [
     "font-variant-alternates",
     "font-variant-caps",
     "font-variant-east-asian",
+    "font-variant-emoji",
     "font-variant-ligatures",
     "font-variant-numeric",
     "font-variant-position",
     "font-variation-settings",
-    "text-spacing-trim",
 ];
 /// Puts into a font what the less common properties say.
 pub fn more(font: &mut Font, mut value: impl FnMut(&str) -> Rc<str>) {
     let mut d = FontDetails::default();
+    if let Some(old) = &font.details {
+        (d.keeps_halves, d.apart) = (old.keeps_halves, old.apart);
+    }
     if &*value("font-kerning") == "none" {
         d.features.push((*b"kern", 0));
     }
@@ -338,9 +353,13 @@ pub fn more(font: &mut Font, mut value: impl FnMut(&str) -> Rc<str>) {
     d.features.extend(tagged(&value("font-feature-settings")));
     d.axes = tagged(&value("font-variation-settings"));
     d.optical = &*value("font-optical-sizing") != "none";
-    d.keeps_halves = &*value("text-spacing-trim") == "space-all";
     d.fake_bold = &*value("font-synthesis-weight") != "none";
     d.fake_italic = &*value("font-synthesis-style") != "none";
+    d.pictured = match &*value("font-variant-emoji") {
+        "text" => Pictured::Never,
+        "emoji" => Pictured::Always,
+        _ => Pictured::Usual,
+    };
     let adjust = value("font-size-adjust");
     if &*adjust != "none" {
         let (letters, share) = match adjust.split_once(' ') {
@@ -409,7 +428,12 @@ pub fn alternates(font: &mut Font, text: &str, told: impl Fn(&str, &str) -> Opti
 /// What a list of families ends with for a language that has faces of its own,
 /// and an empty text for all others.
 pub fn mark_of(language: &str) -> &'static str {
-    let first = language.split(['-', '_']).next().unwrap_or("");
+    let mut parts = language.split(['-', '_']);
+    let first = parts.next().unwrap_or("");
+    // Written in the letters of English it has no need of any others.
+    if parts.any(|p| p.eq_ignore_ascii_case("latn")) {
+        return "";
+    }
     let known = [
         ("ja", ",:ja"),
         ("zh", ",:zh"),
@@ -419,6 +443,17 @@ pub fn mark_of(language: &str) -> &'static str {
     ];
     let is = |k: &&(&str, &str)| k.0.eq_ignore_ascii_case(first.trim());
     known.iter().find(is).map_or("", |k| k.1)
+}
+/// The languages for which a font may draw a few letters in another way than
+/// for all others, or keep two apart that it would else put together.
+pub fn forms_of(language: &str) -> &'static str {
+    let first = language.split(['-', '_']).next().unwrap_or("").trim();
+    let known = [
+        "tr", "az", "tt", "ba", "kk", "crh", "ro", "mo", "sr", "mk", "bg", "nl", "ca", "pl", "lt",
+        "mt", "se", "mr", "ne", "fa", "sd", "ks",
+    ];
+    let own = known.iter().find(|k| k.eq_ignore_ascii_case(first));
+    own.copied().unwrap_or("")
 }
 /// The mark that a list ends with.
 pub fn marked(family: &str) -> &str {
@@ -471,6 +506,14 @@ mod tests {
         assert_eq!(all, want.map(|u| Source::Url(u.into())));
     }
     #[test]
+    fn a_face_is_for_the_usual_weight_if_its_own_is_none() {
+        assert_eq!(weights("300 100"), (100.0, 300.0));
+        assert_eq!(weights("bold"), (700.0, 700.0));
+        for t in ["", "calc(2000) calc(0)", "calc(NaN)"] {
+            assert_eq!(weights(t), (400.0, 400.0), "{t}");
+        }
+    }
+    #[test]
     fn a_rule_is_read_with_its_letters_and_the_sources_that_can_be_used() {
         let mut b = descriptors();
         for (name, value) in [
@@ -501,21 +544,6 @@ mod tests {
                 Source::Url("https://a.org/css/c.ttf".into()),
             ]
         );
-    }
-
-    #[test]
-    fn spacing_fullwidth_marks_can_be_disabled_and_restored() {
-        let mut font = Font::default();
-        for trim in ["space-all", "normal"] {
-            more(&mut font, |name| {
-                match name {
-                    "text-spacing-trim" => trim,
-                    _ => "normal",
-                }
-                .into()
-            });
-            assert_eq!(font.keeps_halves(), trim == "space-all");
-        }
     }
 
     #[test]

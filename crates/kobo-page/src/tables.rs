@@ -299,7 +299,8 @@ fn set_part(vm: &mut Vm, c: &Call) -> Res<Value> {
             ));
         }
     }
-    if old == new && old.is_some() {
+    // A caption is put in anew all the same, and comes first by that.
+    if old == new && old.is_some() && i != 0 {
         return Ok(Value::UNDEFINED);
     }
     if let Some(old) = old {

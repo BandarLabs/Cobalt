@@ -140,6 +140,17 @@ fn a_program_that_saves_has_a_page_loaded_once_the_sheet_it_waits_for_is_there()
     assert_eq!(line.asked(), "");
 }
 #[test]
+fn a_file_for_the_next_page_is_fetched_again_only_from_another_address() {
+    let (mut p, line) = open("<link id=l rel=prefetch href=a.js><body>", true, &[]);
+    assert_eq!(line.asked(), "a.js");
+    says(&mut p, "l.crossOrigin = 'anonymous'");
+    settle(&mut p);
+    assert_eq!(line.asked(), "a.js");
+    says(&mut p, "l.href = 'b.js'");
+    settle(&mut p);
+    assert_eq!(line.asked(), "a.js b.js");
+}
+#[test]
 fn a_file_that_is_not_the_one_described_is_of_no_use_to_anybody() {
     let page = format!(
         "<link rel=preload as=script href=a.js {HEARS} \

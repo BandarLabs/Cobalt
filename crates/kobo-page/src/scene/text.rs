@@ -1,6 +1,7 @@
 //! Lines of text, with what is drawn under, over and through them, and the
 //! marks of lists.
 
+use super::cuts::{self, Cut};
 use super::lit::Shine;
 use super::read::{self, is_clear};
 use super::skin::{self, get, line_style, Area, Skin, P};
@@ -8,13 +9,11 @@ use super::Painter;
 use crate::css::cascade;
 use crate::css::value::{tokens, Cur};
 use crate::flow::Source;
-use kobo_dom::NodeId;
-use kobo_flow::style::{Font, Overflow, Turned};
+use kobo_flow::style::{Display, Font, Turned};
 use kobo_flow::{Fonts, Id, Kind, PAGE};
 use kobo_js::shape::QuickMap;
 use kobo_paint::fonts::FaceId;
 use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Run};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -29,9 +28,24 @@ pub(super) struct Along {
     style: LineStyle,
     color: Color,
     thickness: f32,
+    /// It is as thick as is usual for the letters it goes with.
+    is_usual: bool,
     /// How far below the letters' line, when that is said.
     offset: Option<f32>,
+    /// It goes below all letters, and not only below the line they stand on.
+    below: bool,
+    /// How far the letters it goes with reach above and below their line.
+    reach: [f32; 2],
+    /// How far the line of the text is below that of those letters: one that
+    /// goes along a whole line does not follow what is raised in it.
+    lowered: f32,
+    /// Gaps are left where letters reach through it.
+    skips: bool,
+    /// How much shorter it is at the start and the end of each piece of text,
+    /// which is told by its number and its first letter.
+    trims: Option<Rc<Trims>>,
 }
+type Trims = HashMap<(Id, u32), [f32; 2]>;
 /// A line of text that is about to be drawn.
 pub(super) struct Written {
     pub runs: Vec<Run>,
@@ -39,6 +53,9 @@ pub(super) struct Written {
     pub width: f32,
     /// The place its letters take on the page.
     pub rect: Rect,
+    /// How much shorter each of the lines along it is at the start and the
+    /// end. Nothing where all of them are as long as it is.
+    pub trims: Vec<[f32; 2]>,
 }
 /// Where a piece of text is that runs downwards.
 struct Downward {
@@ -111,24 +128,61 @@ pub struct Texts {
     /// Where the ink of a letter crosses a line below it.
     ink: HashMap<(FaceId, u16, u32, i32, i32), Option<[f32; 2]>>,
 }
-/// How lines of a box end that have no room for all of their text. A line is
-/// known by where its letters stand on the page, in halves of a pixel.
-struct Cut {
-    right: f32,
-    /// The last line there may be, for `line-clamp`.
-    last: Option<i32>,
-    /// Lines with too much on them.
-    full: Vec<i32>,
-    /// Those that have had their dots.
-    done: RefCell<Vec<i32>>,
-}
-/// Whether a text has letters and all of them go to the right by themselves.
+/// Whether a text has letters or numbers and all of them go to the right by
+/// themselves.
 fn is_rightward(text: &str) -> bool {
     let latin = |c: char| c.is_alphabetic() && u32::from(c) < 0x590;
-    text.chars().any(latin) && text.chars().all(|c| !c.is_alphabetic() || latin(c))
+    text.chars().any(|c| latin(c) || c.is_ascii_digit())
+        && text.chars().all(|c| !c.is_alphabetic() || latin(c))
 }
 fn halves(y: f32) -> i32 {
     (y * 2.0).round() as i32
+}
+/// How thick a line along letters is when nobody says it.
+fn usual_thickness(em: f32) -> f32 {
+    (em / 10.0).max(1.0)
+}
+/// Takes so much away at the start and at the end of a row of pieces. What is
+/// below zero is put on at its ends.
+fn shared_out(widths: &[f32], start: f32, end: f32) -> Vec<[f32; 2]> {
+    let mut out = vec![[0.0; 2]; widths.len()];
+    for (side, mut rest) in [(0, start), (1, end)] {
+        for n in 0..widths.len() {
+            let i = if side == 0 { n } else { widths.len() - 1 - n };
+            let is_last = n + 1 == widths.len();
+            let by = match is_last || rest < 0.0 {
+                true => rest,
+                false => rest.min(widths[i]),
+            };
+            out[i][side] = by;
+            rest -= by;
+            if rest <= 0.0 {
+                break;
+            }
+        }
+    }
+    out
+}
+/// How much shorter each of the lines along a piece of text is.
+fn trims_of(along: &[Along], id: Id, from: u32) -> Vec<[f32; 2]> {
+    if along.iter().all(|a| a.trims.is_none()) {
+        return Vec::new();
+    }
+    let one = |a: &Along| a.trims.as_ref().and_then(|t| t.get(&(id, from)).copied());
+    along.iter().map(|a| one(a).unwrap_or_default()).collect()
+}
+/// The same for a piece that was written in several parts.
+fn share_trims(lines: &mut [Written], trims: &[[f32; 2]]) {
+    if trims.is_empty() || lines.is_empty() {
+        return;
+    }
+    let widths: Vec<f32> = lines.iter().map(|l| l.width).collect();
+    for [start, end] in trims {
+        let all = shared_out(&widths, *start, *end);
+        for (l, trim) in lines.iter_mut().zip(all) {
+            l.trims.push(trim);
+        }
+    }
 }
 
 impl Painter<'_, '_> {
@@ -146,13 +200,18 @@ impl Painter<'_, '_> {
     }
     pub(super) fn text(&mut self, id: Id) {
         if let Some(Source::Own(n)) = self.d.source(id) {
-            // It is there for the size of the field, which paints it.
+            // It is there for the size of the field, which paints what is
+            // typed itself, as it does where its size is told.
             if crate::forms::is_text_area(&crate::page::page(self.vm).dom, n) {
-                return;
+                return self.content(self.d.parent(id));
             }
         }
         let owner = self.styled(id);
-        let skin = self.skin(owner);
+        let wearer = match self.d.is_without_box_around(self.vm, id) {
+            true => id,
+            false => owner,
+        };
+        let skin = self.skin(wearer);
         if !skin.visible {
             return;
         }
@@ -163,11 +222,11 @@ impl Painter<'_, '_> {
         }
         let corner = self.line_corner(id);
         let d = self.d;
-        let color = match d.source(id) {
-            Some(Source::Marker(n)) => self.mark_color(n, skin.color),
+        let color = match d.source(owner) {
+            Some(Source::Initial(_)) => self.initial_color(owner, skin.color),
             _ => skin.color,
         };
-        let inks = self.inks(owner);
+        let inks = self.inks(wearer);
         let seen_through = self.seen_through(owner, inks.fill.unwrap_or(skin.color));
         let along = self.along(owner);
         let line = color;
@@ -203,18 +262,18 @@ impl Painter<'_, '_> {
         let mut standing = Vec::new();
         let mut bright: Vec<(Shine, Written)> = Vec::new();
         let decor = (color, &along[..], shadows, stroke);
-        for f in &d.place(id).fragments {
+        for (number, f) in d.place(id).fragments.iter().enumerate() {
             let text = d.text(id, f);
             if text.is_empty() {
                 continue;
             }
-            let at = [corner[0] + f.at[0], corner[1] + f.at[1]];
-            let rect = Rect { at, size: f.size };
+            let mut at = [corner[0] + f.at[0], corner[1] + f.at[1]];
+            let mut rect = Rect { at, size: f.size };
             if !vertical {
                 self.keep_whole(rect);
             }
             self.text_target(id, rect);
-            if let Some(Source::Marker(_)) = d.source(id) {
+            if let Some(Source::Marker(_)) = d.source(owner) {
                 if matches!(&*text, "\u{25b8} " | "\u{25be} ") {
                     let base = [at[0], corner[1] + f.base];
                     self.triangle(base, font.size, &*text == "\u{25be} ", color);
@@ -224,6 +283,24 @@ impl Painter<'_, '_> {
             // All letters of a piece go one way, and the layout knows which.
             let way = Some(f.leftward);
             let mut text = text.into_owned();
+            let mut width = f.size[0];
+            let of = u32::try_from(number).ok().zip(cut.as_ref());
+            if let Some((c, part)) = of.and_then(|(n, c)| Some((c, c.parts.get(&(id, n))?))) {
+                let first = first.filter(|l| f.base <= l.base + 0.5);
+                if let Some(color) = self.end_color(c, first.and_then(|l| l.color)) {
+                    for (t, x) in &part.ends {
+                        let at = [corner[0] + x, corner[1] + f.base];
+                        self.runs(&c.font, (t, None), at, color, &[]);
+                    }
+                }
+                text = text.get(part.shown.clone()).unwrap_or("").to_owned();
+                if text.is_empty() {
+                    continue;
+                }
+                (at[0], width) = (corner[0] + part.at, part.width);
+                rect.at[0] = at[0];
+                rect.size[0] = width;
+            }
             // Letters may be told to go against their own direction.
             if f.leftward && is_rightward(&text) {
                 text.insert(0, '\u{202e}');
@@ -232,29 +309,12 @@ impl Painter<'_, '_> {
                 // containing, for example, Hebrew followed by a number.
                 text.insert(0, '\u{202d}');
             }
-            let mut width = f.size[0];
-            let mut font = font.clone();
-            if f.stretch != 0.0 {
-                let letter = if f.by_letter { f.stretch } else { 0.0 };
-                font = Rc::new(Font {
-                    word: font.word + f.stretch - letter,
-                    letter: font.letter + letter,
-                    ..(*font).clone()
-                });
-            }
-            if let Some(c) = &cut {
-                match self.cut_text(c, &font, &text, rect, corner[1] + f.base) {
-                    None => {}
-                    Some((t, w)) => (text, width) = (t, w),
-                }
-                if text.is_empty() {
-                    continue;
-                }
-            }
+            let font = cuts::stretched(&font, f);
             let shines = match &lit {
                 Some(l) => self.shine(l, id, f, corner),
                 None => Vec::new(),
             };
+            let trims = trims_of(&along, id, f.from);
             if vertical {
                 let middle = corner[0] + f.base;
                 let line = Downward {
@@ -265,6 +325,7 @@ impl Painter<'_, '_> {
                 };
                 let before = (lines.len(), standing.len());
                 self.downward(&font, &text, line, color, &marks, &mut lines, &mut standing);
+                share_trims(&mut lines[before.0..], &trims);
                 let way = if font.turned() == Turned::Upward {
                     -1
                 } else {
@@ -320,6 +381,7 @@ impl Painter<'_, '_> {
                 at: line,
                 width,
                 rect,
+                trims,
             });
             // What is drawn with the letters goes behind and over so many lines
             // at once, so that things that look the same come together.
@@ -365,6 +427,7 @@ impl Painter<'_, '_> {
                 at,
                 width,
                 rect: Rect::default(),
+                trims: Vec::new(),
             });
         };
         let [x, y] = to.at;
@@ -380,16 +443,28 @@ impl Painter<'_, '_> {
         }
         if turned == Turned::Together {
             let text = text.trim();
-            let width = self.fonts.width(font, text);
+            // They stand as near as they can.
+            let font_size = font.size;
+            let font = Font {
+                letter: 0.0,
+                word: 0.0,
+                ..(**font).clone()
+            };
+            let width = self.fonts.width(&font, text);
             // More than have room in one place are drawn narrower.
             let by = (font.size / width.max(1.0)).min(1.0);
             let base = y + (font.size + m.ascent - m.descent) / 2.0;
             let font = Rc::new(Font {
                 size: font.size * by,
-                ..(**font).clone()
+                ..font
             });
             let at = [x.max(to.middle - width * by / 2.0), base];
-            standing.push(self.fonts.runs_along(&font, text, at, color, None));
+            let mut runs = self.fonts.runs_along(&font, text, at, color, None);
+            // All of them together are one letter with one mark.
+            if let Some(m) = marks.as_ref().filter(|_| text.chars().any(takes_mark)) {
+                runs.extend(self.mark_beside(m, font_size, &font, [to.middle, y], color));
+            }
+            standing.push(runs);
             return;
         }
         // The signs of a face that are made for lines like this.
@@ -446,21 +521,7 @@ impl Painter<'_, '_> {
                 runs.extend(own);
             }
             if let Some(m) = marks.as_ref().filter(|_| takes_mark(c)) {
-                let size = font.size * MARK;
-                let mark = Font {
-                    size,
-                    ..(**font).clone()
-                };
-                let wide = self.fonts.width(&mark, &m.sign);
-                let x = match m.below {
-                    true => to.middle - font.size / 2.0 - size / 2.0,
-                    false => to.middle + font.size / 2.0 + size / 2.0,
-                };
-                let of = self.fonts.metrics(&mark);
-                let down = (of.ascent - of.descent) / 2.0;
-                let place = [x - wide / 2.0, y + font.size / 2.0 + down];
-                let color = m.color.unwrap_or(color);
-                runs.extend(self.fonts.runs(&mark, &m.sign, place, color));
+                runs.extend(self.mark_beside(m, font.size, font, [to.middle, y], color));
             }
             // Two marks may draw nearer to each other, as they do beside one
             // another.
@@ -471,6 +532,32 @@ impl Painter<'_, '_> {
             at = end;
         }
         standing.push(runs);
+    }
+    /// The mark beside a letter that stands on a line that runs downwards, which
+    /// is so high and has the middle of its upper edge there.
+    fn mark_beside(
+        &self,
+        m: &Marks,
+        high: f32,
+        font: &Font,
+        [middle, y]: [f32; 2],
+        color: Color,
+    ) -> Vec<Run> {
+        let size = high * MARK;
+        let mark = Font {
+            size,
+            ..font.clone()
+        };
+        let wide = self.fonts.width(&mark, &m.sign);
+        let x = match m.below {
+            true => middle - high / 2.0 - size / 2.0,
+            false => middle + high / 2.0 + size / 2.0,
+        };
+        let of = self.fonts.metrics(&mark);
+        let down = (of.ascent - of.descent) / 2.0;
+        let place = [x - wide / 2.0, y + high / 2.0 + down];
+        self.fonts
+            .runs(&mark, &m.sign, place, m.color.unwrap_or(color))
     }
     /// The marks over or under the letters of a line, for `text-emphasis`.
     fn marks_along(
@@ -540,8 +627,8 @@ impl Painter<'_, '_> {
             }
             let s = self.skin(i);
             let has = |s: &Skin| {
-                (s.background_clip == Area::Text && !is_clear(s.background))
-                    || s.layers.iter().any(|l| l.clip == Area::Text)
+                (s.background_clip.is_in_letters() && !is_clear(s.background))
+                    || s.layers.iter().any(|l| l.clip.is_in_letters())
             };
             if has(&s) {
                 let f = self.frames(i).first().copied()?;
@@ -587,15 +674,16 @@ impl Painter<'_, '_> {
                         at: [x, y - self.fonts.metrics(&look.font).ascent],
                         size: [l.width, 0.0],
                     },
+                    trims: l.trims,
                 }
             });
             let lines = lines.collect();
-            self.lines(lines, &look.font, (color, along, shadows, stroke));
+            self.lines(lines, (color, along, shadows, stroke));
             self.push(Item::Pop);
             return;
         }
         let Some((back, frame)) = seen_through else {
-            return self.lines(lines, &look.font, (color, along, shadows, stroke));
+            return self.lines(lines, (color, along, shadows, stroke));
         };
         // Only these lines of it are painted.
         let mut near = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -624,13 +712,13 @@ impl Painter<'_, '_> {
             at: [near[0], near[1]],
             size: [near[2] - near[0], near[3] - near[1]],
         });
-        if !is_clear(back.background) {
+        if !is_clear(back.background) && back.background_clip.is_in_letters() {
             self.push(Item::Fill {
                 shape: near,
                 brush: Brush::Solid(back.background),
             });
         }
-        for l in back.layers.iter().rev().filter(|l| l.clip == Area::Text) {
+        for l in back.layers.iter().rev().filter(|l| l.clip.is_in_letters()) {
             let sink = &mut self.sinks[self.on];
             super::boxes::layer(
                 sink,
@@ -646,32 +734,51 @@ impl Painter<'_, '_> {
         }
     }
     /// Lines of text with everything that goes with them.
-    fn lines(&mut self, lines: Vec<Written>, font: &Font, (color, along, shadows, stroke): Decor) {
+    fn lines(&mut self, lines: Vec<Written>, (color, along, shadows, stroke): Decor) {
         for s in shadows.iter().rev() {
             for l in &lines {
                 self.shadowed(&l.runs, std::slice::from_ref(s));
             }
         }
-        for a in along {
-            let gap = a
-                .offset
-                .unwrap_or_else(|| (a.thickness / 2.0).ceil().max(1.0));
+        // From where on a line goes along a text, on what the letters stand
+        // there that it goes with, and how long it is.
+        let reach = |at: [f32; 2], width: f32, trims: &[[f32; 2]], n: usize, a: &Along| {
+            let [start, end] = trims.get(n).copied().unwrap_or_default();
+            let length = width - start - end;
+            (length > 0.0).then_some(([at[0] + start, at[1] - a.lowered], length))
+        };
+        for (n, a) in along.iter().enumerate() {
+            let gap = match a.below {
+                true => a.reach[1] + a.offset.unwrap_or(0.0),
+                false => a
+                    .offset
+                    .unwrap_or_else(|| (a.thickness / 2.0).ceil().max(1.0)),
+            };
             for l in lines.iter().filter(|_| a.under) {
-                self.under(&l.runs, a, [l.at[0], l.at[1] + gap], l.width);
+                if let Some(([x, y], length)) = reach(l.at, l.width, &l.trims, n, a) {
+                    self.under(&l.runs, a, [x, y + gap], length);
+                }
             }
             for l in lines.iter().filter(|_| a.over) {
-                self.straight(a, [l.at[0], l.rect.at[1]], l.width);
+                if let Some(([x, y], length)) = reach(l.at, l.width, &l.trims, n, a) {
+                    self.straight(a, [x, y - a.reach[0]], length);
+                }
             }
         }
-        let ends: Vec<_> = lines.iter().map(|l| (l.at, l.width)).collect();
+        let is_through = along.iter().any(|a| a.through);
+        let mut ends = Vec::new();
         for l in lines {
+            if is_through {
+                ends.push((l.at, l.width, l.trims));
+            }
             self.inked(l.runs, color, stroke);
         }
-        for a in along.iter().filter(|a| a.through) {
-            let ascent = self.fonts.metrics(font).ascent;
-            for (at, width) in &ends {
-                let y = at[1] - ascent / 3.0 - a.thickness / 2.0;
-                self.straight(a, [at[0], y], *width);
+        for (n, a) in along.iter().enumerate().filter(|(_, a)| a.through) {
+            for (at, width, trims) in &ends {
+                if let Some(([x, y], length)) = reach(*at, *width, trims, n, a) {
+                    let y = y - a.reach[0] / 3.0 - a.thickness / 2.0;
+                    self.straight(a, [x, y], length);
+                }
             }
         }
     }
@@ -780,6 +887,9 @@ impl Painter<'_, '_> {
     }
     /// A line under text leaves out where letters reach through it.
     fn under(&mut self, runs: &[Run], a: &Along, from: [f32; 2], length: f32) {
+        if !a.skips {
+            return self.straight(a, from, length);
+        }
         let mut holes: Vec<[f32; 2]> = Vec::new();
         for r in runs {
             let band = [from[1] - r.at[1], from[1] + a.thickness - r.at[1]];
@@ -831,15 +941,19 @@ impl Painter<'_, '_> {
             }
             way.push(i);
             let look = self.d.look(i);
-            // They do not go into what stands in the line as one.
-            let own = look.floats() || look.is_out();
+            // They do not go into what stands in the line as one, but for words
+            // that have small text above them, and not into that either.
+            let own = look.floats() || look.is_out() || look.display == Display::RubyText;
+            let is_made = *self.d.kind(i) == Kind::Anonymous;
+            let is_pair = is_made && look.display == Display::InlineBlock;
             let whole = look.display.is_inline() && !self.d.is_in_lines(i);
-            if own || whole {
+            if own || whole && !is_pair {
                 break Rc::new([]);
             }
             i = self.d.parent(i);
         };
         while let Some(i) = way.pop() {
+            all = self.carried(i, all);
             // One that would lie on another just like it adds nothing, and of very
             // many in each other the inner ones are seen.
             if let Some(a) = self
@@ -855,13 +969,130 @@ impl Painter<'_, '_> {
         }
         all
     }
+    /// The lines of what is around a box, as they are for the text in it.
+    fn carried(&self, id: Id, all: Rc<[Along]>) -> Rc<[Along]> {
+        if all.is_empty() || matches!(self.d.kind(id), Kind::Text(_) | Kind::Anonymous) {
+            return all;
+        }
+        if self.d.is_in_lines(id) {
+            let by = self.d.lowered(id);
+            if by == 0.0 {
+                return all;
+            }
+            let one = |a: &Along| Along {
+                lowered: a.lowered + by,
+                ..a.clone()
+            };
+            return all.iter().map(one).collect();
+        }
+        // What a box around others says goes along the lines of each of them,
+        // as if it were said there.
+        let font = &self.d.look(id).font;
+        let m = self.fonts.metrics(font);
+        let reach = [m.ascent, m.descent];
+        if all.iter().all(|a| a.reach == reach && a.lowered == 0.0) {
+            return all;
+        }
+        let one = |a: &Along| Along {
+            thickness: match a.is_usual {
+                true => usual_thickness(font.size),
+                false => a.thickness,
+            },
+            reach,
+            lowered: 0.0,
+            ..a.clone()
+        };
+        all.iter().map(one).collect()
+    }
+    /// How much shorter than its text a line is that an element draws, for each
+    /// piece of the text whose line is not as long as it is.
+    ///
+    /// What is taken away goes on from one piece to the next where one of them
+    /// is not long enough for it.
+    fn trims(&mut self, id: Id, k: cascade::Key, em: f32) -> Option<Rc<Trims>> {
+        if !cascade::names(self.vm, k).has(skin::id(P::TextDecorationInset)) {
+            return None;
+        }
+        let said = get(self.vm, k, P::TextDecorationInset);
+        let toks = tokens(&said);
+        let mut c = Cur::new(&toks);
+        let first = read::read_size(&mut c)?;
+        let last = read::read_size(&mut c).unwrap_or_else(|| first.clone());
+        let look = self.d.look(id).clone();
+        // The pieces that one line goes along: a block within the element has
+        // lines of its own.
+        let mut groups: Vec<Vec<((Id, u32), f32)>> = vec![Vec::new()];
+        let mut line = None;
+        let mut work: Vec<Option<Id>> = vec![Some(id)];
+        while let Some(at) = work.pop() {
+            let Some(i) = at else {
+                groups.push(Vec::new());
+                continue;
+            };
+            let own = self.d.look(i);
+            if let Kind::Text(_) = self.d.kind(i) {
+                let axis = own.mode.line();
+                for f in self.d.place(i).fragments.iter() {
+                    if f.size[axis] <= 0.0 {
+                        continue;
+                    }
+                    let here = Some(halves(f.base));
+                    if look.clones && std::mem::replace(&mut line, here) != here {
+                        groups.push(Vec::new());
+                    }
+                    if let Some(g) = groups.last_mut() {
+                        g.push(((i, f.from), f.size[axis]));
+                    }
+                }
+                continue;
+            }
+            let is_apart = own.floats()
+                || own.is_out()
+                || own.display == Display::RubyText
+                || own.display.is_inline() && !self.d.is_in_lines(i);
+            if i != id && is_apart {
+                continue;
+            }
+            let is_block = i != id && !self.d.is_in_lines(i);
+            if is_block {
+                groups.push(Vec::new());
+                work.push(None);
+            }
+            work.extend(self.d.kids(i).iter().rev().map(|&k| Some(k)));
+        }
+        // Lines of elements side by side are to be seen as two.
+        let amount = |s: &read::Size, whole: f32| match s.is_auto() {
+            true => em / 12.0,
+            false => s.of(whole),
+        };
+        // They are kept from left to right along the line as it is written.
+        let is_back = look.mode.reversed != (look.font.turned() == Turned::Upward);
+        let mut out = Trims::new();
+        for g in groups.iter().filter(|g| !g.is_empty()) {
+            let widths: Vec<f32> = g.iter().map(|p| p.1).collect();
+            let whole: f32 = widths.iter().sum();
+            let all = shared_out(&widths, amount(&first, whole), amount(&last, whole));
+            for (p, mut trim) in g.iter().zip(all) {
+                if trim != [0.0; 2] {
+                    if is_back {
+                        trim.reverse();
+                    }
+                    out.insert(p.0, trim);
+                }
+            }
+        }
+        (!out.is_empty()).then(|| Rc::new(out))
+    }
     fn own_along(&mut self, id: Id) -> Option<Along> {
         self.d.source(id)?;
         let k = self.d.key(self.vm, id)?;
         if !cascade::names(self.vm, k).has(skin::id(P::TextDecorationLine)) {
             return None;
         }
-        self.along_by(id, k, None)
+        let mut along = self.along_by(id, k, None)?;
+        let em = self.d.look(id).font.size;
+        along.trims = self.trims(id, k, em);
+        Some(along)
     }
     /// The line that some styles draw along the text of a box, in this color
     /// unless they say another.
@@ -885,14 +1116,15 @@ impl Painter<'_, '_> {
         let thickness = length(&get(self.vm, k, P::TextDecorationThickness));
         let offset = length(&get(self.vm, k, P::TextUnderlineOffset));
         let own = self.own_ink(k, P::TextDecorationColor).or(color);
-        // Below all letters, and not only below the line they stand on.
-        let offset = match get(self.vm, k, P::TextUnderlinePosition).contains("under") {
-            true => {
-                let descent = self.fonts.metrics(&self.d.look(id).font).descent;
-                Some(descent + offset.unwrap_or(0.0))
-            }
-            false => offset,
-        };
+        let below = get(self.vm, k, P::TextUnderlinePosition).contains("under");
+        let skips = &*get(self.vm, k, P::TextDecorationSkipInk) != "none";
+        let m = self.fonts.metrics(&self.d.look(id).font);
+        // One that a page gives a thickness has whole dots.
+        let dots = crate::page::page(self.vm).options.scale as f32;
+        let thickness = thickness.map(|t| match dots > 0.0 {
+            true => (t * dots).round() / dots,
+            false => t,
+        });
         let skin = self.skin(id);
         Some(Along {
             under,
@@ -900,8 +1132,14 @@ impl Painter<'_, '_> {
             through,
             style: line_style(&get(self.vm, k, P::TextDecorationStyle)),
             color: own.unwrap_or(skin.color),
-            thickness: thickness.unwrap_or(em / 10.0).max(1.0),
+            thickness: thickness.map_or(usual_thickness(em), |t| t.max(1.0)),
+            is_usual: thickness.is_none(),
             offset,
+            below,
+            reach: [m.ascent, m.descent],
+            lowered: 0.0,
+            skips,
+            trims: None,
         })
     }
     /// A color of letters that is not the one of the text itself. That one is
@@ -951,7 +1189,9 @@ impl Painter<'_, '_> {
             if !self.has_inks(k) {
                 return self.texts.usual.clone();
             }
-            s.shadows = read::shadows(&get(self.vm, k, P::TextShadow));
+            let given = cascade::given(self.vm, k, skin::id(P::TextShadow));
+            let own = self.skin(id).color;
+            s.shadows = read::shadows_of(&get(self.vm, k, P::TextShadow), &given, own);
             s.fill = self.own_ink(k, P::TextFillColor);
             let width = read::px(&get(self.vm, k, P::TextStrokeWidth));
             if width > 0.0 {
@@ -989,7 +1229,7 @@ impl Painter<'_, '_> {
     // ---- Lines that are too long ----
 
     /// How the lines of a box end, if they are cut.
-    fn cut_of(&mut self, holder: Id) -> Option<Rc<Cut>> {
+    pub(super) fn cut_of(&mut self, holder: Id) -> Option<Rc<Cut>> {
         if holder == PAGE {
             return None;
         }
@@ -1000,103 +1240,21 @@ impl Painter<'_, '_> {
         self.texts.cuts.insert(holder, c.clone());
         c
     }
-    fn make_cut(&mut self, holder: Id) -> Option<Cut> {
-        let look = self.d.look(holder);
-        if look.overflow[0] == Overflow::Visible || look.mode.vertical {
-            return None;
-        }
-        let k = self.d.key(self.vm, holder)?;
-        let names = cascade::names(self.vm, k);
-        let dots = names.has(skin::id(P::TextOverflow))
-            && get(self.vm, k, P::TextOverflow).contains("ellipsis");
-        // Not by the style itself, which means nothing in most kinds of boxes.
-        let most = look.clamp.map(usize::from);
-        if !dots && most.is_none() {
-            return None;
-        }
-        let room = self.frame(holder).area(Area::Content);
-        let corner = self.at(holder);
-        // All that stands on the lines of this box.
-        let mut lines: Vec<i32> = Vec::new();
-        let mut full = Vec::new();
-        let right = room.at[0] + room.size[0];
-        let mut work = vec![holder];
-        while let Some(i) = work.pop() {
-            for &k in self.d.kids(i) {
-                let p = self.d.place(k);
-                if p.holder != holder || !self.d.is_in_lines(k) {
-                    continue;
-                }
-                work.push(k);
-                if !matches!(self.d.kind(k), Kind::Text(_)) {
-                    continue;
-                }
-                for f in &p.fragments {
-                    let line = halves(corner[1] + f.base);
-                    lines.push(line);
-                    let end = corner[0] + f.at[0] + f.size[0];
-                    if dots && end > right + 0.5 && !self.d.text(k, f).trim().is_empty() {
-                        full.push(line);
-                    }
-                }
-            }
-        }
-        lines.sort_unstable();
-        lines.dedup();
-        let last = most.filter(|m| *m > 0 && lines.len() > *m);
-        let last = last.map(|m| lines[m - 1]);
-        full.extend(last);
-        Some(Cut {
-            right,
-            last,
-            full,
-            done: RefCell::default(),
-        })
+    /// The mark at the end of the last line that a block shows. It looks like the
+    /// text of the block itself.
+    pub(super) fn end_mark(&mut self, id: Id) {
+        let skin = self.skin(id);
+        let Some(m) = self.d.end_mark(id).filter(|_| skin.visible) else {
+            return;
+        };
+        let look = self.d.look(id).clone();
+        let corner = self.corner_of_lines(id);
+        let first = self.first_line(id).filter(|l| m.at[1] <= l.base + 0.5);
+        let color = first.and_then(|l| l.color).unwrap_or(skin.color);
+        let at = [corner[0] + m.at[0], corner[1] + m.at[1]];
+        let way = Some(look.mode.reversed);
+        self.runs(&look.font, (&m.text, way), at, color, &[]);
     }
-    /// What is left of a text on a line that is cut, with the three dots, and
-    /// how wide that is. `None` for one that stays as it is.
-    fn cut_text(
-        &self,
-        c: &Cut,
-        font: &Font,
-        text: &str,
-        r: Rect,
-        base: f32,
-    ) -> Option<(String, f32)> {
-        let nothing = Some((String::new(), 0.0));
-        let line = halves(base);
-        if c.last.is_some_and(|l| line > l) {
-            return nothing;
-        }
-        if !c.full.contains(&line) {
-            return None;
-        }
-        if c.done.borrow().contains(&line) {
-            return nothing;
-        }
-        let dots = self.fonts.width(font, "\u{2026}");
-        let end = r.at[0] + r.size[0];
-        // The text goes on below, so its last line has the dots even if there
-        // is room.
-        let goes_on = c.last == Some(line);
-        if !goes_on && end <= c.right + 0.5 {
-            return None;
-        }
-        c.done.borrow_mut().push(line);
-        let mut keep = text.trim_end();
-        let room = c.right - r.at[0] - dots;
-        if end + dots > c.right {
-            let ends = text.char_indices().map(|x| x.0).chain([text.len()]);
-            let ends: Vec<usize> = ends.collect();
-            // The first place that is too far.
-            let far = ends.partition_point(|&e| self.fonts.width(font, &text[..e]) <= room);
-            keep = &text[..ends[far.saturating_sub(1)]];
-        }
-        let t = format!("{keep}\u{2026}");
-        let w = self.fonts.width(font, &t);
-        Some((t, w))
-    }
-
     // ---- Lists ----
 
     pub(super) fn mark(&mut self, id: Id) {
@@ -1112,12 +1270,20 @@ impl Painter<'_, '_> {
         let at = self.at(id);
         let base = [m.at[0] - x + at[0], m.at[1] - y + at[1]];
         let font = &m.look.font;
-        let color = match self.element(id) {
-            Some(n) => self.mark_color(n, skin.color),
-            None => skin.color,
+        let own = self
+            .element(id)
+            .and_then(|n| cascade::styled_part(self.vm, n, "marker"));
+        let (color, fill) = match own {
+            Some(k) => {
+                let color = self.color_of(k, P::Color).unwrap_or(skin.color);
+                (color, self.own_ink(k, P::TextFillColor))
+            }
+            None => (skin.color, self.inks(id).fill),
         };
+        let color = fill.unwrap_or(color);
         let back = m.look.mode.reversed;
-        if !m.kind.is_empty() && self.mark_picture(id, base, back) {
+        let vertical = m.look.mode.vertical;
+        if !vertical && !m.kind.is_empty() && self.mark_picture(id, base, back) {
             return;
         }
         let ascent = self.fonts.metrics(font).ascent;
@@ -1131,7 +1297,33 @@ impl Painter<'_, '_> {
                 true => base[0] + 9.0,
                 false => base[0] - size - 9.0,
             };
+            // On a line that goes down it has its middle on that of the letters.
+            let [left, top] = match (vertical, back) {
+                (false, _) => [left, top],
+                (true, false) => [base[0] - size / 2.0, base[1] - size - 9.0],
+                (true, true) => [base[0] - size / 2.0, base[1] + 9.0],
+            };
             self.bullet(&m.kind, [left, top], size, color);
+            return;
+        }
+        if vertical {
+            let long = match font.turned() {
+                Turned::Together => font.size,
+                _ => self.fonts.width(font, &m.text),
+            };
+            let start = if back { base[1] } else { base[1] - long };
+            let to = Downward {
+                middle: base[0],
+                at: [base[0] - font.size, start],
+                size: [font.size, long],
+                way: Some(back),
+            };
+            let (mut lines, mut standing) = (Vec::new(), Vec::new());
+            self.downward(font, &m.text, to, color, &None, &mut lines, &mut standing);
+            self.write_lines(lines, &m.look, None, (color, &[], &[], None));
+            for runs in standing {
+                self.text_items(runs);
+            }
             return;
         }
         let width = self.fonts.width(font, &m.text);
@@ -1141,14 +1333,19 @@ impl Painter<'_, '_> {
         };
         self.runs(font, (&m.text, Some(back)), [x, base[1]], color, &[]);
     }
-    /// The color of the mark of an item, which may have one of its own.
-    fn mark_color(&mut self, n: NodeId, usual: Color) -> Color {
-        self.part_color(n, "marker").unwrap_or(usual)
-    }
-    /// The color that a rule about a part of an element gives it.
-    fn part_color(&mut self, n: NodeId, part: &str) -> Option<Color> {
-        let k = cascade::styled_part(self.vm, n, part)?;
-        self.color_of(k, P::Color)
+    /// A first letter without a color of its own has that of the box it is in,
+    /// which may be another one than the block.
+    fn initial_color(&mut self, letter: Id, usual: Color) -> Color {
+        let own = self.d.key(self.vm, letter);
+        if own.is_none_or(|k| self.color_of(k, P::Color).is_some()) {
+            return usual;
+        }
+        let up = self.d.parent(letter);
+        if up == PAGE {
+            return usual;
+        }
+        let around = self.styled(up);
+        self.skin(around).color
     }
     fn color_of(&mut self, k: cascade::Key, p: P) -> Option<Color> {
         if !cascade::names(self.vm, k).has(skin::id(p)) {
@@ -1164,34 +1361,98 @@ impl Painter<'_, '_> {
         if let Some(f) = self.texts.firsts.get(&holder) {
             return *f;
         }
-        let n = self.element(holder);
-        let k = n.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
-        let first = k.and_then(|k| {
-            let behind = self.color_of(k, P::BackgroundColor);
-            let behind = behind.filter(|c| !is_clear(*c));
-            // One that is meant for a picture behind it could not be seen.
-            let is_sure =
-                behind.is_some() || !cascade::names(self.vm, k).has(skin::id(P::BackgroundImage));
-            let color = self.color_of(k, P::Color).filter(|_| is_sure);
-            let mut work = self.d.kids(holder).to_vec();
-            let mut base: Option<f32> = None;
-            while let Some(i) = work.pop() {
-                if self.d.place(i).holder != holder {
-                    continue;
-                }
-                if let Some(f) = self.d.place(i).fragments.first() {
-                    base = Some(base.map_or(f.base, |b| b.min(f.base)));
-                }
-                work.extend(self.d.kids(i));
+        let mut first: Option<First> = None;
+        let mut i = holder;
+        // The first line of a block is that of those around it too, where
+        // nothing is before it. What the innermost says counts most.
+        for _ in 0..100 {
+            let n = self.element(i);
+            // Parts of formulas are no blocks with lines, and what lays out
+            // items has none of its own.
+            let has_lines = |d: kobo_flow::style::Display| !d.is_flex() && !d.is_grid();
+            let is_open = has_lines(self.d.look(i).display);
+            let block = n.filter(|n| {
+                is_open && !crate::boxes::formulas::is_in(&crate::page::page(self.vm).dom, *n)
+            });
+            let k = block.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
+            if let Some(own) = k.and_then(|k| self.first_line_of(i, k, holder)) {
+                let f = first.get_or_insert(First {
+                    color: None,
+                    behind: None,
+                    ..own
+                });
+                f.color = f.color.or(own.color);
+                f.behind = f.behind.or(own.behind);
             }
-            Some(First {
-                base: base?,
-                color,
-                behind,
-            })
-        });
+            let up = self.d.parent(i);
+            let goes_on = {
+                use kobo_flow::style::Display::*;
+                n.is_none() || matches!(self.d.look(i).display, Block | ListItem | FlowRoot)
+            };
+            if up == PAGE || !goes_on || !has_lines(self.d.look(up).display) {
+                break;
+            }
+            if n.is_some() {
+                let is_flowing = |k: &&Id| {
+                    let l = self.d.look(**k);
+                    // White space between two blocks shows nothing.
+                    let is_text = matches!(self.d.kind(**k), Kind::Text(_));
+                    let is_shown = !is_text || !self.d.place(**k).fragments.is_empty();
+                    !l.is_out() && !l.floats() && is_shown
+                };
+                if self.d.kids(up).iter().find(is_flowing) != Some(&i) {
+                    break;
+                }
+            }
+            i = up;
+        }
         self.texts.firsts.insert(holder, first);
         first
+    }
+    /// The first line of a block by its rule `k`, if that is one in `holder`.
+    fn first_line_of(&mut self, block: Id, k: cascade::Key, holder: Id) -> Option<First> {
+        use kobo_flow::style::Display::*;
+        let behind = self.color_of(k, P::BackgroundColor);
+        let behind = behind.filter(|c| !is_clear(*c));
+        // One that is meant for a picture behind it could not be seen.
+        let is_sure =
+            behind.is_some() || !cascade::names(self.vm, k).has(skin::id(P::BackgroundImage));
+        let color = self.color_of(k, P::Color).filter(|_| is_sure);
+        let mut work: Vec<Id> = self.d.kids(block).iter().rev().copied().collect();
+        for _ in 0..1000 {
+            let i = work.pop()?;
+            let look = self.d.look(i);
+            if look.is_out() || look.floats() {
+                continue;
+            }
+            // A line with nothing on it is the first one all the same.
+            let is_empty = match self.d.kind(i) {
+                Kind::Text(t) => look.space.keep_breaks && t.starts_with('\n'),
+                Kind::Break => true,
+                _ => false,
+            };
+            if is_empty {
+                return None;
+            }
+            let place = self.d.place(i);
+            if let Some(f) = place.fragments.first() {
+                // What stands on a line is on the first one, whatever it is.
+                let base = f.base;
+                return (place.holder == holder).then_some(First {
+                    base,
+                    color,
+                    behind,
+                });
+            }
+            match look.display {
+                Block | ListItem | FlowRoot | Inline => {
+                    work.extend(self.d.kids(i).iter().rev());
+                }
+                InlineBlock => {}
+                _ => return None,
+            }
+        }
+        None
     }
     /// The picture that a list has in place of a mark. `false` without one, or
     /// while it is still to come.
@@ -1223,7 +1484,7 @@ impl Painter<'_, '_> {
             clip: Area::Border,
             still: false,
             blend: Default::default(),
-            less: false,
+            by_light: false,
         };
         // It ends beside the item, on the line of its text.
         const ROOM: f32 = 400.0;

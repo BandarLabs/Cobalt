@@ -15,11 +15,12 @@ use crate::css::decl::{self, Holds, Name, Val};
 use crate::css::matching;
 use crate::css::props::{self, Prop};
 use crate::css::rules::What;
+use crate::css::sized::OPENS;
 use crate::css::value::{number, Env};
 use crate::page::{page, Page};
 use crate::rect::Rect;
 use kobo_dom::NodeId;
-use kobo_flow::style::{AlignItems, Len, Look, Mode, Position, Style, Tracks};
+use kobo_flow::style::{AlignItems, Len, Look, Mode, Position, Style, Tracks, Which};
 use kobo_flow::{Stand, PAGE};
 use kobo_js::Vm;
 use std::cmp::Ordering;
@@ -42,7 +43,11 @@ const ALIGN: [&str; 2] = ["justify-self", "align-self"];
 const AREA: &str = "position-area";
 const ANCHOR: &str = "position-anchor";
 const TRIES: &str = "position-try-fallbacks";
+const SHOWN: &str = "position-visibility";
 
+/// How far a page goes on where nothing stands yet, which is farther than
+/// anything that is on it.
+const MOST_FAR: f32 = 65_536.0;
 /// More than anybody tries. A list may be of any length.
 const MOST_TRIES: usize = 32;
 
@@ -53,9 +58,15 @@ pub fn speaks_of_it(name: &str, value: &str) -> bool {
     match name {
         AREA | TRIES => value != "none",
         ANCHOR => value.starts_with("--") || value == "match-parent",
-        "align-self" | "justify-self" => value == "anchor-center",
+        SHOWN => value.contains("no-overflow"),
+        "align-self" | "justify-self" => is_by_the_middle(value),
         _ => value.contains("anchor(") || value.contains("anchor-size("),
     }
+}
+/// Whether a box is to stand beside the middle of another one, by what is said
+/// of its place in one direction.
+fn is_by_the_middle(value: &str) -> bool {
+    value.rsplit(' ').next() == Some("anchor-center")
 }
 fn ways(mode: Mode) -> Ways {
     let mut far = [false; 2];
@@ -203,6 +214,7 @@ fn flipped(s: &mut Says, axis: usize, both: Both) {
     let ends = [
         ("start", "end"),
         ("self-start", "self-end"),
+        ("flow-start", "flow-end"),
         ("flex-start", "flex-end"),
         ("left", "right"),
     ];
@@ -267,6 +279,9 @@ struct Around<'a> {
     /// How far what is in that reaches, if it can be scrolled there: left, top,
     /// width and height. This is the room for a box that goes by another one.
     all: [f64; 4],
+    /// How far a box may go that has no room in its area, unless it is to be
+    /// safe: what is out there can be scrolled to, or belongs to a grid.
+    reach: [f64; 4],
     ways: Both,
     /// Where the box with this name is within that, or the usual one.
     find: &'a dyn Fn(Option<&str>) -> Option<[f64; 4]>,
@@ -399,6 +414,35 @@ impl Around<'_> {
     }
 }
 
+/// Whether styles speak of the box that is meant when no name is given.
+fn goes_by_the_usual(says: &Says) -> bool {
+    if says.get(AREA).is_some_and(|t| **t != *"none") {
+        return true;
+    }
+    let is_centered = |a: &&str| says.get(*a).is_some_and(|t| is_by_the_middle(t));
+    if ALIGN.iter().any(is_centered) {
+        return true;
+    }
+    let mut left: Vec<&str> = says.values().map(|t| &**t).collect();
+    while let Some(t) = left.pop() {
+        for name in ["anchor", "anchor-size"] {
+            let mut rest = t;
+            while let Some((_, inside, end)) = call(rest, name) {
+                let (head, other) = match comma(inside) {
+                    Some(i) => (&inside[..i], Some(&inside[i + 1..])),
+                    None => (inside, None),
+                };
+                if !decl::words(head).iter().any(|w| w.starts_with("--")) {
+                    return true;
+                }
+                left.extend(other);
+                rest = &rest[end..];
+            }
+        }
+    }
+    false
+}
+
 /// A box as one set of styles puts it.
 struct Attempt {
     look: Rc<Look>,
@@ -449,17 +493,49 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
         s.inset[i] = a.length(text(SIDES[i]), room[2 + axis]);
         s.margin[i] = a.length(text(MARGINS[i]), room[2 + usize::from(ways.upright)]);
     }
+    let mut limits = within;
     let mut center = [None; 2];
     let mut tracks: Tracks = s.tracks.as_deref().cloned().unwrap_or_default();
     for i in 0..2 {
-        let [size, least, most] = SIZES[i].map(|n| a.length(text(n), room[2 + i]));
-        (s.size[i], s.min[i], s.max[i]) = (size, least, most);
+        for (name, which) in SIZES[i].iter().zip([Which::Own, Which::Least, Which::Most]) {
+            let t = text(name);
+            let l = match t.starts_with(OPENS) {
+                true => match super::resized::alone(t, room[2 + i]) {
+                    Some(x) => Len::Px(x),
+                    // What goes by the contents is in the style already.
+                    None => continue,
+                },
+                false => a.length(t, room[2 + i]),
+            };
+            match which {
+                Which::Least => s.min[i] = l,
+                Which::Most => s.max[i] = l,
+                _ => s.size[i] = l,
+            }
+            s.resizes(which, i, None);
+        }
         let own = text(align_of(i, ways));
-        let is_usual = matches!(own, "" | "auto" | "normal");
+        let is_safe = own.starts_with("safe ");
+        let mut is_unsafe = own.starts_with("unsafe ");
+        let is_usual = matches!(own.rsplit(' ').next().unwrap_or(""), "" | "auto" | "normal");
         let ends = if i == 0 { [3, 1] } else { [0, 2] };
+        // With one side said, it stands at that one, whether it fits or not.
+        let said = ends.map(|k| s.inset[k] != Len::Auto);
+        if is_usual && usual[i].is_some() && said[0] != said[1] {
+            usual[i] = Some(match said[0] != ways.far[i] {
+                true => AlignItems::Start,
+                false => AlignItems::End,
+            });
+            is_unsafe = true;
+        }
+        if by.is_some() && !is_safe {
+            let last = (within[i] + within[i + 2]).max(a.reach[i] + a.reach[i + 2]);
+            limits[i] = within[i].min(a.reach[i]);
+            limits[i + 2] = last - limits[i];
+        }
         let middle = by.map(|b| (b[i] + b[i + 2] / 2.0 - room[i]) as f32);
-        let all = area.is_some_and(|x| x[i] == 7);
-        if middle.is_some() && (own == "anchor-center" || is_usual && all) {
+        let all = area.is_some_and(|x| x[i] == 7) && said[0] == said[1];
+        if middle.is_some() && (is_by_the_middle(own) || is_usual && all) {
             center[i] = middle;
         }
         if area.is_some() && by.is_some() || center[i].is_some() {
@@ -474,13 +550,16 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
         }
         let align = match own {
             _ if is_usual => usual[i],
-            "anchor-center" if center[i].is_none() => Some(AlignItems::Center),
             _ => super::look::align_items(own),
         };
-        match align_of(i, ways) {
-            "justify-self" => tracks.justify_self = align,
+        let n = usize::from(align_of(i, ways) == ALIGN[1]);
+        match n {
+            0 => tracks.justify_self = align,
             _ => tracks.align_self = align,
         }
+        // Another place that is tried may say this otherwise.
+        tracks.safe.own[n] = is_safe && !is_usual;
+        tracks.safe.own_unsafe[n] = is_unsafe;
     }
     s.tracks = Some(Rc::new(tracks));
     let px = |l: Len| match l {
@@ -499,7 +578,7 @@ fn attempt(says: &Says, style: &Style, a: &Around) -> Attempt {
         look: Look::new(s),
         stand: Stand {
             area,
-            within: within.map(|x| x as f32),
+            within: limits.map(|x| x as f32),
             center,
         },
         bounds,
@@ -550,7 +629,7 @@ impl Boxes {
         if i == 0 {
             return r.id.zip(r.dress.clone());
         }
-        let id = r.made()[usize::from(i) - 1]?;
+        let id = self.own_id((n, i))?;
         let doc = self.docs.get(&p.dom.node(n).doc)?;
         Some((id, doc.made.get(&id)?.clone()))
     }
@@ -558,7 +637,8 @@ impl Boxes {
         let r = self.rec(n)?;
         match i {
             0 => r.id,
-            i => r.made()[usize::from(i) - 1],
+            i if i >= super::markers::GROUP => self.part_id((n, i)),
+            i => *r.made().get(usize::from(i) - 1)?,
         }
     }
     /// Whether an element has its place before a box is placed by it. It has to
@@ -616,31 +696,38 @@ impl Boxes {
             .rev()
             // A tree does not tell those around it of its names.
             .filter(|a| trees.contains(&a.1))
-            .map(|a| a.0)
-            .filter(|&a| p.dom.node(a.0).doc == doc && self.own_id(a).is_some())
+            .filter(|a| p.dom.node(a.0 .0).doc == doc && self.own_id(a.0).is_some())
             // What stands before or after the contents has none of them in it.
-            .filter(|&a| i != 0 || !p.dom.contains(n, a.0))
-            .filter(|&a| self.is_in_reach(p, a.0, name, n))
+            .filter(|a| i != 0 || !p.dom.contains(n, a.0 .0))
+            .filter(|a| self.is_in_reach(p, a.0 .0, name, a.1, n))
+            .map(|a| a.0)
             .filter(|&a| self.stands_before(p, a, (n, i)));
         // Names in the same tree come first.
         let near = fits.clone().find(|a| p.dom.root(a.0) == root);
         near.or_else(|| fits.next())
     }
-    /// Whether nothing around `a` keeps its name to what is in there.
-    fn is_in_reach(&self, p: &Page, a: NodeId, name: &str, one: NodeId) -> bool {
+    /// Whether nothing around `a` or `one` keeps the name to what is in there.
+    /// That is about the names of one tree only.
+    fn is_in_reach(&self, p: &Page, a: NodeId, name: &str, tree: NodeId, one: NodeId) -> bool {
         if self.scoped.is_empty() {
             return true;
         }
-        let above = |n: NodeId| std::iter::successors(Some(n), |&n| p.dom.composed_parent(n));
+        // What a slot shows is in what is around the slot.
+        let up = |n: NodeId| p.dom.assigned_slot(n).or_else(|| p.dom.composed_parent(n));
+        let above = |n: NodeId| std::iter::successors(Some(n), move |&n| up(n));
+        let said_in = |n: &NodeId| match self.scope_trees.get(n) {
+            Some(&tree) => tree,
+            None => p.dom.root(*n),
+        };
         let keeps = |n: &NodeId| {
             let scope = || Some(self.dress(*n)?.anchor_scope.clone());
             self.scoped.contains(n)
+                && said_in(n) == tree
                 && scope().is_some_and(|s| *s == *"all" || s.split(',').any(|w| w.trim() == name))
         };
-        match above(a).find(keeps) {
-            Some(around) => above(one).any(|n| n == around),
-            None => true,
-        }
+        // Neither is it seen from outside of that, nor does what is in there see
+        // the same name outside.
+        above(a).find(keeps) == above(one).find(keeps)
     }
     /// Everything that has a name, by its names and in the order of the page.
     fn by_name(&self, p: &Page, trees: &HashMap<One, NodeId>) -> Names {
@@ -665,6 +752,60 @@ impl Boxes {
         }
         out
     }
+    /// Whether a box is not shown, with all that is in it.
+    pub fn is_veiled(&self, d: &super::Doc, id: kobo_flow::Id) -> bool {
+        !self.veiled.is_empty() && d.of(id).is_some_and(|one| self.veiled.contains(&one))
+    }
+    /// The same for an element, by itself or with one that it is in.
+    pub fn is_in_veiled(&self, p: &Page, n: NodeId) -> bool {
+        let mut all = std::iter::once(n).chain(crate::focus::flat_ancestors(p, n));
+        !self.veiled.is_empty() && all.any(|a| self.veiled.contains(&(a, 0)))
+    }
+    /// Whether anything of a box can be seen by one that is placed by it. What
+    /// is cut off only together with that one, further out, is still seen.
+    fn is_in_sight(&self, p: &Page, a: One, one: One) -> bool {
+        let is_hidden = self.own_dress(p, a).is_some_and(|(_, d)| !d.visible);
+        let above = std::iter::successors(Some(a.0), |&n| p.dom.composed_parent(n));
+        let is_veiled = !self.veiled.is_empty()
+            && (self.veiled.contains(&a) || { above }.any(|n| self.veiled.contains(&(n, 0))));
+        if is_hidden || is_veiled {
+            return false;
+        }
+        let Some(r) = self.seen_at(p, a) else {
+            return true;
+        };
+        let doc = p.dom.node(one.0).doc;
+        let own = self.docs.get(&doc).zip(self.own_id(one));
+        let around = own.and_then(|(d, id)| Boxes::holder(d, id));
+        let is_far = |n: NodeId| around.is_some_and(|h| p.dom.contains(n, h));
+        let size = [r.width, r.height];
+        let mut left = [[r.x, r.x + r.width], [r.y, r.y + r.height]];
+        let mut at = match a.1 {
+            0 => self.around(p, a.0).and_then(|x| x.1),
+            _ => Some(a.0),
+        };
+        let mut steps = 0;
+        while let Some(n) = at.filter(|&n| !is_far(n) && steps < 10_000) {
+            steps += 1;
+            let Some((clip, up)) = self.around(p, n) else {
+                break;
+            };
+            if let Some(c) = clip {
+                let c = c.rect;
+                let cut = [[c.x, c.x + c.width], [c.y, c.y + c.height]];
+                for i in 0..2 {
+                    left[i] = [left[i][0].max(cut[i][0]), left[i][1].min(cut[i][1])];
+                    // One without any size is there as long as its place is.
+                    let least = if size[i] > 0.0 { 1.0 / 64.0 } else { 0.0 };
+                    if left[i][1] - left[i][0] < least {
+                        return false;
+                    }
+                }
+            }
+            at = up;
+        }
+        true
+    }
     /// Which of the places its styles name an element has got.
     pub(super) fn taken(&self, n: NodeId) -> Taken {
         let Some(x) = self.placed.get(&(n, 0)) else {
@@ -678,10 +819,17 @@ impl Boxes {
     }
     /// The same for a box that `holder` holds, which may stand in columns too.
     fn seen_from(&self, p: &Page, one: One, holder: kobo_flow::Id) -> Option<Rect> {
-        match one.1 {
-            0 => self.anchor_border(p, one.0, holder),
-            _ => self.seen_at(p, one),
+        let mut r = match one.1 {
+            0 => self.anchor_border(p, one.0, holder)?,
+            _ => self.seen_at(p, one)?,
+        };
+        // Whoever is in the same columns is placed before it goes to them.
+        let d = self.docs.get(&p.dom.node(one.0).doc);
+        if let Some((d, id)) = d.zip(self.own_id(one)) {
+            let [x, y] = d.flow.column_shift(id, holder).map(f64::from);
+            (r.x, r.y) = (r.x - x, r.y - y);
         }
+        Some(r)
     }
     /// Where a box is seen, or one made beside the contents of an element.
     fn seen_at(&self, p: &Page, one: One) -> Option<Rect> {
@@ -730,7 +878,7 @@ pub fn is_about(name: &str) -> bool {
 pub fn is_centered(vm: &mut Vm, k: Key) -> bool {
     ALIGN
         .iter()
-        .any(|a| &*cascade::named(vm, k, a) == "anchor-center")
+        .any(|a| is_by_the_middle(&cascade::named(vm, k, a)))
 }
 /// How wide or high an element that is placed by another one is told to be, once
 /// that is known.
@@ -796,6 +944,7 @@ impl Work<'_> {
         self.b.stood = (self.b.window_scroll(p, main), self.b.scrolls.clone());
         self.filled.clear();
         if self.b.anchored.is_empty() {
+            self.b.veiled.clear();
             return;
         }
         let mut all: Vec<One> = self.b.anchored.iter().copied().collect();
@@ -816,11 +965,18 @@ impl Work<'_> {
         };
         let named = self.b.named.iter().copied();
         let apart: Vec<One> = named.filter(|a| is_apart(a.0)).collect();
+        let scoped = self.b.scoped.iter().copied();
+        let scopes: Vec<NodeId> = scoped.filter(|&n| is_apart(n)).collect();
         let mut trees = HashMap::new();
         for a in apart {
             let k = self.key_of(a);
             let all = cascade::said_in(self.vm, k, "anchor-name");
             trees.insert(a, all[0]);
+        }
+        self.b.scope_trees.clear();
+        for n in scopes {
+            let all = cascade::said_in(self.vm, (n, 0), "anchor-scope");
+            self.b.scope_trees.insert(n, all[0]);
         }
         let names = self.b.by_name(page(self.vm), &trees);
         let mut moved = 0;
@@ -838,6 +994,7 @@ impl Work<'_> {
         self.b.anchored = all.into_iter().collect();
         let anchored = &self.b.anchored;
         self.b.placed.retain(|one, _| anchored.contains(one));
+        self.b.veiled.retain(|one| anchored.contains(one));
     }
     /// All that the styles of a box name for its place: its own first, and then
     /// what is tried when it does not fit there.
@@ -916,11 +1073,13 @@ impl Work<'_> {
     fn key_of(&mut self, (n, i): One) -> Key {
         match i {
             0 => (n, 0),
+            i if i >= super::markers::GROUP => (n, self.part_number((n, i))),
             i => (n, super::beside(self.vm, usize::from(i) - 1)),
         }
     }
     fn place_by_other(&mut self, one: One, names: &Names) {
         let n = one.0;
+        self.b.veiled.remove(&one);
         let k = self.key_of(one);
         let p = page(self.vm);
         let doc = p.dom.node(n).doc;
@@ -946,6 +1105,7 @@ impl Work<'_> {
         } else {
             self.b.padding_seen(p, doc, holder)
         };
+        let whole = [around.width, around.height];
         let area = d.flow.area_of(id, holder).map(|a| a.map(f64::from));
         if let Some([x, y, w, h]) = area {
             around = Rect::new(around.x + x, around.y + y, w, h);
@@ -974,6 +1134,25 @@ impl Work<'_> {
             around: outer.map_or(Ways::default(), |h| ways(d.flow.look(h).mode)),
             own: ways(dress.look.mode),
         };
+        let mut reach = match (area, holder) {
+            // An area of a grid is no wall for what stands beside something.
+            (Some([x, y, ..]), _) => [-x, -y, whole[0], whole[1]],
+            (None, PAGE) if dress.look.position == Position::Fixed => {
+                let (x, y) = self.b.window_scroll(p, doc);
+                let [l, t, r, b] = d.flow.room_within(PAGE).map(f64::from);
+                [l - x, t - y, r - l, b - t]
+            }
+            _ => all,
+        };
+        if holder == PAGE && dress.look.position != Position::Fixed {
+            // The page grows with what is placed on it.
+            for i in 0..2 {
+                reach[i + 2] += f64::from(MOST_FAR);
+                if both.around.far[i] {
+                    reach[i] -= f64::from(MOST_FAR);
+                }
+            }
+        }
         // Which of them it goes by when no name is given: for a box made beside
         // the contents of an element that is the element.
         let source = match one.1 {
@@ -991,7 +1170,13 @@ impl Work<'_> {
         let p: &Page = page(self.vm);
         let make = |b: &Boxes, s: &Says| {
             let own = s.get(ANCHOR).map(|t| &**t).filter(|t| t.starts_with("--"));
-            let is_none = s.get(ANCHOR).is_some_and(|t| **t == *"none");
+            // As usual the element goes for it only where an area is asked for.
+            let has_area = s.get(AREA).is_some_and(|t| **t != *"none");
+            let is_none = s.get(ANCHOR).is_some_and(|t| match &**t {
+                "none" => true,
+                "normal" => !has_area,
+                _ => false,
+            });
             let find = |name: Option<&str>| -> Option<[f64; 4]> {
                 let a = match name.or(own) {
                     Some(name) => b.anchor(p, one, name, names.get(name)?, &trees)?,
@@ -1004,6 +1189,7 @@ impl Work<'_> {
                 env: &env,
                 whole: [around.width, around.height],
                 all,
+                reach,
                 ways: both,
                 find: &find,
             };
@@ -1037,7 +1223,8 @@ impl Work<'_> {
             let a = &made[i];
             d.flow.stand(id, a.look.clone(), a.stand);
             let [x, y, w, h] = d.flow.stood(id);
-            let (x, y) = (x - from[0], y - from[1]);
+            let [left, top] = d.flow.column_shift(id, holder);
+            let (x, y) = (x - left - from[0], y - top - from[1]);
             let [l, t, r, b] = a.bounds;
             let near = 1.0 / 16.0;
             x >= l - near && y >= t - near && x + w <= l + r + near && y + h <= t + b + near
@@ -1055,6 +1242,31 @@ impl Work<'_> {
         let now = found.or(drawn).unwrap_or(0);
         if found.is_none() && !is_single {
             fits(now);
+        }
+        let shown = cascade::named(self.vm, k, SHOWN);
+        let is_shown = &*shown == "always" || {
+            let p: &Page = page(self.vm);
+            let own = tries[now].get(ANCHOR).map(|t| &**t);
+            let by = match own {
+                Some(name) if name.starts_with("--") => names
+                    .get(name)
+                    .and_then(|all| self.b.anchor(p, one, name, all, &trees)),
+                Some("none") => None,
+                Some("normal") if tries[now].get(AREA).is_none_or(|t| **t == *"none") => None,
+                _ => source.map(|s| (s, 0)),
+            };
+            let goes_by = goes_by_the_usual(&tries[now]);
+            shown.split(' ').all(|w| match w {
+                "no-overflow" => found.is_some(),
+                "anchor-valid" | "anchors-valid" => !goes_by || by.is_some(),
+                "anchor-visible" | "anchors-visible" => {
+                    !goes_by || by.is_none_or(|a| self.b.is_in_sight(p, a, one))
+                }
+                _ => true,
+            })
+        };
+        if !is_shown {
+            self.b.veiled.insert(one);
         }
         let placed = Placed {
             tries,
@@ -1108,6 +1320,38 @@ mod tests {
         const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height] }).join(' ')";
 
     #[test]
+    fn a_box_goes_out_of_sight_with_the_one_it_is_placed_by() {
+        let html = "<!DOCTYPE html><style>body { margin: 0 }
+            .s { overflow: hidden; height: 50px } .a { anchor-name: --a; height: 20px }
+            .t { position: absolute; position-anchor: --a; top: anchor(top); left: 100px;
+                 width: 40px; height: 20px }
+            .o { position-visibility: no-overflow; width: 9999px }
+            .v { position-anchor: --none; top: anchor(top, 0px); left: 200px }</style>
+            <div class=s><div class=a></div><div style='height: 500px'></div></div>
+            <div class=t id=t></div><div class='t o' id=o></div>
+            <div class='t v' id=v style='position-visibility: anchor-valid'></div>";
+        let js = "const at = x => document.elementFromPoint(x, 10).id;
+            const now = () => [at(110), at(210)].join();
+            const first = now(); document.querySelector('.s').scrollTop = 20;
+            document.querySelector('#t').style.top = '0'; const same = now();
+            document.querySelector('#t').style.top = '';
+            document.querySelector('#t').style.top = 'calc(anchor(top) + 20px)';
+            [first, same, now()].join(' ')";
+        // Nothing hangs on the other box while the top is said outright.
+        assert_eq!(asked(html, js), "t, t, ,");
+    }
+    #[test]
+    fn a_box_that_goes_beyond_its_room_is_put_away_without_another_one_to_go_by() {
+        let html = "<!DOCTYPE html><style>body { margin: 0 }
+            .c { position: relative; width: 200px; height: 50px }
+            .t { position: absolute; top: 0; left: 0; width: 40px; height: 60px;
+                 position-visibility: no-overflow }</style>
+            <div class=c><div class=t></div></div>
+            <div class=c><div class=t id=b style='height: 50px'></div></div>";
+        let js = "[10, 60].map(y => document.elementFromPoint(10, y).id).join()";
+        assert_eq!(asked(html, js), ",b");
+    }
+    #[test]
     fn a_box_does_not_go_by_one_that_has_its_place_only_later() {
         let html = "<!DOCTYPE html><style>body { margin: 0 } div { position: absolute }
             .n { anchor-name: --n } .m { position-anchor: --n; left: anchor(left) }</style>
@@ -1126,6 +1370,36 @@ mod tests {
             </style><div class=columns><div style='height:20px'></div><div class=anchor></div></div>
             <div class=m></div>";
         assert_eq!(asked(html, WHERE), "0,0,120,40");
+    }
+
+    #[test]
+    fn a_box_in_columns_goes_to_the_one_where_the_other_box_is() {
+        let html = "<!DOCTYPE html><style>
+            body {margin:0}
+            .columns {columns:2; width:100px; height:40px; gap:0; column-fill:auto}
+            .anchor {anchor-name:--a; width:20px; height:20px}
+            .m {position:absolute; position-anchor:--a; top:anchor(top); left:anchor(right);
+                width:10px; height:10px}
+            </style><div class=columns><div style='height:10px'></div>
+            <div style='position:relative'><div style='height:40px'></div>
+            <div class=anchor></div><div class=m></div></div></div>";
+        assert_eq!(asked(html, WHERE), "70,10,10,10");
+    }
+
+    #[test]
+    fn names_are_kept_in_only_by_the_tree_that_gave_them() {
+        let html = "<!DOCTYPE html><style>
+            body {margin:0; position:relative}
+            .anchor {height:10px; anchor-name:--a}
+            .m {position:absolute; position-anchor:--a; top:anchor(bottom, 1px); left:0;
+                width:5px; height:5px}
+            #far::part(scope) {anchor-scope:all}
+            </style><div class=anchor></div>
+            <div id=near><template shadowrootmode=open><style>div {anchor-scope:--a}</style>
+            <div><slot></slot></div></template><div class=m></div></div>
+            <div id=far><template shadowrootmode=open><div part=scope><slot></slot></div>
+            </template><div class=m></div></div>";
+        assert_eq!(asked(html, WHERE), "0,10,5,5 0,1,5,5");
     }
 
     #[test]
@@ -1290,6 +1564,41 @@ mod tests {
             </style><div id=c><div id=a></div><div id=m></div></div>";
         let at = |h: u32| asked(page, &format!("m.style.height = '{h}px'; m.offsetTop"));
         assert_eq!([at(50), at(100), at(300)], ["120", "100", "0"]);
+    }
+
+    #[test]
+    fn a_box_with_one_side_said_stands_there_whether_it_fits_or_not() {
+        let page = "<!DOCTYPE html><style>
+            #c { position: relative; width: 200px; height: 200px }
+            #a { position: absolute; top: 100px; left: 100px; width: 40px; height: 40px; anchor-name: --a }
+            #m { position: absolute; position-anchor: --a; position-area: top left; width: 50px;
+                 height: 50px }
+            </style><div id=c><div id=a></div><div id=m></div></div>";
+        let js = "const out = []; for (const [k, v] of [['top', '100%'], ['right', '10px'],
+            ['placeSelf', 'safe anchor-center'], ['placeSelf', 'unsafe anchor-center']]) {
+            m.style = ''; m.style[k] = v; out.push(m.offsetLeft + ' ' + m.offsetTop) } out.join()";
+        assert_eq!(asked(page, js), "50 100,40 50,50 50,95 95");
+    }
+
+    #[test]
+    fn a_box_on_the_page_may_go_where_that_can_be_scrolled() {
+        let at = |position: &str, align: &str, height: &str| {
+            let page = format!(
+                "<!DOCTYPE html><style>html {{ height: {height} }} body {{ margin: 0 }}
+                 #a {{ position: absolute; top: 80vh; width: 40px; height: 20px; anchor-name: --a }}
+                 #m {{ position: {position}; position-anchor: --a; position-area: bottom center;
+                      place-self: {align}; width: 10px; height: 40vh }}</style>
+                 <div id=a></div><div id=m></div>"
+            );
+            let is = "m.offsetTop === a.offsetTop + 20 ? 'below' :
+                Math.abs(m.offsetTop + m.offsetHeight - innerHeight) < 2 ? 'within' : m.offsetTop";
+            asked(&page, is)
+        };
+        assert_eq!(at("absolute", "normal", "auto"), "below");
+        assert_eq!(at("fixed", "normal", "auto"), "within");
+        assert_eq!(at("fixed", "unsafe normal", "auto"), "below");
+        assert_eq!(at("fixed", "normal", "200vh"), "below");
+        assert_eq!(at("fixed", "safe normal", "200vh"), "within");
     }
 
     #[test]

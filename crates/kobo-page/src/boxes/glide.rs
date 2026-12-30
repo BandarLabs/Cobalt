@@ -281,8 +281,8 @@ fn is_over(vm: &mut Vm, id: u64, interrupted: bool) {
     vm.release(mark);
 }
 /// Whether an element, or the window that its document has, is still being
-/// scrolled by this or by a wheel. Then it has not come to its end.
+/// scrolled by this, by a wheel or by a finger. Then it has not come to its end.
 pub fn is_moving(p: &Page, pane: Pane) -> bool {
     let turns = p.part_ref::<Boxes>().and_then(|b| b.turn.as_ref());
-    is_on(p, pane) || turns.is_some_and(|t| t.is_of(pane))
+    is_on(p, pane) || turns.is_some_and(|t| t.is_of(pane)) || crate::pan::is_held(p, pane)
 }

@@ -7,31 +7,46 @@
 
 pub mod along;
 pub mod anchors;
+pub mod beside;
 pub mod counters;
 pub mod emphasis;
-mod formulas;
+pub(crate) mod foreign;
+pub mod formulas;
 pub use formulas::{is_in as is_in_formula, leaning};
+pub mod clips;
+pub mod fitting;
 pub mod glide;
 pub mod grid;
 mod initials;
 pub mod lists;
 pub mod look;
+pub mod looked_at;
+pub mod markers;
 pub mod numerals;
+pub mod quads;
 pub mod query;
+mod quotes;
+mod ready;
 pub mod remembered;
+pub mod resized;
 pub mod scroll;
 pub mod shapes;
+pub mod shown;
 mod signs;
 pub mod sizes;
 pub mod snap;
 pub mod steps;
 pub mod stick;
+mod tongues;
+pub mod typed;
 pub mod unseen;
 
 use crate::css::cascade;
 use crate::css::containers;
 use crate::css::matching;
+use crate::css::matrix::M;
 use crate::page::{page, Page, Part};
+use crate::scene::read::Picture;
 use kobo_dom::{local_name, ns, Change, Data, Dom, LocalName, NodeId, SlotAssignment};
 use kobo_flow::style::Display;
 use kobo_flow::text::Fonts;
@@ -40,6 +55,7 @@ use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::watch::Watcher;
 use kobo_js::{Res, Vm};
 use look::{Dress, Shows, Trade, Wardrobe};
+pub use numerals::usual_name;
 use sizes::Inside;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -57,8 +73,16 @@ pub struct Doc {
     initials: QuickMap<NodeId, initials::Initial>,
     /// The items of lists whose marks have styles of their own.
     pub signs: QuickMap<NodeId, lists::Sign>,
+    /// The numbers of the items, once a page counts them in another way than
+    /// one after the other.
+    pub numbers: Option<QuickMap<NodeId, i32>>,
+    /// The same for the boxes in `made` that are items.
+    pub made_numbers: QuickMap<Id, i32>,
     /// The styles of the boxes made before and after what is in an element.
-    made: QuickMap<Id, Rc<Dress>>,
+    pub(crate) made: QuickMap<Id, Rc<Dress>>,
+    /// Boxes that stand in a drawing, and the way from the corner of each to
+    /// the room of the drawing.
+    foreign: QuickMap<Id, M>,
 }
 /// What there is of a node.
 #[derive(Default)]
@@ -69,15 +93,33 @@ struct Rec {
     open: bool,
     more: Option<Box<More>>,
 }
+/// The boxes that styles ask for around what is in an element: before and after
+/// it, the mark of an item of a list, the tick of an option and the arrow of a
+/// control to choose by.
+pub(crate) const EXTRAS: [&str; 5] = ["before", "after", "marker", "checkmark", "picker-icon"];
+type Made = [Option<Id>; 5];
+/// How the owner of such a box is told which of them it is. The numbers in
+/// between are for a first letter and for the texts of controls.
+fn code_of(i: usize) -> u8 {
+    match i {
+        0..=2 => i as u8 + 1,
+        _ => i as u8 + 2,
+    }
+}
 /// What only few elements have, as there is a record for every node.
 #[derive(Default)]
 struct More {
-    /// `::before` and `::after`, and the mark of an item of a list.
-    made: [Option<Id>; 3],
+    /// By their places in [`EXTRAS`].
+    made: Made,
 }
 impl Rec {
-    fn made(&self) -> [Option<Id>; 3] {
-        self.more.as_ref().map_or([None; 3], |m| m.made)
+    /// The way its lines go.
+    fn mode(&self) -> kobo_flow::style::Mode {
+        let dress = self.dress.as_ref();
+        dress.map_or(kobo_flow::style::Mode::default(), |d| d.look.mode)
+    }
+    fn made(&self) -> Made {
+        self.more.as_ref().map_or([None; 5], |m| m.made)
     }
     fn make(&mut self, i: usize, id: Option<Id>) {
         if id.is_some() || self.more.is_some() {
@@ -116,12 +158,17 @@ pub struct Boxes {
     seen: Option<(u64, u64, (u64, u32, u32))>,
     /// What that is by now, if things have only moved since.
     still: Option<Now>,
+    /// How often they were brought up to date, for those who want to know
+    /// whether anything can be otherwise than when they looked last.
+    times: u32,
     /// How far elements are scrolled that are not the window.
     scrolls: QuickMap<NodeId, (f64, f64)>,
     /// How far others were scrolled when their styles last had them do so.
     unscrolled: QuickMap<NodeId, (f64, f64)>,
     /// Those that come to rest only at certain things, and at what each does.
     snaps: QuickSet<NodeId>,
+    /// Those that a pane begins at as long as nobody has scrolled it.
+    pub(crate) begins: QuickSet<NodeId>,
     rests: QuickMap<NodeId, snap::Rests>,
     /// One of them that a wheel moves just now.
     turn: Option<snap::Turn>,
@@ -147,7 +194,14 @@ pub struct Boxes {
     named: QuickSet<(NodeId, u8)>,
     /// Those that keep the names of others to what is in them.
     scoped: QuickSet<NodeId>,
+    /// The tree whose sheets had them do so, where that may be another one.
+    scope_trees: QuickMap<NodeId, NodeId>,
+    /// Those that say in what order the things in them are gone through. Some
+    /// may have said so only once.
+    pub(crate) reading: QuickSet<NodeId>,
     placed: QuickMap<(NodeId, u8), anchors::Placed>,
+    /// Those of them that are not shown where they stand now.
+    veiled: QuickSet<(NodeId, u8)>,
     stood: Scrolls,
     /// All is looked at anew, and that is not done yet. These are the
     /// documents that had their turn.
@@ -156,8 +210,15 @@ pub struct Boxes {
     half_done: bool,
     /// What was left of looking at the elements when that was broken off.
     walk: Option<Box<Walk>>,
+    /// Elements that stand in line with others now or no longer do, since the
+    /// last time that all were in their places.
+    pub(crate) shifted: Vec<NodeId>,
     /// How far the texts with counters in them are written.
     counts: QuickMap<NodeId, counters::Count>,
+    /// Elements with buttons or marks that scroll something.
+    parts: QuickMap<NodeId, markers::Own>,
+    /// Elements whose links tell which of the places they lead to is seen.
+    leads: QuickSet<NodeId>,
     /// How often containers were asked for their size since all was last done.
     rounds: u32,
     /// For tests: breaks the work off after so many questions.
@@ -201,15 +262,21 @@ impl Part for Boxes {
             w.left.retain(|s| !is_gone(s));
             w.then = w.then.take().filter(|t| !gone(t.0));
         }
+        self.shifted.retain(|n| !gone(*n));
         self.pictured.retain(|n| !gone(*n));
         self.anchored.retain(|n| !gone(n.0));
+        self.veiled.retain(|n| !gone(n.0));
         self.named.retain(|n| !gone(n.0));
         self.scoped.retain(|n| !gone(*n));
+        self.scope_trees.retain(|n, _| !gone(*n));
+        self.reading.retain(|n| !gone(*n));
         self.placed.retain(|n, _| !gone(n.0));
         self.scrolls.retain(|n, _| !gone(*n));
         self.unscrolled.retain(|n, _| !gone(*n));
         self.went.retain(|n, _| !gone(*n));
         self.snaps.retain(|n| !gone(*n));
+        self.begins.retain(|n| !gone(*n));
+        self.leads.retain(|n| !gone(*n));
         self.rests.retain(|n, _| !gone(*n));
         self.rests.values_mut().for_each(|r| r.forget(&gone));
         self.turn.take_if(|t| gone(t.holder));
@@ -234,8 +301,17 @@ struct Views {
     of: QuickMap<NodeId, [f64; 2]>,
     /// Those that have another one since their windows were told.
     new: Vec<NodeId>,
+    /// Those in frames that had no box yet when they were looked at.
+    unseen: QuickSet<NodeId>,
+    /// Those that were laid out in a window that is not theirs, to measure them.
+    borrowed: QuickSet<NodeId>,
     /// A script in one of them waits for another size.
     is_watched: bool,
+    /// What those without boxes were taken to be when a style or a picture
+    /// asked. Not a number once they were taken to be this and that.
+    guessed: QuickMap<NodeId, [f64; 2]>,
+    /// One of those guesses was wrong.
+    has_guessed_wrong: bool,
 }
 impl Part for Views {
     fn as_any(&self) -> &dyn Any {
@@ -247,7 +323,22 @@ impl Part for Views {
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|n, _| !gone(*n));
         self.new.retain(|n| !gone(*n));
+        self.unseen.retain(|n| !gone(*n));
+        self.borrowed.retain(|n| !gone(*n));
+        self.guessed.retain(|n, _| !gone(*n));
     }
+}
+/// Somebody goes by this size before the frame has a box.
+pub fn guess_view(p: &mut Page, doc: NodeId, size: [f64; 2]) {
+    let guessed = &mut p.part::<Views>().guessed;
+    let known = guessed.entry(doc).or_insert(size);
+    if *known != size {
+        *known = [f64::NAN; 2];
+    }
+}
+/// Whether whoever went by the size of a frame has to look again.
+pub fn has_guessed_wrong(p: &mut Page) -> bool {
+    std::mem::take(&mut p.part::<Views>().has_guessed_wrong)
 }
 pub fn view_of(p: &Page, doc: NodeId) -> Option<[f64; 2]> {
     p.part_ref::<Views>()?.of.get(&doc).copied()
@@ -281,6 +372,11 @@ pub fn set(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
 pub fn leaves_text_out(p: &Page) -> bool {
     p.part_ref::<Boxes>().is_some_and(|b| b.held.is_cut())
 }
+/// Whether nothing was laid out so far.
+pub fn is_new(p: &Page) -> bool {
+    p.part_ref::<Boxes>()
+        .is_some_and(|b| b.fonts.is_some() && b.docs.is_empty())
+}
 pub fn is_on(p: &Page) -> bool {
     p.part_ref::<Boxes>().is_some_and(|b| b.fonts.is_some())
 }
@@ -299,7 +395,7 @@ impl Boxes {
     #[cfg(feature = "movement")]
     pub fn with_parts(&self, n: NodeId) -> [Option<Id>; 3] {
         let r = self.rec(n);
-        let [before, after, _] = r.map_or([None; 3], Rec::made);
+        let [before, after, ..] = r.map_or([None; 5], Rec::made);
         [r.and_then(|r| r.id), before, after]
     }
     pub fn scrolled_by(&self, n: NodeId) -> [f32; 2] {
@@ -336,6 +432,11 @@ impl Boxes {
         let r = std::mem::take(r);
         // Its document may not be the one it is in now.
         let ids = r.id.into_iter().chain(r.made().into_iter().flatten());
+        let own = match self.parts.is_empty() {
+            true => None,
+            false => self.parts.remove(&n),
+        };
+        let ids = ids.chain(own.into_iter().flat_map(|o| o.boxes()));
         for id in ids {
             let owns = |d: &&mut Doc| {
                 let o = d.owners.get(id as usize);
@@ -354,6 +455,7 @@ impl Boxes {
             return;
         };
         for (n, _) in d.owners.into_iter().flatten() {
+            self.parts.remove(&n);
             if let Some(r) = self.recs.get_mut(n.raw() as usize) {
                 *r = Rec::default();
             }
@@ -378,7 +480,10 @@ impl Doc {
             owners: Vec::new(),
             initials: QuickMap::default(),
             signs: QuickMap::default(),
+            numbers: None,
+            made_numbers: QuickMap::default(),
             made: HashMap::default(),
+            foreign: HashMap::default(),
         }
     }
     fn add(&mut self, kind: Kind, look: Rc<kobo_flow::style::Look>, of: (NodeId, u8)) -> Id {
@@ -407,7 +512,12 @@ impl Doc {
             *o = None;
         }
         self.made.remove(&id);
+        self.foreign.remove(&id);
         self.flow.remove(id);
+    }
+    /// Whether a box stands in a drawing, see [`foreign`].
+    pub fn is_foreign(&self, id: Id) -> bool {
+        !self.foreign.is_empty() && self.foreign.contains_key(&id)
     }
     /// The node a box is for, and which of its boxes it is.
     pub fn of(&self, id: Id) -> Option<(NodeId, u8)> {
@@ -417,7 +527,7 @@ impl Doc {
     /// box before or after its contents was made for.
     pub fn touched(&self, id: Id) -> Option<NodeId> {
         match self.owners.get(id as usize)? {
-            Some((n, 0..=2)) => Some(*n),
+            Some((n, 0..=2 | 5 | 6 | markers::GROUP..)) => Some(*n),
             _ => None,
         }
     }
@@ -457,6 +567,7 @@ const HINTS: &[&str] = &[
     "align",
     "background",
     "border",
+    "bordercolor",
     "bottommargin",
     "cellpadding",
     "cellspacing",
@@ -465,6 +576,7 @@ const HINTS: &[&str] = &[
     "cols",
     "dir",
     "face",
+    "frame",
     "frameborder",
     "height",
     "hspace",
@@ -552,11 +664,17 @@ pub fn changed(vm: &mut Vm, c: &Change) -> Res<()> {
                 }
                 x if is_drawn || HINTS.binary_search(&x).is_ok() => bits = mark::OWN,
                 // Text before or after it may say what the attribute does.
-                _ if b.rec(n).is_some_and(|r| r.made() != [None; 3]) => bits = mark::OWN,
+                _ if b.rec(n).is_some_and(|r| r.made() != [None; 5]) => bits = mark::OWN,
                 _ => {}
             }
             if has_own_size(&p.dom, n) {
                 bits |= mark::SIZE;
+            }
+            // What shows a drawing of its own is as large as that wants to be.
+            let doc = p.dom.node(n).doc;
+            if is_drawn && parent(n) == Some(doc) {
+                let around = crate::frame::frame_of(p, doc);
+                marks.extend(around.map(|f| (f, mark::SIZE)));
             }
             if bits != 0 {
                 marks.push((n, bits));
@@ -594,6 +712,12 @@ pub fn refilled(p: &mut Page, n: NodeId) {
         resized(p, n);
     }
 }
+/// A text says something else, and nobody was told by the tree.
+pub fn rewritten(p: &mut Page, n: NodeId) {
+    if is_on(p) {
+        p.part::<Boxes>().mark(n, mark::TEXT);
+    }
+}
 /// Something else stands in the slots of a shadow tree, or it is new.
 pub fn slotted(p: &mut Page, root: NodeId) {
     let host = p.dom.shadow(root).map(|s| s.host);
@@ -623,11 +747,15 @@ pub fn moved(p: &mut Page, all: &[NodeId], was: Now) {
 /// A picture has come that styles may have put before or after elements.
 pub fn picture_came(p: &mut Page) {
     if is_on(p) {
+        let shaped = beside::came(p);
         let b = p.part::<Boxes>();
         for n in b.pictured.clone() {
             b.mark(n, mark::OWN | mark::SIZE);
         }
-        if !b.pictured.is_empty() {
+        for n in &shaped {
+            b.mark(*n, mark::OWN);
+        }
+        if !b.pictured.is_empty() || !shaped.is_empty() {
             b.seen_none();
             crate::layout::changed(p);
         }
@@ -639,11 +767,12 @@ pub fn fonts_changed(p: &mut Page) {
         if crate::css::value::has_shares_of_letters() {
             cascade::forget_values(p);
         }
-        crate::keeping::before(p);
+        crate::keeping::before_fonts(p);
         let b = p.part::<Boxes>();
         // The looks keep what they have been told of their fonts.
         b.docs.clear();
         b.recs.clear();
+        b.parts.clear();
         b.all = true;
         // Who shows the page goes by this number, and a page that rests would
         // stay as it was painted before the font came.
@@ -652,6 +781,9 @@ pub fn fonts_changed(p: &mut Page) {
     }
 }
 impl Boxes {
+    pub(crate) fn times(&self) -> u32 {
+        self.times
+    }
     /// What there is has to be looked over again, though the counters may say
     /// that nothing has changed.
     fn seen_none(&mut self) {
@@ -689,10 +821,14 @@ struct Work<'a> {
     refits: QuickSet<NodeId>,
     /// What does not show what is in it, as far as somebody went up through it.
     closed: QuickSet<NodeId>,
+    /// What has changed in drawings, for each of those. See [`foreign`].
+    drawn: QuickMap<NodeId, QuickMap<NodeId, u8>>,
     /// How far what is in a box reaches that others are placed in.
     filled: HashMap<(NodeId, Id), [f32; 4]>,
 }
 pub type Over = Rc<dyn Fn() -> bool>;
+/// So many elements that leave the line of the others are remembered.
+const SHIFTED: usize = 64;
 /// So many elements are looked at between two such questions, and so many
 /// boxes laid out.
 const EVERY: [u32; 2] = if cfg!(test) { [1, 1] } else { [8, 128] };
@@ -714,6 +850,8 @@ pub fn refresh(vm: &mut Vm) {
         return;
     };
     crate::viewport::settle(vm);
+    crate::picker::catch_up(vm);
+    unseen::settle(vm);
     let (watcher, over) = watch(vm);
     if !matching::is_fresh(vm) {
         // The rules of some elements are not known yet.
@@ -741,8 +879,8 @@ pub fn refresh(vm: &mut Vm) {
         }
         return;
     }
-    crate::keeping::before(p);
-    let b = std::mem::take(p.part::<Boxes>());
+    crate::keeping::before(vm);
+    let b = std::mem::take(page(vm).part::<Boxes>());
     let beside = vm.heap.beside.saturating_sub(b.weigh());
     b.held.set_budget(crate::budget::for_text(beside));
     vm.heap.worked_long();
@@ -763,12 +901,14 @@ pub fn refresh(vm: &mut Vm) {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        drawn: HashMap::default(),
         filled: HashMap::new(),
     };
     w.catch_up(now);
     w.lay_out();
     w.place_containers();
     w.ask_again(now);
+    w.fit_frames(now);
     if w.cut {
         let mut b = w.b;
         b.half_done = true;
@@ -783,6 +923,7 @@ pub fn refresh(vm: &mut Vm) {
     w.place_by_others();
     let mut b = w.b;
     b.half_done = false;
+    b.times = b.times.wrapping_add(1);
     b.anew = None;
     b.rounds = 0;
     b.hold(page(vm));
@@ -790,6 +931,12 @@ pub fn refresh(vm: &mut Vm) {
     crate::fonts::laid_out(vm);
     crate::keeping::after(vm);
     snap::follow(vm);
+    if crate::picker::build(vm) {
+        // How a control is drawn is known only now, and some get a tree by it.
+        refresh(vm);
+    } else {
+        markers::settle(vm);
+    }
 }
 
 /// Whom to ask whether the script that waits for some work is over, if one
@@ -881,6 +1028,7 @@ fn stand_again(vm: &mut Vm, fonts: Rc<dyn Fonts>) -> bool {
         climbed: HashSet::default(),
         refits: HashSet::default(),
         closed: HashSet::default(),
+        drawn: HashMap::default(),
         filled: HashMap::new(),
     };
     w.place_by_others();
@@ -894,16 +1042,18 @@ pub type Now = (u64, u64, (u64, u32, u32));
 /// The number that styles know `::before` by, or `::after`.
 fn beside(vm: &mut Vm, i: usize) -> u16 {
     let which = kobo_dom::select::PseudoElement {
-        name: ["before", "after", "marker"][i].into(),
+        name: EXTRAS[i].into(),
         arg: None,
     };
     cascade::pseudo(vm, &Rc::new(which))
 }
 impl Work<'_> {
     /// Containers may be of another size than the styles in them were told.
-    /// Each round settles at least the outermost of those that are left.
+    /// Each round settles at least the outermost of those that are left. Where
+    /// many are in each other it goes on only as long as that is so.
     fn ask_again(&mut self, now: Now) {
-        while self.b.rounds < 8 {
+        let mut settled = 0;
+        while self.b.rounds < 64 {
             if self.cut {
                 // Nobody knows how large they are.
                 return;
@@ -916,6 +1066,16 @@ impl Work<'_> {
             let all = containers::measured(self.vm, sizes);
             if all.is_empty() {
                 return;
+            }
+            if self.b.rounds >= 8 {
+                let dom = &page(self.vm).dom;
+                let outermost = all.iter().map(|&n| dom.ancestors(n).count()).min();
+                let outermost = outermost.unwrap_or(0);
+                if self.b.rounds > 8 && outermost <= settled {
+                    // This one still goes by what they were told.
+                    self.b.rounds = 64;
+                }
+                settled = outermost;
             }
             for &n in &all {
                 matching::resized(self.vm, n);
@@ -997,6 +1157,7 @@ impl Work<'_> {
             self.b.order.clear();
             self.b.walk = None;
             self.refits.clear();
+            self.drawn.clear();
             self.b.all = false;
             self.all = true;
             self.document(main, true);
@@ -1025,6 +1186,9 @@ impl Work<'_> {
                 true => self.b.mark(n, mark::SIZE),
                 false => self.refit(n),
             }
+        }
+        if !self.drawn.is_empty() {
+            self.look_at_drawings();
         }
         if !self.cut {
             self.document(main, false);
@@ -1055,7 +1219,11 @@ impl Work<'_> {
             }
         }
         let id = root.and_then(|r| self.b.rec(r)).and_then(|r| r.id);
+        if let Some(r) = root {
+            self.take_lines_of_body(doc, r);
+        }
         let dot = 1.0 / page(self.vm).options.scale.max(0.1) as f32;
+        let fits = page(self.vm).options.fits_formulas;
         let quirks = page(self.vm).dom.document(doc).map(|d| d.quirks);
         let old = quirks.is_some_and(|q| q != kobo_dom::Quirks::No);
         if let Some(d) = self.b.docs.get_mut(&doc) {
@@ -1065,11 +1233,58 @@ impl Work<'_> {
             d.flow
                 .set_reaching(quirks == Some(kobo_dom::Quirks::Quirks));
             d.flow.set_dot(dot);
+            d.flow.set_fits_formulas(fits);
             d.flow.set_root(id);
         }
     }
+    /// The lines of a page go as those of its body do, although the styles of
+    /// the outermost element go on to tell its own.
+    fn take_lines_of_body(&mut self, doc: NodeId, root: NodeId) {
+        let Some((Some(id), Some(own))) = self
+            .b
+            .rec(root)
+            .map(|r| (r.id, r.dress.as_ref().map(|d| d.look.clone())))
+        else {
+            return;
+        };
+        let dom = &page(self.vm).dom;
+        let body = dom.child_elements(root).find(|&n| {
+            dom.is_html(n, &local_name!("body")) && self.b.rec(n).is_some_and(|r| r.id.is_some())
+        });
+        let mode = body
+            .and_then(|n| Some((n, self.b.rec(n)?.dress.as_ref()?.look.mode)))
+            .filter(|b| b.1 != own.mode);
+        // What is contained says nothing of anything around it.
+        let mode = mode.filter(|b| {
+            [root, b.0]
+                .iter()
+                .all(|&n| matches!(&*cascade::named(self.vm, (n, 0), "contain"), "" | "none"))
+        });
+        let wanted = mode.map_or(own.mode, |b| b.1);
+        let Some(d) = self.b.docs.get_mut(&doc) else {
+            return;
+        };
+        if d.flow.look(id).mode == wanted {
+            return;
+        }
+        let look = match mode {
+            None => own,
+            Some(_) => {
+                let mut style = own.style.clone();
+                style.mode = wanted;
+                kobo_flow::Look::new(style)
+            }
+        };
+        d.flow.set_look(id, look);
+    }
     /// The element a node is laid out in: `None` for the outermost.
     fn around(&mut self, n: NodeId) -> Option<NodeId> {
+        let dom = &page(self.vm).dom;
+        if dom.foreign {
+            if let Some(svg) = foreign::drawing_of(dom, n) {
+                return Some(svg);
+            }
+        }
         cascade::above(self.vm, (n, 0)).map(|k| k.0)
     }
     fn look_at(&mut self, n: NodeId, mut bits: u8) {
@@ -1099,6 +1314,9 @@ impl Work<'_> {
         }
         if !has_place(&page(self.vm).dom, n) {
             return self.drop_all(n);
+        }
+        if self.is_in_drawing(n, bits) {
+            return;
         }
         if let Some(up) = self.around(n) {
             if !self.b.rec(up).is_some_and(|r| r.open) {
@@ -1206,7 +1424,7 @@ impl Work<'_> {
     /// Gives a box a text that is no part of the tree.
     fn own_text(&mut self, n: NodeId, id: Id, t: &str, dress: &Dress) {
         let Some(d) = self.doc_of(n) else { return };
-        let t = &*dress.case.of(t);
+        let t = &*dress.cased(t, false);
         // Its first letter may stand before it.
         let mut kids = d.flow.kids(id).iter().copied();
         let had = kids.find(|&k| d.of(k).is_some_and(|o| o.1 == 9));
@@ -1345,6 +1563,10 @@ impl Work<'_> {
         }
         let p = page(self.vm);
         let trade = trade_of(p, n, up);
+        let outer = match (trade, up, outer) {
+            (Trade::Foreign, Some(svg), Some(o)) => Some(self.passed_on(n, svg, o)),
+            (_, _, outer) => outer,
+        };
         let rules = cascade::moving(self.vm, (n, 0));
         let old = self.b.rec(n).and_then(|r| r.dress.clone());
         let doc = page(self.vm).dom.node(n).doc;
@@ -1364,6 +1586,9 @@ impl Work<'_> {
             old.as_ref(),
         );
         let same = old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &dress));
+        if d.numbers.is_none() && lists::is_odd(vm, n, &dress) {
+            d.numbers = Some(QuickMap::default());
+        }
         // Those within ask it, so it is told before them.
         let kind = dress
             .container
@@ -1373,12 +1598,17 @@ impl Work<'_> {
         let display = Some(dress.look.display);
         let nowhere = outer.is_some_and(|o| is_in_columns(&o, display))
             // What a page opens over itself is not seen where it is left out.
-            || trade == Trade::Top && unseen::is_left_out(page(vm), n);
+            || trade == Trade::Top && unseen::is_left_out(page(vm), n)
+            // Something around it in the drawing may not be drawn.
+            || trade == Trade::Foreign && !crate::svg::shape::is_drawn(vm, n);
         if dress.shows == Shows::None || nowhere {
             self.b.docs.insert(doc, d);
             self.drop_all(n);
             // Its own look is kept, so that it can be told that it has none.
             return;
+        }
+        if crate::css::steers::is_any() {
+            markers::meet(vm, &mut self.b, n, rules.made);
         }
         if same && !deep {
             let has_initial = d.initials.contains_key(&n);
@@ -1386,7 +1616,9 @@ impl Work<'_> {
             // Boxes made for it have rules of their own. Where nothing in it is
             // shown, as in a field, there are none.
             let r = self.b.rec(n).filter(|r| r.open);
-            if r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 3]) {
+            if trade != Trade::Drawing
+                && r.is_some_and(|r| rules.made != 0 || has_initial || r.made() != [None; 5])
+            {
                 self.made(n, rules.made, &dress);
                 work.push(Step::Leave(n));
             }
@@ -1415,6 +1647,11 @@ impl Work<'_> {
         };
         if let Some(id) = id {
             d.flow.set_spans(id, sizes::spans(page(vm), n));
+            if trade == Trade::Foreign {
+                d.foreign.entry(id).or_insert(crate::css::matrix::ONE);
+            } else if !d.foreign.is_empty() {
+                d.foreign.remove(&id);
+            }
             if formulas::is_in(&page(vm).dom, n) {
                 let base = cascade::base(vm, (n, 0));
                 let shift = cascade::named(vm, (n, 0), "math-shift");
@@ -1436,12 +1673,19 @@ impl Work<'_> {
             && !dress.look.skips_contents
             && dress.look.display != Display::Column;
         let was_open = self.b.rec(n).is_some_and(|r| r.open);
+        let was_out = old.as_ref().map(|o| o.look.is_out());
+        if was_out.is_some_and(|o| o != dress.look.is_out()) && self.b.shifted.len() < SHIFTED {
+            self.b.shifted.push(n);
+        }
         let r = self.b.rec_mut(n);
         r.dress = Some(dress.clone());
         r.id = id;
         r.open = open;
         if dress.snap.as_ref().is_some_and(|s| !s.kind.is_empty()) {
             self.b.snaps.insert(n);
+        }
+        if dress.begins {
+            self.b.begins.insert(n);
         }
         if dress.anchored {
             self.b.anchored.insert((n, 0));
@@ -1451,6 +1695,9 @@ impl Work<'_> {
         }
         if !matches!(&*dress.anchor_scope, "" | "none") {
             self.b.scoped.insert(n);
+        }
+        if dress.reads {
+            self.b.reading.insert(n);
         }
         if !open {
             if was_open {
@@ -1463,10 +1710,13 @@ impl Work<'_> {
             }
             return;
         }
-        self.made(n, rules.made, &dress);
+        // A drawing is no box that something could be put before or after.
+        if trade != Trade::Drawing {
+            self.made(n, rules.made, &dress);
+        }
         work.push(Step::Leave(n));
         let deep = deep || customs;
-        for k in flat_kids(&page(self.vm).dom, n) {
+        for k in boxed_kids(&page(self.vm).dom, n) {
             if deep || !same || self.b.rec(k).is_none() {
                 work.push(Step::Enter(k, deep));
             }
@@ -1474,8 +1724,9 @@ impl Work<'_> {
     }
     fn text(&mut self, n: NodeId, t: &str, outer: &Rc<Dress>) {
         let had = self.b.rec(n).and_then(|r| r.id);
+        let inside = outer.case == look::Case::Words && crate::cased::goes_on(self.vm, n);
         let Some(d) = self.doc_of(n) else { return };
-        let t = &*outer.case.of(kobo_flow::held::at_most(t));
+        let t = &*outer.cased(kobo_flow::held::at_most(t), inside);
         let kind = match d.flow.root().is_some() || had.is_some() {
             _ if had.is_some_and(|id| d.flow.has_text(id, t)) => None,
             _ => Some(Kind::Text(t.into())),
@@ -1501,6 +1752,15 @@ impl Work<'_> {
         if is_in_columns(outer, None) {
             which = 0;
         }
+        if which & 48 != 0 {
+            let dom = &page(self.vm).dom;
+            if !dom.is_html(n, &local_name!("option")) {
+                which &= !16;
+            }
+            if !dom.is_html(n, &local_name!("select")) {
+                which &= !32;
+            }
+        }
         if let Some(d) = self.doc_of(n) {
             // It is made, or taken away, once all is there.
             if which & 4 != 0 {
@@ -1509,8 +1769,9 @@ impl Work<'_> {
                 i.wanted = false;
             }
         }
-        for i in 0..2usize {
-            let has = which & (1 << i) != 0;
+        // Only few elements have the last two of them at all.
+        for (i, bit) in [(0usize, 1u8), (1, 2), (3, 16), (4, 32)] {
+            let has = which & bit != 0;
             let had = self.b.rec(n).and_then(|r| r.made()[i]);
             let dress = has.then(|| self.dress_made(n, i, outer));
             let dress = dress.flatten();
@@ -1522,13 +1783,17 @@ impl Work<'_> {
                     None
                 }
                 (Some((dress, text, kind)), had) => {
+                    if dress.item && lists::has_numbers(&dress.list.kind) {
+                        // It takes a number from those that come after it.
+                        d.numbers.get_or_insert_with(QuickMap::default);
+                    }
                     let id = match had {
                         Some(id) => {
                             d.flow.set_look(id, dress.look.clone());
                             d.flow.set_kind(id, kind);
                             id
                         }
-                        None => d.add(kind, dress.look.clone(), (n, i as u8 + 1)),
+                        None => d.add(kind, dress.look.clone(), (n, code_of(i))),
                     };
                     d.made.insert(id, dress.clone());
                     if let Some(text) = text {
@@ -1540,16 +1805,20 @@ impl Work<'_> {
             self.b.rec_mut(n).make(i, id);
         }
         let list = &outer.list;
-        let is_item = outer.look.display == Display::ListItem;
+        let is_item = outer.item && outer.shows == Shows::Box;
         let sign = (is_item && which & 8 != 0).then(|| self.sign(n, outer));
-        let marks = is_item && list.inside;
+        let marks = is_item && lists::is_inside(outer);
         let text = match sign.as_ref().map(|s| &s.says) {
             _ if !marks => None,
             Some(lists::Says::Text(t)) => Some(t.clone()),
             Some(lists::Says::Nothing) => None,
             _ => lists::mark(self.vm, n, &list.kind),
         };
-        let look = sign.as_ref().map_or(&outer.text, |s| &s.dress.text).clone();
+        let dress = match &sign {
+            Some(s) => Some(s.dress.clone()),
+            None if text.is_some() => Some(lists::dress(self.vm, None, outer)),
+            None => None,
+        };
         let had = self.b.rec(n).and_then(|r| r.made()[2]);
         let Some(d) = self.doc_of(n) else { return };
         match sign {
@@ -1560,18 +1829,24 @@ impl Work<'_> {
             self.b.counted.remove(&(n, 2));
         }
         let Some(d) = self.doc_of(n) else { return };
-        let id = match (text, had) {
+        let id = match (text.zip(dress), had) {
             (None, None) => None,
             (None, Some(id)) => {
                 d.remove(id);
                 None
             }
-            (Some(t), Some(id)) => {
-                d.flow.set_kind(id, Kind::Text(t.into()));
-                d.flow.set_look(id, look);
+            (Some((t, dress)), had) => {
+                let look = dress.look.clone();
+                let id = match had {
+                    Some(id) => {
+                        d.flow.set_look(id, look);
+                        id
+                    }
+                    None => d.add(Kind::Box, look, (n, 3)),
+                };
+                self.own_text(n, id, &t, &dress);
                 Some(id)
             }
-            (Some(t), None) => Some(d.add(Kind::Text(t.into()), look, (n, 3))),
         };
         self.b.rec_mut(n).make(2, id);
     }
@@ -1594,6 +1869,7 @@ impl Work<'_> {
             );
             self.b.docs.insert(doc, d);
         }
+        dress = lists::dress(self.vm, Some((n, which)), &dress);
         self.b.counted.remove(&(n, 2));
         let says = match &*dress.content {
             "" | "normal" => lists::Says::Usual,
@@ -1635,30 +1911,38 @@ impl Work<'_> {
         if dress.shows == Shows::None {
             return None;
         }
-        if dress.anchored {
+        if dress.anchored && i < 2 {
             self.b.anchored.insert((n, i as u8 + 1));
         }
-        if !matches!(&*dress.anchor_name, "" | "none") {
+        if i < 2 && !matches!(&*dress.anchor_name, "" | "none") {
             self.b.named.insert((n, i as u8 + 1));
         }
-        let at = (n, i as u8);
+        let (text, kind) = self.said((n, i as u8), &dress)?;
+        Some((dress, text, kind))
+    }
+    /// What a pseudo-element says by its `content`, and what kind of box that
+    /// makes. The number is the one that its counters are noted by.
+    fn said(&mut self, at: (NodeId, u8), dress: &Rc<Dress>) -> Option<(Option<String>, Kind)> {
+        let n = at.0;
         self.b.counted.remove(&at);
         if let Some(address) = picture_in(&dress.content) {
             if crate::scene::pictures::is_on(self.vm) {
                 self.b.pictured.insert(n);
                 let kind = sizes::picture_at(self.vm, &address);
-                return Some((dress, Some(String::new()), kind));
+                return Some((Some(String::new()), kind));
             }
+        } else if let Some(Picture::Gradient(_)) = shown::picture(&dress.content) {
+            return Some((Some(String::new()), sizes::any_size()));
         }
         if counters::is_counted(&dress.content) {
             // It is written once all that is before it is there.
             self.b.counted.insert(at, dress.clone());
-            return Some((dress, None, Kind::Box));
+            return Some((None, Kind::Box));
         }
         let dom = &page(self.vm).dom;
         let text = content(dom, n, within(dom, &dress.content))?;
         let text = bounded(dom, text);
-        Some((dress, Some(text), Kind::Box))
+        Some((Some(text), Kind::Box))
     }
     /// The boxes that go right into that of an element, with those of what is
     /// in it but has none itself. Such a one keeps no list: many may be in each
@@ -1669,6 +1953,7 @@ impl Work<'_> {
             Of(NodeId),
         }
         let dom = &page(self.vm).dom;
+        let is_root = |n: NodeId| dom.document_element(dom.node(n).doc) == Some(n);
         let mut out = Vec::new();
         let mut work = vec![One::Of(top)];
         while let Some(one) = work.pop() {
@@ -1680,13 +1965,26 @@ impl Work<'_> {
                 One::Of(n) => n,
             };
             let Some(r) = self.b.rec(n) else { continue };
+            // What scrolls an element stands beside it, and for the outermost
+            // one there is no room but in it.
+            let own = self.b.parts.get(&n).filter(|_| !self.b.parts.is_empty());
+            let own = own.filter(|_| r.id.is_none() || n != top || is_root(n));
+            let (before, after) = own.map_or((None, Vec::new()), |o| o.around(r.mode()));
             match r.id {
-                Some(id) if n != top => out.push(id),
+                Some(id) if n != top => {
+                    out.extend(before);
+                    out.push(id);
+                    out.extend(after);
+                }
                 _ if r.open => {
+                    out.extend(before);
+                    work.extend(after.into_iter().rev().map(|i| One::Made(Some(i))));
                     let made = r.made();
                     work.push(One::Made(made[1]));
-                    work.extend(flat_kids(dom, n).into_iter().rev().map(One::Of));
+                    work.push(One::Made(made[4]));
+                    work.extend(boxed_kids(dom, n).into_iter().rev().map(One::Of));
                     work.push(One::Made(made[0]));
+                    work.push(One::Made(made[3]));
                     work.push(One::Made(made[2]));
                 }
                 _ => {}
@@ -1728,7 +2026,7 @@ impl Work<'_> {
         if !self.b.rec(n).is_some_and(|r| r.open) {
             return;
         }
-        let new: Vec<NodeId> = flat_kids(&page(self.vm).dom, n)
+        let new: Vec<NodeId> = boxed_kids(&page(self.vm).dom, n)
             .into_iter()
             .filter(|k| self.b.rec(*k).is_none())
             .collect();
@@ -1818,17 +2116,17 @@ impl Work<'_> {
     }
     /// Takes away all boxes within an element.
     fn drop_kids(&mut self, n: NodeId) {
-        let mut work = flat_kids(&page(self.vm).dom, n);
+        let mut work = boxed_kids(&page(self.vm).dom, n);
         while let Some(k) = work.pop() {
             if self.b.rec(k).is_some() {
                 self.b.forget(k);
-                work.extend(flat_kids(&page(self.vm).dom, k));
+                work.extend(boxed_kids(&page(self.vm).dom, k));
             }
         }
         let rec = self.b.rec_mut(n);
         let made = rec.made();
         if let Some(m) = &mut rec.more {
-            m.made = [None; 3];
+            m.made = [None; 5];
         }
         let id = self.b.rec(n).and_then(|r| r.id);
         if let Some(d) = self.doc_of(n) {
@@ -1852,6 +2150,9 @@ impl Work<'_> {
             None if self.cut => {}
             None => d.flow.lay_out(),
         }
+        if !self.cut {
+            self.place_foreign(doc);
+        }
     }
     /// Lays out all documents that are shown, each frame after the page it is
     /// in, since that says how large the frame is.
@@ -1866,6 +2167,7 @@ impl Work<'_> {
         let p = page(self.vm);
         let main = p.main_doc();
         let size = [p.options.width as f32, p.options.height as f32];
+        self.steer(main);
         self.count(main);
         if self.cut {
             return;
@@ -1905,6 +2207,9 @@ impl Work<'_> {
                 };
                 let old = view_of(p, doc);
                 let Some(view) = view else {
+                    if old.is_none() {
+                        page(self.vm).part::<Views>().unseen.insert(doc);
+                    }
                     if self.b.docs.contains_key(&doc) {
                         // Those without a box of their own know of others.
                         if let Some(r) = page(self.vm).dom.document_element(doc) {
@@ -1916,12 +2221,25 @@ impl Work<'_> {
                 };
                 let is_new = !self.b.docs.contains_key(&doc);
                 let waits = self.b.anew.as_mut().is_some_and(|d| d.insert(doc));
-                if old != Some(view) {
+                let v = page(self.vm).part::<Views>();
+                let is_borrowed = !v.borrowed.is_empty() && v.borrowed.remove(&doc);
+                if old != Some(view) || is_borrowed {
+                    let is_told = old != Some(view);
                     let p = page(self.vm);
                     let v = p.part::<Views>();
                     v.of.insert(doc, view);
+                    let was_unseen = v.unseen.remove(&doc);
+                    if v.guessed.remove(&doc).is_some_and(|g| g != view) && v.is_watched {
+                        v.has_guessed_wrong = true;
+                        p.tasks.draw();
+                    }
+                    let v = p.part::<Views>();
                     // A window of its own hears of it from whoever sizes it.
-                    if old.is_some() && own.is_none() && !v.new.contains(&doc) {
+                    if is_told
+                        && (old.is_some() || was_unseen)
+                        && own.is_none()
+                        && !v.new.contains(&doc)
+                    {
                         v.new.push(doc);
                         p.tasks.draw();
                     }
@@ -1933,6 +2251,7 @@ impl Work<'_> {
                 } else {
                     self.document(doc, waits || is_new);
                 }
+                self.steer(doc);
                 self.count(doc);
                 if self.cut {
                     return;
@@ -1975,6 +2294,9 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
     if e.is_some_and(|e| e.name.ns == ns!(svg) && &*e.name.local == "svg") {
         return Trade::Drawing;
     }
+    if p.dom.foreign && foreign::drawing_of(&p.dom, n).is_some() {
+        return Trade::Foreign;
+    }
     let Some(e) = e.filter(|e| e.name.ns == ns!(html)) else {
         return Trade::Plain;
     };
@@ -2011,6 +2333,7 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
             Type::Image | Type::Hidden => Trade::Thing,
             _ => Trade::Field,
         },
+        "select" if crate::picker::is_drawn_by_page(p, n) => Trade::Plain,
         "select" if crate::choice::is_list(&p.dom, n) => Trade::List,
         "select" => Trade::Field,
         "fieldset" => Trade::Fieldset,
@@ -2027,6 +2350,15 @@ fn trade_of(p: &Page, n: NodeId, up: Option<NodeId>) -> Trade {
         "br" | "wbr" => Trade::LineEnd,
         _ if crate::global::own_editable(&p.dom, n).is_some_and(|w| w != "false") => Trade::Written,
         _ => Trade::Plain,
+    }
+}
+/// The same of those that have boxes. Of what is in a drawing only a
+/// `foreignObject` has one.
+pub(crate) fn boxed_kids(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let is_drawing = |e: &kobo_dom::Element| e.name.ns == ns!(svg) && &*e.name.local == "svg";
+    match dom.foreign && dom.element(n).is_some_and(is_drawing) {
+        true => foreign::within(dom, n),
+        false => flat_kids(dom, n),
     }
 }
 /// What is laid out in an element: what is in its shadow tree, what goes into

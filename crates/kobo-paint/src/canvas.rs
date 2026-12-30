@@ -4,7 +4,7 @@
 //! page that draws for ever takes no more room than one that draws once. Where
 //! there are processors to spare, another thread paints, see [`aside`].
 
-use crate::raster::{soft, soft_reach};
+use crate::raster::soft_reach;
 use crate::scene::{Color, DropShadow, Image};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use tiny_skia::{
 
 #[cfg(feature = "aside")]
 mod aside;
+pub mod filter;
 mod outline;
 #[cfg(feature = "aside")]
 use aside::Board;
@@ -169,6 +170,8 @@ pub struct Look {
     pub shadow: Option<DropShadow>,
     /// Whether pictures that are drawn larger get soft edges.
     pub smooth: bool,
+    /// What is done to the shape before it casts a shadow, if anything is.
+    pub filter: Option<Arc<[filter::Step]>>,
 }
 /// How a line is drawn along a path.
 #[derive(Clone, Default)]
@@ -409,6 +412,7 @@ impl Canvas {
             cut,
             shadow: None,
             smooth: true,
+            filter: None,
         };
         self.draw(What::Fill(path, FillRule::Winding), look);
     }
@@ -687,7 +691,8 @@ impl Shape {
             s.color.0[3] > 0 && (s.sigma > 0.0 || s.offset != [0.0; 2]) && !replaces
         };
         let shadow = look.shadow.filter(seen);
-        if !wide && shadow.is_none() {
+        let filter = look.filter.as_deref().filter(|f| !f.is_empty());
+        if !wide && shadow.is_none() && filter.is_none() {
             return paint(&mut map.as_mut(), [0; 2], what, look, look.blend, cut);
         }
         let mut area = [0, 0, map.width() as i32, map.height() as i32];
@@ -696,8 +701,16 @@ impl Shape {
             let by = s.offset.map(|x| near(x * self.shrink).round() as i32);
             (sigma, by, s.color)
         });
-        if let Some((sigma, by, _)) = &shadow {
-            let far = soft_reach(*sigma) + 1;
+        if shadow.is_some() || filter.is_some() {
+            let (sigma, by) = match &shadow {
+                Some((sigma, by, _)) => (Some(*sigma), *by),
+                None => (None, [0; 2]),
+            };
+            let far = sigma.map_or(0, |s| soft_reach(s) + 1);
+            let far = far
+                + filter
+                    .map_or(0, |f| filter::reach(f, self.shrink))
+                    .min(REACH);
             let bounds = match wide {
                 true => area,
                 false => bounds(what, look),
@@ -716,23 +729,26 @@ impl Shape {
             return;
         };
         let own = BlendMode::SourceOver;
-        paint(&mut layer.as_mut(), [left, top], what, look, own, None);
+        match filter {
+            None => paint(&mut layer.as_mut(), [left, top], what, look, own, None),
+            Some(steps) => {
+                // How much shines through counts only for what comes out.
+                let whole = Look {
+                    alpha: 1.0,
+                    ..look.clone()
+                };
+                paint(&mut layer.as_mut(), [left, top], what, &whole, own, None);
+                filter::run(&mut layer, steps, self.shrink);
+                filter::fade(&mut layer, look.alpha);
+            }
+        }
         let with = PixmapPaint {
             blend_mode: look.blend,
             ..PixmapPaint::default()
         };
         let as_is = Transform::identity();
         if let Some((sigma, by, color)) = shadow {
-            let mut amount: Vec<u8> = layer.pixels().iter().map(|p| p.alpha()).collect();
-            soft(&mut amount, layer.width() as usize, sigma);
-            let mut under = layer.clone();
-            let color = tiny(color).premultiply();
-            for (p, a) in under.pixels_mut().iter_mut().zip(amount) {
-                let part = |c: f32| (c * f32::from(a) + 0.5) as u8;
-                let a = part(color.alpha());
-                let [r, g, b] = [color.red(), color.green(), color.blue()].map(|c| part(c).min(a));
-                *p = PremultipliedColorU8::from_rgba(r, g, b, a).unwrap_or(*p);
-            }
+            let mut under = filter::cast(&layer, sigma, color);
             let mut at = [left + by[0], top + by[1]];
             if wide {
                 // It counts for all of the canvas, wherever it lies.
@@ -815,11 +831,15 @@ fn paint(
             stamp.size[0] / map.width() as f32,
             stamp.size[1] / map.height() as f32,
         ];
+        // Where the middle of a pixel is just between two of the picture, the
+        // one before is taken when nothing is made soft.
+        let hair = if look.smooth { 0.0 } else { 1.0 / 1024.0 };
         let t = Transform::from_scale(to_size[0], to_size[1])
             .post_translate(-from[0], -from[1])
             .post_scale(by[0], by[1])
             .post_translate(to[0], to[1])
-            .post_concat(place);
+            .post_concat(place)
+            .post_translate(hair, hair);
         if is_flat(&t) {
             return;
         }
@@ -1249,6 +1269,7 @@ mod file_tests {
             blend: BlendMode::SourceOver,
             cut: None,
             shadow: None,
+            filter: None,
             smooth: true,
         };
         c.draw(What::Fill(path.clone(), FillRule::Winding), look.clone());
@@ -1282,6 +1303,7 @@ mod tests {
             cut: None,
             shadow: None,
             smooth: true,
+            filter: None,
         }
     }
     fn at(c: &mut Canvas, x: i64, y: i64) -> [u8; 4] {
@@ -1484,6 +1506,54 @@ mod tests {
         fill(&mut c, [0.0, 0.0, 15.0, 60.0], &only);
         assert_eq!([at(&mut c, 12, 20)[3], at(&mut c, 40, 20)[3]], [255, 0]);
     }
+    #[test]
+    fn a_filter_changes_a_shape_before_it_gets_to_the_canvas() {
+        use filter::Step;
+        let mut c = Canvas::new([40, 40]).unwrap();
+        fill(
+            &mut c,
+            [0.0, 0.0, 40.0, 40.0],
+            &look(Ink::Color(Color([0, 0, 255, 255]))),
+        );
+        let swap = crate::scene::Tint {
+            steps: vec![crate::scene::TintStep::Mix([
+                0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+            ])],
+            linear: false,
+        };
+        let shadow = DropShadow {
+            offset: [12.0, 0.0],
+            sigma: 0.0,
+            color: Color([9, 9, 9, 255]),
+        };
+        let with = |all: Vec<Step>| Look {
+            filter: Some(all.into()),
+            ..look(Ink::Color(Color([255, 0, 0, 255])))
+        };
+        let square_at = [4.0, 4.0, 8.0, 8.0];
+        fill(
+            &mut c,
+            square_at,
+            &with(vec![Step::Tint(swap), Step::Shadow(shadow)]),
+        );
+        assert_eq!(at(&mut c, 8, 8), [0, 255, 0, 255]);
+        assert_eq!(at(&mut c, 20, 8), [9, 9, 9, 255]);
+        assert_eq!(at(&mut c, 8, 20), [0, 0, 255, 255], "all else stays");
+        let mut c = Canvas::new([40, 40]).unwrap();
+        fill(
+            &mut c,
+            [10.0, 10.0, 20.0, 20.0],
+            &with(vec![Step::Blur(3.0), Step::Fade(0.5)]),
+        );
+        let [middle, edge, beside] = [20, 10, 7].map(|x| at(&mut c, x, 20)[3]);
+        assert!(middle.abs_diff(128) < 4, "{middle}");
+        assert!(
+            edge < middle && beside < edge && beside > 0,
+            "{edge} {beside}"
+        );
+    }
+
     #[test]
     fn one_that_is_too_large_is_kept_smaller_and_looks_the_same() {
         let mut c = Canvas::within([8000, 4000], 12 << 20).expect("it is made smaller");

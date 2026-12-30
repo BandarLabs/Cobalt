@@ -183,6 +183,44 @@ impl<const N: usize> Surface<N> {
         }
         put(color, alpha, Amount::Each(&self.row), paint);
     }
+    /// Adds a row of colors to those that are there, and what they cover to
+    /// what is covered.
+    pub fn add(
+        &mut self,
+        clip: &Clip,
+        [x, y]: [i32; 2],
+        amount: u8,
+        color: &[[u8; N]],
+        through: Option<&[u8]>,
+    ) {
+        let area = clip.area.and(&self.area);
+        let from = x.max(area.left);
+        let to = x.saturating_add(color.len() as i32).min(area.right);
+        if y < area.top || y >= area.bottom || from >= to {
+            return;
+        }
+        let one = Area::new(from, y, to, y + 1);
+        self.laid = match self.laid.is_empty() {
+            true => one,
+            false => self.laid.with(&one),
+        };
+        self.work += (to - from + 8) as u64 * (1 + clip.shapes.len() as u64);
+        let mut row = vec![amount; (to - from) as usize];
+        for s in &clip.shapes {
+            s.cut(y, from, &mut row);
+        }
+        let start = self.at(from, y);
+        for (i, much) in row.into_iter().enumerate() {
+            let n = i + (from - x) as usize;
+            for (p, &c) in self.color[start + i].iter_mut().zip(&color[n]) {
+                *p = p.saturating_add(of(c, much));
+            }
+            if let Some(a) = &mut self.alpha {
+                let own = through.map_or(255, |t| t[n]);
+                a[start + i] = a[start + i].saturating_add(of(own, much));
+            }
+        }
+    }
     /// Paints an area evenly.
     pub fn fill(&mut self, clip: &Clip, area: Area, ink: Ink<N>) {
         let area = area.and(&clip.area).and(&self.area);

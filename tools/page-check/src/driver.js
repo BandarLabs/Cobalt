@@ -171,8 +171,12 @@
     const all = await inner.get_all_cookies();
     return all.find((c) => c.name === name) || null;
   };
+  inner.set_permission = inTurn(async ({ descriptor, state }) => {
+    await act("permission", descriptor.name, state);
+  });
   inner.get_computed_label = (element) => act("label", element);
   inner.get_computed_role = (element) => act("role", element);
+  inner.generate_test_report = (message) => act("report", message);
   inner.click = driver.click;
   inner.send_keys = driver.send_keys;
   inner.action_sequence = inTurn(actionSequence);

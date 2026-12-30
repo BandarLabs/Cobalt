@@ -20,10 +20,7 @@ impl View {
 }
 
 pub fn data(vm: &Vm, o: Obj) -> Option<&BufferData> {
-    match &vm.heap.head(o).kind {
-        Kind::Buffer(b) => Some(b),
-        _ => None,
-    }
+    vm.buffer_data(o)
 }
 pub fn len(vm: &Vm, buffer: Obj) -> usize {
     data(vm, buffer).map_or(0, |b| b.bytes.len())

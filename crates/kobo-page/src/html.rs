@@ -228,6 +228,7 @@ pub fn install(vm: &mut Vm) {
     crate::legacy::install(vm);
     crate::named::install(vm);
     crate::media::install(vm);
+    crate::media_session::install(vm);
     crate::tracks::install(vm);
     crate::matrix::install(vm);
     crate::svg::install(vm);
@@ -294,7 +295,19 @@ pub fn supported_tokens(tag: &str, attr: &LocalName) -> Option<&'static [&'stati
             "prefetch",
         ]),
         ("link" | "script" | "style", "blocking") => Some(&["render"]),
-        ("iframe", "sandbox") => Some(&["allow-scripts", "allow-same-origin", "allow-forms"]),
+        ("iframe", "sandbox") => Some(&[
+            "allow-downloads",
+            "allow-forms",
+            "allow-pointer-lock",
+            "allow-popups",
+            "allow-popups-to-escape-sandbox",
+            "allow-same-origin",
+            "allow-scripts",
+            "allow-storage-access-by-user-activation",
+            "allow-top-navigation",
+            "allow-top-navigation-by-user-activation",
+        ]),
+        (_, "focusgroup") => Some(&crate::focus::group::WORDS),
         _ => None,
     }
 }
@@ -326,7 +339,10 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     // Most of a page is text and elements that do nothing of their own.
     let Some(e) = p.dom.element(n) else {
-        return Ok(());
+        return match crate::css::sheets::is_instruction(&p.dom, n) {
+            true => crate::css::sheets::link(vm, n),
+            false => Ok(()),
+        };
     };
     let asks = |a: &kobo_dom::Attribute| {
         a.name.local == local_name!("nonce") || a.name.local == local_name!("style")
@@ -378,6 +394,8 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::csp::meta(vm, n);
         crate::fetch::policy::meta(vm, n);
         crate::css::scheme::meta(vm, n);
+        crate::frame::sizing::meta(vm, n);
+        crate::css::sheets::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
     if name.ns == ns!(svg) {
@@ -403,7 +421,9 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
     crate::media::disconnected(vm, top);
+    crate::image::disconnected(vm);
     crate::whole::removed(vm, top);
+    crate::pointer_lock::removed(vm, top);
     crate::popover::removed(vm, top)
 }
 pub fn attribute_changed(
@@ -443,20 +463,29 @@ pub fn attribute_changed(
             if p.dom.is_html(n, &local_name!("option")) && old.is_some() != new.is_some() =>
         {
             crate::choice::selected_changed(p, n, new.is_some());
+            crate::selected::option_chosen(vm, n)?;
         }
         "multiple" | "size" if crate::choice::is_select(&p.dom, n) => {
             let one_now = **name == *"multiple" && new.is_none();
             crate::choice::kind_changed(p, n, one_now);
+            crate::selected::kind_changed(vm, n, one_now)?;
+            if crate::css::based::is_any() {
+                // Whether it is a list or opens one decides which rules it has.
+                page(vm).dom.looks_otherwise(n);
+            }
         }
         "id" if p.dom.is_html(n, &local_name!("form")) => {
             crate::forms::renamed(p, [old, new]);
         }
         "popover" => crate::popover::attribute_changed(vm, n)?,
+        // What has the focus may have to give it up, which a frame sees to.
+        "inert" => page(vm).tasks.draw(),
         "open" => crate::dialog::open_changed(vm, n),
         "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" | "crossorigin"
         | "imagesrcset" | "imagesizes" => {
             if &**name == "disabled" && new.is_none() {
                 crate::choice::enabled(p, n);
+                crate::selected::enabled(vm, n)?;
             }
             // Many pages say what a link is each time it has loaded, and would
             // load it for ever.
@@ -467,7 +496,10 @@ pub fn attribute_changed(
         }
         "blocking" => crate::held::look(vm, n),
         "name" | "content" if p.dom.is_html(n, &local_name!("meta")) => {
+            // The one that was changed last counts, wherever it stands.
+            crate::fetch::policy::meta(vm, n);
             crate::css::scheme::meta(vm, n);
+            crate::frame::sizing::meta(vm, n);
         }
         _ => {}
     }

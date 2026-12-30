@@ -75,7 +75,7 @@ pub fn read(text: &str) -> Option<(M, bool)> {
                 Token::Percent(n) if n.value == 0.0 => 0.0,
                 Token::Dimension(n, _) => n.value,
                 Token::Comma => continue,
-                Token::Ident(_) if name == "perspective" => 0.0,
+                Token::Ident(_) if name == "perspective" => f64::INFINITY,
                 _ => return None,
             });
         }
@@ -106,8 +106,9 @@ pub fn read(text: &str) -> Option<(M, bool)> {
             }
             "skewx" => m[4] = first.to_radians().tan(),
             "skewy" => m[1] = first.to_radians().tan(),
-            "perspective" if first > 0.0 => m[11] = -1.0 / first.max(1.0),
-            "perspective" => {}
+            "perspective" if first == f64::INFINITY => {}
+            // Nobody looks from nearer than one pixel.
+            "perspective" => m[11] = -1.0 / first.max(1.0),
             _ => return None,
         }
         flat &= !matches!(&*name, "matrix3d" | "perspective")
@@ -147,6 +148,8 @@ mod tests {
         );
         assert_eq!(m("rotate(90deg)"), "matrix(0, 1, -1, 0, 0, 0)");
         assert!(m("translateZ(1px)").starts_with("matrix3d(1, 0, 0, 0,"));
+        assert_eq!(m("perspective(0)"), m("perspective(1px)"));
+        assert_ne!(m("perspective(none)"), m("perspective(1px)"));
         assert_eq!(of("translate(50%, 0px)"), None);
     }
 }

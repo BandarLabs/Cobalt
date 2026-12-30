@@ -45,6 +45,10 @@ pub struct Options {
     pub frame: Duration,
     /// What the server said when it sent the page. `Referrer-Policy` is heeded.
     pub headers: Vec<(String, String)>,
+    /// The page comes from what the program has kept of an earlier visit, as
+    /// when the reader goes back to it. The rules in `headers` hold as before,
+    /// but what the server asked to be done once has been done then.
+    pub shown_again: bool,
     /// What `navigator.userAgent` says.
     pub user_agent: String,
     /// The reader's languages, the one they like most first.
@@ -86,6 +90,9 @@ pub struct Options {
     /// and that the page's scripts can use. Otherwise the program is asked to
     /// go there and scripts get nothing.
     pub popups: bool,
+    /// More windows than this, frames among them, do not get scripts of their
+    /// own, and scripts can open no further ones: each takes about a megabyte.
+    pub most_windows: usize,
     /// The program shows such a window over the page, as large as that is. Only
     /// what the reader does opens one then, and one that has nothing to do with
     /// the page is still asked for as another page.
@@ -131,6 +138,17 @@ pub struct Options {
     /// [`crate::intersection::FARTHEST`] is not done, as some pages go on
     /// without end.
     pub ahead: u32,
+    /// Formulas that are wider than their room go on in the next line, or are
+    /// made smaller. Otherwise they go over the edge, as pages expect.
+    pub fits_formulas: bool,
+    /// So many pages of windows that the page has opened stay as they are when
+    /// their window goes elsewhere, for whoever goes back to them. Each needs
+    /// as much memory as if it were still shown.
+    pub kept_pages: usize,
+    /// Pages can name others that the reader will probably go to next, and
+    /// those are fetched before anybody goes there. That is for a program with
+    /// data and battery to spare: many of them are never read.
+    pub speculation: bool,
 }
 impl Options {
     /// What the server said under this name, in small letters.
@@ -168,6 +186,7 @@ impl Default for Options {
             slice: None,
             frame: Duration::from_millis(125),
             headers: Vec::new(),
+            shown_again: false,
             user_agent: "Mozilla/5.0 (X11; Linux armv7l) Browse/1.0".into(),
             languages: vec!["en-US".into(), "en".into()],
             zone: Rc::new(Zone::utc()),
@@ -182,6 +201,7 @@ impl Default for Options {
             small_screen: false,
             frames: Frames::default(),
             popups: false,
+            most_windows: 40,
             shows_windows: false,
             closes_ads: false,
             keeps_scripts: false,
@@ -192,6 +212,9 @@ impl Default for Options {
             preloads: false,
             load_waits: None,
             ahead: 0,
+            fits_formulas: false,
+            kept_pages: 0,
+            speculation: false,
         }
     }
 }
@@ -283,6 +306,7 @@ pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
         || crate::preload::arrived(vm, id, what)
         || crate::scene::pictures::arrived(vm, id, what)
         || crate::frame::arrived(vm, id, what)
+        || crate::speculation::arrived(vm, id, what)
         || crate::css::sheets::arrived(vm, id, what)?
         || crate::fetch::load::arrived(vm, id, what)?)
 }
@@ -306,6 +330,7 @@ pub struct Loading {
 pub fn install(vm: &mut Vm) {
     crate::event::install(vm);
     crate::abort::install(vm);
+    crate::observable::install(vm);
     crate::scheduler::install(vm);
     crate::idl::install(vm, &crate::error::QUOTA_EXCEEDED);
     crate::idl::install(vm, &crate::task::IDLE_DEADLINE);
@@ -316,6 +341,7 @@ pub fn install(vm: &mut Vm) {
     crate::html::install(vm);
     crate::window::install(vm);
     crate::range::install(vm);
+    crate::value_range::install(vm);
     crate::selection::install(vm);
     crate::traversal::install(vm);
     crate::xpath::install(vm);
@@ -355,7 +381,9 @@ pub fn install(vm: &mut Vm) {
     crate::shadow::install(vm);
     crate::observer::install(vm);
     crate::permissions::install(vm);
+    crate::reporting::install(vm);
     crate::whole::install(vm);
+    crate::pointer_lock::install(vm);
     crate::closing::install(vm);
     crate::navigation::install(vm);
     crate::passing::install(vm);
@@ -369,16 +397,13 @@ pub fn install(vm: &mut Vm) {
     crate::wasm::install(vm);
     #[cfg(feature = "gl")]
     crate::webgl::install(vm);
+    crate::notifications::install(vm);
     #[cfg(feature = "offline")]
     crate::offline::install(vm);
+    #[cfg(feature = "sound")]
+    crate::audio::install(vm);
     crate::window::note_open(vm);
-    hide_shared_memory(vm);
-}
-/// Memory that several threads see at once is only for pages that stand apart
-/// from all others, which none does here.
-pub(crate) fn hide_shared_memory(vm: &mut Vm) {
-    let (global, name) = (vm.global, vm.intern("SharedArrayBuffer"));
-    let _ = vm.delete(global, name);
+    crate::isolation::window_begins(vm);
 }
 
 /// The program has scrolled the page to here.
@@ -422,8 +447,9 @@ impl LivePage {
         p.document = Some(doc);
         vm.host = Some(Box::new(p));
         // The page and its workers share one thread: whoever waited in it for
-        // another would wait for ever.
+        // another would wait for ever. A worker is put aside instead.
         vm.agent_can_suspend = false;
+        vm.waits = Some(crate::isolation::WAITS);
         vm.on_realm = Some(crate::windows::entered);
         vm.on_rejection = Some(crate::script::on_rejection);
         vm.on_fill = Some(crate::idl::fill);
@@ -436,7 +462,18 @@ impl LivePage {
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
         let headers = page(&mut vm).options.headers.clone();
+        // Whoever opened this page has asked for the passage as well.
+        let short = crate::location::passage::take(page(&mut vm), doc, url);
+        if short.len() < url.len() {
+            if let Some(d) = page(&mut vm).dom.document_mut(doc) {
+                d.url = short.into();
+            }
+        }
+        let says = |h: &&(String, String)| h.0.eq_ignore_ascii_case("document-policy");
+        let policy = headers.iter().find(says).map(|h| &*h.1);
+        crate::location::passage::heed(page(&mut vm), doc, policy);
         crate::preload::of_headers(&mut vm, doc, url, &headers);
+        crate::speculation::of_headers(&mut vm, url, &headers);
         vm.release(mark);
         LivePage {
             vm,
@@ -611,6 +648,7 @@ impl LivePage {
             crate::cut::tidy(&mut self.vm);
         }
         self.vm.set_deadline(None);
+        crate::performance::ran(&mut self.vm, clock::now() - start);
         self.vm.release(mark);
         self.cut = ended.is_some();
         if aside.is_some() && ended.is_none() {
@@ -734,6 +772,7 @@ impl LivePage {
     pub fn read(&mut self, html: &str) {
         let doc = self.page().doc();
         crate::ahead::look(&mut self.vm, html);
+        crate::performance::page_came(&mut self.vm, html.len(), false);
         reader::push(&mut self.vm, doc, html);
         self.read_on();
     }
@@ -762,6 +801,7 @@ impl LivePage {
         self.read_on();
     }
     fn take_bytes(&mut self, bytes: &[u8], last: bool) {
+        crate::performance::page_came(&mut self.vm, bytes.len(), last);
         let (text, found) = self.bytes.read(bytes, last);
         let p = self.page();
         let doc = p.doc();
@@ -777,6 +817,26 @@ impl LivePage {
         let doc = self.page().doc();
         reader::end(&mut self.vm, doc);
         self.read_on();
+    }
+    /// Goes on with the document where it had to wait. What is there of it is
+    /// read before anything that its scripts have asked for is done, as when it
+    /// comes in one piece: they count on finding the rest.
+    fn reads_on(&mut self) -> bool {
+        let end = clock::now() + MOMENT;
+        let mut did = false;
+        while self.advance() {
+            did = true;
+            // Each piece counts as a step, so that a long document lets other
+            // things come between and is drawn as often as it always was.
+            let is_turn = (self.in_a_row + 1) % (MANY / 2) == 0;
+            let p = self.page();
+            let shows = p.options.early && crate::first::is_due(p);
+            if self.stopped || is_turn || shows || clock::now() >= end {
+                break;
+            }
+            self.in_a_row += 1;
+        }
+        did
     }
     fn read_on(&mut self) {
         let end = clock::now() + MOMENT;
@@ -836,7 +896,10 @@ impl LivePage {
         let all = crate::frame::windows(self.page());
         all.into_iter().any(|r| {
             let live = crate::frame::is_live(self.page(), r);
-            live && self.did(|vm| vm.in_realm(r, &what))
+            live && self.did(|vm| {
+                page(vm).ran_in = r;
+                vm.in_realm(r, &what)
+            })
         })
     }
     /// Whether a script waits for its turn that could have it at once.
@@ -912,11 +975,14 @@ impl LivePage {
         if (self.in_a_row == MANY || self.is_late()) && self.arrive(Duration::ZERO) {
             return Status::Busy;
         }
-        // Nor does what has not been read of it wait, or a timer.
+        // Nor does what has not been read of it wait, or a timer. Each has a turn
+        // of its own: a frame that loads again and again always has something
+        // left to read, and no timer would run.
+        if self.in_a_row == MANY / 2 && self.did(crate::task::run_timer) {
+            return Status::Busy;
+        }
         if self.in_a_row == MANY + MANY / 2
-            && (self.advance()
-                || self.in_a_window(reader::finish_loading)
-                || self.did(crate::task::run_timer))
+            && (self.advance() || self.in_a_window(reader::finish_loading))
         {
             return Status::Busy;
         }
@@ -933,7 +999,7 @@ impl LivePage {
             }
         }
         if self.did(crate::task::run_ready)
-            || self.advance()
+            || self.reads_on()
             || self.in_a_window(reader::finish_loading)
         {
             return Status::Busy;
@@ -984,6 +1050,12 @@ impl LivePage {
             workers::next_timer(p),
         ];
         let next = next.into_iter().flatten().min();
+        // Sound that was planned has to be asked for in time.
+        #[cfg(feature = "sound")]
+        let next = match crate::audio::wakes(&mut self.vm).map(|t| now + t) {
+            Some(t) => Some(next.map_or(t, |n| n.min(t))),
+            None => next,
+        };
         let wait = next.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
         if busy {
             if self.arrive(wait) {
@@ -1036,12 +1108,20 @@ impl LivePage {
         let holds = p.options.early && p.scripts.sheets > 0;
         (is_seen || holds) && self.heard.is_none_or(|t| now >= t + LIES)
     }
+    /// Tells the windows of what they were not given.
+    fn tell_withheld(&mut self) {
+        let all = self.page().wire.borrow_mut().take_withheld();
+        for it in all {
+            crate::embedding::tell(&mut self.vm, it);
+        }
+    }
     fn arrive(&mut self, wait: Duration) -> bool {
         let wire = page(&mut self.vm).wire.clone();
         let got = wire.borrow_mut().poll(wait);
         if !matches!(&got, Some((_, Arrival::Head(_) | Arrival::Data(_)))) {
             self.heard = Some(self.now());
         }
+        self.tell_withheld();
         let early = wire.borrow_mut().take_news();
         let has_news = !early.is_empty();
         if has_news {
@@ -1055,6 +1135,16 @@ impl LivePage {
             return true;
         }
         let whose = wire.borrow().whose(id);
+        if let Arrival::Head(head) = &what {
+            // What comes for a frame clears what the site keeps there, and is
+            // seen to where the page is put into it.
+            if !crate::frame::waits_for(self.page(), id) {
+                let asked = wire.borrow().asked_of(id);
+                if let Some((asked, knows)) = asked {
+                    crate::clearing::came(&mut self.vm, whose, &asked, head, knows);
+                }
+            }
+        }
         let trip = wire.borrow_mut().went(id, &what);
         if let Some(t) = trip {
             crate::performance::went(&mut self.vm, t);
@@ -1063,6 +1153,7 @@ impl LivePage {
             wire.borrow_mut().over(id);
         }
         if workers::arrived(&mut self.vm, id, &what) {
+            self.tell_withheld();
             return true;
         }
         #[cfg(feature = "offline")]
@@ -1072,7 +1163,10 @@ impl LivePage {
         let Some(what) = workers::keep(self.page(), whose, id, what) else {
             return true;
         };
-        let take = |vm: &mut Vm| vm.in_realm(whose, |vm| take(vm, id, &what));
+        let take = |vm: &mut Vm| {
+            page(vm).ran_in = whose;
+            vm.in_realm(whose, |vm| take(vm, id, &what))
+        };
         if self.stopped {
             _ = self.silently(take);
         } else {
@@ -1103,6 +1197,20 @@ impl LivePage {
                 }
                 Status::Busy | Status::Waiting => {}
                 s => return s,
+            }
+        }
+    }
+    /// Lets so much time pass on the page's own clock, which is moved on over
+    /// the pauses in between, so that no test has to sit them out. [`Self::run`]
+    /// comes back at once when nothing is due within its time.
+    #[cfg(test)]
+    pub(crate) fn pass(&mut self, time: Duration) {
+        let end = self.now() + time;
+        while self.now() < end {
+            match self.step(Duration::ZERO) {
+                Status::Until(t) => self.page().tasks.skip_to(t.min(end)),
+                Status::Idle | Status::Stopped => self.page().tasks.skip_to(end),
+                Status::Busy | Status::Waiting => {}
             }
         }
     }
@@ -1411,6 +1519,43 @@ impl LivePage {
     /// kept.
     pub fn set_decoder(&mut self, d: Box<dyn crate::scene::pictures::Decoder>) {
         crate::scene::pictures::set_decoder(&mut self.vm, d);
+    }
+    /// What there is to play sound with. Until this is said no page starts any.
+    #[cfg(feature = "sound")]
+    pub fn set_sound_means(&mut self, m: crate::audio::Means) {
+        crate::audio::set_means(&mut self.vm, m);
+    }
+    /// Who reads files of sound that are not plain waves.
+    #[cfg(feature = "sound")]
+    pub fn set_sound_decoder(&mut self, d: Box<dyn crate::audio::Decoder>) {
+        crate::audio::set_decoder(&mut self.vm, d);
+    }
+    /// Whether something is heard now or in a moment, so that
+    /// [`LivePage::pull_sound`] has something to give. To be asked after a step.
+    #[cfg(feature = "sound")]
+    pub fn plays_sound(&mut self) -> bool {
+        !self.stopped && crate::audio::plays(&mut self.vm)
+    }
+    /// Fills `out` with what is heard next at `rate` frames a second, one frame
+    /// of `channels` values after the other. The time of the page's sound goes
+    /// by what was asked for here. False once there is nothing more to be
+    /// heard, and whoever plays it may stop asking.
+    #[cfg(feature = "sound")]
+    pub fn pull_sound(&mut self, rate: f64, channels: usize, out: &mut [f32]) -> bool {
+        out.fill(0.0);
+        if self.stopped {
+            return false;
+        }
+        // A script in the middle of its turn is not to be disturbed, and to
+        // wait for it here would take just as long as the silence does.
+        if self.is_aside() || !self.due.is_empty() {
+            return true;
+        }
+        if !crate::audio::plays(&mut self.vm) {
+            return false;
+        }
+        self.act(|vm| crate::audio::pull(vm, rate, channels, out))
+            .unwrap_or(false)
     }
     /// Lets pictures have threads of their own and more room than a reader has.
     /// Without this they are decoded when a screen is put together, by the
