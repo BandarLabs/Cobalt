@@ -38,7 +38,7 @@ impl Flow {
             let is_end = [i == 0, i + 1 == cuts.len()];
             let own = gaps.iter().filter_map(|g| match g.axis == block {
                 true => is_across(g, cut, is_end, back).then(|| g.clone()),
-                false => along(g, cut, is_end, back),
+                false => along(g, cut, is_end, back, look.display.is_flex() && !g.joins),
             });
             (own.collect::<Vec<Gap>>(), cut.by)
         };
@@ -53,7 +53,13 @@ fn is_across(g: &Gap, cut: &Cut, is_end: [bool; 2], back: Option<f32>) -> bool {
     (is_end[0] || from > cut.from + NEAR) && (is_end[1] || to < cut.to - NEAR)
 }
 /// What a piece has of a gap that goes down the box.
-fn along(g: &Gap, cut: &Cut, is_end: [bool; 2], back: Option<f32>) -> Option<Gap> {
+fn along(
+    g: &Gap,
+    cut: &Cut,
+    is_end: [bool; 2],
+    back: Option<f32>,
+    between_items: bool,
+) -> Option<Gap> {
     let mut parts = g.parts.clone();
     let flip = |parts: &mut Vec<Part>| {
         if let Some(whole) = back {
@@ -83,7 +89,15 @@ fn along(g: &Gap, cut: &Cut, is_end: [bool; 2], back: Option<f32>) -> Option<Gap
             (p.from, p.ends[0], p.goes_on) = (cut.from, None, false);
         }
         if ends {
-            (p.to, p.ends[1], p.is_flanked) = (cut.room, None, false);
+            // A rule between flex items belongs to their line. If the
+            // break consumes the following gap, leave that space blank.
+            // A rule between lines still runs to the end of the column.
+            let end = if between_items {
+                p.to.min(cut.room)
+            } else {
+                cut.room
+            };
+            (p.to, p.ends[1], p.is_flanked) = (end, None, false);
         }
         own.push(p);
     }
@@ -98,4 +112,36 @@ fn along(g: &Gap, cut: &Cut, is_end: [bool; 2], back: Option<f32>) -> Option<Gap
         parts: own,
         ..g.clone()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_between_items_stops_with_its_flex_line() {
+        let gap = Gap {
+            parts: vec![Part {
+                from: 60.0,
+                to: 110.0,
+                ends: [Some(10.0); 2],
+                ..Part::default()
+            }],
+            ..Gap::default()
+        };
+        let end = |room, items| {
+            let cut = Cut {
+                from: 0.0,
+                to: room,
+                room,
+                by: [0.0; 2],
+            };
+            let piece = along(&gap, &cut, [true, false], None, items).unwrap();
+            assert_eq!(piece.parts[0].ends[1], None);
+            piece.parts[0].to
+        };
+        assert_eq!(end(115.0, true), 110.0);
+        assert_eq!(end(115.0, false), 115.0);
+        assert_eq!(end(95.0, true), 95.0);
+    }
 }
