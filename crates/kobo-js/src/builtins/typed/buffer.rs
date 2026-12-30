@@ -184,7 +184,12 @@ fn set_size(vm: &mut Vm, o: Obj, n: usize) -> Res<()> {
         vm.reserve(n - old)?;
         let b = vm.buf_mut(o);
         let before = b.bytes.capacity();
-        if b.bytes.own().try_reserve(n - old).is_err() {
+        let reserve = if b.growth_unit == 0 {
+            b.bytes.own().try_reserve(n - old)
+        } else {
+            b.bytes.own().try_reserve_exact(n - old)
+        };
+        if reserve.is_err() {
             return Err(vm.range_error("Array buffer allocation failed"));
         }
         b.bytes.own().resize(n, 0);
@@ -211,6 +216,10 @@ fn resize(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     if n > max {
         return Err(vm.range_error("The new length is larger than maxByteLength"));
+    }
+    let unit = vm.buf(o).growth_unit as usize;
+    if unit != 0 && (n < vm.buf(o).bytes.len() || n % unit != 0) {
+        return Err(vm.range_error("Memory can only grow in whole pages"));
     }
     set_size(vm, o, n)?;
     Ok(Value::UNDEFINED)
@@ -365,8 +374,8 @@ fn transfer(vm: &mut Vm, c: &Call) -> Res<Value> {
     if b.immutable {
         return Err(vm.type_error("The ArrayBuffer is immutable"));
     }
-    if b.bytes.is_lent() {
-        return Err(vm.type_error("The memory of a module cannot be transferred"));
+    if b.non_transferable || b.bytes.is_lent() {
+        return Err(vm.type_error("This ArrayBuffer cannot be transferred"));
     }
     let max = if c.data == KEEP { b.max } else { None };
     if n > max.unwrap_or(MAX_BYTES) {

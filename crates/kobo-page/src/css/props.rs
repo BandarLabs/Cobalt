@@ -122,6 +122,7 @@ const LONG: &[Long] = longs! {
     "color-interpolation-filters" "i" "linearrgb" "auto | srgb | linearrgb";
     "color-scheme" "i" "normal" "normal | [ <scheme>+ && only? ]";
     "column-count" "" "auto" "auto | <integer1>";
+    "column-wrap" "" "auto" "auto | wrap | nowrap";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
     "column-height" "" "auto" "auto | <length+>";
@@ -334,6 +335,7 @@ const LONG: &[Long] = longs! {
     "row-rule-width" "" "medium" "<rule-widths>";
     "rule-overlap" "" "row-over-column" "row-over-column | column-over-row";
     "ruby-align" "i" "space-around" "start | center | space-between | space-around";
+    "ruby-overhang" "i" "auto" "auto | none | spaces";
     "ruby-position" "i" "alternate" "[ alternate || [ over | under ] ] | inter-character";
     "rx" "" "auto" "auto | <lp+>";
     "ry" "" "auto" "auto | <lp+>";
@@ -474,14 +476,12 @@ const EXTRA: &[(&str, &str)] = &[
 /// `resize`, though no box has a corner to pull at: the sign for one in a field
 /// goes by it.
 const IDLE: &[&str] = &[
-    "column-height",
     "font-palette",
     "font-variant-emoji",
     "hanging-punctuation",
     "image-orientation",
     "interpolate-size",
     "mask-mode",
-    "overflow-clip-margin",
     "position-visibility",
     "ruby-align",
     "ruby-position",
@@ -1213,6 +1213,7 @@ const LIST_STYLES: &[&str] = &[
     "trad-chinese-informal",
     "simp-chinese-informal",
     "japanese-informal",
+    "japanese-formal",
 ];
 pub fn is_list_style(low: &str) -> bool {
     !is_wide(low) && LIST_STYLES.contains(&low)

@@ -215,12 +215,47 @@ pub fn base_url(vm: &mut Vm, doc: NodeId) -> String {
 
 // ---- Reading ----
 
+/// Response documents retain their own metadata, even after their XHR
+/// has been collected. Do not keep the documents themselves alive.
+#[derive(Default)]
+struct Modified(std::collections::HashMap<NodeId, f64>);
+impl crate::page::Part for Modified {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.0.retain(|&doc, _| !gone(doc));
+    }
+    fn weigh(&self) -> usize {
+        self.0.capacity() * 24
+    }
+}
+
+pub fn response_time(vm: &mut Vm, doc: NodeId, modified: Option<String>, received: f64) {
+    let time = modified
+        .map(|v| kobo_js::date::parse(kobo_js::atom::View::Latin1(v.as_bytes()), &vm.zone))
+        .filter(|t| t.is_finite())
+        .unwrap_or(received);
+    page(vm).part::<Modified>().0.insert(doc, time);
+}
 /// `lastModified`: when the server says the page was changed, or now when it
 /// does not, by the reader's clock.
-fn last_modified(vm: &mut Vm, main: bool) -> String {
+fn last_modified(vm: &mut Vm, main: bool, doc: NodeId) -> String {
     let zone = vm.zone.clone();
-    let sent = page(vm).options.header("last-modified").filter(|_| main);
-    let sent = sent.map(|v| kobo_js::date::parse(kobo_js::atom::View::Latin1(v.as_bytes()), &zone));
+    let sent = if main {
+        page(vm)
+            .options
+            .header("last-modified")
+            .map(|v| kobo_js::date::parse(kobo_js::atom::View::Latin1(v.as_bytes()), &zone))
+    } else {
+        page(vm)
+            .part_ref::<Modified>()
+            .and_then(|m| m.0.get(&doc))
+            .copied()
+    };
     let t = sent
         .filter(|t| t.is_finite())
         .unwrap_or_else(|| (vm.clock)());
@@ -235,7 +270,7 @@ fn info(vm: &mut Vm, c: &Call) -> Res<Value> {
     let main = Some(doc) == p.document;
     let d = p.dom.document(doc).expect("checked");
     if c.data == 6 {
-        let s = last_modified(vm, main);
+        let s = last_modified(vm, main, doc);
         return Ok(vm.new_str(&s));
     }
     let s = match c.data {

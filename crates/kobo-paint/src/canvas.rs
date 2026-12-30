@@ -362,6 +362,41 @@ impl Canvas {
 
     /// Takes away what is in a rectangle.
     pub fn wipe(&mut self, place: &Transform, r: [f32; 4], cut: Option<Arc<Cut>>) {
+        // Unclipped integer clears are common during chart interactions.
+        // Clearing the board directly also discards queued work when the
+        // whole canvas is replaced. Fractional edges still use coverage.
+        if cut.is_none()
+            && place.kx == 0.0
+            && place.ky == 0.0
+            && !is_flat(place)
+            && r.iter().all(|v| v.is_finite())
+        {
+            let [x, y, w, h] = r;
+            let [x0, y0] = at(place, [x, y]);
+            let [x1, y1] = at(place, [x + w, y + h]);
+            let [width, height] = self.map.size();
+            let clamp =
+                |a: f32, b: f32, size: u32| [a.min(b), a.max(b)].map(|n| n.clamp(0.0, size as f32));
+            let [left, right] = clamp(x0, x1, width);
+            let [top, bottom] = clamp(y0, y1, height);
+            if left == right || top == bottom {
+                return;
+            }
+            if [left, top, right, bottom] == [0.0, 0.0, width as f32, height as f32] {
+                self.clear();
+                return;
+            }
+            if [left, top, right, bottom].iter().all(|n| n.fract() == 0.0) {
+                let stride = width as usize * 4;
+                self.shown = None;
+                let data = self.map.map().data_mut();
+                for y in top as usize..bottom as usize {
+                    let start = y * stride;
+                    data[start + left as usize * 4..start + right as usize * 4].fill(0);
+                }
+                return;
+            }
+        }
         let Some(path) = rect(place, r) else { return };
         let look = Look {
             ink: Ink::Color(Color([0, 0, 0, 255])),
@@ -1332,6 +1367,36 @@ mod tests {
         c.wipe(&Transform::identity(), [0.0, 0.0, 16.0, 30.0], None);
         assert_eq!([at(&mut c, 15, 15)[3], at(&mut c, 17, 15)[3]], [0, 255]);
         assert_eq!(&c.png()[..4], b"\x89PNG");
+    }
+    #[test]
+    fn clearing_a_range_preserves_populated_overlays_outside_it() {
+        let mut c = Canvas::new([40, 30]).unwrap();
+        fill(&mut c, [0.0, 0.0, 40.0, 30.0], &look(Ink::Color(RED)));
+        let previous = c.shown(false);
+        c.wipe(
+            &Transform::from_scale(2.0, 2.0),
+            [15.0, 0.0, -10.0, 20.0],
+            None,
+        );
+        assert_eq!(at(&mut c, 9, 15)[3], 255);
+        assert_eq!(at(&mut c, 10, 15)[3], 0);
+        assert_eq!(at(&mut c, 29, 15)[3], 0);
+        assert_eq!(at(&mut c, 30, 15)[3], 255);
+        assert_ne!(c.shown(false).rgba, previous.rgba);
+        let cut = c.cut(
+            None,
+            Some(&square([0.0, 0.0, 10.0, 30.0])),
+            FillRule::Winding,
+        );
+        c.wipe(
+            &Transform::identity(),
+            [0.0, 0.0, 40.0, 30.0],
+            Some(Arc::new(cut)),
+        );
+        assert_eq!(at(&mut c, 9, 15)[3], 0);
+        assert_eq!(at(&mut c, 30, 15)[3], 255);
+        c.wipe(&Transform::identity(), [-1.0, -1.0, 50.0, 40.0], None);
+        assert!(c.shown(false).rgba.iter().all(|&n| n == 0));
     }
     #[test]
     fn gradients_and_patterns_are_where_they_were_put() {

@@ -289,10 +289,47 @@ pub fn customs_in(vm: &mut Vm, g: &Rc<Group>) -> Rc<Group> {
     }
     c
 }
+/// Siblings often collect the same long list of rules in class order.
+/// Keep a bounded memory of the result in sheet order. A live result
+/// keeps every index it mentions alive, even for duplicate class names.
+struct Recent {
+    rules: Vec<RuleKey>,
+    groups: Weak<[(u16, Rc<Group>)]>,
+}
+impl Recent {
+    fn same(&self, all: &[(u16, Hit)]) -> Option<Groups> {
+        if self.rules.len() != all.len() {
+            return None;
+        }
+        let groups = self.groups.upgrade()?;
+        let same = |(h, k): (&(u16, Hit), &RuleKey)| rule_key(h) == Some(*k);
+        all.iter().zip(&self.rules).all(same).then_some(groups)
+    }
+}
+/// Index identity, entry, current sheet position, scope distance,
+/// pseudo-element, tree depth and origin. A sheet may change position
+/// without changing its index. Inline styles and animations stay out.
+type RuleKey = (usize, u32, u32, u32, u16, i8, bool);
+fn rule_key((which, hit): &(u16, Hit)) -> Option<RuleKey> {
+    match &hit.source {
+        Source::Rule(ix, e) if !hit.moved && !hit.inline => Some((
+            Rc::as_ptr(ix) as usize,
+            *e,
+            ix.place.get(),
+            hit.steps,
+            *which,
+            hit.depth,
+            hit.author,
+        )),
+        _ => None,
+    }
+}
+
 /// Every group there is, so that equal ones are one.
 #[derive(Default)]
 pub struct Shared {
     groups: QuickMap<u64, Vec<Weak<Group>>>,
+    recent: [Option<Recent>; 16],
     count: usize,
     /// How many there may be before those that nobody has any more are taken
     /// out.
@@ -300,8 +337,19 @@ pub struct Shared {
 }
 impl Shared {
     fn one(&mut self, hits: Vec<Hit>) -> Rc<Group> {
+        match self.lookup(hits.iter()) {
+            Ok(group) => group,
+            Err(key) => self.insert(key, hits),
+        }
+    }
+    // Look through the sorted hits in place. Most groups were already
+    // interned for an earlier sibling, so a second Vec can be avoided.
+    fn lookup<'a>(
+        &mut self,
+        hits: impl ExactSizeIterator<Item = &'a Hit> + Clone,
+    ) -> Result<Rc<Group>, u64> {
         let mut h = QuickHasher::default();
-        for hit in &hits {
+        for hit in hits.clone() {
             match &hit.source {
                 Source::Rule(ix, e) => (Rc::as_ptr(ix) as usize, *e).hash(&mut h),
                 Source::Frame(r, stamp) => (Rc::as_ptr(r) as usize, stamp).hash(&mut h),
@@ -321,12 +369,16 @@ impl Shared {
             let is = |(a, b): (&Hit, &Hit)| {
                 a.source.is(&b.source) && a.steps == b.steps && a.depth == b.depth
             };
-            g.hits.len() == hits.len() && g.hits.iter().zip(&hits).all(is)
+            g.hits.len() == hits.len() && g.hits.iter().zip(hits.clone()).all(is)
         };
-        let list = self.groups.entry(h.finish()).or_default();
-        if let Some(g) = list.iter().filter_map(Weak::upgrade).find(same) {
-            return g;
-        }
+        let key = h.finish();
+        self.groups
+            .get(&key)
+            .and_then(|list| list.iter().filter_map(Weak::upgrade).find(same))
+            .ok_or(key)
+    }
+    fn insert(&mut self, key: u64, hits: Vec<Hit>) -> Rc<Group> {
+        let list = self.groups.entry(key).or_default();
         let g = Rc::new(Group {
             hits,
             ..Group::default()
@@ -825,17 +877,54 @@ fn hints(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
 }
 /// Makes groups of what was found.
 fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
-    // Many elements have a handful of rules, which nearly always come in the
-    // order they are written.
     let key = |x: &(u16, Hit)| (x.0, x.1.order());
-    if !all.is_sorted_by_key(key) {
+    // A short stable sort needs no scratch allocation. On long lists it
+    // pays to read the sheet position only once per hit.
+    let shared = &mut styles(vm).shared;
+    let mut save = None;
+    if (21..=128).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
+        let slot = (all.len() ^ all[all.len() / 2].1.place().1 as usize) % shared.recent.len();
+        let recent = &mut shared.recent[slot];
+        if let Some(groups) = recent.as_ref().and_then(|r| r.same(&all)) {
+            return groups;
+        }
+        let mut rules = recent.take().map(|r| r.rules).unwrap_or_default();
+        rules.clear();
+        rules.reserve(all.len());
+        for hit in &all {
+            let Some(k) = rule_key(hit) else { break };
+            rules.push(k);
+        }
+        if rules.len() == all.len() {
+            save = Some((slot, rules));
+        }
+    }
+    if all.len() <= 20 {
+        all.sort_by_key(key);
+    } else if !all.is_sorted_by_key(key) {
         all.sort_by_cached_key(key);
     }
+    let groups = in_order(shared, all);
+    if let Some((slot, rules)) = save {
+        shared.recent[slot] = Some(Recent {
+            rules,
+            groups: Rc::downgrade(&groups),
+        });
+    }
+    groups
+}
+fn in_order(shared: &mut Shared, mut all: Vec<(u16, Hit)>) -> Groups {
     // A class that is written twice finds its rules twice.
     all.dedup_by(|a, b| a.0 == b.0 && a.1.source.is(&b.1.source) && a.1.depth == b.1.depth);
-    let shared = &mut styles(vm).shared;
     let mut out: Vec<(u16, Rc<Group>)> = Vec::new();
-    let mut hits: Vec<Hit> = Vec::new();
+    if all.last().is_none_or(|x| x.0 == 0) {
+        let group = match shared.lookup(all.iter().map(|(_, h)| h)) {
+            Ok(group) => group,
+            Err(key) => shared.insert(key, all.into_iter().map(|(_, h)| h).collect()),
+        };
+        return Rc::from([(0, group)]);
+    }
+    let mut hits = Vec::new();
     let mut of = 0;
     for (which, h) in all {
         if which != of {
@@ -870,10 +959,10 @@ fn collect(
     }
     // Whoever says how large a container is needs more than this borrows.
     let mut open: Vec<(usize, u32)> = Vec::new();
-    let mut look = |c: &Candidate| {
+    let mut look = |c: &Candidate, word: Option<&[u8]>| {
         let e = &ix.entries[c.entry as usize];
         let steps = match &e.scopes {
-            None => m.matches_one(e.selector(), n).then_some(u32::MAX),
+            None => m.matches_indexed(e.selector(), n, word).then_some(u32::MAX),
             Some(_) => in_scopes(&mut m, e, n),
         };
         let Some(steps) = steps else { return };
@@ -898,29 +987,38 @@ fn collect(
         0 => {
             let above = s.above(&p.dom, n);
             let marks = s.marks(&p.dom, n);
-            let mut all = |list: Option<&Vec<Candidate>>| {
-                let list = list.into_iter().flatten();
-                list.filter(|c| c.may_be(marks) && above.may_fit(c))
-                    .for_each(&mut look);
+            let mut all = |list: Option<&Vec<Candidate>>, word: Option<&[u8]>| {
+                let Some(list) = list else { return };
+                for c in list {
+                    if c.may_be(marks) && above.may_fit(c) {
+                        look(c, word);
+                    }
+                }
             };
-            if let Some(id) = p.dom.attr(n, &local_name!("id")) {
-                if !ix.ids.is_empty() {
-                    all(ix.ids.get(&id.loose_key()));
+            if !ix.ids.is_empty() {
+                if let Some(id) = p.dom.attr(n, &local_name!("id")) {
+                    all(ix.ids.get(&id.loose_key()), None);
                 }
             }
-            if let Some(c) = p.dom.attr(n, &local_name!("class")) {
-                if !ix.classes.is_empty() {
-                    c.loose_word_keys().for_each(|w| all(ix.classes.get(&w)));
+            if !ix.classes.is_empty() {
+                if let Some(c) = p.dom.attr(n, &local_name!("class")) {
+                    for (key, range) in c.word_ranges() {
+                        let word = match c {
+                            Text::Latin1(bytes) => Some(&bytes[range]),
+                            Text::Wide(_) => None,
+                        };
+                        all(ix.classes.get(&key), word);
+                    }
                 }
             }
             if let Some(t) = p.dom.local(n) {
-                all(ix.kinds.get(&kind_name(t)));
+                all(ix.kinds.get(&kind_name(t)), None);
             }
-            all(Some(&ix.rest));
+            all(Some(&ix.rest), None);
         }
-        -1 if host == Some(n) => ix.host.iter().for_each(look),
-        ..=-1 => ix.slotted.iter().for_each(look),
-        _ => ix.parts.iter().for_each(look),
+        -1 if host == Some(n) => ix.host.iter().for_each(|c| look(c, None)),
+        ..=-1 => ix.slotted.iter().for_each(|c| look(c, None)),
+        _ => ix.parts.iter().for_each(|c| look(c, None)),
     }
     if !(open.is_empty() && out.late.is_empty()) {
         styles(vm).asking.insert(n, None);
@@ -1664,8 +1762,7 @@ impl<'a> Catch<'a> {
             let turned: Vec<NodeId> = all.into_iter().flatten().filter_map(turned).collect();
             turned.into_iter().for_each(|n| self.suspect(n));
         }
-        self.gather_questions(&wanted);
-        self.ask_again();
+        self.ask_again(&wanted);
         if self.patience == 0 {
             styles(self.vm).asks.clear();
             self.suspect_all();
@@ -1988,7 +2085,11 @@ impl<'a> Catch<'a> {
         // if not every element can be in that. A page has a dozen of these and
         // was asked some thousand, so most are passed over by one bit.
         let mut bits = 0;
-        let mut open: QuickMap<usize, Option<kobo_dom::select::State>> = QuickMap::default();
+        // Fixed questions such as :checked have small even numbers. A
+        // slot holds None when closed, Some(None) to ask every element,
+        // or Some(Some(state)) to ask only elements that can be in it.
+        let mut fixed = [None; FIXED / 2];
+        let mut open = QuickMap::default();
         for (id, q) in known.iter() {
             let again = match q.about {
                 About::State => w.state && !is_still(&q.part),
@@ -2004,10 +2105,14 @@ impl<'a> Catch<'a> {
                     _ => None,
                 };
                 bits |= bit(*id);
-                open.insert(*id, state);
+                if *id < FIXED {
+                    fixed[*id / 2] = Some(state);
+                } else {
+                    open.insert(*id, state);
+                }
             }
         }
-        if open.is_empty() {
+        if bits == 0 {
             return;
         }
         let p = page(self.vm);
@@ -2023,7 +2128,12 @@ impl<'a> Catch<'a> {
                 if bits & bit(id) == 0 {
                     continue;
                 }
-                let Some(state) = open.get(&id) else { continue };
+                let state = if id < FIXED {
+                    fixed[id / 2]
+                } else {
+                    open.get(&id).copied()
+                };
+                let Some(state) = state else { continue };
                 if state.is_none_or(|s| crate::select::can_be(&p.dom, *n, s)) {
                     self.ask.push((*n, *c >> 1));
                 }
@@ -2032,11 +2142,18 @@ impl<'a> Catch<'a> {
     }
     /// Asks again, and tells those whom an answer matters to that is another
     /// one now.
-    fn ask_again(&mut self) {
+    fn ask_again(&mut self, wanted: &Wanted) {
+        // Gathering visits each element once and reads its remembered
+        // questions together. Only earlier work (including an interrupted
+        // pass) can overlap that batch.
+        let mixed = !self.ask.is_empty();
+        self.gather_questions(wanted);
         let known = self.questions();
         let mut ask = std::mem::take(&mut self.ask);
-        ask.sort_unstable_by_key(|a| (a.0.raw(), a.1));
-        ask.dedup();
+        if mixed {
+            ask.sort_unstable_by_key(|a| (a.0.raw(), a.1));
+            ask.dedup();
+        }
         let mut turned = Vec::new();
         let over = self.over.clone().filter(|_| !self.cut);
         let mut left = if self.cut { 0 } else { ask.len() };
@@ -2069,7 +2186,8 @@ impl<'a> Catch<'a> {
                 };
                 // Scripts put things in all the time, and a page that asks its
                 // root for something is not to be gone through each time.
-                let new = match (&what.part, s.asks.known(n, q)) {
+                let previous = s.asks.known(n, q);
+                let new = match (&what.part, previous) {
                     (Piece::Has(l), Some(old)) if few && q & 1 == 0 && what.by_names => {
                         Some((l, old))
                     }
@@ -2080,7 +2198,7 @@ impl<'a> Catch<'a> {
                     Some((l, false)) => m.has_among(l, n, self.dropped.iter().copied()),
                     _ => m.ask(&what.part, n, q & 1 == 1),
                 };
-                if s.asks.known(n, q) == Some(!now) {
+                if previous == Some(!now) {
                     if let Some(of) = s.asks.0.borrow_mut().get_mut(&n) {
                         let mut same = of.list.iter_mut().filter(|c| **c >> 1 == q);
                         same.by_ref().for_each(|c| *c ^= 1);
@@ -2196,16 +2314,29 @@ impl<'a> Catch<'a> {
             let s = styles(self.vm);
             s.kept.values_mut().for_each(|k| k.done.clear());
         }
-        let mut all: Vec<NodeId> = styles(self.vm).asking.keys().copied().collect();
-        all.retain(|n| self.all_undone || self.undone.contains(n));
-        if let Some(g) = &styles(self.vm).glance {
-            // Those of all others are again what they were by the end.
-            all.retain(|n| g.is_asked(*n));
-        }
-        let mut some: Vec<(usize, NodeId)> = Vec::new();
+        // A local edit often invalidates only a handful of the elements
+        // asking about a container. Start with the smaller set. The order is
+        // fixed below by depth and node number.
+        let s = styles(self.vm);
+        let asked = |n: &NodeId| s.glance.as_ref().is_none_or(|g| g.is_asked(*n));
+        let all: Vec<_> = if !self.all_undone && self.undone.len() < s.asking.len() {
+            self.undone
+                .iter()
+                .copied()
+                .filter(|n| s.asking.contains_key(n) && asked(n))
+                .collect()
+        } else {
+            s.asking
+                .keys()
+                .copied()
+                .filter(|n| (self.all_undone || self.undone.contains(n)) && asked(n))
+                .collect()
+        };
+        let mut some = Vec::with_capacity(all.len());
         let mut depths: QuickMap<NodeId, usize> = QuickMap::default();
+        let mut line = Vec::new();
         for n in all {
-            let mut line = Vec::new();
+            line.clear();
             let mut at = Some((n, 0));
             while let Some(k) = at.filter(|k| !depths.contains_key(&k.0)) {
                 line.push(k.0);
@@ -2502,6 +2633,99 @@ mod tests {
                 _ => "4",
             },
         );
+    }
+
+    #[test]
+    fn indexed_classes_still_match_the_whole_selector() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  .hit { margin-left: 1px }
+                  .HIT { margin-left: 2px }
+                  .parent > .hit:first-child { padding-left: 3px }
+                  .parent .hit.other { padding-left: 4px }
+                  .hit::before { content: 'a'; margin-top: 5px }
+                </style>
+                <div class="parent"><b class="x hit hit"></b></div>`;
+                var b = document.querySelector('b');
+                function see() {
+                    var s = getComputedStyle(b);
+                    return [s.marginLeft, s.paddingLeft, getComputedStyle(b, '::before').marginTop].join();
+                }"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("1px,3px,5px"));
+        assert_eq!(
+            p.eval("b.className = 'HIT'; see()").as_deref(),
+            Ok("2px,0px,0px")
+        );
+        assert_eq!(
+            p.eval("b.className = 'α hit other'; see()").as_deref(),
+            Ok("1px,4px,5px")
+        );
+    }
+
+    #[test]
+    fn repeated_rule_lists_keep_sheet_order() {
+        let mut p = page_of(
+            r#"var a = document.createElement('style'), b = document.createElement('style');
+               var names = [];
+               for (var i = 0; i < 32; i++) {
+                   a.textContent += '.c' + i + ' { padding-left: ' + i + 'px }';
+                   names.unshift('c' + i);
+               }
+               b.textContent = '.c7 { padding-left: 51px }';
+               document.head.append(a, b);
+               function see() {
+                   var e = document.createElement('div');
+                   e.className = names.join(' ') + ' c7';
+                   document.body.append(e);
+                   return getComputedStyle(e).paddingLeft;
+               }"#,
+        );
+        assert_eq!(p.eval("see() + ',' + see()").as_deref(), Ok("51px,51px"));
+        assert_eq!(p.eval("b.remove(); see()").as_deref(), Ok("31px"));
+        assert_eq!(p.eval("names.shift(); see()").as_deref(), Ok("30px"));
+        assert_eq!(
+            p.eval("document.head.append(b); see()").as_deref(),
+            Ok("51px")
+        );
+    }
+
+    #[test]
+    fn state_and_structural_selectors_stay_current_across_batches() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  section { margin-left: 1px }
+                  section:has(input:checked) { margin-left: 2px }
+                  input + b { padding-left: 3px }
+                  input:checked + b { padding-left: 4px }
+                  input:disabled + b { padding-left: 5px }
+                  input + b:nth-child(3) { padding-left: 6px }
+                </style>
+                <section><input type=checkbox><b></b></section>`;
+                var box = document.querySelector('section'), input = box.firstChild;
+                function see() {
+                    return getComputedStyle(box).marginLeft + ',' +
+                        getComputedStyle(box.lastChild).paddingLeft;
+                }"#,
+        );
+        for (change, expected) in [
+            ("", "1px,3px"),
+            ("input.checked = true", "2px,4px"),
+            ("input.disabled = true", "2px,5px"),
+            (
+                "input.checked = false; box.prepend(document.createElement('i'))",
+                "1px,6px",
+            ),
+            ("box.firstChild.remove(); input.disabled = false", "1px,3px"),
+        ] {
+            assert_eq!(
+                p.eval(&format!("{change}; see()")).as_deref(),
+                Ok(expected),
+                "{change}"
+            );
+        }
     }
 
     #[test]

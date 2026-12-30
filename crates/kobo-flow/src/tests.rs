@@ -2,6 +2,7 @@ use super::*;
 use crate::style::*;
 
 mod changes;
+mod columns;
 mod flexes;
 mod formulas;
 mod grids;
@@ -1705,4 +1706,360 @@ fn a_picture_held_to_its_contents_keeps_its_shape() {
         s.instead = [7.0, 5.0];
     });
     assert_eq!(other, [7.0, 5.0]);
+}
+
+#[test]
+fn tall_boxes_wrap_into_rows_without_changing_their_containing_size() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::Px(5.0), Len::ZERO],
+        column_height: Some(50.0),
+        fills: true,
+        ..block()
+    });
+    let child = p.add(p.root, sized(50.0, 200.0));
+    assert_eq!(p.at(p.root)[3], 105.0);
+    assert_eq!(p.at(child)[3], 200.0);
+    assert_eq!(
+        p.flow.column_pieces(child),
+        [
+            [0.0, 0.0, 50.0],
+            [50.0, 0.0, 50.0],
+            [0.0, 55.0, 50.0],
+            [50.0, 55.0, 50.0]
+        ]
+    );
+    p.flow.set_look(p.root, Look::new(block()));
+    assert_eq!(p.at(child)[3], 200.0);
+    assert!(p.flow.column_pieces(child).is_empty());
+}
+
+#[test]
+fn positioned_child_uses_the_same_breaks_as_its_parent() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 40.0)
+    });
+    p.add(p.root, sized(50.0, 30.0));
+    let parent = p.add(
+        p.root,
+        Style {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    p.add(parent, sized(50.0, 20.0));
+    let child = p.add(
+        parent,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::ZERO; 4],
+            ..sized(50.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(child), [0.0, 30.0, 50.0, 20.0]);
+    assert_eq!(
+        p.flow.column_pieces(child),
+        [[0.0, 0.0, 10.0], [50.0, -30.0, 10.0]]
+    );
+}
+
+#[test]
+fn auto_insets_at_a_split_holders_origin_follow_its_fragments() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        ..block()
+    });
+    let parent = p.add(
+        p.root,
+        Style {
+            position: Position::Relative,
+            ..sized(50.0, 200.0)
+        },
+    );
+    let wrapper = p.add(
+        parent,
+        Style {
+            overflow: [Overflow::Hidden; 2],
+            ..block()
+        },
+    );
+    let first = p.add(
+        wrapper,
+        Style {
+            position: Position::Absolute,
+            size: [Len::Part(1.0), Len::Px(200.0)],
+            ..block()
+        },
+    );
+    p.add(parent, sized(50.0, 120.0));
+    let later = p.add(
+        parent,
+        Style {
+            position: Position::Absolute,
+            ..sized(50.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(first), [0.0, 0.0, 50.0, 200.0]);
+    assert_eq!(
+        p.flow.column_pieces(first),
+        [[0.0, 0.0, 100.0], [50.0, 0.0, 100.0]]
+    );
+    assert_eq!(p.at(later), [50.0, 20.0, 50.0, 20.0]);
+    assert!(p.flow.column_pieces(later).is_empty());
+}
+
+#[test]
+fn nested_block_columns_ignore_collapsed_inter_element_space() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    p.add(p.root, sized(50.0, 50.0));
+    let nested = p.add(
+        p.root,
+        Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: true,
+            ..block()
+        },
+    );
+    p.text(nested, "  ");
+    let first = p.add(nested, sized(50.0, 50.0));
+    p.text(nested, "\n");
+    let last = p.add(
+        nested,
+        Style {
+            unbroken: true,
+            ..sized(50.0, 100.0)
+        },
+    );
+    assert_eq!(p.at(first), [0.0, 50.0, 50.0, 50.0]);
+    assert_eq!(p.at(last), [50.0, 0.0, 50.0, 100.0]);
+}
+
+#[test]
+fn a_trailing_float_starts_the_next_column_at_a_fractional_gap() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO, Len::Px(10.5)],
+        fills: true,
+        ..sized(50.0, 50.0)
+    });
+    p.add(p.root, sized(19.75, 50.0));
+    let float = p.add(
+        p.root,
+        Style {
+            float: Float::Right,
+            position: Position::Relative,
+            ..sized(20.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(float), [30.0, 0.0, 20.0, 20.0]);
+}
+
+#[test]
+fn nested_size_containment_keeps_the_block_whole_across_columns() {
+    for (before, height, x) in [(0.0, 50.0, 0.0), (100.0, 120.0, 50.0)] {
+        let columns = |w, h| Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: true,
+            ..sized(w, h)
+        };
+        let mut p = Page::new(columns(100.0, height));
+        if before > 0.0 {
+            p.add(p.root, sized(50.0, before));
+        }
+        let nested = p.add(p.root, columns(50.0, 100.0));
+        let contained = |block| Style {
+            ignores_contents: [true, block],
+            ..sized(50.0, 100.0)
+        };
+        let child = p.add(nested, contained(true));
+        assert_eq!(p.at(child), [x, 0.0, 50.0, 100.0]);
+        assert!(p.flow.column_pieces(child).is_empty());
+
+        p.flow.set_look(child, Look::new(contained(false)));
+        assert_eq!(p.at(child), [0.0, before, 50.0, 100.0]);
+        assert_eq!(p.flow.column_pieces(child).len(), 2);
+    }
+}
+
+#[test]
+fn ordinary_blocks_use_remaining_space_before_the_next_column() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 140.0)
+    });
+    p.add(p.root, sized(50.0, 100.0));
+    let last = p.add(p.root, sized(50.0, 100.0));
+    assert_eq!(p.at(last), [0.0, 100.0, 50.0, 100.0]);
+    assert_eq!(
+        p.flow.column_pieces(last),
+        [[0.0, 0.0, 40.0], [50.0, -100.0, 60.0]]
+    );
+}
+
+#[test]
+fn sequential_fill_respects_explicit_breaks_without_a_fixed_height() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..block()
+    });
+    let first = p.add(p.root, sized(50.0, 20.0));
+    let second = p.add(p.root, sized(50.0, 40.0));
+    assert_eq!(p.at(p.root)[3], 60.0);
+    assert_eq!(p.at(second)[..2], [0.0, 20.0]);
+    let forced = |h| Style {
+        column_breaks: [true, true],
+        ..sized(50.0, h)
+    };
+    p.flow.set_look(first, Look::new(forced(20.0)));
+    p.flow.set_look(second, Look::new(forced(40.0)));
+    let third = p.add(p.root, forced(100.0));
+    assert_eq!(p.at(p.root)[3], 100.0);
+    assert_eq!(p.at(second)[..2], [50.0, 0.0]);
+    assert_eq!(p.at(third)[..2], [100.0, 0.0]);
+}
+
+#[test]
+fn last_flex_line_propagates_nested_break_and_clears_it_on_relayout() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let flex = p.add(
+        p.root,
+        Style {
+            display: Display::Flex,
+            ..block()
+        },
+    );
+    let item = p.add(flex, block());
+    let child = p.add(
+        item,
+        Style {
+            column_breaks: [false, true],
+            ..sized(50.0, 30.0)
+        },
+    );
+    let next = p.add(p.root, sized(50.0, 40.0));
+    assert_eq!(p.at(next)[..2], [50.0, 0.0]);
+    p.flow.set_look(child, Look::new(sized(50.0, 30.0)));
+    assert_eq!(p.at(next)[..2], [0.0, 30.0]);
+}
+
+#[test]
+fn unsplit_float_margins_contribute_to_balanced_column_height() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        ..block()
+    });
+    p.add(
+        p.root,
+        Style {
+            float: Float::Left,
+            ignores_contents: [true; 2],
+            margin: [Len::Px(40.0), Len::ZERO, Len::Px(40.0), Len::ZERO],
+            ..sized(20.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(p.root)[3], 100.0);
+}
+
+#[test]
+fn an_indivisible_item_moves_without_shortening_other_flex_tracks() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let flex = p.add(
+        p.root,
+        Style {
+            display: Display::Flex,
+            ..block()
+        },
+    );
+    let first = p.add(flex, block());
+    let fixed = |height| Style {
+        ignores_contents: [true; 2],
+        ..sized(25.0, height)
+    };
+    p.add(first, fixed(80.0));
+    let pushed = p.add(first, fixed(30.0));
+    let tall = p.add(flex, sized(25.0, 200.0));
+    assert_eq!(p.at(pushed)[..2], [50.0, 0.0]);
+    assert_eq!(
+        p.flow.column_pieces(tall),
+        [[0., 0., 100.], [50., 0., 100.]]
+    );
+}
+
+#[test]
+fn a_grid_item_at_the_outer_edge_can_force_a_column_break() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let grid = p.add(
+        p.root,
+        Style {
+            display: Display::Grid,
+            ..block()
+        },
+    );
+    p.add(
+        grid,
+        Style {
+            column_breaks: [false, true],
+            ..sized(50.0, 20.0)
+        },
+    );
+    let next = p.add(p.root, sized(50.0, 30.0));
+    assert_eq!(p.at(next)[..2], [50.0, 0.0]);
+}
+
+#[test]
+fn a_single_monolithic_track_keeps_its_parent_whole() {
+    for display in [Display::Flex, Display::Grid] {
+        let mut p = Page::new(Style {
+            columns: Some((Some(1), None)),
+            fills: true,
+            ..sized(100.0, 60.0)
+        });
+        let tracks = p.add(
+            p.root,
+            Style {
+                display,
+                ..sized(100.0, 100.0)
+            },
+        );
+        p.add(
+            tracks,
+            Style {
+                ignores_contents: [true; 2],
+                ..sized(100.0, 100.0)
+            },
+        );
+        p.flow.lay_out();
+        assert!(p.flow.column_pieces(tracks).is_empty());
+    }
 }

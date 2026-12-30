@@ -185,10 +185,13 @@ pub fn submit_by_return(vm: &mut Vm, field: NodeId) -> Res<()> {
         return Ok(());
     }
     let fields = all.iter().filter(|&&n| {
-        is_input(&p.dom, n) && {
-            let ty = input_type(&p.dom, n);
-            ty.is_text() || ty == Type::Number
-        }
+        // Only the textarea whose soft keyboard explicitly sent the form
+        // participates here. Other textareas retain their normal behavior.
+        (n == field && p.dom.is_html(n, &local_name!("textarea")))
+            || is_input(&p.dom, n) && {
+                let ty = input_type(&p.dom, n);
+                ty.is_text() || ty == Type::Number
+            }
     });
     // With more than one the reader is hardly done, and without any it is not
     // plain that Return should send anything.

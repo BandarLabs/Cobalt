@@ -149,6 +149,13 @@ fn to_locale_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     super::intl::number_to_locale_string(vm, Value::num(x), locales, options)
 }
 
+pub(crate) fn step_for(run: crate::vm::NativeFn) -> Option<crate::fast::Own> {
+    if std::ptr::fn_addr_eq(run, is_finite as crate::vm::NativeFn) {
+        return Some(crate::fast::Own::IsFinite);
+    }
+    std::ptr::fn_addr_eq(run, is_nan as crate::vm::NativeFn).then_some(crate::fast::Own::IsNaN)
+}
+
 fn is_finite(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(c.arg(vm, 0).as_num().is_some_and(f64::is_finite).into())
 }

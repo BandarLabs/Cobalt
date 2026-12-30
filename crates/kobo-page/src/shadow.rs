@@ -159,6 +159,8 @@ fn attach(vm: &mut Vm, c: &Call) -> Res<Value> {
         registry: registry.unwrap_or(of_doc),
         keep_no_registry: false,
     });
+    let doc = dom.node(host).doc;
+    crate::custom::associate(page(vm), registry.unwrap_or(of_doc), doc);
     crate::boxes::slotted(page(vm), root);
     Ok(wrap(vm, root))
 }

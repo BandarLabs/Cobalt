@@ -111,6 +111,17 @@ impl<'a> Shown<'a> {
     pub fn view(self) -> [f32; 2] {
         self.d.flow.view()
     }
+    pub fn column_pieces(self, id: Id) -> Vec<[f32; 3]> {
+        self.d.flow.column_pieces(id)
+    }
+    pub(crate) fn column_ancestor_piece(
+        self,
+        ancestor: Id,
+        child: Id,
+        index: usize,
+    ) -> Option<[f32; 3]> {
+        self.d.flow.column_ancestor_piece(ancestor, child, index)
+    }
     /// The lines between the columns of a text, from its contents on.
     pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
         self.d.flow.between_columns(id)
@@ -122,6 +133,9 @@ impl<'a> Shown<'a> {
     /// What an `offset-path` does to a box, about its corner.
     pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
         self.boxes.along(self.d, id)
+    }
+    pub fn between_rows(self, id: Id) -> &'a [[f32; 3]] {
+        self.d.flow.between_rows(id)
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
@@ -331,6 +345,22 @@ pub(crate) mod tests {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
     }
+    #[test]
+    fn line_height_units_distinguish_normal_from_a_unitless_number() {
+        // Average rounds a normal 10px line to 12px. A 1.15 multiplier
+        // at that size remains 11.5px, including when inherited.
+        let mut p = page_of(
+            "<!DOCTYPE html><html style='font-size:10px'>
+             <div style='height:10lh'></div>
+             <div style='font-size:12px;height:10lh'></div>
+             <div style='font-size:12px;height:10rlh'></div>
+             <section style='line-height:1.15'><div style='height:10lh'></div>
+             <div style='line-height:normal;height:10lh'></div></section>",
+        );
+        let script = "Array.from(document.querySelectorAll('div'), e => e.offsetHeight).join(',')";
+        assert_eq!(p.eval(script).unwrap(), "120,140,120,115,120");
+    }
+
     fn page_of(html: &str) -> LivePage {
         let options = Options {
             width: 536,

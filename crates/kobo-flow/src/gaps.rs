@@ -55,8 +55,15 @@ impl Way {
 }
 
 /// The gaps between the tracks of a grid. `ways` are those of its columns and
-/// of its rows, and `axes` the sides of the page these are counted along.
-pub(crate) fn of_grid(f: &Frame, at: &[Vec<f32>; 2], axes: [usize; 2], ways: [Way; 2]) -> Vec<Gap> {
+/// of its rows, and `axes` the sides of the page these are counted along. `room`
+/// is from where to where its content is, for a grid with rows and no columns.
+pub(crate) fn of_grid(
+    f: &Frame,
+    at: &[Vec<f32>; 2],
+    axes: [usize; 2],
+    ways: [Way; 2],
+    room: [[f32; 2]; 2],
+) -> Vec<Gap> {
     let mut all = Vec::new();
     let count = at.each_ref().map(Vec::len);
     if f.plan.stack.is_some() || count[0].saturating_mul(count[1]) > MOST {
@@ -101,13 +108,22 @@ pub(crate) fn of_grid(f: &Frame, at: &[Vec<f32>; 2], axes: [usize; 2], ways: [Wa
                 is_covered: cell(two[0], u)[i] && cell(two[1], u)[2],
                 beside: [cell(two[0], u)[2], cell(two[1], u)[2]],
             });
+            let mut parts: Vec<Part> = parts.collect();
+            if parts.is_empty() {
+                let [from, to] = room[other];
+                parts.push(Part {
+                    from,
+                    to,
+                    ..Part::default()
+                });
+            }
             all.push(Gap {
                 is_row: i == 1,
                 axis: axes[i],
                 nth,
                 of,
                 middle: ways[i].at((end(i, two[0]) + at[i][two[1]]) / 2.0),
-                parts: parts.collect(),
+                parts,
                 ends: [None; 2],
             });
         }
@@ -141,13 +157,15 @@ pub(crate) fn of_lines(
         let (a, b) = (rows.get(l)?, rows.get(l + 1)?);
         Some((b.across[0] - a.across[1]).max(0.0))
     };
+    // They are counted on from one line to the next.
+    let of = rows.iter().map(|r| r.items.len().saturating_sub(1)).sum();
     for (l, row) in rows.iter().enumerate() {
-        for (nth, [a, b]) in row.gaps().enumerate() {
+        for [a, b] in row.gaps() {
             all.push(Gap {
                 is_row: !is_row,
                 axis: axes[0],
-                nth,
-                of: row.items.len() - 1,
+                nth: all.len(),
+                of,
                 middle: ways[0].at((a + b) / 2.0),
                 parts: vec![Part {
                     from: ways[1].at(row.across[0]),

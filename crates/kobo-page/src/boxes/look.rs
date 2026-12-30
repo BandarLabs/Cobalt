@@ -903,8 +903,17 @@ fn make(
             "white-space-collapse" => {
                 let t = c.text(name);
                 s.space.collapse = matches!(&*t, "collapse" | "preserve-breaks");
+                s.space.break_spaces = &*t == "break-spaces";
                 s.space.keep_breaks =
                     matches!(&*t, "preserve" | "preserve-breaks" | "break-spaces");
+            }
+            "ruby-overhang" => {
+                use kobo_flow::style::RubyOverhang;
+                s.ruby_overhang = match &*c.text(name) {
+                    "spaces" => RubyOverhang::Spaces,
+                    "none" => RubyOverhang::None,
+                    _ => RubyOverhang::Auto,
+                }
             }
             "unicode-bidi" => {
                 s.bidi = match &*c.text(name) {
@@ -975,11 +984,23 @@ fn make(
             }
             "table-layout" => s.fixed_table = &*c.text(name) == "fixed",
             "caption-side" => s.caption_below = &*c.text(name) == "bottom",
-            "column-count" | "column-width" => {
+            "column-wrap" => {
+                s.column_wrap = match &*c.text(name) {
+                    "nowrap" => Some(false),
+                    "wrap" => Some(true),
+                    _ => None,
+                }
+            }
+            "column-count" | "column-width" | "column-height" => {
+                s.column_height = compute::pixels(&c.text("column-height")).map(|h| h as f32);
                 let (count, wide) = (c.text("column-count"), c.text("column-width"));
                 let count = count.parse::<u16>().ok().filter(|n| *n > 0);
                 let wide = compute::pixels(&wide).map(|x| x as f32);
-                s.columns = (count.is_some() || wide.is_some()).then_some((count, wide));
+                s.columns = if count.is_some() || wide.is_some() {
+                    Some((count, wide))
+                } else {
+                    s.column_height.map(|_| (Some(1), None))
+                };
             }
             "shape-outside" | "shape-margin" => {
                 let t = c.text("shape-outside");
@@ -997,8 +1018,12 @@ fn make(
                 s.around = around.map(Rc::new);
             }
             "break-before" | "break-after" => {
-                let parts = matches!(&*c.text(name), "always" | "all" | "column");
-                s.parts[usize::from(name == "break-after")] = parts;
+                let value = c.text(name);
+                s.column_breaks[usize::from(name == "break-after")] =
+                    matches!(&*value, "column" | "always" | "all");
+                if name == "break-before" {
+                    s.avoid_column_before = matches!(&*value, "avoid" | "avoid-column");
+                }
             }
             "break-inside" => s.unbroken = c.text(name).starts_with("avoid"),
             "orphans" | "widows" => {
@@ -1534,6 +1559,9 @@ fn align_self(t: &str) -> Option<AlignItems> {
     }
 }
 pub(super) fn align_items(t: &str) -> Option<AlignItems> {
+    if t == "last baseline" {
+        return Some(AlignItems::LastBaseline);
+    }
     Some(match t.rsplit(' ').next()? {
         "start" => AlignItems::Start,
         "end" => AlignItems::End,

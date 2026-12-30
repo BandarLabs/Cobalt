@@ -155,6 +155,8 @@ mod url_pattern;
 #[cfg(test)]
 mod use_tests;
 pub mod viewport;
+#[cfg(all(feature = "wasm-memory", not(feature = "wasm")))]
+mod wasm_memory;
 pub mod window;
 pub mod windows;
 pub mod workers;

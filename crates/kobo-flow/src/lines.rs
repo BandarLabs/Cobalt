@@ -624,6 +624,19 @@ impl Flow {
                             continue;
                         }
                         Piece_::Space => {
+                            // break-spaces neither collapses nor hangs a space.
+                            // A break is possible *after* each of them, so the
+                            // first can still overflow with the preceding word.
+                            if look.space.break_spaces
+                                && wraps
+                                && line.x + piece.width > room + SLACK
+                            {
+                                if let Some(c) = chance.filter(|c| c.solid) {
+                                    take_back(&mut line, c, &mut i, &mut cut);
+                                    end!(false);
+                                    continue;
+                                }
+                            }
                             let goes = look.space.collapse;
                             // Spaces at the start of a line, and after another
                             // one, are nothing.
@@ -832,7 +845,29 @@ impl Flow {
                         },
                     );
                     let mut width = got.size[l] + m.along();
-                    let over = self.overhang(id, l, &line, &items[i + 1..]);
+                    // A tall inline box can meet a sloped float farther
+                    // down than the line's initial font strut.
+                    let height = got.size[1 - l] + m.across();
+                    let (from, to) = if height > strut && run.floats.reaches(run.top + y) {
+                        let edges = run.free(y, height);
+                        room = room.min(edges.1 - edges.0 - indent);
+                        edges
+                    } else {
+                        (from, to)
+                    };
+                    let over = match self.node(id).look.ruby_overhang {
+                        crate::style::RubyOverhang::Auto => {
+                            self.overhang(id, l, &line, &items[i + 1..])
+                        }
+                        crate::style::RubyOverhang::None => [0.0; 2],
+                        crate::style::RubyOverhang::Spaces => {
+                            let mut amount = self.space_overhang(id, l, items, i);
+                            if !line.solid {
+                                amount[0] = 0.0;
+                            }
+                            amount
+                        }
+                    };
                     width -= over[0] + over[1];
                     if wraps && line.solid && !text::keeps(line.last_letters(self)[1]) {
                         chance = Some(here(&line, i));
@@ -1004,6 +1039,69 @@ impl Flow {
             Item::Text(id, at) => self.pieces(id)[at as usize].kind == Piece_::Space,
             Item::Close(_) => true,
             _ => false,
+        })
+    }
+    /// Under ruby-overhang:spaces it is the available blank space, not
+    /// half the annotation font, which limits the projection. Use the same
+    /// widths for intrinsic sizing as for placement.
+    pub(crate) fn space_overhang(
+        &mut self,
+        id: Id,
+        axis: usize,
+        items: &[Item],
+        index: usize,
+    ) -> [f32; 2] {
+        let n = self.node(id);
+        let (Kind::Anonymous, [small, base]) = (&n.kind, &n.kids[..]) else {
+            return [0.0; 2];
+        };
+        let (small, base) = (*small, *base);
+        let look = &self.node(small).look;
+        if look.display != Display::RubyText || look.mode.line() != axis {
+            return [0.0; 2];
+        }
+        let extra = (self.wide_outside(small, axis)[1] - self.wide_outside(base, axis)[1]) / 2.0;
+        if extra <= 0.0 {
+            return [0.0; 2];
+        }
+        let content = |item: &&Item| !matches!(item, Item::Open(_) | Item::Close(_));
+        let before = items[..index].iter().rev().find(content);
+        let after = items[index + 1..].iter().find(content);
+        [(before, true), (after, false)].map(|(item, left)| {
+            let Some(&Item::Text(id, at)) = item else {
+                return 0.0;
+            };
+            let piece = self.pieces(id)[at as usize];
+            let n = self.node(id);
+            let Kind::Text(text) = &n.kind else {
+                return 0.0;
+            };
+            let blank =
+                |c: char| matches!(c, ' ' | '\u{a0}' | '\u{3000}' | '\u{2000}'..='\u{200a}');
+            let visible = if left {
+                let t = &text[..piece.to as usize];
+                &t[t.trim_end_matches(blank).len()..]
+            } else {
+                let t = &text[piece.from as usize..];
+                &t[..t.len() - t.trim_start_matches(blank).len()]
+            };
+            if !visible.is_empty() {
+                let shown = text::shown(visible, n.look.space.collapse);
+                return extra.min(text::width(&*self.fonts, &n.look.font, &shown));
+            }
+            // The empty side of a full-width punctuation mark.
+            let edge = if left {
+                text[..piece.to as usize].chars().next_back()
+            } else {
+                text[piece.from as usize..].chars().next()
+            };
+            let share = match (edge, left) {
+                (Some('）' | '」' | '』' | '】' | '、' | '。'), true)
+                | (Some('（' | '「' | '『' | '【'), false) => 0.5,
+                (Some('・'), _) => 0.25,
+                _ => 0.0,
+            };
+            extra.min(share * n.look.font.size)
         })
     }
     /// How far small text that is wider than what it stands above goes over
@@ -1234,9 +1332,6 @@ impl Flow {
                 line.boxes.iter().map(whole).collect()
             }
         };
-        let strut = text::line_height(&*self.fonts, &owner);
-        let (from, to) = run.free(y, strut);
-
         // How high each box stands: `shift` is how far its own line is below
         // that of the first one.
         #[derive(Clone, Copy, Default)]
@@ -1457,6 +1552,7 @@ impl Flow {
             true => 2.0 * y + height - top - size,
             false => top,
         };
+        let (from, to) = run.free(y, height);
         let stand_y = |s: &Stand| {
             y + s.shift
                 + match s.loose {

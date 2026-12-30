@@ -84,6 +84,28 @@ pub type NativeFn = fn(&mut Vm, &Call) -> Res<Value>;
 pub trait Host: std::any::Any {
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// The existing object at a supported own index, only when reading the
+    /// index runs no code and allocates nothing. A miss means to use the full
+    /// property lookup, including any index supplied by a prototype.
+    fn cached_item(&self, _class: u16, _id: u32, _index: u32) -> Option<Obj> {
+        None
+    }
+    /// Search an unchanged, dense range of own indices without invoking
+    /// script. Return the absolute index or -1. None requests normal lookup.
+    fn cached_index(
+        &self,
+        _list: (u16, u32),
+        _range: std::ops::Range<usize>,
+        _target: (u16, u32, Obj),
+        _back: bool,
+    ) -> Option<i32> {
+        None
+    }
+    /// The result of a native length getter when the host recognizes that
+    /// exact getter and can answer without running code or allocating.
+    fn cached_length(&self, _class: u16, _id: u32, _getter: NativeFn) -> Option<usize> {
+        None
+    }
     /// Marks what lives whether or not a script can still reach it.
     fn trace(&mut self, m: &mut crate::heap::Marker);
     /// Asked again and again until it marks nothing new: things that live
@@ -1042,7 +1064,7 @@ impl Vm {
     pub fn collect_garbage(&mut self) {
         let mut m = self.heap.marker();
         for v in self.stack.part(0, self.sp.min(STACK)) {
-            m.value(v.get());
+            self.heap.follow(std::slice::from_ref(&v.get()), &mut m);
         }
         for f in self.frames.iter() {
             f.trace(&mut m);
@@ -1052,7 +1074,7 @@ impl Vm {
         for j in &self.jobs {
             j.trace(&mut m);
         }
-        m.values(&self.kept);
+        self.heap.follow(&self.kept, &mut m);
         self.parked.iter().for_each(|p| p.trace(&mut m));
         for &(p, v) in &self.unhandled {
             m.object(p);

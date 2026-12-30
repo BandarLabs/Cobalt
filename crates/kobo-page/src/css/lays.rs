@@ -42,6 +42,8 @@ const MOVING: &[&str] = &[
     "caption-side",
     "clear",
     "column-count",
+    "column-height",
+    "column-wrap",
     "column-fill",
     "column-gap",
     "column-rule-style",
@@ -146,6 +148,7 @@ const MOVING: &[&str] = &[
     "rotate",
     "row-gap",
     "row-rule-style",
+    "ruby-overhang",
     "scale",
     "table-layout",
     "hyphenate-character",
@@ -250,6 +253,9 @@ mod tests {
             assert!(matches!(props::find(n), Some(props::Prop::Long(_))), "{n}");
         }
         assert!(moves(props::id("margin-inline-start")));
+        for name in ["break-before", "break-after", "break-inside"] {
+            assert!(moves(props::id(name)), "{name}");
+        }
         assert!(!moves(props::id("color")));
     }
 }

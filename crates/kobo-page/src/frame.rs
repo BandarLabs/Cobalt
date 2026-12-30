@@ -125,6 +125,8 @@ pub fn sandbox_page(p: &mut Page) {
     p.part::<Frames>().page = Some(rules);
 }
 pub struct Frame {
+    /// Position among the child windows, independent of later atomic DOM moves.
+    created: u64,
     doc: NodeId,
     /// The realm of its window, once there is one.
     realm: Option<RealmId>,
@@ -212,6 +214,7 @@ struct Plan {
 struct Frames {
     /// What the page itself may do, if its server wants it in a sandbox.
     page: Option<Rules>,
+    made: u64,
     of: HashMap<NodeId, Frame>,
     coming: HashMap<u64, Coming>,
     planned: Vec<Plan>,
@@ -431,7 +434,8 @@ pub fn has_windows(p: &Page) -> bool {
 pub fn is_live(p: &Page, r: RealmId) -> bool {
     r == MAIN || frame_at(p, r).is_some() || crate::workers::is_live(p, r)
 }
-/// The frames of a document in the order they stand there.
+/// Child windows are indexed in creation order. Moving an iframe without
+/// tearing down its browsing context also preserves the window index.
 fn in_order(p: &Page, doc: NodeId) -> Vec<NodeId> {
     let Some(f) = p.part_ref::<Frames>() else {
         return Vec::new();
@@ -441,7 +445,7 @@ fn in_order(p: &Page, doc: NodeId) -> Vec<NodeId> {
     let mut all: Vec<NodeId> = of
         .filter(|n| !f.of[n].hollow && p.dom.root(*n) == doc)
         .collect();
-    p.dom.sort(&mut all, |&n| n);
+    all.sort_unstable_by_key(|n| f.of[n].created);
     all
 }
 /// How many frames the document of a window has.
@@ -504,7 +508,9 @@ fn begin_empty(
         Some(_) => Rc::default(),
         None => all_above(vm, n, &origin, wish),
     };
+    frames(vm).made += 1;
     let new = Frame {
+        created: frames(vm).made,
         doc,
         realm: None,
         front: None,
@@ -1390,9 +1396,8 @@ fn go_by(vm: &mut Vm, n: NodeId, mut to: Navigation, from: Option<RealmId>, by: 
     if let Some(from) = from {
         crate::safe::lead(page(vm), from, by, &mut to.url);
     }
-    let origin = |r| page(vm).origin_of(r).map(|o| o.text().to_string());
-    if let Some(from) = from.and_then(origin) {
-        if !may_go(vm, n, &mut to, by, &from) {
+    if let Some(from) = from {
+        if !may_go(vm, n, &mut to, by, from) {
             return;
         }
     }
@@ -1402,7 +1407,7 @@ fn go_by(vm: &mut Vm, n: NodeId, mut to: Navigation, from: Option<RealmId>, by: 
 /// Whether the scripts of a frame let it go to another page. What leads to
 /// another place on the same one they are asked about when it gets there.
 /// Nor are they when another origin sends it somewhere.
-fn may_go(vm: &mut Vm, n: NodeId, to: &mut Navigation, by: Option<NodeId>, from: &str) -> bool {
+fn may_go(vm: &mut Vm, n: NodeId, to: &mut Navigation, by: Option<NodeId>, from: RealmId) -> bool {
     let p = page(vm);
     let Some(f) = frame(p, n).filter(|f| !f.leaving && !f.asks && !f.first) else {
         return true;
@@ -1418,7 +1423,11 @@ fn may_go(vm: &mut Vm, n: NodeId, to: &mut Navigation, by: Option<NodeId>, from:
     if url.scheme == "javascript" || to.method == "GET" && same(&url) {
         return true;
     }
-    if origin_at(p, n).is_none_or(|o| o.text() != from) {
+    // That is the page in the frame, and not the one around it.
+    let (Some(one), Some(other)) = (origin_of_frame(p, n), p.origin_of(from)) else {
+        return true;
+    };
+    if !one.may_look(other) {
         return true;
     }
     let asked = vm.in_realm(r, |vm| {

@@ -293,6 +293,25 @@ fn colors_become_the_greys_of_the_panel_or_stay() {
     assert_eq!(raster(&s, &FontBook::new(), w).data, [255, 0, 0]);
 }
 #[test]
+fn an_identical_color_stays_invisible_on_a_colored_background() {
+    let blue = Color([0, 0, 255, 255]);
+    let over_blue = |ink| {
+        let items = vec![
+            box_of(at(0., 0., 12., 6.), blue),
+            box_of(at(0., 2., 12., 1.), ink),
+        ];
+        let w = Window {
+            color: true,
+            ..window(12, 6)
+        };
+        raster(&scene(12, 6, items), &FontBook::new(), w).data
+    };
+    assert!(over_blue(blue).chunks_exact(3).all(|p| p == [0, 0, 255]));
+    // A different hue with the same brightness still gets contrast on paper.
+    let green = Color([0, 49, 0, 255]);
+    assert_ne!(&over_blue(green)[72..75], &[0, 49, 0]);
+}
+#[test]
 fn round_corners_leave_out_what_is_beyond_their_bow() {
     let r = rows(6, 6, vec![box_of(round(0.0, 0.0, 6.0, 6.0, 3.0), BLACK)]);
     // A circle of three pixels: its area, and the same from all sides.

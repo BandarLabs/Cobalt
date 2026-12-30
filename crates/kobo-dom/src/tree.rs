@@ -202,6 +202,8 @@ pub struct Node {
     pub connected: bool,
     /// Connected and in a shadow tree.
     shaded: bool,
+    /// Only DOM storage has been charged. Layout must first reserve its share.
+    pub(crate) layout_deferred: bool,
     /// The realm its object belongs to, when that is no longer the one of its
     /// document: a node keeps the realm it was made in.
     pub made_in: u16,
@@ -496,6 +498,7 @@ impl Dom {
                 children_since: 0,
                 connected: false,
                 shaded: false,
+                layout_deferred: false,
                 made_in: OF_DOCUMENT,
                 data: Data::Free(0),
             }],
@@ -569,6 +572,7 @@ impl Dom {
             children_since: 0,
             connected,
             shaded: false,
+            layout_deferred: false,
             made_in: OF_DOCUMENT,
             data,
         };
@@ -1877,7 +1881,13 @@ impl Dom {
             self.link(n, parent, child);
         }
         self.step();
-        if self.telling(parent) && !quiet {
+        if !quiet
+            && (self.telling(parent)
+                || (!self.node(parent).connected
+                    && nodes
+                        .iter()
+                        .any(|&n| self.is_html(n, &local_name!("input")))))
+        {
             self.changes.push(Change::Children {
                 target: parent,
                 added: nodes.clone(),
@@ -1906,7 +1916,9 @@ impl Dom {
             || self.shadows
             || self.counts_children
             || self.element(parent).is_some_and(|e| {
-                matches!(&*e.name.local, "video" | "audio" | "picture" | "textarea")
+                // A detached form still groups its radio buttons.
+                (matches!(&*e.name.local, "video" | "audio" | "picture" | "textarea")
+                    || (e.name.local == local_name!("form") && !self.node(parent).connected))
                     && e.name.ns == ns!(html)
             })
     }
@@ -2169,11 +2181,7 @@ impl Dom {
             child
         };
         let old = self.parent(node).map(|p| (p, self.index_of(node)));
-        let ranges: Vec<_> = self
-            .live_ranges()
-            .into_iter()
-            .map(|r| (r.get(), r))
-            .collect();
+        let ranges: Vec<_> = self.live_ranges().map(|r| (r.get(), r)).collect();
         self.insert(node, parent, child);
         let new = self.index_of(node);
         for ((start, end), r) in ranges {
@@ -2859,7 +2867,11 @@ impl Dom {
 
 impl Dom {
     pub fn new_range(&mut self, start: (NodeId, u32), end: (NodeId, u32)) -> Rc<RangeEnds> {
-        self.ranges.retain(|r| r.strong_count() > 0);
+        // Sweep dead weak references before growing, not on every new
+        // range: creating many live ranges must not scan the whole set.
+        if self.ranges.len() == self.ranges.capacity() {
+            self.ranges.retain(|r| r.strong_count() > 0);
+        }
         let r = Rc::new(Cell::new((start, end)));
         self.ranges.push(Rc::downgrade(&r));
         r
@@ -2873,8 +2885,8 @@ impl Dom {
     fn has_ranges(&self) -> bool {
         !self.ranges.is_empty()
     }
-    fn live_ranges(&self) -> Vec<Rc<RangeEnds>> {
-        self.ranges.iter().filter_map(Weak::upgrade).collect()
+    fn live_ranges(&self) -> impl Iterator<Item = Rc<RangeEnds>> + '_ {
+        self.ranges.iter().filter_map(Weak::upgrade)
     }
     /// Visits both ends of every live range; the first argument says whether
     /// it is the start.

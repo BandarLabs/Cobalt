@@ -1035,6 +1035,19 @@ mod tests {
             "x.restore(); x.font + ' ' + x.getTransform().a",
             "10px sans-serif 1",
         );
+        is(
+            "x.save(); x.font='20px serif'; x.textAlign='center'; x.textBaseline='middle';
+             var m=x.measureText('abcd');
+             [m.actualBoundingBoxLeft, m.actualBoundingBoxRight,
+              m.emHeightAscent + m.emHeightDescent, m.width].map(Math.round).join(',')",
+            "20,20,20,40",
+        );
+        is(
+            "x.textAlign='start'; x.direction='rtl'; x.textBaseline='top';
+             var t=x.measureText('a\\tb'); x.restore();
+             [t.actualBoundingBoxLeft,t.actualBoundingBoxRight, Math.round(t.emHeightAscent), t.width].join(',')",
+            "30,0,0,30",
+        );
         is("x.getImageData(0, 0, 2, 3).data.length", "24");
         // An unsupported format always falls back to PNG. The browser
         // enables the JPEG encoder when both packages build together.

@@ -51,6 +51,10 @@ pub(crate) struct Run<'a> {
     /// to go on with after it. Else there are none.
     inner: Option<&'a Block>,
     back: &'a [Cell<Word>],
+    // The next instruction when calls cannot be chained. Keep the running
+    // code and register window instead of looking up the frame on each step.
+    #[cfg(debug_assertions)]
+    resume: Option<(Regs<'a>, &'a [Cell<Word>])>,
 }
 impl<'a> Run<'a> {
     /// The place of the instruction whose word comes first in `t`.
@@ -257,6 +261,8 @@ pub(crate) struct Head {
     /// Whether it is in a block of another function, which then runs it
     /// without anybody seeing it.
     inlined: Cell<bool>,
+    /// An unsupported instruction cannot become movable on another call.
+    cannot_inline: Cell<bool>,
     /// Whether it has been called since somebody asked last.
     used: Cell<bool>,
 }
@@ -311,6 +317,7 @@ impl Head {
             builds: Cell::new(false),
             blocks: OnceCell::new(),
             inlined: Cell::new(false),
+            cannot_inline: Cell::new(false),
             used: Cell::new(false),
         }
     }
@@ -472,8 +479,23 @@ pub(crate) fn enter<'a>(
         words,
         inner: None,
         back: &[],
+        #[cfg(debug_assertions)]
+        resume: None,
     };
     let t = m.at(pc);
+    #[cfg(debug_assertions)]
+    {
+        let mut next = (regs, t);
+        while let (regs, [word, ..]) = next {
+            let exit = (word.get().run)(&mut m, regs, next.1);
+            let Some(to) = m.resume.take() else {
+                return exit;
+            };
+            next = to;
+        }
+        Exit::Done
+    }
+    #[cfg(not(debug_assertions))]
     match t.first() {
         Some(w) => (w.get().run)(&mut m, regs, t),
         None => Exit::Done,
@@ -508,9 +530,9 @@ macro_rules! go {
             };
             return (w.get().run)($m, $regs, t);
         }
-        let pc = $m.pc(t);
-        if let Some(f) = $m.vm.frames.last_mut() {
-            f.pc = pc;
+        #[cfg(debug_assertions)]
+        {
+            $m.resume = Some(($regs, t));
         }
         return Exit::Switch;
     }};
@@ -760,6 +782,7 @@ fn block_for(m: &Run, func: u32, at: u8, argc: u8, dst: u8, skip: u8, new: bool)
     let code = code_of(m.codes, func)?;
     // Without the jumps between steps each one starts from a frame.
     let small = CHAINED
+        && !code.head.cannot_inline.get()
         && code.ops.len() <= SMALL
         && code.regs <= SMALL_REGS
         && code.head.builds.get()
@@ -788,12 +811,18 @@ fn block_for(m: &Run, func: u32, at: u8, argc: u8, dst: u8, skip: u8, new: bool)
             }
             return Some(n as u32);
         }
-        code.head.inlined.set(true);
         let words: Option<Box<[_]>> = (0..code.ops.len())
             .map(word)
             .chain([Some(END)])
             .map(|w| w.map(Cell::new))
             .collect();
+        let Some(words) = words else {
+            // moved rejects unsupported opcodes, backward jumps and scope
+            // depths that do not fit. None depends on the caller.
+            code.head.cannot_inline.set(true);
+            return None;
+        };
+        code.head.inlined.set(true);
         let _ = place.set(Block {
             func,
             at,
@@ -802,7 +831,7 @@ fn block_for(m: &Run, func: u32, at: u8, argc: u8, dst: u8, skip: u8, new: bool)
             new,
             missing: (argc, code.head.params),
             fails: Cell::new(0),
-            words: words?,
+            words,
         });
         return Some(n as u32);
     }
@@ -1660,17 +1689,14 @@ fn relation<const OP: u8>(i: i32, j: i32) -> bool {
 step! {
     fn length_test(m, regs, w, t, $) {
         let (v, second) = (t[1].get(), &t[1..]);
-        if let Some(Kind::Array(n)) = m.vm.heap.at(get(regs, w.b).object_place()).map(|ob| &ob.head.kind) {
-            let n = *n;
-            put(regs, w.a, Value::from_u32(n));
-            let Some(i) = get(regs, v.a).as_int() else { next!() };
-            if i64::from(i) < i64::from(n) {
-                turn!(m, second);
-                jump!(v.n)
-            }
-            next!(3)
+        let Some(n) = length(m, get(regs, w.b)) else { rest!() };
+        put(regs, w.a, n);
+        let (Some(i), Some(n)) = (get(regs, v.a).as_int(), n.as_int()) else { next!() };
+        if i < n {
+            turn!(m, second);
+            jump!(v.n)
         }
-        get_length(m, regs, t)
+        next!(3)
     }
 }
 
@@ -2087,33 +2113,40 @@ fn keep(vm: &mut Vm, place: &Site, known: Option<Target>, new: Target) -> (u32, 
     let live = |t: &Target| t.is_own() || t.epoch == vm.heap.shapes.epoch;
     let at = (old & BASE) as usize;
     let mut size = if several { old >> SIZE & 7 } else { 0 };
-    let had: Vec<Target> = if several {
-        all[at..at + (SHAPES << size)]
-            .iter()
-            .copied()
-            .filter(live)
-            .collect()
+    // A larger table uses more low bits of the shape number. Only the
+    // occupant of the new shape's current slot can ever collide with it.
+    let index = |shape: ShapeId, size: u32| shape.0 as usize % (SHAPES << size);
+    let old_size = size;
+    let collision = if several {
+        Some(all[at + index(new.shape, size)]).filter(live)
     } else {
-        other.into_iter().collect()
+        other
     };
-    let fits = |size: u32| {
-        let place = |t: &Target| t.shape.0 as usize % (SHAPES << size);
-        had.iter()
-            .all(|t| t.shape == new.shape || place(t) != place(&new))
-    };
-    while size < MOST && !fits(size) {
-        size += 1;
+    if let Some(t) = collision.filter(|t| t.shape != new.shape) {
+        while size < MOST && index(t.shape, size) == index(new.shape, size) {
+            size += 1;
+        }
     }
     let len = SHAPES << size;
-    let at = if several && old >> SIZE & 7 == size {
+    let at = if several && old_size == size {
         at
     } else {
-        all.resize(all.len() + len, NOTHING);
-        all.len() - len
+        let to = all.len();
+        all.resize(to + len, NOTHING);
+        if several {
+            // The original range remains in place for already compiled words.
+            for i in at..at + (SHAPES << old_size) {
+                let t = all[i];
+                if live(&t) {
+                    all[to + index(t.shape, size)] = t;
+                }
+            }
+        } else if let Some(t) = other {
+            all[to + index(t.shape, size)] = t;
+        }
+        to
     };
-    for t in had.iter().chain([&new]) {
-        all[at + t.shape.0 as usize % len] = *t;
-    }
+    all[at + index(new.shape, size)] = new;
     let mixed = several && old & MIXED != 0 || new.is_own() || other.is_some_and(|k| k.is_own());
     let flags = MANY | if mixed { MIXED } else { 0 };
     place.targets.set(at as u32 | size << SIZE | flags);
@@ -2165,7 +2198,7 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
     };
     let place = &m.code.sites[site as usize];
     let cache = place.cache.get();
-    if cache.shape == ShapeId::NONE || cache.slot >= MISSING {
+    if cache.shape == ShapeId::NONE || cache.slot > MISSING {
         return;
     }
     let known = known_own(place, old, OWN_READ);
@@ -2200,7 +2233,13 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
     if cache.holder >= SELF || cache.epoch != m.vm.heap.shapes.epoch {
         return;
     }
-    let value = m.vm.heap.obj(Obj(cache.holder)).slot(cache.slot);
+    // A missing property has no holder. Its negative lookup is guarded
+    // by exactly the same receiver shape and prototype epoch as a hit.
+    let value = if cache.slot == MISSING {
+        Value::UNDEFINED
+    } else {
+        m.vm.heap.obj(Obj(cache.holder)).slot(cache.slot)
+    };
     let Some(o) = value.as_object() else {
         let [c, d] = site.to_le_bytes();
         cell.set(Word {
@@ -2416,9 +2455,13 @@ step! {
             if ob.shape == c.shape
                 && c.epoch == m.vm.heap.shapes.epoch
                 && c.holder < SELF
-                && c.slot < MISSING
+                && c.slot <= MISSING
             {
-                let x = m.vm.heap.obj(Obj(c.holder)).slot(c.slot);
+                let x = if c.slot == MISSING {
+                    Value::UNDEFINED
+                } else {
+                    m.vm.heap.obj(Obj(c.holder)).slot(c.slot)
+                };
                 if METHOD {
                     put(regs, w.a + 1, v);
                 }
@@ -2429,17 +2472,83 @@ step! {
         find_field::<METHOD>(m, regs, t)
     }
 }
+#[inline(always)]
+fn length(m: &mut Run, value: Value) -> Option<Value> {
+    if let Some(ob) = m.vm.heap.at(value.object_place()) {
+        if let Kind::Array(n) = ob.kind {
+            return Some(Value::from_u32(n));
+        }
+        return property_length(m, value.as_object()?);
+    }
+    Some(Value::from_usize(m.vm.heap.str_len(value.as_string()?)))
+}
+
+/// Array-like objects often have an ordinary length or a native getter on
+/// their immediate prototype. Look up both shapes and read the current slot
+/// each time, since replacing a getter need not change the shape.
+fn property_length(m: &mut Run, start: Obj) -> Option<Value> {
+    let vm = &mut *m.vm;
+    let ob = vm.heap.obj(start);
+    let list = match ob.kind {
+        Kind::Page { class, id } if ob.realm == vm.heap.realm && vm.host_class(class)?.behind => {
+            Some((class, id))
+        }
+        Kind::Plain if ob.flags & (flag::EXOTIC | flag::LAZY) == 0 => None,
+        _ => return None,
+    };
+    let shape = ob.shape;
+    let (holder, (slot, attrs)) = match vm.heap.shapes.find_quick(shape, Atom::LENGTH) {
+        Some(prop) => (start, prop),
+        None => {
+            let proto = vm.heap.shapes.proto(shape);
+            if proto.is_none() {
+                return None;
+            }
+            let parent = vm.heap.obj(proto);
+            if parent.flags & (flag::EXOTIC | flag::LAZY) != 0
+                || !matches!(parent.kind, Kind::Plain)
+            {
+                return None;
+            }
+            let shape = parent.shape;
+            (proto, vm.heap.shapes.find_quick(shape, Atom::LENGTH)?)
+        }
+    };
+    let x = vm.heap.obj(holder).slot(slot);
+    if attrs & attr::ACCESSOR == 0 {
+        return Some(x);
+    }
+    let getter = vm.heap.obj(vm.pair_of(x).0.as_object()?);
+    if getter.realm != vm.heap.realm {
+        return None;
+    }
+    match getter.kind {
+        Kind::Native { id: run, .. } => {
+            let (class, id) = list?;
+            let f = vm.natives.get(run as usize)?.run;
+            Some(Value::from_usize(
+                vm.host.as_ref()?.cached_length(class, id, f)?,
+            ))
+        }
+        Kind::Closure { func, .. } => {
+            let code = code_of(m.codes, func)?;
+            if !code.head.quick.get() {
+                return None;
+            }
+            match &*code.ops {
+                [Op::Int { dst, n }, Op::Return { src }, Op::ReturnUndef] if dst == src => {
+                    Some(Value::int(*n))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 step! {
     fn get_length(m, regs, w, t, $) {
-        let v = get(regs, w.b);
-        let n = if let Some(ob) = m.vm.heap.at(v.object_place()) {
-            let Kind::Array(n) = ob.kind else { rest!() };
-            Value::from_u32(n)
-        } else if let Some(s) = v.as_string() {
-            Value::from_usize(m.vm.heap.str_len(s))
-        } else {
-            rest!()
-        };
+        let Some(n) = length(m, get(regs, w.b)) else { rest!() };
         put(regs, w.a, n);
         next!()
     }
@@ -2885,10 +2994,21 @@ step! {
 step! {
     #[inline(never)]
     fn find_elem<const ONCE: bool, const WIDE: bool>(m, regs, w, t, $) {
+        let (v, k) = (get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
+        if let (Some((class, id)), Some(i), Some(host)) =
+            (m.vm.page_thing(v), k.as_index(), m.vm.host.as_ref())
+        {
+            if let Some(obj) = host.cached_item(class, id, i) {
+                if ONCE {
+                    put(regs, w.one::<WIDE>() + 1, k);
+                }
+                put(regs, w.one::<WIDE>(), obj.into());
+                next!()
+            }
+        }
         if m.inner.is_some() {
             return bail(m, regs, t);
         }
-        let (v, k) = (get(regs, w.two::<WIDE>()), get(regs, w.three::<WIDE>()));
         if let Some(ob) = m.vm.heap.at(v.object_place()) {
             let run = match &ob.kind {
                 Kind::Typed(view) => typed_step::<ONCE, WIDE>(view.kind).0,
@@ -3307,6 +3427,9 @@ pub(crate) enum Own {
     Max,
     Imul,
     Push,
+    IsArray,
+    IsFinite,
+    IsNaN,
 }
 /// The step for a native function, and the number it has to have for that.
 fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
@@ -3316,7 +3439,8 @@ fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
     let run = vm.natives.get(id as usize)?.run;
     let own = builtins::string::step_for(run)
         .or_else(|| builtins::math::step_for(run))
-        .or_else(|| builtins::array::step_for(run))?;
+        .or_else(|| builtins::array::step_for(run))
+        .or_else(|| builtins::number::step_for(run))?;
     let run: Step = match (own, args) {
         (Own::CharCodeAt, 1) => text_unit::<true>,
         (Own::CharAt, 1) => text_unit::<false>,
@@ -3331,6 +3455,9 @@ fn own_step(vm: &Vm, f: Value, args: u8) -> Option<(Step, u32)> {
         (Own::Max, 2) => better::<true>,
         (Own::Imul, 2) => multiply,
         (Own::Push, 1) => push_one,
+        (Own::IsArray, 1) => is_array,
+        (Own::IsFinite, 1) => number_test::<true>,
+        (Own::IsNaN, 1) => number_test::<false>,
         _ => return None,
     };
     Some((run, id))
@@ -3346,6 +3473,33 @@ macro_rules! still_own {
             return call($m, $regs, $t);
         }
     };
+}
+step! {
+    fn is_array(m, regs, w, t, $) {
+        still_own!(m, regs, w, t);
+        let v = get(regs, w.b + 2);
+        let yes = match m.vm.heap.at(v.object_place()).map(|o| &o.head.kind) {
+            Some(Kind::Array(_)) => true,
+            // Proxies may have been revoked. Only the ordinary call follows them.
+            Some(Kind::Proxy(_)) => return call(m, regs, t),
+            _ => false,
+        };
+        put(regs, w.a, yes.into());
+        next!()
+    }
+}
+step! {
+    fn number_test<const FINITE: bool>(m, regs, w, t, $) {
+        still_own!(m, regs, w, t);
+        let number = get(regs, w.b + 2).as_num();
+        let yes = if FINITE {
+            number.is_some_and(f64::is_finite)
+        } else {
+            number.is_some_and(f64::is_nan)
+        };
+        put(regs, w.a, yes.into());
+        next!()
+    }
 }
 step! {
     fn text_unit<const CODE: bool>(m, regs, w, t, $) {
@@ -4363,5 +4517,113 @@ fn quick<const WIDE: bool>(ops: &[Op], at: usize) -> Option<Word> {
         Op::Return { src } => three(give, src, 0, 0),
         Op::ReturnUndef => three(give_nothing, 0, 0, 0),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use crate::{vm::Limits, Vm};
+
+    fn check(script: &str) {
+        let mut vm = Vm::new(Limits::default());
+        let result = vm.eval_script(script, "cache").expect("script");
+        assert_eq!(vm.describe(result), "true");
+    }
+
+    #[test]
+    fn length_reads_follow_changed_descriptors() {
+        check(
+            r#"
+            function find(list, value) {
+                for (var j = 0; j < list.length; j++) {
+                    if (list[j] === value) return j;
+                }
+                return -1;
+            }
+            let proto = {length: 2}, x = Object.create(proto);
+            x[0] = 3;
+            x[1] = 10;
+            for (let n=0; n<500; n++) if (find(x, 10) !== 1) throw 1;
+            let calls = 0;
+            Object.defineProperty(proto, "length", { get(){ calls++; return 1; } });
+            if (find(x, 10) !== -1 || calls !== 2) throw 2;
+            Object.defineProperty(x, "length", { get(){ return 2; }, configurable: true });
+            if (find(x, 10) !== 1 || calls !== 2) throw 3;
+            delete x.length;
+            Object.setPrototypeOf(x, {get length(){ return 1; }});
+            find(x, 10) === -1 && calls === 2
+        "#,
+        );
+    }
+
+    #[test]
+    fn misses_follow_changes_of_the_object_and_its_prototype() {
+        check(
+            r#"
+            function read(x) { return x.optional }
+            let proto = {}, a = Object.create(proto), calls = 0;
+            for (let i=0; i<1000; i++) if (read(a) !== undefined) throw 1;
+            proto.optional = 17;
+            if (read(a) !== 17) throw 2;
+            delete proto.optional;
+            if (read(a) !== undefined) throw 3;
+            Object.defineProperty(proto, "optional", {get(){calls++; return this.n}});
+            a.n = 41;
+            if (read(a) !== 41 || read(a) !== 41 || calls !== 2) throw 4;
+            Object.setPrototypeOf(a, null);
+            if (read(a) !== undefined) throw 5;
+            a.optional = 26;
+            let p = new Proxy({}, {get(){ calls++; return 7 }});
+            read(a) === 26 && read(p) === 7 && read(p) === 7 && calls === 4
+        "#,
+        );
+    }
+
+    #[test]
+    fn many_shapes_keep_their_own_slots_and_methods() {
+        check(
+            r#"
+            function read(x) { return x.n + x.f() }
+            function write(x, n) { x.n = n }
+            let proto = { f() { return this.n } }, objects = [];
+            for (let i=0; i<300; i++) {
+                let a = Object.create(proto);
+                for (let j=0; j<i%8; j++) a['prefix'+j] = j;
+                a['id'+i] = i;
+                a.n = i;
+                objects.push(a);
+            }
+            for (let k=0; k<10; k++) {
+                proto.f = function() { return this.n + k };
+                for (let i=0; i<objects.length; i++) {
+                    write(objects[i], k+i);
+                    if (read(objects[i]) !== 3*k+2*i) throw 1;
+                }
+            }
+            true
+        "#,
+        );
+    }
+
+    #[test]
+    fn predicates_preserve_revocation_non_numbers_and_replacement() {
+        check(
+            r#"
+            function array(v) { return Array.isArray(v) }
+            function finite(v) { return Number.isFinite(v) }
+            function nan(v) { return Number.isNaN(v) }
+            for (let i=0; i<1000; i++)
+                if (!array([]) || array(i) || !finite(i) || !nan(NaN)) throw 1;
+            const p = Proxy.revocable([], {});
+            if (!array(p.proxy)) throw 2;
+            p.revoke();
+            let revoked = false;
+            try { array(p.proxy) } catch (e) { revoked = e instanceof TypeError }
+            const o = { valueOf() { throw 3 } };
+            if (finite(o) || nan(o) || finite("1") || finite(Infinity) || nan(1n)) throw 4;
+            Array.isArray = () => 2; Number.isFinite = () => 3; Number.isNaN = () => 4;
+            revoked && array([]) === 2 && finite(0) === 3 && nan(0) === 4
+        "#,
+        );
     }
 }

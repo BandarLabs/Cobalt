@@ -300,7 +300,18 @@ impl Flow {
                 let p = &n.place;
                 let mode = Mode::default();
                 let inner = p.size[0] - p.border[1] - p.padding[1];
-                if n.look.mode.vertical == mode.vertical {
+                // Lines in another formatting context do not use up the
+                // outer block's line budget. Its height is already included
+                // in the position of the next line that does count.
+                if n.look.mode.vertical == mode.vertical
+                    && matches!(
+                        n.look.display,
+                        crate::style::Display::Block | crate::style::Display::ListItem
+                    )
+                    && crate::block::shows_all(n.look.overflow)
+                    && n.look.columns.is_none()
+                    && !n.look.apart
+                {
                     self.count_lines(c, k, within, top + p.at[1], inner);
                 }
             }

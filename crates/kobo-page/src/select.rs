@@ -157,38 +157,14 @@ impl States for Page {
 
 /// The type of an `input`, in lower case; `text` for one nobody knows.
 pub fn input_type(dom: &Dom, n: NodeId) -> String {
-    const TYPES: &[&str] = &[
-        "hidden",
-        "search",
-        "tel",
-        "url",
-        "email",
-        "password",
-        "date",
-        "month",
-        "week",
-        "time",
-        "datetime-local",
-        "number",
-        "range",
-        "color",
-        "checkbox",
-        "radio",
-        "file",
-        "submit",
-        "image",
-        "reset",
-        "button",
-    ];
-    let t = dom
-        .attr(n, &local_name!("type"))
-        .map(|t| t.to_ascii_lower().to_str())
-        .unwrap_or_default();
-    if TYPES.contains(&&*t) {
-        t
-    } else {
-        "text".into()
-    }
+    input_kind(dom, n).to_owned()
+}
+/// Use the reflected spelling directly for selectors. Classifying a control
+/// does not need a lowercased Text and a second owned string for each rule.
+fn input_kind(dom: &Dom, n: NodeId) -> &'static str {
+    crate::reflect::INPUT_TYPE
+        .say(dom.attr(n, &local_name!("type")))
+        .unwrap_or("text")
 }
 /// Whether text is typed into it.
 fn is_typed(kind: &str) -> bool {
@@ -209,19 +185,20 @@ fn is_typed(kind: &str) -> bool {
     )
 }
 fn can_disable(dom: &Dom, n: NodeId) -> bool {
-    dom.element(n).is_some_and(|e| {
-        e.name.ns == ns!(html)
-            && (matches!(
-                e.name.local,
-                local_name!("button")
-                    | local_name!("input")
-                    | local_name!("select")
-                    | local_name!("textarea")
-                    | local_name!("optgroup")
-                    | local_name!("option")
-                    | local_name!("fieldset")
-            ) || crate::forms::is_form_associated(dom, n))
-    })
+    dom.element(n).is_some_and(|e| can_disable_element(dom, e))
+}
+fn can_disable_element(dom: &Dom, e: &kobo_dom::Element) -> bool {
+    e.name.ns == ns!(html)
+        && (matches!(
+            e.name.local,
+            local_name!("button")
+                | local_name!("input")
+                | local_name!("select")
+                | local_name!("textarea")
+                | local_name!("optgroup")
+                | local_name!("option")
+                | local_name!("fieldset")
+        ) || crate::forms::associated_element(dom, e))
 }
 /// Inside something that `contenteditable` lets a person edit.
 fn is_editable(dom: &Dom, n: NodeId) -> bool {
@@ -257,9 +234,9 @@ pub fn can_be(dom: &Dom, n: NodeId, s: State) -> bool {
         State::Required | State::Optional => {
             input || matches!(*name, local_name!("select") | local_name!("textarea"))
         }
-        State::Disabled | State::Enabled => can_disable(dom, n),
+        State::Disabled | State::Enabled => can_disable_element(dom, e),
         State::Valid | State::Invalid | State::UserValid | State::UserInvalid => {
-            *name == local_name!("form") || crate::forms::is_listed(dom, n)
+            *name == local_name!("form") || crate::forms::listed_element(dom, e)
         }
         _ => true,
     }
@@ -269,8 +246,7 @@ pub fn can_be(dom: &Dom, n: NodeId, s: State) -> bool {
 fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
     let html = |local: &LocalName| dom.is_html(n, local);
     let has = |name: &LocalName| dom.has_attr(n, name);
-    let input = html(&local_name!("input")).then(|| input_type(dom, n));
-    let kind = input.as_deref();
+    let kind = html(&local_name!("input")).then(|| input_kind(dom, n));
     let textarea = html(&local_name!("textarea"));
     let media = || html(&local_name!("video")) || html(&local_name!("audio"));
     match s {
@@ -347,7 +323,7 @@ fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
 }
 fn is_submit(dom: &Dom, n: NodeId) -> bool {
     if dom.is_html(n, &local_name!("input")) {
-        return matches!(&*input_type(dom, n), "submit" | "image");
+        return matches!(input_kind(dom, n), "submit" | "image");
     }
     dom.is_html(n, &local_name!("button"))
         && dom
@@ -480,7 +456,7 @@ pub fn right_to_left(p: &Page, n: NodeId) -> bool {
                 }
                 None => {}
             }
-            if dom.is_html(at, &local_name!("input")) && input_type(dom, at) == "tel" {
+            if dom.is_html(at, &local_name!("input")) && input_kind(dom, at) == "tel" {
                 return false;
             }
         }
@@ -497,7 +473,7 @@ fn auto_direction(p: &Page, n: NodeId) -> Option<bool> {
     if textarea || dom.is_html(n, &local_name!("input")) {
         let counts = textarea
             || matches!(
-                &*input_type(dom, n),
+                input_kind(dom, n),
                 "hidden"
                     | "text"
                     | "search"

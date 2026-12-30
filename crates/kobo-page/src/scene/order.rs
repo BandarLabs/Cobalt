@@ -39,9 +39,40 @@ pub enum Work {
     /// What lies between the page and an element that was opened over it.
     Behind(NodeId),
     /// The end of a layer, with where its clips begin.
-    End(usize, Option<Stick>),
+    End(usize, Option<Stick>, usize),
     /// Back to what moves with the page.
     Return(Vec<u32>, usize),
+}
+
+/// The layer is painted using its first fragment's matrix. In other
+/// columns the same affine map is centered on a different border box.
+pub(super) struct ColumnTransform {
+    id: Id,
+    border: Rect,
+    matrix: [f32; 6],
+    transform: Rc<skin::Moves>,
+    // Children usually share the same fragment geometry. A negative inset
+    // can give a different origin even for the same column number.
+    pieces: super::QuickMap<[u32; 3], Option<[f32; 6]>>,
+}
+
+impl ColumnTransform {
+    fn piece(&mut self, piece: [f32; 3], block: usize) -> Option<[f32; 6]> {
+        let key = piece.map(f32::to_bits);
+        if let Some(matrix) = self.pieces.get(&key) {
+            return *matrix;
+        }
+        let mut border = self.border;
+        border.at[0] += piece[0];
+        border.at[1] += piece[1];
+        border.size[block] = piece[2];
+        let matrix = self.transform.matrix(border.at, border.size);
+        // Bound storage when many descendants have distinct origins.
+        if self.pieces.len() < 1024 {
+            self.pieces.insert(key, matrix);
+        }
+        matrix
+    }
 }
 
 /// How a box takes part in the order.
@@ -117,7 +148,19 @@ impl Painter<'_, '_> {
                 self.edges(id);
             }
             Work::Mark(id) => {
-                let c = self.clip_of(id);
+                // An outside marker is beyond the principal box. Paint
+                // containment clips it to that box along with its contents.
+                let contained = self.d.look(id).holds_fixed
+                    && self.d.key(self.vm, id).is_some_and(|k| {
+                        cascade::named(self.vm, k, "contain")
+                            .split_ascii_whitespace()
+                            .any(|v| matches!(v, "paint" | "strict" | "content"))
+                    });
+                let c = if contained {
+                    self.clip_in(id)
+                } else {
+                    self.clip_of(id)
+                };
                 self.go_to(c);
                 self.mark(id);
             }
@@ -125,12 +168,13 @@ impl Painter<'_, '_> {
                 let c = self.clip_of(id);
                 self.go_to(c);
                 let skin = self.skin(id);
-                for f in self.frames(id) {
+                for f in self.painted_frames(id) {
                     boxes::outline(self.out(), &skin, &f);
                 }
             }
             Work::Behind(n) => self.behind(n),
-            Work::End(floor, stick) => {
+            Work::End(floor, stick, transforms) => {
+                self.column_transforms.truncate(transforms);
                 self.stick = stick;
                 while self.open.len() > self.floor {
                     self.open.pop();
@@ -270,7 +314,25 @@ impl Painter<'_, '_> {
             #[cfg(feature = "movement")]
             self.keep_layer(id);
             self.push(Item::layer(l));
-            self.work.push(Work::End(self.floor, self.stick));
+            self.work.push(Work::End(
+                self.floor,
+                self.stick,
+                self.column_transforms.len(),
+            ));
+            if let Some(matrix) = moved.matrix.filter(|_| moved.lean.is_none()) {
+                if let Some(transform) = skin.effects.as_ref().and_then(|e| e.transform.as_ref()) {
+                    if self.d.column_ancestor_piece(id, id, 0).is_some() {
+                        let border = self.frame(id).border;
+                        self.column_transforms.push(ColumnTransform {
+                            id,
+                            border,
+                            matrix,
+                            transform: transform.clone(),
+                            pieces: Default::default(),
+                        });
+                    }
+                }
+            }
             self.stick = stick.or(self.stick);
             self.floor = self.open.len();
         }
@@ -307,7 +369,10 @@ impl Painter<'_, '_> {
         work.extend(above.into_iter().rev());
         work.extend(f.lines.into_iter().rev());
         work.extend(f.floats.into_iter().rev().map(|i| Work::Context(i, false)));
-        work.extend(f.blocks.into_iter().rev().map(Work::Back));
+        work.extend(f.blocks.into_iter().rev().map(|b| match b {
+            Block::Back(i) => Work::Back(i),
+            Block::Edges(i) => Work::Edges(i),
+        }));
         work.extend(below.into_iter().rev());
         work.push(Work::Back(id));
     }
@@ -409,24 +474,29 @@ impl Painter<'_, '_> {
     }
     fn in_flow(&mut self, id: Id) -> InFlow {
         let mut out = InFlow::default();
-        self.sort_in(id, &mut out, true);
-        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
-        while let Some(i) = work.pop() {
-            if matches!(self.d.kind(i), Kind::Text(_)) {
-                out.lines.push(Work::Front(i));
+        let mut work = vec![Block::Back(id)];
+        while let Some(next) = work.pop() {
+            let Block::Back(i) = next else {
+                out.blocks.push(next);
                 continue;
+            };
+            if i != id {
+                if matches!(self.d.kind(i), Kind::Text(_)) {
+                    out.lines.push(Work::Front(i));
+                    continue;
+                }
+                if self.rank(i).lifted {
+                    continue;
+                }
             }
-            if self.rank(i).lifted {
-                continue;
-            }
-            if self.sort_in(i, &mut out, false) {
-                work.extend(self.d.kids(i).iter().rev());
+            if self.sort_in(i, &mut out, i == id, &mut work) {
+                work.extend(self.d.kids(i).iter().rev().copied().map(Block::Back));
             }
         }
         out
     }
     /// Puts one box where it belongs. False when what is in it comes with it.
-    fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool) -> bool {
+    fn sort_in(&mut self, i: Id, out: &mut InFlow, is_first: bool, work: &mut Vec<Block>) -> bool {
         let look = self.d.look(i);
         let in_lines = self.d.is_in_lines(i);
         if !is_first {
@@ -445,7 +515,7 @@ impl Painter<'_, '_> {
             }
             match in_lines {
                 true => out.lines.push(Work::Back(i)),
-                false => out.blocks.push(i),
+                false => out.blocks.push(Block::Back(i)),
             }
         }
         if self.skin(i).outline.is_some() {
@@ -455,7 +525,9 @@ impl Painter<'_, '_> {
         for &t in [i].iter().chain(self.d.made(i)) {
             let d = self.d.look(t).display;
             if matches!(d, Display::Table | Display::InlineTable) && self.is_collapsed(t) {
-                out.lines.push(Work::Edges(t));
+                // After all of the cell backgrounds, but before the
+                // following block's background and border.
+                work.push(Block::Edges(t));
             }
         }
         if look.display == Display::ListItem {
@@ -473,19 +545,65 @@ impl Painter<'_, '_> {
 
     // ---- One box ----
 
+    /// Adjust each fragment in layer coordinates, keeping the stacking
+    /// context (including its opacity and blending) intact. This moves
+    /// backgrounds, borders, outlines and their hit regions together.
+    fn painted_frames(&mut self, id: Id) -> Vec<Frame> {
+        let mut frames = self.frames(id);
+        if self.column_transforms.is_empty() {
+            return frames;
+        }
+        for (index, frame) in frames.iter_mut().enumerate() {
+            let mut offset = [0.0; 2];
+            for layer in &mut self.column_transforms {
+                let Some(piece) = self.d.column_ancestor_piece(layer.id, id, index) else {
+                    continue;
+                };
+                let [a, b, c, d, e, f] = layer.matrix;
+                let det = a * d - b * c;
+                let Some(m) = layer.piece(piece, self.d.look(layer.id).mode.block()) else {
+                    continue;
+                };
+                if det.abs() < 1e-8 || m[..4] != layer.matrix[..4] {
+                    continue;
+                }
+                // For M(x) = A*x + t, applying M to x + A^-1*(t' - t)
+                // paints the fragment at A*x + t'. Compose from outside in.
+                let dx = offset[0] + m[4] - e;
+                let dy = offset[1] + m[5] - f;
+                offset = [(d * dx - c * dy) / det, (a * dy - b * dx) / det];
+            }
+            frame.border.at[0] += offset[0];
+            frame.border.at[1] += offset[1];
+        }
+        frames
+    }
+
     fn back(&mut self, id: Id) {
         let skin = self.skin(id);
         let look = self.d.look(id);
         if matches!(self.d.kind(id), Kind::Break | Kind::MayBreak) {
             return;
         }
-        if look.display.is_group() || look.display == Display::Row {
+        if look.display.is_group()
+            || matches!(
+                look.display,
+                Display::Row | Display::Column | Display::ColumnGroup
+            )
+        {
             self.row(id, &skin);
             return;
         }
-        let frames = match look.display {
-            Display::Table | Display::InlineTable => vec![self.grid_frame(id)],
-            _ => self.frames(id),
+        // Captions lie outside the table's border. Otherwise the grid's
+        // background and border are sliced just like any other block's.
+        let frames = if look.display.is_table()
+            && self.d.kids(id).iter().any(|&k| {
+                let child = self.d.look(k);
+                child.display == Display::Caption && !child.is_out()
+            }) {
+            vec![self.grid_frame(id)]
+        } else {
+            self.painted_frames(id)
         };
         let skin_is_seen = skin.visible;
         if skin.visible {
@@ -512,19 +630,39 @@ impl Painter<'_, '_> {
                     true => None,
                     false => self.d.key(self.vm, id),
                 };
+                // A sliced background is positioned once for the entire
+                // box. Each column clips a different part of that image.
+                let sliced = frames.len() > 1
+                    && !look.clones
+                    && !self.d.is_in_lines(id)
+                    && !skin.layers.is_empty();
+                let mut whole = sliced.then(|| self.frame(id));
+                let mut consumed = 0.0;
+                let axis = look.mode.block();
                 for f in &frames {
+                    if let Some(w) = &mut whole {
+                        w.border.at = f.border.at;
+                        let extent = f.border.size[axis];
+                        let before = if look.mode.vertical && look.mode.from_right {
+                            w.border.size[axis] - consumed - extent
+                        } else {
+                            consumed
+                        };
+                        w.border.at[axis] -= before;
+                        consumed += extent;
+                    }
                     let sink = &mut self.sinks[self.on];
                     match who {
                         Some((n, _)) => {
-                            boxes::paint(sink, &skin, f, None, &mut For(self.vm, n));
+                            boxes::paint(sink, &skin, f, whole.as_ref(), &mut For(self.vm, n));
                         }
-                        None => boxes::paint(sink, &skin, f, None, &mut Of(self.vm)),
+                        None => boxes::paint(sink, &skin, f, whole.as_ref(), &mut Of(self.vm)),
                     }
                 }
             }
         }
-        if skin_is_seen && !self.d.between_columns(id).is_empty() {
-            self.between_columns(id);
+        if skin_is_seen && look.has_lines && look.columns.is_some() {
+            self.gap_rules(id);
         }
         if skin_is_seen {
             self.between_items(id);
@@ -566,32 +704,81 @@ impl Painter<'_, '_> {
             self.text_items(runs);
         }
     }
-    /// The lines between the columns of a text.
-    fn between_columns(&mut self, id: Id) {
+    /// Lines between columns and between rows of these, after the background.
+    /// Those between rows are over the others where they cross.
+    fn gap_rules(&mut self, id: Id) {
         let Some(k) = self.d.key(self.vm, id) else {
             return;
         };
-        let styles = get(self.vm, k, P::ColumnRuleStyle);
-        let lines = self.d.between_columns(id).to_vec();
-        if lines.is_empty() || &*styles == "none" {
-            return;
-        }
-        let widths = get(self.vm, k, P::ColumnRuleWidth);
-        let colors = get(self.vm, k, P::ColumnRuleColor);
-        let [styles, widths, colors] =
-            [&styles, &widths, &colors].map(|t| for_gaps(t, lines.len()));
+        let lines = [
+            self.d.between_columns(id).to_vec(),
+            self.d.between_rows(id).to_vec(),
+        ];
+        let rules = [
+            (P::ColumnRuleStyle, P::ColumnRuleWidth, P::ColumnRuleColor),
+            (P::RowRuleStyle, P::RowRuleWidth, P::RowRuleColor),
+        ];
+        let mode = self.d.look(id).mode;
         let corner = self.frame(id).area(Area::Content).at;
-        for (i, &[x, y, long]) in lines.iter().enumerate() {
-            let (style, width) = (skin::line_style(styles[i]), read::px(widths[i]));
-            if style == LineStyle::None || width <= 0.0 {
+        for (i, (style, width, color)) in rules.into_iter().enumerate() {
+            let lines = &lines[i];
+            if lines.is_empty() {
                 continue;
             }
-            let color = read::color(colors[i]).unwrap_or(self.skin(id).color);
-            let r = Rect {
-                at: [corner[0] + x - width / 2.0, corner[1] + y],
-                size: [width, long],
-            };
-            self.gap_line(r, 0, style, color);
+            let said = [style, width, color].map(|p| get(self.vm, k, p));
+            let [styles, widths, colors] = said.each_ref().map(|t| for_gaps(t, lines.len()));
+            let axis = [mode.line(), mode.block()][i];
+            for (n, &[x, y, long]) in lines.iter().enumerate() {
+                let (style, width) = (skin::line_style(styles[n]), read::px(widths[n]));
+                if style == LineStyle::None || width <= 0.0 {
+                    continue;
+                }
+                let color = read::color(colors[n]).unwrap_or(self.skin(id).color);
+                let mut r = Rect {
+                    at: [corner[0] + x, corner[1] + y],
+                    size: [long; 2],
+                };
+                r.at[axis] -= width / 2.0;
+                r.size[axis] = width;
+                self.gap_line_in(id, r, axis, style, color);
+            }
+        }
+    }
+    /// A line in a gap of a box that may itself go on in another column. Where
+    /// it runs down the box it is drawn in each piece of that.
+    pub(super) fn gap_line_in(
+        &mut self,
+        id: Id,
+        r: Rect,
+        axis: usize,
+        style: LineStyle,
+        color: Color,
+    ) {
+        let block = self.d.look(id).mode.block();
+        let pieces = match axis == block {
+            true => Vec::new(),
+            false => self.d.column_pieces(id),
+        };
+        if pieces.is_empty() {
+            return self.gap_line(r, axis, style, color);
+        }
+        let from = r.at[block] - self.at(id)[block];
+        let to = from + r.size[block];
+        let mut start = 0.0;
+        for [dx, dy, extent] in pieces {
+            let end = start + extent;
+            let (low, high) = (from.max(start), to.min(end));
+            if high > low {
+                let mut part = r;
+                part.at = [part.at[0] + dx, part.at[1] + dy];
+                part.at[block] += low - start - from;
+                part.size[block] = high - low;
+                self.gap_line(part, axis, style, color);
+            }
+            start = end;
+            if start >= to {
+                break;
+            }
         }
     }
     /// A line in a gap, which is upright for the axis 0.
@@ -669,24 +856,113 @@ impl Painter<'_, '_> {
         }
         true
     }
-    /// The background of a row shows in its cells, but not between them.
+    /// Where a box begins: its first piece, if it goes on in another column.
+    fn first_piece(&mut self, id: Id) -> Rect {
+        let mut r = self.frame(id).border;
+        if let Some(&[dx, dy, extent]) = self.d.column_pieces(id).first() {
+            r.at = [r.at[0] + dx, r.at[1] + dy];
+            r.size[self.d.look(id).mode.block()] = extent;
+        }
+        r
+    }
+    /// The background of a row or of a column shows in its cells, but not
+    /// between them.
     fn row(&mut self, id: Id, skin: &Rc<Skin>) {
         if !skin.visible || !skin.has_back() {
             return;
         }
         let whole = self.frame(id);
-        let mut work: Vec<Id> = self.d.kids(id).iter().rev().copied().collect();
+        // Rows go down the page, or across it where lines stand upright.
+        let mode = self.d.look(id).mode;
+        let block = mode.block();
+        let slice = |mut size: [f32; 2], extent: f32| {
+            size[block] = extent;
+            size
+        };
+        let mut consumed = 0.0;
+        let strips: Vec<_> = self
+            .d
+            .column_pieces(id)
+            .into_iter()
+            .map(|[dx, dy, extent]| {
+                let mut origin = whole;
+                let at = [whole.border.at[0] + dx, whole.border.at[1] + dy];
+                origin.border.at = at;
+                origin.border.at[block] -= match mode.vertical && mode.from_right {
+                    true => whole.border.size[block] - consumed - extent,
+                    false => consumed,
+                };
+                consumed += extent;
+                (
+                    Rect {
+                        at,
+                        size: slice(whole.border.size, extent),
+                    },
+                    origin,
+                )
+            })
+            .collect();
+        // The cells of a column are in the rows of its table: those that begin
+        // where it does.
+        let is_column = matches!(
+            self.d.look(id).display,
+            Display::Column | Display::ColumnGroup
+        );
+        let mut from = id;
+        while is_column && from != PAGE && !self.d.look(from).display.is_table() {
+            from = self.d.parent(from);
+        }
+        if from == PAGE {
+            return;
+        }
+        let line = mode.line();
+        let has = |strip: &Rect, cell: &Rect| {
+            let mut at = cell.at.map(|v| v + 0.01);
+            if mode.reversed {
+                at[line] += cell.size[line] - 0.02;
+            }
+            (0..2).all(|i| at[i] >= strip.at[i] && at[i] < strip.at[i] + strip.size[i])
+        };
+        let is_in = |cell: &Rect| match strips.is_empty() {
+            true => has(&whole.border, cell),
+            false => strips.iter().any(|(strip, _)| has(strip, cell)),
+        };
+        let mut work: Vec<Id> = self.d.kids(from).iter().rev().copied().collect();
         while let Some(i) = work.pop() {
-            match self.d.look(i).display {
+            let display = self.d.look(i).display;
+            if display == Display::Cell && is_column && !is_in(&self.first_piece(i)) {
+                continue;
+            }
+            match display {
+                d if is_column && d.is_group() => work.extend(self.d.kids(i).iter().rev()),
                 Display::Row => work.extend(self.d.kids(i).iter().rev()),
                 Display::Cell => {
-                    let f = Frame {
-                        border: self.frame(i).border,
-                        ..Frame::default()
-                    };
-                    let mut of = Of(self.vm);
-                    let sink = &mut self.sinks[self.on];
-                    boxes::background(sink, skin, &f, Some(&whole), &mut of);
+                    let cell = self.frame(i).border;
+                    let pieces = self.d.column_pieces(i);
+                    let single = pieces.is_empty().then_some([0.0, 0.0, cell.size[block]]);
+                    for [dx, dy, extent] in pieces.into_iter().chain(single) {
+                        let f = Frame {
+                            border: Rect {
+                                at: [cell.at[0] + dx, cell.at[1] + dy],
+                                size: slice(cell.size, extent),
+                            },
+                            ..Frame::default()
+                        };
+                        // A row group can start several columns before a
+                        // cell. Locate the corresponding slice by position.
+                        let origin = strips
+                            .iter()
+                            .find(|(strip, _)| {
+                                (0..2).all(|axis| {
+                                    let delta = f.border.at[axis] - strip.at[axis];
+                                    delta >= -0.01 && delta < strip.size[axis]
+                                })
+                            })
+                            .map_or(&whole, |(_, origin)| origin);
+                        let mut of = Of(self.vm);
+                        let sink = &mut self.sinks[self.on];
+                        boxes::background(sink, skin, &f, Some(origin), &mut of);
+                    }
                 }
                 _ => {}
             }
@@ -1057,9 +1333,13 @@ fn is_picture(p: &crate::page::Page, n: NodeId) -> bool {
 fn by_itself() -> Fit {
     Fit::Sizes([Size::Auto, Size::Auto])
 }
+enum Block {
+    Back(Id),
+    Edges(Id),
+}
 #[derive(Default)]
 struct InFlow {
-    blocks: Vec<Id>,
+    blocks: Vec<Block>,
     floats: Vec<Id>,
     lines: Vec<Work>,
     outlines: Vec<Id>,

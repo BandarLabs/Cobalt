@@ -30,6 +30,7 @@ enum Step<'a> {
     Close,
 }
 struct Steps<'a> {
+    depth: usize,
     steps: Vec<Step<'a>>,
     attrs: Vec<(Cow<'a, str>, Cow<'a, str>)>,
 }
@@ -157,8 +158,11 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
         return None;
     }
     let mut out = Steps {
-        steps: Vec::new(),
-        attrs: Vec::new(),
+        depth: 0,
+        // Reserve for short repeated fragments, without committing memory
+        // proportional to an unvalidated string or a single long text node.
+        steps: Vec::with_capacity((b.len() / 12).min(128)),
+        attrs: Vec::with_capacity((b.len() / 32).min(64)),
     };
     let mut open: Vec<Cow<str>> = Vec::new();
     let mut at = 0;
@@ -248,6 +252,7 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
         });
         if !is_void {
             open.push(name);
+            out.depth = out.depth.max(open.len());
         }
     }
     open.is_empty().then_some(out)
@@ -268,7 +273,8 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
     let doc = dom.node(context).doc;
     let fragment = dom.make_fragment(doc);
     let mut attrs = all.attrs.into_iter();
-    let mut open = vec![fragment];
+    let mut open = Vec::with_capacity(all.depth + 1);
+    open.push(fragment);
     for step in all.steps {
         if dom.is_full() {
             dom.cut_short();
@@ -277,7 +283,7 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
         let parent = *open.last()?;
         match step {
             Step::Text(t) => {
-                let n = dom.make_text(doc, Text::from(&*t));
+                let n = dom.make_text(doc, Text::from(t));
                 dom.append(n, parent);
             }
             Step::Close => {
@@ -290,13 +296,19 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
             } => {
                 let n = dom.make_element(doc, html_name(&name));
                 if count > 0 {
-                    let own = attrs.by_ref().take(count).map(|(name, value)| Attribute {
-                        name: plain_name(LocalName::from(&*name)),
-                        value: Text::from(&*value),
-                        node: None,
+                    let mut handlers = false;
+                    let own = attrs.by_ref().take(count).map(|(name, value)| {
+                        handlers |= name.starts_with("on");
+                        Attribute {
+                            name: plain_name(LocalName::from(&*name)),
+                            value: Text::from(value),
+                            node: None,
+                        }
                     });
                     dom.element_mut(n)?.attrs = own.collect();
-                    dom.note_handlers(n);
+                    if handlers {
+                        dom.changes.push(Change::Handlers(n));
+                    }
                     if matches!(&*name, "img" | "input") {
                         dom.changes.push(Change::Read(n));
                     }
@@ -309,9 +321,7 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
         }
     }
     // Nobody is to hear how the fragment came about.
-    let own = dom.changes.split_off(before);
-    let made = |c: &Change| matches!(c, Change::Made(_) | Change::Read(_) | Change::Handlers(_));
-    dom.changes.extend(own.into_iter().filter(made));
+    crate::parse::fragment_changes(dom, before);
     Some(fragment)
 }
 

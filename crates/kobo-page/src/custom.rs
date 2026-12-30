@@ -106,6 +106,9 @@ struct Scope {
     /// None once its window is gone and no script has it.
     object: Obj,
     realm: RealmId,
+    /// Documents associated with this scoped registry, in association order.
+    /// The registry must not keep the documents alive.
+    documents: Vec<NodeId>,
     /// Promises of `whenDefined`.
     awaited: Vec<(LocalName, Obj)>,
     /// `define` is reading what it was given.
@@ -142,6 +145,17 @@ struct Custom {
     late: Vec<NodeId>,
 }
 impl Part for Custom {
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        for scope in &mut self.scopes {
+            scope.documents.retain(|&doc| !gone(doc));
+        }
+    }
+    fn weigh(&self) -> usize {
+        self.scopes
+            .iter()
+            .map(|s| s.documents.capacity() * std::mem::size_of::<NodeId>())
+            .sum()
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -237,6 +251,7 @@ fn new_registry(vm: &mut Vm) -> Registry {
     custom(vm).scopes.push(Scope {
         object,
         realm,
+        documents: Vec::new(),
         awaited: Vec::new(),
         defining: false,
     });
@@ -416,19 +431,54 @@ fn define(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
 }
+pub fn associate(p: &mut Page, r: Registry, doc: NodeId) {
+    if r == NO_REGISTRY || p.dom.is_of_window(r) {
+        return;
+    }
+    let docs = &mut p.part::<Custom>().scopes[r as usize - 1].documents;
+    if !docs.contains(&doc) {
+        docs.push(doc);
+    }
+}
+
+/// Adoption associates the scoped registries of the whole shadow-including
+/// subtree with the destination, even before any definitions exist.
+pub fn adopted(p: &mut Page, top: NodeId) {
+    let Some(c) = p.part_ref::<Custom>() else {
+        return;
+    };
+    if c.scopes.len() <= p.dom.frame_registries.len() + 1 {
+        return;
+    }
+    let doc = p.dom.node(top).doc;
+    let mut registries = Vec::new();
+    for n in p.dom.composed_subtree(top) {
+        let r = p.dom.registry_at(n);
+        if r != NO_REGISTRY && !p.dom.is_of_window(r) && !registries.contains(&r) {
+            registries.push(r);
+        }
+    }
+    for r in registries {
+        associate(p, r, doc);
+    }
+}
 /// The elements in documents that a new definition may be about, each document
 /// from its top to its end.
 fn candidates(vm: &mut Vm, r: Registry, local: &LocalName) -> Vec<NodeId> {
-    let mut docs = vec![document_of(page(vm), r)];
+    let scoped = !page(vm).dom.is_of_window(r);
+    let mut docs = if scoped {
+        custom(vm).scopes[r as usize - 1].documents.clone()
+    } else {
+        vec![document_of(page(vm), r)]
+    };
     let dom = &page(vm).dom;
     let fits = |n: NodeId| {
         dom.element(n).is_some_and(|e| {
             e.custom == CustomState::Undefined && e.registry == r && e.name.local == *local
         })
     };
-    if !dom.is_of_window(r) {
-        // Only a scoped registry reaches into more than one document.
-        docs.clear();
+    if scoped {
+        // Include registries that came from markup or cloning as well.
         for i in 1..dom.table_len() as u32 {
             let Some(n) = NodeId::from_raw(i).filter(|_| !dom.is_free(i)) else {
                 continue;
@@ -597,6 +647,8 @@ fn initialize(vm: &mut Vm, c: &Call) -> Res<Value> {
             }
         }
     }
+    let doc = dom.node(root).doc;
+    associate(page(vm), r, doc);
     upgrade_within(vm, r, root);
     crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
@@ -648,6 +700,7 @@ pub fn creation_options(vm: &mut Vm, doc: NodeId, v: Value) -> Res<Wanted> {
 /// constructor runs at once.
 pub fn create(vm: &mut Vm, doc: NodeId, name: QualName, wanted: Wanted) -> Res<Value> {
     let Wanted { is, registry } = wanted;
+    associate(page(vm), registry, doc);
     let dom = &mut page(vm).dom;
     let found = dom.definition_for(registry, &name, is.as_ref());
     let autonomous = found.filter(|&i| dom.definitions[i].name == dom.definitions[i].local);

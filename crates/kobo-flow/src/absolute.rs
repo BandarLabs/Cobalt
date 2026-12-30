@@ -24,11 +24,14 @@ impl Flow {
     /// is around it, so that the box it is measured from is done. Tells how many
     /// it went through.
     pub(crate) fn place_out(&mut self, root: Id) -> usize {
-        let mut work = vec![root];
+        // Only siblings have to wait. A chain of wrappers needs no stack
+        // allocation, and wide rows still visit children in tree order.
+        let mut work = Vec::new();
+        let mut next = Some(root);
         // Each box is met once, unless they stand in a circle.
         let all = self.nodes.len();
         let mut left = all;
-        while let Some(id) = work.pop() {
+        while let Some(id) = next.take().or_else(|| work.pop()) {
             if left == 0 {
                 self.gave_up = true;
                 break;
@@ -43,7 +46,10 @@ impl Flow {
             if self.node(id).look.skips_contents {
                 continue;
             }
-            work.extend(self.node(id).kids.iter().rev());
+            if let Some((&first, rest)) = self.node(id).kids.split_first() {
+                next = Some(first);
+                work.extend(rest.iter().rev().copied());
+            }
         }
         all - left
     }
@@ -54,7 +60,32 @@ impl Flow {
             let look = &self.node(*at).look;
             (fixed && look.holds_fixed) || (!fixed && look.holds_absolute())
         };
-        self.above(id).find(holds).unwrap_or(PAGE)
+        let mut ancestors = self.above(id);
+        while let Some(at) = ancestors.next() {
+            if holds(&at) {
+                return at;
+            }
+            let look = &self.node(at).look;
+            if look.column_span_all && !self.is_inline(at) && !look.is_out() && !look.floats() {
+                // A spanner participates in the multicol container, outside
+                // the column flow. Ignore intervening relative boxes only
+                // when the spanner actually reaches that container.
+                // Keep the remaining walk limit even if a malformed tree
+                // takes us back to this spanner.
+                let mut path = ancestors.clone();
+                if let Some(root) =
+                    path.find(|&up| self.node(up).look.holds_fixed || self.is_closed(up, look.mode))
+                {
+                    if self.node(root).look.columns.is_some() {
+                        if holds(&root) {
+                            return root;
+                        }
+                        ancestors = path;
+                    }
+                }
+            }
+        }
+        PAGE
     }
     /// Left, top, width and height of a box and its margins, from the corner
     /// within the border of the box it is measured from.
@@ -162,6 +193,7 @@ impl Flow {
         let holder = self.holder(id);
         // The padding box of the holder, from the first corner of the box that
         // the place is counted from.
+        let mut inline_start = None;
         let (from, corner, size) = if holder == PAGE {
             (PAGE, [0.0; 2], self.view)
         } else {
@@ -178,6 +210,26 @@ impl Flow {
                 }
                 if p.fragments.is_empty() {
                     r = [0.0; 4];
+                }
+                // An inline interrupted by a block can have only its empty
+                // closing fragment. Its start is in the first fragment of
+                // the intervening block, possibly several columns earlier.
+                if p.fragments.iter().all(|f| f.size == [0.0; 2]) {
+                    let first = self.node(holder).kids.iter().copied().find(|&k| {
+                        let n = self.node(k);
+                        !n.look.is_out() && !n.look.floats() && !self.is_inline(k)
+                    });
+                    if let Some(k) = first.filter(|&k| self.column_owner(k).is_some()) {
+                        let q = &self.node(k).place;
+                        if q.holder == p.holder {
+                            // Keep the inline's relative shift, not the
+                            // one contributed by the block inside it.
+                            let [x, y] = [0, 1].map(|i| q.at[i] - q.moved[i] + p.moved[i]);
+                            let [w, h] = q.size;
+                            r = [x, y, x + w, y + h];
+                            inline_start = Some((k, [x, y]));
+                        }
+                    }
                 }
                 let size = [r[2] - r[0] - left - right, r[3] - r[1] - top - bottom];
                 (
@@ -222,11 +274,26 @@ impl Flow {
         let whole = size.map(Some);
         let near = [self.len(left, whole[0]), self.len(top, whole[1])];
         let far = [self.len(right, whole[0]), self.len(bottom, whole[1])];
+        let block = look.mode.block();
+        let positioned = near[block].is_some() || far[block].is_some();
+        let fixed = look.position == Position::Fixed;
         // Where it would be in the flow counts for a side nobody named.
         let still = {
             let p = &self.node(id).place;
-            let (at, inside) = (p.still, p.still_in);
-            let o = self.origin_in(inside, from);
+            let inside = p.still_in;
+            let at = if fixed && from == PAGE {
+                self.fixed_static_point(inside, p.still)
+            } else {
+                p.still
+            };
+            // A static position inside a different in-flow box is
+            // already in its column. Only undo that displacement when a
+            // block inset will select the destination column anew.
+            let o = if positioned || fixed {
+                self.static_origin(inside, from)
+            } else {
+                self.origin_in(inside, from)
+            };
             [o[0] + at[0] - corner[0], o[1] + at[1] - corner[1]]
         };
         let parent = self.node(id).parent;
@@ -396,9 +463,17 @@ impl Flow {
             };
         }
         let p = &mut self.node_mut(id).place;
+        let direct = p.still_in == from && holder == from;
         p.holder = from;
         p.margin = margin;
         p.at = [at[0] + corner[0], at[1] + corner[1]];
+        // At the containing block's origin the static position is still
+        // in its first fragment. Elsewhere it may already include a
+        // column offset, which must not be applied a second time.
+        if from != PAGE && (direct || positioned || fixed || still == [0.0; 2]) {
+            let (area, origin) = inline_start.unwrap_or((from, [0.0; 2]));
+            self.split_positioned(id, area, origin);
+        }
     }
 }
 /// How much room something has that stands so between two places in a room, if
@@ -413,3 +488,7 @@ fn used_by(stance: Stance, from: f32, to: f32, whole: f32) -> f32 {
         _ => whole - from,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/positioned_columns.rs"]
+mod tests;
