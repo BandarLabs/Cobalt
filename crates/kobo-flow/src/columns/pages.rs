@@ -823,7 +823,11 @@ impl Flow {
                 continue;
             }
             let axes = Axes::in_box(mode, n.place.size);
-            for k in self.within_block(at) {
+            let inner = match look.display.is_table() {
+                true => self.within_table(at),
+                false => self.within_block(at),
+            };
+            for k in inner {
                 let kid = self.node(k);
                 if kid.look.is_out() {
                     continue;
