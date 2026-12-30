@@ -34,11 +34,29 @@ jobs:
         with:
           cli: target/debug/kobo.exe
 
+  # A full workspace run took 57 minutes after 18 minutes of builds,
+  # leaving eight seconds for lint. Run the native tests independently.
+  windows-workspace-test:
+    if: "!inputs.importer_only && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/'))"
+    runs-on: windows-2022
+    timeout-minutes: 75
+    # Symbols are expensive for the workspace. Keep debug assertions and
+    # overflow checks, as in the Linux test job.
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "false"
+      CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.85.1
+      - name: Test the workspace on Windows
+        run: cargo test --workspace --all-targets --locked --no-fail-fast  # report every failing crate at once, not one layer per run
+
   windows-build-test:
     if: "!inputs.importer_only && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/'))"
     runs-on: windows-2022
-    # Setup alone takes about twenty minutes, and the whole job has finished
-    # between 46 and 59 minutes, so an hour cut off slow runners mid-test.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +66,6 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
           components: clippy
 
-      # Compile the optimized binary before the lengthy workspace tests.
       - name: Build the CLI artifact
         run: cargo build --config .cargo/windows-release.toml --release -p kobo-cli --locked
 
@@ -101,12 +118,6 @@ jobs:
 
       - name: Build the device binaries through the zig fallback
         run: cargo run --locked -p kobo-cli -- build --device
-
-      # Native MSVC build: the tests execute on the runner, so every
-      # cfg(windows) path that has unit coverage is runtime-verified here,
-      # not just compiled.
-      - name: Test the workspace on Windows
-        run: cargo test --workspace --all-targets --locked --no-fail-fast  # report every failing crate at once, not one layer per run
 
       # The host job lints only what compiles on Linux, so every cfg(windows)
       # arm would otherwise reach beta without the workspace's clippy rules
