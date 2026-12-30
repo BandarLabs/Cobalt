@@ -63,8 +63,9 @@ const LONGEST: Duration = Duration::from_secs(10);
 const SLICE: Duration = Duration::from_millis(30);
 /// Time between two frames that nobody asked for while a page loads.
 const LOADING: Duration = Duration::from_millis(100);
-/// Scripts that are due go before the painter for no longer than this.
-const HOLDS: Duration = Duration::from_millis(4);
+/// Scripts that are due go before the painter for no longer than this, which is
+/// half a frame. The layout of a large change takes some of it.
+const HOLDS: Duration = Duration::from_millis(8);
 const MOVING: Duration = Duration::from_micros(16_667);
 /// Memory in which nothing is seen of a page that is said nothing about.
 const LOOKS: Duration = Duration::from_millis(500);
