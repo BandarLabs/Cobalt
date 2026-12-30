@@ -2430,6 +2430,12 @@ impl<'a> Catch<'a> {
         let Some(asks) = p.part_ref::<Styles>().map(|s| &s.asks) else {
             return;
         };
+        // The default sheet asks these of nearly every element. While
+        // nothing is open, only a previous yes can have changed. Check
+        // across all documents, including shadow hosts in fullscreen.
+        use kobo_dom::select::State;
+        let fullscreen = crate::whole::is_on(p);
+        let popovers = crate::popover::can_match_open(p);
         let mut visit = |n: &NodeId, of: &Answers| {
             if bits & of.bits == 0 {
                 return;
@@ -2445,7 +2451,13 @@ impl<'a> Catch<'a> {
                     open.get(&id).copied()
                 };
                 let Some(state) = state else { continue };
-                if state.is_none_or(|s| crate::select::can_be(&p.dom, *n, s)) {
+                let again = match state {
+                    Some(State::Fullscreen) => fullscreen || c & 1 != 0,
+                    Some(State::PopoverOpen) => popovers || c & 1 != 0,
+                    Some(s) => crate::select::can_be(&p.dom, *n, s),
+                    None => true,
+                };
+                if again {
                     self.ask.push((*n, *c >> 1));
                 }
             }
@@ -3128,6 +3140,29 @@ mod tests {
                 .as_deref(),
             Ok("8px/3px,179px/3px")
         );
+    }
+
+    #[test]
+    fn closing_the_last_popover_changes_the_rules_that_matched_it() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+              <style>div:popover-open + b {order: 3}</style>
+              <div popover id=a></div><b id=b></b><div popover id=c></div><b id=d></b>`;
+            function see() { return getComputedStyle(b).order + getComputedStyle(d).order; }"#,
+        );
+        for (script, want) in [
+            ("see()", "00"),
+            ("a.showPopover(); see()", "30"),
+            ("c.showPopover(); see()", "03"),
+            ("c.hidePopover(); see()", "00"),
+            ("document.body.append('text'); a.showPopover(); see()", "30"),
+            ("a.hidePopover(); see()", "00"),
+            ("a.popover='manual'; see()", "00"),
+            ("a.showPopover(); see()", "30"),
+            ("a.hidePopover(); see()", "00"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
     }
 
     #[test]

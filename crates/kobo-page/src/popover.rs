@@ -59,6 +59,11 @@ fn state(vm: &mut Vm) -> &mut Popovers {
     page(vm).states += 1;
     page(vm).part()
 }
+/// Whether anything can match :popover-open, including manual popovers
+/// outside the stacks that a press elsewhere can close.
+pub fn can_match_open(p: &Page) -> bool {
+    p.part_ref::<Popovers>().is_some_and(|s| !s.open.is_empty())
+}
 pub fn is_open(p: &Page, n: NodeId) -> bool {
     p.part_ref::<Popovers>()
         .is_some_and(|s| s.open.contains_key(&n))
