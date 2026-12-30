@@ -240,6 +240,8 @@ struct Flowed {
     floats: Option<[f32; 2]>,
     /// What each piece was moved by at its start and at its end.
     by: Vec<[f32; 2]>,
+    /// Space left in columns by forced breaks between grid rows.
+    forced_rows: f32,
     /// What there is below that, if that does not come of its own edges.
     rest: Option<f32>,
 }
@@ -1218,6 +1220,7 @@ impl<'f> Strip<'f> {
             after,
             floats: s.floats,
             by,
+            forced_rows: 0.0,
             rest: None,
         })
     }
@@ -1526,6 +1529,13 @@ impl<'f> Strip<'f> {
         let by_content = up.is_some_and(|u| self.is_lane(self.cuts[u].id))
             && look.tracks.as_ref().is_some_and(|t| t.by_content);
         if !look.size[self.block].is_auto() && !is_part && !by_content {
+            // A forced row break leaves space in the previous column. The
+            // displaced tracks still belong to this grid, even when it has
+            // a definite height. Don't include ordinary overflow or count
+            // space that the rows could use below the last track.
+            if f.forced_rows > NEAR && !self.clips(id) {
+                return (f.end + own).min(least + f.forced_rows).max(least);
+            }
             return least;
         }
         let mut end = f.end;
@@ -1637,7 +1647,19 @@ impl<'f> Strip<'f> {
                         pieces: self.rows_of(&seats, room),
                         ..Kids::default()
                     };
-                    let flowed = self.sequence(Some(i), at, &kids, Some(&rows), can_push)?;
+                    let mut flowed = self.sequence(Some(i), at, &kids, Some(&rows), can_push)?;
+                    if look.display.is_grid() && flow.has_forced_breaks {
+                        // Each offset already includes all earlier breaks.
+                        // Measure only the extra shift from one row to the
+                        // next, after the intervening gap has been removed.
+                        flowed.forced_rows = flowed
+                            .by
+                            .windows(2)
+                            .zip(kids.pieces.iter().skip(1))
+                            .filter(|(_, row)| row.forced)
+                            .map(|(pair, _)| (pair[1][0] - pair[0][1]).max(0.0))
+                            .sum();
+                    }
                     if look.has_lines {
                         self.rows.push((i, flowed.by.clone()));
                     }
@@ -1864,6 +1886,7 @@ impl<'f> Strip<'f> {
             after: 0.0,
             floats: None,
             by: Vec::new(),
+            forced_rows: 0.0,
             rest: None,
         };
         let mut add = |natural: f32, end: f32| {

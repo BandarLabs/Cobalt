@@ -1079,6 +1079,66 @@ fn a_gap_that_a_column_ends_in_is_in_neither_piece_of_a_grid() {
 }
 
 #[test]
+fn a_forced_grid_row_break_carries_the_last_gutter_into_the_next_fragment() {
+    use crate::style::{List, Most, Template, Track, Tracks};
+    let (mut f, root) = columns(3, Len::Px(72.), true);
+    let track = Track {
+        least: Len::Auto,
+        most: Most::Part(1.),
+    };
+    let rows = Template {
+        before: List {
+            tracks: vec![track; 5],
+            names: vec![Vec::new(); 6],
+        },
+        ..Template::default()
+    };
+    let grid = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            size: [Len::Auto, Len::Px(140.)],
+            gap: [Len::Px(10.); 2],
+            tracks: Some(Rc::new(Tracks {
+                rows,
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    let mut items = Vec::new();
+    for i in 0..5 {
+        items.push(add(
+            &mut f,
+            grid,
+            Style {
+                column_breaks: [i == 1, false],
+                ..block(20.)
+            },
+        ));
+    }
+    f.lay_out();
+    // Row two starts at 72 instead of 30. Its gap is suppressed, and
+    // the remaining gutters move with their rows by exactly 42 pixels.
+    assert_eq!(f.origin(items[1]), [100., 0.]);
+    assert_eq!(
+        f.column_pieces(grid),
+        [[0., 0., 72.], [100., 0., 72.], [200., 0., 38.]]
+    );
+    let gaps: Vec<Vec<f32>> = f
+        .gaps_in_pieces(grid)
+        .iter()
+        .map(|(gaps, _)| gaps.iter().map(|g| g.middle).collect())
+        .collect();
+    assert_eq!(gaps, [vec![], vec![97., 127.], vec![157.]]);
+    f.set_look(items[1], Look::new(block(20.)));
+    f.lay_out();
+    assert_eq!(f.column_pieces(grid), [[0., 0., 72.], [100., 0., 68.]]);
+}
+
+#[test]
 fn suppressing_a_subgrid_gap_does_not_shorten_the_parent_tracks() {
     use crate::style::{List, Most, Spot, Template, Track, Tracks};
     let (mut f, root) = columns(2, Len::Px(80.), true);
