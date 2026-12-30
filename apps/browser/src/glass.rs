@@ -6,6 +6,7 @@
 
 use crate::decoder::Drawn;
 use crate::page_mode::{frame, height_on, height_over, pad_link_targets, PageMode, HANDLE};
+use crate::InlineField;
 use kobo_paint::raster::{Bands, Last, Painter};
 use kobo_paint::scene::Target;
 use kobo_paint::{FontBook, Scene, Window};
@@ -45,6 +46,8 @@ pub(crate) struct Glass {
     /// What was painted last, without its dots, which have gone to the panel.
     /// It tells whether a page that has changed looks any different here.
     last: RefCell<Option<Last>>,
+    /// The cropped page behind the keyboard, kept only while editing.
+    preview: Option<(EntryRect, Vec<u8>)>,
     fonts: Rc<FontBook>,
     metrics: DisplayMetrics,
     zoom: u16,
@@ -133,6 +136,7 @@ impl Glass {
             bands: Bands::of(&scene),
             painter: RefCell::new(Painter::with_drawings(Box::new(Drawn::default()))),
             last: RefCell::new(None),
+            preview: None,
             scene,
             fonts,
             metrics: *metrics,
@@ -239,6 +243,9 @@ impl Glass {
 
     /// Turns to the screen that an element begins on.
     pub(crate) fn turn_to(&mut self, node: u32) {
+        if self.preview.take().is_some() {
+            self.forget();
+        }
         self.lifted = None;
         let found = self.scene.targets.iter().find(|t| t.node == node);
         if let Some(y) = found.filter(|t| !t.fixed).map(|t| t.rect.at[1]) {
@@ -264,38 +271,39 @@ impl Glass {
     /// The element a tap on this action was meant for.
     pub(crate) fn target(&self, action: ActionId) -> Option<&Target> {
         self.on_screen()
-            .into_iter()
             .map(|(target, _)| target)
             .find(|target| target_action(target.node) == action)
     }
 
     /// What can be tapped on this screen, and where on it, in dots.
-    fn on_screen(&self) -> Vec<(&Target, [f32; 4])> {
+    fn on_screen(&self) -> impl Iterator<Item = (&Target, [f32; 4])> {
         let (top, bottom) = (self.top(), self.bottom());
-        let mut found = Vec::new();
-        for (nth, target) in self.scene.targets.iter().enumerate() {
-            let [x, mut y] = target.rect.at;
-            let [w, h] = target.rect.size;
-            if target.fixed {
-                if self.screen > 0 {
-                    continue;
+        self.scene
+            .targets
+            .iter()
+            .enumerate()
+            .filter_map(move |(nth, target)| {
+                let [x, mut y] = target.rect.at;
+                let [w, h] = target.rect.size;
+                if target.fixed {
+                    if self.screen > 0 {
+                        return None;
+                    }
+                    y += top;
+                } else if let Some(stick) = target.stick.filter(|_| self.screen == 0) {
+                    y += stick.moved(top, bottom);
                 }
-                y += top;
-            } else if let Some(stick) = target.stick.filter(|_| self.screen == 0) {
-                y += stick.moved(top, bottom);
-            }
-            let (from, to) = (y.max(top), (y + h).min(bottom));
-            let (left, right) = (x.max(0.0), (x + w).min(self.room.0 as f32 / self.scale));
-            if to - from < 1.0 || right - left < 1.0 {
-                continue;
-            }
-            if self.is_covered(nth, [left, from, right, to]) {
-                continue;
-            }
-            let dots = [left, from - top, right, to - top].map(|v| v * self.scale);
-            found.push((target, dots));
-        }
-        found
+                let (from, to) = (y.max(top), (y + h).min(bottom));
+                let (left, right) = (x.max(0.0), (x + w).min(self.room.0 as f32 / self.scale));
+                if to - from < 1.0 || right - left < 1.0 {
+                    return None;
+                }
+                if self.is_covered(nth, [left, from, right, to]) {
+                    return None;
+                }
+                let dots = [left, from - top, right, to - top].map(|v| v * self.scale);
+                Some((target, dots))
+            })
     }
 
     /// Whether a window or a menu lies over all that is seen of a target, at
@@ -436,10 +444,71 @@ impl Glass {
             .full_bleed_picture(TilePicture::new(HANDLE, self.room.0, height), 500)
             .picture_links(self.links(height))
     }
-    /// The same as [`Glass::publish`], but only when it is not there already:
-    /// each letter that is typed would paint the whole page again.
-    pub(crate) fn publish_once(&self, context: &mut Context, color: bool, height: u32) -> bool {
-        self.is_there(height) && !self.is_old.get() || self.publish_at(context, color, height)
+    /// The active keyboard can keep its backdrop between keystrokes.
+    pub(crate) fn has_backdrop(&self, height: u32) -> bool {
+        self.is_there(height) && !self.is_old.get()
+    }
+
+    /// Reuse the page raster while typing. Overlay only the active field,
+    /// leaving the page and its scripts untouched until the reader commits.
+    pub(crate) fn publish_edit(
+        &mut self,
+        context: &mut Context,
+        color: bool,
+        height: u32,
+        draft: Option<(u32, &InlineField)>,
+    ) -> bool {
+        let current = self.has_backdrop(height);
+        let Some((rect, field)) =
+            draft.and_then(|(node, field)| self.entry_rect(node, height).map(|rect| (rect, field)))
+        else {
+            if self.preview.take().is_some() {
+                self.forget();
+            } else if current {
+                return true;
+            }
+            return self.publish_at(context, color, height);
+        };
+        let width = self.room.0 as usize;
+        let channels = if color { 3 } else { 1 };
+        let reuse = current
+            && self.preview.as_ref().is_some_and(|(area, pixels)| {
+                *area == rect && pixels.len() == width * height as usize * channels
+            });
+        if !reuse {
+            self.forget();
+            self.preview = None;
+            let Some(Dots::New(pixels)) = self.pixels(height, color) else {
+                self.gave_up.set(true);
+                return false;
+            };
+            self.preview = Some((rect, pixels));
+            self.is_old.set(false);
+        }
+        let Some((area, pixels)) = &mut self.preview else {
+            return false;
+        };
+        // Shift and refused edits leave the picture unchanged. The native
+        // keyboard still receives its own update.
+        if !area.draw(pixels, width, channels, field) && reuse {
+            return true;
+        }
+        let picture = pixels.clone();
+        self.send(context, color, height, picture)
+    }
+
+    /// Use the unpadded hit box, in the same viewport as the picture.
+    fn entry_rect(&self, node: u32, height: u32) -> Option<EntryRect> {
+        let (_, [left, top, right, bottom]) = self.on_screen().find(|(target, _)| {
+            target.node == node && target.kind == kobo_paint::scene::TargetKind::Entry
+        })?;
+        let x = left.ceil() as usize + 2;
+        let y = top.ceil() as usize + 2;
+        let w = (right as usize)
+            .min(self.room.0 as usize)
+            .checked_sub(x + 2)?;
+        let h = (bottom as usize).min(height as usize).checked_sub(y + 2)?;
+        (w >= 32 && (18..=240).contains(&h)).then_some(EntryRect { x, y, w, h })
     }
 
     fn is_there(&self, height: u32) -> bool {
@@ -467,7 +536,6 @@ impl Glass {
         self.publish_at(context, color, self.seen(keyboard))
     }
     fn publish_at(&self, context: &mut Context, color: bool, height: u32) -> bool {
-        let width = self.room.0;
         let Some(pixels) = self.pixels(height, color) else {
             self.sent.set(None);
             self.gave_up.set(true);
@@ -478,7 +546,11 @@ impl Glass {
         let Dots::New(pixels) = pixels else {
             return true;
         };
+        self.send(context, color, height, pixels)
+    }
+    fn send(&self, context: &mut Context, color: bool, height: u32, pixels: Vec<u8>) -> bool {
         self.sent.set(None);
+        let width = self.room.0;
         let sent = if color {
             context.put_colour_picture(HANDLE, width, height, pixels)
         } else {
@@ -529,6 +601,81 @@ impl Glass {
             data.resize(data.len() + rest, grey as u8);
         }
         Some(Dots::New(data))
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct EntryRect {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+}
+
+impl EntryRect {
+    /// The native editor handles selection and clear. Mirror it in the page
+    /// without measuring a potentially very long value on every key.
+    fn draw(&self, pixels: &mut [u8], width: usize, channels: usize, field: &InlineField) -> bool {
+        use kobo_ui::{draw_text, measure_text, FontSize, Rect, Surface};
+        let (Ok(w), Ok(h)) = (i32::try_from(self.w), i32::try_from(self.h)) else {
+            return false;
+        };
+        let clip = Rect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        let mut patch = Surface::new(self.w, self.h);
+        let selected = field.selection().is_some();
+        let ink = if selected { 255 } else { 0 };
+        patch.clear(255 - ink);
+        let size = [FontSize::Body, FontSize::Note]
+            .into_iter()
+            .find(|s| s.line_height() <= h)
+            .unwrap_or(FontSize::Caption);
+        let line = size.line_height();
+        let start = if selected {
+            0
+        } else {
+            field.caret().saturating_sub(128)
+        };
+        let text: String = field.text().chars().skip(start).take(256).collect();
+        let before: String = text.chars().take(field.caret() - start).collect();
+        let advance = measure_text(&before, size).0;
+        let x = if selected {
+            3
+        } else {
+            3 - (advance - (w - 8)).max(0)
+        };
+        let y = (h - line) / 2;
+        draw_text(&mut patch, &text, x, y, size, ink, clip);
+        if !selected {
+            patch.fill_rect(
+                Rect {
+                    x: x + advance,
+                    y: 2,
+                    width: 2,
+                    height: h - 4,
+                },
+                ink,
+            );
+        }
+        let mut changed = false;
+        for (row, source) in patch.pixels.chunks_exact(self.w).enumerate() {
+            let offset = ((self.y + row) * width + self.x) * channels;
+            let dest = &mut pixels[offset..offset + self.w * channels];
+            if channels == 1 {
+                changed |= dest != source;
+                dest.copy_from_slice(source);
+            } else {
+                for (rgb, gray) in dest.chunks_exact_mut(3).zip(source) {
+                    changed |= rgb != [*gray; 3];
+                    rgb.fill(*gray);
+                }
+            }
+        }
+        changed
     }
 }
 

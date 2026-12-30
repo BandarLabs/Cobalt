@@ -1491,6 +1491,19 @@ impl Scripted {
         self.sleep(context, Status::Busy);
     }
 
+    /// After Done, show the committed value once, including any changes a
+    /// synchronous input handler made. A suspended script finishes first.
+    pub(crate) fn show_edit(&mut self, glass: &mut Glass) {
+        if self.live.is_aside() {
+            return;
+        }
+        self.ready = None;
+        if let Some(scene) = self.unless_wanted(LivePage::scene).flatten() {
+            self.saw(&scene);
+            glass.change(scene, self.moved_to());
+        }
+    }
+
     /// An element by its `id`, in the window that is in front.
     #[cfg(test)]
     pub(crate) fn by_id(&mut self, id: &str) -> Option<u32> {

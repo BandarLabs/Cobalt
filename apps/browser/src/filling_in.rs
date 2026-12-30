@@ -285,14 +285,20 @@ impl Browser {
             return;
         };
         let node = filling.control.node;
+        let changed = filling
+            .preview()
+            .is_some_and(|field| field.text() != filling.control.value);
         let entries = filling.leave();
-        if let Some(page) = &mut self.scripted {
-            page.fill(context, &entries);
-        }
-        wiped(entries);
         if let Some(glass) = &mut self.glass {
             glass.turn_to(node);
         }
+        if let Some(page) = &mut self.scripted {
+            page.fill(context, &entries);
+            if let Some(glass) = self.glass.as_mut().filter(|_| changed) {
+                page.show_edit(glass);
+            }
+        }
+        wiped(entries);
     }
     fn filled_in(&mut self, context: &mut Context, mut entries: Vec<(u32, Entry)>, then: Then) {
         self.picking = None;
@@ -303,6 +309,10 @@ impl Browser {
             return;
         };
         let node = filling.control.node;
+        let changed = filling.preview().is_some()
+            && entries.iter().any(|(n, entry)| {
+                *n == node && matches!(entry, Entry::Text(text) if *text != filling.control.value)
+            });
         drop(filling);
         if let Some(glass) = &mut self.glass {
             glass.turn_to(node);
@@ -314,6 +324,12 @@ impl Browser {
             }
             if then == Then::Send {
                 news = page.send_form(context, node);
+            } else if changed {
+                // Do not briefly put the old placeholder back while waiting
+                // for the page's scripts and suggestions to settle.
+                if let Some(glass) = &mut self.glass {
+                    page.show_edit(glass);
+                }
             }
         }
         wiped(entries);
@@ -361,8 +377,11 @@ impl Browser {
         let below = |builder| filling.below(builder, can_paste).owns_back(true);
         let height = glass.height_between(above(), below);
         glass.lift(Some(filling.control.node), height);
-        page.develop(glass);
-        let builder = if glass.publish_once(context, color, height) {
+        if !glass.has_backdrop(height) {
+            page.develop(glass);
+        }
+        let draft = filling.preview().map(|field| (filling.control.node, field));
+        let builder = if glass.publish_edit(context, color, height, draft) {
             glass.between(above(), height)
         } else {
             above()
