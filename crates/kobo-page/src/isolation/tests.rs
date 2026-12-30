@@ -3,7 +3,7 @@
 use crate::live::Status;
 use crate::net::Offline;
 use crate::{LivePage, Options};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What a page writes to the console whose server sends these headers.
 fn run(headers: &[(&str, &str)], script: &str) -> Vec<String> {
@@ -17,7 +17,8 @@ fn run(headers: &[(&str, &str)], script: &str) -> Vec<String> {
     p.end();
     for _ in 0..20_000 {
         match p.step(Duration::ZERO) {
-            Status::Until(t) => p.page().tasks.skip_to(t),
+            // `Atomics` goes by the clock of the device, which nobody can move.
+            Status::Until(t) => std::thread::sleep(t.saturating_duration_since(Instant::now())),
             Status::Idle | Status::Stopped => return p.page().console.clone(),
             Status::Busy | Status::Waiting => {}
         }

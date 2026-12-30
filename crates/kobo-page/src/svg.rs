@@ -1451,9 +1451,10 @@ mod tests {
     #[test]
     fn a_script_of_a_drawing_says_whether_it_waits() {
         let mut p = page("<svg><script id=s async href='data:text/javascript,'></script></svg>");
-        let code = "s.remove(); let was = s.async; s.removeAttribute('async'); \
-                    let made = document.createElementNS(s.namespaceURI, 'script'); \
-                    [was, s.async, made.async, s.defer, s.type].join()";
+        // Its name is only one of the window's while it is in the page.
+        let code = "let it = s; it.remove(); let was = it.async; it.removeAttribute('async'); \
+                    let made = document.createElementNS(it.namespaceURI, 'script'); \
+                    [was, it.async, made.async, it.defer, it.type].join()";
         assert_eq!(p.eval(code).as_deref(), Ok("true,false,true,false,"));
     }
 

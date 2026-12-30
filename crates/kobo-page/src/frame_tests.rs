@@ -45,6 +45,9 @@ impl Net for Answers {
     fn busy(&self) -> bool {
         !self.ready.is_empty()
     }
+    fn can_wait(&self) -> bool {
+        true
+    }
 }
 /// A page that has loaded, with all its frames, and the addresses it wanted.
 fn shown(frames: Frames, body: &str, inner: &'static str) -> (LivePage, Vec<String>) {
@@ -77,9 +80,7 @@ fn shown_saying(
     let mut p = LivePage::new("https://example.com/", options, Box::new(net));
     p.read(&format!("<!doctype html><body>{body}"));
     p.end();
-    for _ in 0..20 {
-        p.run(Duration::from_millis(50));
-    }
+    p.pass(Duration::from_secs(1));
     let asked = asked.borrow().clone();
     (p, asked)
 }
@@ -214,9 +215,7 @@ fn opening(script: &str) -> LivePage {
     p
 }
 fn settle(p: &mut LivePage) {
-    for _ in 0..10 {
-        p.run(Duration::from_millis(50));
-    }
+    p.pass(Duration::from_millis(500));
 }
 fn tab(p: &mut LivePage) {
     let key = crate::ui::Key::named("Tab");

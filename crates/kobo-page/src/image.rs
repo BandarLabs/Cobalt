@@ -1861,7 +1861,7 @@ mod tests {
                 f.style.width = '500px'",
         )
         .unwrap();
-        p.run(Duration::from_millis(200));
+        p.pass(Duration::from_millis(500));
         assert_eq!(p.eval(&format!("{ask} + loads")).unwrap(), "l1");
     }
     #[test]
