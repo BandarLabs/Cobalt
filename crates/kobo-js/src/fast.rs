@@ -1944,6 +1944,21 @@ fn pair(ops: &[Op], at: usize) -> Option<Step> {
                 want: true, a: x, ..
             },
         ) if looped && dst == a && x == a => Some(step_test_small::<GE>),
+        (
+            GetVar { depth: a, .. } | GetVarCheck { depth: a, .. },
+            GetVar { depth: b, .. } | GetVarCheck { depth: b, .. },
+        ) if a == b => {
+            let check = matches!(one, GetVarCheck { .. }) || matches!(two, GetVarCheck { .. });
+            match (a, check) {
+                (0, false) => Some(get_vars::<0, false>),
+                (0, true) => Some(get_vars::<0, true>),
+                (1, false) => Some(get_vars::<1, false>),
+                (1, true) => Some(get_vars::<1, true>),
+                (2, false) => Some(get_vars::<2, false>),
+                (2, true) => Some(get_vars::<2, true>),
+                _ => None,
+            }
+        }
         (GetLength { dst, .. }, TestLt { want: true, a, b }) if looped && b == dst && a != dst => {
             Some(length_test)
         }
@@ -1965,6 +1980,30 @@ step! {
         }
         put(regs, w.one::<WIDE>(), v);
         next!()
+    }
+}
+// Two reads from the same scope can share the walk to it. If either needs
+// a check, leave an empty slot to its own instruction. The first value must
+// already be in its register when the second instruction gets its turn.
+step! {
+    fn get_vars<const DEPTH: u32, const CHECK: bool>(m, regs, w, t, $) {
+        let mut e = m.vm.env;
+        for _ in 0..DEPTH {
+            e = m.vm.heap.env(e).parent;
+        }
+        let scope = m.vm.heap.env(e);
+        let first = scope.get(w.n);
+        if CHECK && first.is_empty() {
+            rest!()
+        }
+        put(regs, w.a, first);
+        let other = t[1].get();
+        let second = scope.get(other.n);
+        if CHECK && second.is_empty() {
+            next!()
+        }
+        put(regs, other.a, second);
+        next!(2)
     }
 }
 // The same from any distance.
@@ -4528,6 +4567,38 @@ mod cache_tests {
         let mut vm = Vm::new(Limits::default());
         let result = vm.eval_script(script, "cache").expect("script");
         assert_eq!(vm.describe(result), "true");
+    }
+
+    #[test]
+    fn paired_captures_check_each_read_and_see_changed_slots() {
+        check(
+            r#"
+            function outer(a, b) {
+                function sum() {
+                    let n = 0;
+                    for (let i = 0; i < 5; ++i) n += (a + b) + (x + y);
+                    return n;
+                }
+                function early() {
+                    for (let i = 0; i < 4; ++i) {
+                        try { sum(); return false }
+                        catch (e) { if (!(e instanceof ReferenceError)) throw e }
+                    }
+                    return true;
+                }
+                if (!early()) return false;
+                let x = a;
+                if (!early()) return false;
+                let y = b;
+                const first = 10 * (a + b);
+                if (sum() !== first) return false;
+                ++a;
+                y += 2;
+                return sum() === first + 15;
+            }
+            outer(1, 4) && outer(8, 3)
+        "#,
+        );
     }
 
     #[test]
