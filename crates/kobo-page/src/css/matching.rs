@@ -3171,7 +3171,7 @@ mod tests {
         // Both siblings must be using the same *ordered list*, not just
         // individual interned groups within it.
         let s = super::styles(&mut p.vm);
-        let recent = s.shared.recent[super::REGULAR_SLOTS..]
+        let recent = s.shared.recent[super::SHORT_SLOTS + super::REGULAR_SLOTS..]
             .iter()
             .flatten()
             .find(|r| r.rules.len() >= 180)
@@ -3189,6 +3189,18 @@ mod tests {
                 .as_deref(),
             Ok("8px/3px,179px/3px")
         );
+    }
+
+    #[test]
+    fn computed_style_reads_on_distinct_nodes_do_not_exhaust_the_stack() {
+        // In an optimized build a missed field lookup must still return
+        // through a jump. A call per element used to exhaust the JS stack.
+        let mut p = page_of("document.body.innerHTML = '<b></b>'.repeat(5000)");
+        let read = "let total = 0;
+            for (const el of document.querySelectorAll('b'))
+                if (getComputedStyle(el).order === '0') total++;
+            total";
+        assert_eq!(p.eval(read).as_deref(), Ok("5000"));
     }
 
     #[test]

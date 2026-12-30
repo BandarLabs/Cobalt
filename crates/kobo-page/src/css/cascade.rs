@@ -3388,6 +3388,20 @@ mod tests {
     }
 
     #[test]
+    fn the_last_winner_can_revert_through_several_layers() {
+        let mut p = read(
+            "<style>
+                @layer first, second, third;
+                @layer first { #x { padding-left: 2px; padding-left: 5px } }
+                @layer second { #x { padding-left: 9px; padding-left: revert-layer } }
+                @layer third { #x { padding-left: 12px; padding-left: revert-layer } }
+             </style><p id=x>text</p>",
+        );
+        let x = by_id(&mut p, "x");
+        assert_eq!(&*value(&mut p.vm, x, "padding-left"), "5px");
+    }
+
+    #[test]
     fn an_element_in_a_hidden_one_is_not_shown_whatever_it_says_itself() {
         let mut p = read(
             "<style>.off{display:none}</style><div class=off><p id=a style='display:block'>x</p>\
