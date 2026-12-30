@@ -7,7 +7,7 @@
 //! kept while elements are matched, and after a change they are asked for
 //! again. An answer that is the same as before is felt by nobody.
 
-use kobo_dom::select::{AttrTest, Comb, Part, Selector, SelectorList};
+use kobo_dom::select::{AttrTest, Comb, Part, Selector, SelectorList, State};
 use kobo_dom::{is_space, local_name, Dom, LocalName, NodeId, Text};
 use kobo_js::shape::QuickMap;
 use std::collections::HashSet;
@@ -205,6 +205,8 @@ pub struct Speaks {
     pub later: QuickMap<Name, Felt>,
     /// `:has()` looks at siblings somewhere.
     pub has_beside: bool,
+    /// Which scroll controls are in use can depend on layout.
+    pub steers: bool,
     /// Something in it hangs on more than is told here, so that any change
     /// may be felt by anybody.
     pub scoped: bool,
@@ -329,6 +331,10 @@ impl Speaks {
                     leads |= seen.loose;
                     seen.at = seen.at.across(*c);
                     from = i + 1;
+                }
+                Part::Element(e) if e.steers() => self.steers = true,
+                Part::State(State::TargetCurrent | State::TargetBefore | State::TargetAfter, _) => {
+                    self.steers = true;
                 }
                 Part::Id(t) => add(self.ids.entry(t.loose_key()).or_default(), &seen),
                 Part::Class(t) => add(self.classes.entry(t.loose_key()).or_default(), &seen),
