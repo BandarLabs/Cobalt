@@ -1377,7 +1377,10 @@ impl Painter<'_, '_> {
             if n.is_some() {
                 let is_flowing = |k: &&Id| {
                     let l = self.d.look(**k);
-                    !l.is_out() && !l.floats()
+                    // White space between two blocks shows nothing.
+                    let is_text = matches!(self.d.kind(**k), Kind::Text(_));
+                    let is_shown = !is_text || !self.d.place(**k).fragments.is_empty();
+                    !l.is_out() && !l.floats() && is_shown
                 };
                 if self.d.kids(up).iter().find(is_flowing) != Some(&i) {
                     break;
