@@ -1671,6 +1671,10 @@ impl Flow {
             let mut m = run.mode.sides(n.place.margin);
             let height = got.size[b];
             let [mut first, mut last] = self.lines_from(p.id, &got, run.mode);
+            if n.rare.as_ref().is_some_and(|r| r.lineless[0]) {
+                // A table with no line in its first row is like an empty box.
+                (first, last) = (None, None);
+            }
             if from_below {
                 std::mem::swap(&mut m.before, &mut m.after);
                 [first, last] = [first, last].map(|y| y.map(|y| height - y));

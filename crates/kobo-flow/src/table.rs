@@ -204,13 +204,21 @@ impl Flow {
             }
             stray.clear();
         };
-        for &k in kids.iter() {
-            let l = &self.node(k).look;
-            let is_box = !matches!(self.node(k).kind, Kind::Text(_) | Kind::Replaced(_));
-            if is_box && takes(l.display) && !l.is_out() {
+        let belongs = |flow: &Flow, k: Id| {
+            let n = flow.node(k);
+            let is_box = !matches!(n.kind, Kind::Text(_) | Kind::Replaced(_));
+            is_box && takes(n.look.display) && !n.look.is_out()
+        };
+        for (i, &k) in kids.iter().enumerate() {
+            // White space that is kept shows before what gets a cell of its own.
+            let is_between = |flow: &Flow| {
+                let next = kids[i..].iter().find(|&&k| !flow.is_white(k));
+                flow.is_blank(k) || next.is_none_or(|&k| belongs(flow, k))
+            };
+            if belongs(self, k) {
                 done(self, &mut stray, &mut out);
                 out.push(k);
-            } else if stray.is_empty() && self.is_white(k) {
+            } else if stray.is_empty() && self.is_white(k) && is_between(self) {
                 self.leave_out(k);
             } else {
                 stray.push(k);
@@ -798,10 +806,14 @@ impl Flow {
                 VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
             );
             let goes_along = self.node(c.id).look.mode.vertical == mode.vertical;
-            if by_base && c.rows == 1 && goes_along && self.has_contents(c.id) {
+            let has_line = c.rows == 1 && goes_along && self.has_contents(c.id);
+            let up = match has_line {
+                true => self.lines_from(c.id, &got, mode)[0],
+                false => None,
+            };
+            is_lined[c.row] |= up.is_some();
+            if by_base && has_line {
                 // One without a line stands on its contents.
-                let up = self.lines_from(c.id, &got, mode)[0];
-                is_lined[c.row] |= up.is_some();
                 let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
                 bases[c.row] = bases[c.row].max(up);
                 below[c.row] = below[c.row].max(tall - up);
@@ -999,10 +1011,11 @@ impl Flow {
             _ => [true, false].into_iter().find_map(|is_own| {
                 (g.cells.iter())
                     .filter(|c| c.row == n && (c.rows == 1) == is_own)
-                    .map(|_| tops[n] + heights[n])
+                    .map(|c| tops[n] + heights[n] - self.edge_below(c.id, mode))
                     .reduce(f32::max)
             }),
         };
+        let stands = [of_row(0), of_row(bases.len().saturating_sub(1))];
         let ends = [is_lined.first(), is_lined.last()];
         let lineless = ends.map(|l| l == Some(&false));
         if lineless != [false; 2] || self.node(id).rare.is_some() {
@@ -1010,8 +1023,8 @@ impl Flow {
         }
         Got {
             size: mode.of(width, height),
-            first: of_row(0),
-            last: of_row(bases.len().saturating_sub(1)),
+            first: stands[0],
+            last: stands[1],
         }
     }
     /// How far `position: relative` takes each row, with the group it is in.

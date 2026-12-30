@@ -1472,8 +1472,8 @@ impl Flow {
         };
         // The lines a grid stands on are those of its first and its last row.
         let mut lines: [Option<f32>; 2] = [None; 2];
-        let mut first_at = (usize::MAX, false, usize::MAX);
-        let mut last_at = (0, false, 0);
+        let mut first_at = (usize::MAX, 0, usize::MAX);
+        let mut last_at = (0, 0, 0);
         let shims = [0, 1].map(|i| self.shims(&mut f, i));
         if f.shims.iter().any(|s| !s.is_empty()) {
             for n in 0..f.plan.items.len() {
@@ -1487,9 +1487,14 @@ impl Flow {
         }
         let mut stood = Vec::new();
         for (n, &(k, spans)) in f.plan.items.iter().enumerate() {
-            // One that shares the last line of its rows is not on their first.
-            let shares = |is_end: bool| shims[1][n].is_some_and(|s| s.0 == is_end);
-            let here = (spans[1].at, !shares(false), spans[0].at);
+            // Those that share a line come before the others, and first of all
+            // those that share the line at this end of their rows.
+            let shares = |is_end: bool| match shims[1][n] {
+                Some(s) if s.0 == is_end => 2,
+                Some(_) => 1,
+                None => 0,
+            };
+            let here = (spans[1].at, 2 - shares(false), spans[0].at);
             let there = (spans[1].end(), shares(true), spans[0].end());
             let ends = [here < first_at, there > last_at];
             if !keeps && ends == [false; 2] {
