@@ -14,6 +14,12 @@ const PATIENCE: Duration = Duration::from_secs(1);
 /// A build that checks every access is slow to notice that time is up.
 const LATE: Duration = Duration::from_secs(8);
 
+thread_local! {
+    /// One for all pages. Reading the fonts anew for each takes most of the
+    /// time there is, and leaves a few pages a second.
+    static BOOK: Rc<FontBook> = Rc::new(FontBook::new());
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&first, bytes)) = data.split_first() else {
         return;
@@ -24,7 +30,7 @@ fuzz_target!(|data: &[u8]| {
         beside: 24 << 20,
         patience: PATIENCE,
         // Without one there is nothing to draw, and nothing is laid out.
-        book: Some(Rc::new(FontBook::new())),
+        book: Some(BOOK.with(Rc::clone)),
         ..Options::default()
     };
     let mut page = LivePage::new("https://example.org/", options, Box::new(Offline::new()));
