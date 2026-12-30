@@ -207,8 +207,16 @@ pub fn is_odd(vm: &mut Vm, n: NodeId, dress: &Dress) -> bool {
     // Items that do not show have no number, and others may be items too.
     let is_item = dress.shows == Shows::Box && dress.item;
     let dom = &page(vm).dom;
+    let is_usual = dom.is_html(n, &local_name!("li"));
+    // One that stands deeper in its list counts with those beside the box it is
+    // in.
+    let is_deeper = |up: NodeId| {
+        !["ol", "ul", "menu"]
+            .iter()
+            .any(|t| dom.is_html(up, &LocalName::from(*t)))
+    };
     has_numbers(&dress.list.kind)
-        && is_item != dom.is_html(n, &local_name!("li"))
+        && (is_item != is_usual || is_item && dom.parent(n).is_some_and(is_deeper))
         // The sign of a summary is no number unless it is asked for.
         && dom.is_element(n)
 }

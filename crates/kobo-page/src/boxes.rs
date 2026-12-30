@@ -1735,6 +1735,10 @@ impl Work<'_> {
                     None
                 }
                 (Some((dress, text, kind)), had) => {
+                    if dress.item && lists::has_numbers(&dress.list.kind) {
+                        // It takes a number from those that come after it.
+                        d.numbers.get_or_insert_with(QuickMap::default);
+                    }
                     let id = match had {
                         Some(id) => {
                             d.flow.set_look(id, dress.look.clone());
