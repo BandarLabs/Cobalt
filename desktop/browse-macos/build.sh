@@ -46,6 +46,7 @@ fi
 wait "$engine"
 cp "$work/Smalt.icns" "$app/Contents/Resources/"
 cp "$here/engine/target/$profile/browse-engine" "$app/Contents/MacOS/"
+cp "$here/../../apps/browser/data/adaway.txt" "$app/Contents/Resources/"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 revision=$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)
 plutil -replace SmaltRevision -string "$revision" "$app/Contents/Info.plist"

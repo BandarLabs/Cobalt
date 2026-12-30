@@ -28,7 +28,7 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/usr/lib/smalt"
 install -d "$app"
 install -m755 "$here/smalt" "$binary" "$app/"
-install -m644 "$here/browser.py" "$here/tiles.py" "$here/wire.py" "$here/smalt.svg" "$root/LICENSE" "$app/"
+install -m644 "$here/browser.py" "$here/tiles.py" "$here/wire.py" "$here/smalt.svg" "$root/LICENSE" "$root/apps/browser/data/adaway.txt" "$app/"
 "${CC:-cc}" -O2 -Wall -Wextra -fPIC -shared -o "$app/tiles_gl.so" "$here/tiles_gl.c" -lGL
 # Keep a standalone archive for trying the browser without installing it.
 arch=$(dpkg --print-architecture)

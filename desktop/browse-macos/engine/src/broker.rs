@@ -480,6 +480,14 @@ fn tell(m: &Msg) {
     let _ = m.send(&mut stdout().lock());
 }
 
+fn allows(p: &Page, url: &str, report: bool, blocks: bool) -> bool {
+    kobo_web_document::Url::parse(url).is_ok_and(|url| {
+        let to = url.upgraded();
+        !(blocks && left_out::is_left_out(&p.url, &to))
+            && (!report || left_out::is_same_owner(&p.url, &to))
+    })
+}
+
 pub fn write_request(m: Msg, r: &Request) -> Msg {
     let step = match r.step {
         Step::No => 0,
@@ -1177,6 +1185,17 @@ impl Broker {
                 }
                 return self.more();
             }
+            // The network process follows no redirects itself. Apply the same
+            // page rules here as for an initial request, before the next hop.
+            if f.id != DOCUMENT {
+                if let Some((_, p)) = self.pages.get(&f.page) {
+                    if !allows(p, &next.href(), f.request.report, self.blocks) {
+                        self.tabs.entry(f.tab).or_default().left_out += 1;
+                        let _ = p.to.send(Msg::new(b'X', f.tab).num(f.id).with("left out"));
+                        return self.more();
+                    }
+                }
+            }
             f.request.is_sent_on(&head, &f.url, &next);
             f.why = f.why.through(&f.url.href(), &f.request.method);
             f.url = next;
@@ -1612,13 +1631,7 @@ impl Broker {
                 }
                 // A page may say anything of itself, so this is said here.
                 r.introduce();
-                let to = kobo_web_document::Url::parse(&r.url)
-                    .ok()
-                    .map(|u| u.upgraded());
-                let goes = to.is_some_and(|to| {
-                    !(self.blocks && left_out::is_left_out(&p.url, &to))
-                        && (!r.report || left_out::is_same_owner(&p.url, &to))
-                });
+                let goes = allows(p, &r.url, r.report, self.blocks);
                 let t = self.tabs.entry(tab).or_default();
                 let url = protected(&r.url).filter(|_| goes && id != DOCUMENT);
                 if let Some(url) = url {
@@ -2858,6 +2871,23 @@ mod tests {
     /// What the window was told since this was asked last.
     fn window_heard() -> Vec<Msg> {
         super::TOLD.with(|t| std::mem::take(&mut *t.borrow_mut()))
+    }
+
+    #[test]
+    fn the_ad_switch_also_applies_after_a_redirect() {
+        for blocks in [true, false] {
+            let (mut b, net) = broker();
+            b.blocks = blocks;
+            ask(&mut b, 1, 42, "https://front.example/banner", Rank::Usual);
+            answers(
+                &mut b,
+                &net,
+                302,
+                &["", "location", "https://ads.youtube.com/show"],
+            );
+            assert_eq!(sent(&net).0.len(), usize::from(!blocks));
+            assert_eq!(b.tabs[&1].left_out, u32::from(blocks));
+        }
     }
 
     #[test]
