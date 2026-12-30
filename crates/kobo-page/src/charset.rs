@@ -75,6 +75,11 @@ impl Bytes {
 /// `text/html; charset=utf-8`.
 pub fn of_type(content_type: &str) -> Option<String> {
     let lower = content_type.to_ascii_lowercase();
+    let own = crate::script::essence(&lower);
+    if matches!(&*own, "application/json" | "text/json") || own.ends_with("+json") {
+        // It has only one, whatever the server says.
+        return Some("utf-8".into());
+    }
     let at = lower.split(';').skip(1).find_map(|p| {
         let value = p.trim().strip_prefix("charset")?;
         value.trim_start().strip_prefix('=')
@@ -442,6 +447,13 @@ mod tests {
             found = found.or(b.read(piece, false).1);
         }
         assert_eq!(found.map(|e| e.name()), Some("Big5"));
+    }
+    #[test]
+    fn a_file_of_data_has_only_one_encoding_whatever_is_said_of_it() {
+        for kind in ["application/json", "text/json;charset=big5", "a/b+JSON"] {
+            assert_eq!(of_type(kind).as_deref(), Some("utf-8"), "{kind}");
+        }
+        assert_eq!(of_type("text/plain"), None);
     }
     #[test]
     fn a_letter_cut_in_two_by_the_network_is_read_whole() {

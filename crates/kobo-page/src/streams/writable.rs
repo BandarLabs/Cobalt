@@ -362,9 +362,28 @@ pub fn create(
     size: Value,
 ) -> Res<Obj> {
     let proto = crate::idl::install(vm, &WRITABLE_STREAM);
+    create_as(vm, proto, sink, start, mark, size)
+}
+/// The same for an interface that has this one as its parent.
+pub fn create_as(
+    vm: &mut Vm,
+    proto: Obj,
+    sink: Sink,
+    start: super::readable::Start,
+    mark: f64,
+    size: Value,
+) -> Res<Obj> {
     let s = new_stream(vm, proto);
     set_up(vm, s, sink, start, mark, size)?;
     Ok(s)
+}
+/// What a stream with a sink of our own was made with, until it is over.
+pub fn native_state(vm: &mut Vm, s: Obj) -> Option<Value> {
+    let controller = of::<Writable>(vm, s).controller?;
+    match of::<Controller>(vm, controller).sink {
+        Sink::Native { state, .. } => Some(state),
+        _ => None,
+    }
 }
 fn set_up(
     vm: &mut Vm,

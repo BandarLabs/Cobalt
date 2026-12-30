@@ -13,34 +13,30 @@ pub struct Initial {
 /// marks around it as well, and white space before it. The second number is
 /// where that white space ends.
 fn first_letter(t: &str) -> Option<(usize, usize)> {
+    use unicode_properties::{GeneralCategory as C, UnicodeGeneralCategory};
+    use unicode_segmentation::UnicodeSegmentation;
+
     let from = t.len() - t.trim_start().len();
-    let is_mark = |c: char| {
-        !c.is_alphanumeric()
-            && (c.is_ascii_punctuation()
-                || matches!(
-                    c,
-                    '\u{a1}' | '\u{a7}' | '\u{ab}' | '\u{b6}' | '\u{b7}' | '\u{bb}' | '\u{bf}'
-                )
-                || matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
-                || matches!(c, '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}')
-                || matches!(c, '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' | '\u{ff3b}'..='\u{ff65}'))
-            && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
-    };
-    let joins = |c: char| matches!(c, '\u{300}'..='\u{36f}' | '\u{fe00}'..='\u{fe0f}' | '\u{200d}');
     let mut to = from;
     let mut has_letter = false;
-    for c in t[from..].chars() {
-        let goes_on = match has_letter {
-            false => {
-                has_letter = !is_mark(c);
-                !c.is_whitespace()
+    for cluster in t[from..].graphemes(true) {
+        let first = cluster.chars().next()?;
+        // CSS takes adjacent Ps, Pe, Pi, Pf and Po punctuation along with
+        // the first typographic character. Keep its entire grapheme together.
+        if !matches!(
+            first.general_category(),
+            C::OpenPunctuation
+                | C::ClosePunctuation
+                | C::InitialPunctuation
+                | C::FinalPunctuation
+                | C::OtherPunctuation
+        ) {
+            if has_letter || first.is_whitespace() {
+                break;
             }
-            true => is_mark(c) || joins(c),
-        };
-        if !goes_on {
-            break;
+            has_letter = true;
         }
-        to += c.len_utf8();
+        to += cluster.len();
     }
     (to > from).then_some((to, from))
 }
@@ -264,6 +260,10 @@ mod tests {
         assert_eq!(first_letter(" \n\u{201c}Once\u{201d}"), Some((6, 2)));
         assert_eq!(first_letter("a). b"), Some((3, 0)));
         assert_eq!(first_letter("e\u{301}t"), Some((3, 0)));
+        assert_eq!(first_letter("᜵T᜵est"), Some((7, 0)));
+        assert_eq!(first_letter("A—B"), Some((1, 0)));
+        assert_eq!(first_letter("A_B"), Some((1, 0)));
+        assert_eq!(first_letter("🇵🇭!abc"), Some((9, 0)));
         assert_eq!(first_letter("$5"), Some((1, 0)));
         assert_eq!(first_letter("  "), None);
     }

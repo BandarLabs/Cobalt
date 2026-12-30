@@ -1,9 +1,12 @@
 //! `CompressionStream` and `DecompressionStream`.
 
 use super::transform::{self, Transformer};
-use super::{buffer, hold, host_data, is, of};
+use super::{brotli, buffer, hold, host_data, is, of};
 use crate::idl::{illegal_this, need, ro, Interface, INTERFACE};
 use crate::page::page;
+use brotli_decompressor::{
+    BrotliDecoderTakeOutput, BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc,
+};
 use kobo_js::data::Kind;
 use kobo_js::vm::NativeFn;
 use kobo_js::{Call, Obj, Res, Value, Vm};
@@ -48,6 +51,7 @@ pub enum Format {
     Deflate,
     Raw,
     Gzip,
+    Brotli,
 }
 fn make(vm: &mut Vm, c: &Call, i: &'static Interface) -> Res<Value> {
     if !c.is_construct() {
@@ -60,6 +64,7 @@ fn make(vm: &mut Vm, c: &Call, i: &'static Interface) -> Res<Value> {
         "deflate" => Format::Deflate,
         "deflate-raw" => Format::Raw,
         "gzip" => Format::Gzip,
+        "brotli" => Format::Brotli,
         _ => return Err(vm.type_error(&format!("'{name}' is not a format that is known here."))),
     };
     let proto = page(vm).proto_for(c, i).resolve(vm)?;
@@ -200,7 +205,7 @@ impl Sum {
     }
     fn add(&mut self, data: &[u8]) {
         match self.format {
-            Format::Raw => {}
+            Format::Raw | Format::Brotli => {}
             Format::Deflate => self.adler.add(data),
             Format::Gzip => {
                 self.crc.add(data);
@@ -210,22 +215,31 @@ impl Sum {
     }
     fn trailer(&self) -> Vec<u8> {
         match self.format {
-            Format::Raw => Vec::new(),
+            Format::Raw | Format::Brotli => Vec::new(),
             Format::Deflate => self.adler.get().to_be_bytes().to_vec(),
             Format::Gzip => [self.crc.0.to_le_bytes(), self.len.to_le_bytes()].concat(),
         }
     }
 }
 
+enum With {
+    Oxide(Box<CompressorOxide>),
+    Brotli(Box<brotli::Packer>),
+}
 pub struct Compressor {
-    with: Box<CompressorOxide>,
+    with: With,
     sum: Sum,
     begun: bool,
 }
 impl Compressor {
     pub fn new(format: Format) -> Compressor {
-        let mut with = Box::<CompressorOxide>::default();
-        with.set_format_and_level(DataFormat::Raw, 6);
+        let with = if format == Format::Brotli {
+            With::Brotli(Box::new(brotli::Packer::new()))
+        } else {
+            let mut with = Box::<CompressorOxide>::default();
+            with.set_format_and_level(DataFormat::Raw, 6);
+            With::Oxide(with)
+        };
         Compressor {
             with,
             sum: Sum::new(format),
@@ -241,9 +255,14 @@ impl Compressor {
         out.extend(self.sum.trailer());
     }
     fn run(&mut self, mut data: &[u8], out: &mut Vec<u8>, flush: TDEFLFlush) {
+        let with = match &mut self.with {
+            With::Oxide(with) => with,
+            With::Brotli(with) if flush == TDEFLFlush::Finish => return with.end(out),
+            With::Brotli(with) => return with.push(data, out),
+        };
         if !std::mem::replace(&mut self.begun, true) {
             match self.sum.format {
-                Format::Raw => {}
+                Format::Raw | Format::Brotli => {}
                 Format::Deflate => out.extend([0x78, 0x9c]),
                 Format::Gzip => out.extend([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]),
             }
@@ -251,7 +270,7 @@ impl Compressor {
         let mut part = vec![0; 16 << 10];
         loop {
             let (status, read, written) =
-                miniz_oxide::deflate::core::compress(&mut self.with, data, &mut part, flush);
+                miniz_oxide::deflate::core::compress(with, data, &mut part, flush);
             out.extend_from_slice(&part[..written]);
             data = &data[read..];
             if status != TDEFLStatus::Okay || (data.is_empty() && written < part.len()) {
@@ -268,8 +287,45 @@ enum Stage {
     Trailer(Vec<u8>),
     Done,
 }
+enum From {
+    Inflate(Box<InflateState>),
+    Brotli(Box<BrotliState<Room, Room, Room>>),
+}
+type Room = StandardAlloc;
+/// The most that is kept of what was unpacked, to repeat things from. More
+/// than servers may use, and still little enough for a reader.
+const KEPT: i32 = 32 << 20;
+/// Unpacks a part. True when that was the last.
+fn unpack(
+    with: &mut BrotliState<Room, Room, Room>,
+    data: &mut &[u8],
+    out: &mut Vec<u8>,
+) -> Result<bool, &'static str> {
+    let (mut left, mut at) = (data.len(), 0);
+    let mut size = 0;
+    let got = BrotliDecompressStream(
+        &mut left,
+        &mut at,
+        data,
+        &mut 0,
+        &mut 0,
+        &mut [],
+        &mut 0,
+        with,
+    );
+    *data = &data[at..];
+    out.extend_from_slice(BrotliDecoderTakeOutput(with, &mut size));
+    match got {
+        BrotliResult::ResultFailure => Err(DAMAGED),
+        _ if with.ringbuffer_size > KEPT => Err("The compressed data needs too much memory."),
+        BrotliResult::NeedsMoreInput => Ok(false),
+        BrotliResult::NeedsMoreOutput => Ok(false),
+        BrotliResult::ResultSuccess => Ok(true),
+    }
+}
+const DAMAGED: &str = "The compressed data is damaged.";
 pub struct Decompressor {
-    with: Box<InflateState>,
+    with: From,
     sum: Sum,
     stage: Stage,
 }
@@ -278,7 +334,14 @@ const PART: usize = 64 << 10;
 impl Decompressor {
     pub fn new(format: Format) -> Decompressor {
         Decompressor {
-            with: InflateState::new_boxed(DataFormat::Raw),
+            with: match format {
+                Format::Brotli => From::Brotli(Box::new(BrotliState::new(
+                    Room::default(),
+                    Room::default(),
+                    Room::default(),
+                ))),
+                _ => From::Inflate(InflateState::new_boxed(DataFormat::Raw)),
+            },
             sum: Sum::new(format),
             stage: Stage::Head(Vec::new()),
         }
@@ -301,8 +364,19 @@ impl Decompressor {
                     self.stage = Stage::Body;
                 }
                 Stage::Body => {
+                    let with = match &mut self.with {
+                        From::Inflate(with) => with,
+                        From::Brotli(with) => {
+                            if unpack(with, data, out)? {
+                                self.stage = Stage::Done;
+                            } else if out.is_empty() {
+                                return Ok(false);
+                            }
+                            return Ok(true);
+                        }
+                    };
                     let mut part = vec![0; PART];
-                    let r = inflate(&mut self.with, data, &mut part, MZFlush::None);
+                    let r = inflate(with, data, &mut part, MZFlush::None);
                     *data = &data[r.bytes_consumed..];
                     part.truncate(r.bytes_written);
                     self.sum.add(&part);
@@ -313,7 +387,7 @@ impl Decompressor {
                         Ok(_) if data.is_empty() => return Ok(false),
                         Ok(_) if !out.is_empty() => return Ok(true),
                         Err(MZError::Buf) if data.is_empty() => return Ok(false),
-                        _ => return Err("The compressed data is damaged."),
+                        _ => return Err(DAMAGED),
                     }
                 }
                 Stage::Trailer(tail) => {
@@ -339,7 +413,7 @@ impl Decompressor {
 fn header(format: Format, h: &[u8]) -> Result<Option<usize>, &'static str> {
     const BAD: &str = "The compressed data does not begin as it should.";
     match format {
-        Format::Raw => Ok(Some(0)),
+        Format::Raw | Format::Brotli => Ok(Some(0)),
         Format::Deflate => {
             if h.first().is_some_and(|&b| b & 15 != 8 || b >> 4 > 7) {
                 return Err(BAD);

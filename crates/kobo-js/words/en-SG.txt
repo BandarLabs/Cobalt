@@ -1,0 +1,31 @@
+en||SG|en-001
+%locale
+accounts ¤#;(¤#)
+signs USD=US$ JPY=JP¥ SGD=$
+twelve yes
+dates dd/MM/y|MM/y|dd/MM|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|d/M/yy
+%relative
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+-1=last mth|0=this mth|1=next mth;in # mth;# mth ago
+
+
+-1=last qtr|0=this qtr|1=next qtr;1in # qtr|5in # qtrs;1# qtr ago|5# qtrs ago
+-1=last qtr|0=this qtr|1=next qtr;in # qtr;# qtr ago
+
+
+

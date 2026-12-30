@@ -5,25 +5,26 @@
 
 use crate::page::Page;
 use kobo_dom::{local_name, NodeId, Text};
+use kobo_js::shape::QuickMap;
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{BuildHasher, Hash};
 
 #[derive(Default)]
 pub struct Memo {
     /// The version of the tree and of what controls are like these are for.
     seen: (u64, u64),
     /// The option a `select` stands at.
-    pub chosen: HashMap<NodeId, Option<NodeId>>,
+    pub chosen: QuickMap<NodeId, Option<NodeId>>,
     /// The button that sends a form when a field in it is left with Enter.
-    pub sends: HashMap<NodeId, Option<NodeId>>,
+    pub sends: QuickMap<NodeId, Option<NodeId>>,
     /// Whether there is something to fill in in a form.
-    pub is_filled_in: HashMap<NodeId, bool>,
+    pub is_filled_in: QuickMap<NodeId, bool>,
     /// Whether one of these radio buttons is on, by name, form and tree.
     pub is_on: HashMap<(Text, Option<NodeId>, NodeId), bool>,
     /// The trees whose labels are all known.
-    whole: HashMap<NodeId, ()>,
+    whole: QuickMap<NodeId, ()>,
     /// The first label for each `id` in a tree.
-    pub labels: HashMap<NodeId, HashMap<Text, NodeId>>,
+    pub labels: QuickMap<NodeId, HashMap<Text, NodeId>>,
 }
 impl Memo {
     pub fn forget(&mut self) {
@@ -32,9 +33,9 @@ impl Memo {
 }
 
 /// What is known, or else what `work` finds out.
-pub fn ask<K: Eq + Hash, V: Copy>(
+pub fn ask<K: Eq + Hash, V: Copy, H: BuildHasher>(
     p: &Page,
-    of: fn(&mut Memo) -> &mut HashMap<K, V>,
+    of: fn(&mut Memo) -> &mut HashMap<K, V, H>,
     key: K,
     work: impl FnOnce() -> V,
 ) -> V {

@@ -7,6 +7,7 @@ use crate::page::{page, Part};
 use kobo_dom::Text;
 use kobo_js::Vm;
 use std::any::Any;
+use std::collections::BTreeMap;
 
 pub trait Shell {
     fn alert(&mut self, _message: &str) {}
@@ -55,6 +56,17 @@ pub trait Shell {
     fn sound(&mut self) -> bool {
         false
     }
+
+    /// Whether something of a page may fill the whole screen. That is refused
+    /// unless a program says that there is a way back from it, as a reader
+    /// without a keyboard has no key to leave it with.
+    fn may_fill(&mut self) -> bool {
+        false
+    }
+    /// Something does so from now on, or no longer. It fills the view that the
+    /// page has, so nothing has to be done for it. Who can give the page more
+    /// room does so here. [`crate::whole::leave_all`] is the way back.
+    fn fill(&mut self, _on: bool) {}
 
     /// The databases of an origin with their plans, which are bytes that mean
     /// something only to the page. Asked for once, and nothing else before it.
@@ -110,6 +122,77 @@ pub enum Kept {
     Full,
 }
 
+/// Databases that last as long as the program does, for one that has no better
+/// place for them.
+#[derive(Default)]
+pub struct Memory {
+    /// The plan of each, by its origin and its name.
+    pub plans: BTreeMap<(String, Text), Vec<u8>>,
+    /// Heads and values, by the database, the store and the key.
+    pub records: BTreeMap<Place, (Vec<u8>, Vec<u8>)>,
+    /// How often a value was read.
+    pub read: usize,
+    pub full: bool,
+}
+type Place = ((String, Text), u32, Vec<u8>);
+impl Memory {
+    pub fn databases(&self, origin: &str) -> Vec<(Text, Vec<u8>)> {
+        let own = self.plans.iter().filter(|p| p.0 .0 == origin);
+        own.map(|(at, p)| (at.1.clone(), p.clone())).collect()
+    }
+    pub fn records(&self, origin: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
+        let of = |at: &Place| at.0 .0 == origin && at.0 .1 == *database;
+        let own = self.records.iter().filter(|r| of(r.0));
+        own.map(|(at, r)| (at.1, r.0.clone())).collect()
+    }
+    pub fn record(
+        &mut self,
+        origin: &str,
+        database: &Text,
+        store: u32,
+        key: &[u8],
+    ) -> Option<Vec<u8>> {
+        self.read += 1;
+        let at = ((origin.into(), database.clone()), store, key.to_vec());
+        self.records.get(&at).map(|r| r.1.clone())
+    }
+    pub fn keep(&mut self, origin: &str, database: &Text, changes: &[Change]) -> Kept {
+        if self.full {
+            return Kept::Full;
+        }
+        let name = (origin.to_string(), database.clone());
+        for c in changes {
+            match *c {
+                Change::Plan(p) => {
+                    self.plans.insert(name.clone(), p.to_vec());
+                }
+                Change::Gone => {
+                    self.plans.remove(&name);
+                    self.records.retain(|at, _| at.0 != name);
+                }
+                Change::StoreGone(s) => self.records.retain(|at, _| at.0 != name || at.1 != s),
+                Change::Record {
+                    store,
+                    key,
+                    head,
+                    value,
+                } => {
+                    let at = (name.clone(), store, key.to_vec());
+                    let r = self.records.entry(at).or_default();
+                    r.0 = head.to_vec();
+                    if let Some(v) = value {
+                        r.1 = v.to_vec();
+                    }
+                }
+                Change::RecordGone { store, key } => {
+                    self.records.remove(&(name.clone(), store, key.to_vec()));
+                }
+            }
+        }
+        Kept::Yes
+    }
+}
+
 /// A page with nothing around it. Its cookies last as long as it does.
 #[derive(Default)]
 pub struct Alone {
@@ -144,6 +227,8 @@ pub fn shell(vm: &mut Vm) -> &mut dyn Shell {
 }
 pub fn set_shell(vm: &mut Vm, shell: Box<dyn Shell>) {
     page(vm).part::<Held>().0 = shell;
+    #[cfg(feature = "offline")]
+    crate::offline::begin(vm);
 }
 
 #[cfg(test)]
@@ -292,10 +377,41 @@ mod tests {
         );
         p.act(|vm| {
             let (key, new): (Text, Text) = ("a".into(), "2".into());
-            crate::storage::changed_elsewhere(vm, false, Some(&key), Some(&new), PAGE)
+            let origin = "https://example.com";
+            crate::storage::changed_elsewhere(vm, origin, Some(&key), Some(&new), PAGE);
+            Ok(())
         });
         p.run(Duration::from_secs(1));
         says(&mut p, "log + localStorage.a", "a,1,2,true2");
+    }
+    #[test]
+    fn what_another_origin_changes_is_not_told_to_a_page() {
+        let mut p = open("var log = 0; onstorage = () => log++; localStorage.a = 1");
+        p.act(|vm| {
+            let (key, new): (Text, Text) = ("a".into(), "2".into());
+            let origin = "https://example.net";
+            crate::storage::changed_elsewhere(vm, origin, Some(&key), Some(&new), PAGE);
+            Ok(())
+        });
+        p.run(Duration::from_secs(1));
+        says(&mut p, "log + localStorage.a", "01");
+    }
+    #[test]
+    fn a_page_holds_nothing_any_more_once_the_reader_has_cleared_it() {
+        let mut p = open(
+            "var log = []; onstorage = e => log.push(e.key, e.storageArea === localStorage);
+            localStorage.a = 1; sessionStorage.b = 2",
+        );
+        p.act(|vm| {
+            crate::storage::forget(vm);
+            Ok(())
+        });
+        p.run(Duration::from_secs(1));
+        says(
+            &mut p,
+            "[localStorage.length, sessionStorage.length, localStorage.a, log].join()",
+            "0,0,,,true,,false",
+        );
     }
     #[test]
     fn what_libraries_look_for_before_they_start_is_there() {

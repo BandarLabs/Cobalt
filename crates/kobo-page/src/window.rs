@@ -11,11 +11,12 @@ use crate::page::{page, wrap, Page, Part};
 use crate::shell::shell;
 use crate::url::Url;
 use crate::windows::{self, realm_around, MAIN};
-use kobo_dom::Text;
+use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::atom::Atom;
 use kobo_js::data::Kind;
+use kobo_js::heap::flag;
 use kobo_js::shape::attr;
-use kobo_js::{Call, HostClass, Marker, Obj, Prop, Res, Value, Vm};
+use kobo_js::{Call, HostClass, Marker, Obj, Places, Prop, Res, Value, Vm};
 use std::any::Any;
 use std::rc::Rc;
 
@@ -52,7 +53,9 @@ static ATTRS: &[Attr] = &[
     .replaceable(),
     ro("isSecureContext", |vm, _| Ok(Value::bool(is_secure(vm)))),
     ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
-    ro("originAgentCluster", |_, _| Ok(Value::FALSE)),
+    ro("originAgentCluster", |vm, _| {
+        Ok(Value::bool(page(vm).origin.is_apart()))
+    }),
     ro("closed", |vm, _| {
         let r = vm.realm();
         let p = page(vm);
@@ -134,6 +137,8 @@ static METHODS: &[Method] = &[
     }),
     op("stop", 0, |vm, _| {
         crate::fetch::load::stop_all(vm);
+        crate::navigation::stop(vm)?;
+        frame::stop_loading(vm)?;
         Ok(Value::UNDEFINED)
     }),
     op("focus", 0, crate::focus::windows::focus_window),
@@ -230,6 +235,9 @@ pub fn open_member(vm: &mut Vm, name: &str, args: &[Value]) -> Res<Value> {
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
     let p = page(vm);
     if let Some(doc) = p.document.filter(|_| p.realm != MAIN && c.data < 2) {
+        // How large the frame is hangs on the page around it.
+        crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
         let s = crate::css::watch::screen_of(vm, doc);
         let side = if c.data == 0 { s.width } else { s.height };
         return Ok(Value::num(side.round()));
@@ -248,17 +256,30 @@ fn message(vm: &mut Vm, c: &Call, i: usize) -> Res<String> {
     }
     Ok(vm.to_text(v)?.to_string())
 }
-/// Whether nobody between here and the page's server can have changed it.
+/// Whether nobody between here and the page's server can have changed it, or a
+/// page that it is in.
 pub fn is_secure(vm: &mut Vm) -> bool {
     if let Some(secure) = crate::workers::is_secure(vm) {
         return secure;
     }
-    let url = windows::address(vm);
-    let Some(u) = Url::parse(&url, None) else {
+    let p = page(vm);
+    let mut doc = p.document;
+    while let Some(d) = doc {
+        if !comes_safely(&windows::address_of(p, d)) {
+            return false;
+        }
+        doc = crate::frame::around(p, d).map(|n| p.dom.node(n).doc);
+    }
+    p.document.is_some()
+}
+pub fn comes_safely(url: &str) -> bool {
+    // What a page has made itself is as safe as that page.
+    let url = url.strip_prefix("blob:").unwrap_or(url);
+    let Some(u) = Url::parse(url, None) else {
         return false;
     };
     let host = u.hostname();
-    matches!(&*u.scheme, "https" | "wss" | "file")
+    matches!(&*u.scheme, "https" | "wss" | "file" | "data")
         || host == "localhost"
         || host.ends_with(".localhost")
         || host == "[::1]"
@@ -269,9 +290,9 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
     let url = message(vm, c, 0)?;
     let target = c.arg(vm, 1);
     let target = if target.is_undefined() {
-        "_blank".into()
+        Text::from("_blank")
     } else {
-        vm.to_text(target)?.to_string()
+        conv::text(vm, target)?
     };
     let features = Features::read(&message(vm, c, 2)?);
     let url = if url.is_empty() {
@@ -283,16 +304,19 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
     let empty = c.arg(vm, 0);
     let empty = empty.is_undefined() || message(vm, c, 0)?.is_empty();
     let from = vm.realm();
-    let goal = match &*target {
-        "" => Goal::Other,
-        t => frame::goal(page(vm), from, t),
+    let goal = if target.is_empty() {
+        Goal::Other
+    } else {
+        frame::goal(page(vm), from, &target)
     };
     let mut nav = Navigation {
         referrer: !features.has("noreferrer"),
         from: crate::asker::origin(page(vm), from),
         ..Navigation::get(url)
     };
-    let alone = features.is_alone();
+    crate::safe::lead(page(vm), from, None, &mut nav.url);
+    let own_window = matches!(goal, Goal::Other);
+    let alone = features.is_alone() || own_window && frame::contact::is_alone(page(vm), from);
     // A program that shows windows has nothing but the reader's own wish to go
     // by: a page that opens one by itself wants to show something nobody asked
     // for.
@@ -317,22 +341,32 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         Goal::Page | Goal::Frame(_) if empty => {}
         Goal::Page if !frame::may_send(page(vm), from, None) => {}
         Goal::Other if !frame::may_open(page(vm), from) => {}
-        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav))?,
-        Goal::Frame(n) => frame::sent(vm, n, nav, from),
+        Goal::Page => vm.in_realm(MAIN, |vm| crate::location::follow_by(vm, nav, None, from))?,
+        Goal::Frame(n) => {
+            let named = !is_known(&target);
+            if !alone && named {
+                popup::used_by(vm, n, from);
+            }
+            frame::sent(vm, n, nav, from);
+        }
         // Where another window opens, if at all, is not for this page to know.
         Goal::Other => {
             nav.target = if target.is_empty() {
                 "_blank".into()
             } else {
-                target.clone()
+                target.to_str()
             };
-            vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav))?;
+            vm.in_realm(MAIN, |vm| crate::location::follow(vm, nav, None))?;
         }
     }
     // What the words of the standard lead to is there already.
-    let known = ["_self", "_parent", "_top"];
-    let known = known.iter().any(|k| target.eq_ignore_ascii_case(k));
+    let known = is_known(&target);
     Ok(window.filter(|_| !alone || known).unwrap_or(Value::NULL))
+}
+/// Whether a target is one that every page has, whatever its frames are called.
+fn is_known(target: &Text) -> bool {
+    let known = ["_self", "_parent", "_top"];
+    known.iter().any(|k| target.eq_ignore_case(k))
 }
 
 // ---- What a window has around it ----
@@ -426,6 +460,26 @@ pub fn set_name(vm: &mut Vm, name: Text) {
 
 // ---- Elements by their names ----
 
+/// The elements that a window has under a name. A frame is among them for its
+/// `id` alone: under its name there is the window in it, which may have
+/// another name by now.
+fn known_as(p: &Page, doc: NodeId, name: &Text) -> Vec<NodeId> {
+    let mut all = p.dom.known_as(doc, name);
+    all.retain(|&n| !frame::is_frame(&p.dom, n) || p.dom.attr(n, &local_name!("id")) == Some(name));
+    all
+}
+/// `window[0]` and the like: the windows in the frames of a page.
+const PLACES: Places = Places {
+    at: |vm, global, i| {
+        let r = vm.realm_of(global);
+        frame::window_at(vm, r, i)
+    },
+    count: |vm, global| {
+        let r = vm.realm_of(global);
+        frame::count(page(vm), r)
+    },
+};
+
 /// `WindowProperties`: the object behind `Window.prototype` by which a script
 /// finds elements under their `id` or `name`, as if they were variables.
 fn named_properties(vm: &mut Vm) -> Obj {
@@ -441,16 +495,14 @@ fn named_properties(vm: &mut Vm) -> Obj {
                     return Ok(None);
                 }
                 let r = vm.realm_of(o);
-                if let Some(i) = vm.array_index(key) {
-                    let w = frame::window_at(vm, r, i);
-                    return Ok(w.map(|w| Prop::data(w, attr::E | attr::C)));
-                }
                 let name = crate::lists::atom_text(vm, key);
                 let p = page(vm);
-                let Some(doc) = p.doc_of(r).filter(|_| frame::is_live(p, r)) else {
+                // A function of a page that was left still finds what that
+                // page had.
+                let Some(doc) = p.doc_of(r) else {
                     return Ok(None);
                 };
-                let found = p.dom.known_as(doc, &name);
+                let found = known_as(p, doc, &name);
                 let child = frame::child_named(vm, r, &name);
                 if (found.is_empty() && child.is_none()) || vm.hidden_by_plain(o, key)? {
                     return Ok(None);
@@ -461,7 +513,7 @@ fn named_properties(vm: &mut Vm) -> Obj {
                 let v = match found[..] {
                     [one] => wrap(vm, one),
                     _ => {
-                        let pick = move |p: &Page, n| p.dom.known_as(n, &name);
+                        let pick = move |p: &Page, n| known_as(p, n, &name);
                         let all = Query::Other(doc, Rc::new(pick));
                         crate::lists::collection(vm, all)
                     }
@@ -518,6 +570,9 @@ pub fn install(vm: &mut Vm) {
             vm.put_new(g, key, fixed, attr::E | attr::ACCESSOR);
         }
     }
+    // Its numbers are its frames, and it stays open for whatever else comes.
+    vm.places = Some(PLACES);
+    vm.heap.obj_mut(g).flags |= flag::OPEN_ENDED | flag::FROZEN_ELEMS;
     // The chain behind the global object can never be changed.
     let mut at = Some(g);
     while let Some(o) = at {

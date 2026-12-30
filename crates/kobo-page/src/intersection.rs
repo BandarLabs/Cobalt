@@ -470,7 +470,8 @@ fn sight(p: &Page, o: &Options, n: NodeId) -> Sight {
     if element.is_some_and(|r| r == n || !p.dom.node(r).connected) {
         return out;
     }
-    let Some(b) = layout::element(p, n).filter(|_| p.dom.node(n).connected) else {
+    let is_there = p.dom.node(n).connected && !crate::boxes::unseen::is_left_out(p, n);
+    let Some(b) = layout::element(p, n).filter(|_| is_there) else {
         return out;
     };
     out.target = b.border;
@@ -624,10 +625,10 @@ fn tell_all(vm: &mut Vm, ours: bool, mut list: std::vec::IntoIter<Obj>) -> Res<(
         vm.root(records.into());
         let args = [records.into(), o.into()];
         let call = |vm: &mut Vm| rest::script(vm, ours, |vm| vm.call(f, o.into(), &args));
-        let done = rest::then(vm, ours, &[], call, |vm, r, _| {
+        let done = rest::then(vm, ours, &[f], call, |vm, r, kept| {
             let ours = rest::takes(vm);
             match r {
-                Err(t) if !t.is_stopped() => crate::script::report(vm, t.value())?,
+                Err(t) if !t.is_stopped() => crate::script::report_of(vm, kept[0], t.value())?,
                 r => _ = r?,
             }
             rest::nothing(rest::opened(vm, ours, crate::script::checkpoint))

@@ -1,3 +1,29 @@
+id||ID|
+%locale
+decimal ,
+group .
+signs USD=US$ INR=Rs JPY=JP¥ AUD=AU$ PHP=PHP THB=฿ IDR=Rp
+compact 3=~rb 6=~jt 9=~M 12=~T
+compact-long 3=_ribu 6=_juta 9=_miliar 12=_triliun
+time HH.mm.ss
+time12 h.mm.ss a
+dates d/M/y|M/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, dd MMMM y|d MMM y|dd/MM/yy
+weekday E, @
+join-long _pukul_
+months Januari,Februari,Maret,April,Mei,Juni,Juli,Agustus,September,Oktober,November,Desember
+short-months Jan,Feb,Mar,Apr,Mei,Jun,Jul,Agu,Sep,Okt,Nov,Des
+days Minggu,Senin,Selasa,Rabu,Kamis,Jumat,Sabtu
+short-days Min,Sen,Sel,Rab,Kam,Jum,Sab
+%lists
+_dan_;,_dan_;,_
+=
+,_;,_;,_
+_atau_;,_atau_;,_
+=
+=
+,_;,_;,_
+=
+=
 %relative
 0=sekarang;dalam # detik;# detik yang lalu
 0=sekarang;dlm # dtk;# dtk lalu
@@ -8,7 +34,7 @@
 0=jam ini;dalam # jam;# jam yang lalu
 0=jam ini;dalam # jam;# jam lalu
 0=jam ini;dlm # jam;# jam lalu
--2=kemarin lusa|-1=kemarin|0=hari ini|1=besok|2=lusa;dalam # hari;# hari yang lalu
+-2=kemarin dulu|-1=kemarin|0=hari ini|1=besok|2=lusa;dalam # hari;# hari yang lalu
 -2=selumbari|-1=kemarin|0=hari ini|1=besok|2=lusa;dalam # h;# h lalu
 -2=selumbari|-1=kemarin|0=hari ini|1=besok|2=lusa;dalam # h;# h lalu
 -1=minggu lalu|0=minggu ini|1=minggu depan;dalam # minggu;# minggu yang lalu
@@ -26,7 +52,7 @@
 %units
 # ekar;# ac
 # bit
-# bita;# bita;# B
+# byte;;# B
 # derajat Celsius;#°C
 # sentimeter;# cm
 # hari;# hr
@@ -36,18 +62,18 @@
 # kaki;# ft;#′
 # galon;# gal
 # gigabit;# Gb
-# gigabita;# GB
+# gigabyte;# GB
 # gram;# g
 # hektare;# ha
 # jam;# j
 # inci;# in;#″
 # kilobit;# kb
-# kilobita;# kB
+# kilobyte;# kB
 # kilogram;# kg
 # kilometer;# km
 # liter;# L
 # megabit;# Mb
-# megabita;# MB
+# megabyte;# MB
 # meter;# m
 # mikrodetik;# μd
 # mil;# mi
@@ -55,17 +81,17 @@
 # mililiter;# mL
 # milimeter;# mm
 # milidetik;# md
-# menit;# mnt;#m
+# menit;# mnt
 # bulan;# bln
 # nanodetik;# ndtk
-# ons;# oz
+# ounce;# oz
 # persen;#%
-# petabita;# PB
+# petabyte;# PB
 # pound;# lb;##
 # detik;# dtk
 # stone;# st
 # terabit;# Tb
-# terabita;# TB
+# terabyte;# TB
 # minggu;# mgg
 # yard;# yd
 # tahun;# thn
@@ -117,7 +143,7 @@
 =
 =
 %speeds
-# kilometer per jam;# km/j
+# kilometer per jam;# km/j;#km/j
 # liter per kilometer;# L/km
 # meter per detik;# m/dtk
 # mil per galon;# mpg
@@ -133,3 +159,7 @@ roc=ROC
 broc=Sebelum R.O.C.
 islamic=Muharam,Safar,Rabiulawal,Rabiulakhir,Jumadilawal,Jumadilakhir,Rajab,Syakban,Ramadan,Syawal,Zulkaidah,Zulhijah
 islamic.short=Muh.,Saf.,Rab. Awal,Rab. Akhir,Jum. Awal,Jum. Akhir,Raj.,Sya.,Ram.,Syaw.,Zulka.,Zulhi.
+%names
+Uni Emirat Arab;Argentina;Austria;Australia;Bosnia dan Herzegovina;Bangladesh;Belgia;Bulgaria;Brasil;Kanada;Swiss;Cile;Tiongkok;Kolombia;Siprus;Ceko;Jerman;Denmark;Aljazair;Estonia;Mesir;Spanyol;Etiopia;Finlandia;Prancis;Inggris Raya;Yunani;Hong Kong DAK Tiongkok;Kroasia;Hungaria;Indonesia;Irlandia;Israel;India;Irak;Iran;Islandia;Italia;Jepang;Kenya;Korea Selatan;Sri Lanka;Lituania;Luksemburg;Latvia;Maroko;Meksiko;Malaysia;Nigeria;Belanda;Norwegia;Nepal;Selandia Baru;Peru;Filipina;Pakistan;Polandia;Portugal;Rumania;Serbia;Rusia;Arab Saudi;Swedia;Singapura;Slovenia;Slovakia;Thailand;Tunisia;Turki;Taiwan;Tanzania;Ukraina;Amerika Serikat;Venezuela;Vietnam;Afrika Selatan
+Afrikaans;Amharik;Arab;Bulgaria;Bengali;Katalan;Ceko;Dansk;Jerman;Yunani;Inggris;Inggris (Britania);;Spanyol;Estonia;Persia;Suomi;Filipino;Prancis;Gujarat;Ibrani;Hindi;Kroasia;Hungaria;Indonesia;Italia;Jepang;Kannada;Korea;Lituania;Latvia;Malayalam;Marathi;Melayu;Bokmål Norwegia;Belanda;Punjabi;Polski;Portugis;;Portugis (Eropa);Rumania;Rusia;Slovak;Slovenia;Serbia;Swedia;Swahili;Tamil;Telugu;Thai;Turki;Ukraina;Urdu;Vietnam;Tionghoa;Tionghoa (Sederhana);Tionghoa (Tradisional)
+Dolar Australia;Real Brasil;Dolar Kanada;Franc Swiss;Yuan Tiongkok;Euro;Pound Inggris;Rupee India;Yen Jepang;Won Korea Selatan;Rubel Rusia;Krona Swedia;Lira Turki;Dolar Amerika Serikat

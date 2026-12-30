@@ -42,9 +42,6 @@ fn share(vm: &mut Vm, name: &str) {
 
 fn eval(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 0);
-    if !v.is_string() {
-        return Ok(v);
-    }
     vm.indirect_eval(v)
 }
 

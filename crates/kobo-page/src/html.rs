@@ -32,6 +32,12 @@ pub static MATHML_ELEMENT: Interface = Interface {
     later: Some(|vm, _, proto| crate::handler::install(vm, proto, crate::handler::GLOBAL)),
     ..INTERFACE
 };
+/// A link within a formula.
+pub static MATHML_ANCHOR: Interface = Interface {
+    name: "MathMLAnchorElement",
+    parent: Some(&MATHML_ELEMENT),
+    ..INTERFACE
+};
 
 /// The interfaces that add nothing yet, and the tags each is for.
 macro_rules! plain {
@@ -198,6 +204,7 @@ pub fn install(vm: &mut Vm) {
         &HTML_UNKNOWN_ELEMENT,
         &SVG_ELEMENT,
         &MATHML_ELEMENT,
+        &MATHML_ANCHOR,
     ] {
         crate::idl::install(vm, i);
     }
@@ -245,7 +252,10 @@ pub fn interface_of(dom: &Dom, n: NodeId) -> &'static Interface {
         Data::Attr { .. } => &crate::element::ATTR,
         Data::Element(e) if e.name.ns == ns!(html) => for_tag(&e.name.local),
         Data::Element(e) if e.name.ns == ns!(svg) => crate::svg::for_tag(&e.name.local),
-        Data::Element(e) if e.name.ns == ns!(mathml) => &MATHML_ELEMENT,
+        Data::Element(e) if e.name.ns == ns!(mathml) => match &*e.name.local {
+            "a" => &MATHML_ANCHOR,
+            _ => &MATHML_ELEMENT,
+        },
         Data::Element(_) | Data::Free(_) => &ELEMENT,
     }
 }
@@ -276,12 +286,14 @@ pub fn supported_tokens(tag: &str, attr: &LocalName) -> Option<&'static [&'stati
         ("a" | "area" | "form", "rel") => Some(&["noopener", "noreferrer", "opener"]),
         ("link", "rel") => Some(&[
             "alternate",
+            "expect",
             "stylesheet",
             "icon",
             "preload",
             "modulepreload",
+            "prefetch",
         ]),
-        ("link" | "script" | "style", "blocking") => Some(&[]),
+        ("link" | "script" | "style", "blocking") => Some(&["render"]),
         ("iframe", "sandbox") => Some(&["allow-scripts", "allow-same-origin", "allow-forms"]),
         _ => None,
     }
@@ -296,7 +308,7 @@ pub fn address(vm: &mut Vm, n: NodeId, t: &Text) -> Option<String> {
     let doc = page(vm).dom.node(n).doc;
     let base = crate::document::base_url(vm, doc);
     let t = t.to_str();
-    if t.is_ascii() {
+    if t.is_ascii() && !t.contains(crate::url::SHIFTS) {
         return crate::url::resolve(&base, &t);
     }
     let dom = &page(vm).dom;
@@ -313,6 +325,17 @@ pub fn address(vm: &mut Vm, n: NodeId, t: &Text) -> Option<String> {
 pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     // Most of a page is text and elements that do nothing of their own.
+    let Some(e) = p.dom.element(n) else {
+        return Ok(());
+    };
+    let asks = |a: &kobo_dom::Attribute| {
+        a.name.local == local_name!("nonce") || a.name.local == local_name!("style")
+    };
+    if e.attrs.iter().any(asks) {
+        crate::global::hide_nonce(vm, n);
+        crate::css::style::ask_about_inline(vm, n);
+    }
+    let p = page(vm);
     let Some(name) = p.dom.element(n).map(|e| &e.name) else {
         return Ok(());
     };
@@ -337,18 +360,30 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         return Ok(());
     }
     if crate::script::is_script(p, n) {
-        return crate::script::prepare(vm, n);
+        let done = crate::script::prepare(vm, n);
+        crate::held::look(vm, n);
+        return done;
     }
     if p.dom.is_style(n) {
-        return crate::css::sheets::style(vm, n);
+        let done = crate::css::sheets::style(vm, n);
+        crate::held::look(vm, n);
+        return done;
     }
     if p.dom.is_html(n, &local_name!("link")) {
-        return crate::css::sheets::link(vm, n);
+        let done = crate::css::sheets::link(vm, n);
+        crate::held::look(vm, n);
+        return done;
     }
     if p.dom.is_html(n, &local_name!("meta")) {
         crate::csp::meta(vm, n);
+        crate::fetch::policy::meta(vm, n);
+        crate::css::scheme::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
+    if name.ns == ns!(svg) {
+        crate::svg::moves::connected(vm, n);
+    }
+    let p = page(vm);
     crate::forms::placed(p, n);
     let picture = crate::image::connected(vm, n);
     crate::media::connected(vm, n);
@@ -363,10 +398,12 @@ pub fn read(vm: &mut Vm, n: NodeId) -> Res<()> {
 }
 pub fn disconnected(vm: &mut Vm, top: NodeId) -> Res<()> {
     crate::css::sheets::removed(vm);
+    crate::css::scheme::removed(vm, top);
     crate::forms::taken(page(vm), top);
     crate::frame::disconnected(vm, top);
     crate::dialog::removed(vm, top);
     crate::media::disconnected(vm, top);
+    crate::whole::removed(vm, top);
     crate::popover::removed(vm, top)
 }
 pub fn attribute_changed(
@@ -376,10 +413,19 @@ pub fn attribute_changed(
     old: Option<&Text>,
     new: Option<&Text>,
 ) -> Res<()> {
+    if *name == local_name!("style") {
+        crate::css::style::ask_about_inline(vm, n);
+    }
     let p = page(vm);
     if !p.dom.element(n).is_some_and(|e| e.name.ns == ns!(html)) {
         crate::global::attribute_changed(vm, n, name);
         crate::reflect::attribute_changed(vm, n, name);
+        crate::image::attribute_changed(vm, n, name, [old, new])?;
+        let says_more = matches!(&**name, "media" | "type") && old != new;
+        if says_more && page(vm).dom.is_style(n) {
+            crate::css::sheets::attribute_changed(vm, n, name)?;
+        }
+        crate::svg::moves::attribute_changed(vm, n);
         return Ok(());
     }
     crate::global::attribute_changed(vm, n, name);
@@ -407,7 +453,8 @@ pub fn attribute_changed(
         }
         "popover" => crate::popover::attribute_changed(vm, n)?,
         "open" => crate::dialog::open_changed(vm, n),
-        "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" => {
+        "href" | "rel" | "disabled" | "media" | "type" | "title" | "as" | "crossorigin"
+        | "imagesrcset" | "imagesizes" => {
             if &**name == "disabled" && new.is_none() {
                 crate::choice::enabled(p, n);
             }
@@ -415,7 +462,12 @@ pub fn attribute_changed(
             // load it for ever.
             if old != new {
                 crate::css::sheets::attribute_changed(vm, n, name)?;
+                crate::held::look(vm, n);
             }
+        }
+        "blocking" => crate::held::look(vm, n),
+        "name" | "content" if p.dom.is_html(n, &local_name!("meta")) => {
+            crate::css::scheme::meta(vm, n);
         }
         _ => {}
     }

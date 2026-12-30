@@ -1,0 +1,133 @@
+en||CA|en-001
+%locale
+accounts ¤#;(¤#)
+signs USD=US$ JPY=JP¥ CAD=$
+twelve yes
+am a.m.
+pm p.m.
+dates y-MM-dd|y-MM|MM-dd|MMM d, y|MMM y|MMM d|MMMM d, y|MMMM y|MMMM d|EEEE, MMMM d, y|MMM d, y|y-MM-dd
+short-months Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec
+%relative
+
+0=now;1in # sec|5in # secs;1# sec ago|5# secs ago
+0=now;1in # sec|5in # secs;1# sec ago|5# secs ago
+
+0=this minute;1in # min|5in # mins;1# min ago|5# mins ago
+0=this minute;1in # min|5in # mins;1# min ago|5# mins ago
+
+0=this hour;1in # hr|5in # hrs;1# hr ago|5# hrs ago
+0=this hour;1in # hr|5in # hrs;1# hr ago|5# hrs ago
+
+
+-1=yesterday|0=today|1=tomorrow;in #d;#d ago
+
+-1=last wk|0=this wk|1=next wk;1in # wk|5in # wks;1# wk ago|5# wks ago
+-1=last wk|0=this wk|1=next wk;1in # wk|5in # wks;1# wk ago|5# wks ago
+
+-1=last mo|0=this mo|1=next mo;1in # mo|5in # mos;1# mo ago|5# mos ago
+-1=last mo|0=this mo|1=next mo;1in # mo|5in # mos;1# mo ago|5# mos ago
+
+-1=last qtr.|0=this qtr.|1=next qtr.;1in # qtr|5in # qtrs;1# qtr ago|5# qtrs ago
+-1=last qtr.|0=this qtr.|1=next qtr.;1in # qtr|5in # qtrs;1# qtr ago|5# qtrs ago
+
+-1=last yr|0=this yr|1=next yr;1in # yr|5in # yrs;1# yr ago|5# yrs ago
+-1=last yr|0=this yr|1=next yr;1in # yr|5in # yrs;1# yr ago|5# yrs ago
+%units
+
+1# bit|5# bits;;1#bit|5#bits
+1# byte|5# bytes;;#B
+1# degree Celsius|5# degrees Celsius;# °C;#°
+
+
+
+1# degree Fahrenheit|5# degrees Fahrenheit;# °F;#°F
+
+
+
+
+
+
+
+
+
+
+
+
+
+1# litre|5# litres;# L;#L
+
+
+
+1# microsecond|5# microseconds;1# μsec|5# μsecs;#μs
+
+
+1# millilitre|5# millilitres;# mL;#mL
+
+1# millisecond|5# milliseconds;1# millisec|5# millisecs;#ms
+1# minute|5# minutes;1# min|5# mins;#min
+1# month|5# months;1# mo|5# mos;#m
+1# nanosecond|5# nanoseconds;1# nanosec|5# nanosecs;#ns
+
+# percent;#%
+
+
+
+
+
+
+
+
+
+%per
+
+
+=;@/bit;@/bit
+=;@/byte;=
+
+
+
+
+
+
+
+
+
+
+
+
+=;@/hr;@/hr
+
+
+
+
+
+
+
+
+
+=;@/μsec;=
+
+
+
+
+=;@/millisec;=
+=;@/min;=
+=;@/mo;@/mo
+=;@/nanosec;=
+
+
+
+
+=;@/sec;@/sec
+
+
+
+=;@/wk;@/wk
+
+=;@/yr;@/yr
+%speeds
+
+1# litre per kilometre|5# litres per kilometre;# L/km;#L/km
+
+
+

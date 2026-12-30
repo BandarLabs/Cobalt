@@ -6,8 +6,9 @@ use crate::css::matrix::{times, M, ONE};
 use crate::matrix::{moved, plane};
 use crate::page::page;
 use crate::rect::Rect;
-use kobo_dom::{ns, NodeId};
+use kobo_dom::{ns, Dom, NodeId};
 use kobo_js::Vm;
+use std::rc::Rc;
 
 type P = (f64, f64);
 
@@ -25,9 +26,11 @@ pub fn number(s: &str) -> Option<(f64, &str)> {
     let mut end = digits(start);
     let mut some = end > start;
     if b.get(end) == Some(&b'.') {
+        // A point that nothing follows is not a part of the number.
         let more = digits(end + 1);
-        some |= more > end + 1;
-        end = more;
+        if more > end + 1 {
+            (some, end) = (true, more);
+        }
     }
     if !some {
         return None;
@@ -70,15 +73,39 @@ impl Function {
             _ => plane([1.0, at(0).to_radians().tan(), 0.0, 1.0, 0.0, 0.0]),
         }
     }
+    /// The same as the property that goes by the name of the attribute has it,
+    /// which wants units.
+    pub fn in_style(&self) -> String {
+        let write = |all: &[f64], unit: &str| -> String {
+            let number = crate::css::value::number;
+            let all: Vec<String> = all.iter().map(|&n| number(n) + unit).collect();
+            all.join(", ")
+        };
+        match &*self.name {
+            "translate" => format!("translate({})", write(&self.given, "px")),
+            "skewX" | "skewY" | "rotate" if self.given.len() == 1 => {
+                format!("{}({})", self.name, write(&self.given, "deg"))
+            }
+            "rotate" => {
+                let m = self.matrix();
+                let all = [m[0], m[1], m[4], m[5], m[12], m[13]];
+                format!("matrix({})", write(&all, ""))
+            }
+            _ => format!("{}({})", self.name, write(&self.given, "")),
+        }
+    }
 }
 /// The functions of a `transform` attribute, or none if any of it is wrong.
 pub fn functions(s: &str) -> Vec<Function> {
     let mut out = Vec::new();
-    let mut rest = s;
+    let mut rest = s.trim_ascii();
     loop {
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
         if rest.is_empty() {
             return out;
+        }
+        if !out.is_empty() {
+            // There is more after a comma, or it is wrong.
+            rest = rest.strip_prefix(',').unwrap_or(rest).trim_ascii_start();
         }
         let Some((name, more)) = rest.split_once('(') else {
             return Vec::new();
@@ -101,17 +128,24 @@ pub fn functions(s: &str) -> Vec<Function> {
             return Vec::new();
         }
         out.push(f);
-        rest = more;
+        rest = more.trim_ascii_start();
     }
 }
 
 /// An outline as straight lines, curves cut into short ones. Each part starts
 /// anew somewhere.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Outline(pub Vec<Vec<P>>);
 
 fn apart(a: P, b: P) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
+}
+/// How far a point is from the nearest one of a line between two.
+fn from_line(p: P, a: P, b: P) -> f64 {
+    let long = apart(a, b).powi(2);
+    let along = ((p.0 - a.0) * (b.0 - a.0) + (p.1 - a.1) * (b.1 - a.1)) / long.max(1e-12);
+    let t = along.clamp(0.0, 1.0);
+    apart(p, (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
 }
 impl Outline {
     fn go(&mut self, to: P) {
@@ -154,6 +188,12 @@ impl Outline {
         let mid = (mid, (from.1 + to.1) / 2.0 + sin * cx + cos * cy);
         let start = ((y - cy) / ry).atan2((x - cx) / rx);
         let mut angle = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
+        // One that is far longer than wide has its middle or its ends beyond all
+        // numbers, and looks like a line.
+        let is_near = |v: f64| v.abs() < 1e12;
+        if ![mid.0, mid.1, rx, ry].into_iter().all(is_near) || !angle.is_finite() {
+            return self.line(to);
+        }
         let whole = std::f64::consts::TAU;
         if sweep && angle < 0.0 {
             angle += whole;
@@ -193,8 +233,47 @@ impl Outline {
         }
         last
     }
+    /// The same, with the way the outline goes there, in degrees.
+    pub fn along(&self, at: f64) -> (P, f64) {
+        let mut left = at.max(0.0);
+        let mut last = None;
+        for (a, b) in self.lines() {
+            let long = apart(a, b);
+            if long <= 0.0 {
+                continue;
+            }
+            let way = (b.1 - a.1).atan2(b.0 - a.0).to_degrees();
+            if left <= long {
+                let t = left / long;
+                return ((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t), way);
+            }
+            left -= long;
+            last = Some((b, way));
+        }
+        last.unwrap_or_else(|| (self.point(0.0), 0.0))
+    }
+    /// Whether a point is inside or on the edge. With `odd`, what the outline
+    /// goes round twice is outside again.
+    pub fn takes(&self, x: f64, y: f64, odd: bool) -> bool {
+        let round = self.rounds(x, y);
+        let inside = if odd { round % 2 != 0 } else { round != 0 };
+        // Curves are lines here, which leave out a little of what is within.
+        inside || self.edge(x, y) <= 1e-3
+    }
+    fn edge(&self, x: f64, y: f64) -> f64 {
+        let closing = self
+            .0
+            .iter()
+            .filter_map(|p| Some((*p.last()?, *p.first()?)));
+        let near = |(a, b): (P, P)| from_line((x, y), a, b);
+        let own = self.lines().map(near).fold(f64::INFINITY, f64::min);
+        closing.map(near).fold(own, f64::min)
+    }
     /// Whether a point is inside, counting how often the outline goes round it.
     pub fn holds(&self, x: f64, y: f64) -> bool {
+        self.rounds(x, y) != 0
+    }
+    fn rounds(&self, x: f64, y: f64) -> i32 {
         let mut round = 0;
         for part in &self.0 {
             for (i, &a) in part.iter().enumerate() {
@@ -207,19 +286,22 @@ impl Outline {
                 }
             }
         }
-        round != 0
+        round
     }
     pub fn distance(&self, x: f64, y: f64) -> f64 {
-        let near = |(a, b): (P, P)| {
-            let long = apart(a, b).powi(2);
-            let along = ((x - a.0) * (b.0 - a.0) + (y - a.1) * (b.1 - a.1)) / long.max(1e-12);
-            let t = along.clamp(0.0, 1.0);
-            apart((x, y), (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
-        };
+        let near = |(a, b): (P, P)| from_line((x, y), a, b);
         self.lines().map(near).fold(f64::INFINITY, f64::min)
     }
+    /// The same outline moved by a matrix.
+    pub fn placed(&self, m: &M) -> Outline {
+        let at = |p: &P| {
+            let [x, y, ..] = moved(m, [p.0, p.1, 0.0, 1.0]);
+            (x, y)
+        };
+        Outline(self.0.iter().map(|p| p.iter().map(at).collect()).collect())
+    }
     /// The box around all points, moved by a matrix.
-    fn around(&self, m: &M, into: &mut Option<[f64; 4]>) {
+    pub fn around(&self, m: &M, into: &mut Option<[f64; 4]>) {
         for p in self.0.iter().flatten() {
             let [x, y, ..] = moved(m, [p.0, p.1, 0.0, 1.0]);
             grow(into, x, y);
@@ -229,54 +311,21 @@ impl Outline {
     /// Reads the `d` of a path, as far as it is right.
     pub fn of_path(d: &str) -> Outline {
         let mut out = Outline::default();
-        let mut rest = d;
         let (mut at, mut start): (P, P) = Default::default();
         // The last control point, for the curves that go on from it.
         let mut hinge: Option<(P, bool)> = None;
-        let mut what = 'M';
-        loop {
-            rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
-            let Some(c) = rest.chars().next() else { break };
-            if c.is_ascii_alphabetic() {
-                what = c;
-                rest = &rest[1..];
-            }
+        // Whether the part before was closed. What follows without a move then
+        // starts a part of its own.
+        let mut closed = false;
+        for (what, n) in steps(d).0 {
             let kind = what.to_ascii_uppercase();
             let from = if what.is_ascii_lowercase() {
                 at
             } else {
                 (0.0, 0.0)
             };
-            let many = match kind {
-                'M' | 'L' | 'T' => 2,
-                'H' | 'V' => 1,
-                'C' => 6,
-                'S' | 'Q' => 4,
-                'A' => 7,
-                'Z' => 0,
-                _ => break,
-            };
-            let mut n = [0.0; 7];
-            let mut whole = true;
-            for (i, n) in n.iter_mut().enumerate().take(many) {
-                // The two flags of an arc need nothing between them.
-                if kind == 'A' && (i == 3 || i == 4) {
-                    let s = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
-                    let flag = s.as_bytes().first();
-                    whole &= matches!(flag, Some(b'0' | b'1'));
-                    if whole {
-                        *n = f64::from(flag == Some(&b'1'));
-                        rest = &s[1..];
-                    }
-                    continue;
-                }
-                match number(rest) {
-                    Some((x, more)) => (*n, rest) = (x, more),
-                    None => whole = false,
-                }
-            }
-            if !whole || (out.0.is_empty() && kind != 'M') {
-                break;
+            if std::mem::take(&mut closed) && !matches!(kind, 'M' | 'Z') {
+                out.go(start);
             }
             let p = |i: usize| (from.0 + n[i], from.1 + n[i + 1]);
             // The mirror image of the last control point.
@@ -290,8 +339,6 @@ impl Outline {
                 'M' => {
                     out.go(p(0));
                     start = p(0);
-                    // More points after the first are lines.
-                    what = if what == 'm' { 'l' } else { 'L' };
                     p(0)
                 }
                 'L' => p(0),
@@ -320,14 +367,7 @@ impl Outline {
                 }
                 _ => {
                     out.line(start);
-                    // What follows without a move starts a part of its own.
-                    let after = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
-                    let goes_on = after.starts_with(|c: char| c.is_ascii_alphabetic());
-                    if goes_on && !after.starts_with(['M', 'm', 'Z', 'z']) {
-                        out.go(start);
-                    } else if !goes_on && !after.is_empty() {
-                        break;
-                    }
+                    closed = true;
                     start
                 }
             };
@@ -339,87 +379,279 @@ impl Outline {
         out
     }
 }
+/// How many numbers follow the letter of a step.
+fn many(step: char) -> Option<usize> {
+    Some(match step.to_ascii_uppercase() {
+        'M' | 'L' | 'T' => 2,
+        'H' | 'V' => 1,
+        'C' => 6,
+        'S' | 'Q' => 4,
+        'A' => 7,
+        'Z' => 0,
+        _ => return None,
+    })
+}
+/// The steps of a path, each with its letter, as far as they are right, and
+/// whether all of it is.
+pub fn steps(d: &str) -> (Vec<(char, [f64; 7])>, bool) {
+    let mut out: Vec<(char, [f64; 7])> = Vec::new();
+    let mut what = None;
+    let trim = |s: &str| {
+        s.trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .len()
+    };
+    let mut rest = &d[d.len() - trim(d)..];
+    loop {
+        let Some(c) = rest.chars().next() else {
+            return (out, true);
+        };
+        let mut is_first = true;
+        if c.is_ascii_alphabetic() {
+            what = Some(c);
+            rest = &rest[1..];
+        } else {
+            is_first = false;
+            if what.is_some_and(|w| matches!(w, 'z' | 'Z')) {
+                return (out, false);
+            }
+        }
+        let Some((step, many)) = what.and_then(|w| Some((w, many(w)?))) else {
+            return (out, false);
+        };
+        if out.is_empty() && !matches!(step, 'M' | 'm') {
+            return (out, false);
+        }
+        let mut n = [0.0; 7];
+        for (i, n) in n.iter_mut().enumerate().take(many) {
+            rest = &rest[rest.len() - trim(rest)..];
+            // One comma may stand between two numbers, and none before the
+            // first that follows a letter.
+            if let Some(more) = rest.strip_prefix(',') {
+                if i == 0 && is_first {
+                    return (out, false);
+                }
+                rest = &more[more.len() - trim(more)..];
+            }
+            // The two flags of an arc need nothing between them.
+            let found = if many == 7 && (i == 3 || i == 4) {
+                match rest.as_bytes().first() {
+                    Some(&c @ (b'0' | b'1')) => Some((f64::from(c - b'0'), &rest[1..])),
+                    _ => None,
+                }
+            } else {
+                number(rest).filter(|_| !rest.starts_with(','))
+            };
+            let Some((x, more)) = found.filter(|f| f.0.is_finite()) else {
+                return (out, false);
+            };
+            (*n, rest) = (x, more);
+        }
+        out.push((step, n));
+        // More points after the first are lines.
+        what = match step {
+            'M' => Some('L'),
+            'm' => Some('l'),
+            s => Some(s),
+        };
+        rest = &rest[rest.len() - trim(rest)..];
+        if rest == "," {
+            return (out, false);
+        }
+    }
+}
+pub fn joined(all: &[(char, [f64; 7])]) -> String {
+    let mut out = String::new();
+    for (step, n) in all {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push(if *step == 'z' { 'Z' } else { *step });
+        for n in n.iter().take(many(*step).unwrap_or(0)) {
+            out.push(' ');
+            out += &crate::css::value::number(*n);
+        }
+    }
+    out
+}
+/// The `d` of a path with each step on its own and one space between all. `None`
+/// when any of it is wrong, or there is nothing.
+pub fn written_out(d: &str) -> Option<String> {
+    let (all, whole) = steps(d);
+    (whole && !all.is_empty()).then(|| joined(&all))
+}
+/// The same up to where it goes wrong.
+pub fn as_far(d: &str) -> String {
+    joined(&steps(d).0)
+}
 fn grow(into: &mut Option<[f64; 4]>, x: f64, y: f64) {
     let r = into.get_or_insert([x, y, x, y]);
     *r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
 }
 
-/// How many dots one of a unit is. `whole` is what percent are of.
-pub fn dots(unit: &str, font: f64, whole: f64) -> Option<f64> {
+/// How many dots one of a unit is at an element. `whole` is what percent are
+/// of.
+pub fn dots(vm: &mut Vm, n: Option<NodeId>, unit: &str, whole: f64) -> Option<f64> {
     Some(match unit {
         "" | "px" => 1.0,
         "%" => whole / 100.0,
-        "em" | "rem" => font,
-        "ex" | "ch" => font / 2.0,
         "in" => 96.0,
         "cm" => 96.0 / 2.54,
         "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
         "pt" => 96.0 / 72.0,
         "pc" => 16.0,
-        _ => return None,
+        // The others hang on fonts and on the window.
+        _ => {
+            let n = n.filter(|&n| page(vm).dom.node(n).connected)?;
+            cascade::base(vm, (n, 0)).env.px(unit)?
+        }
     })
-}
-pub fn font_of(vm: &mut Vm, n: NodeId) -> f64 {
-    let size = cascade::named(vm, (n, 0), "font-size");
-    number(&size).map_or(16.0, |n| n.0)
 }
 /// What percent of an attribute are of: the frame of the drawing around it.
 pub fn whole_of(vm: &mut Vm, n: NodeId, attr: &str) -> f64 {
-    let up = super::outer(&page(vm).dom, n);
-    let (wide, high) = match up {
-        Some(svg) => {
-            let frame = written(&page(vm).dom, svg, "viewBox").map(|t| numbers(&t));
-            match frame.as_deref() {
-                Some(&[_, _, w, h]) => (w, h),
-                _ => size_of(vm, svg),
-            }
-        }
-        None => {
-            let o = &page(vm).options;
-            (f64::from(o.width), f64::from(o.height))
-        }
-    };
+    part_of(room_for(vm, n, 0), attr)
+}
+fn part_of((wide, high): P, attr: &str) -> f64 {
     match attr {
         "x" | "x1" | "x2" | "cx" | "fx" | "dx" | "width" | "rx" | "refX" | "markerWidth" => wide,
         "y" | "y1" | "y2" | "cy" | "fy" | "dy" | "height" | "ry" | "refY" | "markerHeight" => high,
         _ => ((wide * wide + high * high) / 2.0).sqrt(),
     }
 }
-/// A length attribute in dots.
-fn length(vm: &mut Vm, n: NodeId, attr: &str) -> Option<f64> {
-    let text = written(&page(vm).dom, n, attr)?;
-    let (value, unit) = number(&text)?;
-    let unit = unit.trim();
-    let whole = if unit == "%" {
-        whole_of(vm, n, attr)
-    } else {
-        0.0
+/// The room that a drawing gives to what is in it.
+fn room_for(vm: &mut Vm, n: NodeId, depth: u32) -> P {
+    let Some(svg) = super::outer(&page(vm).dom, n) else {
+        let o = &page(vm).options;
+        return (f64::from(o.width), f64::from(o.height));
     };
-    let font = if unit.starts_with('e') {
-        font_of(vm, n)
-    } else {
-        0.0
-    };
-    Some(value * dots(unit, font, whole)?)
+    match frame_of(vm, svg) {
+        Some([_, _, w, h]) => (w, h),
+        None => size_within(vm, svg, depth),
+    }
 }
-/// The width and height of a drawing. Without a layout, and without a word on
-/// it, it is as wide as the page and in proportion to its frame.
-pub fn size_of(vm: &mut Vm, svg: NodeId) -> (f64, f64) {
+/// The four numbers of a `viewBox`, when they are right.
+pub fn frame_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 4]> {
+    let text = shown(vm, n, "viewBox")?;
+    let all: [f64; 4] = whole_list(&text)?.try_into().ok()?;
+    (all[2] >= 0.0 && all[3] >= 0.0).then_some(all)
+}
+/// The numbers in a list, or nothing if any of it is no number.
+pub fn whole_list(s: &str) -> Option<Vec<f64>> {
+    let mut all = Vec::new();
+    let mut rest = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    while !rest.is_empty() {
+        if !all.is_empty() {
+            if let Some(more) = rest.strip_prefix(',') {
+                rest = more.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            }
+        }
+        if rest.starts_with(',') {
+            return None;
+        }
+        let (n, more) = number(rest)?;
+        all.push(n);
+        rest = more.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    }
+    Some(all)
+}
+/// An attribute as it is shown.
+pub fn shown(vm: &mut Vm, n: NodeId, name: &str) -> Option<String> {
+    let moved = super::moves::value(vm, n, name);
+    moved.or_else(|| written(&page(vm).dom, n, name))
+}
+/// A length in dots, however it is told.
+pub fn read(vm: &mut Vm, n: NodeId, attr: &str, text: &str) -> Option<f64> {
+    read_at(vm, n, attr, text, 0)
+}
+fn read_at(vm: &mut Vm, n: NodeId, attr: &str, text: &str, depth: u32) -> Option<f64> {
+    let text = text.trim();
+    if text.contains('(') {
+        if !page(vm).dom.node(n).connected {
+            return None;
+        }
+        let whole = part_of(room_for(vm, n, depth), attr);
+        let env = cascade::base(vm, (n, 0)).env;
+        return crate::css::compute::share(text, &env, whole);
+    }
+    let (value, unit) = number(text)?;
+    let whole = match unit {
+        "%" => part_of(room_for(vm, n, depth), attr),
+        _ => 0.0,
+    };
+    let each = match unit {
+        "" | "px" | "%" => dots(vm, None, unit, whole)?,
+        _ => dots(vm, Some(n), &unit.to_ascii_lowercase(), whole)?,
+    };
+    Some(value * each).filter(|v| v.is_finite())
+}
+/// The styles that say where a shape is. Without a rule about them they are
+/// what the attribute of the name says.
+const STYLED: [&str; 9] = ["cx", "cy", "height", "r", "rx", "ry", "width", "x", "y"];
+/// What a style says of a property that is written as an attribute as well, if
+/// any rule speaks of it.
+pub fn styled(vm: &mut Vm, n: NodeId, name: &str) -> Option<Rc<str>> {
+    if !page(vm).dom.node(n).connected {
+        return None;
+    }
+    if let Some(t) = super::moves::value(vm, n, name) {
+        return Some(t.into());
+    }
+    let p = crate::css::props::id(name);
+    let says = cascade::names(vm, (n, 0)).has(p);
+    says.then(|| cascade::value(vm, (n, 0), p))
+}
+/// A length of an element in dots. `None` for one that is not told or cannot
+/// be.
+pub fn length(vm: &mut Vm, n: NodeId, attr: &str) -> Option<f64> {
+    length_at(vm, n, attr, 0)
+}
+fn length_at(vm: &mut Vm, n: NodeId, attr: &str, depth: u32) -> Option<f64> {
+    if STYLED.contains(&attr) {
+        if let Some(t) = styled(vm, n, attr) {
+            return read_at(vm, n, attr, &t, depth);
+        }
+    }
+    let text = shown(vm, n, attr)?;
+    let v = read_at(vm, n, attr, &text, depth)?;
+    // How large something is cannot be below nothing.
+    let is_size = matches!(attr, "r" | "rx" | "ry" | "width" | "height");
+    (v >= 0.0 || !is_size).then_some(v)
+}
+/// The width and height within a drawing. Without a layout, and without a word
+/// on it, it is as wide as the page and in proportion to its frame.
+pub fn size_of(vm: &mut Vm, svg: NodeId) -> P {
+    size_within(vm, svg, 0)
+}
+/// Drawings stand in drawings, and those within ask those around them. Nobody
+/// goes deeper than this.
+const DEEP: u32 = 32;
+fn size_within(vm: &mut Vm, svg: NodeId, depth: u32) -> P {
     if let Some(b) = crate::layout::element(page(vm), svg) {
+        if b.content.area() > 0.0 {
+            return (b.content.width, b.content.height);
+        }
         if b.border.area() > 0.0 {
             return (b.border.width, b.border.height);
         }
     }
-    let dom = &page(vm).dom;
-    let fixed = |name: &str| {
-        let text = written(dom, svg, name)?;
+    if depth > DEEP {
+        return (300.0, 150.0);
+    }
+    if super::outer(&page(vm).dom, svg).is_some() {
+        let mut side = |name: &str| {
+            let own = length_at(vm, svg, name, depth + 1);
+            own.unwrap_or_else(|| part_of(room_for(vm, svg, depth + 1), name))
+        };
+        return (side("width"), side("height"));
+    }
+    let mut fixed = |name: &str| {
+        let text = shown(vm, svg, name)?;
         let (n, unit) = number(&text)?;
-        Some(n * dots(unit.trim(), 16.0, 0.0).filter(|&d| d > 0.0)?)
+        Some(n * dots(vm, None, unit.trim(), 0.0).filter(|&d| d > 0.0)?)
     };
     let (wide, high) = (fixed("width"), fixed("height"));
-    let frame = written(dom, svg, "viewBox").map(|t| numbers(&t));
-    let shape = match frame.as_deref() {
-        Some(&[_, _, w, h]) if w > 0.0 && h > 0.0 => Some(h / w),
+    let shape = match frame_of(vm, svg) {
+        Some([_, _, w, h]) if w > 0.0 && h > 0.0 => Some(h / w),
         _ => None,
     };
     let page_wide = f64::from(page(vm).options.width);
@@ -432,6 +664,22 @@ pub fn size_of(vm: &mut Vm, svg: NodeId) -> (f64, f64) {
     }
 }
 
+/// The two radii of a rectangle's corners or of an ellipse. One that is not
+/// told is like the other.
+fn radii(vm: &mut Vm, n: NodeId) -> P {
+    let (x, y) = (length(vm, n, "rx"), length(vm, n, "ry"));
+    (x.or(y).unwrap_or(0.0), y.or(x).unwrap_or(0.0))
+}
+/// The `d` of a path as it counts, which a style may say as well.
+pub fn path_of(vm: &mut Vm, n: NodeId) -> String {
+    match styled(vm, n, "d") {
+        Some(t) => {
+            let inner = t.split_once('"').and_then(|t| t.1.rsplit_once('"'));
+            inner.map_or(String::new(), |t| t.0.to_string())
+        }
+        None => shown(vm, n, "d").unwrap_or_default(),
+    }
+}
 /// The outline of a basic shape or a path.
 pub fn outline(vm: &mut Vm, n: NodeId) -> Outline {
     let mut out = Outline::default();
@@ -444,98 +692,299 @@ pub fn outline(vm: &mut Vm, n: NodeId) -> Outline {
         "rect" => {
             let (x, y, w, h) = (at("x"), at("y"), at("width"), at("height"));
             let (r, b) = (x + w, y + h);
-            // One without a height is not drawn, but has its width all the same.
-            if w >= 0.0 && h >= 0.0 {
+            let (rx, ry) = radii(vm, n);
+            let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
+            if !(w > 0.0 && h > 0.0) {
+                return out;
+            }
+            if rx > 0.0 && ry > 0.0 {
+                out.go((x + rx, y));
+                out.line((r - rx, y));
+                out.arc((r - rx, y), (rx, ry), 0.0, false, true, (r, y + ry));
+                out.line((r, b - ry));
+                out.arc((r, b - ry), (rx, ry), 0.0, false, true, (r - rx, b));
+                out.line((x + rx, b));
+                out.arc((x + rx, b), (rx, ry), 0.0, false, true, (x, b - ry));
+                out.line((x, y + ry));
+                out.arc((x, y + ry), (rx, ry), 0.0, false, true, (x + rx, y));
+            } else {
                 out.0.push(vec![(x, y), (r, y), (r, b), (x, b), (x, y)]);
             }
         }
         "circle" | "ellipse" => {
             let (cx, cy) = (at("cx"), at("cy"));
-            let (rx, ry) = if tag == "circle" {
-                (at("r"), at("r"))
-            } else {
-                (at("rx"), at("ry"))
+            let (rx, ry) = match &*tag {
+                "circle" => (at("r"), at("r")),
+                _ => radii(vm, n),
             };
-            out.go((cx + rx, cy));
-            out.arc((cx + rx, cy), (rx, ry), 0.0, false, true, (cx - rx, cy));
-            out.arc((cx - rx, cy), (rx, ry), 0.0, false, true, (cx + rx, cy));
+            if rx > 0.0 && ry > 0.0 {
+                let (right, left) = ((cx + rx, cy), (cx - rx, cy));
+                let (top, low) = ((cx, cy - ry), (cx, cy + ry));
+                out.go(right);
+                for (a, b) in [(right, low), (low, left), (left, top), (top, right)] {
+                    out.arc(a, (rx, ry), 0.0, false, true, b);
+                }
+            }
         }
         "polyline" | "polygon" => {
-            let text = written(&page(vm).dom, n, "points").unwrap_or_default();
-            let mut all: Vec<P> = numbers(&text)
-                .chunks_exact(2)
-                .map(|p| (p[0], p[1]))
-                .collect();
+            let text = shown(vm, n, "points").unwrap_or_default();
+            let mut all: Vec<P> = as_points(&text);
             if tag == "polygon" {
                 all.extend(all.first().copied());
             }
             out.0.push(all);
         }
-        "path" => {
-            let d = written(&page(vm).dom, n, "d").unwrap_or_default();
-            out = Outline::of_path(&d);
-        }
+        "path" => out = Outline::of_path(&path_of(vm, n)),
         _ => {}
     }
     out
 }
-/// About how much room text takes: letters are half as wide as they are high.
-pub fn text_size(vm: &mut Vm, n: NodeId) -> (f64, f64) {
-    let font = font_of(vm, n);
-    let text = page(vm).dom.text_of(n).to_str().to_string();
-    let letters = text
-        .split_whitespace()
-        .map(|w| w.chars().count() + 1)
-        .sum::<usize>();
-    let letters = letters.saturating_sub(1);
-    (letters as f64 * font * 0.5, font * 1.2)
+/// The points of a list, or none if any of it is wrong.
+pub fn points(s: &str) -> Vec<P> {
+    // Half of a point at the end is let go, with the comma after it.
+    let whole = whole_list(s).or_else(|| {
+        let all = whole_list(s.trim_ascii_end().strip_suffix(',')?)?;
+        (all.len() % 2 == 1).then_some(all)
+    });
+    let all = whole.unwrap_or_default();
+    all.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+}
+/// The points of a list, as far as it is right.
+pub fn as_points(s: &str) -> Vec<P> {
+    if s.trim_start().starts_with(',') {
+        return Vec::new();
+    }
+    let all = numbers(s);
+    all.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+}
+/// How an element is moved within what it is in, by a style or its attribute.
+pub fn moved_by(vm: &mut Vm, n: NodeId) -> Option<M> {
+    let own = own_move(vm, n);
+    match super::moves::motion(vm, n) {
+        Some(m) => Some(own.map_or(m, |own| crate::css::matrix::times(&m, &own))),
+        None => own,
+    }
+}
+fn own_move(vm: &mut Vm, n: NodeId) -> Option<M> {
+    if let Some(t) = super::moves::value(vm, n, "transform") {
+        return Some(transform(&t));
+    }
+    let connected = page(vm).dom.node(n).connected;
+    let of_style = connected && {
+        let names = cascade::names(vm, (n, 0));
+        [
+            "transform",
+            "rotate",
+            "scale",
+            "translate",
+            "transform-origin",
+        ]
+        .iter()
+        .any(|p| names.has(crate::css::props::id(p)))
+    };
+    if of_style {
+        return crate::scene::drawing::moved_by(vm, n).map(|m| plane(m.map(f64::from)));
+    }
+    let tag = page(vm).dom.local(n).map(ToString::to_string);
+    let name = match tag.as_deref() {
+        Some("pattern") => "patternTransform",
+        Some("linearGradient" | "radialGradient") => "gradientTransform",
+        _ => "transform",
+    };
+    let text = shown(vm, n, name)?;
+    Some(transform(&text))
+}
+/// Whether an element is only there for others to name it, with all that is in
+/// it.
+pub fn is_never_drawn(tag: &str) -> bool {
+    matches!(
+        tag,
+        "defs"
+            | "clipPath"
+            | "mask"
+            | "marker"
+            | "pattern"
+            | "linearGradient"
+            | "radialGradient"
+            | "filter"
+            | "symbol"
+            | "title"
+            | "desc"
+            | "metadata"
+            | "script"
+            | "style"
+            | "stop"
+            | "view"
+            | "animate"
+            | "set"
+            | "animateMotion"
+            | "animateTransform"
+            | "mpath"
+            | "cursor"
+    )
+}
+/// Whether an element is drawn itself, and not only holds what is.
+pub fn is_shape(dom: &Dom, n: NodeId) -> bool {
+    const ALL: [&str; 10] = [
+        "circle", "ellipse", "image", "line", "path", "polygon", "polyline", "rect", "text", "use",
+    ];
+    let e = dom.element(n).filter(|e| e.name.ns == ns!(svg));
+    e.is_some_and(|e| ALL.contains(&&*e.name.local))
+}
+/// How large the view is that a part of a drawing is in.
+pub fn view_around(vm: &mut Vm, n: NodeId) -> [f64; 2] {
+    room_for(vm, n, 0).into()
+}
+/// The size that shares in the transform of an element are of.
+pub fn moving_room(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    page(vm).dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
+    let which = cascade::named(vm, (n, 0), "transform-box");
+    if &*which == "view-box" {
+        return Some(room_for(vm, n, 0).into());
+    }
+    let r = bounds(vm, n)?;
+    Some([r.width, r.height])
+}
+/// Whether an element of a drawing is one of those, or in one.
+pub fn is_apart(dom: &Dom, n: NodeId) -> bool {
+    let mut at = Some(n);
+    while let Some(e) = at {
+        let Some(e_name) = dom.element(e).map(|e| &e.name).filter(|n| n.ns == ns!(svg)) else {
+            return false;
+        };
+        if is_never_drawn(&e_name.local) {
+            return true;
+        }
+        at = dom.composed_parent(e);
+    }
+    false
+}
+/// The one that a `switch` shows of those in it.
+pub fn chosen(vm: &mut Vm, switch: NodeId) -> Option<NodeId> {
+    let dom = &page(vm).dom;
+    let all = dom.children(switch).filter(|&k| dom.is_element(k));
+    let all: Vec<NodeId> = all.collect();
+    all.into_iter().find(|&k| super::suits(vm, k))
+}
+/// Whether an element of a drawing is drawn, as far as styles and what it
+/// stands in can tell.
+pub fn is_drawn(vm: &mut Vm, n: NodeId) -> bool {
+    has_place(vm, n) && cascade::is_shown(vm, n)
+}
+/// Whether scripts may measure it: what a box leaves out for a while is as large
+/// as it will be.
+pub fn is_measured(vm: &mut Vm, n: NodeId) -> bool {
+    has_place(vm, n) && (cascade::is_shown(vm, n) || cascade::would_show(vm, n))
+}
+/// Whether what it stands in is drawn by itself.
+fn has_place(vm: &mut Vm, n: NodeId) -> bool {
+    let mut at = Some(n);
+    while let Some(e) = at {
+        let dom = &page(vm).dom;
+        let Some(name) = dom.element(e).map(|e| &e.name).filter(|n| n.ns == ns!(svg)) else {
+            break;
+        };
+        // One that is used stands for its symbol somewhere else.
+        if is_never_drawn(&name.local) {
+            return false;
+        }
+        let up = dom.composed_parent(e);
+        let is_choice = up.is_some_and(|u| is(dom, u, "switch"));
+        if !super::suits(vm, e) || is_choice && up.and_then(|u| chosen(vm, u)) != Some(e) {
+            return false;
+        }
+        at = up;
+    }
+    true
 }
 /// The box around an element and what is in it, in its own coordinates.
 pub fn bounds(vm: &mut Vm, top: NodeId) -> Option<Rect> {
+    around_all(vm, top, false)
+}
+/// The same with room for the lines around the shapes, which may be more than
+/// they take.
+pub fn reach(vm: &mut Vm, top: NodeId) -> Option<Rect> {
+    around_all(vm, top, true)
+}
+fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
     let mut all = None;
-    let mut work = vec![(top, ONE)];
-    while let Some((n, m)) = work.pop() {
+    // What an element uses may use others in turn, and more than the page is
+    // large if each does so twice.
+    let mut left = 100_000u32;
+    let mut work = vec![(top, ONE, 0u32)];
+    while let Some((n, m, deep)) = work.pop() {
+        left = left.saturating_sub(1);
+        if left == 0 {
+            break;
+        }
         let dom = &page(vm).dom;
         let Some(e) = dom.element(n).filter(|e| e.name.ns == ns!(svg)) else {
             continue;
         };
-        match &*e.name.local {
-            "text" | "tspan" | "textPath" => {
-                let (wide, high) = text_size(vm, n);
-                let first = |vm: &mut Vm, name: &str| length(vm, n, name).unwrap_or(0.0);
-                let (x, y) = (first(vm, "x"), first(vm, "y"));
-                let anchor = cascade::named(vm, (n, 0), "text-anchor");
-                let x = match &*anchor {
-                    "middle" => x - wide / 2.0,
-                    "end" => x - wide,
-                    _ => x,
-                };
-                if wide > 0.0 {
-                    let top = y - high * 0.8;
-                    let corners = vec![
-                        (x, top),
-                        (x + wide, top),
-                        (x + wide, top + high),
-                        (x, top + high),
-                    ];
-                    Outline(vec![corners]).around(&m, &mut all);
-                }
+        let tag = e.name.local.to_string();
+        if n != top {
+            if is_never_drawn(&tag) {
+                continue;
             }
-            "image" | "foreignObject" | "use" => {
+            let display = crate::css::props::id("display");
+            if page(vm).dom.node(n).connected
+                && cascade::names(vm, (n, 0)).has(display)
+                && &*cascade::value(vm, (n, 0), display) == "none"
+            {
+                continue;
+            }
+        }
+        match &*tag {
+            "text" | "tspan" | "textPath" => super::text::cells(vm, n).around(&m, &mut all),
+            "image" => {
+                let [x, y, w, h] = super::picture_at(vm, n);
+                let corners = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+                Outline(vec![corners]).around(&m, &mut all);
+            }
+            "foreignObject" => {
                 let mut at = |name: &str| length(vm, n, name).unwrap_or(0.0);
                 let (x, y, w, h) = (at("x"), at("y"), at("width"), at("height"));
                 let corners = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
                 Outline(vec![corners]).around(&m, &mut all);
             }
-            "svg" | "g" | "a" | "switch" => {
-                let below: Vec<NodeId> = dom.children(n).collect();
-                for c in below {
-                    let own = written(&page(vm).dom, c, "transform");
-                    let m = own.map_or(m, |t| times(&m, &transform(&t)));
-                    work.push((c, m));
+            "use" => {
+                let Some((what, by)) = super::used(vm, n).filter(|_| deep < DEEP) else {
+                    continue;
+                };
+                let is_symbol = is(&page(vm).dom, what, "symbol");
+                let mut m = times(&m, &by);
+                if !is_symbol {
+                    if let Some(own) = moved_by(vm, what) {
+                        m = times(&m, &own);
+                    }
+                    work.push((what, m, deep + 1));
+                    continue;
+                }
+                let kids: Vec<NodeId> = page(vm).dom.children(what).collect();
+                for c in kids {
+                    let own = moved_by(vm, c);
+                    work.push((c, own.map_or(m, |t| times(&m, &t)), deep + 1));
                 }
             }
-            _ if is(dom, n, "defs") => {}
+            "svg" | "g" | "a" | "switch" => {
+                let kids: Vec<NodeId> = page(vm).dom.children(n).collect();
+                for c in kids {
+                    if !page(vm).dom.is_element(c) {
+                        continue;
+                    }
+                    let own = moved_by(vm, c);
+                    let mut m = own.map_or(m, |t| times(&m, &t));
+                    if is(&page(vm).dom, c, "svg") {
+                        m = times(&m, &super::fit(vm, c));
+                    }
+                    work.push((c, m, deep));
+                }
+            }
+            _ if with_lines => {
+                if let Some(o) = super::hit::with_line(vm, n, &m) {
+                    o.around(&m, &mut all);
+                }
+            }
             _ => outline(vm, n).around(&m, &mut all),
         }
     }
@@ -560,6 +1009,14 @@ mod tests {
     fn a_path_ends_where_it_goes_wrong() {
         assert_eq!(Outline::of_path("M0 0L5 0 L 3 X").length(), 5.0);
         assert!(Outline::of_path("L5 5").0.is_empty());
+    }
+
+    #[test]
+    fn a_hair_thin_arc_is_a_line_and_no_shape_without_end() {
+        let long = Outline::of_path("M0 0A1e-20 1e-20 0 0 1 10 0").length();
+        assert!(long.is_finite() && (10.0..16.0).contains(&long), "{long}");
+        let long = Outline::of_path("M0 0A1e30 1e-30 0 0 1 10 10").length();
+        assert!((long - 200f64.sqrt()).abs() < 1e-9, "{long}");
     }
 
     #[test]

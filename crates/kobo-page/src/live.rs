@@ -103,6 +103,15 @@ pub struct Options {
     /// for what scripts have yet to bring. On a slow panel they would only be
     /// in the way of the page.
     pub draws_often: bool,
+    /// What a script scrolls "smoothly" gets to its place by and by, with many
+    /// frames on the way. Without it, everything is there at once: on a slow
+    /// panel the way would only be seen as a flicker.
+    pub glides: bool,
+    /// What a page names only to have it early is fetched as soon as it is
+    /// named. Otherwise it is fetched when something of the page needs it, or
+    /// when the page waits to hear that it is there: early files gain little on
+    /// a slow panel, and some are never used.
+    pub preloads: bool,
     /// How long after `DOMContentLoaded` the `load` event waits for pictures
     /// and for scripts that other scripts have added, or for ever as the
     /// standard has it. Many a page takes its curtain away at `load`. On a slow
@@ -171,6 +180,8 @@ impl Default for Options {
             keeps_scripts: false,
             early: false,
             draws_often: false,
+            glides: false,
+            preloads: false,
             load_waits: None,
             ahead: 0,
         }
@@ -219,6 +230,8 @@ pub struct LivePage {
     pub vm: Vm,
     news: Vec<Cut>,
     stopped: bool,
+    /// Where the program has scrolled the page to while it could not be told.
+    going: Option<(f64, f64)>,
     /// The turn that was just taken was ended before it was done.
     cut: bool,
     /// How many turns have taken too long.
@@ -257,8 +270,8 @@ const BETWEEN: u32 = 3;
 pub fn take(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     Ok(crate::script::arrived(vm, id, what)?
         || crate::image::arrived(vm, id, what)
+        || crate::preload::arrived(vm, id, what)
         || crate::scene::pictures::arrived(vm, id, what)
-        || crate::tracks::arrived(vm, id, what)
         || crate::frame::arrived(vm, id, what)
         || crate::css::sheets::arrived(vm, id, what)?
         || crate::fetch::load::arrived(vm, id, what)?)
@@ -319,6 +332,8 @@ pub fn install(vm: &mut Vm) {
     crate::console::install(vm);
     crate::performance::install(vm);
     crate::streams::install(vm);
+    #[cfg(feature = "wasm-memory")]
+    crate::wasm_memory::install(vm);
     crate::fetch::install(vm);
     crate::xhr::install(vm);
     crate::custom::install(vm);
@@ -329,11 +344,16 @@ pub fn install(vm: &mut Vm) {
     crate::shadow::install(vm);
     crate::observer::install(vm);
     crate::permissions::install(vm);
+    crate::whole::install(vm);
     crate::closing::install(vm);
+    crate::navigation::install(vm);
     crate::passing::install(vm);
     crate::cookie_store::install(vm);
+    crate::sanitizer::install(vm);
     crate::trusted::install(vm);
     crate::locks::install(vm);
+    #[cfg(feature = "offline")]
+    crate::offline::install(vm);
     crate::window::note_open(vm);
     hide_shared_memory(vm);
 }
@@ -344,6 +364,13 @@ pub(crate) fn hide_shared_memory(vm: &mut Vm) {
     let _ = vm.delete(global, name);
 }
 
+/// The program has scrolled the page to here.
+fn goes_to(vm: &mut Vm, x: f64, y: f64) {
+    let from = crate::ui::scrolled(page(vm));
+    crate::ui::scrolled_by_program(vm, x, y);
+    let pane = crate::boxes::scroll::Pane::Window(page(vm).main_doc());
+    crate::boxes::scroll::went(page(vm), pane, (x - from.0, y - from.1));
+}
 impl LivePage {
     pub fn new(url: &str, options: Options, net: Box<dyn Net>) -> LivePage {
         let mut vm = Vm::new(Limits {
@@ -362,20 +389,20 @@ impl LivePage {
         if let Some(language) = options.languages.first() {
             vm.locale = language.as_str().into();
         }
-        let scripting = options.scripting;
         let mut p = Page::new(&mut vm, options, net);
+        p.origin = match crate::url::origin(url) {
+            o if o == "null" => Origin::Opaque(0),
+            o => Origin::known(o),
+        };
+        crate::frame::sandbox_page(&mut p);
         crate::boxes::set(&mut p, fonts);
         let doc = p.dom.make_document(kobo_dom::DocumentData {
-            has_window: scripting,
+            has_window: p.scripting,
             registry: kobo_dom::PAGE_REGISTRY,
             declarative_shadows: true,
             ..crate::document::blank_html(url)
         });
         p.document = Some(doc);
-        p.origin = match crate::url::origin(url) {
-            o if o == "null" => Origin::Opaque(0),
-            o => Origin::known(o),
-        };
         vm.host = Some(Box::new(p));
         // The page and its workers share one thread: whoever waited in it for
         // another would wait for ever.
@@ -383,17 +410,22 @@ impl LivePage {
         vm.on_realm = Some(crate::windows::entered);
         vm.on_rejection = Some(crate::script::on_rejection);
         vm.on_fill = Some(crate::idl::fill);
+        crate::frame::main_begins(&mut vm);
         let mark = vm.mark();
         install(&mut vm);
         vm.on_import = Some(crate::modules::on_import);
-        vm.on_text = Some(crate::csp::may_make);
+        vm.on_text = Some(crate::trusted::may_make);
+        vm.vouched = Some(crate::trusted::script_of);
         vm.on_meta = Some(crate::modules::on_meta);
         reader::begin(&mut vm, doc, false);
+        let headers = page(&mut vm).options.headers.clone();
+        crate::preload::of_headers(&mut vm, doc, url, &headers);
         vm.release(mark);
         LivePage {
             vm,
             news: Vec::new(),
             stopped: false,
+            going: None,
             in_a_row: 0,
             heard: None,
             frame_took: Duration::ZERO,
@@ -631,7 +663,13 @@ impl LivePage {
         self.stopped = true;
         self.page().aside = None;
         self.due.clear();
+        // Whoever reads the page has gone there, whether it heard of it or not.
+        if let Some((x, y)) = self.going.take() {
+            goes_to(&mut self.vm, x, y);
+        }
         workers::end_all(self.page(), "the page's scripts are off");
+        #[cfg(feature = "offline")]
+        self.page().wire.borrow_mut().pass_all();
         reader::go_silent(&mut self.vm);
         let sheets = crate::css::sheets::asked(&mut self.vm);
         self.page().wire.borrow_mut().keep_only(&sheets);
@@ -762,7 +800,8 @@ impl LivePage {
         if self.is_aside() || !self.due.is_empty() {
             return false;
         }
-        if crate::first::waits_for_fonts(self.page()) {
+        let p = self.page();
+        if crate::first::waits_for_fonts(p) || crate::first::has_enough(p) {
             return false;
         }
         self.in_a_window(|vm| {
@@ -826,6 +865,17 @@ impl LivePage {
 
     /// Does one thing that is due, or waits for the network up to `wait`.
     pub fn step(&mut self, wait: Duration) -> Status {
+        // What is held while it is seen to is let go for good, also where no
+        // script runs, as when a file is there. It would stay for as long as the
+        // page does, and all that it hangs on.
+        let mark = self.vm.mark();
+        let status = self.do_step(wait);
+        self.vm.release(mark);
+        status
+    }
+    fn do_step(&mut self, wait: Duration) -> Status {
+        #[cfg(feature = "offline")]
+        crate::offline::look(&mut self.vm);
         if self.stopped {
             // Its pictures and styles still come: it is there to be read.
             return match () {
@@ -889,7 +939,9 @@ impl LivePage {
             return Status::Busy;
         }
         let busy = self.page().wire.borrow().busy();
-        if !busy && self.page().tasks.has_idle() {
+        let now = self.now();
+        let idle = self.page().tasks.next_idle(now).filter(|_| !busy);
+        if idle.is_some_and(|t| t <= now) {
             self.long_turn(crate::task::run_idle);
             return Status::Busy;
         }
@@ -908,6 +960,7 @@ impl LivePage {
         let load = reader::until(p);
         let next = [
             frame,
+            idle,
             p.tasks.next_timer(),
             first,
             load,
@@ -962,7 +1015,18 @@ impl LivePage {
         if !matches!(&got, Some((_, Arrival::Head(_) | Arrival::Data(_)))) {
             self.heard = Some(self.now());
         }
-        let Some((id, what)) = got else { return false };
+        let early = wire.borrow_mut().take_news();
+        let has_news = !early.is_empty();
+        if has_news {
+            crate::preload::heard(&mut self.vm, early);
+        }
+        let Some((id, what)) = got else {
+            return has_news;
+        };
+        #[cfg(feature = "offline")]
+        if crate::offline::serving::sent_on(&mut self.vm, id, &what) {
+            return true;
+        }
         let whose = wire.borrow().whose(id);
         let trip = wire.borrow_mut().went(id, &what);
         if let Some(t) = trip {
@@ -972,6 +1036,10 @@ impl LivePage {
             wire.borrow_mut().over(id);
         }
         if workers::arrived(&mut self.vm, id, &what) {
+            return true;
+        }
+        #[cfg(feature = "offline")]
+        if crate::offline::jobs::arrived(&mut self.vm, id, &what) {
             return true;
         }
         let Some(what) = workers::keep(self.page(), whose, id, what) else {
@@ -1153,9 +1221,20 @@ impl LivePage {
     }
     /// The program has scrolled the page to here.
     pub fn scrolled_to(&mut self, x: f64, y: f64) {
+        // Nobody is told of it once the scripts are off, but the page is read
+        // on, and there are pictures that wait until it has come to them.
+        if self.stopped {
+            self.silently(|vm| {
+                goes_to(vm, x, y);
+                _ = crate::image::look_near(vm);
+            });
+            return;
+        }
+        self.going = Some((x, y));
         self.later(move |p| {
+            p.going = p.going.filter(|&to| to != (x, y));
             _ = p.turn(|vm| {
-                crate::ui::scrolled_to(vm, x, y);
+                goes_to(vm, x, y);
                 Ok(())
             });
         });
@@ -1165,6 +1244,12 @@ impl LivePage {
     /// grown or has gone. To be asked after each [`LivePage::scene`].
     pub fn moved_to(&mut self) -> Option<f64> {
         crate::keeping::moved(page(&mut self.vm))
+    }
+    /// Whether the page was laid out anew since this was last asked and nobody
+    /// can say where in it that is which was read before. Otherwise it is
+    /// where [`LivePage::moved_to`] says, or where it was.
+    pub fn has_lost_place(&mut self) -> bool {
+        crate::keeping::is_lost(page(&mut self.vm))
     }
     /// Where a tap on the element with this number leads if no script minds,
     /// so that the program can go there while a turn is put aside. The second
@@ -1269,6 +1354,17 @@ impl LivePage {
     pub fn set_picture_means(&mut self, m: crate::scene::pictures::Means) {
         crate::scene::pictures::set_means(&mut self.vm, m);
     }
+    /// Whether there are any that may move.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn has_moving_pictures(&mut self) -> bool {
+        crate::scene::pictures::reels::has_any(&mut self.vm)
+    }
+    /// Goes on with the pictures that move and are seen, where it is time for
+    /// it. What shows them has to be developed and painted again.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn play_pictures(&mut self, now: Instant) -> crate::scene::pictures::reels::Played {
+        crate::scene::pictures::reels::play(&mut self.vm, now)
+    }
     /// As [`LivePage::develop`], but waits for all pictures that are seen.
     pub fn develop_all(
         &mut self,
@@ -1318,7 +1414,10 @@ impl LivePage {
             if !to.referrer || to.from != crate::url::origin(&own) {
                 return None;
             }
-            let policy = crate::fetch::policy::of_page(vm);
+            let policy = match to.policy {
+                "" => crate::fetch::policy::of_page(vm),
+                own => own,
+            };
             crate::fetch::policy::referrer(policy, &own, &url)
         })
     }

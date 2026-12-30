@@ -133,8 +133,13 @@ fn this(vm: &mut Vm, c: &Call) -> Res<NodeId> {
 }
 
 fn is_muted(vm: &mut Vm, n: NodeId) -> bool {
-    let said = state(vm, n).muted;
-    said.unwrap_or_else(|| page(vm).dom.has_attr(n, &local_name!("muted")))
+    is_silent(page(vm), n)
+}
+/// Whether an element that plays is not to be heard, as its page says or else
+/// a script.
+pub fn is_silent(p: &Page, n: NodeId) -> bool {
+    let said = p.part_ref::<All>().and_then(|a| a.of.get(&n)?.muted);
+    is_media(p, n) && said.unwrap_or_else(|| p.dom.has_attr(n, &local_name!("muted")))
 }
 
 /// Stretches of time, of which there is one at most.
@@ -786,7 +791,9 @@ fn will_not_do(vm: &mut Vm, n: NodeId) {
     tell(vm, n, "error");
     fall_silent(vm, n);
 }
-/// What was taken out of a document falls silent.
+/// What was taken out of a document falls silent, unless it is back in one when
+/// the script is done. Pages move a player to another place of theirs when that
+/// is of another size, and whoever listens is to hear nothing of it.
 pub fn disconnected(vm: &mut Vm, top: NodeId) {
     let all = page(vm).part_ref::<All>();
     let Some(n) = all.and_then(|a| a.current) else {
@@ -794,8 +801,19 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
     };
     let p = page(vm);
     if (n == top || p.dom.ancestors(n).any(|a| a == top)) && !state(vm, n).paused {
-        want(vm, Sound::Pause(n));
-        fall_silent(vm, n);
+        let node = wrap(vm, n);
+        crate::task::queue(
+            vm,
+            |vm, v| {
+                let n = crate::conv::node(vm, v)?;
+                if !page(vm).dom.node(n).connected && !state(vm, n).paused {
+                    want(vm, Sound::Pause(n));
+                    fall_silent(vm, n);
+                }
+                Ok(())
+            },
+            node,
+        );
     }
 }
 

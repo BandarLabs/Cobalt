@@ -6,9 +6,10 @@
 //! response that arrived without a type, and relative links are resolved
 //! against the address that was asked for.
 
-/// The most of a page that is read. Larger pages are cut here and say so;
-/// a page this size is hundreds of screens on a reader.
-pub const MAX_PAGE_BYTES: u32 = 2 * 1024 * 1024;
+/// The most of a page that is read, where the runtime sends that much. The
+/// longest articles of an encyclopaedia are three megabytes, and whoever wants
+/// to read one has nothing from being told that it is long.
+pub const MAX_PAGE_BYTES: u32 = 16 * 1024 * 1024;
 
 /// Sent as `Accept`. Only what this browser can set as pages.
 pub const ACCEPT: &str = "text/html,application/xhtml+xml,text/plain;q=0.9";

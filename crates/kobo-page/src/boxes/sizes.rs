@@ -6,11 +6,11 @@ use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::{page, Page};
 use kobo_dom::{local_name, ns, LocalName, NodeId};
-use kobo_flow::style::{Font, Look};
+use kobo_flow::style::Font;
 use kobo_flow::text::{self, Fonts};
 use kobo_flow::{Kind, Natural};
+use kobo_js::shape::QuickSet;
 use kobo_js::Vm;
-use std::collections::HashSet;
 
 /// What there is within a box.
 pub enum Inside {
@@ -24,19 +24,16 @@ fn fixed(w: f32, h: f32) -> Kind {
     Kind::Replaced(Natural {
         size: [Some(w), Some(h)],
         ratio: None,
+        is_field: false,
     })
 }
-fn number(p: &Page, n: NodeId, name: &str) -> Option<f32> {
-    let t = p.dom.attr(n, &LocalName::from(name))?;
-    let t = t.to_str();
-    let t = t.trim();
-    let end = t
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(t.len());
-    if t[end..].starts_with('%') {
-        return None;
-    }
-    t[..end].parse().ok().filter(|x: &f32| x.is_finite())
+/// The same for a field that something is typed or chosen in.
+fn field(w: f32, h: f32) -> Kind {
+    Kind::Replaced(Natural {
+        size: [Some(w), Some(h)],
+        ratio: None,
+        is_field: true,
+    })
 }
 /// What an attribute with a count says, if it is one.
 fn count(p: &Page, n: NodeId, name: &str, usual: u32, most: u32) -> u32 {
@@ -76,7 +73,23 @@ pub fn of(
     fonts: &dyn Fonts,
     n: NodeId,
     d: &Dress,
-    wait: &mut HashSet<NodeId>,
+    wait: &mut QuickSet<NodeId>,
+) -> (Kind, Inside) {
+    let (mut kind, inside) = with_level_lines(vm, fonts, n, d, wait);
+    if let (true, Kind::Replaced(size)) = (d.look.mode.vertical, &mut kind) {
+        // A field lies along the lines like what is written in it.
+        if size.is_field {
+            size.size.reverse();
+        }
+    }
+    (kind, inside)
+}
+fn with_level_lines(
+    vm: &mut Vm,
+    fonts: &dyn Fonts,
+    n: NodeId,
+    d: &Dress,
+    wait: &mut QuickSet<NodeId>,
 ) -> (Kind, Inside) {
     let kids = (Kind::Box, Inside::Kids);
     let p = page(vm);
@@ -86,7 +99,10 @@ pub fn of(
     let tag = e.name.local.clone();
     if e.name.ns == ns!(svg) {
         return match &*tag {
-            "svg" => (drawing(vm, n, d.look.style.font.size), Inside::Nothing),
+            "svg" => {
+                let kind = drawing(vm, n, d.look.style.font.size);
+                (enlarged(vm, n, kind), Inside::Nothing)
+            }
             _ => kids,
         };
     }
@@ -106,32 +122,45 @@ pub fn of(
             None => picture(vm, n),
         },
         "canvas" => {
-            let size = [
-                number(p, n, "width").unwrap_or(300.0),
-                number(p, n, "height").unwrap_or(150.0),
-            ];
+            let size = crate::canvas::pixels::size(p, n).map(|x| x as f32);
             Kind::Replaced(Natural {
                 size: size.map(Some),
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
+                is_field: false,
             })
         }
         "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         "audio" => fixed(300.0, 54.0),
-        "iframe" | "embed" => fixed(300.0, 150.0),
-        "object" => {
+        "iframe" => fixed(300.0, 150.0),
+        "embed" | "object" => {
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
-            match has("data") && crate::frame::shown_in(p, n).is_some() {
-                true => fixed(300.0, 150.0),
-                false => return kids,
+            let shown = crate::frame::shown_in(p, n);
+            let root = shown.and_then(|doc| p.dom.document_element(doc));
+            match (shown, root) {
+                // It is as large as the drawing that it shows, like a picture.
+                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
+                (Some(_), _) if has("data") => fixed(300.0, 150.0),
+                _ if &*tag == "embed" => fixed(300.0, 150.0),
+                _ => return kids,
             }
         }
-        "progress" => fixed(10.0 * em, em),
-        "meter" => fixed(5.0 * em, em),
+        "progress" => field(10.0 * em, em),
+        "meter" => field(5.0 * em, em),
+        "textarea" if d.fits => {
+            // Its text is laid out like any other, so it breaks where the box
+            // ends. Nothing of it is painted: the field does that.
+            let mut t = written_in(p, n);
+            if t.is_empty() || t.ends_with('\n') {
+                // The line on which something would be typed.
+                t.push('\u{200b}');
+            }
+            return (Kind::Box, Inside::Text(t));
+        }
         "textarea" => {
             let cols = count(p, n, "cols", 20, 10_000) as f32;
             let rows = count(p, n, "rows", 2, 10_000) as f32;
             // With the room for a bar to scroll by.
-            fixed((cols * letter).ceil() + 16.0, rows * line)
+            field((cols * letter).ceil() + 16.0, rows * line)
         }
         "select" => {
             // Its words stand close, whatever lines are like around it.
@@ -139,20 +168,30 @@ pub fn of(
             let close = m.ascent.round() + m.descent.round();
             let options = crate::choice::options_of(&p.dom, n);
             let several = p.dom.has_attr(n, &local_name!("multiple"));
-            let rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
-            let widest = options.iter().take(500).map(|&o| {
+            let mut rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
+            let is_list = rows > 1 || several;
+            let mut shown = &options[..options.len().min(500)];
+            let chosen;
+            if d.fits && is_list {
+                rows = options.len().clamp(1, 10_000) as u32;
+            } else if d.fits {
+                chosen = crate::choice::chosen(p, n);
+                shown = &chosen[..chosen.len().min(1)];
+            }
+            let p = page(vm);
+            let widest = shown.iter().map(|&o| {
                 let t = crate::choice::label_of(&p.dom, o).to_str().to_string();
                 text::width(fonts, &style.font, &t)
             });
             let widest = widest.fold(0.0, f32::max).ceil();
-            match rows > 1 || several {
-                true => fixed(widest + 4.0, rows as f32 * (close + 2.0)),
+            match is_list {
+                true => field(widest + 4.0, rows as f32 * (close + 2.0)),
                 false => {
                     // Without its own looks it has no arrow, and lines like
                     // any other text.
                     match d.bare {
-                        true => fixed(widest, line),
-                        false => fixed(widest + 16.0, close + 2.0),
+                        true => field(widest, line),
+                        false => field(widest + 16.0, close + 2.0),
                     }
                 }
             }
@@ -162,11 +201,49 @@ pub fn of(
             // the same.
             let narrow = fonts.width(&style.font, "i") == letter;
             let letter = if narrow { letter } else { em * 0.521_25 };
-            return input(vm, fonts, n, &d.look, [line, letter], d.bare);
+            return input(vm, fonts, n, d, [line, letter]);
         }
         _ => return kids,
     };
+    let is_field = matches!(&kind, Kind::Replaced(size) if size.is_field);
+    // Fields are measured by their letters, which are enlarged already.
+    let kind = if is_field {
+        kind
+    } else {
+        enlarged(vm, n, kind)
+    };
     (kind, Inside::Nothing)
+}
+/// Pictures and frames tell their sizes in dots of a page that is not enlarged,
+/// and so is the size that is taken where nothing is told.
+fn enlarged(vm: &mut Vm, n: NodeId, mut kind: Kind) -> Kind {
+    if let Kind::Replaced(size) = &mut kind {
+        let zoom = cascade::base(vm, (n, 0)).zoom as f32;
+        if zoom != 1.0 {
+            if size.ratio.is_none() {
+                size.size = [size.size[0].or(Some(300.0)), size.size[1].or(Some(150.0))];
+            }
+            size.size = size.size.map(|x| x.map(|x| x * zoom));
+        }
+    }
+    kind
+}
+fn is_drawing(e: &kobo_dom::tree::Element) -> bool {
+    e.name.ns == ns!(svg) && &*e.name.local == "svg"
+}
+/// The words that a field shows: what was typed, or what it asks for.
+fn written_in(p: &Page, n: NodeId) -> String {
+    let t = forms::value_of(p, n).to_str().to_string();
+    if !t.is_empty() {
+        return match forms::is_text_area(&p.dom, n) {
+            false if forms::input_type(&p.dom, n) == Type::Password => {
+                "\u{2022}".repeat(t.chars().count())
+            }
+            _ => t,
+        };
+    }
+    let asks = p.dom.attr(n, &local_name!("placeholder"));
+    asks.map_or_else(String::new, |t| t.to_str().to_string())
 }
 /// The button of a field for files, which pages often give their own looks.
 pub struct FileButton {
@@ -255,10 +332,10 @@ fn input(
     vm: &mut Vm,
     fonts: &dyn Fonts,
     n: NodeId,
-    look: &Look,
+    d: &Dress,
     [line, letter]: [f32; 2],
-    bare: bool,
 ) -> (Kind, Inside) {
+    let (look, bare) = (&d.look, d.bare);
     let font = &look.font;
     let p = page(vm);
     let ty = forms::input_type(&p.dom, n);
@@ -266,16 +343,16 @@ fn input(
         // A box like any other, in which pages draw a tick of their own.
         Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
         Type::Checkbox | Type::Radio => fixed(13.0, 13.0),
-        Type::Range => fixed(129.0, 16.0),
-        Type::Color => fixed(42.0, 21.0),
+        Type::Range => field(129.0, 16.0),
+        Type::Color => field(42.0, 21.0),
         Type::Image => picture(vm, n),
         Type::File => {
             let b = file_button(vm, fonts, n, font, line);
-            fixed(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
+            field(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
         }
-        Type::Date | Type::Month | Type::Week => fixed(14.6 * letter, line),
-        Type::Time => fixed(11.9 * letter, line),
-        Type::DateTime => fixed(25.0 * letter, line),
+        Type::Date | Type::Month | Type::Week => field(14.6 * letter, line),
+        Type::Time => field(11.9 * letter, line),
+        Type::DateTime => field(25.0 * letter, line),
         Type::Submit | Type::Reset | Type::Button => {
             let given = p.dom.attr(n, &local_name!("value"));
             let text = match (given, ty) {
@@ -300,7 +377,15 @@ fn input(
             };
             // What is typed has to fit: lines may only be higher than usual.
             let usual = text::metrics(fonts, look).line;
-            fixed(size * letter, line.max(usual))
+            let width = match d.fits {
+                true => {
+                    let t = d.case.of(&written_in(p, n)).into_owned();
+                    // With the room for the place where something is typed.
+                    text::width(fonts, font, &t).ceil() + 1.0
+                }
+                false => size * letter,
+            };
+            field(width, line.max(usual))
         }
     };
     (kind, Inside::Nothing)
@@ -310,58 +395,60 @@ pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
     use crate::scene::pictures::{Gallery, Of};
     let art = Of(vm).art(address);
     let (size, ratio) = art.map_or(([Some(0.0); 2], None), |a| a.natural());
-    Kind::Replaced(Natural { size, ratio })
+    Kind::Replaced(Natural {
+        size,
+        ratio,
+        is_field: false,
+    })
 }
 /// The picture that a film shows before it runs, once it is there.
-fn poster(vm: &mut Vm, n: NodeId, wait: &mut HashSet<NodeId>) -> Option<Kind> {
+fn poster(vm: &mut Vm, n: NodeId, wait: &mut QuickSet<NodeId>) -> Option<Kind> {
     use crate::scene::pictures::{is_on, For, Gallery};
     let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
     let (size, ratio) = For(vm, n).art(&address)?.natural();
-    Some(Kind::Replaced(Natural { size, ratio }))
+    Some(Kind::Replaced(Natural {
+        size,
+        ratio,
+        is_field: false,
+    }))
 }
 fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     let p = page(vm);
-    // Before it has come, its attributes tell its shape.
-    let by = crate::image::measured(p, n);
-    let given = [number(p, by, "width"), number(p, by, "height")];
-    let by_words = match given {
-        [Some(w), Some(h)] if w > 0.0 && h > 0.0 => Some(w / h),
-        _ => None,
-    };
     match crate::image::natural_size(p, n) {
         Some((size, shaped)) => {
-            let zoom = crate::css::cascade::base(vm, (n, 0)).zoom;
-            let [w, h] = size.map(|x| (f64::from(x) * zoom) as f32);
+            let told = crate::image::told_sides(p, n);
+            let [w, h] = size.map(|x| x as f32);
             Kind::Replaced(Natural {
-                size: [Some(w), Some(h)],
-                ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h).or(by_words),
+                size: [told[0].then_some(w), told[1].then_some(h)],
+                ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
+                is_field: false,
             })
         }
         None => Kind::Replaced(Natural {
             size: [Some(0.0), Some(0.0)],
-            ratio: by_words,
+            ratio: None,
+            is_field: false,
         }),
     }
 }
 fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
-    let p = page(vm);
-    let attr = |name: &str| {
-        p.dom
-            .attr(n, &LocalName::from(name))
-            .map(|t| t.to_str().to_string())
+    let attr = |vm: &mut Vm, name: &str| {
+        let own = page(vm).dom.attr(n, &LocalName::from(name));
+        own.map(|t| t.to_str().to_string())
     };
-    let one = |name: &str| {
-        let t = attr(name)?;
+    let mut one = |name: &str| {
+        let t = attr(vm, name)?;
         let (x, unit) = crate::svg::shape::number(&t)?;
-        let unit = unit.trim();
-        if unit == "%" {
-            return None;
-        }
-        Some((x * crate::svg::shape::dots(unit, f64::from(em), 0.0)?) as f32)
+        let each = match unit.trim() {
+            "%" => return None,
+            "em" => f64::from(em),
+            unit => crate::svg::shape::dots(vm, Some(n), unit, 0.0)?,
+        };
+        Some((x * each) as f32)
     };
     let (w, h) = (one("width"), one("height"));
-    let frame = attr("viewBox").map(|t| crate::svg::numbers(&t));
+    let frame = attr(vm, "viewBox").map(|t| crate::svg::numbers(&t));
     let ratio = match (w, h, frame.as_deref()) {
         (Some(w), Some(h), _) if w > 0.0 && h > 0.0 => Some(w / h),
         (_, _, Some(&[_, _, w, h])) if w > 0.0 && h > 0.0 => Some((w / h) as f32),
@@ -370,6 +457,7 @@ fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
     Kind::Replaced(Natural {
         size: [w, h],
         ratio,
+        is_field: false,
     })
 }
 
@@ -400,6 +488,64 @@ mod tests {
             !self.0.is_empty()
         }
     }
+    #[test]
+    fn a_field_is_as_large_as_what_is_in_it_where_a_page_asks_for_that() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>input,textarea,select{field-sizing:content}</style>
+            <input id=i placeholder=Search size=50><br><textarea id=t cols=60 rows=9></textarea>
+            <br><select id=s><option>A<option>A much longer choice</select>
+            <select id=l size=9><option>A<option>B<option>C</select>
+            <script>
+            const by = name => document.getElementById(name).getBoundingClientRect();
+            const wide = name => by(name).width, high = name => by(name).height;
+            function check(...all) { return all.map(Boolean).join(); }
+            </script>",
+        );
+        p.end();
+        let mut is = |script: &str| p.eval(script).expect("runs");
+        // As wide as the words that say what it is for, and then as the others.
+        is("var w = wide('i'); i.value = 'a'; var one = wide('i')");
+        assert_eq!(
+            is("check(one > 5, one < w, wide('i') === one)"),
+            "true,true,true"
+        );
+        is("i.value = 'many more words than were in it before'");
+        assert_eq!(is("check(wide('i') > w * 2)"), "true");
+        is("i.value = ''");
+        assert_eq!(is("check(wide('i') === w)"), "true");
+        // A line for each, and one more where the next would be typed.
+        is("var h = high('t'); t.value = 'a\\nb\\n'; var three = high('t')");
+        is("t.style.maxWidth = '60px'; t.value = 'some words that need more than one line'");
+        assert_eq!(
+            is("check(h > 10, three > h * 2, wide('t') < 80, high('t') > three)"),
+            "true,true,true,true"
+        );
+        is("var a = wide('s'); s.selectedIndex = 1");
+        assert_eq!(is("check(wide('s') > a * 2, high('l') < 100)"), "true,true");
+    }
+    #[test]
+    fn a_drawing_that_tells_no_size_grows_with_what_it_is_in() {
+        let net = Box::new(crate::net::Offline::new());
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><div style='zoom: 2'><img id=i style='display: block' src=\"data:\
+            image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>\"></div>",
+        );
+        p.end();
+        p.run(Duration::from_millis(50));
+        let ask = "const r = i.getBoundingClientRect(); [r.width, r.height].join()";
+        assert_eq!(p.eval(ask).expect("it answers"), "600,300");
+    }
     struct Nobody;
     impl Decoder for Nobody {
         fn decode(&mut self, _: &str, _: Option<&[u8]>, _: [u32; 2], _: bool) -> Option<Image> {
@@ -407,6 +553,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_enlarged_page_enlarges_frames_and_drawings_that_tell_no_size_too() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read(
+            "<!doctype html><style>iframe{border:0}</style><div style='zoom:2'>
+            <iframe id=a></iframe><canvas id=b width=30 height=10></canvas><svg id=c></svg>
+            <svg id=d width=30></svg></div>",
+        );
+        p.end();
+        let ask = "[a, b, c, d].map(e => e.getBoundingClientRect())
+            .map(r => r.width + ' ' + r.height).join()";
+        assert_eq!(p.eval(ask).as_deref(), Ok("600 300,60 20,600 300,60 300"));
+    }
     #[test]
     fn a_film_has_the_usual_size_until_the_picture_before_it_is_there() {
         let options = Options {

@@ -960,6 +960,8 @@ pub(super) struct Store {
     pub(super) shelf: std::collections::BTreeMap<String, Vec<u8>>,
     /// Refuse shelf writes, as a full reader does.
     full: bool,
+    /// Nobody has opened Browse here before.
+    pub(super) is_new: bool,
 }
 
 impl Store {
@@ -970,6 +972,11 @@ impl Store {
                 self.keys.insert(key.clone(), value);
                 StoreResult::Saved { key }
             }
+            // What Browse says once has been read, except where that is tested.
+            R::Load { key } if key == KNOWS_NEW && !self.is_new => StoreResult::Loaded {
+                value: Some(b"yes".to_vec()),
+                key,
+            },
             R::Load { key } => StoreResult::Loaded {
                 value: self.keys.get(&key).cloned(),
                 key,
@@ -1983,7 +1990,7 @@ fn inline_address_keyboard_preserves_page_and_suppresses_page_actions() {
             runner.action(action_id("next-page"));
             assert_eq!(runner.app().loaded.as_ref().unwrap().page, page);
             runner.action(action_id("kb.r0c0"));
-            assert_eq!(runner.app().address.text(), format!("{SAMPLES}q"));
+            assert_eq!(runner.app().address.text(), "q");
             runner.action(action_id("kb.cancel"));
             assert!(!runner.app().address.is_open());
             assert_eq!(
@@ -2052,7 +2059,7 @@ fn bottom_toolbar_menu_home_and_url_keys_work() {
     for action in ["url-slash", "url-dot", "url-com", "url-colon"] {
         runner.action(action_id(action));
     }
-    assert_eq!(runner.app().address.text(), format!("{SAMPLES}/..com:"));
+    assert_eq!(runner.app().address.text(), "/..com:");
     runner.action(action_id("kb.cancel"));
     runner.action(action_id("zoom-more"));
     assert_eq!(runner.app().zoom, 125);
@@ -2154,6 +2161,121 @@ fn zoom_changes_from_the_panel_controls_and_the_track_shows_the_value() {
     assert!(
         runner.app().loaded.as_ref().unwrap().painted.is_none(),
         "zoom preserves native reading mode"
+    );
+}
+
+#[test]
+fn address_selects_the_whole_url_then_edits_at_the_caret_on_a_second_tap() {
+    let mut runner = runner(TextScale::Default);
+    for painted in [false, true] {
+        if painted {
+            runner.action(action_id("page-view"));
+        }
+        runner.action(action_id("edit-address"));
+        assert_eq!(runner.app().address.selection(), Some(0..SAMPLES.len()));
+        let preview = runner.app().displayed_address();
+        assert_eq!(preview, "Selected · samples.bro…");
+        assert!(!preview.contains('|'));
+        runner.action(action_id("edit-address"));
+        assert_eq!(runner.app().address.selection(), None);
+        assert_eq!(runner.app().address.caret(), SAMPLES.len());
+        assert!(runner.app().displayed_address().ends_with('|'));
+        runner.action(action_id("url-com"));
+        assert_eq!(runner.app().address.text(), format!("{SAMPLES}.com"));
+        runner.action(action_id("kb.select-all"));
+        assert_eq!(runner.app().address.selection(), Some(0..SAMPLES.len() + 4));
+        runner.action(action_id("kb.r0c0"));
+        assert_eq!(runner.app().address.text(), "q");
+        runner.action(action_id("kb.cancel"));
+        assert_eq!(runner.app().displayed_address(), SAMPLES);
+    }
+}
+
+#[test]
+fn address_shortcuts_and_backspace_replace_the_selection_in_one_press() {
+    let mut runner = runner(TextScale::Default);
+    runner.action(action_id("edit-address"));
+    runner.action(action_id("url-com"));
+    assert_eq!(runner.app().address.text(), ".com");
+    runner.action(action_id("kb.cancel"));
+    runner.action(action_id("edit-address"));
+    runner.action(action_id("kb.backspace"));
+    assert_eq!(runner.app().address.text(), "");
+    assert_eq!(runner.app().address.caret(), 0);
+    assert!(runner.app().address.is_open());
+    runner.action(action_id("kb.r0c0"));
+    assert_eq!(runner.app().address.text(), "q");
+    runner.action(ActionId::BACK);
+    assert_eq!(runner.app().displayed_address(), SAMPLES);
+}
+
+#[test]
+fn address_clear_has_a_hit_target_and_leaves_the_keyboard_open() {
+    for scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
+        let mut runner = runner(scale);
+        runner.action(action_id("edit-address"));
+        runner.action(action_id("kb.left"));
+        assert_eq!(runner.app().address.caret(), 0);
+        let metrics = runner.context().metrics();
+        let screen = runner.app().screen(&metrics).build();
+        let layout = screen.layout_with(&metrics, &page_mode::drawn_around(&screen));
+        let action = action_id("url-clear");
+        let rect = layout.rect_of_action(action).expect("Clear button");
+        assert_eq!(
+            layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            Some(action)
+        );
+        runner.action(action);
+        assert!(runner.app().address.is_open());
+        assert_eq!(runner.app().address.selection(), None);
+        assert_eq!(runner.app().address.text(), "");
+        runner.action(action_id("kb.r0c0"));
+        assert_eq!(runner.app().address.text(), "q");
+        runner.action(action_id("kb.cancel"));
+        assert_eq!(runner.app().displayed_address(), SAMPLES);
+    }
+}
+
+#[test]
+fn address_hardware_keys_edit_unicode_select_cancel_and_submit() {
+    use kobo_sdk::{Key, KeyModifiers, KeyPress};
+    let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    assert!(runner
+        .start()
+        .contains(&kobo_sdk::Command::ListenForKeys(true)));
+    runner.action(action_id("samples"));
+    let ctrl = |letter| KeyPress {
+        modifiers: KeyModifiers {
+            control: true,
+            ..KeyModifiers::NONE
+        },
+        ..KeyPress::character(letter)
+    };
+    runner.key(KeyPress::character('x'));
+    assert!(!runner.app().address.is_open());
+    runner.key(ctrl('l'));
+    assert!(runner.app().address.selection().is_some());
+    runner.key(ctrl('s'));
+    assert!(runner.app().address.selection().is_some());
+    runner.key(KeyPress::character('é'));
+    runner.key(KeyPress::character('界'));
+    assert_eq!(runner.app().address.text(), "é界");
+    runner.key(KeyPress::plain(Key::Home));
+    runner.key(KeyPress::plain(Key::Delete));
+    assert_eq!(runner.app().address.text(), "界");
+    runner.key(ctrl('a'));
+    runner.key(KeyPress::plain(Key::Backspace));
+    assert_eq!(runner.app().address.text(), "");
+    runner.key(KeyPress::plain(Key::Escape));
+    assert_eq!(runner.app().displayed_address(), SAMPLES);
+    runner.key(ctrl('l'));
+    for c in "e ink".chars() {
+        runner.key(KeyPress::character(c));
+    }
+    runner.key(KeyPress::plain(Key::Enter));
+    assert_eq!(
+        runner.app().pending.as_ref().unwrap().url.to_string(),
+        "https://www.bing.com/search?q=e+ink"
     );
 }
 
@@ -4053,6 +4175,37 @@ fn zoom_anchor_is_a_source_byte_not_a_reflowed_line_number() {
             .reading_anchor(),
         Some(a)
     );
+}
+
+#[test]
+fn native_fields_offer_selection_and_clear_without_saving_until_return() {
+    let mut r = form_runner(TextScale::Default);
+    r.action(action_id("form-0"));
+    r.action(action_id("field-0"));
+    let metrics = r.context().metrics();
+    let layout = r
+        .app()
+        .screen(&metrics)
+        .build()
+        .layout_with(&metrics, &Chrome::measuring(true));
+    for key in [
+        "form-clear",
+        "kb.select-all",
+        "kb.left",
+        "kb.right",
+        "kb.enter",
+        "kb.cancel",
+    ] {
+        assert!(layout.rect_of_action(action_id(key)).is_some(), "{key}");
+    }
+    r.action(action_id("kb.select-all"));
+    r.action(action_id("kb.r0c0"));
+    assert_eq!(r.app().form_entry.text(), "q");
+    r.action(action_id("form-clear"));
+    assert!(r.app().form_entry.is_open() && r.app().form_entry.text().is_empty());
+    r.action(action_id("kb.cancel"));
+    r.action(action_id("field-0"));
+    assert_eq!(r.app().form_entry.text(), "ink");
 }
 
 #[test]
@@ -7660,6 +7813,69 @@ fn a_page_without_an_article_says_so_in_reader_mode_and_leads_back() {
 }
 
 #[test]
+fn export_reader_keeps_the_end_of_a_large_article_outside_the_layout_budget() {
+    let html = article_for_export().replace(
+        "Observation 10.",
+        &format!("<!--{}-->Observation 10.", "x".repeat(512 * 1024)),
+    );
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let commands = open_web_page(&mut r, &html);
+    store.pump(&mut r, commands);
+    let page = r.app().loaded.as_ref().unwrap();
+    assert!(page.page_source.is_none());
+    assert!(r.app().scripted.is_none());
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("export-reader"));
+    assert!(fetches(&commands).is_empty());
+    store.pump(&mut r, commands);
+    assert!(saved_article(&store, &r).contains("Observation 10."));
+    r.action(action_id("download-done"));
+    r.action(action_id("browser-more"));
+    let commands = r.action(action_id("reader-mode"));
+    read_on(&mut r, commands, None);
+    assert!(r.app().downloads.book.is_open());
+}
+
+#[test]
+fn export_reader_uses_the_live_article_in_page_view_and_reader_after_a_timeout() {
+    const URL: &str = "https://example.com/shore";
+    let html = article_for_export().replace(
+        "<article>",
+        &format!("<article data-detail='{}'>", "x".repeat(512 * 1024)),
+    );
+    let mut reader = scripted_tests::Reader::with_shelf(&[(URL, &html)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(URL);
+    assert!(reader.runner.app().on_glass());
+    reader.act("browser-more");
+    let page = reader.runner.app().loaded.as_ref().unwrap();
+    assert!(page.page_source.is_none() && page.article_source.is_none());
+    reader.act("export-reader");
+    let saved = |reader: &scripted_tests::Reader| {
+        saved_article(reader.store.as_ref().unwrap(), &reader.runner)
+    };
+    assert!(saved(&reader).contains("Observation 10."));
+    reader.act("download-done");
+    reader.act("native-reader");
+    assert!(reader.runner.app().plain);
+    reader.runner.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(format!("{}\n192.168.1.9:9331", "x".repeat(44)).into_bytes()),
+    });
+    reader.act("browser-more");
+    let commands = reader.runner.action(action_id("export-reader"));
+    assert!(export_request(&commands).is_some());
+    let deadline = naps(&commands)[0];
+    let commands = reader
+        .runner
+        .task_outcome(deadline, TaskOutcome::Completed(Vec::new()));
+    reader.serve(commands);
+    assert!(saved(&reader).contains("Observation 10."));
+    assert_eq!(reader.asked, [URL]);
+}
+
+#[test]
 fn export_reader_never_refetches_missing_or_empty_content() {
     for missing in [false, true] {
         let mut r = runner(TextScale::Default);
@@ -8169,4 +8385,136 @@ fn a_page_sent_back_to_browse_opens_there_and_its_links_stay() {
     assert_eq!(page_title(&runner), LISTING);
     let link = link_to(&runner, "Clockwork");
     assert_eq!(asked_about(&runner.action(link)).as_deref(), Some(WORK));
+}
+
+#[test]
+fn browse_says_once_what_it_is_not_ready_for() {
+    const TITLE: &str = "Browse is still new";
+    kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
+    let mut store = Store {
+        is_new: true,
+        ..Store::default()
+    };
+    for is_first in [true, false] {
+        let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+        let started = runner.start();
+        store.pump(&mut runner, started);
+        let says = |runner: &AppRunner<Browser>| {
+            let screen = runner.app().screen(&kobo_ui::CLARA_BW_METRICS).build();
+            format!("{screen:?}").contains(TITLE)
+        };
+        assert_eq!(says(&runner), is_first);
+        if is_first {
+            let commands = runner.action(action_id("knows-new"));
+            store.pump(&mut runner, commands);
+            assert!(!says(&runner));
+        }
+    }
+}
+
+/// One process for the whole sequence. A fresh runner at each step would hide
+/// state left behind across page turns, sleep and interrupted fetches.
+#[test]
+#[ignore = "browser benchmark endurance gate"]
+fn browser_endurance() {
+    let mut r = runner(TextScale::Default);
+    // As on the reader, return each cancelled timer to the SDK. Otherwise
+    // the test itself would keep the slot for every abandoned timer.
+    let mut store = Store::default();
+    macro_rules! deliver {
+        ($event:expr) => {{
+            let commands = $event;
+            let commands = store.pump(&mut r, commands);
+            settle(&mut r, commands);
+        }};
+    }
+    for round in 0..250 {
+        if round < 100 {
+            let web = link_to(&r, "example.com");
+            deliver!(follow(&mut r, web));
+            assert!(
+                r.app().pending.is_some(),
+                "fetch {round}, {:?}",
+                r.app().view
+            );
+            let id = pending_task(&r);
+            deliver!(r.task_outcome(id, TaskOutcome::Failed(TaskError::TimedOut)));
+            assert!(matches!(r.app().view, View::Failed(_, Failure::TimedOut)));
+            deliver!(r.action(action_id("return")));
+            deliver!(r.suspend());
+            deliver!(r.resume());
+            assert_eq!(title(&r), "Browse: sample pages", "resume {round}");
+        }
+        let article = link_to(&r, "Notes on reading");
+        deliver!(follow(&mut r, article));
+        deliver!(r.page_turn(true));
+        assert_eq!(r.app().loaded.as_ref().unwrap().page, 1, "turn {round}");
+        deliver!(r.action(action_id("back")));
+        assert_eq!(title(&r), "Browse: sample pages", "back {round}");
+        deliver!(r.action(action_id("forward")));
+        assert_eq!(title(&r), "Notes on reading from paper screens");
+        assert_eq!(r.app().loaded.as_ref().unwrap().page, 1, "forward {round}");
+        deliver!(r.action(action_id("back")));
+        assert_eq!(title(&r), "Browse: sample pages");
+    }
+}
+
+#[test]
+fn search_panel_replaces_clears_edits_and_cancels_without_leaving_the_page() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(
+        &mut r,
+        "<form action=/search><textarea name=q maxlength=3></textarea><button>Search</button></form>",
+    );
+    r.action(action_id("edit-search"));
+    assert!(r.app().editing_query());
+    let metrics = r.context().metrics();
+    let layout = r
+        .app()
+        .screen(&metrics)
+        .build()
+        .layout_with(&metrics, &Chrome::measuring(true));
+    for key in [
+        "edit-search",
+        "query-select",
+        "kb.left",
+        "kb.enter",
+        "kb.cancel",
+    ] {
+        assert!(layout.rect_of_action(action_id(key)).is_some(), "{key}");
+    }
+    assert!(layout.rect_of_action(action_id("browser-close")).is_none());
+    assert!(layout.rect_of_action(action_id("query-clear")).is_none());
+    let act = |runner: &mut AppRunner<Browser>, keys: &[&str]| {
+        for key in keys {
+            runner.action(action_id(key));
+        }
+    };
+    act(&mut r, &["kb.r0c0", "kb.r0c1", "query-select", "kb.r0c2"]);
+    assert_eq!(r.app().form_entry.text(), "e");
+    let filled = r
+        .app()
+        .screen(&metrics)
+        .build()
+        .layout_with(&metrics, &Chrome::measuring(true));
+    let clear = filled
+        .nodes
+        .iter()
+        .find(|node| matches!(node.kind, kobo_ui::LayoutKind::FieldClear(_)))
+        .expect("a nonempty query has a clear button")
+        .rect;
+    assert_eq!(
+        filled.hit_test(clear.x + clear.width / 2, clear.y + clear.height / 2),
+        Some(action_id("query-clear"))
+    );
+    act(&mut r, &["kb.left", "kb.r0c0", "kb.r0c1", "kb.r0c2"]);
+    assert_eq!(r.app().form_entry.text(), "qwe");
+    act(&mut r, &["query-clear", "kb.enter"]);
+    assert!(r.app().form_entry.text().is_empty() && r.app().form_entry.is_open());
+    act(&mut r, &["kb.r0c1", "kb.cancel", "edit-search"]);
+    assert!(r.app().form_entry.text().is_empty());
+    act(&mut r, &["kb.r0c0", "kb.r0c1", "kb.enter"]);
+    assert!(
+        matches!(&r.app().view, View::Loading(url) if url.to_string()=="https://example.com/search?q=qw")
+    );
 }

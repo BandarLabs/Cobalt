@@ -4,17 +4,22 @@
 //! no larger than they are drawn there. Whoever runs the page knows how to
 //! decode them, see [`Decoder`].
 
-use super::helpers::Helpers;
+// A build without helpers has nothing that would make those pictures.
+#[cfg_attr(not(any(test, feature = "helpers")), allow(dead_code))]
+pub mod reels;
+
 #[cfg(any(test, feature = "helpers"))]
-use super::helpers::{Decode, Wake};
+use super::helpers::{Decode, Moves, Wake};
+use super::helpers::{Did, Helpers};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
 use crate::picture_size::{look, Look};
 use crate::url::Url;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
-use kobo_paint::scene::{Image, Item, Loose, Scene, Source};
+use kobo_paint::scene::{Color, Image, Item, Loose, Scene, Source};
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -42,6 +47,8 @@ pub struct Means {
     pub helpers: usize,
     /// Does what the [`Decoder`] does, on a thread of its own.
     pub decode: Decode,
+    /// Gives such a thread the pictures of a file that has one after another.
+    pub moves: Moves,
     /// Called on such a thread when a picture is done.
     pub wake: Wake,
     /// Bytes of files, of decoded pictures that are not on the screen, and of
@@ -131,6 +138,9 @@ struct Entry {
     art: Option<Art>,
     /// The last screen it was on.
     screen: u64,
+    /// It is a background, and the worker of the page's own site has made it.
+    #[cfg(feature = "offline")]
+    made: bool,
 }
 impl Entry {
     fn weight(&self) -> usize {
@@ -180,6 +190,8 @@ pub struct Pictures {
     /// that will come out.
     under_way: HashMap<u64, (Key, usize)>,
     jobs: u64,
+    /// Those that move, for as long as they are seen.
+    reels: HashMap<Key, reels::Reel>,
     /// Pixels have come from a helper since the last screen was put together.
     is_ready: bool,
     /// See `Means`.
@@ -208,6 +220,11 @@ pub struct Pictures {
     /// Those that turned out to be broken after their size was known. Words
     /// stand for them from then on.
     lost: Vec<Rc<str>>,
+    /// Whether the site whose worker was asked for a picture may look into it.
+    /// Once it may not it never may again, as the file that is here can be any
+    /// of the answers there were.
+    #[cfg(feature = "offline")]
+    open: HashMap<Rc<str>, bool>,
     /// Something has come since the last scene.
     pub news: bool,
 }
@@ -218,6 +235,7 @@ impl Default for Pictures {
             helpers: None,
             under_way: HashMap::new(),
             jobs: 0,
+            reels: HashMap::new(),
             is_ready: false,
             room_files: FILES,
             room_kept: PIXELS,
@@ -235,6 +253,8 @@ impl Default for Pictures {
             is_short: false,
             greys: false,
             lost: Vec::new(),
+            #[cfg(feature = "offline")]
+            open: HashMap::new(),
             news: false,
         }
     }
@@ -261,7 +281,7 @@ pub fn set_decoder(vm: &mut Vm, d: Box<dyn Decoder>) {
 #[cfg(any(test, feature = "helpers"))]
 pub fn set_means(vm: &mut Vm, m: Means) {
     let p = pictures(vm);
-    p.helpers = (m.helpers > 0).then(|| Helpers::new(m.helpers, m.decode, m.wake));
+    p.helpers = (m.helpers > 0).then(|| Helpers::new(m.helpers, m.decode, m.moves, m.wake));
     (p.room_files, p.room_kept) = (m.files.max(LARGEST), m.kept);
     p.room_most = m.most.max(MOST);
 }
@@ -273,6 +293,11 @@ pub fn is_on(vm: &mut Vm) -> bool {
 pub fn is_broken(p: &Page, address: &str) -> bool {
     let e = p.part_ref::<Pictures>().and_then(|p| p.files.get(address));
     e.is_some_and(|e| matches!(e.file, File::Broken))
+}
+/// Whether the file of a picture is there.
+pub fn has_come(p: &Page, address: &str) -> bool {
+    let e = p.part_ref::<Pictures>().and_then(|p| p.files.get(address));
+    e.is_some_and(|e| e.art.is_some())
 }
 /// Lets the elements know whose pictures were lost.
 fn tell_lost(vm: &mut Vm) {
@@ -297,7 +322,7 @@ fn read(file: &[u8]) -> Option<Art> {
     let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
     let first = text.iter().find(|b| !b.is_ascii_whitespace());
     let drawing = |size, ratio| Art::Drawing {
-        svg: crate::script::decode(file, None).into(),
+        svg: in_old_words(&crate::script::decode(file, None)).into(),
         size,
         ratio,
     };
@@ -317,6 +342,56 @@ fn read(file: &[u8]) -> Option<Art> {
             (shaped && h > 0).then(|| w as f32 / h as f32),
         ),
     })
+}
+/// Ways to write a color that who paints drawings does not know.
+const NEWER: [&str; 8] = [
+    "color",
+    "color-mix",
+    "hwb",
+    "lab",
+    "lch",
+    "light-dark",
+    "oklab",
+    "oklch",
+];
+/// A drawing with all its colors in words that have been known for long. Else
+/// everything in one of the others would be black, and programs that people
+/// draw with write each color in both ways.
+fn in_old_words(svg: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut kept = 0;
+    for (open, _) in svg.match_indices('(') {
+        let before = &svg[..open];
+        let is_part = |c: char| c.is_ascii_alphabetic() || c == '-';
+        let from = before.trim_end_matches(is_part).len();
+        let name = &before[from..];
+        let is_value = before[..from].trim_end().ends_with([':', '"', '\'']);
+        if from < kept || !is_value || !NEWER.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        let mut deep = 0;
+        // No color is as long as that.
+        let end = svg.bytes().enumerate().skip(open).take(300).find(|(_, b)| {
+            deep += i32::from(*b == b'(') - i32::from(*b == b')');
+            deep == 0
+        });
+        let Some(end) = end.map(|e| e.0 + 1) else {
+            continue;
+        };
+        if let Some(Color([r, g, b, a])) = super::read::color(&svg[from..end]) {
+            out.push_str(&svg[kept..from]);
+            out.push_str(&match a {
+                255 => format!("#{r:02x}{g:02x}{b:02x}"),
+                _ => format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.0),
+            });
+            kept = end;
+        }
+    }
+    if kept == 0 {
+        return svg.into();
+    }
+    out.push_str(&svg[kept..]);
+    out.into()
 }
 impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
@@ -355,6 +430,8 @@ impl Pictures {
             file: File::Coming,
             art: None,
             screen: 0,
+            #[cfg(feature = "offline")]
+            made: false,
         });
         self.size -= e.weight();
         if matches!(file, File::Broken) {
@@ -365,6 +442,14 @@ impl Pictures {
             e.art = art;
         }
         self.size += e.weight();
+    }
+    #[cfg(feature = "offline")]
+    fn forget(&mut self, address: &str) {
+        if let Some(e) = self.files.remove(address) {
+            self.size -= e.weight();
+        }
+        self.made.retain(|k, _| &*k.0 != address);
+        self.reels.retain(|k, _| &*k.0 != address);
     }
     /// A whole file has come.
     fn keep(&mut self, address: &Rc<str>, mut file: Vec<u8>) {
@@ -431,6 +516,24 @@ pub fn is_outside(vm: &mut Vm, address: &str, size: [u32; 2]) {
     p.news = true;
     p.put(&address.into(), File::Outside, Some(art));
 }
+/// So many pictures of workers are told apart. Those after them stay closed.
+#[cfg(feature = "offline")]
+const TOLD: usize = 10_000;
+/// Notes what an answer says about who may look into a picture.
+#[cfg(feature = "offline")]
+pub fn judged(vm: &mut Vm, name: &str, open: bool) {
+    let all = &mut pictures(vm).open;
+    if let Some(before) = all.get_mut(name) {
+        *before &= open;
+    } else if all.len() < TOLD {
+        all.insert(name.into(), open);
+    }
+}
+#[cfg(feature = "offline")]
+pub fn is_open(p: &Page, name: &str) -> bool {
+    let all = p.part_ref::<Pictures>().map(|p| &p.open);
+    all.and_then(|all| all.get(name)) == Some(&true)
+}
 /// Something came from the network. False when it is not for a picture.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let p = pictures(vm);
@@ -438,6 +541,16 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         return false;
     };
     let address = address.clone();
+    #[cfg(feature = "offline")]
+    if let Arrival::Head(h) = what {
+        if crate::image::asked_by(&address).is_some() {
+            let open = crate::image::is_open(vm, &address, Default::default(), h);
+            judged(vm, &address, open);
+        } else if let Some(e) = p.files.get_mut(&address) {
+            e.made = h.made().is_some();
+        }
+        return true;
+    }
     match what {
         Arrival::Head(_) | Arrival::Sent(_) => return true,
         Arrival::Data(d) if body.len() + d.len() <= LARGEST => {
@@ -477,6 +590,9 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let is_broken = matches!(p.files.get(&address).map(|e| &e.file), Some(File::Broken));
     tell_lost(vm);
     crate::image::has_file(vm, &address, !is_broken);
+    if crate::performance::is_awaited(page(vm)) {
+        page(vm).tasks.draw();
+    }
     crate::boxes::picture_came(page(vm));
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         page(vm).wire.borrow_mut().cancel(id);
@@ -488,6 +604,10 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
 fn ask(vm: &mut Vm, key: Rc<str>) {
     // Which of the documents drawn here wants it is not known. With several,
     // the rules of one would be held against the others.
+    #[cfg(feature = "offline")]
+    if let Some(v) = crate::image::asked_by(&key) {
+        return ask_again(vm, key, v);
+    }
     let has_strangers = crate::asker::has_strangers(page(vm));
     let doc = page(vm).main_doc();
     if !has_strangers && !crate::csp::may_use(vm, doc, crate::csp::What::Picture, &key) {
@@ -509,9 +629,22 @@ fn ask(vm: &mut Vm, key: Rc<str>) {
     request.initiator = "css";
     let mut request = page(vm).sign(request);
     if has_strangers {
-        request.give_nothing();
+        request.is_for_somebody();
     }
     let id = page(vm).wire.borrow_mut().start(request);
+    let p = pictures(vm);
+    p.put(&key, File::Coming, None);
+    p.coming.insert(id, (key, Vec::new()));
+}
+/// Asks the same worker once more, for one of the windows that it serves.
+#[cfg(feature = "offline")]
+fn ask_again(vm: &mut Vm, key: Rc<str>, version: u32) {
+    let p = page(vm);
+    let Some(r) = crate::offline::registry::served_by(p, version) else {
+        return pictures(vm).put(&key, File::Broken, None);
+    };
+    let request = p.sign_for(r, Request::picture(crate::image::real(&key)));
+    let id = p.wire.borrow_mut().start_for_page(request);
     let p = pictures(vm);
     p.put(&key, File::Coming, None);
     p.coming.insert(id, (key, Vec::new()));
@@ -522,6 +655,14 @@ pub struct Of<'v>(pub &'v mut Vm);
 impl Gallery for Of<'_> {
     fn art(&mut self, address: &str) -> Option<Art> {
         let vm = &mut *self.0;
+        #[cfg(feature = "offline")]
+        if pictures(vm).files.get(address).is_some_and(|e| e.made)
+            && crate::asker::has_strangers(page(vm))
+        {
+            // Another site's frame may have the same one, and must not get what
+            // the page's own worker has made up.
+            pictures(vm).forget(address);
+        }
         if !pictures(vm).files.contains_key(address) {
             ask(vm, address.into());
         }
@@ -660,6 +801,7 @@ impl Pictures {
                 i.lean(w * h / 4, greys)
             });
         }
+        self.opens(&key);
         self.made.insert(key, (self.clock, image.clone()));
         image
     }
@@ -707,8 +849,15 @@ impl Pictures {
     fn take_done(&mut self, waits: bool) -> Option<()> {
         let mut waits = waits && !self.under_way.is_empty();
         let mut any = None;
-        while let Some((job, made)) = self.helpers.as_ref()?.done(waits) {
+        while let Some((job, did)) = self.helpers.as_ref()?.done(waits) {
             (waits, any) = (false, Some(()));
+            let made = match did {
+                Did::Made(made) => made,
+                Did::Next(next) => {
+                    self.has_next(job, next);
+                    continue;
+                }
+            };
             if let Some((key, _)) = self.under_way.remove(&job) {
                 self.made_of(key, made.map(|m: Loose| m.into()));
                 self.is_ready = true;
@@ -967,9 +1116,15 @@ pub fn whole(vm: &mut Vm, address: &str) -> Option<String> {
     )?;
     say("image/png", &kobo_paint::canvas::file(&image)?)
 }
+/// Whether it is a drawing, which can be painted as large as it is needed.
+pub fn is_drawing(vm: &mut Vm, address: &str) -> bool {
+    matches!(Of(vm).art(address), Some(Art::Drawing { .. }))
+}
 /// The pixels of a picture that a script draws somewhere.
 pub fn drawn(vm: &mut Vm, address: &str, need: [u32; 2]) -> Option<Image> {
-    Of(vm).art(address)?;
+    if let Art::Drawing { svg, .. } = Of(vm).art(address)? {
+        return kobo_paint::drawing::pixels(&svg, need);
+    }
     let p = pictures(vm);
     // A script may ask for the colors.
     let image = p.pixels(address, need, true);
@@ -1085,6 +1240,8 @@ mod tests {
         asked: Rc<std::cell::Cell<usize>>,
     }
     const FILE: usize = 400_000;
+    /// This one says that it has others after it.
+    const MOVES: u8 = 200;
     impl crate::net::Net for Shelf {
         fn start(&mut self, id: u64, request: Request) {
             self.asked.set(self.asked.get() + 1);
@@ -1117,6 +1274,9 @@ mod tests {
                 file.extend(1072u32.to_be_bytes());
                 file.extend(1600u32.to_be_bytes());
                 file.extend([8, 2, 0, 0, 0, number]);
+                if number == MOVES {
+                    file.extend(b"\0\0\0\0\0\0\x08acTL");
+                }
             }
             file.resize(FILE / 4, 0);
             Some((id, Arrival::Data(file)))
@@ -1223,6 +1383,16 @@ mod tests {
         }
         let said = "false,7,true,true,decoded,7,true,false,decoded,8,true,decoded";
         assert_eq!(p.eval("said.join()").as_deref(), Ok(said));
+        // One that is to show something else is neither of the two until then.
+        p.eval("var i = new Image(); i.src = '/7'").unwrap();
+        for _ in 0..20 {
+            p.run(std::time::Duration::from_millis(100));
+        }
+        let draws = "x.clearRect(0, 0, 9, 9); x.drawImage(i, 0, 0, 9, 9);
+            [x.getImageData(4, 4, 1, 1).data[0], x.createPattern(i, '') === null].join()";
+        assert_eq!(p.eval(draws).as_deref(), Ok("7,false"));
+        let other = format!("i.src = '/9'; {draws}");
+        assert_eq!(p.eval(&other).as_deref(), Ok("0,true"));
     }
 
     #[test]
@@ -1283,6 +1453,19 @@ mod tests {
     /// A page of pictures with helpers that decode so, and what tells when one
     /// of them is done.
     fn helped(html: &str, decode: Decode) -> (crate::LivePage, std::sync::mpsc::Receiver<()>) {
+        let (tell, told) = std::sync::mpsc::channel();
+        let means = Means {
+            helpers: 2,
+            decode,
+            moves: |_, _, _| None,
+            wake: Arc::new(move || _ = tell.send(())),
+            files: FILES,
+            kept: PIXELS,
+            most: MOST,
+        };
+        (helped_by(html, means), told)
+    }
+    fn helped_by(html: &str, means: Means) -> crate::LivePage {
         let options = crate::Options {
             width: 536,
             height: 635,
@@ -1291,19 +1474,11 @@ mod tests {
         };
         let mut p = crate::LivePage::new("https://a.test/", options, Box::<Shelf>::default());
         p.set_decoder(Box::new(Numbers));
-        let (tell, told) = std::sync::mpsc::channel();
-        p.set_picture_means(Means {
-            helpers: 2,
-            decode,
-            wake: Arc::new(move || _ = tell.send(())),
-            files: FILES,
-            kept: PIXELS,
-            most: MOST,
-        });
+        p.set_picture_means(means);
         p.read(&format!("<!DOCTYPE html><body style='margin:0'>{html}"));
         p.end();
         p.run(std::time::Duration::from_millis(500));
-        (p, told)
+        p
     }
     fn number(file: &[u8], need: [u32; 2], greys: bool) -> Option<Loose> {
         let i = Numbers.decode("", Some(file), need, greys)?;
@@ -1319,6 +1494,53 @@ mod tests {
             _ => None,
         });
         all.collect()
+    }
+    #[test]
+    fn a_picture_that_moves_shows_its_others_when_it_is_time_for_them() {
+        use std::time::{Duration, Instant};
+        /// Counts up to three.
+        struct Counts(u8);
+        impl kobo_paint::scene::Frames for Counts {
+            fn next(&mut self) -> Option<(Loose, Duration)> {
+                self.0 += 1;
+                let picture = Loose {
+                    size: [1, 1],
+                    rgba: vec![self.0; 4],
+                };
+                (self.0 < 4).then_some((picture, Duration::from_secs(5)))
+            }
+            fn bytes(&self) -> usize {
+                1
+            }
+        }
+        let means = Means {
+            helpers: 1,
+            decode: number,
+            moves: |_, _, _| Some(Box::new(Counts(0))),
+            wake: Arc::new(|| ()),
+            files: FILES,
+            kept: PIXELS,
+            most: MOST,
+        };
+        let mut p = helped_by("<img src=/200>", means);
+        let start = Instant::now();
+        let mut scene = p.scene().unwrap();
+        p.develop_all(&mut scene, 0.0, 600.0);
+        // What it shows once `count` of them are due, and whether that is all.
+        let mut at = |count: u32| {
+            let mut is_over = false;
+            for _ in 0..200 {
+                let now = start + Duration::from_secs(5) * count + Duration::from_millis(900);
+                is_over |= !p.play_pictures(now).over.is_empty();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            p.develop(&mut scene, 0.0, 600.0);
+            (numbers(&scene), is_over)
+        };
+        assert_eq!(at(0), (vec![1], false));
+        assert_eq!(at(1), (vec![2], false));
+        assert_eq!(at(3), (vec![3], true));
+        assert_eq!(at(9), (vec![3], false));
     }
     const THREE: &str = "<style>img { display: block; width: 100px }</style>
         <img src=/1><img src=/2><img src=/3><p id=p>Words";
@@ -1457,6 +1679,26 @@ mod tests {
             "<svg xmlns='x' width='5' height='5'></svg>",
         ] {
             assert_eq!(of(whole), whole);
+        }
+    }
+    #[test]
+    fn colors_in_newer_words_are_told_in_older_ones_to_who_paints_a_drawing() {
+        let of = |t: &str| in_old_words(t).into_owned();
+        assert_eq!(
+            of("<rect style='fill:#baac9a;fill: color(display-p3 .7306 .6758 .6028);x:1'/>"),
+            "<rect style='fill:#baac9a;fill: #bdac97;x:1'/>"
+        );
+        assert_eq!(
+            of("<a fill=\"hwb(120 0% 0%)\" stroke='oklch(1 0 0 / 40%)'>"),
+            "<a fill=\"#00ff00\" stroke='rgba(255, 255, 255, 0.400)'>"
+        );
+        // Neither words that are read nor what is no color.
+        for same in [
+            "<text>lab(1 2 3)</text>",
+            "<a style='fill:lab(oops)'>",
+            "a:color(",
+        ] {
+            assert_eq!(of(same), same);
         }
     }
     #[test]

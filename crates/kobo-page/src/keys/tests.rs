@@ -192,8 +192,8 @@ fn keys_travel_in_other_keys() {
     assert_eq!(
         told(script),
         "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5 00112233445566778899aabbccddeeff \
-         {\"kty\":\"oct\",\"k\":\"ABEiM0RVZneImaq7zN3u_w\",\"alg\":\"A128CBC\",\
-         \"key_ops\":[\"decrypt\"],\"ext\":true}"
+         {\"alg\":\"A128CBC\",\"ext\":true,\"k\":\"ABEiM0RVZneImaq7zN3u_w\",\
+         \"key_ops\":[\"decrypt\"],\"kty\":\"oct\"}"
     );
 }
 
@@ -208,11 +208,196 @@ fn a_key_does_only_what_it_was_made_for() {
          await bad(s.generateKey({ name: 'AES-GCM', length: 100 }, true, ['encrypt'])); \
          await bad(s.importKey('raw', iv, 'AES-GCM', true, ['encrypt'])); \
          await bad(s.importKey('raw', iv, 'PBKDF2', false, ['fly'])); \
+         await bad(s.importKey('raw', iv, 'PBKDF2', false, ['encapsulateKey'])); \
          const c = structuredClone(k); say(c instanceof CryptoKey && c.extractable); \
          say((await s.encrypt({ name: 'AES-GCM', iv }, c, iv)).byteLength);";
     assert_eq!(
         told(script),
         "InvalidAccessError InvalidAccessError InvalidAccessError NotSupportedError SyntaxError \
-         OperationError DataError TypeError false 28"
+         OperationError DataError TypeError SyntaxError false 28"
+    );
+}
+
+/// The fifth example of the paper that GCM comes from.
+#[test]
+fn a_start_of_any_length_goes_with_gcm() {
+    let script = "const k = await s.importKey('raw', un('feffe9928665731c6d6a8f9467308308'), 'AES-GCM', \
+         false, ['encrypt', 'decrypt']); const how = { name: 'AES-GCM', iv: un('cafebabefacedbad'), \
+         additionalData: un('feedfacedeadbeeffeedfacedeadbeefabaddad2') }; \
+         const m = un('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72' \
+         + '1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39'); \
+         const c = await s.encrypt(how, k, m); say(hex(c).slice(0, 16)); say(hex(c).slice(-32)); \
+         say(hex(await s.decrypt(how, k, c)) == hex(m)); new Uint8Array(c)[3] ^= 1; \
+         await s.decrypt(how, k, c).catch(e => say(e.name)); how.iv = new Uint8Array(0); \
+         await s.encrypt(how, k, m).catch(e => say(e.name));";
+    assert_eq!(
+        told(script),
+        "61353b4c2806934a 3612d2e79e3b0785561be14aaca2fccb true OperationError OperationError"
+    );
+}
+
+#[test]
+fn data_is_taken_as_it_is_once_the_algorithm_has_been_read() {
+    let script = "const k = await s.importKey('raw', new Uint8Array(16), 'AES-GCM', true, ['encrypt']); \
+         const iv = new Uint8Array(12), d = new Uint8Array(4), e = new Uint8Array(4).fill(7); \
+         const plain = async d => hex(await s.encrypt({ name: 'AES-GCM', iv }, k, d)); \
+         const p = s.encrypt({ name: 'AES-GCM', get iv() { d.fill(7); return iv } }, k, d); \
+         d.fill(9); say(hex(await p) == await plain(e)); \
+         const gone = new Uint8Array(4); \
+         const q = s.encrypt({ get name() { structuredClone(gone, { transfer: [gone.buffer] }); \
+         return 'AES-GCM' }, iv }, k, gone); say((await q).byteLength); \
+         Object.prototype.toJSON = () => say('seen'); \
+         say((await s.wrapKey('jwk', k, await s.importKey('raw', d.buffer.transfer(16), 'AES-GCM', false, \
+         ['wrapKey']), { name: 'AES-GCM', iv })).byteLength)";
+    assert_eq!(told(script), "true 16 107");
+}
+
+#[test]
+fn a_key_for_hmac_may_end_within_a_byte() {
+    let script = "const a = { name: 'HMAC', hash: 'SHA-256', length: 12 }; \
+         const k = await s.importKey('raw', un('ffff'), a, true, ['sign']); \
+         say(k.algorithm.length + hex(await s.exportKey('raw', k))); \
+         await s.importKey('raw', un('ff'), a, true, ['sign']).catch(e => say(e.name)); \
+         say(hex(await s.exportKey('raw', await s.generateKey(a, true, ['sign']))).at(-1)); \
+         await s.importKey('jwk', { kty: 'oct', k: 'AAAA', key_ops: ['sign', 'sign'] }, \
+         { name: 'HMAC', hash: 'SHA-1' }, true, ['sign']).catch(e => say(e.name))";
+    assert_eq!(told(script), "12fff0 DataError 0 DataError");
+}
+
+#[test]
+fn a_new_key_for_rsa_works_in_every_form() {
+    let script = "const a = { name: 'RSA-OAEP', hash: 'SHA-256', modulusLength: 1024, \
+         publicExponent: new Uint8Array([1, 0, 1]) }; const all = ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']; \
+         const { publicKey: p, privateKey: k } = await s.generateKey(a, true, all); \
+         say(k.type + k.usages + k.algorithm.modulusLength + p.usages); \
+         const c = await s.encrypt('RSA-OAEP', p, data); \
+         for (const f of ['pkcs8', 'jwk']) { \
+         const again = await s.importKey(f, await s.exportKey(f, k), a, false, ['decrypt']); \
+         say(hex(await s.decrypt('RSA-OAEP', again, c)) == hex(data)); \
+         await s.exportKey(f, again).catch(e => say(e.name)) } \
+         new Uint8Array(c)[9] ^= 1; await s.decrypt('RSA-OAEP', k, c).catch(e => say(e.name)); \
+         for (const n of ['RSA-PSS', 'RSASSA-PKCS1-v1_5']) { \
+         const how = { name: n, hash: 'SHA-1', saltLength: 8 }, j = await s.exportKey('jwk', k); \
+         delete j.alg; delete j.key_ops; delete j.use; \
+         const own = await s.importKey('jwk', j, how, true, ['sign']); delete j.d; \
+         const open = await s.importKey('jwk', j, how, true, ['verify']); \
+         const g = await s.sign(how, own, data); say(await s.verify(how, open, g, data)); \
+         new Uint8Array(g)[9] ^= 1; say(await s.verify(how, open, g, data)) } \
+         await s.generateKey({ ...a, publicExponent: new Uint8Array([2]) }, true, all).catch(e => say(e.name)); \
+         await s.generateKey({ ...a, modulusLength: 1e6 }, true, all).catch(e => say(e.name)); \
+         await s.generateKey(a, true, ['sign']).catch(e => say(e.name))";
+    assert_eq!(
+        told(script),
+        "privatedecrypt,unwrapKey1024encrypt,wrapKey true InvalidAccessError true InvalidAccessError \
+         OperationError true false true false OperationError OperationError SyntaxError"
+    );
+}
+
+/// On a slow machine it takes seconds, for which nothing else must stand still.
+#[test]
+fn the_page_goes_on_while_a_key_for_rsa_is_looked_for() {
+    // Now and then one is found at once, and there is nothing to go on beside.
+    let script = "let ticks = 0; const t = setInterval(() => ++ticks, 1); \
+         for (let i = 0; i < 6 && ticks < 2; i++) { ticks = 0; \
+         await s.generateKey({ name: 'RSA-PSS', hash: 'SHA-256', modulusLength: 2048, \
+         publicExponent: new Uint8Array([1, 0, 1]) }, false, ['sign']) } clearInterval(t); say(ticks > 1)";
+    assert_eq!(told(script), "true");
+}
+
+/// The second example of RFC 8032.
+#[test]
+fn keys_on_the_twisted_curve_sign_and_share_as_the_standards_say() {
+    let script = "const web = h => btoa(String.fromCharCode(...un(h))).replaceAll('+', '-')\
+         .replaceAll('/', '_').replace('=', ''); \
+         const get = (crv, d, x, ...uses) => s.importKey('jwk', { kty: 'OKP', crv, d: web(d), x: web(x) }, \
+         crv, true, uses); const open = '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c'; \
+         const k = await get('Ed25519', '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb', \
+         open, 'sign'); const p = await s.importKey('raw', un(open), 'Ed25519', true, ['verify']); \
+         const g = await s.sign('Ed25519', k, un('72')); say(hex(g).slice(0, 16)); \
+         say(await s.verify('Ed25519', p, g, un('72'))); say(await s.verify('Ed25519', p, g, un('73'))); \
+         const again = await s.importKey('pkcs8', await s.exportKey('pkcs8', k), 'Ed25519', false, ['sign']); \
+         say(hex(await s.sign('Ed25519', again, un('72'))) == hex(g)); \
+         const zero = await s.importKey('raw', new Uint8Array(32), 'Ed25519', true, ['verify']); \
+         say(await s.verify('Ed25519', zero, new Uint8Array(64), data)); \
+         const a = await get('X25519', open, open, 'deriveBits').catch(e => e.name); say(a); \
+         const { privateKey: m, publicKey: n } = await s.generateKey('X25519', false, ['deriveBits']); \
+         const { privateKey: t, publicKey: u } = await s.generateKey('X25519', false, ['deriveBits']); \
+         const one = await s.deriveBits({ name: 'X25519', public: u }, m, 256); \
+         const two = await s.deriveBits({ name: 'X25519', public: n }, t, null); \
+         say(hex(one) == hex(two)); const none = await s.importKey('raw', new Uint8Array(32), 'X25519', true, []); \
+         await s.deriveBits({ name: 'X25519', public: none }, m, 256).catch(e => say(e.name))";
+    assert_eq!(
+        told(script),
+        "92a009a9f0d4cab8 true false true false DataError true OperationError"
+    );
+}
+
+/// The digests are shorter than a number of this curve, and its numbers do not
+/// fill their last byte.
+#[test]
+fn the_longest_curve_signs_and_shares_too() {
+    let script = "const a = { name: 'ECDSA', namedCurve: 'P-521' }, h = { name: 'ECDSA', hash: 'SHA-512' }; \
+         const { privateKey: k, publicKey: p } = await s.generateKey(a, true, ['sign', 'verify']); \
+         const g = await s.sign(h, k, data); say(g.byteLength); say(await s.verify(h, p, g, data)); \
+         say(await s.verify(h, p, g, text('other'))); \
+         for (const hash of ['SHA-1', 'SHA-384']) say(await s.verify({ name: 'ECDSA', hash }, p, \
+         await s.sign({ name: 'ECDSA', hash }, k, data), data)); \
+         const j = await s.exportKey('jwk', k); say(j.d.length); \
+         const again = await s.importKey('pkcs8', await s.exportKey('pkcs8', k), a, true, ['sign']); \
+         say((await s.exportKey('jwk', again)).d == j.d); \
+         const e = { name: 'ECDH', namedCurve: 'P-521' }; \
+         const one = await s.generateKey(e, false, ['deriveBits']); \
+         const two = await s.generateKey(e, false, ['deriveBits']); \
+         const b1 = await s.deriveBits({ name: 'ECDH', public: two.publicKey }, one.privateKey, 521); \
+         const b2 = await s.deriveBits({ name: 'ECDH', public: one.publicKey }, two.privateKey, 521); \
+         say(b1.byteLength); say(hex(b1) == hex(b2))";
+    assert_eq!(told(script), "132 true false true true 88 true 66 true");
+}
+
+#[test]
+fn a_page_can_ask_what_works_and_take_the_open_half_of_a_key() {
+    let all = told(
+        "const pair = await s.generateKey('Ed25519', false, ['sign', 'verify']);
+         const open = await s.getPublicKey(pair.privateKey, ['verify']);
+         const raw = async k => b(await s.exportKey('raw-public', k));
+         say(open.type); say(await raw(open) === await raw(pair.publicKey));
+         const can = (...x) => say(SubtleCrypto.supports(...x));
+         can('sign', 'Ed25519'); can('encrypt', 'Ed25519'); can('digest', 'SHA-256');
+         can('generateKey', { name: 'AES-GCM', length: 256 });
+         can('generateKey', { name: 'AES-GCM', length: 100 });",
+    );
+    assert_eq!(all, "public true true false true true false");
+}
+
+#[cfg(feature = "rare-keys")]
+#[test]
+fn a_page_can_use_the_ways_that_few_ask_for() {
+    let all = told(
+        "const refused = p => p.then(() => say('taken'), e => say(e.name));
+         say(hex(await s.digest('SHA3-256', data)).length);
+         say((await s.digest({ name: 'cSHAKE128', outputLength: 24 }, data)).byteLength);
+         refused(s.digest({ name: 'cSHAKE128', outputLength: 4294967288 }, data));
+         refused(s.importKey('raw', new Uint8Array(16), 'AES-OCB', true, ['encrypt']));
+         for (const [name, size] of [['AES-OCB', 15], ['ChaCha20-Poly1305', 12]]) {
+             const k = await s.generateKey({ name, length: 128 }, true, ['encrypt', 'decrypt']);
+             const iv = new Uint8Array(size), how = { name, iv, additionalData: data };
+             const sealed = await s.encrypt(how, k, data);
+             say(sealed.byteLength - data.length);
+             say(b(await s.decrypt(how, k, sealed)) == b(data));
+             await refused(s.decrypt({ name, iv }, k, sealed));
+             say((await s.exportKey('jwk', k)).alg);
+         }
+         const k = await s.generateKey('KMAC256', false, ['sign', 'verify']);
+         const how = { name: 'KMAC256', outputLength: 64 }, proof = await s.sign(how, k, data);
+         say(k.algorithm.length); say(proof.byteLength); say(await s.verify(how, k, proof, data));
+         await refused(s.verify({ ...how, outputLength: 0 }, k, new Uint8Array(0), data));",
+    );
+    let (head, rest) = all.split_at(all.find(" 16 true").unwrap_or(0));
+    let mut head: Vec<_> = head.split(' ').collect();
+    head.sort_unstable();
+    assert_eq!(head, ["3", "64", "NotSupportedError", "OperationError"]);
+    assert_eq!(
+        rest,
+        " 16 true OperationError A128OCB 16 true OperationError C20P 256 8 true OperationError"
     );
 }

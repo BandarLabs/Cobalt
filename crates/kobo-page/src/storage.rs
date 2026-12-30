@@ -14,7 +14,7 @@ use kobo_js::data::Kind;
 use kobo_js::shape::attr;
 use kobo_js::vm::HostClass;
 use kobo_js::vm::Prop;
-use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
+use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
 
@@ -225,27 +225,38 @@ fn remove(vm: &mut Vm, which: usize, key: &Text) {
 }
 /// Tells the other windows of the origin about a change, each in a while.
 fn tell_others(vm: &mut Vm, at: usize, key: Option<&Text>, old: Option<Text>, new: Option<Text>) {
-    let (origin, session) = (area(vm, at).origin.clone(), area(vm, at).session);
-    let window = area(vm, at).window;
+    let url = crate::handler::page_url(vm);
     let own = vm.realm();
+    let a = area(vm, at);
+    let of = (a.origin.clone(), a.session, a.window);
+    tell(vm, &of, Some(own), &url, [key, old.as_ref(), new.as_ref()]);
+}
+/// Tells the windows of an origin but one that an area has changed, each in a
+/// while: the key, what it had and what it has now.
+fn tell(
+    vm: &mut Vm,
+    (origin, session, window): &(String, bool, Option<NodeId>),
+    but: Option<RealmId>,
+    url: &str,
+    what: [Option<&Text>; 3],
+) {
     let others: Vec<_> = crate::frame::windows(page(vm))
         .into_iter()
-        .filter(|&r| r != own)
+        .filter(|&r| Some(r) != but)
         .collect();
-    let url = crate::handler::page_url(vm);
     for r in others {
         let p = page(vm);
         let own = p.origin_of(r).map(|o| o.text().to_string());
-        let same = own.is_some_and(|o| crate::asker::kept_for(p, r, o) == origin);
+        let same = own.is_some_and(|o| crate::asker::kept_for(p, r, o) == *origin);
         let whose = crate::frame::popup::top_of(p, crate::frame::frame_at(p, r));
-        if !same || session && whose != window {
+        if !same || *session && whose != *window {
             continue;
         }
         vm.in_realm(r, |vm| {
-            let url = vm.new_str(&url);
+            let url = vm.new_str(url);
             vm.root(url);
-            let mut all = vec![url, session.into()];
-            for t in [key, old.as_ref(), new.as_ref()] {
+            let mut all = vec![url, (*session).into()];
+            for t in what {
                 let v = conv::value_or_null(vm, t);
                 all.push(vm.root(v));
             }
@@ -262,39 +273,48 @@ fn tell_others(vm: &mut Vm, at: usize, key: Option<&Text>, old: Option<Text>, ne
         });
     }
 }
-/// Another page of the same origin has changed an area: takes the change over
-/// and tells the scripts. Without a key everything is gone.
+/// Another page has changed what an origin keeps in `localStorage`: takes the
+/// change over and tells the windows of that origin. Without a key everything
+/// is gone.
+///
+/// An area that nobody here has opened yet is read as it is by then, so only the
+/// event is needed for it.
 pub fn changed_elsewhere(
     vm: &mut Vm,
-    session: bool,
+    origin: &str,
     key: Option<&Text>,
     value: Option<&Text>,
     url: &str,
-) -> Res<()> {
-    let which = if session { SESSION } else { LOCAL };
-    // Nobody may have looked yet, and so have missed nothing. The event is
-    // sent all the same.
-    let (_, at) = opened(vm, which)?;
-    let a = area(vm, at);
-    let old = match (key, value) {
-        (Some(k), Some(v)) => {
-            let old = a.items.get(k).map(|v| v.1.clone());
-            let _ = a.put(k, v.clone());
-            old
-        }
+) {
+    let all = &mut page(vm).part::<Areas>().0;
+    let known = all
+        .iter_mut()
+        .find(|a| !a.session && a.window.is_none() && a.origin == origin);
+    let old = known.and_then(|a| match (key, value) {
+        (Some(k), Some(v)) => a.put(k, v.clone()).unwrap_or_default(),
         (Some(k), None) => a.remove(k),
         (None, _) => {
             a.clear();
             None
         }
-    };
-    let what = [key, old.as_ref(), value].map(|t| {
-        let v = conv::value_or_null(vm, t);
-        vm.root(v)
     });
-    let url = vm.new_str(url);
-    vm.root(url);
-    say(vm, which, url, what)
+    let of = (origin.to_string(), false, None);
+    tell(vm, &of, None, url, [key, old.as_ref(), value]);
+}
+/// The reader has cleared what sites have left. What pages hold of it goes as
+/// well: they would show it until they are loaded again, and might put it back.
+pub fn forget(vm: &mut Vm) {
+    let mut gone = Vec::new();
+    for a in &mut page(vm).part::<Areas>().0 {
+        if !a.items.is_empty() {
+            a.clear();
+            gone.push((a.origin.clone(), a.session, a.window));
+        }
+    }
+    let url = crate::handler::page_url(vm);
+    for of in gone {
+        tell(vm, &of, None, &url, [None; 3]);
+    }
 }
 fn say(vm: &mut Vm, which: usize, url: Value, what: [Value; 3]) -> Res<()> {
     let object = opened(vm, which)?.0;

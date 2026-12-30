@@ -1,7 +1,7 @@
 use super::data::{Database, Index, Record, Source, Store, Stored, Way};
 use super::key::{Key, Path, Range};
 use crate::net::Offline;
-use crate::shell::{set_shell, Change, Kept, Shell};
+use crate::shell::{set_shell, Change, Kept, Memory, Shell};
 use crate::{LivePage, Options};
 use kobo_dom::Text;
 use std::cell::RefCell;
@@ -521,74 +521,24 @@ fn a_worker_and_its_page_share_the_databases() {
     );
 }
 
-/// Keeps databases as the program around a page would.
-#[derive(Default)]
-struct Disk {
-    plans: BTreeMap<String, Vec<u8>>,
-    records: BTreeMap<(String, u32, Vec<u8>), (Vec<u8>, Vec<u8>)>,
-    read: usize,
-    full: bool,
-}
-struct Around(Rc<RefCell<Disk>>);
+struct Around(Rc<RefCell<Memory>>);
 impl Shell for Around {
-    fn databases(&mut self, _: &str) -> Vec<(Text, Vec<u8>)> {
-        let d = self.0.borrow();
-        let all = d.plans.iter();
-        all.map(|(n, p)| (Text::from(&**n), p.clone())).collect()
+    fn databases(&mut self, origin: &str) -> Vec<(Text, Vec<u8>)> {
+        self.0.borrow().databases(origin)
     }
-    fn records(&mut self, _: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
-        let d = self.0.borrow();
-        let all = d.records.iter().filter(|r| r.0 .0 == database.to_str());
-        all.map(|(at, r)| (at.1, r.0.clone())).collect()
+    fn records(&mut self, origin: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
+        self.0.borrow().records(origin, database)
     }
-    fn record(&mut self, _: &str, database: &Text, store: u32, key: &[u8]) -> Option<Vec<u8>> {
-        let mut d = self.0.borrow_mut();
-        d.read += 1;
-        let at = (database.to_str(), store, key.to_vec());
-        d.records.get(&at).map(|r| r.1.clone())
+    fn record(&mut self, o: &str, database: &Text, store: u32, key: &[u8]) -> Option<Vec<u8>> {
+        self.0.borrow_mut().record(o, database, store, key)
     }
-    fn keep(&mut self, _: &str, database: &Text, changes: &[Change]) -> Kept {
-        let mut d = self.0.borrow_mut();
-        if d.full {
-            return Kept::Full;
-        }
-        let name = database.to_str();
-        for c in changes {
-            match *c {
-                Change::Plan(p) => {
-                    d.plans.insert(name.clone(), p.to_vec());
-                }
-                Change::Gone => {
-                    d.plans.remove(&name);
-                    d.records.retain(|at, _| at.0 != name);
-                }
-                Change::StoreGone(s) => d.records.retain(|at, _| at.0 != name || at.1 != s),
-                Change::Record {
-                    store,
-                    key,
-                    head,
-                    value,
-                } => {
-                    let r = d
-                        .records
-                        .entry((name.clone(), store, key.to_vec()))
-                        .or_default();
-                    r.0 = head.to_vec();
-                    if let Some(v) = value {
-                        r.1 = v.to_vec();
-                    }
-                }
-                Change::RecordGone { store, key } => {
-                    d.records.remove(&(name.clone(), store, key.to_vec()));
-                }
-            }
-        }
-        Kept::Yes
+    fn keep(&mut self, origin: &str, database: &Text, changes: &[Change]) -> Kept {
+        self.0.borrow_mut().keep(origin, database, changes)
     }
 }
 #[test]
 fn the_program_around_the_page_keeps_databases_from_one_page_to_the_next() {
-    let disk = Rc::new(RefCell::new(Disk::default()));
+    let disk = Rc::new(RefCell::new(Memory::default()));
     let open = || {
         let mut p = page("https://example.com/");
         set_shell(&mut p.vm, Box::new(Around(disk.clone())));

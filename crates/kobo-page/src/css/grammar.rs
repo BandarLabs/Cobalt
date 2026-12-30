@@ -39,6 +39,12 @@ const NAMED: &[(&str, &str)] = &[
         "position",
         "[ left | center | right | <lp> ] | [ [ left | center | right ] && [ top | center | bottom ] ] | [ left | center | right | <lp> ] [ top | center | bottom | <lp> ] | [ [ left | right ] <lp> ] && [ [ top | bottom ] <lp> ] | top | bottom | center [ left | right ]",
     ),
+    // The middle of a turn has no distances from other sides, but may be told
+    // how near it is.
+    (
+        "origin",
+        "[ left | center | right | top | bottom | <lp> ] | [ [ left | center | right | <lp> ] [ top | center | bottom | <lp> ] | [ left | center | right ] && [ top | center | bottom ] | center [ left | right ] ] <length>?",
+    ),
     // A background may leave out how far it is from one of its two sides.
     (
         "bg-position",
@@ -46,9 +52,20 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "image",
-        "<url> | <gradient> | image-set( [ [ <image> | <string> ] [ <resolution> || type( <string> ) ]? ]# ) | -webkit-image-set( [ [ <image> | <string> ] <resolution>? ]# ) | cross-fade( <any> ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( <any> ) | <color-image>",
+        "<single-image> | light-dark( [ none | <image> ] , [ none | <image> ] ) | image-set( <choice># ) | -webkit-image-set( <choice># )",
     ),
-    ("color-image", "image( <color> )"),
+    (
+        "single-image",
+        "<url> | <gradient> | cross-fade( <faded># ) | -webkit-cross-fade( <any> ) | element( <any> ) | paint( <any> ) | image( [ <url> | <color> ] )",
+    ),
+    (
+        "choice",
+        "[ <single-image> | light-dark( [ none | <image> ] , [ none | <image> ] ) | <string> ] [ <resolution> || type( <string> ) ]?",
+    ),
+    (
+        "faded",
+        "[ <image> | <color> ] && <share>?",
+    ),
     (
         "gradient",
         "linear-gradient( <linear> ) | repeating-linear-gradient( <linear> ) | radial-gradient( <radial> ) | repeating-radial-gradient( <radial> ) | conic-gradient( <conic> ) | repeating-conic-gradient( <conic> ) | -webkit-linear-gradient( <any> ) | -webkit-repeating-linear-gradient( <any> ) | -webkit-radial-gradient( <any> ) | -webkit-repeating-radial-gradient( <any> ) | -webkit-gradient( <any> )",
@@ -59,67 +76,134 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "radial",
-        "[ [ [ [ circle | ellipse ] || [ closest-side | farthest-side | closest-corner | farthest-corner | <lp+>{1,2} ] ]? [ at <position> ]? <between>? ] , ]? <stops>",
+        "[ [ [ [ circle && [ <corner> | <length+> ]? | ellipse && [ <corner> | <lp+>{2} ]? | <corner> | <lp+>{2} | <length+> ] [ at <position> ]? | at <position> ] || <between> ] , ]? <stops>",
+    ),
+    (
+        "corner",
+        "closest-side | farthest-side | closest-corner | farthest-corner",
     ),
     (
         "conic",
-        "[ [ [ from <angle0> ]? [ at <position> ]? <between>? ] , ]? <conic-stops>",
+        "[ [ [ from <angle0> [ at <position> ]? | at <position> ] || <between> ] , ]? <conic-stops>",
     ),
     (
         "between",
         "in [ [ hsl | hwb | lch | oklch ] [ [ shorter | longer | increasing | decreasing ] hue ]? | srgb | srgb-linear | display-p3 | a98-rgb | prophoto-rgb | rec2020 | lab | oklab | xyz | xyz-d50 | xyz-d65 ]",
     ),
-    ("stops", "[ [ <color> && <lp>{1,2}? ] | <lp> ]#"),
-    ("conic-stops", "[ [ <color> && <ap>{1,2}? ] | <ap> ]#"),
+    // A place between two colors stands between them, and never at an end.
+    (
+        "stops",
+        "[ <color> && <lp>{1,2}? ] [ , [ <lp> , ]? [ <color> && <lp>{1,2}? ] ]*",
+    ),
+    (
+        "conic-stops",
+        "[ <color> && <ap>{1,2}? ] [ , [ <ap> , ]? [ <color> && <ap>{1,2}? ] ]*",
+    ),
     (
         "line-style",
         "none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset",
     ),
+    (
+        "corner-shape",
+        "round | scoop | bevel | notch | square | squircle | superellipse( <power> )",
+    ),
+    // Palettes of a font, and what lies between some of them.
+    (
+        "palette",
+        "normal | light | dark | <dashed> | <palette-mix>",
+    ),
+    (
+        "palette-mix",
+        "palette-mix( <between> , [ <palette> && <share>? ]# )",
+    ),
     ("line-width", "<length+> | thin | medium | thick"),
+    // The lines in gaps, one after the other. Only one part of the list may be
+    // said again until there is one for each gap.
+    ("rule-color", "<color> | repeat( <integer1> , <color># )"),
+    ("rule-style", "<line-style> | repeat( <integer1> , <line-style># )"),
+    ("rule-width", "<line-width> | repeat( <integer1> , <line-width># )"),
+    (
+        "rule-colors",
+        "[ <rule-color># , ]? repeat( auto , <color># ) [ , <rule-color># ]? | <rule-color>#",
+    ),
+    (
+        "rule-styles",
+        "[ <rule-style># , ]? repeat( auto , <line-style># ) [ , <rule-style># ]? | <rule-style>#",
+    ),
+    (
+        "rule-widths",
+        "[ <rule-width># , ]? repeat( auto , <line-width># ) [ , <rule-width># ]? | <rule-width>#",
+    ),
     (
         "shape",
-        "inset( <lp>{1,4} [ round <lp+>{1,4} [ / <lp+>{1,4} ]? ]? ) | xywh( <lp>{2} <lp+>{2} [ round <lp+>{1,4} [ / <lp+>{1,4} ]? ]? ) | rect( [ <lp> | auto ]{4} [ round <lp+>{1,4} [ / <lp+>{1,4} ]? ]? ) | circle( [ <lp+> | closest-side | farthest-side | closest-corner | farthest-corner ]? [ at <position> ]? ) | ellipse( [ [ <lp+> | closest-side | farthest-side | closest-corner | farthest-corner ]{2} ]? [ at <position> ]? ) | polygon( [ [ nonzero | evenodd ] , ]? [ <lp> <lp> ]# ) | path( [ [ nonzero | evenodd ] , ]? <string> ) | shape( <any> )",
+        "<basic-shape> | path( [ [ nonzero | evenodd ] , ]? <path-data> )",
+    ),
+    (
+        "basic-shape",
+        "inset( <lp>{1,4} <corners>? ) | xywh( <lp>{2} <lp+>{2} <corners>? ) | rect( [ <lp> | auto ]{4} <corners>? ) | circle( [ <lp+> | <reach> ]? [ at <position> ]? ) | ellipse( [ [ <lp+> | <reach> ]{2} ]? [ at <position> ]? ) | polygon( [ [ nonzero | evenodd ] [ round <length+> ]? , | round <length+> , ]? [ <lp> <lp> ]# ) | shape( [ nonzero | evenodd ]? from <position> , <shape-step># )",
+    ),
+    ("corners", "round <lp+>{1,4} [ / <lp+>{1,4} ]?"),
+    (
+        "reach",
+        "closest-side | farthest-side | closest-corner | farthest-corner",
+    ),
+    (
+        "shape-step",
+        "[ move | line ] <step-end> | hline [ to [ <lp> | left | center | right | x-start | x-end ] | by <lp> ] | vline [ to [ <lp> | top | center | bottom | y-start | y-end ] | by <lp> ] | curve <step-end> with <control> [ / <control> ]? | smooth <step-end> [ with <control> ]? | arc <step-end> of <lp>{1,2} [ [ cw | ccw ] || [ large | small ] || rotate <angle0> ]? | close",
+    ),
+    ("step-end", "to <position> | by <lp>{2}"),
+    (
+        "control",
+        "<position> | <lp>{2} from [ start | end | origin ]",
+    ),
+    (
+        "ray",
+        "ray( <angle> && [ <reach> | sides ]? && contain? && [ at <position> ]? )",
     ),
     ("box", "border-box | padding-box | content-box"),
     ("shape-box", "<box> | margin-box"),
     ("geometry-box", "<shape-box> | fill-box | stroke-box | view-box"),
     (
         "easing",
-        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <number> , <number> , <number> , <number> ) | steps( <integer1> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percent>{0,2} ]# )",
+        "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <zero-to-one> , <number> , <zero-to-one> , <number> ) | steps( <integer2> , jump-none ) | steps( <integer1> [ , [ jump-start | jump-end | jump-both | start | end ] ]? ) | linear( <bends> )",
     ),
     ("shadow", "<color>? && [ <length>{2} <length+>? <length>? ]"),
-    ("box-shadow", "<color>? && [ <length>{2} <length+>? <length>? ] && inset?"),
-    ("text-shadow", "<color>? && <length>{2,3}"),
+    ("box-shadow", "<color>? && [ <length>{2} [ <length+> <length>? ]? ] && inset?"),
+    ("text-shadow", "<color>? && [ <length>{2} <length+>? ]"),
     (
         "transform",
-        "matrix( <number># ) | matrix3d( <number># ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np>#{1,2} ) | scaleX( <np> ) | scaleY( <np> ) | scaleZ( <np> ) | scale3d( <np>#{3} ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewX( <angle0> ) | skewY( <angle0> ) | perspective( none | <length+> )",
+        "matrix( <number>#{6} ) | matrix3d( <number>#{16} ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np>#{1,2} ) | scaleX( <np> ) | scaleY( <np> ) | scaleZ( <np> ) | scale3d( <np>#{3} ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewX( <angle0> ) | skewY( <angle0> ) | perspective( none | <length+> )",
     ),
     (
         "filter",
-        "<url> | blur( <length+>? ) | brightness( <np+>? ) | contrast( <np+>? ) | grayscale( <np+>? ) | hue-rotate( <angle0>? ) | invert( <np+>? ) | opacity( <np+>? ) | saturate( <np+>? ) | sepia( <np+>? ) | drop-shadow( <color>? && <length>{2,3} )",
+        "<url> | blur( <length+>? ) | brightness( <np+>? ) | contrast( <np+>? ) | grayscale( <np+>? ) | hue-rotate( <angle0>? ) | invert( <np+>? ) | opacity( <np+>? ) | saturate( <np+>? ) | sepia( <np+>? ) | drop-shadow( <color>? && [ <length>{2} <length+>? ] )",
     ),
     (
         "size",
-        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | anchor-size( <any> )",
+        "auto | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
     ),
     (
         "max-size",
-        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain | anchor-size( <any> )",
+        "none | <lp+> | min-content | max-content | fit-content | fit-content( <lp+> ) | stretch | -webkit-fill-available | -webkit-fit-content | contain",
     ),
-    ("inset", "auto | <lp> | anchor( <any> ) | anchor-size( <any> )"),
-    ("margin", "auto | <lp> | anchor-size( <any> )"),
+    ("inset", "auto | <lp>"),
+    ("margin", "auto | <lp>"),
     (
         "content-position",
         "center | start | end | flex-start | flex-end",
     ),
     (
+        "self-place",
+        "center | start | end | self-start | self-end | flex-start | flex-end",
+    ),
+    (
         "self-position",
-        "center | start | end | self-start | self-end | flex-start | flex-end | anchor-center",
+        "<self-place> | anchor-center",
     ),
     ("baseline", "baseline | first baseline | last baseline"),
     (
         "counter-style",
-        "<ident> | symbols( [ cyclic | numeric | alphabetic | symbolic | fixed ]? [ <string> | <image> ]+ )",
+        "<ident> | symbols( [ cyclic | symbolic | fixed ]? <string>+ ) | symbols( [ numeric | alphabetic ] <string> <string>+ )",
     ),
     (
         "content-item",
@@ -133,10 +217,28 @@ const NAMED: &[(&str, &str)] = &[
         "track-size",
         "<track-breadth> | minmax( [ <lp+> | min-content | max-content | auto ] , <track-breadth> ) | fit-content( <lp+> )",
     ),
-    ("line-names", "<bracketed>"),
+    ("line-names", "<some-names>"),
+    // What stands around tracks that come as often as there is room for them
+    // has to be known in advance.
+    (
+        "fixed-size",
+        "<lp+> | minmax( <lp+> , <track-breadth> ) | minmax( [ min-content | max-content | auto ] , <lp+> )",
+    ),
+    (
+        "fixed-repeat",
+        "repeat( <integer1> , [ <line-names>? <fixed-size> ]+ <line-names>? )",
+    ),
+    (
+        "auto-repeat",
+        "repeat( [ auto-fill | auto-fit ] , [ <line-names>? <track-size> ]+ <line-names>? )",
+    ),
+    (
+        "auto-track-list",
+        "[ <line-names>? [ <fixed-size> | <fixed-repeat> ] ]* <line-names>? <auto-repeat> [ <line-names>? [ <fixed-size> | <fixed-repeat> ] ]* <line-names>?",
+    ),
     (
         "track-repeat",
-        "repeat( [ <integer1> | auto-fill | auto-fit ] , [ <line-names>? <track-size> ]+ <line-names>? )",
+        "repeat( <integer1> , [ <line-names>? <track-size> ]+ <line-names>? )",
     ),
     (
         "track-list",
@@ -144,7 +246,7 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "tracks",
-        "none | <track-list> | subgrid [ <line-names> | repeat( [ <integer1> | auto-fill ] , <line-names>+ ) ]* | masonry",
+        "none | <auto-track-list> | <track-list> | subgrid [ <bracketed> | repeat( <integer1> , <bracketed>+ ) ]* [ repeat( auto-fill , <bracketed>+ ) [ <bracketed> | repeat( <integer1> , <bracketed>+ ) ]* ]? | masonry",
     ),
     (
         "grid-line",
@@ -160,8 +262,8 @@ const NAMED: &[(&str, &str)] = &[
     ),
     ("blend", "normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity"),
     ("paint", "none | context-fill | context-stroke | <url> [ none | <color> ]? | <color>"),
-    ("timeline", "auto | none | <dashed> | scroll( <any>? ) | view( <any>? )"),
-    ("range", "normal | <lp> | [ cover | contain | entry | exit | entry-crossing | exit-crossing ] <lp>?"),
+    ("timeline", "auto | none | <dashed> | scroll( [ [ nearest | root | self ] || [ block | inline | x | y ] ]? ) | view( [ [ block | inline | x | y ] || [ auto | <lp> ]{1,2} ]? )"),
+    ("range", "normal | <lp> | [ cover | contain | entry | exit | entry-crossing | exit-crossing | scroll ] <lp>?"),
 ];
 
 struct Reader<'g> {
@@ -379,6 +481,11 @@ pub fn read(g: &G, cur: &mut Cur) -> Option<Out> {
                 out.parts.push(("down", down.join(" ")));
                 out.words = [across, down].concat();
             }
+            if *n == "origin" {
+                let near = out.words.split_off(out.words.len().min(2));
+                let (across, down) = position(out.words);
+                out.words = [across, down, near].concat();
+            }
             if *n == "ratio" && out.words.len() == 1 {
                 out.words.extend(["/".into(), "1".into()]);
             }
@@ -551,6 +658,13 @@ pub fn sound(toks: &[Tok]) -> bool {
     true
 }
 
+const TURNS: [&str; 5] = [
+    "flip-block",
+    "flip-inline",
+    "flip-start",
+    "flip-x",
+    "flip-y",
+];
 fn kind(k: &str, cur: &mut Cur) -> Option<String> {
     use Kind::*;
     let zero = Some(0.0);
@@ -572,6 +686,11 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
         }
         "integer" => numeric(cur, &[Number], None, true),
         "integer+" => numeric(cur, &[Number], zero, true),
+        "integer2" => numeric(cur, &[Number], Some(2.0), true),
+        // One place alone is no line.
+        "bends" => read(&grammar("[ <number> && <percent>{0,2} ]#"), cur)
+            .map(|o| o.text())
+            .filter(|t| t.contains(',')),
         "integer1" => numeric(cur, &[Number], Some(1.0), true),
         "integer-not-zero" => numeric(cur, &[Number], None, true).filter(|s| s != "0"),
         "percent" => numeric(cur, &[Percent], None, false),
@@ -585,6 +704,19 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             })
         }
         "lnp+" => numeric(cur, &[Number, Length, Percent], zero, false),
+        "lnp" => numeric(cur, &[Number, Length, Percent], None, false),
+        // The lengths of dashes, with commas between them or without.
+        "dashes" => {
+            let mut all = Vec::new();
+            loop {
+                all.push(numeric(cur, &[Number, Length, Percent], zero, false)?);
+                let has_comma = cur.peek() == Some(&Token::Comma);
+                cur.at += usize::from(has_comma);
+                if !has_comma && cur.done() {
+                    return Some(all.join(", "));
+                }
+            }
+        }
         "ln+" => numeric(cur, &[Number, Length], zero, false),
         "ln" => numeric(cur, &[Number, Length], None, false),
         "angle" => numeric(cur, &[Angle], None, false),
@@ -596,6 +728,24 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             _ if k == "ap" => numeric(cur, &[Angle, Percent], None, false),
             _ => numeric(cur, &[Angle], None, false),
+        },
+        "style-name" => match &*cur.word()? {
+            "none" => None,
+            _ => kind("ident", cur),
+        },
+        "slant" => {
+            if let Token::Dimension(n, u) = cur.peek()? {
+                let turn =
+                    super::value::unit(u).map_or(0.0, |u| n.value * super::value::canonical(u.0).1);
+                if turn.abs() > 90.0 {
+                    return None;
+                }
+            }
+            kind("angle0", cur)
+        }
+        "language-tag" => match cur.peek()? {
+            Token::Str(s) if s.is_ascii() && (1..=4).contains(&s.len()) => kind("string", cur),
+            _ => None,
         },
         "time" => numeric(cur, &[Time], None, false),
         "time+" => numeric(cur, &[Time], zero, false),
@@ -610,11 +760,24 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             }
             _ => None,
         },
+        // The way of a movement is kept as it is understood, not as written.
+        "path-data" => match cur.next()? {
+            Token::Str(s) => {
+                let mut out = String::new();
+                write_string(&mut out, &crate::svg::shape::written_out(s)?);
+                Some(out)
+            }
+            _ => None,
+        },
         "url" => url(cur),
-        "ident" | "grid-name" | "name" => match cur.next()? {
+        "ident" | "grid-name" | "name" | "container-name" => match cur.next()? {
             Token::Ident(s) if !is_wide(s) && !s.eq_ignore_ascii_case("default") => {
                 if k == "grid-name" && ["auto", "span"].iter().any(|w| s.eq_ignore_ascii_case(w))
-                    || k == "name" && s.eq_ignore_ascii_case("none")
+                    || k.ends_with("name") && k != "grid-name" && s.eq_ignore_ascii_case("none")
+                    || k == "container-name"
+                        && ["and", "or", "not"]
+                            .iter()
+                            .any(|w| s.eq_ignore_ascii_case(w))
                 {
                     return None;
                 }
@@ -626,19 +789,96 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             Token::Ident(s) if s.starts_with("--") => Some(escaped(s)),
             _ => None,
         },
+        "area" => {
+            let two = [
+                cur.word(),
+                Cur {
+                    at: cur.at + 1,
+                    ..*cur
+                }
+                .word(),
+            ];
+            let words: Vec<&str> = two.iter().map_while(|w| w.as_deref()).collect();
+            let read = |n: usize| Some((n, super::areas::canonical(words.get(..n)?)?));
+            let (n, text) = read(2).or_else(|| read(1))?;
+            cur.at += n;
+            Some(text)
+        }
+        // Ways to turn a place over, each once.
+        "turns" => {
+            super::areas::hear_of_tries();
+            let mut all: Vec<String> = Vec::new();
+            while let Some(w) = cur.word().filter(|w| TURNS.contains(&&**w)) {
+                if all.contains(&w) {
+                    return None;
+                }
+                all.push(w);
+                cur.at += 1;
+            }
+            (!all.is_empty()).then(|| all.join(" "))
+        }
         "family" => family(cur),
+        // One that a rule can speak of, which is none that every page has.
+        "family-name" => {
+            let is_word = matches!(cur.peek()?, Token::Ident(_));
+            let name = family(cur)?;
+            let is_general = |g: &&str| g.eq_ignore_ascii_case(&name);
+            (!is_word || !GENERIC.iter().any(is_general)).then_some(name)
+        }
+        // A color that is the same wherever it is used.
+        "fixed-color" => kind("color", cur).filter(|c| super::color::is_fixed(c)),
+        // It may go on without end.
+        "power" => match cur.peek()? {
+            Token::Ident(s) => {
+                let s = s.to_ascii_lowercase();
+                cur.at += 1;
+                matches!(&*s, "infinity" | "-infinity").then_some(s)
+            }
+            _ => kind("number", cur),
+        },
+        "zero-to-one" => kind("number", cur).filter(|t| {
+            let n = value::single(t);
+            n.is_none_or(|n| (0.0..=1.0).contains(&n.0))
+        }),
+        // Quotes only where the name would say something else without.
+        "frames-name" => match cur.peek()? {
+            Token::Str(s) => {
+                let is_plain = !is_wide(s)
+                    && !["none", "default"]
+                        .iter()
+                        .any(|w| s.eq_ignore_ascii_case(w));
+                let mut out = String::new();
+                match is_plain {
+                    true => write_ident(&mut out, s),
+                    false => write_string(&mut out, s),
+                }
+                cur.at += 1;
+                (!s.is_empty()).then_some(out)
+            }
+            _ => kind("name", cur),
+        },
+        // Any word but those that mean something of their own.
+        "scheme" => kind("ident", cur).filter(|w| {
+            let is = |x: &&str| w.eq_ignore_ascii_case(x);
+            !["normal", "only", "default"].iter().any(is) && !is_wide(w)
+        }),
+        "share" => kind("percent+", cur).filter(|t| {
+            let n = value::single(t);
+            n.is_none_or(|n| n.0 <= 100.0)
+        }),
         "any" => anything(cur),
         "display" => display(cur),
         "counter" => counter(cur),
+        // Between tracks, no names are as good as nothing.
+        "some-names" => kind("bracketed", cur).map(|s| if s == "[]" { String::new() } else { s }),
         "bracketed" => {
             if cur.peek()? != &Token::Open('[') {
                 return None;
             }
             let mut inner = cur.enter()?;
             let mut names = Vec::new();
-            while let Some(t) = inner.next() {
-                let Token::Ident(s) = t else { return None };
-                names.push(escaped(s));
+            while !inner.done() {
+                names.push(kind("grid-name", &mut inner)?);
             }
             Some(format!("[{}]", names.join(" ")))
         }
@@ -654,17 +894,26 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             // Rows of named areas, all of the same width.
             let mut out = Vec::new();
             let mut width = None;
+            // From where to where each of them goes, and how many cells it has.
+            let mut areas: HashMap<String, [usize; 5]> = HashMap::new();
             while let Some(Token::Str(s)) = cur.peek() {
                 let cells = area_cells(s)?;
                 if *width.get_or_insert(cells.len()) != cells.len() || cells.is_empty() {
                     return None;
+                }
+                let row = out.len();
+                for (at, name) in cells.iter().enumerate().filter(|c| c.1 != ".") {
+                    let a = areas.entry(name.clone());
+                    let a = a.or_insert([row, row, at, at, 0]);
+                    *a = [a[0], row, a[2].min(at), a[3].max(at), a[4] + 1];
                 }
                 let mut one = String::new();
                 write_string(&mut one, &cells.join(" "));
                 out.push(one);
                 cur.at += 1;
             }
-            (!out.is_empty()).then(|| out.join(" "))
+            let is_whole = |a: &[usize; 5]| (a[1] - a[0] + 1) * (a[3] - a[2] + 1) == a[4];
+            (!out.is_empty() && areas.values().all(is_whole)).then(|| out.join(" "))
         }
         _ => {
             debug_assert!(false, "no kind of value is called {k}");
@@ -726,10 +975,7 @@ fn url(cur: &mut Cur) -> Option<String> {
                 return None;
             };
             write_string(&mut out, s);
-            if !inner.done() {
-                out.push(' ');
-                out.push_str(&plain(&inner.toks[inner.at..]));
-            }
+            out.push_str(&super::asking::Asking::read(&mut inner)?.text());
         }
         _ => return None,
     }
@@ -762,6 +1008,9 @@ fn counter(cur: &mut Cur) -> Option<String> {
     if inner.take(&Token::Comma) {
         let style = match inner.peek()? {
             Token::Ident(s) => {
+                if is_wide(s) || s.eq_ignore_ascii_case("none") {
+                    return None;
+                }
                 inner.at += 1;
                 let low = s.to_ascii_lowercase();
                 // The names the standards define are written small.
@@ -791,7 +1040,7 @@ fn display(cur: &mut Cur) -> Option<String> {
     while let Some(w) = cur.word() {
         match &*w {
             "block" | "inline" | "run-in" if outside.is_none() => outside = Some(w),
-            "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "math"
+            "flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes" | "ruby" | "math"
                 if inside.is_none() =>
             {
                 inside = Some(w);
@@ -805,11 +1054,11 @@ fn display(cur: &mut Cur) -> Option<String> {
         }
         cur.at += 1;
     }
-    let inside = inside.unwrap_or_else(|| "flow".into());
-    let default = if inside == "ruby" { "inline" } else { "block" };
-    if outside.is_none() && !item && inside == "flow" {
+    if outside.is_none() && inside.is_none() && !item {
         return None;
     }
+    let inside = inside.unwrap_or_else(|| "flow".into());
+    let default = if inside == "ruby" { "inline" } else { "block" };
     let outside = outside.unwrap_or_else(|| default.into());
     if item {
         if !matches!(&*inside, "flow" | "flow-root") {
@@ -825,8 +1074,9 @@ fn display(cur: &mut Cur) -> Option<String> {
         (o, "flow") => o.into(),
         ("inline", "flow-root") => "inline-block".into(),
         ("inline", "ruby") => "ruby".into(),
+        ("inline", "math") => "math".into(),
         ("inline", i) => format!("inline-{i}"),
-        ("block", i) if i != "ruby" => i.into(),
+        ("block", i) if !matches!(i, "ruby" | "math") => i.into(),
         (o, i) => format!("{o} {i}"),
     })
 }
@@ -882,6 +1132,31 @@ fn range(text: &str) -> Option<String> {
     })
 }
 
+/// How a corner is bent, whichever way a style says it: see
+/// [`kobo_paint::scene::Bend`].
+pub fn bend(t: &str) -> f64 {
+    let is = |k: &(&str, f64)| k.0 == t;
+    if let Some(k) = BENDS.iter().find(|k| is(k)) {
+        return k.1;
+    }
+    let inner = t.strip_prefix("superellipse(");
+    match inner.and_then(|t| t.strip_suffix(')')).unwrap_or(t) {
+        "infinity" => f64::INFINITY,
+        "-infinity" => f64::NEG_INFINITY,
+        n => value::single(n).map_or(1.0, |n| match n.0 {
+            n if n.abs() >= value::MOST => n * f64::INFINITY,
+            n => n,
+        }),
+    }
+}
+const BENDS: [(&str, f64); 6] = [
+    ("round", 1.0),
+    ("scoop", -1.0),
+    ("bevel", 0.0),
+    ("notch", f64::NEG_INFINITY),
+    ("square", f64::INFINITY),
+    ("squircle", 2.0),
+];
 const GENERIC: &[&str] = &[
     "serif",
     "sans-serif",
@@ -950,6 +1225,8 @@ fn family(cur: &mut Cur) -> Option<String> {
             let g = GENERIC.iter().find(|g| one.eq_ignore_ascii_case(g));
             Some(g.map_or_else(|| escaped(one), |g| (*g).to_string()))
         }
+        // One that every page has is a whole name.
+        [one, ..] if GENERIC[..6].iter().any(|g| one.eq_ignore_ascii_case(g)) => None,
         all => Some(all.iter().map(|w| escaped(w)).collect::<Vec<_>>().join(" ")),
     }
 }
@@ -974,7 +1251,12 @@ pub fn plain(toks: &[Tok]) -> String {
             if is_math(&f) {
                 let mut c = cur;
                 if let Some((v, _)) = Calc::read(&mut c, Some(Kind::Length)) {
-                    out.push_str(&v.write());
+                    let s = v.write();
+                    // One part of a color, for which a page wrote a sum.
+                    match value::COLOR_PARTS.contains(&&*s) {
+                        true => out += &format!("calc({s})"),
+                        false => out += &s,
+                    }
                     cur = c;
                     continue;
                 }
@@ -995,6 +1277,8 @@ pub fn plain(toks: &[Tok]) -> String {
 }
 fn write_token(out: &mut String, t: &Token) {
     match t {
+        // The part of a color goes back to the name that a page gave it.
+        Token::Ident(s) if s.starts_with(value::PART) => out.push_str(&s[1..]),
         Token::Ident(s) => write_ident(out, s),
         Token::Function(s) => {
             write_ident(out, s);
@@ -1081,11 +1365,10 @@ pub fn resolve_one(cur: &mut Cur, env: &Env, percent: Option<Kind>) -> Option<St
     };
     Some(match c.resolve(env) {
         Calc::Num(n, u) if n.is_finite() => value::dimension(n, u),
-        Calc::Num(n, "px") if !n.is_nan() => {
-            // As far as a length goes.
-            value::dimension(33_554_400.0_f64.copysign(n), "px")
-        }
-        Calc::Num(n, u) if n.is_nan() => value::dimension(0.0, u),
+        // No angle is endless, and what is no number is nothing.
+        Calc::Num(n, u) if n.is_nan() || u == "deg" => value::dimension(0.0, u),
+        // As far as a length goes, and all else no further.
+        Calc::Num(n, u) => value::dimension(value::MOST.copysign(n), u),
         c => c.write(),
     })
 }
@@ -1128,6 +1411,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_middle_of_a_turn_is_told_with_both_of_its_sides() {
+        for (given, told) in [
+            ("left", "left center"),
+            ("bottom", "center bottom"),
+            ("4%", "4% center"),
+            ("center left 6px", "left center 6px"),
+            ("1px 2px 3px", "1px 2px 3px"),
+        ] {
+            assert_eq!(text("<origin>", given).as_deref(), Some(told));
+        }
+    }
     #[test]
     fn parts_in_any_order_come_out_in_the_usual_one() {
         let g = "<length>{2} || <color> || inset";
@@ -1184,6 +1479,11 @@ mod tests {
             Some("linear-gradient(to right, red, 10%, rgb(0, 0, 255) 50% 60%)")
         );
         assert_eq!(text("<image>", "linear-gradient(red blue)"), None);
+        assert!(text("<image>", "light-dark(none, linear-gradient(red, blue))").is_some());
+        assert!(text("<image>", "light-dark(none, none)").is_some());
+        assert_eq!(text("<image>", "light-dark(red, none)"), None);
+        assert_eq!(text("<image>", "light-dark(none)"), None);
+        assert!(text("<image>", "image-set(light-dark(url(a), url(b)) 1x)").is_some());
         // Around a circle the bare zero that most write is one as well.
         assert_eq!(
             text("<image>", "conic-gradient(red 0 50%, blue 0)").as_deref(),
@@ -1203,6 +1503,7 @@ mod tests {
             letters: Default::default(),
             root_letters: Default::default(),
             around: [600.0, 800.0],
+            vertical: false,
         };
         assert_eq!(
             resolve_math("a(2em)  /  calc(1vw + 1px) 50%", &env),

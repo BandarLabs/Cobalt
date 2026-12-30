@@ -17,3 +17,6 @@ crates/kobo-web-document/tests/fixtures/*.ir text eol=lf
 
 # Needles embeds the paragraphs and headings from these files verbatim.
 apps/needles/patterns/*.md text eol=lf
+
+# The language data is split at every line feed when the engine is built.
+crates/kobo-js/words/** text eol=lf

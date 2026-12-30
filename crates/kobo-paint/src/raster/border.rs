@@ -57,6 +57,53 @@ impl With for [u8; 3] {
     }
 }
 
+/// How wide each side is in pixels.
+fn wide(space: &Space, widths: &[f32; 4], styles: &[LineStyle; 4]) -> [i32; 4] {
+    std::array::from_fn(|i| match styles[i] {
+        LineStyle::None => 0,
+        _ => thick(widths[i], space.scale[1 - i % 2]),
+    })
+}
+/// The four sides, where they are plain ones of one color around a box with
+/// straight corners.
+fn straight(
+    round: &Round,
+    wide: [i32; 4],
+    styles: &[LineStyle; 4],
+    colors: &[Color; 4],
+) -> Option<[Area; 4]> {
+    let any = (0..4).find(|&i| wide[i] > 0 && colors[i].0[3] > 0)?;
+    let alike = |i: usize| styles[i] == LineStyle::Solid && colors[i] == colors[any];
+    if !round.is_square() || !(0..4).all(|i| wide[i] == 0 || alike(i)) {
+        return None;
+    }
+    let Area {
+        left,
+        top,
+        right,
+        bottom,
+    } = round.area;
+    let upper = (top + wide[0]).min(bottom);
+    let lower = (bottom - wide[2]).max(upper);
+    Some([
+        Area::new(left, top, right, upper),
+        Area::new(right - wide[1], upper, right, lower),
+        Area::new(left, lower, right, bottom),
+        Area::new(left, upper, left + wide[3], lower),
+    ])
+}
+/// The same for whoever wants to know where they are and paints nothing.
+pub fn lines(
+    shape: &Shape,
+    space: &Space,
+    widths: &[f32; 4],
+    styles: &[LineStyle; 4],
+    colors: &[Color; 4],
+) -> Option<[Area; 4]> {
+    let round = Round::new(shape, space);
+    straight(&round, wide(space, widths, styles), styles, colors)
+}
+
 pub fn parts(
     shape: &Shape,
     space: &Space,
@@ -72,39 +119,15 @@ pub fn parts(
     if within.is_empty() {
         return out;
     }
-    let scales = [
-        space.scale[1],
-        space.scale[0],
-        space.scale[1],
-        space.scale[0],
-    ];
-    let wide: [i32; 4] = std::array::from_fn(|i| match styles[i] {
-        LineStyle::None => 0,
-        _ => thick(widths[i], scales[i]),
-    });
+    let wide = wide(space, widths, styles);
     let seen = |i: usize| wide[i] > 0 && colors[i].0[3] > 0;
     let square = round.is_square();
     let mut sides: Vec<usize> = (0..4).filter(|&i| seen(i)).collect();
     let Some(&any) = sides.first() else {
         return out;
     };
-    let alike = |i: usize| styles[i] == LineStyle::Solid && colors[i] == colors[any];
-    if square && (0..4).all(|i| wide[i] == 0 || alike(i)) {
+    if let Some(areas) = straight(&round, wide, styles, colors) {
         // By far the most frequent kind.
-        let Area {
-            left,
-            top,
-            right,
-            bottom,
-        } = area;
-        let upper = (top + wide[0]).min(bottom);
-        let lower = (bottom - wide[2]).max(upper);
-        let areas = [
-            Area::new(left, top, right, upper),
-            Area::new(right - wide[1], upper, right, lower),
-            Area::new(left, lower, right, bottom),
-            Area::new(left, upper, left + wide[3], lower),
-        ];
         out.push(Part {
             color: colors[any],
             what: What::Areas(areas.into()),

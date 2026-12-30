@@ -8,6 +8,7 @@
 
 mod cursor;
 pub mod data;
+pub mod files;
 pub mod key;
 mod store;
 
@@ -158,15 +159,29 @@ fn origin(vm: &mut Vm) -> Res<String> {
     };
     let r = vm.realm();
     let origin = crate::asker::kept_for(page(vm), r, origin);
-    if !idb(vm).known.insert(origin.clone()) {
-        return Ok(origin);
+    know(vm, &origin);
+    Ok(origin)
+}
+/// Asks the program for the databases of an origin, once.
+pub(crate) fn know(vm: &mut Vm, origin: &str) {
+    if !idb(vm).known.insert(origin.into()) {
+        return;
     }
-    for (name, plan) in shell(vm).databases(&origin) {
+    let all = shell(vm).databases(origin);
+    #[cfg(feature = "offline")]
+    let all = {
+        let ours = |d: &(Text, Vec<u8>)| !crate::offline::is_kept_as(&d.0);
+        let (all, others) = all.into_iter().partition(ours);
+        crate::offline::shelf::learn(vm, origin, others);
+        let all: Vec<_> = all;
+        all
+    };
+    for (name, plan) in all {
         let Some(data) = Database::from_plan(&plan) else {
             continue;
         };
         idb(vm).all.push(Db {
-            origin: origin.clone(),
+            origin: origin.into(),
             name,
             data,
             loaded: false,
@@ -176,7 +191,12 @@ fn origin(vm: &mut Vm) -> Res<String> {
             before: None,
         });
     }
-    Ok(origin)
+}
+/// How much of what an origin may keep its databases take.
+pub(crate) fn used(vm: &mut Vm, origin: &str) -> usize {
+    know(vm, origin);
+    let all = idb(vm).all.iter().filter(|d| d.origin == origin);
+    all.map(|d| d.data.used).sum()
 }
 fn load(vm: &mut Vm, i: usize) {
     let d = db(vm, i);
@@ -689,7 +709,7 @@ impl Part for Factory {
 fn databases(vm: &mut Vm) -> Res<Value> {
     let origin = origin(vm)?;
     let all = idb(vm).all.iter();
-    let there = all.filter(|d| d.origin == origin);
+    let there = all.filter(|d| d.origin == origin && !d.name.eq_str(files::NAME));
     let there = there.map(|d| (d.name.clone(), d.before.unwrap_or(d.data.version)));
     let there: Vec<_> = there.filter(|d| d.1 > 0.0).collect();
     let mut out = Vec::new();
@@ -729,6 +749,15 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
     wait(vm, &name, Want::Open(version))
 }
 fn wait(vm: &mut Vm, name: &Text, want: Want) -> Res<Value> {
+    if name.eq_str(files::NAME) {
+        let why = "No database can have this name.";
+        return Err(dom_error(vm, "SecurityError", why));
+    }
+    #[cfg(feature = "offline")]
+    if crate::offline::is_kept_as(name) {
+        // The caches of the origin are kept under such names.
+        return Err(vm.type_error("A database cannot have this name."));
+    }
     let i = find(vm, name)?;
     let request = new_request(vm, Value::NULL, None);
     let line = &mut db(vm, i).line;
@@ -1361,10 +1390,22 @@ fn leave(vm: &mut Vm, _: Value) -> Res<()> {
 
 /// What one origin may still put into its databases, given what it has.
 fn room(vm: &mut Vm, i: usize) -> usize {
-    let own = &db(vm, i).origin;
-    let own = own.clone();
-    let all = idb(vm).all.iter().filter(|d| d.origin == own);
-    QUOTA.saturating_sub(all.map(|d| d.data.used).sum())
+    let own = db(vm, i).origin.clone();
+    QUOTA.saturating_sub(all_used(vm, &own))
+}
+/// What the site of the running window has in its databases, files and caches.
+pub fn usage(vm: &mut Vm) -> usize {
+    match origin(vm) {
+        Ok(own) => all_used(vm, &own),
+        Err(_) => 0,
+    }
+}
+/// What an origin has in its caches counts for it as well.
+fn all_used(vm: &mut Vm, own: &str) -> usize {
+    let taken = used(vm, own);
+    #[cfg(feature = "offline")]
+    let taken = taken + crate::offline::shelf::used(vm, own);
+    taken
 }
 fn not_active(vm: &mut Vm) -> kobo_js::Throw {
     dom_error(

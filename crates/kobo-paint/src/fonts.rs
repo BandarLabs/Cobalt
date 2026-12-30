@@ -14,6 +14,7 @@ mod formula;
 mod ink;
 mod letters;
 pub mod matching;
+mod said;
 mod shape;
 mod signs;
 pub mod web;
@@ -21,12 +22,13 @@ pub use kobo_faces::{brotli, woff};
 
 use crate::scene::{Color, Glyph, Run};
 use kobo_flow::style::{Font, FontDetails, Letters};
+use kobo_flow::sums::Shares;
 use kobo_flow::text::Grown;
 use kobo_flow::{Fonts, Metrics};
 use matching::{holds, Request, Slope, Span, BOLD};
 use rustybuzz::ttf_parser::{self, GlyphId, Tag};
 use shape::{Shaper, Word};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering::Equal;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -85,6 +87,77 @@ struct Height {
     capital: f32,
     /// Lines are higher than that by a part, which goes above the text.
     is_raised: bool,
+    extra: Extra,
+}
+/// What a file says that only a canvas asks for, in units of the em.
+#[derive(Clone, Copy, Debug, Default)]
+struct Extra {
+    /// How far a square as large as the font goes up from the line and down.
+    square: Option<[f32; 2]>,
+    /// The file wants its lines to be as high as that square was before it was
+    /// made as large as the font.
+    typographic: Option<[f32; 2]>,
+    /// Where letters hang from and where those of East Asia stand.
+    hanging: Option<f32>,
+    ideographic: Option<f32>,
+}
+impl Extra {
+    fn read(face: &ttf_parser::Face, em: f32) -> Extra {
+        let os2 = face.tables().os2;
+        let typographic = os2.map(|t| {
+            let down = -f32::from(t.typographic_descender());
+            [f32::from(t.typographic_ascender()) / em, down / em]
+        });
+        let typographic = typographic.filter(|t| t[0] + t[1] > 0.0);
+        // The bit has meant this since before there was a version that said so.
+        let table = face.raw_face().table(Tag::from_bytes(b"OS/2"));
+        let is_wanted = table.and_then(|t| t.get(63)).is_some_and(|b| b & 0x80 != 0);
+        let [hanging, ideographic] = baselines(face)
+            .unwrap_or_default()
+            .map(|x| x.map(|x| f32::from(x) / em));
+        Extra {
+            square: typographic.map(|[up, down]| [up / (up + down), down / (up + down)]),
+            typographic: typographic.filter(|_| is_wanted),
+            hanging,
+            ideographic,
+        }
+    }
+}
+/// The lines for hanging letters and for those of East Asia, of the first
+/// script that a file tells them for.
+fn baselines(face: &ttf_parser::Face) -> Option<[Option<i16>; 2]> {
+    let table = face.raw_face().table(Tag::from_bytes(b"BASE"))?;
+    let at = |i: usize| {
+        let b = table.get(i..i.checked_add(2)?)?;
+        Some(usize::from(u16::from_be_bytes([b[0], b[1]])))
+    };
+    let across = at(4).filter(|&x| x > 0)?;
+    let names = across + at(across)?;
+    let scripts = across + at(across + 2)?;
+    let script = scripts + at(scripts + 6)?;
+    let values = script + at(script)?;
+    let find = |name: &[u8]| {
+        let place = |i: &usize| {
+            let from = names + 2 + i * 4;
+            table.get(from..from + 4) == Some(name)
+        };
+        let i = (0..at(names)?.min(100)).find(place)?;
+        let value = values + at(values + 4 + i * 2)?;
+        Some(at(value + 2)? as u16 as i16)
+    };
+    Some([find(b"hang"), find(b"ideo")])
+}
+/// The lines around letters in some font, in pixels from the line that they
+/// stand on. Those above it count up and those below it down, but for the two
+/// that a script may have its letters at, which both count up.
+#[derive(Clone, Copy, Debug)]
+pub struct Lines {
+    pub ascent: f32,
+    pub descent: f32,
+    /// A square as large as the font.
+    pub square: [f32; 2],
+    pub hanging: f32,
+    pub ideographic: f32,
 }
 
 impl Height {
@@ -95,6 +168,12 @@ impl Height {
             gap: self.gap * by,
             x_height: self.x_height * by,
             capital: self.capital * by,
+            extra: Extra {
+                typographic: self.extra.typographic.map(|t| t.map(|x| x * by)),
+                hanging: self.extra.hanging.map(|x| x * by),
+                ideographic: self.extra.ideographic.map(|x| x * by),
+                ..self.extra
+            },
             ..self
         }
     }
@@ -132,6 +211,17 @@ struct Candidate {
     hides: bool,
 }
 
+impl Candidate {
+    /// Whether the page wants this letter from it.
+    fn is_for(&self, letter: u32) -> bool {
+        self.only.as_deref().is_none_or(|o| holds(o, letter))
+    }
+    /// Whether it says how high lines are, once those before it do not.
+    fn is_first(&self) -> bool {
+        self.waits.is_none() && self.is_for(0x20)
+    }
+}
+
 /// Everything about a style that does not depend on the text.
 struct Style {
     /// One that has faces of its own, or nothing.
@@ -155,6 +245,9 @@ struct Style {
     space_kerns: bool,
     /// Signs may come from the family of the interface.
     interface: bool,
+    /// What its first face says of formulas, once somebody has asked: nothing
+    /// if formulas in books have it.
+    formula: OnceCell<Option<Box<Shares>>>,
 }
 impl Style {
     fn waits_for(&self, url: &str) -> bool {
@@ -249,6 +342,60 @@ struct Shelf {
     /// See [`FontBook::set_density`]. Nobody has said it while it is 0.
     density: f32,
 }
+impl Shelf {
+    /// How far the parts of a formula stand from each other in a font.
+    fn shares(&mut self, font: &Font) -> Option<Shares> {
+        let n = self.style(font);
+        let style = self.styles[n].clone();
+        let shares = style.formula.get_or_init(|| {
+            let first = style.candidates.iter().find(|c| c.is_first())?;
+            if self.is_of_formulas(first.file) {
+                return None;
+            }
+            let x = style.height.x_height;
+            self.parsed(first, |face| Box::new(said::shares(face, x)))
+        });
+        shares.as_deref().copied()
+    }
+    fn is_of_formulas(&self, file: usize) -> bool {
+        formula::files().any(|n| self.bundled.get(&n) == Some(&file))
+    }
+    fn parsed<T>(&self, c: &Candidate, f: impl FnOnce(&ttf_parser::Face) -> T) -> Option<T> {
+        let bytes = self.files.get(c.file)?.bytes.get();
+        let mut face = ttf_parser::Face::parse(bytes, 0).ok()?;
+        for (tag, v) in &self.faces.get(usize::from(c.face.0))?.axes {
+            face.set_variation(Tag::from_bytes(tag), *v);
+        }
+        Some(f(&face))
+    }
+    /// A sign that has grown, in units of the em, and the face that the letter
+    /// is from. A font that knows how its signs grow is asked first.
+    fn grown(
+        &mut self,
+        font: &Font,
+        sign: char,
+        upright: bool,
+        size: f32,
+    ) -> Option<(Grown, Vec<formula::Piece>, FaceId)> {
+        let n = self.style(font);
+        let style = self.styles[n].clone();
+        let has = |c: &&Candidate| {
+            let letter = sign.into();
+            c.waits.is_none() && c.is_for(letter) && holds(&self.files[c.file].letters, letter)
+        };
+        let own = style.candidates.iter().find(has);
+        if let Some(c) = own.filter(|c| !self.is_of_formulas(c.file)) {
+            let grown = |face: &ttf_parser::Face| {
+                said::has_signs(face).then(|| said::grown(face, sign, upright, size))
+            };
+            if let Some(grown) = self.parsed(c, grown).flatten() {
+                return grown.map(|(g, all)| (g, all, c.face));
+            }
+        }
+        let (g, all) = formula::grown(sign, upright, size)?;
+        Some((g, all, FaceId::default()))
+    }
+}
 /// Whether small letters, and capitals, are shown as small capitals.
 fn small_capitals(details: &FontDetails) -> [bool; 2] {
     let has = |tags: &[&[u8; 4]]| {
@@ -308,6 +455,30 @@ impl FontBook {
         }
     }
 
+    /// The lines that text on a canvas can be put on.
+    pub fn lines(&self, font: &Font) -> Lines {
+        let height = {
+            let mut shelf = self.shelf.borrow_mut();
+            let n = shelf.style(font);
+            shelf.styles[n].height
+        };
+        let m = self.heights(font.size, height);
+        let extra = height.extra;
+        let typographic = extra.typographic.map(|t| t.map(|x| x * font.size));
+        let [ascent, descent] = typographic.unwrap_or([m.ascent, m.descent]);
+        let all = (m.ascent + m.descent).max(1e-3);
+        let square = extra.square;
+        Lines {
+            ascent,
+            descent,
+            square: square
+                .unwrap_or([m.ascent / all, m.descent / all])
+                .map(|x| x * font.size),
+            hanging: extra.hanging.map_or(m.ascent * 0.8, |x| x * font.size),
+            ideographic: extra.ideographic.map_or(-m.descent, |x| x * font.size),
+        }
+    }
+
     /// The fonts the page brings along, in the order of its rules. True when
     /// text may measure something else now.
     pub fn set_rules(&self, rules: Vec<Rule>) -> bool {
@@ -322,6 +493,10 @@ impl FontBook {
         all.for_each(|w| *w = Words::default());
         shelf.kept = 0;
         true
+    }
+    /// Whether the page brings any along.
+    pub fn has_rules(&self) -> bool {
+        !self.shelf.borrow().rules.is_empty()
     }
     /// The addresses of files that text needs, or that were asked for. Each
     /// is told once.
@@ -347,7 +522,8 @@ impl FontBook {
     pub fn rules_for(&self, font: &Font, text: &str) -> Vec<usize> {
         let shelf = self.shelf.borrow();
         let mut out = Vec::new();
-        for name in matching::names(&font.family) {
+        let own = matching::families(&font.family).filter(|f| !f.1);
+        for (name, _) in own {
             for n in shelf.nearest(&name, &Request::of(font)) {
                 let letters = &shelf.rules[n].letters;
                 let is_for = |c: char| letters.is_empty() || holds(letters, c.into());
@@ -438,14 +614,20 @@ impl FontBook {
         at: [f32; 2],
         color: Color,
     ) -> Vec<Run> {
-        let Some((_, pieces)) = formula::grown(sign, upright, size / font.size) else {
+        let mut shelf = self.shelf.borrow_mut();
+        let Some((_, pieces, own)) = shelf.grown(font, sign, upright, size / font.size) else {
             return Vec::new();
         };
-        let mut shelf = self.shelf.borrow_mut();
         let one = |p: formula::Piece| {
-            let file = shelf.bundled(p.file);
+            let face = match p.from {
+                formula::From::Own => own,
+                formula::From::File(n) => {
+                    let file = shelf.bundled(n);
+                    shelf.face(file, Vec::new())
+                }
+            };
             Run {
-                face: shelf.face(file, Vec::new()),
+                face,
                 size: font.size * p.scale,
                 at: [at[0] + p.at[0] * font.size, at[1] + p.at[1] * font.size],
                 glyphs: [Glyph {
@@ -467,8 +649,12 @@ impl FontBook {
     /// The box around what is to be seen of a text that starts at 0 on a line
     /// at 0: left, top, right and bottom.
     pub fn ink(&self, font: &Font, text: &str) -> [f32; 4] {
+        self.ink_of(&self.runs(font, text, [0.0, 0.0], Color::default()))
+    }
+    /// The same of letters that were put in their places before.
+    pub fn ink_of(&self, runs: &[Run]) -> [f32; 4] {
         let mut all: Option<[f32; 4]> = None;
-        for run in self.runs(font, text, [0.0, 0.0], Color::default()) {
+        for run in runs {
             for g in run.glyphs.iter() {
                 let Some(path) = self.outline(run.face, g.id) else {
                     continue;
@@ -623,13 +809,17 @@ impl Fonts for FontBook {
         sum
     }
     fn grown(&self, font: &Font, sign: char, upright: bool, size: f32) -> Option<Grown> {
-        let (g, _) = formula::grown(sign, upright, size / font.size)?;
+        let mut shelf = self.shelf.borrow_mut();
+        let (g, ..) = shelf.grown(font, sign, upright, size / font.size)?;
         Some(Grown {
             wide: g.wide * font.size,
             high: g.high * font.size,
             up: g.up * font.size,
             lean: g.lean * font.size,
         })
+    }
+    fn formula(&self, font: &Font) -> Option<Shares> {
+        self.shelf.borrow_mut().shares(font)
     }
     fn ink(&self, font: &Font, text: &str) -> Option<[f32; 2]> {
         // No mark stands on a long text, and each letter has to be looked at.
@@ -773,8 +963,11 @@ impl Shelf {
             }
             Some(room)
         };
-        for name in matching::names(&font.family) {
-            let rules = self.nearest(&name, &wanted);
+        for (name, is_kind) in matching::families(&font.family) {
+            let rules = match is_kind {
+                true => Vec::new(),
+                false => self.nearest(&name, &wanted),
+            };
             if rules.is_empty() && matches!(&*name, "math" | "ui-math") {
                 self.of_formulas(&mut candidates, &wanted, details);
                 continue;
@@ -858,15 +1051,13 @@ impl Shelf {
             2.0
         };
         let letters = |c: &Candidate| &self.files[c.file].letters;
-        let is_for = |c: &Candidate, l| c.only.as_deref().is_none_or(|o| holds(o, l));
-        let is_there = |c: &&Candidate| c.waits.is_none() && is_for(c, 0x20);
-        let first = candidates.iter().find(is_there);
+        let first = candidates.iter().find(|c| c.is_first());
         let height = first.map_or(Height::default(), |c| c.height);
         let mut ascii = 0x20..0x7f_u32;
-        let any = |c: &Candidate| ascii.clone().any(|l| is_for(c, l));
+        let any = |c: &Candidate| ascii.clone().any(|l| c.is_for(l));
         let plain = candidates.iter().position(any).filter(|&n| {
             let c = &candidates[n];
-            c.waits.is_none() && ascii.all(|l| is_for(c, l) && holds(letters(c), l))
+            c.waits.is_none() && ascii.all(|l| c.is_for(l) && holds(letters(c), l))
         });
         let of_interface = |c: &Candidate| c.room.as_ref().is_some_and(|r| r.is_interface);
         let interface = candidates.iter().any(of_interface);
@@ -882,6 +1073,7 @@ impl Shelf {
             candidates,
             space: 0.0,
             space_kerns: false,
+            formula: OnceCell::new(),
             interface,
         }
     }
@@ -993,6 +1185,13 @@ impl Shelf {
             x_height: f.height.x_height,
             capital: f.height.capital,
             is_raised: false,
+            extra: Extra {
+                typographic: match (rule.ascent, rule.descent) {
+                    (None, None) => f.height.extra.typographic,
+                    _ => None,
+                },
+                ..f.height.extra
+            },
         }
         .scaled(c.scale);
         let mut axes = Vec::new();
@@ -1131,6 +1330,7 @@ impl File {
                 x_height,
                 capital,
                 is_raised: false,
+                extra: Extra::read(&face, em),
             },
             bytes,
         })

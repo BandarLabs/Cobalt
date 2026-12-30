@@ -19,12 +19,14 @@ mod outline;
 mod picture;
 mod shadow;
 mod surface;
+mod tiles;
 
 pub use again::{parts_that_differ, Last};
 pub use area::Area;
 pub use bands::Bands;
 pub use blend::Blend;
 pub use picture::Drawings;
+pub use tiles::{opaque_rgba, TilePlan};
 
 use crate::fonts::FontBook;
 use crate::scene::{
@@ -33,6 +35,7 @@ use crate::scene::{
 };
 use area::{whole, Space};
 use bands::{around, bounds};
+pub(crate) use bands::{both, with_letters, NOWHERE};
 use blur::blurred;
 use border::{broken, Ends, What};
 use cover::{of, Cover, Spans};
@@ -55,7 +58,7 @@ pub fn pixels(to: &Rect, density: f32) -> [u32; 2] {
     let area = space.snap(to);
     [area.width(), area.height()].map(|n| n.max(1) as u32)
 }
-use surface::{light, tone, Amount, Clip, Ink, Paint, Surface, ROOM};
+use surface::{is_all, light, tone, Amount, Clip, Ink, Paint, Surface, ROOM};
 
 /// Which part of a page is painted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +97,8 @@ pub struct Painter {
     is_thorough: bool,
     /// How many times over the last screen was painted.
     over: f32,
+    /// How much more than on a reader is painted before anything is left out.
+    patience: u64,
 }
 impl Painter {
     pub fn new() -> Self {
@@ -110,6 +115,16 @@ impl Painter {
     /// place of what a reader has room for.
     pub fn set_room(&mut self, bytes: usize) {
         self.kept.set_room(bytes);
+    }
+    /// Lets them stay for so many screens or parts of one that have no use for
+    /// them, for whoever paints a window in many parts.
+    pub fn set_stay(&mut self, screens: u32) {
+        self.kept.set_stay(screens);
+    }
+    /// Lets a screen be painted over so many times more often than a reader
+    /// could in the time somebody waits for it, for a computer that is faster.
+    pub fn set_patience(&mut self, times: u64) {
+        self.patience = times;
     }
     /// Paints what is hidden and what would be too much for a screen too, so
     /// that somebody can see whether that makes a difference.
@@ -193,7 +208,7 @@ impl Painter {
             moved: [0.0, -(window.top * window.scale).round()],
         };
         let bottom = window.top + window.height as f32 / window.scale;
-        let is_thorough = self.is_thorough;
+        let (is_thorough, patience) = (self.is_thorough, self.patience.max(1));
         let mut job = Job {
             painter: self,
             fonts,
@@ -204,7 +219,7 @@ impl Painter {
             work: 0,
             most: match is_thorough {
                 true => u64::MAX,
-                false => budget::OVER * all + budget::LEAST,
+                false => (budget::OVER * all + budget::LEAST) * patience,
             },
             is_over,
             asked: 0,
@@ -213,6 +228,7 @@ impl Painter {
         };
         let clip = Clip {
             area,
+            all: Area::new(0, 0, window.width as i32, window.height as i32),
             shapes: Vec::new(),
         };
         let still = Space {
@@ -512,9 +528,38 @@ impl<const N: usize> Job<'_, N> {
                 (next, turn) = (s, Some((t, lean)));
                 inner = Clip {
                     area,
+                    all: area,
                     shapes: Vec::new(),
                 };
             }
+        }
+        let is_all = self.painter.is_thorough;
+        if let Some(by) = small_side(layer, &next).filter(|_| !is_all) {
+            let k = by as f32;
+            let moved = next.moved;
+            next = Space {
+                scale: next.scale.map(|s| s / k),
+                moved: [0.0; 2],
+            };
+            let is_turned = turn.is_some();
+            let (t, lean) = turn.unwrap_or(([1.0, 0.0, 0.0, 1.0, moved[0], moved[1]], None));
+            turn = Some(([t[0] * k, t[1] * k, t[2] * k, t[3] * k, t[4], t[5]], lean));
+            // Those of a layer that is turned are counted from its corner.
+            let from = if is_turned { [0.0; 2] } else { moved };
+            let a = inner.area;
+            let low = |v: i32, m: f32| whole(((v as f32 - m) / k).floor()) - 1;
+            let high = |v: i32, m: f32| whole(((v as f32 - m) / k).ceil()) + 1;
+            let area = Area::new(
+                low(a.left, from[0]),
+                low(a.top, from[1]),
+                high(a.right, from[0]),
+                high(a.bottom, from[1]),
+            );
+            inner = Clip {
+                area,
+                all: area,
+                shapes: Vec::new(),
+            };
         }
         // What spreads is not cut before it has, and what is next to the area
         // reaches into it.
@@ -534,12 +579,14 @@ impl<const N: usize> Job<'_, N> {
         if far > 0 {
             inner = Clip {
                 area: inner.area.grown(far),
+                all: inner.all.grown(far),
                 shapes: Vec::new(),
             };
         }
         if let Some(shape) = &layer.clip {
             let round = Round::new(shape, &next);
             inner.area = inner.area.and(&round.area);
+            inner.all = inner.all.and(&round.area);
             if !round.is_square_in(&inner.area) {
                 let c = round.cover(inner.area);
                 inner.cut(c.spans());
@@ -561,6 +608,7 @@ impl<const N: usize> Job<'_, N> {
             if let Some(area) = extent(within.iter().copied(), &next, is_enough) {
                 let area = area.grown(far);
                 inner.area = inner.area.and(&area);
+                inner.all = inner.all.and(&area);
                 if inner.area.is_empty() {
                     return None;
                 }
@@ -608,6 +656,7 @@ impl<const N: usize> Job<'_, N> {
         if let Some(mask) = masked {
             let all = Clip {
                 area: top.area,
+                all: top.area,
                 shapes: Vec::new(),
             };
             self.inner(mask, *space, all);
@@ -635,7 +684,12 @@ impl<const N: usize> Job<'_, N> {
                 None => clip.area,
             };
             self.looked_at(&within, TURNED);
-            top = turned(&top, m, lean.as_ref(), &within);
+            top = match m {
+                &[k, 0.0, 0.0, l, x, y] if k == l && k > 1.0 && lean.is_none() => {
+                    enlarged(&top, k, [x, y], &within)
+                }
+                _ => turned(&top, m, lean.as_ref(), &within),
+            };
             seen = top.area;
         }
         if layer.blend.is_of_masks() {
@@ -665,12 +719,22 @@ impl<const N: usize> Job<'_, N> {
                 // Most pixels are as the one before them, and the sums are long.
                 let mut last = ([0; N], 0, [0; N], 0);
                 let mut mixed = last.0;
-                for (i, c) in color.iter_mut().enumerate() {
-                    let x = left + i as i32;
-                    if x < under.area.left || x >= under.area.right {
-                        continue;
-                    }
-                    let n = under.at(x, y);
+                // Where nothing is behind it, it stays as it is, and that is
+                // so for all of a picture that is the first in its layer.
+                let from = (under.area.left - left).clamp(0, count as i32);
+                let to = (under.area.right - left).clamp(from, count as i32);
+                let row = if from < to {
+                    under.at(left + from, y)
+                } else {
+                    0
+                };
+                let (from, to) = (from as usize, to as usize);
+                let behind = under.alpha.as_ref();
+                let is_alone = behind.is_some_and(|b| is_all(&b[row..row + to - from], 0));
+                let all = if is_alone { from..from } else { from..to };
+                for i in all {
+                    let c = &mut color[i];
+                    let n = row + i - from;
                     let back = under.alpha.as_ref().map_or(255, |b| b[n]);
                     let own = alpha.map_or(255, |a| a[i]);
                     let now = (*c, own, under.color[n], back);
@@ -825,7 +889,9 @@ impl<const N: usize> Job<'_, N> {
         self.looked_at(&area, SHADED);
         let (mut color, mut alpha) = (Vec::new(), Vec::new());
         for y in area.top..area.bottom {
-            g.row(area.left, y, &mut color, &mut alpha, area.width());
+            if y == area.top || !g.is_same_in_each_row() {
+                g.row(area.left, y, &mut color, &mut alpha, area.width());
+            }
             let paint = Paint::Each(&color, g.is_clear().then_some(&alpha[..]));
             let count = area.width() as i32;
             self.sheet()
@@ -934,12 +1000,13 @@ impl<const N: usize> Job<'_, N> {
         let round = Round {
             area,
             radii: edge.radii,
+            bends: edge.bends,
         }
         .fitting();
         let ink: Ink<N> = s.color.into();
         // Nothing of it is seen through the box itself.
         let hole = own.cover(clip.area).spans();
-        let soft = Soft::new(&round, s.blur * k / 2.0, &clip.area);
+        let soft = Soft::new(&round, s.blur * k / 2.0, &clip.all);
         let seen = soft.area.and(&clip.area);
         self.looked_at(&seen, SHADED);
         let mut row = vec![0; seen.width()];
@@ -986,12 +1053,13 @@ impl<const N: usize> Job<'_, N> {
             )
             .moved(whole(dx.round()), whole(dy.round())),
             radii: edge.radii,
+            bends: edge.bends,
         }
         .fitting();
         let ink: Ink<N> = s.color.into();
         let within = inside_of(&own, clip);
         let soft =
-            (!round.area.is_empty()).then(|| Soft::new(&round, s.blur * k / 2.0, &within.area));
+            (!round.area.is_empty()).then(|| Soft::new(&round, s.blur * k / 2.0, &within.all));
         let seen = within.area;
         self.looked_at(&seen, SHADED);
         let mut row = vec![0; seen.width()];
@@ -1243,9 +1311,13 @@ impl<const N: usize> Job<'_, N> {
         clip: &Clip,
     ) {
         let step = [0, 1].map(|i| if repeats[i] { to.size[i] } else { 0.0 });
-        self.repeated(to, step, shown, space, clip, |job, area, seen| {
-            let kept = &mut job.painter.kept;
-            let Some(key) = kept::Key::new::<N>(image, area, seen, pixelated) else {
+        self.repeated(to, step, shown, space, clip, |job, area, [all, seen]| {
+            // Its pixels are those of the screen, whatever is around them.
+            if image.size == [area.width() as u32, area.height() as u32] {
+                return Patch::scaled(image, area, seen, pixelated);
+            }
+            let (kept, seen) = (&mut job.painter.kept, all);
+            let Some(key) = kept.key::<N>(image, area, seen, pixelated) else {
                 return Patch::scaled(image, area, seen, pixelated);
             };
             if let Some(p) = kept.find(&key, seen) {
@@ -1257,7 +1329,7 @@ impl<const N: usize> Job<'_, N> {
         });
     }
     fn drawing(&mut self, svg: &Rc<str>, to: &Rect, shown: &Shape, space: &Space, clip: &Clip) {
-        self.repeated(to, [0.0; 2], shown, space, clip, |job, area, seen| {
+        self.repeated(to, [0.0; 2], shown, space, clip, |job, area, [seen, _]| {
             let size = [area.width() as u32, area.height() as u32];
             let part = seen.moved(-area.left, -area.top);
             let key = kept::Key::of_drawing::<N>(svg, area, seen);
@@ -1282,7 +1354,7 @@ impl<const N: usize> Job<'_, N> {
         space: &Space,
         clip: &Clip,
     ) {
-        self.repeated(tile, step, shown, space, clip, |job, area, seen| {
+        self.repeated(tile, step, shown, space, clip, |job, area, [seen, _]| {
             if !job.begin(seen) {
                 return None;
             }
@@ -1292,19 +1364,17 @@ impl<const N: usize> Job<'_, N> {
             inner.moved[1] += area.top as f32 - space.y(tile.at[1]);
             let all = Clip {
                 area: seen,
+                all: seen,
                 shapes: Vec::new(),
             };
             job.inner(items, inner, all);
             let s = job.finish()?;
-            Some(Patch {
-                area: seen,
-                color: s.color,
-                alpha: s.alpha,
-            })
+            Some(Patch::new(seen, s.color, s.alpha))
         });
     }
     /// Paints the same pixels again at every step within a shape. `make` is
-    /// told where a tile goes and which part of that is needed.
+    /// told where a tile goes and which part of that is in the window, and which
+    /// is needed. It may give either of them.
     fn repeated(
         &mut self,
         tile: &Rect,
@@ -1312,7 +1382,7 @@ impl<const N: usize> Job<'_, N> {
         shown: &Shape,
         space: &Space,
         clip: &Clip,
-        mut make: impl FnMut(&mut Self, Area, Area) -> Option<Patch<N>>,
+        mut make: impl FnMut(&mut Self, Area, [Area; 2]) -> Option<Patch<N>>,
     ) {
         let within = inside_of(&Round::new(shown, space), clip);
         let seen = within.area.and(&self.sheet().area);
@@ -1332,23 +1402,32 @@ impl<const N: usize> Job<'_, N> {
             let b = ((high - from) as f32 / step).ceil() as i32;
             a..b + 1
         };
-        let across = numbers(steps[0], first.left, first.right, seen.left, seen.right);
-        let down = numbers(steps[1], first.top, first.bottom, seen.top, seen.bottom);
-        let small = first.width() <= seen.width() && first.height() <= seen.height();
+        // How it is done goes by all of the window, or a part of it would not
+        // look the same.
+        let all = within.all;
+        let of = |a: &Area| {
+            [
+                numbers(steps[0], first.left, first.right, a.left, a.right),
+                numbers(steps[1], first.top, first.bottom, a.top, a.bottom),
+            ]
+        };
+        let [across, down] = of(&all);
+        let small = first.width() <= all.width() && first.height() <= all.height();
         let count = across.len().saturating_mul(down.len());
         // Tiles that lie on each other would be more than there are pixels, or
         // paint each of those again and again.
-        let each = first.width().min(seen.width()) * first.height().min(seen.height());
-        let all = seen.pixels();
+        let each = first.width().min(all.width()) * first.height().min(all.height());
+        let pixels = all.pixels();
         // A few are never too many, and the count has some at the edges that
         // are not seen.
-        let is_much =
-            count > all.saturating_mul(4) || count.saturating_mul(each) > all.saturating_mul(16);
+        let is_much = count > pixels.saturating_mul(4)
+            || count.saturating_mul(each) > pixels.saturating_mul(16);
         if count > 36 && is_much {
             return;
         }
         let many = count > 1;
         let mut kept: Option<Patch<N>> = None;
+        let [across, down] = of(&seen);
         for j in down {
             for i in across.clone() {
                 let by = [
@@ -1363,11 +1442,11 @@ impl<const N: usize> Job<'_, N> {
                 if many && small {
                     // All of a small tile is made once.
                     if kept.is_none() {
-                        kept = make(self, first, first);
+                        kept = make(self, first, [first; 2]);
                     }
                     let Some(p) = &kept else { return };
                     self.sheet().patch(&within, p, by);
-                } else if let Some(p) = make(self, area, part) {
+                } else if let Some(p) = make(self, area, [area.and(&all), part]) {
                     self.sheet().patch(&within, &p, [0; 2]);
                 }
             }
@@ -1383,9 +1462,17 @@ impl<const N: usize> Job<'_, N> {
             return ink;
         }
         let (mut low, mut high, mut sum) = (255, 0, 0);
+        // Matching luminance alone cannot tell two hues apart. Preserve
+        // text and rules painted in the exact color of their background.
+        let mut matches = N > 1 && ink.alpha == 255;
         for i in 0..12 {
             let x = area.left + (area.width() as i32 - 1) * (i % 4) / 3;
             let y = area.top + (area.height() as i32 - 1) * (i / 4) / 2;
+            if matches {
+                let at = sheet.at(x, y);
+                matches = sheet.color[at] == ink.color
+                    && sheet.alpha.as_ref().is_none_or(|a| a[at] == 255);
+            }
             let v = i32::from(sheet.light_at(x, y));
             (low, high, sum) = (low.min(v), high.max(v), sum + v);
         }
@@ -1400,7 +1487,7 @@ impl<const N: usize> Job<'_, N> {
         let seen = (own * part + behind * (255 - part)) / 255;
         let off = seen - behind;
         let same = off == 0 && ink.alpha == 255 && (N == 1 || is_grey(ink.color));
-        if off.abs() >= least || same {
+        if off.abs() >= least || same || matches {
             // What has the very color of the ground is meant not to be seen.
             return ink;
         }
@@ -1434,14 +1521,12 @@ fn is_grey<const N: usize>(c: [u8; N]) -> bool {
 
 /// A clip with a box in it.
 fn inside_of(round: &Round, clip: &Clip) -> Clip {
-    let area = clip.area.and(&round.area);
-    let shapes = clip.shapes.clone();
-    if !area.is_empty() && !round.is_square_in(&area) {
-        let mut clip = Clip { area, shapes };
-        clip.cut(round.cover(area).spans());
-        return clip;
+    let mut inner = clip.within(&round.area);
+    inner.all = clip.all.and(&round.area);
+    if !inner.area.is_empty() && !round.is_square_in(&inner.area) {
+        inner.cut(round.cover(inner.area).spans());
     }
-    Clip { area, shapes }
+    inner
 }
 
 impl Clip {
@@ -1449,6 +1534,7 @@ impl Clip {
     fn within(&self, near: &Area) -> Clip {
         Clip {
             area: self.area.and(near),
+            all: self.all,
             shapes: self.shapes.clone(),
         }
     }
@@ -1591,6 +1677,113 @@ fn reached(a: &Area, m: &[f32; 6], lean: Option<&Lean>) -> Option<Area> {
     let [right, bottom] = high.map(|v| whole(v.ceil()));
     Some(Area::new(left, top, right, bottom).grown(1))
 }
+/// Which pixels of a row in `within` may show something of an area, where the
+/// way back from the first of them is `at`, and `by` more for each one after it.
+fn met(within: &Area, area: &Area, at: [f32; 2], by: [f32; 2]) -> [i32; 2] {
+    let (mut from, mut to) = (0.0, (within.right - within.left) as f32);
+    for (k, [low, high]) in [[area.left, area.right], [area.top, area.bottom]]
+        .into_iter()
+        .enumerate()
+    {
+        // The pixels around an area get some of those at its edge.
+        let (low, high) = (low as f32 - 1.0 - at[k], high as f32 + 1.0 - at[k]);
+        if by[k].abs() < 1e-6 {
+            if low > 0.0 || high < 0.0 {
+                return [0; 2];
+            }
+            continue;
+        }
+        let (a, b) = (low / by[k], high / by[k]);
+        // One more on both sides, as these sums are not exact.
+        from = a.min(b).floor().max(from) - 1.0;
+        to = a.max(b).ceil().min(to) + 1.0;
+    }
+    let most = (within.right - within.left).max(0);
+    [from, to].map(|v| within.left + whole(v).clamp(0, most))
+}
+/// How many pixels go into one, along each side, for a layer that is made so
+/// soft that nobody could tell.
+///
+/// A glow of a few hundred pixels takes as long as a hundred screens of text
+/// if each of its pixels is painted first, and there is nothing to be seen of
+/// them in the end. It is always a power of two, and counted from the corner
+/// of the page, so that two parts of a page have the same ones.
+fn small_side(layer: &Layer, space: &Space) -> Option<i32> {
+    // Its shadow and its mask may have edges that are to be seen.
+    if layer.blur <= 0.0 || layer.shadow.is_some() || layer.mask.is_some() || layer.lean.is_some() {
+        return None;
+    }
+    let sigma = (layer.blur * space.even()).min(shadow::SOFTEST);
+    let by = whole(sigma / 20.0).max(1);
+    let by = 1 << by.ilog2();
+    (by > 1).then_some(by)
+}
+/// The pixels of a layer that is so many times smaller than it is seen, drawn
+/// out between them.
+fn enlarged<const N: usize>(
+    from: &Surface<N>,
+    by: f32,
+    moved: [f32; 2],
+    within: &Area,
+) -> Surface<N> {
+    let mut out = Surface::clear(*within);
+    let (a, wide, count) = (from.area, from.area.width(), within.width());
+    if a.is_empty() || within.is_empty() {
+        return out;
+    }
+    // The first of the two that each is between, and how much of the second.
+    let between = |v: i32, moved: f32, first: i32, end: i32| {
+        let at = (v as f32 + 0.5 - moved) / by - 0.5 - first as f32;
+        let low = at.floor();
+        let last = end - first - 1;
+        let part = ((at - low) * 256.0) as u32;
+        let pixel = |i: i32| (i >= 0 && i <= last).then_some(i as usize);
+        (pixel(whole(low)), pixel(whole(low) + 1), part)
+    };
+    let across: Vec<_> = (within.left..within.right)
+        .map(|x| between(x, moved[0], a.left, a.right))
+        .collect();
+    let gaps = vec![255; if from.alpha.is_none() { wide } else { 0 }];
+    let alpha = |y: usize| {
+        from.alpha
+            .as_ref()
+            .map_or(&gaps[..], |a| &a[y * wide..][..wide])
+    };
+    // One row of the small one between two others, the last one for how much of
+    // it there is.
+    let mut row = vec![([0u32; N], 0u32); wide];
+    for (n, y) in (within.top..within.bottom).enumerate() {
+        let (above, below, part) = between(y, moved[1], a.top, a.bottom);
+        row.fill(([0; N], 0));
+        for (y, part) in [(above, 256 - part), (below, part)] {
+            let Some(y) = y.filter(|_| part > 0) else {
+                continue;
+            };
+            let color = &from.color[y * wide..][..wide];
+            for ((to, c), &a) in row.iter_mut().zip(color).zip(alpha(y)) {
+                for (t, &c) in to.0.iter_mut().zip(c) {
+                    *t += u32::from(c) * part;
+                }
+                to.1 += u32::from(a) * part;
+            }
+        }
+        if row.iter().all(|r| r.1 == 0) {
+            continue;
+        }
+        let nothing = ([0; N], 0);
+        let mut ends = out.alpha.as_mut().map(|a| &mut a[n * count..][..count]);
+        for (x, (left, right, part)) in across.iter().enumerate() {
+            let l = left.map_or(nothing, |i| row[i]);
+            let r = right.map_or(nothing, |i| row[i]);
+            let mix = |l: u32, r: u32| ((l * (256 - part) + r * part + (1 << 15)) >> 16) as u8;
+            out.color[n * count + x] = std::array::from_fn(|k| mix(l.0[k], r.0[k]));
+            if let Some(a) = &mut ends {
+                a[x] = mix(l.1, r.1);
+            }
+        }
+    }
+    out
+}
 /// The pixels of a layer after it was turned, as far as they are in `within`.
 fn turned<const N: usize>(
     from: &Surface<N>,
@@ -1602,8 +1795,15 @@ fn turned<const N: usize>(
     let Some(back) = opposite(m) else { return out };
     let alpha = from.alpha.as_deref().unwrap_or_default();
     let count = within.width();
+    let a = from.area;
+    let wide = a.width();
     for y in within.top..within.bottom {
-        for x in within.left..within.right {
+        let begin = through(&back, [within.left as f32 + 0.5, y as f32 + 0.5]);
+        let [first, end] = match lean {
+            Some(_) => [within.left, within.right],
+            None => met(within, &a, begin, [back[0], back[1]]),
+        };
+        for x in first..end {
             let p = through(&back, [x as f32 + 0.5, y as f32 + 0.5]);
             let p = match lean {
                 Some(l) => match l.back(p) {
@@ -1614,6 +1814,18 @@ fn turned<const N: usize>(
             };
             let (px, py) = (p[0] - 0.5, p[1] - 0.5);
             let (left, top) = (px.floor(), py.floor());
+            let (sx, sy) = (whole(left), whole(top));
+            let is_within = sx >= a.left && sx + 1 < a.right && sy >= a.top && sy + 1 < a.bottom;
+            let four = is_within.then(|| {
+                let at = from.at(sx, sy);
+                [at, at + 1, at + wide, at + wide + 1]
+            });
+            // Most of what is turned is a ring or a sign with little in it.
+            if let (Some(four), false) = (four, alpha.is_empty()) {
+                if four.iter().all(|&i| alpha[i] == 0) {
+                    continue;
+                }
+            }
             // A quarter turn meets the pixels as they are.
             let near = |v: f32| {
                 if v < 0.002 {
@@ -1625,23 +1837,31 @@ fn turned<const N: usize>(
                 }
             };
             let (fx, fy) = (near(px - left), near(py - top));
+            let parts = [
+                (1.0 - fx) * (1.0 - fy),
+                fx * (1.0 - fy),
+                (1.0 - fx) * fy,
+                fx * fy,
+            ];
             let mut color = [0.0; N];
             let mut through = 0.0;
-            for (dx, dy, part) in [
-                (0, 0, (1.0 - fx) * (1.0 - fy)),
-                (1, 0, fx * (1.0 - fy)),
-                (0, 1, (1.0 - fx) * fy),
-                (1, 1, fx * fy),
-            ] {
-                let (sx, sy) = (whole(left) + dx, whole(top) + dy);
-                let a = &from.area;
-                if part == 0.0 || sx < a.left || sx >= a.right || sy < a.top || sy >= a.bottom {
-                    continue;
-                }
-                let at = from.at(sx, sy);
+            let mut add = |at: usize, part: f32| {
                 through += part * alpha.get(at).map_or(255.0, |&a| f32::from(a));
                 for (c, &v) in color.iter_mut().zip(&from.color[at]) {
                     *c += part * f32::from(v);
+                }
+            };
+            if let Some(four) = four {
+                for (at, part) in four.into_iter().zip(parts) {
+                    add(at, part);
+                }
+            } else {
+                for ((dx, dy), part) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().zip(parts) {
+                    let (sx, sy) = (sx.saturating_add(dx), sy.saturating_add(dy));
+                    let is_in = sx >= a.left && sx < a.right && sy >= a.top && sy < a.bottom;
+                    if part != 0.0 && is_in {
+                        add(from.at(sx, sy), part);
+                    }
                 }
             }
             let at = (y - within.top) as usize * count + (x - within.left) as usize;

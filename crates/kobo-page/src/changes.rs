@@ -7,8 +7,8 @@
 use crate::page::{page, Page};
 use crate::windows::realm_around;
 use kobo_dom::{Change, NodeId};
+use kobo_js::shape::QuickSet;
 use kobo_js::{Res, Vm};
-use std::collections::HashSet;
 
 /// Called with every change, in order, once the tree is at rest.
 pub type Watcher = fn(&mut Vm, &Change) -> Res<()>;
@@ -35,6 +35,12 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             }
             if ns.is_empty() {
                 crate::html::attribute_changed(vm, *target, name, old.as_ref(), new.as_ref())?;
+            }
+            // An address may be written the old way.
+            if *ns == kobo_dom::ns!(xlink) && !page(vm).dom.has_attr(*target, name) {
+                crate::image::attribute_changed(vm, *target, name, [old.as_ref(), new.as_ref()])?;
+            }
+            if ns.is_empty() || *ns == kobo_dom::ns!(xlink) {
                 crate::script::attribute_changed(vm, *target, name, old.is_none(), new.is_some())?;
             }
             Ok(())
@@ -44,14 +50,23 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             Ok(())
         }
         Change::Read(n) => crate::html::read(vm, *n),
-        Change::Filled(n) if page(vm).dom.is_style(*n) => crate::css::sheets::style(vm, *n),
+        Change::Filled(n) if page(vm).dom.is_style(*n) => {
+            let done = crate::css::sheets::style(vm, *n);
+            crate::held::look(vm, *n);
+            done
+        }
         Change::Filled(script) => crate::script::prepare(vm, *script),
         Change::Disconnected(top, _) => crate::html::disconnected(vm, *top),
         Change::Moved(top, _) => {
             crate::forms::taken(page(vm), *top);
+            crate::css::sheets::moved(vm, *top);
             Ok(())
         }
-        Change::Adopted(top, old) => crate::image::adopted(vm, *top, *old),
+        Change::Adopted(top, old) => {
+            crate::css::sheets::left_behind(vm);
+            crate::custom::adopted(page(vm), *top);
+            crate::image::adopted(vm, *top, *old)
+        }
         Change::Children {
             target,
             added,
@@ -59,7 +74,9 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
             next,
             ..
         } => {
+            crate::forms::placed_apart(page(vm), *target, added);
             crate::media::children_changed(vm, *target, added, removed);
+            crate::forms::children_changed(page(vm), *target, added, removed);
             crate::image::children_changed(vm, *target, added, removed, *next)
         }
         _ => Ok(()),
@@ -75,7 +92,7 @@ fn own(vm: &mut Vm, change: &Change) -> Res<()> {
 fn connected(
     vm: &mut Vm,
     top: NodeId,
-    met: &mut HashSet<NodeId>,
+    met: &mut QuickSet<NodeId>,
     late: &mut Vec<NodeId>,
 ) -> Res<()> {
     if met.contains(&top) {
@@ -157,7 +174,7 @@ pub fn settle(vm: &mut Vm) -> Res<()> {
         crate::shadow::changed(vm, &changes);
         let waiting = crate::custom::follow(vm, &changes);
         let mut out = Ok(());
-        let (mut met, mut late) = (HashSet::new(), Vec::new());
+        let (mut met, mut late) = (QuickSet::default(), Vec::new());
         for c in &changes {
             // The window that has the document follows it up.
             let r = realm_around(page(vm), about(c));

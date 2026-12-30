@@ -338,3 +338,104 @@ fn a_pattern_of_addresses_finds_those_that_have_its_shape_and_what_is_in_its_pla
         "new URLPattern({ pathname: '/((?:a+)+)b' }).test({ pathname: '/' + 'a'.repeat(50) + 'cb' })";
     assert!(p.eval(long).is_err());
 }
+
+#[test]
+fn a_page_may_write_to_the_clipboard_only_after_a_touch_and_never_read_it() {
+    let mut p = page_with(
+        "<p id=p>x</p><script>const said = []; const no = e => said.push(e.name); \
+         const put = () => navigator.clipboard.write([new ClipboardItem({'text/plain': 'a'})]) \
+           .then(() => said.push('put'), no); \
+         put(); p.onclick = () => { put(); navigator.clipboard.readText().catch(no); \
+           navigator.clipboard.read().catch(no) }</script>",
+    );
+    p.run(Duration::from_millis(50));
+    tap(&mut p, "p");
+    let said = p.eval("said.sort().join()").unwrap_or_default();
+    assert_eq!(said, "NotAllowedError,NotAllowedError,NotAllowedError,put");
+}
+#[test]
+fn a_number_far_out_is_still_told_from_its_steps() {
+    let mut p = page_with("<input id=n type=number step=0.1><input id=m type=number step=3 min=1>");
+    let off = "[n, m].map((e, i) => { e.value = i ? '9007199254740993' : '0.30000000000000004'; \
+         return e.validity.stepMismatch }).join()";
+    assert_eq!(p.eval(off).as_deref(), Ok("true,true"));
+    assert_eq!(
+        p.eval("n.value = '1000000.3'; n.validity.stepMismatch")
+            .as_deref(),
+        Ok("false")
+    );
+}
+#[test]
+fn a_label_hands_the_focus_on() {
+    let mut p = page_with("<label id=l>text<input id=i></label>");
+    let to = "l.focus(); document.activeElement.id";
+    assert_eq!(p.eval(to).as_deref(), Ok("i"));
+}
+#[test]
+fn listeners_of_a_window_that_is_gone_stay_silent() {
+    let mut p = page_with("<iframe id=f srcdoc='x'></iframe><p id=p>y</p>");
+    p.run(Duration::from_millis(200));
+    let script = "const w = f.contentWindow, there = w.document.createElement('p'); \
+         let n = 0; there.onclick = () => n++; there.click(); f.remove(); there.click(); n";
+    assert_eq!(p.eval(script).as_deref(), Ok("1"));
+}
+#[test]
+fn a_fault_in_a_callback_is_told_to_the_window_the_callback_is_from() {
+    let mut p = page_with("<iframe id=f srcdoc='x'></iframe><p id=p>y</p>");
+    p.run(Duration::from_millis(200));
+    let script = "const w = f.contentWindow; var here = 0; onerror = () => { here++ }; \
+         w.eval('var there = 0; onerror = () => { there++; return true }'); \
+         new MutationObserver(w.eval('() => { throw 1 }')).observe(p, { attributes: true }); \
+         p.title = 'x'";
+    p.eval(script).expect("the observer is made");
+    p.run(Duration::from_millis(100));
+    assert_eq!(p.eval("[here, w.there].join()").as_deref(), Ok("0,1"));
+}
+#[test]
+fn a_sheet_that_is_moved_has_its_say_where_it_is_now() {
+    let mut p = page_with(
+        "<div id=d><style id=a>#p { color: red }</style><style id=b>#p { color: blue }</style>\
+         </div><p id=p>x</p>",
+    );
+    let color = "getComputedStyle(p).color";
+    assert_eq!(p.eval(color).as_deref(), Ok("rgb(0, 0, 255)"));
+    p.eval("d.moveBefore(b, a)").expect("it moves");
+    assert_eq!(p.eval(color).as_deref(), Ok("rgb(255, 0, 0)"));
+}
+#[test]
+fn the_cursor_stays_within_what_is_left_of_a_text() {
+    let mut p = page_with("<textarea id=t>one two</textarea>");
+    let script = "t.setSelectionRange(5, 7); t.textContent = 'a longer text'; \
+         [t.selectionStart, t.selectionEnd].join()";
+    assert_eq!(p.eval(script).as_deref(), Ok("0,0"));
+}
+
+/// A page that is not safe lacks some of it, which is no reason for the rest
+/// to be missed.
+#[test]
+fn all_that_a_window_has_can_be_read_on_a_page_that_is_safe_or_not() {
+    for (address, has_keys) in [("https://a.test/", "true"), ("http://a.test/", "false")] {
+        let net = Box::new(Nothing);
+        let mut p = LivePage::new(address, Options::default(), net);
+        p.read("<!DOCTYPE html><p>text</p>");
+        p.end();
+        while p.step(Duration::ZERO) == crate::Status::Busy {}
+        let script = "let count = 0
+            for (const from of [window, document, navigator, screen, crypto, performance])
+                for (let o = from; o; o = Object.getPrototypeOf(o))
+                    for (const k of Object.getOwnPropertyNames(o))
+                        try { from[k]; count++ } catch {}
+            [count > 900, screen.width > 0, !!crypto.subtle].join()";
+        assert_eq!(p.eval(script), Ok(format!("true,true,{has_keys}")));
+    }
+}
+
+#[test]
+fn what_is_shown_in_a_slot_keeps_the_focus_when_the_slot_is_put_elsewhere() {
+    let mut p = page_with("<div id=host><div slot=b><input id=field></div></div>");
+    let script = "const root = host.attachShadow({mode: 'open'});
+        root.innerHTML = '<p>A</p><div><slot name=b></slot></div>';
+        field.focus(); root.insertBefore(root.lastChild, root.firstChild);
+        document.activeElement.id";
+    assert_eq!(p.eval(script), Ok("field".into()));
+}

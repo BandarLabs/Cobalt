@@ -35,6 +35,7 @@
 //! spread across returns.
 
 mod desk;
+pub(crate) mod live;
 mod pairing;
 use crate::blackbox::{self, say, trace};
 use kobo_frame_plan::{FramePlanner, FrameRegion, FrameTransition, PanelWaveform};
@@ -1257,6 +1258,9 @@ const APP_STOP_GRACE: Duration = Duration::from_secs(3);
 /// battery life.
 enum Event {
     Touch(TouchEvent),
+    SimulatedTouch(TouchEvent),
+    Live(live::Request),
+    LiveKey(kobo_hal::keys::KeyEvent, Sender<bool>),
     /// A button or orientation report from the `gpio-keys` node.
     Gpio(GpioEvent),
     /// A key pressed on a keyboard connected to the reader, or word of which
@@ -4527,6 +4531,8 @@ fn host_applications(
     watch_for_stale_software(&sender);
     keep_the_cable_link();
     watch_for_developer(&sender);
+    live::watch(&sender);
+    let mut tools = live::Desk::default();
 
     let kernel = kobo_hal::sleep::KernelSleep::open();
     let proven = matches!(
@@ -4592,6 +4598,7 @@ fn host_applications(
         // it left is taken off if the application has not drawn by then.
         let mut sweeper = kobod::sweep::Sweeper::default();
         let mut travels = kobod::swipe::Swiper::default();
+        let mut pinch_steps = None;
         let mut wash_pending: Option<kobo_ui::TextSweep> = None;
         let mut washed_at = Instant::now();
         let mut wash_due: Option<Instant> = None;
@@ -5398,9 +5405,103 @@ fn host_applications(
                         .and_then(|open| open.due(navigation_millis))
                         .unwrap_or(BEAT_INTERVAL),
                 );
-            let received = events.recv_timeout(wait);
+            tools.connection(
+                now,
+                power.state() == kobod::power::State::Awake && !finger_down,
+            );
+            if tools.saving_for_storage() {
+                if power.state() == kobod::power::State::Awake {
+                    tools.storage_cancelled();
+                }
+            } else if (tools.busy() || tools.typing())
+                && power.state() != kobod::power::State::Awake
+            {
+                tools.stop();
+            }
+            if tools.refresh(&mut panel, &surface, &touch.1)
+                && (power.state() == kobod::power::State::Awake || tools.saving_for_storage())
+            {
+                panel.paint(display, whole_screen, &surface)?;
+            }
+            // A live tool takes both fingers for itself, so no page follows them.
+            let follow = !tools.busy()
+                && status.switcher.is_none()
+                && index_of(&apps, front).is_some_and(|i| {
+                    takes_swipes(&apps[i])
+                        && apps[i].screen.as_ref().is_some_and(Screen::tracks_picture)
+                });
+            if pinch_steps != Some(follow) {
+                touch.1.set_pinch_steps(follow);
+                pinch_steps = Some(follow);
+            }
+            let wait = if tools.music() {
+                wait.min(Duration::from_millis(6))
+            } else {
+                wait
+            };
+            let next = match events.recv_timeout(wait) {
+                Ok(Event::SimulatedTouch(_)) if tools.sending_keys() => continue,
+                Ok(Event::SimulatedTouch(event)) => Ok(Event::Touch(event)),
+                other => other,
+            };
+            let received = match next {
+                Ok(Event::Live(request)) => {
+                    let answer = if power.state() == kobod::power::State::Awake {
+                        tools.request(request.0, surface.width, surface.height)
+                    } else {
+                        "closed"
+                    };
+                    let _ = request.1.send(answer);
+                    continue;
+                }
+                Ok(Event::LiveKey(key, done)) => {
+                    let allowed = tools.typing()
+                        && power.state() == kobod::power::State::Awake
+                        && index_of(&apps, front).is_some_and(|i| {
+                            !matches!(&apps[i].typing, Some(TextField::Open(_, field, _))
+                                if field.kind() == kobo_ui::FieldKind::Secret)
+                        });
+                    if done.send(allowed).is_err() || !allowed {
+                        continue;
+                    }
+                    Ok(Event::Key(key))
+                }
+                Ok(Event::Touch(event)) if tools.busy() => {
+                    last_activity = Instant::now();
+                    if tools.saving_for_storage() {
+                        continue;
+                    }
+                    tools.touch(event, surface.width, surface.height);
+                    if tools.saving_for_storage() {
+                        // Cobalt runs off the very partition to be exported.
+                        // Save through the app protocol, release USB and let
+                        // the stock Connect dialog own the actual transfer.
+                        match begin_power(
+                            &mut power,
+                            &apps,
+                            navigation_millis,
+                            kobod::power::SleepReason::FullStorage,
+                            power_conditions(
+                                &apps,
+                                touch,
+                                kobo_hal::power_source::read(),
+                                Asker::Owner,
+                            ),
+                        ) {
+                            Ok(effect) => {
+                                apply_power_effect(&mut apps, effect)?;
+                            }
+                            Err(_) => tools.storage_cancelled(),
+                        }
+                    }
+                    continue;
+                }
+                Ok(Event::Key(_)) if tools.busy() => continue,
+                other => other,
+            };
             quiet = matches!(received, Err(RecvTimeoutError::Timeout));
             match received {
+                Ok(Event::Live(_) | Event::LiveKey(..) | Event::SimulatedTouch(_)) => continue,
                 Ok(Event::Stopping(number)) => {
                     return Ok(finish(
                         &apps,
@@ -6036,10 +6137,11 @@ fn host_applications(
                         kobod::swipe::tap_drift(&crate::device_metrics()),
                     );
                     last_activity = Instant::now();
-                    finger_down = !matches!(
-                        event,
-                        TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
-                    );
+                    finger_down = match event {
+                        TouchEvent::Up { .. } | TouchEvent::Cancel => false,
+                        TouchEvent::Pinch { .. } => follow && !touch.1.is_quiet(),
+                        _ => true,
+                    };
                     ceiling = last_activity + limits.ceiling;
                     wake_watch.owner();
                     if power.put_down_by_hand() {
@@ -6059,12 +6161,7 @@ fn host_applications(
                         swallow_gesture = true;
                     }
                     if swallow_gesture && !power.put_down_by_hand() {
-                        if matches!(
-                            event,
-                            TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
-                        ) {
-                            swallow_gesture = false;
-                        }
+                        swallow_gesture = finger_down;
                         continue;
                     }
                     // While the list of open applications is drawn, a finger
@@ -6607,9 +6704,7 @@ fn host_applications(
                             }
                         }
                         Message::SetScreen(mut screen) => {
-                            if let Some(local) = screen.reading_font {
-                                screen.reading_font = apps[index].fonts.resolve(local);
-                            }
+                            apps[index].fonts.resolve_screen(&mut screen);
                             let is_front = id == front;
                             // App repainting is not owner activity and cannot
                             // renew an idle session indefinitely.
@@ -7960,10 +8055,23 @@ fn host_applications(
             }
             if power.state() == kobod::power::State::Preparing {
                 let source = kobo_hal::power_source::read();
-                let asker = if matches!(
-                    power.reason(),
-                    Some(kobod::power::SleepReason::PowerButton | kobod::power::SleepReason::Cover)
-                ) {
+                let storage = power.reason() == Some(kobod::power::SleepReason::FullStorage);
+                if storage && (!tools.saving_for_storage() || !kobo_abi::cable::computer_present())
+                {
+                    if let Some(effect) = power.abort(kobod::power::Refusal::Usb) {
+                        apply_power_effect(&mut apps, effect)?;
+                    }
+                    tools.stop();
+                    continue;
+                }
+                let asker = if storage
+                    || matches!(
+                        power.reason(),
+                        Some(
+                            kobod::power::SleepReason::PowerButton
+                                | kobod::power::SleepReason::Cover
+                        )
+                    ) {
                     Asker::Owner
                 } else {
                     Asker::idle(kernel_sleep.is_some() && !in_place_spent)
@@ -8032,6 +8140,13 @@ fn host_applications(
                     .map(|app| app.name.as_str())
                     .collect();
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
+                    if storage && matches!(effect, kobod::power::Effect::Handback { .. }) {
+                        return Ok(finish(
+                            &apps,
+                            &visited,
+                            "returning to Kobo for full USB storage",
+                        ));
+                    }
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
                     {
@@ -12266,6 +12381,17 @@ fn deliver_swipe(
     let tap = match meaning {
         Meaning::Touch => return None,
         Meaning::Bar(state) => Tap::TopBar(state),
+        Meaning::Pan(action) => {
+            hand_to(
+                &app.outbox,
+                Frame {
+                    version: app.protocol,
+                    request_id: 0,
+                    message: Message::Action { action },
+                },
+            );
+            Tap::Handled
+        }
         Meaning::Turn { forward } => {
             if let Some(message) = page_key_message(screen, chrome, forward) {
                 hand_to(
@@ -12315,6 +12441,7 @@ fn describe_outcome(outcome: &TaskOutcome) -> String {
 /// So the waveform is chosen from the pixels themselves rather than from how
 /// important the caller believes the frame to be.
 struct Painter {
+    overlay: Option<Arc<Surface>>,
     frames: FramePlanner,
     /// Whether the next paint cleans what it repaints. See
     /// [`FramePlanner::plan_clean`].
@@ -12381,6 +12508,7 @@ const fn cleans(update: FrameRegion) -> bool {
 impl Painter {
     fn new(width: usize, height: usize) -> Self {
         Self {
+            overlay: None,
             frames: FramePlanner::new(width, height),
             clean_next: false,
             held: Vec::new(),
@@ -12480,6 +12608,8 @@ impl Painter {
         whole_screen: Rect,
         surface: &Surface,
     ) -> Result<(), String> {
+        let overlay = self.overlay.clone();
+        let surface = overlay.as_deref().unwrap_or(surface);
         // The whole surface is compared with what the panel shows, so
         // whatever was held is found again here, or is no longer wanted.
         let held = std::mem::take(&mut self.held);
@@ -12896,7 +13026,7 @@ fn keep_the_cable_link() {
             let version = fs::read_to_string("/mnt/onboard/.kobo/version").unwrap_or_default();
             let serial = kobod::cable_link::serial(&version);
             let keys = OWNER_KEY_FILES.map(Path::new);
-            kobo_abi::cable::serve(
+            kobo_abi::cable::serve_live(
                 kobo_abi::cable::Identity {
                     product: "Kobo reader",
                     serial: &serial,
@@ -12905,8 +13035,10 @@ fn keep_the_cable_link() {
                 &|| {
                     !CABLE_LINK_CLOSING.load(AtomicOrdering::SeqCst)
                         && kobo_abi::cable::cable_present()
-                        && kobod::cable_link::key_is_kept(&keys)
+                        && (kobod::cable_link::key_is_kept(&keys) || live::enabled())
                 },
+                &|| kobod::cable_link::key_is_kept(&keys),
+                &live::enabled,
                 &say,
             );
         });
@@ -13064,7 +13196,7 @@ fn answer_developer(line: &str, root: &Path, panel: (u32, u32), sender: &Sender<
         kobod::developer::Command::Tap { .. } | kobod::developer::Command::Swipe { .. } => {
             for (pause, contact) in command.contacts() {
                 thread::sleep(pause);
-                if sender.send(Event::Touch(contact)).is_err() {
+                if sender.send(Event::SimulatedTouch(contact)).is_err() {
                     return answer_error(CLOSING);
                 }
             }

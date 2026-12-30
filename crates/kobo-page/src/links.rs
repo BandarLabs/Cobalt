@@ -2,7 +2,7 @@
 
 use crate::conv;
 use crate::global::this_is;
-use crate::html::{address, ANCHOR, AREA, TITLE};
+use crate::html::{address, ANCHOR, AREA, MATHML_ANCHOR, TITLE};
 use crate::idl::{ro, rw, Attr};
 use crate::page::page;
 use crate::reflect::put;
@@ -22,8 +22,10 @@ const PORT: u32 = 7;
 const PATHNAME: u32 = 8;
 const SEARCH: u32 = 9;
 const HASH: u32 = 10;
-/// Set on the ones for `area`.
+/// Set on the ones for `area`, and for links in drawings and formulas.
 const OF_AREA: u32 = 16;
+const OF_DRAWING: u32 = 32;
+const OF_FORMULA: u32 = 64;
 
 pub fn install(vm: &mut Vm) {
     let proto = crate::idl::install(vm, &ANCHOR);
@@ -32,34 +34,36 @@ pub fn install(vm: &mut Vm) {
     crate::idl::members(vm, proto, &[rw("text", title, set_title)], &[]);
     for (i, area) in [(&ANCHOR, 0), (&AREA, OF_AREA)] {
         let proto = crate::idl::install(vm, i);
-        let part = |name, which| -> Attr { rw(name, get, set).with(which | area) };
-        crate::idl::members(
-            vm,
-            proto,
-            &[
-                part("href", HREF),
-                ro("origin", get).with(ORIGIN | area),
-                part("protocol", PROTOCOL),
-                part("username", USERNAME),
-                part("password", PASSWORD),
-                part("host", HOST),
-                part("hostname", HOSTNAME),
-                part("port", PORT),
-                part("pathname", PATHNAME),
-                part("search", SEARCH),
-                part("hash", HASH),
-            ],
-            &[],
-        );
+        let href = rw("href", get, set).with(HREF | area);
+        crate::idl::members(vm, proto, &[href], &[]);
+        crate::idl::members(vm, proto, &parts(area), &[]);
         // Written as text, a link is its address.
-        let key = vm.intern("href");
-        if let Ok(Some(p)) = vm.get_own(proto, key) {
-            let name = vm.intern("toString");
-            let f = vm.new_native_data(name, 0, get, HREF | area);
-            vm.put_new(proto, name, f.into(), kobo_js::shape::attr::ALL);
-            let _ = p;
-        }
+        let name = vm.intern("toString");
+        let f = vm.new_native_data(name, 0, get, HREF | area);
+        vm.put_new(proto, name, f.into(), kobo_js::shape::attr::ALL);
     }
+    let proto = crate::idl::install(vm, &crate::svg::ANCHOR.interface);
+    crate::idl::members(vm, proto, &parts(OF_DRAWING), &[]);
+    let proto = crate::idl::install(vm, &MATHML_ANCHOR);
+    let href = rw("href", get, set).with(HREF | OF_FORMULA);
+    crate::idl::members(vm, proto, &[href], &[]);
+    crate::idl::members(vm, proto, &parts(OF_FORMULA), &[]);
+}
+/// The parts of an address, for the kind of link that `of` says.
+fn parts(of: u32) -> [Attr; 10] {
+    let part = |name, which| -> Attr { rw(name, get, set).with(which | of) };
+    [
+        ro("origin", get).with(ORIGIN | of),
+        part("protocol", PROTOCOL),
+        part("username", USERNAME),
+        part("password", PASSWORD),
+        part("host", HOST),
+        part("hostname", HOSTNAME),
+        part("port", PORT),
+        part("pathname", PATHNAME),
+        part("search", SEARCH),
+        part("hash", HASH),
+    ]
 }
 /// `text` of a link, which is all there is in it.
 fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -92,18 +96,16 @@ fn fill(vm: &mut Vm, c: &Call, n: NodeId) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn this(vm: &mut Vm, c: &Call) -> Res<NodeId> {
-    this_is(
-        vm,
-        c,
-        if c.data & OF_AREA != 0 {
-            &AREA
-        } else {
-            &ANCHOR
-        },
-    )
+    let i = match c.data & (OF_AREA | OF_DRAWING | OF_FORMULA) {
+        OF_AREA => &AREA,
+        OF_DRAWING => &crate::svg::ANCHOR.interface,
+        OF_FORMULA => &MATHML_ANCHOR,
+        _ => &ANCHOR,
+    };
+    this_is(vm, c, i)
 }
 fn url_of(vm: &mut Vm, n: NodeId) -> Option<Url> {
-    let t = page(vm).dom.attr(n, &local_name!("href")).cloned()?;
+    let t = Text::from(crate::svg::written(&page(vm).dom, n, "href")?);
     let full = address(vm, n, &t)?;
     Url::parse(&full, None)
 }
@@ -161,6 +163,6 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         SEARCH => u.set_search(&s, UTF_8),
         _ => u.set_hash(&s),
     }
-    put(vm, n, &local_name!("href"), Some(Text::from(u.href())))?;
+    crate::svg::write(vm, n, "href", &u.href())?;
     Ok(Value::UNDEFINED)
 }

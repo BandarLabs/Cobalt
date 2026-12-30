@@ -238,6 +238,10 @@ fn decode_with(vm: &mut Vm, d: Value, bytes: &[u8], last: bool) -> Res<Text> {
     let Some(d) = vm.host_data_mut::<TextDecoder>(d) else {
         return illegal_this(vm);
     };
+    if bytes.is_empty() && !last {
+        // The decoder would take the end of these for the end of a character.
+        return Ok(Text::from(""));
+    }
     match d.decode(bytes, last) {
         Some(t) => Ok(t),
         None => Err(vm.type_error("The bytes are not text in this encoding.")),
@@ -464,6 +468,17 @@ pub fn install(vm: &mut Vm) {
 #[cfg(test)]
 mod tests {
     use super::{base64, from_base64};
+    use crate::live::{LivePage, Options};
+    use crate::net::Offline;
+
+    #[test]
+    fn a_piece_with_nothing_in_it_does_not_cut_a_letter_in_two() {
+        let net = Box::new(Offline::new());
+        let mut p = LivePage::new("https://a.test/", Options::default(), net);
+        let script = "const d = new TextDecoder('big5'), go = (...b) => \
+             d.decode(Uint8Array.of(...b), { stream: true }); go(0xfe) + go() + go(0x40)";
+        assert_eq!(p.eval(script).as_deref(), Ok("\u{9442}"));
+    }
 
     #[test]
     fn what_is_written_in_base_64_is_read_back() {

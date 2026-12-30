@@ -22,8 +22,8 @@ const MANY: usize = 16;
 
 /// From the left, the top, the right and the bottom edge.
 pub type Sides = [f32; 4];
-const NOWHERE: Sides = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-fn both(a: Sides, b: Sides) -> Sides {
+pub const NOWHERE: Sides = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+pub fn both(a: Sides, b: Sides) -> Sides {
     [
         a[0].min(b[0]),
         a[1].min(b[1]),
@@ -64,12 +64,7 @@ pub fn bounds(item: &Item) -> Option<Rect> {
             ]
         }
         Item::Text(run) => return around(&run.letters()),
-        Item::Lines(all) => {
-            let mut s = NOWHERE;
-            let mut add = |r: Option<Rect>| s = both(s, sides(&r.unwrap_or_default()));
-            all.each(|_| true, |l| add(around(l)));
-            s
-        }
+        Item::Lines(all) => all.sides(),
         Item::Line {
             from,
             length,
@@ -93,6 +88,10 @@ pub fn bounds(item: &Item) -> Option<Rect> {
         at: [s[0], s[1]],
         size: [s[2] - s[0], s[3] - s[1]],
     })
+}
+/// What some things touch, and letters with them.
+pub fn with_letters(all: Sides, run: &Letters) -> Sides {
+    both(all, sides(&around(run).unwrap_or_default()))
 }
 /// All that letters may touch.
 pub fn around(run: &Letters) -> Option<Rect> {
@@ -141,13 +140,26 @@ pub fn places(items: &[&Item], seen: Option<[f32; 2]>) -> Vec<Sides> {
     let close = |open: &mut Vec<Open>, places: &mut Vec<Sides>, end: usize| {
         let Some(o) = open.pop() else { return };
         let mut all = o.all;
-        if o.blur > 0.0 && all[0] <= all[2] {
-            all = grown(all, o.blur.min(500.0) * 3.2 + 2.0);
-        }
-        if let Some(s) = o.shadow.filter(|_| all[0] <= all[2]) {
-            let far = grown(all, s.sigma.clamp(0.0, 500.0) * 3.2 + 2.0);
-            let [x, y] = s.offset;
-            all = both(all, [far[0] + x, far[1] + y, far[2] + x, far[3] + y]);
+        // What spreads is seen beside its place, and so is all that is in it.
+        let spread = |mut p: Sides| {
+            if o.blur > 0.0 {
+                p = grown(p, o.blur.min(500.0) * 3.2 + 2.0);
+            }
+            if let Some(s) = o.shadow {
+                let far = grown(p, s.sigma.clamp(0.0, 500.0) * 3.2 + 2.0);
+                let [x, y] = s.offset;
+                p = both(p, [far[0] + x, far[1] + y, far[2] + x, far[3] + y]);
+            }
+            p
+        };
+        let spreads = o.blur > 0.0 || o.shadow.is_some();
+        if spreads && all[0] <= all[2] {
+            all = spread(all);
+            if seen.is_none() {
+                for p in places[o.at + 1..end].iter_mut().filter(|p| p[0] <= p[2]) {
+                    *p = spread(*p);
+                }
+            }
         }
         if let Some(l) = o.lean.filter(|_| all[0] <= all[2]) {
             let corners = [[0, 1], [2, 1], [0, 3], [2, 3]].map(|c| c.map(|i| all[i]));
@@ -176,7 +188,7 @@ pub fn places(items: &[&Item], seen: Option<[f32; 2]>) -> Vec<Sides> {
                 }
             }
         }
-        if seen.is_some() && (o.blur > 0.0 || o.shadow.is_some() || o.lean.is_some()) {
+        if (seen.is_some() && spreads) || o.lean.is_some() {
             let inside = &mut places[o.at + 1..end];
             inside.iter_mut().for_each(|p| *p = all);
         }

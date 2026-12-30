@@ -10,6 +10,7 @@ use crate::error::dom_error;
 use crate::idl::{illegal_this, op, ro, rw, same, Interface, INTERFACE};
 use crate::layout::{wait_for, What};
 use crate::page::page;
+use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, NodeId, Text};
 use kobo_js::atom::Atom;
 use kobo_js::data::Kind;
@@ -61,7 +62,9 @@ descriptors! {
     PAGE_DESCRIPTORS "CSSPageDescriptors" 0 PAGE_NAMES;
     FONT_FACE_DESCRIPTORS "CSSFontFaceDescriptors" 1 FONT_FACE_NAMES;
     POSITION_DESCRIPTORS "CSSPositionTryDescriptors" 2 POSITION_NAMES;
+    FUNCTION_DESCRIPTORS "CSSFunctionDescriptors" 3 FUNCTION_NAMES;
 }
+const FUNCTION_NAMES: &[&str] = &[super::decl::RESULT];
 const PAGE_NAMES: &[&str] = &[
     "margin",
     "margin-top",
@@ -150,6 +153,7 @@ pub fn install(vm: &mut Vm) {
         &PAGE_DESCRIPTORS,
         &FONT_FACE_DESCRIPTORS,
         &POSITION_DESCRIPTORS,
+        &FUNCTION_DESCRIPTORS,
     ] {
         crate::idl::install(vm, i);
     }
@@ -206,9 +210,14 @@ fn accessor(vm: &mut Vm, proto: Obj, key: Atom) {
     if !page(vm).part::<super::objects::Made>().0.insert(key) {
         return;
     }
-    let data = match p {
-        Property::Long(i) => u32::from(i),
-        Property::Short(i) => SHORT | u32::from(i),
+    // Breaks have old names, with words of their own for the same thing.
+    let is_break = matches!(p, Property::Long(i) if props::long(i).name.starts_with("break-"));
+    let is_it = |old: &&str| name == *old || name.eq_ignore_ascii_case(&camel(old));
+    let old = props::OLD_BREAKS.iter().position(|o| is_break && is_it(o));
+    let data = match (old, p) {
+        (Some(i), _) => OLD | i as u32,
+        (_, Property::Long(i)) => u32::from(i),
+        (_, Property::Short(i)) => SHORT | u32::from(i),
     };
     pair(vm, proto, &name, data);
 }
@@ -224,6 +233,7 @@ fn pair(vm: &mut Vm, proto: Obj, name: &str, data: u32) {
     vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
 }
 const SHORT: u32 = 1 << 16;
+const OLD: u32 = 1 << 18;
 /// `background-color`, `backgroundColor`, `WebkitTransform`, and the rest.
 /// A property as style sheets name it, from the name scripts have for it.
 pub fn sheet_name(name: &str) -> Option<String> {
@@ -263,7 +273,17 @@ fn by_script_name(name: &str) -> Option<Property> {
     (out.starts_with('-') == (name.starts_with("webkit") || name.starts_with("Webkit")))
         .then_some(p)
 }
-fn camel(name: &str) -> String {
+/// The name that scripts have for a property.
+pub fn name_in_script(name: &Name) -> String {
+    match name {
+        Name::Custom(name) => name.to_string(),
+        Name::Long(p) => match props::long(*p).name {
+            "float" => "cssFloat".into(),
+            x => camel(x),
+        },
+    }
+}
+pub(super) fn camel(name: &str) -> String {
     let mut out = String::new();
     let mut up = false;
     for c in name.trim_start_matches('-').chars() {
@@ -296,10 +316,14 @@ fn all_names() -> Vec<String> {
 }
 fn named(data: u32) -> &'static str {
     if data & FEW != 0 {
-        let list = [PAGE_NAMES, FONT_FACE_NAMES, POSITION_NAMES][data as usize >> 8 & 3];
+        let list = [PAGE_NAMES, FONT_FACE_NAMES, POSITION_NAMES, FUNCTION_NAMES];
+        let list = list[data as usize >> 8 & 3];
         return list[data as usize & 0xFF];
     }
     let i = data as u16;
+    if data & OLD != 0 {
+        return props::OLD_BREAKS[usize::from(i)];
+    }
     props::name(if data & SHORT == 0 {
         Property::Long(i)
     } else {
@@ -335,6 +359,13 @@ fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
         _ => illegal_this(vm),
     }
 }
+/// Reads the `style` attribute of an element whose page has rules for them, so
+/// that it hears at once of one that they do not allow.
+pub fn ask_about_inline(vm: &mut Vm, n: NodeId) {
+    if crate::csp::has_rules(vm, n) {
+        inline_block(vm, n);
+    }
+}
 /// Reads all `style` attributes of a document there are so far: a rule that
 /// comes in with the page goes only for what stands after it.
 pub fn read_all_inline(vm: &mut Vm, doc: NodeId) {
@@ -365,12 +396,13 @@ pub fn inline_block(vm: &mut Vm, n: NodeId) -> Option<SharedBlock> {
         css(vm).inline.insert(n, (text, none.clone()));
         return Some(none);
     }
+    let holds = Holds::of_page(crate::document::is_old(&page(vm).dom, n));
     let block = match css(vm).alike.get(&text) {
-        Some(b) => b,
-        None => {
+        Some(b) if b.borrow().holds == holds => b,
+        _ => {
             let source = text.to_str();
             let source = kobo_dom::token::preprocess(&source);
-            let mut block = block_of(&source, Holds::Properties);
+            let mut block = block_of(&source, holds);
             block.list.shrink_to_fit();
             let block = Rc::new(RefCell::new(block));
             css(vm).alike.keep(&text, &block);
@@ -398,8 +430,14 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
     let Thing::Computed(n, Some(which)) = *t else {
         return Ok(());
     };
+    if cascade::hangs_on_a_frame(vm, n) {
+        wait_for(vm, What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
+    }
     wait_for(vm, What::Styles)?;
+    super::moving::heed(vm);
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
+    let is_placed = is_inset(name) && &*cascade::named(vm, (n, which), "position") != "static";
     let is_share = |vm: &mut Vm, name: &str| {
         let all = match props::find(name) {
             Some(Property::Long(i)) => vec![i],
@@ -412,13 +450,20 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         })
     };
     let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
-    match size || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
-        true => wait_for(vm, What::Boxes),
+    let size = size || matches!(name, "grid-template-columns" | "grid-template-rows");
+    match size || is_placed || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
+        true => {
+            wait_for(vm, What::Boxes)?;
+            match crate::boxes::unseen::ask(vm, n) {
+                true => wait_for(vm, What::Boxes),
+                false => Ok(()),
+            }
+        }
         false => Ok(()),
     }
 }
 /// The value of any property, a computed one if that is what was asked for.
-fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
+pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let Thing::Computed(n, which) = t else {
         return read(vm, t, |b| {
             let v = b.value(name);
@@ -433,52 +478,228 @@ fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
     let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
         return String::new();
     };
-    super::motion::look(vm);
+    super::moving::asked(vm, (*n, which));
     // Styles that ask how large a box is are known once it is laid out.
     if cascade::hangs_on_boxes(vm, *n) && crate::layout::is_there(page(vm)) {
         crate::layout::refresh_for_script(vm);
     }
     let k = (*n, which);
     if name.starts_with("--") {
-        return match cascade::custom(vm, k, name) {
-            Some(v) if v.is_empty() => " ".into(),
+        let now = match super::moving::is_any(vm) {
+            true => super::moving::read(vm, k, &Name::Custom(name.into())),
+            false => None,
+        };
+        return match now {
             Some(v) => v.to_string(),
-            None => String::new(),
+            None => cascade::custom_shown(vm, k, name),
         };
     }
-    match props::find(name) {
-        None => String::new(),
-        Some(Property::Long(i)) => {
-            let v = cascade::value(vm, k, i).to_string();
-            used(vm, k, props::long(i).name, &v).unwrap_or(v)
+    let knew = super::value::has_shares_of_containers();
+    if let (0, Some(Property::Long(i))) = (which, props::find(name)) {
+        if let Some(v) = crate::svg::moves::style(vm, *n, props::long(i).name) {
+            return v;
         }
-        Some(Property::Short(i)) => {
+    }
+    let v = computed(vm, k, name).unwrap_or_default();
+    if !knew && super::value::has_shares_of_containers() {
+        // The first share of a container there is, which nobody has measured
+        // yet.
+        return text_of(vm, t, name);
+    }
+    let by = cascade::zoom(vm, k);
+    let plain = |name: &str, v: String| match by == 1.0 {
+        true => v,
+        false => super::compute::unzoomed(name, &v, by),
+    };
+    match props::find(name) {
+        Some(Property::Long(i)) if !super::moving::is_any(vm) => {
+            if let Some(old) = props::to_old(name, &v) {
+                return old.into();
+            }
+            let name = props::long(i).name;
+            let v = used(vm, k, name, &v).unwrap_or(v);
+            plain(name, v)
+        }
+        Some(Property::Long(i)) => {
+            let i = physical_of(vm, k, i);
+            let old = name;
+            let name = props::long(i).name;
+            let v = match super::moving::read(vm, k, &Name::Long(i)) {
+                // The layout has only seen where it ends, but knows best what
+                // a word comes to.
+                Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
+                    share_of_around(vm, k, name, &v).unwrap_or(v.to_string())
+                }
+                now => {
+                    let v = now.map_or(v, |v| v.to_string());
+                    used(vm, k, name, &v).unwrap_or(v)
+                }
+            };
+            match props::to_old(old, &v) {
+                Some(old) => old.into(),
+                None => plain(name, v),
+            }
+        }
+        _ => v,
+    }
+}
+/// The longhand for a side of the box that a logical one is about.
+pub fn physical_of(vm: &mut Vm, k: cascade::Key, p: u16) -> u16 {
+    let m = cascade::base(vm, k).mode;
+    let from_far = m.right_to_left != m.upward;
+    props::physical(p, m.vertical, m.block_from_far, from_far)
+}
+/// What the styles come to, whatever the layout made of it.
+pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
+    if name.starts_with("--") {
+        return cascade::custom(vm, k, name).map(|v| v.to_string());
+    }
+    Some(match props::find(name)? {
+        Property::Long(i) => cascade::value(vm, k, i).to_string(),
+        Property::Short(i) => {
             let longs = props::longs_of(i).iter();
-            let vals: Vec<Val> = longs
-                .map(|l| Val::Text(cascade::value(vm, k, *l)))
-                .collect();
+            let moves = super::moving::is_any(vm);
+            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
+            let by = cascade::zoom(vm, k);
+            let mut one = |l: u16| {
+                let l = if moves { physical_of(vm, k, l) } else { l };
+                let now = match moves {
+                    true => super::moving::read(vm, k, &Name::Long(l)),
+                    false => None,
+                };
+                let v = now.unwrap_or_else(|| cascade::value(vm, k, l));
+                let name = props::long(l).name;
+                if name == "text-decoration-color" {
+                    // The color of the letters goes without saying.
+                    let said = cascade::given(vm, k, l);
+                    if said.eq_ignore_ascii_case("currentcolor") {
+                        return said;
+                    }
+                }
+                let as_laid = is_edge.then(|| used(vm, k, name, &v)).flatten();
+                let v = as_laid.map_or(v, |v| v.into());
+                match by == 1.0 {
+                    true => v,
+                    false => super::compute::unzoomed(name, &v, by).into(),
+                }
+            };
+            let vals: Vec<Val> = longs.map(|l| Val::Text(one(*l))).collect();
             let vals: Vec<&Val> = vals.iter().collect();
             put_together(i, &vals)
         }
+    })
+}
+fn is_size(name: &str) -> bool {
+    matches!(
+        name,
+        "width" | "height" | "left" | "right" | "top" | "bottom"
+    ) || name.starts_with("margin-")
+        || name.starts_with("padding-")
+}
+/// A size with percentages in pixels, by the box around it.
+fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let is_size = matches!(
+        name,
+        "width" | "height" | "left" | "right" | "top" | "bottom"
+    ) || name.starts_with("margin-")
+        || name.starts_with("padding-");
+    if k.1 != 0 || !is_size || !v.contains('%') || !crate::layout::is_there(page(vm)) {
+        return None;
     }
+    crate::layout::refresh_for_script(vm);
+    let b = crate::layout::element(page(vm), k.0)?;
+    let around = match b.container {
+        Some(c) => crate::layout::element(page(vm), c)?.content,
+        None => crate::layout::viewport(page(vm)),
+    };
+    let whole = match name {
+        "height" | "top" | "bottom" => around.height,
+        _ => around.width,
+    };
+    let env = cascade::base(vm, k).env;
+    let n = super::compute::share(v, &env, whole)?;
+    // Edges are told in the steps that the layout has for them.
+    let is_edge = name.starts_with("margin-") || name.starts_with("padding-");
+    let n = if is_edge {
+        (n * 64.0).round() / 64.0
+    } else {
+        n
+    };
+    Some(number(n) + "px")
 }
 /// What the layout made of a size: scripts have always been told that instead
 /// of what the styles ask for, where there is a box.
 fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    if let Some(v) = placed(vm, k, name, v) {
+        return Some(v);
+    }
+    if is_inset(name) {
+        return used_inset(vm, k, name, v);
+    }
+    if name == "caret-color" && v == "auto" {
+        return Some(cascade::named(vm, k, "color").to_string());
+    }
+    if name == "animation-duration" && v.contains("auto") {
+        // One that goes by the clock is over at once if nobody says how long it
+        // is, and that is what scripts were told before there were others.
+        let by_clock = &*cascade::named(vm, k, "animation-timeline") == "auto";
+        return by_clock.then(|| v.replace("auto", "0s"));
+    }
     let across = matches!(name, "width" | "inline-size");
     let size = across || matches!(name, "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
-    let open = edge && (v.contains('%') || v.contains("calc("));
-    if k.1 != 0 || !(size || open) || !crate::layout::is_there(page(vm)) {
+    let is_auto = v == "auto" && name.starts_with("margin-");
+    let open = edge && (is_auto || v.contains('%') || v.contains("calc("));
+    let tracks = matches!(name, "grid-template-columns" | "grid-template-rows");
+    let is_spot = matches!(name, "transform-origin" | "perspective-origin");
+    let is_shared = name == "transform" && v.contains('%');
+    let is_asked = size || open || tracks || is_spot || is_shared;
+    if k.1 != 0 || !is_asked || !crate::layout::is_there(page(vm)) {
         return None;
     }
     let display = cascade::named(vm, k, "display");
     if matches!(&*display, "none" | "contents") {
         return None;
     }
+    if tracks {
+        if !display.contains("grid") {
+            return None;
+        }
+        crate::layout::refresh_for_script(vm);
+        let i = usize::from(name.ends_with("rows"));
+        let p = page(vm);
+        return p.part_ref::<crate::boxes::Boxes>()?.tracks_of(p, k.0, i);
+    }
     crate::layout::refresh_for_script(vm);
+    if is_spot || is_shared {
+        let env = cascade::base(vm, k).env;
+        let room = room_of(vm, k.0)?;
+        if is_shared {
+            let whole = |t: &str, i: usize| super::compute::share(t, &env, room[i]);
+            return super::matrix::of(&crate::boxes::look::with_shares(v, &whole));
+        }
+        let mut all = super::decl::words(v);
+        for (w, whole) in all.iter_mut().zip(room) {
+            *w = number(super::compute::share(w, &env, whole)?) + "px";
+        }
+        if all.get(2).is_some_and(|w| w == "0px") {
+            all.pop();
+        }
+        return Some(all.join(" "));
+    }
     let b = crate::layout::element(page(vm), k.0)?;
     if open {
+        let m = cascade::base(vm, k).mode;
+        let far = m.right_to_left != m.upward;
+        let side = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+        let p = page(vm);
+        let boxes = p.part_ref::<crate::boxes::Boxes>();
+        if let Some(n) = boxes.and_then(|b| b.edge(p, k.0, props::long(side).name)) {
+            return Some(number(n) + "px");
+        }
+        if is_auto {
+            return None;
+        }
         // Shares of the width of what is around it.
         let whole = match b.container {
             Some(c) => crate::layout::element(page(vm), c)?.content.width,
@@ -497,6 +718,64 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let n = if across { r.width } else { r.height };
     Some(number(n) + "px")
 }
+/// The same for a box that is placed by another one.
+pub(super) fn placed(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    use crate::boxes::anchors;
+    if !anchors::is_about(name) || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    let tries = cascade::named(vm, k, "position-try-fallbacks");
+    let area = cascade::named(vm, k, "position-area");
+    let is_plain = (&*tries, &*area) == ("none", "none") && !v.contains("anchor");
+    if is_plain && !(v == "auto" && anchors::is_centered(vm, k)) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let m = cascade::base(vm, k).mode;
+    let far = m.right_to_left != m.upward;
+    let p = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+    anchors::told(vm, k, props::long(p).name)
+}
+fn is_inset(name: &str) -> bool {
+    matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset-")
+}
+/// How far something that is not where it would be by itself is from a side of
+/// what is around it, in pixels.
+fn used_inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    let position = cascade::named(vm, k, "position");
+    if &*position == "static" || k.1 != 0 || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let m = cascade::base(vm, k).mode;
+    let far = m.right_to_left != m.upward;
+    let side = props::physical(props::id(name), m.vertical, m.block_from_far, far);
+    let sides = ["top", "right", "bottom", "left"];
+    let i = sides.iter().position(|s| *s == props::long(side).name)?;
+    let p = page(vm);
+    let boxes = p.part_ref::<crate::boxes::Boxes>()?;
+    let (from, room) = boxes.insets(p, k.0)?;
+    let env = cascade::base(vm, k).env;
+    let px = |v: &str| super::compute::share(v, &env, room[1 - i % 2]);
+    let n = match (&*position, v) {
+        ("sticky", "auto") => return None,
+        ("relative", "auto") => {
+            let other = cascade::named(vm, k, sides[(i + 2) % 4]);
+            0.0 - px(&other).unwrap_or(0.0)
+        }
+        (_, "auto") => from[i],
+        _ => px(v)?,
+    };
+    Some(number(n) + "px")
+}
+/// The room that shares in a transform are of: that within the border of a
+/// box, and for a part of a drawing the box around it or the drawing.
+fn room_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    if let Some(size) = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n))) {
+        return size;
+    }
+    crate::svg::shape::moving_room(vm, n)
+}
 fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {
     let tag = page(vm).dom.local(n);
     let all = ["img", "iframe", "video", "canvas", "svg", "object", "embed"];
@@ -504,6 +783,14 @@ fn is_replaced(vm: &mut Vm, n: NodeId) -> bool {
 }
 
 /// `window.getComputedStyle(element, pseudo)`
+/// The pseudo-element that a selector names and nothing else.
+pub fn part_named(t: &str) -> Option<Rc<PseudoElement>> {
+    let list = kobo_dom::select::parse(t, &Default::default()).ok()?;
+    let [s] = &list.all[..] else { return None };
+    let is_part = |p: &&kobo_dom::select::Part| !matches!(p, kobo_dom::select::Part::Any(_));
+    let is_alone = s.parts.iter().filter(is_part).count() == 1;
+    is_alone.then(|| s.element().cloned())?
+}
 pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
     let v = c.arg(vm, 0);
@@ -513,17 +800,7 @@ pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     if !which.is_nullish() {
         let t = conv::text(vm, which)?.to_str();
         if t.starts_with(':') {
-            let list = kobo_dom::select::parse(&t, &Default::default()).ok();
-            let one = list.filter(|l| l.all.len() == 1);
-            let e = one.and_then(|l| {
-                let s = &l.all[0];
-                let alone = s
-                    .parts
-                    .iter()
-                    .filter(|p| !matches!(p, kobo_dom::select::Part::Any(_)));
-                (alone.count() == 1).then(|| s.element().cloned())?
-            });
-            number = e.map(|e| cascade::pseudo(vm, &e));
+            number = part_named(&t).map(|e| cascade::pseudo(vm, &e));
         }
     }
     let owner = c.arg(vm, 0);
@@ -532,7 +809,7 @@ pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// Changes a block. `f` says whether it did, and only then does anybody hear
 /// of it.
-fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()> {
+pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()> {
     if let Thing::Style(r) = t {
         if r.what.body().is_some_and(|b| f(&mut b.change())) {
             r.touched();
@@ -551,7 +828,7 @@ fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool) -> Res<()>
     // A copy, for `cloneNode` and others may still use the old one.
     let mut block = match inline_block(vm, n) {
         Some(b) => b.borrow().clone(),
-        None => Block::default(),
+        None => Block::new(Holds::of_page(crate::document::is_old(&page(vm).dom, n))),
     };
     if !f(&mut block) {
         return Ok(());
@@ -595,12 +872,15 @@ pub fn names(vm: &mut Vm, t: &Thing) -> Vec<Rc<str>> {
         let Some(which) = which.filter(|_| cascade::is_styled(vm, *n)) else {
             return Vec::new();
         };
-        let known = props::sorted().iter().map(|i| props::long(*i).name.into());
-        let mut all: Vec<Rc<str>> = known.collect();
-        all.extend(cascade::custom_names(vm, (*n, which)));
-        return all;
+        return computed_names(vm, (*n, which));
     }
     read(vm, t, |b| b.list.iter().map(name_of).collect())
+}
+pub(super) fn computed_names(vm: &mut Vm, k: cascade::Key) -> Vec<Rc<str>> {
+    let known = props::sorted().iter().map(|i| props::long(*i).name.into());
+    let mut all: Vec<Rc<str>> = known.collect();
+    all.extend(cascade::custom_names(vm, k));
+    all
 }
 
 fn inline(vm: &mut Vm, c: &Call) -> Res<Value> {

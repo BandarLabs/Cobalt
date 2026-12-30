@@ -35,6 +35,8 @@ pub(super) struct Reader {
     pub(super) devices: Vec<kobo_sdk::DeviceRequest>,
     /// What was shown last.
     pub(super) screen: Option<kobo_sdk::Screen>,
+    /// The pictures that Cobalt has to draw it with.
+    pub(super) pictures: std::collections::HashSet<kobo_ui::PictureHandle>,
     /// How long each thing took that Browse was told, if a test wants to know.
     steps: Option<Vec<(std::time::Duration, String)>>,
 }
@@ -76,6 +78,7 @@ impl Reader {
             interrupts: false,
             devices,
             screen: None,
+            pictures: std::collections::HashSet::new(),
             steps: None,
         }
     }
@@ -125,6 +128,7 @@ impl Reader {
             let Some(command) = queue.pop_front() else {
                 return Vec::new();
             };
+            self.see_to_pictures(&command);
             let (task, work) = match (command, &mut self.store) {
                 (Command::Launch(url), _) => {
                     queue.extend(self.runner.open_url(&url));
@@ -218,6 +222,14 @@ impl Reader {
             }
         }
         panic!("the page never came to rest");
+    }
+
+    fn see_to_pictures(&mut self, command: &Command) {
+        match command {
+            Command::PutPicture { handle, .. } => _ = self.pictures.insert(*handle),
+            Command::DropPicture(handle) => _ = self.pictures.remove(handle),
+            _ => {}
+        }
     }
 
     /// The late file comes, and then some time goes by.
@@ -363,6 +375,36 @@ fn a_page_asks_each_host_for_six_files_at_once_and_an_older_runtime_for_three_in
         assert_eq!((here, here + there), (6, 11));
         let (here, there) = open_at_once(kobo_sdk::Offers::default(), cookies);
         assert_eq!(here + there, 3);
+    }
+}
+
+#[test]
+fn a_page_as_long_as_the_longest_articles_is_shown() {
+    let page = |bytes: usize| {
+        let line = format!("<p>{}</p>", "One more line of a long article. ".repeat(12));
+        format!(
+            "<title>P</title><p id=place>Not yet</p>{}<p>The end\
+             <script>document.getElementById('place').textContent = 'It ran'</script>",
+            line.repeat(bytes / line.len())
+        )
+    };
+    // An older runtime sends four megabytes at most, and a newer one more. The
+    // scripts of a page that fills all of what it may take end early, and what
+    // it says stays.
+    for (offers, cookies, megabytes, says) in [
+        (kobo_sdk::Offers::HERE, true, 3, "It ran"),
+        (kobo_sdk::Offers::default(), false, 3, "It ran"),
+        (kobo_sdk::Offers::HERE, true, 5, "One more line"),
+        (kobo_sdk::Offers::HERE, false, 5, "One more line"),
+    ] {
+        let page = page(megabytes << 20);
+        let mut reader = reader_offered(offers, &[(HOME, &page)]);
+        if !cookies {
+            reader.runner.app_mut().kept = scripted::Kept::of_an_older_cobalt();
+        }
+        reader.open(HOME);
+        let text = reader.text();
+        assert!(text.contains(says), "{megabytes} MB: {text:.200}");
     }
 }
 
@@ -745,7 +787,7 @@ fn a_page_does_nothing_while_its_reader_types_and_goes_on_when_the_keyboard_goes
         page.expect("a page that runs").written()
     };
     reader.act("edit-address");
-    let was = reader.runner.app().address.text().len();
+    assert!(reader.runner.app().address.selection().is_some());
     let first = std::time::Instant::now();
     reader.act("kb.r0c0");
     reader.come();
@@ -753,7 +795,7 @@ fn a_page_does_nothing_while_its_reader_types_and_goes_on_when_the_keyboard_goes
     if first.elapsed() < std::time::Duration::from_secs(1) {
         assert!(says(&mut reader).contains("Not yet."));
     }
-    assert_eq!(reader.runner.app().address.text().len(), was + 2);
+    assert_eq!(reader.runner.app().address.text(), "qw");
     reader.act("back");
     assert!(!reader.runner.app().address.is_open());
     assert!(says(&mut reader).contains("It has come."));

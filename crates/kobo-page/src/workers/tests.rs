@@ -135,16 +135,17 @@ fn a_worker_finds_what_belongs_to_it_and_no_document() {
     ].join(' '))";
     let said = talk(LISTEN, worker);
     assert_eq!(said.len(), 2, "{said:?}");
-    assert_eq!(
-        said[1],
+    let none = !cfg!(feature = "offline");
+    let want = format!(
         "undefined undefined undefined undefined undefined true true true \
          [object DedicatedWorkerGlobalScope] true helper https://example.com/w.js /w.js \
-         https://example.com/w.js true true en-US true true false https://example.com string hi \
+         https://example.com/w.js true true en-US {none} true false https://example.com string hi \
          https://example.com/x 2 1 true function function ho undefined"
     );
+    assert_eq!(said[1], want);
 }
 #[test]
-fn a_page_with_workers_says_that_it_has_no_service_workers_and_shares_no_memory() {
+fn a_page_with_workers_says_whether_it_has_service_workers_and_shares_no_memory() {
     let page = "
         console.log('serviceWorker' in navigator, crossOriginIsolated, typeof Worker, typeof SharedWorker);
         console.log(typeof SharedArrayBuffer, 'SharedArrayBuffer' in window);
@@ -153,7 +154,7 @@ fn a_page_with_workers_says_that_it_has_no_service_workers_and_shares_no_memory(
     assert_eq!(
         run(page, &[("w.js", worker)]),
         [
-            "false false function function",
+            &*format!("{} false function function", cfg!(feature = "offline")),
             "undefined false",
             "undefined"
         ]
@@ -440,7 +441,9 @@ const FILL: &str = "var l = []; for (;;) l.push({ a: [1, 2, 3], b: 'x' + l.lengt
 fn a_worker_that_fills_the_heap_ends_with_an_error_and_the_page_goes_on() {
     let page = format!("{LISTEN} setTimeout(() => console.log('still here'), 50)");
     let (mut p, _) = start(small(), &page, &[("w.js", FILL)]);
-    let all = said(&mut p);
+    // Which of the two comes first depends on how fast the heap fills.
+    let mut all = said(&mut p);
+    all.sort_unstable();
     assert_eq!(
         all,
         [
@@ -741,4 +744,43 @@ fn listeners_hear_of_an_event_in_order_although_the_first_one_takes_long() {
         onmessage = e => { log.push('last'); postMessage(log.join(' ')); };";
     let page = format!("{LISTEN} w.postMessage(1)");
     assert_eq!(talk(&page, worker), ["2 true first job second last"]);
+}
+
+#[test]
+fn a_page_and_its_worker_wait_for_the_same_lock() {
+    let page = "navigator.locks.request('a', l => new Promise(r => {
+            const w = new Worker('w.js');
+            w.onmessage = e => { console.log(e.data); if (e.data == 'asks') setTimeout(() => {
+                console.log('gives'); r() }, 50) } }))";
+    let worker =
+        "postMessage('asks'); navigator.locks.request('a', l => postMessage('has ' + l.name))";
+    let said = talk(page, worker);
+    assert!(said.join("|").contains("asks|gives|has a"), "{said:?}");
+}
+
+#[test]
+fn a_worker_may_ask_what_it_may_do() {
+    let worker = "navigator.permissions.query({ name: 'geolocation' }).then(s => postMessage(
+        s.state + ' ' + new URLPattern({ pathname: '/:a' }).exec('https://a.test/x').pathname.groups.a
+        + ' ' + typeof navigator.storage.estimate))";
+    let said = talk(LISTEN, worker);
+    assert!(said.iter().any(|l| l.ends_with(" x function")), "{said:?}");
+}
+#[test]
+fn a_page_that_always_asks_for_idle_moments_leaves_time_to_its_workers() {
+    let said = talk(
+        &format!(
+            "{LISTEN} var n = 0, others = 0, from = performance.now();
+             requestIdleCallback(function again(d) {{
+                 if (++n < 5) return requestIdleCallback(again);
+                 // Each came in a period of its own, which has fifty
+                 // milliseconds when nothing else is to come.
+                 console.log(others, performance.now() - from >= 150);
+             }});
+             requestIdleCallback(() => others++);
+             cancelIdleCallback(requestIdleCallback(() => others++))"
+        ),
+        "postMessage('from the worker')",
+    );
+    assert_eq!(said, ["from the worker", "1 true"]);
 }

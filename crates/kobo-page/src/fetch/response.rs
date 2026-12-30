@@ -2,6 +2,8 @@
 
 use super::body::{self, Body};
 use super::headers::{self, Guard, Headers, List};
+#[cfg(feature = "offline")]
+use super::load::Behind;
 use super::load::{Answer, Kind as Sort};
 use crate::conv;
 use crate::idl::{illegal_this, need, op, ro, Interface, INTERFACE};
@@ -17,15 +19,30 @@ pub struct Response {
     pub reason: String,
     pub headers: Obj,
     pub body: Body,
+    /// What no script may see of it, with the real body.
+    #[cfg(feature = "offline")]
+    pub behind: Option<Box<(Behind, Body)>>,
 }
 host_data!(
     Response,
     |s, m| {
         m.object(s.headers);
         s.body.trace(m);
+        #[cfg(feature = "offline")]
+        s.behind.iter().for_each(|b| b.1.trace(m));
     },
-    |s| 400 + s.body.weigh()
+    |s| 400 + s.body.weigh() + s.weigh_behind()
 );
+impl Response {
+    #[cfg(feature = "offline")]
+    fn weigh_behind(&self) -> usize {
+        self.behind.as_ref().map_or(0, |b| 400 + b.1.weigh())
+    }
+    #[cfg(not(feature = "offline"))]
+    fn weigh_behind(&self) -> usize {
+        0
+    }
+}
 
 const TYPE: u32 = 0;
 const URL: u32 = 1;
@@ -50,13 +67,7 @@ pub static RESPONSE: Interface = Interface {
     methods: &[op("clone", 0, clone)],
     statics: &[
         op("error", 0, |vm, _| {
-            let a = Answer {
-                kind: Sort::Error,
-                urls: Vec::new(),
-                status: 0,
-                reason: String::new(),
-                headers: List::new(),
-            };
+            let a = Answer::hidden(Sort::Error, Vec::new());
             Ok(new(vm, a, Body::default(), Guard::Immutable).into())
         }),
         op("redirect", 1, redirect),
@@ -68,7 +79,13 @@ pub static RESPONSE: Interface = Interface {
     ..INTERFACE
 };
 
+/// The body of an answer that is hidden is hidden as well.
 pub fn new(vm: &mut Vm, a: Answer, body: Body, guard: Guard) -> Obj {
+    #[cfg(feature = "offline")]
+    let (body, behind) = match a.behind {
+        Some(b) => (Body::default(), Some(Box::new((*b, body)))),
+        None => (body, None),
+    };
     let headers = headers::new(vm, a.headers, guard);
     let proto = crate::idl::install(vm, &RESPONSE);
     let r = Response {
@@ -78,6 +95,8 @@ pub fn new(vm: &mut Vm, a: Answer, body: Body, guard: Guard) -> Obj {
         reason: a.reason,
         headers,
         body,
+        #[cfg(feature = "offline")]
+        behind,
     };
     let o = vm.new_with(proto, Kind::host(r));
     vm.root(o.into());
@@ -143,6 +162,8 @@ fn build(vm: &mut Vm, init: Init, body: Option<(Body, Option<String>)>) -> Res<R
         reason: init.reason,
         headers,
         body: own,
+        #[cfg(feature = "offline")]
+        behind: None,
     })
 }
 fn make(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -179,13 +200,8 @@ fn redirect(vm: &mut Vm, c: &Call) -> Res<Value> {
     if !matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Err(vm.range_error("The status is not one of a redirect."));
     }
-    let a = Answer {
-        kind: Sort::Default,
-        urls: Vec::new(),
-        status,
-        reason: String::new(),
-        headers: vec![("Location".into(), url)],
-    };
+    let headers = vec![("Location".into(), url)];
+    let a = Answer::new(Sort::Default, Vec::new(), status, "", headers);
     Ok(new(vm, a, Body::default(), Guard::Immutable).into())
 }
 fn json(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -241,17 +257,23 @@ fn clone(vm: &mut Vm, c: &Call) -> Res<Value> {
     let r = this(vm, c.this)?;
     r.body = b;
     let headers = r.headers;
-    let a = Answer {
-        kind: r.kind,
-        urls: r.urls.clone(),
-        status: r.status,
-        reason: r.reason.clone(),
-        headers: List::new(),
-    };
+    let (kind, urls) = (r.kind, r.urls.clone());
+    let a = Answer::new(kind, urls, r.status, &r.reason, List::new());
     if let Some(s) = two.stream {
         vm.root(s.into());
     }
     let h = of::<Headers>(vm, headers);
     let (list, guard) = (h.list.clone(), h.guard);
-    Ok(new(vm, Answer { headers: list, ..a }, two, guard).into())
+    let o = new(vm, Answer { headers: list, ..a }, two, guard);
+    #[cfg(feature = "offline")]
+    if let Some(mut b) = this(vm, c.this)?.behind.clone() {
+        if b.1.is_taken(vm) {
+            return Err(vm.type_error("The body has been read already."));
+        }
+        let two = body::split(vm, &mut b.1)?;
+        let head = b.0.clone();
+        this(vm, c.this)?.behind = Some(b);
+        of::<Response>(vm, o).behind = Some(Box::new((head, two)));
+    }
+    Ok(o.into())
 }

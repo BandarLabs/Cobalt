@@ -89,6 +89,12 @@ impl Dice {
             } else {
                 std::array::from_fn(|_| self.numbers())
             },
+            bends: std::array::from_fn(|_| match self.next() % 4 {
+                0 => crate::scene::Bend::new(self.number()),
+                1 => crate::scene::Bend::new(f32::NEG_INFINITY),
+                2 => crate::scene::Bend::new(f32::INFINITY),
+                _ => Default::default(),
+            }),
         }
     }
     fn stops(&mut self) -> Vec<(f32, Color)> {

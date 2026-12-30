@@ -58,7 +58,7 @@ pub const CATEGORIES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"]
 
 /// Languages whose way of counting is known although their words are not.
 pub const MORE: &str = "\
-    af be bn bs cy et eu ga gl gu gv is ka km kn lo lt lv mk ml mr ms mt my sl sq sw ta te ur";
+    be cy eu ga gl gv is ka km lo mk mt my sq";
 
 /// The form for a count.
 #[inline(never)]
@@ -84,14 +84,19 @@ pub fn cardinal(language: &str, portugal: bool, n: &Operands) -> &'static str {
         "pt" if portugal => i == 1 && v == 0,
         "fr" | "pt" => i < 2,
         "da" => n.is(1) || t != 0 && i < 2,
-        "hi" | "fa" | "bn" | "gu" | "kn" => i == 0 || n.is(1),
+        "hi" | "fa" | "bn" | "gu" | "kn" | "am" => i == 0 || n.is(1),
+        "pa" => whole && i < 2,
+        "fil" => {
+            v == 0 && ((1..=3).contains(&i) || !matches!(ten, 4 | 6 | 9))
+                || v != 0 && !matches!(f % 10, 4 | 6 | 9)
+        }
         "ru" | "uk" => v == 0 && ten == 1 && hundred != 11,
         "hr" | "sr" | "bs" | "mk" => {
             v == 0 && ten == 1 && hundred != 11 || f % 10 == 1 && f % 100 != 11
         }
         "he" => i == 1 && v == 0 || i == 0 && v != 0,
         "es" | "hu" | "tr" | "el" | "bg" | "nb" | "no" | "ar" | "af" | "eu" | "ka" | "ml"
-        | "mr" | "sq" | "ta" | "te" | "ga" | "cy" | "mt" => n.is(1),
+        | "mr" | "az" | "kk" | "uz" | "sq" | "ta" | "te" | "ga" | "cy" | "mt" => n.is(1),
         _ => false,
     };
     if one {
@@ -143,10 +148,16 @@ pub fn cardinal(language: &str, portugal: bool, n: &Operands) -> &'static str {
 /// The form for a place in a row: first, second.
 pub fn ordinal(language: &str, n: &Operands) -> &'static str {
     let (i, ten, hundred) = (n.i, n.i % 10, n.i % 100);
-    if n.t != 0 {
+    // These look at the whole part alone.
+    if n.t != 0 && !matches!(language, "az" | "ka" | "mk") {
         return "other";
     }
     match (language, i) {
+        ("az", _) if matches!(ten, 1 | 2 | 5 | 7 | 8) => "one",
+        ("az", _) if matches!(hundred, 20 | 50 | 70 | 80) => "one",
+        ("az", _) if matches!(ten, 3 | 4) || hundred == 0 && i % 1000 != 0 => "few",
+        ("az", _) if i == 0 || ten == 6 || matches!(hundred, 40 | 60 | 90) => "many",
+        ("kk", _) if matches!(ten, 6 | 9) || ten == 0 && i != 0 => "many",
         ("en", _) if ten == 1 && hundred != 11 => "one",
         ("en", _) if ten == 2 && hundred != 12 => "two",
         ("en", _) if ten == 3 && hundred != 13 => "few",
@@ -163,7 +174,7 @@ pub fn ordinal(language: &str, n: &Operands) -> &'static str {
         ("sq", _) if ten == 4 && hundred != 14 => "many",
         ("ka", 0) => "many",
         ("ka", _) if (2..=20).contains(&hundred) || matches!(hundred, 40 | 60 | 80) => "many",
-        ("cy" | "ga" | "gu" | "mr" | "ms" | "lo" | "sq" | "ka", 1) => "one",
+        ("cy" | "ga" | "gu" | "mr" | "ms" | "lo" | "sq" | "ka" | "fil", 1) => "one",
         ("cy", 2) | ("bn" | "gu" | "mr", 2 | 3) => "two",
         ("bn" | "gu", 4) => "few",
         ("bn" | "gu", 6) => "many",
@@ -189,8 +200,10 @@ fn categories(language: &str, by_place: bool) -> &'static [&'static str] {
             "mr" => &["one", "two", "few", "other"],
             "be" => &["few", "other"],
             "mk" => &["one", "two", "many", "other"],
+            "az" => &["one", "few", "many", "other"],
+            "kk" => &["many", "other"],
             "sq" | "ka" => &["one", "many", "other"],
-            "ga" | "ms" | "lo" => &["one", "other"],
+            "ga" | "ms" | "lo" | "fil" => &["one", "other"],
             _ => &["other"],
         };
     }
@@ -234,7 +247,7 @@ pub fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
     let more = MORE.split(' ').find(|l| Some(*l) == own);
     let rules = Rules {
         language: more.unwrap_or(found.data.language),
-        portugal: found.data.regions.starts_with("PT"),
+        portugal: found.data.is_portugal(),
         locale: found.locale,
         by_place,
         notation,
@@ -364,6 +377,23 @@ mod tests {
         assert_eq!(form("lt", "22"), "few");
         assert_eq!(form("gv", "40"), "few");
         assert_eq!(form("sl", "102"), "two");
+    }
+
+    #[test]
+    fn languages_of_central_asia_and_the_philippines_count_in_their_own_way() {
+        assert_eq!(form("fil", "4"), "other");
+        assert_eq!(form("fil", "5"), "one");
+        assert_eq!(form("am", "0.5"), "one");
+        assert_eq!(form("pa", "0"), "one");
+        assert_eq!(form("uz", "2"), "other");
+        let place = |language, text: &str| {
+            let x = Decimal::parse(text).expect("a number");
+            ordinal(language, &Operands::of(&Digits::fraction(0, 3).show(&x), 0))
+        };
+        assert_eq!(place("az", "3"), "few");
+        assert_eq!(place("az", "20"), "one");
+        assert_eq!(place("kk", "10"), "many");
+        assert_eq!(place("fil", "1"), "one");
     }
 
     #[test]

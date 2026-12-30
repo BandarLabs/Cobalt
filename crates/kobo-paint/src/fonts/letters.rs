@@ -161,6 +161,12 @@ impl Room {
         let zero = self.wide[usize::from(b'0' - b' ')];
         self.wide[usize::from(b'0' - b' ')..][..10].fill(zero);
     }
+    /// Tabular figures keep a fixed advance, regardless of kerning in the
+    /// substitute face. Families with proportional figures keep their pairs.
+    pub fn tabular(&self) -> bool {
+        let digits = &self.wide[usize::from(b'0' - b' ')..][..10];
+        !self.leaves_numbers && digits[1..].iter().all(|d| *d == digits[0])
+    }
     pub fn scale(&mut self, by: f32) {
         self.wide.iter_mut().for_each(|w| *w *= by);
     }

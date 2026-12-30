@@ -12,7 +12,7 @@ use crate::css::cascade;
 use crate::css::decl::Block;
 use crate::error::{dom_error, exception};
 use crate::event::{dispatch, trusted, Target, EVENT_TARGET, FONT_LOAD_EVENT, QUIET};
-use crate::fetch::load::{self, Ask, News};
+use crate::fetch::load::{self, Ask, Credentials, News};
 use crate::handler;
 use crate::idl::{construct, illegal_this, need, new_object, op, ro, rw, Interface, INTERFACE};
 use crate::net::Rank;
@@ -21,22 +21,26 @@ use crate::streams::{buffer, illegal_promise, is_pending, mark_handled};
 use crate::task;
 use crate::url::Url;
 use crate::windows::MAIN;
+use crate::workers::is_worker;
+use kobo_flow::style::Font;
 use kobo_js::atom::sym;
 use kobo_js::data::HostData;
 use kobo_js::shape::attr;
 use kobo_js::{Call, Marker, RealmId, Res, Value, Vm};
 use kobo_paint::fonts::web::{self, Source, Status};
+use kobo_paint::fonts::Lines;
 use kobo_paint::FontBook;
 use std::any::Any;
 use std::rc::Rc;
 
 /// The attributes of a `FontFace`, what they are called in a rule, and what
 /// they say when nothing is said.
-static TOLD: [(&str, &str, &str); 12] = [
+static TOLD: [(&str, &str, &str); 13] = [
     ("family", "font-family", ""),
     ("style", "font-style", "normal"),
     ("weight", "font-weight", "normal"),
     ("stretch", "font-stretch", "normal"),
+    ("width", "font-width", "normal"),
     ("unicodeRange", "unicode-range", "U+0-10FFFF"),
     ("featureSettings", "font-feature-settings", "normal"),
     ("variationSettings", "font-variation-settings", "normal"),
@@ -121,11 +125,18 @@ fn load(vm: &mut Vm, v: Value) -> Res<Value> {
     let f = face(vm, v)?;
     let (loaded, rule) = (f.loaded, f.rule.clone());
     if !std::mem::replace(&mut f.asked, true) && !f.bad {
+        // What a worker loads comes to its own book. In that of the page it
+        // would be out of reach once it is added here, and be fetched again.
+        if is_worker(vm) && page(vm).options.book.is_some() {
+            known(vm).own.get_or_insert_with(Rc::default);
+        }
         if let Some(book) = book(vm) {
             book.load(&rule);
         }
         let k = known(vm);
-        k.waiting.push(v);
+        if !k.waiting.contains(&v) {
+            k.waiting.push(v);
+        }
         fetch(vm);
         settle(vm)?;
     }
@@ -173,6 +184,9 @@ static FONT_FACE: Interface = Interface {
         f.bad = bad;
         f.given = given.map(Into::into);
         f.read();
+        // None of the places to look in is one that anything here can read.
+        let bad = bad || f.rule.sources.is_empty();
+        f.bad = bad;
         let there = f.given.is_some();
         let loaded = f.loaded;
         let o = construct(vm, c, &FONT_FACE, f)?;
@@ -224,8 +238,12 @@ static FONT_FACE: Interface = Interface {
                             return Err(dom_error(vm, "SyntaxError", "The value makes no sense."));
                         }
                         f.read();
-                        known(vm).seen = None;
-                        crate::layout::changed(page(vm));
+                        if is_worker(vm) {
+                            renew_worker(vm);
+                        } else {
+                            known(vm).seen = None;
+                            crate::layout::changed(page(vm));
+                        }
                         Ok(Value::UNDEFINED)
                     },
                 )
@@ -242,6 +260,8 @@ struct File {
     url: Rc<str>,
     data: Vec<u8>,
     good: bool,
+    /// What the file has to add up to, if its address says so.
+    integrity: String,
 }
 /// A promise of `document.fonts.load()`, and the faces it is for.
 struct Wait {
@@ -258,6 +278,9 @@ struct Known {
     /// Those whose promise is not settled though it should be some time.
     waiting: Vec<Value>,
     waits: Vec<Wait>,
+    /// The fonts of a worker that has made some. The page is not drawn in
+    /// them, and a worker that has none draws in those of the page.
+    own: Option<Rc<FontBook>>,
     /// The number of the sheets the rules are from.
     seen: Option<(u64, u32, u32)>,
     files: Vec<Option<File>>,
@@ -319,8 +342,11 @@ impl Part for Rules {
 fn known(vm: &mut Vm) -> &mut Known {
     page(vm).part::<Known>()
 }
-fn book(vm: &mut Vm) -> Option<Rc<FontBook>> {
-    page(vm).options.book.clone()
+/// The fonts that a window draws with.
+pub fn book(vm: &mut Vm) -> Option<Rc<FontBook>> {
+    let p = page(vm);
+    let own = p.part_ref::<Known>().and_then(|k| k.own.clone());
+    own.or_else(|| p.options.book.clone())
 }
 
 // ---- Which fonts there are ----
@@ -336,6 +362,9 @@ pub fn renew_all(vm: &mut Vm) {
 /// Tells the book of the fonts there are now, when the sheets or a script have
 /// changed that.
 pub fn renew(vm: &mut Vm) {
+    if is_worker(vm) {
+        return;
+    }
     let now = cascade::sheets_now(vm);
     if known(vm).seen == Some(now) {
         return;
@@ -379,14 +408,7 @@ pub fn renew(vm: &mut Vm) {
     }
     known(vm).of_sheets = all;
     let Some(book) = book(vm) else { return };
-    let mut rules = Vec::new();
-    for v in faces(vm) {
-        if let Ok(f) = face(vm, v) {
-            if !f.bad && !f.rule.family.is_empty() {
-                rules.push((*f.rule).clone());
-            }
-        }
-    }
+    let rules = usable_rules(vm);
     let own = vm.realm();
     let shown = crate::frame::windows(page(vm));
     let all = &mut page(vm).part::<Rules>().0;
@@ -399,6 +421,28 @@ pub fn renew(vm: &mut Vm) {
     let rules = all.iter().flat_map(|w| w.1.iter().cloned()).collect();
     if book.set_rules(rules) {
         crate::boxes::fonts_changed(page(vm));
+    }
+}
+fn usable_rules(vm: &mut Vm) -> Vec<web::Rule> {
+    let mut rules = Vec::new();
+    for v in faces(vm) {
+        if let Ok(f) = face(vm, v) {
+            if !f.bad && !f.rule.family.is_empty() {
+                rules.push((*f.rule).clone());
+            }
+        }
+    }
+    rules
+}
+/// The same for a worker, where nothing but scripts brings fonts along.
+fn renew_worker(vm: &mut Vm) {
+    let rules = usable_rules(vm);
+    if page(vm).options.book.is_none() {
+        return;
+    }
+    let known = known(vm);
+    if !rules.is_empty() || known.own.is_some() {
+        known.own.get_or_insert_with(Rc::default).set_rules(rules);
     }
 }
 /// All fonts of the document, those of its sheets first.
@@ -415,10 +459,23 @@ pub fn are_coming(vm: &mut Vm) -> bool {
     known(vm).running > 0
 }
 
+/// Fetches what the text of a page that was just laid out needs. Faces of
+/// scripts hear of it if there is nothing to fetch.
+pub fn laid_out(vm: &mut Vm) {
+    fetch(vm);
+    if !known(vm).waiting.is_empty() {
+        // Only what no longer has a window fails here.
+        _ = settle(vm);
+    }
+}
 /// Fetches what the text of the page turned out to need.
 pub fn fetch(vm: &mut Vm) {
     let Some(book) = book(vm) else { return };
     for url in book.take_wanted() {
+        if is_worker(vm) {
+            fetch_one(vm, &book, url);
+            continue;
+        }
         // The window whose rule it is asks for it.
         let named = |s: &Source| matches!(s, Source::Url(u, ..) if *u == url);
         let all = &page(vm).part::<Rules>().0;
@@ -431,15 +488,31 @@ pub fn fetch(vm: &mut Vm) {
     }
 }
 fn fetch_one(vm: &mut Vm, book: &FontBook, url: Rc<str>) {
-    let Some(address) = Url::parse(&url, None) else {
+    let mut hows = url.split(read::HOW);
+    let Some(address) = hows.next().and_then(|u| Url::parse(u, None)) else {
         book.arrived(&url, None);
         return;
     };
+    let mut ask = Ask::get(address);
+    let mut integrity = String::new();
+    for how in hows {
+        match how.split_once('=') {
+            Some(("cross-origin", "use-credentials")) => ask.credentials = Credentials::Include,
+            Some(("referrer-policy", says)) => {
+                ask.policy = crate::reflect::REFERRER
+                    .say(Some(&says.into()))
+                    .unwrap_or("");
+            }
+            Some(("integrity", says)) => integrity = says.into(),
+            _ => {}
+        }
+    }
     let k = known(vm);
     k.files.push(Some(File {
         url,
         data: Vec::new(),
         good: false,
+        integrity,
     }));
     k.running += 1;
     let at = Value::from_usize(k.files.len() - 1);
@@ -452,8 +525,9 @@ fn fetch_one(vm: &mut Vm, book: &FontBook, url: Rc<str>) {
         }
         task::queue(vm, |vm, _| tell_all(vm, "loading", Vec::new()), Value::NULL);
     }
-    crate::reader::hold_load(vm, true);
-    let mut ask = Ask::get(address);
+    if !is_worker(vm) {
+        crate::reader::hold_load(vm, true);
+    }
     ask.rank = Rank::Font;
     ask.initiator = "css";
     load::start(vm, ask, hear, at);
@@ -478,7 +552,11 @@ fn hear(vm: &mut Vm, at: Value, news: News) -> Res<()> {
             }
             return Ok(());
         }
-        News::Done => file.good,
+        News::Done => {
+            file.good
+                && (file.integrity.is_empty()
+                    || crate::fetch::sha::matches(&file.data, &file.integrity))
+        }
         News::Failed(_) | News::Stopped => false,
     };
     let file = known(vm).files[at].take().expect("just seen");
@@ -517,7 +595,8 @@ fn take_up(vm: &mut Vm, files: Vec<File>) -> Res<()> {
         return Ok(());
     }
     known(vm).running -= files.len();
-    for _ in &files {
+    let is_worker = is_worker(vm);
+    for _ in files.iter().filter(|_| !is_worker) {
         crate::reader::hold_load(vm, false);
     }
     let Some(book) = book(vm) else { return Ok(()) };
@@ -526,6 +605,9 @@ fn take_up(vm: &mut Vm, files: Vec<File>) -> Res<()> {
         moves |= book.arrived(&f.url, f.good.then_some(&f.data));
     }
     drop(files);
+    if is_worker {
+        return settle(vm);
+    }
     if moves {
         crate::boxes::fonts_changed(page(vm));
     }
@@ -546,6 +628,7 @@ fn settle(vm: &mut Vm) -> Res<()> {
         let now = status(vm, v)?;
         let f = face(vm, v)?;
         let (loaded, rule, asked) = (f.loaded, f.rule.clone(), f.asked);
+        let is_given = f.given.is_some();
         let promise = loaded.as_object().expect("a promise");
         match now {
             Status::Loaded => {
@@ -553,7 +636,12 @@ fn settle(vm: &mut Vm) -> Res<()> {
                 known(vm).done.push(v);
             }
             Status::Failed => {
-                let e = exception(vm, "NetworkError", "The font could not be loaded.");
+                let kind = if is_given {
+                    "SyntaxError"
+                } else {
+                    "NetworkError"
+                };
+                let e = exception(vm, kind, "The font could not be loaded.");
                 vm.root(e);
                 vm.reject_promise(promise, e);
                 known(vm).failed.push(v);
@@ -598,12 +686,21 @@ fn settle(vm: &mut Vm) -> Res<()> {
 /// Nothing seems to be on its way any more. The page may need other fonts now
 /// that it is laid out anew, though.
 fn quiet(vm: &mut Vm, _: Value) -> Res<()> {
-    let doc = page(vm).doc();
-    if known(vm).running > 0 || !page(vm).content_told || crate::css::sheets::is_waiting(vm, doc) {
+    if known(vm).running > 0 {
         return Ok(());
     }
-    if known(vm).ready.is_object() || known(vm).told {
+    let is_worker = is_worker(vm);
+    if !is_worker {
+        let doc = page(vm).doc();
+        if !page(vm).content_told || crate::css::sheets::is_waiting(vm, doc) {
+            return Ok(());
+        }
+    }
+    if !is_worker && is_watched(vm) {
         crate::layout::refresh_for_script(vm);
+        if !known(vm).of_sheets.is_empty() {
+            crate::svg::ask_fonts(vm);
+        }
         if known(vm).running > 0 {
             return Ok(());
         }
@@ -627,9 +724,15 @@ fn quiet(vm: &mut Vm, _: Value) -> Res<()> {
     }
     Ok(())
 }
+/// Whether a script may hear of what becomes of fonts, and so of those that only
+/// the text of the page asks for.
+fn is_watched(vm: &mut Vm) -> bool {
+    let k = known(vm);
+    k.set.is_object() || k.told
+}
 /// The document has been read, or has loaded.
 pub fn look(vm: &mut Vm) {
-    if known(vm).ready.is_object() || known(vm).told {
+    if is_watched(vm) {
         task::queue(vm, quiet, Value::NULL);
     }
 }
@@ -683,7 +786,8 @@ fn wanted(vm: &mut Vm, c: &Call) -> Res<Vec<Value>> {
     } else {
         vm.to_text(v)?.to_string()
     };
-    let Some(font) = read::shorthand(&font, 16.0) else {
+    let is_wide = crate::css::grammar::is_wide(font.trim());
+    let Some(font) = read::shorthand(&font, 16.0).filter(|_| !is_wide) else {
         return Err(dom_error(vm, "SyntaxError", "That is no font."));
     };
     let mut usable = Vec::new();
@@ -708,60 +812,44 @@ fn wanted(vm: &mut Vm, c: &Call) -> Res<Vec<Value>> {
         .filter_map(|&n| Some(usable.get(n)?.0))
         .collect())
 }
-/// How wide a text is and how far its letters reach to the left, to the right,
-/// up and down from where it starts, then how high its font is above and below
-/// the line. `None` without a book.
-pub fn measure(vm: &mut Vm, font: &str, text: &str) -> Option<[f64; 7]> {
+/// How wide a text is in a font that is told like in a style. `None` without a
+/// book.
+pub fn width(vm: &mut Vm, font: &str, text: &str) -> Option<f64> {
     renew(vm);
     let book = book(vm)?;
-    let font = read::shorthand(font, 10.0)
-        .or_else(|| read::shorthand("10px sans-serif", 10.0))
-        .expect("that is one");
+    let font = read::shorthand(font, 10.0)?;
     let width = kobo_flow::text::width(&*book, &font, text);
-    let m = kobo_flow::Fonts::metrics(&*book, &font);
-    let [left, top, right, bottom] = book.ink(&font, text);
     fetch(vm);
-    Some([width, -left, right, -top, bottom, m.ascent, m.descent].map(f64::from))
+    Some(f64::from(width))
 }
 /// The letters of a text for a canvas, from 0 on along a line at 0, how wide
-/// they are together, and how high their font is above and below the line.
+/// they are together, and the lines around them.
 pub struct Words {
     pub book: Rc<FontBook>,
     pub runs: Vec<kobo_paint::scene::Run>,
     pub width: f32,
-    pub size: f32,
-    pub ascent: f32,
-    pub descent: f32,
+    pub lines: Lines,
 }
-/// `room` is more room after each letter and after each word.
-pub fn words(
-    vm: &mut Vm,
-    font: &str,
-    text: &str,
-    room: [f32; 2],
-    leftward: Option<bool>,
-) -> Option<Words> {
+pub fn words(vm: &mut Vm, font: &Font, text: &str, leftward: Option<bool>) -> Option<Words> {
     renew(vm);
     let book = book(vm)?;
-    let mut font =
-        read::shorthand(font, 10.0).or_else(|| read::shorthand("10px sans-serif", 10.0))?;
-    [font.letter, font.word] = room;
-    let width = kobo_flow::text::width(&*book, &font, text);
-    let m = kobo_flow::Fonts::metrics(&*book, &font);
+    let width = kobo_flow::text::width(&*book, font, text);
+    let lines = book.lines(font);
     let black = kobo_paint::scene::Color([0, 0, 0, 255]);
-    let runs = book.runs_along(&font, text, [0.0; 2], black, leftward);
+    let runs = book.runs_along(font, text, [0.0; 2], black, leftward);
     fetch(vm);
     Some(Words {
         book,
         runs,
         width,
-        size: font.size,
-        ascent: m.ascent,
-        descent: m.descent,
+        lines,
     })
 }
 /// The set of fonts is not what the sheets make it any more.
 fn changed(vm: &mut Vm) {
+    if is_worker(vm) {
+        return renew_worker(vm);
+    }
     known(vm).seen = None;
     renew(vm);
 }
@@ -776,6 +864,10 @@ static FACES: Interface = Interface {
         }),
         ro("ready", |vm, c| {
             this_set(vm, c)?;
+            if known(vm).ready.is_object() && !faces(vm).is_empty() {
+                // What was just put on the page may need others.
+                crate::layout::refresh_for_script(vm);
+            }
             let old = known(vm).ready;
             if old.is_object() {
                 return Ok(old);
@@ -810,6 +902,11 @@ static FACES: Interface = Interface {
             }
             if !known(vm).added.contains(&v) {
                 known(vm).added.push(v);
+                // Text may ask for it before any script does.
+                let f = face(vm, v)?;
+                if !f.asked && !f.bad {
+                    known(vm).waiting.push(v);
+                }
                 changed(vm);
             }
             Ok(c.this)
@@ -894,13 +991,23 @@ pub fn install(vm: &mut Vm) {
     let proto = crate::idl::install(vm, &crate::document::DOCUMENT);
     let fonts = [ro("fonts", |vm, c| {
         conv::this_document(vm, c)?;
-        if !known(vm).set.is_object() {
-            let set = crate::idl::single(vm, &FACES).into();
-            known(vm).set = set;
-        }
-        Ok(known(vm).set)
+        Ok(set(vm))
     })];
     crate::idl::members(vm, proto, &fonts, &[]);
+}
+/// Gives them to the global object of a worker.
+pub fn install_in_worker(vm: &mut Vm) {
+    crate::idl::install(vm, &FONT_FACE);
+    crate::idl::install(vm, &FACES);
+    let g = vm.global;
+    crate::idl::members(vm, g, &[ro("fonts", |vm, _| Ok(set(vm)))], &[]);
+}
+fn set(vm: &mut Vm) -> Value {
+    if !known(vm).set.is_object() {
+        let set = crate::idl::single(vm, &FACES).into();
+        known(vm).set = set;
+    }
+    known(vm).set
 }
 
 #[cfg(test)]

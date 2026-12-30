@@ -38,6 +38,7 @@ static CLONERS: &[&Cloner] = &[
     &crate::canvas::bitmap::CLONER,
     &crate::matrix::CLONER,
     &crate::keys::CLONER,
+    &crate::files::CLONER,
 ];
 /// How objects are handed over, which leaves the old one useless.
 /// `free` tells whether it can be, `None` for objects of another kind.
@@ -197,7 +198,7 @@ fn write_rooted(vm: &mut Vm, v: Value, transfer: &[Value]) -> Res<Message> {
             return refuse(vm, "A value that is not an object and is to be transferred");
         };
         let mover = match &vm.heap.head(o).kind {
-            Kind::Buffer(b) if !b.shared && !b.immutable => None,
+            Kind::Buffer(b) if !b.shared && !b.immutable && !b.non_transferable => None,
             Kind::Buffer(_) => return refuse(vm, "A buffer that cannot be transferred"),
             _ => {
                 let found = MOVERS.iter().find(|m| (m.free)(vm, o).is_some());

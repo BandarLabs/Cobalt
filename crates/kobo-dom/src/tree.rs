@@ -202,6 +202,8 @@ pub struct Node {
     pub connected: bool,
     /// Connected and in a shadow tree.
     shaded: bool,
+    /// Only DOM storage has been charged. Layout must first reserve its share.
+    pub(crate) layout_deferred: bool,
     /// The realm its object belongs to, when that is no longer the one of its
     /// document: a node keeps the realm it was made in.
     pub made_in: u16,
@@ -496,6 +498,7 @@ impl Dom {
                 children_since: 0,
                 connected: false,
                 shaded: false,
+                layout_deferred: false,
                 made_in: OF_DOCUMENT,
                 data: Data::Free(0),
             }],
@@ -569,6 +572,7 @@ impl Dom {
             children_since: 0,
             connected,
             shaded: false,
+            layout_deferred: false,
             made_in: OF_DOCUMENT,
             data,
         };
@@ -700,12 +704,12 @@ impl Dom {
         if matches!(self.node(id).data, Data::Fragment(None)) {
             self.templates.remove(&id);
         }
-        if let Some(slot) = self.manual_slots.remove(&id) {
-            if let Some(list) = self.manual_nodes.get_mut(&slot) {
-                list.retain(|&n| n != id);
-            }
-        }
         if self.shadows {
+            if let Some(slot) = self.manual_slots.remove(&id) {
+                if let Some(list) = self.manual_nodes.get_mut(&slot) {
+                    list.retain(|&n| n != id);
+                }
+            }
             for n in self.manual_nodes.remove(&id).unwrap_or_default() {
                 self.manual_slots.remove(&n);
             }
@@ -1877,7 +1881,13 @@ impl Dom {
             self.link(n, parent, child);
         }
         self.step();
-        if self.telling(parent) && !quiet {
+        if !quiet
+            && (self.telling(parent)
+                || (!self.node(parent).connected
+                    && nodes
+                        .iter()
+                        .any(|&n| self.is_html(n, &local_name!("input")))))
+        {
             self.changes.push(Change::Children {
                 target: parent,
                 added: nodes.clone(),
@@ -1898,16 +1908,18 @@ impl Dom {
             }
         }
     }
-    /// Whether anybody has to hear which children came and went.
     /// Whether anybody follows what becomes of the children of `parent`.
     /// Players and pictures do, in a page or not, since tracks and sources are
-    /// read there.
+    /// read there, and so does a field that begins with the text in it.
     fn telling(&self, parent: NodeId) -> bool {
         self.watched
             || self.shadows
             || self.counts_children
             || self.element(parent).is_some_and(|e| {
-                matches!(&*e.name.local, "video" | "audio" | "picture") && e.name.ns == ns!(html)
+                // A detached form still groups its radio buttons.
+                (matches!(&*e.name.local, "video" | "audio" | "picture" | "textarea")
+                    || (e.name.local == local_name!("form") && !self.node(parent).connected))
+                    && e.name.ns == ns!(html)
             })
     }
     pub fn append(&mut self, node: NodeId, parent: NodeId) {
@@ -1964,14 +1976,28 @@ impl Dom {
         self.version += 1;
         self.touches.steps += 1;
     }
+    /// The page looks otherwise, though no element is another or has other
+    /// styles. Whoever shows it goes by the version.
+    pub fn is_to_be_shown_anew(&mut self) {
+        self.step();
+    }
     /// An element has other styles, though nothing in the tree has changed. To
     /// those who read the touches this is as if its `style` had.
     pub fn looks_otherwise(&mut self, n: NodeId) {
+        self.as_if_changed(n, local_name!("style"));
+    }
+    /// An element has another size than its page gives it, by whoever shows
+    /// the page. This is as if its `width` had changed, so what its attributes
+    /// say of its styles is asked for again.
+    pub fn sized_otherwise(&mut self, n: NodeId) {
+        self.as_if_changed(n, local_name!("width"));
+    }
+    fn as_if_changed(&mut self, target: NodeId, name: LocalName) {
         self.step();
-        if self.node(n).connected {
+        if self.node(target).connected {
             self.touches.push(Touch::Attribute {
-                target: n,
-                name: local_name!("style"),
+                target,
+                name,
                 old: None,
                 new: None,
             });
@@ -2141,6 +2167,39 @@ impl Dom {
             self.touches.push(Touch::Came(node));
         }
         self.changes.push(Change::Moved(node, old));
+    }
+    /// Puts a node elsewhere while each range that begins or ends in it, or
+    /// right beside it, goes along. An editor that puts a word into `<b>` wants
+    /// the word to stay marked.
+    pub fn insert_keeping_ranges(&mut self, node: NodeId, parent: NodeId, child: Option<NodeId>) {
+        if !self.has_ranges() {
+            return self.insert(node, parent, child);
+        }
+        let child = if child == Some(node) {
+            self.next(node)
+        } else {
+            child
+        };
+        let old = self.parent(node).map(|p| (p, self.index_of(node)));
+        let ranges: Vec<_> = self.live_ranges().map(|r| (r.get(), r)).collect();
+        self.insert(node, parent, child);
+        let new = self.index_of(node);
+        for ((start, end), r) in ranges {
+            let kept = [start, end].map(|(n, i)| {
+                if self.contains(node, n) {
+                    return (n, i);
+                }
+                let mut i = i;
+                if let Some((p, at)) = old.filter(|(p, _)| *p == n) {
+                    if i == at || i == at + 1 {
+                        return (parent, new + (i - at));
+                    }
+                    i -= u32::from(i > at && p == n);
+                }
+                (n, i + u32::from(n == parent && i > new))
+            });
+            r.set((kept[0], kept[1]));
+        }
     }
     /// Takes the links to a node away.
     fn cut(&mut self, node: NodeId, parent: NodeId) {
@@ -2808,7 +2867,11 @@ impl Dom {
 
 impl Dom {
     pub fn new_range(&mut self, start: (NodeId, u32), end: (NodeId, u32)) -> Rc<RangeEnds> {
-        self.ranges.retain(|r| r.strong_count() > 0);
+        // Sweep dead weak references before growing, not on every new
+        // range: creating many live ranges must not scan the whole set.
+        if self.ranges.len() == self.ranges.capacity() {
+            self.ranges.retain(|r| r.strong_count() > 0);
+        }
         let r = Rc::new(Cell::new((start, end)));
         self.ranges.push(Rc::downgrade(&r));
         r
@@ -2822,8 +2885,8 @@ impl Dom {
     fn has_ranges(&self) -> bool {
         !self.ranges.is_empty()
     }
-    fn live_ranges(&self) -> Vec<Rc<RangeEnds>> {
-        self.ranges.iter().filter_map(Weak::upgrade).collect()
+    fn live_ranges(&self) -> impl Iterator<Item = Rc<RangeEnds>> + '_ {
+        self.ranges.iter().filter_map(Weak::upgrade)
     }
     /// Visits both ends of every live range; the first argument says whether
     /// it is the start.

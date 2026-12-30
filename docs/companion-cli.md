@@ -1,5 +1,7 @@
 # Use Cobalt from your computer
 
+For typing, MIDI and display sharing on a Mac, see [Live Tools](live-tools.md).
+
 Run `kobo` in a terminal to choose an owner task by number:
 
 1. Set up a reader over USB. Connect the reader and choose **Connect** on its
@@ -78,6 +80,8 @@ processes alone.
   **Previously sent** after you removed it from the Kobo, use **Check and
   resend** or run `kobo send FILE --to books --resend`. An identical copy is
   left alone. A different file with the same name can be replaced.
+  Books reads `.md` and `.markdown` with tables, task lists and footnotes.
+  Use `.commonmark` for the core grammar and its HTML comment rules.
 - **Reader Settings** has display, sleep, wallpaper, Wi-Fi, time zone,
   dictionary, update and backup controls. Check release notes before
   requesting an update. With a Kobo mounted over USB you can also manage

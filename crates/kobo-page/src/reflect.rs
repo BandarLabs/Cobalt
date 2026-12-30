@@ -9,8 +9,8 @@ use crate::error::dom_error;
 use crate::html::*;
 use crate::idl::{illegal_this, Attr, Interface};
 use crate::number;
-use crate::page::{page, Part};
-use kobo_dom::{ns, LocalName, NodeId, Text};
+use crate::page::{page, Page, Part};
+use kobo_dom::{ns, Dom, LocalName, NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
@@ -37,6 +37,8 @@ pub enum As {
     /// The same from zero up; -1 when missing.
     Length,
     Unsigned(u32),
+    /// The same for a canvas, which throws once another one draws on it.
+    Side(u32),
     /// From one up, and setting zero throws.
     Positive(u32),
     /// From one up, and setting zero sets what it is when missing.
@@ -92,7 +94,7 @@ static PRIORITY: Words = words!("high", "low", "auto"; Some("auto"), "auto");
 static DECODING: Words = words!("async", "sync", "auto"; Some("auto"), "auto");
 static LINK_AS: Words = words!("fetch", "audio", "document", "embed", "font", "image", "manifest",
     "object", "report", "script", "sharedworker", "style", "track", "video", "worker", "xslt",
-    "json"; Some(""), "");
+    "json", "text"; Some(""), "");
 static ON_OFF: Words = words!("on", "off"; Some("on"), "on");
 pub static ENCODING: Words = words!("application/x-www-form-urlencoded", "multipart/form-data",
     "text/plain"; Some("application/x-www-form-urlencoded"), "application/x-www-form-urlencoded");
@@ -241,9 +243,19 @@ static MEMBERS: &[(&Interface, &[Member])] = &[
     (&SVG_ELEMENT, &[
         ("autofocus", "", F),
     ]),
+    (&crate::svg::ANCHOR.interface, &[
+        ("download", "", T), ("ping", "", As::Usv), ("rel", "", T),
+        ("relList", "rel", As::Tokens), ("hreflang", "", T), ("type", "", T),
+        ("referrerPolicy", "", As::OneOf(&REFERRER)),
+    ]),
+    (&crate::svg::SCRIPT.interface, &[
+        ("type", "", T), ("crossOrigin", "", As::OneOf(&CROSS_ORIGIN)),
+    ]),
+    (&crate::svg::STYLE.interface, &[("type", "", T), ("media", "", T), ("title", "", T)]),
     (&MATHML_ELEMENT, &[
         ("autofocus", "", F),
     ]),
+    (&MATHML_ANCHOR, &[("target", "", T), ("hreflang", "", T), ("type", "", T)]),
     (&ANCHOR, &[
         ("target", "", T), ("download", "", T), ("ping", "", As::Usv), ("rel", "", T),
         ("relList", "rel", As::Tokens), ("hreflang", "", T), ("type", "", T),
@@ -273,7 +285,7 @@ static MEMBERS: &[(&Interface, &[Member])] = &[
         ("popoverTargetElement", "popovertarget", As::Element),
         ("popoverTargetAction", "", As::OneOf(&POPOVER_ACTION)),
     ]),
-    (&CANVAS, &[("width", "", As::Unsigned(300)), ("height", "", As::Unsigned(150))]),
+    (&CANVAS, &[("width", "", As::Side(300)), ("height", "", As::Side(150))]),
     (&CAPTION, &[("align", "", T)]),
     (&CELL, &[
         ("colSpan", "", As::Within(1, 1, 1000)), ("rowSpan", "", As::Within(1, 0, 65534)),
@@ -572,7 +584,7 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
             let x = t.and_then(whole).filter(|&x| (0.0..=TOP).contains(&x));
             Value::int(x.map_or(-1, |x| x as i32))
         }
-        As::Unsigned(missing) => Value::from_u32(unsigned(t, 0.0, missing)),
+        As::Unsigned(missing) | As::Side(missing) => Value::from_u32(unsigned(t, 0.0, missing)),
         As::Positive(missing) | As::PositiveOr(missing) => {
             Value::from_u32(unsigned(t, 1.0, missing))
         }
@@ -597,7 +609,13 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (n, m, name) = entry(vm, c)?;
-    let v = c.arg(vm, 0);
+    let mut v = c.arg(vm, 0);
+    if matches!(&**name, "src" | "srcdoc") {
+        // Scripts and pages come from there.
+        let text = crate::trusted::comply_attribute(vm, n, (&ns!(), name), v)?;
+        v = conv::value(vm, &text);
+        vm.root(v);
+    }
     let int = |x: f64| Text::from(number::to_text(x));
     let new = match m.2 {
         As::Text | As::TextBy(_) => Some(conv::text(vm, v)?),
@@ -621,6 +639,11 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         As::Unsigned(missing) | As::Within(missing, ..) => {
             Some(int(up_to(conv::unsigned_long(vm, v)?, missing)))
+        }
+        As::Side(missing) => {
+            let x = conv::unsigned_long(vm, v)?;
+            crate::canvas::known_context(vm, c)?;
+            Some(int(up_to(x, missing)))
         }
         As::UnsignedBy(_) => Some(int(up_to(conv::unsigned_long(vm, v)?, 0))),
         As::Positive(missing) => {
@@ -735,8 +758,7 @@ impl Part for References {
 
 /// Whether `other` is in the tree of `n` or in one around it, which are the
 /// trees `n` may point into.
-fn in_scope(vm: &mut Vm, n: NodeId, other: NodeId) -> bool {
-    let dom = &page(vm).dom;
+fn in_scope(dom: &Dom, n: NodeId, other: NodeId) -> bool {
     let root = dom.root(other);
     let mut at = n;
     loop {
@@ -755,26 +777,29 @@ pub fn element(vm: &mut Vm, n: NodeId, name: &LocalName) -> Option<NodeId> {
     let key = (n, name.clone());
     if let Some(e) = page(vm).part::<References>().set.get(&key) {
         let e = e.first().copied();
-        return e.filter(|&e| in_scope(vm, n, e));
+        return e.filter(|&e| in_scope(&page(vm).dom, n, e));
     }
     let dom = &page(vm).dom;
     let id = dom.attr(n, name)?;
     dom.by_id(dom.root(n), id)
 }
+/// The elements that an attribute leads to, by their ids or as a script has set
+/// them. `None` when there is no such attribute.
+pub fn referred(p: &Page, n: NodeId, name: &LocalName) -> Option<Vec<NodeId>> {
+    let dom = &p.dom;
+    let set = p.part_ref::<References>();
+    if let Some(all) = set.and_then(|r| r.set.get(&(n, name.clone()))) {
+        let all = all.iter().copied();
+        return Some(all.filter(|&e| in_scope(dom, n, e)).collect());
+    }
+    let root = dom.root(n);
+    let ids = dom.attr(n, name)?.words();
+    Some(ids.iter().filter_map(|id| dom.by_id(root, id)).collect())
+}
 fn elements(vm: &mut Vm, n: NodeId, name: &LocalName) -> Res<Value> {
     let key = (n, name.clone());
-    let set = page(vm).part::<References>().set.get(&key).cloned();
-    let found: Vec<NodeId> = match set {
-        Some(all) => all.into_iter().filter(|&e| in_scope(vm, n, e)).collect(),
-        None => {
-            let dom = &page(vm).dom;
-            let Some(ids) = dom.attr(n, name) else {
-                return Ok(Value::NULL);
-            };
-            let root = dom.root(n);
-            let ids = ids.words();
-            ids.iter().filter_map(|id| dom.by_id(root, id)).collect()
-        }
+    let Some(found) = referred(page(vm), n, name) else {
+        return Ok(Value::NULL);
     };
     if let Some((old, v)) = page(vm).part::<References>().given.get(&key) {
         if *old == found {

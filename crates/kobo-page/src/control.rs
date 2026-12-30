@@ -175,7 +175,7 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
     let accepts = attr("accept").unwrap_or_default().to_ascii_lowercase();
     let accepts = accepts.split(',').map(|a| a.trim().to_owned());
     let accepts = accepts.filter(|a| !a.is_empty()).collect();
-    let enter = attr("enterkeyhint").map(|e| e.to_ascii_lowercase());
+    let enter = enter_hint(p, n);
     let value = match kind {
         Kind::Editor => written(p, n),
         Kind::Choice { .. } => String::new(),
@@ -208,6 +208,37 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
         enter,
     })
 }
+/// The on-screen keyboard can offer Search for a multi-line query box.
+/// Ordinary Return in a textarea still starts a new line. A field named q
+/// on its own is not enough to turn an answer into a form submission.
+pub(crate) fn enter_hint(p: &Page, n: NodeId) -> Option<String> {
+    let attr = |id, name: &str| {
+        let value = p.dom.attr(id, &LocalName::from(name))?;
+        Some(choice::collapse(value).to_str().to_ascii_lowercase())
+    };
+    if let Some(hint) = attr(n, "enterkeyhint").filter(|hint| !hint.is_empty()) {
+        return Some(hint);
+    }
+    if !p.dom.is_html(n, &local_name!("textarea"))
+        && !(forms::is_input(&p.dom, n)
+            && matches!(forms::input_type(&p.dom, n), Type::Search | Type::Text))
+    {
+        return None;
+    }
+    let search = attr(n, "role").as_deref() == Some("searchbox")
+        || attr(n, "inputmode").as_deref() == Some("search")
+        || (attr(n, "name").as_deref() == Some("q")
+            && forms::owner(p, n).is_some_and(|form| {
+                attr(form, "role").as_deref() == Some("search")
+                    || (matches!(attr(form, "method").as_deref(), None | Some("get"))
+                        && attr(form, "action").is_some_and(|a| {
+                            let path = a.split(['?', '#']).next().unwrap_or_default();
+                            path.trim_end_matches('/').rsplit('/').next() == Some("search")
+                        }))
+            }));
+    search.then(|| "search".to_owned())
+}
+
 /// What the files of a field are called.
 fn file_names(vm: &mut Vm, n: NodeId) -> Vec<String> {
     let files = forms::files_of(vm, n).and_then(|v| crate::blob::files_in(vm, v));

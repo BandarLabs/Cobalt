@@ -77,6 +77,8 @@ pub struct Event {
     pub cancelable: bool,
     pub composed: bool,
     pub trusted: bool,
+    /// A click from a key, label or click() has no pointer position.
+    pub click_without_position: bool,
     pub canceled: bool,
     stopped: bool,
     stopped_now: bool,
@@ -98,6 +100,11 @@ pub struct Event {
     pub fields: Vec<(Atom, Value)>,
     /// `returnValue` of a `BeforeUnloadEvent`.
     pub text: Value,
+}
+impl Event {
+    pub fn time(&self) -> f64 {
+        self.time
+    }
 }
 impl HostData for Event {
     fn as_any(&self) -> &dyn Any {
@@ -144,6 +151,9 @@ pub struct Events {
     pub start: Instant,
     /// `window.event`
     pub now: Value,
+    /// The listener that is being told is in the tree of a host, where there
+    /// is no `window.event`, and this is what it listens at.
+    pub inside: Option<NodeId>,
     on: Atom,
     /// The getter every event shares for `isTrusted`.
     trusted: Option<Obj>,
@@ -153,6 +163,7 @@ impl Events {
         Events {
             start: kobo_js::clock::now(),
             now: Value::UNDEFINED,
+            inside: None,
             on: vm.intern("handleEvent"),
             trusted: None,
         }
@@ -243,6 +254,7 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         cancelable: false,
         composed: false,
         trusted: false,
+        click_without_position: false,
         canceled: false,
         stopped: false,
         stopped_now: false,
@@ -261,6 +273,31 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         fields: Vec::new(),
         text: Value::UNDEFINED,
     }
+}
+/// The moves that a `pointermove` stands for. The program tells of each by an
+/// event of its own, so it is one like this, which is made when a page asks.
+pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
+    let name = vm.intern("coalescedEvents");
+    let e = data(vm, o);
+    let kind = e.kind;
+    let at = e.fields.iter().position(|f| f.0 == name)?;
+    let list = e.fields[at].1;
+    let is_move = e.trusted && vm.heap.atoms.is_named(kind, "pointermove");
+    if !is_move || vm.list_from(list).map_or(true, |l| !l.is_empty()) {
+        return Some(list);
+    }
+    let proto = crate::idl::install(vm, &POINTER_EVENT);
+    let mut twin = blank(vm, &POINTER_EVENT, kind);
+    let e = data(vm, o);
+    (twin.composed, twin.trusted) = (e.composed, true);
+    (twin.time, twin.target, twin.related) = (e.time, e.target, e.related);
+    twin.fields = e.fields.clone();
+    // It stands for itself alone.
+    twin.fields.remove(at);
+    let twin = new_object(vm, proto, twin);
+    let list = vm.new_array(vec![twin.into()]).into();
+    data(vm, o).fields[at].1 = list;
+    Some(list)
 }
 pub fn new_object(vm: &mut Vm, proto: Obj, e: Event) -> Obj {
     let o = vm.new_with(proto, Kind::host(e));
@@ -345,6 +382,12 @@ pub const BUBBLES: How = How {
 pub const CANCELABLE: How = How {
     cancelable: true,
     ..QUIET
+};
+/// Of the events that tell a page of its coming and going. Nothing hangs on
+/// whether one is cancelled.
+pub const TRANSITION: How = How {
+    cancelable: true,
+    ..BUBBLES
 };
 
 /// An event of the browser's own. Fields that are not given are as if missing.
@@ -432,6 +475,19 @@ pub fn create_uninitialized(vm: &mut Vm, interface: &'static Interface) -> Obj {
     o
 }
 
+/// Keeps an event from all who have not heard of it yet.
+#[cfg(feature = "offline")]
+pub fn stop_now(vm: &mut Vm, o: Obj) {
+    let e = data(vm, o);
+    (e.stopped, e.stopped_now) = (true, true);
+}
+/// Whether a script listens for this at an object.
+#[cfg(feature = "offline")]
+pub fn is_heard_at(vm: &mut Vm, o: Obj, kind: &str) -> bool {
+    let kind = vm.intern(kind);
+    let all = page(vm).listeners.get(&o);
+    all.is_some_and(|l| l.iter().any(|x| x.kind == kind))
+}
 pub fn data(vm: &mut Vm, o: Obj) -> &mut Event {
     vm.host_data_mut::<Event>(o.into())
         .expect("only called with an event")
@@ -490,6 +546,18 @@ impl Event {
             self.canceled = true;
         }
     }
+    /// A handler wants the reader asked before the page is left. Only the event
+    /// that is about leaving takes that; any other of its name goes on.
+    pub fn refuse_to_leave(vm: &mut Vm, e: Obj, text: Value) {
+        if !std::ptr::eq(data(vm, e).interface, &BEFORE_UNLOAD_EVENT) {
+            return;
+        }
+        data(vm, e).cancel();
+        let old = data(vm, e).text.as_string();
+        if old.is_none_or(|s| vm.heap.str_len(s) == 0) {
+            data(vm, e).text = text;
+        }
+    }
     /// For the `init...Event` methods. False while it is under way, when they
     /// do nothing.
     pub fn restart(&mut self, kind: Atom, bubbles: bool, cancelable: bool) -> bool {
@@ -501,7 +569,9 @@ impl Event {
         self.stopped_now = false;
         self.canceled = false;
         self.trusted = false;
+        self.click_without_position = false;
         self.target = Value::NULL;
+        self.shown = None;
         self.kind = kind;
         self.bubbles = bubbles;
         self.cancelable = cancelable;
@@ -526,6 +596,20 @@ fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
         _ => e.cancel(),
     }
     Ok(Value::UNDEFINED)
+}
+/// Whether an event is on its way to those who listen.
+pub fn is_sent(vm: &mut Vm, e: Obj) -> bool {
+    data(vm, e).dispatching
+}
+/// Refuses an event that is on its way in the place of those who listen.
+pub fn refuse_if_sent(vm: &mut Vm, e: Obj) {
+    let e = data(vm, e);
+    e.canceled |= e.dispatching;
+}
+/// Changes what an event holds under a name.
+pub fn set_field(vm: &mut Vm, e: Obj, name: &str, v: Value) {
+    let key = vm.intern(name);
+    data(vm, e).set_field(key, v);
 }
 /// The type and the two flags every `init...Event` method begins with.
 pub fn init_args(vm: &mut Vm, c: &Call) -> Res<(Atom, bool, bool)> {
@@ -644,6 +728,9 @@ pub fn heard(vm: &mut Vm, kind: Atom) {
     if text.starts_with(['a', 't', 'w']) {
         let text = text.to_string();
         crate::css::motion::listened(vm, &text);
+    } else if text.ends_with("Event") {
+        let text = text.to_string();
+        crate::svg::moves::listened(vm, &text);
     }
 }
 fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -772,6 +859,16 @@ fn dispatch_event(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 // ---- The journey ----
 
+/// The node that is told of an event just now, for what looks different to
+/// each of them.
+pub fn listener(vm: &mut Vm) -> Option<NodeId> {
+    let events = &page(vm).events;
+    let (inside, now) = (events.inside, events.now);
+    inside.or_else(|| {
+        let current = vm.host_data::<Event>(now)?.current;
+        conv::as_node(vm, current)
+    })
+}
 /// What a node looks like from inside another tree: itself, or the host of the
 /// shadow tree that hides it.
 pub fn retarget(dom: &Dom, mut a: Target, b: Option<NodeId>) -> Target {
@@ -953,7 +1050,8 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     }
     let keep = page(vm).held.len();
     let nodes: Vec<NodeId> = path.iter().filter_map(|s| s.at.node()).collect();
-    page(vm).held.extend(nodes);
+    page(vm).held.extend_from_slice(&nodes);
+    crate::svg::moves::happened(vm, e, &nodes);
     let j = begin(vm, target, e, path, keep);
     travel(vm, ours, j)
 }
@@ -971,6 +1069,8 @@ struct Journey {
     clear: bool,
     /// How many nodes were held before.
     keep: usize,
+    /// For an event of a person, as the page may ask how long it takes.
+    seen: Option<crate::performance::Seen>,
 }
 fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> Journey {
     let is_click = {
@@ -1014,10 +1114,12 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
     };
     let next = path.len();
     data(vm, e).path = path;
+    let seen = crate::performance::begins(vm, e);
     if next == 0 {
         // Nobody gets to see it, but the script that sent it does.
         let v = target.value(vm);
         data(vm, e).target = v;
+        data(vm, e).shown = Some(target);
     }
     Journey {
         e,
@@ -1027,6 +1129,7 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
         before,
         clear,
         keep,
+        seen,
     }
 }
 /// Brings an event to all who are to hear of it, and then to its end.
@@ -1096,9 +1199,13 @@ fn arrive(vm: &mut Vm, j: Journey, done: Res<()>) -> Res<bool> {
     event.stopped_now = false;
     if j.clear {
         event.target = Value::NULL;
+        event.shown = None;
         event.related = None;
     }
-    let canceled = event.canceled;
+    let (canceled, target) = (event.canceled, event.target);
+    if let Some(s) = j.seen {
+        crate::performance::ends(vm, j.e, s, target);
+    }
     let act = |vm: &mut Vm| {
         done?;
         if let Some(n) = j.activation {
@@ -1161,11 +1268,14 @@ fn invoke(vm: &mut Vm, e: Obj, i: usize, capturing: bool) -> Res<()> {
         return Ok(());
     }
     // Old names that some pages still listen for.
-    const OLD: [(&str, &str); 4] = [
+    const OLD: [(&str, &str); 7] = [
         ("animationend", "webkitAnimationEnd"),
         ("animationiteration", "webkitAnimationIteration"),
         ("animationstart", "webkitAnimationStart"),
+        ("fullscreenchange", "webkitfullscreenchange"),
+        ("fullscreenerror", "webkitfullscreenerror"),
         ("transitionend", "webkitTransitionEnd"),
+        ("wheel", "mousewheel"),
     ];
     let atoms = &vm.heap.atoms;
     let Some((_, old)) = OLD.iter().find(|x| atoms.is_named(kind, x.0)) else {
@@ -1218,6 +1328,17 @@ fn run_listeners(
     }
     tell(vm, ours, e, o, ready.into_iter(), in_shadow)
 }
+/// Whether the window that something belongs to is still shown. What is in a
+/// page that has gone hears of nothing any more.
+fn is_on(vm: &mut Vm, o: Obj) -> bool {
+    if !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
+        return true;
+    }
+    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
+    let of = doc.and_then(|d| page(vm).wrapper(d)).unwrap_or(o);
+    let r = vm.realm_of(of);
+    crate::frame::is_live(page(vm), r)
+}
 fn tell(
     vm: &mut Vm,
     ours: bool,
@@ -1230,6 +1351,9 @@ fn tell(
         if l.removed.get() {
             continue;
         }
+        if !is_on(vm, o) {
+            break;
+        }
         if l.once {
             let gone = l.removed.clone();
             forget(vm, o, |x| Rc::ptr_eq(&x.removed, &gone));
@@ -1240,9 +1364,17 @@ fn tell(
             ours,
             &[],
             |vm| tell_one(vm, e, o, l, in_shadow),
-            |vm, r, _| {
+            move |vm, r, _| {
                 r?;
-                nothing(crate::script::checkpoint(vm))
+                if in_shadow {
+                    return nothing(crate::script::checkpoint(vm));
+                }
+                // It is still the event of the window for them.
+                let old = std::mem::replace(&mut page(vm).events.now, e.into());
+                vm.root(old);
+                let done = nothing(crate::script::checkpoint(vm));
+                page(vm).events.now = old;
+                done
             },
         );
         if vm.is_parked() {
@@ -1280,6 +1412,8 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
     vm.in_realm(of, |vm| {
         let old = page(vm).events.now;
         vm.root(old);
+        let deep = conv::as_node(vm, shown).filter(|_| in_shadow);
+        let outer = std::mem::replace(&mut page(vm).events.inside, deep);
         if !in_shadow {
             page(vm).events.now = e.into();
         }
@@ -1289,6 +1423,7 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
         };
         then(vm, ours, &[old, e.into()], run, move |vm, r, kept| {
             page(vm).events.now = kept[0];
+            page(vm).events.inside = outer;
             data(vm, e).passive = false;
             match r {
                 Err(t) if !t.is_stopped() => {
@@ -1380,6 +1515,16 @@ mod tests {
             at.dispatchEvent(new Event('click'));
             wrong.join() + ' ' + on";
         assert_eq!(p.eval(script).expect("it runs"), " 11");
+    }
+
+    #[test]
+    fn a_function_of_the_page_may_have_the_name_of_the_attribute_that_calls_it() {
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", Options::default(), net);
+        p.read("<script>function onload() { window.told = 1 }</script><body onload='onload()'>x");
+        p.end();
+        p.run(std::time::Duration::from_millis(100));
+        assert_eq!(p.eval("String(window.told)").expect("it runs"), "1");
     }
 
     #[test]

@@ -365,6 +365,10 @@ pub(crate) enum Led {
     /// The server has sent it elsewhere: ask for [`Errand::task`] again.
     On(Box<Errand>),
     Done(Answer),
+    /// The server has sent it to where the page's own rules do not let it go,
+    /// and nobody there has been asked. The page sees the address and nothing
+    /// else.
+    Stopped(Head),
     /// The server wants to know who is there before it sends the page. The
     /// request can be sent once more when it has been told: see
     /// [`Cookies::sign_in`]. Until then this is all it says.
@@ -629,17 +633,27 @@ impl Errand {
         // Servers write addresses in UTF-8 if not in ASCII.
         let to = got.header("location").map(String::from_utf8_lossy);
         let moved = matches!(got.status, 301 | 302 | 303 | 307 | 308);
-        if let (true, true, Some(to)) = (moved, self.request.follow, to) {
-            return match self.step(got.status, &to) {
-                Some(()) => Led::On(Box::new(self)),
-                None => Led::Failed(REFUSED),
-            };
-        }
-        *body = got.body.len();
-        let answer = Answer {
+        let head = Head {
             status: got.status,
             url: self.url.href(),
             headers,
+            ..Head::default()
+        };
+        // What is not for the page is not kept for it either, and an answer
+        // that only leads on has to be for it as much as the last one. One
+        // that says that nothing has changed speaks to Browse alone.
+        let is_ours = got.status == 304 && !self.questions.is_empty();
+        if !is_ours && self.request.refuses(&head).is_some() {
+            return Led::Failed(REFUSED);
+        }
+        if let (true, true, Some(to)) = (moved, self.request.follow, to) {
+            return self.step(&head, &to);
+        }
+        *body = got.body.len();
+        let answer = Answer {
+            status: head.status,
+            url: head.url,
+            headers: head.headers,
             body: Vec::new(),
         };
         let is_page = self.request.step == Step::Page;
@@ -657,31 +671,39 @@ impl Errand {
         Led::Older(self.request)
     }
 
-    /// Goes where the server has sent it. `None` when Browse does not.
-    fn step(&mut self, status: u16, to: &str) -> Option<()> {
+    /// Goes where the server has sent it, if Browse and the page's own rules
+    /// let it.
+    fn step(mut self, answer: &Head, to: &str) -> Led {
         self.steps += 1;
-        if self.steps > STEPS {
-            return None;
-        }
-        let mut next = Url::parse(to, Some(&self.url))?;
+        let next = Url::parse(to, Some(&self.url)).filter(|_| self.steps <= STEPS);
+        let Some(mut next) = next else {
+            return Led::Failed(REFUSED);
+        };
         if next.fragment.is_none() {
             next.fragment.clone_from(&self.url.fragment);
         }
         let is_open = next.scheme == "http";
-        let next = may_go(next)?;
+        let Some(next) = may_go(self.request.led_to(next)) else {
+            return Led::Failed(REFUSED);
+        };
         // A server that knows itself only without a cipher sends us there from
         // here for ever. Once may be for a cookie.
         if is_open && next.href() == self.url.href() {
             if self.turned_away {
-                return None;
+                return Led::Failed(REFUSED);
             }
             self.turned_away = true;
         }
-        self.request.is_sent_on(status, &self.url, &next);
+        // Before anybody is asked there, for the asking alone could tell them
+        // something.
+        if let Some(head) = self.request.is_stopped_at(&next) {
+            return Led::Stopped(head);
+        }
+        self.request.is_sent_on(answer, &self.url, &next);
         let last = self.url.href();
         self.why = self.why.through(&last, &self.request.method);
         self.url = next;
-        Some(())
+        Led::On(Box::new(self))
     }
 }
 
@@ -843,6 +865,20 @@ pub(crate) mod tests {
     /// and the cookies that came with it.
     pub(crate) type Log = Rc<RefCell<Vec<String>>>;
 
+    /// Where `go.example` sends whoever asks it, by the name that is asked for,
+    /// and what it says besides.
+    fn leads(name: &str) -> (&str, Option<&str>) {
+        match name {
+            "open" => ("http://bank.example/", None),
+            "lent" => (BANK, Some("Access-Control-Allow-Origin: *")),
+            "own" => (BANK, Some("Cross-Origin-Resource-Policy: same-origin")),
+            "home" => ("https://192.168.1.1/", None),
+            "home6" => ("https://[fe80::1]/", None),
+            "round" => ("/round", None),
+            "file" => ("file:///etc/passwd", None),
+            _ => ("http://go.example/unsafe", None),
+        }
+    }
     /// A bank that knows who has signed in, a site that signs people in for
     /// others, and a few that only send people elsewhere.
     fn site(verb: &str, url: &str, cookie: &str, body: &str) -> (u16, Vec<String>, String) {
@@ -942,12 +978,12 @@ pub(crate) mod tests {
                 },
                 vec!["Set-Cookie: login=1; Max-Age=999999".into()],
             ),
-            ("GET", "https://go.example/open") => to(302, "http://bank.example/", Vec::new()),
-            ("GET", "https://go.example/home") => to(302, "https://192.168.1.1/", Vec::new()),
-            ("GET", "https://go.example/home6") => to(302, "https://[fe80::1]/", Vec::new()),
-            ("GET", "https://go.example/round") => to(302, "/round", Vec::new()),
-            ("GET", "https://go.example/unsafe") => to(301, "http://go.example/unsafe", Vec::new()),
-            ("GET", "https://go.example/file") => to(302, "file:///etc/passwd", Vec::new()),
+            ("GET", at) if at.starts_with("https://go.example/") => {
+                let (to, more) = leads(at.rsplit('/').next().unwrap_or_default());
+                let mut all = vec![format!("Location: {to}")];
+                all.extend(more.map(String::from));
+                (302, all, String::new())
+            }
             _ => (403, Vec::new(), "No".into()),
         }
     }
@@ -1053,6 +1089,14 @@ pub(crate) mod tests {
             errand = match errand.answered(cookies, &cobalt(&task, log)) {
                 Led::On(next) => *next,
                 Led::Done(answer) | Led::Who(_, answer) => return Ok(answer),
+                Led::Stopped(head) => {
+                    return Ok(Answer {
+                        status: head.status,
+                        url: head.url,
+                        headers: head.headers,
+                        body: Vec::new(),
+                    })
+                }
                 Led::Failed(why) => return Err(why),
                 Led::Older(_) => panic!("an older one"),
             };
@@ -1382,6 +1426,57 @@ pub(crate) mod tests {
         // The bank's own scripts are another matter.
         let said = tries_to_read("https://bank.example/account", &cookies, &log);
         assert_eq!(said, ["read: Hello Ann"; 4]);
+    }
+
+    /// What sites hear of a page of a third site with these elements in it.
+    fn hears_of(head: &str, body: &str) -> Vec<String> {
+        let log = Log::default();
+        let net = Web {
+            cookies: Rc::new(RefCell::new(signed_in(&log))),
+            log: log.clone(),
+            came: VecDeque::new(),
+        };
+        log.take();
+        let to = "https://evil.example/";
+        let mut page = LivePage::new(to, Options::default(), Box::new(net));
+        page.read(&format!("<head>{head}</head><body>{body}"));
+        page.end();
+        page.run(Duration::from_secs(1));
+        log.take()
+    }
+    #[test]
+    fn nobody_is_asked_where_the_rules_of_a_page_do_not_let_a_server_lead() {
+        let rule = "<meta http-equiv=Content-Security-Policy content=\"
+            img-src https://go.example; script-src https://go.example\">";
+        let first = ["GET https://go.example/open []"];
+        for what in ["<img src=", "<script src="] {
+            let what = format!("{what}https://go.example/open></script>");
+            assert_eq!(hears_of(rule, &what), first, "{what}");
+            let both = [
+                "GET https://go.example/open []",
+                "GET https://bank.example/ []",
+            ];
+            assert_eq!(hears_of("", &what), both, "{what}");
+        }
+    }
+    #[test]
+    fn a_server_that_does_not_lend_its_answer_leads_a_page_nowhere_with_it() {
+        let script = |how: &str, name: &str| {
+            let what = format!("<script {how} src=https://go.example/{name}></script>");
+            hears_of("", &what).len()
+        };
+        assert_eq!(script("", "open"), 2);
+        assert_eq!(script("", "own"), 1);
+        assert_eq!(script("crossorigin", "open"), 1);
+        assert_eq!(script("crossorigin", "lent"), 2);
+    }
+    #[test]
+    fn the_place_in_a_page_that_was_meant_last_is_where_it_ends_up() {
+        let log = Log::default();
+        let mut cookies = signed_in(&log);
+        let to = "https://go.example/open#here";
+        let page = send(&mut cookies, &log, Request::by_hand(to)).unwrap();
+        assert_eq!(page.url, "https://bank.example/#here");
     }
 
     #[test]

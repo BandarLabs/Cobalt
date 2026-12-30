@@ -11,6 +11,8 @@ use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{AesGcm, KeyInit};
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockDecryptMut, BlockEncrypt, BlockEncryptMut, KeyIvInit};
+use ghash::universal_hash::UniversalHash;
+use ghash::GHash;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
@@ -36,6 +38,8 @@ macro_rules! with_aes {
         }
     };
 }
+#[cfg(feature = "rare-keys")]
+pub(super) use with_aes;
 macro_rules! with_sha {
     ($sha:expr, |$S:ident| $do:expr) => {
         match $sha {
@@ -148,8 +152,52 @@ fn gcm_run(
     with_aes!(key, |C| match iv.len() {
         12 => run!(C, U12),
         16 => run!(C, U16),
-        _ => None,
+        _ => gcm_from(key, iv, beside, data, proof),
     })
+}
+/// The same for a start of any other length, which the library wants to know
+/// when it is built. The standard makes the first block of the counter from it
+/// with the sum that also proves the data.
+fn gcm_from(
+    key: &[u8],
+    iv: &[u8],
+    beside: &[u8],
+    data: &mut [u8],
+    proof: Option<&[u8]>,
+) -> Option<[u8; 16]> {
+    (!iv.is_empty()).then_some(())?;
+    let zero = [0; 16];
+    let hash = ctr(key, &zero, 32, &zero)?;
+    let sum = |beside: &[u8], data: &[u8]| -> [u8; 16] {
+        let mut sum = GHash::new(GenericArray::from_slice(&hash));
+        sum.update_padded(beside);
+        sum.update_padded(data);
+        let mut sizes = [0; 16];
+        sizes[..8].copy_from_slice(&(beside.len() as u64 * 8).to_be_bytes());
+        sizes[8..].copy_from_slice(&(data.len() as u64 * 8).to_be_bytes());
+        sum.update(&[sizes.into()]);
+        sum.finalize().into()
+    };
+    let first = sum(&[], iv);
+    // Only the last four bytes count up, and the data starts with the second.
+    let mut next = first;
+    let count = u32::from_be_bytes(*first.last_chunk()?).wrapping_add(1);
+    next[12..].copy_from_slice(&count.to_be_bytes());
+    let mask: [u8; 16] = ctr(key, &first, 32, &zero)?.try_into().ok()?;
+    let prove = |sealed: &[u8]| {
+        let mut own = sum(beside, sealed);
+        own.iter_mut().zip(mask).for_each(|(a, b)| *a ^= b);
+        own
+    };
+    if let Some(p) = proof {
+        same(&prove(data), p).then_some(())?;
+    }
+    let out = ctr(key, &next, 32, data)?;
+    data.copy_from_slice(&out);
+    match proof {
+        Some(_) => Some(zero),
+        None => Some(prove(data)),
+    }
 }
 /// `tag` is the number of bytes that prove it.
 pub fn gcm(

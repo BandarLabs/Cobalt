@@ -302,3 +302,39 @@ fn pdf_page_tasks_require_a_bounded_raster_and_a_new_runtime() {
     }
     assert!(!invalid.is_sendable());
 }
+
+#[test]
+fn pdf_regions_are_versioned_and_bounded() {
+    let mut work = Task::PdfRegion {
+        id: "0/Piers.pdf".into(),
+        shelf: false,
+        page: 5,
+        width: 900,
+        height: 1200,
+        edges: [20, 900, 7000, 10_000],
+        colour: true,
+    };
+    let message = Message::Spawn {
+        task: TaskId(7),
+        work: work.clone(),
+    };
+    let current = frame(PDF_REGION_VERSION, message.clone());
+    let mut wire = encode(&current).unwrap();
+    assert_eq!(decode(&wire).unwrap(), current);
+    assert!(encode(&frame(PDF_REGION_VERSION - 1, message)).is_err());
+    // The last two bytes before the colour flag are the lower edge.
+    let end = wire.len();
+    wire[end - 3..end - 1].copy_from_slice(&10_001_u16.to_be_bytes());
+    assert!(decode(&wire).is_err());
+    for area in [
+        [0, 0, 0, 1],
+        [0, 2, 1, 1],
+        [0, 0, 10_001, 1],
+        [0, 0, 1, 10_001],
+    ] {
+        if let Task::PdfRegion { edges, .. } = &mut work {
+            *edges = area;
+        }
+        assert!(!work.is_sendable());
+    }
+}

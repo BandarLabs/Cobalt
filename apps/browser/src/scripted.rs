@@ -1244,7 +1244,7 @@ impl Scripted {
                     };
                     Way::With(Box::new(errand))
                 } else {
-                    Way::Without(request)
+                    Way::Without(Box::new(request))
                 };
                 (id, sheet, way)
             };
@@ -1300,7 +1300,7 @@ impl Scripted {
                         self.desk.borrow_mut().open += 1;
                     }
                     Way::Without(request) => {
-                        self.desk.borrow_mut().wanted.push_front((id, request));
+                        self.desk.borrow_mut().wanted.push_front((id, *request));
                     }
                 }
                 self.crowded = true;
@@ -1378,7 +1378,7 @@ impl Scripted {
                 Way::Without(request) => {
                     let mut desk = self.desk.borrow_mut();
                     desk.open -= 1;
-                    desk.wanted.push_front((id, request));
+                    desk.wanted.push_front((id, *request));
                 }
             }
             return Some(self.work_behind(context));
@@ -1447,6 +1447,11 @@ impl Scripted {
             Led::Failed(_) => {
                 let failed = Arrival::Failed("the request failed".into());
                 self.desk.borrow_mut().came.push_back((id, failed));
+            }
+            Led::Stopped(head) => {
+                let all = [Arrival::Head(head), Arrival::Done];
+                let all = all.into_iter().map(|a| (id, a));
+                self.desk.borrow_mut().came.extend(all);
             }
             // No page in front is asked for here, so nobody is asked who
             // they are.
@@ -1620,9 +1625,10 @@ impl Scripted {
             && !owner_is_waiting()
     }
 
-    /// The document as it is now.
-    pub(crate) fn html(&mut self) -> String {
-        self.live.html()
+    /// A first screen can be painted before the end of the document.
+    /// Never bind just that first part into an article.
+    pub(crate) fn article_html(&mut self) -> Option<String> {
+        self.live.loading().read.then(|| self.live.html())
     }
 
     /// The page as it is to be painted, if it can be.
@@ -1657,6 +1663,11 @@ impl Scripted {
     #[expect(clippy::cast_possible_truncation, reason = "no page is that long")]
     pub(crate) fn moved_to(&mut self) -> Option<f32> {
         self.live.moved_to().map(|down| down as f32)
+    }
+
+    /// Whether nobody knows any more where in the page its reader was.
+    pub(crate) fn has_lost_place(&mut self) -> bool {
+        self.live.has_lost_place()
     }
 
     /// Lays the page out for another width.
@@ -1770,7 +1781,7 @@ fn banner(note: &str) -> String {
 enum Way {
     /// With the cookies of its site, and all that the server says coming back.
     With(Box<Errand>),
-    Without(Request),
+    Without(Box<Request>),
 }
 impl Way {
     fn url(&self) -> String {
@@ -1789,7 +1800,7 @@ impl Way {
     fn again(self) -> Option<Request> {
         match self {
             Way::With(errand) => errand.again(),
-            Way::Without(request) => (request.method == "GET").then_some(request),
+            Way::Without(request) => (request.method == "GET").then_some(*request),
         }
     }
     /// Whether asking twice does nothing that asking once does not.
@@ -1853,7 +1864,7 @@ fn task(request: &Request, max_bytes: u32) -> Option<Task> {
 /// The same task, which says that it is no use when it is cut short. `most` is
 /// the longest answer there can be: a runtime that sends no more than others
 /// does not know this field, and refuses what it does not know.
-fn wanted_whole(mut task: Task, most: u32) -> Task {
+pub(crate) fn wanted_whole(mut task: Task, most: u32) -> Task {
     let is_plain = |header: &Header| !header.name.eq_ignore_ascii_case("x-cobalt-exchange");
     match &mut task {
         Task::Post { headers, .. } if headers.iter().all(is_plain) => {}

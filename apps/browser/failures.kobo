@@ -1,5 +1,7 @@
 # Each network failure the simulator can stage, then a retry that works and
 # a fetch that survives a trip to the background. Uses example.com live.
+wait-for Browse is still new
+tap-id knows-new
 wait-for Sample pages
 scenario offline
 tap-id link-3

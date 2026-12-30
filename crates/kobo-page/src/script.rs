@@ -34,11 +34,17 @@ const NAMES: [LocalName; 7] = [
     local_name!("defer"),
     local_name!("nomodule"),
 ];
+/// Those of every element, which here are given a script.
+static TEXTS: &[Attr] = &[
+    rw("textContent", crate::node::node_value, set_text).with(1),
+    rw("innerText", crate::rendered::inner_text, set_text).with(2),
+];
 static STATICS: &[Method] = &[op("supports", 1, supports)];
 
 pub fn install(vm: &mut Vm) {
     let proto = crate::idl::install(vm, &crate::html::SCRIPT);
     crate::idl::more_members(vm, proto, ATTRS, &[]);
+    crate::idl::more_members(vm, proto, TEXTS, &[]);
     let ctor = page(vm).ctor(&crate::html::SCRIPT);
     crate::idl::more_members(vm, ctor, &[], STATICS);
 }
@@ -54,14 +60,29 @@ fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
     let t = page(vm).dom.child_text(n);
     Ok(conv::value(vm, &t))
 }
+/// By `text`, `textContent` and `innerText`, in which a script has no other
+/// lines than those that stand there.
 fn set_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_script(vm, c)?;
-    let v = c.arg(vm, 0);
-    let t = conv::text(vm, v)?;
+    let mut v = c.arg(vm, 0);
+    if c.data > 0 && v.is_null() || c.data == 1 && v.is_undefined() {
+        v = vm.new_str("");
+        vm.root(v);
+    }
+    let by = ["text", "textContent", "innerText"][c.data as usize];
+    let t = crate::trusted::comply_script(vm, n, v, by)?;
+    if c.data == 2 {
+        let f = crate::rendered::lines(vm, n, &t);
+        page(vm).dom.replace_all(n, Some(f));
+        crate::trusted::vouch(vm, n);
+        crate::changes::settle(vm)?;
+        return Ok(Value::UNDEFINED);
+    }
     let dom = &mut page(vm).dom;
     let doc = dom.node(n).doc;
     let t = (!t.is_empty()).then(|| dom.make_text(doc, t));
     dom.replace_all(n, t);
+    crate::trusted::vouch(vm, n);
     crate::changes::settle(vm)?;
     Ok(Value::UNDEFINED)
 }
@@ -129,7 +150,11 @@ fn src(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn set_src(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_script(vm, c)?;
-    write_string(vm, c, n, local_name!("src"))
+    let (v, name) = (c.arg(vm, 0), local_name!("src"));
+    let t = crate::trusted::comply_attribute(vm, n, (&ns!(), &name), v)?;
+    page(vm).dom.set_attr(n, name, t);
+    crate::changes::settle(vm)?;
+    Ok(Value::UNDEFINED)
 }
 fn supports(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
@@ -288,6 +313,14 @@ impl Scripts {
                 body: Vec::new(),
             },
         );
+    }
+    /// Whether the script of an element is still to run.
+    pub fn waits_for(&self, n: NodeId) -> bool {
+        self.jobs().any(|j| j.node == n)
+    }
+    /// Whether the parser goes on only after the script of an element.
+    pub fn holds_parser(&self, n: NodeId) -> bool {
+        self.blocking.as_ref().is_some_and(|j| j.node == n)
     }
     /// Whether any script is still to come before the page counts as loaded.
     pub fn waiting(&self) -> bool {
@@ -459,6 +492,7 @@ pub fn from_parser(vm: &mut Vm, n: NodeId, line: u32) -> Res<()> {
     if flags(vm, n) & script_flag::STARTED != 0 {
         return Ok(());
     }
+    crate::trusted::vouch(vm, n);
     start(vm, n, Some(line), None)
 }
 /// The same for markup that is streamed into the page.
@@ -486,12 +520,14 @@ pub fn close_stream(vm: &mut Vm, id: u32) {
     s.streams[at].ended = true;
     crate::task::queue(vm, |vm, _| run_arrived(vm), Value::UNDEFINED);
 }
-/// What is asked for a script. `across` means that another site has to agree.
-pub fn request(vm: &mut Vm, url: &str, across: bool) -> Request {
+/// What is asked for a script. `across` is what `crossorigin` says, if it is
+/// there: another site has to agree then.
+pub fn request(url: &str, across: Option<&str>) -> Request {
     let mut request = Request::get(url);
     request.initiator = "script";
-    if across {
-        ask_across(vm, &mut request);
+    request.dest = "script";
+    if let Some(how) = across {
+        request.across(how);
     }
     request
 }
@@ -504,7 +540,18 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         set_flag(vm, n, script_flag::NOT_ASYNC, false);
     }
     let p = page(vm);
-    let source = p.dom.child_text(n);
+    let mut source = p.dom.child_text(n);
+    if p.dom.node(n).connected {
+        match crate::trusted::comply_running(vm, n, source)? {
+            Some(text) => source = text,
+            None => return Ok(()),
+        }
+        // A policy of the page is a script, and may have started this one.
+        if flags(vm, n) & script_flag::STARTED != 0 {
+            return Ok(());
+        }
+    }
+    let p = page(vm);
     let src = address(p, n);
     if (src.is_none() && source.is_empty()) || !p.dom.node(n).connected {
         return Ok(());
@@ -621,15 +668,15 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         crate::modules::fetch(vm, &url, Type::JavaScript, &integrity, whose);
         return Ok(());
     }
-    let across = page(vm).dom.has_attr(n, &local_name!("crossorigin"));
-    let mut request = request(vm, &url, across);
+    let across = page(vm).dom.attr(n, &local_name!("crossorigin"));
+    let across = across.map(Text::to_str);
+    let mut request = request(&url, across.as_deref());
     request.rank = match is_waited_for {
         true => Rank::First,
         false => Rank::Later,
     };
     let p = page(vm);
-    let own = p.dom.attr(n, &LocalName::from("referrerpolicy"));
-    request.policy = crate::reflect::REFERRER.say(own).unwrap_or("");
+    request.policy = crate::fetch::policy::of_element(p, n);
     let request = p.sign(request);
     let request = p.wire.borrow_mut().start(request);
     p.scripts.expect(request, Coming::Script(id));
@@ -678,26 +725,6 @@ pub fn decode(body: &[u8], content_type: Option<&str>) -> String {
     decode_as(body, content_type, "utf-8")
 }
 
-/// Makes a request say who asks, when it goes to another site.
-pub fn ask_across(vm: &mut Vm, request: &mut Request) {
-    let own = crate::handler::page_origin(vm);
-    if crate::url::origin(&request.url) != own {
-        request.headers.push(("Origin".into(), own));
-        request.credentials = false;
-    }
-}
-/// Whether another site lets this page read what it sent.
-pub fn may_read(vm: &mut Vm, url: &str, head: &Head) -> bool {
-    let own = crate::handler::page_origin(vm);
-    let from = if head.url.is_empty() { url } else { &head.url };
-    let own_kind = from.starts_with("data:") || from.starts_with("blob:");
-    if own_kind || crate::url::origin(from) == own {
-        return true;
-    }
-    head.header("access-control-allow-origin")
-        .is_some_and(|a| a.trim() == "*" || a.trim() == own)
-}
-
 /// Something arrived. True when it was for a script.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     let scripts = &mut page(vm).scripts;
@@ -737,9 +764,10 @@ pub fn is_script_file(head: &Head) -> bool {
     kind.is_some_and(|m| is_js_mime(&m.essence()))
 }
 /// Whether the site wants its word on what something is to be taken strictly.
-fn says_nosniff(head: &Head) -> bool {
+pub fn says_nosniff(head: &Head) -> bool {
     let v = head.header("x-content-type-options").unwrap_or("");
-    let first = v.split(',').next().unwrap_or("").trim();
+    let first = v.split(',').next().unwrap_or("");
+    let first = first.trim_matches([' ', '\t', '\r', '\n']);
     first.eq_ignore_ascii_case("nosniff")
 }
 fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
@@ -772,18 +800,12 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
         return Made::Nothing;
     }
     let own = crate::handler::page_origin(vm);
-    if crate::url::origin(&url) != own && !url.starts_with("data:") {
-        if page(vm).dom.has_attr(n, &local_name!("crossorigin")) {
-            if !may_read(vm, &url, &head) {
-                return Made::Nothing;
-            }
-        } else {
-            // Nobody may find out what is in it by guessing.
-            if !integrity.is_empty() {
-                return Made::Nothing;
-            }
-            page(vm).scripts.muted.insert(url.clone());
+    if head.is_foreign_to(&own) && !page(vm).dom.has_attr(n, &local_name!("crossorigin")) {
+        // Nobody may find out what is in it by guessing.
+        if !integrity.is_empty() {
+            return Made::Nothing;
         }
+        page(vm).scripts.muted.insert(url.clone());
     }
     if !crate::fetch::sha::matches(&body, &integrity) {
         return Made::Nothing;
@@ -1052,6 +1074,7 @@ pub fn checkpoint(vm: &mut Vm) -> Res<()> {
     }
     page(vm).no_checkpoint = false;
     done?;
+    crate::page::moment_is_over(vm);
     crate::idb::rest(vm);
     note_rejections(vm);
     crate::changes::settle(vm)
@@ -1059,6 +1082,15 @@ pub fn checkpoint(vm: &mut Vm) -> Res<()> {
 
 // ---- Errors ----
 
+/// Tells the window that a function is from about what the function has thrown.
+pub fn report_of(vm: &mut Vm, f: Value, error: Value) -> Res<()> {
+    let of = f.as_object().filter(|_| f.is_object());
+    let of = of.map(|f| vm.function_realm(f).unwrap_or(vm.realm_of(f)));
+    match of.filter(|&r| crate::frame::is_live(page(vm), r)) {
+        Some(r) => vm.in_realm(r, |vm| report(vm, error)),
+        None => report(vm, error),
+    }
+}
 /// Tells the page about an error nobody caught.
 pub fn report(vm: &mut Vm, error: Value) -> Res<()> {
     vm.root(error);

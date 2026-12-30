@@ -1,6 +1,7 @@
 //! Lines of text, with what is drawn under, over and through them, and the
 //! marks of lists.
 
+use super::lit::Shine;
 use super::read::{self, is_clear};
 use super::skin::{self, get, line_style, Area, Skin, P};
 use super::Painter;
@@ -21,7 +22,7 @@ use std::rc::Rc;
 pub(super) const MOST_ALONG: usize = 32;
 /// A line that an element draws along all text in it.
 #[derive(Clone, Debug, PartialEq)]
-struct Along {
+pub(super) struct Along {
     under: bool,
     over: bool,
     through: bool,
@@ -32,12 +33,12 @@ struct Along {
     offset: Option<f32>,
 }
 /// A line of text that is about to be drawn.
-struct Written {
-    runs: Vec<Run>,
-    at: [f32; 2],
-    width: f32,
+pub(super) struct Written {
+    pub runs: Vec<Run>,
+    pub at: [f32; 2],
+    pub width: f32,
     /// The place its letters take on the page.
-    rect: Rect,
+    pub rect: Rect,
 }
 /// Where a piece of text is that runs downwards.
 struct Downward {
@@ -144,6 +145,12 @@ impl Painter<'_, '_> {
         at
     }
     pub(super) fn text(&mut self, id: Id) {
+        if let Some(Source::Own(n)) = self.d.source(id) {
+            // It is there for the size of the field, which paints it.
+            if crate::forms::is_text_area(&crate::page::page(self.vm).dom, n) {
+                return;
+            }
+        }
         let owner = self.styled(id);
         let skin = self.skin(owner);
         if !skin.visible {
@@ -167,7 +174,9 @@ impl Painter<'_, '_> {
         let color = inks.fill.unwrap_or(color);
         let stroke = inks.stroke.map(|(w, c)| (w, c.unwrap_or(line)));
         let shadows = &inks.shadows;
+        let lit = self.lit(id, owner);
         if is_clear(color)
+            && lit.is_none()
             && along.is_empty()
             && shadows.is_empty()
             && stroke.is_none()
@@ -192,6 +201,7 @@ impl Painter<'_, '_> {
         let mut lines = Vec::new();
         // Letters that stand below each other are not turned with the others.
         let mut standing = Vec::new();
+        let mut bright: Vec<(Shine, Written)> = Vec::new();
         let decor = (color, &along[..], shadows, stroke);
         for f in &d.place(id).fragments {
             let text = d.text(id, f);
@@ -217,6 +227,10 @@ impl Painter<'_, '_> {
             // Letters may be told to go against their own direction.
             if f.leftward && is_rightward(&text) {
                 text.insert(0, '\u{202e}');
+            } else if !f.leftward && kobo_flow::text::has_leftward_letter(&text) {
+                // Keep an already resolved LTR override when shaping a run
+                // containing, for example, Hebrew followed by a number.
+                text.insert(0, '\u{202d}');
             }
             let mut width = f.size[0];
             let mut font = font.clone();
@@ -237,6 +251,10 @@ impl Painter<'_, '_> {
                     continue;
                 }
             }
+            let shines = match &lit {
+                Some(l) => self.shine(l, id, f, corner),
+                None => Vec::new(),
+            };
             if vertical {
                 let middle = corner[0] + f.base;
                 let line = Downward {
@@ -245,7 +263,32 @@ impl Painter<'_, '_> {
                     size: f.size,
                     way,
                 };
+                let before = (lines.len(), standing.len());
                 self.downward(&font, &text, line, color, &marks, &mut lines, &mut standing);
+                let way = if font.turned() == Turned::Upward {
+                    -1
+                } else {
+                    1
+                };
+                for s in shines {
+                    for runs in &mut standing[before.1..] {
+                        let runs = s.take_standing(runs, color);
+                        self.shadowed(&runs, &s.shadows);
+                        self.inked(runs, s.color.unwrap_or(color), stroke);
+                    }
+                    let own = lines[before.0..].iter_mut();
+                    let all: Vec<_> = own.map(|l| s.take(&mut l.runs, color, l.at, way)).collect();
+                    let mut all = all.into_iter();
+                    let whole = all.next().map(|first| Written {
+                        runs: first
+                            .runs
+                            .into_iter()
+                            .chain(all.flat_map(|w| w.runs))
+                            .collect(),
+                        ..first
+                    });
+                    bright.extend(whole.map(|w| (s, w)));
+                }
                 continue;
             }
             let line = [at[0], corner[1] + f.base];
@@ -264,6 +307,13 @@ impl Painter<'_, '_> {
             let mut runs = self.fonts.runs_along(&font, &text, line, color, way);
             if let Some(m) = marks.as_ref().filter(|_| !f.leftward) {
                 runs.extend(self.marks_along(&font, &text, line, color, m));
+            }
+            if seen_through.is_none() {
+                let taken = shines.into_iter().map(|s| {
+                    let w = s.take(&mut runs, color, line, 0);
+                    (s, w)
+                });
+                bright.extend(taken);
             }
             lines.push(Written {
                 runs,
@@ -284,6 +334,10 @@ impl Painter<'_, '_> {
         for runs in standing {
             self.shadowed(&runs, decor.2);
             self.inked(runs, color, stroke);
+        }
+        for (s, w) in bright {
+            let color = s.color.unwrap_or(color);
+            self.write_lines(vec![w], &look, None, (color, &s.along, &s.shadows, stroke));
         }
     }
     /// A piece of text on a line that runs downwards. What lies on its side is
@@ -794,6 +848,16 @@ impl Painter<'_, '_> {
         if !cascade::names(self.vm, k).has(skin::id(P::TextDecorationLine)) {
             return None;
         }
+        self.along_by(id, k, None)
+    }
+    /// The line that some styles draw along the text of a box, in this color
+    /// unless they say another.
+    pub(super) fn along_by(
+        &mut self,
+        id: Id,
+        k: cascade::Key,
+        color: Option<Color>,
+    ) -> Option<Along> {
         let line = get(self.vm, k, P::TextDecorationLine);
         let has = |w: &str| line.split(' ').any(|x| x == w);
         let (under, over, through) = (has("underline"), has("overline"), has("line-through"));
@@ -807,7 +871,7 @@ impl Painter<'_, '_> {
         };
         let thickness = length(&get(self.vm, k, P::TextDecorationThickness));
         let offset = length(&get(self.vm, k, P::TextUnderlineOffset));
-        let own = read::color(&get(self.vm, k, P::TextDecorationColor));
+        let own = self.own_ink(k, P::TextDecorationColor).or(color);
         // Below all letters, and not only below the line they stand on.
         let offset = match get(self.vm, k, P::TextUnderlinePosition).contains("under") {
             true => {
@@ -932,10 +996,8 @@ impl Painter<'_, '_> {
         let names = cascade::names(self.vm, k);
         let dots = names.has(skin::id(P::TextOverflow))
             && get(self.vm, k, P::TextOverflow).contains("ellipsis");
-        let most = match names.has(skin::id(P::LineClamp)) {
-            true => get(self.vm, k, P::LineClamp).parse::<usize>().ok(),
-            false => None,
-        };
+        // Not by the style itself, which means nothing in most kinds of boxes.
+        let most = look.clamp.map(usize::from);
         if !dots && most.is_none() {
             return None;
         }
@@ -1197,6 +1259,7 @@ impl Painter<'_, '_> {
         let shape = kobo_paint::scene::Shape {
             rect,
             radii: [[r; 2]; 4],
+            bends: Default::default(),
         };
         if kind == "circle" {
             self.push(Item::Border {

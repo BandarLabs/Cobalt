@@ -75,6 +75,11 @@ pub struct Readers {
     /// Constructors of custom elements that run on behalf of the parser,
     /// which must not write.
     pub no_writing: Vec<NodeId>,
+    /// Documents that are just being told that their page is being left. They
+    /// cannot be begun anew then.
+    pub leaving: Vec<NodeId>,
+    /// Those of them whose scripts have been told that nobody sees them.
+    pub unseen: Vec<NodeId>,
     /// The page's scripts are off, so whatever is one is passed over.
     is_silent: bool,
 }
@@ -245,6 +250,32 @@ pub fn end(vm: &mut Vm, doc: NodeId) {
     }
 }
 
+/// The document of the running window is as complete as it will ever be, as a
+/// script has told it to stop. Nobody hears that it has loaded.
+pub fn give_up(vm: &mut Vm) -> Res<()> {
+    let doc = page(vm).doc();
+    let was = stage(vm);
+    if was == Stage::Loaded {
+        return Ok(());
+    }
+    readers(vm).stage = Stage::Loaded;
+    if let Some(at) = readers(vm).list.iter().position(|r| r.doc == doc) {
+        let reader = readers(vm).list.remove(at);
+        if let Some(mut p) = reader.parser {
+            p.end(&mut page(vm).dom);
+        }
+    }
+    let p = page(vm);
+    p.scripts.drop_parsed();
+    p.settled = true;
+    p.content_told = true;
+    if was == Stage::Reading {
+        p.ready_state = "complete";
+        return crate::css::sheets::from_parser(vm);
+    }
+    ready(vm, "complete")
+}
+
 /// Reads a little further: up to the end of the next script, or to the end of
 /// a piece. False when there is nothing to read, or a script to wait for.
 pub fn advance(vm: &mut Vm, doc: NodeId) -> Res<bool> {
@@ -311,7 +342,7 @@ fn advance_xml(vm: &mut Vm, doc: NodeId) -> Res<bool> {
     }
     match step {
         Ok(XmlStep::Script(n)) => {
-            let done = crate::changes::settle(vm);
+            let done = crate::css::sheets::from_parser(vm);
             script(vm, doc, done, n, line)?;
         }
         Ok(XmlStep::Done) => finish(vm, doc)?,
@@ -393,6 +424,8 @@ fn script(vm: &mut Vm, doc: NodeId, done: Res<()>, n: NodeId, line: u32) -> Res<
         let ours = rest::takes(vm);
         page(vm).held.truncate(keep);
         let before = lines_before(vm, n, line);
+        // What the page waits for may be there now and not for long.
+        crate::held::settle(vm);
         let Some(r) = reader(vm, doc) else {
             return done;
         };
@@ -401,7 +434,11 @@ fn script(vm: &mut Vm, doc: NodeId, done: Res<()>, n: NodeId, line: u32) -> Res<
             return done;
         }
         let id = r.id;
-        let run = |vm: &mut Vm| crate::script::from_parser(vm, n, before);
+        let run = |vm: &mut Vm| {
+            let done = crate::script::from_parser(vm, n, before);
+            crate::held::look(vm, n);
+            done
+        };
         rest::nothing(rest::opened(vm, ours, |vm| around_script(vm, id, run)))
     });
     done.map(|_| ())
@@ -463,7 +500,8 @@ pub fn finish_loading(vm: &mut Vm) -> Res<bool> {
         Stage::Waiting => {
             let p = page(vm);
             let is_late = until(p).is_some_and(|t| p.tasks.now() >= t);
-            let waits = p.scripts.waiting() || p.scripts.sheets > 0 || readers(vm).holds > 0;
+            let waits = p.scripts.waiting() || p.scripts.sheets > 0;
+            let waits = waits || crate::frame::has_plan(p) || readers(vm).holds > 0;
             if waits && !is_late {
                 return Ok(false);
             }
@@ -491,6 +529,8 @@ fn tell_content(vm: &mut Vm, _: Value) -> Res<()> {
     after(vm, ours, tell, |vm, _| {
         rest::takes_turn(vm);
         note(vm, Moment::ContentEnd);
+        #[cfg(feature = "offline")]
+        crate::offline::clients::page_is_read(vm);
         crate::fonts::look(vm);
         crate::location::show_first(vm)
     })
@@ -530,6 +570,8 @@ fn send_load(vm: &mut Vm, _: Value) -> Res<()> {
     let doc = Target::Node(page(vm).doc());
     let window = Target::Obj(vm.global);
     note(vm, Moment::LoadStart);
+    crate::svg::moves::started(vm);
+    crate::css::motion::shown(vm);
     let tell = |vm: &mut Vm| crate::event::dispatch_shown(vm, window, doc, e).map(Value::bool);
     after(vm, ours, tell, show_page)
 }
@@ -542,10 +584,7 @@ fn show_page(vm: &mut Vm, _: Value) -> Res<()> {
         vm,
         &crate::event::PAGE_TRANSITION_EVENT,
         "pageshow",
-        crate::event::How {
-            cancelable: true,
-            ..BUBBLES
-        },
+        crate::event::TRANSITION,
         &[("persisted", Value::FALSE)],
     );
     let doc = Target::Node(page(vm).doc());
@@ -585,7 +624,22 @@ fn may_write(vm: &mut Vm, doc: NodeId) -> Res<()> {
 /// written.
 pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
     may_write(vm, doc)?;
-    if depth(vm, doc) > 0 {
+    // Whoever may look into another page by `document.domain` may still not put
+    // another one in its place.
+    let by = crate::windows::caller(vm);
+    let p = page(vm);
+    let of = p.realm_of_doc(doc);
+    if by != of
+        && p.dom.document(doc).is_some_and(|d| d.has_window)
+        && p.origin_of(by) != p.origin_of(of)
+    {
+        return Err(dom_error(
+            vm,
+            "SecurityError",
+            "The document belongs to another site.",
+        ));
+    }
+    if depth(vm, doc) > 0 || readers(vm).leaving.contains(&doc) {
         return Ok(());
     }
     crate::frame::stop_going(vm, doc);
@@ -607,9 +661,10 @@ pub fn open(vm: &mut Vm, doc: NodeId) -> Res<()> {
         d.quirks = Quirks::No;
     }
     begin(vm, doc, true);
-    // It has the address of whoever writes it from now on.
-    let by = crate::windows::caller(vm);
-    let by = page(vm).doc_of(by).filter(|&by| by != doc);
+    // It has the address of whoever writes it from now on, if it is to be seen
+    // at all.
+    let shown = page(vm).is_shown(doc);
+    let by = page(vm).doc_of(by).filter(|&by| by != doc && shown);
     let url = by.and_then(|by| page(vm).dom.document(by));
     let url = url.map(|d| d.url.split('#').next().unwrap_or("").to_string());
     if let (Some(url), Some(d)) = (url, page(vm).dom.document_mut(doc)) {
@@ -623,6 +678,9 @@ pub fn write(vm: &mut Vm, doc: NodeId, text: &str) -> Res<()> {
     may_write(vm, doc)?;
     let has_place = reader(vm, doc).is_some_and(|r| r.by_script) || depth(vm, doc) > 0;
     if !has_place {
+        if readers(vm).leaving.contains(&doc) {
+            return Ok(());
+        }
         // The script that must not replace a page is one of that page.
         let p = page(vm);
         if p.scripts.quiet > 0 && p.document == Some(doc) {

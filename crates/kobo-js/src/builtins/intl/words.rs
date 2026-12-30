@@ -1,55 +1,22 @@
-//! The words of each language for lengths of time, units and the dates of
-//! other calendars.
-//!
-//! They are packed, a language at a time, and unpacked when a page first asks
-//! for one of them. The files they come from are in `words`, and
-//! `tools/intl-words` says how those are made.
+//! The words of each language for lengths of time, units, lists and the dates
+//! of other calendars, from the files in `words`.
 
-use super::data::Locale;
+use super::data::{part, spaces, Locale};
 use super::plural::CATEGORIES;
-use std::sync::Mutex;
 
-static PACKED: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/words.rs"));
-
-/// The languages unpacked so far. There are few and each is kept for good, so
-/// that every formatter can point into it.
-static UNPACKED: Mutex<Vec<(&str, &str)>> = Mutex::new(Vec::new());
-
+/// A line of one part. What a file leaves out or empty is as in the one it
+/// goes back to.
 #[inline(never)]
-fn all(data: &Locale) -> &'static str {
-    let name = match (data.language, data.script) {
-        ("zh", "Hant") => "zh-Hant",
-        ("no", _) => "nb",
-        ("pt", _) if data.regions.starts_with("PT") => "pt-PT",
-        (language, _) => language,
-    };
-    // A panic elsewhere cannot leave the list half changed.
-    let mut unpacked = UNPACKED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(found) = unpacked.iter().find(|w| w.0 == name) {
-        return found.1;
-    }
-    let found = PACKED.iter().find(|w| w.0 == name);
-    let Some((name, packed)) = found.or(PACKED.iter().find(|w| w.0 == "en")) else {
-        return "";
-    };
-    let bytes = miniz_oxide::inflate::decompress_to_vec(packed).unwrap_or_default();
-    let text: &'static str = String::from_utf8(bytes).unwrap_or_default().leak();
-    unpacked.push((name, text));
-    text
-}
-
-const PARTS: [&str; 5] = ["%relative", "%units", "%per", "%speeds", "%dates"];
-
-/// The lines of one part, by the line it starts with.
-#[inline(never)]
-fn part(data: &Locale, name: &'static str) -> impl Iterator<Item = &'static str> {
-    let lines = all(data).lines().skip_while(move |line| *line != name);
-    lines.skip(1).take_while(|line| !PARTS.contains(line))
+fn line(data: &Locale, name: &'static str, place: usize) -> &'static str {
+    let mut lines = data.texts.iter().map(|text| part(text, name).nth(place));
+    lines
+        .find_map(|l| l.filter(|l| !l.is_empty()))
+        .unwrap_or("")
 }
 
 /// The form for a plural category.
 #[inline(never)]
-fn form(forms: &'static str, category: &str) -> &'static str {
+pub fn form(forms: &'static str, category: &str) -> &'static str {
     if !forms.contains('|') {
         return forms;
     }
@@ -77,7 +44,7 @@ fn at_width(entry: &'static str, width: usize) -> &'static str {
 
 /// What one time is called, such as tomorrow.
 pub fn said(data: &Locale, time: usize, style: &str, n: i64) -> Option<&'static str> {
-    let line = part(data, "%relative").nth(time * 3 + width_of(style))?;
+    let line = line(data, "%relative", time * 3 + width_of(style));
     line.split(';').next()?.split('|').find_map(|word| {
         let (number, word) = word.split_once('=')?;
         (number.parse() == Ok(n)).then_some(word)
@@ -91,8 +58,8 @@ pub fn relative(
     past: bool,
     category: &str,
 ) -> &'static str {
-    let line = part(data, "%relative").nth(time * 3 + width_of(style));
-    let forms = line.and_then(|l| l.split(';').nth(1 + usize::from(past)));
+    let line = line(data, "%relative", time * 3 + width_of(style));
+    let forms = line.split(';').nth(1 + usize::from(past));
     form(forms.unwrap_or_default(), category)
 }
 
@@ -104,14 +71,15 @@ fn bare(text: &str) -> String {
 /// A number with a unit; `#` is the number. The units go by their place.
 #[inline(never)]
 pub fn unit(data: &Locale, unit: usize, style: &str, category: &str) -> &'static str {
-    let entry = part(data, "%units").nth(unit).unwrap_or_default();
-    form(at_width(entry, width_of(style)), category)
+    form(
+        at_width(line(data, "%units", unit), width_of(style)),
+        category,
+    )
 }
 /// The same for one unit of another.
 pub fn unit_per(data: &Locale, above: usize, below: usize, style: &str, category: &str) -> String {
-    let mut lines = part(data, "%per");
-    let head = lines.next().unwrap_or_default();
-    let entry = lines.nth(below).unwrap_or_default();
+    let head = line(data, "%per", 0);
+    let entry = line(data, "%per", below + 1);
     let own = if entry == "=" {
         "="
     } else {
@@ -120,7 +88,7 @@ pub fn unit_per(data: &Locale, above: usize, below: usize, style: &str, category
     let around = match (own, style) {
         ("=", "long") => {
             // The first form is that of one thing.
-            let forms = at_width(part(data, "%units").nth(below).unwrap_or_default(), 0);
+            let forms = at_width(line(data, "%units", below), 0);
             let one = forms.split('|').next().unwrap_or_default();
             let one = if forms.contains('|') { &one[1..] } else { one };
             format!("{head}{}", bare(one))
@@ -132,43 +100,101 @@ pub fn unit_per(data: &Locale, above: usize, below: usize, style: &str, category
 }
 /// The same for the five pairs that have forms of their own.
 pub fn speed(data: &Locale, place: usize, style: &str, category: &str) -> &'static str {
-    let entry = part(data, "%speeds").nth(place).unwrap_or_default();
-    form(at_width(entry, width_of(style)), category)
+    form(
+        at_width(line(data, "%speeds", place), width_of(style)),
+        category,
+    )
+}
+
+/// What stands between two items, before the last of more, and between all the
+/// others. A kind of list that is not told is as the one before it.
+#[inline(never)]
+pub fn list(data: &Locale, kind: usize, style: &str) -> [String; 3] {
+    let last = kind * 3 + width_of(style);
+    let mut lines = (0..=last).rev().map(|i| line(data, "%lists", i));
+    let own = lines.find(|l| *l != "=").unwrap_or_default();
+    let mut marks = own.split(';').map(spaces);
+    [(); 3].map(|()| marks.next().unwrap_or_default())
+}
+
+/// What the files give names to, in this order. A name for each thing in the
+/// world would take more room than all the rest.
+const NAMED: [&str; 3] = [
+    "\
+    AE AR AT AU BA BD BE BG BR CA CH CL CN CO CY CZ DE DK DZ EE EG ES ET FI FR GB GR HK HR \
+    HU ID IE IL IN IQ IR IS IT JP KE KR LK LT LU LV MA MX MY NG NL NO NP NZ PE PH PK PL PT \
+    RO RS RU SA SE SG SI SK TH TN TR TW TZ UA US VE VN ZA",
+    "\
+    af am ar bg bn ca cs da de el en en-GB en-US es et fa fi fil fr gu he hi hr hu id it ja \
+    kn ko lt lv ml mr ms nb nl pa pl pt pt-BR pt-PT ro ru sk sl sr sv sw ta te th tr uk ur \
+    vi zh zh-Hans zh-Hant",
+    "\
+    AUD BRL CAD CHF CNY EUR GBP INR JPY KRW RUB SEK TRY USD",
+];
+/// Places in [`NAMED`].
+pub const REGION: usize = 0;
+pub const LANGUAGE: usize = 1;
+pub const CURRENCY: usize = 2;
+
+/// The name a language has for a region, a language or a currency. That of a
+/// currency may have forms for a count, or the bare name in front of a `=` and
+/// then its forms.
+#[inline(never)]
+pub fn name(data: &Locale, kind: usize, code: &str) -> Option<&'static str> {
+    let place = NAMED[kind].split(' ').position(|c| c == code)?;
+    data.texts.iter().find_map(|text| {
+        let own = part(text, "%names").nth(kind)?.split(';').nth(place)?;
+        (!own.is_empty()).then_some(own)
+    })
 }
 
 /// The names of an era, or those of the months of a calendar.
 #[inline(never)]
 pub fn date(data: &Locale, key: &str) -> Option<&'static str> {
-    part(data, "%dates").find_map(|line| {
-        let (name, value) = line.split_once('=')?;
-        (name == key).then_some(value)
-    })
+    let texts = data.texts.iter();
+    texts
+        .flat_map(|text| part(text, "%dates"))
+        .find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name == key).then_some(value)
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::data::LOCALES;
+    use super::super::data::ENTRIES;
     use super::super::units::NAMES;
     use super::*;
 
     #[test]
     fn every_language_has_all_its_words() {
-        for data in LOCALES {
-            let language = data.language;
-            assert_eq!(part(data, "%relative").count(), 24, "{language}");
-            assert_eq!(part(data, "%units").count(), NAMES.len(), "{language}");
-            assert_eq!(part(data, "%per").count(), NAMES.len() + 1, "{language}");
-            assert_eq!(part(data, "%speeds").count(), 5, "{language}");
+        for entry in ENTRIES {
+            let (data, name) = (entry.locale(), entry.name);
+            for (what, count) in [
+                ("%relative", 24),
+                ("%units", NAMES.len()),
+                ("%per", NAMES.len() + 1),
+                ("%speeds", 5),
+                ("%lists", 9),
+            ] {
+                for i in 0..count {
+                    assert!(!line(data, what, i).is_empty(), "{name} {what} {i}");
+                }
+                for text in &data.texts {
+                    let told = part(text, what).count();
+                    assert!(told == 0 || told == count, "{name} {what} {told}");
+                }
+            }
             for i in 0..NAMES.len() {
                 for style in ["long", "short", "narrow"] {
-                    assert!(!unit(data, i, style, "other").is_empty(), "{language} {i}");
+                    assert!(!unit(data, i, style, "other").is_empty(), "{name} {i}");
                     let per = unit_per(data, 0, i, style, "other");
-                    assert!(per.contains('#') && !per.contains('@'), "{language} {per}");
+                    assert!(per.contains('#') && !per.contains('@'), "{name} {per}");
                 }
             }
         }
-        let polish = LOCALES.iter().find(|l| l.language == "pl");
-        let polish = polish.expect("it is in the table");
+        let polish = ENTRIES.iter().find(|e| e.language == "pl");
+        let polish = polish.expect("it is in the table").locale();
         assert_eq!(said(polish, 3, "long", 1), Some("jutro"));
         assert_eq!(relative(polish, 0, "long", false, "many"), "za # sekund");
     }

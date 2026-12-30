@@ -39,10 +39,11 @@ macro_rules! slots {
     };
 }
 slots! {
-    child_nodes, media_error, children, class_list, rel_list, style, dataset, attributes, options, elements,
+    child_nodes, media_error, children, class_list, part_list, rel_list, style, dataset, attributes, options, elements,
     implementation, style_sheets, sheet, scripts, images, forms, links, anchors, embeds, all,
     validity, signal, search_params, headers, body, files, labels, tokens, rows, cells, bodies,
     t_bodies, applets, areas, track, tracks, drawing, context, slot_a, slot_b, slot_c, slot_d,
+    style_map, computed_map,
 }
 
 pub struct Listener {
@@ -70,6 +71,9 @@ pub struct Page {
     /// Whom to ask whether the program can wait for a layout no longer, while
     /// it does.
     pub(crate) over: Option<crate::boxes::Over>,
+    /// The version of the tree, the states and the size of the window for which
+    /// the styles are known to be up to date; see [`crate::css::matching::fresh`].
+    pub(crate) styled: Option<(u64, u64, u32, u32)>,
     /// The document the running window shows. This and what else belongs to a
     /// window is that of the running realm; see [`crate::windows`].
     pub document: Option<NodeId>,
@@ -117,6 +121,10 @@ pub struct Page {
     pub settled: bool,
     /// `DOMContentLoaded` has been sent.
     pub content_told: bool,
+    /// A drawing has had something in it that moves by itself. Every event and
+    /// every question for a style asks this, and on most pages it is all that
+    /// they ask of [`crate::svg::moves`].
+    pub has_moves: bool,
     /// Lines written to the console, for whoever wants to look.
     pub console: Vec<String>,
     /// Nodes that native code still needs though no script holds them. Whoever
@@ -137,6 +145,10 @@ pub struct Page {
     pub(crate) realm: RealmId,
     /// Microtasks are being run, or have to wait for something.
     pub no_checkpoint: bool,
+    /// The time of the frame that is being made.
+    pub frame_time: Option<f64>,
+    /// See [`moment`].
+    moment: Option<f64>,
     /// What is still to be done in the turn that is running, and the turn that
     /// was put aside.
     pub rest: crate::rest::Rest,
@@ -261,6 +273,7 @@ impl Page {
             beside: options.beside,
             memo: Default::default(),
             over: None,
+            styled: None,
             document: None,
             global: vm.global,
             origin: Origin::Opaque(0),
@@ -287,6 +300,7 @@ impl Page {
             ready_state: "loading",
             settled: false,
             content_told: false,
+            has_moves: false,
             console: Vec::new(),
             held: Vec::new(),
             holders: Vec::new(),
@@ -297,6 +311,8 @@ impl Page {
             windows: Vec::new(),
             realm: 0,
             no_checkpoint: false,
+            frame_time: None,
+            moment: None,
             rest: Default::default(),
             aside: None,
             rejecting: Vec::new(),
@@ -571,6 +587,48 @@ impl Page {
 }
 
 impl Host for Page {
+    fn cached_item(&self, class: u16, id: u32, index: u32) -> Option<Obj> {
+        if class != LIST {
+            return None;
+        }
+        self.wrapper(
+            *self
+                .lists
+                .cached_nodes(&self.dom, id)?
+                .get(index as usize)?,
+        )
+    }
+    fn cached_index(
+        &self,
+        (class, id): (u16, u32),
+        range: std::ops::Range<usize>,
+        (kind, raw, wrapper): (u16, u32, Obj),
+        back: bool,
+    ) -> Option<i32> {
+        if class != LIST || !crate::named::is_node(kind) {
+            return None;
+        }
+        let node = NodeId::from_raw(raw)?;
+        if self.wrapper(node)? != wrapper {
+            return None;
+        }
+        let start = range.start;
+        let mut nodes = self.lists.cached_nodes(&self.dom, id)?.get(range)?.iter();
+        let found = if back {
+            nodes.rposition(|&n| n == node)
+        } else {
+            nodes.position(|&n| n == node)
+        };
+        Some(found.map_or(-1, |i| (start + i) as i32))
+    }
+    fn cached_length(&self, class: u16, id: u32, getter: kobo_js::vm::NativeFn) -> Option<usize> {
+        if class != LIST
+            || !std::ptr::fn_addr_eq(getter, crate::lists::length as kobo_js::vm::NativeFn)
+        {
+            return None;
+        }
+        Some(self.lists.cached_nodes(&self.dom, id)?.len())
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -716,4 +774,25 @@ impl Host for Page {
     fn make_room(&mut self) -> bool {
         crate::workers::make_room(self)
     }
+}
+
+/// The time that movements go by. It stands still for as long as a script runs,
+/// so that all it begins and looks at in one go is at the same place.
+pub fn moment(vm: &mut Vm) -> f64 {
+    let is_running = vm.is_running();
+    let p = page(vm);
+    // All of a frame is at one time, whatever runs in it.
+    if let Some(t) = p.frame_time {
+        return t;
+    }
+    if !is_running && !p.no_checkpoint {
+        p.moment = None;
+        return p.time();
+    }
+    let now = p.time();
+    *p.moment.get_or_insert(now)
+}
+/// A script has come to its end.
+pub fn moment_is_over(vm: &mut Vm) {
+    page(vm).moment = None;
 }

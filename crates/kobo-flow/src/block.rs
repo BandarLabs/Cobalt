@@ -5,6 +5,7 @@ use crate::floats::Floats;
 use crate::style::{
     AlignContent, AlignItems, Clear, Display, Edge, Mode, Overflow, Stands, TextAlign,
 };
+use crate::tracks::Way;
 use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
 
 /// For how many boxes a grid counts when it is asked how deep all may go.
@@ -45,7 +46,34 @@ impl Strut {
 
 /// A size that says nothing, or is a share of what nobody knows.
 pub(crate) fn acts_auto(l: Len, whole: Option<f32>) -> bool {
-    l.is_auto() || (whole.is_none() && crate::tracks::is_share(l))
+    l.is_auto() || (whole.is_none() && (crate::tracks::is_share(l) || l == Len::Stretch))
+}
+/// Sizes that go by the contents alone.
+pub(crate) fn is_by_contents(l: Len) -> bool {
+    matches!(l, Len::MinContent | Len::MaxContent | Len::FitContent)
+}
+/// The same across lines, where all that goes by the contents is `auto`.
+pub(crate) fn acts_auto_across(l: Len, whole: Option<f32>) -> bool {
+    acts_auto(l, whole) || is_by_contents(l)
+}
+/// Limits across lines that go by the contents, once those are laid out.
+pub(crate) fn limits_by(
+    look: &crate::Look,
+    axis: usize,
+    high: f32,
+    limits: (f32, f32),
+) -> (f32, f32) {
+    let least = if is_by_contents(look.min[axis]) {
+        high
+    } else {
+        limits.0
+    };
+    let most = if is_by_contents(look.max[axis]) {
+        high
+    } else {
+        limits.1
+    };
+    (least, most.max(least))
 }
 /// Whether a box that has a shape is larger than that where its contents are.
 fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
@@ -57,10 +85,15 @@ fn grows_past_shape(look: &crate::Look, axis: usize) -> bool {
 pub(crate) struct Told {
     /// Of its border box, along lines.
     line: f32,
+    /// How long the lines are around it, which shares in its edges are of.
+    around: f32,
     /// Where others say how far it goes across lines.
     block: Option<f32>,
     /// What percentages are of, across lines.
     base: Option<f32>,
+    /// In documents of old: what they are of for a box within one that does not
+    /// say how high it is.
+    far: Option<f32>,
     /// The margins above it have been counted, with those of its first block.
     lead: bool,
     /// Floats that come before it and stand where it does, for as long as
@@ -88,6 +121,13 @@ pub(crate) struct Out {
     near: Clear,
 }
 
+impl Out {
+    /// Where its first and its last line stand, from its upper edge.
+    pub fn stands_on(&self) -> [Option<f32>; 2] {
+        [self.first, self.last]
+    }
+}
+
 /// The state while boxes are put into one that contains them.
 pub(crate) struct Run<'a> {
     pub owner: Id,
@@ -95,6 +135,7 @@ pub(crate) struct Run<'a> {
     /// Room along lines.
     pub line: f32,
     pub base: Option<f32>,
+    pub far: Option<f32>,
     pub floats: &'a mut Floats,
     /// Where the box is among the floats, from their left and their top.
     pub left: f32,
@@ -167,6 +208,7 @@ impl Run<'_> {
 }
 
 /// Where margins that touch begin.
+#[derive(Clone, Copy)]
 struct Above<'a> {
     mode: Mode,
     /// Room along lines.
@@ -306,6 +348,12 @@ impl Flow {
             return false;
         }
         let kids = self.flow_boxes(id);
+        // Shares of the margins within are of how long its own lines are.
+        let own = self.line_size(id, around, line, None, &e).0;
+        let at = &Above {
+            line: (own - around.sides(e.inner()).along()).max(0.0),
+            ..*at
+        };
         self.deeper(1, |flow| {
             for &k in kids.iter() {
                 let look = &flow.node(k).look;
@@ -338,7 +386,7 @@ impl Flow {
                 if !flow.is_hollow(k, around) {
                     break;
                 }
-                let e = flow.edges(k, Some(line));
+                let e = flow.edges(k, Some(at.line));
                 let soft = flow.node(k).look.soft[1];
                 if !(sheds && soft) {
                     strut.add(around.sides(e.margin).after, soft);
@@ -421,6 +469,20 @@ impl Flow {
         }
     }
 
+    // A definite maximum constrains the fallback inline size without
+    // becoming a definite percentage base. Apply it on both layout passes.
+    fn orthogonal_room(&self, id: Id, axis: usize, base: Option<f32>, e: &Edges) -> Room {
+        let parent = self.node(id).parent;
+        let available = base.unwrap_or_else(|| {
+            let limit = self
+                .nodes
+                .get(parent as usize)
+                .and_then(|n| self.len(n.look.max[axis], None));
+            limit.map_or(self.view[axis], |h| h.min(self.view[axis]))
+        });
+        Room::Is((available - e.margin_along(axis)).max(0.0))
+    }
+
     /// Room for a box along lines, its margins and its place, for a box that
     /// takes a line of its own.
     pub(crate) fn line_size(
@@ -447,7 +509,7 @@ impl Flow {
                 let mut whole = [Some(line); 2];
                 whole[1 - axis] = base;
                 let mut rooms = [Room::Most; 2];
-                rooms[1 - axis] = Room::Is(self.view[1 - axis]);
+                rooms[1 - axis] = self.orthogonal_room(id, 1 - axis, base, e);
                 self.turned.insert(id);
                 let ask = Ask {
                     known: [None; 2],
@@ -466,15 +528,13 @@ impl Flow {
                 .and_then(|r| {
                     let other = 1 - axis;
                     let h = self.named(id, look.size[other], other, base, e)?;
-                    Some(across_ratio(h, r.0, axis, look.border_box, e))
+                    Some(across_ratio(h, r.0, axis, look.border_box && !r.1, e))
                 })
                 .or(Some(room.max(0.0))),
             Len::Stretch => Some(room.max(0.0)),
             l => self.named(id, l, axis, Some(line), e),
         };
         let mut size = match named {
-            // What is in a table makes it wider than it was told to be.
-            Some(s) if look.display.is_table() && axis == 0 => s.max(self.wide(id, 0)[0]),
             Some(s) => s,
             None if matches!(self.node(id).kind, Kind::Replaced(_)) => {
                 let mut whole = [Some(line); 2];
@@ -490,7 +550,8 @@ impl Flow {
                 self.replaced(id, ask).size[axis]
             }
             None => {
-                let [least, most] = self.wide(id, axis);
+                let more = self.by_shares(id, axis, e);
+                let [least, most] = self.wide(id, axis).map(|w| w + more);
                 match look.size[axis] {
                     Len::MinContent => least,
                     Len::MaxContent => most,
@@ -500,6 +561,10 @@ impl Flow {
         };
         let (least, most) = self.bounds(id, axis, Some(line), e);
         size = size.min(most).max(least);
+        if look.display.is_table() && axis == look.mode.line() {
+            // It is never narrower than its columns can be.
+            size = size.max(self.wide(id, axis)[0]);
+        }
         let left = room - size;
         let start = match (auto.start, auto.end) {
             (true, true) if left > 0.0 => left / 2.0,
@@ -523,11 +588,14 @@ impl Flow {
             let up = self.nodes.get(n.parent as usize)?;
             up.look.tracks.as_ref()?.justify_items
         };
-        match own.or_else(up)? {
-            A::Stretch | A::Baseline => None,
-            A::Start | A::FlexStart => Some(0.0),
+        let side = A::of(own, up())?;
+        let around = &self.nodes.get(n.parent as usize)?.look;
+        let way = Way::of(around, around.mode.line());
+        match way.stance(Some(side), false, Self::turned(&n.look)).side? {
             A::Center => Some(0.5),
-            A::End | A::FlexEnd => Some(1.0),
+            A::Start => Some(0.0),
+            A::End => Some(1.0),
+            _ => None,
         }
     }
     /// How far a block goes to the side since lines around it do.
@@ -544,6 +612,31 @@ impl Flow {
         }
     }
 
+    /// What shares of the size of a box across lines are of.
+    pub(crate) fn base_for(&self, run: &Run, id: Id) -> Option<f32> {
+        let far = || {
+            let has_share = crate::tracks::is_share(self.node(id).look.size[run.mode.block()]);
+            run.far.filter(|_| has_share)
+        };
+        run.base.or_else(far)
+    }
+    /// How far a block goes that fills the room in another one across lines.
+    /// Margins that may go out through an edge of that one take nothing away.
+    fn filled(&mut self, owner: Id, base: f32, mode: Mode, e: &Edges) -> f32 {
+        let is_closed = self.is_closed(owner, mode) || self.node(owner).parent == PAGE;
+        let look = &self.node(owner).look;
+        let (border, padding) = (mode.sides(look.border), mode.sides(look.padding));
+        let goes_out = |b: f32, p: Len| !is_closed && b == 0.0 && p == Len::ZERO;
+        let m = mode.sides(e.margin);
+        let mut size = base;
+        if !goes_out(border.before, padding.before) {
+            size -= m.before;
+        }
+        if !goes_out(border.after, padding.after) {
+            size -= m.after;
+        }
+        size.max(e.inner_along(mode.block()))
+    }
     /// Puts one block below what is there.
     pub(crate) fn block(&mut self, run: &mut Run, id: Id) {
         let mode = run.mode;
@@ -607,7 +700,13 @@ impl Flow {
                 }
             }
         }
-        let (mut size, mut start) = self.line_size(id, mode, run.line, run.base, &e);
+        let base = self.base_for(run, id);
+        let (mut size, mut start) = self.line_size(id, mode, run.line, base, &e);
+        let filled = match (look.size[b], run.base) {
+            (Len::Stretch, Some(base)) => Some(self.filled(run.owner, base, mode, &e)),
+            _ => None,
+        };
+        let display = look.display;
         let out = if self.is_closed(id, mode) {
             // It stands beside floats and not around them.
             run.high = run.high.min(y);
@@ -619,8 +718,10 @@ impl Flow {
                 loop {
                     let (from, to) = run.free(y, 0.01);
                     let room = to - from - m.along().max(0.0);
+                    // A word that is too long does not send it down: it reaches
+                    // out of the box, or is cut off by it.
                     let need = match is_auto {
-                        true => self.wide(id, l)[0].min(size),
+                        true => self.bounds(id, l, Some(run.line), &e).0.min(size),
                         false => size,
                     };
                     let next = run.under_next(y);
@@ -644,9 +745,17 @@ impl Flow {
             let mut known = [None; 2];
             known[l] = Some(size);
             let mut whole = [Some(run.line); 2];
-            whole[b] = run.base;
+            whole[b] = base;
+            known[b] = filled.map(|f| {
+                let (least, most) = self.bounds(id, b, run.base, &e);
+                f.min(most).max(least)
+            });
             let mut room = [Room::Most; 2];
             room[l] = Room::Is(size);
+            if look.mode.vertical != mode.vertical {
+                self.turned.insert(id);
+                room[b] = self.orthogonal_room(id, b, run.base, &e);
+            }
             let ask = Ask {
                 known,
                 room,
@@ -655,12 +764,21 @@ impl Flow {
                 lift: 0.0,
                 loose: false,
             };
+            if look.columns.is_some() {
+                self.set_outer_columns(id, run, y);
+            }
             let got = self.by_itself(id, ask);
+            let [first, mut last] = self.lines_from(id, &got, mode);
+            // Blocks that scroll have always stood on their lower margin.
+            let is_plain = !(display.is_flex() || display.is_grid() || display.is_table());
+            if is_plain && !shows_all(look.overflow) && !look.apart {
+                last = Some(got.size[b] + m.after);
+            }
             Out {
                 block: got.size[b],
                 trail: Strut::of(m.after, soft),
-                first: got.first,
-                last: got.last,
+                first,
+                last,
                 mixed: false,
                 high: 0.0,
                 settled: true,
@@ -670,8 +788,10 @@ impl Flow {
             let inner = mode.sides(e.inner());
             let told = Told {
                 line: size,
-                block: None,
-                base: run.base,
+                around: run.line,
+                block: filled,
+                base,
+                far: run.base.or(run.far),
                 lead: inner.before == 0.0,
                 near: match run.lead && inner.before == 0.0 {
                     true => run.near,
@@ -694,6 +814,13 @@ impl Flow {
         p.at = at;
         p.moved = moved;
         p.margin = e.margin;
+        // Those that take what is left are told as wide as that made them.
+        let sides = mode.sides([0, 1, 2, 3]);
+        for (i, room) in [(sides.start, start), (sides.end, run.line - start - size)] {
+            if e.auto[i] {
+                p.margin[i] = room;
+            }
+        }
         run.placed.push(id);
         if hollow && !out.settled {
             run.strut = strut;
@@ -726,19 +853,27 @@ impl Flow {
             // agrees on whether they are vertical.
             let mode = look.mode;
             let (l, b) = (mode.line(), mode.block());
-            let e = flow.edges(id, Some(told.line));
+            let e = flow.edges(id, Some(told.around));
             let inner = mode.sides(e.inner());
             let mut named = told
                 .block
                 .or_else(|| flow.named(id, look.size[b], b, told.base, &e));
             let ratio = look
                 .ratio
-                .filter(|_| named.is_none() && acts_auto(look.size[b], told.base));
+                .filter(|_| named.is_none() && acts_auto_across(look.size[b], told.base));
             if let Some(r) = ratio {
-                named = Some(across_ratio(told.line, r.0, b, look.border_box, &e));
+                named = Some(across_ratio(told.line, r.0, b, look.border_box && !r.1, &e));
             }
-            let (least, most) = flow.bounds(id, b, told.base, &e);
+            let (mut least, most) = flow.bounds(id, b, told.base, &e);
             let base = named.map(|h| (h.min(most).max(least) - inner.across()).max(0.0));
+            let mut far = told.far.filter(|_| flow.reaching && base.is_none());
+            let up = flow.node(id).parent;
+            if let (Some(h), true) = (far, look.sheds && flow.root == Some(up)) {
+                // The body is as high as the page.
+                let own = h - mode.sides(e.margin).across();
+                least = least.max(own);
+                far = Some((own - inner.across()).max(0.0));
+            }
             flow.store_edges(id, &e);
             let line = (told.line - inner.along()).max(0.0);
             let across = [inner.start, inner.end];
@@ -749,6 +884,7 @@ impl Flow {
                 mode,
                 line,
                 base,
+                far,
                 floats,
                 left: left + from,
                 top: top + inner.before,
@@ -790,6 +926,7 @@ impl Flow {
             if ratio.is_some() && grows_past_shape(&look, b) {
                 size = size.max(whole);
             }
+            let (least, most) = limits_by(&look, b, whole, (least, most));
             size = size.min(most).max(least);
             // The margin of the last box goes out where the block ends with it.
             let mut trail = Strut::of(own, look.soft[1]);
@@ -881,7 +1018,7 @@ impl Flow {
         let e = self.edges(id, Some(run.line));
         let m = mode.sides(e.margin);
         let mut whole = [Some(run.line); 2];
-        whole[b] = run.base;
+        whole[b] = self.base_for(run, id);
         let mut room = [Room::Most; 2];
         room[l] = Room::Is((run.line - m.along()).max(0.0));
         let ask = Ask {
@@ -905,7 +1042,7 @@ impl Flow {
             .filter(|_| !mode.vertical && !mode.reversed && !run.mode.reversed)
             .map(|a| a.form([w, h], [e.margin, e.border, e.padding]));
         let sides = [run.left, run.left + run.line];
-        let (x, y) = run.floats.put(look.float, from, [w, h], sides, form);
+        let (x, y) = run.floats.put(id, look.float, from, [w, h], sides, form);
         let moved = self.moved(id, whole);
         let p = &mut self.node_mut(id).place;
         p.at = [run.start_of(x, w) + m.start, y - run.top + m.before];
@@ -967,7 +1104,7 @@ impl Flow {
                 + 2 * u32::from(self.is_formula(id));
             self.deeper(by, |flow| flow.closed_block(id, ask))
         };
-        let got = self.lines_seen(id, &ask, got);
+        let got = self.lines_seen(id, got);
         if !self.cut {
             self.node_mut(id).is_done(Done::ByItself(ask, got));
             self.gain();
@@ -977,33 +1114,30 @@ impl Flow {
     /// Whether others can stand on the lines in a box depends on the box too:
     /// not on those of one that keeps to itself, and what is scrolled out of
     /// sight does not take them along.
-    fn lines_seen(&mut self, id: Id, ask: &Ask, mut got: Got) -> Got {
+    fn lines_seen(&mut self, id: Id, mut got: Got) -> Got {
         let look = &self.node(id).look;
         if look.apart {
             (got.first, got.last) = (None, None);
             return got;
         }
-        if shows_all(look.overflow) || look.mode.vertical {
+        if shows_all(look.overflow) || matches!(self.node(id).kind, Kind::Replaced(_)) {
             return got;
         }
-        if matches!(self.node(id).kind, Kind::Replaced(_)) {
-            return got;
-        }
-        let high = got.size[1];
+        let high = got.size[look.mode.block()];
         let within = |y: f32| y.min(high).max(0.0);
-        // Buttons never scroll, so they stand on their text all the same.
-        if look.stands == Stands::Middle {
-            (got.first, got.last) = (got.first.map(within), got.last.map(within));
-            return got;
-        }
-        let display = look.display;
-        got.first = got.first.map(within);
-        got.last = match display.is_flex() || display.is_grid() || display.is_table() {
-            true => got.last.map(within),
-            // Blocks that scroll have always stood on their lower margin.
-            false => Some(high + self.edges(id, ask.whole[0]).margin[2]),
-        };
+        (got.first, got.last) = (got.first.map(within), got.last.map(within));
         got
+    }
+    /// The first and the last line of a box as one sees them that lays out its
+    /// blocks this way, from where they begin.
+    pub(crate) fn lines_from(&self, id: Id, got: &Got, mode: Mode) -> [Option<f32>; 2] {
+        let own = self.node(id).look.mode;
+        if own.vertical != mode.vertical {
+            return [None; 2];
+        }
+        let high = got.size[mode.block()];
+        let turns = own.vertical && own.from_right != mode.from_right;
+        [got.first, got.last].map(|y| y.map(|y| if turns { high - y } else { y }))
     }
     /// Only the size, where what is within is laid out again later on.
     pub(crate) fn size_of(&mut self, id: Id, ask: Ask) -> Got {
@@ -1029,7 +1163,7 @@ impl Flow {
             self.by_itself(id, ask)
         };
         let got = match is_core {
-            true => self.lines_seen(id, &ask, got),
+            true => self.lines_seen(id, got),
             false => got,
         };
         if self.cut {
@@ -1065,7 +1199,7 @@ impl Flow {
                 let l = look.size[other];
                 flow.named(id, l, other, ask.whole[other], e)
             })?;
-            Some(across_ratio(h, r.0, axis, look.border_box, e))
+            Some(across_ratio(h, r.0, axis, look.border_box && !r.1, e))
         };
         let by_shape = match named {
             None => by_ratio(self),
@@ -1082,7 +1216,8 @@ impl Flow {
                 if let (Room::Is(r), true) = (room, stretches) {
                     r
                 } else {
-                    let [least, most] = self.wide(id, axis);
+                    let more = self.by_shares(id, axis, e);
+                    let [least, most] = self.wide(id, axis).map(|w| w + more);
                     match (look.size[axis], room) {
                         (Len::MinContent, _) if ask.own => least,
                         (Len::MaxContent, _) if ask.own => most,
@@ -1106,11 +1241,11 @@ impl Flow {
         let look = self.node(id).look.clone();
         let mode = look.mode;
         let (l, b) = (mode.line(), mode.block());
-        let e = self.edges(id, ask.whole[0]);
+        let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
         let line_size = self.first_size(id, &ask, l, &e);
         self.title(id, Some(line_size - inner.along()), &e);
-        let e = self.edges(id, ask.whole[0]);
+        let e = self.edges_in(id, ask.whole);
         let inner = mode.sides(e.inner());
         let mut named = ask.known[b];
         if named.is_none() && ask.own {
@@ -1123,17 +1258,24 @@ impl Flow {
         }
         let ratio = look
             .ratio
-            .filter(|_| named.is_none() && acts_auto(look.size[b], ask.whole[b]));
+            .filter(|_| named.is_none() && acts_auto_across(look.size[b], ask.whole[b]));
         if let Some(r) = ratio {
-            named = Some(across_ratio(line_size, r.0, b, look.border_box, &e));
+            named = Some(across_ratio(line_size, r.0, b, look.border_box && !r.1, &e));
         }
-        let (least, most) = match ask.own && ask.known[b].is_none() {
+        let (mut least, most) = match ask.own && ask.known[b].is_none() {
             true => self.bounds(id, b, ask.whole[b], &e),
             false => (inner.across(), f32::INFINITY),
         };
         let base = named
             .filter(|_| !(ask.loose && b == 1 && ask.known[b].is_some()))
             .map(|h| (h.min(most).max(least) - inner.across()).max(0.0));
+        let mut far = None;
+        if self.reaching && self.root == Some(id) && named.is_none() && !look.is_out() {
+            // It is as high as the view.
+            let own = ask.whole[b].map(|h| h - mode.sides(e.margin).across());
+            least = least.max(own.unwrap_or(0.0));
+            far = own.map(|h| (h - inner.across()).max(0.0));
+        }
         self.store_edges(id, &e);
         let line = (line_size - inner.along()).max(0.0);
         let mut floats = Floats::default();
@@ -1147,6 +1289,7 @@ impl Flow {
             mode,
             line,
             base,
+            far,
             floats: &mut floats,
             left: 0.0,
             top: 0.0,
@@ -1189,12 +1332,22 @@ impl Flow {
         if ratio.is_some() && grows_past_shape(&look, b) {
             size = size.max(content + inner.across());
         }
+        let (least, most) = match ask.own && ask.known[b].is_none() {
+            true => limits_by(&look, b, content + inner.across(), (least, most)),
+            false => (least, most),
+        };
         let size = size.min(most).max(least);
         let free = size - inner.across() - content;
+        // What does not fit goes out at the end, unless it is said not to care.
+        let free = match &look.tracks {
+            Some(t) if t.safe.content_unsafe => free,
+            _ => free.max(0.0),
+        };
         let lift = ask.lift - up
             + match look.tracks.as_ref().and_then(|t| t.align_content) {
-                Some(AlignContent::Center) if free > 0.0 => free / 2.0,
-                Some(AlignContent::End) if free > 0.0 => free,
+                Some(AlignContent::Center) => free / 2.0,
+                Some(AlignContent::SpaceAround | AlignContent::SpaceEvenly) => free.max(0.0) / 2.0,
+                Some(AlignContent::End | AlignContent::FlexEnd) => free,
                 _ => 0.0,
             };
         self.settle(id, &placed, mode, line, size - inner.across(), lift);
@@ -1203,10 +1356,7 @@ impl Flow {
         whole[l] = line_size;
         whole[b] = size;
         self.node_mut(id).place.size = whole;
-        let base = |y: Option<f32>| {
-            y.filter(|_| !mode.vertical)
-                .map(|y| y + inner.before + lift)
-        };
+        let base = |y: Option<f32>| y.map(|y| y + inner.before + lift);
         Got {
             size: whole,
             first: base(first),
@@ -1252,11 +1402,18 @@ impl Flow {
 
     /// The size of something that has one of its own.
     pub(crate) fn replaced(&mut self, id: Id, ask: Ask) -> Got {
-        let Kind::Replaced(natural) = self.node(id).kind else {
+        let Kind::Replaced(mut natural) = self.node(id).kind else {
             return Got::default();
         };
         let look = self.node(id).look.clone();
-        let e = self.edges(id, ask.whole[0]);
+        for i in 0..2 {
+            // One that is not to go by its contents has no size of its own.
+            if look.ignores_contents[i] {
+                natural.size[i] = Some(look.instead[i]);
+                natural.ratio = None;
+            }
+        }
+        let e = self.edges_in(id, ask.whole);
         self.store_edges(id, &e);
         let mut size: [Option<f32>; 2] = std::array::from_fn(|i| {
             ask.known[i].or_else(|| {
@@ -1281,7 +1438,14 @@ impl Flow {
         };
         let bounds: [(f32, f32); 2] = std::array::from_fn(|i| match ask.own {
             true => {
-                let one = |l: Len| self.named(id, l, i, ask.whole[i], &e);
+                let by_itself = || {
+                    let other = size[1 - i].and_then(|o| by_ratio(o, i));
+                    other.or(natural.size[i].map(|n| n + edge[i]))
+                };
+                let one = |l: Len| match l {
+                    l if is_by_contents(l) => by_itself(),
+                    l => self.named(id, l, i, ask.whole[i], &e),
+                };
                 let least = one(look.min[i]).unwrap_or(0.0).max(edge[i]);
                 (least, one(look.max[i]).unwrap_or(f32::INFINITY).max(least))
             }
@@ -1362,6 +1526,7 @@ impl Flow {
             Stands::Middle => Some(text(room)),
             Stands::Top => Some(text(natural.size[1].unwrap_or(room))),
         };
+        let last = last.filter(|_| !look.mode.vertical);
         Got {
             size,
             first: last,
@@ -1403,7 +1568,9 @@ impl Flow {
         let start = match look.tracks.as_ref().and_then(|t| t.justify_self) {
             _ if ke.auto[1] || ke.auto[3] => start,
             Some(AlignItems::Center) => start + left / 2.0,
-            Some(AlignItems::End | AlignItems::FlexEnd) => start + left,
+            Some(
+                AlignItems::End | AlignItems::FlexEnd | AlignItems::SelfEnd | AlignItems::Right,
+            ) => start + left,
             _ => start,
         };
         let ask = Ask {

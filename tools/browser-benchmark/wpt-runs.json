@@ -1,0 +1,109 @@
+[
+  {
+    "id": 4839585776140288,
+    "browser_name": "chrome",
+    "browser_version": "162.0.8223.0",
+    "os_name": "linux",
+    "os_version": "22.04",
+    "revision": "378208ebc4",
+    "full_revision_hash": "378208ebc46feee452369329e2c06599f1d27ac8",
+    "results_url": "https://storage.googleapis.com/wptd/378208ebc46feee452369329e2c06599f1d27ac8/chrome-162.0.8223.0-linux-22.04-403c79fdb8-summary_v2.json.gz",
+    "created_at": "2026-12-18T05:04:23.275297Z",
+    "time_start": "2026-12-18T00:37:26.702Z",
+    "time_end": "2026-12-18T02:07:36.482Z",
+    "raw_results_url": "https://storage.googleapis.com/wptd-results/378208ebc46feee452369329e2c06599f1d27ac8/chrome-162.0.8223.0-linux-22.04-403c79fdb8/report.json",
+    "labels": [
+      "canary",
+      "chrome",
+      "experimental",
+      "master",
+      "taskcluster",
+      "user:chromium-wpt-export-bot"
+    ]
+  },
+  {
+    "id": 6328416551567360,
+    "browser_name": "firefox",
+    "browser_version": "164.0a1",
+    "os_name": "linux",
+    "os_version": "22.04",
+    "revision": "378208ebc4",
+    "full_revision_hash": "378208ebc46feee452369329e2c06599f1d27ac8",
+    "results_url": "https://storage.googleapis.com/wptd/378208ebc46feee452369329e2c06599f1d27ac8/firefox-164.0a1-linux-22.04-234f88927e-summary_v2.json.gz",
+    "created_at": "2026-12-18T05:04:07.64598Z",
+    "time_start": "2026-12-18T02:26:11.806Z",
+    "time_end": "2026-12-18T04:38:31.354Z",
+    "raw_results_url": "https://storage.googleapis.com/wptd-results/378208ebc46feee452369329e2c06599f1d27ac8/firefox-164.0a1-linux-22.04-234f88927e/report.json",
+    "labels": [
+      "experimental",
+      "firefox",
+      "master",
+      "nightly",
+      "taskcluster",
+      "user:chromium-wpt-export-bot"
+    ]
+  },
+  {
+    "id": 5463890411126784,
+    "browser_name": "safari",
+    "browser_version": "259 preview",
+    "os_name": "mac",
+    "os_version": "27.30",
+    "revision": "378208ebc4",
+    "full_revision_hash": "378208ebc46feee452369329e2c06599f1d27ac8",
+    "results_url": "https://storage.googleapis.com/wptd/378208ebc46feee452369329e2c06599f1d27ac8/safari-259_preview-mac-27.30-234736b8fb-summary_v2.json.gz",
+    "created_at": "2026-12-18T06:30:34.928115Z",
+    "time_start": "2026-12-18T02:45:51.123Z",
+    "time_end": "2026-12-18T06:23:04.2Z",
+    "raw_results_url": "https://storage.googleapis.com/wptd-results/378208ebc46feee452369329e2c06599f1d27ac8/safari-259_preview-mac-27.30-234736b8fb/report.json",
+    "labels": [
+      "experimental",
+      "github-actions",
+      "master",
+      "preview",
+      "safari"
+    ]
+  },
+  {
+    "id": 5955704121458688,
+    "browser_name": "ladybird",
+    "browser_version": "1.0-8fef7d87513",
+    "os_name": "linux",
+    "os_version": "26.04",
+    "revision": "378208ebc4",
+    "full_revision_hash": "378208ebc46feee452369329e2c06599f1d27ac8",
+    "results_url": "https://storage.googleapis.com/wptd/378208ebc46feee452369329e2c06599f1d27ac8/ladybird-1.0-8fef7d87513-linux-26.04-6bfb4cd1b4-summary_v2.json.gz",
+    "created_at": "2026-12-18T01:24:53.435799Z",
+    "time_start": "2026-12-18T01:06:21.342Z",
+    "time_end": "2026-12-18T01:17:04.881Z",
+    "raw_results_url": "https://storage.googleapis.com/wptd-results/378208ebc46feee452369329e2c06599f1d27ac8/ladybird-1.0-8fef7d87513-linux-26.04-6bfb4cd1b4/report.json",
+    "labels": [
+      "experimental",
+      "ladybird",
+      "master",
+      "nightly"
+    ]
+  },
+  {
+    "id": 5352057515802624,
+    "browser_name": "servo",
+    "browser_version": "Servo 0.9.0-e6a7c8e27",
+    "os_name": "linux",
+    "os_version": "22.04",
+    "revision": "378208ebc4",
+    "full_revision_hash": "378208ebc46feee452369329e2c06599f1d27ac8",
+    "results_url": "https://storage.googleapis.com/wptd/378208ebc46feee452369329e2c06599f1d27ac8/servo-Servo_0.9.0-e6a7c8e27-linux-22.04-09bab13f7f-summary_v2.json.gz",
+    "created_at": "2026-12-18T05:03:41.992439Z",
+    "time_start": "2026-12-18T01:06:45.052Z",
+    "time_end": "2026-12-18T03:12:01.904Z",
+    "raw_results_url": "https://storage.googleapis.com/wptd-results/378208ebc46feee452369329e2c06599f1d27ac8/servo-Servo_0.9.0-e6a7c8e27-linux-22.04-09bab13f7f/report.json",
+    "labels": [
+      "experimental",
+      "master",
+      "nightly",
+      "servo",
+      "taskcluster",
+      "user:chromium-wpt-export-bot"
+    ]
+  }
+]

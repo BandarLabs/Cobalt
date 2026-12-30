@@ -6,10 +6,13 @@ use kobo_page::cookies::{Jar, Why};
 use kobo_page::live::Options;
 use kobo_page::net::{Arrival, Head, Request};
 use kobo_page::url::Url;
-use std::io::{BufRead, BufReader, Read, Write};
+use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The connection of a request that is going on, so that it can be cut.
 pub type Line = Arc<Mutex<Option<TcpStream>>>;
@@ -19,8 +22,65 @@ pub fn cut(line: &Line) {
     }
 }
 
+/// Whether somebody listens at this port of the test server, and whether it is
+/// one of its safe ones.
+pub fn is_safe_port(port: Option<u16>) -> Option<bool> {
+    match port? {
+        8000 | 8001 => Some(false),
+        8443 | 8444 => Some(true),
+        _ => None,
+    }
+}
+/// Whom to believe that they are the test server: whoever the suite vouches for.
+fn trust(suite: &Path) -> Result<Arc<ClientConfig>, String> {
+    static ALL: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
+    let read = || {
+        let of = suite.join("tools/certs/cacert.pem");
+        let own = CertificateDer::from_pem_file(of).map_err(|e| e.to_string())?;
+        let mut roots = RootCertStore::empty();
+        roots.add(own).map_err(|e| e.to_string())?;
+        let all = ClientConfig::builder().with_root_certificates(roots);
+        Ok(Arc::new(all.with_no_client_auth()))
+    };
+    ALL.get_or_init(read).clone()
+}
+/// A connection as the address wants it.
+enum Stream {
+    Open(TcpStream),
+    Safe(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+impl Read for Stream {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Stream::Open(s) => s.read(to),
+            // The server hangs up without a word when it is done.
+            Stream::Safe(s) => match s.read(to) {
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+                other => other,
+            },
+        }
+    }
+}
+impl Write for Stream {
+    fn write(&mut self, from: &[u8]) -> io::Result<usize> {
+        match self {
+            Stream::Open(s) => s.write(from),
+            Stream::Safe(s) => s.write(from),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Stream::Open(s) => s.flush(),
+            Stream::Safe(s) => s.flush(),
+        }
+    }
+}
+
 pub struct Call {
     pub server: String,
+    /// Where the public checks are. Without them the server is one that answers
+    /// for all addresses itself.
+    pub suite: Option<PathBuf>,
     pub id: u64,
     pub request: Request,
     pub jar: Arc<Mutex<Jar>>,
@@ -40,8 +100,8 @@ impl Call {
     }
     fn exchange(&mut self) -> Result<(), String> {
         let mut why = self.request.why();
+        let mut url = Url::parse(&self.request.url, None).ok_or("not an address")?;
         for _ in 0..20 {
-            let url = Url::parse(&self.request.url, None).ok_or("not an address")?;
             let mut c = BufReader::new(self.send(&url, &why)?);
             let mut head = read_head(&mut c)?;
             while head.status < 200 {
@@ -56,12 +116,21 @@ impl Call {
             let moved = matches!(head.status, 301 | 302 | 303 | 307 | 308);
             if let (true, true, Some(to)) = (self.request.follow, moved, to) {
                 let r = &mut self.request;
-                r.url = Url::parse(to, Some(&url)).ok_or("bad redirect")?.href();
-                if head.status == 303 || (r.method == "POST" && head.status < 303) {
-                    r.method = "GET".into();
-                    r.body = Default::default();
+                if let Some(why) = r.refuses(&head) {
+                    return Err(why.into());
                 }
+                let mut next = Url::parse(to, Some(&url)).ok_or("bad redirect")?;
+                if next.fragment.is_none() {
+                    next.fragment.clone_from(&url.fragment);
+                }
+                let next = r.led_to(next);
+                if let Some(head) = r.is_stopped_at(&next) {
+                    self.tell(Arrival::Head(head));
+                    return Ok(());
+                }
+                r.is_sent_on(&head, &url, &next);
                 why = why.through(&url.href(), &r.method);
+                url = next;
                 continue;
             }
             let none = self.request.method == "HEAD" || matches!(head.status, 204 | 304);
@@ -70,17 +139,31 @@ impl Call {
         }
         Err("too many redirects".into())
     }
-    fn send(&self, url: &Url, why: &Why) -> Result<TcpStream, String> {
+    fn connect(&self, url: &Url) -> Result<Stream, String> {
+        let Some(suite) = &self.suite else {
+            let c = TcpStream::connect(&self.server).map_err(|e| e.to_string())?;
+            *self.line.lock().expect("no thread panics") = c.try_clone().ok();
+            return Ok(Stream::Open(c));
+        };
+        let is_safe = is_safe_port(url.port).ok_or("nobody listens there")?;
+        if is_safe != (url.scheme == "https") {
+            return Err("the server speaks otherwise at this port".into());
+        }
+        let host = self.server.rsplit_once(':').map_or(&*self.server, |s| s.0);
+        let c = TcpStream::connect((host, url.port.unwrap_or(0))).map_err(|e| e.to_string())?;
+        *self.line.lock().expect("no thread panics") = c.try_clone().ok();
+        if !is_safe {
+            return Ok(Stream::Open(c));
+        }
+        let name = url.hostname().trim_end_matches('.').to_string();
+        let name = ServerName::try_from(name).map_err(|e| e.to_string())?;
+        let safe = ClientConnection::new(trust(suite)?, name).map_err(|e| e.to_string())?;
+        Ok(Stream::Safe(Box::new(StreamOwned::new(safe, c))))
+    }
+    fn send(&self, url: &Url, why: &Why) -> Result<Stream, String> {
         let text = |e: std::io::Error| e.to_string();
         let r = &self.request;
-        // The server's second port is the one after its first, as in the names.
-        let mut server = self.server.clone();
-        if let (Some(8001), Some((host, port))) = (url.port, self.server.rsplit_once(':')) {
-            let port: u16 = port.parse().map_err(|_| "a server without a port")?;
-            server = format!("{host}:{}", port + 1);
-        }
-        let mut c = TcpStream::connect(server).map_err(text)?;
-        *self.line.lock().expect("no thread panics") = c.try_clone().ok();
+        let mut c = self.connect(url)?;
         let mut list = r.headers.clone();
         let mut add = |k: &str, v: String| {
             if !list.iter().any(|h| h.0.eq_ignore_ascii_case(k)) {
@@ -123,9 +206,10 @@ impl Call {
             sent += part.len();
             self.tell(Arrival::Sent(sent));
         }
+        let _ = c.flush();
         Ok(c)
     }
-    fn body(&self, head: &Head, mut c: BufReader<TcpStream>) -> Result<(), String> {
+    fn body(&self, head: &Head, mut c: BufReader<Stream>) -> Result<(), String> {
         let find = |n| head.header(n).unwrap_or("").to_ascii_lowercase();
         let mut packed = Vec::new();
         let encoding = find("content-encoding");
@@ -167,12 +251,13 @@ impl Call {
             }
         }
         if !packed.is_empty() {
-            self.tell(Arrival::Data(unpack(&packed).ok_or("cannot be unpacked")?));
+            let whole = unpack(&encoding, &packed).ok_or("cannot be unpacked")?;
+            self.tell(Arrival::Data(whole));
         }
         Ok(())
     }
 }
-fn read_head(c: &mut BufReader<TcpStream>) -> Result<Head, String> {
+fn read_head(c: &mut BufReader<Stream>) -> Result<Head, String> {
     let mut lines = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -213,8 +298,25 @@ fn read_head(c: &mut BufReader<TcpStream>) -> Result<Head, String> {
             .collect(),
     })
 }
-/// Undoes gzip or deflate, whichever it is.
-fn unpack(d: &[u8]) -> Option<Vec<u8>> {
+fn unpack_brotli(mut d: &[u8]) -> Option<Vec<u8>> {
+    use kobo_page::streams::compress::{Decompressor, Format};
+    let (mut with, mut all) = (Decompressor::new(Format::Brotli), Vec::new());
+    while !with.is_done() {
+        let mut out = Vec::new();
+        let more = with.push(&mut d, &mut out).ok()?;
+        all.append(&mut out);
+        if !more {
+            return None;
+        }
+    }
+    Some(all)
+}
+/// Undoes what a server has packed with. Of gzip and deflate it looks which it
+/// is.
+pub fn unpack(encoding: &str, d: &[u8]) -> Option<Vec<u8>> {
+    if encoding == "br" {
+        return unpack_brotli(d);
+    }
     use miniz_oxide::inflate::{decompress_to_vec, decompress_to_vec_zlib};
     if !d.starts_with(&[0x1f, 0x8b]) {
         return decompress_to_vec_zlib(d)

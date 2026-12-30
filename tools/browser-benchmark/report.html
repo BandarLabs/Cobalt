@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browse · Browser comparison</title>
+<style>
+:root{--ink:#152638;--muted:#42576a;--rule:#cdd7df;--blue:#17549e;--paper:#f5f8fb}
+*{box-sizing:border-box}body{font:16px/1.5 system-ui;color:var(--ink);margin:0;border-top:6px solid var(--blue)}
+main{width:min(1160px,94%);margin:48px auto 96px}
+h1{font-size:clamp(32px,5vw,58px);letter-spacing:-.04em;margin:8px 0 0}
+h2{border-top:1px solid var(--rule);padding-top:24px;margin:40px 0 12px;font-size:26px}
+h3{margin:32px 0 8px;overflow-wrap:anywhere}p{color:var(--muted);max-width:76ch}
+small{font-weight:700;letter-spacing:.15em;color:var(--blue)}
+a{color:var(--blue)}input{padding:8px 12px;border:1px solid var(--muted);font:inherit;border-radius:6px}
+:focus-visible{outline:3px solid #105fb5;outline-offset:3px}
+.scroll{overflow:auto;margin:16px 0}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+td,th{padding:10px 12px;border-bottom:1px solid var(--rule);text-align:right;font-variant-numeric:tabular-nums}
+th,tbody tr:nth-child(even){background:var(--paper)}td:first-child,th:first-child{text-align:left}
+.bar{display:grid;align-items:center;gap:16px;grid-template-columns:84px 1fr 200px;margin:12px 0}
+progress{width:100%;height:18px;accent-color:var(--blue)}span{text-align:right;font-variant-numeric:tabular-nums}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}img{width:100%;border:1px solid var(--rule)}
+figure{margin:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:640px){.bar{grid-template-columns:1fr auto;gap:4px}.bar progress{grid-area:2/1/3/3}.pair{grid-template-columns:1fr}}
+</style>
+<main><small>COBALT / BROWSE</small><h1>Browser comparison</h1>
+<p>Each suite measures a different part of browsing. Missing suites are unmeasured. Host runs cannot establish e-ink speed, battery life or physical readability.</p>
+<!--results-->
+</main>
+<script>
+document.querySelector('#filter')?.addEventListener('input', event => {
+  const q=event.target.value.toLowerCase();
+  for(const row of document.querySelectorAll('#areas tbody tr'))
+    row.hidden=!row.cells[0].textContent.toLowerCase().includes(q);
+});
+</script></html>

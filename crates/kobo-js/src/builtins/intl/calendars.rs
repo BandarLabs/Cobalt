@@ -31,9 +31,9 @@ pub const CALENDARS: [&str; 16] = [
 
 /// Patterns in the order of [`Locale::dates`], for the calendar of the
 /// standard and for those a language never writes in digits.
-const ISO: &str = "y-MM-dd|y-MM|MM-dd|y MMM d|y MMM|MMM d|y MMMM d|y MMMM|MMMM d|@, E\
-                   |y MMMM d, EEEE|y MMM d|y-MM-dd";
-const SPELT: &str = "d MMMM y|MMMM y|d MMMM|d MMMM y|MMMM y|d MMMM|d MMMM y|MMMM y|d MMMM|E, @\
+const ISO: &str =
+    "y-MM-dd|y-MM|MM-dd|y MMM d|y MMM|MMM d|y MMMM d|y MMMM|MMMM d|y MMMM d, EEEE|y MMM d|y-MM-dd";
+const SPELT: &str = "d MMMM y|MMMM y|d MMMM|d MMMM y|MMMM y|d MMMM|d MMMM y|MMMM y|d MMMM\
                      |EEEE, d MMMM y|d MMMM y|d MMMM y";
 
 /// A day as a calendar shows it.
@@ -117,10 +117,19 @@ pub fn pattern(data: &'static Locale, cal: Cal, which: usize, era: Option<usize>
         Cal::Hebrew => matches!(data.language, "en" | "he"),
         _ => is_islamic(cal) && data.language == "ar",
     };
+    // Neither of these has a pattern of its own for the long style.
+    let at = |list: &'static str| {
+        let which = if which == place::LONG {
+            place::LONG_NAME
+        } else {
+            which
+        };
+        list.split('|').nth(which).unwrap_or_default()
+    };
     let text = if cal == Cal::Iso {
-        ISO.split('|').nth(which).unwrap_or_default()
+        at(ISO)
     } else if spelt && data.language == "en" {
-        SPELT.split('|').nth(which).unwrap_or_default()
+        at(SPELT)
     } else if spelt {
         data.date(match which {
             place::NUMERIC..place::SHORT_NAME => which + place::LONG_NAME,
@@ -254,7 +263,7 @@ fn chinese(data: &'static Locale, items: Vec<Item>, named: bool) -> Vec<Item> {
 /// What the language has under a word of the table, or else English.
 #[inline(never)]
 fn named(data: &'static Locale, key: &str) -> &'static str {
-    let english = || words::date(&super::data::LOCALES[0], key);
+    let english = || words::date(super::data::english(), key);
     words::date(data, key).or_else(english).unwrap_or_default()
 }
 

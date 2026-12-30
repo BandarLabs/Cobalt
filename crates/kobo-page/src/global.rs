@@ -27,6 +27,8 @@ struct Global {
     /// What `nonce` says. It is kept out of the attribute, where a style sheet
     /// could read it.
     nonces: HashMap<NodeId, Text>,
+    /// Those whose attribute has just been emptied and keep what it said.
+    hiding: Vec<NodeId>,
 }
 impl Part for Global {
     fn as_any(&self) -> &dyn Any {
@@ -37,6 +39,7 @@ impl Part for Global {
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.nonces.retain(|&n, _| !gone(n));
+        self.hiding.retain(|&n| !gone(n));
     }
 }
 
@@ -73,7 +76,9 @@ pub fn install(vm: &mut Vm) {
             rw("contentEditable", editable, set_editable),
             ro("isContentEditable", |vm, c| {
                 let n = html_this(vm, c)?;
-                Ok(Value::bool(is_editable(&page(vm).dom, n)))
+                Ok(Value::bool(
+                    crate::focus::editing_host(page(vm), n).is_some(),
+                ))
             }),
             rw(
                 "innerText",
@@ -250,10 +255,32 @@ fn set_nonce(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 
+/// Empties the `nonce` attribute of an element that came into a page whose
+/// server has sent rules. What it said is left to scripts, which a style sheet
+/// that somebody has smuggled in is not.
+pub fn hide_nonce(vm: &mut Vm, n: NodeId) {
+    let p = page(vm);
+    let name = local_name!("nonce");
+    let Some(t) = p.dom.attr(n, &name).filter(|t| !t.is_empty()).cloned() else {
+        return;
+    };
+    let doc = p.dom.node(n).doc;
+    if !crate::csp::is_sent_with_rules(p, doc) {
+        return;
+    }
+    let own = p.part::<Global>();
+    own.nonces.entry(n).or_insert(t);
+    own.hiding.push(n);
+    p.dom.set_attr(n, name, Text::new());
+}
 /// Something about an attribute of any element that is not plain reflection.
 pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName) {
     if *name == local_name!("nonce") {
-        page(vm).part::<Global>().nonces.remove(&n);
+        let own = page(vm).part::<Global>();
+        match own.hiding.iter().position(|&h| h == n) {
+            Some(i) => _ = own.hiding.swap_remove(i),
+            None => _ = own.nonces.remove(&n),
+        }
     }
 }
 pub fn cloned(p: &mut Page, from: NodeId, to: NodeId) {
@@ -477,7 +504,7 @@ pub fn tab_index(vm: &mut Vm, n: NodeId) -> Res<Value> {
 // ---- Editing ----
 
 /// What `contenteditable` on this element itself says.
-fn own_editable(dom: &Dom, n: NodeId) -> Option<&'static str> {
+pub fn own_editable(dom: &Dom, n: NodeId) -> Option<&'static str> {
     let t = html_attr(dom, n, &local_name!("contenteditable"))?;
     if t.is_empty() || t.eq_ignore_case("true") {
         Some("true")

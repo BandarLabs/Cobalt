@@ -78,6 +78,15 @@ pub fn double(vm: &mut Vm, v: Value) -> Res<f64> {
     }
     Err(vm.type_error("The provided double value is non-finite."))
 }
+/// `float`, which has less room and refuses what does not fit into it.
+pub fn float(vm: &mut Vm, v: Value) -> Res<f64> {
+    let x = vm.to_number(v)?;
+    let x = x as f32;
+    if x.is_finite() {
+        return Ok(f64::from(x));
+    }
+    Err(vm.type_error("The provided float value is non-finite."))
+}
 /// `[EnforceRange]` for an integer type between these ends.
 pub fn enforce(vm: &mut Vm, v: Value, low: f64, high: f64) -> Res<f64> {
     let x = vm.to_number(v)?;
