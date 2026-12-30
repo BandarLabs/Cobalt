@@ -1291,8 +1291,9 @@ impl Flow {
             };
             let known = base.map(|h| h + inner.across());
             let spot = flow.enter_page(id, &e, known, most);
+            let aside = flow.aside_of(&mut run, 0.0);
             flow.flow(&mut run, &kids);
-            flow.stand_mark(&mut run);
+            flow.stand_mark(&mut run, aside);
             let mark = flow.room_for_mark(id, run.first);
             if mark > 0.0 && run.y < mark {
                 run.y = mark;
@@ -1374,17 +1375,25 @@ impl Flow {
             _ => 0.0,
         }
     }
-    /// The mark of an item goes along with its first line, which floats may
-    /// push in. Keeps in mind how far that is.
-    fn stand_mark(&mut self, run: &mut Run) {
+    /// How far floats push in a line of an item so far down in it.
+    fn aside_of(&self, run: &mut Run, at: f32) -> f32 {
+        let is_item = self.node(run.owner).look.display == Display::ListItem;
+        match is_item && run.floats.reaches(run.top + at) {
+            true => run.free(at, 0.0).0.max(0.0),
+            false => 0.0,
+        }
+    }
+    /// The mark of an item goes along with its first line. Keeps in mind how far
+    /// that is pushed in. Where there is no line, only floats that came before
+    /// the item count, which is `aside`.
+    fn stand_mark(&mut self, run: &mut Run, aside: f32) {
         let id = run.owner;
         if self.node(id).look.display != Display::ListItem {
             return;
         }
-        let at = run.first.unwrap_or(0.0);
-        let aside = match run.floats.reaches(run.top + at) {
-            true => run.free(at, 0.0).0.max(0.0),
-            false => 0.0,
+        let aside = match run.first {
+            Some(at) => self.aside_of(run, at),
+            None => aside,
         };
         let n = self.node_mut(id);
         if aside > 0.0 {
@@ -1806,7 +1815,8 @@ impl Flow {
         e: &Edges,
     ) -> (f32, f32) {
         let (least, most) = self.carried(id, axis, limits, wholes, e);
-        if most >= limits.1 {
+        // That is so only where the shape says how large it is.
+        if most >= limits.1 || self.shaped(id, axis, wholes[1], e).is_none() {
             return (least, most);
         }
         let own = self.past_shape(id, axis, 0.0, wholes[0], e);
@@ -1954,7 +1964,7 @@ impl Flow {
         } else {
             self.flow(&mut run, &kids);
         }
-        self.stand_mark(&mut run);
+        self.stand_mark(&mut run, 0.0);
         let mark = self.room_for_mark(id, run.first);
         run.strut = run.strut.at_end(&look);
         let edge = mode.sides(e.padding).after;
