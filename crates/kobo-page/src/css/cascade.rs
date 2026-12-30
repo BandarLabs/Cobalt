@@ -397,8 +397,10 @@ pub fn styled_part(vm: &mut Vm, n: NodeId, name: &str) -> Option<Key> {
     is_there.then_some(k)
 }
 fn group(vm: &mut Vm, k: Key) -> Rc<Group> {
-    let all = groups(vm, k.0);
-    let own = all.iter().find(|g| g.0 == k.1);
+    group_in(&groups(vm, k.0), k.1)
+}
+fn group_in(all: &[(u16, Rc<Group>)], which: u16) -> Rc<Group> {
+    let own = all.iter().find(|g| g.0 == which);
     own.map_or_else(no_rules, |g| g.1.clone())
 }
 fn no_rules() -> Rc<Group> {
@@ -611,7 +613,7 @@ pub fn moving(vm: &mut Vm, k: Key) -> Moving {
         }
     }
     Moving {
-        group: group(vm, k),
+        group: group_in(&all, k.1),
         made,
     }
 }
@@ -1012,21 +1014,22 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
         }
     }
     let d = done(vm, k);
-    let group = d.group.clone();
-    let said = group.said.borrow().iter().find(|s| s.0 == p).cloned();
-    if let Some((_, raw)) = said {
-        return raw;
-    }
+    let group = &d.group;
     if !group.names().has(p) {
         let long = props::long(p);
         if long.inherited() {
             return Raw::Inherit;
         }
-        let own = (k.1 == 0).then(|| super::hints::of_shape(page(vm), k.0, long.name));
-        return match own.flatten() {
-            Some(t) => Raw::Given(t, "".into()),
-            None => Raw::Initial,
-        };
+        if k.1 == 0 && super::hints::is_of_shape(p) {
+            if let Some(t) = super::hints::of_shape(page(vm), k.0, long.name) {
+                return Raw::Given(t, "".into());
+            }
+        }
+        return Raw::Initial;
+    }
+    // Only properties named by this group can be in its raw value cache.
+    if let Some((_, raw)) = group.said.borrow().iter().find(|s| s.0 == p) {
+        return raw.clone();
     }
     if k.1 != 0 && is_of_letters(props::long(p).name) && is_painted_over(vm, k.1) {
         return Raw::Inherit;
@@ -1756,7 +1759,7 @@ pub(super) fn customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
     if let Some(c) = done(vm, k).customs() {
         return c;
     }
-    let mut last = Rc::default();
+    let mut last = None;
     for k in line(vm, k, |s, k| s.customs_of(*k).is_some()) {
         let d = done(vm, k);
         let own = d.customs().unwrap_or_else(|| {
@@ -1798,9 +1801,9 @@ pub(super) fn customs(vm: &mut Vm, k: Key) -> Rc<Customs> {
             d.customs.replace(Some(own.clone()));
             own
         });
-        last = own;
+        last = Some(own);
     }
-    last
+    last.unwrap_or_default()
 }
 /// What the custom properties of some rules came to in one place, and what of
 /// further out they hang on. Wherever that is the same they come to the same.
@@ -2470,8 +2473,9 @@ fn details_content(vm: &mut Vm, n: NodeId) -> Key {
     (n, SLOT.with(|slot| pseudo(vm, slot)))
 }
 /// The elements from the outermost one that is not done to this one.
-fn line(vm: &mut Vm, k: Key, done: impl Fn(&Styles, &Key) -> bool) -> Vec<Key> {
-    let mut out = vec![k];
+fn line(vm: &mut Vm, k: Key, done: impl Fn(&Styles, &Key) -> bool) -> impl Iterator<Item = Key> {
+    // When the parent is ready, the element itself needs no allocation.
+    let mut out = Vec::new();
     let mut at = k;
     while let Some(u) = above(vm, at) {
         if done(styles(vm), &u) {
@@ -2480,8 +2484,7 @@ fn line(vm: &mut Vm, k: Key, done: impl Fn(&Styles, &Key) -> bool) -> Vec<Key> {
         out.push(u);
         at = u;
     }
-    out.reverse();
-    out
+    out.into_iter().rev().chain(std::iter::once(k))
 }
 fn plain_env(vm: &mut Vm, n: NodeId) -> Env {
     let doc = page(vm).dom.node(n).doc;
@@ -2879,13 +2882,16 @@ fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     if let Some(v) = shape_value(vm, k, p) {
         return v;
     }
-    if let Some(v) = styles(vm).done_of(k).and_then(|d| d.value(p)) {
+    let here = styles(vm).done_of(k);
+    if let Some(v) = here.and_then(|d| d.value(p)) {
         return v;
     }
-    let own = base(vm, k);
+    let ready = here.and_then(|d| d.base.get()).cloned();
+    let had_base = ready.is_some();
+    let initial = ready.unwrap_or_else(|| base(vm, k));
     if props::long(p).name == "font-size" {
         // It may be another even where nothing is said of it, by the family.
-        let v: Rc<str> = (super::value::number(own.env.em) + "px").into();
+        let v: Rc<str> = (super::value::number(initial.env.em) + "px").into();
         done(vm, k).keep(p, v.clone());
         return v;
     }
@@ -2893,11 +2899,16 @@ fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
     let mut takers = Vec::new();
     let mut at = k;
     let v = loop {
-        if let Some(v) = shape_value(vm, at, p) {
-            break v;
+        if at != k {
+            if let Some(v) = shape_value(vm, at, p) {
+                break v;
+            }
         }
-        if let Some(v) = done(vm, at).value(p) {
-            break v;
+        // Computing a missing base can itself populate the value cache.
+        if at != k || !had_base {
+            if let Some(v) = done(vm, at).value(p) {
+                break v;
+            }
         }
         let own = match raw(vm, at, p) {
             Raw::Inherit => match above(vm, at) {
@@ -2911,7 +2922,7 @@ fn own_value(vm: &mut Vm, k: Key, p: u16) -> Rc<str> {
             Raw::Initial => None,
             Raw::Given(t, base) => Some((t, base)),
         };
-        let b = base(vm, at);
+        let b = if at == k { initial } else { base(vm, at) };
         let (t, from): (Rc<str>, Rc<str>) = match own {
             Some((t, from)) => (by_outer_font(vm, at, p, t, &b.env), from),
             None => (props::long(p).initial.into(), "".into()),
@@ -3385,6 +3396,49 @@ mod tests {
         for (id, yes) in [("a", false), ("b", true), ("c", true), ("d", false)] {
             let n = by_id(&mut p, id);
             assert_eq!(is_shown(&mut p.vm, n), yes, "{id}");
+        }
+    }
+    #[test]
+    fn repeated_values_follow_their_own_ancestor_and_pseudo_element() {
+        let mut p = read(
+            "<style>
+             section { --size:10px; color:blue }
+             section.hot { --size:14px; color:red }
+             span { font-size:var(--size) }
+             span::before { content:'x'; font-size:2em }
+             </style><section id=a><div><span>one</span></div></section>
+             <section><div><span>two</span></div></section>",
+        );
+        p.eval(
+            "function see() {
+            return [...document.querySelectorAll('span')].map(n => {
+                const own = getComputedStyle(n), part = getComputedStyle(n, '::before');
+                return [part.fontSize, own.fontSize, own.color, part.color].join('/');
+            }).join('|');
+        }",
+        )
+        .unwrap();
+        let cold = "20px/10px/rgb(0, 0, 255)/rgb(0, 0, 255)";
+        let hot = "28px/14px/rgb(255, 0, 0)/rgb(255, 0, 0)";
+        for (class, first) in [("", cold), ("hot", hot), ("", cold)] {
+            p.eval(&format!("a.className='{class}'")).unwrap();
+            for _ in 0..2 {
+                assert_eq!(p.eval("see()").unwrap(), format!("{first}|{cold}"));
+            }
+        }
+    }
+    #[test]
+    fn shapes_with_shared_rules_keep_their_own_coordinates() {
+        let mut p = read("<svg><circle id=a cx='7'/><circle id=b cx='19'/></svg>");
+        let a = by_id(&mut p, "a");
+        let b = by_id(&mut p, "b");
+        for x in [7, 21, 7] {
+            p.eval(&format!(
+                "document.getElementById('a').setAttribute('cx', '{x}')"
+            ))
+            .unwrap();
+            assert_eq!(value(&mut p.vm, a, "cx"), format!("{x}px"));
+            assert_eq!(value(&mut p.vm, b, "cx"), "19px");
         }
     }
     #[test]
