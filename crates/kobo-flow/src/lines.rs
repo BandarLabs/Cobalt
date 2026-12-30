@@ -344,6 +344,16 @@ impl Flow {
         }
         out
     }
+    /// How wide the empty half is that a sign has which closes something, where
+    /// a text ends with one before a place.
+    fn half_at_end(&self, id: Id, to: u32) -> f32 {
+        let font = &self.node(id).look.font;
+        let last = self.letters_before(id, to)[1];
+        match last.filter(|_| !font.keeps_halves()) {
+            Some(c) if text::closes_wide(c) => font.size / 2.0,
+            _ => 0.0,
+        }
+    }
     /// Where a phrase that has no room on a line of its own ends that line, and
     /// how wide it is up to there.
     fn within_phrase(&self, id: Id, from: u32, to: u32, room: f32) -> Option<(u32, f32)> {
@@ -802,7 +812,10 @@ impl Flow {
                                     |b: usize| line.boxes[b].opened.is_some_and(|o| o >= c.item);
                                 c.parts == line.parts.len() && line.open().any(is_new)
                             });
-                            if wraps && !(skip && known) {
+                            // Nothing does in a box that holds no more than
+                            // this, which stays where the line ends.
+                            let holds = !matches!(items.get(i + 1), Some(Item::Close(_)));
+                            if wraps && !(skip && known && holds) {
                                 chance = Some(here(&line, i + 1));
                             }
                         }
@@ -835,10 +848,14 @@ impl Flow {
                             }
                             // White space of other widths has room beyond the
                             // end of the line.
+                            // So has the empty half of a sign that closes
+                            // something.
                             let hangs = cut == 0
                                 && line.x + width > room + SLACK
                                 && !line.parts.is_empty()
-                                && self.is_hanging(id, start, piece.to);
+                                && (self.is_hanging(id, start, piece.to)
+                                    || line.x + width - self.half_at_end(id, piece.to)
+                                        <= room + SLACK);
                             // A hyphen that will show has to fit too, and there
                             // may be more room for it below what floats here.
                             let next = items.get(i + 1);
@@ -1462,6 +1479,17 @@ impl Flow {
         let free = run.free(y, text::line_height(&*self.fonts, &owner));
         let beyond = (end - hangs - (free.1 - free.0 - indent)).max(0.0);
         hangs += if is_last { some.min(beyond) } else { some };
+        if beyond > SLACK && hangs == 0.0 && !owner.ruby_base {
+            let last = line.parts.last();
+            let half = last.map_or(0.0, |p| match p.what {
+                What::Text { to, .. } => self.half_at_end(p.id, to),
+                _ => 0.0,
+            });
+            // It gives way only where all the rest has room then.
+            if beyond <= half + SLACK {
+                hangs = half;
+            }
+        }
         // The inner ones end first.
         for b in line.boxes.iter_mut().rev() {
             if b.closed.is_none() {
@@ -1489,10 +1517,13 @@ impl Flow {
             TextAlign::End if is_turned => TextAlign::Start,
             a => a,
         };
+        // What is left on lines that run upwards is at the bottom.
+        let is_upward = owner.font.turned() == crate::style::Turned::Upward;
+        let starts_left = run.mode.reversed == (run.mode.vertical && is_upward);
         let share = match align {
             TextAlign::Start | TextAlign::Justify | TextAlign::Around | TextAlign::Between => 0.0,
-            TextAlign::Left if !run.mode.reversed => 0.0,
-            TextAlign::Right if run.mode.reversed => 0.0,
+            TextAlign::Left if starts_left => 0.0,
+            TextAlign::Right if !starts_left => 0.0,
             TextAlign::End | TextAlign::Left | TextAlign::Right => 1.0,
             TextAlign::Center => 0.5,
         };
@@ -1671,8 +1702,10 @@ impl Flow {
             let mut m = run.mode.sides(n.place.margin);
             let height = got.size[b];
             let [mut first, mut last] = self.lines_from(p.id, &got, run.mode);
-            if n.rare.as_ref().is_some_and(|r| r.lineless[0]) {
-                // A table with no line in its first row is like an empty box.
+            let rare = n.rare.as_ref();
+            if rare.is_some_and(|r| r.lineless[0] && r.has_one_row) {
+                // A table with one row and no line in it is like an empty box.
+                // Among several the first one still says where it stands.
                 (first, last) = (None, None);
             }
             if from_below {
@@ -1841,6 +1874,10 @@ impl Flow {
                         let is_wide = |a: char| text::is_wide(a) || text::is_wide(b);
                         if !by_word && before.replace(last).is_some_and(is_wide) {
                             between.push(p.x);
+                        }
+                        if let Some(at) = text::gap_at_end(t).filter(|_| !by_word) {
+                            let at = from + at as u32;
+                            between.push(p.x + self.width_of(p.id, from, at));
                         }
                     }
                 } else {

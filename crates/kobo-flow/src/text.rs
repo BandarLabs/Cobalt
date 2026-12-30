@@ -221,7 +221,7 @@ pub(crate) fn empty_side(c: char, at_end: bool) -> f32 {
     }
 }
 /// Signs that show something only in the first half of their room.
-fn closes_wide(c: char) -> bool {
+pub(crate) fn closes_wide(c: char) -> bool {
     matches!(
         c,
         '\u{3001}'
@@ -329,6 +329,13 @@ pub(crate) fn blank_tail(text: &str) -> usize {
             | '\u{205f}' | '\u{3000}')
     };
     text.trim_end_matches(is_it).len()
+}
+/// Where a text that ends with such blanks after a wide letter may be spread
+/// between the two.
+pub(crate) fn gap_at_end(text: &str) -> Option<usize> {
+    let at = blank_tail(text);
+    let last = text.get(..at)?.chars().next_back()?;
+    (at < text.len() && is_wide(last)).then_some(at)
 }
 /// How wide a tab is that begins so far from where lines begin. The stops are
 /// those of the block that the lines are in, whatever font the tab is in.

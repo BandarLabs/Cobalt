@@ -104,6 +104,10 @@ impl Flow {
                     if let (Some(a), Some(b)) = (last, first) {
                         count += usize::from(text::is_wide(a) || text::is_wide(b));
                     }
+                    if let Kind::Text(t) = &self.node(id).kind {
+                        let part = t.get(piece.from as usize..piece.to as usize);
+                        count += usize::from(part.and_then(text::gap_at_end).is_some());
+                    }
                     last = self.letters_before(id, piece.to)[1];
                 }
                 Item::Open(_) | Item::Close(_) | Item::Out(_) => {}
