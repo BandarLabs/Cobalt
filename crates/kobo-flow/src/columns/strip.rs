@@ -332,7 +332,8 @@ impl Flow {
         }
         out
     }
-    /// Whether there is anything among these that this is for.
+    /// Whether there is anything among these that this is for: rows of things
+    /// side by side, or edges that are there again in each column.
     fn has_rows(&self, ids: &[Id]) -> bool {
         let mut work = ids.to_vec();
         let mut left = 20_000;
@@ -345,6 +346,13 @@ impl Flow {
             match look.display {
                 Display::Flex | Display::Grid | Display::Table => return true,
                 Display::Block | Display::ListItem | Display::FlowRoot => {
+                    let (n, b) = (self.node(id), look.mode.block());
+                    let edge = |e: [f32; 4]| look.mode.sides(e).across();
+                    let is_open = !look.ignores_contents[b] && !look.skips_contents;
+                    if look.clones && is_open && edge(n.place.border) + edge(n.place.padding) > 0.0
+                    {
+                        return true;
+                    }
                     work.extend(self.inner(id));
                 }
                 _ => {}
@@ -704,7 +712,7 @@ impl<'f> Strip<'f> {
         for o in &self.over {
             let from = self.columns.start(o.column);
             let end = self.columns.start(o.column + 1.0);
-            let mut at = self.cuts.get(o.cut).and_then(|c| c.up);
+            let mut at = Some(o.cut).filter(|&i| i < self.cuts.len());
             let mut by = o.by;
             while let Some(i) = at {
                 by = by.min(self.left_of(i, end));
