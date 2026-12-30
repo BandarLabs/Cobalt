@@ -350,7 +350,7 @@ impl Styles {
             }
         }
     }
-    fn done_of(&self, k: Key) -> Option<&Rc<Done>> {
+    pub(super) fn done_of(&self, k: Key) -> Option<&Rc<Done>> {
         let kept = self.kept.get(&k.0).or_else(|| self.loose.get(&k.0))?;
         kept.done.iter().find(|d| d.0 == k.1).map(|d| &d.1)
     }
@@ -411,15 +411,14 @@ fn no_rules() -> Rc<Group> {
 /// too.
 /// What an element has its values from. It is another one as soon as any of
 /// them may be another.
-pub fn held(vm: &mut Vm, k: Key) -> Rc<dyn Any> {
+pub fn held(vm: &mut Vm, k: Key) -> Rc<Done> {
     fresh(vm);
     done(vm, k)
 }
 /// The same if nothing has happened to it since somebody asked.
-pub fn held_already(vm: &mut Vm, k: Key) -> Option<Rc<dyn Any>> {
+pub fn held_already(vm: &mut Vm, k: Key) -> Option<Rc<Done>> {
     fresh(vm);
-    let d = styles(vm).done_of(k)?.clone();
-    Some(d)
+    styles(vm).done_of(k).cloned()
 }
 /// The rules of an element and the marks of its custom properties. `None` where
 /// a script may write into one of the rules without another taking its place.

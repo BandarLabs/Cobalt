@@ -633,7 +633,7 @@ struct Ends {
 }
 struct FoundWith {
     /// The values, `None` for one that was not shown.
-    values: Option<Rc<dyn Any>>,
+    values: Option<Rc<cascade::Done>>,
     sheets: (u64, u32, u32),
     /// The rules and the marks of the custom properties, where animations go by
     /// nothing else. Values are others after any change further out, and these
@@ -1615,13 +1615,14 @@ pub(super) fn follow(vm: &mut Vm, is_all: bool) {
         let is_there = has_box(vm, k);
         let with = is_there.then(|| cascade::held(vm, k));
         let sheets = cascade::sheets_now(vm);
-        let is = |(a, b): (&Rc<dyn Any>, &Rc<dyn Any>)| Rc::ptr_eq(a, b);
         let before = motions(vm).found_with.get(&k);
         let before = before.filter(|b| b.sheets == sheets && b.values.is_some());
-        let mut same = before.is_some_and(|b| b.values.iter().zip(&with).any(is));
+        let mut same =
+            before.is_some_and(|b| b.values.iter().zip(&with).any(|(a, b)| Rc::ptr_eq(a, b)));
         let rules = before.and_then(|b| b.rules.clone()).filter(|_| !same);
         if let (Some((old, marks)), true) = (&rules, is_there) {
-            same = cascade::ruled_by(vm, k).is_some_and(|(r, m)| m == *marks && is((&r, old)));
+            same =
+                cascade::ruled_by(vm, k).is_some_and(|(r, m)| m == *marks && Rc::ptr_eq(&r, old));
         }
         if same {
             if let Some(b) = motions(vm).found_with.get_mut(&k) {

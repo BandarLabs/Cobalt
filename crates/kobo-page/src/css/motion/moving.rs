@@ -101,7 +101,7 @@ fn within(p: &Name, v: Rc<str>) -> Rc<str> {
 }
 /// What an element was at when somebody looked last.
 struct Seen {
-    held: Rc<dyn Any>,
+    held: Rc<cascade::Done>,
     values: Values,
 }
 /// One keyframe with what it says, as this element has it.
@@ -249,7 +249,8 @@ pub fn remember(vm: &mut Vm) {
     let over = page(vm).over.take();
     for k in std::mem::take(&mut all(vm).new) {
         if all(vm).watched.get(&k).is_some_and(Option::is_none) && has_box(vm, k) {
-            _ = see(vm, k);
+            let (_, seen) = see(vm, k);
+            all(vm).watched.insert(k, Some(seen));
         }
     }
     page(vm).over = over;
@@ -275,56 +276,85 @@ fn ways_of(vm: &mut Vm, k: Key) -> Rc<Vec<Way>> {
     all(vm).ways.1.insert(by, (group, ways.clone()));
     ways
 }
-/// Keeps what an element is at now, and gives what it was at before.
-fn see(vm: &mut Vm, k: Key) -> (Rc<Vec<Way>>, Values, Option<Seen>) {
+/// Takes a snapshot of the properties that can change over time.
+fn see(vm: &mut Vm, k: Key) -> (Rc<Vec<Way>>, Seen) {
     let slow = ways_of(vm, k);
     let values: Values = slow
         .iter()
         .map(|s| (s.0.clone(), cascade::to_go_by(vm, k, &s.0)))
         .collect();
     let held = cascade::held(vm, k);
-    let seen = Seen {
-        held,
-        values: values.clone(),
+    (slow, Seen { held, values })
+}
+/// Look at the same refreshed styles together, before sorting. Keep a
+/// detached element on the watch list for when it comes back. Its first
+/// disappearance must still cancel any transitions, even script-driven ones.
+fn changed(p: &Page) -> Vec<Key> {
+    let Some(m) = p.part_ref::<Motions>() else {
+        return Vec::new();
     };
-    let was = all(vm).watched.insert(k, Some(seen)).flatten();
-    (slow, values, was)
+    let styles = p.part_ref::<cascade::Styles>();
+    let steered = m.transitions.values().any(|u| u.is_steered);
+    let mut keys = Vec::new();
+    for (&k, seen) in &m.moving.watched {
+        if let Some(seen) = seen {
+            if styles
+                .and_then(|s| s.done_of(k))
+                .is_some_and(|d| Rc::ptr_eq(&seen.held, d))
+            {
+                continue;
+            }
+        } else if !p.dom.node(k.0).connected && !steered && !m.moving.passing.contains_key(&k) {
+            continue;
+        }
+        keys.push(k);
+    }
+    keys
 }
 fn compare(vm: &mut Vm) -> bool {
     matching::fresh(vm);
-    let mut keys: Vec<Key> = all(vm).watched.keys().copied().collect();
+    let mut keys = changed(page(vm));
     keys.sort_unstable();
     let mut has_begun = false;
     let now = page(vm).time();
     for k in keys {
-        let held = cascade::held_already(vm, k);
-        let seen = all(vm).watched.get(&k).and_then(Option::as_ref);
-        if let (Some(seen), Some(held)) = (seen, &held) {
-            if Rc::ptr_eq(&seen.held, held) {
-                continue;
-            }
-        }
         if !has_box(vm, k) {
             all(vm).watched.insert(k, None);
             has_begun |= stop(vm, k, |_| true);
             continue;
         }
-        let (slow, values, was) = see(vm, k);
+        let (slow, seen) = see(vm, k);
         has_begun |= stop(vm, k, |p| slow.iter().all(|s| s.0 != *p));
-        let Some(was) = was else { continue };
-        for (s, (p, to)) in slow.iter().zip(values) {
-            let old = was.values.iter().find(|v| v.0 == p).map(|v| v.1.clone());
-            // Nothing was said of it before.
-            let old = old.unwrap_or_else(|| Going {
-                text: unsaid(vm, k, &p),
-                by_letters: false,
-                is_told: false,
-            });
-            if old.text != to.text && !(to.by_letters && old.by_letters) {
-                pass(vm, k, s.clone(), old, to, now);
-                has_begun = true;
+        let was = all(vm).watched.get_mut(&k).and_then(Option::take);
+        if let Some(was) = was {
+            for (i, (s, (p, to))) in slow.iter().zip(&seen.values).enumerate() {
+                // The property lists usually have the same order.
+                let old = was
+                    .values
+                    .get(i)
+                    .filter(|v| &v.0 == p)
+                    .or_else(|| was.values.iter().find(|v| &v.0 == p))
+                    .map(|v| &v.1);
+                // Nothing was said of it before.
+                let unsaid_value;
+                let old = match old {
+                    Some(old) => old,
+                    None => {
+                        unsaid_value = Going {
+                            text: unsaid(vm, k, p),
+                            by_letters: false,
+                            is_told: false,
+                        };
+                        &unsaid_value
+                    }
+                };
+                if old.text != to.text && !(to.by_letters && old.by_letters) {
+                    pass(vm, k, s.clone(), old.clone(), to.clone(), now);
+                    has_begun = true;
+                }
             }
         }
+        all(vm).watched.insert(k, Some(seen));
     }
     has_begun
 }
@@ -817,6 +847,45 @@ mod tests {
             "i = document.body.appendChild(document.createElement('i')); i.className = 'on'; o()",
         );
         assert_eq!(now, "1");
+    }
+    #[test]
+    fn transitions_survive_unrelated_changes_and_restart_after_reconnection() {
+        let mut p = page(
+            "<style>i { opacity: 0; transition: opacity 1s linear, color 1s }
+             .on { opacity: 1; transition-property: color, opacity }</style>
+             <i id=a></i><i id=b></i><div id=c></div>",
+        );
+        assert_eq!(
+            said(
+                &mut p,
+                "var opacity = el => +getComputedStyle(el).opacity;
+            var saved = a; opacity(a) + opacity(b)"
+            ),
+            "0"
+        );
+        said(
+            &mut p,
+            "saved.remove(); c.offsetWidth; c.textContent = 'x'; c.offsetWidth",
+        );
+        assert_eq!(
+            said(
+                &mut p,
+                "saved.className = 'on'; document.body.append(saved); opacity(saved)"
+            ),
+            "1"
+        );
+        said(
+            &mut p,
+            "saved.className = ''; b.className = 'on'; c.textContent = 'y'; c.offsetWidth",
+        );
+        p.run(Duration::from_millis(200));
+        assert_eq!(
+            said(
+                &mut p,
+                "opacity(saved) > 0 && opacity(saved) < 1 && opacity(b) > 0 && opacity(b) < 1"
+            ),
+            "true"
+        );
     }
     #[test]
     fn keyframes_are_gone_through_and_what_is_after_them_is_as_the_rules_say() {
