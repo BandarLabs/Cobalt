@@ -850,6 +850,11 @@ pub fn ends_of_walk(
     };
     (first, behind)
 }
+/// Whether an element has no box, but what is in it does.
+fn is_open(p: &Page, n: NodeId) -> bool {
+    let b = p.part_ref::<Boxes>();
+    b.is_some_and(|b| b.is_open(n))
+}
 /// The boxes of all elements in a range, and those of the text between.
 pub fn range_rects(
     vm: &mut Vm,
@@ -882,7 +887,9 @@ pub fn range_rects(
         } else if dom.is_element(n) {
             // Only those that are in it as a whole, and not what is in them
             // a second time.
-            if !only_text && whole_to.is_none() && !not_whole.contains(&n) {
+            // One that stands in no box of its own has them for it.
+            let is_whole = whole_to.is_none() && !not_whole.contains(&n);
+            if !only_text && is_whole && !is_open(p, n) {
                 parts.push((n, None));
                 whole_to = Some(dom.after(n, dom.root(n)));
             }
