@@ -399,7 +399,7 @@ impl Codes {
 pub(crate) struct Target {
     shape: ShapeId,
     epoch: u32,
-    /// An object.
+    /// An object from a prototype, or undefined for an absent property.
     value: Value,
     /// If it is a script function that can be called without ado: which code,
     /// and the scope around it. Else [`NOT_QUICK`].
@@ -2272,8 +2272,24 @@ fn remember<const METHOD: bool>(m: &mut Run, t: &[Cell<Word>]) {
     if cache.holder >= SELF || cache.epoch != m.vm.heap.shapes.epoch {
         return;
     }
-    // A missing property has no holder. Its negative lookup is guarded
-    // by exactly the same receiver shape and prototype epoch as a hit.
+    // Optional fields can be present on one shape and absent on another.
+    // Keep the misses alongside the hits so neither displaces the other.
+    // As for a method, changing the prototype chain invalidates the result.
+    if cache.slot == MISSING && cache.epoch < OWN_WRITE {
+        let missing = Target {
+            shape: cache.shape,
+            epoch: cache.epoch,
+            ..NOTHING
+        };
+        let (n, c) = keep(m.vm, place, known, missing);
+        let run: Step = if place.targets.get() & MIXED != 0 {
+            get_many::<METHOD>
+        } else {
+            get_target::<METHOD>
+        };
+        cell.set(Word { run, c, n, ..w });
+        return;
+    }
     let value = if cache.slot == MISSING {
         Value::UNDEFINED
     } else {
@@ -4707,6 +4723,52 @@ mod cache_tests {
             a.optional = 26;
             let p = new Proxy({}, {get(){ calls++; return 7 }});
             read(a) === 26 && read(p) === 7 && read(p) === 7 && calls === 4
+        "#,
+        );
+    }
+
+    #[test]
+    fn optional_fields_follow_shape_and_prototype_changes() {
+        check(
+            r#"
+            function read(x) { return x.optional }
+            const proto = {}, a = Object.create(proto), b = Object.create(proto);
+            a.id = 3;
+            b.tag = 4;
+            const own = {optional: 5};
+            for (let i = 0; i < 500; i++) {
+                if (read(a) !== undefined || read(own) !== 5 || read(b) !== undefined) throw 1;
+            }
+            proto.optional = 6;
+            if (read(a) !== 6 || read(b) !== 6 || read(own) !== 5) throw 2;
+            delete proto.optional;
+            delete own.optional;
+            b.optional = 7;
+            if (read(a) !== undefined || read(own) !== undefined || read(b) !== 7) throw 3;
+            let calls = 0;
+            Object.defineProperty(proto, 'optional', {get() { calls++; return this.id }});
+            const p = new Proxy(a, { get() { calls++; return 8 } });
+            for (let i = 0; i < 100; i++) {
+                if (read(a) !== 3 || read(b) !== 7 || read(p) !== 8 || read(own) !== undefined) throw 4;
+            }
+            calls === 200
+        "#,
+        );
+    }
+
+    #[test]
+    fn missing_methods_preserve_receivers_and_errors() {
+        check(
+            r#"
+            function run(x) { return x.action() }
+            const proto = {action() {return this.id}}, a = Object.create(proto), b = {id: 2};
+            a.id = 1;
+            for (let i = 0; i < 50; i++) {
+                if (run(a) !== 1) throw 1;
+                try { run(b); throw 2; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+            b.action = proto.action;
+            run(a) === 1 && run(b) === 2
         "#,
         );
     }
