@@ -148,6 +148,31 @@ fn names_that_a_native_loop_makes_count_as_memory() {
 }
 
 #[test]
+fn names_and_symbols_are_counted_with_all_their_characters() {
+    // The last one is only looked for, and is a name from then on all the same.
+    for (script, each) in [
+        ("Symbol('x'.repeat(1e5) + n)", 100_000),
+        ("Symbol('\\u4e00'.repeat(1e5) + n)", 200_000),
+        ("Symbol.for('x'.repeat(1e5) + n)", 100_000),
+        ("delete o['\\u4e00'.repeat(1e5) + n]", 200_000),
+    ] {
+        let mut vm = Vm::new(Limits {
+            heap: HEAP,
+            ..Limits::default()
+        });
+        vm.set_deadline(Some(Instant::now() + Duration::from_secs(20)));
+        let script = format!("var n = 0, o = {{}}; for (;; n++) {script}");
+        assert!(vm.eval_script(&script, "a").is_err());
+        assert_eq!(vm.ended(), Some(Ended::Memory), "{script}");
+        let n = vm.heap.atoms.bytes / each;
+        assert!(
+            (HEAP / each / 2..HEAP * 5 / 4 / each).contains(&n),
+            "{script}: {n}"
+        );
+    }
+}
+
+#[test]
 fn ever_new_functions_end_where_the_room_for_code_does() {
     for script in [
         "for (let i = 0;; i++) new Function(`return ${i}`)()",
