@@ -41,6 +41,21 @@ class PairedTests(unittest.TestCase):
     def test_optional_chrome(self):
         text = paired.report([self.run_folder(order='ABBABAAB')])
         self.assertNotIn('B-C ms', text)
+        self.assertNotIn('of Chrome', text)
+
+    def test_target_uses_the_larger_score_and_pools_launches(self):
+        text = paired.report([self.run_folder()])
+        self.assertIn('B 10.50 is 26.2% of Chrome 40.00. Target 40.00', text)
+
+        def faster_chrome(row):
+            if row['engine'] == 'C':
+                row['score'] = 80
+                for iteration in row['result']:
+                    iteration['score'] = 80
+
+        fast = self.run_folder(2, change=faster_chrome)
+        self.assertIn('Target 64.00', paired.report([fast]))
+        self.assertIn('Target 48.00', paired.report([self.run_folder(), fast]))
 
     def test_reject_mixed_runs_and_repeated_launches(self):
         original = self.run_folder()

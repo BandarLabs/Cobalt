@@ -66,6 +66,7 @@ def spread(values):
 def report(folders):
     identity = None
     pairs, seen, lines = [], set(), []
+    candidates, chrome = [], []
     for folder in folders:
         info, runs = load(folder)
         if identity and identity != info:
@@ -76,6 +77,8 @@ def report(folders):
         if stamps & seen:
             raise ValueError(f'{folder} repeats launches')
         seen.update(stamps)
+        candidates.extend(row[1] for row in runs['B'])
+        chrome.extend(row[1] for row in runs.get('C', []))
         changes = []
         for i, (a, b) in enumerate(zip(runs['A'], runs['B'])):
             # The two Chrome launches enclose a whole four-launch block.
@@ -88,6 +91,12 @@ def report(folders):
     if not pairs:
         raise ValueError('Supply at least one run directory')
     lines.insert(0, f'Engines {engines}\nManifest {manifest}\nPage driver {driver}')
+    if chrome:
+        candidate, control = median(candidates), median(chrome)
+        target = max(40, 0.8 * control)
+        lines.append(f'Timing only. B {candidate:.2f} is {100 * candidate / control:.1f}% of Chrome {control:.2f}. '
+                     f'Target {target:.2f} (40 or 80% of Chrome, whichever is higher).')
+        lines.append('Check the interaction and tooltip audits separately.')
     lines.append('Paired changes in percent, median  MAD  [min, max]')
     lines.append('Score (higher is better)  ' + spread([r[0] for r in pairs]))
     lines.append('Time (lower is better)                     median    MAD    [min, max]      faster   B ms'

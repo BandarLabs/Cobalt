@@ -144,3 +144,9 @@ sample and cannot establish significance. With Chrome, workloads are ranked
 by median excess milliseconds over the two controls bracketing each block.
 Without Chrome they are ranked by candidate time. Use the ranking to choose
 what to profile. It cannot predict how much the overall score would change.
+
+When Chrome is included, the paired report compares the candidate's median
+launch score to the higher of 40 and 80% of Chrome's median. Both medians
+use every launch across the supplied runs. Read this as a timing target on
+one machine. Check the separate audits, including tooltip geometry, before
+claiming parity. Keep Mac and Linux comparisons in different reports.
