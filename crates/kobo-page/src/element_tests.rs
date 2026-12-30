@@ -452,3 +452,36 @@ fn what_is_shown_in_a_slot_keeps_the_focus_when_the_slot_is_put_elsewhere() {
         document.activeElement.id";
     assert_eq!(p.eval(script), Ok("field".into()));
 }
+/// Types into the field that has the focus, a key after the other.
+fn write(p: &mut LivePage, keys: &str) {
+    for c in keys.chars() {
+        let key = match c {
+            '<' => crate::typing::Key::named("ArrowLeft"),
+            c => crate::typing::Key::letter(c),
+        };
+        p.act(|vm| crate::typing::press(vm, &key, false));
+    }
+}
+#[test]
+fn a_number_that_is_written_loosely_is_still_the_number_that_it_means() {
+    let told = |keys: &str| {
+        let mut p = page_with("<input id=n type=number>");
+        says(&mut p, "n.focus()");
+        write(&mut p, keys);
+        says(&mut p, "n.value + ' ' + n.validity.badInput")
+    };
+    assert_eq!(told("1."), "1 false");
+    assert_eq!(told("+1e+1"), "1e+1 false");
+    assert_eq!(told("1.e"), " true");
+    assert_eq!(told("-"), " true");
+    // A power has one sign at the most.
+    assert_eq!(told("1e+1<<-"), "1e+1 false");
+}
+#[test]
+fn all_of_an_address_is_marked_as_it_was_typed() {
+    let mut p = page_with("<input id=n type=email>");
+    says(&mut p, "n.focus()");
+    write(&mut p, " a@b ");
+    let script = "n.select(); n.value + '|' + getSelection()";
+    assert_eq!(says(&mut p, script), "a@b| a@b ");
+}
