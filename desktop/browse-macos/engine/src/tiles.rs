@@ -797,6 +797,7 @@ impl View {
         }
         if is_new {
             self.tiles.takes(&scene, self.size, self.scale, news);
+            self.refresh_lock();
         }
         let has_marks = self.marks_text();
         let go = self.tiles.go.take();
@@ -1179,31 +1180,35 @@ impl View {
                         break;
                     }
                 }
-                // A page that is held where it is while something lies over it.
-                let root = p.dom.document_element(doc);
-                let own = |n: Option<kobo_dom::NodeId>| {
-                    let d = n.and_then(|n| b.dress(n));
-                    d.map_or(Overflow::Visible, |d| d.look.overflow[1])
-                };
-                let held = match own(root) {
-                    Overflow::Visible => own(p.dom.body(doc)),
-                    o => o,
-                };
-                (out, matches!(held, Overflow::Hidden | Overflow::Clip))
+                out
             });
             Ok(found)
         });
-        let Some((zones, is_held)) = found.flatten() else {
+        if let Some(zones) = found.flatten() {
+            self.tiles.zones = zones;
+        }
+    }
+
+    /// Viewport overflow can change without moving a single pixel. It also
+    /// belongs to the computed style, not the root's layout box.
+    pub(super) fn refresh_lock(&mut self) {
+        if !self.tiles.on || self.p.is_aside() {
             return;
-        };
-        self.tiles.zones = zones;
+        }
+        let p = self.p.page();
+        let is_held = !scroll::by_hand(p, scroll::Pane::Window(p.main_doc()))[1];
         let [w, h] = self.size.map(|v| v as f32);
         let covers = |p: &Plate| {
             let [l, t, r, b] = p.sides;
             p.way == Way::Screen && (r - l) * (b - t) > w * h / 4.0
         };
         let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
-        self.tiles.is_locked = is_held && (self.tiles.plates.iter().any(covers) || high < h * 1.3);
+        let locked = is_held && (self.tiles.plates.iter().any(covers) || high < h * 1.3);
+        if locked != self.tiles.is_locked {
+            self.tiles.is_locked = locked;
+            self.tiles.owes = true;
+            self.moved = true;
+        }
     }
 }
 fn scroll_view(b: &kobo_page::boxes::Boxes, doc: kobo_dom::NodeId) -> [f64; 2] {

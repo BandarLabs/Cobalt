@@ -1042,6 +1042,7 @@ impl View {
                     self.scene = Some(scene);
                     self.moved = true;
                 } else {
+                    self.refresh_lock();
                     self.moved |= self.touched;
                 }
             }
