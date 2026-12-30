@@ -1592,7 +1592,14 @@ impl Flow {
                 h => h as usize,
             };
             if let Some(down) = n.rare.as_ref().map(|r| r.lined).filter(|d| *d > 0.0) {
-                let mut r = [0.0, 0.0, p.size[0], p.size[1]];
+                // Its borders are no part of what is scrolled, and its padding
+                // is added to all of this below.
+                let mut r = [
+                    p.border[3] + p.padding[3],
+                    p.border[0] + p.padding[0],
+                    p.size[0] - p.border[1] - p.padding[1],
+                    p.size[1] - p.border[2] - p.padding[2],
+                ];
                 match (n.look.mode.vertical, n.look.mode.from_right) {
                     (false, _) => r[3] = down,
                     (_, false) => r[2] = down,
