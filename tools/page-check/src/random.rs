@@ -66,6 +66,7 @@ pub fn random(suite: &Path, paths: &[String]) {
     // What is left behind is in the system's folder for such files.
     let _ = std::fs::remove_dir_all(&work);
     println!("{} pages, {bad} with a fault", seed - first);
+    std::process::exit(i32::from(bad > 0));
 }
 
 fn list(dir: &Path, files: &mut Vec<PathBuf>) {

@@ -213,8 +213,6 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 [[package]]
 name = "fontdue"
 version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e57e16b3fe8ff4364c0661fdaac543fb38b29ea9bc9c2f45612d90adf931d2b"
 dependencies = [
  "hashbrown 0.15.5",
  "ttf-parser 0.21.1",
@@ -421,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-abi"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "libc",
 ]
@@ -446,14 +444,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-dict"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "unicode-normalization",
 ]
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "base64",
  "kobo-faces",
@@ -472,22 +470,22 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.93"
+version = "0.3.96"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-json"
-version = "0.3.93"
+version = "0.3.96"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "brotli-decompressor",
  "bytes",
@@ -510,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-policy"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "kobo-abi",
  "kobo-dict",
@@ -525,14 +523,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-sdk"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "kobo-abi",
  "kobo-json",
@@ -546,14 +544,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-state"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "kobo-json",
 ]
 
 [[package]]
 name = "kobo-text"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "fontdue",
  "kobo-faces",
@@ -566,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.93"
+version = "0.3.96"
 dependencies = [
  "kobo-image",
  "qrcodegen",
@@ -1427,3 +1425,7 @@ checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
 dependencies = [
  "zune-core",
 ]
+
+[[patch.unused]]
+name = "html5ever"
+version = "0.40.1"

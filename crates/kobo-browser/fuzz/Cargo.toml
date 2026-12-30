@@ -17,6 +17,12 @@ kobo-image = { path = "../../kobo-image" }
 kobo-web-document = { path = "../../kobo-web-document" }
 kobo-web-layout = { path = "../../kobo-web-layout" }
 
+# What readers run is the repository's own copy of these, so that is what has to
+# be tried. A workspace of its own takes nothing from the root manifest.
+[patch.crates-io]
+fontdue = { path = "../../../vendor/fontdue" }
+html5ever = { path = "../../../vendor/html5ever" }
+
 [[bin]]
 name = "parse_html"
 path = "fuzz_targets/parse_html.rs"
