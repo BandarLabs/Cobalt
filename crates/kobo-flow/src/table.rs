@@ -1,5 +1,6 @@
 //! Tables: which cell is where, how wide columns and how high rows are.
 
+use crate::block::across_ratio;
 use crate::style::{Baseline, Display, Look, Mode, Position, Style, Turned, VerticalAlign, Which};
 use crate::{Ask, Done, Flow, Got, Id, Kind, Len, Place, Room};
 use std::ops::Range;
@@ -835,6 +836,11 @@ impl Flow {
             let titles = captions[0] + captions[1];
             let h = match self.named_own(id, b, view_height, &e) {
                 Some(h) => h,
+                None if look.ratio.is_some() && look.size[b].is_auto() => {
+                    let r = look.ratio?;
+                    let h = across_ratio(width, r.0, b, look.border_box && !r.1, &e);
+                    self.resized(id, Which::Own, b, h, view_height, &e)
+                }
                 None if look.is_resized(Which::Own, b) => {
                     self.resized(id, Which::Own, b, height - titles, view_height, &e)
                 }
