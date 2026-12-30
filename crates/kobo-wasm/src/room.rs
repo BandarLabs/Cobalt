@@ -109,25 +109,27 @@ impl Room {
     /// be told that this memory is gone. So somebody who did look here all the
     /// same would find numbers that make no sense, and nothing of anybody else.
     pub fn release(&self) {
-        // Only whole pages that nothing else has a part of.
-        let page = PAGE;
-        let begin = self.at.as_ptr() as usize;
-        let from = begin.next_multiple_of(page);
-        let to = (begin + self.layout.size()) / page * page;
         self.len.set(0);
-        if from >= to {
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        let how = libc::MADV_FREE_REUSABLE;
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let how = libc::MADV_DONTNEED;
         #[cfg(unix)]
-        // SAFETY: these pages are all within the room, which stays there. What
-        // was in them is lost, and no slice of it is held now: see above.
-        unsafe {
-            let at = self.at.as_ptr().add(from - begin);
-            libc::madvise(at.cast(), to - from, how);
+        {
+            // Only whole pages that nothing else has a part of.
+            let page = PAGE;
+            let begin = self.at.as_ptr() as usize;
+            let from = begin.next_multiple_of(page);
+            let to = (begin + self.layout.size()) / page * page;
+            if from >= to {
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            let how = libc::MADV_FREE_REUSABLE;
+            #[cfg(not(target_os = "macos"))]
+            let how = libc::MADV_DONTNEED;
+            // SAFETY: these pages are all within the room, which stays there. What
+            // was in them is lost, and no slice of it is held now: see above.
+            unsafe {
+                let at = self.at.as_ptr().add(from - begin);
+                libc::madvise(at.cast(), to - from, how);
+            }
         }
     }
     /// To be asked only by the one buffer that scripts have of it at a time.
