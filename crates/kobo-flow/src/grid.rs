@@ -1491,8 +1491,9 @@ impl Flow {
             // those that share the line at this end of their rows.
             let shares = |is_end: bool| match shims[1][n] {
                 Some(s) if s.0 == is_end => 2,
-                Some(_) => 1,
-                None => 0,
+                // It shares that of its other row, if it has more than one.
+                Some(_) if spans[1].len == 1 => 1,
+                _ => 0,
             };
             let here = (spans[1].at, 2 - shares(false), spans[0].at);
             let there = (spans[1].end(), shares(true), spans[0].end());
