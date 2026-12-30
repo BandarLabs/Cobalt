@@ -1044,7 +1044,7 @@ fn has_items(display: &str) -> bool {
     all.contains(&display.strip_prefix("inline-").unwrap_or(display))
 }
 /// Whether a box lays out what is in it as a formula does.
-fn is_formula_part(vm: &mut Vm, k: Key, display: &str) -> bool {
+pub fn is_formula_part(vm: &mut Vm, k: Key, display: &str) -> bool {
     let e = page(vm).dom.element(k.0);
     let is_one = k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml));
     is_one && matches!(display, "math" | "inline math" | "block math")
@@ -1133,8 +1133,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
             up = above(vm, u);
             continue;
         }
-        // What stands in a part of a formula is one of its items too.
-        block = has_items(&d) || is_formula_part(vm, u, &d);
+        block = has_items(&d);
         break;
     }
     if !block {

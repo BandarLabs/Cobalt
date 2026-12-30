@@ -266,6 +266,8 @@ pub struct Dress {
     pub shows: Shows,
     /// What is in it stands in a flexible box or a grid.
     items: bool,
+    /// Whether what is in it is laid out as parts of a formula.
+    formula: bool,
     /// Its width and its height are kept for when what is in it is left out.
     pub remembers: [bool; 2],
     /// That is also so while nobody can see it.
@@ -701,6 +703,7 @@ fn make(
         text: Rc::default(),
         shows: Shows::Box,
         items: false,
+        formula: false,
         remembers: [false; 2],
         is_lazy: false,
         is_sized: false,
@@ -1443,9 +1446,9 @@ fn make(
     if m.vertical || font.turned() != Turned::Mixed {
         turned(&mut c, &mut font, m.vertical);
     }
-    if font.apart().letters && font.turned() == Turned::Upright {
-        // Letters that stand are like those of Chinese themselves.
-        with_details(&mut font, |d| d.apart.letters = false);
+    if font.apart().is_any() && matches!(font.turned(), Turned::Upright | Turned::Together) {
+        // Letters and numbers that stand are like those of Chinese themselves.
+        with_details(&mut font, |d| d.apart = Default::default());
     }
     if emphasized {
         let style = c.text("text-emphasis-style");
@@ -1490,9 +1493,16 @@ fn make(
         Trade::MarkItem | Trade::PusherItem => true,
         _ => up.is_some_and(|u| u.items),
     };
-    if display || is_item || matches!(trade, Trade::Root | Trade::Pusher) {
+    if display
+        || is_item
+        || up.is_some_and(|u| u.formula)
+        || matches!(trade, Trade::Root | Trade::Pusher)
+    {
         let mut t = c.text("display");
-        if matches!(trade, Trade::MarkItem | Trade::PusherItem) {
+        // What stands in a part of a formula is laid out as a block, though its
+        // styles do not say so.
+        let is_part = up.is_some_and(|u| u.formula);
+        if is_part || matches!(trade, Trade::MarkItem | Trade::PusherItem) {
             t = crate::css::compute::as_block(&t).into();
         }
         show(&t, &mut c, &mut s, &mut d);
@@ -1670,6 +1680,12 @@ fn make(
             dense: g.dense || packs,
         });
     }
+    let e = page(c.vm).dom.element(k.0);
+    let is_math = k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml));
+    d.formula = is_math && {
+        let shown = c.text("display");
+        compute::is_formula_part(c.vm, k, &shown)
+    } || (d.shows == Shows::Contents && up.is_some_and(|u| u.formula));
     d.items = s.display.is_flex()
         || s.display.is_grid()
         || (d.shows == Shows::Contents && up.is_some_and(|u| u.items));
