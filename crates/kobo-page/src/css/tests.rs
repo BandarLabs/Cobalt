@@ -1431,3 +1431,43 @@ fn a_rule_for_passing_into_another_page_takes_no_words_that_mean_something_else(
         ],
     );
 }
+
+#[test]
+fn old_color_attributes_follow_html_while_style_uses_css() {
+    let body = "<hr id=t color=' TrAnSpArEnT '>";
+    all_say(
+        body,
+        &[
+            (
+                "[cs.color, cs.borderTopStyle].join()",
+                "rgb(128, 128, 128),solid",
+            ),
+            ("t.style.color='transparent'; cs.color", "rgba(0, 0, 0, 0)"),
+            (
+                "t.setAttribute('color', ' #abc '); cs.color",
+                "rgb(170, 187, 204)",
+            ),
+            (
+                "t.setAttribute('color', 'abc'); cs.color",
+                "rgb(10, 11, 12)",
+            ),
+            (
+                "t.setAttribute('color', 'chucknorris'); cs.color",
+                "rgb(192, 0, 0)",
+            ),
+            (
+                "t.setAttribute('color', 'Green'); cs.color",
+                "rgb(0, 128, 0)",
+            ),
+            (
+                "t.setAttribute('color', ''); cs.color",
+                "rgb(128, 128, 128)",
+            ),
+        ],
+    );
+    assert_eq!(super::color::legacy("🟠f").as_deref(), Some("#00000f"));
+    assert_eq!(
+        super::color::legacy(&"f".repeat(200)),
+        super::color::legacy(&"f".repeat(128))
+    );
+}

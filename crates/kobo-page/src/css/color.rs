@@ -355,6 +355,62 @@ const SYSTEM: &[(&str, u32, u32)] = &[
     ("windowtext", 0x000000, 0xFFFFFF),
 ];
 
+/// HTML's legacy color attributes use a different syntax from CSS.
+/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#legacy-colours>
+pub(super) fn legacy(input: &str) -> Option<String> {
+    if input.is_empty() {
+        return None;
+    }
+    let text = input.trim_ascii();
+    if text.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    if text.len() <= 20 {
+        let name = text.to_ascii_lowercase();
+        if NAMES.binary_search_by_key(&name.as_str(), |n| n.0).is_ok() {
+            return Some(name);
+        }
+    }
+    if matches!(text.len(), 4 | 7)
+        && text.starts_with('#')
+        && text.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+    {
+        return Some(text.into());
+    }
+    // Each non-BMP character contributes two zeros. Count the leading
+    // hash against the limit, then pad with zeros to three equal parts.
+    let mut digits = [0u8; 129];
+    let mut used = 0;
+    for (i, c) in text.encode_utf16().take(128).enumerate() {
+        if i == 0 && c == u16::from(b'#') {
+            continue;
+        }
+        digits[used] = char::from_u32(c.into())
+            .and_then(|c| c.to_digit(16))
+            .unwrap_or(0) as u8;
+        used += 1;
+    }
+    let size = used.max(1).div_ceil(3);
+    let mut start = size.saturating_sub(8);
+    while start + 2 < size && (0..3).all(|i| digits[i * size + start] == 0) {
+        start += 1;
+    }
+    let channel = |i: usize| {
+        let at = i * size + start;
+        if size == 1 {
+            digits[at]
+        } else {
+            digits[at] * 16 + digits[at + 1]
+        }
+    };
+    Some(format!(
+        "#{:02x}{:02x}{:02x}",
+        channel(0),
+        channel(1),
+        channel(2)
+    ))
+}
+
 fn word(name: &str) -> Option<&'static str> {
     match name {
         "currentcolor" => return Some("currentcolor"),
