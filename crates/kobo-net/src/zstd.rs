@@ -95,14 +95,15 @@ fn mask(bits: u32) -> u64 {
 /// Up to 32 bits that begin at a bit of some bytes. Past their end are zeros.
 fn bits_at(bytes: &[u8], at: usize, n: u32) -> u64 {
     let from = at / 8;
-    let word = match bytes.get(from..from + 8) {
-        Some(&[a, b, c, d, e, f, g, h]) => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
-        _ => {
+    let whole: Option<[u8; 8]> = bytes.get(from..from + 8).and_then(|b| b.try_into().ok());
+    let word = whole.map_or_else(
+        || {
             let rest = bytes.get(from..).unwrap_or_default();
             let all = rest.iter().take(8).rev();
             all.fold(0, |sum, &b| sum << 8 | u64::from(b))
-        }
-    };
+        },
+        u64::from_le_bytes,
+    );
     word >> (at % 8) & mask(n)
 }
 
@@ -241,14 +242,13 @@ impl Table {
                 n => left.checked_sub(n - 1).ok_or(Wrong::Broken)?,
             };
             likely.push(n as i16 - 1);
-            while n == 1 {
-                let more = bits_at(bytes, at, 2) as usize;
+            // After one that is never met it is told how many more are not.
+            let mut more = if n == 1 { 3 } else { 0 };
+            while more == 3 {
+                more = bits_at(bytes, at, 2) as usize;
                 at += 2;
                 likely.resize(likely.len() + more, 0);
                 sound(likely.len() <= last + 1)?;
-                if more != 3 {
-                    break;
-                }
             }
         }
         from.take(at.div_ceil(8))?;
@@ -554,7 +554,7 @@ fn block(
         return Ok(());
     }
     let ways = from.byte()?;
-    sound(ways & 3 == 0)?;
+    sound(ways.trailing_zeros() >= 2)?;
     for (i, table) in kept.tables.iter_mut().enumerate() {
         let (most, last) = MOST[i];
         match ways >> (6 - 2 * i) & 3 {

@@ -805,11 +805,21 @@ impl LivePage {
     /// read before anything that its scripts have asked for is done, as when it
     /// comes in one piece: they count on finding the rest.
     fn reads_on(&mut self) -> bool {
-        let more = self.advance();
-        if more && !self.stopped {
-            self.read_on();
+        let end = clock::now() + MOMENT;
+        let mut did = false;
+        while self.advance() {
+            did = true;
+            // Each piece counts as a step, so that a long document lets other
+            // things come between and is drawn as often as it always was.
+            let is_turn = (self.in_a_row + 1) % (MANY / 2) == 0;
+            let p = self.page();
+            let shows = p.options.early && crate::first::is_due(p);
+            if self.stopped || is_turn || shows || clock::now() >= end {
+                break;
+            }
+            self.in_a_row += 1;
         }
-        more
+        did
     }
     fn read_on(&mut self) {
         let end = clock::now() + MOMENT;

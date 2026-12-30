@@ -1102,6 +1102,8 @@ pub(crate) mod tests {
         let host = url.split('/').nth(2).unwrap_or_default();
         let line = format!("x-cobalt-sign-in: {host}:443 ");
         let body = &body.replacen(&line, "x-signed-in: ", 1);
+        // How it went is not told here, which an older Cobalt does not either.
+        let body = &body.replacen("\n:way\n", "\n", 1);
         let is_packed = headers.iter().any(|h| h.name == kobo_protocol::BODY_HEADER);
         let bytes = is_packed.then(|| {
             let (_, packed) = body.split_once("\n\n").expect("a head");

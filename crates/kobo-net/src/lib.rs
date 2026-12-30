@@ -3056,6 +3056,7 @@ fn hear_early(held: &mut Held, response: &mut Vec<u8>) -> bool {
 /// Returns the response bytes and whether the connection may carry another.
 /// `patience` is how long the first of them may take. After that a connection
 /// that is silent for less than [`RESPONSE_TIMEOUT`] is taken for a stale one.
+#[allow(clippy::too_many_lines)]
 fn exchange(
     held: &mut Held,
     address: &Address,
