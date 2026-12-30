@@ -125,6 +125,25 @@ impl<const N: usize> Surface<N> {
     pub fn at(&self, x: i32, y: i32) -> usize {
         (y - self.area.top) as usize * self.area.width() + (x - self.area.left) as usize
     }
+    /// The part that has something on it, going by the pixels themselves. What
+    /// was made soft is not only where it was painted, and mostly not all over.
+    pub fn covered(&self) -> Area {
+        let (Some(alpha), false) = (&self.alpha, self.area.is_empty()) else {
+            return self.area;
+        };
+        let mut out = Area::default();
+        for (row, y) in alpha.chunks_exact(self.area.width()).zip(self.area.top..) {
+            if is_all(row, 0) {
+                continue;
+            }
+            let first = row.iter().position(|a| *a > 0).unwrap_or(0) as i32;
+            let last = row.iter().rposition(|a| *a > 0).unwrap_or(0) as i32;
+            let left = self.area.left;
+            let one = Area::new(left + first, y, left + last + 1, y + 1);
+            out = if out.is_empty() { one } else { out.with(&one) };
+        }
+        out
+    }
     /// How bright a pixel is, with paper behind it.
     pub fn light_at(&self, x: i32, y: i32) -> u8 {
         let at = self.at(x, y);
