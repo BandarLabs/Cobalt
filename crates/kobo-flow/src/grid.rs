@@ -1964,8 +1964,7 @@ impl Flow {
         let near = [frame[3], frame[0]];
         let far = [frame[1], frame[2]];
         let mut out = [0.0; 4];
-        for i in 0..2 {
-            let axis = ways[i];
+        for (i, axis) in ways.into_iter().enumerate() {
             // Along lanes there are no tracks, only the edge they begin at.
             let first = kept.at[i].first().copied().unwrap_or(0.0);
             let last = kept.at[i].last().zip(kept.sizes[i].last());

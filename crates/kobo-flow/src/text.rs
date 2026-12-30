@@ -756,10 +756,12 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     }
     // Where any letter may end a line it is treated like an ideograph, after
     // which these may begin one in the loosest way.
-    if breaks == Breaks::All && style.strict == Strict::No && last.is_alphanumeric() {
-        if matches!(next, '\u{2010}' | '\u{2013}') {
-            return true;
-        }
+    if breaks == Breaks::All
+        && style.strict == Strict::No
+        && last.is_alphanumeric()
+        && matches!(next, '\u{2010}' | '\u{2013}')
+    {
+        return true;
     }
     let is_opening = |c: char| matches!(c, '(' | '<' | '[' | '{');
     let holds_on = matches!(last, '\'' | '(' | '[' | '{') || sticks_to_next(last);

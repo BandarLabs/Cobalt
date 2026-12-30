@@ -1245,7 +1245,7 @@ impl Flow {
     pub(crate) fn nearness(&self, last: (Id, u32), id: Id) -> f32 {
         let (a, b) = (&self.node(last.0).look.font, &self.node(id).look.font);
         let more = match a.apart().is_any() && b.apart().is_any() {
-            true => self.apart(last, id, &**a, &**b),
+            true => self.apart(last, id, a, b),
             false => 0.0,
         };
         if !(Rc::ptr_eq(a, b) || a == b) {
