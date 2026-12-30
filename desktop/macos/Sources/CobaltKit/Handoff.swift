@@ -76,6 +76,8 @@ final class LineWait: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = Data()
     private var settled: Outcome?
+    private var endedDuringHandoff = false
+    private var closedStreams = 0
     private var continuation: CheckedContinuation<Outcome, Never>?
 
     func heard(_ data: Data) {
@@ -88,12 +90,24 @@ final class LineWait: @unchecked Sendable {
         settle(.line(line))
     }
 
+    /// stdout and stderr are drained independently. Once both are closed
+    /// there is no handoff or complaint left to arrive, even if Foundation
+    /// has yet to deliver the termination callback.
+    func streamClosed() {
+        let drained = lock.withLock {
+            closedStreams += 1
+            return closedStreams == 2
+        }
+        if drained { settle(.ended) }
+    }
+
     /// The pipe closed. A short grace lets a last line that was written
     /// just before the close be read first.
     func ended(after grace: TimeInterval) {
         if grace <= 0 {
             settle(.ended)
         } else {
+            lock.withLock { endedDuringHandoff = true }
             DispatchQueue.global().asyncAfter(deadline: .now() + grace) { self.settle(.ended) }
         }
     }
@@ -115,6 +129,11 @@ final class LineWait: @unchecked Sendable {
     private func settle(_ outcome: Outcome) {
         lock.lock()
         guard settled == nil else { lock.unlock(); return }
+        // A known exit cannot become a timeout while the pipes drain.
+        if case .silent = outcome, endedDuringHandoff {
+            lock.unlock()
+            return
+        }
         settled = outcome
         let waiting = continuation
         continuation = nil
@@ -184,11 +203,21 @@ public final class ServerProcess: @unchecked Sendable {
             // and a command blocked on a full pipe looks exactly like one
             // that has hung.
             let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { wait.heard(data) }
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                wait.streamClosed()
+            } else {
+                wait.heard(data)
+            }
         }
         errors.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { complaints.heard(data) }
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                wait.streamClosed()
+            } else {
+                complaints.heard(data)
+            }
         }
         let started = Started()
         process.terminationHandler = { _ in
