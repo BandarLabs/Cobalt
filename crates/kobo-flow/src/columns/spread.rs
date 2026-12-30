@@ -109,6 +109,7 @@ impl Spread {
             continuation: (!is_cut).then_some([self.step, self.height]),
             trimmed: Rc::default(),
             repeated: [0.0; 3],
+            ends: f32::INFINITY,
             fill_lines: false,
             again: Rc::default(),
             tall: Rc::default(),

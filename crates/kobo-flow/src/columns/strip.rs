@@ -23,10 +23,22 @@ const MANY: f32 = 1000.0;
 
 /// What is taken from the start and the end of every column that a box goes on
 /// in, for what is repeated there.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Room {
     before: f32,
     after: f32,
+    /// Where the box ends whose edges these are. Nothing is repeated around what
+    /// reaches out of it there.
+    ends: f32,
+}
+impl Default for Room {
+    fn default() -> Self {
+        Room {
+            before: 0.0,
+            after: 0.0,
+            ends: f32::INFINITY,
+        }
+    }
 }
 /// Where the columns are cut from the strip.
 #[derive(Clone, Copy, Debug)]
@@ -50,15 +62,27 @@ impl Columns {
         let [count, high] = self.lead;
         self.top + index.min(count) * high + (index - count).max(0.0) * self.high
     }
+    /// Where there is room in one, after what is repeated there.
+    fn first(self, index: f32, room: Room) -> f32 {
+        let at = self.start(index);
+        match at < room.ends - NEAR {
+            true => at + room.before,
+            false => at,
+        }
+    }
     /// The start of the column that something is in.
     fn begin(self, y: f32, room: Room) -> f32 {
-        self.start(self.index(y)) + room.before
+        self.first(self.index(y), room)
     }
     fn end(self, y: f32, room: Room) -> f32 {
-        self.start(self.index(y) + 1.0) - room.after
+        let at = self.start(self.index(y) + 1.0);
+        match at < room.ends - NEAR {
+            true => at - room.after,
+            false => at,
+        }
     }
     fn next(self, y: f32, room: Room) -> f32 {
-        self.start(self.index(y) + 1.0) + room.before
+        self.first(self.index(y) + 1.0, room)
     }
     fn is_first(self, y: f32, room: Room) -> bool {
         y <= self.begin(y, room) + NEAR
@@ -78,7 +102,7 @@ impl Columns {
     /// repeated on its way. So much of what is repeated below it is its own, and
     /// counted already where it ends.
     fn through(self, at: f32, size: f32, room: Room, own: f32) -> f32 {
-        if room == Room::default() {
+        if room.before == 0.0 && room.after == 0.0 {
             return size;
         }
         let (mut y, mut left) = (at, size);
@@ -279,7 +303,7 @@ fn end_of_last(s: &State) -> f32 {
 /// What a set of columns is to be made of.
 pub(super) struct Strips {
     pub parts: Vec<Part>,
-    /// What is repeated around each part where it goes on.
+    /// What is repeated around each part where it goes on, and until where.
     pub repeated: Vec<[f32; 3]>,
     pub stirred: Vec<bool>,
     /// For each part the starts of columns in which it is as much higher as
@@ -611,7 +635,9 @@ impl Flow {
             seen: f32::INFINITY,
         };
         let parts = cuts.iter().map(part).collect();
-        let repeated = cuts.iter().map(|c| [-c.room.before, -c.room.after, 0.0]);
+        let repeated = cuts
+            .iter()
+            .map(|c| [-c.room.before, -c.room.after, c.room.ends]);
         (parts, repeated.collect(), stirred)
     }
 }
@@ -1430,6 +1456,9 @@ impl<'f> Strip<'f> {
             if room.before + room.after + more[0] + more[1] < c.high * 0.75 {
                 inner.before += more[0];
                 inner.after += more[1];
+                if !look.size[self.block].is_auto() {
+                    inner.ends = at + self.long(id, at, room, inner, 0.0);
+                }
             }
         }
         let since = self.over.len();
@@ -1468,13 +1497,7 @@ impl<'f> Strip<'f> {
         );
         let own = border.after + padding.after;
         let repeated = (inner.after - room.after).max(0.0);
-        let least = at
-            + c.through(
-                at,
-                (size - self.spared(since, at, size)).max(0.0),
-                inner,
-                repeated,
-            );
+        let least = at + self.long(id, at, room, inner, self.spared(since, at, size));
         let is_part = matches!(
             look.display,
             Display::Table | Display::Cell | Display::Caption
@@ -1548,6 +1571,18 @@ impl<'f> Strip<'f> {
             out = out.min(at + c.through(at, (max + edges).max(size), inner, repeated));
         }
         out
+    }
+    /// How much of the strip a box takes that is as high as it is told to be,
+    /// but for what is outside of the columns.
+    fn long(&self, id: Id, at: f32, room: Room, inner: Room, spared: f32) -> f32 {
+        let n = self.flow.node(id);
+        let size = (n.place.size[self.block] - spared).max(0.0);
+        let repeated = (inner.after - room.after).max(0.0);
+        // Edges that are repeated are part of a height that counts edges.
+        match n.look.border_box && !n.look.size[self.block].is_auto() {
+            true => self.columns.through(at, size, room, 0.0),
+            false => self.columns.through(at, size, inner, repeated),
+        }
     }
     /// Whether anything in a box may go to another column.
     fn may_move(&self, at: f32, size: f32, room: Room) -> bool {
@@ -1984,6 +2019,7 @@ impl<'f> Strip<'f> {
         let body = Room {
             before: room.before + more(head),
             after: room.after + more(foot),
+            ..room
         };
         let whole: Vec<bool> = all.iter().map(|r| flow.node(r.0).look.unbroken).collect();
         let mut pieces = self.rows_of(&seats, room);
@@ -2161,7 +2197,7 @@ mod tests {
     fn what_is_repeated_takes_its_height_from_every_column_on_the_way() {
         let head = Room {
             before: 20.0,
-            after: 0.0,
+            ..Room::default()
         };
         assert_eq!(COLUMNS.through(20.0, 150.0, Room::default(), 0.0), 150.0);
         assert_eq!(COLUMNS.through(20.0, 150.0, head, 0.0), 170.0);
@@ -2170,6 +2206,7 @@ mod tests {
         let edges = Room {
             before: 10.0,
             after: 10.0,
+            ..Room::default()
         };
         assert_eq!(COLUMNS.through(0.0, 340.0, edges, 10.0), 400.0);
     }
@@ -2179,6 +2216,7 @@ mod tests {
         let both = Room {
             before: 20.0,
             after: 10.0,
+            ..Room::default()
         };
         assert_eq!(COLUMNS.within(105.0, both), 120.0);
         assert_eq!(COLUMNS.within(195.0, both), 220.0);

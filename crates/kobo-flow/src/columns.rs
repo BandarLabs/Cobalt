@@ -40,6 +40,8 @@ pub(super) struct Slice {
     // Repeated block-start and block-end space, and minimum extent of
     // the last fragment when it contains an oversized monolithic item.
     repeated: [f32; 3],
+    // Nothing is repeated any more from there on.
+    ends: f32,
     // A paragraph moved to satisfy widows still paints the rest
     // of its fragment up to the column edge.
     fill_lines: bool,
@@ -122,12 +124,12 @@ impl Slice {
             .map_or(stop, |r| r[0])
             .max(start)
             - start;
-        let before = if index > first && start < end {
+        let before = if index > first && start < end && at < self.ends - 0.01 {
             self.repeated[0]
         } else {
             0.0
         };
-        let after = if index >= first && stop < end - 0.01 {
+        let after = if index >= first && stop < end - 0.01 && stop < self.ends - 0.01 {
             self.repeated[1]
         } else {
             0.0
@@ -398,6 +400,7 @@ impl Flow {
                 continuation: area.continuation,
                 trimmed: area.trimmed.clone(),
                 repeated: [0.; 3],
+                ends: f32::INFINITY,
                 fill_lines: false,
                 again: Rc::default(),
                 tall: Rc::default(),
@@ -701,6 +704,7 @@ impl Flow {
                 .collect();
             margins.retain(|r| !occupied.contains(&r.map(f32::to_bits)));
         }
+        let mut is_held = false;
         let (parts, rows) = match &mut strip {
             Some(s) => {
                 bottom = s.bottom;
@@ -721,6 +725,7 @@ impl Flow {
                     if !more.is_empty() {
                         let deepest = more.iter().filter(|h| h.1).map(|h| h.0[1]);
                         bottom = deepest.fold(bottom, f32::max);
+                        is_held = true;
                         rows.extend(more.iter().filter(|h| !h.1).map(|h| h.0));
                         rows = together(rows);
                     }
@@ -1193,9 +1198,14 @@ impl Flow {
                             .then_some([each + gap, high]),
                         trimmed: trimmed.clone(),
                         repeated: match &strip {
-                            Some(s) => s.repeated.get(i).copied().unwrap_or_default(),
+                            Some(s) => {
+                                let [a, b, _] = s.repeated.get(i).copied().unwrap_or_default();
+                                [a, b, 0.0]
+                            }
                             None => edges.for_box(id, placement),
                         },
+                        ends: (strip.as_ref().and_then(|s| s.repeated.get(i)))
+                            .map_or(f32::INFINITY, |r| r[2]),
                         fill_lines,
                         again: again(id),
                         tall: match is_whole {
@@ -1233,6 +1243,7 @@ impl Flow {
                 continuation: Some([each + gap, high]),
                 trimmed: trimmed.clone(),
                 repeated: [0.; 3],
+                ends: f32::INFINITY,
                 fill_lines: false,
                 again: Rc::default(),
                 tall: Rc::default(),
@@ -1275,6 +1286,9 @@ impl Flow {
                 extent
             }
         });
+        if is_held {
+            end = end.max(top + high);
+        }
         if let Some(p) = planned {
             let step = each + gap;
             for row in &p.rows {
