@@ -1,6 +1,6 @@
 # Settings
 
-Connections, display, sleep, time zone, software updates and storage.
+Connections, display, sleep, time zone, language, software updates and storage.
 Open **About** in the top bar for details about this reader.
 With Developer mode on, **Preview onboarding** lets you try the welcome
 screens from About. It uses sample choices, saves nothing and never
@@ -8,7 +8,7 @@ installs apps. Finish or skip the preview to return to About.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/connections.png" alt="Settings grouped by Connections, Reader and System"><br>Settings</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/connections.png" alt="Settings, with a row for the interface language"><br>Settings</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/battery.png" alt="Battery charge, status and sleep settings"><br>Battery &amp; sleep</td>
 </tr>
 <tr>

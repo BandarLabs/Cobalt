@@ -30,6 +30,7 @@ const BRIGHTER: &str = "light-brighter";
 const COOLER: &str = "light-cooler";
 const WARMER: &str = "light-warmer";
 const ABOUT: &str = "about";
+const LANGUAGE: &str = "choose-language";
 const UPDATE: &str = "update";
 const CHECK: &str = "check";
 const INSTALL: &str = "install";
@@ -1036,30 +1037,18 @@ impl Settings {
         // Each row is measured as the longest line it can show, so a summary
         // that grows or shrinks never moves a row to another page.
         //
-        // About lives in the title bar to keep Storage on the first page.
+        // The rows carry no headings, and About lives in the title bar, so
+        // that Language fits and Storage stays on the first page.
         let mut rows = vec![
-            SettingsRow::new(Some("Connections"), WIFI, "Wi-Fi", wifi, Glyph::Wifi)
+            SettingsRow::new(WIFI, "Wi-Fi", wifi, Glyph::Wifi)
                 .measured_as("Not available in this version of Cobalt"),
-            SettingsRow::new(
-                Some("Connections"),
-                BLUETOOTH,
-                "Bluetooth",
-                bluetooth,
-                Glyph::Bluetooth,
-            )
-            .measured_as("Not available in this version of Cobalt"),
+            SettingsRow::new(BLUETOOTH, "Bluetooth", bluetooth, Glyph::Bluetooth)
+                .measured_as("Not available in this version of Cobalt"),
             // The longest thing this row says, longer than any level with
             // any warmth after it.
+            SettingsRow::new(LIGHT, "Display & light", self.light_summary(), Glyph::Light)
+                .measured_as(LIGHT_ROW_WIDEST),
             SettingsRow::new(
-                Some("Reader"),
-                LIGHT,
-                "Display & light",
-                self.light_summary(),
-                Glyph::Light,
-            )
-            .measured_as(LIGHT_ROW_WIDEST),
-            SettingsRow::new(
-                Some("Reader"),
                 BATTERY,
                 POWER_AND_BATTERY,
                 self.battery_summary(),
@@ -1067,7 +1056,6 @@ impl Settings {
             )
             .measured_as("100% · Not charging"),
             SettingsRow::new(
-                Some("System"),
                 UPDATE,
                 "Software update",
                 self.update_summary(),
@@ -1075,7 +1063,6 @@ impl Settings {
             )
             .measured_as("Stable · Automatic updates for Cobalt and apps"),
             SettingsRow::new(
-                Some("System"),
                 storage::OPEN,
                 "Storage",
                 self.storage.summary(),
@@ -1088,7 +1075,6 @@ impl Settings {
             rows.insert(
                 4,
                 SettingsRow::new(
-                    Some("Reader"),
                     TIME_ZONE,
                     "Time zone",
                     chosen.map_or("Not set", |zone| zone.city),
@@ -1097,6 +1083,19 @@ impl Settings {
                 .measured_as("Ho Chi Minh City"),
             );
         }
+        // Named in the language itself, so that somebody who landed in the
+        // wrong one can still tell which row to open.
+        let updates = rows.len() - 2;
+        rows.insert(
+            updates,
+            SettingsRow::new(
+                LANGUAGE,
+                "Language",
+                self.language.current.name(),
+                Glyph::Globe,
+            )
+            .measured_as("Português (Portugal)"),
+        );
         rows
     }
 
@@ -1292,14 +1291,6 @@ impl Settings {
             .and_then(kobo_policy::zones::find);
     }
 
-    /// The home rows of each page.
-    ///
-    /// The list is laid out a page at a time by what fits, and that alone
-    /// once left About by itself overleaf: six rows fitted a six inch panel,
-    /// a seventh did not, and the page turn fell inside the last group. A
-    /// group cut in two by a turn is moved whole to the later page when it
-    /// fits there and leaves something behind, so the two rows about Cobalt
-    /// itself travel together and the first page ends at the end of a group.
     /// The home rows, page by page. One page on every panel held upright at
     /// the default text size or smaller, which a test holds it to. Larger
     /// text and a panel held sideways still turn to a second page rather
@@ -1312,7 +1303,7 @@ impl Settings {
             && context.metrics().height > context.metrics().width
         {
             let indices = (0..rows.len()).collect::<Vec<_>>();
-            let page = self.home_list(context, &rows, &indices, true).build();
+            let page = self.home_list(context, &rows, &indices).build();
             if !page
                 .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
                 .has_errors()
@@ -1320,16 +1311,11 @@ impl Settings {
                 return vec![indices];
             }
         }
-        let measured: Vec<_> = rows
-            .iter()
-            .map(|row| (None, row.title.as_str(), row.measure.as_str()))
-            .collect();
-        let around = ScreenBuilder::new("settings").top_bar("Settings").build();
-        context.paginate_rows_in_sections_under(
-            &measured,
+        list_pages(
+            context,
+            &rows,
             false,
-            kobo_sdk::Position::AtTheFoot,
-            &around,
+            ScreenBuilder::new("settings").top_bar("Settings"),
         )
     }
 
@@ -1337,16 +1323,12 @@ impl Settings {
         let rows = self.home_rows();
         let pages = self.home_pages(context);
         let page = self.home_page.min(pages.len().saturating_sub(1));
-        let grouped = self.home_list(context, &rows, &pages[page], true);
-        let screen = page_controls(grouped, page, pages.len()).build();
-        if !screen
-            .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
-            .has_errors()
-        {
-            return screen;
-        }
-        let compact = self.home_list(context, &rows, &pages[page], false);
-        page_controls(compact, page, pages.len()).build()
+        page_controls(
+            self.home_list(context, &rows, &pages[page]),
+            page,
+            pages.len(),
+        )
+        .build()
     }
 
     fn home_list(
@@ -1354,63 +1336,42 @@ impl Settings {
         context: &Context,
         rows: &[SettingsRow],
         indices: &[usize],
-        groups: bool,
     ) -> ScreenBuilder {
-        let mut screen = ScreenBuilder::new("settings")
+        let screen = ScreenBuilder::new("settings")
             .top_bar("Settings")
-            .top_bar_glyph("choose-language", "Language", Glyph::Globe)
             .top_bar_action(ABOUT, "About");
-        let mut pending = indices;
-        while let Some(&first) = pending.first() {
-            let group = rows[first].section;
-            let count = if groups {
-                pending
-                    .iter()
-                    .take_while(|&&i| rows[i].section == group)
-                    .count()
-            } else {
-                pending.len()
-            };
-            let (indices, rest) = pending.split_at(count);
-            pending = rest;
-            if let Some(title) = group.filter(|_| groups) {
-                screen = screen.section(title);
-            }
-            screen = screen.rows_with_trailing(indices.iter().map(|&index| {
-                let (action, title, summary, lead) = rows[index].as_row();
-                let value = match action {
-                    LIGHT => self.light_summary(),
-                    BATTERY => self.battery_summary(),
-                    BLUETOOTH
-                        if self.bluetooth_state == RadioState::On
-                            && !self.devices.iter().any(|d| d.connected) =>
-                    {
-                        "On".to_owned()
-                    }
-                    UPDATE
-                        if matches!(self.update, UpdateFlow::Idle)
-                            && self.update_channel.is_some() =>
-                    {
-                        self.update_channel
-                            .map(channel_name)
-                            .unwrap_or_default()
-                            .to_owned()
-                    }
-                    WIFI if self.wifi_busy.is_none() && self.wifi_state == RadioState::On => self
-                        .connected_ssid
-                        .clone()
-                        .unwrap_or_else(|| "Not connected".into()),
-                    _ => summary.to_owned(),
-                };
-                let label = title;
-                if context.metrics().text_scale.percent() > 100 || value.chars().count() > 25 {
-                    (action, label, value, lead, String::new())
-                } else {
-                    (action, label, String::new(), lead, value)
+        screen.rows_with_trailing(indices.iter().map(|&index| {
+            let (action, title, summary, lead) = rows[index].as_row();
+            let value = match action {
+                LIGHT => self.light_summary(),
+                BATTERY => self.battery_summary(),
+                BLUETOOTH
+                    if self.bluetooth_state == RadioState::On
+                        && !self.devices.iter().any(|d| d.connected) =>
+                {
+                    "On".to_owned()
                 }
-            }));
-        }
-        screen
+                UPDATE
+                    if matches!(self.update, UpdateFlow::Idle) && self.update_channel.is_some() =>
+                {
+                    self.update_channel
+                        .map(channel_name)
+                        .unwrap_or_default()
+                        .to_owned()
+                }
+                WIFI if self.wifi_busy.is_none() && self.wifi_state == RadioState::On => self
+                    .connected_ssid
+                    .clone()
+                    .unwrap_or_else(|| "Not connected".into()),
+                _ => summary.to_owned(),
+            };
+            let label = title;
+            if context.metrics().text_scale.percent() > 100 || value.chars().count() > 25 {
+                (action, label, value, lead, String::new())
+            } else {
+                (action, label, String::new(), lead, value)
+            }
+        }))
     }
 
     #[cfg(test)]
@@ -1809,7 +1770,6 @@ impl Settings {
             .iter()
             .map(|device| {
                 SettingsRow::new(
-                    None,
                     bluetooth_action(&device.address),
                     context.clamped_row(&device.name, 2, true),
                     if let Some((_, words)) = self
@@ -1988,7 +1948,6 @@ impl Settings {
                     _ => format!("{security} · {signal}"),
                 };
                 SettingsRow::new(
-                    None,
                     network_action(&network.ssid),
                     context.clamped_row(&network.ssid, 2, false),
                     summary,
@@ -3620,7 +3579,7 @@ impl KoboApp for Settings {
             self.show(context);
             return;
         }
-        if self.view == View::Home && action == action_id("choose-language") {
+        if self.view == View::Home && action == action_id(LANGUAGE) {
             self.language.edit(context);
             self.show(context);
             return;
@@ -4407,7 +4366,6 @@ fn network_action(ssid: &str) -> String {
 }
 
 struct SettingsRow {
-    section: Option<&'static str>,
     action: String,
     title: String,
     summary: String,
@@ -4418,7 +4376,6 @@ struct SettingsRow {
 
 impl SettingsRow {
     fn new(
-        section: Option<&'static str>,
         action: impl Into<String>,
         title: impl Into<String>,
         summary: impl Into<String>,
@@ -4426,7 +4383,6 @@ impl SettingsRow {
     ) -> Self {
         let summary = summary.into();
         Self {
-            section,
             action: action.into(),
             title: title.into(),
             measure: summary.clone(),
@@ -4457,7 +4413,7 @@ fn list_pages(
 ) -> Vec<Vec<usize>> {
     let measured: Vec<_> = rows
         .iter()
-        .map(|row| (row.title.as_str(), row.summary.as_str()))
+        .map(|row| (row.title.as_str(), row.measure.as_str()))
         .collect();
     context.paginate_rows_under(
         &measured,
