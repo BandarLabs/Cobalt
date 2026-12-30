@@ -1353,9 +1353,13 @@ impl Painter<'_, '_> {
         // nothing is before it. What the innermost says counts most.
         for _ in 0..100 {
             let n = self.element(i);
-            // Parts of formulas are no blocks with lines.
-            let block =
-                n.filter(|n| !crate::boxes::formulas::is_in(&crate::page::page(self.vm).dom, *n));
+            // Parts of formulas are no blocks with lines, and what lays out
+            // items has none of its own.
+            let has_lines = |d: kobo_flow::style::Display| !d.is_flex() && !d.is_grid();
+            let is_open = has_lines(self.d.look(i).display);
+            let block = n.filter(|n| {
+                is_open && !crate::boxes::formulas::is_in(&crate::page::page(self.vm).dom, *n)
+            });
             let k = block.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
             if let Some(own) = k.and_then(|k| self.first_line_of(i, k, holder)) {
                 let f = first.get_or_insert(First {
@@ -1371,7 +1375,7 @@ impl Painter<'_, '_> {
                 use kobo_flow::style::Display::*;
                 n.is_none() || matches!(self.d.look(i).display, Block | ListItem | FlowRoot)
             };
-            if up == PAGE || !goes_on {
+            if up == PAGE || !goes_on || !has_lines(self.d.look(up).display) {
                 break;
             }
             if n.is_some() {
