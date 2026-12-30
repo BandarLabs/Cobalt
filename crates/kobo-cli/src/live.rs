@@ -1,15 +1,22 @@
-//! A single, full-duplex SSH session for Cobalt for Mac. Only the fixed
+//! USB MIDI is local. The paired tools use a full-duplex SSH session. Only the fixed
 //! command goes to the login shell. Wait for the reader before forwarding
 //! bytes so the shell cannot read ahead into the first frame.
+mod midi;
+
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::Stdio;
 
 pub fn run(args: &[String]) -> Result<(), String> {
     use crate::targets::{self, DefaultReader};
-    let usage = "usage: kobo live usb|network [--reader NAME]";
+    if args.first().is_some_and(|word| word == "midi") {
+        return midi::run(&args[1..]);
+    }
+    let usage = "usage: kobo live usb|network [--reader NAME]\n       kobo live midi [--instrument NAME] [--kit NAME]";
     let (route, name) = match args {
         [flag] if matches!(flag.as_str(), "-h" | "--help") => {
-            println!("{usage}\nBinary companion session. Use Live in Cobalt for Mac.");
+            println!(
+                "{usage}\nFor local playback on Linux and Windows, see kobo live midi --help."
+            );
             return Ok(());
         }
         [route] => match targets::configured()? {

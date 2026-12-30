@@ -10400,6 +10400,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   export --app APP --out DIR  Receive a copy an app prepared for you
   mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
+  live midi              Play USB MIDI from the reader on Linux or Windows
   stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
 Send a web article to the reader:

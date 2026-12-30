@@ -31,6 +31,47 @@ On supported readers, including the Clara BW, the keyboard and MIDI
 controller share the cable. Turn the Kobo sideways with its right edge at
 the top for either tool. A wall charger won’t bring up the prompt.
 
+## Play USB MIDI
+
+The reader sends notes over the cable. The computer plays them through a
+software instrument. No pairing or network connection is required.
+
+### Cobalt Keys on Mac
+
+Leave Cobalt open on the Mac and choose **USB MIDI** on the reader.
+**Cobalt Keys** opens on that choice, or on the first note from an older
+reader. You can also open it from **Reader → Cobalt Keys**. The reader
+highlights keys and chord pads as you play. On the Mac the keys move and
+the meter shows the instrument’s output.
+
+Choose an instrument and a drum kit. **Drum Pads** plays the kit from the
+keys. The sequencer uses the kit with any instrument. Try **Electronic**
+or **TR-808**. **All notes off** stops lingering notes. To use another
+MIDI app alone, turn off **Open on USB MIDI** and close Cobalt Keys.
+If each tap also makes a warning sound, turn off Test MIDI Setup in
+Audio MIDI Setup’s MIDI Studio window.
+
+### Linux and Windows
+
+Start the player in a terminal and keep it running. Connect one reader,
+select **USB MIDI** and play. Use Ctrl+C to stop. After disconnecting,
+start the command again.
+
+```
+kobo live midi
+```
+
+For electronic drums on both the keys and the sequencer, run
+`kobo live midi --instrument drums --kit electronic`. Choose one of
+`piano`, `organ`, `bass`, `bell` or `drums` and one of `standard`, `electronic`
+or `808`. The default is piano with the standard kit. This player synthesizes
+the sound locally. Its voices differ from the Mac’s sample bank.
+
+Linux needs access to the ALSA raw MIDI port and `aplay` from `alsa-utils`.
+Close other players if they hold the port. On 64-bit Windows the command
+uses Windows PowerShell to load a WinMM adapter. If local policy blocks
+Add-Type, use a MIDI instrument app that can open the reader directly.
+
 ## Connect from a Mac
 
 To type in the other direction, share a display or play the organ over
