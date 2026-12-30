@@ -59,6 +59,27 @@ pub fn list_url(server: &str) -> String {
     )
 }
 
+/// The most matches one search asks for.
+pub const MAX_FOUND: usize = 24;
+
+/// The recipes on the whole server that match `words`, which Mealie looks for
+/// in the name, the description and the ingredients.
+pub fn search_url(server: &str, words: &str) -> String {
+    use std::fmt::Write as _;
+    let mut term = String::new();
+    for byte in words.trim().bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            term.push(char::from(byte));
+        } else {
+            let _ = write!(term, "%{byte:02X}");
+        }
+    }
+    format!(
+        "{}/api/recipes?perPage={MAX_FOUND}&page=1&search={term}",
+        server.trim_end_matches('/')
+    )
+}
+
 pub fn detail_url(server: &str, slug: &str) -> String {
     format!("{}/api/recipes/{slug}", server.trim_end_matches('/'))
 }
