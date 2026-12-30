@@ -124,6 +124,9 @@ pub struct Texts {
     bare: HashSet<cascade::Key>,
     /// The first line of each block, if it has a color of its own.
     firsts: QuickMap<Id, Option<First>>,
+    /// What comes first in each box that was asked about. Thousands of others
+    /// may ask whether that is them.
+    leads: QuickMap<Id, Option<Id>>,
     cuts: QuickMap<Id, Option<Rc<Cut>>>,
     /// Where the ink of a letter crosses a line below it.
     ink: HashMap<(FaceId, u16, u32, i32, i32), Option<[f32; 2]>>,
@@ -1379,21 +1382,28 @@ impl Painter<'_, '_> {
             if up == PAGE || !goes_on || !has_lines(self.d.look(up).display) {
                 break;
             }
-            if n.is_some() {
-                let is_flowing = |k: &&Id| {
-                    let l = self.d.look(**k);
-                    // White space between two blocks shows nothing.
-                    let is_text = matches!(self.d.kind(**k), Kind::Text(_));
-                    let is_shown = !is_text || !self.d.place(**k).fragments.is_empty();
-                    !l.is_out() && !l.floats() && is_shown
-                };
-                if self.d.kids(up).iter().find(is_flowing) != Some(&i) {
-                    break;
-                }
+            if n.is_some() && self.lead(up) != Some(i) {
+                break;
             }
             i = up;
         }
         self.texts.firsts.insert(holder, first);
+        first
+    }
+    /// The first box in another one that takes part in its flow.
+    fn lead(&mut self, up: Id) -> Option<Id> {
+        if let Some(i) = self.texts.leads.get(&up) {
+            return *i;
+        }
+        let is_flowing = |k: &Id| {
+            let l = self.d.look(*k);
+            // White space between two blocks shows nothing.
+            let is_text = matches!(self.d.kind(*k), Kind::Text(_));
+            let is_shown = !is_text || !self.d.place(*k).fragments.is_empty();
+            !l.is_out() && !l.floats() && is_shown
+        };
+        let first = self.d.kids(up).iter().copied().find(is_flowing);
+        self.texts.leads.insert(up, first);
         first
     }
     /// The first line of a block by its rule `k`, if that is one in `holder`.

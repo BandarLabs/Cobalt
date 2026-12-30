@@ -1682,3 +1682,27 @@ fn a_box_along_lines_with_thousands_of_blocks_in_it_is_painted_once_between_each
     assert_eq!(tops.len(), MANY + 1);
     assert!(tops.windows(2).all(|t| (t[1] - t[0] - 40.0).abs() < 1.0));
 }
+#[test]
+fn a_page_that_is_full_of_boxes_gets_no_more_of_those_for_looks_only() {
+    let page = |many: usize| {
+        let html = "<style>i{float:left}i::before,i::after{content:'x'}</style>".to_string();
+        let mut p = page_of(&(html + &"<i></i>".repeat(many)));
+        assert!(p.scene().is_some());
+        p.page().part::<crate::boxes::Boxes>().boxes()
+    };
+    // Each has a box, and two others with a text in each of them.
+    let few = page(100);
+    assert!((500..520).contains(&few), "{few}");
+    let full = page(30_000);
+    let most = kobo_flow::held::FULL;
+    assert!((most..most + 30_000).contains(&full), "{full}");
+}
+#[test]
+fn very_many_boxes_that_float_all_find_what_comes_first_at_once() {
+    let html = "<style>i{float:left}p::first-line{color:#ccc}</style><div>".to_string();
+    let mut p = page_of(&(html + &"<i>a</i>".repeat(30_000) + "<p>b"));
+    let start = std::time::Instant::now();
+    assert!(p.scene().is_some());
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+}
