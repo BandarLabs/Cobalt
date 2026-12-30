@@ -382,11 +382,15 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
         return Text::new();
     }
     let mut out = Out::default();
-    let dom = &page(vm).dom;
+    let p = page(vm);
+    let dom = &p.dom;
     let choice = [local_name!("select"), local_name!("option")];
     let near = std::iter::successors(dom.parent(top), |&n| dom.parent(n))
         .find(|&n| choice.iter().any(|c| dom.is_html(n, c)));
-    let loose = near.is_some_and(|n| dom.is_html(n, &choice[0]));
+    // One that the page draws itself shows what stands in its button.
+    let loose = near.is_some_and(|n| {
+        dom.is_html(n, &choice[0]) && !crate::picker::is_drawn_by_page(p, n)
+    });
     let own = match is_root {
         true => Style {
             display: Display::Block,
