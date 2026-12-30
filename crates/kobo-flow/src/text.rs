@@ -206,7 +206,7 @@ fn closes_quote(c: char) -> bool {
 pub(crate) fn is_blank(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+        ' ' | '\t' | '\n' | '\r' | '\u{a0}' | '\u{1680}' | '\u{2000}'
             ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
@@ -431,7 +431,7 @@ pub fn has_leftward_letter(t: &str) -> bool {
 }
 /// A text as it is drawn, with its white space made into plain spaces.
 pub(crate) fn shown(part: &str, collapse: bool) -> std::borrow::Cow<'_, str> {
-    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
+    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
     let mut last = false;
     let plain = part.chars().all(|c| {
         let again = std::mem::replace(&mut last, c == ' ');
@@ -455,8 +455,7 @@ pub(crate) fn shown(part: &str, collapse: bool) -> std::borrow::Cow<'_, str> {
         match c {
             _ if collapse && again => {}
             // It is a piece of its own that shows nothing.
-            '\t' if !collapse => {}
-            '\n' | '\r' if !collapse => {}
+            '\t' | '\n' if !collapse => {}
             _ => out.push(' '),
         }
     }
@@ -567,7 +566,7 @@ pub(crate) fn as_one(
         return None;
     }
     let space = &style.space;
-    let ends = |c: char| matches!(c, '\n' | '\r') && (space.keep_breaks || !space.collapse);
+    let ends = |c: char| c == '\n' && (space.keep_breaks || !space.collapse);
     if text.contains(ends) || (space.collapse && !is_apart && text.trim().is_empty()) {
         return None;
     }
@@ -600,7 +599,6 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
     let mut first: Option<char> = None;
     while let Some(&(from, c)) = chars.peek().filter(|_| out.len() < most) {
         crate::held::grow(&mut out);
-        let is_break = |c: char| matches!(c, '\n' | '\r');
         let piece = |kind, to: usize, width| Piece {
             kind,
             from: from as u32,
@@ -608,11 +606,10 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
             width,
             splits: false,
         };
-        if is_break(c) && (keep_breaks || !collapse) {
+        // HTML parsing has already normalized source newlines. A CR
+        // left in the DOM (for example from &#13;) behaves like a space.
+        if c == '\n' && (keep_breaks || !collapse) {
             chars.next();
-            if c == '\r' && matches!(chars.peek(), Some((_, '\n'))) {
-                chars.next();
-            }
             let to = chars.peek().map_or(text.len(), |x| x.0);
             out.push(piece(Kind::Break, to, 0.0));
             last = None;
@@ -625,17 +622,17 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
             out.push(piece(Kind::Space, from + 1, space * 8.0));
             continue;
         }
-        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+        if matches!(c, ' ' | '\t' | '\n' | '\r') {
             let (mut n, mut had_break) = (0.0, false);
             while let Some(&(_, c)) = chars.peek() {
                 match c {
-                    ' ' | '\u{c}' => n += 1.0,
+                    ' ' | '\r' => n += 1.0,
                     '\t' if collapse => n += 1.0,
-                    '\n' | '\r' if keep_breaks => {
+                    '\n' if keep_breaks => {
                         had_break = true;
                         break;
                     }
-                    '\n' | '\r' if collapse => n += 1.0,
+                    '\n' if collapse => n += 1.0,
                     _ => break,
                 }
                 chars.next();
@@ -665,7 +662,7 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
         let splits = last.is_some();
         let mut to = from;
         while let Some(&(at, c)) = chars.peek() {
-            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+            if matches!(c, ' ' | '\t' | '\n' | '\r') {
                 last = None;
                 break;
             }
@@ -723,10 +720,7 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
             splits,
             ..piece(Kind::Word, to, w)
         });
-        if matches!(
-            chars.peek(),
-            None | Some((_, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
-        ) {
+        if matches!(chars.peek(), None | Some((_, ' ' | '\t' | '\n' | '\r'))) {
             last = None;
         }
     }
@@ -988,4 +982,34 @@ pub(crate) fn width_within(fonts: &dyn Fonts, font: &Font, text: &str, room: f32
         }
     }
     Some(0.0)
+}
+
+#[test]
+fn carriage_returns_are_spaces_and_form_feeds_keep_their_offsets() {
+    for (collapse, keep_breaks, break_spaces) in [
+        (true, false, false),
+        (true, true, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let style = Style {
+            space: Space {
+                collapse,
+                keep_breaks,
+                break_spaces,
+                wrap: true,
+            },
+            ..Style::default()
+        };
+        let parts = |t: &str| split(&Average, &style, t, 32);
+        assert_eq!(parts("a\r\rb\rc"), parts("a  b c"));
+        assert_eq!(shown("a\r\rb", collapse), shown("a  b", collapse));
+        let form = parts("\u{c}");
+        assert_eq!(form.len(), 1);
+        assert_eq!((form[0].kind, form[0].from, form[0].to), (Kind::Word, 0, 1));
+        assert_eq!(shown("\u{c}", collapse), "\u{c}");
+        if keep_breaks {
+            assert_eq!(parts("\n")[0].kind, Kind::Break);
+        }
+    }
 }

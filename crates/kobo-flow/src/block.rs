@@ -411,8 +411,8 @@ impl Flow {
                 Kind::Text(t) => {
                     let s = n.look.space;
                     let white = |b: u8| match b {
-                        b' ' | b'\t' | 12 => s.collapse,
-                        b'\n' | b'\r' => s.collapse && !s.keep_breaks,
+                        b' ' | b'\t' | b'\r' => s.collapse,
+                        b'\n' => s.collapse && !s.keep_breaks,
                         _ => false,
                     };
                     if !t.bytes().skip(n.taken as usize).all(white) {

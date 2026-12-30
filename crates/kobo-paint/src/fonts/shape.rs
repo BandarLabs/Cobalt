@@ -144,7 +144,7 @@ const FORCED: char = '\u{202e}';
 /// Before a word whose letters go to the right whatever they are.
 const STRAIGHT: char = '\u{202d}';
 fn is_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}')
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{a0}')
 }
 /// How long a word may be, in bytes, that is shaped as a whole.
 const LONGEST: usize = 2048;
@@ -448,7 +448,12 @@ impl Shelf {
 
     /// Which face each letter comes from, and which script it is in.
     fn itemize(&mut self, style: &Style, text: &str) -> Vec<Item> {
-        if let (Some(candidate), true) = (style.plain, text.is_ascii()) {
+        // Even an ASCII face covering every printable character can have
+        // no ink for a control. Send those through the ordinary itemizer.
+        if let Some(candidate) = style
+            .plain
+            .filter(|_| text.bytes().all(|b| matches!(b, b' '..=b'~')))
+        {
             return vec![Item {
                 candidate,
                 script: rustybuzz::script::LATIN,
@@ -512,6 +517,18 @@ impl Shelf {
     /// is made of.
     fn choose_for(&mut self, style: &Style, sign: &str) -> Choice {
         let c = sign.chars().next().unwrap_or(' ');
+        // CSS Text §4 requires visible ink for the remaining Cc characters.
+        // Tabs and line breaks have already been separated from the words.
+        // Use our missing-glyph box even if the font maps a control to a
+        // blank glyph. Keep its original offsets in the text.
+        if c.is_control() && !is_space(c) {
+            return Choice {
+                candidate: style.plain.unwrap_or(0),
+                hidden: false,
+                missing: true,
+                kind: Kind::Plain,
+            };
+        }
         if self.is_picture(style, sign) {
             if let Some((candidate, hidden)) = self.choose_picture(style, c.into(), sign) {
                 return Choice {
@@ -828,7 +845,7 @@ fn boxes(text: &str, usual: f32, mut x: f32, out: &mut Vec<Mark>) -> f32 {
         let goes_on = out.last().is_some() && (follows(c) || joined || (half && is_half_flag(c)));
         half = !goes_on && is_half_flag(c);
         joined = c == '\u{200d}';
-        if goes_on || c.is_control() || is_unseen(c) {
+        if goes_on || is_unseen(c) {
             continue;
         }
         let (id, width) = signs::number(c).unwrap_or_else(|| {

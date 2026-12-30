@@ -1252,7 +1252,7 @@ impl Flow {
         if !is_same && a.keeps_halves() == b.keeps_halves() {
             return more;
         }
-        let blank = |c: char| match c.is_ascii_whitespace() {
+        let blank = |c: char| match matches!(c, ' ' | '\t' | '\n' | '\r') {
             true => ' ',
             false => c,
         };
