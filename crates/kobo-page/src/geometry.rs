@@ -96,6 +96,10 @@ pub fn box_of(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     if !layout::is_there(p) {
         return crate::focus::is_shown(p, n).then(Rect::default);
     }
+    // An option has a place in a list, though it has no box there.
+    if let Some(r) = p.part_ref::<Boxes>().and_then(|b| b.border(p, n)) {
+        return Some(r);
+    }
     // What is in a drawing is laid out by the drawing.
     crate::svg::box_in_view(vm, n)
 }
