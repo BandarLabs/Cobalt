@@ -47,6 +47,14 @@ pub fn settle(root: &Path) {
     }
 }
 
+/// Whether nobody has used Cobalt here yet, so the first start may ask for a
+/// language. [`settle`] has to run first. An owner who updates has never saved
+/// a language either, and keeps English until they pick another in Settings.
+pub fn is_new_owner(root: &Path) -> bool {
+    let launcher = root.join("state").join(LAUNCHER);
+    !SETTLED_BY.iter().any(|key| launcher.join(key).exists())
+}
+
 /// Whether an older Cobalt is kept beside this one, or an app has saved
 /// something. An installation over USB leaves no older Cobalt, and a first
 /// one leaves neither.
@@ -149,6 +157,22 @@ mod tests {
         let reader = Reader::new("updated");
         reader.put("cobalt.prev/VERSION");
         assert_eq!(reader.welcomed().as_deref(), Some(EARLIER));
+    }
+
+    #[test]
+    fn only_a_new_owner_is_asked_for_a_language_at_the_first_start() {
+        let new = Reader::new("new-language");
+        settle(&new.0.join("cobalt"));
+        assert!(is_new_owner(&new.0.join("cobalt")));
+        let updated = Reader::new("updated-language");
+        updated.put("cobalt.prev/VERSION");
+        settle(&updated.0.join("cobalt"));
+        assert!(!is_new_owner(&updated.0.join("cobalt")));
+        for key in SETTLED_BY {
+            let used = Reader::new(&format!("used-{key}"));
+            used.put(&format!("cobalt/state/launcher/{key}"));
+            assert!(!is_new_owner(&used.0.join("cobalt")), "{key}");
+        }
     }
 
     #[test]

@@ -10936,7 +10936,9 @@ fn start_application(
     let choice = kobod::language::stored(Path::new(STATE_ROOT));
     if let Some(lang) = choice {
         command.env(kobo_ui::language::VARIABLE, lang.tag());
-    } else if expected_name == "launcher" {
+    } else if expected_name == "launcher"
+        && crate::earlier_owner::is_new_owner(Path::new(COBALT_ROOT))
+    {
         command.env(kobo_ui::language::VARIABLE, kobo_ui::language::FIRST_RUN);
     }
     // Settings shows the reader's Wi-Fi address, which an owner needs for
