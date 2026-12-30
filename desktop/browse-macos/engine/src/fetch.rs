@@ -75,7 +75,10 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_millis(2500);
 pub fn run() {
     use nix::sys::resource::{getrlimit, setrlimit, Resource::RLIMIT_NOFILE};
     kobo_net::be_patient_for(PATIENCE);
+    #[cfg(not(target_os = "linux"))]
     kobo_net::look_names_up_with(crate::names::look_up);
+    #[cfg(target_os = "linux")]
+    kobo_net::look_names_up_with(crate::linux::remote);
     if let Ok((_, most)) = getrlimit(RLIMIT_NOFILE) {
         let _ = setrlimit(RLIMIT_NOFILE, MOST_OPEN.min(most), most);
     }

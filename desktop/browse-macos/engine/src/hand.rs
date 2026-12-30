@@ -28,9 +28,9 @@ fn widen(end: &UnixStream) {
         fn setsockopt(end: i32, level: i32, what: i32, value: *const i32, size: u32) -> i32;
     }
     // The level of sockets, and there the room for what is sent and received.
-    for what in [0x1001, 0x1002] {
+    for what in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
         // SAFETY: it reads four bytes, which are there.
-        unsafe { setsockopt(end.as_raw_fd(), 0xFFFF, what, &ROOM, 4) };
+        unsafe { setsockopt(end.as_raw_fd(), libc::SOL_SOCKET, what, &ROOM, 4) };
     }
 }
 /// Starts a program that keeps one end, and is told its number.

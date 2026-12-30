@@ -1,4 +1,4 @@
-# Speedometer 3.1 on macOS
+# Speedometer 3.1 on macOS and Linux
 
 Use this to profile the Rust page process of Smalt. It runs the 20 default
 [Speedometer 3.1 workloads](https://browserbench.org/Speedometer3.1/about.html)
@@ -41,7 +41,7 @@ validate the visual output of every workload.
 
 ## Run
 
-Use Node 22 or newer, Python 3 and two release builds of the Mac
+Use Node 22 or newer, Python 3 and two release builds of the same platform’s
 `browse-engine` executable. Use the same toolchain, settings and hardware.
 Run from the repository root. The first command downloads and verifies the
 169 files pinned in `manifest.json`. It reuses verified files for later runs.
@@ -118,6 +118,16 @@ status for console output and outstanding requests. Small changes within run-to-
 variation are inconclusive. Failures in the 58-step checks, a missing resource, an
 incomplete run or a timeout stop the comparison. The suite does not run on a
 Kobo and does not estimate e-ink responsiveness.
+
+## Linux
+
+Build [Smalt for Ubuntu](../../../desktop/browse-ubuntu/README.md) or just its Rust engine.
+The driver starts the page and GPU binaries directly. Neither GTK nor a display
+server is needed. Use only the pinned inputs with this driver. It bypasses the
+broker and its OS sandbox. The Linux page reports CPU time and peak RSS.
+The macOS instruction counter is omitted on other platforms. Keep results
+separate by OS, CPU, browser version, graphics driver and build profile. Check
+the tooltip status separately, since font metrics can differ across controls.
 
 ## Compare repetitions
 

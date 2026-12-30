@@ -17,7 +17,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{stdin, stdout, BufReader, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::process::{Child, Command, Stdio};
+#[cfg(any(test, not(target_os = "linux")))]
+use std::process::Command;
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -113,6 +115,7 @@ pub const GPU_RULES: &str = r#"(version 1)
 "#;
 /// The same for the one that reads a PDF. The system's own reader has to find
 /// the program it is part of, so it sees the names in that one folder.
+#[cfg(not(target_os = "linux"))]
 pub const PAPER_RULES: &str = r#"(version 1)
 (deny default)
 (allow process-exec* (literal (param "EXE")))
@@ -391,8 +394,13 @@ fn start_drawer(ear: UnixStream) -> std::io::Result<Drawer> {
     let c = c.stdin(OwnedFd::from(ear)).stdout(other);
     Ok(Drawer(c.spawn()?))
 }
+#[cfg(target_os = "linux")]
+fn start_reader() -> std::io::Result<Started> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
 /// Whoever reads PDFs for pages is a program of its own beside this one, as the
 /// system's reader comes with all that windows need.
+#[cfg(not(target_os = "linux"))]
 fn start_reader() -> std::io::Result<Started> {
     let own = std::env::current_exe()?.canonicalize()?;
     let reader = own.with_file_name("smalt-paper");
@@ -413,6 +421,9 @@ fn start_reader() -> std::io::Result<Started> {
     let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
     Ok((child, i, o))
 }
+#[cfg(target_os = "linux")]
+use crate::linux::program;
+#[cfg(not(target_os = "linux"))]
 fn program(what: &str, rules: &str) -> std::io::Result<Command> {
     let own = std::env::current_exe()?.canonicalize()?;
     // The clock of this place is all that a page learns of where it runs.

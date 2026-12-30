@@ -234,7 +234,9 @@ impl Shell for Outside {
         self.mouth.is_some()
     }
     fn shows_drawings(&mut self) -> bool {
-        true
+        // Only the Mac can display an IOSurface. Other windows receive the
+        // WebGL pixels in the page tiles through the usual picture path.
+        cfg!(target_os = "macos")
     }
     fn shows_drawing(&mut self, node: u32, surface: u32, [w, h]: [u32; 2], is_whole: bool) {
         let m = Msg::new(b'a', 0).num(node).with("surface").num(surface);
@@ -1152,6 +1154,8 @@ impl View {
     fn tell_numbers(&mut self, number: &[u8]) {
         let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF);
         let peak = usage.map_or(0, |u| u.max_rss());
+        #[cfg(target_os = "linux")]
+        let peak = peak.saturating_mul(1024);
         let n = &self.numbers;
         let high = self.scene.as_ref().map_or(0.0, |s| s.size[1]);
         let mut m = Msg::new(b'S', 0).with(number);

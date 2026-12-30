@@ -21,7 +21,16 @@ mod fetch;
 mod fresh;
 mod gpu;
 mod hand;
+#[cfg(not(target_os = "linux"))]
 mod haste;
+#[cfg(target_os = "linux")]
+mod haste {
+    // Linux schedules the helper threads together with the page.
+    pub fn is_as_the_page() {}
+    pub fn is_looked_at(_: bool) {}
+}
+#[cfg(target_os = "linux")]
+mod linux;
 /// What [`fresh`] keeps.
 mod jar {
     #[derive(Clone)]
@@ -45,7 +54,7 @@ mod page;
 #[path = "../../../../tools/page-check/src/pictures.rs"]
 mod pictures;
 mod reader;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod walls;
 mod wire;
 #[path = "../../../../tools/page-check/src/words.rs"]

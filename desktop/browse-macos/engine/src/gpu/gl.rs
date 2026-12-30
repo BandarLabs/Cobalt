@@ -2,7 +2,8 @@
 
 use std::ffi::{c_char, c_void};
 
-#[link(name = "OpenGL", kind = "framework")]
+#[cfg_attr(target_os = "macos", link(name = "OpenGL", kind = "framework"))]
+#[cfg_attr(target_os = "linux", link(name = "GL"))]
 extern "C" {
     pub fn glActiveTexture(a0: u32);
     pub fn glAttachShader(a0: u32, a1: u32);

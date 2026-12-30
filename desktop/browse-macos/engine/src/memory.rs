@@ -1,5 +1,40 @@
 //! How much memory a process has.
 
+/// A Linux child may be supervised by bubblewrap and its PID namespace
+/// reaper. Check the resident size of the worker inside them as well.
+#[cfg(target_os = "linux")]
+pub fn of(mut process: u32) -> Option<u64> {
+    let mut largest = None;
+    for _ in 0..3 {
+        let base = format!("/proc/{process}");
+        let Ok(info) = std::fs::read_to_string(format!("{base}/status")) else {
+            break;
+        };
+        if let Some(kib) = info.lines().find_map(|l| {
+            l.strip_prefix("VmRSS:")?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        }) {
+            largest = largest.max(Some(kib / 1024));
+        }
+        if !info.starts_with("Name:\tbwrap\n") {
+            break;
+        }
+        let children = format!("{base}/task/{process}/children");
+        let Ok(next) = std::fs::read_to_string(children) else {
+            break;
+        };
+        let Some(id) = next.split_whitespace().next().and_then(|s| s.parse().ok()) else {
+            break;
+        };
+        process = id;
+    }
+    largest
+}
+
+#[cfg(not(target_os = "linux"))]
 /// In megabytes, as Activity Monitor shows it. `None` when it has ended.
 ///
 /// `ps` has another number, which still counts what a page has given back for

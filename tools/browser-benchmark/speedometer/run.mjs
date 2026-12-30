@@ -1,6 +1,6 @@
 import { messages } from './messages.mjs';
 import audit from "./validate.cjs";
-// macOS page + GPU driver. No GUI, external requests or browser profile.
+// macOS and Linux page + GPU driver. No GUI, external requests or browser profile.
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';

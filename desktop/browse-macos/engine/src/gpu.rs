@@ -10,6 +10,7 @@
 #[allow(dead_code)]
 mod gl;
 mod shader;
+#[cfg_attr(target_os = "linux", path = "gpu/egl.rs")]
 mod system;
 
 use gl::*;

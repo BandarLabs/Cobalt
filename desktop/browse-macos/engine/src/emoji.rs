@@ -1,21 +1,26 @@
-//! The little pictures in text as the Mac shows them everywhere.
+//! The little pictures in text from a system font.
 //!
-//! Their font is a system file that the page process may read. It has 190 MB,
+//! On the Mac, the font is a collection of 190 MB,
 //! nearly all of it pictures in nine sizes, so only the tables that say which
 //! sign is which are taken in, and each picture when it is shown.
 
 use kobo_paint::files::decode_loose;
 use kobo_paint::fonts::pictures::{Pictures, Room};
 use kobo_paint::scene::Image;
+#[cfg(not(target_os = "linux"))]
 use rustybuzz::ttf_parser::{Face, RawFaceTables};
 use rustybuzz::{shape, UnicodeBuffer};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+#[cfg(not(target_os = "linux"))]
 use std::fs::File;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::fs::FileExt;
 
+#[cfg(not(target_os = "linux"))]
 const FILE: &str = "/System/Library/Fonts/Apple Color Emoji.ttc";
 /// Tables that are larger than this are not what they should be.
+#[cfg(not(target_os = "linux"))]
 const LARGEST: u32 = 8 << 20;
 /// So many pictures are kept.
 const KEPT: usize = 300;
@@ -78,6 +83,7 @@ impl Pictures for Emoji {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 struct Font {
     file: File,
     face: rustybuzz::Face<'static>,
@@ -85,7 +91,58 @@ struct Font {
     /// Pixels of the pictures of a size, and where in the file that begins.
     sizes: Vec<(u16, u32)>,
 }
+#[cfg(target_os = "linux")]
+pub const NOTO: &str = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf";
+
+#[cfg(target_os = "linux")]
+struct Font {
+    face: rustybuzz::Face<'static>,
+}
+
+#[cfg(target_os = "linux")]
 impl Font {
+    fn open() -> Option<Font> {
+        // Unlike Apple's collection, the Ubuntu font has a single strike.
+        // Keep one copy per page process and read its CBDT table on demand.
+        static BYTES: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+        let bytes = BYTES.get_or_init(|| std::fs::read(NOTO).ok()).as_deref()?;
+        Some(Font {
+            face: rustybuzz::Face::from_slice(bytes, 0)?,
+        })
+    }
+    fn size_for(&self, glyph: u16, _: f32) -> Option<(u16, u32)> {
+        let pic = self
+            .face
+            .glyph_raster_image(rustybuzz::ttf_parser::GlyphId(glyph), u16::MAX)?;
+        Some((pic.pixels_per_em, 0))
+    }
+    fn image(&self, glyph: u16, (side, _): (u16, u32)) -> Option<Image> {
+        let pic = self
+            .face
+            .glyph_raster_image(rustybuzz::ttf_parser::GlyphId(glyph), side)?;
+        let mut image = decode_loose(pic.data, [pic.width.into(), pic.height.into()], false)?;
+        if image.size.contains(&0) {
+            return None;
+        }
+        // The painter reserves a square for every sign.
+        let [w, h] = image.size.map(|n| n as usize);
+        if w != h {
+            let size = w.max(h);
+            let bytes = image.rgba.len() / (w * h);
+            let mut square = vec![0; size * size * bytes];
+            for (y, row) in image.rgba.chunks_exact(w * bytes).enumerate() {
+                let i = ((y + (size - h) / 2) * size + (size - w) / 2) * bytes;
+                square[i..i + row.len()].copy_from_slice(row);
+            }
+            image.size = [size as u32; 2];
+            image.rgba = square;
+        }
+        Some(image.into())
+    }
+}
+
+impl Font {
+    #[cfg(not(target_os = "linux"))]
     fn open() -> Option<Font> {
         let file = File::open(FILE).ok()?;
         // The first font of several in one file.
@@ -144,6 +201,7 @@ impl Font {
     }
     /// The smallest that is as large as this, or the largest. Flags are missing
     /// in some sizes.
+    #[cfg(not(target_os = "linux"))]
     fn size_for(&self, glyph: u16, pixels: f32) -> Option<(u16, u32)> {
         let has = |s: &&(u16, u32)| self.file_of(glyph, s.1).is_some();
         let large = { self.sizes.iter() }.filter(|s| f32::from(s.0) >= pixels - 0.5);
@@ -151,12 +209,14 @@ impl Font {
         large.or(self.sizes.iter().rev().find(has)).copied()
     }
     /// Where the picture of a glyph is and how long it is.
+    #[cfg(not(target_os = "linux"))]
     fn file_of(&self, glyph: u16, size: u32) -> Option<(u32, u32)> {
         let at = size + 4 + u32::from(glyph.min(self.glyphs)) * 4;
         let (from, to) = (number(&self.file, at)?, number(&self.file, at + 4)?);
         let long = to.checked_sub(from).filter(|n| (9..=LARGEST).contains(n))?;
         Some((size + from, long))
     }
+    #[cfg(not(target_os = "linux"))]
     fn image(&self, glyph: u16, (side, size): (u16, u32)) -> Option<Image> {
         let of = |glyph| {
             let (at, long) = self.file_of(glyph, size)?;
@@ -184,11 +244,13 @@ impl Font {
         Some(image.into())
     }
 }
+#[cfg(not(target_os = "linux"))]
 fn read(file: &File, at: u32, long: u32) -> Option<Vec<u8>> {
     let mut out = vec![0; long as usize];
     file.read_exact_at(&mut out, at.into()).ok()?;
     Some(out)
 }
+#[cfg(not(target_os = "linux"))]
 fn number(file: &File, at: u32) -> Option<u32> {
     let mut out = [0; 4];
     file.read_exact_at(&mut out, at.into()).ok()?;
@@ -200,7 +262,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_mac_has_a_picture_for_each_sign_however_it_is_written() {
+    fn the_system_has_a_picture_for_each_sign_however_it_is_written() {
         let all = Emoji::default();
         let signs = ["😀", "🐨", "❤️", "👍🏽", "🇮🇳", "👨‍👩‍👧", "✅", "1️⃣", "👩🏽‍💻", "🏴‍☠️"];
         let mut numbers: Vec<_> = signs.iter().map(|s| all.number(s)).collect();
@@ -209,8 +271,16 @@ mod tests {
             let image = all.image(*n, 39.0);
             let image = image.unwrap_or_else(|| panic!("no picture for {sign} {n}"));
             assert!(image.size[0] >= 40 && image.size[0] == image.size[1]);
+            // Noto uses monochrome silhouettes for families and a black
+            // and white pirate flag. They should still be fully drawn.
+            if cfg!(target_os = "linux") && matches!(*sign, "👨‍👩‍👧" | "🏴‍☠️")
+            {
+                let visible = image.colors().filter(|c| c[3] > 0).count();
+                assert!(visible > 1000, "{sign} {visible}");
+                continue;
+            }
             let colored = image.colors().filter(|c| c[3] > 0 && c[0] != c[2]).count();
-            assert!(colored > 50, "{colored}");
+            assert!(colored > 50, "{sign} {colored}");
         }
         numbers.sort_unstable();
         numbers.dedup();
