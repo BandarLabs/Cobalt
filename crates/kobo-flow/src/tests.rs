@@ -1436,6 +1436,11 @@ fn a_box_in_lines_goes_all_the_way_across_where_a_block_stands_in_it() {
         [0.0, 28.0, 10.0, 10.0],
     ];
     assert_eq!(p.flow.line_boxes(a), want);
+    // What is kept of them goes with the next layout.
+    assert_eq!(p.flow.around_lines(a), Some([0.0, 0.0, 100.0, 38.0]));
+    p.text(a, " b b b b b b");
+    p.flow.lay_out();
+    assert_eq!(p.flow.around_lines(a), Some([0.0, 0.0, 100.0, 48.0]));
 }
 
 #[test]

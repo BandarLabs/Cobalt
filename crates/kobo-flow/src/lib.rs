@@ -423,6 +423,8 @@ pub struct Flow {
     depth: u32,
     stale: bool,
     reach: std::cell::OnceCell<Vec<[f32; 4]>>,
+    /// The boxes around all pieces of some that run along lines.
+    around: std::cell::RefCell<HashMap<Id, Option<[f32; 4]>>>,
     /// How many boxes were laid out, for whoever wants to know what was kept.
     pub work: u64,
     /// So much of it may be done until a layout ends with what it has.
@@ -505,6 +507,7 @@ impl Flow {
             depth: 0,
             stale: true,
             reach: std::cell::OnceCell::new(),
+            around: Default::default(),
             work: 0,
             most: u64::MAX,
             gave_up: false,
@@ -719,6 +722,7 @@ impl Flow {
         let is_same = old.style == look.style;
         // It may be turned another way, which changes nothing else here.
         self.reach.take();
+        self.around.take();
         if !is_same {
             let was_set = old.columns.is_some() && look.columns.is_none();
             if was_set || old.display != look.display {
@@ -1342,6 +1346,7 @@ impl Flow {
     }
     fn lay_out_once(&mut self) {
         self.reach.take();
+        self.around.take();
         self.depth = 0;
         self.through = 0;
         let Some(root) = self.root else { return };
@@ -1393,6 +1398,7 @@ impl Flow {
         self.place_one(id);
         self.followed += self.place_out(id);
         self.reach.take();
+        self.around.take();
     }
     pub fn is_stale(&self) -> bool {
         self.stale
@@ -1562,6 +1568,26 @@ impl Flow {
         }
         out.extend(rest);
         out
+    }
+    /// The one rectangle around all of [`Flow::line_boxes`]: its left, top, right
+    /// and bottom. A box that stays on the screen is asked for it once for each
+    /// that stands in it, so it is kept until the next layout.
+    pub fn around_lines(&self, id: Id) -> Option<[f32; 4]> {
+        if let Some(r) = self.around.borrow().get(&id) {
+            return *r;
+        }
+        let all = self.line_boxes(id);
+        let sides = all.iter().map(|r| [r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+        let r = sides.reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
+        self.around.borrow_mut().insert(id, r);
+        r
     }
     /// Whether a box scrolls to the left, and up, from where it is at first:
     /// where its lines, its letters or its items go that way.

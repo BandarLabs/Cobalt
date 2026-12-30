@@ -123,20 +123,7 @@ impl Hold {
         let mut size = wide(place.size);
         if flow.is_in_lines(id) {
             // The box around all its pieces.
-            let all = flow.line_boxes(id);
-            let [l, t, r, b] = all
-                .iter()
-                .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, x| {
-                    [
-                        a[0].min(x[0]),
-                        a[1].min(x[1]),
-                        a[2].max(x[0] + x[2]),
-                        a[3].max(x[1] + x[3]),
-                    ]
-                });
-            if all.is_empty() {
-                return None;
-            }
+            let [l, t, r, b] = flow.around_lines(id)?;
             (at, size) = (wide([l, t]), wide([r - l, b - t]));
         }
         let mut limit: Option<[f64; 4]> = None;
