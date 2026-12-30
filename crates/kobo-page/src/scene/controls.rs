@@ -926,20 +926,21 @@ impl Painter<'_, '_> {
         let Some(list) = forms::list_of(&p.dom, n) else {
             return Vec::new();
         };
-        let limit = |name: &str, usual: f64| {
-            let a = p.dom.attr(n, &LocalName::from(name));
-            a.and_then(crate::number::valid_real).unwrap_or(usual)
-        };
-        let (least, most) = (limit("min", 0.0), limit("max", 100.0));
+        let limits = forms::Limits::of(&p.dom, n, Type::Range);
+        let (least, most) = (limits.min.unwrap_or(0.0), limits.max.unwrap_or(100.0));
         if most <= least {
             return Vec::new();
         }
         let options = p.dom.descendants(list);
-        let options = options.filter(|&o| p.dom.is_html(o, &local_name!("option")));
+        // Only those that somebody can choose, and that it can stand at.
+        let options = options.filter(|&o| {
+            p.dom.is_html(o, &local_name!("option")) && !p.dom.has_attr(o, &local_name!("disabled"))
+        });
         // More than these run into each other.
         let values = options.take(500).filter_map(|o| {
             let v = crate::choice::value_of(&p.dom, o);
-            crate::number::valid_real(&v).filter(|v| (least..=most).contains(v))
+            let v = crate::number::valid_real(&v)?;
+            ((least..=most).contains(&v) && !limits.is_off(v)).then_some(v)
         });
         values
             .map(|v| ((v - least) / (most - least)) as f32)
