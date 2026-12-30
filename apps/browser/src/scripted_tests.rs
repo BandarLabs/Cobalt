@@ -1376,3 +1376,28 @@ fn a_page_that_paints_itself_asks_for_each_of_its_files_once() {
         assert_eq!(asked.count(), 1, "{file}: {:?}", reader.asked);
     }
 }
+
+#[test]
+fn geolocation_is_shared_only_from_the_settings_editor() {
+    let mut reader = Reader::new(&[(HOME, "<p>Weather</p><script>var city=1</script>")]);
+    reader.open(HOME);
+    reader.act("settings");
+    reader.act("location");
+    assert_eq!(
+        reader.runner.app().location_site.as_deref(),
+        Some("https://example.com")
+    );
+    reader.runner.app_mut().form_entry.insert("999,1");
+    reader.act("kb.enter");
+    assert!(reader.runner.app().form_entry.is_open());
+    reader.runner.app_mut().form_entry.insert("13, 17");
+    reader.act("kb.enter");
+    assert!(!reader.runner.app().form_entry.is_open());
+    assert!(reader.runner.app().location_site.is_none());
+    assert_eq!(reader.runner.app().view, View::Page);
+    reader.act("settings");
+    reader.act("location");
+    reader.act("stop-sharing");
+    assert!(reader.runner.app().location_site.is_none());
+    assert!(reader.runner.app().form_entry.text().is_empty());
+}

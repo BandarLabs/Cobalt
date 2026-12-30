@@ -487,6 +487,15 @@ pub(crate) struct Wishes {
 }
 
 impl Scripted {
+    pub(crate) fn location_site(&self) -> Option<String> {
+        let origin = self.url.origin();
+        (!self.from_shelf && origin.starts_with("https://")).then_some(origin)
+    }
+
+    pub(crate) fn share_location(&mut self, site: &str, value: &str) -> bool {
+        self.location_site().as_deref() == Some(site) && self.live.share_location(site, value)
+    }
+
     #[expect(clippy::too_many_arguments, reason = "all that a page is made of")]
     pub(crate) fn new(
         url: &Url,

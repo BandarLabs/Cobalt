@@ -74,6 +74,7 @@ pub mod focus;
 pub mod forms;
 #[cfg(test)]
 mod frame_tests;
+mod geolocation;
 #[cfg(test)]
 mod glide_tests;
 pub mod handler;
