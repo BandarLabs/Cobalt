@@ -21,7 +21,17 @@ const LATE: Duration = Duration::from_secs(15);
 struct Made(Vec<u8>);
 impl<'a> Arbitrary<'a> for Made {
     fn arbitrary(u: &mut Unstructured<'a>) -> Result<Made> {
+        // One that asks for something mostly gets what does not fit it, which
+        // ends it before any of it runs. So only every fourth one asks.
+        let max_imports = if u.ratio(1, 4)? { 3 } else { 0 };
         let config = Config {
+            max_imports,
+            min_imports: 0,
+            min_funcs: 3,
+            max_funcs: 40,
+            // Started by the page alone, as most that start themselves end at
+            // once and are never called.
+            allow_start_export: false,
             // Everything it has can be reached from the page.
             export_everything: true,
             max_memories: 2,
