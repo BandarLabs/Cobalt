@@ -1,0 +1,170 @@
+de||DE BE IT LU|
+%locale
+decimal ,
+group .
+percent # %
+money # ¤
+signs AUD=AU$ PHP=PHP THB=฿
+compact 6=~Mio. 9=~Mrd. 12=~Bio.
+compact-long 3=_Tausend 6=1_Million|5_Millionen 9=1_Milliarde|5_Milliarden 12=1_Billion|5_Billionen
+hour HH 'Uhr'
+dates d.M.y|M.y|d.M.|d. MMM y|MMM y|d. MMM|d. MMMM y|MMMM y|d. MMMM|EEEE, d. MMMM y|dd.MM.y|dd.MM.yy
+weekday E, @^d=E, d.
+join-long _um_
+months Januar,Februar,März,April,Mai,Juni,Juli,August,September,Oktober,November,Dezember
+short-months Jan.,Feb.,März,Apr.,Mai,Juni,Juli,Aug.,Sept.,Okt.,Nov.,Dez.
+short-alone Jan,Feb,Mär,Apr,Mai,Jun,Jul,Aug,Sep,Okt,Nov,Dez
+days Sonntag,Montag,Dienstag,Mittwoch,Donnerstag,Freitag,Samstag
+short-days So.,Mo.,Di.,Mi.,Do.,Fr.,Sa.
+short-days-alone So,Mo,Di,Mi,Do,Fr,Sa
+%lists
+_und_;_und_;,_
+=
+=
+_oder_;_oder_;,_
+=
+=
+,_;_und_;,_
+=
+=
+%relative
+0=jetzt;1in # Sekunde|5in # Sekunden;1vor # Sekunde|5vor # Sekunden
+0=jetzt;in # Sek.;vor # Sek.
+0=jetzt;in # s;vor # s
+0=in dieser Minute;1in # Minute|5in # Minuten;1vor # Minute|5vor # Minuten
+0=in dieser Minute;in # Min.;vor # Min.
+0=in dieser Minute;in # m;vor # m
+0=in dieser Stunde;1in # Stunde|5in # Stunden;1vor # Stunde|5vor # Stunden
+0=in dieser Stunde;in # Std.;vor # Std.
+0=in dieser Stunde;in # Std.;vor # Std.
+-2=vorgestern|-1=gestern|0=heute|1=morgen|2=übermorgen;1in # Tag|5in # Tagen;1vor # Tag|5vor # Tagen
+-2=vorgestern|-1=gestern|0=heute|1=morgen|2=übermorgen;1in # Tag|5in # Tagen;1vor # Tag|5vor # Tagen
+-2=vorgestern|-1=gestern|0=heute|1=morgen|2=übermorgen;1in # Tag|5in # Tagen;1vor # Tag|5vor # Tagen
+-1=letzte Woche|0=diese Woche|1=nächste Woche;1in # Woche|5in # Wochen;1vor # Woche|5vor # Wochen
+-1=letzte Woche|0=diese Woche|1=nächste Woche;1in # Woche|5in # Wochen;1vor # Woche|5vor # Wochen
+-1=letzte Woche|0=diese Woche|1=nächste Woche;in # Wo.;vor # Wo.
+-1=letzten Monat|0=diesen Monat|1=nächsten Monat;1in # Monat|5in # Monaten;1vor # Monat|5vor # Monaten
+-1=letzten Monat|0=diesen Monat|1=nächsten Monat;1in # Monat|5in # Monaten;1vor # Monat|5vor # Monaten
+-1=letzten Monat|0=diesen Monat|1=nächsten Monat;1in # Monat|5in # Monaten;1vor # Monat|5vor # Monaten
+-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal;1in # Quartal|5in # Quartalen;1vor # Quartal|5vor # Quartalen
+-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal;in # Quart.;vor # Quart.
+-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal;in # Q;vor # Q
+-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr;1in # Jahr|5in # Jahren;1vor # Jahr|5vor # Jahren
+-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr;1in # Jahr|5in # Jahren;1vor # Jahr|5vor # Jahren
+-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr;1in # Jahr|5in # Jahren;1vor # Jahr|5vor # Jahren
+%units
+1# Acre|5# Acres;# ac
+1# Bit|5# Bit;;# b
+1# Byte|5# Byte;;# B
+# Grad Celsius;# °C
+# Zentimeter;# cm
+1# Tag|5# Tage;# Tg.;# T
+# Grad;#°
+# Grad Fahrenheit;# °F;#°F
+1# Flüssigunze|5# Flüssigunzen;# fl oz
+# Fuß;# ft
+1# Gallone|5# Gallonen;# gal
+1# Gigabit|5# Gigabit;# Gb
+1# Gigabyte|5# Gigabyte;# GB
+# Gramm;# g
+# Hektar;# ha
+1# Stunde|5# Stunden;# Std.
+# Zoll;1# in|5# in
+1# Kilobit|5# Kilobit;# kb
+1# Kilobyte|5# Kilobyte;# kB
+# Kilogramm;# kg
+# Kilometer;# km
+# Liter;# l
+1# Megabit|5# Megabit;# Mb
+1# Megabyte|5# Megabyte;# MB
+# Meter;# m
+1# Mikrosekunde|5# Mikrosekunden;# μs
+1# Meile|5# Meilen;# mi
+1# skandinavische Meile|5# skandinavische Meilen;# smi;#smi
+# Milliliter;# ml
+# Millimeter;# mm
+1# Millisekunde|5# Millisekunden;# ms
+1# Minute|5# Minuten;# Min.
+1# Monat|5# Monate;# Mon.;# M
+1# Nanosekunde|5# Nanosekunden;# ns
+1# Unze|5# Unzen;# oz
+# Prozent;# %
+# Petabyte;# PB
+# Pfund;# lb
+1# Sekunde|5# Sekunden;# Sek.
+1# Stone|5# Stones;# st
+1# Terabit|5# Terabit;# Tb
+1# Terabyte|5# Terabyte;# TB
+1# Woche|5# Wochen;# Wo.;# W
+1# Yard|5# Yards;# yd
+1# Jahr|5# Jahre;# J
+%per
+@ pro 
+=
+=
+=
+=
+=
+=;@/T;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/h;@/h
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/min;@/min
+=;@/M;=
+=
+=
+=
+=
+=
+=;@/s;@/s
+=
+=
+=
+=;@/W;=
+=
+=
+%speeds
+# Kilometer pro Stunde;# km/h
+# Liter pro Kilometer;# l/km;#l/km
+# Meter pro Sekunde;# m/s
+1# Meile pro Gallone|5# Meilen pro Gallone;# mpg;#mpg
+1# Meile pro Stunde|5# Meilen pro Stunde;# mi/h
+%dates
+ce=n. Chr.
+bce=v. Chr.
+be=B.E./BE/BE
+cop=AM
+ah=AH
+broc=vor Volksrepublik China/v. VR China/v. VR China
+islamic=Muharram,Safar,Rabiʻ I,Rabiʻ II,Dschumada I,Dschumada II,Radschab,Shaʻban,Ramadan,Shawwal,Dhu l-qaʿda,Dhu l-Hiddscha
+hebrew=Tischri,Cheschwan,Kislew,Tevet,Schevat,Adar I,Adar,Nisan,Ijjar,Siwan,Tammus,Aw,Elul,Adar II
+persian=Farwardin,Ordibehescht,Chordād,Tir,Mordād,Schahriwar,Mehr,Ābān,Āsar,Déi,Bahman,Essfand
+coptic=Thout,Paopi,Hathor,Koiak,Tobi,Meschir,Paremhat,Paremoude,Paschons,Paoni,Epip,Mesori,Nasie
+ethiopic=Mäskäräm,Ṭəqəmt,Ḫədar,Taḫśaś,Ṭərr,Yäkatit,Mägabit,Miyazya,Gənbot,Säne,Ḥamle,Nähase,Ṗagumen
+indian=Chaitra,Vaisakha,Jyaishtha,Ashadha,Sravana,Bhadrapada,Ashvina,Kartika,Margasirsha,Pausha,Magha,Phalguna
+%names
+Vereinigte Arabische Emirate;Argentinien;Österreich;Australien;Bosnien und Herzegowina;Bangladesch;Belgien;Bulgarien;Brasilien;Kanada;Schweiz;Chile;China;Kolumbien;Zypern;Tschechien;Deutschland;Dänemark;Algerien;Estland;Ägypten;Spanien;Äthiopien;Finnland;Frankreich;Vereinigtes Königreich;Griechenland;Sonderverwaltungsregion Hongkong;Kroatien;Ungarn;Indonesien;Irland;Israel;Indien;Irak;Iran;Island;Italien;Japan;Kenia;Südkorea;Sri Lanka;Litauen;Luxemburg;Lettland;Marokko;Mexiko;Malaysia;Nigeria;Niederlande;Norwegen;Nepal;Neuseeland;Peru;Philippinen;Pakistan;Polen;Portugal;Rumänien;Serbien;Russland;Saudi-Arabien;Schweden;Singapur;Slowenien;Slowakei;Thailand;Tunesien;Türkei;Taiwan;Tansania;Ukraine;Vereinigte Staaten;Venezuela;Vietnam;Südafrika
+Afrikaans;Amharisch;Arabisch;Bulgarisch;Bengalisch;Katalanisch;Tschechisch;Dänisch;Deutsch;Griechisch;Englisch;;;Spanisch;Estnisch;Persisch;Finnisch;Filipino;Französisch;Gujarati;Hebräisch;Hindi;Kroatisch;Ungarisch;Indonesisch;Italienisch;Japanisch;Kannada;Koreanisch;Litauisch;Lettisch;Malayalam;Marathi;Malaiisch;Norwegisch (Bokmål);Niederländisch;Punjabi;Polnisch;Portugiesisch;;;Rumänisch;Russisch;Slowakisch;Slowenisch;Serbisch;Schwedisch;Suaheli;Tamil;Telugu;Thailändisch;Türkisch;Ukrainisch;Urdu;Vietnamesisch;Chinesisch;Chinesisch (vereinfacht);Chinesisch (traditionell)
+1Australischer Dollar|5Australische Dollar;1Brasilianischer Real|5Brasilianische Real;1Kanadischer Dollar|5Kanadische Dollar;Schweizer Franken;Renminbi Yuan=1Chinesischer Yuan|5Renminbi Yuan;Euro;1Britisches Pfund|5Britische Pfund;1Indische Rupie|5Indische Rupien;1Japanischer Yen|5Japanische Yen;1Südkoreanischer Won|5Südkoreanische Won;1Russischer Rubel|5Russische Rubel;1Schwedische Krone|5Schwedische Kronen;Türkische Lira;US-Dollar

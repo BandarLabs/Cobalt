@@ -30,7 +30,7 @@ test("web messages preserve filenames, commands, placeholders and file types", (
 
 test("web controls and task labels have catalog entries", () => {
   const check = key => assert.ok(catalog.has(key), key);
-  for (const file of ["app.js", "panels.mjs", "logic.mjs", "path.mjs"]) {
+  for (const file of ["app.js", "panels.mjs", "logic.mjs", "path.mjs", "recording.mjs"]) {
     for (const [, key] of read("crates/kobo-cli/src/ui/page/" + file).matchAll(/\b(?:message|translated|formatMessage)\("([^"]+)"/g)) check(key);
   }
   for (const panel of panels) {
@@ -83,9 +83,9 @@ test("app search and ordering use the selected language", () => {
     apps: { a: { title: "a" }, b: { title: "b" } },
     groups: [{ id: "all", title: "All", apps: ["a", "b"] }],
   };
-  const tr = storeShelves(store, null, null, "ışık", key => key === "a" ? "IŞIK" : key, "tr");
+  const tr = storeShelves(store, null, null, "ışık", "all", key => key === "a" ? "IŞIK" : key, "tr");
   assert.deepEqual(tr.groups[0].apps.map(app => app.id), ["a"]);
-  const sv = storeShelves(store, null, null, "", key => key === "a" ? "Ö" : "Z", "sv");
+  const sv = storeShelves(store, null, null, "", "all", key => key === "a" ? "Ö" : "Z", "sv");
   assert.deepEqual(sv.groups[0].apps.map(app => app.id), ["b", "a"]);
 });
 
@@ -99,4 +99,16 @@ test("the store lists every picture caption and group in each interface language
     assert.equal(row?.length, languages.length, caption);
     assert.ok(row.every(text => text && text.trim() === text), caption);
   }
+});
+
+test("the magazine's dates and page counts match the words used everywhere else", () => {
+  const words = new Map(rows("reader").map(row => [row[0], row]));
+  const drawn = read("examples/books/src/page-words.tsv").trimEnd().split("\n").map(row => row.split("\t"));
+  for (const row of drawn) {
+    assert.equal(row.length, languages.length, row[0]);
+    const word = ["Today", "Yesterday", ..."Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")].find(key => row[0].split(/[ ,]/).includes(key));
+    if (word) row.forEach((cell, index) => assert.ok(cell.includes(words.get(word)[index]), cell));
+  }
+  assert.deepEqual(drawn[0], words.get("{0} of {1}"));
+  assert.equal(drawn.length, 28);
 });

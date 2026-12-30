@@ -133,6 +133,14 @@ pub(super) struct Catalog {
 const READER: &str = include_str!("../../../../locales/reader.tsv");
 const CONTEXT: &str = include_str!("../../../../locales/reader-context.tsv");
 
+/// The two sentences that list what apps may do. Only
+/// [`Catalog::permissions`] fills them in, so that a phrase it does not know
+/// never ends up in English inside a translated sentence.
+const PERMISSIONS: [&str; 2] = ["Can {0}.", "Together these apps can {0}."];
+
+/// Apps in the starter sets that are called the same everywhere.
+const SAME_NAME: [&str; 5] = ["Sudoku", "Inkling", "Lichess", "Backgammon", "Tailscale"];
+
 impl Catalog {
     pub(super) fn for_language(language: Language) -> Arc<Self> {
         // A reader has limited RAM. Retain just the current language between frames.
@@ -205,6 +213,9 @@ impl Catalog {
         if let Some(text) = self.contextual.get(app).and_then(|words| words.get(input)) {
             return Some((*text).to_owned());
         }
+        if let Some(text) = self.date(input) {
+            return Some(text);
+        }
         if app == "backgammon" {
             if let Some((color @ ("White" | "Black"), count)) = input.split_once(' ') {
                 if count.parse::<u8>().is_ok() {
@@ -216,6 +227,11 @@ impl Catalog {
         if let Some(entry) = self.exact.get(input) {
             if control || entry.scope.split(',').any(|s| s == app) {
                 return Some(entry.text.to_owned());
+            }
+        }
+        if matches!(app, "launcher" | "store") {
+            if let Some(text) = self.permissions(input) {
+                return Some(text);
             }
         }
         if app == "sudoku" || app == "nonograms" || app == "inkling" {
@@ -239,14 +255,7 @@ impl Catalog {
                                     | "Dec"
                             )
                         {
-                            let dot = if matches!(
-                                self.language.tag(),
-                                "cs" | "da" | "de" | "fi" | "nb"
-                            ) {
-                                "."
-                            } else {
-                                ""
-                            };
+                            let dot = self.day_dot();
                             return Some(format!("{number}{dot} {translated}"));
                         }
                         return Some(format!("{translated} {number}"));
@@ -265,6 +274,7 @@ impl Catalog {
                     .flatten()
                     .filter(|_| control),
             )
+            .filter(|p| !PERMISSIONS.contains(&p.source))
             .find_map(|p| {
                 p.apply(input, |field| match app {
                     "backgammon" => self.backgammon_field(field),
@@ -277,9 +287,137 @@ impl Catalog {
                     {
                         self.lookup(field, "tailscale", false)
                     }
+                    "launcher" | "settings" => self.composed_field(p.source, field, app),
                     _ => None,
                 })
             })
+    }
+
+    // What a starter set may do is one sentence made from the permissions its
+    // apps declare: "Can go online and use Bluetooth." The set decides which
+    // are listed, so the phrases are translated one by one. A sentence with a
+    // phrase we do not know is no sentence of ours and is left alone.
+    pub(super) fn permissions(&self, sentence: &str) -> Option<String> {
+        let frame = PERMISSIONS.into_iter().find_map(|frame| {
+            let (before, after) = frame.split_once("{0}")?;
+            let phrases = sentence.strip_prefix(before)?.strip_suffix(after)?;
+            Some((frame, phrases))
+        });
+        let (frame, phrases) = frame?;
+        let (first, last) = phrases
+            .rsplit_once(" and ")
+            .map_or((None, phrases), |(first, last)| (Some(first), last));
+        let mut said = first
+            .into_iter()
+            .flat_map(|first| first.split(", "))
+            .map(|phrase| self.literal(phrase))
+            .collect::<Option<Vec<_>>>()?
+            .join(", ");
+        if !said.is_empty() {
+            said = format!("{said} {} ", self.literal("and")?);
+        }
+        said.push_str(self.literal(last)?);
+        let framed = self.patterns.get("launcher")?;
+        let framed = framed.iter().find(|pattern| pattern.source == frame)?;
+        Some(framed.text.replacen("{0}", &said, 1))
+    }
+
+    // Two sentences of ours carry a reason, which is a third, and three carry
+    // the names of our apps. The template says which part is which.
+    fn composed_field(&self, template: &str, field: &str, app: &str) -> Option<String> {
+        match template {
+            "{0} From {1}."
+            | "Not installed: {0}. {1}"
+            | "{0} apps were not installed. {1}"
+            | "1 app was not installed. {0}" => self
+                .lookup(field, app, false)
+                .or_else(|| self.app_names(field)),
+            "Already on your Kobo: {0}." => self.app_names(field),
+            _ => None,
+        }
+    }
+
+    /// "Sudoku, Audiobooks and Verses", by the names the home screen shows
+    /// them under. Anything that is not a list of our apps is left alone.
+    pub(super) fn app_names(&self, said: &str) -> Option<String> {
+        let known = |name: &str| {
+            // The names that are the same in every language have no row.
+            if let Some(same) = SAME_NAME.iter().find(|same| **same == name) {
+                return Some(*same);
+            }
+            let entry = self.exact.get(name)?;
+            entry
+                .scope
+                .split(',')
+                .any(|scope| scope == "launcher")
+                .then_some(entry.text)
+        };
+        let Some((others, last)) = said.rsplit_once(" and ") else {
+            return known(said).map(str::to_owned);
+        };
+        let others = others
+            .split(", ")
+            .map(known)
+            .collect::<Option<Vec<_>>>()?
+            .join(", ");
+        Some(format!(
+            "{others} {} {}",
+            self.literal("and")?,
+            known(last)?
+        ))
+    }
+
+    /// Whether this language sets a full stop after the day in "26. Dez".
+    fn day_dot(&self) -> &'static str {
+        if matches!(self.language.tag(), "cs" | "da" | "de" | "fi" | "nb") {
+            "."
+        } else {
+            ""
+        }
+    }
+
+    // Every app says a date the way the SDK writes it: "Today, 08:13",
+    // "3 Nov" or "3 Nov 2025". Nothing else has that shape, so a date needs
+    // no app named beside it.
+    fn date(&self, input: &str) -> Option<String> {
+        let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        if let Some(time) = input.strip_prefix("Today, ") {
+            let (hour, minute) = time.split_once(':')?;
+            let clock = hour.len() == 2 && minute.len() == 2 && number(hour) && number(minute);
+            return clock
+                .then(|| self.literal("Today"))
+                .flatten()
+                .map(|today| format!("{today}, {time}"));
+        }
+        let mut parts = input.split(' ');
+        let (day, month, year) = (parts.next()?, parts.next()?, parts.next());
+        if day.len() > 2
+            || !number(day)
+            || parts.next().is_some()
+            || year.is_some_and(|year| year.len() != 4 || !number(year))
+            || !matches!(
+                month,
+                "Jan"
+                    | "Feb"
+                    | "Mar"
+                    | "Apr"
+                    | "May"
+                    | "Jun"
+                    | "Jul"
+                    | "Aug"
+                    | "Sep"
+                    | "Oct"
+                    | "Nov"
+                    | "Dec"
+            )
+        {
+            return None;
+        }
+        let date = format!("{day}{} {}", self.day_dot(), self.literal(month)?);
+        Some(match year {
+            Some(year) => format!("{date} {year}"),
+            None => date,
+        })
     }
 
     // Only the game's own side names, turns and dice are nested captions.

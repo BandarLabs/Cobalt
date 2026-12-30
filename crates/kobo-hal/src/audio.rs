@@ -11,7 +11,11 @@
 //! [`kobo_audio`]. What this module owns is the clock, the sockets, the
 //! volume, and the facts about the sink that nothing else can learn.
 
+mod feed;
+
+use feed::{Feed, Given};
 use kobo_audio::resample::Resampler;
+use kobo_audio::stream::Opener;
 use kobo_audio::stretch::Stretcher;
 use kobo_audio::{Book, Description, Fault};
 use kobo_protocol::{AudioPlaybackState, DeviceError, DeviceResult};
@@ -72,10 +76,6 @@ const SINK_PATIENCE: Duration = Duration::from_secs(5);
 const SINK_RETRY: Duration = Duration::from_millis(500);
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 const DATA_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
-/// The largest stream cached before playing. A stream is fetched whole
-/// because the runtime's fetch is a range of bytes, not a socket.
-const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
-const FETCH_CHUNK: u32 = 512 * 1024;
 
 const BACKEND_MARKERS: [&str; 8] = [
     // Clara BW 4.45.23697. Unlike many Android trees, Kobo installs the HAL
@@ -106,9 +106,11 @@ impl Sockets {
     }
 }
 
-/// Bounded range fetch used by stream sources. The runtime injects its own TLS
-/// transport, keeping credentials and sockets out of SDK applications.
-pub type StreamFetcher = Arc<dyn Fn(&str, u32, u32) -> Result<Vec<u8>, DeviceError> + Send + Sync>;
+/// Opens the connections a stream is read from. The runtime injects its own
+/// TLS transport, keeping credentials and sockets out of SDK applications.
+pub type StreamOpener = Opener;
+/// One answer of a server to a [`StreamOpener`], with its body still to come.
+pub use kobo_audio::stream::Piece as StreamPiece;
 
 /// Where a book comes from.
 #[derive(Clone, Debug)]
@@ -150,6 +152,12 @@ struct State {
     sink: Option<SinkEvidence>,
     /// What the loaded book says about itself.
     description: Option<Arc<Description>>,
+    /// The book is meant to be playing, and the network has not brought
+    /// enough of it. Reported as loading, and over by itself.
+    short: bool,
+    /// The loaded sound is a station, with no length and no other place to
+    /// go to than now.
+    endless: bool,
 }
 
 impl Default for State {
@@ -163,13 +171,20 @@ impl Default for State {
             error: None,
             sink: None,
             description: None,
+            short: false,
+            endless: false,
         }
     }
 }
 
 enum Command {
     Load(Source),
-    Play { restart: bool },
+    /// The stream with this number now knows what it is, or that it is
+    /// nothing.
+    Opened(u64),
+    Play {
+        restart: bool,
+    },
     Pause,
     Seek(u32),
     Stop,
@@ -177,8 +192,9 @@ enum Command {
     Shutdown,
 }
 
-/// One session-wide audio transport. Commands are non-blocking; decoding,
-/// range fetching and paced socket writes happen on its worker thread.
+/// One session-wide audio transport. Commands are non-blocking; decoding and
+/// paced socket writes happen on its worker thread, and a stream is fetched
+/// and decoded on threads of its own ([`feed`]).
 pub struct Audio {
     sender: mpsc::Sender<Command>,
     state: Arc<Mutex<State>>,
@@ -191,14 +207,14 @@ impl Audio {
     /// audio device connects, while applications must be able to discover the
     /// capability before asking the user to pair one.
     #[must_use]
-    pub fn open(fetcher: Option<StreamFetcher>) -> Option<Self> {
+    pub fn open(opener: Option<StreamOpener>) -> Option<Self> {
         if !BACKEND_MARKERS
             .iter()
             .any(|marker| Path::new(marker).exists())
         {
             return None;
         }
-        Some(Self::spawn(fetcher, Sockets::firmware(), SINK_PATIENCE))
+        Some(Self::spawn(opener, Sockets::firmware(), SINK_PATIENCE))
     }
 
     /// A player with no stack behind it, and little patience for one: a
@@ -214,15 +230,17 @@ impl Audio {
         Self::spawn(None, sockets, patience)
     }
 
-    fn spawn(fetcher: Option<StreamFetcher>, sockets: Sockets, patience: Duration) -> Self {
+    fn spawn(opener: Option<StreamOpener>, sockets: Sockets, patience: Duration) -> Self {
         let (sender, receiver) = mpsc::channel();
         let state = Arc::new(Mutex::new(State::default()));
         let worker_state = Arc::clone(&state);
+        let told = sender.clone();
         let worker = thread::spawn(move || {
             run(
                 &receiver,
+                told,
                 &worker_state,
-                fetcher.as_ref(),
+                opener.as_ref(),
                 &sockets,
                 patience,
             );
@@ -249,7 +267,9 @@ impl Audio {
     }
 
     /// Whether a book is playing right now, which is the one thing about
-    /// playback the power policy needs to know.
+    /// playback the power policy needs to know. One that waits for the
+    /// network is playing too: a reader that slept then would never hear the
+    /// rest.
     #[must_use]
     pub fn is_playing(&self) -> bool {
         locked(&self.state).playback == AudioPlaybackState::Playing
@@ -273,7 +293,11 @@ impl Audio {
         state.error.map_or(
             DeviceResult::Audio {
                 available: true,
-                state: state.playback,
+                state: if state.short && state.playback == AudioPlaybackState::Playing {
+                    AudioPlaybackState::Loading
+                } else {
+                    state.playback
+                },
                 position_ms: state.position_ms,
                 duration_ms: state.duration_ms,
                 volume: state.volume,
@@ -291,6 +315,8 @@ impl Audio {
             state.duration_ms = 0;
             state.error = None;
             state.description = None;
+            state.short = false;
+            state.endless = false;
         }
         self.send(Command::Load(source))
     }
@@ -338,7 +364,17 @@ impl Audio {
             ) {
                 return DeviceResult::Failed(DeviceError::NotFound);
             }
-            state.position_ms = position_ms.min(state.duration_ms);
+            if state.endless {
+                // There is no other place in a station than now. Asking for
+                // one is not a fault, and changes nothing.
+                drop(state);
+                return self.state();
+            }
+            state.position_ms = if state.duration_ms == 0 {
+                position_ms
+            } else {
+                position_ms.min(state.duration_ms)
+            };
             state.error = None;
         }
         self.send(Command::Seek(position_ms))
@@ -349,11 +385,12 @@ impl Audio {
         {
             let mut state = locked(&self.state);
             state.position_ms = 0;
-            state.playback = if state.duration_ms == 0 {
+            state.playback = if state.description.is_none() {
                 AudioPlaybackState::Idle
             } else {
                 AudioPlaybackState::Ready
             };
+            state.short = false;
             state.error = None;
         }
         self.send(Command::Stop)
@@ -412,11 +449,36 @@ fn locked(state: &Mutex<State>) -> MutexGuard<'_, State> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Where the sound of a loaded book comes from.
+enum Sound {
+    /// Files, decoded here as they are played.
+    Book(Box<Book>),
+    Stream(Streamed),
+}
+
+/// A stream that is loaded. Its feed is gone while nobody listens, and with
+/// it the connection and the megabytes held of it.
+struct Streamed {
+    url: String,
+    feed: Option<Feed>,
+    /// Where the sound handed out last ends.
+    position_ms: u32,
+}
+
+/// What [`Media::fill`] made ready.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Filled {
+    Ready,
+    /// The network has not brought enough yet.
+    Short,
+    End,
+}
+
 /// A book and the stages between it and the sink: the resampler to the
 /// sink's rate, the stretcher for the chosen speed, and the frames made
 /// ready ahead of the next write.
 struct Media {
-    book: Book,
+    sound: Sound,
     sink_rate: u32,
     resampler: Resampler,
     stretcher: Stretcher,
@@ -428,11 +490,11 @@ struct Media {
 }
 
 impl Media {
-    fn new(book: Book, sink_rate: u32, speed_percent: u16) -> Self {
+    fn new(sound: Sound, sink_rate: u32, speed_percent: u16) -> Self {
         let mut stretcher = Stretcher::new(sink_rate);
         stretcher.set_speed(speed_percent);
         Self {
-            book,
+            sound,
             sink_rate,
             resampler: Resampler::new(sink_rate, sink_rate),
             stretcher,
@@ -457,30 +519,75 @@ impl Media {
         self.ready.clear();
     }
 
+    /// Where the sound made ready last ends.
+    fn position_ms(&self) -> u32 {
+        match &self.sound {
+            Sound::Book(book) => book.position_ms(),
+            Sound::Stream(stream) => stream.position_ms,
+        }
+    }
+
     fn seek(&mut self, position_ms: u32) -> Result<(), DeviceError> {
-        self.book.seek(position_ms).map_err(fault_error)?;
-        self.resampler.reset();
-        self.stretcher.reset();
-        self.ready.clear();
+        match &mut self.sound {
+            Sound::Book(book) => book.seek(position_ms).map_err(fault_error)?,
+            Sound::Stream(stream) => {
+                stream.position_ms = position_ms;
+                if let Some(feed) = &stream.feed {
+                    feed.seek(position_ms);
+                }
+            }
+        }
+        self.forget();
         Ok(())
     }
 
-    /// Makes at least `frames` frames ready, or everything the book has
-    /// left. Returns whether anything at all is ready.
-    fn fill(&mut self, frames: usize) -> Result<bool, DeviceError> {
+    /// Drops what was made ready for a place that is being left.
+    fn forget(&mut self) {
+        self.resampler.reset();
+        self.stretcher.reset();
+        self.ready.clear();
+    }
+
+    /// Whether playing can begin without running dry at once.
+    fn can_start(&self) -> bool {
+        match &self.sound {
+            Sound::Book(_) => true,
+            Sound::Stream(stream) => stream.feed.as_ref().is_some_and(Feed::can_start),
+        }
+    }
+
+    /// Makes at least `frames` frames ready, or everything there is.
+    fn fill(&mut self, frames: usize) -> Result<Filled, DeviceError> {
         while self.ready.len() / 2 < frames {
             self.native.clear();
-            let sound = self
-                .book
-                .read(frames, &mut self.native)
-                .map_err(fault_error)?;
-            if sound.frames == 0 {
+            let rate = match &mut self.sound {
+                Sound::Book(book) => {
+                    let sound = book.read(frames, &mut self.native).map_err(fault_error)?;
+                    (sound.frames > 0).then_some(sound.rate)
+                }
+                Sound::Stream(stream) => {
+                    let feed = stream.feed.as_ref().ok_or(DeviceError::NotFound)?;
+                    match feed.take(&mut self.native) {
+                        Ok(Given::Sound { rate, position_ms }) => {
+                            stream.position_ms = position_ms;
+                            Some(rate)
+                        }
+                        Ok(Given::Short) => return Ok(Filled::Short),
+                        Ok(Given::End) => None,
+                        // What is ready is played before the listener is
+                        // told that there is no more.
+                        Err(_) if !self.ready.is_empty() => break,
+                        Err(error) => return Err(error),
+                    }
+                }
+            };
+            let Some(rate) = rate else {
                 // The stretcher keeps up to one frame it cannot match yet;
                 // a book's last thirty milliseconds are its silence anyway.
                 break;
-            }
-            if sound.rate != self.resampler.from_rate() {
-                self.resampler = Resampler::new(sound.rate, self.sink_rate);
+            };
+            if rate != self.resampler.from_rate() {
+                self.resampler = Resampler::new(rate, self.sink_rate);
             }
             self.resampled.clear();
             self.resampler.push(&self.native, &mut self.resampled);
@@ -488,7 +595,11 @@ impl Media {
             self.stretcher.push(&self.resampled, &mut self.stretched);
             self.ready.extend(self.stretched.iter().copied());
         }
-        Ok(!self.ready.is_empty())
+        Ok(if self.ready.is_empty() {
+            Filled::End
+        } else {
+            Filled::Ready
+        })
     }
 
     /// Takes up to `frames` ready frames as a contiguous slice.
@@ -519,7 +630,12 @@ struct SinkWait {
 /// Everything the worker thread holds between commands.
 struct Worker<'a> {
     state: &'a Mutex<State>,
-    fetcher: Option<&'a StreamFetcher>,
+    opener: Option<&'a StreamOpener>,
+    /// How a stream tells this thread that it is open.
+    told: mpsc::Sender<Command>,
+    /// Counts the streams opened, so that word of one that has been replaced
+    /// since is not taken for word of the present one.
+    streams: u64,
     sockets: &'a Sockets,
     /// How long a Play waits for the sink.
     patience: Duration,
@@ -535,14 +651,17 @@ struct Worker<'a> {
 
 fn run(
     receiver: &mpsc::Receiver<Command>,
+    told: mpsc::Sender<Command>,
     state: &Mutex<State>,
-    fetcher: Option<&StreamFetcher>,
+    opener: Option<&StreamOpener>,
     sockets: &Sockets,
     patience: Duration,
 ) {
     let mut worker = Worker {
         state,
-        fetcher,
+        opener,
+        told,
+        streams: 0,
         sockets,
         patience,
         media: None,
@@ -582,6 +701,7 @@ impl Worker<'_> {
     fn handle(&mut self, command: Command) {
         match command {
             Command::Load(source) => self.load(source),
+            Command::Opened(stream) => self.opened(stream),
             Command::Play { restart } => self.play(restart),
             Command::Pause => {
                 let mut observed = locked(self.state);
@@ -598,11 +718,17 @@ impl Worker<'_> {
                 self.waiting = None;
                 self.paused_at = None;
                 if let Some(media) = self.media.as_mut() {
+                    // A stopped stream lets go of its connection and of what
+                    // was fetched. The next Play asks for it again.
+                    if let Sound::Stream(stream) = &mut media.sound {
+                        stream.feed = None;
+                    }
                     let _ = media.seek(0);
                 }
                 let mut observed = locked(self.state);
                 observed.position_ms = 0;
-                observed.playback = if self.media.is_some() {
+                observed.short = false;
+                observed.playback = if observed.description.is_some() && self.media.is_some() {
                     AudioPlaybackState::Ready
                 } else {
                     AudioPlaybackState::Idle
@@ -634,19 +760,97 @@ impl Worker<'_> {
         self.paused_at = None;
         self.media = None;
         let speed = locked(self.state).speed_percent;
-        match open_source(source, self.fetcher) {
+        let opened = match source {
+            Source::Stream(url) => {
+                // Nothing is known of it yet. What it is comes with
+                // `Command::Opened`, and until then it is loading.
+                self.media = Some(Media::new(
+                    Sound::Stream(Streamed {
+                        url,
+                        feed: None,
+                        position_ms: 0,
+                    }),
+                    DEFAULT_RATE,
+                    speed,
+                ));
+                if let Err(error) = self.connect() {
+                    self.media = None;
+                    fail(self.state, error);
+                }
+                return;
+            }
+            Source::File(path) => Book::open(&path),
+            Source::Parts { title, paths } => Book::open_parts(&title, &paths),
+        };
+        match opened.map_err(fault_error) {
             Ok(book) => {
                 let description = Arc::new(book.description().clone());
                 let duration_ms = book.duration_ms();
-                self.media = Some(Media::new(book, DEFAULT_RATE, speed));
-                let mut observed = locked(self.state);
-                observed.playback = AudioPlaybackState::Ready;
-                observed.position_ms = 0;
-                observed.duration_ms = duration_ms;
-                observed.description = Some(description);
-                observed.error = None;
+                self.media = Some(Media::new(Sound::Book(Box::new(book)), DEFAULT_RATE, speed));
+                self.loaded(description, duration_ms, false);
             }
             Err(error) => fail(self.state, error),
+        }
+    }
+
+    fn loaded(&self, description: Arc<Description>, duration_ms: u32, endless: bool) {
+        let mut observed = locked(self.state);
+        observed.playback = AudioPlaybackState::Ready;
+        observed.position_ms = 0;
+        observed.duration_ms = duration_ms;
+        observed.description = Some(description);
+        observed.endless = endless;
+        observed.error = None;
+    }
+
+    /// Opens the loaded stream, from where its sound was last.
+    fn connect(&mut self) -> Result<(), DeviceError> {
+        let opener = self.opener.ok_or(DeviceError::Unreachable)?;
+        let endless = locked(self.state).endless;
+        let Some(media) = self.media.as_mut() else {
+            return Err(DeviceError::NotFound);
+        };
+        if let Sound::Stream(stream) = &mut media.sound {
+            self.streams += 1;
+            let from_ms = if endless { 0 } else { stream.position_ms };
+            // The old one goes first: two at once would hold twice as much.
+            stream.feed = None;
+            stream.feed = Some(Feed::start(
+                &stream.url,
+                Arc::clone(opener),
+                from_ms,
+                self.streams,
+                self.told.clone(),
+            ));
+            media.forget();
+        }
+        Ok(())
+    }
+
+    /// Word from a stream. Only the first of a load matters: a stream that is
+    /// opened again after a stop or a fault is the one already described.
+    fn opened(&mut self, stream: u64) {
+        if stream != self.streams || locked(self.state).playback != AudioPlaybackState::Loading {
+            return;
+        }
+        let Some(Media {
+            sound: Sound::Stream(Streamed {
+                feed: Some(feed), ..
+            }),
+            ..
+        }) = &self.media
+        else {
+            return;
+        };
+        match feed.opened() {
+            Some(Ok(opened)) => {
+                self.loaded(opened.description, opened.duration_ms, opened.endless);
+            }
+            Some(Err(error)) => {
+                self.media = None;
+                fail(self.state, error);
+            }
+            None => {}
         }
     }
 
@@ -661,10 +865,23 @@ impl Worker<'_> {
                 return;
             }
         }
+        let gone = matches!(
+            &media.sound,
+            Sound::Stream(stream) if stream.feed.as_ref().is_none_or(Feed::failed)
+        );
+        if gone {
+            // Stopped, or lost to the network: Play is what asks for it
+            // again, from the same place.
+            if let Err(error) = self.connect() {
+                pause_with(self.state, error);
+                return;
+            }
+        }
         self.paused_at = None;
         {
             let mut observed = locked(self.state);
             observed.playback = AudioPlaybackState::Playing;
+            observed.short = self.media.as_ref().is_some_and(|media| !media.can_start());
             observed.error = None;
         }
         if self.sink.is_none() {
@@ -731,7 +948,8 @@ impl Worker<'_> {
         match media.seek(position_ms) {
             Ok(()) => {
                 let mut observed = locked(self.state);
-                observed.position_ms = media.book.position_ms();
+                observed.position_ms = media.position_ms();
+                observed.short = !media.can_start();
                 if observed.playback == AudioPlaybackState::Finished {
                     observed.playback = AudioPlaybackState::Paused;
                 }
@@ -769,19 +987,36 @@ impl Worker<'_> {
         let sink = self.sink.as_mut().ok_or(DeviceError::Unreachable)?;
         let media = self.media.as_mut().ok_or(DeviceError::NotFound)?;
         let frames = sink.frames_in_ms(CHUNK_MS);
-        if !media.fill(frames)? {
-            let mut observed = locked(self.state);
-            observed.position_ms = observed.duration_ms;
-            observed.playback = AudioPlaybackState::Finished;
-            drop(observed);
-            stop_sink(&mut self.sink);
-            return Ok(());
+        let filled = if locked(self.state).short && !media.can_start() {
+            Filled::Short
+        } else {
+            media.fill(frames)?
+        };
+        locked(self.state).short = filled == Filled::Short;
+        match filled {
+            Filled::Ready => {}
+            Filled::Short => {
+                // Silence keeps the headphones on and the schedule running,
+                // and the sound picks up by itself once enough has come.
+                let written = sink.write_silence(frames);
+                return sink_write(self.state, written);
+            }
+            Filled::End => {
+                let mut observed = locked(self.state);
+                if observed.duration_ms > 0 {
+                    observed.position_ms = observed.duration_ms;
+                }
+                observed.playback = AudioPlaybackState::Finished;
+                drop(observed);
+                stop_sink(&mut self.sink);
+                return Ok(());
+            }
         }
         media.take(frames, &mut self.chunk);
         let volume = locked(self.state).volume;
         let written = sink.write_samples(&mut self.chunk, volume);
         sink_write(self.state, written)?;
-        locked(self.state).position_ms = media.book.position_ms();
+        locked(self.state).position_ms = media.position_ms();
         Ok(())
     }
 
@@ -798,44 +1033,6 @@ impl Worker<'_> {
         let frames = sink.frames_in_ms(CHUNK_MS);
         let written = sink.write_silence(frames);
         sink_write(self.state, written)
-    }
-}
-
-fn open_source(source: Source, fetcher: Option<&StreamFetcher>) -> Result<Book, DeviceError> {
-    match source {
-        Source::File(path) => Book::open(&path).map_err(fault_error),
-        Source::Parts { title, paths } => Book::open_parts(&title, &paths).map_err(fault_error),
-        Source::Stream(url) => {
-            let bytes = fetch_stream(&url, fetcher)?;
-            let name = url
-                .rsplit('/')
-                .next()
-                .filter(|name| kobo_audio::Container::from_name(name).is_some())
-                .unwrap_or("stream.mp3");
-            Book::open_bytes(bytes, name).map_err(fault_error)
-        }
-    }
-}
-
-fn fetch_stream(url: &str, fetcher: Option<&StreamFetcher>) -> Result<Vec<u8>, DeviceError> {
-    let fetcher = fetcher.ok_or(DeviceError::Unreachable)?;
-    let mut bytes = Vec::new();
-    loop {
-        let offset = u32::try_from(bytes.len()).map_err(|_| DeviceError::InvalidInput)?;
-        let chunk = fetcher(url, offset, FETCH_CHUNK)?;
-        let done = chunk.len() < FETCH_CHUNK as usize;
-        if bytes.len().saturating_add(chunk.len()) > MAX_STREAM_BYTES {
-            return Err(DeviceError::InvalidInput);
-        }
-        bytes.extend_from_slice(&chunk);
-        if done {
-            break;
-        }
-    }
-    if bytes.is_empty() {
-        Err(DeviceError::NotFound)
-    } else {
-        Ok(bytes)
     }
 }
 
@@ -875,6 +1072,7 @@ fn fail(state: &Mutex<State>, error: DeviceError) {
     observed.error = Some(error);
     observed.playback = AudioPlaybackState::Idle;
     observed.description = None;
+    observed.short = false;
 }
 
 /// The book is still loaded and its place is kept; only the sound stopped.
@@ -884,6 +1082,7 @@ fn pause_with(state: &Mutex<State>, error: DeviceError) {
 
 fn pause_state(observed: &mut State, error: DeviceError) {
     observed.error = Some(error);
+    observed.short = false;
     if matches!(
         observed.playback,
         AudioPlaybackState::Playing | AudioPlaybackState::Finished
@@ -1120,7 +1319,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -1454,7 +1653,9 @@ mod tests {
         let sockets = super::Sockets::firmware();
         let mut worker = super::Worker {
             state: &state,
-            fetcher: None,
+            opener: None,
+            told: std::sync::mpsc::channel().0,
+            streams: 0,
             sockets: &sockets,
             patience: std::time::Duration::from_millis(1),
             media: None,
@@ -1563,5 +1764,267 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A made up file on a server, of which only so much is handed out.
+    struct Host {
+        length: u64,
+        allowed: AtomicUsize,
+        served: AtomicUsize,
+        down: AtomicBool,
+    }
+
+    impl Host {
+        fn new(length: u64, allowed: usize) -> Arc<Self> {
+            Arc::new(Self {
+                length,
+                allowed: AtomicUsize::new(allowed),
+                served: AtomicUsize::new(0),
+                down: AtomicBool::new(false),
+            })
+        }
+
+        /// 48 kHz stereo, a constant tone of nothing much.
+        fn header(&self) -> Vec<u8> {
+            let sound = u32::try_from(self.length - 44).expect("under four gigabytes");
+            let mut header = b"RIFF".to_vec();
+            header.extend((sound + 36).to_le_bytes());
+            header.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+            header.extend(48_000_u32.to_le_bytes());
+            header.extend(192_000_u32.to_le_bytes());
+            header.extend(b"\x04\0\x10\0data");
+            header.extend(sound.to_le_bytes());
+            header
+        }
+
+        fn opener(self: &Arc<Self>) -> super::StreamOpener {
+            let host = Arc::clone(self);
+            Arc::new(move |address, from, cancel| {
+                if host.down.load(Ordering::SeqCst) {
+                    return Err(DeviceError::Unreachable);
+                }
+                Ok(super::StreamPiece {
+                    start: from,
+                    total: Some(host.length),
+                    ranges: true,
+                    endless: false,
+                    content_type: None,
+                    address: address.to_owned(),
+                    body: Box::new(HostBody {
+                        host: Arc::clone(&host),
+                        at: from,
+                        cancel: Arc::clone(cancel),
+                    }),
+                })
+            })
+        }
+    }
+
+    struct HostBody {
+        host: Arc<Host>,
+        at: u64,
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl Read for HostBody {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                if self.cancel.load(Ordering::SeqCst) || self.host.down.load(Ordering::SeqCst) {
+                    return Err(std::io::ErrorKind::ConnectionReset.into());
+                }
+                if self.host.served.load(Ordering::SeqCst)
+                    < self.host.allowed.load(Ordering::SeqCst)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let header = self.host.header();
+            let left = usize::try_from(self.host.length - self.at).unwrap_or(usize::MAX);
+            let take = out.len().min(4_096).min(left);
+            for byte in &mut out[..take] {
+                let at = usize::try_from(self.at).unwrap_or(usize::MAX);
+                *byte = header.get(at).copied().unwrap_or(1);
+                self.at += 1;
+            }
+            self.host.served.fetch_add(take, Ordering::SeqCst);
+            Ok(take)
+        }
+    }
+
+    fn streaming(name: &str, host: &Arc<Host>) -> (FakeStack, Audio) {
+        let stack = FakeStack::listen(name, 0, 48_000, 2);
+        let audio = Audio::spawn(
+            Some(host.opener()),
+            stack.sockets.clone(),
+            Duration::from_secs(3),
+        );
+        let _ = audio.load(Source::Stream("https://example.com/tone.wav".to_owned()));
+        (stack, audio)
+    }
+
+    fn told(audio: &Audio) -> (AudioPlaybackState, u32, u32) {
+        match audio.state() {
+            DeviceResult::Audio {
+                state,
+                position_ms,
+                duration_ms,
+                ..
+            } => (state, position_ms, duration_ms),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Ten minutes, of which two seconds arrive: they are heard, the state
+    /// then says that it waits, and the rest goes on without anybody pressing
+    /// anything.
+    #[test]
+    fn a_stream_plays_what_has_come_says_when_it_waits_and_goes_on_by_itself() {
+        let host = Host::new(115_200_044, 400_000);
+        let (stack, audio) = streaming("waits", &host);
+        settled(&audio);
+        assert_eq!(told(&audio), (AudioPlaybackState::Ready, 0, 600_000));
+        let _ = audio.play();
+        assert!(wait_for(
+            || told(&audio).0 == AudioPlaybackState::Playing && told(&audio).1 > 0,
+            Duration::from_secs(10)
+        ));
+        assert!(wait_for(
+            || told(&audio).0 == AudioPlaybackState::Loading,
+            Duration::from_secs(10)
+        ));
+        let (_, stopped_at, _) = told(&audio);
+        assert!((1_500..2_500).contains(&stopped_at), "{stopped_at}");
+        // The headphones hear silence meanwhile, which keeps them awake.
+        let heard = stack.data_bytes.load(Ordering::SeqCst);
+        assert!(wait_for(
+            || stack.data_bytes.load(Ordering::SeqCst) > heard + 50_000,
+            Duration::from_secs(10)
+        ));
+        host.allowed.store(usize::MAX, Ordering::SeqCst);
+        assert!(wait_for(
+            || told(&audio).0 == AudioPlaybackState::Playing && told(&audio).1 > stopped_at + 200,
+            Duration::from_secs(10)
+        ));
+    }
+
+    #[test]
+    fn a_paused_stream_stops_fetching_when_enough_is_at_hand() {
+        let host = Host::new(115_200_044, usize::MAX);
+        let (_stack, audio) = streaming("pause", &host);
+        settled(&audio);
+        let _ = audio.play();
+        assert!(wait_for(|| told(&audio).1 > 300, Duration::from_secs(10)));
+        let _ = audio.pause();
+        let still = || {
+            let served = host.served.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            served > 4_000_000 && host.served.load(Ordering::SeqCst) == served
+        };
+        assert!(wait_for(still, Duration::from_secs(30)));
+        assert!(host.served.load(Ordering::SeqCst) < 7_000_000);
+        // Any place can be gone to, also one that has yet to be fetched.
+        let _ = audio.seek(480_000);
+        let _ = audio.play();
+        assert!(wait_for(
+            || told(&audio).0 == AudioPlaybackState::Playing && told(&audio).1 > 480_100,
+            Duration::from_secs(10)
+        ));
+    }
+
+    /// The network that stays away is an error of its own, not missing
+    /// headphones, and the next Play goes on from the same place.
+    #[test]
+    fn a_stream_that_is_lost_says_so_and_plays_on_from_its_place() {
+        let host = Host::new(115_200_044, 600_000);
+        let (_stack, audio) = streaming("lost", &host);
+        settled(&audio);
+        let _ = audio.play();
+        assert!(wait_for(|| told(&audio).1 > 300, Duration::from_secs(10)));
+        host.down.store(true, Ordering::SeqCst);
+        assert!(wait_for(
+            || audio.state() == DeviceResult::Failed(DeviceError::TimedOut),
+            Duration::from_secs(90)
+        ));
+        host.down.store(false, Ordering::SeqCst);
+        host.allowed.store(usize::MAX, Ordering::SeqCst);
+        let _ = audio.play();
+        assert!(wait_for(
+            || matches!(
+                audio.state(),
+                DeviceResult::Audio { state: AudioPlaybackState::Playing, position_ms, .. }
+                    if position_ms > 3_500
+            ),
+            Duration::from_secs(20)
+        ));
+    }
+
+    /// A station is what it is at the moment: it has no length to show, and
+    /// no other place to go to.
+    #[test]
+    fn a_station_has_no_length_and_cannot_be_moved_about_in() {
+        let sound = std::fs::read(fixture("stereo.mp3")).expect("a fixture");
+        let opener: super::StreamOpener = Arc::new(move |address, _, _| {
+            Ok(super::StreamPiece {
+                start: 0,
+                total: None,
+                ranges: false,
+                endless: true,
+                content_type: Some("audio/mpeg".to_owned()),
+                address: address.to_owned(),
+                body: Box::new(std::io::Cursor::new(sound.repeat(50))),
+            })
+        });
+        let stack = FakeStack::listen("station", 0, 44_100, 2);
+        let audio = Audio::spawn(Some(opener), stack.sockets.clone(), Duration::from_secs(3));
+        let _ = audio.load(Source::Stream("https://example.com/live".to_owned()));
+        settled(&audio);
+        assert_eq!(told(&audio), (AudioPlaybackState::Ready, 0, 0));
+        let _ = audio.play();
+        assert!(wait_for(|| told(&audio).1 > 300, Duration::from_secs(10)));
+        let _ = audio.seek(60_000);
+        assert!(told(&audio).1 < 30_000);
+        assert!(wait_for(
+            || told(&audio).0 == AudioPlaybackState::Playing,
+            Duration::from_secs(10)
+        ));
+    }
+
+    #[test]
+    fn a_stream_that_is_not_there_fails_to_load_with_the_reason() {
+        let opener: super::StreamOpener = Arc::new(|_, _, _| Err(DeviceError::NotFound));
+        let audio = Audio::spawn(
+            Some(opener),
+            super::Sockets::firmware(),
+            Duration::from_millis(1),
+        );
+        let _ = audio.load(Source::Stream("https://example.com/gone.mp3".to_owned()));
+        assert!(wait_for(
+            || audio.state() == DeviceResult::Failed(DeviceError::NotFound),
+            Duration::from_secs(10)
+        ));
+    }
+
+    #[test]
+    fn a_stopped_stream_lets_go_of_the_network_and_can_be_played_again() {
+        let host = Host::new(115_200_044, usize::MAX);
+        let (_stack, audio) = streaming("stop", &host);
+        settled(&audio);
+        let _ = audio.play();
+        assert!(wait_for(|| told(&audio).1 > 300, Duration::from_secs(10)));
+        let _ = audio.stop();
+        assert!(wait_for(
+            || {
+                let served = host.served.load(Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(200));
+                host.served.load(Ordering::SeqCst) == served
+            },
+            Duration::from_secs(10)
+        ));
+        let _ = audio.play();
+        assert!(wait_for(
+            || told(&audio).0 == AudioPlaybackState::Playing && told(&audio).1 > 0,
+            Duration::from_secs(10)
+        ));
     }
 }

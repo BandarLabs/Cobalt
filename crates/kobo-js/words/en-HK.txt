@@ -1,0 +1,6 @@
+en||HK|en-001
+%locale
+accounts ¤#;(¤#)
+twelve yes
+dates d/M/y|MM/y|dd/MM|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|d/M/y
+weekday E, @^n3=E, dd/MM/y^d=E d

@@ -8,9 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.86
-Power button: a press puts the reader to sleep even while Books is reading new articles.
-Home screen: it appears in about 1.2 seconds on a Clara BW, down from 3.
-Text size: a long book changes size in about a second, down from seven.
-Hacker News: the first page shows while the rest of the list loads.
-Figures: large figures in papers and articles no longer freeze the app.
+0.3.95
+Articles: read them as a magazine, up to four to a page. The list is one tap away.
+Books: hold a book or an article for its details, or to mark it read, archive or delete it.
+Sleep wallpaper: open Verses once, then choose Poem of the day under Dynamic in Settings.
+Browse: open on Google, Bing, DuckDuckGo or Kagi.
+Launcher: the last tab now says Exit, and the first screen appears whole.

@@ -1,0 +1,8 @@
+de||AT|de
+%locale
+group  
+money ¤ #
+money-group .
+months Jänner,Februar,März,April,Mai,Juni,Juli,August,September,Oktober,November,Dezember
+short-months Jän.,Feb.,März,Apr.,Mai,Juni,Juli,Aug.,Sep.,Okt.,Nov.,Dez.
+short-alone Jän,Feb,Mär,Apr,Mai,Jun,Jul,Aug,Sep,Okt,Nov,Dez

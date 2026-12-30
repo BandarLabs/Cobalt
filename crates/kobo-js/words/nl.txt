@@ -1,0 +1,170 @@
+nl||NL SR CW|
+%locale
+decimal ,
+group .
+money ¤ #;¤ -#
+accounts ¤ #;(¤ #)
+signs USD=US$ JPY=JP¥ AUD=AU$ CAD=C$ PHP=PHP XPF=XPF THB=฿
+compact 3=K 6=~mln. 9=~mld. 12=~bln.
+compact-long 3=_duizend 6=_miljoen 9=_miljard 12=_biljoen
+am a.m.
+pm p.m.
+dates d-M-y|M-y|d-M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE d MMMM y|d MMM y|dd-MM-y
+weekday E @
+join-long _om_
+months januari,februari,maart,april,mei,juni,juli,augustus,september,oktober,november,december
+short-months jan,feb,mrt,apr,mei,jun,jul,aug,sep,okt,nov,dec
+narrow-months J,F,M,A,M,J,J,A,S,O,N,D
+days zondag,maandag,dinsdag,woensdag,donderdag,vrijdag,zaterdag
+short-days zo,ma,di,wo,do,vr,za
+narrow-days Z,M,D,W,D,V,Z
+%lists
+_en_;_en_;,_
+_&_;_&_;,_
+,_;,_;,_
+_of_;_of_;,_
+=
+=
+_en_;_en_;,_
+,_;,_;,_
+=
+%relative
+0=nu;1over # seconde|5over # seconden;1# seconde geleden|5# seconden geleden
+0=nu;over # sec.;# sec. geleden
+0=nu;over # sec.;# sec. geleden
+0=binnen een minuut;1over # minuut|5over # minuten;1# minuut geleden|5# minuten geleden
+0=binnen een minuut;over # min.;# min. geleden
+0=binnen een minuut;over # min.;# min. geleden
+0=binnen een uur;over # uur;# uur geleden
+0=binnen een uur;over # uur;# uur geleden
+0=binnen een uur;over # uur;# uur geleden
+-2=eergisteren|-1=gisteren|0=vandaag|1=morgen|2=overmorgen;1over # dag|5over # dagen;1# dag geleden|5# dagen geleden
+-2=eergisteren|-1=gisteren|0=vandaag|1=morgen|2=overmorgen;1over # dag|5over # dgn;1# dag geleden|5# dgn geleden
+-2=eergisteren|-1=gisteren|0=vandaag|1=morgen|2=overmorgen;1over # dag|5over # dgn;1# dag geleden|5# dgn geleden
+-1=vorige week|0=deze week|1=volgende week;1over # week|5over # weken;1# week geleden|5# weken geleden
+-1=vorige week|0=deze week|1=volgende week;1over # week|5over # weken;1# week geleden|5# weken geleden
+-1=vorige week|0=deze week|1=volgende week;1over # week|5over # weken;1# week geleden|5# weken geleden
+-1=vorige maand|0=deze maand|1=volgende maand;1over # maand|5over # maanden;1# maand geleden|5# maanden geleden
+-1=vorige maand|0=deze maand|1=volgende maand;1over # maand|5over # maanden;1# maand geleden|5# maanden geleden
+-1=vorige maand|0=deze maand|1=volgende maand;1over # maand|5over # maanden;1# maand geleden|5# maanden geleden
+-1=vorig kwartaal|0=dit kwartaal|1=volgend kwartaal;1over # kwartaal|5over # kwartalen;1# kwartaal geleden|5# kwartalen geleden
+-1=vorig kwartaal|0=dit kwartaal|1=volgend kwartaal;over # kwart.;# kwart. geleden
+-1=vorig kwartaal|0=dit kwartaal|1=volgend kwartaal;over # kw.;# kw. geleden
+-1=vorig jaar|0=dit jaar|1=volgend jaar;over # jaar;# jaar geleden
+-1=vorig jaar|0=dit jaar|1=volgend jaar;over # jaar;# jaar geleden
+-1=vorig jaar|0=dit jaar|1=volgend jaar;over # jaar;# jaar geleden
+%units
+1# acre|5# acres
+1# bit|5# bits
+# byte
+1# graad Celsius|5# graden Celsius;#°C;#°
+# centimeter;# cm
+1# dag|5# dagen;;# d
+1# booggraad|5# booggraden;#°
+1# graad Fahrenheit|5# graden Fahrenheit;#°F
+# fluid ounce;# fl oz
+# voet;# ft
+# gallon;# gal
+1# gigabit|5# gigabits;# Gb
+# gigabyte;# GB
+# gram;# g
+# hectare;# ha
+# uur;;# u
+1# inch|5# inches;# in;#″
+1# kilobit|5# kilobits;# kb
+# kilobyte;# kB
+# kilogram;# kg
+# kilometer;# km
+# liter;# l
+1# megabit|5# megabits;# Mb
+# megabyte;# MB
+# meter;# m
+1# microseconde|5# microseconden;# μs
+# mijl;# mi
+# Scandinavische mijl;# smi
+# milliliter;# ml
+# millimeter;# mm
+1# milliseconde|5# milliseconden;# ms
+1# minuut|5# minuten;# min;# m
+1# maand|5# maanden;# mnd;# m
+1# nanoseconde|5# nanoseconden;# ns
+# ounce;# oz
+# procent;#%
+# petabyte;# PB
+# pound;# lb
+1# seconde|5# seconden;# sec;# s
+# stone;# st
+1# terabit|5# terabits;# Tb
+# terabyte;# TB
+1# week|5# weken;1# wk|5# wkn;# w
+1# yard|5# yards;# yd
+# jaar;# jr
+%per
+@ per 
+=;@/acre;@/acre
+=;@/bit;@/bit
+=
+=
+=
+=;@/dag;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;=;@/in
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=;@/wk;=
+=
+=
+%speeds
+# kilometer per uur;# km/u
+# liter per kilometer;# l/km
+# meter per seconde;# m/s
+# mijl per gallon;# mpg
+# mijl per uur;# mi/h
+%dates
+ce=na Christus/n.Chr./n.C.
+bce=voor Christus/v.Chr./v.C.
+cop=AM
+ah=Saʻna Hizjria/AH/AH
+broc=voor R.O.C.
+islamic=Moeharram,Safar,Rabiʻa al awal,Rabiʻa al thani,Joemadʻal awal,Joemadʻal thani,Rajab,Sjaʻaban,Ramadan,Sjawal,Doe al kaʻaba,Doe al hizja
+islamic.short=Moeh.,Saf.,Rab. I,Rab. II,Joem. I,Joem. II,Raj.,Sja.,Ram.,Sjaw.,Doe al k.,Doe al h.
+hebrew=Tisjrie,Chesjwan,Kislev,Tevet,Sjevat,Adar A,Adar,Nisan,Ijar,Sivan,Tammoez,Av,Elloel,Adar B
+coptic=Tut,Babah,Hatur,Kiyahk,Tubah,Amshir,Baramhat,Baramundah,Bashans,Ba’unah,Abib,Misra,Nasi
+ethiopic=Mäskäräm,Teqemt,Hedar,Tahsas,T’er,Yäkatit,Mägabit,Miyazya,Genbot,Säne,Hamle,Nähase,Pagumän
+indian=Chaitra,Vaishakha,Jyeshtha,Aashaadha,Shraavana,Bhaadrapada,Ashvina,Kaartika,Agrahayana,Pausha,Maagha,Phaalguna
+%names
+Verenigde Arabische Emiraten;Argentinië;Oostenrijk;Australië;Bosnië en Herzegovina;Bangladesh;België;Bulgarije;Brazilië;Canada;Zwitserland;Chili;China;Colombia;Cyprus;Tsjechië;Duitsland;Denemarken;Algerije;Estland;Egypte;Spanje;Ethiopië;Finland;Frankrijk;Verenigd Koninkrijk;Griekenland;Hongkong SAR van China;Kroatië;Hongarije;Indonesië;Ierland;Israël;India;Irak;Iran;IJsland;Italië;Japan;Kenia;Zuid-Korea;Sri Lanka;Litouwen;Luxemburg;Letland;Marokko;Mexico;Maleisië;Nigeria;Nederland;Noorwegen;Nepal;Nieuw-Zeeland;Peru;Filipijnen;Pakistan;Polen;Portugal;Roemenië;Servië;Rusland;Saoedi-Arabië;Zweden;Singapore;Slovenië;Slowakije;Thailand;Tunesië;Turkije;Taiwan;Tanzania;Oekraïne;Verenigde Staten;Venezuela;Vietnam;Zuid-Afrika
+Afrikaans;Amhaars;Arabisch;Bulgaars;Bengaals;Catalaans;Tsjechisch;Deens;Duits;Grieks;Engels;;;Spaans;Estisch;Perzisch;Fins;Filipijns;Frans;Gujarati;Hebreeuws;Hindi;Kroatisch;Hongaars;Indonesisch;Italiaans;Japans;Kannada;Koreaans;Litouws;Lets;Malayalam;Marathi;Maleis;Noors - Bokmål;Nederlands;Punjabi;Pools;Portugees;;;Roemeens;Russisch;Slowaaks;Sloveens;Servisch;Zweeds;Swahili;Tamil;Telugu;Thai;Turks;Oekraïens;Urdu;Vietnamees;Chinees;Chinees (vereenvoudigd);Chinees (traditioneel)
+Australische dollar;Braziliaanse real;Canadese dollar;Zwitserse frank;Chinese yuan;Euro=euro;Britse pond;Indiase roepie;Japanse yen;Zuid-Koreaanse won;Russische roebel;1Zweedse kroon|5Zweedse kronen;Turkse lira;Amerikaanse dollar

@@ -27,7 +27,7 @@ pub enum TouchEvent {
     /// The gesture was ambiguous or the event stream lost part of it. Clear press/hold feedback;
     /// never interpret this as a release or activate a control.
     Cancel,
-    /// One zoom step at the initial midpoint, after both fingers lift.
+    /// One zoom step at the initial midpoint. Normally sent on lift.
     Pinch {
         x: u32,
         y: u32,
@@ -207,8 +207,7 @@ struct Untracked {
     next_id: i32,
 }
 
-/// E-ink only needs the final scale change. Keep the initial midpoint and
-/// the last two-finger span. Contact order can change between reports.
+/// Keep the initial midpoint and the latest span. Contact order can change.
 #[derive(Clone, Debug, Default)]
 struct Pinch {
     start: u32,
@@ -218,6 +217,7 @@ struct Pinch {
     // position, even one repeated while the finger rests, is not a pinch.
     increasing: u8,
     decreasing: u8,
+    stepped: bool,
     invalid: bool,
 }
 
@@ -246,7 +246,34 @@ impl Pinch {
         }
     }
 
+    // A picture can follow a long spread through several levels. About
+    // sqrt(2) per step doubles the detail every two steps. Re-arm only
+    // after fresh movement, keeping the very first contact midpoint.
+    fn advance(&mut self) -> Option<TouchEvent> {
+        let (small, large) = (self.span.min(self.start), self.span.max(self.start));
+        if large * 10 < small * 14 {
+            return None;
+        }
+        let event = self.recognize();
+        if event == TouchEvent::Cancel {
+            return None;
+        }
+        self.stepped = true;
+        self.start = self.span;
+        self.increasing = 0;
+        self.decreasing = 0;
+        Some(event)
+    }
+
     fn finish(self) -> TouchEvent {
+        if self.stepped {
+            TouchEvent::Cancel
+        } else {
+            self.recognize()
+        }
+    }
+
+    fn recognize(&self) -> TouchEvent {
         // Ignore jitter and parallel two-finger motion. Never turn an
         // ambiguous gesture into a release over a link.
         let zoom_in = self.span > self.start;
@@ -267,6 +294,13 @@ impl Pinch {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PinchMode {
+    Off,
+    OnLift,
+    Steps,
+}
+
 #[derive(Clone, Debug)]
 pub struct TouchDecoder {
     slots: [SlotState; MAX_TOUCH_SLOTS],
@@ -278,8 +312,10 @@ pub struct TouchDecoder {
     reporting: ContactReporting,
     frame: Frame,
     untracked: Untracked,
-    pinches: bool,
+    pinches: PinchMode,
     pinch: Option<Pinch>,
+    /// Complete contact positions during a pinch, before it becomes a gesture.
+    pub(crate) pair: [Option<(u32, u32)>; 2],
 }
 
 impl Default for TouchDecoder {
@@ -302,8 +338,9 @@ impl TouchDecoder {
             reporting,
             frame: Frame::default(),
             untracked: Untracked::default(),
-            pinches: false,
+            pinches: PinchMode::Off,
             pinch: None,
+            pair: [None; 2],
         }
     }
 
@@ -311,8 +348,24 @@ impl TouchDecoder {
     /// the primary finger while a second contact is down.
     #[must_use]
     pub fn with_pinches(mut self) -> Self {
-        self.pinches = true;
+        self.pinches = PinchMode::OnLift;
         self
+    }
+
+    /// Opt a picture into intermediate steps. Never carry a partial
+    /// gesture across the boundary between two different input modes.
+    pub fn set_pinch_steps(&mut self, enabled: bool) {
+        let mode = if enabled {
+            PinchMode::Steps
+        } else {
+            PinchMode::OnLift
+        };
+        if self.pinches != PinchMode::Off && self.pinches != mode {
+            self.pinches = mode;
+            if let Some(pinch) = &mut self.pinch {
+                pinch.invalid = true;
+            }
+        }
     }
 
     fn reset(&mut self) {
@@ -382,7 +435,7 @@ impl TouchDecoder {
                 frame.close_contact();
                 self.settle_frame(&frame);
                 let primary = self.finish_report(pose);
-                if self.pinches {
+                if self.pinches != PinchMode::Off {
                     return self.gesture(frame, pose, primary);
                 }
                 return primary;
@@ -471,11 +524,22 @@ impl TouchDecoder {
             let pinch = self.pinch.get_or_insert_with(Pinch::default);
             pinch.invalid |= frame.contacts > 2;
             pinch.observe(pose, a, b);
+            if self.pinches == PinchMode::Steps {
+                return pinch.advance();
+            }
         }
+        // While the gesture recognizer owns both contacts it suppresses
+        // primary events. Keep positions only for that interval, so a
+        // keyboard can sustain either key through the other finger's lift.
+        self.pair = [None; 2];
         if self.pinch.is_none() {
             return primary;
         }
         if self.slots.iter().any(|slot| slot.tracking_id.is_some()) {
+            if frame.contacts <= 2 && !frame.lifted {
+                self.pair = [frame.first, frame.second]
+                    .map(|p| p.and_then(|(x, y)| pose.touch_to_display(x, y)));
+            }
             return None;
         }
         self.pinch.take().map(Pinch::finish)
@@ -554,6 +618,25 @@ impl TouchDecoder {
             }
             _ => self.recovery = Recovery::Discarding,
         }
+    }
+
+    /// Lets go of every contact without waiting to be told it ended.
+    ///
+    /// For a reader that has just been asleep. The controller is switched off
+    /// for that, so a finger that lifted in the meantime is never reported,
+    /// and asking the kernel is no help: it was not told either, and goes on
+    /// saying the panel is touched. A finger that is still there is reported
+    /// again by a controller that lists its contacts in every frame, and is
+    /// left alone until it lifts by one that only reports changes.
+    ///
+    /// The slot being written to is kept, since the kernel does not repeat
+    /// it, and so is a recovery from lost reports, which has its own way of
+    /// ending.
+    pub fn forget_contacts(&mut self) {
+        let (slot, recovery) = (self.current_slot, self.recovery);
+        self.reset();
+        self.current_slot = slot;
+        self.recovery = recovery;
     }
 
     #[must_use]
@@ -718,6 +801,40 @@ mod tests {
         }
         assert_eq!(contacts(&mut decoder, &[]), [TouchEvent::Cancel]);
         assert!(decoder.is_quiescent());
+    }
+
+    #[test]
+    fn a_long_spread_can_follow_the_fingers_without_an_extra_step_on_lift() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        decoder.set_pinch_steps(true);
+        let step = |zoom_in| {
+            [TouchEvent::Pinch {
+                x: 671,
+                y: 400,
+                zoom_in,
+            }]
+        };
+        assert!(contacts(&mut decoder, &[300, 500]).is_empty());
+        assert!(contacts(&mut decoder, &[280, 520]).is_empty());
+        assert_eq!(contacts(&mut decoder, &[255, 545]), step(true));
+        assert!(contacts(&mut decoder, &[225, 575]).is_empty());
+        assert_eq!(contacts(&mut decoder, &[190, 610]), step(true));
+        assert!(contacts(&mut decoder, &[225, 575]).is_empty());
+        assert_eq!(contacts(&mut decoder, &[255, 545]), step(false));
+        assert!(contacts(&mut decoder, &[255]).is_empty());
+        assert_eq!(contacts(&mut decoder, &[]), [TouchEvent::Cancel]);
+        assert!(decoder.is_quiescent());
+    }
+
+    #[test]
+    fn leaving_a_picture_drops_an_unfinished_pinch() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        decoder.set_pinch_steps(true);
+        assert!(contacts(&mut decoder, &[300, 500]).is_empty());
+        assert!(contacts(&mut decoder, &[290, 510]).is_empty());
+        decoder.set_pinch_steps(false);
+        assert!(contacts(&mut decoder, &[200, 600]).is_empty());
+        assert_eq!(contacts(&mut decoder, &[]), [TouchEvent::Cancel]);
     }
 
     #[test]
@@ -1126,6 +1243,59 @@ mod tests {
             feed(&mut decoder, CAPTURED_PRESS).as_slice(),
             [TouchEvent::Down { .. }]
         ));
+    }
+
+    #[test]
+    fn a_forgotten_finger_is_reported_again_by_a_panel_that_lists_its_contacts() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        let press = [
+            (input::EV_ABS, input::ABS_MT_TRACKING_ID, 0),
+            (input::EV_ABS, input::ABS_MT_POSITION_X, 300),
+            (input::EV_ABS, input::ABS_MT_POSITION_Y, 400),
+            SEPARATOR,
+            REPORT,
+        ];
+        assert_eq!(feed(&mut decoder, &press), vec![down(300, 400)]);
+        decoder.forget_contacts();
+        assert!(decoder.is_quiescent());
+        // Still on the glass, so the next frame lists it and it is a press.
+        assert_eq!(feed(&mut decoder, &press), vec![down(300, 400)]);
+        assert!(!decoder.is_quiescent());
+        assert_eq!(feed(&mut decoder, &[SEPARATOR, REPORT]), vec![up(300, 400)]);
+        assert!(decoder.is_quiescent());
+    }
+
+    #[test]
+    fn a_forgotten_finger_on_a_panel_that_reports_changes_is_ignored_until_it_lifts() {
+        let mut decoder = TouchDecoder::default();
+        let slot = |id, x| {
+            [
+                (input::EV_ABS, input::ABS_MT_TRACKING_ID, id),
+                (input::EV_ABS, input::ABS_MT_POSITION_X, x),
+                (input::EV_ABS, input::ABS_MT_POSITION_Y, 400),
+                REPORT,
+            ]
+        };
+        feed(&mut decoder, &[(input::EV_ABS, input::ABS_MT_SLOT, 1)]);
+        assert_eq!(feed(&mut decoder, &slot(5, 300)), vec![down(300, 400)]);
+        decoder.forget_contacts();
+        // It moves, and the kernel repeats neither its slot nor its id.
+        let moved = [(input::EV_ABS, input::ABS_MT_POSITION_X, 310), REPORT];
+        assert!(feed(&mut decoder, &moved).is_empty());
+        assert!(decoder.is_quiescent());
+        let lift = [(input::EV_ABS, input::ABS_MT_TRACKING_ID, -1), REPORT];
+        assert!(feed(&mut decoder, &lift).is_empty());
+        assert_eq!(feed(&mut decoder, &slot(6, 500)), vec![down(500, 400)]);
+    }
+
+    #[test]
+    fn forgetting_a_finger_does_not_cut_a_recovery_from_lost_reports_short() {
+        let mut decoder = TouchDecoder::default();
+        feed(&mut decoder, &[(input::EV_SYN, input::SYN_DROPPED, 0)]);
+        decoder.forget_contacts();
+        assert!(!decoder.is_quiescent());
+        feed(&mut decoder, &[REPORT]);
+        assert!(decoder.needs_resynchronization());
     }
 
     #[test]

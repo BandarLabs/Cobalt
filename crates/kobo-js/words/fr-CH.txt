@@ -1,0 +1,57 @@
+fr||CH|fr
+%locale
+percent #%
+money-decimal .
+dates dd.MM.y|MM.y|dd.MM.|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|dd.MM.yy
+weekday E, @^sl2=E @^s3S=E @^d=E d
+two-digits dd.MM.y|MM.y|dd.MM
+%units
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# pour cent;#%
+
+
+
+
+
+
+
+
+
+%names
+
+;;;;;;;;;;;;;;;;;;;goudjrati;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+

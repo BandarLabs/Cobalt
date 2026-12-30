@@ -299,6 +299,7 @@ public enum Advice {
             if let bytes = item.bytes, bytes > 0 { facts.append(fileSize(bytes)) }
         }
         if readers > 1, let reader = item.reader, !reader.isEmpty { facts.append(language.format("for “{0}”", reader)) }
+        if item.readerMissing { facts.append(language.text("Reader no longer saved. Pair it again to send.")) }
         let age = age(since: item.since, now: now, language: language)
         if !age.isEmpty { facts.append(age) }
         if let refused = item.refused, !refused.isEmpty {

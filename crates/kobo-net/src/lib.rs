@@ -24,20 +24,38 @@
 //! requests and Kobo-specific TLS roots stay visible, while Rustls uses its
 //! maintained ring provider instead of an experimental provider.
 
+mod brotli;
+pub mod exchanged;
 #[cfg(debug_assertions)]
 pub mod fixture;
+pub mod flow;
 pub mod gzip;
 mod lines;
+mod messages;
+mod moment;
+mod names;
 pub mod pem;
 pub mod refusal;
+mod reply;
 pub mod serve;
 pub mod sha256;
+mod shared;
+pub mod sockets;
+mod upload;
 
+pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
 pub use refusal::Refusal;
+pub use reply::Reply;
+pub use shared::is_shared;
+use shared::Lost;
+pub use sockets::Sockets;
+pub use upload::Upload;
 
-use kobo_protocol::TaskError;
+use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
+use moment::Moment;
 use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -81,16 +99,37 @@ fn connect_attempt(pass: u32) -> Duration {
 /// A request head is small and must not pin application shutdown.
 const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a server has to finish the handshake once it can be reached.
+///
+/// It was as short as the time for a request head. A connection that loses
+/// packets sends each of them again after a second, then two, then four, and
+/// was given up while the answer was on its way.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a connection may take to be ready before a second one is opened
+/// beside it, and whichever is ready first is used.
+///
+/// Two connections to one server may take different ways through the network,
+/// and when one of those loses most of what it carries the other is often
+/// good. Long enough that a slow radio or a satellite does not pay for two
+/// handshakes each time.
+const SPARE_AFTER: Duration = Duration::from_secs(2);
+
 /// DNS can return many addresses; attempting an unbounded list would turn one
 /// application task into an unbounded number of sockets.
 const MAX_RESOLVED_ADDRESSES: usize = 8;
 
 /// Blocking system resolution is confined to this many process-wide workers.
-const RESOLVER_WORKERS: usize = 2;
+///
+/// A web page names some eight hosts, and one with advertisements forty, most
+/// of them at the same moment. Where a question or its answer is lost the
+/// system asks again only after seconds, and four such names used to hold up
+/// all the others. A worker that has nothing to do costs a few kilobytes.
+const RESOLVER_WORKERS: usize = 12;
 
 /// Canceled lookups can wait behind a blocked resolver, but never without a
-/// strict process-wide bound.
-const RESOLVER_QUEUE: usize = 8;
+/// strict process-wide bound. One that finds no room waits outside.
+const RESOLVER_QUEUE: usize = 24;
 
 /// How long a server that has accepted the connection may stay silent.
 ///
@@ -103,6 +142,10 @@ const RESOLVER_QUEUE: usize = 8;
 /// was the runtime giving up, not the network.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// How often somebody looks for room in the resolver's queue, which is hardly
+/// ever full.
+const RESOLVER_ROOM_POLL: Duration = Duration::from_millis(20);
+
 /// How often a blocking socket wakes to notice task cancellation.
 const IO_POLL: Duration = Duration::from_millis(250);
 
@@ -113,16 +156,28 @@ const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_RETRY_AFTER_SECONDS: u32 = 60 * 60;
 
 /// Runtime-only behavior layered on the existing protocol-11 request shape.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one thing that a caller asks for by itself"
+)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RequestOptions {
     /// Prefix an uncredentialed page with the transport's final HTTPS address.
     pub report_address: bool,
+    /// Refuse a page longer than asked for instead of cutting it short. Half
+    /// an article can be read, and half a script does nothing.
+    pub whole: bool,
     /// Return a small status envelope for HTTP 429 instead of flattening it
     /// into `NotFound`, so an opted-in application can honor `Retry-After`.
     pub report_rate_limit: bool,
     /// Keep a successful POST open until its task is cancelled, discarding
     /// blank keepalives. This is for APIs whose open request is the resource.
     pub wait_until_cancelled: bool,
+    /// The body of this POST is a framed request, read with [`Asking`]. What
+    /// it asks for is sent in place of the POST, and the answer comes back as
+    /// [`Exchanged`] reads it: no redirect is followed and no status becomes a
+    /// failure. Refused beside a credential, a header or any other option.
+    pub exchange: bool,
 }
 
 /// Where Linux lists the routes it holds, and so whether there is a network.
@@ -194,7 +249,7 @@ const MAX_RESPONSE_HEADERS: usize = 64;
 const MAX_REDIRECTS: usize = 5;
 
 /// A URL split into the parts a request needs.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Address {
     pub host: String,
     pub port: u16,
@@ -298,6 +353,45 @@ fn rate_limit(response: &[u8]) -> Result<RateLimit, TaskError> {
     ))
 }
 
+/// Undoes what the server wrapped a body in to send it.
+///
+/// # Errors
+///
+/// Returns [`TaskError::Unreachable`] for a body that is not the one its
+/// headers describe, and [`TaskError::TooLarge`] for one that unpacks to more
+/// than `max_bytes`.
+fn whole_body<'a>(
+    headers: &[httparse::Header<'_>],
+    body: &'a [u8],
+    max_bytes: u32,
+) -> Result<Cow<'a, [u8]>, TaskError> {
+    // Chunked is not an exotic case to handle later: every large CDN
+    // answers HTTP/1.1 with it, and api.openai.com behind Cloudflare
+    // always does. Handing the framing back as if it were the body
+    // means the caller sees `1f4\r\n{"id":...` and reports the reply as
+    // unreadable, which is exactly how this was found.
+    let chunked = transfer_is_chunked(headers)?;
+    let length = content_length(headers)?;
+    if chunked && length.is_some() {
+        return Err(TaskError::Unreachable);
+    }
+    let framed = if chunked {
+        Cow::Owned(decode_chunked(body)?)
+    } else if let Some(length) = length {
+        if body.len() != length {
+            return Err(TaskError::Unreachable);
+        }
+        Cow::Borrowed(body)
+    } else {
+        Cow::Borrowed(body)
+    };
+    // Framing first, then encoding. A chunked gzip reply is two
+    // separate wrappers in a fixed order, and every large CDN sends
+    // exactly that: the chunks are how the body was sent, the gzip is
+    // what the body is.
+    expanded(headers, framed, max_bytes)
+}
+
 /// Separates a response into its status code and its body.
 ///
 /// # Errors
@@ -317,34 +411,7 @@ pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, T
     let status = parsed.code.ok_or(TaskError::Unreachable)?;
     let headers = parsed.headers;
     match status {
-        200..=299 => {
-            let body = &response[head_end..];
-            // Chunked is not an exotic case to handle later: every large CDN
-            // answers HTTP/1.1 with it, and api.openai.com behind Cloudflare
-            // always does. Handing the framing back as if it were the body
-            // means the caller sees `1f4\r\n{"id":...` and reports the reply as
-            // unreadable, which is exactly how this was found.
-            let chunked = transfer_is_chunked(headers)?;
-            let length = content_length(headers)?;
-            if chunked && length.is_some() {
-                return Err(TaskError::Unreachable);
-            }
-            let framed = if chunked {
-                Cow::Owned(decode_chunked(body)?)
-            } else if let Some(length) = length {
-                if body.len() != length {
-                    return Err(TaskError::Unreachable);
-                }
-                Cow::Borrowed(body)
-            } else {
-                Cow::Borrowed(body)
-            };
-            // Framing first, then encoding. A chunked gzip reply is two
-            // separate wrappers in a fixed order, and every large CDN sends
-            // exactly that: the chunks are how the body was sent, the gzip is
-            // what the body is.
-            Ok(Response::Body(expanded(headers, framed, max_bytes)?))
-        }
+        200..=299 => whole_body(headers, &response[head_end..], max_bytes).map(Response::Body),
         // The range started past the end of the document, which is what asking
         // for the next piece of a book that has just ended looks like. An
         // empty body says "nothing further" to a caller reading in pieces; the
@@ -358,6 +425,16 @@ pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, T
         // can do something about. A catalogue behind a subscription answers
         // exactly this, and reporting it as "not found" sent them looking for
         // a book rather than for a login.
+        //
+        // A host that counts requests may say 403 where 429 is meant. Its
+        // headers tell the two apart: nothing left of the allowance, or a
+        // time to come back. Said as a refusal, that reached the owner as
+        // Settings not being allowed to use the network.
+        403 if header(headers, "retry-after").is_some()
+            || header(headers, "x-ratelimit-remaining").is_some_and(|left| left.trim() == "0") =>
+        {
+            Err(TaskError::RateLimited(retry_after_seconds(headers)))
+        }
         401 | 403 => Err(TaskError::Unauthorized),
         429 => Err(TaskError::RateLimited(retry_after_seconds(headers))),
         // A server that has broken is not a host answering "no". NotFound is
@@ -393,6 +470,18 @@ enum Taken {
 ///
 /// The same as [`split_response`].
 fn take_response(mut response: Vec<u8>, max_bytes: u32) -> Result<Taken, TaskError> {
+    if let Some((start, coding)) = chunked_body(&response)? {
+        let length = join_chunks(&mut response[start..])?;
+        response.truncate(start + length);
+        if coding != Coding::Identity {
+            return coding
+                .expand(&response[start..], max_bytes)
+                .map(Taken::Body);
+        }
+        response.drain(..start);
+        response.shrink_to_fit();
+        return Ok(Taken::Body(response));
+    }
     let tail = match split_response(&response, max_bytes)? {
         Response::Redirect(location) => return Ok(Taken::Redirect(location)),
         Response::Body(Cow::Owned(mut body)) => {
@@ -404,6 +493,64 @@ fn take_response(mut response: Vec<u8>, max_bytes: u32) -> Result<Taken, TaskErr
     response.drain(..response.len() - tail);
     response.shrink_to_fit();
     Ok(Taken::Body(response))
+}
+
+/// Where the body of an answer that came in chunks starts, and how it is
+/// packed. `None` for every other answer, which [`split_response`] reads.
+///
+/// # Errors
+///
+/// The same as [`split_response`] for the framing and the coding.
+fn chunked_body(response: &[u8]) -> Result<Option<(usize, Coding)>, TaskError> {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
+    let mut parsed = httparse::Response::new(&mut headers);
+    let Ok(httparse::Status::Complete(end)) = parsed.parse(response) else {
+        return Ok(None);
+    };
+    if end > MAX_HEADER_BYTES || !matches!(parsed.code, Some(200..=299)) {
+        return Ok(None);
+    }
+    if !transfer_is_chunked(parsed.headers)? {
+        return Ok(None);
+    }
+    if content_length(parsed.headers)?.is_some() {
+        return Err(TaskError::Unreachable);
+    }
+    Ok(Some((end, Coding::of(parsed.headers)?)))
+}
+
+/// How a server packed a body, of the ways that it is offered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Coding {
+    /// Not at all.
+    Identity,
+    Gzip,
+    Brotli,
+}
+
+impl Coding {
+    /// # Errors
+    ///
+    /// Anything else is a coding the runtime never offered to read. Rather
+    /// than hand a caller bytes that look like a truncated document, it is
+    /// refused the way any unreadable reply is.
+    fn of(headers: &[httparse::Header<'_>]) -> Result<Self, TaskError> {
+        match header(headers, "content-encoding") {
+            None => Ok(Self::Identity),
+            Some(encoding) if gzip::is_identity(encoding) => Ok(Self::Identity),
+            Some(encoding) if gzip::is_gzip(encoding) => Ok(Self::Gzip),
+            Some(encoding) if brotli::is_brotli(encoding) => Ok(Self::Brotli),
+            Some(_) => Err(TaskError::Unreachable),
+        }
+    }
+
+    fn expand(self, body: &[u8], max_bytes: u32) -> Result<Vec<u8>, TaskError> {
+        match self {
+            Self::Identity => Ok(body.to_vec()),
+            Self::Gzip => gzip::expand(body, max_bytes),
+            Self::Brotli => brotli::expand(body, max_bytes),
+        }
+    }
 }
 
 /// Reads either Retry-After form and bounds hostile values to one hour.
@@ -426,24 +573,16 @@ fn retry_after_seconds(headers: &[httparse::Header<'_>]) -> u32 {
 /// Undoes the content coding the server applied, if it applied one.
 ///
 /// A body with no `Content-Encoding`, or one that says `identity`, is handed
-/// straight back and never copied. Anything other than gzip is a coding the
-/// runtime never offered to read: rather than hand a caller bytes that look
-/// like a truncated document, it is refused the way any unreadable reply is.
+/// straight back and never copied.
 fn expanded<'a>(
     headers: &[httparse::Header<'_>],
     body: Cow<'a, [u8]>,
     max_bytes: u32,
 ) -> Result<Cow<'a, [u8]>, TaskError> {
-    let Some(encoding) = header(headers, "content-encoding") else {
-        return Ok(body);
-    };
-    if gzip::is_identity(encoding) {
-        return Ok(body);
+    match Coding::of(headers)? {
+        Coding::Identity => Ok(body),
+        coding => coding.expand(&body, max_bytes).map(Cow::Owned),
     }
-    if !gzip::is_gzip(encoding) {
-        return Err(TaskError::Unreachable);
-    }
-    gzip::expand(&body, max_bytes).map(Cow::Owned)
 }
 
 /// Reads one ASCII header value, matching the name case insensitively.
@@ -509,9 +648,10 @@ fn content_length(headers: &[httparse::Header<'_>]) -> Result<Option<usize>, Tas
 ///
 /// Returns [`TaskError::NotFound`] for a target this runtime will not follow.
 pub fn resolve_redirect(from: &Address, location: &str) -> Result<String, TaskError> {
-    if location.starts_with("https://") {
-        return Ok(location.to_string());
-    }
+    let base = format!("https://{}{}", from.authority, from.path);
+    let mut to = url::Url::parse(&base)
+        .and_then(|base| base.join(location))
+        .map_err(|_| TaskError::NotFound)?;
     // An `http` target is upgraded rather than followed. This is not a
     // relaxation of the rule that a redirect may never downgrade a request:
     // the request still goes over TLS, and a host that does not serve the
@@ -522,24 +662,23 @@ pub fn resolve_redirect(from: &Address, location: &str) -> Result<String, TaskEr
     // `http://www.gutenberg.org/cache/epub/2641/pg2641.txt`, and the same file
     // is served perfectly well over TLS. Refusing outright made a large part
     // of the catalogue undownloadable, which is how this was found.
-    if let Some(rest) = location.strip_prefix("http://") {
-        return Ok(format!("https://{rest}"));
+    if to.scheme() == "http" {
+        to.set_scheme("https").map_err(|()| TaskError::NotFound)?;
     }
-    // Scheme-relative and every other scheme stay refused: the first inherits
-    // a scheme rather than stating one, and the rest are not fetches.
-    if location.contains("://") || location.starts_with("//") {
+    // Every other scheme is no fetch, and a name or a password in an address
+    // is refused as it is by `parse`.
+    if to.scheme() != "https" || !to.username().is_empty() || to.password().is_some() {
         return Err(TaskError::NotFound);
     }
-    let base = if from.port == 443 {
-        format!("https://{}", from.host)
-    } else {
-        format!("https://{}:{}", from.host, from.port)
-    };
-    if location.starts_with('/') {
-        return Ok(format!("{base}{location}"));
+    // One that no task could have named is not asked for either. It would only
+    // be found out once the whole answer had come.
+    if to.as_str().len() > MAX_TASK_URL_LEN {
+        return Err(TaskError::NotFound);
     }
-    let parent = from.path.rsplit_once('/').map_or("/", |(head, _)| head);
-    Ok(format!("{base}{parent}/{location}"))
+    // Whether the host may be reached is not decided here, where there is only
+    // its name: a public name can stand for an address in the house. That is
+    // checked for each step, on the addresses that the name turns out to have.
+    Ok(to.into())
 }
 
 /// Reassembles a `Transfer-Encoding: chunked` body.
@@ -554,36 +693,46 @@ pub fn resolve_redirect(from: &Address, location: &str) -> Result<String, TaskEr
 /// that ends mid-chunk. A partial body is not returned as if it were complete,
 /// because a caller cannot tell truncated JSON from malformed JSON and would
 /// report the wrong thing to the reader.
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, TaskError> {
-    let mut out = Vec::with_capacity(body.len());
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, TaskError> {
+    let mut out = body.to_vec();
+    let length = join_chunks(&mut out)?;
+    out.truncate(length);
+    Ok(out)
+}
+
+/// [`decode_chunked`] in the memory the body is already in: moves the chunks
+/// together at its start and answers how long they are.
+fn join_chunks(body: &mut [u8]) -> Result<usize, TaskError> {
+    let mut at = 0;
+    let mut joined = 0;
     loop {
-        let (line_end, size) = match httparse::parse_chunk_size(body) {
+        let rest = body.get(at..).ok_or(TaskError::Unreachable)?;
+        let (line_end, size) = match httparse::parse_chunk_size(rest) {
             Ok(httparse::Status::Complete(parsed)) => parsed,
             Ok(httparse::Status::Partial) | Err(_) => return Err(TaskError::Unreachable),
         };
         let size = usize::try_from(size).map_err(|_| TaskError::Unreachable)?;
-        body = &body[line_end..];
+        let rest = &rest[line_end..];
         if size == 0 {
             let mut trailers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
-            let end = match httparse::parse_headers(body, &mut trailers) {
+            let end = match httparse::parse_headers(rest, &mut trailers) {
                 Ok(httparse::Status::Complete((end, _))) => end,
                 Ok(httparse::Status::Partial) | Err(_) => return Err(TaskError::Unreachable),
             };
-            return if end == body.len() {
-                Ok(out)
+            return if end == rest.len() {
+                Ok(joined)
             } else {
                 Err(TaskError::Unreachable)
             };
         }
         let framed = size.checked_add(2).ok_or(TaskError::Unreachable)?;
-        if body.len() < framed {
+        if rest.len() < framed || &rest[size..framed] != b"\r\n" {
             return Err(TaskError::Unreachable);
         }
-        out.extend_from_slice(&body[..size]);
-        if &body[size..size + 2] != b"\r\n" {
-            return Err(TaskError::Unreachable);
-        }
-        body = &body[framed..];
+        let start = at + line_end;
+        body.copy_within(start..start + size, joined);
+        joined += size;
+        at = start + framed;
     }
 }
 
@@ -675,22 +824,39 @@ pub fn fetch_from_controlled(
     options: RequestOptions,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
-    let fetched = fetch_checked(
-        url,
-        offset,
-        max_bytes,
-        credential,
-        headers,
-        options,
-        FetchMode::Normal,
-        cancel,
-    )?;
-    if options.report_address {
-        addressed_page(fetched, max_bytes)
-    } else {
-        Ok(fetched.body)
+    let ask = |offset| {
+        fetch_checked(
+            url,
+            offset,
+            max_bytes,
+            credential,
+            headers,
+            options,
+            FetchMode::Normal,
+            cancel,
+        )
+    };
+    if !options.report_address {
+        return ask(Some(offset)).map(|fetched| fetched.body);
     }
+    let fetched = match ask((offset > 0).then_some(offset)) {
+        // A page, a sheet or a script is wanted from its beginning, and
+        // nobody counts its bytes, so it is asked for as browsers ask: whole,
+        // and packed. Text is a quarter of its size that way, and over Wi-Fi
+        // that is worth more than anything else done here. Only one too long
+        // for the caller is asked for as a piece, which opens it cut short.
+        Err(TaskError::TooLarge) if !options.whole => ask(Some(offset))?,
+        fetched => fetched?,
+    };
+    let room = (max_bytes as usize).saturating_sub(fetched.address.len() + ADDRESS_FRAME);
+    if options.whole && fetched.body.len() > room {
+        return Err(TaskError::TooLarge);
+    }
+    addressed_page(fetched, max_bytes)
 }
+
+/// What stands around the address in front of a page.
+const ADDRESS_FRAME: usize = "\0Cobalt-URL \n".len();
 
 // Always frame opted-in responses, including unchanged destinations. A
 // server-supplied body must never be able to claim another site's address.
@@ -704,7 +870,7 @@ pub fn fetch_from_controlled(
 // receives more than it asked for.
 fn addressed_page(fetched: Fetched, limit: u32) -> Result<Vec<u8>, TaskError> {
     let Fetched { address, mut body } = fetched;
-    if address.len() > 4096 || address.contains(['\n', '\r']) {
+    if address.len() > MAX_TASK_URL_LEN || address.contains(['\n', '\r']) {
         return Err(TaskError::TooLarge);
     }
     let prefix = format!("\0Cobalt-URL {address}\n");
@@ -748,7 +914,7 @@ pub fn fetch_from_controlled_at(
 ) -> Result<Fetched, TaskError> {
     fetch_checked(
         url,
-        offset,
+        Some(offset),
         max_bytes,
         credential,
         headers,
@@ -772,7 +938,7 @@ pub fn fetch_public_at(
 ) -> Result<Fetched, TaskError> {
     fetch_checked(
         url,
-        0,
+        Some(0),
         max_bytes,
         None,
         headers,
@@ -811,7 +977,7 @@ pub fn fetch_from_with_refusals(
 ) -> Result<Vec<u8>, TaskError> {
     fetch_checked(
         url,
-        offset,
+        Some(offset),
         max_bytes,
         credential,
         headers,
@@ -829,7 +995,7 @@ pub fn fetch_from_with_refusals(
 )]
 fn fetch_checked(
     url: &str,
-    offset: u32,
+    offset: Option<u32>,
     max_bytes: u32,
     credential: Option<(&str, &str)>,
     headers: &[(&str, &str)],
@@ -850,18 +1016,11 @@ fn fetch_checked(
     {
         return Err(TaskError::Denied);
     }
-    if options.wait_until_cancelled {
+    if options.wait_until_cancelled || options.exchange {
         return Err(TaskError::Denied);
     }
     get(
-        url,
-        Some(offset),
-        max_bytes,
-        credential,
-        headers,
-        options,
-        mode,
-        cancel,
+        url, offset, max_bytes, credential, headers, options, mode, cancel,
     )
 }
 
@@ -894,7 +1053,11 @@ fn get(
                 streaming: false,
             },
             max_bytes,
-            mode == FetchMode::Public,
+            if mode == FetchMode::Public {
+                Reach::Public
+            } else {
+                Reach::Anywhere
+            },
             cancel,
         )?;
         if mode == FetchMode::Refusals {
@@ -999,6 +1162,8 @@ enum Method<'a> {
         /// Further headers the request needs, none of them secret.
         headers: &'a [(&'a str, &'a str)],
     },
+    /// A request the application wrote out, already checked.
+    Framed(&'a Exchange<'a>),
 }
 
 impl Method<'_> {
@@ -1006,6 +1171,59 @@ impl Method<'_> {
         match self {
             Self::Get { .. } => "GET",
             Self::Body { method, .. } => method.verb(),
+            Self::Framed(exchange) => exchange.asking.verb.as_str(),
+        }
+    }
+
+    /// Whether this may be sent a second time, and so whether it may be
+    /// written to a kept connection, which is where it can get lost without
+    /// anybody having read it.
+    fn repeats(&self) -> bool {
+        match self {
+            Self::Get { .. } => true,
+            Self::Body { .. } => false,
+            Self::Framed(exchange) => exchange.repeats(),
+        }
+    }
+
+    /// What is sent behind the head, if all of it is here.
+    fn body(&self) -> Option<&[u8]> {
+        match self {
+            Self::Get { .. } => None,
+            Self::Body { body, .. } => Some(body),
+            Self::Framed(exchange) => exchange.bytes(),
+        }
+    }
+
+    /// What is sent behind the head while it still arrives.
+    fn upload(&self) -> Option<&Upload> {
+        match self {
+            Self::Framed(exchange) => exchange.upload(),
+            Self::Get { .. } | Self::Body { .. } => None,
+        }
+    }
+
+    /// Whether this may go over a connection that others share.
+    ///
+    /// The files of a page do. A stream of lines holds its connection for as
+    /// long as it is listened to. A write to a service, which goes out once
+    /// and may be answered minutes later, keeps one of its own as well: there
+    /// is only ever one of them at a time, so there is nothing to gain. So does
+    /// a body that is sent as it arrives, which is long, and would keep what
+    /// the page is waiting for from getting through.
+    fn shares(&self) -> bool {
+        match self {
+            Self::Get { streaming, .. } => !streaming,
+            Self::Framed(exchange) => exchange.upload().is_none(),
+            Self::Body { .. } => false,
+        }
+    }
+
+    /// What the application asked for in a frame, if this is one.
+    fn framed(&self) -> Option<Verb> {
+        match self {
+            Self::Framed(exchange) => Some(exchange.asking.verb),
+            Self::Get { .. } | Self::Body { .. } => None,
         }
     }
 }
@@ -1182,6 +1400,9 @@ fn write_checked(
         credential,
         headers,
     } = *write;
+    if options.exchange {
+        return write_framed(write, max_bytes, options, cancel);
+    }
     if method != WriteMethod::Post && options.wait_until_cancelled {
         return Err(TaskError::Denied);
     }
@@ -1228,7 +1449,7 @@ fn write_checked(
             headers,
         },
         max_bytes,
-        false,
+        Reach::Anywhere,
         cancel,
     )?;
     if refusals {
@@ -1254,6 +1475,75 @@ fn write_checked(
     }
 }
 
+/// Sends the request framed in the body of `write`, and frames its answer.
+///
+/// Everything that can be refused is refused before the address is resolved.
+/// A credential is one of those things: the answer returns everything the
+/// server said, a server may repeat what it was sent, and the application must
+/// never see that value.
+fn write_framed(
+    write: &WriteRequest<'_>,
+    max_bytes: u32,
+    options: RequestOptions,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, TaskError> {
+    let alone = RequestOptions {
+        exchange: true,
+        whole: options.whole,
+        ..RequestOptions::default()
+    };
+    if write.method != WriteMethod::Post
+        || options != alone
+        || write.credential.is_some()
+        || !write.headers.is_empty()
+        || write.content_type != exchanged::REQUEST_TYPE
+    {
+        return Err(TaskError::Denied);
+    }
+    let asking = std::str::from_utf8(write.body)
+        .ok()
+        .and_then(Asking::parse)
+        .ok_or(TaskError::Denied)?;
+    exchange_framed(
+        write.url,
+        &Exchange::from(asking),
+        max_bytes,
+        options.whole,
+        cancel,
+    )
+}
+
+/// Sends a framed request together with what does not fit in a frame: a body
+/// that is not text, one that is still arriving, or what the owner has typed
+/// for the site.
+///
+/// `whole` refuses an answer that is longer than `max_bytes` instead of
+/// cutting it.
+///
+/// # Errors
+///
+/// As for every framed request, and [`TaskError::Denied`] for one that would
+/// take a password to another site than the one it was typed for.
+pub fn exchange_framed(
+    url: &str,
+    exchange: &Exchange<'_>,
+    max_bytes: u32,
+    whole: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, TaskError> {
+    if !exchange.may_go_to(url) {
+        return Err(TaskError::Denied);
+    }
+    let response = request(
+        &parse(url)?,
+        &Method::Framed(exchange),
+        max_bytes,
+        Reach::NotHome,
+        cancel,
+    )?;
+    exchanged::frame(response, exchange.asking.verb, url, max_bytes, whole)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the retained POST keeps the same explicit transport boundary as every write"
@@ -1276,7 +1566,7 @@ fn post_until_cancelled(
         headers,
     };
     let cancelled = || cancel.load(Ordering::SeqCst);
-    let mut held = connect(address, false, &cancelled)?;
+    let mut held = connect(address, Reach::Anywhere, &cancelled)?;
     let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     write_request_head(&mut tls, &retained_post_head(address, &method), &cancelled)
         .map_err(WriteFailure::task_error)?;
@@ -1418,7 +1708,8 @@ fn request_head(
     // a document in pieces is counting the bytes it asked for, too. So the
     // reader that pages through a book keeps asking for the bytes as written,
     // and everything else, which is every JSON API here, takes the fifth of
-    // the bytes that gzip costs instead.
+    // the bytes that Brotli or gzip costs instead. Brotli is named first
+    // because it is the smaller of the two, and either is a server's to pick.
     let encoding = match method {
         Method::Get {
             offset: Some(_), ..
@@ -1426,12 +1717,15 @@ fn request_head(
         | Method::Get {
             streaming: true, ..
         } => "identity",
+        // A part is one of the file as it lies there.
+        Method::Framed(exchange) if exchange.asking.wants_a_part() => "identity",
         Method::Get {
             offset: None,
             streaming: false,
             ..
         }
-        | Method::Body { .. } => "gzip",
+        | Method::Body { .. }
+        | Method::Framed(_) => "br, gzip",
     };
     // Ordinary POSTs hang up after their answer so they can never be replayed
     // on a stale pooled connection. A retained POST is itself the resource:
@@ -1439,11 +1733,17 @@ fn request_head(
     let connection = match method {
         Method::Get { .. } => "keep-alive",
         Method::Body { .. } if retain_post => "keep-alive",
-        Method::Body { .. } => "close",
+        Method::Framed(exchange) if exchange.repeats() => "keep-alive",
+        Method::Body { .. } | Method::Framed(_) => "close",
     };
     let mut head = format!(
-        "{verb} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: {connection}\r\nAccept-Encoding: {encoding}\r\nUser-Agent: kobo-runtime\r\n"
+        "{verb} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: {connection}\r\nAccept-Encoding: {encoding}\r\n"
     );
+    // A browser says itself what it is, and saying it twice says nothing.
+    let named = matches!(method, Method::Framed(exchange) if exchange.asking.names_the_client());
+    if !named {
+        head.push_str("User-Agent: kobo-runtime\r\n");
+    }
     match method {
         Method::Get {
             offset,
@@ -1491,6 +1791,19 @@ fn request_head(
                 body.len()
             )
             .expect("writing to a String cannot fail");
+        }
+        Method::Framed(exchange) => {
+            for (name, value) in &exchange.asking.headers {
+                write!(head, "{name}: {value}\r\n").expect("writing to a String cannot fail");
+            }
+            if let Some(sign_in) = exchange.sign_in {
+                write!(head, "Authorization: {}\r\n", sign_in.value)
+                    .expect("writing to a String cannot fail");
+            }
+            if let Some(length) = exchange.length() {
+                write!(head, "Content-Length: {length}\r\n")
+                    .expect("writing to a String cannot fail");
+            }
         }
     }
     head.push_str("\r\n");
@@ -1626,6 +1939,8 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, TaskError> {
 /// The two cannot be separated: a rustls session is the encryption state of
 /// exactly one socket, and either one alone is useless.
 struct Held {
+    /// What the address it leads to was checked for.
+    reach: Reach,
     connection: rustls::ClientConnection,
     socket: TcpStream,
 }
@@ -1642,49 +1957,95 @@ struct Held {
 /// has to be awake for a round trip it did not need, and the signature
 /// arithmetic runs on a processor from 2013.
 ///
-/// # Why it is this small
+/// # Why there are this many
 ///
-/// As many as the requests an application has running at once, and no more.
-/// It was one, and a list read three stories at a time had one of its three
-/// connections kept and the other two opened again for every story.
+/// As many as one application may have at work at once, and no more. A web
+/// page asks some eight hosts for its files, in turn and several at a time,
+/// and a connection that had to make room for another host's is opened again
+/// a moment later: three times to the server and back, and a handshake.
 static IDLE: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-/// How many connections are kept, to however many hosts. The runtime runs
-/// four of an application's requests at once.
-const IDLE_CONNECTIONS: usize = 4;
+/// How many connections are kept, to however many hosts. The runtime runs up
+/// to twelve of an application's requests at once.
+const IDLE_CONNECTIONS: usize = 12;
 
 /// One held connection, and what it would have to match to be used.
 struct Kept {
     host: String,
     port: u16,
     held: Held,
-    since: Instant,
+    since: Moment,
+}
+
+impl Kept {
+    fn is_fresh(&self) -> bool {
+        self.since.age() <= IDLE_LIMIT
+    }
 }
 
 /// How long a connection nobody used is still worth trying.
 ///
-/// Servers close idle connections on their own schedule and are under no
-/// obligation to say so, so this is a guess either way and a stale one costs
-/// only the reconnection it was trying to avoid. Kept well under the shortest
-/// keep-alive any large host advertises.
-const IDLE_LIMIT: Duration = Duration::from_secs(20);
+/// Long enough to read a screen or two of a page and follow one of its links.
+/// Servers close idle connections on their own schedule, many after a minute
+/// or so. One that did is seen before anything is sent: see [`is_open`].
+const IDLE_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a kept connection may stay silent before the request is sent
+/// again on a new one.
+///
+/// Wi-Fi that went away and came back leaves connections behind that answer
+/// nothing and say nothing about it, and waiting for one took minutes. Only a
+/// request that may be sent twice ever gets a kept connection.
+const KEPT_PATIENCE: Duration = Duration::from_secs(10);
+
+/// One used this lately has not had time to be lost. Its server may answer
+/// slowly on purpose, as those do that are asked over and over for news.
+const JUST_USED: Duration = Duration::from_secs(5);
+
+/// Whether the far end has kept its side of an idle connection open.
+///
+/// It has nothing to say on one, so anything there is to read is the end, or
+/// the notice of it.
+fn is_open(held: &Held) -> bool {
+    let mut byte = [0_u8; 1];
+    if held.socket.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let silent = held
+        .socket
+        .peek(&mut byte)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+    held.socket.set_nonblocking(false).is_ok() && silent
+}
 
 /// Takes the connection to this origin used most lately, if one is still
-/// fresh. Those that are not are hung up.
-fn take_idle(address: &Address) -> Option<Held> {
+/// fresh and open and its address was checked for no less than `reach` asks,
+/// with how long it may stay silent. Those that are not fresh or not open are
+/// hung up.
+fn take_idle(address: &Address, reach: Reach) -> Option<(Held, Duration)> {
     let mut idle = IDLE.lock().ok()?;
-    idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
-    let at = idle
-        .iter()
-        .rposition(|kept| kept.host == address.host && kept.port == address.port)?;
-    Some(idle.remove(at).held)
+    idle.retain(Kept::is_fresh);
+    loop {
+        let at = idle.iter().rposition(|kept| {
+            kept.host == address.host && kept.port == address.port && kept.held.reach.covers(reach)
+        })?;
+        let kept = idle.remove(at);
+        if is_open(&kept.held) {
+            let patience = if kept.since.age() < JUST_USED {
+                RESPONSE_TIMEOUT
+            } else {
+                KEPT_PATIENCE
+            };
+            return Some((kept.held, patience));
+        }
+    }
 }
 
 /// Keeps a connection for the next request, displacing the one that has
 /// waited longest when there is no room.
 fn keep_idle(address: &Address, held: Held) {
     if let Ok(mut idle) = IDLE.lock() {
-        idle.retain(|kept| kept.since.elapsed() <= IDLE_LIMIT);
+        idle.retain(Kept::is_fresh);
         if idle.len() >= IDLE_CONNECTIONS {
             idle.remove(0);
         }
@@ -1692,7 +2053,7 @@ fn keep_idle(address: &Address, held: Held) {
             host: address.host.clone(),
             port: address.port,
             held,
-            since: Instant::now(),
+            since: Moment::now(),
         });
     }
 }
@@ -1743,7 +2104,10 @@ fn write_all_cancellable(
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             Err(_) => return Err(WriteFailure::Io),
         }
     }
@@ -1769,7 +2133,10 @@ fn flush_cancellable(
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             Err(_) => return Err(WriteFailure::Io),
         }
     }
@@ -1789,18 +2156,27 @@ fn request(
     address: &Address,
     method: &Method<'_>,
     max_bytes: u32,
-    public_only: bool,
+    reach: Reach,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
-    // Only a GET is replayed. A body request that failed after leaving this machine
-    // may have been acted on by the far end, and asking a model to answer
-    // twice or a daemon to run a command twice is a worse failure than the one
-    // being recovered from.
+    // Only a request that changes nothing is replayed. Any other that failed
+    // after leaving this machine may have been acted on by the far end, and
+    // asking a model to answer twice or a daemon to run a command twice is a
+    // worse failure than the one being recovered from.
     // Public requests must never borrow a socket opened without the check.
-    let reusable = !public_only && matches!(method, Method::Get { .. });
-    if reusable {
-        if let Some(mut held) = take_idle(address) {
-            match exchange(&mut held, address, method, max_bytes, cancel) {
+    let reusable = reach != Reach::Public && method.repeats();
+    let cancelled = || cancel.load(Ordering::SeqCst);
+    let mut opened = None;
+    if reach != Reach::Public && method.shares() {
+        match request_shared(address, method, max_bytes, reach, &cancelled) {
+            Ok(response) => return Ok(response),
+            Err(NotShared::Failed(error)) => return Err(error),
+            Err(NotShared::Alone(held)) => opened = held,
+        }
+    }
+    if reusable && opened.is_none() {
+        if let Some((mut held, patience)) = take_idle(address, reach) {
+            match exchange(&mut held, address, method, max_bytes, patience, cancel) {
                 Ok((response, again)) => {
                     if again {
                         keep_idle(address, held);
@@ -1812,9 +2188,18 @@ fn request(
             }
         }
     }
-    let cancelled = || cancel.load(Ordering::SeqCst);
-    let mut held = connect(address, public_only, &cancelled)?;
-    match exchange(&mut held, address, method, max_bytes, cancel) {
+    let mut held = match opened {
+        Some(held) => *held,
+        None => connect(address, reach, &cancelled)?,
+    };
+    match exchange(
+        &mut held,
+        address,
+        method,
+        max_bytes,
+        RESPONSE_TIMEOUT,
+        cancel,
+    ) {
         Ok((response, again)) => {
             if reusable && again {
                 keep_idle(address, held);
@@ -1828,21 +2213,199 @@ fn request(
     }
 }
 
-/// Opens a socket to `address`.
+/// How often a request is given to a shared connection. The first may be one
+/// that its server was about to close.
+const SHARED_ATTEMPTS: usize = 2;
+
+/// Why a request was not answered over a shared connection.
+enum NotShared {
+    Failed(TaskError),
+    /// It has to go over a connection of its own, which may be open already.
+    Alone(Option<Box<Held>>),
+}
+
+/// Sends a request over the connection that everything to its host shares.
+fn request_shared(
+    address: &Address,
+    method: &Method<'_>,
+    max_bytes: u32,
+    reach: Reach,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, NotShared> {
+    for _ in 0..SHARED_ATTEMPTS {
+        let line = match shared::way(address, reach, cancelled).map_err(NotShared::Failed)? {
+            shared::Way::Shared(line) => line,
+            shared::Way::Alone(held) => return Err(NotShared::Alone(held)),
+        };
+        match line.ask(address, method, max_bytes, cancelled) {
+            Ok(response) => return Ok(response),
+            Err(Lost::Real(error)) => return Err(NotShared::Failed(error)),
+            Err(Lost::Elsewhere) => break,
+            Err(Lost::Again) => {}
+        }
+    }
+    Err(NotShared::Alone(None))
+}
+
+/// Opens a connection to `address` that is ready for a request.
+fn connect(
+    address: &Address,
+    reach: Reach,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Held, TaskError> {
+    connect_ready(&tls_config()?, address, reach, cancelled)?.ok_or(TaskError::Unreachable)
+}
+
+/// A second connection that is being opened because the first one takes long.
+struct Spare {
+    ready: Receiver<Result<Option<Held>, TaskError>>,
+    /// Nobody wants it any more.
+    stop: Arc<AtomicBool>,
+}
+
+impl Spare {
+    fn open(
+        config: &Arc<rustls::ClientConfig>,
+        address: &Address,
+        reach: Reach,
+    ) -> std::io::Result<Self> {
+        let (tell, ready) = sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let is_stopped = Arc::clone(&stop);
+        let (config, address) = (Arc::clone(config), address.clone());
+        thread::Builder::new()
+            .name("kobo-spare".to_owned())
+            .spawn(move || {
+                let cancelled = || is_stopped.load(Ordering::SeqCst);
+                // From the next address on, which often is one of the other
+                // kind. The first may lead nowhere from here.
+                let _ = tell.send(shake_hands(config, &address, reach, 1, &cancelled));
+            })?;
+        Ok(Self { ready, stop })
+    }
+}
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Opens a connection and finishes its handshake, with the help of a second
+/// one if that takes long. `None` where the server can be reached and does not
+/// speak this protocol, or not with what was offered.
+fn connect_ready(
+    config: &Arc<rustls::ClientConfig>,
+    address: &Address,
+    reach: Reach,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Held>, TaskError> {
+    let began = Instant::now();
+    let spare: OnceCell<Option<Spare>> = OnceCell::new();
+    let won: RefCell<Option<Held>> = RefCell::new(None);
+    // Whoever opens the first asks this several times a second. So there is no
+    // other thread as long as all goes well.
+    let is_over = || {
+        if cancelled() || won.borrow().is_some() {
+            return true;
+        }
+        if began.elapsed() < SPARE_AFTER {
+            return false;
+        }
+        let spare = spare.get_or_init(|| Spare::open(config, address, reach).ok());
+        match spare.as_ref().map(|spare| spare.ready.try_recv()) {
+            Some(Ok(Ok(Some(held)))) => {
+                *won.borrow_mut() = Some(held);
+                true
+            }
+            _ => false,
+        }
+    };
+    let first = shake_hands(Arc::clone(config), address, reach, 0, &is_over);
+    // What has come of it in the meantime is as good as the first, unless
+    // that got there after all.
+    if matches!(first, Ok(Some(_)) | Err(TaskError::Denied)) {
+        return first;
+    }
+    if let Some(held) = won.take() {
+        return Ok(Some(held));
+    }
+    while let Some(spare) = spare.get().and_then(Option::as_ref) {
+        if cancelled() {
+            return Err(TaskError::TimedOut);
+        }
+        match spare.ready.recv_timeout(IO_POLL) {
+            Ok(Ok(Some(held))) => return Ok(Some(held)),
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    // There are networks that cut connections to a host in the middle of the
+    // handshake, and only those to one kind of its addresses, or only some.
+    // So the next address is tried before anything is thought of the server.
+    if matches!(first, Ok(None)) && spare.get().is_none() {
+        let next = shake_hands(Arc::clone(config), address, reach, 1, cancelled);
+        if matches!(next, Ok(Some(_))) || cancelled() {
+            return next;
+        }
+    }
+    first
+}
+
+/// One connection, from the lookup of its host to the end of its handshake.
+fn shake_hands(
+    config: Arc<rustls::ClientConfig>,
+    address: &Address,
+    reach: Reach,
+    turn: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Held>, TaskError> {
+    let mut held = connect_with(config, address, reach, turn, cancelled)?;
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    while held.connection.is_handshaking() {
+        if cancelled() || Instant::now() >= deadline {
+            return Err(TaskError::TimedOut);
+        }
+        match held.connection.complete_io(&mut held.socket) {
+            Ok(_) => {}
+            Err(error) if is_a_pause(&error) => {}
+            // Nothing that is offered makes a certificate better.
+            Err(error) if is_about_the_certificate(&error) => return Err(TaskError::Unreachable),
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(held))
+}
+
+fn is_a_pause(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(error.kind(), WouldBlock | TimedOut | Interrupted)
+}
+
+fn is_about_the_certificate(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
+}
+
+/// Opens a socket to `address`, beginning with the so-manieth of those that
+/// its host has.
 ///
 /// Name resolution runs in a fixed-size service because the standard resolver
 /// has no cancellation API. The application task polls its bounded reply and
 /// performs socket attempts in short intervals, so either phase can stop
 /// promptly without creating an unbounded number of resolver threads.
-fn connect(
+fn connect_with(
+    config: Arc<rustls::ClientConfig>,
     address: &Address,
-    public_only: bool,
+    reach: Reach,
+    turn: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Held, TaskError> {
     if cancelled() {
         return Err(TaskError::TimedOut);
     }
-    let config = tls_config()?;
     let name = address
         .host
         .clone()
@@ -1858,7 +2421,7 @@ fn connect(
     // asked which kind of failure it was, because a name that will not resolve
     // and a socket that will not open are the same event on a reader whose
     // radio is off, and different events on one that is on a network.
-    let socket = connect_socket(address, public_only, cancelled)?;
+    let socket = connect_socket(address, reach, turn, cancelled)?;
     if cancelled() {
         return Err(TaskError::TimedOut);
     }
@@ -1869,7 +2432,11 @@ fn connect(
     // Nagle's algorithm holds a small write back waiting for company. A
     // request head is exactly that write, and there is no company coming.
     let _ = socket.set_nodelay(true);
-    Ok(Held { connection, socket })
+    Ok(Held {
+        reach,
+        connection,
+        socket,
+    })
 }
 
 /// The renderer's list of addresses that are not on the public internet:
@@ -1907,6 +2474,81 @@ fn public(address: IpAddr) -> bool {
     }
 }
 
+/// Which addresses a name may lead to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reach {
+    Anywhere,
+    /// Only the public internet, whatever was asked for.
+    Public,
+    /// Not the reader itself, the home network or the tailnet, unless that is
+    /// what was asked for by name. A web page chooses what is asked for here,
+    /// and anybody can point a name of their own at an address in the house.
+    NotHome,
+}
+
+impl Reach {
+    /// Whether a connection whose address was checked for this will do for a
+    /// request that asks for `other`. A public one is never kept, and nothing
+    /// public is ever sent on one that was.
+    fn covers(self, other: Self) -> bool {
+        other != Self::Public && (other == Self::Anywhere || other == self)
+    }
+
+    /// Whether a host with these addresses may be reached.
+    fn check(self, host: &str, found: &[SocketAddr]) -> Result<(), TaskError> {
+        match self {
+            Self::Public => public_destinations(found),
+            // One home address among public ones is refused with them. Which of
+            // them would be dialled is up to whoever answers for the name.
+            Self::NotHome if !names_home(host) && found.iter().any(|found| at_home(found.ip())) => {
+                Err(TaskError::Denied)
+            }
+            Self::NotHome | Self::Anywhere => Ok(()),
+        }
+    }
+}
+
+/// Whether an address is this reader, or is reached without leaving the home
+/// network or the tailnet.
+fn at_home(address: IpAddr) -> bool {
+    let v6 = match address {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            return matches!(
+                (a, b),
+                (0 | 10 | 127, _) | (100, 64..=127) | (169, 254) | (172, 16..=31) | (192, 168)
+            );
+        }
+        IpAddr::V6(v6) => v6,
+    };
+    // An IPv4 address written as IPv6: mapped, translated or, in the oldest
+    // way, with nothing before it, which covers `::` and `::1` as well.
+    if let [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
+    | [0, 0, 0, 0, 0xffff, 0, high, low]
+    | [0x64, 0xff9b, 0, 0, 0, 0, high, low]
+    | [0x2002, high, low, ..] = v6.segments()
+    {
+        let bits = (u32::from(high) << 16) | u32::from(low);
+        return at_home(IpAddr::V4(bits.into()));
+    }
+    matches!(v6.segments()[0], 0xfc00..=0xfdff | 0xfe80..=0xfebf)
+}
+
+/// Whether a host by itself says that it is at home: an address there, or a
+/// name of a kind that is never given out in public, so that no stranger can
+/// own one and point it here.
+fn names_home(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(address) = bare.parse::<IpAddr>() {
+        return at_home(address);
+    }
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    !name.contains('.')
+        || [".localhost", ".local", ".home.arpa", ".internal"]
+            .iter()
+            .any(|kind| name.ends_with(kind))
+}
+
 fn public_destinations(addresses: &[SocketAddr]) -> Result<(), TaskError> {
     if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
         return Err(TaskError::Denied);
@@ -1916,24 +2558,83 @@ fn public_destinations(addresses: &[SocketAddr]) -> Result<(), TaskError> {
 
 fn connect_socket(
     address: &Address,
-    public_only: bool,
+    reach: Reach,
+    turn: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<TcpStream, TaskError> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     #[cfg(debug_assertions)]
-    if !public_only {
+    if reach != Reach::Public {
         if let Some(destination) = fixture::destination(address) {
             return connect_resolved(&[destination?], deadline, cancelled);
         }
     }
-    let addresses = resolve_for_connection(
-        resolver_service()?,
-        address,
-        public_only,
-        deadline,
-        cancelled,
-    )?;
-    connect_resolved(&addresses, deadline, cancelled)
+    let resolver = resolver_service()?;
+    let dial = |found: &[SocketAddr]| {
+        let mut found = found.to_vec();
+        let turn = turn % found.len().max(1);
+        found.rotate_left(turn);
+        connect_resolved(&found, deadline, cancelled)
+    };
+    if reach == Reach::Public {
+        let found = resolve_for_connection(resolver, address, reach, deadline, cancelled)?;
+        return dial(&found);
+    }
+    let look_up = || resolve_addresses(resolver, address, deadline, cancelled);
+    let socket = connect_by_name(&names::NAMES, address, reach, &look_up, cancelled, &dial)?;
+    if let Ok(peer) = socket.peer_addr() {
+        names::NAMES.prefer(&(address.host.clone(), address.port), peer);
+    }
+    Ok(socket)
+}
+
+/// Puts addresses of both kinds in turn, beginning with the kind that the
+/// system has put first.
+///
+/// All of one kind came before any of the other. On a network where one kind
+/// leads nowhere, a host with four such addresses cost two seconds for each
+/// connection, and one with eight was never reached.
+fn in_turn(addresses: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut addresses = addresses.peekable();
+    let first_kind = addresses.peek().is_some_and(SocketAddr::is_ipv6);
+    let (first, second): (Vec<_>, Vec<_>) =
+        addresses.partition(|address| address.is_ipv6() == first_kind);
+    (0..first.len().max(second.len()))
+        .flat_map(|at| first.get(at).into_iter().chain(second.get(at)))
+        .take(MAX_RESOLVED_ADDRESSES)
+        .copied()
+        .collect()
+}
+
+/// Connects to a host whose addresses may be known from a moment ago.
+///
+/// What is remembered was looked up for whoever came first, and says nothing
+/// about whether this request may go there. So it is checked each time it is
+/// taken out, and never only when it is put in.
+fn connect_by_name<T>(
+    names: &names::Names,
+    address: &Address,
+    reach: Reach,
+    look_up: &dyn Fn() -> Result<Vec<SocketAddr>, TaskError>,
+    cancelled: &dyn Fn() -> bool,
+    dial: &dyn Fn(&[SocketAddr]) -> Result<T, TaskError>,
+) -> Result<T, TaskError> {
+    let key = (address.host.clone(), address.port);
+    let (found, fresh) = names.find(&key, cancelled, look_up)?;
+    reach.check(&address.host, &found)?;
+    match dial(&found) {
+        // What was right a minute ago may not be on this network.
+        Err(error) if !cancelled() => {
+            names.forget(&key);
+            if fresh {
+                return Err(error);
+            }
+            let (found, _) = names.find(&key, cancelled, look_up)?;
+            reach.check(&address.host, &found)?;
+            dial(&found)
+        }
+        connected => connected,
+    }
 }
 
 // Dial precisely the checked socket addresses. Never resolve again
@@ -1941,14 +2642,12 @@ fn connect_socket(
 fn resolve_for_connection(
     service: &ResolverService,
     address: &Address,
-    public_only: bool,
+    reach: Reach,
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<SocketAddr>, TaskError> {
     let addresses = resolve_addresses(service, address, deadline, cancelled)?;
-    if public_only {
-        public_destinations(&addresses)?;
-    }
+    reach.check(&address.host, &addresses)?;
     Ok(addresses)
 }
 
@@ -1969,12 +2668,8 @@ struct ResolverService {
 
 impl ResolverService {
     fn system() -> Option<Self> {
-        let resolver: Arc<Resolver> = Arc::new(|host, port| {
-            (host, port)
-                .to_socket_addrs()
-                .map_err(|_| ())
-                .map(|addresses| addresses.take(MAX_RESOLVED_ADDRESSES).collect())
-        });
+        let resolver: Arc<Resolver> =
+            Arc::new(|host, port| (host, port).to_socket_addrs().map_err(|_| ()).map(in_turn));
         Self::with_resolver(&resolver, RESOLVER_WORKERS, RESOLVER_QUEUE)
     }
 
@@ -2084,10 +2779,23 @@ fn resolve_addresses(
         stop: Arc::clone(&stop),
         reply,
     };
-    match service.sender.try_send(job) {
-        Ok(()) => {}
-        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-            return Err(TaskError::Unreachable);
+    // A full queue says nothing about the host. It used to be reported as one
+    // that cannot be reached.
+    let mut waiting = Some(job);
+    while let Some(job) = waiting.take() {
+        match service.sender.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Disconnected(_)) => return Err(TaskError::Unreachable),
+            Err(TrySendError::Full(job)) => {
+                if cancelled() {
+                    return Err(TaskError::TimedOut);
+                }
+                if Instant::now() >= deadline {
+                    return Err(could_not_connect());
+                }
+                thread::sleep(RESOLVER_ROOM_POLL);
+                waiting = Some(job);
+            }
         }
     }
     loop {
@@ -2148,73 +2856,204 @@ fn connect_resolved(
     Err(could_not_connect())
 }
 
+/// Writes the request, with whatever body it has.
+fn send_request<T: Write>(
+    tls: &mut T,
+    address: &Address,
+    method: &Method<'_>,
+    max_bytes: u32,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Failed> {
+    // A write failure here is the ordinary way a pooled connection reports
+    // that the far end closed it while it was idle, so it is not fatal on its
+    // own; the caller decides, knowing whether this socket was reused.
+    write_request_head(tls, &head(address, method, max_bytes), cancelled).map_err(|error| {
+        match error {
+            WriteFailure::Io => Failed::Stale,
+            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
+        }
+    })?;
+    if let Some(body) = method.body() {
+        let body_deadline = Instant::now() + RESPONSE_TIMEOUT;
+        write_all_cancellable(tls, body, body_deadline, cancelled).map_err(
+            |error| match error {
+                WriteFailure::Io => Failed::Stale,
+                WriteFailure::Cancelled | WriteFailure::TimedOut => {
+                    Failed::Real(TaskError::TimedOut)
+                }
+            },
+        )?;
+        flush_cancellable(tls, body_deadline, cancelled).map_err(|error| match error {
+            WriteFailure::Io => Failed::Stale,
+            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
+        })?;
+    }
+    Ok(())
+}
+
+/// Sends a body as it arrives, piece by piece.
+///
+/// A server may answer before it has all of it, to say that it is too long or
+/// that nobody is signed in, and then often reads no further. What it said is
+/// left in `response`, and the rest is not sent: it would only be thrown away
+/// at the other end, and over a slow radio that can take minutes. A connection
+/// that breaks may also hold such an answer, so whoever reads finds out.
+fn send_upload(
+    held: &mut Held,
+    upload: &Upload,
+    response: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Failed> {
+    // A timed-out blocking send on Windows can have sent part of a TLS
+    // record without reporting how much. Use nonblocking writes instead so
+    // the TLS stream knows exactly which bytes are still pending.
+    held.socket
+        .set_nonblocking(true)
+        .map_err(|_| Failed::Real(TaskError::Unreachable))?;
+    let sent = send_pieces(held, upload, response, cancelled);
+    held.socket
+        .set_nonblocking(false)
+        .map_err(|_| Failed::Real(TaskError::Unreachable))?;
+    sent
+}
+
+fn send_pieces(
+    held: &mut Held,
+    upload: &Upload,
+    response: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Failed> {
+    while let Some(piece) = upload.next(cancelled).map_err(Failed::Real)? {
+        for part in piece.chunks(16 * 1024) {
+            if hear_early(held, response) {
+                return Ok(());
+            }
+            let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
+            let deadline = Instant::now() + RESPONSE_TIMEOUT;
+            let sent = write_all_cancellable(&mut tls, part, deadline, cancelled)
+                .and_then(|()| flush_cancellable(&mut tls, deadline, cancelled));
+            match sent {
+                Ok(()) => {}
+                Err(WriteFailure::Io) => return Ok(()),
+                Err(error) => return Err(Failed::Real(error.task_error())),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes what a server has said while a body is being sent to it, without
+/// waiting for any. Says whether that is the beginning of its answer, or its
+/// end, and not only the announcement of one.
+fn hear_early(held: &mut Held, response: &mut Vec<u8>) -> bool {
+    let mut piece = [0; 4096];
+    let mut is_over = false;
+    while response.len() <= MAX_HEADER_BYTES {
+        match held.connection.reader().read(&mut piece) {
+            Ok(0) => is_over = true,
+            Ok(read) => {
+                response.extend_from_slice(&piece[..read]);
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => is_over = true,
+        }
+        if is_over {
+            break;
+        }
+        match held.connection.read_tls(&mut held.socket) {
+            Ok(0) => is_over = true,
+            Ok(_) => is_over = held.connection.process_new_packets().is_err(),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => is_over = true,
+        }
+    }
+    // `HTTP/1.1 1xx` only announces an answer, and may not be all here yet.
+    let begins = |response: &[u8]| response.get(9).is_some_and(|digit| *digit != b'1');
+    is_over || pass_announcements(response).is_err() || begins(response)
+}
+
 /// Sends one request on `held` and reads exactly one response back.
 ///
 /// Returns the response bytes and whether the connection may carry another.
+/// `patience` is how long the first of them may take. After that a connection
+/// that is silent for less than [`RESPONSE_TIMEOUT`] is taken for a stale one.
 fn exchange(
     held: &mut Held,
     address: &Address,
     method: &Method<'_>,
     max_bytes: u32,
+    patience: Duration,
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, bool), Failed> {
-    let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     let cancelled = || cancel.load(Ordering::SeqCst);
-    // A write failure here is the ordinary way a pooled connection reports
-    // that the far end closed it while it was idle, so it is not fatal on its
-    // own; the caller decides, knowing whether this socket was reused.
-    write_request_head(&mut tls, &head(address, method, max_bytes), &cancelled).map_err(
-        |error| match error {
-            WriteFailure::Io => Failed::Stale,
-            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
-        },
-    )?;
-    if let Method::Body { body, .. } = method {
-        let body_deadline = Instant::now() + RESPONSE_TIMEOUT;
-        write_all_cancellable(&mut tls, body, body_deadline, &cancelled).map_err(|error| {
-            match error {
-                WriteFailure::Io => Failed::Stale,
-                WriteFailure::Cancelled | WriteFailure::TimedOut => {
-                    Failed::Real(TaskError::TimedOut)
-                }
-            }
-        })?;
-        flush_cancellable(&mut tls, body_deadline, &cancelled).map_err(|error| match error {
-            WriteFailure::Io => Failed::Stale,
-            WriteFailure::Cancelled | WriteFailure::TimedOut => Failed::Real(TaskError::TimedOut),
-        })?;
+    let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
+    send_request(&mut tls, address, method, max_bytes, &cancelled)?;
+    let mut response = Vec::new();
+    if let Some(upload) = method.upload() {
+        send_upload(held, upload, &mut response, &cancelled)?;
+        tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     }
 
     // The ceiling is applied to the whole response as it arrives, so a server
     // that never stops sending cannot fill memory before the body is examined.
     let ceiling = (max_bytes as usize).saturating_add(MAX_HEADER_BYTES);
-    let mut response = Vec::new();
-    let mut buffer = [0_u8; 8192];
+    let framed = method.framed();
+    let mut framing = Framing {
+        bodyless: framed == Some(Verb::Head),
+        ..Framing::default()
+    };
+    // As much as one piece of a TLS stream can hold.
+    let mut buffer = [0_u8; 16 * 1024];
     let mut last_progress = Instant::now();
+    let mut announced = 0;
+    // Nothing at all is what a kept connection that had been closed answers.
+    // Once a server has announced an answer, its silence is not that.
+    let said_nothing = |announced: usize| {
+        if announced == 0 {
+            Failed::Stale
+        } else {
+            Failed::Real(TaskError::Unreachable)
+        }
+    };
     loop {
-        if cancel.load(Ordering::SeqCst) {
+        if cancelled() {
             return Err(Failed::Real(TaskError::TimedOut));
+        }
+        if framed.is_some() && framing.head.is_none() {
+            announced += pass_announcements(&mut response).map_err(Failed::Real)?;
+            // Each one counts as progress, so without a bound a server could
+            // keep a task alive by announcing an answer for ever.
+            if announced > MAX_HEADER_BYTES {
+                return Err(Failed::Real(TaskError::Unreachable));
+            }
         }
         // Asked before each read rather than after, so a response that is
         // already complete never waits on a socket that has nothing more to
         // send. Reading to the end of the socket is what made every request
         // need its own connection.
-        match message_end(&response) {
+        match framing.end(&response) {
             Ok(Some(end)) => {
+                // Bytes behind the answer would be read as the beginning of
+                // the next one. A server may also send the body that a HEAD
+                // must not have a moment later, so that one is never kept.
+                let clean = response.len() == end && framed != Some(Verb::Head);
                 response.truncate(end);
-                let again = stays_open(&response);
+                let again = clean && stays_open(&response);
                 return Ok((response, again));
             }
             Ok(None) => {}
             Err(error) => return Err(Failed::Real(error)),
         }
+        framing.reserve(&mut response, ceiling)?;
         match tls.read(&mut buffer) {
             // The far end hung up. If it had already sent a whole response
             // the loop above would have returned, so this is either a
             // response framed by the close itself or nothing at all.
             Ok(0) => {
                 return if response.is_empty() {
-                    Err(Failed::Stale)
+                    Err(said_nothing(announced))
                 } else {
                     Ok((response, false))
                 }
@@ -2232,23 +3071,123 @@ fn exchange(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                if last_progress.elapsed() >= RESPONSE_TIMEOUT {
+                let silent = last_progress.elapsed();
+                if silent >= RESPONSE_TIMEOUT {
                     return Err(Failed::Real(TaskError::TimedOut));
                 }
+                // Nor is a connection lost on which an answer was announced.
+                if response.is_empty() && announced == 0 && silent >= patience {
+                    return Err(Failed::Stale);
+                }
             }
-            Err(_) if response.is_empty() => return Err(Failed::Stale),
+            Err(_) if response.is_empty() => return Err(said_nothing(announced)),
             Err(_) => return Ok((response, false)),
         }
     }
 }
 
-/// Where this response ends, if enough of it has arrived to say.
+/// Finds out where a response ends while it arrives.
 ///
-/// `Ok(None)` means the answer is not yet knowable and more bytes are needed.
-/// A response the server frames by closing the connection is never knowable,
-/// so it stays `Ok(None)` until the socket ends, which is the old behaviour
-/// kept for the servers that still do that.
-fn message_end(response: &[u8]) -> Result<Option<usize>, TaskError> {
+/// It keeps what it has found. Reading the head and every chunk again for each
+/// packet took longer than the network for a script of several megabytes.
+#[derive(Default)]
+struct Framing {
+    /// Not a property of the answer: only who asked knows that a HEAD is
+    /// answered with the length of a body that never comes.
+    bodyless: bool,
+    head: Option<(usize, Body)>,
+}
+
+/// How the end of a body is known.
+enum Body {
+    Length(usize),
+    /// Up to here its chunks have all been seen.
+    Chunked(usize),
+    /// By the server hanging up.
+    UntilClosed,
+}
+
+impl Framing {
+    /// Where this response ends, if enough of it has arrived to say.
+    ///
+    /// `Ok(None)` means the answer is not yet knowable and more bytes are
+    /// needed. A response the server frames by closing the connection is never
+    /// knowable, so it stays `Ok(None)` until the socket ends, which is the old
+    /// behaviour kept for the servers that still do that.
+    fn end(&mut self, response: &[u8]) -> Result<Option<usize>, TaskError> {
+        if self.head.is_none() {
+            self.head = body_framing(response, self.bodyless)?;
+        }
+        let Some((start, body)) = &mut self.head else {
+            return Ok(None);
+        };
+        Ok(match body {
+            Body::Length(length) => start
+                .checked_add(*length)
+                .filter(|end| *end <= response.len()),
+            Body::Chunked(seen) => chunked_end(&response[*start..], seen)?.map(|end| *start + end),
+            Body::UntilClosed => None,
+        })
+    }
+
+    /// Make room for the whole response as soon as its length is known.
+    fn reserve(&self, response: &mut Vec<u8>, ceiling: usize) -> Result<(), Failed> {
+        let Some((start, Body::Length(length))) = self.head else {
+            return Ok(());
+        };
+        let whole = start.saturating_add(length);
+        if whole > ceiling {
+            return Err(Failed::Real(TaskError::TooLarge));
+        }
+        // Room that grows by itself is doubled each time, and a script of
+        // ten megabytes took sixteen, and more while it was moved.
+        if response.capacity() < whole {
+            response.reserve_exact(whole - response.len());
+        }
+        Ok(())
+    }
+}
+
+/// Drops the 1xx answers in front of the real one, and says how long they
+/// were. A server sends them to say that an answer is coming, or what the page
+/// it is still working on will need.
+///
+/// # Errors
+///
+/// Refuses 101, which would mean that the server has started to speak another
+/// protocol. Only [`sockets`] ever asks for that, and reads its own answers.
+fn pass_announcements(response: &mut Vec<u8>) -> Result<usize, TaskError> {
+    let mut skipped = 0;
+    loop {
+        let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
+        let mut parsed = httparse::Response::new(&mut headers);
+        let end = match parsed.parse(&response[skipped..]) {
+            Ok(httparse::Status::Complete(end)) => end,
+            // Whatever is wrong with it is for the reader of answers to say.
+            Ok(httparse::Status::Partial) | Err(_) => break,
+        };
+        match parsed.code {
+            Some(101) => return Err(TaskError::Unreachable),
+            Some(100..=199) => skipped += end,
+            _ => break,
+        }
+    }
+    response.drain(..skipped);
+    Ok(skipped)
+}
+
+#[cfg(test)]
+fn message_end(response: &[u8], bodyless: bool) -> Result<Option<usize>, TaskError> {
+    let mut framing = Framing {
+        bodyless,
+        ..Framing::default()
+    };
+    framing.end(response)
+}
+
+/// Where the body of a response starts and how it is framed, once its head has
+/// arrived.
+fn body_framing(response: &[u8], bodyless: bool) -> Result<Option<(usize, Body)>, TaskError> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
     let mut parsed = httparse::Response::new(&mut headers);
     let head_end = match parsed.parse(response) {
@@ -2259,53 +3198,46 @@ fn message_end(response: &[u8]) -> Result<Option<usize>, TaskError> {
     let status = parsed.code.ok_or(TaskError::Unreachable)?;
     // Two statuses are defined to carry no body at all, whatever their headers
     // say. Waiting for one is waiting for something nobody is sending.
-    if matches!(status, 204 | 304) {
-        return Ok(Some(head_end));
-    }
-    let body = &response[head_end..];
-    if transfer_is_chunked(parsed.headers)? {
-        return Ok(chunked_end(body)?.map(|end| head_end + end));
-    }
-    match content_length(parsed.headers)? {
-        Some(length) => Ok(head_end
-            .checked_add(length)
-            .filter(|end| *end <= response.len())),
-        None => Ok(None),
-    }
+    let body = if bodyless || matches!(status, 204 | 304) {
+        Body::Length(0)
+    } else if transfer_is_chunked(parsed.headers)? {
+        Body::Chunked(0)
+    } else {
+        content_length(parsed.headers)?.map_or(Body::UntilClosed, Body::Length)
+    };
+    Ok(Some((head_end, body)))
 }
 
-/// Where a chunked body ends, if its last chunk has arrived.
+/// Where a chunked body ends, if its last chunk has arrived. `at` is how far
+/// its chunks had all been seen, and is moved on.
 ///
 /// This walks the same framing [`decode_chunked`] walks, without copying any
 /// of it. Anything incomplete is `None` rather than an error: a body arrives a
 /// packet at a time, and every one of those packets ends mid-chunk.
-fn chunked_end(body: &[u8]) -> Result<Option<usize>, TaskError> {
-    let mut at = 0_usize;
+fn chunked_end(body: &[u8], at: &mut usize) -> Result<Option<usize>, TaskError> {
     loop {
-        let rest = body.get(at..).ok_or(TaskError::Unreachable)?;
+        let Some(rest) = body.get(*at..) else {
+            return Ok(None);
+        };
         let (line_end, size) = match httparse::parse_chunk_size(rest) {
             Ok(httparse::Status::Complete(parsed)) => parsed,
             Ok(httparse::Status::Partial) => return Ok(None),
             Err(_) => return Err(TaskError::Unreachable),
         };
         let size = usize::try_from(size).map_err(|_| TaskError::Unreachable)?;
-        at = at.checked_add(line_end).ok_or(TaskError::Unreachable)?;
         if size == 0 {
-            let rest = body.get(at..).ok_or(TaskError::Unreachable)?;
             let mut trailers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
-            return match httparse::parse_headers(rest, &mut trailers) {
-                Ok(httparse::Status::Complete((end, _))) => Ok(Some(at + end)),
+            return match httparse::parse_headers(&rest[line_end..], &mut trailers) {
+                Ok(httparse::Status::Complete((end, _))) => Ok(Some(*at + line_end + end)),
                 Ok(httparse::Status::Partial) => Ok(None),
                 Err(_) => Err(TaskError::Unreachable),
             };
         }
-        at = at
-            .checked_add(size)
+        *at = at
+            .checked_add(line_end)
+            .and_then(|at| at.checked_add(size))
             .and_then(|at| at.checked_add(2))
             .ok_or(TaskError::Unreachable)?;
-        if at > body.len() {
-            return Ok(None);
-        }
     }
 }
 
@@ -2397,7 +3329,7 @@ mod tests {
             super::resolve_for_connection(
                 &service,
                 &address,
-                true,
+                super::Reach::Public,
                 Instant::now() + Duration::from_secs(5),
                 &|| false,
             )
@@ -2411,6 +3343,198 @@ mod tests {
             assert_eq!(resolve(url), Err(super::TaskError::Denied));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn addresses_in_the_house_are_told_from_those_outside_however_they_are_written() {
+        for address in [
+            "0.0.0.0",
+            "10.0.0.2",
+            "100.64.0.1",
+            "100.127.255.254",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.3",
+            "::",
+            "::1",
+            "fc00::1",
+            "fd7a:115c:a1e0::1",
+            "fe80::1",
+            "febf::1",
+            "::ffff:192.168.1.3",
+            "::ffff:0:192.168.1.3",
+            "::192.168.1.3",
+            "64:ff9b::10.0.0.2",
+            "2002:c0a8:103::1",
+        ] {
+            let address = address.parse().expect("an address");
+            assert!(super::at_home(address), "{address}");
+        }
+        for address in [
+            "93.184.215.14",
+            "100.63.255.255",
+            "100.128.0.1",
+            "172.15.0.1",
+            "172.32.0.1",
+            "192.167.1.1",
+            "2606:2800:21f:cb07:6820:80da:af6b:8b2c",
+            "fec0::1",
+            "::ffff:93.184.215.14",
+            "64:ff9b::93.184.215.14",
+            "2002:5db8:d70e::1",
+        ] {
+            let address = address.parse().expect("an address");
+            assert!(!super::at_home(address), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_public_name_that_leads_home_is_refused_and_a_host_that_is_at_home_is_not() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let resolver: Arc<super::Resolver> = Arc::new(|host, port| {
+            let found: &[&str] = match host {
+                "outside.example.org" => &["93.184.215.14"],
+                "both.example.org" => &["93.184.215.14", "192.168.1.3"],
+                "six.example.org" => &["::ffff:127.0.0.1"],
+                _ => &["192.168.1.3"],
+            };
+            Ok(found
+                .iter()
+                .map(|ip| (ip.parse::<std::net::IpAddr>().unwrap(), port).into())
+                .collect())
+        });
+        let service = super::ResolverService::with_resolver(&resolver, 1, 4).unwrap();
+        let resolve = |host: &str, reach| {
+            super::resolve_for_connection(
+                &service,
+                &super::parse(&format!("https://{host}/")).unwrap(),
+                reach,
+                Instant::now() + Duration::from_secs(5),
+                &|| false,
+            )
+        };
+        for host in [
+            "home.example.org",
+            "both.example.org",
+            "six.example.org",
+            "local.example.org",
+            "nas.local.example.org",
+            "notlocal.example",
+            // The address of the host itself is outside, so what it leads to
+            // is not what was asked for.
+            "93.184.215.14",
+        ] {
+            assert_eq!(
+                resolve(host, super::Reach::NotHome),
+                Err(super::TaskError::Denied),
+                "{host}"
+            );
+            assert!(resolve(host, super::Reach::Anywhere).is_ok(), "{host}");
+        }
+        for host in [
+            "outside.example.org",
+            "192.168.1.3",
+            "[fd00::1]",
+            "localhost",
+            "nas",
+            "nas.local",
+            "NAS.Local.",
+            "router.home.arpa",
+        ] {
+            assert!(resolve(host, super::Reach::NotHome).is_ok(), "{host}");
+        }
+    }
+
+    #[test]
+    fn addresses_of_both_kinds_are_tried_in_turn() {
+        let at = |ip: &str| super::SocketAddr::new(ip.parse().unwrap(), 443);
+        let six = |last: u8| at(&format!("2001:db8::{last}"));
+        let four = |last: u8| at(&format!("192.0.2.{last}"));
+        let turns = |all: Vec<super::SocketAddr>| super::in_turn(all.into_iter());
+        assert_eq!(
+            turns(vec![six(1), six(2), six(3), four(1), four(2)]),
+            [six(1), four(1), six(2), four(2), six(3)]
+        );
+        assert_eq!(
+            turns(vec![four(1), four(2), six(1)]),
+            [four(1), six(1), four(2)]
+        );
+        assert_eq!(turns(vec![four(2), four(1)]), [four(2), four(1)]);
+        assert!(turns(Vec::new()).is_empty());
+        // As many of one kind as are ever tried leave room for the other.
+        assert!(turns((0..9).map(six).chain([four(1)]).collect()).contains(&four(1)));
+    }
+
+    #[test]
+    fn a_kept_connection_serves_only_what_asks_for_no_more_than_was_checked() {
+        use super::Reach::{Anywhere, NotHome, Public};
+        for (kept, asked, serves) in [
+            (Anywhere, Anywhere, true),
+            (NotHome, Anywhere, true),
+            (Public, Anywhere, true),
+            (Anywhere, NotHome, false),
+            (NotHome, NotHome, true),
+            (Public, NotHome, false),
+            (Anywhere, Public, false),
+            (NotHome, Public, false),
+            (Public, Public, false),
+        ] {
+            assert_eq!(kept.covers(asked), serves, "{kept:?} for {asked:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_known_from_a_moment_ago_is_checked_again_for_each_request() {
+        use super::{names::Names, Reach, SocketAddr, TaskError};
+        use std::cell::{Cell, RefCell};
+        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 443);
+        let (outside, inside) = (at("93.184.215.14"), at("192.168.1.3"));
+        let names = Names::new();
+        let address = super::parse("https://turns.example.org/").unwrap();
+        // What the name leads to now, and whether anybody answers there.
+        let leads_to = Cell::new(outside);
+        let looked_up = Cell::new(0);
+        let answers = Cell::new(true);
+        let dialled = RefCell::new(Vec::new());
+        let connect = |reach| {
+            super::connect_by_name(
+                &names,
+                &address,
+                reach,
+                &|| {
+                    looked_up.set(looked_up.get() + 1);
+                    Ok(vec![leads_to.get()])
+                },
+                &|| false,
+                &|found| {
+                    dialled.borrow_mut().extend_from_slice(found);
+                    if answers.get() || found[0] == inside {
+                        Ok(())
+                    } else {
+                        Err(TaskError::Unreachable)
+                    }
+                },
+            )
+        };
+        assert_eq!(connect(Reach::NotHome), Ok(()));
+        // The name is turned to the house. Nobody asks again while the first
+        // answer is good, so nothing goes there.
+        leads_to.set(inside);
+        assert_eq!(connect(Reach::NotHome), Ok(()));
+        assert_eq!((looked_up.get(), dialled.take()), (1, vec![outside; 2]));
+        // When the old address stops answering it is looked up again, and what
+        // is found then is refused before anything is sent.
+        answers.set(false);
+        assert_eq!(connect(Reach::NotHome), Err(TaskError::Denied));
+        assert_eq!((looked_up.get(), dialled.take()), (2, vec![outside]));
+        // It is known now, also from a request that may go there, and is
+        // refused each time to one that may not.
+        assert_eq!(connect(Reach::Anywhere), Ok(()));
+        assert_eq!(connect(Reach::NotHome), Err(TaskError::Denied));
+        assert_eq!((looked_up.get(), dialled.take()), (2, vec![inside]));
     }
 
     use super::WriteMethod;
@@ -2562,15 +3686,11 @@ mod tests {
             .map(|caller| caller.join().expect("resolver caller"))
             .collect::<Vec<_>>();
         assert!(cancelled_at.elapsed() < Duration::from_secs(1));
-        let waiting = results
+        // Also those for which there was no room in the queue: nobody has
+        // found out anything about their hosts.
+        assert!(results
             .iter()
-            .filter(|result| matches!(result, Err(TaskError::TimedOut)))
-            .count();
-        assert!((WORKERS..=WORKERS + QUEUE).contains(&waiting));
-        assert!(results.iter().all(|result| matches!(
-            result,
-            Err(TaskError::TimedOut | TaskError::Unreachable | TaskError::Offline)
-        )));
+            .all(|result| matches!(result, Err(TaskError::TimedOut))));
         assert_eq!(maximum.load(Ordering::SeqCst), WORKERS);
         assert_eq!(live.load(Ordering::SeqCst), WORKERS);
 
@@ -2736,14 +3856,17 @@ mod tests {
     #[test]
     fn a_reply_is_not_finished_until_its_content_length_has_arrived() {
         let head = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n";
-        assert_eq!(message_end(b"HTTP/1.1 200 OK\r\nContent-Len"), Ok(None));
-        assert_eq!(message_end(head), Ok(None));
         assert_eq!(
-            message_end(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel"),
+            message_end(b"HTTP/1.1 200 OK\r\nContent-Len", false),
+            Ok(None)
+        );
+        assert_eq!(message_end(head, false), Ok(None));
+        assert_eq!(
+            message_end(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", false),
             Ok(None)
         );
         let whole = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
-        assert_eq!(message_end(whole), Ok(Some(whole.len())));
+        assert_eq!(message_end(whole, false), Ok(Some(whole.len())));
     }
 
     #[test]
@@ -2752,7 +3875,7 @@ mod tests {
         // next answer, or a server that pads, silently becoming part of a
         // body an application then tries to parse.
         let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\n";
-        let end = message_end(response)
+        let end = message_end(response, false)
             .expect("a framed reply")
             .expect("a complete reply");
         assert_eq!(
@@ -2768,7 +3891,7 @@ mod tests {
             &b"HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n"[..],
         ] {
             assert_eq!(
-                message_end(response),
+                message_end(response, false),
                 Ok(Some(response.len())),
                 "a bodiless status must not be read as owing a body"
             );
@@ -2779,7 +3902,7 @@ mod tests {
     fn a_reply_with_no_framing_at_all_ends_only_when_the_socket_does() {
         let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello";
         assert_eq!(
-            message_end(response),
+            message_end(response, false),
             Ok(None),
             "without a length or chunking the close is the framing, so the read must go on"
         );
@@ -2789,34 +3912,37 @@ mod tests {
     fn a_chunked_reply_is_finished_by_its_terminator_and_not_before() {
         let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
         let mut response = head.to_vec();
-        assert_eq!(message_end(&response), Ok(None));
+        assert_eq!(message_end(&response, false), Ok(None));
         response.extend_from_slice(b"5\r\nhello\r\n");
-        assert_eq!(message_end(&response), Ok(None));
+        assert_eq!(message_end(&response, false), Ok(None));
         response.extend_from_slice(b"0\r\n");
         assert_eq!(
-            message_end(&response),
+            message_end(&response, false),
             Ok(None),
             "a last chunk still owes its trailer terminator"
         );
         response.extend_from_slice(b"\r\n");
-        assert_eq!(message_end(&response), Ok(Some(response.len())));
+        assert_eq!(message_end(&response, false), Ok(Some(response.len())));
     }
 
     #[test]
     fn a_chunked_reply_carries_its_trailers_to_the_end() {
         let response =
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nDigest: x\r\n\r\n";
-        assert_eq!(message_end(response), Ok(Some(response.len())));
+        assert_eq!(message_end(response, false), Ok(Some(response.len())));
     }
 
     #[test]
     fn a_reply_that_cannot_be_parsed_is_refused_rather_than_waited_on() {
         assert_eq!(
-            message_end(b"nonsense\r\n\r\n"),
+            message_end(b"nonsense\r\n\r\n", false),
             Err(TaskError::Unreachable)
         );
         assert_eq!(
-            message_end(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"),
+            message_end(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+                false
+            ),
             Err(TaskError::Unreachable)
         );
     }
@@ -3104,6 +4230,29 @@ mod tests {
     }
 
     #[test]
+    fn a_403_from_a_host_that_counts_requests_is_a_wait_and_not_a_refusal() {
+        for headers in [
+            "X-RateLimit-Limit: 60\r\nX-RateLimit-Remaining: 0\r\n",
+            "Retry-After: 60\r\n",
+        ] {
+            let response = format!("HTTP/1.1 403 Forbidden\r\n{headers}Content-Length: 0\r\n\r\n");
+            assert_eq!(
+                split_response(response.as_bytes(), CEILING),
+                Err(TaskError::RateLimited(60)),
+                "{headers}"
+            );
+        }
+        for headers in ["", "X-RateLimit-Remaining: 41\r\n"] {
+            let response = format!("HTTP/1.1 403 Forbidden\r\n{headers}Content-Length: 0\r\n\r\n");
+            assert_eq!(
+                split_response(response.as_bytes(), CEILING),
+                Err(TaskError::Unauthorized),
+                "{headers}"
+            );
+        }
+    }
+
+    #[test]
     fn rate_limit_exposes_a_bounded_retry_after_delay() {
         assert_eq!(
             split_response(
@@ -3232,6 +4381,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_redirect_leads_where_a_browser_would_go() {
+        let from = parse("https://a.test/shop/list?next=/home/x").expect("an address");
+        for (location, leads_to) in [
+            (
+                "/login?back=https://a.test/shop",
+                "https://a.test/login?back=https://a.test/shop",
+            ),
+            ("//b.test/x", "https://b.test/x"),
+            ("/two words", "https://a.test/two%20words"),
+            ("HTTPS://b.test/x", "https://b.test/x"),
+            ("HTTP://b.test:80/x", "https://b.test/x"),
+            ("https://b\u{fc}cher.test/", "https://xn--bcher-kva.test/"),
+            ("/caf\u{e9}", "https://a.test/caf%C3%A9"),
+            ("?page=2", "https://a.test/shop/list?page=2"),
+            ("item", "https://a.test/shop/item"),
+            ("../up", "https://a.test/up"),
+            ("../../../up", "https://a.test/up"),
+            ("", "https://a.test/shop/list?next=/home/x"),
+        ] {
+            let next = resolve_redirect(&from, location);
+            assert_eq!(next.as_deref(), Ok(leads_to), "{location:?}");
+            // And the next request can be made of it.
+            assert!(parse(leads_to).is_ok(), "{leads_to}");
+        }
+        let from = parse("https://a.test:8443/one/two").expect("an address");
+        let next = resolve_redirect(&from, "three");
+        assert_eq!(next.as_deref(), Ok("https://a.test:8443/one/three"));
+    }
+
+    #[test]
+    fn a_redirect_may_be_as_long_as_the_address_of_a_task() {
+        let to = |length: usize| {
+            let start = "https://a.test/";
+            let location = format!("/{}", "a".repeat(length - start.len()));
+            resolve_redirect(&address("a.test", "/one"), &location)
+        };
+        let longest = kobo_protocol::MAX_TASK_URL_LEN;
+        assert_eq!(to(longest).unwrap().len(), longest);
+        assert_eq!(to(longest + 1), Err(TaskError::NotFound));
+    }
+
+    #[test]
+    fn a_redirect_with_a_name_or_a_password_in_it_is_refused() {
+        for target in [
+            "https://me:secret@b.test/x",
+            "//me@b.test/x",
+            "http://:secret@b.test/",
+            "https:///",
+            "https://b.test:99999/",
+        ] {
+            let next = resolve_redirect(&address("a.test", "/one"), target);
+            assert_eq!(next, Err(TaskError::NotFound), "followed {target}");
+        }
+    }
+
     /// A redirect must never be able to quietly downgrade to plaintext.
     #[test]
     fn a_plaintext_redirect_is_upgraded_rather_than_followed() {
@@ -3249,7 +4454,12 @@ mod tests {
         // `http` is absent deliberately: it is upgraded to TLS rather than
         // followed, which is covered by its own test. Nothing here may result
         // in a plaintext request either way.
-        for target in ["//a.test/x", "ftp://a.test/x", "file:///etc/passwd"] {
+        for target in [
+            "ftp://a.test/x",
+            "file:///etc/passwd",
+            "data:,x",
+            "about:blank",
+        ] {
             assert_eq!(
                 resolve_redirect(&address("a.test", "/one"), target),
                 Err(TaskError::NotFound),
@@ -3286,8 +4496,8 @@ mod tests {
             512 * 1024,
         );
         assert!(
-            request.contains("\r\nAccept-Encoding: gzip\r\n"),
-            "a plain fetch did not ask for gzip: {request}"
+            request.contains("\r\nAccept-Encoding: br, gzip\r\n"),
+            "a plain fetch did not ask for it packed: {request}"
         );
 
         let posted = head(
@@ -3302,8 +4512,8 @@ mod tests {
             512 * 1024,
         );
         assert!(
-            posted.contains("\r\nAccept-Encoding: gzip\r\n"),
-            "a post did not ask for gzip: {posted}"
+            posted.contains("\r\nAccept-Encoding: br, gzip\r\n"),
+            "a post did not ask for it packed: {posted}"
         );
     }
 
@@ -3325,7 +4535,7 @@ mod tests {
         // expanded without the ones before it.
         assert!(
             request.contains("\r\nAccept-Encoding: identity\r\n"),
-            "a ranged request asked for gzip: {request}"
+            "a ranged request asked for it packed: {request}"
         );
     }
 
@@ -3368,13 +4578,19 @@ mod tests {
 
     #[test]
     fn a_reply_in_a_coding_that_was_never_asked_for_is_not_handed_on_as_a_body() {
-        // Brotli, which some servers send whatever they were offered. Half a
-        // brotli stream read as text is worse than an honest failure.
-        let response = b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 3\r\n\r\nabc";
-        assert_eq!(
-            split_response(response, CEILING),
-            Err(TaskError::Unreachable)
-        );
+        // Some servers send a coding whatever they were offered. One of those
+        // read as text is worse than an honest failure, and so is text that
+        // claims to be packed.
+        for coding in ["zstd", "deflate", "br, gzip", "br"] {
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: {coding}\r\nContent-Length: 3\r\n\r\nabc"
+            );
+            assert_eq!(
+                split_response(response.as_bytes(), CEILING),
+                Err(TaskError::Unreachable),
+                "{coding}"
+            );
+        }
     }
 
     #[test]
@@ -3486,6 +4702,7 @@ mod tests {
         };
         let length = page.len();
         let zipped = gzipped(page.as_bytes());
+        let smaller = crate::brotli::tests::packed(page.as_bytes(), 22, usize::MAX);
         let chunked = format!("{length:x}\r\n{page}\r\n0\r\n\r\n");
         let responses = [
             framed(
@@ -3496,7 +4713,17 @@ mod tests {
             framed("200 OK\r\nContent-Length: 0", b""),
             framed("200 OK\r\nContent-Encoding: identity", page.as_bytes()),
             framed("200 OK\r\nContent-Encoding: gzip", &zipped),
-            framed("200 OK\r\nContent-Encoding: br", page.as_bytes()),
+            framed("200 OK\r\nContent-Encoding: br", &smaller),
+            framed("200 OK\r\nContent-Encoding: zstd", page.as_bytes()),
+            framed(
+                "200 OK\r\nContent-Encoding: br\r\nTransfer-Encoding: chunked",
+                &[
+                    format!("{:x}\r\n", smaller.len()).as_bytes(),
+                    &smaller,
+                    b"\r\n0\r\n\r\n",
+                ]
+                .concat(),
+            ),
             framed("200 OK\r\nTransfer-Encoding: chunked", chunked.as_bytes()),
             framed("200 OK\r\nTransfer-Encoding: chunked", b"5\r\nshort"),
             framed("200 OK\r\nContent-Length: 9", page.as_bytes()),

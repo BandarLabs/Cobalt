@@ -41,14 +41,17 @@ pub fn draw_restart_message(
         // A few leaves seen edge-on. Each curve runs off the panel, with
         // clear paper between strokes even on a low resolution reader.
         let span = panel_width.min(panel_height);
-        // Give the colour filter room for two samples across a line.
-        let stroke = f64::from(span)
-            / if appearance == Appearance::Colour {
-                260.0
-            } else {
-                520.0
-            };
-        for n in 0..7 {
+        // The colour filter lies over the ink at half its resolution, and a
+        // line it cannot get several samples across comes out grey. So in
+        // colour there are fewer leaves, each thick enough to be blue, with
+        // the paper between them kept as wide as they are.
+        let colour = appearance == Appearance::Colour;
+        let (stroke, step) = if colour {
+            (f64::from(span) / 170.0, 2)
+        } else {
+            (f64::from(span) / 520.0, 1)
+        };
+        for n in (0..7).step_by(step) {
             let reach = span * (47 - n * 4) / 100;
             let rise = span * (17 + n * 3) / 100;
             for x in 0..reach {
@@ -56,6 +59,17 @@ pub fn draw_restart_message(
                 let y = f64::from(panel_height)
                     - f64::from(rise) * (1.0 - fraction).powi(3)
                     - f64::from(span) * 0.06 * (1.0 - fraction);
+                // A column cuts a steep line at a slant. Left alone, that
+                // thinned every leaf to a hair where it leaves the panel,
+                // which is where most of the blue is.
+                let stroke = if colour {
+                    let slope = (3.0 * f64::from(rise) * (1.0 - fraction).powi(2)
+                        + f64::from(span) * 0.06)
+                        / f64::from(reach);
+                    stroke * slope.hypot(1.0)
+                } else {
+                    stroke
+                };
                 for dy in -1..=(stroke.ceil() as i32 + 1) {
                     let line = y.floor() as i32 + dy;
                     if line < 0 || line >= panel_height {
@@ -65,7 +79,7 @@ pub fn draw_restart_message(
                         .clamp(0.0, 1.0);
                     let ink = 255 - ((coverage * 12.0).round() as u8) * 17;
                     for (col, row) in [(x, line), (panel_width - 1 - x, panel_height - 1 - line)] {
-                        if appearance == Appearance::Colour {
+                        if colour {
                             surface.blend_colour(
                                 col,
                                 row,

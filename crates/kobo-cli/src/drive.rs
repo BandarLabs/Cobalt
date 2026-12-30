@@ -272,6 +272,7 @@ impl Driver {
             "lifecycle" => self.post("/lifecycle", rest),
             "restart" => self.post_and_settle("/restart", rest),
             "companion" => run_companion(rest),
+            "page-until" => self.page_until(rest),
             "page" => self.post_and_settle("/input", &format!("page {rest}")),
             // A keyboard connected to the reader: a run of text typed a key
             // at a time, or one key by name, such as `key ctrl+backspace`.
@@ -445,6 +446,25 @@ impl Driver {
         Err(format!(
             "{label:?} never appeared within {MAX_PAGES} page turns"
         ))
+    }
+
+    /// A live article can outgrow a fixed sequence of page turns. Check
+    /// the first screen and every settled turn, including the last one.
+    fn page_until(&mut self, text: &str) -> Result<(), String> {
+        const LIMIT: usize = 256;
+        if text.is_empty() {
+            return Err("page-until needs text to look for".into());
+        }
+        for turn in 0..=LIMIT {
+            self.clean()?;
+            if self.find(text)?.is_some() {
+                return Ok(());
+            }
+            if turn < LIMIT {
+                self.post_and_settle("/input", "page next")?;
+            }
+        }
+        Err(format!("{text:?} never appeared within {LIMIT} page turns"))
     }
 
     /// The screen's content rectangle and whether it declared page-turn

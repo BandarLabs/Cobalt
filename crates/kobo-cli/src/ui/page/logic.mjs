@@ -283,9 +283,12 @@ export function readerStanding(reader, computer, message = interpolate) {
       ? { reason: "", primary: "install", repair: false, removable: false }
       : { reason: noRelease, primary: null, repair: false, removable: false };
   }
+  if (refused || !release) {
+    return { reason: refused || noRelease, primary: null, repair: false, removable: true };
+  }
   switch (reader.standing) {
     case "behind":
-      return { reason: refused, primary: refused ? null : "update", repair: false, removable: true };
+      return { reason: "", primary: "update", repair: false, removable: true };
     case "ahead":
       return {
         reason: message("The Cobalt on this reader is newer than the {0} on this computer. Run kobo update in a terminal before changing it from here.", release),
@@ -294,7 +297,7 @@ export function readerStanding(reader, computer, message = interpolate) {
         removable: true,
       };
     case "current":
-      return { reason: "", primary: null, repair: !refused, removable: true };
+      return { reason: "", primary: null, repair: true, removable: true };
     default:
       return { reason: noRelease, primary: null, repair: false, removable: true };
   }
@@ -372,7 +375,7 @@ function sought(app, query, language) {
 //   updates   ids of the ones with an update this reader can take
 //   groups    { id, title, apps } for each group with something to show
 //   found     how many apps are shown at all
-export function storeShelves(store, installed, catalog, query, translate, language = "en") {
+export function storeShelves(store, installed, catalog, query, scope = "all", translate, language = "en") {
   const collator = new Intl.Collator(language, { sensitivity: "base" });
   const byTitle = (left, right) => collator.compare(left.title, right.title) || left.id.localeCompare(right.id);
   const apps = storeApps(store, installed, catalog, translate);
@@ -392,8 +395,9 @@ export function storeShelves(store, installed, catalog, query, translate, langua
   for (const group of groups) group.apps = group.apps.filter(wanted).sort(byTitle);
 
   const held = [...apps.values()].filter(app => app.on_reader);
-  const onReader = installed ? held.filter(wanted).sort(byTitle) : null;
-  const shown = groups.filter(group => group.apps.length > 0);
+  const onReader = installed ? held.filter(app => wanted(app) &&
+    (scope !== "updates" || (app.update && app.runs))).sort(byTitle) : null;
+  const shown = scope === "all" ? groups.filter(group => group.apps.length > 0) : [];
   return {
     onReader,
     updates: held.filter(app => app.update && app.runs).sort(byTitle).map(app => app.id),
@@ -568,6 +572,12 @@ export function age(since, now, message = interpolate, language = "en") {
   return new Intl.RelativeTimeFormat(language).format(-count, unit);
 }
 
+// A forgotten destination has no display name, just like an item sent
+// without a target. Only the latter can go to a different reader.
+export function waitingFor(item, reader) {
+  return !item.reader_missing && (!item.reader || item.reader === reader);
+}
+
 // The facts under a waiting thing's name: what it is, how large, where it
 // came from, which reader it is for when that is not the only one, and how
 // long it has waited. Only what is known is said.
@@ -589,11 +599,43 @@ export function waitingFacts(item, readers, now, message = interpolate, language
   return facts.join(" · ");
 }
 
+// Different browser and reader time-zone databases use different aliases.
+// Compare names after the browser normalizes them, but send the reader ID.
+export function localZone(zones, id = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const exact = zones.find(zone => zone.id === id);
+  if (exact || !id) return exact;
+  const canonical = timeZone => {
+    try { return new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone; }
+    catch { return null; }
+  };
+  const local = canonical(id);
+  return local && zones.find(zone => canonical(zone.id) === local);
+}
+
+export function zoneLabel(zone) {
+  const minutes = zone.offset_minutes;
+  const name = zone.city || zone.id;
+  if (!Number.isInteger(minutes)) return name;
+  const two = n => String(n).padStart(2, "0");
+  const offset = Math.abs(minutes);
+  return `${name} (UTC${minutes < 0 ? "−" : "+"}${two(Math.floor(offset / 60))}:${two(offset % 60)})`;
+}
+
 // When a reader last took something that had been waiting, naming the
 // reader only when there is more than one saved.
 export function lastReached(reached, readers, now, message = interpolate, language = "en") {
   const when = age(reached.at, now, message, language);
-  return readers > 1 && reached.reader ? message("“{0}” last reached {1}", reached.reader, when) : message("Last reached {0}", when);
+  return readers > 1 && reached.reader
+    ? message("Last queued delivery to “{0}” {1}", reached.reader, when) : message("Last queued delivery {0}", when);
+}
+
+// A local receipt and a content match on the device are different results.
+// Only the first can hide a book the owner has removed since the last send.
+export function skippedSend(text) {
+  const last = String(text ?? "").trimEnd().split("\n").at(-1);
+  if (/ is unchanged since it was sent to .+ on .+, so there is nothing to send\.$/.test(last)) return "receipt";
+  if (/ is already in the (Books|Audiobooks) folder on .+, so nothing was sent\.$/.test(last)) return "present";
+  return null;
 }
 
 // What a finished send says when it ended with the thing kept and not gone,
@@ -632,6 +674,20 @@ export function runningJob(jobs, kind) {
 
 // The four places, in order, and the one an address names.
 export const PLACES = ["reader", "apps", "send", "settings", "tools", "browser", "service"];
+
+// Each saved name with a mounted volume is represented only once.
+// An explicit choice of a wireless reader survives plugging in another USB drive.
+export function appTargets(state) {
+  if (!state) return [];
+  const mounted = state.readers.filter(reader => reader.cobalt);
+  const wireless = state.saved.filter(saved => !saved.volume)
+    .map(saved => ({ wifi: saved.name, model: saved.name }));
+  return [...mounted, ...wireless];
+}
+
+export function targetKey(reader) {
+  return reader ? (reader.wifi ? "wifi:" + reader.wifi : "usb:" + reader.volume) : "";
+}
 
 export function placeFor(hash) {
   return routeFor(hash).place;

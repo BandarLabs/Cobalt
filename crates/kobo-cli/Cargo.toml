@@ -24,6 +24,7 @@ kobo-image = { path = "../kobo-image" }
 # already built for the flashcards format at these pins.
 kobo-text = { path = "../kobo-text" }
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
+kobo-state = { path = "../kobo-state" }
 kobo-json = { path = "../kobo-json" }
 kobo-zstory = { path = "../kobo-zstory" }
 kobo-comic = { path = "../kobo-comic" }
@@ -43,6 +44,8 @@ kobo-frame-host = { path = "../kobo-frame-host" }
 kobo-music-host = { path = "../kobo-music-host" }
 kobo-vault-host = { path = "../kobo-vault-host" }
 kobo-html = { path = "../kobo-html" }
+kobo-mirror-format = { path = "../kobo-mirror-format" }
+kobo-screen = { path = "../kobo-screen" }
 pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
 kobo-profile = { path = "../kobo-profile" }
 kobo-protocol = { path = "../kobo-protocol" }

@@ -3,10 +3,11 @@
   "display_name": "Feeds",
   "short_label": "Feeds",
   "summary": "Follow feeds, search saved articles and read offline with images.",
-  "version": "1.0.29",
+  "version": "1.0.30",
   "glyph": "rss",
   "capabilities": [
-    "network"
+    "network",
+    "frontlight-control"
   ],
   "setup": {
     "steps": [
@@ -27,5 +28,5 @@
       }
     ]
   },
-  "release_notes": "Feeds uses cobalt blue for controls and the rule under its title on colour readers."
+  "release_notes": "The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this."
 }

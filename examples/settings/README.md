@@ -2,6 +2,9 @@
 
 Connections, display, sleep, time zone, software updates and storage.
 Open **About** in the top bar for details about this reader.
+With Developer mode on, **Preview onboarding** lets you try the welcome
+screens from About. It uses sample choices, saves nothing and never
+installs apps. Finish or skip the preview to return to About.
 
 <table>
 <tr>
@@ -35,6 +38,8 @@ Open **About** in the top bar for details about this reader.
 - **Battery & sleep** shows charge, status and estimated time remaining when
   available. Open **Details** for battery health and measurements. Choose
   **Stay in Cobalt when asleep** to set the sleep delay and wallpaper.
+  **Apps that stay awake** lists the apps you allowed to turn auto-sleep off
+  while they are in use. Switch one off and it asks again the next time.
 - In **Display & light**, use **Front light** to adjust brightness and, on
   supported readers, warmth. These last until Cobalt closes. **Appearance**
   lets you choose Light, Dark or Auto for the page colours.

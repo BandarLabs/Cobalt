@@ -12,7 +12,7 @@ shot books-kobo-reader
 tap-id shelf-sort
 wait-for Largest
 tap-id order-author
-wait-for Sort: Author
+wait-for By author
 tap-id shelf-filter
 wait-for Downloaded
 tap-id filter-cloud

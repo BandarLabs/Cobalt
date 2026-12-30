@@ -1,0 +1,22 @@
+<!doctype html><title>State change workload</title>
+<style>
+input:checked + b {margin-left: 2px}
+input:not(:checked) + b {margin-left: 1px}
+input:focus, input:disabled, input:invalid, input:hover {color: red}
+section:has(input:checked) {padding-left: 6px}
+</style>
+<body><main></main>
+<script>
+document.querySelector('main').innerHTML = '<section><input type=checkbox><b>Item</b></section>'.repeat(500);
+const boxes = document.querySelectorAll('input');
+for (const b of document.querySelectorAll('b')) getComputedStyle(b).marginLeft;
+let errors = 0;
+const start = performance.now();
+for (let i=0; i<1000; i++) {
+    const box = boxes[(i * 17) % boxes.length];
+    box.checked = !box.checked;
+    if (getComputedStyle(box.nextElementSibling).marginLeft !== (i<500 ? '2px' : '1px')) errors++;
+    if (getComputedStyle(box.parentNode).paddingLeft !== (i<500 ? '6px' : '0px')) errors++;
+}
+document.title = 'RESULT ' + JSON.stringify({ms:performance.now()-start, errors});
+</script>

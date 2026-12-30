@@ -670,7 +670,7 @@ fn foreign_absent_or_mismatched_source_stays_unestablished() {
 #[test]
 fn capture_refuses_over_the_ceiling_and_a_big_arrival_is_never_bound() {
     let max = kobo_web_document::Limits::DEFAULT.max_input_bytes;
-    assert_eq!(max, 2 * 1024 * 1024);
+    assert_eq!(max, 4 * 1024 * 1024);
     assert!(ArrivalSource::capture(&vec![b'x'; max], max).is_some());
     assert!(ArrivalSource::capture(&vec![b'x'; max + 1], max).is_none());
     let mut big = FIXTURE.to_vec();

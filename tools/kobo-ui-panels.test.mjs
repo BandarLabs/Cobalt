@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   accountFields,
+  availableTasks,
   appTool,
   panels,
   padColumns,
@@ -76,5 +77,20 @@ test("Stash previews first and confirms before updating either side", () => {
   assert.equal(stash.tasks[0].warning, "");
   for (const task of stash.tasks.slice(1)) assert.match(task.warning, /replace/i);
   const receive = panels.find(panel => panel.id === "receive");
-  assert.ok(receive.tasks[0].fields.source.options.includes("stash"));
+  assert.ok(!receive.tasks[0].fields.source.options.includes("stash"));
+});
+
+test("before pairing, offer file preparation and USB tasks without network writes", () => {
+  const tools = (id) => panels.find(panel => panel.id === id);
+  const available = id => (availableTasks(tools(id), null) ?? []).map(task => task.id);
+  assert.ok(available("musicstand").includes("music-score"));
+  assert.deepEqual(available("frame"), ["frame-preview"]);
+  assert.deepEqual(available("rss"), ["feed-check"]);
+  assert.deepEqual(available("receive"), []);
+  const flashcards = available("flashcards");
+  for (const task of ["cards-preview", "cards-merge", "cards-stage", "cards-reviews"]) {
+    assert.ok(flashcards.includes(task));
+  }
+  assert(!flashcards.includes("cards-send"));
+  for (const panel of panels) assert.equal(availableTasks(panel, "Reader"), panel.tasks);
 });

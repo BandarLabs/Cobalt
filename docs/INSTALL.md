@@ -90,7 +90,7 @@ lets it confirm a clean start.
 Open the menu at the **bottom right** of the Kobo home screen and choose
 **Cobalt**. The launcher opens with the built-in apps.
 
-To leave Cobalt, choose **Kobo reader** in the launcher. Restarting the Kobo
+To leave Cobalt, choose **Exit** in the launcher. Restarting the Kobo
 also returns to the stock reader.
 
 ### Open the companion on your computer
@@ -112,7 +112,7 @@ checks for updates over Wi-Fi. Apps install, update and uninstall one at a
 time, and appear in the launcher straight away.
 
 <p>
-  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store catalog with installed, updates and available filters">
+  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store with the Puzzles bundle and available updates">
   <img src="media/site/apps/store/installed.png" width="36%" alt="Sudoku after installation, with Open and Uninstall actions"><br>
   <sub>App Store in the Clara BW simulator, showing the catalog and an installed app.</sub>
 </p>
@@ -152,6 +152,9 @@ fails, the previous version stays in place.
   simplest manual install is the USB install above. See [issue #154](https://github.com/BandarLabs/Cobalt/issues/154).
 
 ## Updating
+
+Before an update or repair, [check your backup](companion-cli.md#restore-a-backup).
+Keep separate copies of books and articles on the reader’s drive.
 
 - **Cobalt**: use **Settings → Software update** on the Kobo. Settings also
   switches between Stable and Beta, keeping your apps and data.
@@ -244,6 +247,9 @@ deleting anything, it moves your `secrets`, `trust`, `state`, `data`, `apps` and
 `store` folders to `.adds/cobalt.recovery.N` on the Kobo, and it reports any
 `.adds/cobalt.unusable` folders. Check those before deleting them. SSH is
 turned off again.
+
+Uninstalling Browse, or Cobalt, signs you out of the sites you signed in to
+with Browse.
 
 To remove the `kobo` command, delete the `binary` path listed in
 `~/.local/share/kobo/install-state`, then `~/.local/share/kobo`, then the

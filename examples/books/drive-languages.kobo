@@ -1,0 +1,11 @@
+# sweep: --seed-root examples/books/fixtures/languages
+# A book in many scripts: none of its letters is an empty box, lines of Hebrew
+# and Arabic start at the right, and each page holds what was cut for it.
+wait-for A Greeting
+tap A Greeting
+wait-for 모든
+shot books-languages-1
+tap-id reader-forward
+shot books-languages-2
+tap-id reader-forward
+shot books-languages-3

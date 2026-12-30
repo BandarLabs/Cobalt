@@ -12,6 +12,7 @@ struct ReaderTool: View {
         Group {
             switch app {
             case .stash: StashPanel(target: target).id(target)
+            case .mirror: MirrorPanel()
             case .sidekick: SidekickPanel(target: target)
             case .deck: DeckPanel(target: target)
             case .fieldbook: FieldbookPanel(target: target)

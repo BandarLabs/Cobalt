@@ -125,7 +125,7 @@ pub(super) fn ranges(
             .map(|&(end, _)| Break {
                 end: start + text[start..end].trim_end().len(),
                 next: skip_soft_whitespace(text, end),
-                hyphen: false,
+                hyphen: text[..end].ends_with('\u{ad}'),
             })
             .collect();
         if let Some(language) = language {
@@ -221,6 +221,21 @@ fn choose(
         .collect();
     let ends: Vec<(i32, u64)> = breaks.iter().map(|point| up_to(point.end)).collect();
     let widest = (0..8).map(widths).max().unwrap_or(1);
+    // Places between two letters of a script that has no spaces, before each
+    // break. A line of Chinese or Thai has nothing to stretch, and as all such
+    // lines cost the same, one that ended half way was as good as a full one.
+    let mut between = Vec::with_capacity(breaks.len() + 1);
+    between.push(0_u64);
+    for point in breaks {
+        let letter = text[..point.end].chars().next_back();
+        let is_between = point.end == point.next
+            && !point.hyphen
+            && letter.is_some_and(|letter| {
+                matches!(letter, '\u{e00}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+                    | '\u{3040}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}')
+            });
+        between.push(between[between.len() - 1] + u64::from(is_between));
+    }
 
     // Node 0 is the stretch's start; node k is the place after breaks[k - 1].
     let count = breaks.len();
@@ -269,7 +284,12 @@ fn choose(
             let mut line_cost = LINE.saturating_add(if last {
                 0
             } else {
-                looseness(ends[to - 1].1 - starts[from].1, spare, space_width)
+                let letters = between[to - 1].saturating_sub(between[from]);
+                looseness(
+                    ends[to - 1].1 - starts[from].1 + letters,
+                    spare,
+                    space_width,
+                )
             });
             if end.hyphen {
                 line_cost = line_cost.saturating_add(HYPHEN);
@@ -369,10 +389,13 @@ fn word_breaks(
 /// Whether a line ending at `end` broke a word there by hyphenation, so that
 /// it is drawn with a hyphen after its last letter.
 pub(super) fn hyphenated_at(text: &str, end: usize, language: Option<Hyphenation>) -> bool {
-    let Some(language) = language else {
+    let (Some(head), Some(tail)) = (text.get(..end), text.get(end..)) else {
         return false;
     };
-    let (Some(head), Some(tail)) = (text.get(..end), text.get(end..)) else {
+    if head.ends_with('\u{ad}') {
+        return !tail.is_empty();
+    }
+    let Some(language) = language else {
         return false;
     };
     if !head.chars().next_back().is_some_and(char::is_alphabetic)
@@ -392,4 +415,12 @@ pub(super) fn hyphenated_at(text: &str, end: usize, language: Option<Hyphenation
             .find(|(_, character)| !character.is_alphabetic())
             .map_or(tail.len(), |(offset, _)| offset);
     hyphenate::breaks(&text[from..to], language).contains(&(end - from))
+}
+
+#[test]
+fn discretionary_hyphen_needs_no_dictionary_and_only_marks_a_break() {
+    let word = "ex\u{ad}ample";
+    assert!(hyphenated_at(word, "ex\u{ad}".len(), None));
+    assert!(!hyphenated_at(word, 2, None));
+    assert!(!hyphenated_at(word, word.len(), None));
 }

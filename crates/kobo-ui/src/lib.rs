@@ -14,16 +14,20 @@
 mod board;
 mod browser_controls;
 mod landscape;
+mod lettering;
 mod loading;
 mod notice;
 mod restart;
+mod story;
+pub use lettering::Cut;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
 pub use restart::{draw_restart, draw_restart_message, draw_restart_with_appearance};
+pub use story::{draw_stories, Story, StoryArea, StoryCell, StoryLook};
 pub use wallpaper::{
-    draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, DeskData,
-    LogoPlace, NewsEdition, Place as DeskPlace, SleepMoment, SleepScene, Weather as DeskWeather,
-    SLEEPING,
+    draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, AppPage, AppWallpaper,
+    ChosenPicture, DeskData, LogoPlace, NewsEdition, OfferedWallpaper, Place as DeskPlace,
+    SleepMoment, SleepScene, Weather as DeskWeather, SLEEPING,
 };
 pub mod keyboard;
 pub mod language;
@@ -191,6 +195,20 @@ pub fn stacked_cell(labels: &[String], row: usize, column: usize, cell: &str) ->
     Some(format!("{label}: {cell}"))
 }
 
+/// Rebase cell runs after a column label is prepended on narrow screens.
+#[must_use]
+pub fn stacked_runs(runs: &[RichTextSpan], offset: usize) -> Vec<RichTextSpan> {
+    runs.iter()
+        .copied()
+        .map(|mut run| {
+            run.start = run.start.saturating_add(offset);
+            run.end = run.end.saturating_add(offset);
+            run.presentation.cell_alignment = ParagraphAlignment::Start;
+            run
+        })
+        .collect()
+}
+
 #[must_use]
 pub fn table_column_widths(wants: &[i32], usable: i32, minimum: i32) -> (Vec<i32>, bool) {
     if wants.is_empty() {
@@ -235,6 +253,9 @@ pub const MAX_TABLE_ROWS: usize = 64;
 /// The most columns one [`Node::Table`] will draw.
 pub const MAX_TABLE_COLUMNS: usize = 12;
 
+mod listing;
+pub use listing::CodeSyntax;
+
 /// What a paragraph of a threaded discussion is for.
 ///
 /// A comment is two different things printed one above the other: a line
@@ -260,6 +281,8 @@ pub enum QuoteRole {
     /// seen sets one. Protocol 17; an earlier runtime draws it as a
     /// quotation.
     Command,
+    /// A fenced code example, with syntax ink on a command panel.
+    Listing(CodeSyntax),
 }
 
 impl QuoteRole {
@@ -270,7 +293,7 @@ impl QuoteRole {
     #[must_use]
     pub const fn size(self) -> FontSize {
         match self {
-            Self::Body | Self::Command => FontSize::Body,
+            Self::Body | Self::Command | Self::Listing(_) => FontSize::Body,
             Self::Byline => FontSize::Caption,
         }
     }
@@ -279,7 +302,7 @@ impl QuoteRole {
     #[must_use]
     pub const fn tone(self) -> u8 {
         match self {
-            Self::Body | Self::Command => tone::INK,
+            Self::Body | Self::Command | Self::Listing(_) => tone::INK,
             Self::Byline => tone::MUTED,
         }
     }
@@ -289,7 +312,7 @@ impl QuoteRole {
     pub fn face(self, prose: Face) -> Face {
         match self {
             Self::Body | Self::Byline => prose,
-            Self::Command => Face::Mono,
+            Self::Command | Self::Listing(_) => Face::Mono,
         }
     }
 }
@@ -1051,10 +1074,13 @@ pub const NAV_SELECTION_MIN_TENTH_MM: i32 = 80;
 pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 
 mod balance;
+pub mod book;
 mod colour;
 mod environment;
+mod from_right;
 mod hyphenate;
 mod kept;
+pub use from_right::{reads_from_right, FROM_RIGHT};
 pub use hyphenate::Hyphenation;
 mod deck_icons;
 mod scheme;
@@ -1189,10 +1215,42 @@ impl ActionId {
     /// Opt in on a full-size picture link to receive the release position
     /// relative to its drawn rectangle. Both coordinates fit in 12 bits.
     pub const PICTURE_POINT: Self = Self(0x6dff_ffff);
+    const PICTURE_PAN: Self = Self(0x6cff_ffff);
+    // A six-bit tag leaves thirteen bits for each signed displacement.
+    const PAN_TAG: u32 = 0x7000_0000;
+
+    /// Signed drag in logical display pixels, up to one panel on each axis.
+    #[must_use]
+    pub fn picture_pan(self) -> Option<(i32, i32)> {
+        if self.0 & 0xfc00_0000 != Self::PAN_TAG {
+            return None;
+        }
+        let component = |bits: u32| i32::try_from(bits & 8191).ok().map(|v| v - 4096);
+        Some((component(self.0 >> 13)?, component(self.0)?))
+    }
 
     #[must_use]
     pub const fn picture_point(self) -> Option<(u32, u32)> {
         if self.0 >> 24 == 0x6d && self.0 != Self::PICTURE_POINT.0 {
+            Some(((self.0 >> 12) & 4095, self.0 & 4095))
+        } else {
+            None
+        }
+    }
+
+    /// The same for a finger held still rather than tapped, on a link of its
+    /// own over the same picture. A link with this action takes no taps, so
+    /// the links under it and the page turns beside them work as they did.
+    ///
+    /// For a picture that holds several things a reader may hold, where one
+    /// [`Screen::hold`] could not say which was meant.
+    pub const PICTURE_HOLD: Self = Self(0x6cff_ffff);
+
+    /// Where on the picture the finger was held, in panel pixels from its
+    /// top left corner.
+    #[must_use]
+    pub const fn picture_hold(self) -> Option<(u32, u32)> {
+        if self.0 >> 24 == 0x6c && self.0 != Self::PICTURE_HOLD.0 {
             Some(((self.0 >> 12) & 4095, self.0 & 4095))
         } else {
             None
@@ -2252,6 +2310,7 @@ pub struct Screen {
     /// and the map is written by the same pass that writes the nodes, so a
     /// node cannot exist with its runs recorded somewhere else.
     pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
+    pub book: BTreeMap<NodeId, book::Format>,
     /// Optional fixed bottom bar, pinned to the panel rather than the flow.
     pub nav_bar: Option<NavBar>,
     /// A single control pinned to the bottom band, in place of a bar.
@@ -2536,6 +2595,7 @@ impl Screen {
             auto_hide_top_bar: false,
             nodes,
             runs: BTreeMap::new(),
+            book: BTreeMap::new(),
             nav_bar: None,
             bottom_action: None,
             page_turns: None,
@@ -2587,6 +2647,27 @@ impl Screen {
     pub const fn with_pinch_zoom(mut self, zoom_in: ActionId, zoom_out: ActionId) -> Self {
         self.pinch = Some(PinchActions { zoom_in, zoom_out });
         self
+    }
+
+    /// Report the pinch midpoint relative to the picture under the fingers.
+    /// Taps still reach links, page turns and the reading menu as usual.
+    #[must_use]
+    pub const fn with_picture_pinch(self, pan: bool) -> Self {
+        let action = if pan {
+            ActionId::PICTURE_PAN
+        } else {
+            ActionId::PICTURE_POINT
+        };
+        self.with_pinch_zoom(action, action)
+    }
+
+    /// Only an opted-in picture follows intermediate zoom steps.
+    #[must_use]
+    pub fn tracks_picture(&self) -> bool {
+        self.overlay.is_none()
+            && self.pinch.is_some_and(|a| {
+                matches!(a.zoom_in, ActionId::PICTURE_POINT | ActionId::PICTURE_PAN)
+            })
     }
 
     /// Sends `action` when a finger is held still on the content area.
@@ -2791,6 +2872,7 @@ impl Screen {
             Face::Text
         };
         let mut layout = Layout {
+            book_margins: self.book_margins,
             prose_face: prose,
             runs: self.runs.clone(),
             ..Layout::default()
@@ -2855,11 +2937,12 @@ impl Screen {
         };
         // Reserved before any content is placed, for the same reason the bottom
         // bar is: a strip taken out from under a page that has already been set
-        // is a strip that eats the last line of it.
+        // is a strip that eats the last line of it. Kept under an overlay too:
+        // a menu that took the count away gave its strip to the page, and a
+        // shelf of covers was drawn again a size larger behind it.
         let position_band = if self
             .page_turns
             .is_some_and(|turns| turns.drawable_position().is_some())
-            && self.overlay.is_none()
             && inline_position.is_none()
             && !scrollable
         {
@@ -2916,7 +2999,34 @@ impl Screen {
             width: flow_width,
             height: content_bottom - cursor,
         };
-        let flow = if first == 0 && landscape::columns(&self.nodes, area, metrics, &mut layout) {
+        let mut column_offset = 0;
+        let mut leaf_depth = [0; 2];
+        // A parallel group shares one height. Charge the footer once,
+        // whether the last leaf contains ink or is intentionally blank.
+        let book_bottom = if self.book.values().any(|f| f.axis != book::Axis::Horizontal) {
+            let end = self
+                .nodes
+                .iter()
+                .rposition(|n| self.book.contains_key(&n.id()))
+                .map_or(0, |i| i + 1);
+            content_bottom.saturating_sub(trailing_height(
+                &self.nodes[end..],
+                margin,
+                flow_width,
+                content_bottom,
+                metrics,
+                prose,
+                gap,
+                layout.book_margins,
+                None,
+            ))
+        } else {
+            content_bottom
+        };
+        let flow = if first == 0
+            && self.book.is_empty()
+            && landscape::columns(&self.nodes, area, metrics, &mut layout)
+        {
             &[][..]
         } else {
             &self.nodes[..]
@@ -2930,6 +3040,44 @@ impl Screen {
                     note_cut_short();
                 }
                 break;
+            }
+            if let Some(format) = self.book.get(&node.id()) {
+                let parallel = format.axis != book::Axis::Horizontal;
+                if !parallel && position > first {
+                    cursor += gap;
+                }
+                let bounds = Rect {
+                    y: cursor,
+                    height: (book_bottom - cursor).max(1),
+                    ..area
+                };
+                let drawn = if format.axis.plate() && !matches!(node, Node::Picture { .. }) {
+                    let right = format.axis == book::Axis::Right;
+                    let width = book::column_width(bounds.width, gap);
+                    let x = bounds.x + if right { bounds.width - width } else { 0 };
+                    let depth = &mut leaf_depth[usize::from(right)];
+                    let top = cursor + *depth + if *depth == 0 { 0 } else { gap };
+                    *depth = layout_flow_node(
+                        node,
+                        x,
+                        top,
+                        width,
+                        book_bottom,
+                        0,
+                        metrics,
+                        prose,
+                        &mut layout,
+                    ) - cursor;
+                    leaf_depth[0].max(leaf_depth[1])
+                } else {
+                    book::layout(node, format, bounds, &mut column_offset, &mut layout)
+                };
+                let next = flow.get(position + 1).and_then(|n| self.book.get(&n.id()));
+                if !parallel || next.is_none_or(|f| f.axis == book::Axis::Horizontal) {
+                    cursor += drawn;
+                    layout.flow_height = cursor - content_top;
+                }
+                continue;
             }
             let previous = (position > first).then(|| &self.nodes[position - 1]);
             cursor = cursor.saturating_add(space_before(previous, node, metrics, prose));
@@ -2951,6 +3099,7 @@ impl Screen {
                     metrics,
                     prose,
                     gap,
+                    layout.book_margins,
                     Some(node),
                 );
                 // A picture between two fills has no neighbours to space
@@ -2995,6 +3144,7 @@ impl Screen {
                 metrics,
                 prose,
                 gap,
+                layout.book_margins,
                 true,
             );
             let first = layout.nodes.len();
@@ -3039,10 +3189,10 @@ impl Screen {
         if let Some(action) = &self.bottom_action {
             layout_bottom_action(action, metrics, &mut layout);
         }
-        // The page-turn zones are the content area, which starts below the top
-        // bar and stops above the nav bar. Never the bars themselves: Back and
-        // the navigation are the two things a reader must be able to hit
-        // without thinking, and a mistimed page turn there would be maddening.
+        // The page-turn zones start below the top bar and stop above the nav
+        // bar. Never the bars themselves: Back and the navigation are the two
+        // things a reader must be able to hit without thinking, and a mistimed
+        // page turn there would be maddening.
         layout.page_turns = match self.page_turns {
             Some(turns) => PagingState::Declared(turns),
             None => PagingState::None,
@@ -3115,6 +3265,19 @@ impl Screen {
             y: content_top,
             width: metrics.width,
             height: max(0, content_bottom - content_top),
+        };
+        // With no bar at the foot the zones go on to the end of the panel. The
+        // margin down there is five millimetres of blank paper, exactly where
+        // the thumb of the hand holding the reader rests, and it used to
+        // belong to nothing: a page that turned everywhere else sat still.
+        let barred = self.nav_bar.is_some() || self.bottom_action.is_some();
+        layout.turning = Rect {
+            height: if barred {
+                layout.content.height
+            } else {
+                max(0, metrics.height - content_top)
+            },
+            ..layout.content
         };
         let panel = Rect {
             x: 0,
@@ -3312,7 +3475,13 @@ fn layout_overlay(
             })
             .collect()
     };
-    let mut scratch = Layout::default();
+    // In the face it will be painted in. A row wraps and sizes its title by
+    // this, and one laid out as interface text over a page of a book was then
+    // painted in the book's taller face, past the row it was given.
+    let mut scratch = Layout {
+        prose_face: prose,
+        ..Layout::default()
+    };
     let mut cursor = padding;
     let title_height =
         FontSize::Title.line_height() * i32::try_from(title_lines.len()).unwrap_or(0);
@@ -3357,6 +3526,7 @@ fn layout_overlay(
             metrics,
             prose,
             gap,
+            scratch.book_margins,
             true,
         );
         cursor = with_flow_height_bound(bottom < overlay_bottom, || {
@@ -4784,6 +4954,14 @@ pub const MAX_RICH_TEXT_SPANS: usize = 256;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct TextPresentation {
+    pub strikethrough: bool,
+    pub task: Option<bool>,
+    /// Horizontal position of a heading or table cell, taken from its first run.
+    pub cell_alignment: ParagraphAlignment,
+    /// Synthetic small capitals. The source stays intact for selection.
+    pub small_caps: bool,
+    /// A matching cut from the open publication, when available.
+    pub book_font: Option<FontHandle>,
     pub strong: bool,
     pub emphasis: bool,
     pub underline: bool,
@@ -5002,6 +5180,8 @@ impl Wrapping {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParagraphPresentation {
+    /// Explicit paragraph direction. None uses the script of the text.
+    pub right_to_left: Option<bool>,
     pub alignment: ParagraphAlignment,
     pub line_height_percent: u16,
     pub margin_before_em: u16,
@@ -5038,6 +5218,7 @@ impl ParagraphPresentation {
     /// can be written as this plus what it changes, which `Default` cannot
     /// give it.
     pub const PLAIN: Self = Self {
+        right_to_left: None,
         alignment: ParagraphAlignment::Start,
         line_height_percent: 100,
         margin_before_em: 0,
@@ -5935,7 +6116,7 @@ pub struct Tile {
     /// What has happened to the thing the tile stands for.
     pub state: TileState,
     /// A count, or a word of at most [`TILE_BADGE_LIMIT`] characters, set in
-    /// the tile's leading corner. Empty means no badge.
+    /// the tile's leading corner or beside its icon. Empty means no badge.
     pub badge: String,
     /// A second line under the name: an author, an owner, a size. Empty means
     /// no second line, and a grid in which no tile has one is set at the same
@@ -6784,6 +6965,9 @@ pub enum Glyph {
     Sunrise,
     /// A bell: the runtime's notices, and the list that keeps them.
     Bell,
+    /// A wide screen with a small upright one before it: what is on the
+    /// computer, on the reader too.
+    Screens,
 }
 
 impl Glyph {
@@ -6794,7 +6978,7 @@ impl Glyph {
     /// the set was twenty-one: `Light` and `Close` were authored, shipped, and
     /// covered by none of the tests that walk every glyph. A glyph nobody
     /// rasterises in a test is a blank space beside a label on the panel.
-    pub const ALL: [Self; 104] = [
+    pub const ALL: [Self; 105] = [
         Self::App,
         Self::Book,
         Self::Note,
@@ -6899,6 +7083,7 @@ impl Glyph {
         Self::Keyboard,
         Self::Sunrise,
         Self::Bell,
+        Self::Screens,
     ];
 }
 
@@ -7043,6 +7228,7 @@ const fn min_i32(a: i32, b: i32) -> i32 {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LayoutKind {
+    BookText,
     /// A byline that hides or shows what is underneath it. Carries the action
     /// to send and whether it is currently folded shut.
     QuoteFold(ActionId, bool),
@@ -7334,6 +7520,8 @@ pub enum LayoutKind {
     TileState(TileState),
     /// A count or a word in the tile's leading corner, in the same chip.
     TileBadge,
+    /// A count on a square app icon, reversed out of a solid disc.
+    TileCount,
     TileGlyph(Glyph),
     /// A disabled card tile's icon.
     TileGlyphMuted(Glyph),
@@ -7506,14 +7694,19 @@ pub struct PinchActions {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Layout {
+    /// In-book contents rows sit on the paper, inside the EPUB margins.
+    pub book_margins: bool,
     /// The leading address field, when the browser placed it in the title slot.
     pub address_bar: Option<NodeId>,
     pub nodes: Vec<LayoutNode>,
     /// The screen's authored runs, by node id. Empty for a screen that
     /// carries none, which is every screen built before the map existed.
     pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
-    /// The band between the bars, which is what the page-turn zones cover.
+    /// The band between the bars, where what the screen says is drawn.
     pub content: Rect,
+    /// Where a tap that means nothing else turns the page: the content, and
+    /// the margin under it down to the end of the panel when no bar is there.
+    pub turning: Rect,
     /// Height consumed by flow nodes, including their internal spacing but
     /// excluding the final gap before the next node.
     pub flow_height: i32,
@@ -7877,32 +8070,83 @@ impl Layout {
         self.hit_page_turn(x, y)
     }
 
-    /// A pinch never activates a link, page turn, keyboard key or menu.
-    #[must_use]
-    pub fn hit_pinch(&self, x: i32, y: i32, zoom_in: bool) -> Option<ActionId> {
-        if !self.content.contains(x, y)
-            || self.overlay_exit.is_some()
-            || self
+    fn gesture_allowed(&self, x: i32, y: i32) -> bool {
+        self.content.contains(x, y)
+            && self.overlay_exit.is_none()
+            && !self
                 .nodes
                 .iter()
                 .any(|n| matches!(n.kind, LayoutKind::Scrim { .. }))
-        {
+    }
+
+    fn picture_at(&self, x: i32, y: i32) -> Option<Rect> {
+        self.nodes
+            .iter()
+            .rev()
+            .find(|node| {
+                matches!(
+                    node.kind,
+                    LayoutKind::Picture(_) | LayoutKind::FramedPicture(_)
+                ) && node.rect.contains(x, y)
+            })
+            .map(|node| node.rect)
+    }
+
+    /// Swipes on an enlarged picture must never turn a page, even at the edge.
+    #[must_use]
+    pub fn pans_picture(&self) -> bool {
+        self.pinch
+            .is_some_and(|a| a.zoom_in == ActionId::PICTURE_PAN)
+    }
+
+    /// Encode a drag in the same coordinate system as a picture pinch.
+    #[must_use]
+    pub fn hit_pan(&self, from: (i32, i32), to: (i32, i32)) -> Option<ActionId> {
+        if !self.pans_picture() || from == to || !self.gesture_allowed(from.0, from.1) {
             return None;
         }
-        if let Some(rect) = self.rect_of_action(ActionId::PICTURE_POINT) {
+        self.picture_at(from.0, from.1)?;
+        let delta = |a: i32, b: i32| {
+            u32::try_from(b.checked_sub(a)?.checked_add(4096)?)
+                .ok()
+                .filter(|&n| n < 8192)
+        };
+        Some(ActionId(
+            ActionId::PAN_TAG | (delta(from.0, to.0)? << 13) | delta(from.1, to.1)?,
+        ))
+    }
+
+    /// A pinch never activates a link, page turn, keyboard key or menu.
+    #[must_use]
+    pub fn hit_pinch(&self, x: i32, y: i32, zoom_in: bool) -> Option<ActionId> {
+        if !self.gesture_allowed(x, y) {
+            return None;
+        }
+        let (dx, dy) = if let Some(rect) = self.rect_of_action(ActionId::PICTURE_POINT) {
             if !rect.contains(x, y) {
                 return None;
             }
-            let (dx, dy) = self.hit_control(x, y)?.picture_point()?;
-            let tag = if zoom_in { 0x6e00_0000 } else { 0x6f00_0000 };
-            return Some(ActionId(tag | (dx << 12) | dy));
-        }
-        let actions = self.pinch?;
-        Some(if zoom_in {
-            actions.zoom_in
+            self.hit_control(x, y)?.picture_point()?
         } else {
-            actions.zoom_out
-        })
+            let actions = self.pinch?;
+            let action = if zoom_in {
+                actions.zoom_in
+            } else {
+                actions.zoom_out
+            };
+            if !matches!(action, ActionId::PICTURE_POINT | ActionId::PICTURE_PAN) {
+                return Some(action);
+            }
+            let rect = self.picture_at(x, y)?;
+            let dx = u32::try_from(x.checked_sub(rect.x)?).ok()?;
+            let dy = u32::try_from(y.checked_sub(rect.y)?).ok()?;
+            if dx > 4095 || dy > 4095 {
+                return None;
+            }
+            (dx, dy)
+        };
+        let tag = if zoom_in { 0x6e00_0000 } else { 0x6f00_0000 };
+        Some(ActionId(tag | (dx << 12) | dy))
     }
 
     /// What a finger held on empty content means, if any.
@@ -7912,13 +8156,21 @@ impl Layout {
     /// something else entirely.
     #[must_use]
     pub fn hit_hold(&self, x: i32, y: i32) -> Option<ActionId> {
-        if let Some(action) = self
+        if let Some((rect, action)) = self
             .context_actions
             .iter()
             .rev()
-            .find_map(|(rect, action)| rect.contains(x, y).then_some(*action))
+            .find(|(rect, _)| rect.contains(x, y))
         {
-            return Some(action);
+            if *action != ActionId::PICTURE_HOLD {
+                return Some(*action);
+            }
+            // A bar brought up over the picture is what the finger is on.
+            let bar = self.hit_control(x, y).is_some() && !self.content.contains(x, y);
+            let across = u32::try_from(x - rect.x).ok()?;
+            let down = u32::try_from(y - rect.y).ok()?;
+            return (!bar && across < 4095 && down < 4095)
+                .then_some(ActionId(0x6c00_0000 | (across << 12) | down));
         }
         let hold = self.hold?;
         if !self.content.contains(x, y) || self.hit_control(x, y).is_some() {
@@ -7944,24 +8196,25 @@ impl Layout {
             .find_map(|(rect, hit)| rect.contains(x, y).then_some(*hit))
     }
 
-    /// The page turn a tap on empty content means, if any.
+    /// The page turn a tap on empty paper means, if any.
     #[must_use]
     pub fn hit_page_turn(&self, x: i32, y: i32) -> Option<ActionId> {
         let turns = self.page_turns.declared()?;
-        if !self.content.contains(x, y) {
+        let zone = self.turning;
+        if !zone.contains(x, y) {
             return None;
         }
         let Some(menu) = turns.menu else {
-            return if x < self.content.x + self.content.width / BACK_ZONE {
+            return if x < zone.x + zone.width / BACK_ZONE {
                 Some(turns.previous)
             } else {
                 Some(turns.next)
             };
         };
-        let column = self.content.width / MENU_COLUMNS;
-        if x < self.content.x + column {
+        let column = zone.width / MENU_COLUMNS;
+        if x < zone.x + column {
             Some(turns.previous)
-        } else if x < self.content.x + 2 * column {
+        } else if x < zone.x + 2 * column {
             Some(menu)
         } else {
             Some(turns.next)
@@ -8092,6 +8345,25 @@ impl Layout {
             .find(|node| node.kind.acts_on() == Some(action))
             .map(|node| node.rect)
     }
+}
+
+/// Whether a picture is a page of this panel made a little smaller.
+///
+/// A picture is carried up to a number of bytes, and a whole page of the
+/// larger colour panel is a fortieth over it, so an application sends one
+/// that much smaller. Drawn at its own size it stopped short of three edges
+/// and left them white, a frame around a photograph meant to have none. One
+/// with the panel's own proportions fills the panel instead; anything else,
+/// a web page or a wide photograph among them, is never enlarged.
+fn nearly_the_panel(source: (u32, u32), width: i32, height: i32) -> bool {
+    let (across, down) = (i64::from(source.0), i64::from(source.1));
+    let (width, height) = (i64::from(width), i64::from(height));
+    if width <= 0 || height <= 0 || across >= width || down >= height {
+        return false;
+    }
+    let share = |part: i64, whole: i64| part * 1000 / whole;
+    let (wide, tall) = (share(across, width), share(down, height));
+    wide >= 960 && tall >= 960 && (wide - tall).abs() <= 3
 }
 
 /// The largest `source` can be drawn inside `max_width` by `max_height` without
@@ -8522,7 +8794,7 @@ fn sets_true_italic(face: Face) -> bool {
 /// The size a run of a paragraph set at `size` is drawn at: its own, or the
 /// small one a raised or lowered run is set in.
 const fn run_size(size: FontSize, styled: TextPresentation) -> FontSize {
-    if styled.superscript || styled.subscript {
+    if styled.superscript || styled.subscript || styled.small_caps {
         FontSize::Caption
     } else {
         size
@@ -8538,6 +8810,35 @@ const fn run_size(size: FontSize, styled: TextPresentation) -> FontSize {
 /// twice. The line is still broken by the full width, which only ever asks
 /// for a little more room than the line then takes.
 fn measure_run_in(run: &str, size: FontSize, face: Face, styled: TextPresentation) -> i32 {
+    if styled.task.is_some() {
+        // One square and the same gap for both [ ] and [x]. A line break
+        // candidate can split the empty marker at its internal space.
+        return if run.starts_with('[') {
+            size.line_height_in(face).max(1) * 2 / 3
+        } else {
+            0
+        };
+    }
+    if let Some(font) = styled.book_font {
+        return with_reading_font(Some(font), || {
+            measure_run_in(
+                run,
+                size,
+                face,
+                TextPresentation {
+                    book_font: None,
+                    ..styled
+                },
+            )
+        });
+    }
+    let caps;
+    let run = if styled.small_caps {
+        caps = run.to_uppercase();
+        &caps
+    } else {
+        run
+    };
     let size = run_size(size, styled);
     if styled.emphasis && sets_true_italic(face) {
         with_typesetter(face, |typesetter| {
@@ -8546,6 +8847,18 @@ fn measure_run_in(run: &str, size: FontSize, face: Face, styled: TextPresentatio
         .unwrap_or_else(|| measure_text_in(run, size, face).0)
     } else {
         measure_text_in(run, size, face).0
+    }
+}
+
+// Inline code follows the paragraph's size. The mono face normally
+// follows the interface, which would leave it unchanged as the book grows.
+fn with_run_face<T>(prose: Face, code: bool, body: impl FnOnce(Face) -> T) -> T {
+    if !code {
+        body(prose)
+    } else if prose == Face::Reading {
+        with_text_scale(reading_scale(), || body(Face::Mono))
+    } else {
+        body(Face::Mono)
     }
 }
 
@@ -8574,10 +8887,16 @@ fn measure_rich_range(
     // mono is how a line of documentation ends up longer than the measure it
     // was broken at. The break has to be decided in the faces the words are
     // drawn in.
-    let code_inside = spans
-        .iter()
-        .take(MAX_RICH_TEXT_SPANS)
-        .any(|span| span.presentation.code && span.start < to && span.end > from);
+    let code_inside = spans.iter().take(MAX_RICH_TEXT_SPANS).any(|span| {
+        (span.presentation.code
+            || span.presentation.task.is_some()
+            || span.presentation.small_caps
+            || span.presentation.superscript
+            || span.presentation.subscript
+            || span.presentation.book_font.is_some())
+            && span.start < to
+            && span.end > from
+    });
     if (!italic_inside || !sets_true_italic(face)) && !code_inside {
         return measure_range_in(text, from, to, size, face, formulae, line_height);
     }
@@ -8591,12 +8910,15 @@ fn measure_rich_range(
                 .nth(1)
                 .map_or(to, |(offset, _)| cursor + offset);
         }
-        let run_face = if styled.code { Face::Mono } else { face };
-        total = total.saturating_add(if styled.emphasis {
-            measure_italic_range(text, cursor, end, size, run_face, formulae, line_height)
-        } else {
-            measure_range_in(text, cursor, end, size, run_face, formulae, line_height)
-        });
+        total = total.saturating_add(with_run_face(face, styled.code, |run_face| {
+            if styled.task.is_some() || styled.small_caps || styled.book_font.is_some() {
+                measure_run_in(&text[cursor..end], size, run_face, styled)
+            } else if styled.emphasis {
+                measure_italic_range(text, cursor, end, size, run_face, formulae, line_height)
+            } else {
+                measure_range_in(text, cursor, end, size, run_face, formulae, line_height)
+            }
+        }));
         cursor = end;
     }
     total
@@ -8616,7 +8938,7 @@ struct PlacedRun {
 /// Stretch only ordinary inter-word spaces, within a modest limit. Short
 /// lines and deliberate line breaks keep their natural spacing.
 fn justification(line: &str, spare: i32, face: Face) -> i32 {
-    if spare <= 0 || line.contains("  ") || line.contains('\t') {
+    if spare <= 0 || line.contains("  ") || line.contains('\t') || from_right::has_any(line) {
         return 0;
     }
     let gaps = line.matches(' ').count() as i32;
@@ -8702,19 +9024,15 @@ fn placed_x(text: &str, placed: &[PlacedRun], line_x: i32, offset: usize, face: 
             // face, so measuring its prefix in prose put the end of every
             // target after it in the wrong place: a link inside inline code
             // underlined a span that started and ended somewhere else.
-            let face = if styled.code { Face::Mono } else { face };
             run.x
                 .saturating_add(word_shift(
                     &text[run.start..run.end],
                     offset - run.start,
                     run.extra,
                 ))
-                .saturating_add(measure_run_in(
-                    &text[run.start..offset],
-                    FontSize::Body,
-                    face,
-                    styled,
-                ))
+                .saturating_add(with_run_face(face, styled.code, |run_face| {
+                    measure_run_in(&text[run.start..offset], FontSize::Body, run_face, styled)
+                }))
         }
         _ => run.x,
     }
@@ -8769,6 +9087,11 @@ fn initial_letter(
     if !letter.chars().next().is_some_and(char::is_alphanumeric) {
         return None;
     }
+    // From Hebrew to Khmer a first letter is joined to the next, stands at the
+    // other side of the page or goes beyond the height of capitals.
+    if letter.contains(|c| matches!(c, '\u{590}'..='\u{109f}' | '\u{1780}'..='\u{17ff}')) {
+        return None;
+    }
     let end = at + letter.len();
     let letter = &text[..end];
     let (body_cap, ascent) = with_typesetter(prose, |typesetter| {
@@ -8793,6 +9116,28 @@ fn initial_letter(
         width: advance.saturating_add(gap),
         ascent,
     })
+}
+
+/// Measure an opening paragraph using the same inset and initial as painting.
+/// Keep the initial in the first source range so selection offsets survive.
+#[must_use]
+pub fn wrap_with_initial(
+    text: &str,
+    spans: &[RichTextSpan],
+    style: ParagraphPresentation,
+    width: i32,
+    face: Face,
+    height: i32,
+    indent: i32,
+) -> Vec<String> {
+    let (mut ranges, _) = rich_text_lines(text, spans, &[], style, width, face, height, indent);
+    if let Some(first) = ranges.first_mut() {
+        first.0 = 0;
+    }
+    ranges
+        .into_iter()
+        .map(|(start, end)| text[start..end].to_owned())
+        .collect()
 }
 
 /// How a paragraph breaks into lines in a column `width` wide, and the
@@ -8846,7 +9191,7 @@ fn rich_text_lines(
             return (ranges, initial);
         }
     }
-    let ranges = match initial {
+    let ranges = with_run_face(prose, presentation.monospaced, |prose| match initial {
         Some(initial) => wrap_ranges_from(
             text,
             initial.end,
@@ -8874,7 +9219,7 @@ fn rich_text_lines(
             formulae,
             line_height,
         ),
-    };
+    });
     (ranges, initial)
 }
 
@@ -9022,7 +9367,16 @@ fn push_coloured_runs(
     kind: impl Fn(TextPresentation) -> LayoutKind,
 ) {
     let line = size.line_height_in(face).max(1);
-    for (index, (start, end)) in wrap_ranges(text, width, size, face).into_iter().enumerate() {
+    let ranges = wrap_ranges_with(text, width, size, face, runs, &[], line);
+    for (index, (start, end)) in ranges.into_iter().enumerate() {
+        let measure = |to| measure_rich_range(text, start, to, size, face, runs, &[], line);
+        let x = x.saturating_add(
+            match runs.first().map(|span| span.presentation.cell_alignment) {
+                Some(ParagraphAlignment::Center) => width.saturating_sub(measure(end)).max(0) / 2,
+                Some(ParagraphAlignment::End) => width.saturating_sub(measure(end)).max(0),
+                _ => 0,
+            },
+        );
         let line_y = y.saturating_add(
             i32::try_from(index)
                 .unwrap_or(i32::MAX)
@@ -9037,8 +9391,8 @@ fn push_coloured_runs(
             if run_end <= cursor || run_end > end || !text.is_char_boundary(run_end) {
                 run_end = end;
             }
-            let before = measure_text_in(&text[start..cursor], size, face).0;
-            let through = measure_text_in(&text[start..run_end], size, face).0;
+            let before = measure(cursor);
+            let through = measure(run_end);
             layout.nodes.push(LayoutNode {
                 id,
                 rect: Rect {
@@ -9077,7 +9431,7 @@ fn layout_table_cell(
     face: Face,
 ) -> i32 {
     let line = size.line_height_in(face);
-    let ranges = wrap_ranges(text, rect.width, size, face);
+    let ranges = wrap_indented_ranges(text, rect.width, 0, size, face, spans, &[], line);
     if spans.is_empty() {
         let lines: Vec<String> = if ranges.is_empty() {
             vec![String::new()]
@@ -9107,7 +9461,25 @@ fn layout_table_cell(
     }
     for (index, (start, end)) in ranges.iter().enumerate() {
         let mut cursor = *start;
-        let mut run_x = rect.x;
+        let free = rect
+            .width
+            .saturating_sub(measure_rich_range(
+                text,
+                *start,
+                *end,
+                size,
+                face,
+                spans,
+                &[],
+                line,
+            ))
+            .max(0);
+        let mut run_x = rect.x
+            + match spans[0].presentation.cell_alignment {
+                ParagraphAlignment::End => free,
+                ParagraphAlignment::Center => free / 2,
+                _ => 0,
+            };
         while cursor < *end {
             if layout.nodes.len() >= MAX_LAYOUT_NODES {
                 return max(line, ranges.len() as i32 * line);
@@ -9117,8 +9489,9 @@ fn layout_table_cell(
                 run_end = *end;
             }
             let run = &text[cursor..run_end];
-            let run_face = if styled.code { Face::Mono } else { face };
-            let width = measure_run_in(run, size, run_face, styled);
+            let width = with_run_face(face, styled.code, |run_face| {
+                measure_run_in(run, size, run_face, styled)
+            });
             layout.nodes.push(LayoutNode {
                 id,
                 rect: Rect {
@@ -9266,9 +9639,17 @@ fn layout_node(
                 *level
             };
             let size = FontSize::for_heading_level(level);
-            let lines = wrap_text(text, width, size);
-            let height = max(36, lines.len() as i32 * size.line_height());
             let runs = layout.runs.get(id).cloned().unwrap_or_default();
+            let lines = wrap_rich_text(
+                text,
+                &runs,
+                width,
+                size,
+                Face::Text,
+                &[],
+                size.line_height(),
+            );
+            let height = max(36, lines.len() as i32 * size.line_height());
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -9386,23 +9767,13 @@ fn layout_node(
             let rich_text_limit = MAX_LAYOUT_NODES.saturating_sub(1);
             let (line_height, before, after, indent) = rich_text_spacing(*presentation, prose);
             let block = block_indent(*presentation, prose);
-            // A monospaced paragraph is wrapped in the face its runs are
-            // drawn in, not in the prose face. Wrapping in one face and
-            // drawing in another is how a code block ends up a line longer or
-            // shorter than the page it was fitted to: the two cannot disagree
-            // if the wrap is done in the face that draws.
-            let wrap_face = if presentation.monospaced {
-                Face::Mono
-            } else {
-                prose
-            };
             let (ranges, initial) = rich_text_lines(
                 text,
                 spans,
                 formulae,
                 *presentation,
                 width,
-                wrap_face,
+                prose,
                 line_height,
                 indent,
             );
@@ -9492,6 +9863,9 @@ fn layout_node(
             // Keep one logical range for both halves of a hyphenated word.
             // The rectangles remain on their own lines.
             let mut words = text.unicode_word_indices().peekable();
+            let turned = presentation
+                .right_to_left
+                .unwrap_or_else(|| from_right::reads_from_right(text));
             for (line_index, &(from, to)) in ranges.iter().take(visible_lines).enumerate() {
                 if layout.nodes.len() >= rich_text_limit {
                     break;
@@ -9652,9 +10026,10 @@ fn layout_node(
                     if presentation.monospaced {
                         styled.code = true;
                     }
-                    let run_face = if styled.code { Face::Mono } else { prose };
                     let run = &text[cursor..end];
-                    let run_width = measure_run_in(run, FontSize::Body, run_face, styled);
+                    let run_width = with_run_face(prose, styled.code, |run_face| {
+                        measure_run_in(run, FontSize::Body, run_face, styled)
+                    });
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
@@ -9664,7 +10039,11 @@ fn layout_node(
                             height: line_height,
                         },
                         kind: LayoutKind::RichText(styled),
-                        text_lines: vec![run.to_owned()],
+                        text_lines: vec![if turned {
+                            from_right::within(run)
+                        } else {
+                            run.to_owned()
+                        }],
                     });
                     placed.push(PlacedRun {
                         extra: 0,
@@ -9708,7 +10087,22 @@ fn layout_node(
                         }
                     }
                 }
-                let x_at = |offset: usize| placed_x(text, &placed, line_x, offset, prose);
+                // The room a line from right to left has on its own side, and
+                // the indent of its first line, are at the right.
+                let edge = turned.then(|| match presentation.alignment {
+                    ParagraphAlignment::Start | ParagraphAlignment::Justify => {
+                        x.saturating_add(width).saturating_sub(first_indent.max(0))
+                    }
+                    ParagraphAlignment::Center => line_x.saturating_add(line_width),
+                    ParagraphAlignment::End => x.saturating_add(line_width),
+                });
+                if let Some(edge) = edge {
+                    from_right::turn(line_x, edge, &mut placed, &mut layout.nodes[first_node..]);
+                }
+                let x_at = |offset: usize| match edge {
+                    Some(edge) => from_right::placed_x(text, &placed, edge, offset, prose),
+                    None => placed_x(text, &placed, line_x, offset, prose),
+                };
                 for link in links.iter().take(MAX_TEXT_LINKS) {
                     if layout.nodes.len() >= rich_text_limit {
                         break;
@@ -9720,8 +10114,13 @@ fn layout_node(
                         // written: a formula earlier on the line takes the width
                         // of its picture, and measuring the words it stands for
                         // instead puts every target after it in the wrong place.
-                        let left = x_at(start);
-                        let right = x_at(end);
+                        // The raised note label already distinguishes the link.
+                        // Retain the full line's hit area without a detached rule.
+                        let raised = spans.iter().any(|span| {
+                            span.presentation.superscript && span.start <= start && span.end >= end
+                        });
+                        let (start, end) = (x_at(start), x_at(end));
+                        let (left, right) = (min(start, end), max(start, end));
                         layout.nodes.push(LayoutNode {
                             id: *id,
                             rect: Rect {
@@ -9730,7 +10129,7 @@ fn layout_node(
                                 width: right.saturating_sub(left),
                                 height: line_height,
                             },
-                            kind: if quiet {
+                            kind: if quiet || raised {
                                 LayoutKind::QuietLink(link.action)
                             } else {
                                 LayoutKind::InlineLink(link.action)
@@ -9779,11 +10178,16 @@ fn layout_node(
                             continue;
                         };
                         let left = joined.map_or_else(|| x_at(start.max(from)), |rect| rect.x);
+                        let right = x_at(end);
                         layout.text_hits.push((
                             Rect {
-                                x: left,
+                                x: min(left, right),
                                 y: line_y,
-                                width: x_at(end).saturating_sub(left).max(1),
+                                width: if edge.is_some() {
+                                    left.saturating_sub(right).max(1)
+                                } else {
+                                    right.saturating_sub(left).max(1)
+                                },
                                 height: line_height,
                             },
                             TextHit {
@@ -9978,7 +10382,7 @@ fn layout_node(
             fold,
         } => {
             // A command answers nothing, so it has no depth to show.
-            let depth = if *role == QuoteRole::Command {
+            let depth = if matches!(role, QuoteRole::Command | QuoteRole::Listing(_)) {
                 0
             } else {
                 (*depth).min(MAX_QUOTE_DEPTH)
@@ -9992,29 +10396,33 @@ fn layout_node(
             // control it does not have would ragged the whole comment.
             let fold = match role {
                 QuoteRole::Byline => *fold,
-                QuoteRole::Body | QuoteRole::Command => None,
+                QuoteRole::Body | QuoteRole::Command | QuoteRole::Listing(_) => None,
             };
             let mark = fold.map_or(0, |_| fold_mark_width(metrics));
-            let inset = if *role == QuoteRole::Command {
+            let inset = if matches!(role, QuoteRole::Command | QuoteRole::Listing(_)) {
                 command_inset(metrics).0
             } else {
                 0
             };
             let text_width = max(1, full_width - mark - 2 * inset);
-            let lines = if *role == QuoteRole::Command {
-                wrap_command(text, text_width, size)
-            } else {
-                wrap_text_in(text, text_width, size, face)
-            };
+            let code = matches!(role, QuoteRole::Command | QuoteRole::Listing(_));
+            let (lines, line_height) = with_run_face(prose, code, |_| {
+                let lines = if code {
+                    wrap_command(text, text_width, size)
+                } else {
+                    wrap_text_in(text, text_width, size, face)
+                };
+                (lines, size.line_height_in(face))
+            });
             // A byline is one short line and is allowed to be shorter than a
             // finger: it is not a control, and forcing it to the minimum text
             // height is what put a comment's author a whole blank line away
             // from the comment.
-            let measured = lines.len() as i32 * size.line_height_in(face);
+            let measured = lines.len() as i32 * line_height;
             let height = match role {
                 QuoteRole::Body => max(MIN_TEXT_HEIGHT, measured),
                 QuoteRole::Byline => byline_height(measured, metrics),
-                QuoteRole::Command => command_height(measured, metrics),
+                QuoteRole::Command | QuoteRole::Listing(_) => command_height(measured, metrics),
             };
             let runs = layout.runs.get(id).cloned().unwrap_or_default();
             layout.nodes.push(LayoutNode {
@@ -10039,7 +10447,7 @@ fn layout_node(
             if !runs.is_empty() {
                 let top = match role {
                     QuoteRole::Byline => metrics.space(Space::Tight),
-                    QuoteRole::Body | QuoteRole::Command => 0,
+                    QuoteRole::Body | QuoteRole::Command | QuoteRole::Listing(_) => 0,
                 };
                 push_coloured_runs(
                     layout,
@@ -10491,6 +10899,7 @@ fn layout_node(
                     metrics,
                     prose,
                     inner_gap,
+                    layout.book_margins,
                     false,
                 );
                 cursor = with_flow_height_bound(child_bottom < bottom, || {
@@ -10630,6 +11039,7 @@ fn layout_node(
                             metrics,
                             prose,
                             gap,
+                            layout.book_margins,
                             false,
                         );
                         cursor = with_flow_height_bound(node_bottom < bottom, || {
@@ -10671,6 +11081,7 @@ fn layout_node(
                             metrics,
                             prose,
                             gap,
+                            layout.book_margins,
                             false,
                         );
                         end = with_flow_height_bound(node_bottom < bottom, || {
@@ -10816,12 +11227,12 @@ fn layout_node(
                             continue;
                         }
                         let labelled = stacked_cell(labels, index, column, cell);
+                        let runs = row.spans.get(column).map_or(&[][..], Vec::as_slice);
+                        let shifted = stacked_runs(
+                            runs,
+                            labelled.as_deref().map_or(0, |s| s.len() - cell.len()),
+                        );
                         let cell = labelled.as_deref().unwrap_or(cell);
-                        // No runs on a stacked cell: its runs are indexed
-                        // against the value alone, and a stacked cell is the
-                        // value with its heading written beside it, so drawing
-                        // them here would colour whatever happened to sit at
-                        // the same offsets in the longer string.
                         let height = layout_table_cell(
                             layout,
                             *id,
@@ -10833,7 +11244,7 @@ fn layout_node(
                             },
                             row.header,
                             cell,
-                            &[],
+                            &shifted,
                             size,
                             prose,
                         );
@@ -11725,8 +12136,10 @@ fn layout_node(
         }
         Node::Rows { id, rows } => {
             let padding = metrics.space(Space::Small);
-            let compact = landscape::compact(metrics);
-            let gap = if compact {
+            let compact = layout.book_margins || landscape::compact(metrics);
+            let gap = if layout.book_margins {
+                metrics.tenth_mm(2)
+            } else if compact {
                 metrics.tenth_mm(5)
             } else {
                 metrics.space(Space::Tight)
@@ -11979,7 +12392,14 @@ fn layout_node(
                                 .saturating_sub(button_column)
                                 .saturating_sub(badge_column)
                                 .saturating_sub(measured),
-                            y: text_y,
+                            y: if layout.book_margins {
+                                text_y
+                                    + (FontSize::Body.line_height_in(prose)
+                                        - FontSize::Caption.line_height())
+                                        / 2
+                            } else {
+                                text_y
+                            },
                             width: measured,
                             height: FontSize::Caption.line_height(),
                         },
@@ -12066,7 +12486,12 @@ fn layout_node(
             let ceiling = metrics
                 .tenth_mm(i32::from(*max_height_tenths_mm))
                 .min(bottom.saturating_sub(y).max(0));
-            let (drawn_width, drawn_height) = fit_within(*source, width, ceiling);
+            let (drawn_width, drawn_height) = if *bleed && nearly_the_panel(*source, width, ceiling)
+            {
+                (width, ceiling)
+            } else {
+                fit_within(*source, width, ceiling)
+            };
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -12099,7 +12524,9 @@ fn layout_node(
                         width: scale(link.x + link.width, source.0, drawn_width) - left,
                         height: scale(link.y + link.height, source.1, drawn_height) - top,
                     };
-                    if rect.width > 0 && rect.height > 0 {
+                    if link.action == ActionId::PICTURE_HOLD {
+                        layout.context_actions.push((rect, link.action));
+                    } else if rect.width > 0 && rect.height > 0 {
                         layout.nodes.push(LayoutNode {
                             id: *id,
                             rect,
@@ -12441,17 +12868,46 @@ fn layout_node(
                 }
                 if !tile.badge.is_empty() {
                     let badge: String = tile.badge.chars().take(TILE_BADGE_LIMIT).collect();
-                    let width =
-                        max_i32(chip, measure_text(&badge, FontSize::Caption).0 + inset * 2);
+                    // Keep an app's count close to its icon. A cover or
+                    // a tile with a state keeps its paired corner chips.
+                    let digits = badge.strip_suffix('+').unwrap_or(&badge);
+                    let count = *shape == TileShape::Square
+                        && tile.picture.is_none()
+                        && tile.state == TileState::Normal
+                        && !digits.is_empty()
+                        && digits.bytes().all(|byte| byte.is_ascii_digit());
+                    let height = if count { caption + inset / 2 } else { chip };
+                    let width = if count && badge.len() == 1 {
+                        height
+                    } else {
+                        max_i32(
+                            height,
+                            measure_text(&badge, FontSize::Caption).0 + inset * 2,
+                        )
+                    };
+                    let beside = (cell - mark_width) / 2 + mark_width;
+                    let (x, y) =
+                        if count && beside + width + chip_inset <= cell && height <= mark_height {
+                            (
+                                cell_x + beside,
+                                (group_y - height / 4).max(cell_y + chip_inset),
+                            )
+                        } else {
+                            (cell_x + chip_inset, cell_y + chip_inset)
+                        };
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
-                            x: cell_x + chip_inset,
-                            y: cell_y + chip_inset,
+                            x,
+                            y,
                             width,
-                            height: chip,
+                            height,
                         },
-                        kind: LayoutKind::TileBadge,
+                        kind: if count {
+                            LayoutKind::TileCount
+                        } else {
+                            LayoutKind::TileBadge
+                        },
                         text_lines: vec![badge],
                     });
                 }
@@ -14034,6 +14490,16 @@ impl FontSize {
             .max(1)
     }
 
+    /// From the top of a line to the baseline its letters stand on, when the
+    /// typeface in use can say.
+    ///
+    /// For whatever is set beside words without being made of them: a formula
+    /// that hangs even a few pixels off this looks dropped into the sentence.
+    #[must_use]
+    pub fn ascent_in(self, face: Face) -> Option<i32> {
+        with_typesetter(face, |typesetter| typesetter.ascent(self, face)).flatten()
+    }
+
     /// The built-in bitmap's line height, at the current type size.
     ///
     /// Scaled like the real one. Without this a host test could not tell two
@@ -14146,6 +14612,17 @@ pub trait Typesetter: Send + Sync {
         });
     }
 
+    /// Paint a publisher's vertical alternate relative to the em square.
+    /// Return false to use the reading system's orientation fallback.
+    fn draw_vertical(
+        &self,
+        _character: char,
+        _size: FontSize,
+        _plot: &mut dyn FnMut(i32, i32, u8),
+    ) -> bool {
+        false
+    }
+
     /// Whether this face can actually draw `character`.
     ///
     /// The default is `true`, meaning "cannot tell": a typesetter that does not
@@ -14200,6 +14677,31 @@ pub trait Typesetter: Send + Sync {
         _cap: i32,
         _plot: &mut dyn FnMut(i32, i32, u8),
     ) {
+    }
+
+    /// [`Self::measure_initial`] in a chosen cut of the face.
+    ///
+    /// A typesetter with one cut sets every line in it, which is a plainer
+    /// page and never a missing one.
+    fn measure_lettering(&self, text: &str, face: Face, _cut: Cut, cap: i32) -> Option<i32> {
+        self.measure_initial(text, face, cap)
+    }
+
+    /// [`Self::draw_initial`] in a chosen cut of the face.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one line of type and where it goes"
+    )]
+    fn draw_lettering(
+        &self,
+        text: &str,
+        at: (i32, i32),
+        face: Face,
+        _cut: Cut,
+        cap: i32,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        self.draw_initial(text, at.0, at.1, face, cap, plot);
     }
 
     /// Draws `text` in the italic of `face`, as [`Self::draw`] does upright.
@@ -15171,7 +15673,7 @@ pub fn paginate_tagged_below(
         // two pages is two commands. One reaching a thread is set as what was
         // said, which is all it is there.
         let role = match *role {
-            QuoteRole::Command => QuoteRole::Body,
+            QuoteRole::Command | QuoteRole::Listing(_) => QuoteRole::Body,
             role => role,
         };
         let size = role.size();
@@ -15214,7 +15716,9 @@ pub fn paginate_tagged_below(
                     + match role {
                         QuoteRole::Body => max_i32(MIN_TEXT_HEIGHT, measured),
                         QuoteRole::Byline => byline_height(measured, metrics),
-                        QuoteRole::Command => command_height(measured, metrics),
+                        QuoteRole::Command | QuoteRole::Listing(_) => {
+                            command_height(measured, metrics)
+                        }
                     };
                 page.push((tag, depth, role, lines.join(" ")));
                 break;
@@ -16170,6 +16674,7 @@ fn flow_node_bottom(
     metrics: &DisplayMetrics,
     prose: Face,
     gap: i32,
+    book_margins: bool,
     rhythm: bool,
 ) -> i32 {
     let flexible = matches!(
@@ -16203,6 +16708,7 @@ fn flow_node_bottom(
             metrics,
             prose,
             gap,
+            book_margins,
             rhythm.then_some(node),
         ))
     } else {
@@ -16223,6 +16729,7 @@ fn trailing_height(
     metrics: &DisplayMetrics,
     prose: Face,
     gap: i32,
+    book_margins: bool,
     after: Option<&Node>,
 ) -> i32 {
     if nodes.is_empty() {
@@ -16231,7 +16738,14 @@ fn trailing_height(
     // A scratch pass measures; it is not the frame. What it cuts short says
     // nothing about whether the frame fits.
     let outer = CUT_SHORT.with(std::cell::Cell::get);
-    let mut scratch = Layout::default();
+    // Interactive contents rows need the same compact spacing and face
+    // here as in the final layout. Otherwise the reserved rows can push
+    // the preceding heading and the first links above the panel.
+    let mut scratch = Layout {
+        book_margins,
+        prose_face: prose,
+        ..Layout::default()
+    };
     let mut cursor: i32 = 0;
     let mut previous = after;
     for node in nodes {
@@ -16645,7 +17159,7 @@ fn wrap_indented_ranges(
     )
 }
 
-/// The same wrapping, as byte offsets into `text` rather than copies of it.
+/// The lines of [`wrap_text_in`] as start and exclusive end byte offsets in `text`.
 ///
 /// What lets a run inside a paragraph be found on the page: a link is a range
 /// of the paragraph's own bytes, and turning it into a rectangle means knowing
@@ -16655,7 +17169,8 @@ fn wrap_indented_ranges(
 ///
 /// Empty for text that wraps to nothing, which [`wrap_text_in`] turns back into
 /// the single empty line every caller downstream expects.
-fn wrap_ranges(text: &str, max_width: i32, size: FontSize, face: Face) -> Vec<(usize, usize)> {
+#[must_use]
+pub fn wrap_ranges(text: &str, max_width: i32, size: FontSize, face: Face) -> Vec<(usize, usize)> {
     wrap_ranges_with(text, max_width, size, face, &[], &[], 0)
 }
 
@@ -18999,8 +19514,13 @@ fn validate_layout_nodes(
         } else if matches!(
             node.kind,
             LayoutKind::TerminalGrid | LayoutKind::TerminalCursor | LayoutKind::TerminalRun(_)
-        ) {
-            // Checked in the size the terminal is laid out and drawn in.
+        ) || (layout.prose_face == Face::Reading
+            && matches!(
+                node.kind,
+                LayoutKind::Quote(_, QuoteRole::Command | QuoteRole::Listing(_))
+            ))
+        {
+            // Both terminal cells and code in a book use the screen's own scale.
             reading_scale()
         } else if matches!(
             node.kind,
@@ -19235,6 +19755,7 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
         | LayoutKind::CoverTitle
         | LayoutKind::CoverByline
         | LayoutKind::TileBadge
+        | LayoutKind::TileCount
         | LayoutKind::Chip(_, _)
         | LayoutKind::Tab(_, _)
         | LayoutKind::PagePosition
@@ -19647,19 +20168,27 @@ fn draw_picture(surface: &mut Surface, rect: Rect, pixels: PicturePixels<'_>, cl
         }
         return;
     }
+    // Which columns of the picture go into each one on the panel. Most readers'
+    // processors are not asked to divide in hardware, and to work this out for
+    // every pixel took longer than everything else on a screen.
+    let columns: Vec<(usize, usize)> = (visible.x..visible.x + visible.width)
+        .map(|x| {
+            let column = (x - rect.x) as usize;
+            let from = column * source_width / target_width;
+            let to = max(from + 1, (column + 1) * source_width / target_width);
+            (from, to.min(source_width))
+        })
+        .collect();
     for y in visible.y..visible.y + visible.height {
         let row = (y - rect.y) as usize;
         let from_y = row * source_height / target_height;
         let to_y = max(from_y + 1, (row + 1) * source_height / target_height);
-        for x in visible.x..visible.x + visible.width {
-            let column = (x - rect.x) as usize;
-            let from_x = column * source_width / target_width;
-            let to_x = max(from_x + 1, (column + 1) * source_width / target_width);
+        for (x, &(from_x, to_x)) in (visible.x..).zip(&columns) {
             let mut total = [0u32; 3];
             let mut counted = 0u32;
             for sample_y in from_y..to_y.min(source_height) {
                 let base = sample_y * source_width;
-                for sample_x in from_x..to_x.min(source_width) {
+                for sample_x in from_x..to_x {
                     let index = base + sample_x;
                     match colour {
                         Some(colour) => {
@@ -19676,7 +20205,15 @@ fn draw_picture(surface: &mut Surface, rect: Rect, pixels: PicturePixels<'_>, cl
             if counted == 0 {
                 continue;
             }
-            let mean = |sum: u32| u8::try_from(sum / counted).unwrap_or(u8::MAX);
+            let mean = |sum: u32| {
+                let mean = match counted {
+                    1 => sum,
+                    2 => sum >> 1,
+                    4 => sum >> 2,
+                    n => sum / n,
+                };
+                u8::try_from(mean).unwrap_or(u8::MAX)
+            };
             if colour.is_some() {
                 surface.blend_colour(x, y, [mean(total[0]), mean(total[1]), mean(total[2])], 255);
             } else {
@@ -19957,6 +20494,10 @@ fn paint_layout(
     // Book controls lie on the page. Separate them with the same quiet
     // rule as the top bar and leave the raised sheet for dialogs.
     let reading_popup = prose == Face::Reading && layout.popover_anchor.is_some();
+    // Centre each line of the opening title on an EPUB page. Keep the
+    // heading's measured box, so multi-line titles, overlays and selective
+    // repaints all use exactly the same positions as the paginator.
+    let openings = book::openings(screen);
     let mut browser_popup = false;
     for (index, node) in layout.nodes.into_iter().enumerate() {
         if node.kind == LayoutKind::Overlay {
@@ -21106,15 +21647,19 @@ fn paint_layout(
                     );
                 }
             }
-            LayoutKind::Heading(level) => draw_lines(
-                surface,
-                &node.text_lines,
-                node.rect.x,
-                node.rect.y,
-                FontSize::for_heading_level(level),
-                tone::INK,
-                clip,
-            ),
+            LayoutKind::Heading(level) => {
+                let size = FontSize::for_heading_level(level);
+                let mut y = node.rect.y;
+                for line in &node.text_lines {
+                    let x = if openings.contains(&Some(node.id)) {
+                        node.rect.x + (node.rect.width - measure_text(line, size).0).max(0) / 2
+                    } else {
+                        from_right::heading_x(line, node.rect, size)
+                    };
+                    draw_text(surface, line, x, y, size, tone::INK, clip);
+                    y = y.saturating_add(size.line_height());
+                }
+            }
             LayoutKind::ColouredQuoteText(role, presentation) => {
                 if let Some(wash) = presentation.background {
                     fill_colour_clipped(surface, node.rect, wash, clip);
@@ -21181,7 +21726,7 @@ fn paint_layout(
                     // The same grey as a key on the keyboard, and the same
                     // corners as a button, so the panel reads as part of this
                     // interface rather than as a picture of a terminal.
-                    QuoteRole::Command => {
+                    QuoteRole::Command | QuoteRole::Listing(_) => {
                         fill_rounded_clipped(
                             surface,
                             node.rect,
@@ -21193,16 +21738,30 @@ fn paint_layout(
                     }
                     QuoteRole::Body => (0, 0),
                 };
-                draw_lines_in(
-                    surface,
-                    &node.text_lines,
-                    node.rect.x + left,
-                    node.rect.y + top,
-                    role.size(),
-                    role.face(prose),
-                    role.tone(),
-                    clip,
-                );
+                let code = matches!(role, QuoteRole::Command | QuoteRole::Listing(_));
+                with_run_face(prose, code, |_| {
+                    if let QuoteRole::Listing(syntax) = role {
+                        listing::draw(
+                            surface,
+                            &node.text_lines,
+                            node.rect.x + left,
+                            node.rect.y + top,
+                            syntax,
+                            clip,
+                        );
+                    } else {
+                        draw_lines_in(
+                            surface,
+                            &node.text_lines,
+                            node.rect.x + left,
+                            node.rect.y + top,
+                            role.size(),
+                            role.face(prose),
+                            role.tone(),
+                            clip,
+                        );
+                    }
+                });
             }
             // The face the layout wrapped these lines in, never a default.
             // Measuring in one face and drawing in another is what puts a line
@@ -21379,6 +21938,7 @@ fn paint_layout(
                     }
                 }
             }
+            LayoutKind::BookText => book::paint(screen, &node, surface, prose, clip),
             LayoutKind::RichText(presentation) => {
                 if let Some(text) = node.text_lines.first() {
                     if presentation.highlighted {
@@ -21397,20 +21957,32 @@ fn paint_layout(
                     if let Some(wash) = presentation.background {
                         fill_colour_clipped(surface, node.rect, wash, clip);
                     }
-                    draw_rich_text(
-                        surface,
-                        text,
-                        node.rect,
-                        FontSize::Body,
-                        if presentation.code { Face::Mono } else { prose },
-                        presentation,
-                        if presentation.muted {
-                            tone::MUTED
-                        } else {
-                            tone::INK
-                        },
-                        clip,
-                    );
+                    with_run_face(prose, presentation.code, |face| {
+                        let size = FontSize::Body;
+                        let mut rect = node.rect;
+                        // Keep the selection band on the full line. Align only the ink.
+                        if face != prose {
+                            if let (Some(base), Some(run)) =
+                                (size.ascent_in(prose), size.ascent_in(face))
+                            {
+                                rect.y = rect.y.saturating_add(base - run);
+                            }
+                        }
+                        draw_rich_text(
+                            surface,
+                            text,
+                            rect,
+                            size,
+                            face,
+                            presentation,
+                            if presentation.muted {
+                                tone::MUTED
+                            } else {
+                                tone::INK
+                            },
+                            clip,
+                        );
+                    });
                 }
             }
             // The bars themselves are only a background. Drawing them as
@@ -22325,7 +22897,7 @@ fn paint_layout(
             // Reversed out of ink: the one small thing on a row that has to
             // be seen before the row is read, and small enough that inverting
             // it costs a refresh the size of a fingernail.
-            LayoutKind::RowBadge => {
+            LayoutKind::TileCount | LayoutKind::RowBadge => {
                 fill_rounded_clipped(surface, node.rect, node.rect.height / 2, tone::INK, clip);
                 draw_centered(
                     surface,
@@ -23419,17 +23991,19 @@ pub fn byline_block_height(lines: usize, face: Face, metrics: &DisplayMetrics) -
 pub fn command_lines(text: &str, width: i32, metrics: &DisplayMetrics) -> Vec<String> {
     let (_, full_width) = quote_offsets(metrics, width, 0);
     let inset = command_inset(metrics).0;
-    wrap_command(
-        text,
-        max(1, full_width - 2 * inset),
-        QuoteRole::Command.size(),
-    )
+    with_text_scale(metrics.text_scale, || {
+        wrap_command(
+            text,
+            max(1, full_width - 2 * inset),
+            QuoteRole::Command.size(),
+        )
+    })
 }
 
 /// The most lines of a command whose panel is no taller than `room`.
 #[must_use]
 pub fn command_lines_within(room: i32, metrics: &DisplayMetrics) -> usize {
-    let line = QuoteRole::Command.size().line_height_in(Face::Mono).max(1);
+    let line = command_line_height(metrics);
     let (_, above) = command_inset(metrics);
     if room < MIN_TEXT_HEIGHT {
         return 0;
@@ -23440,11 +24014,16 @@ pub fn command_lines_within(room: i32, metrics: &DisplayMetrics) -> usize {
 /// How tall a command's panel is drawn, given how many lines it holds.
 #[must_use]
 pub fn command_block_height(lines: usize, metrics: &DisplayMetrics) -> i32 {
-    let size = QuoteRole::Command.size();
     let measured = i32::try_from(lines)
         .unwrap_or(i32::MAX)
-        .saturating_mul(size.line_height_in(Face::Mono));
+        .saturating_mul(command_line_height(metrics));
     command_height(measured, metrics)
+}
+
+fn command_line_height(metrics: &DisplayMetrics) -> i32 {
+    with_text_scale(metrics.text_scale, || {
+        QuoteRole::Command.size().line_height_in(Face::Mono).max(1)
+    })
 }
 
 /// The paper between a command's panel and its words: beside them, and
@@ -23505,6 +24084,12 @@ fn wrap_command(text: &str, width: i32, size: FontSize) -> Vec<String> {
                 line = joined;
                 continue;
             }
+            // Preserve indentation when the first token itself wraps.
+            let word = if !broken && line.is_empty() {
+                joined.as_str()
+            } else {
+                word
+            };
             broken = true;
             if !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
@@ -23514,16 +24099,19 @@ fn wrap_command(text: &str, width: i32, size: FontSize) -> Vec<String> {
                 continue;
             }
             let mut piece = word;
-            while !piece.is_empty() && !fits(piece) {
-                // The longest run of whole characters that fits, and never
-                // less than one, so a column narrower than a letter still ends.
-                let mut end = piece.chars().next().map_or(piece.len(), char::len_utf8);
-                for (index, character) in piece.char_indices().skip(1) {
-                    let next = index + character.len_utf8();
-                    if !fits(&piece[..next]) {
+            // Never split a combining sequence, or measure the entire
+            // remaining token again for every continuation line.
+            while !piece.is_empty() {
+                let mut end = 0;
+                for (index, cluster) in piece.grapheme_indices(true) {
+                    let next = index + cluster.len();
+                    if end != 0 && !fits(&piece[..next]) {
                         break;
                     }
                     end = next;
+                }
+                if end == piece.len() {
+                    break;
                 }
                 lines.push(piece[..end].to_owned());
                 piece = &piece[end..];
@@ -24808,6 +25396,29 @@ fn emphasis_skew(line: i32, down: i32) -> i32 {
     (line / 2 - down.clamp(0, line)) / 7
 }
 
+fn draw_task(surface: &mut Surface, rect: Rect, line: i32, done: bool, tone: u8, clip: Rect) {
+    let side = (line / 2).max(1);
+    let square = Rect {
+        x: rect.x,
+        y: rect.y + (line - side) / 2,
+        width: side,
+        height: side,
+    };
+    if done {
+        fill_rounded_clipped(surface, square, side / 7, tone, clip);
+        blit_vector_crisp_in(
+            surface,
+            &vector::shapes(Glyph::Check),
+            side * 3 / 4,
+            square,
+            clip,
+            tone::PAPER,
+        );
+    } else {
+        stroke_rounded_clipped(surface, square, side / 7, tone, (side / 12).max(1), clip);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_rich_text(
     surface: &mut Surface,
@@ -24820,15 +25431,49 @@ fn draw_rich_text(
     clip: Rect,
 ) {
     let line = size.line_height_in(face).max(1);
+    if let Some(done) = presentation.task {
+        // An unchecked marker may be split at its space. Keep its original
+        // advances for selections, and paint just once at the opening bracket.
+        if text.starts_with('[') {
+            draw_task(surface, rect, line, done, tone, clip);
+        }
+        return;
+    }
     // A raised or lowered run is set small, inside the line it belongs to.
     // It used to be drawn at the size of the text and moved a quarter of a
     // line, which put the top of a note's number into the line above and
     // made a paragraph with a citation in every sentence look as though its
     // lines had been set at two different leadings. The layout places the
     // run by the width it has at this size, so what follows it stands close.
+    if let Some(font) = presentation.book_font {
+        return with_reading_font(Some(font), || {
+            draw_rich_text(
+                surface,
+                text,
+                rect,
+                size,
+                face,
+                TextPresentation {
+                    book_font: None,
+                    ..presentation
+                },
+                tone,
+                clip,
+            );
+        });
+    }
+    let caps;
+    let text = if presentation.small_caps {
+        caps = text.to_uppercase();
+        &caps
+    } else {
+        text
+    };
     let size = run_size(size, presentation);
     let vertical = if presentation.superscript {
         -line / 16
+    } else if presentation.small_caps {
+        line.saturating_sub(size.line_height_in(face)) * 4 / 5
     } else if presentation.subscript {
         line.saturating_sub(size.line_height_in(face))
             .saturating_add(line / 12)
@@ -24898,6 +25543,18 @@ fn draw_rich_text(
                 clip,
             );
         }
+    }
+    if presentation.strikethrough {
+        fill_clipped(
+            surface,
+            Rect {
+                y: y + size.line_height_in(face) / 2,
+                height: (line / 22).max(1),
+                ..rect
+            },
+            tone,
+            clip,
+        );
     }
     if presentation.underline {
         fill_clipped(

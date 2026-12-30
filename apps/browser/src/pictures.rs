@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use kobo_paint::careful::or_none;
 use kobo_sdk::{Context, Header, Task, TaskId, TaskOutcome};
 use kobo_web_layout::picture_handle;
 
@@ -22,14 +23,15 @@ pub const MAX_PER_SCREEN: usize = 6;
 /// Pictures asked for per page, however far the reader turns.
 pub const MAX_PER_PAGE: usize = 48;
 
-/// What the decoder reads. Asking for these only keeps a server that can
-/// convert (Wikipedia's can) from sending AVIF, which it cannot.
+/// What the decoder reads quickly. Asking for these only keeps a server that
+/// can convert (Wikipedia's can) from sending AVIF, which takes three times as
+/// long as JPEG and is read for the sites that have nothing else.
 const ACCEPT: &str =
     "image/jpeg,image/png;q=0.9,image/webp;q=0.9,image/svg+xml;q=0.8,image/gif;q=0.7";
 
-/// Endings that name formats the decoder does not read, so they are not
-/// fetched at all.
-const UNREADABLE: [&str; 2] = [".avif", ".ico"];
+/// The ending of a format the decoder does not read, so it is not fetched at
+/// all.
+const UNREADABLE: &str = ".ico";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
@@ -203,7 +205,7 @@ impl Pictures {
                 .next()
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            if UNREADABLE.iter().any(|ending| path.ends_with(ending)) {
+            if path.ends_with(UNREADABLE) {
                 self.states.insert(image, State::Failed);
                 continue;
             }
@@ -214,7 +216,7 @@ impl Pictures {
             }
             // A full task pool is temporary. Recompute the visible images
             // when a slot opens, so a page turn also drops stale requests.
-            if context.tasks_in_flight() >= kobo_sdk::MAX_TASKS_IN_FLIGHT {
+            if context.tasks_in_flight() >= context.tasks_at_once() {
                 self.waiting_for_slot = true;
                 return;
             }
@@ -402,6 +404,9 @@ pub(crate) fn prepare_css_tile(
 /// panel still gets grey for a picture that has no colour in it, at a
 /// third of the bytes.
 pub(crate) fn prepare_for(bytes: &[u8], width: u32, height: u32, colour: bool) -> Option<Prepared> {
+    or_none(|| made_for(bytes, width, height, colour))
+}
+fn made_for(bytes: &[u8], width: u32, height: u32, colour: bool) -> Option<Prepared> {
     let decoded = if crate::svg_image::sniff(bytes) {
         crate::page_images::svg_picture(bytes)?
     } else if !crate::image_supply::supported_raster(bytes) {

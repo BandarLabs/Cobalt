@@ -1606,19 +1606,30 @@ dependencies = [
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.86"
+version = "0.3.95"
 dependencies = [
+ "base64",
+ "kobo-faces",
  "kobo-html",
  "miniz_oxide 0.9.1",
  "pulldown-cmark",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "kobo-faces"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
 ]
 
 [[package]]
 name = "kobo-flashcards-format"
-version = "0.3.86"
+version = "0.3.95"
 dependencies = [
  "flate2",
  "kobo-image",
+ "kobo-svg",
  "kobo-text",
  "resvg",
  "roxmltree",
@@ -1657,29 +1668,39 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.86"
+version = "0.3.95"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.86"
+version = "0.3.95"
 dependencies = [
  "image",
 ]
 
 [[package]]
+name = "kobo-svg"
+version = "0.3.95"
+dependencies = [
+ "roxmltree",
+ "simplecss",
+]
+
+[[package]]
 name = "kobo-text"
-version = "0.3.86"
+version = "0.3.95"
 dependencies = [
  "fontdue",
+ "kobo-faces",
  "kobo-ui",
  "rustybuzz",
+ "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.86"
+version = "0.3.95"
 dependencies = [
  "kobo-image",
  "qrcodegen",

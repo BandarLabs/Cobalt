@@ -1,0 +1,130 @@
+es||MX|es-419
+%locale
+signs * MXN=$ XPF=CFPF
+compact 3=~k 6=~M 10:9=k~M 12=~B
+dates d/M/y|M/y|d/M|d MMM y|MMM y|d MMM|d 'de' MMMM 'de' y|MMMM 'de' y|d 'de' MMMM|EEEE, d 'de' MMMM 'de' y|d MMM y|dd/MM/yy
+weekday E, @^s3=E, d 'de' MMM 'de' y^s2=E d 'de' MMM^d=E d
+two-digits 
+short-months ene,feb,mar,abr,may,jun,jul,ago,sep,oct,nov,dic
+%relative
+
+0=ahora;en # s;hace # s
+0=ahora;en # s;hace # s
+
+
+
+
+0=esta hora;1en # h|5en # h;hace # h
+0=esta hora;1en # h|5en # h;hace # h
+
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;1en # día|5en # días;1hace # día|5hace # días
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;1en # día|5en # días;1hace # día|5hace # días
+-1=la semana pasada|0=esta semana|1=la semana próxima;1dentro de # semana|5dentro de # semanas;1hace # semana|5hace # semanas
+-1=sem. pas.|0=esta sem.|1=próx. sem.;en # sem.;hace # sem.
+-1=sem. pas.|0=esta sem.|1=próx. sem.;en # sem.;hace # sem.
+-1=el mes pasado|0=este mes|1=el mes próximo;1en # mes|5en # meses;1hace # mes|5hace # meses
+-1=el mes pasado|0=este mes|1=el mes próximo;en # m;hace # m
+-1=el mes pasado|0=este mes|1=el mes próximo;en # m;hace # m
+-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre;1en # trimestre|5dentro de # trimetres;1hace # trimestre|5hace # trimestres
+-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre;1en # trim.|5en # trim;hace # trim.
+-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre;en # trim.;hace # trim.
+-1=el año pasado|0=este año|1=el año próximo;1dentro de # año|5dentro de # años;1hace # año|5hace # años
+-1=el año pasado|0=este año|1=el año próximo;en # a;hace # a
+-1=el año pasado|0=este año|1=el año próximo;en # a;hace # a
+%units
+
+
+1# byte|5# bytes;1# B|5# byte;#B
+
+1# centímetro|5# centímetros;# cm;1# cm|5#cm
+1# día|5# días;;#d
+1# grado|5# grados;# grados
+
+1# onza líquida|5# onzas líquidas;# fl oz;#fl oz
+
+
+
+1# gigabyte|5# gigabytes;# GB;1# GB|5#GB
+
+
+
+
+1# kilobit|5# kilobits;# kb;1# kb|5#kb
+
+1# kilogramo|5# kilogramos;# kg;1# kg|5#kg
+1# kilómetro|5# kilómetros;# km;1# km|5#km
+
+
+
+
+
+
+
+
+1# milímetro|5# milímetros;# mm;1# mm|5#mm
+
+
+1# mes|5# meses;1# m.|5# m;#m
+
+
+
+
+
+
+
+1# terabit|5# terabits;# Tb;1# Tb|5#Tb
+1# terabyte|5# terabytes;# TB;1# TB|5#TB
+1# semana|5# semanas;1# sem.|5# sem;#sem
+
+1# año|5# años;# a;#a
+%per
+
+
+
+=;@/B;=
+
+
+=;@/d;=
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=
+%names
+;;;;Bosnia y Herzegovina;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;punyabí;;;;;;;;;;;suajili;;;;;;;;;;
+

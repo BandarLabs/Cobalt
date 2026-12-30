@@ -2,9 +2,13 @@
 
 Read web pages the way you read a book: laid out in pages, turned with a tap.
 
+Browse is still new. Some sites may look wrong or stop working. Use your phone
+or computer for banking and payments.
+
 <table>
 <tr>
-<td colspan="2" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="Try the sample pages offline"><br>Try the sample pages offline</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="Read an article a page at a time"><br>Read an article a page at a time</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/links.png" alt="Every link on a page, in a list"><br>Every link on a page, in a list</td>
@@ -14,7 +18,7 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 
 ## Reading and navigation
 
-Browse opens Bing unless you choose **Set as home** on another page. Words typed in the address bar search Bing. Open **More → Page tools** for Bookmarks, History and Downloads.
+Browse opens Bing. Choose Google, DuckDuckGo or Kagi under **Settings → Start page**, or **Set as home** on any other page. Words typed in the address bar are searched on the site chosen in Settings. Open **More → Page tools** for Bookmarks, History and Downloads.
 
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that
@@ -62,18 +66,13 @@ For the repeatable desktop comparison with Chrome, see the
 [Web Platform Tests runner](tests/wpt/README.md). It checks the native
 Page painter. Reader deliberately reflows text to fit the panel.
 
-## Optional JavaScript rendering
+## Pages without JavaScript
 
-Browse loads pages directly on the reader. Open **…** and choose **Render
-with JavaScript** to send the current public HTTPS address to a paired computer.
-The same menu is available when a site refuses a request. The choice applies
-to this page only. A normal reload uses the reader again.
-The menu explains setup if needed. The paired computer receives the address,
-including the query and any explicit port. Private hosts and addresses with
-fragments stay local. Snapshot pairing returns a read-only page.
-[Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
-committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
-to return to the local page.
+Pages run their scripts on the reader. When a page is slow or misbehaves,
+open **…** and choose **Render without JavaScript**. The page loads again as
+it came, with what its site made for browsers that run no scripts. The choice
+is about this page only and stays until you choose **Render with JavaScript**
+in the same place.
 
 ## Export to Reader
 
@@ -88,11 +87,12 @@ scripts, and holds pages too large for the reader. If the computer does
 not answer within a minute, or has no book for the page, export runs on
 the Kobo as below, with no extra message.
 
-Export on the Kobo uses the page already open. It includes available
-cached pictures and never resubmits a form or needs a paired computer.
-If Browse could not keep the complete source or could not find an article,
-it explains why the page was not saved. For large pages, use Send to Kobo
-from your computer.
+Export on the Kobo uses the same article in Page view and Reader, even
+when the text view shows only part of a long page. It includes available
+cached pictures and never resubmits a form. If the page is still loading,
+go back to the page, wait for it to finish and choose **Export to Reader**
+again. If Browse could not keep the complete source or find an article,
+it explains why the page was not saved.
 
 ## Downloads
 

@@ -1,0 +1,412 @@
+//! Where boxes stand, as scripts see it.
+
+use crate::net::Offline;
+use crate::{LivePage, Options};
+
+/// What a script in a page with these elements comes to.
+fn told(html: &str, script: &str) -> String {
+    let options = Options {
+        fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+    p.read(&format!("<!DOCTYPE html><body style=margin:0>{html}"));
+    p.end();
+    p.eval(script).unwrap()
+}
+
+#[test]
+fn a_script_is_told_every_track_of_a_grid_in_pixels_with_its_names() {
+    let tracks = "['Columns', 'Rows'].map(x => getComputedStyle(g)['gridTemplate' + x]).join(';')";
+    let html = "<div id=g style='display:grid;width:100px;
+        grid-template-columns:[a] repeat(2, 20px [b]) 1fr'><p style='margin:0;height:10px'></div>";
+    assert_eq!(told(html, tracks), "[a] 20px [b] 20px [b] 60px;10px");
+    let html = "<div id=g style='display:grid;grid-template-columns:none'></div>";
+    assert_eq!(told(html, tracks), "none;none");
+}
+
+#[test]
+fn a_script_is_told_what_automatic_margins_and_shares_have_come_to() {
+    let html = "<div style='width:100px'>
+        <div id=d style='width:40px;margin:0 auto;padding-top:10%'></div></div>";
+    let ask = "let s = getComputedStyle(d); [s.marginLeft, s.paddingTop].join(' ')";
+    assert_eq!(told(html, ask), "30px 10px");
+}
+
+#[test]
+fn a_cell_puts_its_contents_where_the_newer_of_two_properties_says() {
+    let html = "<table cellspacing=0><tr><td id=d style='height:50px;padding:0;align-content:end'>
+        <p id=p style='margin:0;height:10px'></table>";
+    assert_eq!(told(html, "'' + p.offsetTop"), "40");
+}
+
+#[test]
+fn a_field_that_takes_a_share_of_a_row_gives_way_to_what_stands_beside_it() {
+    let html = "<div style='display:flex;width:300px'><p style='flex:0 0 250px'></p>
+        <input id=i style='width:100%;padding:0;margin:0;border:0'></div>";
+    assert_eq!(told(html, "'' + i.offsetWidth"), "50");
+}
+
+#[test]
+fn a_field_fills_its_cell_of_a_grid_and_a_tick_does_not() {
+    let html = "<div style='display:grid;width:300px'><input id=i style='box-sizing:border-box'>
+        <input id=t type=checkbox></div>";
+    assert_eq!(
+        told(html, "i.offsetWidth + ' ' + (t.offsetWidth < 30)"),
+        "300 true"
+    );
+}
+
+#[test]
+fn a_row_or_a_column_that_is_put_away_takes_no_room_and_leaves_the_others_as_they_were() {
+    let table = |row: &str, column: &str| {
+        format!(
+            "<style>td{{padding:0}}p{{margin:0;width:20px;height:10px}}</style>
+            <table id=t cellspacing=5><col><col style='{column}'>
+            <tr><td><p><td><p><tr style='{row}'><td><p><td id=d><p style='width:40px'></table>"
+        )
+    };
+    let ask = "[t.offsetWidth, t.offsetHeight, d.offsetWidth, d.offsetHeight].join(' ')";
+    let away = "visibility:collapse";
+    assert_eq!(told(&table("", ""), ask), "75 35 40 10");
+    assert_eq!(told(&table(away, ""), ask), "75 20 0 0");
+    assert_eq!(told(&table("", away), ask), "30 35 0 0");
+    let again = "e => { let r = t.rows[1].style; r.visibility = ''; return t.offsetHeight }";
+    assert_eq!(told(&table(away, ""), &format!("'' + ({again})()")), "35");
+}
+
+#[test]
+fn a_sticky_box_that_fits_between_no_edges_stays_at_the_one_where_things_begin() {
+    let html = "<div id=s style='height:100px;overflow:hidden;position:relative'>
+        <div style='height:200px'></div>
+        <div id=d style='position:sticky;top:20px;bottom:0;height:200px'></div>
+        <div style='height:200px'></div></div>";
+    let ask = "[0, 160, 500].map(y => { s.scrollTop = y; return d.offsetTop }).join(' ')";
+    assert_eq!(told(html, ask), "20 180 400");
+}
+
+#[test]
+fn a_sticky_box_in_another_one_goes_only_as_far_as_that_has_not_taken_it() {
+    let html = "<div id=s style='height:100px;overflow:hidden;position:relative'>
+        <div style='height:100px'></div>
+        <div id=a style='position:sticky;top:10px;height:50px'>
+        <div id=b style='position:sticky;top:15px;height:10px'></div></div>
+        <div style='height:500px'></div></div>";
+    let ask = "s.scrollTop = 200; a.offsetTop + ' ' + b.offsetTop";
+    assert_eq!(told(html, ask), "210 5");
+}
+
+#[test]
+fn what_is_moved_or_made_larger_by_a_transform_can_be_scrolled_to_where_it_is_shown() {
+    let html = "<div id=s style='width:100px;height:100px;overflow:auto'>
+        <div id=d style='width:50px;height:50px;transform:translate(200px,300px)'></div></div>";
+    let ask = "let a = s.scrollWidth + ' ' + s.scrollHeight;
+        d.style.transform = 'scale(4)'; a + ' ' + s.scrollWidth + ' ' + s.scrollHeight";
+    assert_eq!(told(html, ask), "250 350 125 125");
+}
+
+#[test]
+fn a_box_without_a_size_makes_nothing_to_scroll_to() {
+    let html = "<div id=s style='width:100px;height:100px;overflow:auto'>
+        <div style='position:relative;left:500px;top:300px;width:0;height:0'></div></div>";
+    assert_eq!(
+        told(html, "s.scrollWidth + ' ' + s.scrollHeight"),
+        "100 100"
+    );
+}
+
+#[test]
+fn what_is_shown_before_the_first_corner_of_a_box_makes_nothing_to_scroll_to() {
+    let html = "<div id=s style='width:100px;height:100px;overflow:auto;position:relative'>
+        <div style='position:absolute;left:300px;top:-300px;width:50px;height:50px'></div></div>";
+    assert_eq!(
+        told(html, "s.scrollWidth + ' ' + s.scrollHeight"),
+        "100 100"
+    );
+}
+
+#[test]
+fn a_share_of_a_cell_fills_it_and_does_not_go_down_as_well() {
+    let html = "<table cellspacing=0><tr><td style='padding:0;height:50px'>
+        <div id=d style='height:100%'></div></table>";
+    assert_eq!(told(html, "d.offsetTop + ' ' + d.offsetHeight"), "0 50");
+}
+
+#[test]
+fn a_table_that_is_higher_than_its_rows_gives_that_to_those_nothing_is_said_about() {
+    let html = "<style>td{padding:0}</style><table id=t cellspacing=0 style='height:300px'>
+        <tr style='height:50px'><td><tr><td><tr style='height:20%'><td></table>";
+    let ask = "[...t.rows].map(r => r.offsetHeight).join(' ')";
+    assert_eq!(told(html, ask), "50 190 60");
+}
+
+#[test]
+fn a_cell_that_may_only_be_so_wide_does_not_grow_with_its_words() {
+    let html = "<table cellspacing=0 style='width:100px'><tr><td>a
+        <td id=d style='max-width:10px;padding:0;overflow:hidden;white-space:nowrap'>many words";
+    assert_eq!(told(html, "d.offsetWidth < 60"), "true");
+}
+
+#[test]
+fn a_form_between_the_rows_of_a_table_is_not_shown() {
+    let html = "<table><tr><form id=f><td>a</form></table><form id=g></form>";
+    let ask = "[f, g].map(x => getComputedStyle(x).display).join(' ')";
+    assert_eq!(told(html, ask), "none block");
+}
+
+#[test]
+fn a_script_is_told_the_short_form_of_what_is_said_about_columns_and_spaces() {
+    let ask = "let s = d.style, out = [];
+        for (let [p, v] of [['columns', 'auto 10em'], ['columns', '2 1px / 3px'],
+            ['whiteSpace', 'discard-after preserve'], ['whiteSpace', 'collapse nowrap'],
+            ['counterReset', 'a b 3'], ['textBox', 'text alphabetic trim-end'],
+            ['writingMode', 'tb-rl'], ['content', 'counter(a, none)']]) {
+            s.cssText = ''; s[p] = v; out.push(s[p]);
+        }
+        out.join(';')";
+    let said =
+        "10em;1px 2 / 3px;preserve discard-after;nowrap;a 0 b 3;trim-end alphabetic;vertical-rl;";
+    assert_eq!(told("<div id=d></div>", ask), said);
+}
+
+#[test]
+fn items_in_lanes_go_where_there_is_room_first() {
+    let html = "<style>.l { display: grid-lanes; width: 100px; grid-template-columns: 50px 50px;
+         position: relative } .l > * { height: 40px }</style>
+         <div class=l><i style='height: 60px'></i><i></i><i id=a></i>
+         <i id=b style='grid-column: span 2'></i><i id=c></i></div>
+         <div class=l id=d style='grid-auto-flow: dense'><i style='height: 90px'></i><i></i>
+         <i style='grid-column: span 2'></i><i id=e></i></div>
+         <div class=l id=f style='grid-template: 30px 30px / none; height: 60px'>
+         <i style='width: 20px'></i><i style='width: 5px'></i><i id=g></i></div>";
+    let at = "[a, b, c, e, g].map(x => x.offsetLeft + ' ' + x.offsetTop).join()";
+    assert_eq!(told(html, at), "50 40,0 80,0 120,50 40,20 0");
+    let tracks = "[d, f].map(x => getComputedStyle(x).gridTemplateRows).join()";
+    assert_eq!(told(html, tracks), "none,30px 30px");
+}
+
+#[test]
+fn lanes_come_as_often_as_what_is_in_them_has_room() {
+    let html = "<div id=a style='display: grid-lanes; width: 300px; gap: 10px;
+         grid-template-columns: repeat(auto-fit, max-content)'>
+         <i style='width: 90px'></i><i style='width: 40px'></i></div>";
+    let tracks = "getComputedStyle(a).gridTemplateColumns";
+    assert_eq!(told(html, tracks), "90px 90px 0px");
+}
+
+#[test]
+fn attributes_tell_the_shape_of_a_picture_until_it_is_there() {
+    let html = "<img id=a width=10 height=20 style='width:50px;height:auto'>
+        <input id=b type=image width=.5 height=20><canvas id=c width=2.5 height=1></canvas>";
+    let ask = "[a, b, c].map(x => getComputedStyle(x).aspectRatio).join() + a.offsetHeight";
+    assert_eq!(told(html, ask), "auto 10 / 20,auto,auto 2 / 1100");
+}
+
+#[test]
+fn a_list_tells_its_counter_and_a_button_is_never_part_of_a_table() {
+    let html = "<ol start=5 id=a><li value=8 id=b></ol><button id=c style='display:table-cell'>
+        x</button><i id=d>y</i>";
+    let ask = "[getComputedStyle(a).counterReset, getComputedStyle(b).counterSet,
+        d.offsetLeft >= c.offsetWidth].join()";
+    assert_eq!(told(html, ask), "list-item 4,list-item 8,true");
+}
+
+#[test]
+fn a_box_in_a_line_stands_there_with_the_line_a_page_chooses() {
+    let html = "<div style='font:20px/20px monospace'><i id=a>x</i>
+        <div id=b style='display:inline-block;baseline-source:first'>x<br>x<br>x</div></div>";
+    assert_eq!(
+        told(html, "Math.abs(b.offsetTop - a.offsetTop) < 3"),
+        "true"
+    );
+}
+
+#[test]
+fn words_for_a_box_come_to_what_other_boxes_would_have_said() {
+    let html = "<style>#a::first-letter, #a::first-line { display: flex }</style>
+        <p id=a>x<p id=b style='display:-webkit-box;-webkit-box-orient:vertical;
+        -webkit-line-clamp:2'>x<p id=c style='display:math'>x<p id=d style='display:flow'>x";
+    let ask = "[[a, '::first-letter'], [a, '::first-line'], [b], [c], [d]]
+        .map(x => getComputedStyle(...x).display).join()";
+    assert_eq!(told(html, ask), "inline,inline,flow-root,inline,block");
+}
+
+#[test]
+fn a_page_says_how_strictly_signs_are_kept_off_the_beginning_of_a_line() {
+    let html = "<style>div { font: 10px/10px monospace; width: min-content }</style>
+        <div id=a>\u{6587}\u{3041}</div><div id=b style='line-break:strict'>\u{6587}\u{3041}</div>
+        <div id=c>\u{6587}\u{3005}</div><div id=d style='line-break:loose'>\u{6587}\u{3005}</div>
+        <div id=e style='line-break:loose'>\u{6587}\u{30fb}</div>
+        <div id=f lang=ja style='line-break:loose'>\u{6587}\u{30fb}</div>";
+    let ask = "[a, b, c, d, e, f].map(x => x.offsetHeight / 10).join()";
+    assert_eq!(told(html, ask), "2,1,1,2,1,2");
+}
+
+#[test]
+fn text_beside_a_round_box_follows_its_corners_and_the_room_around_them() {
+    let html = "<style>div { float: left; width: 100px; height: 100px; border-radius: 50px }
+        body { font: 10px/10px monospace } p { margin: 0; clear: both }</style>
+        <p><div style='shape-outside:border-box'></div><i id=a>x</i></p>
+        <p><div style='shape-outside:inset(0 0 0 0);shape-margin:10px;margin-right:10px'></div>
+        <br><i id=b>x</i></p>";
+    let ask = "[a.offsetLeft <= 80 && a.offsetLeft > 70, b.offsetLeft].join()";
+    assert_eq!(told(html, ask), "true,110");
+}
+
+#[test]
+fn paths_and_shapes_are_told_step_by_step() {
+    let ask = "let s = d.style, out = [];
+        for (let v of ['path(\"M0,0h5v5z\")', 'path(\"no\")', 'xywh(0 1px 2% 3px)',
+            'shape(from center, curve to left top with 1px 2px from origin, hline to right)']) {
+            s.clipPath = ''; s.clipPath = v; out.push(getComputedStyle(d).clipPath);
+        }
+        out.join(';')";
+    let said = "path(\"M 0 0 h 5 v 5 Z\");none;inset(1px 98% calc(100% - 4px) 0px);\
+        shape(from 50% 50%, curve to 0% 0% with 1px 2px, hline to 100%)";
+    assert_eq!(told("<div id=d></div>", ask), said);
+}
+
+#[test]
+fn a_script_is_told_where_something_is_that_is_left_out() {
+    let html = "<div id=a style='width:200px;content-visibility:hidden'>
+        <div style='height:10px'></div><div id=b style='width:50%;height:20px'></div></div>
+        <p id=c>x</p>";
+    let ask = "let high = a.offsetHeight, below = c.offsetTop;
+        let r = b.getBoundingClientRect();
+        [high, r.width, r.top - a.getBoundingClientRect().top, a.offsetHeight,
+         c.offsetTop - below, document.elementFromPoint(r.x + 5, r.y + 5) == b,
+         getComputedStyle(b).width, a.innerText].join()";
+    assert_eq!(told(html, ask), "0,100,10,0,0,false,100px,");
+}
+
+#[test]
+fn a_box_keeps_the_size_it_had_when_its_contents_are_left_out() {
+    let html = "<style>.off { content-visibility: hidden }</style>
+        <div id=a style='contain-intrinsic-height:auto 7px'><p style='height:33px;margin:0'></div>";
+    let options = Options {
+        fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+        frame: std::time::Duration::ZERO,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+    p.read(html);
+    p.end();
+    p.eval("a.offsetHeight; requestAnimationFrame(() => {})")
+        .unwrap();
+    for _ in 0..50 {
+        p.step(std::time::Duration::ZERO);
+    }
+    let ask = "a.className = 'off'; let first = a.offsetHeight; a.style.containIntrinsicHeight =
+        '7px'; first + ' ' + a.offsetHeight";
+    assert_eq!(p.eval(ask).unwrap(), "33 7");
+}
+
+#[test]
+fn a_grid_that_does_not_go_by_its_contents_is_as_large_as_its_tracks() {
+    let html = "<div id=a style='display:inline-grid;contain:size;grid:30px auto / 70px auto'>
+        <p style='width:500px;height:400px'></div>";
+    assert_eq!(told(html, "a.offsetWidth + ' ' + a.offsetHeight"), "70 30");
+}
+
+#[test]
+fn a_table_in_vertical_writing_has_its_rows_beside_each_other() {
+    let html = "<table id=t cellspacing=0 style='writing-mode:vertical-rl;height:100px'>
+        <caption style='width:7px'></caption>
+        <tr><td id=a style='padding:0;width:20px;height:30px'><td id=b style='padding:0'>
+        <tr><td id=c style='padding:0;width:40px'><td></table>";
+    let ask = "[t, a, b, c].map(e => { let r = e.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height].map(Math.round) }).join(' ')";
+    assert_eq!(
+        told(html, ask),
+        "0,0,67,100 40,0,20,30 40,30,20,70 0,0,40,30"
+    );
+}
+
+#[test]
+fn a_script_is_told_how_far_something_placed_is_from_the_sides_around_it() {
+    let html = "<div style='position:relative;width:200px;height:100px;border:3px solid'>
+        <p id=a style='position:absolute;margin:1px;left:10%;width:30px;height:20px'></p>
+        <p id=b style='position:relative;margin:0;right:5px;bottom:auto'>x</p>
+        <p id=c style='left:10%'></p></div>";
+    let ask = "[a, b, c].map(e => { let s = getComputedStyle(e);
+        return [s.top, s.right, s.bottom, s.left].join() }).join(' ')";
+    let said = "0px,148px,78px,20px 0px,5px,0px,-5px auto,auto,auto,10%";
+    assert_eq!(told(html, ask), said);
+}
+
+#[test]
+fn a_field_lies_along_vertical_lines() {
+    let html = "<input type=range id=a><input type=range id=b style='writing-mode:vertical-lr'>";
+    let ask = "a.offsetWidth == b.offsetHeight && a.offsetHeight == b.offsetWidth";
+    assert_eq!(told(html, ask), "true");
+}
+
+#[test]
+fn a_column_ends_where_a_page_says_so() {
+    let html = "<div style='columns:3;width:300px;column-gap:0;column-fill:auto'>
+        <p id=a style='height:10px;margin:0;break-after:column'></p>
+        <p id=b style='height:40px;margin:0'></p>
+        <p id=c style='height:20px;margin:0;-webkit-column-break-before:always'></p></div>
+        <div id=d>x</div>";
+    let ask = "[a, b, c].map(e => e.offsetLeft + ' ' + e.offsetTop).join() + d.offsetTop";
+    assert_eq!(told(html, ask), "0 0,100 0,200 040");
+    // In another column there is only as much room as that has.
+    let html = "<div style='columns:2;width:300px;height:50px'><div style='columns:2;
+        column-fill:auto'><p style='height:20px;margin:0'></p>
+        <p id=a style='height:20px;margin:0'></p></div></div>";
+    assert_eq!(told(html, "a.offsetTop"), "0");
+}
+
+#[test]
+fn shares_of_a_height_reach_further_in_documents_of_old() {
+    let html = "<body style='margin:10px'><div><p id=a style='height:50%;margin:0'></div>
+        <div style='height:80px'><div><p id=b style='height:25%;margin:0;top:50%'></div></div>
+        <table height=100px><td><p id=c style='height:50%;margin:0'></table>";
+    let options = Options {
+        fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://a.test/", options, Box::new(Offline::new()));
+    p.read(html);
+    p.end();
+    let ask = "[a.offsetHeight * 2 == innerHeight - 20, b.offsetHeight, c.offsetHeight].join()";
+    assert_eq!(p.eval(ask).unwrap(), "true,20,47");
+}
+
+#[test]
+fn the_old_names_of_breaks_tell_pages_from_columns() {
+    let html = "<p id=a style='page-break-before: always '>
+        <p id=b style='-webkit-column-break-after:always'>
+        <p id=c style='page-break-before:column'><p id=d style='page-break-inside:avoid'>";
+    let ask = "[a.style.breakBefore, a.style.pageBreakBefore, b.style.breakAfter,
+        c.style.breakBefore, d.style.breakInside, getComputedStyle(a).pageBreakBefore].join()";
+    assert_eq!(told(html, ask), "page,always,column,,avoid,always");
+}
+
+#[test]
+fn a_box_turned_about_its_own_middle_reaches_no_further_in_columns() {
+    let html = "<div id=s style='columns:3;width:300px;height:100px;column-gap:0;column-fill:auto;
+        overflow:auto'><div id=d style='height:200px'></div></div>";
+    let ask = "let all = [s.scrollWidth];
+        for (let t of ['rotate(180deg)', 'translateX(100px)', 'translateX(200px)']) {
+            d.style.transform = t; all.push(s.scrollWidth) } all.join()";
+    assert_eq!(told(html, ask), "300,300,300,400");
+}
+
+#[test]
+fn an_item_on_the_last_line_of_two_rows_does_not_say_where_the_first_line_is() {
+    let html = "<div style='display:flex;align-items:baseline'>
+        <div id=a style='display:grid;grid-template:50px 50px/50px'>
+            <div style='grid-area:1/1;height:20px;align-self:start'></div>
+            <div style='grid-area:1/1/3/2;height:90px;align-self:last baseline'></div></div>
+        <div id=b style='width:10px;height:60px'></div></div>";
+    assert_eq!(told(html, "a.offsetTop - b.offsetTop"), "40");
+}
+
+#[test]
+fn a_share_of_a_width_that_is_not_known_goes_by_the_shape_and_what_is_inside() {
+    let html = "<style>.f{width:fit-content}.r{width:100%;aspect-ratio:1/2;height:100px}</style>
+        <div class=f id=a><div class=r></div></div>
+        <div class=f id=b><div class=r><div style='width:80px'></div></div></div>";
+    assert_eq!(told(html, "a.offsetWidth + ' ' + b.offsetWidth"), "50 80");
+}

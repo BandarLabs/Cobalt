@@ -16,13 +16,13 @@
 <meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/arxiv.png">
 <meta property="og:image:width" content="1072">
 <meta property="og:image:height" content="1448">
-<meta property="og:image:alt" content="Recent Artificial Intelligence papers in Preprints">
+<meta property="og:image:alt" content="Fields in Preprints with subject counts and a button to search arXiv">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Preprints: research preprints on Kobo | Cobalt">
 <meta name="twitter:description" content="Browse the newest arXiv preprints in any category, grouped under arXiv's own headings, or search the archive, then read the abstract and the paper's HTML rendering on the panel instead of downloading a PDF. Keep preprints with their figures for offline reading on your Kobo. Preprints is an unofficial reader and is not affiliated with or endorsed by arXiv. Thank you to arXiv for use of its open access interoperability. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/arxiv.png">
-<meta name="twitter:image:alt" content="Recent Artificial Intelligence papers in Preprints">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-OwQj2urve5Lm/af4r/kMN6totC1hRZWaz1cx2vWU6I8='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta name="twitter:image:alt" content="Fields in Preprints with subject counts and a button to search arXiv">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-yULaGoE/gZKx9tk7oGXXt5ENDtCbaaPBai44t3gooVQ='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -36,12 +36,12 @@
         "url": "https://bandarlabs.github.io/Cobalt/media/site/apps/arxiv.png",
         "width": 1072,
         "height": 1448,
-        "caption": "Recent Artificial Intelligence papers in Preprints"
+        "caption": "Fields in Preprints with subject counts and a button to search arXiv"
       },
       "applicationSuite": "Cobalt",
       "applicationCategory": "ReferenceApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "1.4.26",
+      "softwareVersion": "1.4.30",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -92,7 +92,7 @@
     </nav>
   </div>
 </header>
-<main data-app-id="arxiv" data-minimum-cobalt-version="0.3.78">
+<main data-app-id="arxiv" data-minimum-cobalt-version="0.3.94">
   <div class="app-head wrap">
     <div>
       <p class="crumb"><a href="../../#apps">Apps</a> / <a href="../../#reading">Reading and listening</a></p>
@@ -103,21 +103,23 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/arxiv">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>1.4.26</dd></div>
-        <div><dt>Needs</dt><dd>Cobalt 0.3.78 or newer</dd></div>
-        <div><dt>May use</dt><dd>The network</dd></div>
+        <div><dt>Version</dt><dd>1.4.30</dd></div>
+        <div><dt>Needs</dt><dd>Cobalt 0.3.94 or newer</dd></div>
+        <div><dt>May use</dt><dd>The network, the front light</dd></div>
       </dl>
     </div>
     <figure class="reader">
       <div class="reader-body">
         <div class="reader-screen">
-          <img src="../../media/site/apps/arxiv.png" width="1072" height="1448" alt="Recent Artificial Intelligence papers in Preprints">
+          <img src="../../media/site/apps/arxiv.png" width="1072" height="1448" alt="Fields in Preprints with subject counts and a button to search arXiv">
         </div>
       </div>
     </figure>
   </div>
   <section class="gallery wrap" aria-label="Preprints screenshots">
     <div class="strip">
+      <figure><span class="panel-shot"><img src="../../media/site/apps/arxiv/subjects.png" width="1072" height="1448" loading="lazy" alt="Preprints: Browse papers by field"></span><figcaption>Browse papers by field</figcaption></figure>
+      <figure><span class="panel-shot"><img src="../../media/site/apps/arxiv/group.png" width="1072" height="1448" loading="lazy" alt="Preprints: Choose a subject in Computer Science"></span><figcaption>Choose a subject in Computer Science</figcaption></figure>
       <figure><span class="panel-shot"><img src="../../media/site/apps/arxiv/listing.png" width="1072" height="1448" loading="lazy" alt="Preprints: Recent Artificial Intelligence papers"></span><figcaption>Recent Artificial Intelligence papers</figcaption></figure>
       <figure><span class="panel-shot"><img src="../../media/site/apps/arxiv/abstract.png" width="1072" height="1448" loading="lazy" alt="Preprints: Read the abstract before opening the paper"></span><figcaption>Read the abstract before opening the paper</figcaption></figure>
       <figure><span class="panel-shot"><img src="../../media/site/apps/arxiv/formulas.png" width="1072" height="1448" loading="lazy" alt="Preprints: Numbered equations in the text"></span><figcaption>Numbered equations in the text</figcaption></figure>
@@ -159,8 +161,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 1.4.26</h2>
-    <p>Show line drawings and large photographs in papers. They were left out before.</p>
+    <h2>New in 1.4.30</h2>
+    <p>Abstracts keep their paragraph breaks, and papers have more space between paragraphs. Full text opens your offline copy. You can move to another paper while a download finishes.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

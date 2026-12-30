@@ -195,13 +195,17 @@ pub const APP_MARK_VERSION: u8 = 18;
 /// refuse.
 pub const NOTICES_VERSION: u8 = 18;
 
-/// The protocol whose runtime deletes a delivered article for Books,
-/// [`DeviceRequest::RemoveArticle`].
+/// The protocol whose runtime deletes a book or an article for Books,
+/// [`DeviceRequest::RemoveDocument`].
 ///
 /// On a tag of its own, as the notices are, so the version did not move.
 /// Books ships with the runtime, so the two only disagree between an update
 /// applied mid-session and the next start, and Books sends this only from a
 /// confirmation the owner tapped, so that window is one tap wide.
+///
+/// It deleted only articles at first. A runtime from then refuses a book as
+/// it refuses a file that is not there, so nothing about the wire changed
+/// when books were allowed.
 pub const ARTICLES_VERSION: u8 = 18;
 
 /// The protocol whose runtime keeps the time zone the owner picked,
@@ -416,7 +420,11 @@ pub const PDF_VERSION: u8 = 20;
 /// on the next page. A reading flag of two selects the narrower EPUB margins.
 /// Earlier versions keep their original alignment byte and reading flag.
 pub const SWEEP_VERSION: u8 = 21;
-pub const VERSION: u8 = 21;
+/// A rectangle in PDF page coordinates, independent of output resolution.
+pub const PDF_REGION_VERSION: u8 = 22;
+/// Rich runs can select an embedded face, small capitals and fixed pitch.
+pub const BOOK_TYPE_VERSION: u8 = 22;
+pub const VERSION: u8 = 22;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -428,8 +436,10 @@ pub mod channel;
 pub mod durability;
 mod keys;
 mod notices;
+pub mod packed;
 mod pencil;
 pub mod printed;
+pub mod sockets;
 
 pub use keys::{Key, KeyModifiers, KeyPress};
 
@@ -469,7 +479,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 12] = [
+pub const ACCEPTED_VERSIONS: [u8; 13] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -484,6 +494,7 @@ pub const ACCEPTED_VERSIONS: [u8; 12] = [
     TERMINAL_STYLE_VERSION,
     PINCH_VERSION,
     PDF_VERSION,
+    SWEEP_VERSION,
     VERSION,
 ];
 
@@ -538,6 +549,56 @@ pub struct Frame {
 /// frame budget on its own.
 pub const MAX_URL_LEN: usize = 2048;
 
+/// The longest address a `Fetch` or a `Post` may go to. An `Update` changes
+/// something at an address its author wrote, and keeps to [`MAX_URL_LEN`].
+///
+/// It was [`MAX_URL_LEN`], and sites that put the names of all their parts in
+/// one address go past it: one of the most visited has its main script at an
+/// address of 2,809 bytes. Servers take 8 to 16 KB. This is also the longest
+/// that any text in a frame may be, so the frame is written as before.
+///
+/// A runtime from before ends the session at a longer one than
+/// [`MAX_URL_LEN`], so an application sends one only where the runtime has
+/// offered to take it when it started the application.
+pub const MAX_TASK_URL_LEN: usize = 16 * 1024;
+const _: () = assert!(MAX_TASK_URL_LEN <= MAX_STRING_LEN);
+
+/// The control header of a `Post` whose body is a request written out in
+/// full. It never leaves the reader.
+pub const EXCHANGE_HEADER: &str = "x-cobalt-exchange";
+
+/// The control header that says how the body of a request written out in full
+/// comes, when it is not the text behind it.
+///
+/// `packed` says that the text is the body written with [`packed::pack`]. A
+/// number says that nothing is behind the request and that a body of so many
+/// bytes follows in pieces, each a `Post` with [`PIECE_HEADER`]. It never
+/// leaves the reader, and an application uses it only where the runtime has
+/// offered to take a body that way when it started the application.
+pub const BODY_HEADER: &str = "x-cobalt-body";
+
+/// The control header of a `Post` that carries the next piece of a body, with
+/// the number of the task that sends it. Its own body is the piece, written
+/// with [`packed::pack`]. It is answered when the runtime wants another one,
+/// so there are never more than two of them in the runtime's memory, however
+/// slow the radio and however long the body.
+pub const PIECE_HEADER: &str = "x-cobalt-piece";
+
+/// The most bytes one such piece may hold. A multiple of seven, which packs
+/// without a rest.
+pub const MAX_PIECE: usize = 7 * 32 * 1024;
+
+/// The longest body that can be sent in pieces.
+pub const MAX_PIECED_BODY: u32 = 16 * 1024 * 1024;
+
+/// Whether a `Post` with these headers carries a request written out in full.
+#[must_use]
+pub fn is_exchange(headers: &[Header]) -> bool {
+    headers
+        .iter()
+        .any(|header| header.name.eq_ignore_ascii_case(EXCHANGE_HEADER))
+}
+
 /// The most a single task may hand back in one frame.
 ///
 /// Half a megabyte, until it met a minute of narrated speech: at 128 kbps
@@ -552,6 +613,39 @@ pub const MAX_TASK_BYTES_U32: u32 = 4 * 1024 * 1024;
 /// The same limit as [`MAX_TASK_BYTES_U32`], in the width Rust indexes with.
 /// Declaring the wire width first means the conversion only ever widens.
 pub const MAX_TASK_BYTES: usize = MAX_TASK_BYTES_U32 as usize;
+
+/// The most a `Fetch` may hand back that asks for it with
+/// [`LARGE_ANSWER_HEADER`].
+///
+/// Some web pages come as a single script: one of the most visited sites
+/// sends 9.6 megabytes in one. An application that reads such pages needs
+/// all of it or none.
+pub const MAX_LARGE_ANSWER: u32 = 16 * 1024 * 1024;
+
+/// The control header by which a `Fetch`, or a request written out in full,
+/// says that whoever asks can take an
+/// answer longer than [`MAX_TASK_BYTES`], and wants all of it or none. It
+/// never leaves the reader.
+///
+/// An application built before there were such answers ends its session at one,
+/// so the runtime sends none unasked. A runtime from before then refuses the
+/// header, so an application asks only where the runtime has offered it when
+/// it started the application.
+pub const LARGE_ANSWER_HEADER: &str = "x-cobalt-large-answer";
+
+/// How much a `Fetch` with these headers may ask for, or a `Post` for which
+/// [`is_exchange`] holds.
+#[must_use]
+pub fn answer_limit(headers: &[Header]) -> u32 {
+    if headers
+        .iter()
+        .any(|header| header.name.eq_ignore_ascii_case(LARGE_ANSWER_HEADER))
+    {
+        MAX_LARGE_ANSWER
+    } else {
+        MAX_TASK_BYTES_U32
+    }
+}
 
 /// The most an application may send in one request body.
 ///
@@ -822,7 +916,7 @@ impl Credential {
 /// to run arbitrary code on a background thread, because a thread it owns is a
 /// thread that can outlive the screen, hold the radio open, or keep the device
 /// awake after the reader has walked away.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum Task {
     /// Fetches a URL. The application never opens a socket; the runtime
     /// resolves, connects, enforces TLS, applies the byte ceiling and decides
@@ -895,18 +989,101 @@ pub enum Task {
         pane: u8,
         colour: bool,
     },
+    /// Render a rectangle directly from the source. Edges are left, top,
+    /// right, bottom in ten-thousandths of the visible page, from top left.
+    PdfRegion {
+        id: String,
+        shelf: bool,
+        page: u32,
+        width: u16,
+        height: u16,
+        edges: [u16; 4],
+        colour: bool,
+    },
     /// Reads a file from the application's own directory.
     ReadFile { path: String },
     /// Waits, without holding a wake lock.
     Sleep { seconds: u32 },
 }
 
+/// Says what kind of task it is and where it goes, and only how much it sends.
+/// The body of one may carry the cookies of a site, and its headers whatever
+/// an application put in them.
+impl std::fmt::Debug for Task {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self {
+            Self::Fetch { .. } => "Fetch",
+            Self::Post { .. } => "Post",
+            Self::Update { .. } => "Update",
+            Self::PdfRegion { .. } => "PdfRegion",
+            Self::PdfPage { id, page, pane, .. } => {
+                return formatter
+                    .debug_struct("PdfPage")
+                    .field("id", id)
+                    .field("page", page)
+                    .field("pane", pane)
+                    .finish_non_exhaustive()
+            }
+            Self::ReadFile { path } => {
+                return formatter
+                    .debug_struct("ReadFile")
+                    .field("path", path)
+                    .finish()
+            }
+            Self::Sleep { seconds } => {
+                return formatter
+                    .debug_struct("Sleep")
+                    .field("seconds", seconds)
+                    .finish()
+            }
+        };
+        let (headers, body) = match self {
+            Self::Post { headers, body, .. } | Self::Update { headers, body, .. } => {
+                (headers.len(), body.len())
+            }
+            Self::Fetch { headers, .. } => (headers.len(), 0),
+            _ => (0, 0),
+        };
+        formatter
+            .debug_struct(kind)
+            .field("url", &self.url().unwrap_or_default())
+            .field("headers", &headers)
+            .field("body", &body)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Task {
+    /// The longest answer this task may ask for.
+    #[must_use]
+    pub fn answer_limit(&self) -> u32 {
+        match self {
+            Self::Fetch { headers, .. } => answer_limit(headers),
+            Self::Post { headers, .. } if is_exchange(headers) => answer_limit(headers),
+            _ => MAX_TASK_BYTES_U32,
+        }
+    }
+
+    /// The address this task goes to, if it goes to one.
+    #[must_use]
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Self::Fetch { url, .. } | Self::Post { url, .. } | Self::Update { url, .. } => {
+                Some(url)
+            }
+            Self::PdfPage { .. }
+            | Self::PdfRegion { .. }
+            | Self::ReadFile { .. }
+            | Self::Sleep { .. } => None,
+        }
+    }
+
     /// Whether this task fits on the wire.
     ///
     /// Asked before a task is handed over rather than discovered by the
     /// encoder, so an application that assembles an over-large request can be
-    /// told about it on screen instead of ending mid-frame.
+    /// told about it on screen instead of ending mid-frame. A runtime may take
+    /// less than the wire does: see [`MAX_TASK_URL_LEN`].
     #[must_use]
     pub fn is_sendable(&self) -> bool {
         match self {
@@ -916,7 +1093,7 @@ impl Task {
                 headers,
                 ..
             } => {
-                url.len() <= MAX_URL_LEN
+                url.len() <= MAX_TASK_URL_LEN
                     && headers.len() <= MAX_HEADERS
                     && headers.iter().all(Header::is_well_formed)
                     && credential.as_ref().is_none_or(Credential::is_well_formed)
@@ -937,7 +1114,12 @@ impl Task {
                 headers,
                 ..
             } => {
-                url.len() <= MAX_URL_LEN
+                let limit = if matches!(self, Self::Post { .. }) {
+                    MAX_TASK_URL_LEN
+                } else {
+                    MAX_URL_LEN
+                };
+                url.len() <= limit
                     && body.len() <= MAX_POST_BODY_LEN
                     && content_type.len() <= MAX_STRING_LEN
                     && headers.len() <= MAX_HEADERS
@@ -950,16 +1132,33 @@ impl Task {
                 page,
                 width,
                 height,
-                pane,
                 colour,
+                ..
+            }
+            | Self::PdfRegion {
+                id,
+                shelf,
+                page,
+                width,
+                height,
+                colour,
+                ..
             } => {
+                let valid_area = match self {
+                    Self::PdfPage { pane, .. } => *pane <= 4,
+                    Self::PdfRegion {
+                        edges: [x, y, right, bottom],
+                        ..
+                    } => x < right && y < bottom && *right <= 10_000 && *bottom <= 10_000,
+                    _ => false,
+                };
                 (if *shelf {
                     is_valid_key(id)
                 } else {
                     valid_library_id(id)
                 }) && id.to_ascii_lowercase().ends_with(".pdf")
                     && *page < 1_000_000
-                    && *pane <= 4
+                    && valid_area
                     && (1..=4096).contains(width)
                     && (1..=4096).contains(height)
                     && u32::from(*width) * u32::from(*height) * if *colour { 3 } else { 1 }
@@ -972,12 +1171,24 @@ impl Task {
 }
 
 /// How a task ended.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum TaskOutcome {
     Completed(Vec<u8>),
     Failed(TaskError),
     /// The application asked for this through `Context::cancel`.
     Cancelled,
+}
+
+/// Says how long an answer is, and not what is in it. One may carry the
+/// cookies of a site, and those must not end up in a log.
+impl std::fmt::Debug for TaskOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Completed(bytes) => write!(formatter, "Completed({} bytes)", bytes.len()),
+            Self::Failed(error) => formatter.debug_tuple("Failed").field(error).finish(),
+            Self::Cancelled => formatter.write_str("Cancelled"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1925,13 +2136,13 @@ pub enum DeviceRequest {
     /// application that reads it. Launcher only; requires
     /// [`NOTICES_VERSION`].
     OpenNotice { id: u64 },
-    /// Delete one delivered article, by the identifier a listing gave it.
+    /// Delete one book or article, by the identifier a listing gave it.
     ///
-    /// The one write the library allows, and only of a file in the card's
-    /// `Articles` folder, which holds nothing but what a computer delivered
-    /// there. A book the owner copied on is never in reach. Books only;
-    /// requires [`ARTICLES_VERSION`].
-    RemoveArticle { id: String },
+    /// The one write the library allows, and only of a file the owner put on
+    /// the reader's storage or its memory card. What the Kobo Store
+    /// downloaded, what another application keeps and what a computer syncs
+    /// are never in reach. Books only; requires [`ARTICLES_VERSION`].
+    RemoveDocument { id: String },
 }
 
 /// Where the runtime keeps a secret typed into a [`DeviceRequest::TypeText`]
@@ -3107,6 +3318,17 @@ fn take_credential(reader: &mut Reader<'_>) -> Result<Option<Credential>, Protoc
     Ok(credential)
 }
 
+fn push_headers(payload: &mut Vec<u8>, headers: &[Header]) -> Result<(), ProtocolError> {
+    payload.push(
+        u8::try_from(headers.len()).map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
+    );
+    for header in headers {
+        push_string(payload, &header.name)?;
+        push_string(payload, &header.value)?;
+    }
+    Ok(())
+}
+
 fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> {
     match work {
         Task::Fetch {
@@ -3121,14 +3343,7 @@ fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> 
             push_u32(payload, *offset);
             push_u32(payload, *max_bytes);
             push_credential(payload, credential.as_ref())?;
-            payload.push(
-                u8::try_from(headers.len())
-                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-            );
-            for header in headers {
-                push_string(payload, &header.name)?;
-                push_string(payload, &header.value)?;
-            }
+            push_headers(payload, headers)?;
         }
         Task::PdfPage {
             id,
@@ -3136,16 +3351,37 @@ fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> 
             page,
             width,
             height,
-            pane,
             colour,
+            ..
+        }
+        | Task::PdfRegion {
+            id,
+            shelf,
+            page,
+            width,
+            height,
+            colour,
+            ..
         } => {
-            payload.push(5);
+            payload.push(if matches!(work, Task::PdfPage { .. }) {
+                5
+            } else {
+                6
+            });
             push_string(payload, id)?;
             payload.push(u8::from(*shelf));
             push_u32(payload, *page);
             push_u16(payload, *width);
             push_u16(payload, *height);
-            payload.push(*pane);
+            match work {
+                Task::PdfPage { pane, .. } => payload.push(*pane),
+                Task::PdfRegion { edges, .. } => {
+                    for edge in edges {
+                        push_u16(payload, *edge);
+                    }
+                }
+                _ => unreachable!(),
+            }
             payload.push(u8::from(*colour));
         }
         Task::ReadFile { path } => {
@@ -3186,14 +3422,7 @@ fn encode_work(payload: &mut Vec<u8>, work: &Task) -> Result<(), ProtocolError> 
             push_long_string(payload, body)?;
             push_string(payload, content_type)?;
             push_credential(payload, credential.as_ref())?;
-            payload.push(
-                u8::try_from(headers.len())
-                    .map_err(|_| ProtocolError::InvalidValue("too many headers"))?,
-            );
-            for header in headers {
-                push_string(payload, &header.name)?;
-                push_string(payload, &header.value)?;
-            }
+            push_headers(payload, headers)?;
             push_u32(payload, *max_bytes);
         }
     }
@@ -3507,11 +3736,16 @@ fn encoded_task_len(work: &Task) -> Result<usize, ProtocolError> {
         Task::ReadFile { path } => {
             add_encoded_len(&mut length, encoded_string_len(path)?)?;
         }
-        Task::PdfPage { id, .. } => {
+        Task::PdfPage { id, .. } | Task::PdfRegion { id, .. } => {
             if !work.is_sendable() {
                 return Err(ProtocolError::InvalidValue("PDF page"));
             }
-            add_encoded_len(&mut length, encoded_string_len(id)? + 11)?;
+            let fields = if matches!(work, Task::PdfPage { .. }) {
+                11
+            } else {
+                18
+            };
+            add_encoded_len(&mut length, encoded_string_len(id)? + fields)?;
         }
         Task::Sleep { .. } => add_encoded_len(&mut length, 4)?,
         Task::Post {
@@ -3594,6 +3828,9 @@ fn begin_picture_layout(
 }
 
 fn task_layout(work: &Task, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if matches!(work, Task::PdfRegion { .. }) && version < PDF_REGION_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
     if matches!(work, Task::PdfPage { .. }) && version < PDF_VERSION {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
@@ -3753,15 +3990,32 @@ fn suspend_layout(
     Ok((tag, bytes))
 }
 
+/// What a completed task's payload has in front of its bytes: which task, that
+/// it was completed, and how many there are.
+const ANSWER_HEAD: usize = 9;
+
+/// The tag of the frame that carries a task's outcome.
+const TASK_OUTCOME: u8 = 11;
+
+/// The most the payload of a frame with this tag may hold.
+const fn payload_limit(tag: u8) -> usize {
+    if tag == TASK_OUTCOME {
+        ANSWER_HEAD + MAX_LARGE_ANSWER as usize
+    } else {
+        MAX_FRAME_LEN
+    }
+}
+
 fn task_outcome_len(outcome: &TaskOutcome) -> Result<usize, ProtocolError> {
     let mut length = 5;
     match outcome {
         TaskOutcome::Completed(bytes) => {
-            if bytes.len() > MAX_TASK_BYTES {
+            // Longer than any other frame may be. The runtime sends more than
+            // `MAX_TASK_BYTES` only to an application that has asked for it.
+            if bytes.len() > MAX_LARGE_ANSWER as usize {
                 return Err(ProtocolError::FrameTooLarge);
             }
-            add_encoded_len(&mut length, 4)?;
-            add_encoded_len(&mut length, bytes.len())?;
+            return Ok(ANSWER_HEAD + bytes.len());
         }
         TaskOutcome::Failed(error) => {
             add_encoded_len(&mut length, encoded_task_error_len(*error))?;
@@ -4007,14 +4261,14 @@ fn encode_device_request(
             output.push(49);
             push_string(output, id)?;
         }
-        DeviceRequest::RemoveArticle { .. } if version < ARTICLES_VERSION => {
+        DeviceRequest::RemoveDocument { .. } if version < ARTICLES_VERSION => {
             return Err(ProtocolError::UnsupportedVersion(version));
         }
-        DeviceRequest::RemoveArticle { id } if valid_library_id(id) => {
+        DeviceRequest::RemoveDocument { id } if valid_library_id(id) => {
             output.push(60);
             push_string(output, id)?;
         }
-        DeviceRequest::ReadLibrary { .. } | DeviceRequest::RemoveArticle { .. } => {
+        DeviceRequest::ReadLibrary { .. } | DeviceRequest::RemoveDocument { .. } => {
             return Err(ProtocolError::InvalidValue("library id"));
         }
         DeviceRequest::ReadLibraryRange { .. } if version < LIBRARY_RANGE_VERSION => {
@@ -4518,7 +4772,7 @@ fn decode_device_request(
             if !valid_library_id(&id) {
                 return Err(ProtocolError::InvalidValue("library id"));
             }
-            Ok(DeviceRequest::RemoveArticle { id })
+            Ok(DeviceRequest::RemoveDocument { id })
         }
         61 if version >= TIME_ZONE_VERSION => Ok(DeviceRequest::ReadTimeZone),
         62 if version >= TIME_ZONE_VERSION => {
@@ -5713,6 +5967,15 @@ fn encoded_screen_len(
     }
     for node in &screen.nodes {
         add_encoded_len(&mut length, encoded_node_len(node, depth, count, version)?)?;
+        if version >= BOOK_TYPE_VERSION {
+            add_encoded_len(&mut length, book_type::length(node, screen)?)?;
+            if let Node::Heading { id, .. } = node {
+                add_encoded_len(
+                    &mut length,
+                    encoded_spans_len(screen.runs.get(id).map_or(&[], Vec::as_slice), version)?,
+                )?;
+            }
+        }
     }
     // The presence flag, and when there is one: the id, the kind, the anchor a
     // popover names, the title and the count of its nodes.
@@ -5806,20 +6069,13 @@ fn encoded_node_len(
             formulae,
             ..
         } => {
-            if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
-                return Err(ProtocolError::TooManyNodes);
-            }
             let mut length = 5;
             add_encoded_len(&mut length, encoded_string_len(text)?)?;
-            add_encoded_len(&mut length, 2 + spans.len() * 9 + 9 + 1 + 1)?;
-            // One more byte for each highlight that names its colour.
-            add_encoded_len(
-                &mut length,
-                spans
-                    .iter()
-                    .filter(|span| highlight_tint(span.presentation, version).is_some())
-                    .count(),
-            )?;
+            add_encoded_len(&mut length, encoded_spans_len(spans, version)?)?;
+            add_encoded_len(&mut length, 9 + 1 + 1)?;
+            if version >= BOOK_TYPE_VERSION {
+                add_encoded_len(&mut length, 1)?; // Additional hyphenation dictionary.
+            }
             if version >= FINE_TYPE_VERSION {
                 // The block indent and the initial's line count.
                 add_encoded_len(&mut length, 3)?;
@@ -6092,8 +6348,12 @@ fn encoded_node_len(
                     return Err(ProtocolError::TooManyNodes);
                 }
                 add_encoded_len(&mut length, 2)?;
-                for cell in &row.cells {
+                for (column, cell) in row.cells.iter().enumerate() {
                     add_encoded_len(&mut length, encoded_string_len(cell)?)?;
+                    if version >= BOOK_TYPE_VERSION && !row.spans.is_empty() {
+                        let spans = row.spans.get(column).map_or(&[][..], Vec::as_slice);
+                        add_encoded_len(&mut length, encoded_spans_len(spans, version)?)?;
+                    }
                 }
             }
             length
@@ -6343,7 +6603,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
         return Err(ProtocolError::UnsupportedVersion(bytes[4]));
     }
     let payload_len = u32::from_be_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]) as usize;
-    if payload_len > MAX_FRAME_LEN {
+    if payload_len > payload_limit(bytes[5]) {
         return Err(ProtocolError::FrameTooLarge);
     }
     if bytes.len() != HEADER_LEN + payload_len {
@@ -6431,14 +6691,14 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
             let work = match reader.u8()? {
                 0 => {
                     let url = reader.string()?;
-                    if url.len() > MAX_URL_LEN {
+                    if url.len() > MAX_TASK_URL_LEN {
                         return Err(ProtocolError::StringTooLarge);
                     }
                     let offset = reader.u32()?;
                     // Clamped here rather than trusted, so a task cannot
                     // declare a ceiling larger than the transport can carry
                     // and then be surprised when the answer will not fit.
-                    let max_bytes = min(reader.u32()?, MAX_TASK_BYTES_U32);
+                    let max_bytes = reader.u32()?;
                     let credential = take_credential(&mut reader)?;
                     let count = usize::from(reader.u8()?);
                     if count > MAX_HEADERS {
@@ -6455,20 +6715,39 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                     Task::Fetch {
                         url,
                         offset,
-                        max_bytes,
+                        max_bytes: min(max_bytes, answer_limit(&headers)),
                         credential,
                         headers,
                     }
                 }
-                5 if version >= PDF_VERSION => {
-                    let work = Task::PdfPage {
-                        id: reader.string()?,
-                        shelf: read_boolean(&mut reader, "PDF shelf")?,
-                        page: reader.u32()?,
-                        width: reader.u16()?,
-                        height: reader.u16()?,
-                        pane: reader.u8()?,
-                        colour: read_boolean(&mut reader, "PDF colour")?,
+                kind @ (5 | 6)
+                    if version >= PDF_VERSION && (kind == 5 || version >= PDF_REGION_VERSION) =>
+                {
+                    let id = reader.string()?;
+                    let shelf = read_boolean(&mut reader, "PDF shelf")?;
+                    let page = reader.u32()?;
+                    let width = reader.u16()?;
+                    let height = reader.u16()?;
+                    let work = if kind == 5 {
+                        Task::PdfPage {
+                            id,
+                            shelf,
+                            page,
+                            width,
+                            height,
+                            pane: reader.u8()?,
+                            colour: read_boolean(&mut reader, "PDF colour")?,
+                        }
+                    } else {
+                        Task::PdfRegion {
+                            id,
+                            shelf,
+                            page,
+                            width,
+                            height,
+                            edges: [reader.u16()?, reader.u16()?, reader.u16()?, reader.u16()?],
+                            colour: read_boolean(&mut reader, "PDF colour")?,
+                        }
                     };
                     if !work.is_sendable() {
                         return Err(ProtocolError::InvalidValue("PDF page"));
@@ -6495,7 +6774,12 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         None
                     };
                     let url = reader.string()?;
-                    if url.len() > MAX_URL_LEN {
+                    let limit = if method.is_some() {
+                        MAX_URL_LEN
+                    } else {
+                        MAX_TASK_URL_LEN
+                    };
+                    if url.len() > limit {
                         return Err(ProtocolError::StringTooLarge);
                     }
                     let body = reader.long_string()?;
@@ -6513,7 +6797,12 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                         }
                         headers.push(header);
                     }
-                    let max_bytes = min(reader.u32()?, MAX_TASK_BYTES_U32);
+                    let limit = if method.is_none() && is_exchange(&headers) {
+                        answer_limit(&headers)
+                    } else {
+                        MAX_TASK_BYTES_U32
+                    };
+                    let max_bytes = min(reader.u32()?, limit);
                     if let Some(method) = method {
                         Task::Update {
                             method,
@@ -6547,7 +6836,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
             let outcome = match reader.u8()? {
                 0 => {
                     let length = reader.u32()? as usize;
-                    if length > MAX_TASK_BYTES {
+                    if length > MAX_LARGE_ANSWER as usize {
                         return Err(ProtocolError::FrameTooLarge);
                     }
                     TaskOutcome::Completed(reader.take(length)?.to_vec())
@@ -6869,10 +7158,67 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
 /// Returns a protocol error for an invalid frame or an I/O error from the
 /// destination.
 pub fn write_to<W: Write>(writer: &mut W, frame: &Frame) -> Result<(), StreamError> {
+    // The bytes of an answer go out from where they are. Put into a frame
+    // first, a script of ten megabytes was in memory twice.
+    if let Message::TaskOutcome {
+        task,
+        outcome: TaskOutcome::Completed(bytes),
+    } = &frame.message
+    {
+        if !accepted_version(frame.version) {
+            return Err(ProtocolError::UnsupportedVersion(frame.version).into());
+        }
+        let payload = task_outcome_len(&TaskOutcome::Completed(Vec::new()))? + bytes.len();
+        if payload > payload_limit(TASK_OUTCOME) {
+            return Err(ProtocolError::FrameTooLarge.into());
+        }
+        let mut head = Vec::with_capacity(HEADER_LEN + ANSWER_HEAD);
+        head.extend_from_slice(&MAGIC);
+        head.extend_from_slice(&[frame.version, TASK_OUTCOME]);
+        push_u32(&mut head, wire_len(payload)?);
+        push_u32(&mut head, frame.request_id);
+        push_u32(&mut head, task.0);
+        head.push(0);
+        push_u32(&mut head, wire_len(bytes.len())?);
+        writer.write_all(&head)?;
+        writer.write_all(bytes)?;
+        writer.flush()?;
+        return Ok(());
+    }
     let bytes = encode(frame)?;
     writer.write_all(&bytes)?;
     writer.flush()?;
     Ok(())
+}
+
+fn wire_len(length: usize) -> Result<u32, ProtocolError> {
+    u32::try_from(length).map_err(|_| ProtocolError::FrameTooLarge)
+}
+
+/// Reads a completed task's payload into the memory its bytes will stay in.
+/// `None`, with what was read put into `bytes`, when it is something else.
+fn read_answer<R: Read>(
+    reader: &mut R,
+    payload_len: usize,
+    bytes: &mut Vec<u8>,
+) -> Result<Option<Message>, StreamError> {
+    let mut head = [0_u8; ANSWER_HEAD];
+    if payload_len < ANSWER_HEAD {
+        return Ok(None);
+    }
+    reader.read_exact(&mut head)?;
+    let mut fields = Reader::new(&head);
+    let task = TaskId(fields.u32()?);
+    if fields.u8()? != 0 || fields.u32()? as usize != payload_len - ANSWER_HEAD {
+        bytes.extend_from_slice(&head);
+        return Ok(None);
+    }
+    let mut answer = vec![0; payload_len - ANSWER_HEAD];
+    reader.read_exact(&mut answer)?;
+    Ok(Some(Message::TaskOutcome {
+        task,
+        outcome: TaskOutcome::Completed(answer),
+    }))
 }
 
 /// Reads one bounded frame from a reliable byte stream.
@@ -6891,13 +7237,22 @@ pub fn read_from<R: Read>(reader: &mut R) -> Result<Frame, StreamError> {
         return Err(ProtocolError::UnsupportedVersion(header[4]).into());
     }
     let payload_len = u32::from_be_bytes([header[6], header[7], header[8], header[9]]) as usize;
-    if payload_len > MAX_FRAME_LEN {
+    if payload_len > payload_limit(header[5]) {
         return Err(ProtocolError::FrameTooLarge.into());
     }
-    let mut bytes = Vec::with_capacity(HEADER_LEN + payload_len);
-    bytes.extend_from_slice(&header);
+    let mut bytes = header.to_vec();
+    if header[5] == TASK_OUTCOME {
+        if let Some(message) = read_answer(reader, payload_len, &mut bytes)? {
+            return Ok(Frame {
+                version: header[4],
+                request_id: u32::from_be_bytes([header[10], header[11], header[12], header[13]]),
+                message,
+            });
+        }
+    }
+    let read = bytes.len();
     bytes.resize(HEADER_LEN + payload_len, 0);
-    reader.read_exact(&mut bytes[HEADER_LEN..])?;
+    reader.read_exact(&mut bytes[read..])?;
     Ok(decode(&bytes)?)
 }
 
@@ -7079,6 +7434,19 @@ fn encode_screen(
     );
     for node in &screen.nodes {
         encode_node(output, node, depth, count, version)?;
+        // Book headings keep their level in the node and their publisher
+        // face and alignment in the screen's run map.
+        if version >= BOOK_TYPE_VERSION {
+            book_type::encode(output, node, screen)?;
+            if let Node::Heading { id, text, .. } = node {
+                encode_spans(
+                    output,
+                    text,
+                    screen.runs.get(id).map_or(&[], Vec::as_slice),
+                    version,
+                )?;
+            }
+        }
     }
     // Last, and after the node count, so the nodes are read the same way with
     // or without one. An overlay's nodes are counted against the same budget
@@ -7235,6 +7603,154 @@ fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, P
     })
 }
 
+fn encoded_spans_len(spans: &[kobo_ui::RichTextSpan], version: u8) -> Result<usize, ProtocolError> {
+    if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
+        return Err(ProtocolError::TooManyNodes);
+    }
+    // Two bytes for the count, then two offsets and one style byte per run.
+    let mut length = 2 + spans.len() * 9;
+    for span in spans {
+        let style = span.presentation;
+        length += usize::from(highlight_tint(style, version).is_some());
+        if version >= BOOK_TYPE_VERSION {
+            length += 1 + 4 * usize::from(style.book_font.is_some());
+        }
+    }
+    Ok(length)
+}
+
+fn encode_spans(
+    output: &mut Vec<u8>,
+    text: &str,
+    spans: &[kobo_ui::RichTextSpan],
+    version: u8,
+) -> Result<(), ProtocolError> {
+    if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
+        return Err(ProtocolError::TooManyNodes);
+    }
+    push_u16(
+        output,
+        u16::try_from(spans.len()).map_err(|_| ProtocolError::TooManyNodes)?,
+    );
+    for span in spans {
+        if span.start >= span.end
+            || span.end > text.len()
+            || !text.is_char_boundary(span.start)
+            || !text.is_char_boundary(span.end)
+        {
+            return Err(ProtocolError::InvalidValue("rich text span"));
+        }
+        push_u32(
+            output,
+            u32::try_from(span.start).map_err(|_| ProtocolError::FrameTooLarge)?,
+        );
+        push_u32(
+            output,
+            u32::try_from(span.end).map_err(|_| ProtocolError::FrameTooLarge)?,
+        );
+        let tint = highlight_tint(span.presentation, version);
+        output.push(
+            text_presentation_byte(span.presentation) | if tint.is_some() { TINTED } else { 0 },
+        );
+        if let Some(tint) = tint {
+            output.push(tint.wire_value());
+        }
+        if version >= BOOK_TYPE_VERSION {
+            let style = span.presentation;
+            output.push(
+                u8::from(style.small_caps)
+                    | (u8::from(style.code) << 1)
+                    | (u8::from(style.book_font.is_some()) << 2)
+                    | (u8::from(style.strikethrough) << 3)
+                    | match style.task {
+                        None => 0,
+                        Some(false) => 16,
+                        Some(true) => 32,
+                    }
+                    | match style.cell_alignment {
+                        kobo_ui::ParagraphAlignment::Center => 64,
+                        kobo_ui::ParagraphAlignment::End => 128,
+                        _ => 0,
+                    },
+            );
+            if let Some(font) = style.book_font {
+                push_u32(output, font.0);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+mod book_type;
+
+fn decode_spans(
+    reader: &mut Reader<'_>,
+    text: &str,
+    version: u8,
+) -> Result<Vec<kobo_ui::RichTextSpan>, ProtocolError> {
+    let span_count = usize::from(reader.u16()?);
+    if span_count > kobo_ui::MAX_RICH_TEXT_SPANS {
+        return Err(ProtocolError::TooManyNodes);
+    }
+    let mut spans = Vec::with_capacity(span_count);
+    for _ in 0..span_count {
+        let start = reader.u32()? as usize;
+        let end = reader.u32()? as usize;
+        let byte = reader.u8()?;
+        let mut style = text_presentation_from_byte(byte & !TINTED)?;
+        if byte & TINTED != 0 {
+            // The bit was refused outright before it meant anything,
+            // and on a run with nothing to colour it still is. The
+            // byte it announces must name an accent: unlike a
+            // screen's, which an unknown value turns grey, this one
+            // is only ever written when there is a colour to write.
+            if version < SWEEP_VERSION || !style.highlighted {
+                return Err(ProtocolError::InvalidValue("rich text style"));
+            }
+            style.tint = Some(
+                kobo_ui::Accent::from_wire(reader.u8()?)
+                    .ok_or(ProtocolError::InvalidValue("highlight tint"))?,
+            );
+        }
+        if version >= BOOK_TYPE_VERSION {
+            let flags = reader.u8()?;
+            style.strikethrough = flags & 8 != 0;
+            style.task = match flags & 48 {
+                0 => None,
+                16 => Some(false),
+                32 => Some(true),
+                _ => return Err(ProtocolError::InvalidValue("task state")),
+            };
+            style.cell_alignment = match flags & 192 {
+                0 => kobo_ui::ParagraphAlignment::Start,
+                64 => kobo_ui::ParagraphAlignment::Center,
+                128 => kobo_ui::ParagraphAlignment::End,
+                _ => return Err(ProtocolError::InvalidValue("cell alignment")),
+            };
+            style.small_caps = flags & 1 != 0;
+            style.code = flags & 2 != 0;
+            if flags & 4 != 0 {
+                style.book_font = Some(FontHandle(reader.u32()?));
+            }
+        }
+        if start >= end
+            || end > text.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
+            return Err(ProtocolError::InvalidValue("rich text span"));
+        }
+        spans.push(kobo_ui::RichTextSpan {
+            start,
+            end,
+            presentation: style,
+        });
+    }
+
+    Ok(spans)
+}
+
 #[allow(clippy::too_many_lines)]
 fn encode_node(
     output: &mut Vec<u8>,
@@ -7278,41 +7794,10 @@ fn encode_node(
             selection,
             formulae,
         } => {
-            if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
-                return Err(ProtocolError::TooManyNodes);
-            }
             output.push(28);
             push_u32(output, id.0);
             push_string(output, text)?;
-            push_u16(
-                output,
-                u16::try_from(spans.len()).map_err(|_| ProtocolError::TooManyNodes)?,
-            );
-            for span in spans {
-                if span.start >= span.end
-                    || span.end > text.len()
-                    || !text.is_char_boundary(span.start)
-                    || !text.is_char_boundary(span.end)
-                {
-                    return Err(ProtocolError::InvalidValue("rich text span"));
-                }
-                push_u32(
-                    output,
-                    u32::try_from(span.start).map_err(|_| ProtocolError::FrameTooLarge)?,
-                );
-                push_u32(
-                    output,
-                    u32::try_from(span.end).map_err(|_| ProtocolError::FrameTooLarge)?,
-                );
-                let tint = highlight_tint(span.presentation, version);
-                output.push(
-                    text_presentation_byte(span.presentation)
-                        | if tint.is_some() { TINTED } else { 0 },
-                );
-                if let Some(tint) = tint {
-                    output.push(tint.wire_value());
-                }
-            }
+            encode_spans(output, text, spans, version)?;
             let alignment = match presentation.alignment {
                 kobo_ui::ParagraphAlignment::Start => 0,
                 kobo_ui::ParagraphAlignment::Center => 1,
@@ -7322,15 +7807,42 @@ fn encode_node(
             let wrapping = if version >= SWEEP_VERSION {
                 match presentation.wrapping {
                     kobo_ui::Wrapping::LineByLine => 0,
-                    kobo_ui::Wrapping::WholeParagraph => 1,
                     kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::UsEnglish) => 2,
                     kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish) => 3,
+                    // Older peers use whole-word balancing for unknown dictionaries.
+                    kobo_ui::Wrapping::WholeParagraph | kobo_ui::Wrapping::Hyphenated(_) => 1,
                 }
             } else {
                 0
             };
             let continues = presentation.continues && version >= SWEEP_VERSION;
-            output.push(alignment | (wrapping << 4) | (u8::from(continues) << 6));
+            let direction = match presentation.right_to_left {
+                Some(rtl) if version >= BOOK_TYPE_VERSION => {
+                    if rtl {
+                        8
+                    } else {
+                        4
+                    }
+                }
+                _ => 0,
+            };
+            let monospaced = presentation.monospaced && version >= BOOK_TYPE_VERSION;
+            output.push(
+                alignment
+                    | direction
+                    | (wrapping << 4)
+                    | (u8::from(continues) << 6)
+                    | (u8::from(monospaced) << 7),
+            );
+            if version >= BOOK_TYPE_VERSION {
+                output.push(match presentation.wrapping {
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::French) => 1,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Spanish) => 2,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Italian) => 3,
+                    kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Portuguese) => 4,
+                    _ => 0,
+                });
+            }
             push_u16(output, presentation.line_height_percent);
             push_u16(output, presentation.margin_before_em);
             push_u16(output, presentation.margin_after_em);
@@ -7427,10 +7939,19 @@ fn encode_node(
             output.push((*depth).min(kobo_ui::MAX_QUOTE_DEPTH));
             output.push(match role {
                 kobo_ui::QuoteRole::Byline => 1,
-                kobo_ui::QuoteRole::Command if version >= QUIET_TYPE_VERSION => 2,
+                kobo_ui::QuoteRole::Listing(syntax) if version >= BOOK_TYPE_VERSION => {
+                    3 + *syntax as u8
+                }
+                kobo_ui::QuoteRole::Listing(_) | kobo_ui::QuoteRole::Command
+                    if version >= QUIET_TYPE_VERSION =>
+                {
+                    2
+                }
                 // A command at an earlier protocol is sent as a quotation,
                 // which is what a runtime without the role drew it as.
-                kobo_ui::QuoteRole::Body | kobo_ui::QuoteRole::Command => 0,
+                kobo_ui::QuoteRole::Body
+                | kobo_ui::QuoteRole::Command
+                | kobo_ui::QuoteRole::Listing(_) => 0,
             });
             // A flag rather than a reserved action id, because zero is a
             // perfectly ordinary action and there is no value to spare.
@@ -7812,11 +8333,20 @@ fn encode_node(
             }
             output.push(u8::try_from(rows.len()).map_err(|_| ProtocolError::TooManyNodes)?);
             for row in rows {
-                output.push(u8::from(row.header));
+                let rich = version >= BOOK_TYPE_VERSION && !row.spans.is_empty();
+                output.push(u8::from(row.header) | (u8::from(rich) << 1));
                 output
                     .push(u8::try_from(row.cells.len()).map_err(|_| ProtocolError::TooManyNodes)?);
-                for cell in &row.cells {
+                for (column, cell) in row.cells.iter().enumerate() {
                     push_string(output, cell)?;
+                    if rich {
+                        encode_spans(
+                            output,
+                            cell,
+                            row.spans.get(column).map_or(&[], Vec::as_slice),
+                            version,
+                        )?;
+                    }
                 }
             }
         }
@@ -8343,7 +8873,7 @@ const fn earlier_glyph(glyph: Glyph) -> Glyph {
         Glyph::Binoculars => Glyph::Search,
         Glyph::CalendarCheck | Glyph::Checklist => Glyph::Check,
         Glyph::House => Glyph::Light,
-        Glyph::Cutlery | Glyph::ComicPanels => Glyph::Reader,
+        Glyph::Cutlery | Glyph::ComicPanels | Glyph::Screens => Glyph::Reader,
         Glyph::Inbox => Glyph::Rss,
         Glyph::Keyboard => Glyph::Terminal,
         Glyph::Sunrise => Glyph::Clock,
@@ -8465,6 +8995,7 @@ const fn encode_glyph(glyph: Glyph) -> u8 {
         Glyph::Keyboard => 101,
         Glyph::Sunrise => 102,
         Glyph::Bell => 103,
+        Glyph::Screens => 104,
     }
 }
 
@@ -8578,6 +9109,7 @@ const fn decode_glyph(tag: u8) -> Option<Glyph> {
         101 => Glyph::Keyboard,
         102 => Glyph::Sunrise,
         103 => Glyph::Bell,
+        104 => Glyph::Screens,
 
         _ => return None,
     })
@@ -8752,8 +9284,22 @@ fn decode_screen(
         return Err(ProtocolError::TooManyNodes);
     }
     let mut nodes = Vec::with_capacity(count_nodes);
+    let mut runs = std::collections::BTreeMap::new();
+    let mut book = std::collections::BTreeMap::new();
     for _ in 0..count_nodes {
-        nodes.push(decode_node(reader, depth, count, version)?);
+        let node = decode_node(reader, depth, count, version)?;
+        if version >= BOOK_TYPE_VERSION {
+            if let Some(format) = book_type::decode(reader, &node)? {
+                book.insert(node.id(), format);
+            }
+            if let Node::Heading { id, text, .. } = &node {
+                let spans = decode_spans(reader, text, version)?;
+                if !spans.is_empty() {
+                    runs.insert(*id, spans);
+                }
+            }
+        }
+        nodes.push(node);
     }
     let overlay = match reader.u8()? {
         0 => None,
@@ -8799,6 +9345,8 @@ fn decode_screen(
         None
     };
     let mut screen = Screen::new(id, nodes);
+    screen.runs = runs;
+    screen.book = book;
     screen.overlay = overlay;
     screen.accent = kobo_ui::ScreenAccent::decided(accent);
     screen.top_bar = top_bar;
@@ -8880,45 +9428,15 @@ fn decode_node(
         }
         28 => {
             let text = reader.string()?;
-            let span_count = usize::from(reader.u16()?);
-            if span_count > kobo_ui::MAX_RICH_TEXT_SPANS {
-                return Err(ProtocolError::TooManyNodes);
-            }
-            let mut spans = Vec::with_capacity(span_count);
-            for _ in 0..span_count {
-                let start = reader.u32()? as usize;
-                let end = reader.u32()? as usize;
-                let byte = reader.u8()?;
-                let mut style = text_presentation_from_byte(byte & !TINTED)?;
-                if byte & TINTED != 0 {
-                    // The bit was refused outright before it meant anything,
-                    // and on a run with nothing to colour it still is. The
-                    // byte it announces must name an accent: unlike a
-                    // screen's, which an unknown value turns grey, this one
-                    // is only ever written when there is a colour to write.
-                    if version < SWEEP_VERSION || !style.highlighted {
-                        return Err(ProtocolError::InvalidValue("rich text style"));
-                    }
-                    style.tint = Some(
-                        kobo_ui::Accent::from_wire(reader.u8()?)
-                            .ok_or(ProtocolError::InvalidValue("highlight tint"))?,
-                    );
-                }
-                if start >= end
-                    || end > text.len()
-                    || !text.is_char_boundary(start)
-                    || !text.is_char_boundary(end)
-                {
-                    return Err(ProtocolError::InvalidValue("rich text span"));
-                }
-                spans.push(kobo_ui::RichTextSpan {
-                    start,
-                    end,
-                    presentation: style,
-                });
-            }
+            let spans = decode_spans(reader, &text, version)?;
             let byte = reader.u8()?;
-            let alignment = match byte & 0x0f {
+            let right_to_left = match byte & 12 {
+                0 => None,
+                4 if version >= BOOK_TYPE_VERSION => Some(false),
+                8 if version >= BOOK_TYPE_VERSION => Some(true),
+                _ => return Err(ProtocolError::InvalidValue("paragraph direction")),
+            };
+            let alignment = match byte & 3 {
                 0 => kobo_ui::ParagraphAlignment::Start,
                 1 => kobo_ui::ParagraphAlignment::Center,
                 2 => kobo_ui::ParagraphAlignment::End,
@@ -8926,7 +9444,12 @@ fn decode_node(
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
             };
             let continues = version >= SWEEP_VERSION && byte & 0x40 != 0;
-            let wrapping_byte = if continues { byte & !0x40 } else { byte };
+            let monospaced = version >= BOOK_TYPE_VERSION && byte & 0x80 != 0;
+            let wrapping_byte = match version {
+                BOOK_TYPE_VERSION.. => byte & 0x3f,
+                SWEEP_VERSION.. => byte & 0xBF,
+                _ => byte,
+            };
             let wrapping = match (wrapping_byte >> 4, version >= SWEEP_VERSION) {
                 (0, _) => kobo_ui::Wrapping::LineByLine,
                 (1, true) => kobo_ui::Wrapping::WholeParagraph,
@@ -8934,10 +9457,32 @@ fn decode_node(
                 (3, true) => kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::BritishEnglish),
                 _ => return Err(ProtocolError::InvalidValue("paragraph alignment")),
             };
+            let wrapping = if version >= BOOK_TYPE_VERSION {
+                match (wrapping, reader.u8()?) {
+                    (wrapping, 0) => wrapping,
+                    (kobo_ui::Wrapping::WholeParagraph, 1) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::French)
+                    }
+                    (kobo_ui::Wrapping::WholeParagraph, 2) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Spanish)
+                    }
+                    (kobo_ui::Wrapping::WholeParagraph, 3) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Italian)
+                    }
+                    (kobo_ui::Wrapping::WholeParagraph, 4) => {
+                        kobo_ui::Wrapping::Hyphenated(kobo_ui::Hyphenation::Portuguese)
+                    }
+                    _ => return Err(ProtocolError::InvalidValue("paragraph dictionary")),
+                }
+            } else {
+                wrapping
+            };
             let presentation = kobo_ui::ParagraphPresentation {
                 alignment,
+                right_to_left,
                 wrapping,
                 continues,
+                monospaced,
                 line_height_percent: reader.u16()?.clamp(80, 250),
                 margin_before_em: reader.u16()?.min(2_000),
                 margin_after_em: reader.u16()?.min(2_000),
@@ -9043,6 +9588,14 @@ fn decode_node(
                 role: match role {
                     1 => kobo_ui::QuoteRole::Byline,
                     2 if version >= QUIET_TYPE_VERSION => kobo_ui::QuoteRole::Command,
+                    tag @ 3..=6 if version >= BOOK_TYPE_VERSION => {
+                        kobo_ui::QuoteRole::Listing(match tag {
+                            3 => kobo_ui::CodeSyntax::CStyle,
+                            4 => kobo_ui::CodeSyntax::Script,
+                            5 => kobo_ui::CodeSyntax::Sql,
+                            _ => kobo_ui::CodeSyntax::Markup,
+                        })
+                    }
                     _ => kobo_ui::QuoteRole::Body,
                 },
                 fold,
@@ -9428,23 +9981,24 @@ fn decode_node(
             let count = reader.u8()? as usize;
             let mut rows = Vec::with_capacity(count.min(MAX_NODES));
             for _ in 0..count {
-                let header = match reader.u8()? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(ProtocolError::InvalidValue("table heading flag")),
-                };
-                let cells = reader.u8()? as usize;
-                let mut row = Vec::with_capacity(cells.min(MAX_NODES));
-                for _ in 0..cells {
-                    row.push(reader.string()?);
+                let flags = reader.u8()?;
+                if flags > 3 || (flags > 1 && version < BOOK_TYPE_VERSION) {
+                    return Err(ProtocolError::InvalidValue("table heading flag"));
                 }
-                // A cell's runs have no representation in this version, so a
-                // decoded row draws its cells as plain text -- the same
-                // rendering it had before spans existed.
+                let count = reader.u8()?;
+                let mut cells = Vec::with_capacity(usize::from(count));
+                let mut spans = Vec::new();
+                for _ in 0..count {
+                    let cell = reader.string()?;
+                    if flags & 2 != 0 {
+                        spans.push(decode_spans(reader, &cell, version)?);
+                    }
+                    cells.push(cell);
+                }
                 rows.push(kobo_ui::TableRow {
-                    header,
-                    cells: row,
-                    spans: Vec::new(),
+                    header: flags & 1 != 0,
+                    cells,
+                    spans,
                 });
             }
             Ok(Node::Table { id, rows, weights })
@@ -10172,7 +10726,11 @@ mod library_range_tests;
 #[cfg(test)]
 mod accent_wire_tests;
 #[cfg(test)]
+mod answer_frame_tests;
+#[cfg(test)]
 mod bottom_pair_tests;
+#[cfg(test)]
+mod long_address_tests;
 #[cfg(test)]
 mod terminal_look_tests;
 

@@ -100,7 +100,13 @@ pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
             }
         }
     } else {
-        words.nodes(&mut screen.nodes, home, screen.reading);
+        // Browse keeps the page behind its keyboard, so these two count as
+        // reading. The page is a picture there and every word is Browse's own.
+        let field = app == "browser"
+            && ["browser-who", "browser-painted-page"]
+                .iter()
+                .any(|name| screen.id == kobo_ui::ActionId::from_name(name).0);
+        words.nodes(&mut screen.nodes, home, screen.reading && !field);
     }
     if let Some(overlay) = &mut screen.overlay {
         words.replace(&mut overlay.title);
@@ -136,6 +142,9 @@ impl Captions<'_> {
             .and_then(|bare| self.catalog.literal(bare))
         {
             return Some(format!("{text}."));
+        }
+        if let Some(text) = self.catalog.permissions(paragraph) {
+            return Some(text);
         }
         paragraph.rmatch_indices(". ").find_map(|(at, _)| {
             let first = self.sentences(&paragraph[..=at])?;
@@ -217,8 +226,22 @@ impl Captions<'_> {
                     self.setting(row.action, value);
                 }
             } else {
-                self.owned(&mut row.title);
-                self.owned(&mut row.summary);
+                // Books lists titles as rows too, and "Open" is one somebody
+                // may own. Only the row that opens a book is a caption.
+                if row.action == kobo_ui::ActionId::from_name("held-open") {
+                    self.replace(&mut row.title);
+                } else {
+                    self.owned(&mut row.title);
+                }
+                // A starter set lists an app's own words and then what the
+                // app may do, as one summary. The set itself lists its apps.
+                let summary = self
+                    .sentences(&row.summary)
+                    .or_else(|| self.catalog.app_names(&row.summary));
+                match summary {
+                    Some(text) if matches!(self.app, "launcher" | "store") => row.summary = text,
+                    _ => self.owned(&mut row.summary),
+                }
                 if let Some(value) = &mut row.trailing {
                     self.owned(value);
                 }
@@ -277,7 +300,12 @@ impl Captions<'_> {
                     self.replace(title);
                     // The launcher sets an app's summary and what it needs as
                     // one paragraph. The catalog knows each sentence.
-                    match self.sentences(summary) {
+                    // So is the list of apps an owner already has.
+                    let names = summary
+                        .strip_suffix('.')
+                        .and_then(|list| self.catalog.app_names(list))
+                        .map(|names| format!("{names}."));
+                    match self.sentences(summary).or(names) {
                         Some(text) if self.app == "launcher" => *summary = text,
                         _ => self.replace(summary),
                     }
@@ -564,6 +592,86 @@ mod tests {
                 assert!(words.sentences(&caption).is_some(), "{caption}");
             }
         }
+    }
+
+    #[test]
+    fn a_starter_set_says_what_its_apps_may_do_in_one_sentence() {
+        let shown = |language: Language, app: &str, summary: &str| {
+            let mut screen = Screen::new(
+                1,
+                vec![Node::Rows {
+                    id: NodeId(1),
+                    rows: vec![kobo_ui::Row::new(
+                        kobo_ui::ActionId(1),
+                        "Lichess",
+                        summary,
+                        kobo_ui::Glyph::App,
+                    )],
+                }],
+            );
+            translate(language, &mut screen, app);
+            match screen.nodes.remove(0) {
+                Node::Rows { mut rows, .. } => rows.remove(0).summary,
+                _ => unreachable!(),
+            }
+        };
+        let note = "Chess against the Kobo, or people online.";
+        for language in Language::all().skip(1) {
+            let catalog = Catalog::for_language(language);
+            let word = |key| catalog.literal(key).unwrap();
+            let may = "Can go online, read the battery level and use Bluetooth.";
+            let row = shown(language, "store", &format!("{note} {may}"));
+            assert!(row.starts_with(word(note)), "{}: {row}", language.tag());
+            for phrase in ["go online", "read the battery level", "use Bluetooth"] {
+                assert!(row.contains(word(phrase)), "{}: {row}", language.tag());
+            }
+            assert!(!row.contains('{'), "{}: {row}", language.tag());
+            let mut together = "Together these apps can go online.".to_owned();
+            catalog.replace(&mut together, "launcher", false);
+            assert!(
+                together.contains(word("go online")),
+                "{}: {together}",
+                language.tag()
+            );
+        }
+        // One unknown phrase, and none of it is touched.
+        let odd = "Can go online and make tea.";
+        assert_eq!(shown(Language::find("de").unwrap(), "store", odd), odd);
+    }
+
+    #[test]
+    fn a_date_is_said_the_same_way_in_every_app() {
+        let said = |tag: &str, date: &str| {
+            let mut text = date.to_owned();
+            Catalog::for_language(Language::find(tag).unwrap()).replace(&mut text, "books", false);
+            text
+        };
+        assert_eq!(said("de", "Slow Pages · 28 Dec"), "Slow Pages · 28. Dez");
+        assert_eq!(said("fr", "3 Nov 2025"), "3 nov. 2025");
+        assert_eq!(said("nl", "Today, 06:10"), "Vandaag, 06:10");
+        for title in ["Today, tomorrow", "11 May songs", "300 Dec", "3 Nov 25"] {
+            assert_eq!(said("de", title), title);
+        }
+    }
+
+    #[test]
+    fn apps_named_in_a_welcome_sentence_keep_their_names() {
+        let german = Catalog::for_language(Language::find("de").unwrap());
+        let mut text = "Already on your Kobo: Sudoku, Lichess and Inkling.".to_owned();
+        german.replace(&mut text, "launcher", false);
+        assert!(text.contains("Sudoku, Lichess und Inkling"), "{text}");
+        // An app goes by the name the home screen gives it, and a list with
+        // something else in it is not one of ours.
+        assert_eq!(
+            german.app_names("Audiobooks and Verses").as_deref(),
+            Some("Hörbücher und Verse")
+        );
+        assert_eq!(german.app_names("Audiobooks and tea"), None);
+        let mut text =
+            "Not installed: Sudoku and Lichess. Check that Wi-Fi is connected.".to_owned();
+        german.replace(&mut text, "launcher", true);
+        assert!(text.contains("Sudoku und Lichess"), "{text}");
+        assert!(!text.contains("Check that"), "{text}");
     }
 
     #[test]

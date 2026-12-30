@@ -542,7 +542,8 @@ add_mac_app() {
     # could leave it: the installer is what makes it a program.
     printf '#!/bin/sh\necho the Mac app\n' > "$bundle/Contents/MacOS/Cobalt"
     printf '#!/bin/sh\necho PDF converter\n' > "$bundle/Contents/MacOS/cobalt-extract"
-    chmod 644 "$bundle/Contents/MacOS/Cobalt" "$bundle/Contents/MacOS/cobalt-extract"
+    printf '#!/bin/sh\necho Mirror helper\n' > "$bundle/Contents/MacOS/cobalt-mirror"
+    chmod 644 "$bundle/Contents/MacOS/Cobalt" "$bundle/Contents/MacOS/cobalt-extract" "$bundle/Contents/MacOS/cobalt-mirror"
     printf 'icon\n' > "$bundle/Contents/Resources/Cobalt.icns"
     printf 'seal\n' > "$bundle/Contents/_CodeSignature/CodeResources"
     case "$wrong" in
@@ -602,6 +603,7 @@ esac
 app_dir=$app_home/data/kobo/hosts/$app_host
 [ "$("$app_dir/Cobalt.app/Contents/MacOS/Cobalt")" = "the Mac app" ]
 [ "$("$app_dir/Cobalt.app/Contents/MacOS/cobalt-extract")" = "PDF converter" ]
+[ "$("$app_dir/Cobalt.app/Contents/MacOS/cobalt-mirror")" = "Mirror helper" ]
 [ -f "$app_dir/Cobalt.app/Contents/Resources/Cobalt.icns" ]
 [ "$(cat "$app_dir/APP_ARCHIVE_SHA256")" = "$app_sha" ]
 [ "$("$app_home/.local/bin/kobo")" = stable-one ]
@@ -613,6 +615,7 @@ run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
 grep -F "Cobalt.app is in $app_home/Applications." "$WORK/app.out" >/dev/null
 [ "$("$app_home/Applications/Cobalt.app/Contents/MacOS/Cobalt")" = "the Mac app" ]
 [ "$("$app_home/Applications/Cobalt.app/Contents/MacOS/cobalt-extract")" = "PDF converter" ]
+[ "$("$app_home/Applications/Cobalt.app/Contents/MacOS/cobalt-mirror")" = "Mirror helper" ]
 printf 'stale\n' > "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns"
 run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
 cmp "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns" \

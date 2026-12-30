@@ -149,6 +149,12 @@ struct ReceivePanel: View {
                     Text("Choose an app".cobaltText).tag("")
                     ForEach(candidates, id: \.self) { id in Text(title(id)).tag(id) }
                 }
+                if app == "draft", candidates.contains(app) {
+                    draftSync
+                    Divider()
+                    Text("For just one chapter or draft, choose Copy to computer on your Kobo first.".cobaltText)
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if store.panelApps.contains(.fieldbook) {
                     Button("Save a Fieldbook Checklist…".cobaltText) { store.panel = .fieldbook }
                 }
@@ -160,9 +166,38 @@ struct ReceivePanel: View {
                         session.submit(target, InterfaceLanguage.format("Receiving from {0}…", "\(title(app))"),
                                        ToolCommand(["export", "--app", app, "--out", folder.path], reader: target.reader),
                                        success: InterfaceLanguage.format("Saved a copy in {0}.", "\(folder.lastPathComponent)"), show: folder)
-                    }.buttonStyle(.borderedProminent).disabled(!candidates.contains(app))
+                    }.disabled(!candidates.contains(app))
                 }
             }
         }
     }
+
+    @ViewBuilder private var draftSync: some View {
+        let reader = target.reader
+        let folder = session.draftFolders[reader]
+        let running = session.syncingDrafts.contains(reader)
+        Text("Sync all books and drafts to this Mac. Each change saves a new copy. Edits on this Mac stay here.".cobaltText)
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        ToolFileRow(label: "Draft folder", file: folder) {
+            if let chosen = chooseFiles([], many: false, folders: true, prompt: "Choose Folder").first {
+                session.chooseDraftFolder(chosen, reader: reader)
+            }
+        }.disabled(running)
+        if let folder {
+            Toggle("Sync every minute while Cobalt is open".cobaltText, isOn: Binding(
+                get: { session.automaticDrafts.contains(reader) },
+                set: { session.setAutomaticDrafts($0, reader: reader) }
+            ))
+            HStack {
+                Button("Sync Now".cobaltText) { Task { await session.syncDrafts(reader: reader) } }
+                    .buttonStyle(.borderedProminent).disabled(running)
+                Button("Open Folder".cobaltText) { NSWorkspace.shared.open(folder) }
+                if running { ProgressView().controlSize(.small) }
+            }
+            if let message = session.draftStatus[reader] {
+                Text(message.cobaltText).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
 }

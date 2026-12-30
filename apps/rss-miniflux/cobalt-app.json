@@ -4,11 +4,12 @@
   "short_label": "Digest",
   "summary": "Read your Miniflux feeds anywhere. Needs an account.",
   "page_description": "Bring unread Miniflux articles to your Kobo and keep reading without Wi-Fi. Digest is an unofficial client and is not affiliated with or endorsed by the Miniflux project.",
-  "version": "0.1.21",
-  "release_notes": "Show large photographs in articles. They were left out before.",
+  "version": "0.1.22",
+  "release_notes": "The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this.",
   "glyph": "inbox",
   "capabilities": [
-    "network"
+    "network",
+    "frontlight-control"
   ],
   "setup": {
     "steps": [

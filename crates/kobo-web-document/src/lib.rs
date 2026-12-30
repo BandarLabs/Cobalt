@@ -85,11 +85,12 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The limits the browser ships with. Chosen in the measurement spike:
-    /// a 2 MiB page parses in tens of milliseconds on the host and stays
-    /// well under the memory budget, and no real article comes near them.
+    /// The limits the browser ships with. The longest articles of an
+    /// encyclopaedia have three megabytes of markup with a quarter of one of
+    /// text, so the first of these is above that and the others stop what
+    /// would need more memory than a reader has.
     pub const DEFAULT: Self = Self {
-        max_input_bytes: 2 * 1024 * 1024,
+        max_input_bytes: 4 * 1024 * 1024,
         max_nodes: 120_000,
         max_depth: 96,
         max_text_bytes: 1024 * 1024,
@@ -210,6 +211,25 @@ pub struct Form {
     pub urlencoded: bool,
 }
 
+impl Form {
+    /// Whether this is one field that a page's scripts use by itself, outside
+    /// any form of the page. Such a field is filled in where it stands: a
+    /// screen of its own would have nothing else on it, not even a button.
+    #[must_use]
+    pub fn stands_alone(&self) -> bool {
+        let [Field::Text { name, .. }
+        | Field::TextArea { name, .. }
+        | Field::Checkbox { name, .. }
+        | Field::Select { name, .. }] = &self.fields[..]
+        else {
+            return false;
+        };
+        name.strip_prefix("kobo-")
+            .and_then(|rest| rest.split('-').next())
+            .is_some_and(|number| number.parse::<u32>().is_ok())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Method {
     Get,
@@ -273,6 +293,9 @@ pub struct Link {
     pub target: Url,
     /// The words of the link, flattened, for the link list.
     pub text: String,
+    /// Whether it is a button of a page whose scripts run, which is drawn as
+    /// one rather than as words that lead somewhere.
+    pub button: bool,
 }
 
 /// Something the reader should be told was left out or changed.
@@ -929,6 +952,21 @@ fn parse_style_tree_in(
     }
     let retained_attr_bytes = sink.retained_attr_bytes.get();
     let nodes = sink.into_nodes();
+    // Page view only: its painter climbs the page, and styling costs the square
+    // of the depth, so refuse before either starts. The caller already sends a
+    // page it could not take in whole to Reader, which has its own depth limit.
+    if page_tables && dom::nests_deeper_than(&nodes, dom::MAX_PAGE_DEPTH) {
+        diagnostics.record(style_diagnostics::RefusalReason::DomNodes);
+        diagnostics.dom_nodes = nodes.len();
+        return style_tree::StyleTree {
+            diagnostics,
+            truncated: true,
+            unsupported: true,
+            quirks: quirks != html5ever::interface::QuirksMode::NoQuirks,
+            ext: ext_selectors,
+            ..style_tree::StyleTree::default()
+        };
+    }
     // Document-level attribute BYTES, scaled per node like the custom-property budget. Evaluated
     // here because the node count is only final after parsing.
     let attr_byte_allowance =

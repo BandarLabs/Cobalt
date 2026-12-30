@@ -1,0 +1,169 @@
+vi||VN|
+%locale
+decimal ,
+group .
+money # ¤
+signs USD=US$ AUD=AU$ PHP=PHP THB=฿
+compact 3=~N 6=~Tr 9=~T 12=~NT
+compact-long 3=_nghìn 6=_triệu 9=_tỷ 12=_nghìn_tỷ
+hour HH 'gi'ờ
+am SA
+pm CH
+dates d/M/y|M/y|d/M|d MMM, y|MMM y|d MMM|d MMMM, y|MMMM 'n'ă'm' y|d MMMM|EEEE, d MMMM, y|d MMM, y|d/M/yy
+weekday E, @^d=E, 'ng'à'y' d
+two-digits dd/MM/y|'th'á'ng' MM, y|dd-MM
+join <_
+join-long <lúc_#_
+months tháng 1,tháng 2,tháng 3,tháng 4,tháng 5,tháng 6,tháng 7,tháng 8,tháng 9,tháng 10,tháng 11,tháng 12
+short-months thg 1,thg 2,thg 3,thg 4,thg 5,thg 6,thg 7,thg 8,thg 9,thg 10,thg 11,thg 12
+months-alone Tháng 1,Tháng 2,Tháng 3,Tháng 4,Tháng 5,Tháng 6,Tháng 7,Tháng 8,Tháng 9,Tháng 10,Tháng 11,Tháng 12
+short-alone Tháng 1,Tháng 2,Tháng 3,Tháng 4,Tháng 5,Tháng 6,Tháng 7,Tháng 8,Tháng 9,Tháng 10,Tháng 11,Tháng 12
+narrow-months 1,2,3,4,5,6,7,8,9,10,11,12
+days Chủ Nhật,Thứ Hai,Thứ Ba,Thứ Tư,Thứ Năm,Thứ Sáu,Thứ Bảy
+short-days CN,Thứ 2,Thứ 3,Thứ 4,Thứ 5,Thứ 6,Thứ 7
+narrow-days CN,T2,T3,T4,T5,T6,T7
+%lists
+_và_;_và_;,_
+=
+,_;,_;,_
+_hoặc_;_hoặc_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
+%relative
+0=bây giờ;sau # giây nữa;# giây trước
+0=bây giờ;sau # giây nữa;# giây trước
+0=bây giờ;sau # giây nữa;# giây trước
+0=phút này;sau # phút nữa;# phút trước
+0=phút này;sau # phút nữa;# phút trước
+0=phút này;sau # phút nữa;# phút trước
+0=giờ này;sau # giờ nữa;# giờ trước
+0=giờ này;sau # giờ nữa;# giờ trước
+0=giờ này;sau # giờ nữa;# giờ trước
+-2=Hôm kia|-1=Hôm qua|0=Hôm nay|1=Ngày mai|2=Ngày kia;sau # ngày nữa;# ngày trước
+-2=Hôm kia|-1=hôm qua|0=hôm nay|1=ngày mai|2=Ngày kia;sau # ngày nữa;# ngày trước
+-2=Hôm kia|-1=hôm qua|0=hôm nay|1=ngày mai|2=Ngày kia;sau # ngày nữa;# ngày trước
+-1=tuần trước|0=tuần này|1=tuần sau;sau # tuần nữa;# tuần trước
+-1=tuần trước|0=tuần này|1=tuần sau;sau # tuần nữa;# tuần trước
+-1=tuần trước|0=tuần này|1=tuần sau;sau # tuần nữa;# tuần trước
+-1=tháng trước|0=tháng này|1=tháng sau;sau # tháng nữa;# tháng trước
+-1=tháng trước|0=tháng này|1=tháng sau;sau # tháng nữa;# tháng trước
+-1=tháng trước|0=tháng này|1=tháng sau;sau # tháng nữa;# tháng trước
+-1=quý trước|0=quý này|1=quý sau;sau # quý nữa;# quý trước
+-1=quý trước|0=quý này|1=quý sau;sau # quý nữa;# quý trước
+-1=quý trước|0=quý này|1=quý sau;sau # quý nữa;# quý trước
+-1=năm ngoái|0=năm nay|1=năm sau;sau # năm nữa;# năm trước
+-1=năm ngoái|0=năm nay|1=năm sau;sau # năm nữa;# năm trước
+-1=năm ngoái|0=năm nay|1=năm sau;sau # năm nữa;# năm trước
+%units
+# mẫu
+# bit
+# byte;;# B
+# độ C;#°C
+# xentimét;# cm;#cm
+# ngày
+# độ;#°
+# độ F;#°F
+# aoxơ chất lỏng;# fl oz
+# feet;# ft;#'
+# gallon;# gal
+# gigabit;# Gb
+# gigabyte;# GB
+# gam;# g
+# héc-ta;# ha;#ha
+# giờ
+# inch;;#"
+# kilobit;# kb
+# kilobyte;# kB
+# kilôgam;# kg
+# kilômét;# km;#km
+# lít;# L;#L
+# megabit;# Mb
+# megabyte;# MB
+# mét;# m;#m
+# micrô giây
+# dặm
+# dặm scandinavia;# smi
+# mililít;# mL
+# milimét;# mm;#mm
+# mili giây;;#miligiây
+# phút
+# tháng
+# nano giây
+# aoxơ;# oz
+#%
+# petabyte;# PB
+# pao;# lb;#lb
+# giây
+# st
+# terabit;# Tb
+# terabyte;# TB
+# tuần
+# yard;# yd;#yd
+# năm
+%per
+@/
+=
+=
+=
+=
+@/cm;=;=
+=
+=
+=
+=
+@/ft;=;@/ft
+@/gal;@/gal Mỹ;=
+=
+=
+=
+=
+=
+=;@/in;@/in
+=
+=
+@/kg;=;=
+@/km;=;=
+@/l;=;@/l
+=
+=
+@/m;=;=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+@/lb;=;=
+=
+=
+=
+=
+=
+=
+=
+%speeds
+# kilômét/giờ;# km/h
+# lít/km;# l/km
+# mét/giây;# m/s
+# dặm/gallon;# mpg
+# dặm/giờ;# mph
+%dates
+ce=Sau Công Nguyên/SCN/CN
+bce=Trước Chúa Giáng Sinh/TCN/TCN
+cop=AM
+ah=AH
+roc=ROC
+broc=Trước R.O.C
+%names
+Các Tiểu Vương quốc Ả Rập Thống nhất;Argentina;Áo;Australia;Bosnia và Herzegovina;Bangladesh;Bỉ;Bulgaria;Brazil;Canada;Thụy Sĩ;Chile;Trung Quốc;Colombia;Síp;Séc;Đức;Đan Mạch;Algeria;Estonia;Ai Cập;Tây Ban Nha;Ethiopia;Phần Lan;Pháp;Vương quốc Anh;Hy Lạp;Đặc khu Hành chính Hồng Kông, Trung Quốc;Croatia;Hungary;Indonesia;Ireland;Israel;Ấn Độ;Iraq;Iran;Iceland;Italy;Nhật Bản;Kenya;Hàn Quốc;Sri Lanka;Litva;Luxembourg;Latvia;Ma-rốc;Mexico;Malaysia;Nigeria;Hà Lan;Na Uy;Nepal;New Zealand;Peru;Philippines;Pakistan;Ba Lan;Bồ Đào Nha;Romania;Serbia;Nga;Ả Rập Xê-út;Thụy Điển;Singapore;Slovenia;Slovakia;Thái Lan;Tunisia;Thổ Nhĩ Kỳ;Đài Loan;Tanzania;Ukraina;Hoa Kỳ;Venezuela;Việt Nam;Nam Phi
+Tiếng Hà Lan (Nam Phi);Tiếng Amharic;Tiếng Ả Rập;Tiếng Bulgaria;Tiếng Bangla;Tiếng Catalan;Tiếng Séc;Tiếng Đan Mạch;Tiếng Đức;Tiếng Hy Lạp;Tiếng Anh;Tiếng Anh (Anh);Tiếng Anh (Mỹ);Tiếng Tây Ban Nha;Tiếng Estonia;Tiếng Ba Tư;Tiếng Phần Lan;Tiếng Philippines;Tiếng Pháp;Tiếng Gujarati;Tiếng Do Thái;Tiếng Hindi;Tiếng Croatia;Tiếng Hungary;Tiếng Indonesia;Tiếng Italy;Tiếng Nhật;Tiếng Kannada;Tiếng Hàn;Tiếng Litva;Tiếng Latvia;Tiếng Malayalam;Tiếng Marathi;Tiếng Mã Lai;Tiếng Na Uy (Bokmål);Tiếng Hà Lan;Tiếng Punjab;Tiếng Ba Lan;Tiếng Bồ Đào Nha;;Tiếng Bồ Đào Nha (Châu Âu);Tiếng Romania;Tiếng Nga;Tiếng Slovak;Tiếng Slovenia;Tiếng Serbia;Tiếng Thụy Điển;Tiếng Swahili;Tiếng Tamil;Tiếng Telugu;Tiếng Thái;Tiếng Thổ Nhĩ Kỳ;Tiếng Ukraina;Tiếng Urdu;Tiếng Việt;Tiếng Trung;Tiếng Trung (Giản thể);Tiếng Trung (Phồn thể)
+Đô la Australia;Real Braxin=real Braxin;Đô la Canada=đô la Canada;Franc Thụy sĩ=franc Thụy sĩ;Nhân dân tệ=nhân dân tệ;Euro=euro;Bảng Anh=bảng Anh;Rupee Ấn Độ;Yên Nhật=yên Nhật;Won Hàn Quốc=won Hàn Quốc;Rúp Nga=rúp Nga;Krona Thụy Điển=krona Thụy Điển;Lia Thổ Nhĩ Kỳ;Đô la Mỹ=đô la Mỹ

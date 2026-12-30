@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -76,10 +76,16 @@ pub struct Finish {
 #[derive(Debug, Default)]
 struct Progress {
     text: String,
+    // A stable identifier for reconnecting a tab. Never keep command arguments
+    // such as paths, account names or user-entered text in the summary.
+    operation: Option<String>,
     /// Bytes dropped from the front of `text`, so offsets the page holds
     /// keep meaning the same place.
     dropped: usize,
     finish: Option<Finish>,
+    cancel: Option<&'static str>,
+    stop_requested: bool,
+    stopped: bool,
 }
 
 /// One job: what it is, what it has said so far, and how it ended.
@@ -97,6 +103,12 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn identify(&self, operation: &str) {
+        if let Ok(mut progress) = self.progress.lock() {
+            progress.operation = Some(operation.to_owned());
+        }
+    }
+
     /// Appends to what the job has said.
     pub fn say(&self, text: &str) {
         let Ok(mut progress) = self.progress.lock() else {
@@ -116,7 +128,20 @@ impl Job {
     fn finish(&self, finish: Finish) {
         if let Ok(mut progress) = self.progress.lock() {
             progress.finish = Some(finish);
+            progress.cancel = None;
         }
+    }
+
+    /// Only the worker that owns the process may act on a stop request.
+    /// A client identifies a job, never a process or a command.
+    pub fn request_stop(&self) -> bool {
+        self.progress.lock().is_ok_and(|mut progress| {
+            if progress.cancel.take().is_none() {
+                return false;
+            }
+            progress.stop_requested = true;
+            true
+        })
     }
 
     /// Whether the job is still going.
@@ -155,6 +180,9 @@ impl Job {
             "title": self.title,
             "volume": self.volume,
             "running": progress.finish.is_none(),
+            "operation": progress.operation,
+            "cancel": progress.cancel,
+            "stopped": progress.stopped,
             "ok": progress.finish.map(|finish| finish.ok),
             "code": progress.finish.and_then(|finish| finish.code),
             "reason": progress
@@ -171,17 +199,26 @@ impl Job {
     /// The job without its text, for the list a reloaded page starts from.
     #[must_use]
     pub fn summary(&self) -> Value {
-        let finish = self
-            .progress
-            .lock()
-            .ok()
-            .and_then(|progress| progress.finish);
+        let (finish, cancel, stopped, operation) =
+            self.progress
+                .lock()
+                .map_or((None, None, false, None), |progress| {
+                    (
+                        progress.finish,
+                        progress.cancel,
+                        progress.stopped,
+                        progress.operation.clone(),
+                    )
+                });
         json!({
             "id": self.id,
             "kind": self.kind.word(),
             "title": self.title,
             "volume": self.volume,
             "running": finish.is_none(),
+            "operation": operation,
+            "cancel": cancel,
+            "stopped": stopped,
             "ok": finish.map(|finish| finish.ok),
         })
     }
@@ -324,7 +361,10 @@ pub fn run_child_given(
     input: Option<&str>,
     job: &Job,
 ) -> Finish {
-    let mut command = Command::new(program);
+    if let Some(command) = arguments.first().filter(|word| crate::is_command(word)) {
+        job.identify(command);
+    }
+    let mut command = crate::console::background_command(program);
     command
         .args(arguments)
         .stdin(if input.is_some() {
@@ -337,6 +377,23 @@ pub fn run_child_given(
     if let Some(directory) = directory {
         command.current_dir(directory);
     }
+    // Only these operations can be stopped without interrupting a write to
+    // a reader. An interrupted OCR download can resume from its partial file.
+    let cancel = match (job.kind, arguments) {
+        (Kind::Computer, [tool, action]) if tool == "sidekick" && action == "test" => {
+            Some("Stop waiting")
+        }
+        (Kind::Computer, [tool, task, action])
+            if tool == "mirror" && task == "ocr" && action == "get" =>
+        {
+            Some("Stop download")
+        }
+        _ => None,
+    };
+    #[cfg(unix)]
+    if cancel.is_some() {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -347,7 +404,7 @@ pub fn run_child_given(
             };
         }
     };
-    std::thread::scope(|scope| {
+    let status = std::thread::scope(|scope| {
         if let Some((mut pipe, input)) = child.stdin.take().zip(input) {
             scope.spawn(move || {
                 let _ = pipe.write_all(input.as_bytes());
@@ -359,8 +416,12 @@ pub fn run_child_given(
         if let Some(errors) = child.stderr.take() {
             scope.spawn(|| relay(errors, job));
         }
+        if let Some(label) = cancel {
+            return wait_or_stop(&mut child, job, label);
+        }
+        child.wait()
     });
-    match child.wait() {
+    match status {
         Ok(status) => Finish {
             ok: status.success(),
             code: status.code(),
@@ -374,6 +435,31 @@ pub fn run_child_given(
                 code: None,
             }
         }
+    }
+}
+
+/// The child remains ours until it is reaped. Stop its group while the
+/// relay threads are draining the pipes, including curl during an OCR fetch.
+fn wait_or_stop(child: &mut Child, job: &Job, label: &'static str) -> std::io::Result<ExitStatus> {
+    if let Ok(mut progress) = job.progress.lock() {
+        progress.cancel = Some(label);
+    }
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if job
+            .progress
+            .lock()
+            .is_ok_and(|progress| progress.stop_requested)
+        {
+            crate::app_sends::stop_group(child);
+            if let Ok(mut progress) = job.progress.lock() {
+                progress.stopped = true;
+            }
+            return child.wait();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 

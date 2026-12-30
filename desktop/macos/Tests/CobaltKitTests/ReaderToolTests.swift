@@ -44,7 +44,7 @@ struct ReaderToolTests {
                     if command == "kobo setup" || command.hasPrefix("kobo pair ") { continue }
                     if command == "kobo connect \(app.id)", accounts.contains(app.id) { continue }
                     let tool = try #require(PanelApp.setupTool(command), "No Reader Tool for \(app.id) — \(command)")
-                    #expect(tool == .access || tool.rawValue == app.id || (app.id == "deck" && tool == .sidekick))
+                    #expect(tool == .access || tool.rawValue == app.id || (["deck", "mirror"].contains(app.id) && tool == .sidekick))
                 }
             }
         }
@@ -65,7 +65,25 @@ struct ReaderToolTests {
         store.settlePanels()
         store.panels.installed.value = ["parser", "frame"]
         #expect(store.readerTools == [.receive, .frame, .parser, .access])
-        #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling"]) == ["books", "draft", "inkling"])
+        #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling", "stash"]) == ["books", "draft", "inkling"])
+    }
+
+    @Test("Draft sync stays with its reader and passes the folder as one argument")
+    @MainActor func draftSync() async {
+        let session = ToolSession()
+        let folder = URL(fileURLWithPath: "/tmp/My writing")
+        session.chooseDraftFolder(folder, reader: "Clara")
+        await session.syncDrafts(reader: "Clara", executable: URL(fileURLWithPath: "/bin/echo"))
+        #expect(session.draftStatus["Clara"] == "draft sync --out /tmp/My writing --reader Clara")
+        #expect(session.automaticDrafts.isEmpty)
+        #expect(session.draftFolders["Libra"] == nil)
+        session.setAutomaticDrafts(true, reader: "Libra")
+        #expect(session.automaticDrafts.isEmpty)
+        session.setAutomaticDrafts(true, reader: "Clara")
+        #expect(session.automaticDrafts == ["Clara"])
+        session.chooseDraftFolder(URL(fileURLWithPath: "/tmp/Other"), reader: "Clara")
+        #expect(session.automaticDrafts.isEmpty)
+        #expect(session.draftStatus["Clara"] == nil)
     }
 
     @Test("A new pad asks for confirmation and keeps a command in one argument")
@@ -217,7 +235,7 @@ extension ReaderToolTests {
         let suffix = ["--reader", reader]
         #expect(PanelApp.setupTool("kobo stash sync DIR --dry-run") == .stash)
         #expect(PanelApp.shown(for: ["stash"]) == [.stash])
-        #expect(PanelApp.exportSources(installed: ["stash"]) == ["books", "stash"])
+        #expect(PanelApp.exportSources(installed: ["stash"]) == ["books"])
         #expect(StashAction.preview.command(folder: folder, reader: reader).arguments ==
                 ["stash", "sync", folder.path, "--dry-run"] + suffix)
         #expect(StashAction.sync.command(folder: folder, reader: reader).arguments ==

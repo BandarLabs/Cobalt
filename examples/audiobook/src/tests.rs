@@ -1217,6 +1217,25 @@ fn every_library_page_fits_while_a_book_plays() {
     }
 }
 
+/// A book that could not be made is not the end of the books that were, so
+/// Back goes to them. What was interrupted is kept: only starting over retires
+/// it.
+#[test]
+fn back_from_a_book_that_could_not_be_made_goes_to_the_books() {
+    let runner = kobo_sdk::AppRunner::with_metrics(Audiobook::default(), CLARA_BW_METRICS);
+    let mut context = runner.context();
+    let mut app = Audiobook {
+        stage: Stage::Failed,
+        ..Audiobook::default()
+    };
+    assert!(
+        app.screen(&context).owns_back,
+        "the reader closes Audiobooks on Back instead"
+    );
+    app.on_action(&mut context, kobo_sdk::ActionId::BACK);
+    assert_eq!(app.stage, Stage::Library);
+}
+
 /// A file that will not decode says so and what to do, with a way to try
 /// again and a way back, and none of the player's controls, which could do
 /// nothing for it. Back leaves nothing listed as playing.
