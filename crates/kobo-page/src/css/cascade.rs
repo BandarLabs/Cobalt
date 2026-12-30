@@ -1182,7 +1182,12 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
                 if let Some(s) = &home {
                     super::whence::note(vm, s, &t);
                 }
-                let base = starts_from(vm, k, home);
+                // Finding out takes longer than most of what is done here, and
+                // only what stands in brackets can be an address.
+                let base = match t.contains('(') {
+                    true => starts_from(vm, k, home),
+                    false => "".into(),
+                };
                 return Raw::Given(t, base);
             }
         }
