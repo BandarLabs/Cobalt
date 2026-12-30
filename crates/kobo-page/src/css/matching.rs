@@ -2333,7 +2333,10 @@ impl<'a> Catch<'a> {
                 return;
             };
             let few = !self.renamed && self.dropped.len() < s.kept.len() / 2;
-            let mut m: Option<(NodeId, Matcher)> = None;
+            // The elements come in no order, and those of a page and of its
+            // frames take turns.
+            let mut all: Vec<(NodeId, Matcher)> = Vec::new();
+            let mut at = 0;
             for (i, &(n, q)) in ask.iter().enumerate().take(left) {
                 if i > 0 && i % EVERY as usize == 0 && over.as_ref().is_some_and(|o| o()) {
                     left = i;
@@ -2343,10 +2346,13 @@ impl<'a> Catch<'a> {
                     continue;
                 };
                 let doc = p.dom.node(n).doc;
-                if m.as_ref().is_none_or(|m| m.0 != doc) {
-                    m = Some((doc, Matcher::styles(&p.dom, &states, n)));
+                if all.get(at).is_none_or(|m| m.0 != doc) {
+                    at = all.iter().position(|m| m.0 == doc).unwrap_or(all.len());
+                    if at == all.len() {
+                        all.push((doc, Matcher::styles(&p.dom, &states, n)));
+                    }
                 }
-                let Some((_, m)) = &mut m else { continue };
+                let m = &mut all[at].1;
                 // The rules of its own tree may speak of the host.
                 m.host = match p.dom.shadows {
                     true => p.dom.shadow(p.dom.root(n)).map(|s| s.host),
