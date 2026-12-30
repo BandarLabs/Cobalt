@@ -710,6 +710,8 @@ impl Flow {
         left.push(x);
         width -= away;
         let span = |c: &Cell| (left[c.column + c.columns] - left[c.column] - space).max(0.0);
+        // The edges of cells are shares of all columns and the room between.
+        let shared = (left[columns.len()] - left[0] - space).max(0.0);
 
         let view_height = ask.whole[b];
         let mut y = inner.before;
@@ -780,7 +782,7 @@ impl Flow {
             let ask = Ask {
                 known: mode.of(Some(span(c)), down),
                 room: mode.of(Room::Is(span(c)), across),
-                whole: mode.of(self.told_of_width(c.id, width), None),
+                whole: mode.of(self.told_of_width(c.id, shared), None),
                 // What is in it stands above, in the middle or below in the
                 // height that it is told, so it has to be known how high that
                 // is by itself.
@@ -926,7 +928,7 @@ impl Flow {
                     (bases[c.row] - up).clamp(0.0, free.max(0.0))
                 }
             };
-            self.stretch_cell(c.id, *got, mode, [w, h], width, (lift, across));
+            self.stretch_cell(c.id, *got, mode, [w, h], shared, (lift, across));
             let whole = self.len(self.node(g.rows[c.row]).look.size[b], None);
             let own = self.moved(c.id, mode.of(Some(width), whole));
             // It goes wherever its row goes.
@@ -1019,7 +1021,9 @@ impl Flow {
         let ends = [is_lined.first(), is_lined.last()];
         let lineless = ends.map(|l| l == Some(&false));
         if lineless != [false; 2] || self.node(id).rare.is_some() {
-            self.node_mut(id).rare().lineless = lineless;
+            let rare = self.node_mut(id).rare();
+            rare.lineless = lineless;
+            rare.has_one_row = is_lined.len() == 1;
         }
         Got {
             size: mode.of(width, height),
@@ -1093,7 +1097,8 @@ impl Flow {
             all.extend(n.boxes.as_ref().unwrap_or(&n.kids).iter());
         }
     }
-    /// How wide the table is, for a cell with edges that are shares of that.
+    /// How wide the columns of the table are together, for a cell with edges
+    /// that are shares of that.
     /// The others stay as they are when only the table gets wider.
     fn told_of_width(&self, id: Id, width: f32) -> Option<f32> {
         let hangs = |l: &Len| matches!(l, Len::Part(_) | Len::Math(_));
