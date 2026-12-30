@@ -140,7 +140,8 @@ mod tests {
         let mut p = page_of("<style id=s></style><body id=page><button id=a>a</button>");
         let frame = |p: &mut LivePage, script: &str| {
             after(p, &format!("{script}; requestAnimationFrame(() => {{}})"));
-            p.run(std::time::Duration::from_millis(100));
+            // Two frames are an eighth of a second apart.
+            p.run(std::time::Duration::from_millis(300));
             after(p, "")
         };
         assert_eq!(frame(&mut p, "a.focus()"), "a");
