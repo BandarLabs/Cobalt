@@ -411,6 +411,9 @@ fn script_of(vm: &mut Vm, me: RealmId, s: &Script) -> Obj {
         _ => "same-page",
     };
     let window = windows::seen_from(vm, s.of, me);
+    // A page is told of hundreds of these and keeps them, which is no reason
+    // for the pages of its frames to stay when those are gone.
+    let window = vm.hold_weakly(window).map_or(Value::NULL, Value::from);
     vm.root(window);
     let place = s.place.as_ref();
     let mut more = Vec::new();
@@ -453,6 +456,9 @@ fn of_script(vm: &mut Vm, c: &Call) -> Res<Value> {
     if c.data != WINDOW {
         return Ok(v);
     }
+    let Some(v) = v.as_object().and_then(|o| vm.held_weakly(o)) else {
+        return Ok(Value::NULL);
+    };
     let r = windows::realm_behind(vm, v);
     let is_there = r.is_none_or(|r| is_live(page(vm), r));
     Ok(if is_there { v } else { Value::NULL })
@@ -560,7 +566,8 @@ pub fn install(vm: &mut Vm) {
 
 #[cfg(test)]
 mod tests {
-    use crate::live::{LivePage, Options};
+    use crate::live::{Frames, LivePage, Options};
+    use crate::page::page;
     use std::time::Duration;
 
     fn told(frame: u64, script: &str) -> String {
@@ -600,6 +607,38 @@ mod tests {
             "true true TimerHandler:setTimeout user-callback true true self https://a.test/ 0 \
              true false"
         );
+    }
+    #[test]
+    fn a_frame_may_go_though_the_page_was_told_of_a_script_in_it() {
+        let options = Options {
+            frame: Duration::from_millis(16),
+            frames: Frames::All,
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read("<!DOCTYPE html><div id=box></div>");
+        p.end();
+        let script = "box.innerHTML = '<iframe></iframe>'; {
+            const w = box.firstChild.contentWindow;
+            w.setTimeout(w.Function('const t = Date.now(); while (Date.now() < t + 70);'));
+        }
+        all = () => performance.getEntriesByType('long-animation-frame').flatMap(e => e.scripts);
+        new PerformanceObserver(l => told = l.getEntries().flatMap(e => e.scripts))
+            .observe({ type: 'long-animation-frame', buffered: true });
+        told = []; 0";
+        p.eval(script).expect("it has a frame");
+        p.run(Duration::from_millis(300));
+        let is_told = "String(told.some(s => s.window === box.firstChild.contentWindow))";
+        assert_eq!(p.eval(is_told).expect("it answers"), "true");
+        p.eval("box.innerHTML = ''").expect("it has gone");
+        p.run(Duration::from_millis(50));
+        p.vm.collect_garbage();
+        p.vm.collect_garbage();
+        let left = page(&mut p.vm).windows.iter().flatten().count();
+        assert!(left <= 1, "{left} windows are left");
+        let gone = "String(told.length > 0 && told.every(s => s.window === null))";
+        assert_eq!(p.eval(gone).expect("it answers"), "true");
     }
     #[test]
     fn what_runs_before_the_page_is_drawn_belongs_to_the_same_frame() {

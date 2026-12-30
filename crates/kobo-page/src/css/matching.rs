@@ -1313,6 +1313,7 @@ pub fn fresh(vm: &mut Vm) {
     let p = page(vm);
     let (w, h) = (p.options.width, p.options.height);
     let at = (p.dom.version, p.states, w, h);
+    let ticks = p.ticks;
     if p.styled == Some(at) {
         return;
     }
@@ -1339,6 +1340,8 @@ pub fn fresh(vm: &mut Vm) {
     vm.heap.worked_long();
     let s = styles(vm);
     let old = std::mem::replace(&mut s.of, now);
+    let before = std::mem::replace(&mut s.ticks, ticks);
+    let turned = [0, 1].map(|i| ticks[i].wrapping_sub(before[i]));
     let known = s.whole == whole && (old.3, old.4) == (w, h);
     s.whole = whole;
     let t = &mut page(vm).dom.touches;
@@ -1376,8 +1379,10 @@ pub fn fresh(vm: &mut Vm) {
         c.sheets();
     }
     // A state changed, or the tree did without a touch for it.
-    let states = old.1 != now.1;
-    c.up(touches, states, states || now.0 - old.0 != told);
+    // What has only happened in controls is known to be that.
+    let states = now.1.wrapping_sub(old.1) != turned[0];
+    let untold = states || now.0.wrapping_sub(old.0) != told.wrapping_add(turned[1]);
+    c.up(touches, states, untold, turned != [0; 2]);
     if c.cut {
         if let Some(w) = watcher {
             vm.heed(&w);
@@ -1536,6 +1541,8 @@ const NO_STATE: [&str; 14] = [
 #[derive(Default)]
 struct Wanted {
     state: bool,
+    /// Only those that what is in a control has a say in.
+    controls: bool,
     language: bool,
     way: bool,
     level: bool,
@@ -1833,12 +1840,13 @@ impl<'a> Catch<'a> {
     }
 
     /// Goes through all that has happened.
-    fn up(&mut self, touches: Vec<Touch>, states: bool, untold: bool) {
+    fn up(&mut self, touches: Vec<Touch>, states: bool, untold: bool, controls: bool) {
         let mut wanted = Wanted {
             state: untold,
+            controls,
             ..Wanted::default()
         };
-        let mut text = untold;
+        let mut text = untold || controls;
         // Parents whose children are others now, with the first element after
         // each change.
         let mut rows: Vec<(NodeId, Vec<Option<NodeId>>)> = Vec::new();
@@ -2231,7 +2239,7 @@ impl<'a> Catch<'a> {
         }
     }
     fn gather_questions(&mut self, w: &Wanted) {
-        if !(w.state || w.language || w.way || w.level || w.out) {
+        if !(w.state || w.controls || w.language || w.way || w.level || w.out) {
             return;
         }
         let known = self.questions();
@@ -2249,6 +2257,10 @@ impl<'a> Catch<'a> {
             Piece::State(s, _) => still && Touched::tells_of(*s),
             _ => false,
         };
+        let is_of_controls = |p: &Piece| match p {
+            Piece::State(s, _) => crate::select::is_of_controls(*s),
+            _ => true,
+        };
         // Which of them may have other answers now, and the state it is about
         // if not every element can be in that. A page has a dozen of these and
         // was asked some thousand, so most are passed over by one bit.
@@ -2260,13 +2272,15 @@ impl<'a> Catch<'a> {
         let mut open = QuickMap::default();
         for (id, q) in known.iter() {
             let again = match q.about {
-                About::State => w.state && !is_still(&q.part),
+                About::State => {
+                    w.state && !is_still(&q.part) || w.controls && is_of_controls(&q.part)
+                }
                 About::Language => w.language,
                 About::Way => w.way,
                 About::Level => w.level,
                 About::Has | About::Place | About::Inside => false,
             };
-            let always = q.states || q.out && (w.state || w.out);
+            let always = q.states || q.out && (w.state || w.controls || w.out);
             if again || always {
                 let state = match q.part {
                     Piece::State(s, _) if !always && q.about == About::State => Some(s),
@@ -2881,6 +2895,45 @@ mod tests {
             (
                 "input.disabled = input.checked = false; margins()",
                 "1px,1px",
+            ),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn what_a_script_does_to_a_control_is_seen_by_all_that_ask_for_it() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  :checked { order: 1 } :indeterminate { order: 2 } :placeholder-shown { order: 3 }
+                  form:invalid { order: 4 } :out-of-range { order: 5 } form:has(:checked) { z-index: 6 }
+                  :hover { order: 7 }
+                </style>
+                <form><input id=a type=checkbox><input id=b type=radio name=r>
+                <input id=c type=radio name=r><input id=d placeholder=x required value=q>
+                <input id=e type=number max=5 value=1><select id=s><option id=o>1<option id=u>2</select></form>`;
+                see = () => ['form', '#a', '#b', '#c', '#d', '#e', '#o', '#u'].map(
+                    s => getComputedStyle(document.querySelector(s)).order).join('')
+                    + ' ' + getComputedStyle(document.forms[0]).zIndex;"#,
+        );
+        for (script, want) in [
+            ("see()", "00220010 6"),
+            ("s.selectedIndex = -1; see()", "00220000 auto"),
+            ("a.checked = true; see()", "01220000 6"),
+            ("a.indeterminate = true; see()", "02220000 6"),
+            (
+                "a.indeterminate = a.checked = false; b.checked = true; see()",
+                "00100000 6",
+            ),
+            ("c.checked = true; see()", "00010000 6"),
+            ("d.value = ''; see()", "40013000 6"),
+            ("d.value = 'x'; e.value = 9; see()", "40010500 6"),
+            ("e.value = 2; u.selected = true; see()", "00010001 6"),
+            ("d.setCustomValidity('no'); see()", "40010001 6"),
+            (
+                "document.forms[0].reset(); d.setCustomValidity(''); see()",
+                "00220010 6",
             ),
         ] {
             assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");

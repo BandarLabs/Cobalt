@@ -64,6 +64,10 @@ pub struct Page {
     /// Goes up when what selectors ask for changes without a change of the
     /// tree: what has the focus, what is checked, what is open.
     pub states: u64,
+    /// How often `states` and the version of the tree went up only because
+    /// something in a control became another: whether it is ticked, what is
+    /// written in it. That says nothing new about what is pointed at or open.
+    pub ticks: [u64; 2],
     /// Bytes of what has been made since anybody last asked for the page.
     pub grown: usize,
     /// Bytes the page may take beside the heap.
@@ -280,6 +284,7 @@ impl Page {
         Page {
             dom: Dom::new(),
             states: 0,
+            ticks: [0; 2],
             grown: 0,
             beside: options.beside,
             memo: Default::default(),

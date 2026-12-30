@@ -101,8 +101,14 @@ impl Part for Controls {
     }
 }
 
+/// The page has to be shown anew as something in a control is another now.
+pub fn turned(p: &mut Page) {
+    p.dom.version += 1;
+    p.ticks[1] += 1;
+}
 pub fn control(p: &mut Page, n: NodeId) -> &mut Control {
     p.states += 1;
+    p.ticks[0] += 1;
     p.part::<Controls>().all.entry(n).or_default()
 }
 pub fn state(p: &Page, n: NodeId) -> Option<&Control> {
@@ -609,7 +615,7 @@ fn put_value(p: &mut Page, n: NodeId, t: &Text) -> bool {
     }
     c.value = Some(new);
     // Lists and selectors may ask about values.
-    p.dom.version += 1;
+    turned(p);
     crate::boxes::refilled(p, n);
     is_new
 }
@@ -626,7 +632,7 @@ pub fn can_be_checked(ty: Type) -> bool {
 pub fn swap_tick(p: &mut Page, n: NodeId, on: &mut bool) {
     let was = is_checked(p, n);
     control(p, n).checked = Some(*on);
-    p.dom.version += 1;
+    turned(p);
     *on = was;
 }
 fn set_checked(p: &mut Page, n: NodeId, on: bool) {
@@ -634,7 +640,7 @@ fn set_checked(p: &mut Page, n: NodeId, on: bool) {
     // overrides the default. Only an effective change invalidates layout.
     if is_checked(p, n) != on {
         crate::css::motion::ticked(p, n, !on);
-        p.dom.version += 1;
+        turned(p);
     }
     control(p, n).checked = Some(on);
     if on {
@@ -1474,7 +1480,7 @@ fn set_checked_by_script(vm: &mut Vm, c: &Call) -> Res<Value> {
         let field = control(p, n);
         if field.indeterminate != on {
             field.indeterminate = on;
-            p.dom.version += 1;
+            turned(p);
         }
     }
     Ok(Value::UNDEFINED)
@@ -2217,7 +2223,7 @@ pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::value_range::replaced(p, n);
     }
     let marked = p.part::<Controls>().all.get(&n).map(|c| (c.start, c.end));
-    p.dom.version += 1;
+    turned(p);
     crate::boxes::refilled(p, n);
     match p.dom.local(n).map(|l| &**l) {
         Some("input") => {
