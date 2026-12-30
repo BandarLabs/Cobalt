@@ -42,10 +42,11 @@ js-check bench [--suites DIR] [--engines DIR] [--only ENGINE]... [--filter TEXT]
     On a busy machine read the cycles, not the clock.
 
 js-check fuzz [--seed N] [--seconds N] [--jobs 1|2] [--kind change|write|call|read|nest|fill]...
-              [--save DIR] [--heap-mib N] [--print] [FILE.js...]
+              [--save DIR] [--suite DIR] [--heap-mib N] [--print] [FILE.js...]
     Tries the engine with made up programs and keeps the smallest form of each
     that takes the process down, or runs over its time or its heap. With files
-    it tries just these. --print shows the program of a seed instead. The best
+    it tries just these. --print shows the program of a seed instead. --suite is
+    a checkout of the language's tests to change, in place of what is kept here. The best
     build for it is the checked one.
 
 js-check long [--times N] [--stack-kib N]
