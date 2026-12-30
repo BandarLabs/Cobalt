@@ -285,6 +285,25 @@ fn a_word_of_very_many_texts_and_a_line_of_very_many_boxes_take_no_longer_for_ea
 }
 
 #[test]
+fn boxes_of_all_layouts_count_together_for_as_long_as_they_are_there() {
+    let held = Rc::new(crate::held::Held::default());
+    let page = || {
+        let mut p = Page::new(block());
+        p.flow.share(held.clone());
+        p
+    };
+    let (mut a, mut b) = (page(), page());
+    let first = a.add(a.root, block());
+    b.add(b.root, block());
+    // Each has a root as well.
+    assert_eq!(held.boxes(), 4);
+    a.flow.remove(first);
+    assert_eq!(held.boxes(), 3);
+    drop(b);
+    assert_eq!(held.boxes(), 1);
+}
+
+#[test]
 fn text_beyond_what_layouts_may_hold_together_ends_with_a_mark() {
     use crate::held::{Held, LETTERS, MARK, PIECES};
     let held = Rc::new(Held::default());

@@ -595,7 +595,11 @@ impl Flow {
         if trims {
             self.trims.insert(id);
         }
+        self.count_boxes();
         id
+    }
+    fn count_boxes(&mut self) {
+        self.held.count_boxes(self.nodes.len() - self.free.len());
     }
     /// Takes one box away. Those within stay, for whoever has another place
     /// for them.
@@ -622,6 +626,7 @@ impl Flow {
         n.parent = PAGE;
         n.place = Place::default();
         self.free.push(id);
+        self.count_boxes();
         // Its number will be that of another box.
         for &k in kids.iter() {
             if self.node(k).parent == id {

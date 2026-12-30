@@ -384,6 +384,11 @@ pub fn is_half_done(p: &Page) -> bool {
 }
 
 impl Boxes {
+    /// How many boxes there are in all documents.
+    #[cfg(test)]
+    pub(crate) fn boxes(&self) -> usize {
+        self.held.boxes()
+    }
     pub fn shown(&self, doc: NodeId) -> Option<&Doc> {
         self.docs.get(&doc)
     }
@@ -1749,8 +1754,8 @@ impl Work<'_> {
         }
         // Only few elements have the last two of them at all.
         for (i, bit) in [(0usize, 1u8), (1, 2), (3, 16), (4, 32)] {
-            let has = which & bit != 0;
             let had = self.b.rec(n).and_then(|r| r.made()[i]);
+            let has = which & bit != 0 && (had.is_some() || self.b.held.has_room_for_looks());
             let dress = has.then(|| self.dress_made(n, i, outer));
             let dress = dress.flatten();
             let Some(d) = self.doc_of(n) else { return };

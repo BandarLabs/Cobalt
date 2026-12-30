@@ -27,6 +27,10 @@ pub(crate) const BOXES: usize = 2;
 /// More lines than this are too much, whatever is on them. No more of them are
 /// made, as the text is about to end before.
 pub(crate) const LINES: usize = BUDGET / (EACH_PART + EACH_LETTER) + 1;
+/// With so many boxes a page is full. It gets no more of those that are only
+/// made for looks, as each element may ask for some and nobody counts them with
+/// it. All that the elements and texts of a page can have stay below this.
+pub const FULL: usize = 100_000;
 /// Stands where the rest of a text was left out.
 pub const MARK: &str = " [\u{2026}]";
 
@@ -49,6 +53,7 @@ pub struct Held {
     pieces: Cell<usize>,
     /// So many parts, as far as they were counted.
     parts: Cell<usize>,
+    boxes: Cell<usize>,
     /// Something was left out.
     cut: Cell<bool>,
     /// That was because of what it costs.
@@ -69,6 +74,14 @@ impl Held {
     }
     fn budget(&self) -> usize {
         BUDGET - self.less.get()
+    }
+    /// How many boxes there are.
+    pub fn boxes(&self) -> usize {
+        self.boxes.get()
+    }
+    /// Whether there is room for boxes that are only made for looks.
+    pub fn has_room_for_looks(&self) -> bool {
+        self.boxes.get() < FULL
     }
     /// About how many bytes the text takes with all that is made of it.
     pub fn takes(&self) -> usize {
@@ -101,6 +114,7 @@ pub(crate) struct Share {
     letters: usize,
     pieces: usize,
     parts: usize,
+    boxes: usize,
 }
 impl Share {
     pub fn new(all: Rc<Held>) -> Share {
@@ -154,6 +168,11 @@ impl Share {
         self.all.parts.set(all);
         self.parts = now;
     }
+    /// Says how many boxes this has now.
+    pub fn count_boxes(&mut self, now: usize) {
+        self.all.boxes.set(self.all.boxes.get() + now - self.boxes);
+        self.boxes = now;
+    }
     pub fn pieces_left(&self) -> usize {
         PIECES.saturating_sub(self.all.pieces.get())
     }
@@ -172,6 +191,7 @@ impl Drop for Share {
         self.count_letters(0, letters);
         self.count_pieces(0, pieces);
         self.count_parts(0);
+        self.count_boxes(0);
     }
 }
 pub(crate) fn count(pieces: Option<Rc<Vec<Piece>>>) -> usize {
