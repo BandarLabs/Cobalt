@@ -5,6 +5,9 @@
 //! A program calls the functions here in the place of those in [`ui`] when the
 //! page is to see to that. One that scrolls by itself tells the page with
 //! [`ui::pointer_cancel`] that it took the finger away.
+//!
+//! While a finger scrolls the page still hears of it through touch events, as
+//! many pages wait for the end of those, but cannot stop it any more.
 
 use crate::boxes::scroll::{self, Pane};
 use crate::boxes::snap;
@@ -179,7 +182,7 @@ pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: At) -> Res<
     let (doing, from, ways) = (f.doing, f.from, f.ways);
     if let Doing::Scrolling(pane) = doing {
         scroll_on(vm, pane, ways, by);
-        return Ok(());
+        return ui::scrolling_moved(vm, id, at);
     }
     ui::pointer_move(vm, id, under, at)?;
     match doing {
@@ -237,7 +240,7 @@ fn decide(vm: &mut Vm, id: i32, by: At, at: At) -> Res<()> {
     }
     for (id, _) in waiting {
         ui::no_tap(vm, id);
-        ui::pointer_cancel(vm, id)?;
+        ui::finger_scrolls(vm, id)?;
     }
     if !ways.to[side] || !page(vm).dom.node(on).connected {
         return Ok(());
@@ -270,16 +273,17 @@ fn take(vm: &mut Vm, id: i32) -> Option<Doing> {
 }
 /// The button comes up, or the finger leaves the glass.
 pub fn pointer_up(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
-    if let Some(Doing::Sliding(_)) = take(vm, id) {
-        mouse::slider_left(vm)?;
+    match take(vm, id) {
+        Some(Doing::Scrolling(_)) => return ui::scrolling_ended(vm, id, false),
+        Some(Doing::Sliding(_)) => mouse::slider_left(vm)?,
+        _ => {}
     }
     ui::pointer_up(vm, id, button)
 }
 /// The system took the pointer away.
 pub fn pointer_cancel(vm: &mut Vm, id: i32) -> Res<()> {
     match take(vm, id) {
-        // The page has heard of that already.
-        Some(Doing::Scrolling(_)) => return Ok(()),
+        Some(Doing::Scrolling(_)) => return ui::scrolling_ended(vm, id, true),
         Some(Doing::Sliding(_)) => mouse::slider_left(vm)?,
         _ => {}
     }
@@ -337,6 +341,16 @@ mod tests {
         let mut p = page_of(BOX);
         draw(&mut p, &[(50.0, 80.0), (50.0, 60.0), (50.0, 40.0)]);
         assert_eq!(say(&mut p, ENDS), "pointercancel 0 25");
+    }
+    #[test]
+    fn a_page_still_hears_where_a_finger_goes_that_scrolls() {
+        let mut p = page_of(BOX);
+        let hear = "for (const k of ['move', 'end', 'cancel']) s.addEventListener('touch' + k, \
+             e => said.push(k + e.cancelable + e.touches.length), { passive: false })";
+        say(&mut p, hear);
+        draw(&mut p, &[(50.0, 80.0), (50.0, 60.0), (50.0, 40.0)]);
+        let told = "movetrue1,pointercancel,movefalse1,endfalse0 0 25";
+        assert_eq!(say(&mut p, ENDS), told);
     }
     #[test]
     fn a_page_that_wants_the_finger_keeps_it() {
