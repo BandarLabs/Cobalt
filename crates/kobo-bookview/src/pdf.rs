@@ -280,6 +280,16 @@ impl Pdf {
         self.render(c, target, part)
     }
 
+    // Cache the rectangle the worker actually returned. On older sessions
+    // one full-page raster serves every column, pinch and pan of that page.
+    fn raster_edges(c: &Context, part: Part) -> [u16; 4] {
+        if c.supports_pdf_regions() {
+            part.edges
+        } else {
+            Part::PAGE.edges
+        }
+    }
+
     fn render(&mut self, c: &mut Context, target: Place, part: Option<Part>) -> bool {
         let (mut width, mut height) = self.panel(c);
         let mut colour = c.panel_shows_colour();
@@ -289,7 +299,7 @@ impl Pdf {
                 part,
                 Region {
                     page,
-                    edges: part.edges,
+                    edges: Self::raster_edges(c, part),
                     width,
                     height,
                     colour,
@@ -308,7 +318,9 @@ impl Pdf {
                 }
             }
         }
-        let work = if let Some(region) = part.filter(|_| !target.plain() || self.zoom.active()) {
+        let region =
+            part.filter(|_| c.supports_pdf_regions() && (!target.plain() || self.zoom.active()));
+        let work = if let Some(region) = region {
             Task::PdfRegion {
                 id: self.id.clone(),
                 shelf: self.shelf,
@@ -343,12 +355,23 @@ impl Pdf {
     }
 
     fn present(&mut self, c: &mut Context, part: Part, image: &Raster<'_>) {
-        let w = u32::from(image.width);
-        let h = u32::from(image.height);
-        let picture = if image.channels == 1 {
-            c.put_picture(PAGE, w, h, image.pixels.to_vec())
+        let base = Self::raster_edges(c, part);
+        let (w, h, pixels) = if base == part.edges {
+            (
+                u32::from(image.width),
+                u32::from(image.height),
+                image.pixels.to_vec(),
+            )
+        } else if let Some(crop) = image.crop(base, part.edges) {
+            crop
         } else {
-            c.put_colour_picture(PAGE, w, h, image.pixels.to_vec())
+            self.error = Some("This page could not be displayed.");
+            return;
+        };
+        let picture = if image.channels == 1 {
+            c.put_picture(PAGE, w, h, pixels)
+        } else {
+            c.put_colour_picture(PAGE, w, h, pixels)
         };
         if picture.is_none() {
             self.error = Some("This page could not be displayed.");
@@ -461,7 +484,7 @@ impl Pdf {
         let Some((_, key)) = self.pending.and_then(|(_, r)| r.render) else {
             return;
         };
-        let base = self.zoom.base().edges;
+        let base = Self::raster_edges(c, self.zoom.base());
         let Some(data) = self.cache.get(Region { edges: base, ..key }) else {
             return;
         };
@@ -666,6 +689,63 @@ mod tests {
         }
         data.push(255);
         TaskOutcome::Completed(data)
+    }
+
+    struct EarlierReader;
+
+    impl kobo_sdk::KoboApp for EarlierReader {
+        fn protocol_version() -> u8 {
+            kobo_sdk::SWEEP_VERSION
+        }
+
+        fn on_start(&mut self, _: &mut Context) {}
+        fn on_action(&mut self, _: &mut Context, _: ActionId) {}
+    }
+
+    #[test]
+    fn earlier_sessions_crop_pdf_zoom_from_a_cached_or_fresh_page() {
+        use kobo_sdk::Command;
+
+        for evict in [false, true] {
+            let mut c = kobo_sdk::AppRunner::new(EarlierReader).context();
+            let mut pdf = Pdf::open(&mut c, "doc.pdf".into(), "Book".into(), true, 0);
+            let mut data = [1_u32, 8, 8, 1]
+                .into_iter()
+                .flat_map(u32::to_be_bytes)
+                .collect::<Vec<_>>();
+            data.extend(0..64);
+            let image = TaskOutcome::Completed(data);
+            pdf.woke(&mut c, pdf.pending.unwrap().0, &image);
+            let _ = c.take_commands();
+            if evict {
+                pdf.cache = Cache::default();
+            }
+            let pinch = pdf
+                .screen()
+                .layout_for(&c.metrics())
+                .hit_pinch(536, 536, true)
+                .unwrap();
+            pdf.act(&mut c, pinch);
+            if evict {
+                let (id, request) = pdf.pending.unwrap();
+                assert_eq!(request.render.unwrap().1.edges, Part::PAGE.edges);
+                assert!(c.take_commands().iter().any(|cmd| matches!(
+                    cmd,
+                    Command::Spawn {
+                        work: Task::PdfPage { pane: 0, .. },
+                        ..
+                    }
+                )));
+                pdf.woke(&mut c, id, &image);
+            }
+            assert!(pdf.pending.is_none());
+            assert!(pdf.zoom.active());
+            assert!(c.take_commands().iter().any(|cmd| matches!(
+                cmd,
+                Command::PutPicture { width: 5, height: 5, pixels, .. }
+                    if pixels.len() == 25 && pixels[0] == 9 && pixels[24] == 45
+            )));
+        }
     }
 
     #[test]
