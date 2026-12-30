@@ -167,7 +167,9 @@ struct Kids {
     pieces: Vec<Piece>,
     lines: Vec<Vec<Member>>,
     texts: Vec<Id>,
-    outs: Vec<Id>,
+    /// What is placed by hand, with how many of the pieces come before it if
+    /// that is told by the order of the page.
+    outs: Vec<(Id, Option<usize>)>,
 }
 /// Rows of a table have boxes of their own.
 struct Rows<'s> {
@@ -601,9 +603,18 @@ impl<'f> Strip<'f> {
             return None;
         }
         // The margin below the last thing counts where there is room for it.
-        let ends = self.cuts.iter().filter(|c| c.what != What::Out);
-        let ends = ends.filter(|c| c.what != What::Lines);
-        let end = ends.map(|c| c.at + c.size).fold(flowed.end, f32::max);
+        let mut end = flowed.end;
+        let mut seen = vec![f32::INFINITY; self.cuts.len()];
+        for (i, c) in self.cuts.iter().enumerate() {
+            let most = c.up.map_or(f32::INFINITY, |u| seen[u]);
+            seen[i] = match self.clips(c.id) {
+                true => most.min(c.at + c.size),
+                false => most,
+            };
+            if !matches!(c.what, What::Out | What::Lines) {
+                end = end.max((c.at + c.size).min(most));
+            }
+        }
         let floats = flowed.floats.map_or(end, |f| f[1].max(end));
         Some(floats.max(top))
     }
@@ -652,15 +663,32 @@ impl<'f> Strip<'f> {
         for o in &self.over {
             let from = self.columns.top + o.column * self.columns.high;
             let mut at = self.cuts.get(o.cut).and_then(|c| c.up);
+            let mut by = o.by;
             while let Some(i) = at {
+                by = by.min(self.left_of(i, from + self.columns.high));
+                if by <= NEAR {
+                    break;
+                }
                 match out[i].last_mut() {
-                    Some(l) if l[0] == from => l[1] = l[1].max(o.by),
-                    _ => out[i].push([from, o.by]),
+                    Some(l) if l[0] == from => l[1] = l[1].max(by),
+                    _ => out[i].push([from, by]),
                 }
                 at = self.cuts[i].up;
             }
         }
         out
+    }
+    /// How much of a box that cuts off its contents may come below the end of a
+    /// column.
+    fn left_of(&self, i: usize, end: f32) -> f32 {
+        let Cut { id, at, room, .. } = self.cuts[i];
+        let n = self.flow.node(id);
+        let is_told = !n.look.size[self.block].is_auto() || !n.look.max[self.block].is_auto();
+        if !is_told || !self.clips(id) {
+            return f32::INFINITY;
+        }
+        let size = n.place.size[self.block];
+        (at + self.columns.through(at, size, room, 0.0) - end).max(0.0)
     }
     /// How much of the height of a box is outside of the columns, by what there
     /// is in it since then.
@@ -796,7 +824,8 @@ impl<'f> Strip<'f> {
         for &id in ids {
             let n = flow.node(id);
             if n.look.is_out() {
-                out.outs.push(id);
+                let above = (run.is_empty() && !flow.is_in_lines(id)).then_some(out.pieces.len());
+                out.outs.push((id, above));
                 continue;
             }
             if flow.is_in_lines(id) {
@@ -843,6 +872,7 @@ impl<'f> Strip<'f> {
             // What goes along lines may have blocks in it, and comes before them
             // with all of its lines.
             out.pieces.sort_by(|a, b| a.from.total_cmp(&b.from));
+            out.outs.iter_mut().for_each(|o| o.1 = None);
         }
         let mut last: Option<Id> = None;
         for p in &mut out.pieces {
@@ -989,6 +1019,17 @@ impl<'f> Strip<'f> {
                         return None;
                     }
                 }
+                // The first of a lane further on breaks only that.
+                (_, None) if p.in_lane && p.forced => {
+                    at = c.next(y, p.room) + p.before;
+                    self.forced = self.forced.max(at);
+                }
+                (_, None) if !p.floats && !p.in_lane && p.before > NEAR => {
+                    let start = (at - p.before).max(y);
+                    if c.index(at) > c.index(start) {
+                        at = c.next(start, p.room);
+                    }
+                }
                 _ => {}
             }
             at = c.within(at, p.room);
@@ -1098,7 +1139,11 @@ impl<'f> Strip<'f> {
                 look.display,
                 Display::Block | Display::ListItem | Display::FlowRoot | Display::Caption
             );
-            if !is_block || look.unbroken {
+            let is_lane = self.is_lane(own)
+                && (self.flow.node(own).rare.as_ref())
+                    .and_then(|r| r.seats.as_ref())
+                    .is_some_and(|s| s.lanes == 1);
+            if !(is_block || is_lane) || look.unbroken {
                 return None;
             }
             let mut last: Option<(usize, Id, f32)> = None;
@@ -1180,11 +1225,13 @@ impl<'f> Strip<'f> {
             });
         }
         let axes = self.axes(up);
-        for &id in &kids.outs {
+        for &(id, count) in &kids.outs {
             let p = &self.flow.node(id).place;
             let still = axes.offset(p.still, 0.0);
-            // It would stand after the last thing that begins above it.
+            // It would stand after the last thing that begins above it. What
+            // comes after it may begin at the same height, and in another column.
             let pieces = kids.pieces.iter().zip(&flowed.by);
+            let pieces = pieces.take(count.unwrap_or(usize::MAX));
             let above = pieces.filter(|(p, _)| !p.floats && p.from <= still + NEAR);
             let by = above
                 .last()
@@ -1203,6 +1250,11 @@ impl<'f> Strip<'f> {
         }
     }
 
+    /// Whether nothing below the end of a box is seen.
+    fn clips(&self, id: Id) -> bool {
+        let n = self.flow.node(id);
+        n.look.overflow[self.block] == Overflow::Clip && !self.flow.is_in_lines(id)
+    }
     /// Whether what is in a box may go to more than one column.
     fn divides(&self, id: Id, size: f32) -> bool {
         let n = self.flow.node(id);
@@ -1299,6 +1351,7 @@ impl<'f> Strip<'f> {
             }
         }
         let since = self.over.len();
+        let forced = self.forced;
         self.deep += 1;
         let flowed = self.content(i, id, at, inner, !is_first);
         self.deep -= 1;
@@ -1310,6 +1363,9 @@ impl<'f> Strip<'f> {
         };
         let end = self.end_of(i, [room, inner], &flowed, since);
         self.cuts[i].size = end - at;
+        if self.clips(id) {
+            self.forced = self.forced.min(end - 2.0 * NEAR).max(forced);
+        }
         Placed { end, push: false }
     }
     /// Where a box ends whose contents came so far.
@@ -1330,10 +1386,14 @@ impl<'f> Strip<'f> {
             look.display,
             Display::Table | Display::Cell | Display::Caption
         );
-        let Some(mut natural) = f.natural.or(f.floats.map(|f| f[0])) else {
+        if f.natural.is_none() && f.floats.is_none() {
             return least;
-        };
-        if !look.size[self.block].is_auto() && !is_part {
+        }
+        let mut natural = f.natural.unwrap_or(0.0);
+        // The height of an item says nothing if it asks for that of its contents.
+        let by_content = up.is_some_and(|u| self.is_lane(self.cuts[u].id))
+            && look.tracks.as_ref().is_some_and(|t| t.by_content);
+        if !look.size[self.block].is_auto() && !is_part && !by_content {
             return least;
         }
         let mut end = f.end;
@@ -1449,7 +1509,10 @@ impl<'f> Strip<'f> {
             // What is placed by hand stands at the start of its contents.
             let outs = n.kids.iter().copied();
             let kids = Kids {
-                outs: outs.filter(|&k| flow.node(k).look.is_out()).collect(),
+                outs: outs
+                    .filter(|&k| flow.node(k).look.is_out())
+                    .map(|k| (k, None))
+                    .collect(),
                 ..Kids::default()
             };
             self.finish(Some(i), at, &kids, &flowed);
@@ -1567,11 +1630,20 @@ impl<'f> Strip<'f> {
                 self.back_to(mark);
                 put = self.put(s.id, up, c.next(to, room), room);
             }
+            // A margin ends with the column, if there is anything above it.
+            let mut end = put.end + margin.after;
+            if grows && margin.after > 0.0 && put.end > to + NEAR {
+                let stop = match c.is_first(put.end, room) {
+                    true => put.end,
+                    false => c.end(put.end, room),
+                };
+                end = end.min(stop.max(put.end));
+            }
             open.push(Open {
                 cut: mark.cuts,
                 until: s.to,
                 natural: b + margin.after,
-                end: put.end + margin.after,
+                end,
                 after: margin.after,
                 stretches: s.stretches,
             });
@@ -1580,6 +1652,19 @@ impl<'f> Strip<'f> {
         let mut end = at + (size - self.spared(since)).max(0.0);
         let is_closed = |o: &&Open| o.until <= r + 1;
         if grows {
+            let is_short = |o: &&Open| o.end < at + o.natural - start - NEAR;
+            let mut deepest = open.iter().filter(is_closed);
+            let is_deep = |o: &&Open| o.natural > floor - 0.5;
+            if deepest.any(|o| is_deep(&o)) {
+                let mut deepest = open.iter().filter(is_closed).filter(is_deep);
+                if deepest.all(|o| is_short(&o)) {
+                    end = open
+                        .iter()
+                        .filter(is_closed)
+                        .map(|o| o.end)
+                        .fold(at, f32::max);
+                }
+            }
             for o in open.iter().filter(is_closed) {
                 end = end.max(o.end - (o.natural - floor).max(0.0));
             }
@@ -1633,8 +1718,15 @@ impl<'f> Strip<'f> {
         for (s, _) in &all {
             lanes[s.from].push(s.id);
         }
+        let mut is_first = true;
         for ids in lanes.iter().filter(|l| !l.is_empty()) {
             let mut kids = self.kids(ids, Some(i), [1; 2], room);
+            // A break before the first item is one before the box. Further on
+            // there is one more if a margin is between the two.
+            if let Some(p) = kids.pieces.first_mut() {
+                p.forced &= !is_first && p.before > NEAR;
+            }
+            is_first = false;
             for p in &mut kids.pieces {
                 p.clears = false;
                 p.in_lane = true;
@@ -1708,13 +1800,13 @@ impl<'f> Strip<'f> {
         let shows = |k: Id| flow.node(k).look.display;
         let mut titles: Vec<Id> = Vec::new();
         let mut tracks: Vec<Id> = Vec::new();
-        let mut outs: Vec<Id> = Vec::new();
+        let mut outs: Vec<(Id, Option<usize>)> = Vec::new();
         let mut groups: Vec<Id> = Vec::new();
         // Each with the group it is in.
         let mut all: Vec<(Id, Option<usize>, f32)> = Vec::new();
         for &k in flow.inner(id) {
             if flow.node(k).look.is_out() {
-                outs.push(k);
+                outs.push((k, None));
                 continue;
             }
             match shows(k) {
