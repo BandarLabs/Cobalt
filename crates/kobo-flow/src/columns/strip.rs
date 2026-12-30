@@ -336,9 +336,21 @@ impl Flow {
         if !total.is_finite() || total <= 0.0 || !flow.has_rows(ids) {
             return None;
         }
-        // All of it stands in the first column.
+        // How far down all goes, with what reaches out of the boxes.
+        let axes = Axes::default();
+        let block = run.mode.block();
+        let reach = |&id: &Id| {
+            let p = &flow.node(id).place;
+            let is_box = !flow.is_in_lines(id) && !flow.node(id).look.is_out();
+            let at = is_box.then(|| axes.in_flow(p.at, p.moved, p.size[block]));
+            at.map_or(0.0, |at| at + flow.deepest_in(id, run.mode) - top)
+        };
+        let deepest = ids.iter().map(reach).fold(total, f32::max);
+        // All of it stands in the first column, which has no end where none is
+        // told and columns are filled one after the other.
         let fits = match limit {
-            Some(h) if fills => total <= h + NEAR,
+            Some(h) if fills => deepest <= h + NEAR,
+            None if fills => true,
             _ => n < 2,
         };
         if fits && !flow.has_forced_breaks {
@@ -353,13 +365,13 @@ impl Flow {
             let count = s.count(bottom);
             Some((s, bottom, count))
         };
-        let is_sequential = fills && limit.is_some();
-        let (strip, bottom, count) = match limit.filter(|_| is_sequential) {
+        let whole = limit.or(Some(deepest.max(1.0)));
+        let (strip, bottom, count) = match whole.filter(|_| fills) {
             Some(h) => cut(h)?,
             None => {
                 // As low as it can be without more columns than there are, or
                 // than breaks ask for by themselves.
-                let most = limit.map_or(total, |h| h.min(total)).max(1.0);
+                let most = limit.map_or(deepest, |h| h.min(deepest)).max(1.0);
                 let first = cut(most)?;
                 let goal = n.max(if limit.is_none() { first.2 } else { 1 });
                 if first.2 > goal {
