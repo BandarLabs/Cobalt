@@ -371,8 +371,9 @@ final class PageView: NSView, NSTextInputClient {
         while marks.count > all.count { marks.removeLast().removeFromSuperlayer() }
         while marks.count < all.count {
             let l = CALayer()
-            l.backgroundColor = CGColor(srgbRed: 178 / 255, green: 215 / 255, blue: 1, alpha: 1)
-            l.compositingFilter = "multiplyBlendMode"
+            // Over white it is the blue of marked text on this computer, and it
+            // is seen over a dark page too.
+            l.backgroundColor = CGColor(srgbRed: 0, green: 122 / 255, blue: 1, alpha: 77 / 255)
             l.zPosition = 1000
             sheet.layer?.addSublayer(l)
             marks.append(l)
