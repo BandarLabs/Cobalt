@@ -183,7 +183,8 @@ fn another_source_supersedes_the_page_of_a_collapsed_frame() {
 
 #[test]
 fn visible_frames_get_first_use_of_the_limited_foreign_frame_budget() {
-    let hidden = "<div style='display:none'><iframe src=https://ask.example/></div>".repeat(6);
+    let hidden =
+        "<div style='display:none'><iframe src=https://ask.example/></iframe></div>".repeat(6);
     let body = format!("{hidden}<iframe src=https://chart.example/></iframe>");
     let (_, asked) = seen(&body);
     assert_eq!(asked.len(), 6);
