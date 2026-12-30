@@ -581,7 +581,7 @@ impl Welcome {
                     .secondary(if preview {
                         "Preview only. Nothing will be saved or installed."
                     } else {
-                        "Tap Kobo reader to return to your books at any time."
+                        "Tap Exit to return to your Kobo books at any time."
                     })
             },
             &|screen| screen.action_pair((SKIP, "Skip"), (NEXT, "Get started")),

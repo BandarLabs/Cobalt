@@ -364,7 +364,9 @@ impl Store {
         page: (usize, usize),
     ) -> Screen {
         let missing = self.missing(bundle);
-        let mut screen = ScreenBuilder::new("store-bundle").top_bar(bundle.title);
+        let mut screen = ScreenBuilder::new("store-bundle")
+            .top_bar(bundle.title)
+            .owns_back(true);
         if let Some(notice) = &self.notice {
             screen = notice.draw_with_action(screen, false);
         }

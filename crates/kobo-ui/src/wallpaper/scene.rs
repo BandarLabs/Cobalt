@@ -9,15 +9,21 @@ use crate::{with_typesetter, Face, Surface};
 macro_rules! scenes {
     ($($variant:ident => ($id:literal, $title:literal, $hint:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum SleepScene { $($variant),+ }
+        pub enum SleepScene {
+            $($variant,)+
+            /// A page an application wrote. Which application is in the kept
+            /// choice and what it wrote in the caller's [`super::DeskData`],
+            /// so it is offered beside [`Self::ALL`] and is not in it.
+            App,
+        }
         impl SleepScene {
             pub const ALL: [Self; [$(Self::$variant),+].len()] = [$(Self::$variant),+];
             #[must_use]
-            pub const fn name(self) -> &'static str { match self { $(Self::$variant => $id),+ } }
+            pub const fn name(self) -> &'static str { match self { $(Self::$variant => $id,)+ Self::App => "app" } }
             #[must_use]
-            pub const fn title(self) -> &'static str { match self { $(Self::$variant => $title),+ } }
+            pub const fn title(self) -> &'static str { match self { $(Self::$variant => $title,)+ Self::App => "From an app" } }
             #[must_use]
-            pub const fn hint(self) -> &'static str { match self { $(Self::$variant => $hint),+ } }
+            pub const fn hint(self) -> &'static str { match self { $(Self::$variant => $hint,)+ Self::App => "Written by an app on this reader." } }
         }
     };
 }
@@ -134,6 +140,9 @@ impl SleepScene {
     /// The scene `name` names, if it names one.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
+        if super::OfferedWallpaper::app_of(name).is_some() {
+            return Some(Self::App);
+        }
         Self::ALL.into_iter().find(|scene| scene.name() == name)
     }
 
@@ -169,6 +178,12 @@ impl SleepScene {
         let ground = match self {
             Self::MoonsNight => Ground::Night,
             Self::MoonsPaper => Ground::Paper,
+            // An app that was removed, or whose record cannot be read,
+            // leaves the reader a calendar and never a blank page.
+            Self::App => match &data.app {
+                Some(offer) => return offer.draw(surface, colour, moment, note),
+                None => Ground::Paper,
+            },
             _ => return super::desk::draw(self, surface, colour, moment, note, data),
         };
         draw_almanac(surface, colour, moment, note, ground);
@@ -329,7 +344,7 @@ pub(super) struct Palette {
 
 /// Fills the whole of `surface` with `rgb`, with a colour plane when
 /// `colour`, so that every later mark lands in both.
-pub(super) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
+pub(crate) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
     surface.clear(luminance(rgb));
     surface.chroma = colour.then(|| {
         let mut plane = Vec::with_capacity(surface.width * surface.height * 3);
@@ -341,7 +356,7 @@ pub(super) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
 }
 
 /// Mixes `rgb` into one pixel by `coverage`, in grey on a grey panel.
-pub(super) fn put(surface: &mut Surface, x: i32, y: i32, rgb: [u8; 3], coverage: u8) {
+pub(crate) fn put(surface: &mut Surface, x: i32, y: i32, rgb: [u8; 3], coverage: u8) {
     if surface.chroma.is_some() {
         surface.blend_colour(x, y, rgb, coverage);
     } else {

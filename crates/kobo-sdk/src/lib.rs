@@ -78,6 +78,13 @@ pub use kobo_ui::{
     MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_PICTURE_LINKS, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS,
     MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
 };
+/// A sleeping picture the runtime draws afresh at each sleep, and the moment
+/// one is drawn for: what Settings names in the owner's choice and draws
+/// small to show it.
+pub use kobo_ui::{
+    draw_stories, AppPage, AppWallpaper, DeskData, DeskPlace, DeskWeather, NewsEdition,
+    OfferedWallpaper, SleepMoment, SleepScene, Story, StoryArea, StoryCell, StoryLook,
+};
 /// The runtime-drawn controls of protocol 16, and the limits that fix their
 /// footprints.
 pub use kobo_ui::{
@@ -87,10 +94,6 @@ pub use kobo_ui::{
 /// Protocol 17's type and spacing, and the way to measure part of a screen
 /// built round a board as that screen will be laid out.
 pub use kobo_ui::{with_room_given_up, Typography};
-/// A sleeping picture the runtime draws afresh at each sleep, and the moment
-/// one is drawn for: what Settings names in the owner's choice and draws
-/// small to show it.
-pub use kobo_ui::{DeskData, DeskPlace, DeskWeather, NewsEdition, SleepMoment, SleepScene};
 pub use kobo_ui::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2034,6 +2037,39 @@ impl Context {
         AppStore { context: self }
     }
 
+    /// Adds a wallpaper of this application's to the ones the owner may
+    /// choose in Settings, or brings the one it added up to date.
+    ///
+    /// Nothing of the application runs while the reader sleeps, so what it
+    /// writes is every page ahead of time: one for each of the coming days,
+    /// or a few undated ones the reader turns through. Cobalt sets the page
+    /// for the day it is and changes it each morning, for months without the
+    /// application being opened.
+    ///
+    /// Call it as the application starts and when the pages change. The
+    /// owner decides whether it is shown; the application is never told.
+    /// The answer comes as any save's does, for [`AppWallpaper::KEY`].
+    ///
+    /// ```
+    /// use kobo_sdk::{AppPage, AppWallpaper, Context};
+    ///
+    /// fn offer(context: &mut Context) {
+    ///     context.offer_wallpaper(&AppWallpaper {
+    ///         title: "Word of the day".into(),
+    ///         hint: "A new word each day.".into(),
+    ///         pages: vec![AppPage {
+    ///             date: Some("2026-12-30".into()),
+    ///             heading: "Petrichor".into(),
+    ///             lines: vec!["The smell of rain on dry ground.".into()],
+    ///             credit: "from the Greek for stone".into(),
+    ///         }],
+    ///     });
+    /// }
+    /// ```
+    pub fn offer_wallpaper(&mut self, wallpaper: &AppWallpaper) {
+        self.store().save(AppWallpaper::KEY, wallpaper.encode());
+    }
+
     /// The application's large data: books, covers, anything measured in
     /// megabytes rather than kilobytes.
     ///
@@ -2936,13 +2972,16 @@ impl Device<'_> {
         });
     }
 
-    /// Deletes one delivered article, by the identifier a listing returned.
+    /// Deletes one book or article, by the identifier a listing returned.
     ///
-    /// Only Books may ask, and only for a file in the card's `Articles`
-    /// folder; anything else is answered `Failed(NotFound)`. Ask the owner
-    /// first: there is no undo.
-    pub fn remove_article(&mut self, id: impl Into<String>) {
-        self.request(DeviceRequest::RemoveArticle { id: id.into() });
+    /// Only Books may ask, and only for a file its owner put on the reader's
+    /// storage or its memory card. A book bought from Kobo, one another
+    /// application keeps and one a computer syncs belong to something that
+    /// would miss them or bring them back, and are answered
+    /// `Failed(NotFound)`, as is everything but an article by a runtime from
+    /// before books could be deleted. Ask the owner first: there is no undo.
+    pub fn remove_document(&mut self, id: impl Into<String>) {
+        self.request(DeviceRequest::RemoveDocument { id: id.into() });
     }
 
     /// Asks where the magnet is now.

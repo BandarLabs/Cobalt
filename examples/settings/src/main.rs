@@ -3685,6 +3685,8 @@ impl KoboApp for Settings {
             context.store().load(SLEEP_IN_PLACE);
             context.store().load(SLEEP_AFTER);
             context.store().load(sleep_picture::CHOICE);
+            // For the name of one an application added.
+            context.store().load(kobo_sdk::OfferedWallpaper::KEY);
             awake_apps::AwakeApps::load(context);
             self.show(context);
         } else if action == action_id(SLEEP_PICTURE) && self.view == View::Battery {
@@ -10050,6 +10052,7 @@ mod tests {
                 "sleep-in-place",
                 "sleep-after",
                 "sleep-picture-choice",
+                "app-wallpapers-v1",
                 "awake-apps"
             ]
         );
