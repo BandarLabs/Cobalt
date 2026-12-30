@@ -228,6 +228,9 @@ dom_smoothie = { path = "vendor/dom_smoothie" }
 # thread: an application may not start another. See
 # vendor/jpeg-decoder/COBALT-CHANGES.md.
 jpeg-decoder = { path = "vendor/jpeg-decoder" }
+# The JPEG decoder under most pictures, which went on without end with a damaged
+# one. See vendor/zune-jpeg/COBALT-CHANGES.md.
+zune-jpeg = { path = "vendor/zune-jpeg" }
 # The shapes under every drawing (SVG), with the unwraps a number in a file can
 # reach made safe: release builds end at a panic. See
 # vendor/tiny-skia-path/COBALT-CHANGES.md.

@@ -925,6 +925,24 @@ mod tests {
         decode_base64(BASE64)
     }
 
+    /// Fuzzing found that such a picture was never done: the decoder handled its
+    /// last marker again and again. A page or a book may hold one.
+    #[test]
+    fn a_jpeg_that_ends_after_a_restart_marker_is_shown_as_far_as_it_goes() {
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+        jpeg.extend([1; 64]);
+        // Eight by eight in greys, progressive.
+        jpeg.extend([0xff, 0xc2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]);
+        // A table with one code, for no difference to the block before.
+        jpeg.extend([0xff, 0xc4, 0, 20, 0, 1]);
+        jpeg.extend([0; 16]);
+        jpeg.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, 0, 0, 0x7f]);
+        jpeg.extend([0xff, 0xd0]);
+        let picture = decode(&jpeg).expect("what there is of it");
+        assert_eq!((picture.width(), picture.height()), (8, 8));
+        assert!(picture.grey().iter().all(|grey| *grey == picture.grey()[0]));
+    }
+
     fn decode_base64(text: &str) -> Vec<u8> {
         const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = Vec::new();

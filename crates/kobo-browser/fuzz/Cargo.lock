@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-abi"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "libc",
 ]
@@ -446,14 +446,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-dict"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "unicode-normalization",
 ]
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "base64",
  "kobo-faces",
@@ -472,22 +472,22 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.93"
+version = "0.3.97"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-json"
-version = "0.3.93"
+version = "0.3.97"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "brotli-decompressor",
  "bytes",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-policy"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "kobo-abi",
  "kobo-dict",
@@ -525,14 +525,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-sdk"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "kobo-abi",
  "kobo-json",
@@ -546,14 +546,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-state"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "kobo-json",
 ]
 
 [[package]]
 name = "kobo-text"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "fontdue",
  "kobo-faces",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.93"
+version = "0.3.97"
 dependencies = [
  "kobo-image",
  "qrcodegen",
@@ -1422,8 +1422,6 @@ checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
 [[package]]
 name = "zune-jpeg"
 version = "0.4.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
 dependencies = [
  "zune-core",
 ]

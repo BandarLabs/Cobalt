@@ -87,3 +87,7 @@ test = false
 doc = false
 bench = false
 
+[patch.crates-io]
+# The JPEG decoder under most pictures, which went on without end with a damaged
+# one. See vendor/zune-jpeg/COBALT-CHANGES.md.
+zune-jpeg = { path = "../../../vendor/zune-jpeg" }
