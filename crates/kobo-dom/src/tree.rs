@@ -440,6 +440,9 @@ pub struct Dom {
     /// page, and the version of the tree it is for.
     near: RefCell<Found<(Near, NodeId)>>,
     pub(crate) places: RefCell<Counted>,
+    /// An element up to and including which a document has no attribute
+    /// of this name. Only one position, even in a very large document.
+    pub(crate) before_attr: RefCell<Option<(LocalName, NodeId)>>,
     /// The `base` elements in documents.
     bases: Vec<NodeId>,
     /// The same as `ids` for the elements a window knows by their `name`.
@@ -541,6 +544,7 @@ impl Dom {
             given: RefCell::default(),
             near: RefCell::default(),
             places: RefCell::default(),
+            before_attr: RefCell::default(),
             names: HashMap::new(),
             other_names: HashMap::new(),
             bases: Vec::new(),
@@ -720,6 +724,14 @@ impl Dom {
     /// Gives a node's place back. Only for nodes nothing refers to any more;
     /// its links must lead to nodes freed along with it.
     pub fn free(&mut self, id: NodeId) {
+        if self
+            .before_attr
+            .get_mut()
+            .as_ref()
+            .is_some_and(|p| p.1 == id)
+        {
+            *self.before_attr.get_mut() = None;
+        }
         if self.node(id).connected && self.is_element(id) {
             // It goes along with the whole document it was in.
             self.list(id, false);
@@ -1699,6 +1711,15 @@ impl Dom {
         if let Some(v) = &new {
             self.grown += v.bytes() + crate::weight::ATTRIBUTE;
         }
+        if old.is_none()
+            && self
+                .before_attr
+                .get_mut()
+                .as_ref()
+                .is_some_and(|p| p.0 == name.local)
+        {
+            *self.before_attr.get_mut() = None;
+        }
         if name.local == local_name!("class") {
             self.class_changes += 1;
         }
@@ -2009,6 +2030,11 @@ impl Dom {
         self.insert(node, parent, None);
     }
     pub(crate) fn link(&mut self, n: NodeId, parent: NodeId, child: Option<NodeId>) {
+        // Removal alone cannot introduce a match. A move also links.
+        if self.before_attr.get_mut().is_some() && self.is_element(n) && self.node(parent).connected
+        {
+            *self.before_attr.get_mut() = None;
+        }
         let prev = match child {
             Some(c) => self.node_mut(c).prev.replace(n),
             None => self.node_mut(parent).last.replace(n),
@@ -2090,6 +2116,7 @@ impl Dom {
     /// like with them. Nobody is told but those who read the touches; whoever
     /// calls this changes them back.
     pub fn swap_attrs(&mut self, n: NodeId, attrs: &mut Attributes) {
+        *self.before_attr.get_mut() = None;
         let on = self.touches.on && self.node(n).connected;
         let Some(e) = self.element_mut(n) else { return };
         std::mem::swap(&mut e.attrs, attrs);
