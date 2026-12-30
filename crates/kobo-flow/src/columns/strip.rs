@@ -2094,6 +2094,11 @@ impl<'f> Strip<'f> {
             |g: Option<Id>, edge: usize, w: Wish, s: &Self| g.is_some_and(|g| s.asks(g, edge, w));
         let mut captions = self.kids(&titles, Some(i), [1; 2], room).pieces;
         captions.sort_by(|a, b| a.from.total_cmp(&b.from));
+        // A table without rows may still have a height, and that is no margin.
+        for n in 1..captions.len() {
+            let (p, q) = (captions[n - 1], captions[n]);
+            captions[n].keeps_gap = q.from - p.to > p.after + q.before + NEAR;
+        }
         let first = seats.rows.first().map_or(f32::MAX, |r| r.at);
         let above = captions.partition_point(|p| p.from < first);
         let rows_from = above;
