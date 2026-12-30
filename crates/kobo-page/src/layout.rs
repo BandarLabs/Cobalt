@@ -180,7 +180,11 @@ pub fn refresh(vm: &mut Vm) {
 /// The steps of a frame that look at boxes: after the callbacks of
 /// `requestAnimationFrame`, and before anything is drawn.
 pub fn in_frame(vm: &mut Vm, now: f64) -> Res<()> {
-    if !is_watched(page(vm)) {
+    // Which boxes leave their contents out while nobody is near is only known
+    // once the page was laid out.
+    let p = page(vm);
+    let is_first = p.options.glides && crate::boxes::is_new(p);
+    if !is_watched(p) && !is_first {
         return Ok(());
     }
     let look = |vm: &mut Vm| {

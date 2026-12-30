@@ -350,6 +350,11 @@ pub fn set(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
 pub fn leaves_text_out(p: &Page) -> bool {
     p.part_ref::<Boxes>().is_some_and(|b| b.held.is_cut())
 }
+/// Whether nothing was laid out so far.
+pub fn is_new(p: &Page) -> bool {
+    p.part_ref::<Boxes>()
+        .is_some_and(|b| b.fonts.is_some() && b.docs.is_empty())
+}
 pub fn is_on(p: &Page) -> bool {
     p.part_ref::<Boxes>().is_some_and(|b| b.fonts.is_some())
 }
