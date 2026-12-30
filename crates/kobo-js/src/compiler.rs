@@ -58,8 +58,8 @@ impl Ctx {
     }
     /// The variable has its value from here on, whatever its place says.
     fn make_ready(&mut self, name: Atom) {
-        if let Some(v) = self.vars.iter_mut().rev().find(|v| v.0 == name) {
-            v.1.ready = 0;
+        if let Some(&i) = self.index.get(&name) {
+            self.vars[i as usize].1.ready = 0;
         }
     }
     fn push(&mut self, name: Atom, var: Var) {
@@ -876,7 +876,26 @@ impl<'a> Compiler<'a> {
         let link = uses_arguments && !info.strict && info.simple_params && params > 0;
         let keep = uses_arguments && self.keeps_arguments(info, body, link);
         let link = link && !keep;
-        self.enter_function(body.scope, info, body, link)?;
+        // Both register assignment and a mapped arguments object use only
+        // the last parameter of each name. Avoid walking a long list once
+        // per parameter. Short lists need no extra allocation.
+        let mut last = QuickMap::default();
+        if info.simple_params && params > 8 {
+            for (i, p) in ast.items(body.params).enumerate() {
+                if let Node::Ident(name) = ast.node(p) {
+                    last.insert(name, i);
+                }
+            }
+        }
+        let last_param = |name: Atom| {
+            if last.is_empty() {
+                ast.items(body.params)
+                    .rposition(|p| ast.node(p) == Node::Ident(name))
+            } else {
+                last.get(&name).copied()
+            }
+        };
+        self.enter_function(body.scope, info, body, link, &last_param)?;
 
         for d in &scope.decls {
             if d.kind != DeclKind::Special {
@@ -922,16 +941,14 @@ impl<'a> Compiler<'a> {
                 ArgsObject::Plain(r)
             };
             if link {
-                let names: Vec<Atom> = ast
-                    .items(body.params)
-                    .map(|p| match ast.node(p) {
-                        Node::Ident(a) => a,
-                        _ => Atom::NONE,
-                    })
-                    .collect();
-                for (i, &name) in names.iter().enumerate() {
-                    let slot = match self.ctx().find(name).map(|v| v.loc) {
-                        Some(Loc::Slot(s)) if !names[i + 1..].contains(&name) => Some(s),
+                for (i, p) in ast.items(body.params).enumerate() {
+                    let slot = match ast.node(p) {
+                        Node::Ident(name) if last_param(name) == Some(i) => {
+                            match self.ctx().find(name).map(|v| v.loc) {
+                                Some(Loc::Slot(s)) => Some(s),
+                                _ => None,
+                            }
+                        }
                         _ => None,
                     };
                     mapped.push(slot);
@@ -1161,6 +1178,7 @@ impl<'a> Compiler<'a> {
         info: &FuncInfo,
         body: FuncBody,
         link: bool,
+        last_param: &impl Fn(Atom) -> Option<usize>,
     ) -> Done<()> {
         let ast = self.ast;
         let scope = ast.scope(id);
@@ -1221,13 +1239,7 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let r = if d.kind == DeclKind::Param && info.simple_params {
-                let at = ast
-                    .items(body.params)
-                    .enumerate()
-                    .filter(|(_, p)| ast.node(*p) == Node::Ident(d.name))
-                    .map(|(i, _)| i)
-                    .last();
-                match at {
+                match last_param(d.name) {
                     Some(at) => at as R,
                     None => self.temp()?,
                 }
@@ -5708,6 +5720,37 @@ mod tests {
             Ok(v) => vm.describe(v),
             Err(t) => vm.describe(t.value()),
         }
+    }
+
+    #[test]
+    fn the_last_parameter_of_a_name_wins_even_in_a_long_list() {
+        for params in ["a,b,a", "a,b,c,d,e,f,g,h,a"] {
+            let end = params.split(',').count() - 1;
+            let args = "1,2,3,4,5,6,7,8,9";
+            assert_eq!(
+                run(&format!("(function({params}) {{ return a }})({args})")),
+                (end + 1).to_string()
+            );
+            assert_eq!(
+                run(&format!(
+                    "(function({params}) {{
+                    arguments[0] = 10;
+                    const old = a;
+                    a = 11;
+                    return [old, arguments[0], arguments[{end}]].join()
+                }})({args})"
+                )),
+                format!("{},10,11", end + 1)
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_can_read_an_earlier_name_in_a_long_pattern() {
+        assert_eq!(
+            run("(() => { const {a=1,b,c,d,e,f,g,h,i=a} = {}; return i })()"),
+            "1"
+        );
     }
 
     #[test]
