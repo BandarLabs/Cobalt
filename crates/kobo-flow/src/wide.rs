@@ -3,7 +3,7 @@
 use crate::block::acts_auto_across;
 use crate::lines::Item;
 use crate::style::{
-    AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, RubyOverhang, Which,
+    AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap, Mode, RubyOverhang, Which,
 };
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
@@ -170,12 +170,13 @@ impl Flow {
         (count, width): (Option<u16>, Option<f32>),
     ) -> [f32; 2] {
         let look = self.node(id).look.clone();
-        let goes_over = |flow: &Self, k: Id| {
-            let kid = &flow.node(k).look;
-            kid.column_span_all && !kid.is_out() && !kid.floats() && !flow.is_inline(k)
-        };
-        let (over, own): (Vec<Id>, Vec<Id>) =
-            kids.iter().copied().partition(|&k| goes_over(self, k));
+        let (mut own, mut over) = (Vec::new(), [0.0f32; 2]);
+        for &k in kids {
+            match self.wide_over(k, axis, look.mode, 0) {
+                Some(w) => over = [over[0].max(w[0]), over[1].max(w[1])],
+                None => own.push(k),
+            }
+        }
         let [mut least, mut most] = self.wide_kids(id, &own, axis);
         let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
         let n = f32::from(count.unwrap_or(1).max(1));
@@ -185,11 +186,31 @@ impl Flow {
             None => least = least * n + gap * (n - 1.0),
         }
         most = most * n + gap * (n - 1.0);
-        for k in over {
-            let w = self.wide_outside(k, axis);
-            (least, most) = (least.max(w[0]), most.max(w[1]));
+        [least.max(over[0]), most.max(over[1])]
+    }
+    /// The same for something that goes over all columns, or a block with nothing
+    /// else in it than one that does.
+    fn wide_over(&mut self, id: Id, axis: usize, mode: Mode, deep: usize) -> Option<[f32; 2]> {
+        let n = self.node(id);
+        let look = &n.look;
+        if look.is_out() || look.floats() || self.is_inline(id) || deep > 64 {
+            return None;
         }
-        [least, most]
+        if look.column_span_all {
+            return Some(self.wide_outside(id, axis));
+        }
+        if self.is_closed(id, mode) || look.holds_fixed || !look.size[axis].is_auto() {
+            return None;
+        }
+        let mut kids = n.kids.iter().copied().filter(|&k| !self.is_blank(k));
+        let only = kids.next()?;
+        if kids.next().is_some() {
+            return None;
+        }
+        let w = self.wide_over(only, axis, mode, deep + 1)?;
+        let e = self.edges(id, None);
+        let edges = e.margin_along(axis) + e.inner_along(axis);
+        Some(w.map(|w| w + edges))
     }
     /// How much a box that is as wide as its contents grows by what its edges
     /// take of a room that is known. Without that, shares of it are nothing.
@@ -303,6 +324,8 @@ impl Flow {
                     || (matches!(kid.kind, Kind::Box) && look.display == Display::Inline);
                 let has_share = look.size.iter().chain(&look.min).chain(&look.max);
                 let goes = has_share.copied().any(is_share)
+                    // Lines that go the other way are as long as that is.
+                    || self.lies_across(k, n.look.mode)
                     || (matches!(kid.kind, Kind::Replaced(_)) && self.is_stretched(k, 1));
                 if !look.is_out() && (is_passed || goes) {
                     going.push((k, goes));
@@ -343,11 +366,14 @@ impl Flow {
             && !n.look.margin[b].is_auto()
     }
     /// What hangs on a height by the styles alone has to be measured anew once
-    /// that changes, though nothing in it did.
-    pub(crate) fn forget_shares_of(&mut self, id: Id) {
+    /// that changes, though nothing in it did. So has what has lines that go
+    /// the other way than those around it, which are as long as that has room
+    /// for, and all there is in a box that `has_turned` its own.
+    pub(crate) fn forget_shares_of(&mut self, id: Id, has_turned: bool) {
         let mut work = vec![id];
         while let Some(at) = work.pop() {
             let (kids, up) = (self.node(at).kids.clone(), self.node(at).look.display);
+            let vertical = self.node(at).look.mode.vertical;
             for &k in kids.iter() {
                 let n = self.node(k);
                 let look = &n.look;
@@ -357,7 +383,8 @@ impl Flow {
                     || look.size.iter().any(|l| hangs(*l))
                     || (look.size.iter().any(|l| l.is_auto()) && up.is_flex());
                 let has_limits = look.min.iter().chain(&look.max).any(|l| hangs(*l));
-                if matches!(n.kind, Kind::Text(_)) || !(goes_on || has_limits) {
+                let is_across = has_turned || look.mode.vertical != vertical;
+                if matches!(n.kind, Kind::Text(_)) || !(goes_on || has_limits || is_across) {
                     continue;
                 }
                 self.forget_wide(k);
@@ -373,6 +400,8 @@ impl Flow {
         while let Some(at) = work.pop() {
             let n = self.node_mut(at);
             n.wide = [None; 2];
+            // Its limits may be by its contents, so it is laid out by that too.
+            n.done = None;
             if let Some(r) = &mut n.rare {
                 r.asked = Vec::new();
                 work.extend(r.made.iter().filter(|m| **m != at));

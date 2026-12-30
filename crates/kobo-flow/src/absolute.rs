@@ -400,6 +400,12 @@ impl Flow {
                 goes_out[i] = t.safe.own_unsafe[n];
             }
         }
+        // How large its contents are does not hang on what its place made of it
+        // the last time.
+        let mut limits = look.size.iter().chain(&look.min).chain(&look.max);
+        if self.told.contains_key(&id) && limits.any(|l| crate::block::is_by_contents(*l)) {
+            self.tell(id, [None; 2]);
+        }
         let mut known = [None; 2];
         let mut room = [Room::Most; 2];
         let fills = |i: usize| [look.size[i], look.min[i], look.max[i]].contains(&Len::Stretch);
@@ -546,6 +552,16 @@ impl Flow {
                     m0 + stances[i].within(from, to, size[i], got.size[i] + m0 + m1)
                 }
             };
+        }
+        let b = look.mode.block();
+        let is_lower = stances[b].side.is_some() && still_room[b] > 0.0;
+        if is_lower && !positioned && !fixed && from != parent && parent != PAGE {
+            // It stands further down in a box that may be divided, whose start is
+            // all that is known to be in its column.
+            let mut point = self.node(id).place.still;
+            point[b] += at[b] - margin[[3, 0][b]] - still[b];
+            let there = self.point_in_columns(parent, point);
+            at = [0, 1].map(|i| at[i] + there[i] - point[i]);
         }
         let p = &mut self.node_mut(id).place;
         let direct = p.still_in == from && holder == from;

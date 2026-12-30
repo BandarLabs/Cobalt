@@ -1057,6 +1057,7 @@ impl Flow {
             run.high = run.high.min(y);
             let is_beside = run.floats.reaches(run.top + y);
             let along = [size, start];
+            let wanted = y;
             if is_beside {
                 run.mixed = true;
                 [y, size, start] = self.find_beside(run, id, y, 0.0, along, &e);
@@ -1112,6 +1113,9 @@ impl Flow {
                 y = self.lower_in_page(id, y);
                 begun = self.page_here();
             };
+            if is_beside {
+                self.beside_in_page(run, id, here, [wanted, y]);
+            }
             let is_plain = look.size[b].is_auto() && !look.is_resized(Which::Own, b);
             if self.reaching && look.sheds && is_plain && self.root == Some(run.owner) {
                 // The body is as high as the page.
@@ -1215,7 +1219,9 @@ impl Flow {
     /// Lays out a block among others, whose floats and margins mix with those
     /// around it.
     fn in_flow(&mut self, id: Id, told: Told, floats: &mut Floats, left: f32, top: f32) -> Out {
-        if let Some(Done::InFlow(t, out)) = self.node(id).done() {
+        // Where columns are filled, what is in it is told about each of them.
+        let is_filled = self.pages.is_some();
+        if let Some(Done::InFlow(t, out)) = self.node(id).done().filter(|_| !is_filled) {
             if t == told && !out.mixed && !floats.reaches(top + out.high) {
                 return out;
             }

@@ -290,6 +290,8 @@ struct Rare {
     seats: Option<Rc<columns::Seats>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
+    /// What is in its columns stands in those around it already.
+    is_in_outer: bool,
     /// What stands at the end of its last line, where more is not shown.
     end_mark: Option<clamp::Mark>,
 }
@@ -365,6 +367,8 @@ pub struct Flow {
     /// Skip flex edge walks until the first forced break appears. A
     /// removed break may leave this hint set but cannot change layout.
     has_forced_breaks: bool,
+    /// Some box asks for no break before it or after it.
+    has_kept_breaks: bool,
     /// Some box has columns, so flexible boxes and grids keep which row each
     /// of their items stands in. Pages without columns never do.
     has_columns: bool,
@@ -462,6 +466,7 @@ impl Flow {
     pub fn new(fonts: Rc<dyn Fonts>) -> Flow {
         Flow {
             has_forced_breaks: false,
+            has_kept_breaks: false,
             has_columns: false,
             nodes: store::Store::default(),
             free: Vec::new(),
@@ -535,6 +540,7 @@ impl Flow {
     /// they need for it was not kept before.
     fn note_breaks(&mut self, look: &Look) {
         self.has_forced_breaks |= look.column_breaks != [false; 2];
+        self.has_kept_breaks |= look.avoid_column_before || look.avoid_column_after;
         if look.columns.is_some() && !self.has_columns {
             self.has_columns = true;
             if self.nodes.len() > 0 {
@@ -696,13 +702,9 @@ impl Flow {
         // It may be turned another way, which changes nothing else here.
         self.reach.take();
         if !is_same {
-            if old.columns.is_some() && (look.columns.is_none() || old.display != look.display) {
-                for &kid in self.node(id).kids.clone().iter() {
-                    let child = self.node_mut(kid);
-                    if child.parent == id {
-                        child.leave_columns();
-                    }
-                }
+            let was_set = old.columns.is_some() && look.columns.is_none();
+            if was_set || old.display != look.display {
+                self.leave_columns_in(id);
             }
             self.drop_pieces(id);
             self.unmake_around(id);
@@ -714,10 +716,32 @@ impl Flow {
         if look.trims != [false; 2] {
             self.trims.insert(id);
         }
-        let hands_down = !is_same && old.hands_down_another(&look);
+        // One that is in the flow again has no size from its place any more.
+        let was_told = !look.is_out() && self.told.remove(&id).is_some();
+        let hands_down = !is_same && (was_told || old.hands_down_another(&look));
+        let has_turned = old.mode.vertical != look.mode.vertical;
         self.node_mut(id).look = look;
         if hands_down {
-            self.forget_shares_of(id);
+            self.forget_shares_of(id, has_turned);
+        }
+    }
+    /// What is in a box may stand in other columns from now on, or in none. A
+    /// block within a box of a line stands in what is around that.
+    fn leave_columns_in(&mut self, id: Id) {
+        let mut work = vec![id];
+        while let Some(at) = work.pop() {
+            for &kid in self.node(at).kids.clone().iter() {
+                let child = self.node_mut(kid);
+                if child.parent != at {
+                    continue;
+                }
+                child.leave_columns();
+                let is_passed = matches!(child.kind, Kind::Anonymous)
+                    || (matches!(child.kind, Kind::Box) && child.look.display == Display::Inline);
+                if is_passed {
+                    work.push(kid);
+                }
+            }
         }
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {

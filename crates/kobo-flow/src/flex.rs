@@ -505,7 +505,10 @@ impl Flow {
         if self.has_columns {
             let is_back = bar.turned[1] ^ Self::turned(&look)[bar.ways[1]];
             let top = look.mode.sides(e.inner()).before;
-            let grows = named.is_none() || bar.wraps();
+            // One that was only stretched to a height gets higher with those
+            // beside it.
+            let is_open = look.size[look.mode.block()].is_auto();
+            let grows = named.is_none() || is_open || bar.wraps();
             let row = |&[a, b]: &[f32; 2]| Row {
                 at: top + if is_back { inner[1] - b } else { a },
                 size: b - a,

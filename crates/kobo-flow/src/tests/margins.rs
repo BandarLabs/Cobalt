@@ -381,8 +381,10 @@ fn the_side_that_moves_a_box_is_chosen_by_what_it_is_in() {
 #[test]
 fn a_box_taken_out_of_a_moved_line_part_would_stand_where_that_has_gone() {
     let mut p = Page::new(block());
-    let mut look = Style::default();
-    look.position = Position::Relative;
+    let mut look = Style {
+        position: Position::Relative,
+        ..Style::default()
+    };
     look.inset[3] = Len::Px(20.0);
     let part = p.add(p.root, look);
     let mut look = sized(1.0, 1.0);
@@ -406,7 +408,9 @@ fn a_root_placed_by_hand_is_measured_from_the_window() {
 fn a_margin_of_less_than_nothing_keeps_the_last_word_on_the_line() {
     let mut p = Page::new(block());
     let part = |end: f32| {
-        let mut look = Style::default();
+        // A line is as high as the largest letters of the parts on it call for,
+        // so this one has letters as large as those in it.
+        let mut look = along();
         look.margin[1] = Len::Px(end);
         look
     };

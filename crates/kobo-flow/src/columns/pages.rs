@@ -10,11 +10,12 @@
 
 use std::collections::HashMap;
 
+use super::Axes;
 use crate::block::Run;
 use crate::floats::Floats;
 use crate::lines::Stand;
 use crate::style::{Display, Mode, Overflow};
-use crate::{Ask, Edges, Flow, Got, Id, Kind, Room};
+use crate::{Ask, Edges, Flow, Got, Id, Kind, Len, Room};
 
 const SLACK: f32 = 0.01;
 /// No set has more columns than that.
@@ -23,6 +24,8 @@ pub(super) const COLUMNS: usize = 1000;
 const TRIES: u32 = 2000;
 /// So deep a break before the first thing in a box is looked for.
 const DEEP: usize = 64;
+/// So many boxes are looked at for what reaches out of one.
+const DEEPEST: usize = 10_000;
 
 /// How good a place is to end a column at, the worst first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -64,6 +67,12 @@ pub(crate) struct Spot {
     avoids: bool,
     /// The box around ends in the column it began in, whatever is in it.
     stays: bool,
+    /// It is as high as what is in it, and nothing comes after that in the
+    /// columns it is in.
+    open: bool,
+    /// A box around it ends in this column, however far down what is in it
+    /// goes. What comes after that is not moved by it.
+    ends: bool,
     /// Nothing was put into the box so far.
     first: bool,
     /// Whether what came last asks for a break after it, or for none.
@@ -76,6 +85,8 @@ pub(crate) struct Spot {
     aside: bool,
     /// The number of the place before the box.
     own: u32,
+    /// The last column with something in it that was there before the box.
+    most: usize,
     /// The first of what is on these lines, and how many there are.
     paragraph: Id,
     line: u32,
@@ -186,6 +197,12 @@ impl Pages {
         self.wanted = None;
         (self.seq, self.most) = (0, page);
     }
+    /// What is laid out is a box out of the flow. Nothing comes before the first
+    /// thing in it, so that stays where the box begins, and the column is as much
+    /// longer as it reaches out of that.
+    pub(super) fn begin_alone(&mut self) {
+        (self.spot.stays, self.spot.open) = (true, true);
+    }
     pub(super) fn is_unfit(&self) -> bool {
         self.unfit
     }
@@ -283,14 +300,25 @@ impl Pages {
         }
     }
     /// Where a box begins that would stand at this height.
-    fn begin_box(&mut self, id: Id, to: f32, is_cleared: bool, asks: [bool; 2], lead: f32) -> f32 {
+    fn begin_box(
+        &mut self,
+        id: Id,
+        to: f32,
+        [is_cleared, is_flat]: [bool; 2],
+        asks: [bool; 2],
+        lead: f32,
+    ) -> f32 {
         let s = self.spot;
         let appeal = self.between(asks[1]);
         let mut to = to;
         (self.spot.fresh, self.spot.slid) = (false, false);
         if s.page < s.last {
             let next = self.start(s.page + 1);
-            let natural = self.page_of(to).min(s.last);
+            let natural = match is_flat {
+                // Without any height it still has room at the very end.
+                true => self.ends_in(to).max(s.page).min(s.last),
+                false => self.page_of(to).min(s.last),
+            };
             if !s.first && (asks[0] || s.after[0]) {
                 // The margin above it belongs to the new column.
                 to = next + lead;
@@ -317,6 +345,7 @@ impl Pages {
             self.note(id, 0, appeal, to);
         }
         (self.spot.own, self.spot.box_at) = (self.seq, to);
+        self.spot.most = self.most;
         to
     }
     /// Where a line stands that is so high, and would do so at this height.
@@ -343,6 +372,12 @@ impl Pages {
                 page += 1;
             } else if is_far && is_below {
                 page = natural;
+                // There may be no more room for it below the floats there.
+                let next = self.start(page + 1);
+                if page < s.last && to + height > next + SLACK && to - self.start(page) > SLACK {
+                    to = next;
+                    page += 1;
+                }
             } else if is_far || has_no_room {
                 if appeal < Appeal::Good && self.finds_better(page, appeal) {
                     return to;
@@ -421,12 +456,19 @@ impl Pages {
         }
     }
     /// Begins with what is in a box, and gives what there was before.
-    fn enter(&mut self, id: Id, edges: [f32; 2], known: Option<f32>, clips: Option<f32>) -> Spot {
+    fn enter(
+        &mut self,
+        id: Id,
+        edges: [f32; 2],
+        [known, limit]: [Option<f32>; 2],
+        clips: Option<f32>,
+    ) -> Spot {
         let outer = self.spot;
         let from = outer.box_at;
         let [border, before] = edges;
         let end = self.start(outer.page + 1);
-        let has_room = outer.page >= outer.last
+        let has_room = border <= 0.0
+            || outer.page >= outer.last
             || from + border <= end + SLACK
             || border > self.height
             || outer.fresh
@@ -460,6 +502,8 @@ impl Pages {
                 Some(h) => from + h <= end + SLACK,
                 None => outer.first && outer.stays,
             },
+            open: outer.open && known.is_none(),
+            ends: outer.ends || limit.is_some_and(|h| from + h <= end + SLACK),
             first: true,
             aside: outer.aside,
             ..Spot::default()
@@ -524,16 +568,14 @@ impl Flow {
             let e = self.edges(id, None);
             e.inner_along(mode.block()) != 0.0
         };
+        let repeats_edges = look.clones && has_edges();
         let is_plain = matches!(
             look.display,
             Display::Block | Display::ListItem | Display::FlowRoot
         ) && look.columns.is_none()
             && look.trim == [None; 2]
-            && !look
-                .tracks
-                .as_ref()
-                .is_some_and(|t| t.align_content.is_some())
-            && !(look.clones && has_edges());
+            && (look.tracks.as_ref()).is_none_or(|t| t.align_content.is_none())
+            && !repeats_edges;
         match is_plain {
             true => Goes::Parts,
             false => Goes::Own,
@@ -557,7 +599,8 @@ impl Flow {
             }
             let counts = |k: &&Id| {
                 let look = &self.node(**k).look;
-                !look.is_out() && !look.floats() && !(self.is_inline(**k) && self.is_blank(**k))
+                let is_space = self.is_inline(**k) && self.is_blank(**k);
+                !(look.is_out() || look.floats() || is_space)
             };
             let next = match edge {
                 0 => n.kids.iter().find(counts),
@@ -571,15 +614,19 @@ impl Flow {
         out
     }
     /// Whether anything in a box that lays out its contents by itself asks for
-    /// a break.
+    /// a break, or for none.
     fn has_breaks_within(&self, id: Id) -> bool {
-        if !self.has_forced_breaks {
+        if !self.has_forced_breaks && !self.has_kept_breaks {
             return false;
         }
         let mut work = vec![id];
         while let Some(i) = work.pop() {
             let n = self.node(i);
-            if i != id && n.look.column_breaks != [false; 2] {
+            let look = &n.look;
+            let asks = look.column_breaks != [false; 2]
+                || look.avoid_column_before
+                || look.avoid_column_after;
+            if i != id && asks {
                 return true;
             }
             if n.look.columns.is_none() {
@@ -588,13 +635,20 @@ impl Flow {
         }
         false
     }
-    /// Whether nothing but boxes out of the flow is in a box.
+    /// Whether nothing but boxes out of the flow is in a box, so that it can be
+    /// divided anywhere. One that has its edges again in each column takes more
+    /// room there, which only what cuts it knows.
     pub(super) fn is_bare(&self, id: Id) -> bool {
         let is_out = |&k: &Id| {
             let is_blank = self.is_inline(k) && self.is_blank(k);
             self.node(k).look.is_out() || is_blank
         };
-        self.node(id).kids.iter().all(is_out)
+        let n = self.node(id);
+        let is_open = !n.look.clones || {
+            let e = self.edges(id, None);
+            e.inner_along(n.look.mode.block()) == 0.0
+        };
+        is_open && n.kids.iter().all(is_out)
     }
 
     // ---- Going back ----
@@ -711,7 +765,8 @@ impl Flow {
             None => y,
         }
     }
-    /// Keeps in mind the column of a box out of the flow that would stand here.
+    /// Keeps in mind the column of something without a height that stands here, or
+    /// would if it were in the flow.
     pub(crate) fn stands_in_page(&mut self, id: Id, y: f32) {
         let Some(p) = self.pages.as_deref_mut() else {
             return;
@@ -741,10 +796,59 @@ impl Flow {
             true => self.own_lead(run, id).max(0.0),
             false => 0.0,
         };
+        let is_flat = self.is_flat(id, run.mode);
         match self.pages.as_deref_mut() {
-            Some(p) => p.begin_box(id, s.at + y, is_cleared, asks, lead) - s.at,
+            Some(p) => p.begin_box(id, s.at + y, [is_cleared, is_flat], asks, lead) - s.at,
             None => y,
         }
+    }
+    /// Whether the style of a box alone says that it has no height.
+    fn is_flat(&self, id: Id, mode: Mode) -> bool {
+        let n = self.node(id);
+        let look = &n.look;
+        let b = mode.block();
+        let is_none = |l: Len| self.len(l, None) == Some(0.0);
+        (is_none(look.size[b]) || is_none(look.max[b]))
+            && (look.min[b].is_auto() || is_none(look.min[b]))
+            && self.edges(id, None).inner_along(b) == 0.0
+    }
+    /// How far down from the upper edge of a box the lowest thing in it reaches
+    /// that is in the flow and can be seen.
+    pub(super) fn deepest_in(&self, id: Id, mode: Mode) -> f32 {
+        let b = mode.block();
+        let mut deepest = 0.0f32;
+        let mut work = vec![(id, 0.0)];
+        for _ in 0..DEEPEST {
+            let Some((at, top)) = work.pop() else { break };
+            let n = self.node(at);
+            let (look, size) = (&n.look, n.place.size[b]);
+            deepest = deepest.max(top + size);
+            let is_seen = look.overflow[b] == Overflow::Visible;
+            if !is_seen || look.mode != mode || look.ignores_contents[b] || look.skips_contents {
+                continue;
+            }
+            let axes = Axes::in_box(mode, n.place.size);
+            let inner = match look.display.is_table() {
+                true => self.within_table(at),
+                false => self.within_block(at),
+            };
+            for k in inner {
+                let kid = self.node(k);
+                if kid.look.is_out() {
+                    continue;
+                }
+                if self.is_in_lines(k) {
+                    let line = self.around(k, b, axes);
+                    for f in &kid.place.fragments {
+                        deepest = deepest.max(top + line(f)[1]);
+                    }
+                    continue;
+                }
+                let p = &kid.place;
+                work.push((k, top + axes.in_flow(p.at, p.moved, p.size[b])));
+            }
+        }
+        deepest
     }
     /// A block that takes no room is not moved by the end of a column.
     pub(crate) fn hollow_in_page(&mut self, y: f32) {
@@ -784,6 +888,34 @@ impl Flow {
         p.spot.own = p.seq;
         y
     }
+    /// A box stands at `to` beside floats, or below them, though it could begin
+    /// at `from`. If nothing floats in the rest of that column, only what went
+    /// on to a later one is in its way. It begins there all the same and leaves
+    /// that out further on, which this way of filling columns cannot do.
+    pub(crate) fn beside_in_page(
+        &mut self,
+        run: &mut Run,
+        id: Id,
+        here: Option<Here>,
+        [from, to]: [f32; 2],
+    ) {
+        if to <= from + SLACK || self.goes(id, run.mode) != Goes::Parts {
+            return;
+        }
+        let (Some(p), Some(here)) = (self.pages.as_deref_mut(), here) else {
+            return;
+        };
+        let s = here.spot;
+        let left = p.start(s.page + 1) - s.at - from;
+        if s.page >= s.last || left <= 2.0 * SLACK {
+            return;
+        }
+        // A little short of the end, where those in the next column begin.
+        let free = run.free(from, left - SLACK);
+        if free.0 <= 0.0 && free.1 >= run.line {
+            p.unfit = true;
+        }
+    }
     /// Lays out a box that nothing around it reaches into, if what is in it goes
     /// from column to column.
     pub(crate) fn closed_in_page(&mut self, id: Id, mode: Mode, ask: Ask) -> Option<Got> {
@@ -796,8 +928,18 @@ impl Flow {
             return size;
         }
         let after = self.asks_break(id, 1);
+        // What is in one that lays that out by itself may be further down.
+        let deepest = match self.goes(id, mode) == Goes::Own && !is_hollow {
+            true => size.max(self.deepest_in(id, mode)),
+            false => size,
+        };
         if is_hollow {
             let before = self.asks_break(id, 0);
+            let y = self
+                .pages
+                .as_deref()
+                .map_or(0.0, |p| p.spot.box_at - p.spot.at);
+            self.stands_in_page(id, y);
             if let Some(p) = self.pages.as_deref_mut() {
                 let s = &mut p.spot;
                 s.first = false;
@@ -807,7 +949,10 @@ impl Flow {
             return size;
         }
         let mut goes = self.goes(id, mode);
-        let unbroken = self.node(id).look.unbroken;
+        let look = &self.node(id).look;
+        let unbroken = look.unbroken;
+        // Nobody sees what is in it further down than where it ends.
+        let clips = look.overflow[mode.block()] == Overflow::Clip;
         let is_own = goes == Goes::Own;
         let is_bare = is_own && self.is_bare(id);
         let has_breaks = is_own && self.has_breaks_within(id);
@@ -824,7 +969,8 @@ impl Flow {
         let mut start = s.page;
         let mut page = s.page;
         if is_own {
-            if has_breaks || (crosses && !is_bare && !(unbroken && size <= p.height)) {
+            let reaches = s.page < s.last && from + deepest > end + SLACK;
+            if has_breaks || (reaches && !is_bare && !(unbroken && deepest <= p.height)) {
                 p.unfit = true;
                 return size;
             }
@@ -839,6 +985,11 @@ impl Flow {
                     return size;
                 }
                 page = p.ends_in(from + size).max(s.page).min(s.last);
+                if s.slid && size <= SLACK {
+                    // It turned out to have no height, so it had room before.
+                    start = s.page.saturating_sub(1);
+                    page = start;
+                }
                 // What reaches out of it goes beside what comes next, which
                 // cannot begin anywhere among that.
                 let own = p.found.partition_point(|f| f.seq <= s.own);
@@ -863,7 +1014,7 @@ impl Flow {
                         return size;
                     }
                 }
-                match is_deep || s.aside {
+                match (is_deep && !(stays && s.open)) || s.aside || s.ends {
                     // What comes next goes to the next column.
                     true => used = (end - from).max(0.0),
                     false => p.tall.push((s.page, from + size - end)),
@@ -881,7 +1032,10 @@ impl Flow {
             true => p.moved.remove(&id),
             false => p.moved.insert(id, start),
         };
-        p.most = p.most.max(page);
+        p.most = match clips {
+            true => s.most.max(page),
+            false => p.most.max(page),
+        };
         let s = &mut p.spot;
         (s.page, s.first, s.after) = (page, false, after);
         (s.fresh, s.slid) = (false, false);
@@ -903,8 +1057,10 @@ impl Flow {
             .flatten();
         let unbroken = look.unbroken;
         let edges = [mode.sides(e.border).before, mode.sides(e.inner()).before];
+        let limit = known.unwrap_or(f32::INFINITY).min(most);
+        let limit = limit.is_finite().then_some(limit);
         let p = self.pages.as_deref_mut()?;
-        let outer = p.enter(id, edges, known, clips);
+        let outer = p.enter(id, edges, [known, limit], clips);
         p.spot.avoids |= unbroken;
         Some(outer)
     }
@@ -954,6 +1110,7 @@ impl Flow {
         }
         let look = self.node(id).look.clone();
         let goes = self.goes(id, mode);
+        let is_flat = self.is_flat(id, mode);
         let mut from = run.top + y;
         if look.clear.is_any() {
             from = run.floats.below(look.clear).map_or(from, |c| c.max(from));
@@ -970,7 +1127,11 @@ impl Flow {
                 return;
             };
             let (found, tall, seq) = (p.found.len(), p.tall.len(), p.seq + 1);
-            let page = p.page_of(guess + more).max(outer.page).min(outer.last);
+            let natural = match is_flat {
+                true => p.ends_in(guess + more),
+                false => p.page_of(guess + more),
+            };
+            let page = natural.max(outer.page).min(outer.last);
             let top = guess + more + m.before;
             let deep = guess + more - p.start(page) > SLACK;
             let end = p.start(page + 1);
@@ -1006,7 +1167,11 @@ impl Flow {
             let high = got.size[b];
             let crosses = page < outer.last && top + high > end + SLACK;
             let may_go = page < outer.last && deep && turn < 100;
-            if may_go && (is_early || (crosses && (goes != Goes::Parts || look.unbroken))) {
+            // One that comes to its end in a column has room for its margin too.
+            let bottom = top + high;
+            let hangs = !crosses && m.after > 0.0 && bottom + m.after > end + SLACK;
+            let is_whole = goes != Goes::Parts || look.unbroken;
+            if may_go && (is_early || hangs || (crosses && is_whole)) {
                 p.wanted = None;
                 p.found.truncate(found);
                 p.tall.truncate(tall);
@@ -1024,10 +1189,15 @@ impl Flow {
                 continue;
             }
             let is_divided = goes == Goes::Parts || self.is_bare(id);
+            let deepest = match goes == Goes::Own && !is_divided {
+                true => high.max(self.deepest_in(id, mode)),
+                false => high,
+            };
+            let reaches = page < outer.last && top + deepest > end + SLACK;
             let Some(p) = self.pages.as_deref_mut() else {
                 return;
             };
-            if crosses && goes == Goes::Own && !is_divided {
+            if reaches && goes == Goes::Own && !is_divided {
                 p.unfit = true;
                 return;
             }

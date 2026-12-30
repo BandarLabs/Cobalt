@@ -22,6 +22,9 @@ pub(super) struct Over {
     pub size: f32,
     /// Its margins before and after it, which the long column knows nothing of.
     pub margin: [f32; 2],
+    pub id: Id,
+    /// How far down in the long column that goes which is in it.
+    pub deep: f32,
 }
 /// What goes over the columns that are laid out just now.
 #[derive(Clone, Debug, Default)]
@@ -67,6 +70,60 @@ impl Grid {
     }
 }
 
+/// The columns around a box that has columns itself, by where that is cut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Outer {
+    /// How much there is of the first one, and how high the others are.
+    pub first: f32,
+    pub high: f32,
+    /// From one to the next.
+    pub step: f32,
+}
+impl Outer {
+    /// How many of them end above something.
+    fn index(self, y: f32) -> f32 {
+        match y < self.first - NEAR {
+            true => 0.0,
+            false => ((y - self.first + NEAR) / self.high).floor() + 1.0,
+        }
+    }
+    fn next(self, y: f32) -> f32 {
+        self.first + self.index(y) * self.high
+    }
+    fn is_first(self, y: f32) -> bool {
+        y <= NEAR || (self.next(y) - self.high - y).abs() <= NEAR
+    }
+    /// The column of those within that follows the last one in a list of breaks,
+    /// `count` of which stand beside each other for `step` each, up to where
+    /// they end. Also how much there is of the last one.
+    pub(super) fn follow(
+        self,
+        [at, x, y]: [f32; 3],
+        (count, step, until): (usize, f32, f32),
+    ) -> ([f32; 3], f32) {
+        let k = ((x + NEAR) / self.step.max(1.0)).floor();
+        let top = at + y + k * self.high;
+        let end = self.first + k * self.high;
+        let high = (end.min(until) - top).max(1.0);
+        let nth = ((x - k * self.step) / step.max(1.0)).round() + 1.0;
+        let next = at + high;
+        let to = match nth < count as f32 || end >= until - NEAR {
+            true => [next, x + step, y - high],
+            false => [
+                next,
+                (k + 1.0) * self.step,
+                end - next - (k + 1.0) * self.high,
+            ],
+        };
+        (to, high)
+    }
+    /// Where something is seen that would be at some place without them.
+    fn shift(self, y: f32) -> [f32; 2] {
+        let k = self.index(y);
+        [k * self.step, -k * self.high]
+    }
+}
+
 /// What is known before anything is cut.
 pub(super) struct Plan<'a> {
     pub count: usize,
@@ -77,6 +134,7 @@ pub(super) struct Plan<'a> {
     pub bottom: f32,
     pub overs: &'a [Over],
     pub grid: Option<Grid>,
+    pub outer: Option<Outer>,
     /// Where the room ends, if somebody says so.
     pub end: Option<f32>,
     /// Columns are filled one after the other, unless something follows that
@@ -95,6 +153,9 @@ pub(super) struct Sets {
     /// What is in no column.
     pub trimmed: Vec<[f32; 2]>,
     pub rows: Vec<rules::Row>,
+    /// Where what goes over the columns is cut itself, with all that reaches out
+    /// of it, if there are other columns around these.
+    pub overs: Vec<(Id, Vec<[f32; 3]>)>,
     /// How far down all of it goes, and how high the highest column is.
     pub end: f32,
     pub high: f32,
@@ -113,6 +174,9 @@ impl Plan<'_> {
         split: impl Fn(f32, [f32; 2]) -> Vec<f32>,
         fit: impl Fn([f32; 2], Option<f32>) -> f32,
     ) -> Sets {
+        if let Some(outer) = self.outer {
+            return self.sets_within(outer, split, fit);
+        }
         let mut out = Sets::default();
         let (mut y, mut from) = (self.top, self.top);
         // The margin after what went over all columns last.
@@ -147,6 +211,161 @@ impl Plan<'_> {
                 ..rules::Row::default()
             });
             y += o.size;
+            margin = Some(after);
+            from = end;
+        }
+        out.end = y;
+        out
+    }
+    /// The same for columns within others. A row of them goes to the next one
+    /// around if it has no room any more, and is cut there if it never has.
+    fn sets_within(
+        &self,
+        outer: Outer,
+        split: impl Fn(f32, [f32; 2]) -> Vec<f32>,
+        fit: impl Fn([f32; 2], Option<f32>) -> f32,
+    ) -> Sets {
+        let mut out = Sets::default();
+        let (mut y, mut from) = (self.top, self.top);
+        // How much is left of the row, if anything says how high it is.
+        let mut left = match self.grid {
+            Some(g) => g.high,
+            None => self.end.map_or(f32::INFINITY, |e| e - y),
+        };
+        let mut follows = false;
+        let next_row = |y: f32, left: f32, g: Grid| {
+            let y = y + left + g.gap;
+            match y + g.high > outer.next(y) + NEAR && !outer.is_first(y) {
+                // Something less than a gap may have been left as well.
+                true => outer.next(y),
+                false if outer.index(y - NEAR) > outer.index(y - g.gap - 2.0 * NEAR) => {
+                    outer.next(y - g.gap - 2.0 * NEAR)
+                }
+                false => y,
+            }
+        };
+        let mut margin: Option<f32> = None;
+        for i in 0..=self.overs.len() {
+            let over = self.overs.get(i);
+            let is_end = over.is_none();
+            let to = over.map_or(self.bottom, |o| o.at).max(from);
+            if to > from + NEAR || (is_end && out.starts.is_empty()) {
+                y += margin.take().unwrap_or(0.0);
+                while out.starts.len() < MOST {
+                    if let Some(g) = self.grid.filter(|_| left <= NEAR) {
+                        y = next_row(y, left, g);
+                        (left, follows) = (g.high, true);
+                    }
+                    let room = outer.next(y) - y;
+                    let high = room.min(left).max(1.0);
+                    let mut starts = split(high, [from, to]);
+                    // Something that is not to be cut waits for more room.
+                    let first = starts.get(1).copied().unwrap_or(to) - from;
+                    if room < left && first > high + NEAR && !outer.is_first(y) {
+                        (y, left) = (y + room, left - room);
+                        continue;
+                    }
+                    let is_open = self.grid.is_some() || room < left - NEAR;
+                    let goes_on = is_open && starts.len() > self.count;
+                    let mut stop = to;
+                    if goes_on {
+                        stop = starts[self.count];
+                        starts.truncate(self.count);
+                    } else if !(self.fills && is_end && self.is_last) {
+                        starts = split(fit([from, to], Some(high)).max(1.0), [from, to]);
+                    }
+                    let [dx, dy] = outer.shift(y);
+                    let mut used = 0.0f32;
+                    for (c, &s) in starts.iter().enumerate() {
+                        let next = starts.get(c + 1).copied().unwrap_or(stop);
+                        let edge = s + high;
+                        let is_cut = |r: &&[f32; 2]| {
+                            next > edge + NEAR && r[0] <= edge + NEAR && (r[1] - next).abs() < NEAR
+                        };
+                        let cut = self.margins.partition_point(|r| r[1] < next - NEAR);
+                        let cut = self.margins.get(cut).filter(is_cut);
+                        if cut.is_some() {
+                            out.trimmed.push([edge, next]);
+                        }
+                        used = used.max(cut.map_or(next, |_| edge) - s);
+                        out.starts.push(s);
+                        out.breaks.push([s, c as f32 * self.step + dx, y - s + dy]);
+                    }
+                    // A row goes on to its end, whatever is in it.
+                    let is_whole = goes_on || (is_end && self.is_last && self.grid.is_some());
+                    let long = if is_whole { high } else { used.min(high) };
+                    out.high = out.high.max(high.min(used.max(1.0)));
+                    out.rows.push(rules::Row {
+                        top: y,
+                        bottom: y + long,
+                        used: starts.len(),
+                        follows: std::mem::take(&mut follows),
+                        is_over: false,
+                    });
+                    (y, left) = (y + long, left - long);
+                    if !goes_on {
+                        break;
+                    }
+                    from = stop;
+                }
+                from = to;
+            } else if is_end {
+                y += margin.take().unwrap_or(0.0);
+                let [dx, dy] = outer.shift(y);
+                out.starts.push(from);
+                out.breaks.push([from, dx, y - from + dy]);
+            }
+            let Some(o) = over else { continue };
+            let [before, after] = o.margin;
+            y += margin.take().map_or(before, |m| joined(m, before));
+            if let Some(g) = self.grid.filter(|g| o.size > left + NEAR && left < g.high) {
+                y = next_row(y, left, g);
+                left = g.high;
+            }
+            let end = o.at.max(from) + o.size;
+            out.trimmed.push([from, end]);
+            let mut own = Vec::new();
+            loop {
+                let room = (outer.next(y) - y).max(1.0);
+                let next = split(room, [from, end]).get(1).copied();
+                if next.unwrap_or(end) - from > room + NEAR && !outer.is_first(y) {
+                    y = outer.next(y);
+                    continue;
+                }
+                let next = next.filter(|n| *n < end - NEAR && out.starts.len() < MOST);
+                let [dx, dy] = outer.shift(y);
+                out.starts.push(from);
+                out.breaks.push([from, dx, y - from + dy]);
+                own.push([from, dx, y - from + dy]);
+                let long = next.unwrap_or(end) - from;
+                out.rows.push(rules::Row {
+                    top: y,
+                    bottom: y + long,
+                    is_over: true,
+                    ..rules::Row::default()
+                });
+                left -= long;
+                let Some(next) = next else {
+                    y += long;
+                    break;
+                };
+                (y, from) = (outer.next(y), next);
+            }
+            // What reaches out of it goes on beside what comes after it.
+            let mut s = own.last().map_or(from, |b: &[f32; 3]| b[0]);
+            let mut at = y - (end - s);
+            while own.len() < MOST {
+                let room = (outer.next(at) - at).max(1.0);
+                let next = split(room, [s, o.deep.max(end)]).get(1).copied();
+                let Some(next) = next.filter(|n| *n > s) else {
+                    break;
+                };
+                at = outer.next(at);
+                let [dx, dy] = outer.shift(at);
+                own.push([next, dx, at - next + dy]);
+                s = next;
+            }
+            out.overs.push((o.id, own));
             margin = Some(after);
             from = end;
         }
@@ -364,6 +583,8 @@ impl Flow {
                 at: self.down_from(owner, id, mode)?,
                 size: p.size[mode.block()],
                 margin: [m.before, m.after],
+                id,
+                deep: 0.0,
             })
         };
         let mut all: Vec<Over> = ids.iter().filter_map(one).collect();
@@ -375,6 +596,24 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn columns_within_others_go_on_in_the_next_one_around_once_all_are_full() {
+        let outer = Outer {
+            first: 60.0,
+            high: 100.0,
+            step: 200.0,
+        };
+        let inner = (2, 100.0, f32::INFINITY);
+        let second = outer.follow([0.0; 3], inner);
+        assert_eq!(second, ([60.0, 100.0, -60.0], 60.0));
+        let third = outer.follow(second.0, inner);
+        assert_eq!(third, ([120.0, 200.0, -160.0], 60.0));
+        assert_eq!(outer.follow(third.0, inner).0, [220.0, 300.0, -260.0]);
+        // Those with a height of their own go on beside each other at its end.
+        let aside = outer.follow(third.0, (1, 100.0, 90.0));
+        assert_eq!(aside, ([150.0, 300.0, -190.0], 30.0));
+    }
 
     /// Everything can be cut everywhere.
     fn split(high: f32, [from, to]: [f32; 2]) -> Vec<f32> {
@@ -392,6 +631,7 @@ mod tests {
             bottom,
             overs,
             grid,
+            outer: None,
             end: None,
             fills: false,
             is_last: true,
@@ -409,6 +649,7 @@ mod tests {
             at: 40.0,
             size: 10.0,
             margin: [5.0, 0.0],
+            ..Over::default()
         };
         let s = plan(110.0, &[over], None);
         assert_eq!(s.starts, [0.0, 20.0, 40.0, 50.0, 80.0]);
@@ -423,6 +664,7 @@ mod tests {
             at: 50.0,
             size: 10.0,
             margin: [0.0; 2],
+            ..Over::default()
         };
         let grid = Grid {
             high: 20.0,

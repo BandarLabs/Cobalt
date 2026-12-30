@@ -9,7 +9,7 @@ use crate::block::Run;
 use crate::floats::Floats;
 use crate::lines::Stand;
 use crate::style::{Mode, Overflow};
-use crate::{Ask, Done, Flow, Id};
+use crate::{Ask, Done, Flow, Id, PAGE};
 
 /// What all boxes in a set of columns go by.
 struct Spread {
@@ -107,8 +107,10 @@ impl Spread {
             start,
             mode: self.mode,
             continuation: (!is_cut).then_some([self.step, self.height]),
+            around: None,
             trimmed: Rc::default(),
             repeated: [0.0; 3],
+            ends: f32::INFINITY,
             fill_lines: false,
             again: Rc::default(),
             tall: Rc::default(),
@@ -293,7 +295,7 @@ impl Flow {
             let holder = self.holder(id);
             let is_direct = holder == self.node(id).place.still_in
                 && !around.is_set
-                && self.column_owner(holder) == Some(s.owner);
+                && self.is_split_in(holder, s.owner);
             // It is moved with the column of what holds it later on.
             if is_direct || (is_placed && !around.is_set) || around.is_whole {
                 return false;
@@ -303,7 +305,7 @@ impl Flow {
             let natural = s.pages.page_of(at);
             let page = match s.pages.moved(id) {
                 // One that is divided as well has no room at the end of a column.
-                Some(page) if self.column_owner(holder) == Some(s.owner) => page.max(natural),
+                Some(page) if self.is_split_in(holder, s.owner) => page.max(natural),
                 Some(page) => page,
                 None => natural,
             };
@@ -381,6 +383,11 @@ impl Flow {
             }
         }
         stirred || x != 0.0 || y != 0.0
+    }
+    /// Whether a box, which may be the page itself, has pieces in the columns of
+    /// a set.
+    fn is_split_in(&self, id: Id, owner: Id) -> bool {
+        id != PAGE && self.column_owner(id) == Some(owner)
     }
     /// Whether a box out of the flow is placed by this one.
     fn holds_any(&self, id: Id) -> bool {
@@ -481,6 +488,7 @@ impl Flow {
         let mut pages = Pages::given(height, kept, own.tall);
         for _ in 0..AGAIN {
             pages.begin(from, from, page, last);
+            pages.begin_alone();
             self.pages = Some(Box::new(pages));
             self.by_columns(id, ask);
             pages = match self.pages.take() {
@@ -499,11 +507,13 @@ impl Flow {
             let size = self.node(id).place.size;
             pages.reach(pages.ends_in(from + size[block]).min(last));
             let mut s = Spread::new(slice.owner, slice.mode, pages, own.shape);
-            let known = slice.breaks.len();
-            if s.breaks.len() > known {
-                let more = s.breaks[known..].iter();
-                slice.breaks = slice.breaks.iter().chain(more).copied().collect();
-            }
+            // Those after the first may be further down than was known before.
+            let count = slice.breaks.len().max(s.breaks.len());
+            let own = |c: usize| match slice.breaks.get(c) {
+                Some(b) if c <= page => *b,
+                _ => s.cut(c),
+            };
+            slice.breaks = (0..count).map(own).collect();
             let mode = slice.mode;
             self.node_mut(id).rare().column_slice = Some(slice);
             let inner = Around {

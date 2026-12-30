@@ -1207,3 +1207,150 @@ fn what_a_box_cuts_off_at_its_end_asks_for_no_column() {
     assert!(f.column_pieces(outer).is_empty());
     assert_eq!(f.origin(next), [100., 0.]);
 }
+
+#[test]
+fn edges_that_are_there_again_leave_less_room_in_each_column() {
+    let (mut f, root) = columns(3, Len::Px(100.), true);
+    let around = add(
+        &mut f,
+        root,
+        Style {
+            clones: true,
+            border: [10., 0., 10., 0.],
+            ..of_kind(Display::Block)
+        },
+    );
+    add(&mut f, around, block(150.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.column_pieces(around), [[0., 0., 100.], [100., 0., 90.]]);
+    assert_eq!(f.origin(next), [100., 90.]);
+}
+
+#[test]
+fn a_float_needs_room_for_the_margin_below_it() {
+    for (after, origin) in [(10., [0., 40.]), (20., [100., 0.])] {
+        let (mut f, root) = columns(2, Len::Px(100.), true);
+        add(&mut f, root, block(40.));
+        let float = add(
+            &mut f,
+            root,
+            Style {
+                float: Float::Left,
+                size: [Len::Px(50.); 2],
+                margin: [Len::ZERO, Len::ZERO, Len::Px(after), Len::ZERO],
+                ..unbroken(50.)
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.origin(float), origin);
+    }
+}
+
+#[test]
+fn balanced_columns_have_room_for_what_is_placed_by_hand_in_them() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let holder = add(
+        &mut f,
+        root,
+        Style {
+            position: Position::Relative,
+            ..block(20.)
+        },
+    );
+    let placed = add(
+        &mut f,
+        holder,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::ZERO, Len::Auto, Len::Auto, Len::ZERO],
+            ..block(200.)
+        },
+    );
+    f.lay_out();
+    assert_eq!(f.place(root).size[1], 100.);
+    assert_eq!(f.column_pieces(placed), [[0., 0., 100.], [100., 0., 100.]]);
+}
+
+#[test]
+fn what_goes_over_all_columns_is_whole_and_leaves_nothing_of_the_block_around() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let around = add(&mut f, root, of_kind(Display::Block));
+    add(&mut f, around, block(100.));
+    let over = add(&mut f, around, spanner(30.));
+    let within = add(&mut f, over, block(30.));
+    add(&mut f, around, block(100.));
+    f.lay_out();
+    assert_eq!(f.origin(over), [0., 50.]);
+    assert!(f.column_pieces(over).is_empty());
+    assert!(f.column_pieces(within).is_empty());
+    let long: Vec<f32> = f.column_pieces(around).iter().map(|p| p[2]).collect();
+    assert_eq!(long.iter().sum::<f32>(), 200.);
+}
+
+/// Two columns within the first of two others that are 100 high.
+fn columns_in_columns(style: Style) -> (Flow, Id, Id) {
+    let (mut f, root) = columns(2, Len::Px(100.), true);
+    let inner = add(
+        &mut f,
+        root,
+        Style {
+            columns: Some((Some(2), None)),
+            display: Display::Block,
+            ..style
+        },
+    );
+    (f, root, inner)
+}
+
+#[test]
+fn a_row_of_columns_goes_to_the_next_column_around_as_a_whole() {
+    let (mut f, root, inner) = columns_in_columns(Style {
+        column_height: Some(60.),
+        fills: true,
+        gap: [Len::Px(10.), Len::ZERO],
+        ..Style::default()
+    });
+    let long = add(&mut f, inner, block(240.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    let pieces = [
+        [0., 0., 60.],
+        [50., 0., 60.],
+        [100., 0., 60.],
+        [150., 0., 60.],
+    ];
+    assert_eq!(f.column_pieces(long), pieces);
+    assert_eq!(f.origin(next), [100., 60.]);
+}
+
+#[test]
+fn columns_go_on_in_the_next_column_around_after_what_goes_over_them() {
+    let (mut f, root, inner) = columns_in_columns(Style {
+        gap: [Len::ZERO; 2],
+        ..Style::default()
+    });
+    add(&mut f, inner, block(100.));
+    let over = add(&mut f, inner, spanner(20.));
+    let last = add(&mut f, inner, block(100.));
+    let next = add(&mut f, root, block(10.));
+    f.lay_out();
+    assert_eq!(f.origin(over), [0., 50.]);
+    let pieces = [
+        [0., 0., 30.],
+        [50., 0., 30.],
+        [100., -70., 20.],
+        [150., -70., 20.],
+    ];
+    assert_eq!(f.column_pieces(last), pieces);
+    assert_eq!(f.origin(next), [100., 20.]);
+}
+
+#[test]
+fn what_goes_over_all_columns_is_cut_where_the_columns_around_end() {
+    let (mut f, root, inner) = columns_in_columns(Style::default());
+    add(&mut f, root, block(10.));
+    let over = add(&mut f, inner, spanner(150.));
+    f.lay_out();
+    assert_eq!(f.column_pieces(over), [[0., 0., 100.], [100., 0., 50.]]);
+}

@@ -1806,7 +1806,8 @@ fn what_stretches_fills_the_room_but_for_the_margins_that_stay_within() {
     let under = p.add(outer, fills);
     assert_eq!(p.at(under)[3], 46.0);
 
-    // As a limit it counts both, and is none where nobody knows the room.
+    // As a limit it is as much, and none where nobody knows the room. Margins
+    // along the line never go out of what is around, and the lower one does.
     let limited = |axis: usize| {
         let mut s = block();
         s.size = [Len::ZERO; 2];
@@ -1817,7 +1818,7 @@ fn what_stretches_fills_the_room_but_for_the_margins_that_stay_within() {
     let across = p.add(outer, limited(0));
     assert_eq!(p.at(across)[2], 92.0);
     let down = p.add(outer, limited(1));
-    assert_eq!(p.at(down)[3], 42.0);
+    assert_eq!(p.at(down)[3], 46.0);
     let unknown = p.add(p.root, limited(1));
     assert_eq!(p.at(unknown)[3], 0.0);
 }

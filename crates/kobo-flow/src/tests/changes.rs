@@ -401,3 +401,55 @@ fn columns_are_as_high_as_the_floats_in_them_after_the_cut() {
     assert_eq!(p.at(columns), [0.0, 0.0, 100.0, 20.0]);
     assert_eq!(p.at(after), [0.0, 20.0, 20.0, 10.0]);
 }
+/// Columns that are filled one after the other, and what asks for breaks.
+fn filled_look(dice: &mut dyn FnMut(u32) -> u32) -> Style {
+    use Display::*;
+    let mut s = block();
+    s.display = [Block, Block, Block, Inline, FlowRoot, Flex, InlineBlock][dice(7) as usize];
+    if dice(3) == 0 {
+        s.size[1] = Len::Px(dice(8) as f32 * 7.0);
+    }
+    match dice(8) {
+        0 | 1 => {
+            s.display = Block;
+            s.columns = Some((Some(3), None));
+            s.gap[1] = Len::ZERO;
+            s.fills = true;
+            s.size[1] = Len::Px(30.0);
+        }
+        2 => s.position = Position::Relative,
+        3 => s.position = Position::Absolute,
+        4 => s.float = Float::Left,
+        5 => s.overflow = [Overflow::Clip; 2],
+        6 => s.ignores_contents = [true; 2],
+        _ => {}
+    }
+    match dice(8) {
+        0 => s.column_breaks[0] = true,
+        1 => s.column_breaks[1] = true,
+        2 => s.avoid_column_before = true,
+        3 => s.avoid_column_after = true,
+        4 => s.unbroken = true,
+        5 => s.kept = [3, 1],
+        _ => {}
+    }
+    for side in [0, 2] {
+        if dice(4) == 0 {
+            s.margin[side] = Len::Px([4.0, 12.0, -3.0][dice(3) as usize]);
+        }
+        if dice(6) == 0 {
+            s.padding[side] = Len::Px(5.0);
+        }
+        if s.position == Position::Absolute && dice(3) == 0 {
+            s.inset[side] = Len::Px(7.0);
+        }
+    }
+    if dice(9) == 0 {
+        s.clear.left = true;
+    }
+    s
+}
+#[test]
+fn a_page_with_filled_columns_that_has_changed_is_the_same_as_one_made_anew() {
+    changed_is_as_anew(6000, filled_look);
+}
