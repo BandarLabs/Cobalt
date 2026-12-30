@@ -552,12 +552,12 @@ fn named_properties(vm: &mut Vm) -> Obj {
     o
 }
 
-/// Notes the functions that windows of other sites may call, before a script
-/// can put something else in their place.
+/// Notes the functions that windows of other sites may call, and the one that a
+/// document calls, before a script can put something else in their place.
 pub fn note_open(vm: &mut Vm) {
     let g = vm.global;
     let mut open = Vec::new();
-    for name in ["close", "focus", "blur", "postMessage"] {
+    for name in ["close", "focus", "blur", "postMessage", "open"] {
         let key = vm.intern(name);
         if let Some(f) = vm.own_data(g, key).and_then(Value::as_object) {
             open.push((key, f));
