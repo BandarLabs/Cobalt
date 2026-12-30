@@ -497,6 +497,9 @@ const IDLE: &[&str] = &[
 ];
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
+    // These also change the spacing at the ends of lines.
+    ("text-spacing-trim", "space-first"),
+    ("text-spacing-trim", "trim-"),
     ("background-image", "element("),
     ("background-image", "paint("),
 ];

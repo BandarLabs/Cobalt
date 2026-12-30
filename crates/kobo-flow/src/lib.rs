@@ -1760,7 +1760,10 @@ impl Flow {
             }
             let r = all[i as usize];
             let shown = n.look.overflow;
-            let mut out = [0.0, 0.0, p.size[0], p.size[1]];
+            let mut out = match fragmented {
+                true => r,
+                false => [0.0, 0.0, p.size[0], p.size[1]],
+            };
             // A box without a size shows nothing itself, only what is in it.
             if out[2] <= 0.0 || out[3] <= 0.0 {
                 out = r;
@@ -1771,7 +1774,12 @@ impl Flow {
                     out[i + 2] = out[i + 2].max(r[i + 2]);
                 }
             }
-            if let Some(m) = turns(i).filter(|_| n.look.holds) {
+            // Each piece of a box in columns turns about its own middle, and not
+            // all of them about that of the whole. Only moving them all is the
+            // same for each.
+            let is_moved = |m: &[f32; 6]| m[..4] == [1.0, 0.0, 0.0, 1.0];
+            let turn = turns(i).filter(|m| !fragmented || is_moved(m));
+            if let Some(m) = turn.filter(|_| n.look.holds) {
                 out = turned_box(m, out);
             }
             let [x, y] = p.at;
@@ -1846,7 +1854,11 @@ impl Flow {
             };
             // The spaces in it may be wider than usual, or gone.
             match width(whole) {
-                all if all > 0.0 => width(part) / all * own,
+                all if all > 0.0 => {
+                    let change =
+                        text::pair_change(&*self.fonts, &n.look.font, whole, part.len(), true);
+                    (width(part) + change) / all * own
+                }
                 _ => 0.0,
             }
         };

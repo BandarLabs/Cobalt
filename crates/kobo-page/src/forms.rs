@@ -41,6 +41,8 @@ pub enum Way {
 pub struct Control {
     /// The value when it is not simply what the attribute or the text says.
     pub value: Option<Text>,
+    /// The reader can leave an incomplete number in one field and edit another.
+    pub(crate) draft: Option<Box<crate::field::Draft>>,
     /// The value was set, so the attribute has no more say in it.
     pub dirty: bool,
     /// The same for whether it is ticked.
@@ -599,6 +601,7 @@ fn put_value(p: &mut Page, n: NodeId, t: &Text) -> bool {
     let c = control(p, n);
     c.dirty = true;
     c.by_user = false;
+    c.draft = None;
     if is_new {
         c.start = new.len() as u32;
         c.end = c.start;
@@ -891,7 +894,9 @@ pub fn attribute_changed(
         {
             if let Some(t) = state(p, n).and_then(|c| c.value.clone()) {
                 let t = sanitize(&p.dom, n, ty, &t);
-                control(p, n).value = Some(t);
+                let c = control(p, n);
+                c.value = Some(t);
+                c.draft = None;
             }
         }
         _ => {}
@@ -916,6 +921,9 @@ fn type_changed(p: &mut Page, n: NodeId, from: Type, to: Type) {
         _ => Text::new(),
     };
     let has_state = state(p, n).is_some();
+    if has_state {
+        control(p, n).draft = None;
+    }
     match (from.mode(), to.mode()) {
         (Mode::Value, Mode::Default | Mode::On) => {
             if !was.is_empty() {
@@ -986,6 +994,7 @@ pub fn cloned(p: &mut Page, from: NodeId, to: NodeId) {
     let c = p.part::<Controls>();
     if let Some(old) = c.all.get(&from) {
         let copy = Control {
+            draft: None,
             error: Text::new(),
             start: 0,
             end: 0,
@@ -1427,7 +1436,6 @@ fn set_input_value(vm: &mut Vm, c: &Call) -> Res<Value> {
     match input_type(&page(vm).dom, n).mode() {
         Mode::Value => {
             let before = selection_of(page(vm), n);
-            crate::field::forget(page(vm), n);
             set_value(page(vm), n, &t);
             selection_moved(vm, n, before, false);
         }
@@ -1903,21 +1911,22 @@ fn tell(vm: &mut Vm, v: Value, kind: &str) -> Res<()> {
     crate::event::fire(vm, Target::Node(n), kind, BUBBLES).map(|_| ())
 }
 fn select_all(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let given = selectable(vm, c)?;
-    let n = match given {
-        Some(n) => Some(n),
-        // Numbers and addresses do not tell what is marked in them, but all
-        // of them can be marked.
-        None => Some(conv::this_element(vm, c)?).filter(|&n| crate::field::is_field(page(vm), n)),
-    };
-    if let Some(n) = n {
+    let n = conv::this_element(vm, c)?;
+    let dom = &page(vm).dom;
+    // Email and number inputs allow selecting the entire displayed text
+    // even though their selectionStart/End properties are unavailable.
+    let whole = is_input(dom, n) && matches!(input_type(dom, n), Type::Email | Type::Number);
+    if whole || selectable(vm, c)?.is_some() {
         // What is marked in a field is copied only while it has the focus, and
         // pages that copy something give it to a field in this way.
         if page(vm).dom.node(n).connected {
             crate::focus::focus(vm, n, false)?;
         }
-        select_range(vm, n, 0, u32::MAX, Way::None);
-        crate::field::mark_draft(page(vm), n);
+        if whole {
+            crate::field::mark_all(vm, n);
+        } else {
+            select_range(vm, n, 0, u32::MAX, Way::None);
+        }
     }
     Ok(Value::UNDEFINED)
 }
@@ -2500,7 +2509,7 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
     let typed = is_text_area(&p.dom, n)
         || (is_input(&p.dom, n) && input_type(&p.dom, n).mode() == Mode::Value);
     let closed = is_disabled(&p.dom, n) || validity::is_read_only(&p.dom, n);
-    if !typed || closed || value_of(p, n) == *value {
+    if !typed || closed || crate::field::shown(p, n) == *value {
         return Ok(());
     }
     // Typing on the reader's keyboard can arrive a whole word at a time.
@@ -2510,12 +2519,16 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
         || input_type(&p.dom, n).is_text()
         || input_type(&p.dom, n) == Type::Number)
         && crate::focus::focused(p) == Some(n);
-    if field {
-        crate::field::begin_edit(p, n);
-    }
     let entered = how == "insertText";
-    rewrite_value(p, n, value);
-    control(p, n).by_user = true;
+    if field && entered && matches!(input_type(&p.dom, n), Type::Email | Type::Number) {
+        crate::field::put(vm, n, value, value.len(), None);
+    } else {
+        if field {
+            crate::field::begin_edit(p, n);
+        }
+        rewrite_value(p, n, value);
+        control(p, n).by_user = true;
+    }
     let data = conv::value(vm, value);
     vm.root(data);
     let kind = vm.new_str(how);

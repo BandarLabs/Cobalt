@@ -82,7 +82,7 @@ pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {
             if crate::control::kind(page(vm), n) == Some(crate::control::Kind::Editor) {
                 return write_in(vm, n, text);
             }
-            let had = forms::value_of(page(vm), n).to_str();
+            let had = crate::field::shown(page(vm), n).to_str();
             if had == *text {
                 return Ok(());
             }

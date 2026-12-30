@@ -1375,3 +1375,26 @@ fn what_a_page_sends_as_it_is_put_aside_does_not_keep_it_from_that() {
     let log = ask(&mut p, "localStorage.log");
     assert_eq!(log, "/onefalse /twofalse /onetrue ");
 }
+
+#[test]
+fn a_page_of_another_site_is_not_asked_where_a_link_sends_it() {
+    let inner = "<script>navigation.onnavigate = e => {
+        e.preventDefault(); top.postMessage(e.navigationType, '*') }</script>";
+    let options = || Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    for (of, told) in [
+        ("https://other.example", ""),
+        ("https://example.com", "push"),
+    ] {
+        let body = format!(
+            "<script>var told = []; onmessage = e => told.push(e.data)</script>
+            <iframe name=f src={of}/a></iframe><a id=on target=f href={of}/b>on</a>"
+        );
+        let (mut p, _) = shown_with(options(), &body, inner);
+        ask(&mut p, "on.click()");
+        p.run(Duration::from_millis(100));
+        assert_eq!(ask(&mut p, "told.join()"), told, "{of}");
+    }
+}

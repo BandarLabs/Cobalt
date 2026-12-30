@@ -1105,24 +1105,6 @@ impl Painter<'_, '_> {
         }
         // How the lines of a column would go by its own style means nothing.
         let mode = self.d.look(table).mode;
-        let of_column = (table != id).then(|| {
-            let along = 1 - mode.block();
-            let from = whole.border.at[along];
-            (
-                along,
-                mode.reversed,
-                [from, from + whole.border.size[along]],
-            )
-        });
-        let begins_here = |cell: Rect| {
-            of_column.is_none_or(|(along, is_back, [from, to])| {
-                let at = cell.at[along];
-                match is_back {
-                    true => (from + NEAR..=to + NEAR).contains(&(at + cell.size[along])),
-                    false => (from - NEAR..to - NEAR).contains(&at),
-                }
-            })
-        };
         let axis = mode.block();
         let is_back = mode.vertical && mode.from_right;
         let mut consumed = 0.0;
@@ -1144,6 +1126,23 @@ impl Painter<'_, '_> {
                 (Rect { at, size }, origin)
             })
             .collect();
+        // Where the table goes on in another column, so does this column of it.
+        let along = 1 - axis;
+        let mut ways: Vec<f32> = strips.iter().map(|s| s.0.at[along]).collect();
+        if ways.is_empty() {
+            ways.push(whole.border.at[along]);
+        }
+        let begins_here = |cell: Rect| {
+            let at = cell.at[along];
+            table == id
+                || ways.iter().any(|from| {
+                    let to = from + whole.border.size[along];
+                    match mode.reversed {
+                        true => (from + NEAR..=to + NEAR).contains(&(at + cell.size[along])),
+                        false => (from - NEAR..to - NEAR).contains(&at),
+                    }
+                })
+        };
         // With the cells and rows that the layout made for what needs them.
         let mut work: Vec<Id> = self.d.made(table).to_vec();
         work.extend(self.d.kids(table).iter().rev());
@@ -1156,10 +1155,14 @@ impl Painter<'_, '_> {
                 }
                 Display::Cell => {
                     let cell = self.frame(i).border;
-                    if !begins_here(cell) {
+                    let pieces = self.d.column_pieces(i);
+                    let mut first = cell;
+                    if let Some(&[dx, dy, _]) = pieces.first() {
+                        first.at = [cell.at[0] + dx, cell.at[1] + dy];
+                    }
+                    if !begins_here(first) {
                         continue;
                     }
-                    let pieces = self.d.column_pieces(i);
                     let single = pieces.is_empty().then_some([0.0, 0.0, cell.size[axis]]);
                     for [dx, dy, extent] in pieces.into_iter().chain(single) {
                         let mut size = cell.size;

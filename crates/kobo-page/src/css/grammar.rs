@@ -65,7 +65,7 @@ const NAMED: &[(&str, &str)] = &[
     ),
     (
         "choice",
-        "[ <single-image> | <string> ] [ <resolution> || type( <string> ) ]?",
+        "[ <single-image> | light-dark( [ none | <image> ] , [ none | <image> ] ) | <string> ] [ <resolution> || type( <string> ) ]?",
     ),
     (
         "url-choice",
@@ -1543,6 +1543,7 @@ mod tests {
             ),
             None
         );
+        assert!(text("<image>", "image-set(light-dark(url(a), url(b)) 1x)").is_some());
         // Around a circle the bare zero that most write is one as well.
         assert_eq!(
             text("<image>", "conic-gradient(red 0 50%, blue 0)").as_deref(),

@@ -268,9 +268,35 @@ fn opens_wide(c: char) -> bool {
 /// Whether the first of two signs gives up the empty half that it has, as each
 /// of them is as wide as a letter though only half of it shows something.
 pub fn draw_near(a: char, b: char) -> bool {
-    let is_empty = |c| matches!(c, '\u{3000}' | '\u{30fb}');
+    let is_empty = |c| matches!(c, '\u{3000}' | '\u{30fb}' | '\u{ff1a}' | '\u{ff1b}');
     (closes_wide(a) && (closes_wide(b) || opens_wide(b) || is_empty(b)))
-        || (opens_wide(b) && (opens_wide(a) || a == '\u{3000}'))
+        || (opens_wide(b) && (opens_wide(a) || is_empty(a)))
+}
+/// How much less room two signs take at this place in a text than each by
+/// itself. The font is asked, as it may not have them. For `prefix` only what
+/// the first gives up counts: the second does so on the other side of the cut.
+pub(crate) fn pair_change(
+    fonts: &dyn Fonts,
+    font: &Font,
+    text: &str,
+    at: usize,
+    prefix: bool,
+) -> f32 {
+    let Some((left, right)) = text.split_at_checked(at) else {
+        return 0.0;
+    };
+    let last = left.chars().next_back().filter(|&c| c >= '\u{3000}');
+    let (Some(a), Some(b)) = (last, right.chars().next()) else {
+        return 0.0;
+    };
+    let is_first = closes_wide(a) && !opens_wide(b);
+    let is_turned = matches!(font.turned(), Turned::Together | Turned::Upright);
+    if !draw_near(a, b) || prefix && !is_first || font.keeps_halves() || is_turned {
+        return 0.0;
+    }
+    let (from, to) = (at - a.len_utf8(), at + b.len_utf8());
+    let wide = |t: &str| fonts.width(font, t);
+    wide(&text[from..to]) - wide(&text[from..at]) - wide(&text[at..to])
 }
 /// Whether some room goes between two letters, since one of them is of Chinese
 /// or Japanese and the other is not.

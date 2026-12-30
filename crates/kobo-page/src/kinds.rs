@@ -770,6 +770,11 @@ fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
         // Scripts may read a retained event after dispatch, when
         // currentTarget is already null but target is still available.
         let point = (client(vm, "clientX")?, client(vm, "clientY")?);
+        // Without one it is where the page is told that it was.
+        let point = match target {
+            None if !fine => (point.0.floor(), point.1.floor()),
+            _ => point,
+        };
         let local = if let Some(n) = target {
             crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
             crate::geometry::ask(vm, |b, p| b.event_offset(p, n, point)).flatten()
@@ -1010,7 +1015,7 @@ mod mouse_tests {
         ").unwrap();
         assert_eq!(
             result,
-            "142,138,143,138,132,89,132,89,131.875,88.625,5,7,13,17"
+            "142,138,142,138,132,89,132,89,131.875,88.625,5,7,13,17"
         );
     }
 }

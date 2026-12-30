@@ -530,6 +530,10 @@ fn drawing(vm: &mut Vm, n: NodeId) -> Kind {
         let t = attr(vm, name)?;
         // What hangs on a font or a room only counts as what a style says.
         let t = t.trim_ascii().to_ascii_lowercase();
+        // The lists of drawings may begin with a comma, but no length does.
+        if t.starts_with(',') {
+            return None;
+        }
         let (x, unit) = crate::svg::shape::number(&t).filter(|(x, _)| *x >= 0.0)?;
         let is_whole = matches!(unit, "" | "px" | "in" | "cm" | "mm" | "q" | "pt" | "pc");
         let each = is_whole.then(|| crate::svg::shape::dots(vm, None, unit, 0.0));
@@ -639,6 +643,27 @@ mod tests {
         fn decode(&mut self, _: &str, _: Option<&[u8]>, _: [u32; 2], _: bool) -> Option<Image> {
             None
         }
+    }
+
+    #[test]
+    fn a_drawing_gets_its_natural_size_only_from_absolute_lengths() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read("<!doctype html><style>svg{width:auto;height:auto}</style><svg id=art></svg>");
+        p.end();
+        let ask = "['101.6Q',' 1e2pX ','-0cm','+10','2em','1vw','0%','-1',',10','10 px'].map(x=>{
+            art.setAttribute('width', x);
+            art.setAttribute('height', x);
+            return art.clientWidth + 'x' + art.clientHeight;
+        }).join()";
+        assert_eq!(
+            p.eval(ask).as_deref(),
+            Ok("96x96,100x100,0x0,10x10,300x150,300x150,300x150,300x150,300x150,300x150")
+        );
     }
 
     #[test]

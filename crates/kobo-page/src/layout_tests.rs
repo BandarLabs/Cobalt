@@ -697,3 +697,31 @@ fn a_table_among_words_stands_on_its_first_row_though_that_is_empty() {
     assert_eq!(told(&html("<tr><td><tr><td>"), ask), "16");
     assert_eq!(told(&html("<tr><td>"), ask), "16");
 }
+
+#[test]
+fn a_box_turned_about_its_own_middle_reaches_no_further_in_columns() {
+    let html = "<div id=s style='columns:3;width:300px;height:100px;column-gap:0;column-fill:auto;
+        overflow:auto'><div id=d style='height:200px'></div></div>";
+    let ask = "let all = [s.scrollWidth];
+        for (let t of ['rotate(180deg)', 'translateX(100px)', 'translateX(200px)']) {
+            d.style.transform = t; all.push(s.scrollWidth) } all.join()";
+    assert_eq!(told(html, ask), "300,300,300,400");
+}
+
+#[test]
+fn an_item_on_the_last_line_of_two_rows_does_not_say_where_the_first_line_is() {
+    let html = "<div style='display:flex;align-items:baseline'>
+        <div id=a style='display:grid;grid-template:50px 50px/50px'>
+            <div style='grid-area:1/1;height:20px;align-self:start'></div>
+            <div style='grid-area:1/1/3/2;height:90px;align-self:last baseline'></div></div>
+        <div id=b style='width:10px;height:60px'></div></div>";
+    assert_eq!(told(html, "a.offsetTop - b.offsetTop"), "40");
+}
+
+#[test]
+fn a_share_of_a_width_that_is_not_known_goes_by_the_shape_and_what_is_inside() {
+    let html = "<style>.f{width:fit-content}.r{width:100%;aspect-ratio:1/2;height:100px}</style>
+        <div class=f id=a><div class=r></div></div>
+        <div class=f id=b><div class=r><div style='width:80px'></div></div></div>";
+    assert_eq!(told(html, "a.offsetWidth + ' ' + b.offsetWidth"), "50 80");
+}

@@ -60,6 +60,11 @@ pub enum State {
     VolumeLocked,
 }
 pub trait States {
+    /// Can a currently false state ever become true for this node?
+    /// Unknown element types and pending custom elements must stay live.
+    fn can_enter(&self, _dom: &Dom, _n: NodeId, _s: State) -> bool {
+        true
+    }
     fn state(&self, _dom: &Dom, _n: NodeId, _s: State) -> bool {
         false
     }
@@ -2509,8 +2514,20 @@ impl<'a> Matcher<'a> {
         }
     }
     fn part(&self, p: &Part, n: NodeId) -> bool {
-        if self.memory.is_some() {
+        if let Some(memory) = self.memory {
             if let Some(q) = p.question() {
+                if let Part::State(state, _) = p {
+                    // Never put impossible states into the list revisited on
+                    // each change to the document. Always ask once, since a
+                    // host may supply the initial state itself.
+                    return memory.known(n, q).unwrap_or_else(|| {
+                        let yes = self.look(p, n);
+                        if yes || self.states.can_enter(self.dom, n, *state) {
+                            memory.keep(n, q, yes);
+                        }
+                        yes
+                    });
+                }
                 return self.remembered(q, n, || self.look(p, n));
             }
         }
@@ -3225,7 +3242,8 @@ mod tests {
         assert_eq!(shown("*|*.a:nth-child( +1N - 0 )>b"), ".a:nth-child(n) > b");
         assert_eq!(shown("a:has(>b ,c)"), "a:has(> b, c)");
         assert_eq!(shown("x::slotted( a )::BEFORE"), "x::slotted(a)::before");
-        assert_eq!(shown("::slotted(*):is(#a)"), "::slotted(*):is()");
+        // A choice that is wrong there is passed over, but still written.
+        assert_eq!(shown("::slotted(*):is(#a)"), "::slotted(*):is(#a)");
         assert!(parse("::slotted(*):hover", &Names::default()).is_err());
         assert_eq!(shown("::part(a  b):hover"), "::part(a b):hover");
     }

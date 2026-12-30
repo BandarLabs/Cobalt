@@ -1625,3 +1625,45 @@ fn what_is_moved_with_a_block_in_it_paints_its_ground_below_its_text() {
     assert_eq!(ink("20px").ink([0, 60, 100, 20]), still);
     assert_eq!(ink("-20px").ink([0, 20, 100, 20]), still);
 }
+
+#[test]
+fn tables_with_upright_lines_go_on_in_the_next_column() {
+    let page = Seen::of(
+        "<style>tr{background:black}</style>
+        <div style='writing-mode:vertical-lr;width:60px;height:200px;columns:2;column-fill:auto;
+            gap:0'><table style='height:100%;border-spacing:10px'>
+            <tr style='width:80px'><td></td><td></td></tr></table></div>",
+    );
+    // The row is 80 wide, of which 50 are in the first column.
+    assert_eq!(page.grey(5, 20), 255);
+    assert_eq!(page.grey(55, 20), 0);
+    assert_eq!(page.grey(65, 20), 255);
+    assert_eq!(page.grey(5, 120), 0);
+    assert_eq!(page.grey(25, 120), 0);
+    assert_eq!(page.grey(35, 120), 255);
+}
+
+#[test]
+fn the_background_of_a_table_column_shows_in_its_cells_alone_and_is_split_with_them() {
+    let table = "<style>td{padding:0}</style><table style='width:100%;border-spacing:10px'>
+        <col style='background:black'><tr style='height:40px'><td></td><td></td></tr>
+        <tr style='height:40px'><td></td><td></td></tr></table>";
+    let page = Seen::of(&format!("<div style='width:100px'>{table}</div>"));
+    let shades = [(20, 20), (20, 55), (20, 70), (70, 20)].map(|(x, y)| page.grey(x, y));
+    assert_eq!(shades, [0, 255, 0, 255]);
+    let page = Seen::of(&format!(
+        "<div style='width:200px;height:55px;columns:2;column-fill:auto;gap:0'>{table}</div>"
+    ));
+    let shades = [(20, 20), (20, 70), (120, 30), (170, 30)].map(|(x, y)| page.grey(x, y));
+    assert_eq!(shades, [0, 255, 0, 255]);
+}
+
+#[test]
+fn the_colors_of_rules_go_on_from_one_line_of_a_flexible_box_to_the_next() {
+    let page = Seen::of(
+        "<style>i{width:45px;height:20px}</style>
+        <div style='display:flex;flex-wrap:wrap;width:100px;gap:10px;
+            column-rule:10px solid;column-rule-color:black,#777'><i></i><i></i><i></i><i></i></div>",
+    );
+    assert_eq!((page.grey(50, 10), page.grey(50, 40)), (0, 119));
+}

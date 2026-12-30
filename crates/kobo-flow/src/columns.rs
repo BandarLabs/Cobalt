@@ -2048,9 +2048,7 @@ impl Flow {
     fn is_divided(&self, id: Id, run: &Run, limit: Option<f32>) -> bool {
         let n = self.node(id);
         let look = &n.look;
-        // Table parts use a common physical row origin. Do not
-        // reinterpret it as a vertical progression, or split a cell's
-        // own nested column set a second time.
+        // Do not split a cell's own nested column set a second time.
         let splittable = match look.display {
             Display::Block
             | Display::ListItem
@@ -2063,7 +2061,9 @@ impl Flow {
             | Display::FootGroup
             | Display::Row
             | Display::Cell
-            | Display::Caption => !look.mode.vertical && look.columns.is_none(),
+            | Display::Column
+            | Display::ColumnGroup
+            | Display::Caption => look.columns.is_none(),
             _ => false,
         };
         matches!(n.kind, Kind::Box | Kind::Anonymous)
@@ -2089,11 +2089,12 @@ impl Flow {
             if n.look.is_out() || (n.place.holder == id && is_there) {
                 out.push(k);
             }
-            // Table sections, rows and cells share the table's origin.
+            // Table sections, rows, cells and columns share the table's origin.
             if self.is_in_lines(k) {
                 work.extend(n.kids.iter().rev());
             } else if n.place.holder == id
-                && (n.look.display.is_group() || n.look.display == Display::Row)
+                && (n.look.display.is_group()
+                    || matches!(n.look.display, Display::Row | Display::ColumnGroup))
             {
                 // Include anonymous rows and cells built by table layout.
                 work.extend(self.flow_boxes(k).iter().rev());
