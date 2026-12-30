@@ -436,9 +436,10 @@ async def measure(targets, jobs, channel, ids=None):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Replay the same Chrome capture against two page-check builds.')
+    parser = argparse.ArgumentParser(description='Replay the same Chrome capture against multiple page-check builds.')
     parser.add_argument('--before', type=Path, required=True)
     parser.add_argument('--after', type=Path, required=True)
+    parser.add_argument('--desktop', type=Path, help='optional page-check built with the Smalt engine')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--channel', default='chrome')
     parser.add_argument('--jobs', type=int, default=3)
@@ -451,4 +452,6 @@ if __name__ == '__main__':
     for i in range(args.repeat):
         folder = args.out if not i else args.out / f'repeat-{i+1}'
         runs.extend([(args.before.resolve(), folder / 'before'), (args.after.resolve(), folder / 'after')])
+        if args.desktop:
+            runs.append((args.desktop.resolve(), folder / 'desktop'))
     asyncio.run(measure(runs, args.jobs, args.channel, args.ids))

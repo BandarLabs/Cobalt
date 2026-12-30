@@ -182,6 +182,14 @@ impl Filling {
             _ => None,
         }
     }
+    /// A one-line draft for the painted control. Passwords stay in the
+    /// editor even when the reader has asked to reveal one there.
+    pub(crate) fn preview(&self) -> Option<&InlineField> {
+        match &self.what {
+            What::Typed(t) if !t.secret && !t.lines => Some(&t.field),
+            _ => None,
+        }
+    }
     /// Whether a letter of a password can be seen that is to go soon.
     pub(crate) fn shows_a_letter(&self) -> bool {
         matches!(&self.what, What::Typed(t) if t.secret && t.fresh && !t.open)

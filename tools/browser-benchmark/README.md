@@ -392,3 +392,45 @@ remain separate. The output includes all cases, including Chrome failures.
 A changed control stops the comparison by default. Use `--report-drift`
 to keep those rows as `CONTROL_DRIFT`, excluded from gains and losses.
 Compare the recorded and replayed control counts in the last three columns.
+
+### Verify the shared engine in Browse and Smalt
+
+Run this from the Browse checkout with committed engine changes and both
+histories available. Point it to the Smalt checkout that will be built.
+
+```sh
+python tools/browser-benchmark/engine_sync.py ../smalt > target/engine-sync.json
+```
+
+The check resolves each product’s normal Cargo dependencies for its target.
+Both must use the local DOM, flow, JavaScript, page and paint crates. It
+records enabled features, then applies all edits to those crates since the
+reviewed Browse revision to a temporary index at the paired Smalt revision.
+Any unmatched file fails the check. Neither working tree is edited.
+
+The baseline already differs for desktop capabilities such as video, WebGL
+and animation. This check verifies subsequent changes and does not certify
+that the baseline or the two products behave identically. Review any new
+platform differences before moving the pair with `--base` and
+`--desktop-base`. Run the shell and device tests separately. Kobo’s SDK
+protocol is between its app and Cobalt and does not apply to Smalt.
+
+To compare identical website captures, first build the Browse and control
+drivers as in the paired run. Fetch the Smalt dependencies in its checkout
+with Cargo. Use a separate target so the desktop binary cannot overwrite
+the Browse build.
+
+```sh
+tools=tools/browser-benchmark
+CARGO_TARGET_DIR="$PWD/target/smalt-check" python "$tools/desktop_check.py" ../smalt target/smalt-driver
+python "$tools/journeys.py" --before target/paired-browser/before/checked/page-check \
+    --after target/paired-browser/after/checked/page-check \
+    --desktop target/smalt-check/checked/page-check --out target/three-way-journeys
+```
+
+The desktop driver copies the tracked page-check harness into a new directory,
+links the Smalt checkout’s crates, and requests the features Cargo reports
+for Smalt. Keep its generated lockfile and build.json with the results.
+The driver runs outside AppKit with extra testing features. The native
+fixture and wheel tests exercise Smalt itself. A result from a physical
+Kobo always requires a separate capture on the reader.

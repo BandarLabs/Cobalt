@@ -5,6 +5,37 @@ use kobo_sdk::{AppRunner, Chrome, DiagnosticSeverity};
 use kobo_ui::TextScale;
 use std::fmt::Write;
 
+#[test]
+fn browse_picture_matches_the_installed_pdf_runtime() {
+    use kobo_protocol::{decode, encode, Frame, Message};
+    use kobo_ui::{Node, NodeId, PictureHandle, Screen};
+
+    // Encoded by 569396a71 for the same picture. A local round trip alone
+    // misses the incompatible extra byte in the newer v22 layout.
+    let installed = [
+        75, 79, 66, 79, 21, 3, 0, 0, 0, 37, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        1, 17, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 100, 0, 0, 0, 100, 1, 144, 0, 0, 0,
+    ];
+    let frame = Frame {
+        version: Browser::protocol_version(),
+        request_id: 1,
+        message: Message::SetScreen(Screen::new(
+            1,
+            vec![Node::Picture {
+                id: NodeId(1),
+                handle: PictureHandle(1),
+                source: (100, 100),
+                max_height_tenths_mm: 400,
+                framed: false,
+                bleed: false,
+                links: vec![],
+            }],
+        )),
+    };
+    assert_eq!(encode(&frame).expect("send picture"), installed);
+    assert_eq!(decode(&installed).expect("read installed picture"), frame);
+}
+
 fn runner(text_scale: TextScale) -> AppRunner<Browser> {
     kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
     let mut runner = AppRunner::with_metrics(

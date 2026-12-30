@@ -5539,6 +5539,13 @@ impl Browser {
 }
 
 impl KoboApp for Browser {
+    // The PDF and EPUB runtimes both advertised v22, but only the latter
+    // expects a book-format byte after every picture. The shared v21 layout
+    // keeps links, PDF pages and sweeps. Bookview crops PDF regions locally.
+    fn protocol_version() -> u8 {
+        kobo_sdk::SWEEP_VERSION
+    }
+
     fn fetches_many_files(&self) -> bool {
         true
     }

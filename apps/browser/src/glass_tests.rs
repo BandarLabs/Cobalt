@@ -239,6 +239,103 @@ fn type_query(reader: &mut Reader) -> u32 {
 }
 
 #[test]
+fn painted_search_mirrors_keystrokes_without_repainting_or_sending_a_draft() {
+    let page = "<!doctype html><form action=/search><textarea id=query rows=1 name=q
+        placeholder='Search the web' style='width:220px;height:36px'></textarea>
+        <button>Search</button></form>
+        <script>query.oninput = () => document.body.style.background='rgb(1, 2, 3)'</script>";
+    let mut reader = painted(&[(HOME, page)]);
+    let node = target(&reader, TargetKind::Entry).node;
+    finger(&mut reader, &format!("glass-{node}"));
+    reader.wait();
+    let key = |reader: &mut Reader, name: &str| {
+        let commands = reader.runner.action(action_id(name));
+        let pixels = commands
+            .iter()
+            .find_map(|command| match command {
+                kobo_sdk::Command::PutPicture { handle, pixels, .. }
+                    if *handle == page_mode::HANDLE =>
+                {
+                    Some(pixels.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no page preview for {name}"));
+        reader.serve(commands);
+        pixels
+    };
+    // A full raster would time out. The same pixels must return after
+    // reversing an edit, including the caret and erased text.
+    let glass = reader.runner.app_mut().glass.as_mut().unwrap();
+    let patience = std::mem::replace(&mut glass.patience, std::time::Duration::ZERO);
+    let k = key(&mut reader, "kb.r1c7");
+    let commands = reader.runner.action(action_id("kb.end"));
+    assert!(!commands
+        .iter()
+        .any(|c| matches!(c, kobo_sdk::Command::PutPicture { .. })));
+    reader.serve(commands);
+    let ko = key(&mut reader, "kb.r0c8");
+    assert!(k != ko);
+    assert!(key(&mut reader, "kb.left") != ko);
+    assert!(key(&mut reader, "kb.right") == ko);
+    assert!(key(&mut reader, "kb.backspace") == k);
+    assert!(key(&mut reader, "fill-clear") != k);
+    assert!(key(&mut reader, "kb.r1c7") == k);
+    assert!(key(&mut reader, "kb.r0c8") == ko);
+    let app = reader.runner.app_mut();
+    app.glass.as_mut().unwrap().patience = patience;
+    assert_eq!(app.filling.as_ref().unwrap().seen(), "ko");
+    assert_eq!(
+        app.scripted.as_mut().unwrap().control(node).unwrap().value,
+        ""
+    );
+    assert_eq!(reader.asked, [HOME]);
+    // Inspect the first frame of Done, before a timer or fetch can finish.
+    let commands = reader.runner.action(action_id("fill-close"));
+    let app = reader.runner.app_mut();
+    assert_eq!(
+        app.scripted.as_mut().unwrap().control(node).unwrap().value,
+        "ko"
+    );
+    assert_eq!(app.glass.as_ref().unwrap().scene().ground.0, [1, 2, 3, 255]);
+    reader.serve(commands);
+    assert_eq!(reader.asked, [HOME]);
+}
+
+#[test]
+fn switching_painted_fields_commits_the_first_and_cancels_only_the_second() {
+    let mut reader = painted(&[(
+        HOME,
+        "<form>
+        <input id=first name=first style='display:block;height:38px'>
+        <input id=second name=second style='display:block;height:38px' value=original>
+        </form>",
+    )]);
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    let first = page.by_id("first").unwrap();
+    let second = page.by_id("second").unwrap();
+    finger(&mut reader, &format!("glass-{first}"));
+    finger(&mut reader, "kb.r0c0");
+    finger(&mut reader, &format!("glass-{second}"));
+    let app = reader.runner.app_mut();
+    assert_eq!(app.filling.as_ref().unwrap().seen(), "original");
+    assert_eq!(
+        app.scripted.as_mut().unwrap().control(first).unwrap().value,
+        "q"
+    );
+    finger(&mut reader, "fill-clear");
+    finger(&mut reader, "kb.r0c1");
+    finger(&mut reader, "fill-cancel");
+    reader.wait();
+    finger(&mut reader, &format!("glass-{second}"));
+    assert_eq!(
+        reader.runner.app().filling.as_ref().unwrap().seen(),
+        "original"
+    );
+    assert_eq!(reader.asked, [HOME]);
+}
+
+#[test]
 fn painted_search_submits_the_query_hidden_fields_and_first_button_once() {
     const BING: &str = "https://www.bing.com/";
     const RESULT: &str = "https://www.bing.com/search?q=e+ink&form=QBLH&go=one";
