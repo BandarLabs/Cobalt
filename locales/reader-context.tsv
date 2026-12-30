@@ -568,6 +568,7 @@ Browse every arXiv category, keep preprints with their figures, and read them of
 Browse feeds	rss
 Browse offline SRD references and manage tabletop combat.	launcher,store
 Browse section	calibre-web
+Browse is still new	browser
 Browse the newest arXiv preprints in any category, grouped under arXiv's own headings, or search the archive, then read the abstract and the paper's HTML rendering on the panel instead of downloading a PDF. Keep preprints with their figures for offline reading on your Kobo. Preprints is an unofficial reader and is not affiliated with or endorsed by arXiv. Thank you to arXiv for use of its open access interoperability.	launcher,store
 Browse unavailable	@shell
 Browse your Zotero collections, read metadata and indexed paper text, and keep papers available offline. Stacks is an unofficial client and is not affiliated with or endorsed by Zotero or the Corporation for Digital Scholarship.	launcher,store
@@ -2409,6 +2410,7 @@ Not saved · Retry saving in More.	sudoku
 Not saved · See More.	sudoku
 Not saved. The last write failed.	fieldbook
 Not sent	browser
+Not sent yet	browser
 Not set	settings
 Not solved	lichess
 Not started	books,nonograms,syncthing,tailscale
@@ -3683,6 +3685,7 @@ Some images and reading progress are not saved.	rss
 Some images are not saved.	rss
 Some readers cannot act	@shell
 Some sites publish one at a different address, so it is worth trying the exact page you read.	rss
+Some sites may look wrong or stop working. Use your phone or computer for banking and payments.	browser
 Some text colours simplified.	@shell
 Something	@shell
 Something else is still being sent.	chat
@@ -5117,6 +5120,7 @@ Your unread Readeck inbox is empty.	readeck
 Zoom	@shell,browser
 Zoom in	browser
 Zoom out	browser
+Zoom {0}%	browser
 Zotero returned an unreadable item page.	zotero-reader
 Zotero returned unreadable indexed text for this attachment.	zotero-reader
 Zotero user ID	zotero-reader
