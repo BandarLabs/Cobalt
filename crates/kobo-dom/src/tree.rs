@@ -2036,6 +2036,16 @@ impl Dom {
                     && e.name.ns == ns!(html)
             })
     }
+    /// Once the whole document is known, leave space for its nodes and
+    /// ordinary notifications. Keep growing incrementally when we can
+    /// reuse slots or the document might run out of room.
+    pub(crate) fn prepare_plain(&mut self, nodes: usize, reads: usize) {
+        if self.free == 0 && nodes <= self.room.saturating_sub(self.grown) / crate::weight::ELEMENT
+        {
+            self.nodes.reserve(nodes);
+            self.changes.reserve(nodes + reads);
+        }
+    }
     /// A fresh leaf in plain markup belongs to this document already. It
     /// cannot bring options, move a range at the end or leave another parent.
     /// The parser keeps insertion records only for a whole document, never

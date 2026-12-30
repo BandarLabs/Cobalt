@@ -31,6 +31,8 @@ enum Step<'a> {
 }
 struct Steps<'a> {
     depth: usize,
+    nodes: usize,
+    reads: usize,
     steps: Vec<Step<'a>>,
     attrs: Vec<(Cow<'a, str>, Cow<'a, str>)>,
 }
@@ -159,6 +161,8 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
     }
     let mut out = Steps {
         depth: 0,
+        nodes: 0,
+        reads: 0,
         // Reserve for short repeated fragments, without committing memory
         // proportional to an unvalidated string or a single long text node.
         steps: Vec::with_capacity((b.len() / 12).min(128)),
@@ -169,6 +173,7 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
     while at < b.len() {
         if b[at] != b'<' {
             let end = t[at..].find('<').map_or(b.len(), |n| at + n);
+            out.nodes += 1;
             out.steps.push(Step::Text(spelled(&t[at..end])?));
             at = end;
             continue;
@@ -246,6 +251,8 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
             }
             out.attrs.push((name, value));
         }
+        out.nodes += 1;
+        out.reads += usize::from(first != out.attrs.len() && matches!(&*name, "img" | "input"));
         out.steps.push(Step::Open {
             name: name.clone(),
             attrs: out.attrs.len() - first,
@@ -301,6 +308,8 @@ pub fn plain_document(dom: &mut Dom, doc: NodeId, text: &str) -> bool {
     if all.depth + 2 >= DEEPEST || !matches!(all.steps.first(), Some(Step::Open { .. })) {
         return false;
     }
+    // Include the implied html, head and body. Each node sends Connected.
+    dom.prepare_plain(all.nodes + 3, all.reads);
     // No doctype. Unlike a fragment, this tree keeps all its changes.
     dom.document_mut(doc).expect("the empty document").quirks = crate::Quirks::Quirks;
     let html = dom.make_element(doc, html_name("html"));
@@ -568,6 +577,35 @@ mod tests {
             }
         }
         assert!(accepted > 140);
+    }
+
+    #[test]
+    fn repeated_rows_keep_all_plain_document_notifications() {
+        let (mut dom, doc) = inert();
+        let text = "<li><input checked><label onclick='go()'>one</label></li>".repeat(128);
+        assert!(plain_document(&mut dom, doc, &text));
+        let mut connected = 0;
+        let mut reads = 0;
+        let mut handlers = 0;
+        for change in &dom.changes {
+            match change {
+                Change::Connected(_) => connected += 1,
+                Change::Read(_) => reads += 1,
+                Change::Handlers(_) => handlers += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((connected, reads, handlers), (3 + 4 * 128, 128, 128));
+    }
+
+    #[test]
+    fn a_small_budget_does_not_reserve_a_whole_large_document() {
+        let (mut dom, doc) = inert();
+        dom.room = dom.grown + crate::weight::ELEMENT * 4;
+        let text = "<br>".repeat(8192);
+        assert!(plain_document(&mut dom, doc, &text));
+        assert!(dom.is_cut);
+        assert!(dom.changes.capacity() < 8192);
     }
 
     #[test]
