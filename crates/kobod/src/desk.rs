@@ -77,6 +77,18 @@ pub fn place(root: &Path) -> Option<DeskPlace> {
     DeskPlace::parse(&format!("{coords},{}", zone.city))
 }
 
+/// Only the signed Browse app gets a suggestion, and only the rounded
+/// coordinates of the city. Neither the private label nor the precise point
+/// belongs in the application environment.
+#[must_use]
+pub fn browser_city(root: &Path, app: &str, verified: bool) -> Option<String> {
+    if app != "browser" || !verified {
+        return None;
+    }
+    let city = place(root)?;
+    Some(format!("{:.1},{:.1}", city.latitude, city.longitude))
+}
+
 fn books(root: &Path, now: SleepMoment, data: &mut DeskData) {
     let dir = root.join("state/books");
     let Some(recent) = record(&dir.join("recent-v1")) else {
@@ -354,6 +366,26 @@ pub fn local(root: &Path, scene: Scene, now: SleepMoment, desk: bool) -> DeskDat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_city_is_local_rounded_and_only_for_verified_browse() {
+        let root = std::env::temp_dir().join(format!("desk-city-{}", std::process::id()));
+        let settings = root.join("state/settings");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&settings).unwrap();
+        let suggestion = || browser_city(&root, "browser", true);
+        assert_eq!(suggestion(), None);
+        fs::write(root.join("state/time-zone"), "Europe/London").unwrap();
+        assert_eq!(suggestion().as_deref(), Some("51.5,-0.1"));
+        let path = settings.join("desk-location");
+        fs::write(&path, "-33.867,151.213,Private label").unwrap();
+        assert_eq!(suggestion().as_deref(), Some("-33.9,151.2"));
+        assert_eq!(browser_city(&root, "browser", false), None);
+        assert_eq!(browser_city(&root, "another", true), None);
+        fs::write(&path, "NaN,181,Wrong").unwrap();
+        assert_eq!(suggestion(), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn reading_and_appointments_stay_local_and_follow_the_clock() {
         let root = std::env::temp_dir().join(format!("desk-inputs-{}", std::process::id()));
