@@ -13,8 +13,8 @@ pub(super) struct Room {
 }
 
 impl Flow {
-    /// With just one divisible, definite-height inner set the balance point
-    /// is known before laying out its contents. The outer box's height limits
+    /// With one divisible inner set whose height is known, the balance
+    /// point can be found before layout. The outer box's height limits
     /// each fragment, but does not force it to fill all that space.
     fn balanced_outer_height(&self, id: Id, run: &Run) -> Option<f32> {
         let parent = self.node(run.owner);
@@ -49,13 +49,67 @@ impl Flow {
         if edges.inner_along(1) != 0.0 || edges.margin[0] != 0.0 || edges.margin[2] != 0.0 {
             return None;
         }
-        let total = self.named_own(id, 1, run.base, &edges)?;
-        let average = total / f32::from(count.clamp(1, 1000));
         let cap = outer
             .column_height
             .or(run.base)
             .or_else(|| self.len(outer.max[1], None));
+        let total = match self.named_own(id, 1, run.base, &edges) {
+            Some(height) => height,
+            None if inner.size[1].is_auto() => self.divisible_columns(id, cap)?,
+            None => return None,
+        };
+        let average = total / f32::from(count.clamp(1, 1000));
         Some(cap.map_or(average, |h| average.min(h)))
+    }
+
+    /// An auto-height set of divisible blocks can use all the columns
+    /// inside each outer column, including with sequential fill. Only
+    /// count blocks whose full contribution is known before layout.
+    fn divisible_columns(&self, id: Id, cap: Option<f32>) -> Option<f32> {
+        use crate::{Kind, Len};
+        let node = self.node(id);
+        let (Some(count), None) = node.look.columns? else {
+            return None;
+        };
+        if count < 2 || node.look.column_height.is_some() || node.look.column_wrap == Some(true) {
+            return None;
+        }
+        let mut total = 0.0;
+        for &k in node.kids.iter() {
+            let child = self.node(k);
+            if matches!(child.kind, Kind::Text(_)) && self.is_blank(k) {
+                continue;
+            }
+            let style = &child.look;
+            let Len::Px(height) = style.size[1] else {
+                return None;
+            };
+            if !matches!(child.kind, Kind::Box | Kind::Anonymous)
+                || !matches!(style.display, Display::Block | Display::FlowRoot)
+                || !child.kids.is_empty()
+                || style.mode != node.look.mode
+                || style.floats()
+                || style.is_out()
+                || style.ignores_contents[1]
+                || style.column_span_all
+                || style.column_breaks != [false; 2]
+                || style.columns.is_some()
+                || style.resize.is_some()
+                || !style.min[1].is_auto()
+                || !style.max[1].is_auto()
+                || !crate::block::shows_all(style.overflow)
+                || (style.unbroken && cap.is_none_or(|h| height <= h))
+                || [0, 2].iter().any(|&side| {
+                    style.margin[side] != Len::ZERO
+                        || style.border[side] != 0.0
+                        || style.padding[side] != Len::ZERO
+                })
+            {
+                return None;
+            }
+            total += height.max(0.);
+        }
+        Some(total / f32::from(count.min(1000)))
     }
 
     /// A preceding block changes the space available in the first
@@ -416,6 +470,46 @@ mod tests {
         );
         assert_eq!(f.between_columns(inner), [[25., 0., 80.], [25., 80., 80.]]);
         assert_eq!(f.between_columns(root), [[50., 0., 100.]]);
+    }
+
+    #[test]
+    fn a_balanced_outer_set_uses_all_the_columns_of_an_auto_height_inner_set() {
+        for (fills, unbroken, height) in [(true, false, Len::Auto), (false, true, Len::Px(100.))] {
+            let (mut f, root) = outer(0.);
+            let mut style = f.node(root).look.style.clone();
+            style.fills = false;
+            style.size[1] = height;
+            f.set_look(root, Look::new(style));
+            let inner = add(
+                &mut f,
+                root,
+                Style {
+                    columns: Some((Some(2), None)),
+                    gap: [Len::ZERO; 2],
+                    fills,
+                    ..block(Len::Auto)
+                },
+            );
+            let child = add(
+                &mut f,
+                inner,
+                Style {
+                    unbroken,
+                    ..block(Len::Px(400.))
+                },
+            );
+            f.lay_out();
+            assert_eq!(f.place(root).size[1], 100.);
+            assert_eq!(
+                f.column_pieces(child),
+                [
+                    [0., 0., 100.],
+                    [25., 0., 100.],
+                    [50., 0., 100.],
+                    [75., 0., 100.]
+                ]
+            );
+        }
     }
 
     #[test]
