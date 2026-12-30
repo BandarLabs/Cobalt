@@ -1818,7 +1818,9 @@ impl<'a> Catch<'a> {
         if lays {
             s.turn(n);
         }
-        if !own {
+        // In a disclosure the children also inherit through
+        // ::details-content. Its rules may change independently of the host.
+        if !own || !all && self.page().dom.is_html(n, &local_name!("details")) {
             self.undo(n);
         }
         if !all && based::is_any() {
