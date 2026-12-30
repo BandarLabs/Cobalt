@@ -477,10 +477,12 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
         Paint(_) | Color(_) => {
             let text = vm.to_text(v)?.to_string();
             let has_letters = this(vm, c)?.of_element;
-            let told = match hangs_on_styles(&text) {
-                true => told_here(vm, c, &text)?,
-                false if !has_letters && is_told_in_letters(&text) => None,
-                false => known(&text).0,
+            // Most are set thousands of times, so all of this is looked up.
+            let known = known(&text);
+            let told = match known.hangs_on {
+                Hangs::Styles => told_here(vm, c, &text)?,
+                Hangs::Letters if !has_letters => None,
+                _ => known.told,
             };
             told.map(|t| vm.new_str(&t))
         }
@@ -514,12 +516,28 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     Ok(Value::UNDEFINED)
 }
-/// How the context tells a color that a script has named, and the color. A
+/// What a color takes to be worked out.
+#[derive(Clone, Copy)]
+enum Hangs {
+    Nothing,
+    /// The font of the canvas.
+    Letters,
+    /// The styles of the canvas.
+    Styles,
+}
+/// A color that a script has named.
+#[derive(Clone)]
+struct Known {
+    /// How the context tells it.
+    told: Option<Rc<str>>,
+    seen: Option<Seen>,
+    hangs_on: Hangs,
+}
+/// What there is to know of a color that a script has named. A
 /// chart has a handful of them and sets one before each shape.
-fn known(text: &str) -> (Option<Rc<str>>, Option<Seen>) {
-    type Colors = HashMap<Box<str>, (Option<Rc<str>>, Option<Seen>)>;
+fn known(text: &str) -> Known {
     thread_local! {
-        static ALL: RefCell<Colors> = RefCell::default();
+        static ALL: RefCell<HashMap<Box<str>, Known>> = RefCell::default();
     }
     ALL.with_borrow_mut(|all| {
         if let Some(c) = all.get(text) {
@@ -529,7 +547,15 @@ fn known(text: &str) -> (Option<Rc<str>>, Option<Seen>) {
         if all.len() >= 256 {
             all.clear();
         }
-        let made = (shown(text).map(Rc::from), crate::scene::read::color(text));
+        let made = Known {
+            told: shown(text).map(Rc::from),
+            seen: crate::scene::read::color(text),
+            hangs_on: match () {
+                () if hangs_on_styles(text) => Hangs::Styles,
+                () if is_told_in_letters(text) => Hangs::Letters,
+                () => Hangs::Nothing,
+            },
+        };
         if text.len() <= 64 {
             all.insert(text.into(), made.clone());
         }
