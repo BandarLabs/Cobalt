@@ -146,6 +146,8 @@ fn fault(page: &Path, work: &Path, seed: u64) -> Option<String> {
         .args(["0", "--heap", "64", "--break", &seed.to_string()])
         .env("PATIENCE", PATIENCE)
         .env("MallocLargeCache", "0")
+        .env("MALLOC_MMAP_THRESHOLD_", "65536")
+        .env("MALLOC_TRIM_THRESHOLD_", "65536")
         .stdout(Stdio::null())
         .stderr(to)
         .spawn()

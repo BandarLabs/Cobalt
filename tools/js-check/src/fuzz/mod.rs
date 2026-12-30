@@ -131,8 +131,11 @@ impl Runner {
             .arg(settings.heap.to_string())
             .arg(settings.limit.to_string())
             // The system here keeps large blocks that were given back, which
-            // would look as if the engine still had them.
+            // would look as if the engine still had them. So does that of the
+            // machines that run this at night, which is told by other names.
             .env("MallocLargeCache", "0")
+            .env("MALLOC_MMAP_THRESHOLD_", "65536")
+            .env("MALLOC_TRIM_THRESHOLD_", "65536")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -361,7 +364,11 @@ impl Corpus {
     fn new(suite: Option<&Path>) -> Result<Corpus, String> {
         let mut files = Vec::new();
         if let Some(suite) = suite {
-            collect(&suite.join("test"), Some(&suite.join("harness")), &mut files);
+            collect(
+                &suite.join("test"),
+                Some(&suite.join("harness")),
+                &mut files,
+            );
             if files.is_empty() {
                 return Err(format!("there are no tests in {}", suite.display()));
             }
