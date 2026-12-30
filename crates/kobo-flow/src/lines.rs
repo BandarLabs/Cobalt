@@ -974,6 +974,8 @@ impl Flow {
                                         self.within_phrase(id, start, piece.to, left)
                                     {
                                         part(w, to, &mut line);
+                                        let last = self.letters_before(id, to)[1];
+                                        line.is_parted = last == Some('\u{ad}');
                                         cut = to - piece.from;
                                         end!(false);
                                         continue;
