@@ -22,10 +22,16 @@ pub(crate) struct Site {
 /// In the order they are offered. The first is what a reader starts with.
 pub(crate) const SITES: [Site; 4] = [
     Site {
+        id: "kagi",
+        name: "Kagi",
+        home: "https://kagi.com/",
+        search: kobo_browser_core::address::DEFAULT_SEARCH,
+    },
+    Site {
         id: "bing",
         name: "Bing",
         home: "https://www.bing.com/",
-        search: kobo_browser_core::address::DEFAULT_SEARCH,
+        search: "https://www.bing.com/search?q=",
     },
     Site {
         id: "google",
@@ -38,12 +44,6 @@ pub(crate) const SITES: [Site; 4] = [
         name: "DuckDuckGo",
         home: "https://duckduckgo.com/",
         search: "https://duckduckgo.com/?q=",
-    },
-    Site {
-        id: "kagi",
-        name: "Kagi",
-        home: "https://kagi.com/",
-        search: "https://kagi.com/search?q=",
     },
 ];
 
@@ -122,9 +122,11 @@ mod tests {
     }
 
     #[test]
-    fn a_record_that_names_no_site_searches_where_browse_always_did() {
+    fn missing_or_unknown_settings_open_and_search_kagi() {
         for value in [None, Some(&b""[..]), Some(&b"altavista"[..])] {
+            assert_eq!(kept(value).home, "https://kagi.com/");
             assert_eq!(kept(value).search, address::DEFAULT_SEARCH);
+            assert_eq!(kept(value).search, "https://kagi.com/search?q=");
         }
     }
 }

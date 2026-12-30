@@ -18,7 +18,7 @@ or computer for banking and payments.
 
 ## Reading and navigation
 
-Browse opens Bing. Choose Google, DuckDuckGo or Kagi under **Settings → Start page**, or **Set as home** on any other page. Words typed in the address bar are searched on the site chosen in Settings. Open **More → Page tools** for Bookmarks, History and Downloads.
+Browse opens Kagi by default. Choose Bing, Google or DuckDuckGo under **Settings → Start page**, or **Set as home** on any other page. Words typed in the address bar are searched on the site chosen in Settings. Open **More → Page tools** for Bookmarks, History and Downloads.
 
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that
