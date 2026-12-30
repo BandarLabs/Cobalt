@@ -1113,6 +1113,7 @@ pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
                         | "direction"
                         | "unicode-bidi"
                         | "text-combine-upright"
+                        | "text-orientation"
                         | "hyphens"
                         | "line-break"
                         | "overflow-wrap"
