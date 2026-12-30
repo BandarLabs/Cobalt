@@ -30,7 +30,10 @@ pub(super) fn init(vm: &mut Vm) {
     ];
     for (name, run) in getters {
         let key = vm.intern(name);
-        vm.def_getter(proto, key, run);
+        let getter = vm.def_getter(proto, key, run);
+        if key == Atom::LENGTH {
+            vm.intr.typed_array_length = getter;
+        }
     }
     vm.def_getter(proto, sym::TO_STRING_TAG, tag);
     let methods: [(&str, u8, NativeFn); 29] = [

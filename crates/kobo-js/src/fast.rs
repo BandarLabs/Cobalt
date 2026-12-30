@@ -2529,6 +2529,31 @@ fn property_length(m: &mut Run, start: Obj) -> Option<Value> {
     let vm = &mut *m.vm;
     let ob = vm.heap.obj(start);
     let list = match ob.kind {
+        Kind::Typed(ref view) if ob.realm == vm.heap.realm => {
+            // Only skip the getter on the unshadowed, standard prototype chain.
+            // Even a fixed view may go out of bounds between two loop tests.
+            let shape = ob.shape;
+            let proto = vm.typed_protos[view.kind as usize];
+            let middle = vm.heap.obj(proto).shape;
+            let base = vm.intr.typed_array_proto;
+            let root = vm.heap.obj(base).shape;
+            let shapes = &mut vm.heap.shapes;
+            if shapes.proto(shape) != proto
+                || shapes.proto(middle) != base
+                || shapes.find_quick(shape, Atom::LENGTH).is_some()
+                || shapes.find_quick(middle, Atom::LENGTH).is_some()
+            {
+                return None;
+            }
+            let (slot, attrs) = shapes.find_quick(root, Atom::LENGTH)?;
+            if attrs & attr::ACCESSOR == 0
+                || vm.pair_of(vm.heap.obj(base).slot(slot)).0.as_object()?
+                    != vm.intr.typed_array_length
+            {
+                return None;
+            }
+            return Some(Value::from_usize(vm.typed_len(start).unwrap_or(0)));
+        }
         Kind::Page { class, id } if ob.realm == vm.heap.realm && vm.host_class(class)?.behind => {
             Some((class, id))
         }
@@ -4597,6 +4622,42 @@ mod cache_tests {
                 return sum() === first + 15;
             }
             outer(1, 4) && outer(8, 3)
+        "#,
+        );
+    }
+
+    #[test]
+    fn typed_length_tracks_overrides_and_buffer_changes() {
+        check(
+            r#"
+            function size(x) { return x.length; }
+            function sum(x) {
+                let s = 0;
+                for (let i = 0; i < x.length; i++) s += x[i];
+                return s;
+            }
+            const b = new ArrayBuffer(8, {maxByteLength:16});
+            const x = new Uint16Array(b, 0, 4), live = new Uint16Array(b);
+            x.set([1, 2, 3, 4]);
+            for (let i = 0; i < 500; i++) if (size(x) !== 4 || sum(x) !== 10) throw 1;
+            Object.defineProperty(x, 'length', {value:2, configurable:true});
+            if (size(x) !== 2 || sum(x) !== 3) throw 2;
+            delete x.length;
+            const proto = Uint16Array.prototype, base = Object.getPrototypeOf(proto);
+            Object.defineProperty(proto, 'length', {value:1, configurable:true});
+            if (size(x) !== 1 || sum(x) !== 1) throw 3;
+            delete proto.length;
+            const desc = Object.getOwnPropertyDescriptor(base, 'length');
+            let calls = 0;
+            Object.defineProperty(base, 'length', {get(){ calls++; return 3; }});
+            if (size(x) !== 3 || sum(x) !== 6 || calls !== 5) throw 4;
+            Object.defineProperty(base, 'length', desc);
+            b.resize(2);
+            if (size(x) !== 0 || size(live) !== 1 || sum(live) !== 1) throw 5;
+            b.resize(12);
+            if (size(x) !== 4 || size(live) !== 6 || sum(x) !== 1) throw 6;
+            b.transfer();
+            size(x) === 0 && size(live) === 0 && sum(x) === 0
         "#,
         );
     }
