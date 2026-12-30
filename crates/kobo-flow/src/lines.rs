@@ -977,8 +977,9 @@ impl Flow {
     /// text before, when both are in the same font. Only when nothing but the
     /// ends of boxes without any room is between them.
     pub(crate) fn nearness(&self, last: (Id, u32), id: Id) -> f32 {
-        let (a, b) = (&self.node(last.0).look.font, &self.node(id).look.font);
-        if !(Rc::ptr_eq(a, b) || a == b) {
+        let (left, right) = (&self.node(last.0).look.font, &self.node(id).look.font);
+        let same = Rc::ptr_eq(left, right) || left == right;
+        if !same && left.keeps_halves() == right.keeps_halves() {
             return 0.0;
         }
         let blank = |c: char| match c.is_ascii_whitespace() {
@@ -993,9 +994,39 @@ impl Flow {
         if a == ' ' && c == ' ' {
             return 0.0;
         }
+        // The mark that gives up space must allow trimming. A span on
+        // the other side may keep its own space without affecting this one.
+        let font = if same {
+            right
+        } else {
+            if !text::draw_near(a, c) {
+                return 0.0;
+            }
+            let (owner, other) = if text::trims_after(a, c) {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            if owner.keeps_halves() {
+                return 0.0;
+            }
+            // Only the spacing may differ. Keep other font changes as
+            // boundaries for shaping.
+            let mut plain = (**other).clone();
+            if let Some(d) = &mut plain.details {
+                Rc::make_mut(d).keeps_halves = false;
+                if **d == Default::default() {
+                    plain.details = None;
+                }
+            }
+            if plain != **owner {
+                return 0.0;
+            }
+            owner
+        };
         let both: String = [a, c].iter().collect();
         let (first, second) = both.split_at(a.len_utf8());
-        let of = |t: &str| self.fonts.width(b, t);
+        let of = |t: &str| self.fonts.width(font, t);
         of(&both) - of(first) - of(second)
     }
     /// Whether the last thing on a line is right before what comes after some
