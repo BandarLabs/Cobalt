@@ -2909,6 +2909,28 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_connected_sheet_changes_which_rule_wins() {
+        let mut p = page_of(
+            r#"const a = document.createElement('style'), b = document.createElement('style');
+               a.textContent = 'i { padding-left: 17px }';
+               b.textContent = 'i { padding-left: 42px }';
+               document.head.append(a, b);
+               const item = document.createElement('i');
+               document.body.append(item);
+               function padding() { return getComputedStyle(item).paddingLeft; }"#,
+        );
+        assert_eq!(p.eval("padding()").as_deref(), Ok("42px"));
+        assert_eq!(
+            p.eval("document.head.append(a); padding()").as_deref(),
+            Ok("17px")
+        );
+        assert_eq!(
+            p.eval("document.head.append(b); padding()").as_deref(),
+            Ok("42px")
+        );
+    }
+
+    #[test]
     fn repeated_rule_lists_keep_sheet_order() {
         let mut p = page_of(
             r#"var a = document.createElement('style'), b = document.createElement('style');
