@@ -255,7 +255,13 @@ pub enum ButtonType {
     Button,
 }
 pub fn button_type(p: &Page, n: NodeId) -> ButtonType {
-    let dom = &p.dom;
+    type_of_button(&p.dom, n)
+}
+/// Whether a `button` sends the form that it is in.
+pub fn says_submit(dom: &Dom, n: NodeId) -> bool {
+    type_of_button(dom, n) == ButtonType::Submit
+}
+fn type_of_button(dom: &Dom, n: NodeId) -> ButtonType {
     match dom.attr(n, &local_name!("type")) {
         Some(t) if t.eq_ignore_case("reset") => ButtonType::Reset,
         Some(t) if t.eq_ignore_case("button") => ButtonType::Button,
@@ -1897,13 +1903,21 @@ fn tell(vm: &mut Vm, v: Value, kind: &str) -> Res<()> {
     crate::event::fire(vm, Target::Node(n), kind, BUBBLES).map(|_| ())
 }
 fn select_all(vm: &mut Vm, c: &Call) -> Res<Value> {
-    if let Some(n) = selectable(vm, c)? {
+    let given = selectable(vm, c)?;
+    let n = match given {
+        Some(n) => Some(n),
+        // Numbers and addresses do not tell what is marked in them, but all
+        // of them can be marked.
+        None => Some(conv::this_element(vm, c)?).filter(|&n| crate::field::is_field(page(vm), n)),
+    };
+    if let Some(n) = n {
         // What is marked in a field is copied only while it has the focus, and
         // pages that copy something give it to a field in this way.
         if page(vm).dom.node(n).connected {
             crate::focus::focus(vm, n, false)?;
         }
         select_range(vm, n, 0, u32::MAX, Way::None);
+        crate::field::mark_draft(page(vm), n);
     }
     Ok(Value::UNDEFINED)
 }
