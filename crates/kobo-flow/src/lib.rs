@@ -245,6 +245,7 @@ struct Node {
     parted: bool,
     wide: [Option<[f32; 2]>; 2],
     done: Option<Box<Done>>,
+    asked: Option<Box<Asked>>,
     rare: Option<Box<Rare>>,
     pieces: Option<Rc<Vec<Piece>>>,
     /// So many bytes of a text stand in a box of their own before it.
@@ -252,6 +253,12 @@ struct Node {
     place: Place,
     is_free: bool,
 }
+
+/// Sizes that were asked for without need of what is within. Every item of a
+/// grid and of a flexible box has some, so they do not go with what is rare:
+/// that is several times as large, and nobody counts it for the page.
+#[derive(Debug, Default)]
+struct Asked(Vec<(Ask, Got)>);
 
 /// What only few boxes have. There is a box for each piece of text on a page, so
 /// it counts how large one is.
@@ -261,8 +268,6 @@ struct Rare {
     made: Vec<Id>,
     /// Half of the borders that a table or a cell shares with others.
     shared: Option<[f32; 4]>,
-    /// Sizes that were asked for without need of what is within.
-    asked: Vec<(Ask, Got)>,
     /// How far down its lines come, from its upper edge, if that is further
     /// than there is room for them.
     lined: f32,
@@ -338,11 +343,11 @@ impl Node {
     /// Its size has to be worked out again.
     fn forget(&mut self) {
         self.done = None;
+        self.asked = None;
         self.wide = [None; 2];
         // Only what has a title makes room for it.
         self.place.sunk = 0.0;
         if let Some(r) = &mut self.rare {
-            r.asked = Vec::new();
             r.column_slice = None;
             r.outer_columns = None;
         }
@@ -570,6 +575,7 @@ impl Flow {
             parted: false,
             wide: [None; 2],
             done: None,
+            asked: None,
             rare: None,
             pieces: None,
             taken: 0,

@@ -330,3 +330,15 @@ fn lines_that_are_to_be_alike_share_the_items_evenly() {
     assert_eq!(row(false), [0.0, 0.0, 0.0, 10.0]);
     assert_eq!(row(true), [0.0, 0.0, 10.0, 10.0]);
 }
+
+#[test]
+fn items_that_were_only_asked_for_their_size_take_little_room() {
+    let (mut p, _, k) = page(flex(Tracks::default()), &vec![block(); 50]);
+    for &i in &k {
+        p.text(i, "a");
+    }
+    p.at(k[0]);
+    let nodes = k.iter().map(|&i| p.flow.node(i));
+    assert!(nodes.clone().any(|n| n.asked.is_some()));
+    assert!(nodes.clone().all(|n| n.rare.is_none()));
+}

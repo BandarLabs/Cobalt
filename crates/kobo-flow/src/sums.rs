@@ -748,9 +748,9 @@ impl Flow {
             let n = self.node_mut(k);
             n.look = small;
             n.done = None;
+            n.asked = None;
             n.wide = [None; 2];
             let r = n.rare();
-            r.asked.clear();
             r.full = (by != 1.0).then_some(full);
             if let Some(f) = &mut r.formula {
                 f.by = by;
