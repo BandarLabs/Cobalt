@@ -1436,6 +1436,10 @@ fn make(
             }
         }
     }
+    if d.spacings != [0.0; 2] {
+        font.letter += d.spacings[0] * font.size;
+        font.word += d.spacings[1] * font.size;
+    }
     if more {
         crate::fonts::read::more(&mut font, |name| c.text(name));
         let asked = c.text("font-variant-alternates");
@@ -1507,6 +1511,16 @@ fn make(
         }
         show(&t, &mut c, &mut s, &mut d);
         s.display = trade.fit(s.display);
+        if trade == Trade::Button
+            && (s.display.is_flex() || s.display.is_grid())
+            && page(c.vm).dom.is_html(k.0, &local_name!("input"))
+        {
+            // It holds nothing but its words, which no such box lays out.
+            s.display = match s.display {
+                Display::InlineFlex | Display::InlineGrid => Display::InlineBlock,
+                _ => Display::FlowRoot,
+            };
+        }
         if s.is_out() {
             let id = props::id("display");
             let t = cascade::given(c.vm, c.k, id);
@@ -1713,8 +1727,11 @@ fn make(
             s.overflow = [Overflow::Visible; 2];
         }
         Trade::Button | Trade::Pusher | Trade::PusherItem => {
-            let t = tracks!();
-            t.align_content = t.align_content.or(Some(AlignContent::Center));
+            // Tracks begin at the top, as in any other grid.
+            if !s.display.is_flex() && !s.display.is_grid() {
+                let t = tracks!();
+                t.align_content = t.align_content.or(Some(AlignContent::Center));
+            }
             s.stands = Stands::Middle;
         }
         Trade::Legend => s.title = true,
