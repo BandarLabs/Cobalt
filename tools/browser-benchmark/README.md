@@ -406,6 +406,8 @@ The check resolves each product’s normal Cargo dependencies for its target.
 Both must use the local DOM, flow, JavaScript, page and paint crates. It
 records enabled features, then applies all edits to those crates since the
 reviewed Browse revision to a temporary index at the paired Smalt revision.
+The comparison also covers html5ever, kobo-web-document, the Zstandard
+decoder and the shared cache code in fresh.rs.
 Any unmatched file fails the check. Neither working tree is edited.
 
 The baseline already differs for desktop capabilities such as video, WebGL

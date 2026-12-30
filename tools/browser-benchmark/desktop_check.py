@@ -12,8 +12,11 @@ from engine_sync import ROOT, git, linked
 def prepare(desktop, folder):
     # Only include tracked driver inputs. Never copy a Cargo build directory.
     folder.mkdir(parents=True)
+    # The driver also includes the response decoder directly by relative path.
+    (folder / "crates").symlink_to(desktop / "crates", target_is_directory=True)
     project = Path('tools/page-check')
-    for item in git(ROOT, 'ls-files', '-z', project, 'apps/browser/examples/browse_visual.rs').decode().split('\0'):
+    inputs = (project, 'apps/browser/src/fresh.rs', 'apps/browser/examples/browse_visual.rs')
+    for item in git(ROOT, 'ls-files', '-z', *inputs).decode().split('\0'):
         if item:
             (folder / item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / item, folder / item)

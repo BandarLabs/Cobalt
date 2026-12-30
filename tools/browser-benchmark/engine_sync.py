@@ -41,6 +41,9 @@ def linked(repo, mac):
 
 def compare(browse, smalt, base, desktop_base, names=CORE):
     paths = ['crates/' + name for name in names]
+    # Some shared sources are included by path, outside the five linked crates.
+    paths.extend(('vendor/html5ever', 'crates/kobo-web-document',
+                  'crates/kobo-net/src/zstd.rs', 'apps/browser/src/fresh.rs'))
     for repo in (browse, smalt):
         if git(repo, 'status', '--porcelain', '--', *paths):
             raise ValueError(f'Uncommitted engine edits in {repo}')

@@ -32,6 +32,12 @@ class EngineSync(unittest.TestCase):
                 compare(browse, smalt, base, mac)
             save(smalt, 'two')
             self.assertEqual(compare(browse, smalt, base, mac), ['crates/kobo-page/src/shared.rs'])
+            decoder = browse / 'crates/kobo-net/src/zstd.rs'
+            decoder.parent.mkdir(parents=True)
+            decoder.write_text('changed')
+            save(browse, 'two')
+            with self.assertRaisesRegex(ValueError, 'zstd.rs'):
+                compare(browse, smalt, base, mac)
             (smalt / 'crates/kobo-page/src/desktop.rs').write_text('uncommitted')
             with self.assertRaisesRegex(ValueError, 'Uncommitted'):
                 compare(browse, smalt, base, mac)
