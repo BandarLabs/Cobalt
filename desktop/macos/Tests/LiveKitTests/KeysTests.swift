@@ -10,6 +10,40 @@ struct KeysTests {
         #expect(!ReaderMIDI.accepts(manufacturer: "Cobalt", product: "Cobalt Organ"))
     }
 
+    @Test func cachedNamesFollowOnlyTheMatchingUSBReader() {
+        let clara = ReaderUSB(location: 1, serial: "cobalt123", product: "Cobalt on Clara BW")
+        let libra = ReaderUSB(location: 2, serial: "cobalt456", product: "Cobalt on Libra Colour")
+        func label(_ device: String, _ entity: String, _ reader: ReaderUSB) -> String? {
+            ReaderUSB.replacement(device: device, entity: entity, location: reader.location,
+                                  serial: reader.serial, readers: [libra, clara])
+        }
+        let old = "Kobo reader"
+        #expect(label(old, old, clara) == clara.product)
+        #expect(label(old, old, libra) == libra.product)
+        #expect(label(old, clara.product, clara) == clara.product)
+        #expect(label(clara.product, old, clara) == clara.product)
+        #expect(label(clara.product, clara.product, clara) == nil)
+        #expect(label("My reader", old, clara) == nil)
+        #expect(label(old, "Studio", clara) == nil)
+        #expect(label(old, libra.product, clara) == nil)
+    }
+
+    @Test func missingAmbiguousAndStaleDescriptorsCannotRenamePorts() {
+        let reader = ReaderUSB(location: 1, serial: "cobalt123", product: "Cobalt on Tolino Shine 5")
+        func label(_ readers: [ReaderUSB]) -> String? {
+            ReaderUSB.replacement(device: "Kobo reader", entity: "Kobo reader", location: 1,
+                                  serial: "cobalt123", readers: readers)
+        }
+        #expect(label([reader]) == reader.product)
+        #expect(label([]) == nil)
+        #expect(label([reader, reader]) == nil)
+        #expect(label([ReaderUSB(location: 2, serial: reader.serial, product: reader.product)]) == nil)
+        #expect(label([ReaderUSB(location: 1, serial: "cobalt456", product: reader.product)]) == nil)
+        for invalid in ["Kobo reader", "Cobalt on ", "Cobalt on X\nY", "Another device"] {
+            #expect(label([ReaderUSB(location: 1, serial: reader.serial, product: invalid)]) == nil)
+        }
+    }
+
     @Test func messagesCanSharePacketsAndCrossBoundaries() {
         var decoder = ReaderDecoder()
         let first: [UInt8] = [0xb0, 123, 0, 0x90, 60, 0xf8]

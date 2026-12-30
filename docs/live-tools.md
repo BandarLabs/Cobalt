@@ -44,6 +44,10 @@ reader. You can also open it from **Reader → Cobalt Keys**. The reader
 highlights keys and chord pads as you play. On the Mac the keys move and
 the meter shows the instrument’s output.
 
+If MIDI Studio remembers the reader as **Kobo reader**, Cobalt updates
+that default name to the model advertised over USB, such as **Cobalt on
+Clara BW**. Custom names are preserved.
+
 Choose an instrument and a drum kit. **Drum Pads** plays the kit from the
 keys. The sequencer uses the kit with any instrument. Try **Electronic**
 or **TR-808**. **All notes off** stops lingering notes. To use another
