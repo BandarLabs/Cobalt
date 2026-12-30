@@ -536,6 +536,7 @@ impl LineStreams {
             credential,
             headers,
             streaming: true,
+            partial: false,
         };
         let response = response_head(&mut held, &address, &method, cancellation)?;
         let status = response.status;

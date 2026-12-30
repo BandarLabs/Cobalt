@@ -3,7 +3,8 @@
   "display_name": "Feeds",
   "short_label": "Feeds",
   "summary": "Follow feeds, search saved articles and read offline with images.",
-  "version": "1.0.30",
+  "version": "1.0.31",
+  "minimum_cobalt_version": "0.3.96",
   "glyph": "rss",
   "capabilities": [
     "network",
@@ -28,5 +29,5 @@
       }
     ]
   },
-  "release_notes": "The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this."
+  "release_notes": "Feeds larger than 4 MB open with their newest complete articles. They used to be refused."
 }

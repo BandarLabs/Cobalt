@@ -22,6 +22,7 @@ const FRAMED: RequestOptions = RequestOptions {
     wait_until_cancelled: false,
     exchange: true,
     whole: false,
+    partial: false,
 };
 
 type Tls = StreamOwned<ServerConnection, TcpStream>;

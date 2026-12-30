@@ -252,17 +252,36 @@ pub fn parse(bytes: &[u8]) -> Option<Feed> {
 /// the last one kept is a whole article instead of half of one presented as
 /// if it were finished.
 ///
+/// Before cutting, the dead weight of the markup is dropped: attribute values
+/// nothing on this reader reads ([`lighten`]). One newsletter was measured at
+/// nine megabytes for twenty issues, and five sixths of that was a blob of
+/// presenter metadata repeated on every picture. Without this a single issue
+/// of such a feed was larger than the whole ceiling, and the cut fell inside
+/// the first item, which then arrived too mangled to read.
+///
 /// Nothing comes back for a JSON feed past the limit. Half a JSON document
 /// is not a JSON document, and there is no prefix of one to recover.
+///
+/// `truncated` says the bytes are the opening of a longer document, cut by
+/// the transport rather than ended by the publisher. Such a cut can land
+/// inside the last item, and an item that parses with its title and nothing
+/// else reads as an article it is not; a truncated feed always stops at its
+/// last whole item.
 #[must_use]
-pub fn within(mut bytes: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
-    if bytes.len() <= limit {
+pub fn within(mut bytes: Vec<u8>, limit: usize, truncated: bool) -> Option<Vec<u8>> {
+    if !truncated && bytes.len() <= limit {
         return Some(bytes);
     }
     if bytes.trim_ascii_start().starts_with(b"{") {
         return None;
     }
-    let kept = &bytes[..limit];
+    let length = lighten(&mut bytes);
+    bytes.truncate(length);
+    if bytes.len() <= limit && !truncated {
+        bytes.shrink_to_fit();
+        return Some(bytes);
+    }
+    let kept = &bytes[..limit.min(bytes.len())];
     let end = [b"</item>".as_slice(), b"</entry>".as_slice()]
         .iter()
         .filter_map(|close| {
@@ -270,13 +289,121 @@ pub fn within(mut bytes: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
                 .rposition(|window| window == *close)
                 .map(|at| at + close.len())
         })
-        .max()
-        // Not one whole item fits. What arrived of the first still names
-        // it, which is more than refusing the feed would give.
-        .unwrap_or(limit);
-    bytes.truncate(end);
-    bytes.shrink_to_fit();
-    Some(bytes)
+        .max();
+    match end {
+        Some(end) => {
+            bytes.truncate(end);
+            bytes.shrink_to_fit();
+            Some(bytes)
+        }
+        // Not one whole item fits. When the document was cut there is
+        // nothing whole to keep, and the fragment would name an article it
+        // does not carry; when the whole document arrived, what arrived of
+        // the first still names it, which is more than refusing the feed
+        // would give.
+        None if truncated => None,
+        None => {
+            bytes.truncate(limit);
+            bytes.shrink_to_fit();
+            Some(bytes)
+        }
+    }
+}
+
+/// Drops the attribute values nothing here reads, in place.
+///
+/// `data-*` attributes carry a publisher's private notes about every element.
+/// One newsletter hangs a json blob of image metadata on each picture under
+/// `data-attrs`, and `srcset` lists other sizes of a picture whose `src` is
+/// the one used. Both survive untouched in the article on the web; here they
+/// are bytes on a reader that cannot spend them. Text is never touched: the
+/// scan only ever runs inside a tag, where quotes are framing rather than
+/// prose.
+fn lighten(bytes: &mut [u8]) -> usize {
+    let mut read = 0;
+    let mut write = 0;
+    let mut in_tag = false;
+    while read < bytes.len() {
+        let byte = bytes[read];
+        if !in_tag {
+            if let Some(comment) = bytes[read..].strip_prefix(b"<!--") {
+                let length = comment
+                    .windows(3)
+                    .position(|window| window == b"-->")
+                    .map_or(bytes.len() - read, |end| end + 7);
+                bytes.copy_within(read..read + length, write);
+                read += length;
+                write += length;
+            } else {
+                in_tag = byte == b'<' && bytes.get(read + 1).is_some_and(u8::is_ascii_alphabetic);
+                bytes[write] = byte;
+                write += 1;
+                read += 1;
+            }
+            continue;
+        }
+        if byte == b'>' {
+            in_tag = false;
+            bytes[write] = byte;
+            write += 1;
+            read += 1;
+            continue;
+        }
+        if !byte.is_ascii_whitespace() {
+            bytes[write] = byte;
+            write += 1;
+            read += 1;
+            continue;
+        }
+        let name_start = bytes.len() - bytes[read..].trim_ascii_start().len();
+        let mut name_end = name_start;
+        while bytes.get(name_end).is_some_and(|byte| {
+            !byte.is_ascii_whitespace() && !matches!(byte, b'=' | b'/' | b'>' | b'"' | b'\'' | b'<')
+        }) {
+            name_end += 1;
+        }
+        let after_name = bytes[name_end..].trim_ascii_start();
+        if name_end > name_start && after_name.first() == Some(&b'=') {
+            // Read the value even on retained attributes. Whitespace, `>`,
+            // and names resembling attributes can all be inside the quotes.
+            let value = after_name[1..].trim_ascii_start();
+            let (value_len, closed) = match value {
+                [quote @ (b'"' | b'\''), rest @ ..] => {
+                    match rest.iter().position(|byte| byte == quote) {
+                        Some(end) => (end + 2, true),
+                        // The quote never closes, so the rest of the document is
+                        // inside the value. Keep the bytes: dropping them would
+                        // take the articles after the cut with them.
+                        None => (value.len(), false),
+                    }
+                }
+                _ => (
+                    value
+                        .iter()
+                        .position(|byte| byte.is_ascii_whitespace() || *byte == b'>')
+                        .unwrap_or(value.len()),
+                    true,
+                ),
+            };
+            let end = bytes.len() - value.len() + value_len;
+            let name = &bytes[name_start..name_end];
+            let discard = closed
+                && (name.eq_ignore_ascii_case(b"srcset")
+                    || name
+                        .get(..5)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"data-")));
+            if !discard {
+                bytes.copy_within(read..end, write);
+                write += end - read;
+            }
+            read = end;
+        } else {
+            bytes.copy_within(read..name_end, write);
+            write += name_end - read;
+            read = name_end;
+        }
+    }
+    write
 }
 
 /// Which of the names this module reads an element is, if any.
@@ -1076,7 +1203,7 @@ mod tests {
         );
         // Room for the first two and part of the third.
         let limit = feed.find("Issue 1").unwrap() + 200;
-        let cut = within(feed.clone().into_bytes(), limit).expect("an XML feed is cut");
+        let cut = within(feed.clone().into_bytes(), limit, false).expect("an XML feed is cut");
         assert!(cut.len() <= limit);
         assert!(cut.ends_with(b"</item>"));
         let parsed = parse(&cut).expect("the cut feed is still a feed");
@@ -1089,7 +1216,7 @@ mod tests {
         assert_eq!(parsed.title, "The Tide Letter");
         // A feed that fits is handed back as it came.
         assert_eq!(
-            within(feed.clone().into_bytes(), feed.len()),
+            within(feed.clone().into_bytes(), feed.len(), false),
             Some(feed.into_bytes())
         );
     }
@@ -1098,11 +1225,11 @@ mod tests {
     fn an_atom_feed_is_cut_at_its_entries_and_a_json_feed_is_not_cut_at_all() {
         let entry = "<entry><title>One</title><content>Body of the entry.</content></entry>";
         let atom = format!("<feed><title>A Journal</title>{entry}{entry}{entry}</feed>");
-        let cut = within(atom.clone().into_bytes(), atom.len() - 10).unwrap();
+        let cut = within(atom.clone().into_bytes(), atom.len() - 10, false).unwrap();
         assert!(cut.ends_with(b"</entry>"));
         assert_eq!(parse(&cut).unwrap().items.len(), 2);
         let json = br#"  {"version":"https://jsonfeed.org/version/1.1","title":"J","items":[]}"#;
-        assert_eq!(within(json.to_vec(), json.len() - 1), None);
+        assert_eq!(within(json.to_vec(), json.len() - 1, false), None);
     }
 
     #[test]
@@ -1112,8 +1239,105 @@ mod tests {
              <description>{}</description></item></channel></rss>",
             "Words. ".repeat(400)
         );
-        let cut = within(feed.into_bytes(), 600).unwrap();
+        let cut = within(feed.into_bytes(), 600, false).unwrap();
         assert_eq!(cut.len(), 600);
         assert_eq!(parse(&cut).unwrap().items[0].title, "The only issue");
+    }
+
+    #[test]
+    fn the_dead_weight_of_an_item_is_dropped_before_the_cut_rather_than_after_it() {
+        // One picture in every issue carries a json blob of presenter metadata
+        // under `data-attrs`, and together those blobs were five sixths of a
+        // nine megabyte feed. A cut that ran before the lightening
+        // fell inside the first item, and the reader was handed a mangled
+        // fragment instead of an article.
+        let feed_with_picture = |picture: &str| {
+            let issue = format!("<item><title>Issue</title><content:encoded><![CDATA[{picture}]]></content:encoded></item>");
+            format!(
+                "<rss><channel><title>Heavy</title>{}</channel></rss>",
+                issue.repeat(3)
+            )
+        };
+        let picture = format!(
+            r#"<img src="/photo.jpg" data-attrs="{}" data-testid="x" srcset="/photo.jpg 2x"/>"#,
+            "{&quot;huge&quot;:1}".repeat(64)
+        );
+        let feed = feed_with_picture(&picture);
+        let expected = feed_with_picture(r#"<img src="/photo.jpg"/>"#);
+        let limit = expected.len();
+        let cut = within(feed.into_bytes(), limit, false).expect("a feed of three heavy issues");
+        assert_eq!(cut, expected.as_bytes());
+        let parsed = parse(&cut).expect("the cut still parses");
+        assert_eq!(parsed.items.len(), 3);
+    }
+
+    #[test]
+    fn lightening_preserves_text_comments_and_retained_attribute_values() {
+        let keeps =
+            r#"<img src="/p.jpg" alt = "A data-label='example' > B" title='Try srcset="x" here'"#;
+        let prose = r#"<p>Write <code>&lt;img data-attrs="x"&gt;</code> in prose.</p><!-- <img data-attrs="comment"> -->"#;
+        let feed = format!(
+            r#"<rss><channel><item><title>T</title><content:encoded><![CDATA[<p>A picture: {keeps} data-attrs = "blob" SRCSET='/p.jpg 2x'></p>{prose}]]></content:encoded></item></channel></rss>"#
+        );
+        // A limit one byte short of the feed, so the lightening runs.
+        let cut = within(feed.as_bytes().to_vec(), feed.len() - 1, false).unwrap();
+        let parsed = parse(&cut).unwrap();
+        assert_eq!(
+            parsed.items[0].html,
+            format!("<p>A picture: {keeps}></p>{prose}")
+        );
+    }
+
+    #[test]
+    fn a_dropped_attribute_whose_quote_never_closes_keeps_what_follows_it() {
+        // A cut inside a value of an attribute that would be dropped leaves
+        // the quote unterminated, and everything after it inside the value
+        // with it. Dropping to the end would take the articles after the cut
+        // with them, so the bytes stay.
+        let feed: &[u8] = br#"<rss><channel><item><title>T</title><content:encoded><![CDATA[<img src="/p.jpg" data-attrs="no end in sight><p>after the open value</p>]]></content:encoded></item></channel></rss>"#;
+        let cut = within(feed.to_vec(), feed.len() - 1, false).unwrap();
+        let parsed = parse(&cut).expect("the kept bytes still parse");
+        assert!(parsed.items[0].html.contains("after the open value"));
+    }
+
+    #[test]
+    fn a_cut_that_lands_inside_an_item_stops_at_the_last_whole_one() {
+        // The transport hands back an opening, and its last item can be the
+        // beginning of one only. An item that parses with its title and
+        // nothing else would read as an article it is not.
+        let issue = |words: usize| {
+            format!(
+                "<item><title>Issue</title><content:encoded><![CDATA[<p>{}</p>]]></content:encoded></item>",
+                "Words. ".repeat(words)
+            )
+        };
+        let feed = format!(
+            "<rss><channel><title>Cut</title>{}{}</channel></rss>",
+            issue(40),
+            issue(40)
+        );
+        let first = feed.find("<item>").unwrap();
+        let second = feed[first + 1..].find("<item>").unwrap() + first + 1;
+        // Lightened well under the limit, but cut in the middle of the
+        // second item: what arrives is only the opening of the document.
+        let cut = &feed[..second + issue(40).len() / 2];
+        assert!(cut.len() < 1024);
+        let kept =
+            within(cut.as_bytes().to_vec(), 1024, true).expect("a cut feed with one whole item");
+        assert!(kept.ends_with(b"</item>"));
+        assert_eq!(parse(&kept).unwrap().items.len(), 1);
+        // The same bytes, had the publisher ended them, are handed back as
+        // they came.
+        assert_eq!(
+            within(cut.as_bytes().to_vec(), 1024, false).as_deref(),
+            Some(cut.as_bytes())
+        );
+        // And a cut that leaves no whole item at all is nothing, not an
+        // article that is only a name.
+        let before_any_item = &feed[..first + 10];
+        assert_eq!(
+            within(before_any_item.as_bytes().to_vec(), 1024, true),
+            None
+        );
     }
 }
