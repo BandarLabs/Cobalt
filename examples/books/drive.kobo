@@ -13,6 +13,7 @@ tap-id reader-forward
 wait-idle
 expect-missing reading marker 1.
 tap-id reader-controls
+tap Layout
 wait-for 100%
 # The plus of the size stepper names the next size, Medium (wire value 5).
 tap-id reader-size-5
@@ -32,5 +33,6 @@ tap Continue reading
 wait-idle 1500
 expect-missing reading marker 1.
 tap-id reader-controls
+tap Layout
 wait-for 110%
 shot books-reopened

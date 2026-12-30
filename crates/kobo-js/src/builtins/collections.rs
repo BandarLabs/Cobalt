@@ -178,7 +178,7 @@ fn same(heap: &Heap, entry: Value, key: &Key) -> bool {
 
 /// Where a walk over a table is.
 #[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct Cursor {
+pub struct Cursor {
     /// Serial number of the next entry to visit.
     pub serial: u64,
     /// Its place, if nothing has moved.
@@ -472,12 +472,12 @@ fn append(vm: &mut Vm, o: Obj, key: &Key, v: Value) -> Res<()> {
 //
 // `o` is a `Map` or a `Set` in all of these. None of them runs a script.
 
-pub(crate) fn map_get(vm: &mut Vm, o: Obj, k: Value) -> Option<Value> {
+pub fn map_get(vm: &mut Vm, o: Obj, k: Value) -> Option<Value> {
     let key = make_key(&mut vm.heap, k, false)?;
     let place = find(&vm.heap, o, &key)?;
     Some(table(&vm.heap, o).entries[place].1)
 }
-pub(crate) fn map_has(vm: &mut Vm, o: Obj, k: Value) -> bool {
+pub fn map_has(vm: &mut Vm, o: Obj, k: Value) -> bool {
     make_key(&mut vm.heap, k, false).is_some_and(|key| find(&vm.heap, o, &key).is_some())
 }
 /// Fails only when the script is out of memory.
@@ -492,7 +492,7 @@ pub fn map_set(vm: &mut Vm, o: Obj, k: Value, v: Value) -> Res<()> {
     append(vm, o, &key, v)
 }
 /// Whether the key was there.
-pub(crate) fn map_delete(vm: &mut Vm, o: Obj, k: Value) -> bool {
+pub fn map_delete(vm: &mut Vm, o: Obj, k: Value) -> bool {
     let Some(key) = make_key(&mut vm.heap, k, false) else {
         return false;
     };
@@ -502,12 +502,15 @@ pub(crate) fn map_delete(vm: &mut Vm, o: Obj, k: Value) -> bool {
     table_mut(&mut vm.heap, o).remove(place);
     true
 }
-pub(crate) fn map_size(vm: &Vm, o: Obj) -> usize {
+pub fn map_size(vm: &Vm, o: Obj) -> usize {
     table(&vm.heap, o).live as usize
+}
+pub fn map_clear(vm: &mut Vm, o: Obj) {
+    table_mut(&mut vm.heap, o).reset();
 }
 /// The next entry of a walk that starts with `Cursor::default()`. The table
 /// may change in any way between two steps.
-pub(crate) fn map_step(vm: &Vm, o: Obj, c: &mut Cursor) -> Option<(Value, Value)> {
+pub fn map_step(vm: &Vm, o: Obj, c: &mut Cursor) -> Option<(Value, Value)> {
     table(&vm.heap, o).step(c)
 }
 pub fn new_map(vm: &mut Vm) -> Obj {
@@ -667,7 +670,8 @@ fn walks_plainly(vm: &mut Vm, o: Obj, pairs: bool) -> bool {
 
 // ---- Iterators ----
 
-fn new_iterator(vm: &mut Vm, target: Obj, kind: IterKind) -> Value {
+/// What `keys()`, `values()` and `entries()` give for a `Map` or a `Set`.
+pub fn new_iterator(vm: &mut Vm, target: Obj, kind: IterKind) -> Value {
     let proto = match kind {
         IterKind::MapKeys | IterKind::MapValues | IterKind::MapEntries => {
             vm.intr.map_iterator_proto
@@ -853,7 +857,7 @@ fn map_proto_delete(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn map_proto_clear(vm: &mut Vm, c: &Call) -> Res<Value> {
     let o = this_map(vm, c)?;
-    table_mut(&mut vm.heap, o).reset();
+    map_clear(vm, o);
     Ok(Value::UNDEFINED)
 }
 fn map_proto_size(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -946,7 +950,7 @@ fn set_proto_delete(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn set_proto_clear(vm: &mut Vm, c: &Call) -> Res<Value> {
     let o = this_set(vm, c)?;
-    table_mut(&mut vm.heap, o).reset();
+    map_clear(vm, o);
     Ok(Value::UNDEFINED)
 }
 fn set_proto_size(vm: &mut Vm, c: &Call) -> Res<Value> {

@@ -4,7 +4,7 @@ use crate::lines::Item;
 use crate::style::{AlignContent, AlignItems, Breaks, Display, FlexDirection, FlexWrap};
 use crate::text::{self, Kind as Piece_};
 use crate::tracks::is_share;
-use crate::{Ask, Done, Flow, Id, Kind, Len, Room, PAGE};
+use crate::{Ask, Done, Edges, Flow, Id, Kind, Len, Room, PAGE};
 
 impl Flow {
     /// The narrowest and the widest border box along an axis that the contents
@@ -82,10 +82,34 @@ impl Flow {
                 .any(|l| is_share(*l));
             return [if shrinks { inner.min(w) } else { w }, w];
         }
-        if look.ignores_contents[axis] || look.skips_contents {
+        // The tracks of a grid have a size without anything in them.
+        let is_bare = look.display.is_grid() && look.instead[axis] == 0.0;
+        if (look.ignores_contents[axis] || look.skips_contents) && !is_bare {
+            // Columns have a width without anything in them.
+            if let (Some((count, width)), true) = (look.columns, look.instead[axis] == 0.0) {
+                let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
+                let n = f32::from(count.unwrap_or(1).max(1));
+                let all = width.unwrap_or(0.0) * n + gap * (n - 1.0);
+                return [inner + if axis == look.mode.line() { all } else { 0.0 }; 2];
+            }
             return [inner + look.instead[axis]; 2];
         }
-        if look.display.is_table() && axis == 0 {
+        // A definite opposite size transfers through a preferred ratio
+        // for intrinsic inline sizing (including a grid track contribution).
+        if axis == look.mode.line() && matches!(look.size[axis], Len::MinContent | Len::MaxContent)
+        {
+            if let (Some((ratio, auto)), Len::Px(h)) = (look.ratio, look.size[1 - axis]) {
+                let other = if look.border_box {
+                    h
+                } else {
+                    h + e.inner_along(1 - axis)
+                };
+                let width =
+                    crate::block::across_ratio(other, ratio, axis, look.border_box && !auto, &e);
+                return [width.max(inner); 2];
+            }
+        }
+        if look.display.is_table() && axis == look.mode.line() {
             return self.table_wide(id);
         }
         if look.display.is_grid() && look.mode.line() == axis {
@@ -119,9 +143,19 @@ impl Flow {
         }
         [least + inner, most + inner]
     }
+    /// How much a box that is as wide as its contents grows by what its edges
+    /// take of a room that is known. Without that, shares of it are nothing.
+    pub(crate) fn by_shares(&self, id: Id, axis: usize, e: &Edges) -> f32 {
+        let look = &self.node(id).look;
+        let (a, b) = [(3, 1), (0, 2)][axis];
+        match is_share(look.padding[a]) || is_share(look.padding[b]) {
+            true => e.inner_along(axis) - self.edges(id, None).inner_along(axis),
+            false => 0.0,
+        }
+    }
     /// How high the box around one is, where the styles alone tell that: shares
     /// of it are known before anything is laid out.
-    fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
+    pub(crate) fn known_height(&self, id: Id, axis: usize) -> Option<f32> {
         if axis != 1 || self.node(id).look.is_out() {
             return None;
         }
@@ -190,7 +224,7 @@ impl Flow {
             && up.mode.line() != axis
             && wrap == FlexWrap::NoWrap
             && matches!(direction, FlexDirection::Row | FlexDirection::RowReverse)
-            && matches!(own.or(items), None | Some(AlignItems::Stretch))
+            && matches!(AlignItems::of(own, items), None | Some(AlignItems::Stretch))
             && !n.look.margin[0].is_auto()
             && !n.look.margin[2].is_auto()
     }
@@ -210,7 +244,13 @@ impl Flow {
             Some(w) if is_shown && is_share(look.max[axis]) => [e.inner_along(axis).min(w), w],
             Some(w) => [w, w],
             None => {
-                let ratio = look.ratio.filter(|_| look.size[axis].is_auto());
+                // A shape by nature comes before one that is only for want of it.
+                let kind = &self.node(id).kind;
+                let has_shape = matches!(kind, Kind::Replaced(n) if n.ratio.is_some());
+                // So does a share of what is not known yet.
+                let is_free = crate::block::acts_auto(look.size[axis], None);
+                let ratio = look.ratio.filter(|_| is_free);
+                let ratio = ratio.filter(|r| !(r.1 && has_shape));
                 let other = 1 - axis;
                 let by_ratio = ratio.and_then(|r| {
                     let h = self.named(id, look.size[other], other, None, &e)?;
@@ -223,6 +263,10 @@ impl Flow {
                     ))
                 });
                 match by_ratio {
+                    // What is in it holds a share up, as it does a box.
+                    Some(w) if !look.size[axis].is_auto() && look.min[axis].is_auto() => {
+                        [w.max(self.wide(id, axis)[0]); 2]
+                    }
                     Some(w) => [w, w],
                     None => {
                         let w = self.wide(id, axis);
@@ -251,6 +295,11 @@ impl Flow {
         }
         least = least.min(high_least).max(low_least);
         most = most.min(high).max(low);
+        if look.display.is_table() && axis == look.mode.line() {
+            // It is never narrower than its columns can be.
+            let narrow = self.wide(id, axis)[0];
+            (least, most) = (least.max(narrow), most.max(narrow));
+        }
         [(least + margin).max(0.0), (most + margin).max(0.0)]
     }
     fn wide_kids(&mut self, id: Id, kids: &[Id], axis: usize) -> [f32; 2] {
@@ -325,7 +374,8 @@ impl Flow {
         let (mut last, mut wraps) = ([None; 2], false);
         // The text that ends right here, and where.
         let mut beside: Option<(Id, u32)> = None;
-        for item in self.items(kids) {
+        let items = self.items(kids);
+        for (index, &item) in items.iter().enumerate() {
             if !matches!(item, Item::Open(_) | Item::Close(_) | Item::Text(..)) {
                 beside = None;
             }
@@ -358,11 +408,19 @@ impl Flow {
                         last = [None; 2];
                     }
                     let look = self.node(k).look.clone();
+                    let mut near = 0.0;
                     if let (Some(b), true) = (beside.filter(|_| !starts), at == 0) {
                         let more = self.nearness(b, k);
-                        line += more;
-                        if space == 0.0 {
-                            word.wide += more;
+                        // A space at the end of a line goes, and with it goes
+                        // how near it was.
+                        match p.kind == Piece_::Space && look.space.collapse {
+                            true => near = more,
+                            false => {
+                                line += more;
+                                if space == 0.0 {
+                                    word.wide += more;
+                                }
+                            }
                         }
                     }
                     beside = Some((k, p.to));
@@ -381,18 +439,21 @@ impl Flow {
                                 if starts || space > 0.0 {
                                     continue;
                                 }
-                                space = p.width;
+                                space = p.width + near;
                                 // One that ends the text takes no room, so it
                                 // is up to what comes next.
                                 if !look.space.wrap {
-                                    held = p.width;
+                                    held = space;
                                     continue;
                                 }
                             } else {
                                 line += space + p.width;
                                 space = 0.0;
                             }
-                            if look.space.wrap {
+                            if look.space.wrap && look.space.break_spaces {
+                                word.wide += p.width;
+                                word.may_part(is_within, 0.0);
+                            } else if look.space.wrap {
                                 word.may_part(is_within, p.width);
                             } else {
                                 word.wide += p.width;
@@ -451,7 +512,15 @@ impl Flow {
                     if owner.space.wrap {
                         word.may_part(false, 0.0);
                     }
-                    line += space + w[1];
+                    let over =
+                        if self.node(k).look.ruby_overhang == crate::style::RubyOverhang::Spaces {
+                            self.space_overhang(k, axis, &items, index)
+                                .iter()
+                                .sum::<f32>()
+                        } else {
+                            0.0
+                        };
+                    line += space + w[1] - over;
                     (space, starts) = (0.0, false);
                 }
                 Item::Float(k) => {

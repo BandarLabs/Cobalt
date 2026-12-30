@@ -208,7 +208,7 @@ fn is_slow_name(address: &str) -> bool {
     let end = path.len().checked_sub(5).and_then(|at| path.get(at..));
     end.is_some_and(|end| end.eq_ignore_ascii_case(".avif"))
 }
-fn known_type(t: &str) -> bool {
+pub fn known_type(t: &str) -> bool {
     let t = kind_of(t);
     t.is_empty()
         || matches!(
@@ -246,6 +246,51 @@ pub fn measured_by(dom: &Dom, img: NodeId, room: &Screen) -> NodeId {
         false => img,
     }
 }
+/// The picture that a link means which names several, and `href` with them.
+pub fn of_link(set: &str, sizes: &str, href: &str, room: &Screen) -> Option<String> {
+    let href = (!href.is_empty()).then(|| href.to_string());
+    let all = candidates([set, sizes], href, None, room);
+    choose(all, room).map(|c| c.0)
+}
+/// The files of a `srcset` and its `sizes`, each with how many of its pixels
+/// go into one of the page's, and `src` with them where it counts.
+fn candidates(
+    [set, sizes]: [&str; 2],
+    src: Option<String>,
+    auto: Option<f64>,
+    room: &Screen,
+) -> Vec<Chosen> {
+    let all = parse(set);
+    let by_width = all.iter().any(|c| c.width.is_some());
+    let one = |c: &Candidate| c.width.is_none() && c.density.unwrap_or(1.0) == 1.0;
+    let has_plain = by_width || all.iter().any(one);
+    let size = if by_width {
+        source_size(sizes, auto, room)
+    } else {
+        1.0
+    };
+    let mut out: Vec<Chosen> = all
+        .into_iter()
+        .map(|c| {
+            let d = match (c.width, c.density) {
+                (Some(w), _) => w / size,
+                (None, d) => d.unwrap_or(1.0),
+            };
+            (c.url, d)
+        })
+        .collect();
+    if let Some(s) = src.filter(|s| !s.is_empty()) {
+        // Where the others are of the slow kind, it is taken before them.
+        let is_quick = !is_slow_name(&s) && is_real(&s);
+        if !has_plain || is_quick && out.iter().all(|c| is_slow_name(&c.0)) {
+            out.push((s, 1.0));
+        }
+    }
+    if out.iter().any(|c| !is_slow_name(&c.0) && is_real(&c.0)) {
+        out.retain(|c| !is_slow_name(&c.0));
+    }
+    out
+}
 /// The element that says what to show, and what that is.
 fn pick(dom: &Dom, img: NodeId, drawn: Option<f64>, room: &Screen) -> (NodeId, Option<Chosen>) {
     let attr = |n: NodeId, name: &str| dom.attr(n, &LocalName::from(name)).map(Text::to_str);
@@ -256,37 +301,9 @@ fn pick(dom: &Dom, img: NodeId, drawn: Option<f64>, room: &Screen) -> (NodeId, O
         .or_else(|| crate::number::integer(dom.attr(img, &local_name!("width"))?))
         .filter(|&x| lazy && x > 0.0);
     let from = |n: NodeId, src: Option<String>| {
-        let set = attr(n, "srcset").unwrap_or_default();
-        let all = parse(&set);
-        let by_width = all.iter().any(|c| c.width.is_some());
-        let one = |c: &Candidate| c.width.is_none() && c.density.unwrap_or(1.0) == 1.0;
-        let has_plain = by_width || all.iter().any(one);
-        let size = if by_width {
-            source_size(&attr(n, "sizes").unwrap_or_default(), auto, room)
-        } else {
-            1.0
-        };
-        let mut out: Vec<Chosen> = all
-            .into_iter()
-            .map(|c| {
-                let d = match (c.width, c.density) {
-                    (Some(w), _) => w / size,
-                    (None, d) => d.unwrap_or(1.0),
-                };
-                (c.url, d)
-            })
-            .collect();
-        if let Some(s) = src.filter(|s| !s.is_empty()) {
-            // Where the others are of the slow kind, it is taken before them.
-            let is_quick = !is_slow_name(&s) && is_real(&s);
-            if !has_plain || is_quick && out.iter().all(|c| is_slow_name(&c.0)) {
-                out.push((s, 1.0));
-            }
-        }
-        if out.iter().any(|c| !is_slow_name(&c.0) && is_real(&c.0)) {
-            out.retain(|c| !is_slow_name(&c.0));
-        }
-        out
+        let (set, sizes) = (attr(n, "srcset"), attr(n, "sizes"));
+        let sets = [set, sizes].map(Option::unwrap_or_default);
+        candidates([&sets[0], &sets[1]], src, auto, room)
     };
     let picture = local_name!("picture");
     let parent = dom.parent(img).filter(|&p| dom.is_html(p, &picture));
@@ -328,6 +345,7 @@ mod tests {
     use super::*;
 
     const ROOM: Screen = Screen {
+        whole: false,
         device: (600.0, 800.0),
         width: 600.0,
         height: 800.0,

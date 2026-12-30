@@ -11,6 +11,13 @@
 //! end first.
 
 mod scope;
+#[cfg(feature = "offline")]
+mod service;
+#[cfg(feature = "offline")]
+pub use service::{
+    begin_service, end_service, has_module, imported, keep_module, kept_module, open_realm, realms,
+    sort_at, Service,
+};
 
 use crate::budget::TASK;
 use crate::cloning::{write, Message};
@@ -20,10 +27,11 @@ use crate::fetch::load::{Answer, Ask, Awaited, Stage};
 use crate::handler::on;
 use crate::idl::{construct, illegal_this, need, op, plain_data, ro, Interface, INTERFACE};
 use crate::modules::{For, Found};
-use crate::net::{Arrival, Head, Request};
+use crate::net::{Arrival, Head, Mode, Request};
 use crate::page::{page, Page, Part};
 use crate::rest::{opened, Aside};
 use crate::task::Run;
+use crate::trusted::{comply_as, Kind as Trusted};
 use crate::windows::{Origin, MAIN};
 use crate::{conv, messaging, script, task};
 use kobo_js::{Call, Ended, Marker, Obj, RealmId, Res, Script, Value, Vm};
@@ -103,6 +111,9 @@ enum Kind {
     /// Those who have got hold of it, with their windows, the first one having
     /// asked for it.
     Shared(Vec<(Obj, RealmId)>),
+    /// Nobody has this one. The number is what [`crate::offline`] knows it by.
+    #[cfg(feature = "offline")]
+    Service(u32),
 }
 enum Inbound {
     Message(Message),
@@ -130,6 +141,9 @@ enum File {
         /// It is another site's, which nobody may learn anything of by its
         /// errors.
         muted: bool,
+        /// The type that its server gave it.
+        #[cfg(feature = "offline")]
+        kind: String,
     },
 }
 /// What a script that was put aside waits for.
@@ -189,6 +203,8 @@ struct Worker {
     site: Origin,
     origin: Origin,
     secure: bool,
+    /// Its page or its own server says what it may ask for.
+    ruled: bool,
     /// The script, until it is over for the first time.
     source: Option<(Head, Vec<u8>)>,
     state: State,
@@ -219,8 +235,54 @@ struct Worker {
     overlong: u32,
     /// Nothing happens in it unless somebody sends it something.
     idle: bool,
+    /// Its script has never run before, see [`service`].
+    #[cfg(feature = "offline")]
+    is_new: bool,
+    /// Those of its files that it has asked for, and not only been given.
+    #[cfg(feature = "offline")]
+    used: std::collections::HashSet<String>,
 }
 impl Worker {
+    fn new(id: u32, kind: Kind, owner: RealmId, site: Origin, origin: Origin) -> Worker {
+        Worker {
+            id,
+            name: String::new(),
+            asked_for: String::new(),
+            url: String::new(),
+            module: false,
+            credentials: SAME_SITE,
+            kind,
+            owner,
+            more: Vec::new(),
+            site,
+            origin,
+            secure: false,
+            ruled: false,
+            source: None,
+            state: State::Loading,
+            closing: false,
+            realm: None,
+            global: Obj::NONE,
+            inbox: VecDeque::new(),
+            outbox: VecDeque::new(),
+            arrived: VecDeque::new(),
+            layers: Vec::new(),
+            files: HashMap::new(),
+            answers: Vec::new(),
+            answered: 0,
+            unseen: true,
+            again: false,
+            held: Vec::new(),
+            console: 0,
+            spent: Duration::ZERO,
+            overlong: 0,
+            idle: false,
+            #[cfg(feature = "offline")]
+            is_new: false,
+            #[cfg(feature = "offline")]
+            used: Default::default(),
+        }
+    }
     fn is_alive(&self) -> bool {
         self.state != State::Over
     }
@@ -331,6 +393,8 @@ impl Part for Workers {
                 match &w.kind {
                     Kind::Dedicated(o) => m.object(*o),
                     Kind::Shared(all) => all.iter().for_each(|o| m.object(o.0)),
+                    #[cfg(feature = "offline")]
+                    Kind::Service(_) => {}
                 }
             }
             w.trace(m);
@@ -347,6 +411,8 @@ impl Part for Workers {
                 Kind::Dedicated(o) if !m.has_object(*o) => self.lost.push(w.id),
                 Kind::Dedicated(_) => {}
                 Kind::Shared(all) => all.retain(|o| m.has_object(o.0)),
+                #[cfg(feature = "offline")]
+                Kind::Service(_) => {}
             }
         }
     }
@@ -366,6 +432,7 @@ struct Scope {
     worker: u32,
     secure: bool,
     shared: bool,
+    service: bool,
     singles: Vec<Obj>,
 }
 impl Part for Scope {
@@ -395,8 +462,22 @@ pub fn is_secure(vm: &mut Vm) -> Option<bool> {
 pub fn is_shared(vm: &mut Vm) -> bool {
     page(vm).part_ref::<Scope>().is_some_and(|s| s.shared)
 }
+/// Whether what runs is a service worker.
+#[cfg(feature = "offline")]
+pub fn is_service(vm: &mut Vm) -> bool {
+    page(vm).part_ref::<Scope>().is_some_and(|s| s.service)
+}
 /// Whether an interface is for whoever runs now.
 pub fn shows(vm: &mut Vm, name: &str) -> bool {
+    #[cfg(feature = "offline")]
+    if crate::offline::NAMES.contains(&name) {
+        return true;
+    }
+    #[cfg(feature = "offline")]
+    if is_service(vm) {
+        let is_own = crate::offline::SERVICE_NAMES.contains(&name);
+        return is_own || scope::NAMES.contains(&name) && !scope::NOT_SERVICE.contains(&name);
+    }
     !is_worker(vm) || scope::NAMES.contains(&name)
 }
 /// In whose turns the scripts of a realm run: 0 for the page, whose windows
@@ -446,6 +527,13 @@ pub fn install(vm: &mut Vm) {
     crate::idl::install(vm, &SHARED_WORKER);
 }
 
+/// The document whose rules go for what the script of the running worker says
+/// in its text that it imports: whoever made the worker is to have it brought.
+pub fn maker_doc(vm: &mut Vm) -> Option<kobo_dom::NodeId> {
+    let owner = running(vm)?.owner;
+    page(vm).doc_of(owner)
+}
+
 // ---- Making one ----
 
 fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
@@ -456,7 +544,8 @@ fn make(vm: &mut Vm, c: &Call, shared: bool) -> Res<Value> {
         return Err(vm.type_error(&format!("Constructor {name} requires 'new'")));
     }
     let address = c.arg(vm, 0);
-    let address = conv::usv(vm, address)?;
+    let (of, sink) = (vm.global.into(), format!("{} constructor", interface.name));
+    let address = comply_as(vm, of, address, Trusted::Address, &sink)?.well_formed();
     let options = c.arg(vm, 1);
     let named = shared && !options.is_nullish() && !options.is_object();
     let (name, module, credentials) = if named {
@@ -565,6 +654,9 @@ fn has_room(vm: &mut Vm) -> bool {
     let full = |vm: &mut Vm| {
         let alive = |w: &&Worker| w.is_alive() && !w.closing;
         let heap = page(vm).options.heap;
+        // Those of the site itself do not take the place of the page's own.
+        #[cfg(feature = "offline")]
+        let alive = |w: &&Worker| alive(w) && w.version().is_none();
         let count = workers(page(vm)).all.iter().filter(alive).count();
         count >= MOST || vm.heap.bytes > heap / 4 * 3
     };
@@ -584,7 +676,13 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
     } = plan;
     let room = has_room(vm);
     let secure = crate::window::is_secure(vm);
-    let site = page(vm).origin.clone();
+    let p = page(vm);
+    // It is asked for at its safe address if the page wants that of all.
+    let safe = crate::url::Url::parse(&url, None);
+    let safe = safe.and_then(|u| crate::safe::instead(p, p.realm, &u, false));
+    let asked_for = url.clone();
+    let url = safe.map_or(url, |u| u.href());
+    let site = p.origin.clone();
     let opaque = url.starts_with("data:");
     let origin = match opaque {
         true => crate::frame::new_origin(vm),
@@ -594,39 +692,20 @@ fn begin(vm: &mut Vm, id: u32, kind: Kind, plan: Plan) {
     let against = !crate::csp::may_use_here(vm, crate::csp::What::Worker, &url);
     let p = page(vm);
     let owner = p.realm;
-    let request = Request::get(&url);
+    let mut request = Request::get(&url);
+    request.dest = match kind {
+        Kind::Shared(_) => "sharedworker",
+        _ => "worker",
+    };
+    request.mode = Mode::SameOrigin;
     workers(p).all.push(Worker {
-        id,
         name,
-        asked_for: url.clone(),
+        asked_for,
         url,
         module,
         credentials,
-        kind,
-        owner,
-        more: Vec::new(),
-        site,
-        origin,
         secure,
-        source: None,
-        state: State::Loading,
-        closing: false,
-        realm: None,
-        global: Obj::NONE,
-        inbox: VecDeque::new(),
-        outbox: VecDeque::new(),
-        arrived: VecDeque::new(),
-        layers: Vec::new(),
-        files: HashMap::new(),
-        answers: Vec::new(),
-        answered: 0,
-        unseen: true,
-        again: false,
-        held: Vec::new(),
-        console: 0,
-        spent: Duration::ZERO,
-        overlong: 0,
-        idle: false,
+        ..Worker::new(id, kind, owner, site, origin)
     });
     let wrong = match (room, elsewhere) {
         _ if against => Some("the page's own rules do not allow it"),
@@ -663,6 +742,8 @@ fn end(p: &mut Page, id: u32) {
     // What it kept is weighed no more, and the others are weighed anew.
     (all.size, all.since) = (0, usize::MAX);
     let Some(w) = all.get(id) else { return };
+    #[cfg(feature = "offline")]
+    let version = w.version().filter(|_| w.state != State::Over);
     w.state = State::Over;
     let realm = w.realm.take();
     w.global = Obj::NONE;
@@ -685,6 +766,10 @@ fn end(p: &mut Page, id: u32) {
     for (r, run, v) in held {
         p.tasks.add(r, run, v);
     }
+    #[cfg(feature = "offline")]
+    if let Some(version) = version {
+        crate::offline::jobs::ended(p, version);
+    }
     if workers(p).get(id).is_some_and(|w| w.outbox.is_empty()) {
         remove(p, id);
     }
@@ -699,6 +784,9 @@ fn leave(p: &mut Page, r: RealmId) {
     messaging::forget(p, r);
     crate::idb::window_gone(p, r);
     crate::sockets::window_gone(p, r);
+    crate::locks::window_gone(p, r);
+    #[cfg(feature = "offline")]
+    crate::offline::registry::left(p, r);
     owner_gone(p, r);
 }
 /// The window or worker is gone that has made some.
@@ -830,6 +918,16 @@ fn own_id(vm: &mut Vm) -> u32 {
 }
 /// Sends something to the owner of a worker.
 fn send_out(p: &mut Page, id: u32, m: Outbound) {
+    #[cfg(feature = "offline")]
+    if workers(p).is_service(id) {
+        // Nobody has it who would want to know.
+        if let Outbound::Error { message, .. } | Outbound::Failed(message) = m {
+            let url = workers(p).get(id).map_or(String::new(), |w| w.url.clone());
+            p.console
+                .push(format!("The service worker {url}: {message}"));
+        }
+        return;
+    }
     let Some(w) = workers(p).get(id) else { return };
     let owner = w.owner;
     w.outbox.push_back(m);
@@ -853,6 +951,8 @@ fn hear(vm: &mut Vm, id: Value) -> Res<()> {
     let to = match &w.kind {
         Kind::Dedicated(o) => vec![*o],
         Kind::Shared(all) => all.iter().map(|o| o.0).collect(),
+        #[cfg(feature = "offline")]
+        Kind::Service(_) => Vec::new(),
     };
     let url = w.url.clone();
     if !w.is_alive() && w.outbox.is_empty() {
@@ -910,7 +1010,11 @@ fn tell_error(vm: &mut Vm, o: Obj, message: &str, place: &(String, u32, u32)) ->
 /// An error in a worker that nobody has dealt with there goes to its owner.
 /// False when nobody hears of it.
 pub fn tell_owner(vm: &mut Vm, message: &str, told: &str, place: &(String, u32, u32)) -> bool {
-    if !is_worker(vm) || page(vm).part::<Scope>().shared {
+    if !is_worker(vm) {
+        return false;
+    }
+    let s = page(vm).part::<Scope>();
+    if s.shared || s.service {
         return false;
     }
     let id = own_id(vm);
@@ -954,7 +1058,11 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         Some(why) => Err(why),
     };
     match f.what {
-        Wanted::Script => script_came(page(vm), f.worker, got),
+        Wanted::Script => {
+            #[cfg(feature = "offline")]
+            crate::offline::registry::script_came(page(vm), id, f.worker);
+            script_came(page(vm), f.worker, got);
+        }
         Wanted::File(url) => file_came(page(vm), f.worker, url, got),
         Wanted::Answer => answer_came(vm, f.worker, got),
         Wanted::Again(load) => came_again(vm, f.worker, load, got),
@@ -986,7 +1094,17 @@ fn script_came(p: &mut Page, id: u32, got: Got) {
         return fail(p, id, why.into());
     }
     w.url = head.url.clone();
-    let names = match w.module {
+    // Where the page or the worker has rules, a file is asked for when the
+    // worker names it, and not before anybody has looked whether it may.
+    let owner = w.owner;
+    let has_own = head.header(crate::csp::HEADER).is_some();
+    let ruled = has_own || p.doc_of(owner).is_some_and(|d| crate::csp::any_for(p, d));
+    // Another service worker may be asked for its files than for its maker's.
+    #[cfg(feature = "offline")]
+    let ruled = ruled || crate::offline::registry::has_any(p);
+    let Some(w) = workers(p).get(id) else { return };
+    w.ruled = ruled;
+    let names = match w.module || ruled {
         true => Vec::new(),
         false => named_files(&body, &w.url),
     };
@@ -1004,7 +1122,9 @@ fn file_came(p: &mut Page, id: u32, url: String, got: Got) {
     let mut names = Vec::new();
     let file = match got {
         Ok((head, body)) if is_there(&head) && script::is_script_file(&head) => {
-            names = named_files(&body, &w.url);
+            if !w.ruled {
+                names = named_files(&body, &w.url);
+            }
             let from = from(&head);
             let own = from.starts_with("data:") || crate::url::origin(&from) == w.origin.text();
             let (text, _) = encoding_rs::UTF_8.decode_with_bom_removal(&body);
@@ -1012,6 +1132,8 @@ fn file_came(p: &mut Page, id: u32, url: String, got: Got) {
                 text: text.into(),
                 from,
                 muted: !own,
+                #[cfg(feature = "offline")]
+                kind: head.kind().unwrap_or_default(),
             }
         }
         _ => File::Missing,
@@ -1019,6 +1141,14 @@ fn file_came(p: &mut Page, id: u32, url: String, got: Got) {
     w.files.insert(url, file);
     for url in names {
         want_file(p, id, url);
+    }
+}
+/// What a call of `importScripts` asks for.
+fn a_script(url: &str) -> Request {
+    Request {
+        dest: "script",
+        initiator: "script",
+        ..Request::get(url)
     }
 }
 /// Fetches a file for `importScripts`, unless that has been done.
@@ -1030,7 +1160,7 @@ fn want_file(p: &mut Page, id: u32, url: String) {
         return;
     }
     w.files.insert(url.clone(), File::Coming);
-    let request = p.sign_for(who, Request::get(&url));
+    let request = p.sign_for(who, a_script(&url));
     let request = p.wire.borrow_mut().start_for_page(request);
     expect(p, request, id, Wanted::File(url));
 }
@@ -1117,6 +1247,9 @@ pub fn next(p: &mut Page) -> Option<u32> {
     // The first screen comes before them, unless it is them that the page
     // waits for.
     let waits = !crate::reader::is_read(p) || p.wire.borrow().is_wanted();
+    // It cannot come without them if one of them is to give it.
+    #[cfg(feature = "offline")]
+    let waits = waits && !p.wire.borrow().is_served();
     if crate::first::holds_scripts(p) && waits {
         return None;
     }
@@ -1264,6 +1397,10 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
         worker: id,
         secure: w.secure,
         shared: matches!(w.kind, Kind::Shared(_)),
+        #[cfg(feature = "offline")]
+        service: w.version().is_some(),
+        #[cfg(not(feature = "offline"))]
+        service: false,
         singles: Vec::new(),
     };
     let data = crate::document::blank_html(&url);
@@ -1295,6 +1432,11 @@ fn start(vm: &mut Vm, id: u32) -> Res<()> {
     all.natives = Some(natives);
     let Some(w) = all.get(id) else { return Ok(()) };
     (w.realm, w.global) = (Some(r), global);
+    #[cfg(feature = "offline")]
+    service::begins(vm, id, r);
+    let Some(w) = workers(page(vm)).get(id) else {
+        return Ok(());
+    };
     let got = match module {
         true => w.source.take(),
         false => w.source.clone(),
@@ -1332,6 +1474,10 @@ pub fn module_ready(vm: &mut Vm, found: Found) {
         }
         None => return fail(page(vm), id, "a module that it needs is not there".into()),
     };
+    #[cfg(feature = "offline")]
+    if workers(page(vm)).is_service(id) {
+        return service::run_module(vm, id, m);
+    }
     // It cannot begin again, so whatever it does may be seen.
     show(page(vm), id);
     // Whoever has called this has more to do afterwards.
@@ -1376,6 +1522,10 @@ fn finish(vm: &mut Vm, id: u32, mut done: Res<Value>) -> Res<()> {
     }
     if let Err(t) = done {
         script::report_first(vm, t.value())?;
+        #[cfg(feature = "offline")]
+        if service::has_failed(vm, id, t.value()) {
+            return Ok(());
+        }
     }
     open(vm, id);
     Ok(())
@@ -1456,6 +1606,8 @@ fn open(vm: &mut Vm, id: u32) {
             task::queue_in(vm, r, deliver, Value::from_u32(id));
         }
     }
+    #[cfg(feature = "offline")]
+    service::has_run(vm, id);
 }
 /// Lets out what a worker has done so far. It cannot begin again after that.
 fn show(p: &mut Page, id: u32) {
@@ -1603,8 +1755,9 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
     let mut names = VecDeque::new();
     for i in 0..c.argc {
         let v = c.arg(vm, i);
-        let text = conv::usv(vm, v)?.to_str();
-        names.push_back(text);
+        let (of, sink) = (vm.global.into(), "WorkerGlobalScope importScripts");
+        let text = comply_as(vm, of, v, Trusted::Address, sink)?;
+        names.push_back(text.well_formed().to_str());
     }
     let Some(w) = workers(page(vm)).get(id) else {
         return Ok(Value::UNDEFINED);
@@ -1621,6 +1774,16 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     for name in &names {
         if !crate::csp::may_use_here(vm, crate::csp::What::Script, name) {
+            return Err(not_loaded(vm));
+        }
+    }
+    #[cfg(feature = "offline")]
+    if service::has_all(vm) {
+        let files = workers(page(vm)).get(id).map(|w| &w.files);
+        if names
+            .iter()
+            .any(|n| !files.as_ref().is_some_and(|f| f.contains_key(n)))
+        {
             return Err(not_loaded(vm));
         }
     }
@@ -1649,8 +1812,14 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
             if page(vm).wire.borrow().can_wait() {
                 let limit = Duration::from_secs(60);
                 let wire = page(vm).wire.clone();
-                let request = page(vm).sign(Request::get(name));
-                let got = wire.borrow_mut().fetch_now(request, limit);
+                let request = page(vm).sign(a_script(name));
+                let got = wire.borrow_mut().fetch_now(request, limit, None);
+                let got = got.map(|(head, body, trip)| {
+                    if let Some(trip) = trip {
+                        crate::performance::went(vm, trip);
+                    }
+                    (head, body)
+                });
                 file_came(page(vm), id, name.clone(), got);
             } else if can_begin_again(vm) {
                 for name in &names {
@@ -1668,12 +1837,23 @@ fn import_scripts(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn run_file(vm: &mut Vm, url: &str) -> Res<Value> {
     let file = running(vm).and_then(|w| w.files.get(url));
-    let Some(File::Here { text, from, muted }) = file else {
+    let Some(File::Here {
+        text, from, muted, ..
+    }) = file
+    else {
         let line = format!("The script at {url} could not be loaded.");
         page(vm).console.push(line);
         return Err(not_loaded(vm));
     };
     let (text, from, muted) = (text.clone(), from.clone(), *muted);
+    #[cfg(feature = "offline")]
+    if let Some(w) = running(vm).filter(|w| w.version().is_some()) {
+        w.used.insert(url.into());
+    }
+    let rule = crate::csp::What::Script;
+    if crate::csp::went_on(url, &from) && !crate::csp::may_go_on(vm, None, rule, (&from, url)) {
+        return Err(not_loaded(vm));
+    }
     if muted {
         page(vm).scripts.muted.insert(from.clone());
     }

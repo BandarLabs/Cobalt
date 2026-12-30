@@ -2621,17 +2621,10 @@ impl Books {
         if document.kind == Kind::Pdf {
             self.stop_fetching();
             let id = position_id(&document.id);
-            // Fixed-layout documents use the page as the block and the
-            // column as the offset. Older versions only recorded Recents.
+            // The PDF view restores both current and legacy offsets.
             let place = if self.progress.has_read(&id) == Some(true) {
                 let memory = self.progress.memory(&id);
-                (
-                    memory.at,
-                    u8::try_from(memory.within)
-                        .ok()
-                        .filter(|p| *p <= 4)
-                        .unwrap_or(0),
-                )
+                (memory.at, memory.within)
             } else {
                 let page = self
                     .recent
@@ -2866,7 +2859,15 @@ impl Books {
                 }
             })
         } else {
-            kobo_doc::read(document.kind.filename(), bytes)
+            // Markdown dialects share a shelf badge, but need the actual suffix.
+            let name = if document.kind == Kind::Markdown
+                && kobo_doc::sniff(&document.id, &[]) == kobo_doc::Format::Markdown
+            {
+                &document.id
+            } else {
+                document.kind.filename()
+            };
+            kobo_doc::read(name, bytes)
         };
         if let Ok(parsed) = parsed {
             let title = parsed
@@ -2922,12 +2923,12 @@ impl Books {
     fn keep_position(&mut self, context: &mut Context) {
         let Some(id) = &self.reading_id else { return };
         let memory = if let Some(pdf) = &self.pdf {
-            let Some((at, pane)) = pdf.displayed_place() else {
+            let Some((at, within)) = pdf.displayed_place() else {
                 return;
             };
             kobo_read::Memory {
                 at,
-                within: u32::from(pane),
+                within,
                 scale: self.progress.text_scale(),
                 ..Default::default()
             }
@@ -3701,6 +3702,17 @@ impl KoboApp for Books {
             (0..self.documents.len()).find(|index| action == action_id(&format!("book-{index}")))
         {
             self.open_document(context, index);
+        }
+    }
+
+    fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
+        if self
+            .pdf
+            .as_mut()
+            .is_some_and(|pdf| pdf.held(context, orientation))
+        {
+            self.keep_position(context);
+            self.show(context);
         }
     }
 
@@ -5301,6 +5313,26 @@ mod tests {
     }
 
     #[test]
+    fn only_an_open_pdf_follows_the_orientation_sensor() {
+        use kobo_sdk::Orientation;
+        let mut runner = AppRunner::new(Books::seeded());
+        runner.start();
+        runner.action(action_id("shelf-library"));
+        open(&mut runner, Kind::Pdf);
+        let landscape = runner.held(Some(Orientation::Landscape));
+        assert!(landscape.contains(&Command::SetOrientation(Orientation::Landscape)));
+        assert!(landscape.iter().any(|command| matches!(command,
+            Command::Spawn {
+                work: kobo_sdk::Task::PdfPage { width, height, .. }, ..
+            } if width > height
+        )));
+        let close = runner.action(ActionId::BACK);
+        assert!(close.contains(&Command::WatchOrientation(false)));
+        assert!(close.contains(&Command::SetOrientation(Orientation::Portrait)));
+        assert!(runner.held(Some(Orientation::Landscape)).is_empty());
+    }
+
+    #[test]
     fn a_document_notice_closes_the_previous_pdf_before_opening_an_article() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
@@ -5345,42 +5377,56 @@ mod tests {
         let mut runner = AppRunner::new(books);
         runner.start();
         let commands = runner.action(action_id(&format!("book-{index}")));
-        let task = commands
+        let proof = commands
             .into_iter()
             .find_map(|cmd| match cmd {
                 Command::Spawn {
                     task,
                     work:
                         kobo_sdk::Task::PdfPage {
-                            page: 9, pane: 2, ..
+                            page: 9, pane: 0, ..
                         },
                 } => Some(task),
                 _ => None,
             })
-            .expect("the saved column");
-        let mut data: Vec<_> = [20_u32, 1, 1, 1]
+            .expect("measure the saved page");
+        let mut data: Vec<_> = [20_u32, 100, 150, 1]
             .into_iter()
             .flat_map(u32::to_be_bytes)
             .collect();
-        data.push(255);
-        let prefetch = runner.task_outcome(task, TaskOutcome::Completed(data.clone()));
-        let next = prefetch
-            .into_iter()
-            .find_map(|cmd| match cmd {
-                Command::Spawn {
-                    task,
-                    work:
-                        kobo_sdk::Task::PdfPage {
-                            page: 9, pane: 3, ..
-                        },
-                } => Some(task),
-                _ => None,
-            })
-            .expect("next column");
-        runner.task_outcome(next, TaskOutcome::Completed(data));
+        data.resize(16 + 15000, 255);
+        let region = |commands: Vec<Command>| {
+            commands
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    Command::Spawn {
+                        task,
+                        work: kobo_sdk::Task::PdfRegion { page: 9, edges, .. },
+                    } => Some((task, edges)),
+                    _ => None,
+                })
+                .expect("render the selected column")
+        };
+        let (task, left) = region(runner.task_outcome(proof, TaskOutcome::Completed(data.clone())));
+        assert_eq!((left[0], left[3]), (0, 10_000));
         assert_eq!(runner.app().progress.memory(&id).within, 2);
+        let (ahead, right) =
+            region(runner.task_outcome(task, TaskOutcome::Completed(data.clone())));
+        assert_eq!((right[1], right[2]), (0, 10_000));
+        let saved = runner.app().progress.memory(&id).within;
+        runner.task_outcome(ahead, TaskOutcome::Completed(data));
+        assert_eq!(runner.app().progress.memory(&id).within, saved);
         runner.action(action_id(kobo_read::action::FORWARD));
-        assert_eq!(runner.app().progress.memory(&id).within, 3);
+        assert_ne!(runner.app().progress.memory(&id).within, saved);
+        runner.action(ActionId::BACK);
+        let commands = runner.action(action_id(&format!("book-{index}")));
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            Command::Spawn {
+                work: kobo_sdk::Task::PdfPage { page: 9, .. },
+                ..
+            }
+        )));
     }
 
     #[test]

@@ -1,8 +1,6 @@
 //! `crypto` and `screen`.
 
-use crate::conv;
-use crate::digest::{digest, Sha};
-use crate::error::{dom_error, exception, quota_error};
+use crate::error::{dom_error, exception};
 use crate::event::EVENT_TARGET;
 use crate::idl::{need, op, ro, single, this_single, Interface, INTERFACE};
 use crate::page::page;
@@ -53,7 +51,7 @@ pub static CRYPTO: Interface = Interface {
 pub static SUBTLE_CRYPTO: Interface = Interface {
     name: "SubtleCrypto",
     methods: &[
-        op("digest", 2, hash),
+        op("digest", 2, crate::keys::run).with(11),
         op("encrypt", 3, crate::keys::run).with(0),
         op("decrypt", 3, crate::keys::run).with(1),
         op("sign", 3, crate::keys::run).with(2),
@@ -65,7 +63,9 @@ pub static SUBTLE_CRYPTO: Interface = Interface {
         op("exportKey", 2, crate::keys::run).with(8),
         op("wrapKey", 4, crate::keys::run).with(9),
         op("unwrapKey", 7, crate::keys::run).with(10),
+        op("getPublicKey", 2, crate::keys::run).with(12),
     ],
+    statics: &[op("supports", 2, crate::keys::supports)],
     ..INTERFACE
 };
 
@@ -91,12 +91,8 @@ fn random_values(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let n = vm.buffer_bytes(o).map_or(0, <[u8]>::len);
     if n > 65536 {
-        return Err(quota_error(
-            vm,
-            "At most 65536 bytes can be asked for at once.",
-            65536.0,
-            n as f64,
-        ));
+        let why = "At most 65536 bytes can be asked for at once.";
+        return Err(dom_error(vm, "QuotaExceededError", why));
     }
     vm.write_bytes(o, &random_bytes(n));
     Ok(v)
@@ -104,36 +100,6 @@ fn random_values(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn uuid(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_single(vm, c, &CRYPTO)?;
     Ok(vm.new_str(&random_uuid()))
-}
-/// A promise for the outcome of something that is done at once.
-fn promise(vm: &mut Vm, r: Res<Value>) -> Res<Value> {
-    crate::streams::as_promise(vm, r).map(Value::from)
-}
-fn hash(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let r = hash_now(vm, c);
-    promise(vm, r)
-}
-fn hash_now(vm: &mut Vm, c: &Call) -> Res<Value> {
-    this_single(vm, c, &SUBTLE_CRYPTO)?;
-    need(vm, c, 2)?;
-    let mut name = c.arg(vm, 0);
-    if name.is_object() {
-        name = match conv::member(vm, name, "name")? {
-            Some(v) => v,
-            None => return Err(vm.type_error("The algorithm has no name.")),
-        };
-    }
-    let name = vm.to_text(name)?;
-    let data = c.arg(vm, 1);
-    let data = crate::encoding::source(vm, data)?;
-    match Sha::named(&name) {
-        Some(kind) => Ok(vm.new_buffer(digest(kind, &data)).into()),
-        None => Err(dom_error(
-            vm,
-            "NotSupportedError",
-            "There is no such digest here.",
-        )),
-    }
 }
 // ---- Screen ----
 
@@ -182,7 +148,7 @@ pub static ORIENTATION: Interface = Interface {
                 "NotSupportedError",
                 "The page cannot choose how the reader is held.",
             );
-            promise(vm, Err(kobo_js::Throw(e)))
+            crate::streams::as_promise(vm, Err(kobo_js::Throw(e))).map(Value::from)
         }),
         op("unlock", 0, |vm, c| {
             this_single(vm, c, &ORIENTATION)?;
@@ -205,36 +171,55 @@ pub fn install(vm: &mut Vm) {
     install_crypto(vm);
     crate::idl::install(vm, &ORIENTATION);
     let screen = single(vm, &SCREEN);
-    page(vm).part::<Singles>().0.push(screen);
+    page(vm).part::<Singles>().screen = screen;
     let g = vm.global;
-    let screen = ro("screen", |vm, _| Ok(page(vm).part::<Singles>().0[2].into()));
+    let screen = ro("screen", |vm, _| {
+        Ok(page(vm).part::<Singles>().screen.into())
+    });
     crate::idl::members(vm, g, &[screen.replaceable()], &[]);
 }
 /// What workers have of this too.
 pub fn install_crypto(vm: &mut Vm) {
     let crypto = single(vm, &CRYPTO);
-    let subtle = single(vm, &SUBTLE_CRYPTO);
-    page(vm).part::<Singles>().0 = vec![crypto, subtle];
+    page(vm).part::<Singles>().crypto = crypto;
     let g = vm.global;
-    let crypto = ro("crypto", |vm, _| Ok(page(vm).part::<Singles>().0[0].into()));
+    let crypto = ro("crypto", |vm, _| {
+        Ok(page(vm).part::<Singles>().crypto.into())
+    });
     crate::idl::members(vm, g, &[crypto], &[]);
     if crate::window::is_secure(vm) {
         crate::idl::install(vm, &crate::keys::CRYPTO_KEY);
+        let subtle = single(vm, &SUBTLE_CRYPTO);
+        page(vm).part::<Singles>().subtle = subtle;
         let proto = crate::idl::install(vm, &CRYPTO);
         crate::idl::members(
             vm,
             proto,
             &[ro("subtle", |vm, c| {
                 this_single(vm, c, &CRYPTO)?;
-                Ok(page(vm).part::<Singles>().0[1].into())
+                Ok(page(vm).part::<Singles>().subtle.into())
             })],
             &[op("randomUUID", 0, uuid)],
         );
     }
 }
 
-#[derive(Default)]
-struct Singles(Vec<Obj>);
+/// By name, as a page that is not safe has no `subtle`.
+struct Singles {
+    crypto: Obj,
+    subtle: Obj,
+    screen: Obj,
+}
+impl Default for Singles {
+    fn default() -> Self {
+        let [crypto, subtle, screen] = [Obj::NONE; 3];
+        Singles {
+            crypto,
+            subtle,
+            screen,
+        }
+    }
+}
 impl crate::page::Part for Singles {
     fn per_window() -> bool {
         true
@@ -246,7 +231,9 @@ impl crate::page::Part for Singles {
         self
     }
     fn trace(&self, m: &mut kobo_js::Marker) {
-        self.0.iter().for_each(|&o| m.object(o));
+        let all = [self.crypto, self.subtle, self.screen];
+        let there = all.into_iter().filter(|o| !o.is_none());
+        there.for_each(|o| m.object(o));
     }
 }
 

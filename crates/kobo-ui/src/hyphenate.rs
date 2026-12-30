@@ -4,7 +4,7 @@
 //! whenever a long word has to move whole to the next line. Breaking that
 //! word with a hyphen keeps the spacing even, which is what makes a page read
 //! as typeset rather than as a web page. The break points come from the
-//! published US and British English hyphenation patterns, applied with
+//! published hyph-utf8 patterns, applied with
 //! Liang's algorithm, and each language's exception list overrides the
 //! patterns for the words it names.
 //!
@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// Which spelling's patterns decide the breaks. The two lists were trained on
+/// Which spelling's patterns decide the breaks. The English lists were trained on
 /// different word lists, so the same word can break differently: British
 /// usage favours breaks by etymology where American usage follows
 /// pronunciation.
@@ -22,6 +22,10 @@ use std::sync::OnceLock;
 pub enum Hyphenation {
     UsEnglish,
     BritishEnglish,
+    French,
+    Spanish,
+    Italian,
+    Portuguese,
 }
 
 /// The longest word, in letters, that is ever broken. No English word in
@@ -155,6 +159,22 @@ fn table(language: Hyphenation) -> &'static Table {
     static US_ENGLISH: OnceLock<Table> = OnceLock::new();
     static BRITISH_ENGLISH: OnceLock<Table> = OnceLock::new();
     match language {
+        Hyphenation::French => {
+            static TABLE: OnceLock<Table> = OnceLock::new();
+            TABLE.get_or_init(|| Table::parse(include_str!("hyphenation/fr.txt")))
+        }
+        Hyphenation::Spanish => {
+            static TABLE: OnceLock<Table> = OnceLock::new();
+            TABLE.get_or_init(|| Table::parse(include_str!("hyphenation/es.txt")))
+        }
+        Hyphenation::Italian => {
+            static TABLE: OnceLock<Table> = OnceLock::new();
+            TABLE.get_or_init(|| Table::parse(include_str!("hyphenation/it.txt")))
+        }
+        Hyphenation::Portuguese => {
+            static TABLE: OnceLock<Table> = OnceLock::new();
+            TABLE.get_or_init(|| Table::parse(include_str!("hyphenation/pt.txt")))
+        }
         Hyphenation::UsEnglish => {
             US_ENGLISH.get_or_init(|| Table::parse(include_str!("hyphenation/en-us.txt")))
         }
@@ -199,8 +219,13 @@ impl Hyphenation {
     #[must_use]
     pub fn of_language(tag: &str) -> Option<Self> {
         let mut parts = tag.split('-');
-        if !parts.next()?.eq_ignore_ascii_case("en") {
-            return None;
+        match parts.next()?.to_ascii_lowercase().as_str() {
+            "en" => {}
+            "fr" => return Some(Self::French),
+            "es" => return Some(Self::Spanish),
+            "pt" => return Some(Self::Portuguese),
+            "it" => return Some(Self::Italian),
+            _ => return None,
         }
         let british = parts.next().is_some_and(|p| p.eq_ignore_ascii_case("gb"));
         Some(if british {
@@ -333,6 +358,22 @@ mod tests {
         let us = Hyphenation::of_language("en-US").unwrap();
         assert_eq!(us.breaks_on_a_page("computer"), [3, 6]);
         assert!(us.breaks_on_a_page("the").is_empty());
+    }
+
+    #[test]
+    fn accented_breaks_are_byte_offsets_in_the_original_word() {
+        for (tag, word) in [
+            ("fr-CA", "éducation"),
+            ("es", "biblioteca"),
+            ("it", "biblioteca"),
+            ("pt-BR", "educação"),
+        ] {
+            let offsets = breaks(word, Hyphenation::of_language(tag).unwrap());
+            assert!(!offsets.is_empty(), "{word}");
+            assert!(offsets.iter().all(|&i| word.is_char_boundary(i)
+                && word[..i].chars().count() >= 2
+                && word[i..].chars().count() >= 2));
+        }
     }
 
     #[test]

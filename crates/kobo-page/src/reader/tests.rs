@@ -317,6 +317,29 @@ fn handlers_in_markup_given_to_an_element_work_and_scripts_in_its_shadow_trees_r
 }
 
 #[test]
+fn a_style_has_failed_when_a_sheet_it_brings_in_is_missing_or_is_no_sheet() {
+    let (mut p, net) = open("<!doctype html><script>told = []</script>");
+    p.eval(
+        "for (const name of ['good', 'missing', 'other']) {
+            const s = document.createElement('style');
+            s.textContent = `@import '${name}.css'; p { color: red }`;
+            s.onload = s.onerror = e => told.push(name + ' ' + e.type);
+            document.head.append(s);
+        }",
+    )
+    .expect("runs");
+    settle(&mut p);
+    net.answer_as("good.css", 200, "text/css", "");
+    net.answer_as("missing.css", 404, "text/css", "");
+    net.answer_as("other.css", 200, "text/plain", "");
+    settle(&mut p);
+    let told = "good load,missing error,other error";
+    assert_eq!(value(&mut p, "told"), told);
+    let still = "getComputedStyle(document.body.appendChild(document.createElement('p'))).color";
+    assert_eq!(value(&mut p, still), "rgb(255, 0, 0)");
+}
+
+#[test]
 fn a_sheet_fetched_ahead_is_told_of_and_then_used_without_asking_again() {
     let (mut p, net) = open(concat!(
         "<link rel=preload as=style href=a.css onload=\"this.onload=null;this.rel='stylesheet'\">",

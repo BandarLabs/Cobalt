@@ -85,11 +85,12 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The limits the browser ships with. Chosen in the measurement spike:
-    /// a 2 MiB page parses in tens of milliseconds on the host and stays
-    /// well under the memory budget, and no real article comes near them.
+    /// The limits the browser ships with. The longest articles of an
+    /// encyclopaedia have three megabytes of markup with a quarter of one of
+    /// text, so the first of these is above that and the others stop what
+    /// would need more memory than a reader has.
     pub const DEFAULT: Self = Self {
-        max_input_bytes: 2 * 1024 * 1024,
+        max_input_bytes: 4 * 1024 * 1024,
         max_nodes: 120_000,
         max_depth: 96,
         max_text_bytes: 1024 * 1024,

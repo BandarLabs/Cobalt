@@ -457,14 +457,75 @@ fn with_letters() -> Options<'static> {
 }
 /// The pixels of `part` of a drawing that is `size` large.
 pub fn paint(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
-    or_none(|| painted(tree, size, part))
+    or_none(|| {
+        let (more, scale) = with_room(tree, size, part);
+        let all = painted(tree, scale, more)?;
+        if more == part {
+            return Some(all);
+        }
+        let row = more.width() * 4;
+        let from = (part.left - more.left) as usize * 4;
+        let rows = all.chunks_exact(row).skip((part.top - more.top) as usize);
+        let own = rows
+            .take(part.height())
+            .map(|r| &r[from..from + part.width() * 4]);
+        Some(own.collect::<Vec<_>>().concat())
+    })
 }
-fn painted(tree: &Tree, size: [u32; 2], part: Area) -> Option<Vec<u8>> {
+fn at_part(scale: Transform, part: Area) -> Transform {
+    scale.post_translate(-part.left as f32, -part.top as f32)
+}
+/// The part, or a larger one that begins there. The library cuts all layers to
+/// five times what it paints on, and the last few rows of a high drawing would
+/// have none with effects in them that do not stand such a cut.
+///
+/// Where a region ends right between two pixels the library may count one more
+/// for its effects than for its layer. As large as a hair more or less of it
+/// ends elsewhere, which nobody sees, while one that is painted at half its size
+/// is soft, and a line of one pixel in it becomes a strip of three.
+///
+/// A larger part has to fit in the room of one drawing. Beside a few rows of
+/// one that a page has made as high as a mountain it would not fit in any.
+fn with_room(tree: &Tree, size: [u32; 2], part: Area) -> (Area, Transform) {
+    const HAIRS: [f32; 7] = [1.0, 1.0001, 0.9999, 1.0003, 0.9997, 1.0006, 0.9994];
     let own = tree.size();
     let [w, h] = size.map(|x| x as f32);
     let scale = Transform::from_scale(w / own.width(), h / own.height());
+    let agrees = |scale: Transform, a: Area| {
+        let size = [a.width() as u32, a.height() as u32];
+        regions_agree(tree, at_part(scale, a), size)
+    };
+    if agrees(scale, part) {
+        return (part, scale);
+    }
+    // Two parts before it and three from there on, and some more for what
+    // reaches out of the drawing.
+    let enough = |from: i32, to: i32, all: u32| {
+        let all = i64::from(all);
+        let (before, after) = (i64::from(from).max(0), (all - i64::from(from)).max(0));
+        let least = (before / 2).max(after / 3) + all / 8 + 8;
+        from + i32::try_from(least).unwrap_or(0).max(to - from)
+    };
+    let more = Area::new(
+        part.left,
+        part.top,
+        enough(part.left, part.right, size[0]),
+        enough(part.top, part.bottom, size[1]),
+    );
+    let has_room = bytes(more.width() as f32, more.height() as f32) <= ROOM;
+    let more = has_room.then_some(more);
+    for by in HAIRS {
+        let scale = scale.post_scale(by, by);
+        let mut either = [Some(part), more].into_iter().flatten();
+        if let Some(a) = either.find(|&a| agrees(scale, a)) {
+            return (a, scale);
+        }
+    }
+    (part, scale)
+}
+fn painted(tree: &Tree, scale: Transform, part: Area) -> Option<Vec<u8>> {
     let (width, height) = (part.width() as u32, part.height() as u32);
-    let to = scale.post_translate(-part.left as f32, -part.top as f32);
+    let to = at_part(scale, part);
     let canvas = bytes(width as f32, height as f32);
     let mut out = Pixmap::new(width, height)?;
     let soft = softness(tree, scale);
@@ -517,6 +578,63 @@ mod tests {
         paint(&tree, size, Area::new(0, 0, w, h))
     }
 
+    #[test]
+    fn a_part_of_a_drawing_with_effects_is_as_sharp_as_the_whole() {
+        let tiles = [(54, 174, 't'), (174, 294, 'u')].map(|(x, y, id)| {
+            format!(
+                "<filter id='{id}' x='{x}' y='{}' width='108' height='114' \
+                 filterUnits='userSpaceOnUse'><feOffset dy='-1'/>\
+                 <feComposite in2='SourceAlpha' operator='arithmetic' k2='-1' k3='1'/>\
+                 <feBlend in2='SourceGraphic'/></filter><g filter='url(#{id})'>\
+                 <rect x='{x}' y='{y}' width='108' height='108' rx='10'/></g>",
+                y - 4
+            )
+        });
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='576' height='576'>{}</svg>",
+            tiles.concat()
+        );
+        let tree = read(&svg).expect("a drawing");
+        for size in 1150..1190 {
+            for top in [0, size / 3, size / 2] {
+                let part = Area::new(0, top, size, size * 3 / 4);
+                let (a, scale) = with_room(&tree, [size as u32; 2], part);
+                let own = [a.width() as u32, a.height() as u32];
+                assert!(regions_agree(&tree, at_part(scale, a), own), "{size} {top}");
+            }
+        }
+    }
+    #[test]
+    fn a_part_of_an_endless_drawing_takes_no_more_room_than_a_drawing_may() {
+        let tree = read(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='90'>\
+             <filter id='f'><feFlood result='a'/><feComposite in='SourceGraphic' in2='a' \
+             operator='arithmetic' k2='1'/></filter>\
+             <rect width='90' height='90' filter='url(#f)'/></svg>",
+        )
+        .expect("a drawing");
+        for size in [3000, 30_000, 300_000] {
+            for from in [0, size / 2, size - 90] {
+                let part = Area::new(from, from, from + 90, from + 90);
+                let (a, _) = with_room(&tree, [size as u32; 2], part);
+                let room = bytes(a.width() as f32, a.height() as f32);
+                assert!(room <= ROOM, "{size} from {from}: {room} bytes");
+            }
+        }
+    }
+    #[test]
+    fn a_drawing_in_another_may_reach_past_its_own_box() {
+        let at = |overflow: &str| {
+            let inner = format!(
+                "<svg x='4' y='4' width='2' height='2' overflow='{overflow}'>\
+                 <rect x='-3' width='8' height='2'/></svg>"
+            );
+            let all = drawn(&inner, [10, 10]).expect("it is painted");
+            [2, 5].map(|x| all[(5 * 10 + x) * 4 + 3])
+        };
+        assert_eq!(at("visible"), [255; 2]);
+        assert_eq!(at("hidden"), [0, 255]);
+    }
     #[test]
     fn words_in_a_drawing_are_painted() {
         let tree = read(
@@ -709,6 +827,29 @@ mod tests {
                  <g filter='url(#s)'><circle cx='5.3' cy='5' r='4.1'/></g>";
         for size in 1..300 {
             assert!(drawn(g, [size, size + 7]).is_some(), "at {size}");
+        }
+    }
+    #[test]
+    fn the_last_rows_of_a_high_drawing_with_effects_are_those_of_the_whole() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'>\
+             <filter id='f' x='3' y='3' width='54' height='54' filterUnits='userSpaceOnUse'>\
+             <feOffset dy='2'/><feGaussianBlur stdDeviation='1'/>\
+             <feComposite in2='SourceAlpha' operator='arithmetic' k2='1' k3='-1'/></filter>\
+             <g filter='url(#f)'><rect x='6' y='6' width='48' height='48'/></g></svg>";
+        let tree = read(svg).unwrap();
+        let whole = paint(&tree, [600, 600], Area::new(0, 0, 600, 600)).unwrap();
+        for (top, bottom) in [(500, 590), (520, 570), (250, 300)] {
+            let part = Area::new(40, top, 440, bottom);
+            let own = paint(&tree, [600, 600], part).expect("it is painted");
+            let rows = whole.chunks_exact(600 * 4).skip(top as usize);
+            let all = rows.take((bottom - top) as usize);
+            let all: Vec<_> = all.flat_map(|r| &r[160..1760]).copied().collect();
+            assert!(all.iter().any(|v| *v > 0));
+            assert_eq!(own.len(), all.len());
+            // The library may round where the effect ends to the row beside it.
+            let far = own.iter().zip(&all).filter(|(a, b)| a.abs_diff(**b) > 2);
+            let row = 400 * 4;
+            assert!(far.count() <= row, "{top}");
         }
     }
     #[test]

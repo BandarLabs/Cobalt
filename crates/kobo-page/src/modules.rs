@@ -73,8 +73,6 @@ pub enum For {
     Import(Obj, Phase),
     /// A worker's: it runs this and nothing before it.
     Worker,
-    /// Nobody's: the page wants to have it early.
-    Nobody,
 }
 /// `None` when something could not be fetched, `Err` when something could not
 /// be read.
@@ -260,7 +258,9 @@ fn root_of(vm: &mut Vm, g: u32) -> Vec<ModuleId> {
 /// Notes that a graph needs what is behind `key`, and asks for it if nobody
 /// has.
 fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
-    let allowed = modules(vm).map.contains_key(&key) || crate::csp::may_import(vm, &key.0, key.1);
+    let is_there = modules(vm).map.contains_key(&key);
+    let of_worker = matches!(graph(vm, g).whose, For::Worker);
+    let allowed = is_there || may_import(vm, (&key.0, None), key.1, of_worker);
     match modules(vm).map.get(&key) {
         Some(&Entry::Ready(m)) => next.push(m),
         Some(Entry::Wrong(_)) => graph(vm, g).wrong = true,
@@ -273,19 +273,80 @@ fn want(vm: &mut Vm, g: u32, key: Key, next: &mut Vec<ModuleId>) {
             graph(vm, g).wrong = true;
         }
         None => {
-            let mut request = Request::get(&key.0);
-            request.initiator = "script";
-            request.rank = Rank::Later;
-            request.headers.push(("Accept".into(), "*/*".into()));
-            crate::script::ask_across(vm, &mut request);
-            let request = page(vm).sign(request);
-            let id = page(vm).wire.borrow_mut().start(request);
-            page(vm)
-                .scripts
-                .expect(id, crate::script::Coming::Module(key.0.clone(), key.1));
-            modules(vm).map.insert(key.clone(), Entry::Fetching);
+            ask_for(vm, &key, of_worker);
             graph(vm, g).waiting.insert(key);
         }
+    }
+}
+/// A module that a service worker was installed with, as if it had just come.
+#[cfg(feature = "offline")]
+fn from_kept(vm: &mut Vm, job: Value) -> Res<()> {
+    let job = vm.collect(job)?;
+    let url = vm.to_text(job[0])?.to_string();
+    let kinds = [Type::JavaScript, Type::Json, Type::Css, Type::Text];
+    let kind = vm.to_uint32(job[1])? as usize;
+    let kind = *kinds.get(kind).unwrap_or(&Type::JavaScript);
+    let got = crate::workers::kept_module(vm, &url).ok_or_else(|| "it is gone".to_string());
+    arrived(vm, (url, kind), got)
+}
+fn ask_for(vm: &mut Vm, key: &Key, of_worker: bool) {
+    let mut request = Request::get(&key.0);
+    request.initiator = "script";
+    request.rank = Rank::Later;
+    request.headers.push(("Accept".into(), "*/*".into()));
+    request.across("");
+    #[cfg(feature = "offline")]
+    if crate::workers::is_service(vm) {
+        // What it has had before is there without the network.
+        if crate::workers::has_module(vm, &key.0) {
+            let job = vec![vm.new_str(&key.0), Value::from_u32(key.1 as u32)];
+            let job = vm.new_array(job);
+            crate::task::queue(vm, from_kept, job.into());
+            modules(vm).map.insert(key.clone(), Entry::Fetching);
+            return;
+        }
+        request.credentials = false;
+    }
+    request.dest = match key.1 {
+        Type::JavaScript => "script",
+        Type::Css => "style",
+        Type::Json => "json",
+        Type::Text => "text",
+    };
+    if let Some(maker) = crate::workers::maker_doc(vm).filter(|_| of_worker) {
+        request.ways = crate::csp::Ways::of(page(vm), maker, crate::csp::What::Worker);
+    }
+    let request = page(vm).sign(request);
+    let id = page(vm).wire.borrow_mut().start(request);
+    page(vm)
+        .scripts
+        .expect(id, crate::script::Coming::Module(key.0.clone(), key.1));
+    modules(vm).map.insert(key.clone(), Entry::Fetching);
+}
+/// Fetches one module and nothing that it imports, for whoever is going to want
+/// it. Tells whether it is there, or `None` when that is yet to be seen, for
+/// which see [`crate::preload::module_came`].
+pub fn early(vm: &mut Vm, url: &str, kind: Type, integrity: &str) -> Option<bool> {
+    let key = (url.to_string(), kind);
+    match modules(vm).map.get(&key) {
+        // One that cannot be read has come all the same.
+        Some(Entry::Ready(_) | Entry::Wrong(_)) => Some(true),
+        Some(Entry::Fetching) => None,
+        None => {
+            if !integrity.is_empty() {
+                modules(vm).sums.insert(key.clone(), integrity.into());
+            }
+            ask_for(vm, &key, false);
+            None
+        }
+    }
+}
+/// Whether the page's rules let a module be imported. `of_worker` says that it
+/// is the script of a worker that wants to have it before it runs.
+fn may_import(vm: &mut Vm, url: (&str, Option<&str>), kind: Type, of_worker: bool) -> bool {
+    match of_worker {
+        true => crate::csp::may_bring_worker(vm, url, kind),
+        false => crate::csp::may_import(vm, url, kind),
     }
 }
 /// Follows the imports of these modules.
@@ -306,17 +367,30 @@ fn look(vm: &mut Vm, g: u32, mut next: Vec<ModuleId>) {
 }
 
 /// The text of a module came, or did not.
-pub fn arrived(vm: &mut Vm, key: Key, got: Result<(Head, Vec<u8>), String>) -> Res<()> {
+pub fn arrived(vm: &mut Vm, key: Key, mut got: Result<(Head, Vec<u8>), String>) -> Res<()> {
+    let moved = got.as_ref().ok().map(|g| g.0.url.clone());
+    if let Some(moved) = moved.filter(|to| crate::csp::went_on(&key.0, to)) {
+        let all = &modules(vm).graphs;
+        let mut of = all.iter().filter(|g| g.waiting.contains(&key));
+        let of_worker = of.any(|g| matches!(g.whose, For::Worker));
+        if !may_import(vm, (&moved, Some(&key.0)), key.1, of_worker) {
+            got = Err("the page's own rules do not allow it".into());
+        }
+    }
     let all = modules(vm);
     let given = all.sums.remove(&key);
     let sums = given.or_else(|| all.import_map.integrity.get(&key.0).cloned());
+    #[cfg(feature = "offline")]
+    let kept = match crate::workers::is_service(vm) {
+        true => got.as_ref().ok().cloned(),
+        false => None,
+    };
     let mut cut = Ok(());
     let entry = match got {
         Ok((head, body)) => {
             let mime = crate::script::essence(&head.kind().unwrap_or_default());
             if (200..300).contains(&head.status)
                 && key.1.accepts(&mime)
-                && crate::script::may_read(vm, &key.0, &head)
                 && sums.is_none_or(|s| crate::fetch::sha::matches(&body, &s))
             {
                 let url = if head.url.is_empty() {
@@ -342,7 +416,12 @@ pub fn arrived(vm: &mut Vm, key: Key, got: Result<(Head, Vec<u8>), String>) -> R
         }
         Err(_) => None,
     };
+    #[cfg(feature = "offline")]
+    if let (Some(Entry::Ready(_)), Some((head, text))) = (&entry, kept) {
+        crate::workers::keep_module(vm, &key.0, &head, &text);
+    }
     let failed = entry.is_none();
+    crate::preload::module_came(vm, &key.0, key.1, !failed);
     let wrong = matches!(entry, Some(Entry::Wrong(_)));
     let all = modules(vm);
     match entry {
@@ -432,7 +511,6 @@ fn give(vm: &mut Vm, whose: For, id: u32, found: Found) {
             modules(vm).done.push((id, whose, found));
             vm.enqueue_host(answer, vec![Value::num(id.into())], false);
         }
-        For::Nobody => {}
     }
 }
 /// What is wrong with the first module, in the order they would run, that
@@ -492,6 +570,11 @@ fn link(vm: &mut Vm, m: ModuleId) -> Result<ModuleId, Value> {
 /// Set as the engine's `on_import`.
 pub fn on_import(vm: &mut Vm, import: Import) -> Res<()> {
     let wish = |vm: &mut Vm| {
+        // All that it consists of has to be known when it is installed.
+        #[cfg(feature = "offline")]
+        if crate::workers::is_service(vm) {
+            return Err(vm.type_error("A service worker cannot import anything while it runs"));
+        }
         if let Some((key, _)) = import.attributes.iter().find(|a| a.0 != "type") {
             return Err(vm.type_error(&format!("Import attribute '{key}' is not supported")));
         }

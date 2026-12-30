@@ -333,3 +333,315 @@ fn a_box_placed_by_hand_is_measured_from_the_area_it_names() {
     );
     assert_eq!(p.at(over), [20.0, 0.0, 80.0, 10.0]);
 }
+
+/// Lines from top to bottom that follow each other to the left or the right.
+fn down(from_right: bool) -> Mode {
+    Mode {
+        vertical: true,
+        from_right,
+        reversed: false,
+    }
+}
+fn aligned(style: Style, side: AlignItems) -> Style {
+    let mut t = style.tracks.as_deref().cloned().unwrap_or_default();
+    t.align_self = Some(side);
+    Style {
+        tracks: Some(Rc::new(t)),
+        ..style
+    }
+}
+
+#[test]
+fn an_item_stands_at_its_own_start_or_that_of_the_grid_as_it_asks_for() {
+    let mut look = columns(&[px(100.0)]);
+    look.rows = template(&[px(50.0)]);
+    let mut own = sized(20.0, 10.0);
+    own.mode.reversed = true;
+    let at = |side: AlignItems, is_safe: bool, wide: f32| {
+        let mut s = own.clone();
+        s.size[0] = Len::Px(wide);
+        let mut t = Tracks {
+            justify_self: Some(side),
+            ..Tracks::default()
+        };
+        t.safe.own[0] = is_safe;
+        s.tracks = Some(Rc::new(t));
+        let mut p = Page::new(block());
+        let g = p.add(p.root, grid(look.clone()));
+        let k = p.add(g, s);
+        p.at(k)[0]
+    };
+    assert_eq!(at(AlignItems::Start, false, 20.0), 0.0);
+    assert_eq!(at(AlignItems::SelfStart, false, 20.0), 80.0);
+    assert_eq!(at(AlignItems::SelfEnd, false, 20.0), 0.0);
+    assert_eq!(at(AlignItems::Right, false, 20.0), 80.0);
+    // One that is too wide goes out on both sides, unless it is to be safe.
+    assert_eq!(at(AlignItems::Center, false, 140.0), -20.0);
+    assert_eq!(at(AlignItems::Center, true, 140.0), 0.0);
+}
+
+#[test]
+fn items_of_a_row_stand_on_their_last_lines_as_well_as_on_their_first() {
+    for (side, tops) in [
+        (AlignItems::Baseline, [0.0, 0.0]),
+        (AlignItems::LastBaseline, [10.0, 0.0]),
+    ] {
+        let mut look = columns(&[px(50.0), px(50.0)]);
+        look.align_items = Some(side);
+        let (mut p, _, all) = page(grid(look), &["a", "aaaa bbbb"]);
+        assert_eq!(all.iter().map(|&k| p.at(k)[1]).collect::<Vec<_>>(), tops);
+    }
+}
+
+#[test]
+fn items_of_a_column_of_lines_that_run_down_stand_on_the_middle_of_their_letters() {
+    for from_right in [false, true] {
+        let mut look = columns(&[px(50.0), px(50.0)]);
+        look.align_items = Some(AlignItems::Baseline);
+        let mut look = grid(look);
+        look.mode = down(from_right);
+        look.size[0] = Len::Px(60.0);
+        let mut p = Page::new(block());
+        let g = p.add(p.root, look);
+        let all = [10.0, 30.0].map(|size| {
+            let mut s = block();
+            s.mode = down(from_right);
+            s.font = Rc::new(Font {
+                size,
+                ..Font::default()
+            });
+            let k = p.add(g, s.clone());
+            let mut t = s.anonymous(Display::Inline);
+            t.font = s.font;
+            p.put(k, Kind::Text("a".into()), t);
+            k
+        });
+        let middles = all.map(|k| {
+            let [x, _, w, _] = p.at(k);
+            x + w / 2.0
+        });
+        assert_eq!(middles, if from_right { [45.0; 2] } else { [15.0; 2] });
+    }
+}
+
+#[test]
+fn a_box_placed_by_hand_within_an_item_is_measured_from_the_area_it_names() {
+    let mut look = columns(&[px(20.0), px(30.0)]);
+    look.rows = template(&[px(10.0), px(40.0)]);
+    let mut look = grid(look);
+    look.position = Position::Relative;
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let k = p.add(g, block());
+    let line = |n: i32| [Spot::Line(n), Spot::Line(n + 1)];
+    let mut s = item(line(2), line(2));
+    s.position = Position::Absolute;
+    s.inset = [Len::ZERO; 4];
+    let out = p.add(k, s);
+    assert_eq!(p.at(out), [20.0, 10.0, 30.0, 40.0]);
+}
+
+#[test]
+fn a_box_placed_by_hand_without_a_place_stands_in_the_grid_as_an_item_would() {
+    let mut look = columns(&[px(50.0)]);
+    look.rows = template(&[px(50.0)]);
+    look.justify_items = Some(AlignItems::Center);
+    let mut look = grid(look);
+    look.size[1] = Len::Px(60.0);
+    let mut s = aligned(sized(20.0, 10.0), AlignItems::End);
+    s.position = Position::Absolute;
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let out = p.add(g, s);
+    assert_eq!(p.at(out), [40.0, 50.0, 20.0, 10.0]);
+}
+
+#[test]
+fn shares_of_margins_and_padding_are_of_how_long_the_lines_around_are() {
+    let mut look = columns(&[px(80.0)]);
+    look.rows = template(&[px(20.0)]);
+    let mut look = grid(look);
+    look.mode = down(false);
+    let mut s = block();
+    s.padding[3] = Len::Part(0.25);
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let k = p.add(g, s);
+    p.at(k);
+    assert_eq!(p.flow.place(k).padding[3], 20.0);
+}
+
+#[test]
+fn an_item_with_lines_that_run_down_makes_its_column_as_wide_as_they_are_deep_in_the_rows() {
+    let mut look = columns(&[AUTO]);
+    look.justify_content = Some(AlignContent::Start);
+    let mut look = grid(look);
+    look.size[1] = Len::Px(40.0);
+    let mut p = Page::new(block());
+    let g = p.add(p.root, look);
+    let mut s = block();
+    s.mode = down(false);
+    let k = p.add(g, s.clone());
+    p.text(k, "aaa bbb ccc");
+    assert_eq!(p.at(k), [0.0, 0.0, 30.0, 40.0]);
+}
+
+#[test]
+fn items_over_several_tracks_stand_on_the_room_that_was_put_between_those() {
+    let mut look = columns(&[px(20.0), px(20.0), px(20.0)]);
+    look.justify_content = Some(AlignContent::SpaceBetween);
+    let mut p = Page::new(block());
+    let g = p.add(p.root, grid(look));
+    let k = p.add(g, item([Spot::Line(1), Spot::Line(3)], Default::default()));
+    p.text(k, "aaaaa b");
+    assert_eq!(p.at(k), [0.0, 0.0, 60.0, 20.0]);
+}
+
+#[test]
+fn a_box_as_wide_as_its_contents_has_room_for_shares_in_its_padding() {
+    let mut p = Page::new(block());
+    let mut s = block();
+    s.float = Float::Left;
+    s.padding[3] = Len::Part(0.2);
+    let k = p.add(p.root, s);
+    p.text(k, "aa bb");
+    assert_eq!(p.at(k), [0.0, 0.0, 70.0, 10.0]);
+}
+
+#[test]
+fn auto_insets_use_the_named_grid_area() {
+    let look = Style {
+        position: Position::Relative,
+        ..grid(columns(&[px(20.0), px(30.0)]))
+    };
+    let (mut p, g, _) = page(look, &["a", "b"]);
+    let over = p.add(
+        g,
+        Style {
+            position: Position::Absolute,
+            size: [Len::Px(10.0); 2],
+            ..item([Spot::Line(2), Spot::Line(3)], [Spot::Auto, Spot::Auto])
+        },
+    );
+    assert_eq!(p.at(over), [20.0, 0.0, 10.0, 10.0]);
+}
+
+#[test]
+fn only_a_containing_grid_supplies_lines_to_an_absolute_child() {
+    let vertical = Mode {
+        vertical: true,
+        from_right: true,
+        reversed: false,
+    };
+    for mode in [vertical, Mode::default()] {
+        for (position, start) in [
+            (Position::Static, [2.0, 3.0]),
+            (Position::Relative, [10.0, 6.0]),
+        ] {
+            let mut tracks = columns(&[px(3.0), px(14.0), px(3.0)]);
+            tracks.rows = template(&[px(2.0), px(20.0), px(2.0)]);
+            let look = Style {
+                mode: vertical,
+                position,
+                border: [1.0; 4],
+                padding: [2.0, 1.0, 2.0, 1.0].map(Len::Px),
+                size: [Len::Px(30.0), Len::Px(22.0)],
+                ..grid(tracks)
+            };
+            let (mut p, g, _) = page(look, &[]);
+            let child = p.add(
+                g,
+                Style {
+                    position: Position::Absolute,
+                    mode,
+                    tracks: Some(Rc::new(Tracks {
+                        column: [Spot::Line(2), Spot::Line(3)],
+                        row: [Spot::Line(2), Spot::Line(3)],
+                        align_self: Some(AlignItems::LastBaseline),
+                        ..Tracks::default()
+                    })),
+                    ..sized(6.0, 8.0)
+                },
+            );
+            assert_eq!(p.at(child), [start[0], start[1], 6.0, 8.0]);
+        }
+    }
+}
+
+#[test]
+fn a_relative_grid_holds_fixed_children_only_when_it_establishes_a_fixed_containing_block() {
+    for (holds_fixed, start) in [(false, 6.0), (true, 26.0)] {
+        let mut tracks = columns(&[px(20.0), px(20.0)]);
+        tracks.rows = template(&[px(20.0), px(20.0)]);
+        let look = Style {
+            position: Position::Relative,
+            holds_fixed,
+            border: [2.0; 4],
+            padding: [Len::Px(4.0); 4],
+            ..grid(tracks)
+        };
+        let (mut p, g, _) = page(look, &[]);
+        let child = p.add(
+            g,
+            Style {
+                position: Position::Fixed,
+                size: [Len::Px(10.0); 2],
+                ..item([Spot::Line(2), Spot::Auto], [Spot::Line(2), Spot::Auto])
+            },
+        );
+        assert_eq!(p.at(child), [start, start, 10.0, 10.0]);
+    }
+}
+
+#[test]
+fn overlapping_items_block_column_rules_without_renumbering_them() {
+    let mut p = Page::new(block());
+    let g = p.add(
+        p.root,
+        Style {
+            has_lines: true,
+            gap: [Len::Px(5.0); 2],
+            ..grid(Tracks {
+                rows: template(&[px(20.0); 3]),
+                ..columns(&[px(16.0); 5])
+            })
+        },
+    );
+    for line in [1, 2] {
+        p.add(
+            g,
+            item(
+                [Spot::Line(line), Spot::Span(3)],
+                [Spot::Line(2), Spot::Span(1)],
+            ),
+        );
+    }
+    p.add(
+        g,
+        item(
+            [Spot::Line(3), Spot::Span(2)],
+            [Spot::Line(1), Spot::Span(3)],
+        ),
+    );
+    p.flow.lay_out();
+    let columns: Vec<_> = p.flow.gaps(g).iter().filter(|g| !g.is_row).collect();
+    assert_eq!(columns.len(), 4);
+    let middles: Vec<_> = columns.iter().map(|g| (g.nth, g.of, g.middle)).collect();
+    assert_eq!(
+        middles,
+        [(0, 4, 18.5), (1, 4, 39.5), (2, 4, 60.5), (3, 4, 81.5)]
+    );
+    // The two items in the second row overlap, and the end of the one does not
+    // uncover what the other still stands on.
+    let covered = |n: usize| columns[n].parts.iter().map(|p| p.is_covered);
+    let covered: Vec<Vec<bool>> = (0..4).map(|n| covered(n).collect()).collect();
+    assert_eq!(
+        covered,
+        [
+            [false, true, false],
+            [false, true, false],
+            [true, true, true],
+            [false, false, false],
+        ]
+    );
+}

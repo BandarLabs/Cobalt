@@ -4,11 +4,11 @@ use super::read::{self, color, is_clear, number, parts, px, size, Picture, Shado
 use crate::css::cascade::{self, Key, Names};
 use crate::css::matrix::{self, M};
 use crate::css::value::{tokens, Cur};
-use crate::css::{compute, props};
+use crate::css::{compute, grammar, props};
 use kobo_dom::token::Token;
 use kobo_js::Vm;
 use kobo_paint::raster::Blend;
-use kobo_paint::scene::{Color, DropShadow, LineStyle, Tint};
+use kobo_paint::scene::{Bend, Color, DropShadow, LineStyle, Tint};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -52,6 +52,10 @@ names! {
     BorderTopRight "border-top-right-radius"
     BorderBottomRight "border-bottom-right-radius"
     BorderBottomLeft "border-bottom-left-radius"
+    BendTopLeft "corner-top-left-shape"
+    BendTopRight "corner-top-right-shape"
+    BendBottomRight "corner-bottom-right-shape"
+    BendBottomLeft "corner-bottom-left-shape"
     BorderCollapse "border-collapse"
     BorderImageSource "border-image-source"
     BorderImageSlice "border-image-slice"
@@ -62,9 +66,14 @@ names! {
     Clip "clip"
     ClipPath "clip-path"
     Color "color"
+    ColumnRuleBreak "column-rule-break"
     ColumnRuleColor "column-rule-color"
     ColumnRuleStyle "column-rule-style"
     ColumnRuleWidth "column-rule-width"
+    RowRuleBreak "row-rule-break"
+    RowRuleColor "row-rule-color"
+    RowRuleStyle "row-rule-style"
+    RowRuleWidth "row-rule-width"
     CounterIncrement "counter-increment"
     CounterReset "counter-reset"
     CounterSet "counter-set"
@@ -77,7 +86,6 @@ names! {
     BackdropFilter "backdrop-filter"
     BackfaceVisibility "backface-visibility"
     Isolation "isolation"
-    LineClamp "line-clamp"
     ListStyleImage "list-style-image"
     ListStylePosition "list-style-position"
     ListStyleType "list-style-type"
@@ -92,6 +100,7 @@ names! {
     ObjectFit "object-fit"
     ObjectPosition "object-position"
     ImageRendering "image-rendering"
+    OffsetPath "offset-path"
     Opacity "opacity"
     OutlineColor "outline-color"
     OutlineOffset "outline-offset"
@@ -196,6 +205,8 @@ pub enum Cut {
     /// Radii and the middle, or how far to the nearest side.
     Ellipse([Option<Size>; 2], [Size; 2], bool),
     Polygon(Vec<[Size; 2]>),
+    /// A `path()` or a `shape()` as it was written.
+    Line(Box<str>),
 }
 /// How far the parts of a border picture reach into the box.
 #[derive(Clone, Debug, PartialEq)]
@@ -259,6 +270,8 @@ pub struct Moves {
     pub rotate: Rc<str>,
     pub scale: Rc<str>,
     pub transform: Rc<str>,
+    /// It has an `offset-path`, of which the layout knows more.
+    pub is_along: bool,
 }
 /// How a box is painted.
 #[derive(Clone, Debug, PartialEq)]
@@ -274,6 +287,7 @@ pub struct Skin {
     pub border_styles: [LineStyle; 4],
     pub border_picture: Option<Rc<BorderPicture>>,
     pub radii: Option<[[Size; 2]; 4]>,
+    pub bends: [Bend; 4],
     pub shadows: Vec<Shadow>,
     pub outline: Option<Outline>,
     pub effects: Option<Effects>,
@@ -306,6 +320,7 @@ impl Skin {
             border_styles: [LineStyle::None; 4],
             border_picture: None,
             radii: None,
+            bends: Default::default(),
             shadows: Vec::new(),
             outline: None,
             effects: None,
@@ -369,6 +384,7 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         border_styles: [LineStyle::None; 4],
         border_picture: None,
         radii: None,
+        bends: Default::default(),
         shadows: own(vm, P::BoxShadow).map_or(Vec::new(), |t| read::shadows(&t)),
         outline: None,
         effects: None,
@@ -377,8 +393,9 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         mask: Vec::new(),
         stencil: None,
     };
+    let mut count = 1;
     if is(P::BackgroundImage) {
-        d.layers = layers(vm, k, BACKGROUND);
+        (d.layers, count) = layers(vm, k, BACKGROUND);
         for p in [P::BackgroundAttachment, P::BackgroundBlendMode] {
             let Some(t) = own(vm, p) else { continue };
             let all: Vec<&str> = t.split(", ").collect();
@@ -392,7 +409,7 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         }
     }
     if is(P::MaskImage) {
-        d.mask = layers(vm, k, MASK);
+        d.mask = layers(vm, k, MASK).0;
         if let Some(t) = own(vm, P::MaskComposite).filter(|_| d.mask.len() > 1) {
             let all: Vec<&str> = t.split(", ").collect();
             let last = d.mask.len() - 1;
@@ -425,7 +442,11 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         }
     }
     if let Some(t) = own(vm, P::BackgroundClip) {
-        d.background_clip = area(t.rsplit(", ").next(), Area::Border);
+        // The color shares the bottom image's clip. Even a layer with
+        // no picture counts, and a shorter list of clips repeats.
+        let mut clips = t.split(", ");
+        let index = count.saturating_sub(1) % clips.clone().count();
+        d.background_clip = area(clips.nth(index), Area::Border);
     }
     let sides = [
         (P::BorderTopStyle, P::BorderTopColor),
@@ -453,6 +474,18 @@ pub fn skin(vm: &mut Vm, k: Key) -> Skin {
         let all = corners.map(|c| radius(&get(vm, k, c)));
         if all.iter().flatten().any(|s| *s != read::NONE) {
             d.radii = Some(all);
+            let bends = [
+                P::BendTopLeft,
+                P::BendTopRight,
+                P::BendBottomRight,
+                P::BendBottomLeft,
+            ];
+            for (i, p) in bends.into_iter().enumerate().filter(|b| is(b.1)) {
+                d.bends[i] = Bend::new(grammar::bend(&get(vm, k, p)) as f32);
+                if let (true, Some(r)) = (d.bends[i].is_square(), &mut d.radii) {
+                    r[i] = [read::NONE; 2];
+                }
+            }
         }
     }
     if is(P::BorderImageSource) {
@@ -563,12 +596,12 @@ const MASK: [P; 7] = [
     P::MaskOrigin,
     P::MaskClip,
 ];
-/// The pictures of a background or a mask.
-fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> Vec<Layer> {
+/// The visible pictures and the number of layers, including `none`.
+fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
     let image = get(vm, k, all[0]);
     let both = matches!(all[1], P::MaskPosition);
     if &*image == "none" {
-        return Vec::new();
+        return (Vec::new(), 1);
     }
     let image = tokens(&image);
     let pictures = parts(&image)
@@ -588,6 +621,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> Vec<Layer> {
     };
     let word = |c: Cur| c.word().map(|w| w.to_string());
     let mut out = Vec::new();
+    let count = pictures.len();
     for (i, picture) in pictures.into_iter().enumerate() {
         if picture == Picture::None {
             continue;
@@ -647,7 +681,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> Vec<Layer> {
             less: false,
         });
     }
-    out
+    (out, count)
 }
 
 // ---- Effects ----
@@ -674,7 +708,8 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
     }
     let none: Rc<str> = "none".into();
     let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(|p| own(vm, p));
-    if moves.iter().any(Option::is_some) {
+    let is_along = own(vm, P::OffsetPath).is_some();
+    if is_along || moves.iter().any(Option::is_some) {
         let [transform, rotate, scale, translate] = moves;
         let origin = get(vm, k, P::TransformOrigin);
         let toks = tokens(&origin);
@@ -693,6 +728,7 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
             rotate: rotate.unwrap_or(none.clone()),
             scale: scale.unwrap_or(none.clone()),
             transform: transform.unwrap_or(none),
+            is_along,
         }));
     }
     if let Some(t) = own(vm, P::Filter) {
@@ -732,15 +768,7 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
         let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
         t.seen_from = Some((far as f32, [one(), one()]));
     }
-    // What is painted as one is flat, whatever it says.
-    t.keeps = own(vm, P::TransformStyle).is_some_and(|t| &*t == "preserve-3d")
-        && e.opacity == 1.0
-        && e.filter.is_none()
-        && e.blur == 0.0
-        && e.shadow.is_none()
-        && e.cut.is_none()
-        && e.blend == Blend::Normal
-        && own(vm, P::OverflowX).is_none_or(|t| &*t == "visible");
+    t.keeps = own(vm, P::TransformStyle).is_some() && super::depth::keeps_space(vm, k);
     e.turned = (t != Turned::default()).then_some(t);
     let plain = e.opacity == 1.0
         && e.turned.is_none()
@@ -825,7 +853,11 @@ pub(super) fn filter(t: &str) -> Filters {
     }
 }
 /// What lines go around at the side of a float, from `shape-outside`.
-pub fn around_of(t: &str, margin: f32) -> Option<kobo_flow::style::Around> {
+pub fn around_of(
+    t: &str,
+    margin: f32,
+    corners: &mut dyn FnMut() -> [String; 4],
+) -> Option<kobo_flow::style::Around> {
     use kobo_flow::style::{Around, AroundShape};
     if t == "none" || t.contains("url(") || t.contains("gradient(") {
         return None;
@@ -844,12 +876,33 @@ pub fn around_of(t: &str, margin: f32) -> Option<kobo_flow::style::Around> {
         Size::Sum(a, b) => [*a, *b],
         _ => [0.0; 2],
     };
+    let mut round = None;
     let shape = match cut(&t[from..]) {
         None if t.contains('(') => return None,
-        None => AroundShape::Box,
-        Some(Cut::Inset(s, _)) => AroundShape::Inset([0, 1, 2, 3].map(|i| one(&s[i]))),
+        None => {
+            let all = corners().map(|t| {
+                let toks = tokens(&t);
+                let mut c = Cur::new(&toks);
+                let across = read::read_size(&mut c).unwrap_or(read::NONE);
+                let down = read::read_size(&mut c).unwrap_or(across.clone());
+                [one(&across), one(&down)]
+            });
+            round = Some(all);
+            AroundShape::Box
+        }
+        Some(Cut::Inset(s, r)) => {
+            round = Some(r.map(|r| [one(&r[0]), one(&r[1])]));
+            AroundShape::Inset([0, 1, 2, 3].map(|i| one(&s[i])))
+        }
         Some(Cut::Polygon(p)) => {
             AroundShape::Polygon(p.iter().map(|[x, y]| [one(x), one(y)]).collect())
+        }
+        // One that hangs on the size of the box is not followed.
+        Some(Cut::Line(t)) if t.contains('%') => return None,
+        Some(Cut::Line(t)) => {
+            let line = crate::boxes::along::ring(&t, [0.0; 2])?;
+            let one = |[x, y]: [f32; 2]| [[x, 0.0], [y, 0.0]];
+            AroundShape::Polygon(line.into_iter().map(one).collect())
         }
         Some(Cut::Ellipse(r, at, circle)) => {
             let r = [0, 1].map(|i| r[i].as_ref().map(one));
@@ -860,6 +913,7 @@ pub fn around_of(t: &str, margin: f32) -> Option<kobo_flow::style::Around> {
         shape,
         within,
         margin,
+        round: round.filter(|r| *r != [[[0.0; 2]; 2]; 4]),
     })
 }
 fn cut(t: &str) -> Option<Cut> {
@@ -947,13 +1001,14 @@ fn cut(t: &str) -> Option<Cut> {
         "polygon" => {
             let mut all = Vec::new();
             for mut p in parts(c.toks) {
-                if matches!(p.word().as_deref(), Some("nonzero" | "evenodd")) {
+                if matches!(p.word().as_deref(), Some("nonzero" | "evenodd" | "round")) {
                     continue;
                 }
                 all.push([read::read_size(&mut p)?, read::read_size(&mut p)?]);
             }
             Some(Cut::Polygon(all))
         }
+        "path" | "shape" => Some(Cut::Line(t.into())),
         _ => None,
     }
 }
@@ -972,15 +1027,15 @@ fn around(n: &[Size]) -> Option<[Size; 4]> {
 impl Moves {
     /// The matrix about the corner of the page, for a border box there.
     pub fn matrix(&self, at: [f32; 2], size: [f32; 2]) -> Option<[f32; 6]> {
-        let m = self.whole(at, size);
+        let m = self.whole(at, size, None);
         let middle = [0, 1].map(|i| f64::from(at[i] + size[i] / 2.0));
         let m = super::depth::flat(&m, middle);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
         let still = m.iter().zip(STILL).all(|(a, b)| near(*a, b));
         (!still && m.iter().all(|x| x.is_finite())).then_some(m)
     }
-    /// The same in space.
-    pub fn whole(&self, at: [f32; 2], size: [f32; 2]) -> M {
+    /// The same in space, with what an `offset-path` does.
+    pub fn whole(&self, at: [f32; 2], size: [f32; 2], along: Option<M>) -> M {
         let [w, h] = size;
         let one = |t: &str| -> Option<M> {
             if t == "none" {
@@ -1007,6 +1062,9 @@ impl Moves {
             if let Some(s) = one(&format!("{name}({list})")) {
                 m = matrix::times(&m, &s);
             }
+        }
+        if let Some(t) = along {
+            m = matrix::times(&m, &t);
         }
         if let Some(t) = one(&self.transform) {
             m = matrix::times(&m, &t);
@@ -1094,6 +1152,7 @@ mod tests {
             rotate: "none".into(),
             scale: "none".into(),
             transform: "translate(-50%, calc(100% - 10px))".into(),
+            is_along: false,
         };
         let m = m.matrix([30.0, 40.0], [100.0, 50.0]).expect("it moves");
         assert_eq!(m, [1.0, 0.0, 0.0, 1.0, -50.0, 40.0]);
@@ -1106,6 +1165,7 @@ mod tests {
             rotate: "none".into(),
             scale: "2".into(),
             transform: "none".into(),
+            is_along: false,
         };
         let m = m.matrix([10.0, 10.0], [100.0, 100.0]).expect("it grows");
         assert_eq!(m, [2.0, 0.0, 0.0, 2.0, -60.0, -60.0]);

@@ -200,6 +200,155 @@ fn a_field_on_a_painted_page_opens_the_keyboard_with_what_it_says() {
     glass(&reader);
 }
 
+// Exercise the published tap rectangles and the same letter keys as the
+// reader. Assigning the parsed form value would bypass the painted page.
+fn finger(reader: &mut Reader, name: &str) {
+    let screen = reader.screen.as_ref().expect("a displayed page");
+    let metrics = reader.runner.context().metrics();
+    let layout = screen.layout_with(&metrics, &page_mode::drawn_around(screen));
+    let action = action_id(name);
+    let rect = layout
+        .rect_of_action(action)
+        .unwrap_or_else(|| panic!("no target for {name}"));
+    let (x, y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    assert!(
+        (0..metrics.width).contains(&x) && (0..metrics.height).contains(&y),
+        "{name}"
+    );
+    let hit = layout.hit_test(x, y).expect("a finger hits a control");
+    assert_eq!(hit, action, "{name}");
+    let commands = reader.runner.action(hit);
+    reader.serve(commands);
+}
+
+fn type_query(reader: &mut Reader) -> u32 {
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    let node = page.by_id("query").expect("a query control");
+    assert_eq!(glass(reader).finger_on(node), Some(node));
+    finger(reader, &format!("glass-{node}"));
+    reader.wait();
+    for key in ["kb.r0c2", "kb.space", "kb.r0c7", "kb.r2c5", "kb.r1c7"] {
+        finger(reader, key);
+    }
+    let app = reader.runner.app();
+    let filling = app.filling.as_ref().expect("keyboard on the painted page");
+    assert_eq!(filling.control.node, node);
+    assert_eq!(filling.seen(), "e ink");
+    assert!(!app.form_entry.is_open());
+    node
+}
+
+#[test]
+fn painted_search_submits_the_query_hidden_fields_and_first_button_once() {
+    const BING: &str = "https://www.bing.com/";
+    const RESULT: &str = "https://www.bing.com/search?q=e+ink&form=QBLH&go=one";
+    // Local responses for common search box markup, never a live request.
+    for field in [
+        "<input id=query type=search name=q>",
+        "<textarea id=query name=q rows=1></textarea>",
+    ] {
+        let body = format!(
+            "<!doctype html><form method=get action=/search>{field}
+             <input type=hidden name=form value=QBLH>
+             <button name=go value=one>Search</button>
+             <button name=go value=two>Other</button></form>"
+        );
+        let mut reader = Reader::new(&[(BING, &body), (RESULT, "<p>Results for e ink</p>")]);
+        reader.runner.app_mut().plain = false;
+        reader.open(BING);
+        type_query(&mut reader);
+        assert_eq!(reader.asked, [BING]);
+        finger(&mut reader, "kb.enter");
+        reader.wait();
+        assert_eq!(reader.asked, [BING, RESULT], "{field}");
+        assert!(reader.text().contains("Results for e ink"));
+    }
+}
+
+#[test]
+fn tapping_the_search_button_above_the_keys_sends_the_current_edit() {
+    const FOUND: &str = "https://example.com/search?q=e+ink";
+    let mut reader = painted(&[
+        (
+            HOME,
+            "<form role=search action=/search><textarea id=query name=q rows=1></textarea>
+                <button id=go>Search</button></form>",
+        ),
+        (FOUND, "<p>Found it</p>"),
+    ]);
+    type_query(&mut reader);
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    let button = page.by_id("go").expect("a submit button");
+    finger(&mut reader, &format!("glass-{button}"));
+    reader.wait();
+    assert_eq!(reader.asked, [HOME, FOUND]);
+    assert!(reader.text().contains("Found it"));
+}
+
+#[test]
+fn a_painted_search_can_cancel_enter_or_submit_without_a_second_request() {
+    for event in ["keydown", "submit"] {
+        let body = format!(
+            "<!doctype html><form action=/find>
+             <textarea id=query role=searchbox name=term></textarea>
+             <button>Search</button></form><p id=result>Waiting</p>
+             <script>document.querySelector('form').addEventListener('{event}', e => {{
+               if (e.type === 'keydown' && e.key !== 'Enter') return;
+               e.preventDefault();
+               document.getElementById('result').textContent =
+                 e.type + ' cancelled for ' + document.getElementById('query').value;
+             }});</script>"
+        );
+        let mut reader = painted(&[(HOME, &body)]);
+        type_query(&mut reader);
+        finger(&mut reader, "kb.enter");
+        reader.wait();
+        assert_eq!(reader.asked, [HOME], "{event}");
+        let text = reader.text();
+        assert!(
+            text.contains(&format!("{event} cancelled for e ink")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn closing_or_cancelling_a_search_does_not_send_it() {
+    for (key, kept) in [("fill-close", "e ink"), ("fill-cancel", "")] {
+        let mut reader = painted(&[(
+            HOME,
+            "<form action=/search><textarea id=query inputmode=search name=q></textarea>
+             <button>Search</button></form>",
+        )]);
+        let node = type_query(&mut reader);
+        finger(&mut reader, key);
+        reader.wait();
+        assert_eq!(reader.asked, [HOME]);
+        assert_eq!(glass(&reader).finger_on(node), Some(node));
+        let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+        assert_eq!(page.control(node).unwrap().value, kept, "{key}");
+    }
+}
+
+#[test]
+fn done_in_an_ordinary_multiline_field_keeps_the_line_break_without_sending() {
+    // A field name alone does not make a search form.
+    let mut reader = painted(&[(
+        HOME,
+        "<form action=/notes><textarea id=query name=q></textarea>
+         <button>Save notes</button></form>",
+    )]);
+    let node = type_query(&mut reader);
+    finger(&mut reader, "fill-line");
+    finger(&mut reader, "kb.r1c0");
+    finger(&mut reader, "kb.enter");
+    reader.wait();
+    assert_eq!(reader.asked, [HOME]);
+    assert!(reader.runner.app().filling.is_none());
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    assert_eq!(page.control(node).unwrap().value, "e ink\na");
+}
+
 #[test]
 fn the_reader_can_have_plain_text_instead_and_go_back() {
     let mut reader = painted(&[(HOME, "<h1>Hello</h1>")]);
@@ -284,6 +433,87 @@ fn a_page_that_asks_for_a_wide_window_but_fits_without_one_keeps_its_text_large(
     let reader = painted(&[(HOME, page)]);
     let width = glass(&reader).scene().size[0];
     assert!((width - 536.0).abs() < 1.0, "{width}");
+}
+
+#[test]
+fn a_long_article_keeps_its_text_large_though_one_map_in_it_is_too_wide() {
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=1120'><title>P</title>{0}
+        <figure><img src=/map.svg width=700 height=433></figure>{0}",
+        "<p>Some words</p>".repeat(60)
+    );
+    let reader = painted(&[(HOME, &page)]);
+    let width = glass(&reader).scene().size[0];
+    assert!((width - 536.0).abs() < 11.0, "{width}");
+}
+
+#[test]
+fn a_page_at_rest_still_has_the_picture_that_it_is_drawn_with() {
+    // Its scripts change it, so that its text is made anew once it is quiet.
+    let page = "<!doctype html><title>P</title><p id=p>Before</p>
+        <script>document.getElementById('p').textContent = 'After'</script>";
+    let mut reader = painted(&[(HOME, page)]);
+    for _ in 0..3 {
+        assert!(glass(&reader).scene().size[1] > 0.0);
+        assert!(reader.text().contains("After"));
+        assert!(reader.pictures.contains(&page_mode::HANDLE), "it is white");
+        reader.wait();
+    }
+}
+
+#[test]
+fn a_page_that_gets_wide_and_long_while_it_is_read_stays_where_it_was() {
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=1120'><title>P</title>
+        <style>body {{ margin: 0 }} p {{ height: 200px; margin: 0 }}</style>{}
+        <script async src=/late.js></script>",
+        "<p>Some words</p>".repeat(30)
+    );
+    let late = "https://example.com/late.js";
+    let grows = "document.body.insertAdjacentHTML('beforeend',
+        '<div style=\"width: 3000px\">' + '<p>More</p>'.repeat(300))";
+    let mut reader = Reader::new(&[(HOME, &page), (late, grows)]);
+    reader.runner.app_mut().plain = false;
+    reader.late = Some(late);
+    reader.open(HOME);
+    reader.wait();
+    reader.act("next-page");
+    let (top, high) = (glass(&reader).top(), glass(&reader).scene().size[1]);
+    assert!(top > 100.0, "{top}");
+    reader.send_late();
+    let glass = glass(&reader);
+    assert!(glass.scene().size[1] > high * 5.0, "it has not grown");
+    assert!(glass.scene().size[0] > 1000.0, "it is not wide");
+    let now = glass.top();
+    assert!((now - top).abs() < 200.0, "{now} after {top}");
+}
+
+#[test]
+fn a_page_that_has_lost_its_scripts_still_gets_the_pictures_further_down() {
+    // Its scripts are off by the time that somebody reads on, as they are for
+    // an article that leaves them no memory.
+    let page = "<!doctype html><title>P</title><p>Some words</p>
+        <div style='height:9000px'></div><img loading=lazy src=/far.svg width=50 height=50>
+        <script>setTimeout(() => { for (var all = [];;) all.push(new Array(9).fill({})) })</script>";
+    let far = "https://example.com/far.svg";
+    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
+         <path d='M0 0h50v50z'/></svg>";
+    let mut reader = painted(&[(HOME, page), (far, drawing)]);
+    let asked = |reader: &Reader| reader.asked.iter().any(|url| url == far);
+    assert!(!asked(&reader));
+    let mut top = -1.0;
+    while glass(&reader).top() > top {
+        top = glass(&reader).top();
+        reader.act("next-page");
+    }
+    reader.wait();
+    assert!(asked(&reader), "{:?}", reader.asked);
+    assert!(!glass(&reader).scene().items.iter().all(|item| {
+        !matches!(
+            item,
+            kobo_paint::scene::Item::Drawing { .. } | kobo_paint::scene::Item::Image { .. }
+        )
+    }));
 }
 
 const KEPT: &str = "<!doctype html><title>Kept</title><link rel=stylesheet href=/s.css>\
@@ -401,6 +631,13 @@ fn a_long_page_can_be_read_before_all_of_it_has_been() {
     let rest = reader.serve_until(commands, |app| app.glass.is_some());
     assert!(reader.text().contains("Some words"));
     assert!(!reader.text().contains("The very end"));
+    reader.act("browser-more");
+    reader.act("export-reader");
+    let transfer = reader.runner.app().downloads.transfer.as_ref().unwrap();
+    assert!(
+        matches!(&transfer.phase, downloads::Phase::Failed(why) if why.contains("still loading"))
+    );
+    reader.act("download-done");
     let screens = glass(&reader).screens();
     reader.serve(rest);
     assert!(reader.text().contains("The very end"));

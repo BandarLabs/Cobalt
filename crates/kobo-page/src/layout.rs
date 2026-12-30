@@ -97,6 +97,12 @@ pub(crate) fn is_watched(p: &Page) -> bool {
         || crate::intersection::is_watching(p)
         || crate::image::is_waiting(p)
         || crate::frame::is_waiting(p)
+        || crate::boxes::is_watching_views(p)
+        || crate::boxes::remembered::is_any(p)
+        || crate::boxes::anchors::is_any(p)
+        || crate::boxes::snap::is_any(p)
+        || crate::driven::is_any(p)
+        || crate::performance::is_awaited(p)
 }
 /// Whether somebody waits to hear of boxes that a change to the tree may have
 /// moved.
@@ -176,7 +182,9 @@ pub fn in_frame(vm: &mut Vm, now: f64) -> Res<()> {
         page(vm).tasks.draw();
         return Ok(());
     }
+    crate::boxes::remembered::look(vm);
     crate::resize::look(vm)?;
+    crate::boxes::anchors::drawn(page(vm));
     crate::intersection::look(vm, now);
     crate::frame::look_near(vm);
     crate::image::look_near(vm)

@@ -349,7 +349,10 @@ impl Needles {
 
     fn show(&self, context: &mut Context) {
         let orientation = self.orientation();
-        if self.sent_orientation.get() != Some(orientation) {
+        if self.pdf.is_some() {
+            // The PDF sets its own direction. Reapply the project setting on return.
+            self.sent_orientation.set(None);
+        } else if self.sent_orientation.get() != Some(orientation) {
             context.set_orientation(orientation);
             self.sent_orientation.set(Some(orientation));
         }
@@ -1121,7 +1124,7 @@ impl Needles {
         let memory = match &self.pdf {
             Some(pdf) => pdf.displayed_place().map(|(page, part)| kobo_read::Memory {
                 at: page,
-                within: u32::from(part),
+                within: part,
                 scale: self.positions.text_scale(),
                 ..kobo_read::Memory::default()
             }),
@@ -1516,10 +1519,6 @@ impl Needles {
     fn open_pdf(&mut self, context: &mut Context, file: String) {
         let title = self.title_of(&file).unwrap_or("Pattern").to_owned();
         let memory = self.positions.memory(&position_id(&file));
-        let part = u8::try_from(memory.within)
-            .ok()
-            .filter(|part| *part <= 4)
-            .unwrap_or(0);
         self.current = self.project_for(&title);
         self.save(context);
         self.pdf = Some(Pdf::resume(
@@ -1527,7 +1526,7 @@ impl Needles {
             file.clone(),
             title,
             true,
-            (memory.at, part),
+            (memory.at, memory.within),
         ));
         self.reading = Some(file);
         self.route = Route::Reading;
@@ -2148,6 +2147,17 @@ impl KoboApp for Needles {
             self.show(context);
         } else if self.route == Route::Sections {
             self.turn_sections(context, forward);
+            self.show(context);
+        }
+    }
+
+    fn on_held(&mut self, context: &mut Context, orientation: Option<kobo_sdk::Orientation>) {
+        if self
+            .pdf
+            .as_mut()
+            .is_some_and(|pdf| pdf.held(context, orientation))
+        {
+            self.keep_position(context);
             self.show(context);
         }
     }

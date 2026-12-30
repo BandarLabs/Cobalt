@@ -256,7 +256,8 @@ fn gather(p: &mut Page, above: u32) -> (Vec<News>, bool, u32) {
             for (at, t) in w.targets.iter().enumerate() {
                 let b = layout::element(p, t.node).unwrap_or_default();
                 let size = size_of(&b, t.which, scale);
-                if t.last == Some(size) {
+                // What is left out may have been laid out only for a script.
+                if t.last == Some(size) || crate::boxes::unseen::is_left_out(p, t.node) {
                     continue;
                 }
                 let deep = depth(p, t.node);
@@ -335,7 +336,7 @@ fn tell(vm: &mut Vm, news: Vec<News>) -> Res<()> {
         let done = vm.call(f, n.observer.into(), &[list.into(), n.observer.into()]);
         let done = match done {
             Err(t) if t.is_stopped() => Err(t),
-            Err(t) => crate::script::report(vm, t.value()),
+            Err(t) => crate::script::report_of(vm, f, t.value()),
             Ok(_) => crate::script::checkpoint(vm),
         };
         vm.release(mark);

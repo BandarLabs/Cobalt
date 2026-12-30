@@ -2,6 +2,9 @@
 
 Read web pages the way you read a book: laid out in pages, turned with a tap.
 
+Browse is still new. Some sites may look wrong or stop working. Use your phone
+or computer for banking and payments.
+
 <table>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="Try the sample pages offline"><br>Try the sample pages offline</td>
@@ -84,11 +87,12 @@ scripts, and holds pages too large for the reader. If the computer does
 not answer within a minute, or has no book for the page, export runs on
 the Kobo as below, with no extra message.
 
-Export on the Kobo uses the page already open. It includes available
-cached pictures and never resubmits a form or needs a paired computer.
-If Browse could not keep the complete source or could not find an article,
-it explains why the page was not saved. For large pages, use Send to Kobo
-from your computer.
+Export on the Kobo uses the same article in Page view and Reader, even
+when the text view shows only part of a long page. It includes available
+cached pictures and never resubmits a form. If the page is still loading,
+go back to the page, wait for it to finish and choose **Export to Reader**
+again. If Browse could not keep the complete source or find an article,
+it explains why the page was not saved.
 
 ## Downloads
 

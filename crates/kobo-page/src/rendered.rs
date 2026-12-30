@@ -46,6 +46,7 @@ enum Case {
     Upper,
     Lower,
     Words,
+    Name,
 }
 
 /// Drawings hold parts that are only there to be used by others.
@@ -80,7 +81,9 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
         display: match &*display {
             "none" | "table-column" | "table-column-group" => Display::None,
             "contents" => Display::Contents,
-            "inline-block" | "inline-flex" | "inline-grid" => Display::InlineBlock,
+            "inline-block" | "inline-flex" | "inline-grid" | "inline-grid-lanes" => {
+                Display::InlineBlock
+            }
             "table" | "table-row-group" | "table-header-group" | "table-footer-group"
             | "table-caption" => Display::Table,
             "inline-table" => Display::InlineTable,
@@ -97,6 +100,7 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
             c if c.contains("uppercase") => Case::Upper,
             c if c.contains("lowercase") => Case::Lower,
             c if c.contains("capitalize") => Case::Words,
+            "math-auto" => Case::Name,
             _ => Case::AsIs,
         },
         loose,
@@ -186,6 +190,7 @@ impl Out {
             changed = Text::from(match s.case {
                 Case::Upper => x.to_uppercase(),
                 Case::Lower => x.to_lowercase(),
+                Case::Name => crate::boxes::leaning(&x).unwrap_or_else(|| x.to_string()),
                 _ => capitals(&x),
             });
             &changed
@@ -563,11 +568,14 @@ fn skips_inside(dom: &Dom, n: NodeId) -> bool {
 pub fn inner_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::layout::wait_for(vm, crate::layout::What::Styles)?;
     let n = html_this(vm, c)?;
-    let t = text(vm, n);
+    let t = match crate::boxes::unseen::is_left_out(page(vm), n) {
+        true => Text::default(),
+        false => text(vm, n),
+    };
     Ok(conv::value(vm, &t))
 }
 /// A fragment with text for the lines and `br` between them.
-fn lines(vm: &mut Vm, near: NodeId, t: &Text) -> NodeId {
+pub fn lines(vm: &mut Vm, near: NodeId, t: &Text) -> NodeId {
     let dom = &mut page(vm).dom;
     let doc = dom.node(near).doc;
     let f = dom.make_fragment(doc);

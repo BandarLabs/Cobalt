@@ -2,7 +2,9 @@ use super::*;
 use crate::style::*;
 
 mod changes;
+mod columns;
 mod flexes;
+mod formulas;
 mod grids;
 mod margins;
 mod scripts;
@@ -148,6 +150,32 @@ fn text_breaks_between_words_and_goes_around_floats() {
         ]
     );
     assert_eq!(p.at(p.root)[3], 30.0);
+}
+
+#[test]
+fn what_is_too_wide_in_a_box_beside_a_float_does_not_send_the_box_below_it() {
+    let mut p = Page::new(block());
+    let mut f = sized(40.0, 10.0);
+    f.float = Float::Left;
+    p.add(p.root, f);
+    let beside = p.add(
+        p.root,
+        Style {
+            overflow: [Overflow::Hidden; 2],
+            ..block()
+        },
+    );
+    let wide = p.add(beside, sized(300.0, 10.0));
+    assert_eq!(p.at(beside), [40.0, 0.0, 60.0, 10.0]);
+    assert_eq!(p.at(wide)[2], 300.0);
+    // One that says itself how wide it is at least does go below it.
+    let look = Style {
+        overflow: [Overflow::Hidden; 2],
+        min: [Len::Px(80.0), Len::Auto],
+        ..block()
+    };
+    p.flow.set_look(beside, Look::new(look));
+    assert_eq!(p.at(beside), [0.0, 10.0, 100.0, 10.0]);
 }
 
 /// Counts the letters it is asked for.
@@ -775,6 +803,7 @@ fn lines_go_along_the_edge_of_a_shape_at_the_side() {
         ]),
         within: 0,
         margin: 0.0,
+        round: None,
     }));
     p.add(p.root, s.clone());
     let t = p.text(p.root, "aaaaa bbbbb ccccc");
@@ -791,6 +820,7 @@ fn a_shape_higher_than_any_page_is_passed_in_a_few_steps() {
         shape: AroundShape::Box,
         within: 0,
         margin: 0.0,
+        round: None,
     }));
     p.add(p.root, tall);
     // Neither this nor the word has room beside it.
@@ -812,8 +842,8 @@ fn how_far_the_contents_reach_leaves_out_what_is_cut_off() {
     let list = p.add(p.root, s);
     p.add(list, sized(30.0, 500.0));
     p.at(list);
-    assert_eq!(p.flow.reach(list), [0.0, 0.0, 30.0, 500.0]);
-    assert_eq!(p.flow.page_reach(), [100.0, 20.0]);
+    assert_eq!(p.flow.reach(list, &|_| None), [0.0, 0.0, 30.0, 500.0]);
+    assert_eq!(p.flow.page_reach(&|_| None)[2..], [100.0, 20.0]);
 }
 
 #[test]
@@ -835,7 +865,7 @@ fn tables_that_stand_by_themselves_in_each_other_reach_as_far_as_the_last() {
     }
     p.add(at, sized(10.0, 10.0));
     p.at(at);
-    assert_eq!(p.flow.page_reach(), [130.0, 70.0]);
+    assert_eq!(p.flow.page_reach(&|_| None)[2..], [130.0, 70.0]);
 }
 
 #[test]
@@ -882,6 +912,7 @@ fn fields_stand_on_the_line_with_their_text_and_tick_boxes_with_their_edge() {
         let natural = Natural {
             size: [Some(10.0), Some(high)],
             ratio: None,
+            is_field: false,
         };
         let line = p.text(p.root, "a");
         let f = p.put(p.root, Kind::Replaced(natural), field(stands));
@@ -1049,6 +1080,7 @@ fn a_share_of_a_grid_area_does_not_make_the_track_wider() {
     let natural = Natural {
         size: [Some(300.0), Some(150.0)],
         ratio: Some(2.0),
+        is_field: false,
     };
     let picture = Style {
         max: [Len::Part(1.0), Len::Auto],
@@ -1252,6 +1284,26 @@ fn a_flexible_box_in_a_line_stands_on_the_lower_edge_of_an_item_without_text() {
 }
 
 #[test]
+fn an_empty_block_that_keeps_a_line_is_as_tall_as_one() {
+    let mut p = Page::new(block());
+    let kept = |line_height| Style {
+        keeps_line: true,
+        line_height,
+        ..block()
+    };
+    let set = p.add(p.root, kept(Some(30.0)));
+    let free = p.add(p.root, kept(None));
+    let small = Style {
+        size: [Len::Auto, Len::Px(5.0)],
+        ..kept(None)
+    };
+    let small = p.add(p.root, small);
+    assert_eq!(p.at(set)[3], 30.0);
+    assert!(p.at(free)[3] > 5.0);
+    assert_eq!(p.at(small)[3], 5.0);
+}
+
+#[test]
 fn an_empty_block_stands_below_its_upper_margin_only() {
     let mut p = Page::new(block());
     let a = p.add(p.root, sized(10.0, 10.0));
@@ -1297,6 +1349,7 @@ fn a_drawing_with_a_shape_and_no_size_is_as_wide_as_its_row() {
     let shape = Kind::Replaced(Natural {
         size: [None; 2],
         ratio: Some(2.0),
+        is_field: false,
     });
     let mut p = Page::new(block());
     let row = Style {
@@ -1545,6 +1598,7 @@ fn a_picture_that_is_called_a_part_of_a_table_is_not_wrapped_without_an_end() {
             let picture = Kind::Replaced(crate::Natural {
                 size: [Some(20.0), Some(10.0)],
                 ratio: None,
+                is_field: false,
             });
             let style = Style {
                 display: called,
@@ -1573,4 +1627,439 @@ fn boxes_in_which_very_many_others_go_on_keep_only_their_first_and_last_lines() 
     assert_eq!(counts[36..], [20; 64]);
     let last = p.lines(nest[0])[1];
     assert_eq!(last, p.lines(nest[99])[19]);
+}
+
+#[test]
+fn what_stretches_fills_the_room_but_for_the_margins_that_stay_within() {
+    let mut p = Page::new(block());
+    let holds = |border: f32| Style {
+        size: [Len::Auto, Len::Px(50.0)],
+        border: [border, 0.0, 0.0, 0.0],
+        ..block()
+    };
+    let fills = Style {
+        size: [Len::Px(20.0), Len::Stretch],
+        margin: [Len::Px(4.0), Len::ZERO, Len::Px(3.0), Len::ZERO],
+        ..block()
+    };
+    let outer = p.add(p.root, holds(0.0));
+    let open = p.add(outer, fills.clone());
+    assert_eq!(p.at(open)[3], 50.0);
+    // The upper one stays below the border.
+    let outer = p.add(p.root, holds(1.0));
+    let under = p.add(outer, fills);
+    assert_eq!(p.at(under)[3], 46.0);
+
+    // As a limit it counts both, and is none where nobody knows the room.
+    let limited = |axis: usize| {
+        let mut s = block();
+        s.size = [Len::ZERO; 2];
+        s.margin = [Len::Px(4.0); 4];
+        s.min[axis] = Len::Stretch;
+        s
+    };
+    let across = p.add(outer, limited(0));
+    assert_eq!(p.at(across)[2], 92.0);
+    let down = p.add(outer, limited(1));
+    assert_eq!(p.at(down)[3], 42.0);
+    let unknown = p.add(p.root, limited(1));
+    assert_eq!(p.at(unknown)[3], 0.0);
+}
+
+#[test]
+fn a_height_held_to_the_contents_counts_the_lines_they_really_take() {
+    let mut p = Page::new(block());
+    let mut narrow = |size: f32, least: Len, most: Len| {
+        let mut s = block();
+        s.size = [Len::Px(50.0), Len::Px(size)];
+        (s.min[1], s.max[1]) = (least, most);
+        let b = p.add(p.root, s);
+        p.text(b, "aaaa aaaa");
+        p.at(b)[3]
+    };
+    // Two lines, though without an end to the room it would be one.
+    assert_eq!(narrow(0.0, Len::FitContent, Len::Auto), 20.0);
+    assert_eq!(narrow(90.0, Len::Auto, Len::MinContent), 20.0);
+    assert_eq!(narrow(90.0, Len::MaxContent, Len::Auto), 90.0);
+}
+#[test]
+fn a_picture_held_to_its_contents_keeps_its_shape() {
+    let mut p = Page::new(block());
+    let mut picture = |change: fn(&mut Style)| {
+        let kind = Kind::Replaced(crate::Natural {
+            size: [Some(80.0), Some(40.0)],
+            ratio: Some(2.0),
+            is_field: false,
+        });
+        let mut s = block();
+        change(&mut s);
+        let b = p.put(p.root, kind, s);
+        p.at(b)[2..].to_vec()
+    };
+    let small = picture(|s| {
+        (s.size, s.min[0]) = ([Len::ZERO, Len::Px(20.0)], Len::MinContent);
+    });
+    assert_eq!(small, [40.0, 20.0]);
+    // One whose contents are not to count has the size it is told instead.
+    let other = picture(|s| {
+        s.ignores_contents = [true; 2];
+        s.instead = [7.0, 5.0];
+    });
+    assert_eq!(other, [7.0, 5.0]);
+}
+
+#[test]
+fn tall_boxes_wrap_into_rows_without_changing_their_containing_size() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::Px(5.0), Len::ZERO],
+        column_height: Some(50.0),
+        fills: true,
+        ..block()
+    });
+    let child = p.add(p.root, sized(50.0, 200.0));
+    assert_eq!(p.at(p.root)[3], 105.0);
+    assert_eq!(p.at(child)[3], 200.0);
+    assert_eq!(
+        p.flow.column_pieces(child),
+        [
+            [0.0, 0.0, 50.0],
+            [50.0, 0.0, 50.0],
+            [0.0, 55.0, 50.0],
+            [50.0, 55.0, 50.0]
+        ]
+    );
+    p.flow.set_look(p.root, Look::new(block()));
+    assert_eq!(p.at(child)[3], 200.0);
+    assert!(p.flow.column_pieces(child).is_empty());
+}
+
+#[test]
+fn positioned_child_uses_the_same_breaks_as_its_parent() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 40.0)
+    });
+    p.add(p.root, sized(50.0, 30.0));
+    let parent = p.add(
+        p.root,
+        Style {
+            position: Position::Relative,
+            ..block()
+        },
+    );
+    p.add(parent, sized(50.0, 20.0));
+    let child = p.add(
+        parent,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::ZERO; 4],
+            ..sized(50.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(child), [0.0, 30.0, 50.0, 20.0]);
+    assert_eq!(
+        p.flow.column_pieces(child),
+        [[0.0, 0.0, 10.0], [50.0, -30.0, 10.0]]
+    );
+}
+
+#[test]
+fn auto_insets_at_a_split_holders_origin_follow_its_fragments() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        ..block()
+    });
+    let parent = p.add(
+        p.root,
+        Style {
+            position: Position::Relative,
+            ..sized(50.0, 200.0)
+        },
+    );
+    let wrapper = p.add(
+        parent,
+        Style {
+            overflow: [Overflow::Hidden; 2],
+            ..block()
+        },
+    );
+    let first = p.add(
+        wrapper,
+        Style {
+            position: Position::Absolute,
+            size: [Len::Part(1.0), Len::Px(200.0)],
+            ..block()
+        },
+    );
+    p.add(parent, sized(50.0, 120.0));
+    let later = p.add(
+        parent,
+        Style {
+            position: Position::Absolute,
+            ..sized(50.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(first), [0.0, 0.0, 50.0, 200.0]);
+    assert_eq!(
+        p.flow.column_pieces(first),
+        [[0.0, 0.0, 100.0], [50.0, 0.0, 100.0]]
+    );
+    assert_eq!(p.at(later), [50.0, 20.0, 50.0, 20.0]);
+    assert!(p.flow.column_pieces(later).is_empty());
+}
+
+#[test]
+fn nested_block_columns_ignore_collapsed_inter_element_space() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    p.add(p.root, sized(50.0, 50.0));
+    let nested = p.add(
+        p.root,
+        Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: true,
+            ..block()
+        },
+    );
+    p.text(nested, "  ");
+    let first = p.add(nested, sized(50.0, 50.0));
+    p.text(nested, "\n");
+    let last = p.add(
+        nested,
+        Style {
+            unbroken: true,
+            ..sized(50.0, 100.0)
+        },
+    );
+    assert_eq!(p.at(first), [0.0, 50.0, 50.0, 50.0]);
+    assert_eq!(p.at(last), [50.0, 0.0, 50.0, 100.0]);
+}
+
+#[test]
+fn a_trailing_float_starts_the_next_column_at_a_fractional_gap() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO, Len::Px(10.5)],
+        fills: true,
+        ..sized(50.0, 50.0)
+    });
+    p.add(p.root, sized(19.75, 50.0));
+    let float = p.add(
+        p.root,
+        Style {
+            float: Float::Right,
+            position: Position::Relative,
+            ..sized(20.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(float), [30.0, 0.0, 20.0, 20.0]);
+}
+
+#[test]
+fn nested_size_containment_keeps_the_block_whole_across_columns() {
+    for (before, height, x) in [(0.0, 50.0, 0.0), (100.0, 120.0, 50.0)] {
+        let columns = |w, h| Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: true,
+            ..sized(w, h)
+        };
+        let mut p = Page::new(columns(100.0, height));
+        if before > 0.0 {
+            p.add(p.root, sized(50.0, before));
+        }
+        let nested = p.add(p.root, columns(50.0, 100.0));
+        let contained = |block| Style {
+            ignores_contents: [true, block],
+            ..sized(50.0, 100.0)
+        };
+        let child = p.add(nested, contained(true));
+        assert_eq!(p.at(child), [x, 0.0, 50.0, 100.0]);
+        assert!(p.flow.column_pieces(child).is_empty());
+
+        p.flow.set_look(child, Look::new(contained(false)));
+        assert_eq!(p.at(child), [0.0, before, 50.0, 100.0]);
+        assert_eq!(p.flow.column_pieces(child).len(), 2);
+    }
+}
+
+#[test]
+fn ordinary_blocks_use_remaining_space_before_the_next_column() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 140.0)
+    });
+    p.add(p.root, sized(50.0, 100.0));
+    let last = p.add(p.root, sized(50.0, 100.0));
+    assert_eq!(p.at(last), [0.0, 100.0, 50.0, 100.0]);
+    assert_eq!(
+        p.flow.column_pieces(last),
+        [[0.0, 0.0, 40.0], [50.0, -100.0, 60.0]]
+    );
+}
+
+#[test]
+fn sequential_fill_respects_explicit_breaks_without_a_fixed_height() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..block()
+    });
+    let first = p.add(p.root, sized(50.0, 20.0));
+    let second = p.add(p.root, sized(50.0, 40.0));
+    assert_eq!(p.at(p.root)[3], 60.0);
+    assert_eq!(p.at(second)[..2], [0.0, 20.0]);
+    let forced = |h| Style {
+        column_breaks: [true, true],
+        ..sized(50.0, h)
+    };
+    p.flow.set_look(first, Look::new(forced(20.0)));
+    p.flow.set_look(second, Look::new(forced(40.0)));
+    let third = p.add(p.root, forced(100.0));
+    assert_eq!(p.at(p.root)[3], 100.0);
+    assert_eq!(p.at(second)[..2], [50.0, 0.0]);
+    assert_eq!(p.at(third)[..2], [100.0, 0.0]);
+}
+
+#[test]
+fn last_flex_line_propagates_nested_break_and_clears_it_on_relayout() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let flex = p.add(
+        p.root,
+        Style {
+            display: Display::Flex,
+            ..block()
+        },
+    );
+    let item = p.add(flex, block());
+    let child = p.add(
+        item,
+        Style {
+            column_breaks: [false, true],
+            ..sized(50.0, 30.0)
+        },
+    );
+    let next = p.add(p.root, sized(50.0, 40.0));
+    assert_eq!(p.at(next)[..2], [50.0, 0.0]);
+    p.flow.set_look(child, Look::new(sized(50.0, 30.0)));
+    assert_eq!(p.at(next)[..2], [0.0, 30.0]);
+}
+
+#[test]
+fn unsplit_float_margins_contribute_to_balanced_column_height() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        ..block()
+    });
+    p.add(
+        p.root,
+        Style {
+            float: Float::Left,
+            ignores_contents: [true; 2],
+            margin: [Len::Px(40.0), Len::ZERO, Len::Px(40.0), Len::ZERO],
+            ..sized(20.0, 20.0)
+        },
+    );
+    assert_eq!(p.at(p.root)[3], 100.0);
+}
+
+#[test]
+fn an_indivisible_item_moves_without_shortening_other_flex_tracks() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let flex = p.add(
+        p.root,
+        Style {
+            display: Display::Flex,
+            ..block()
+        },
+    );
+    let first = p.add(flex, block());
+    let fixed = |height| Style {
+        ignores_contents: [true; 2],
+        ..sized(25.0, height)
+    };
+    p.add(first, fixed(80.0));
+    let pushed = p.add(first, fixed(30.0));
+    let tall = p.add(flex, sized(25.0, 200.0));
+    assert_eq!(p.at(pushed)[..2], [50.0, 0.0]);
+    assert_eq!(
+        p.flow.column_pieces(tall),
+        [[0., 0., 100.], [50., 0., 100.]]
+    );
+}
+
+#[test]
+fn a_grid_item_at_the_outer_edge_can_force_a_column_break() {
+    let mut p = Page::new(Style {
+        columns: Some((Some(2), None)),
+        gap: [Len::ZERO; 2],
+        fills: true,
+        ..sized(100.0, 100.0)
+    });
+    let grid = p.add(
+        p.root,
+        Style {
+            display: Display::Grid,
+            ..block()
+        },
+    );
+    p.add(
+        grid,
+        Style {
+            column_breaks: [false, true],
+            ..sized(50.0, 20.0)
+        },
+    );
+    let next = p.add(p.root, sized(50.0, 30.0));
+    assert_eq!(p.at(next)[..2], [50.0, 0.0]);
+}
+
+#[test]
+fn a_single_monolithic_track_keeps_its_parent_whole() {
+    for display in [Display::Flex, Display::Grid] {
+        let mut p = Page::new(Style {
+            columns: Some((Some(1), None)),
+            fills: true,
+            ..sized(100.0, 60.0)
+        });
+        let tracks = p.add(
+            p.root,
+            Style {
+                display,
+                ..sized(100.0, 100.0)
+            },
+        );
+        p.add(
+            tracks,
+            Style {
+                ignores_contents: [true; 2],
+                ..sized(100.0, 100.0)
+            },
+        );
+        p.flow.lay_out();
+        assert!(p.flow.column_pieces(tracks).is_empty());
+    }
 }

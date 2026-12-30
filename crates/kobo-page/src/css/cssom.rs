@@ -1,5 +1,6 @@
 //! `document.styleSheets` and all that is in it, as objects.
 
+use super::decl::Holds;
 use super::media;
 use super::objects::{in_rules, item, make, thing, this, Thing};
 use super::rules::{self, Place, Refused, Rule, Sheet, What};
@@ -139,6 +140,10 @@ rules! {
     STYLE_RULE "CSSStyleRule": GROUPING, [
         rw("selectorText", fact, set_name).with(SELECTOR),
         rw("style", rule_style, set_rule_style),
+        ro("styleMap", |vm, c| {
+            let r = this_rule(vm, c)?;
+            super::typed::of_rule(vm, c, r)
+        }),
     ]
     NESTED "CSSNestedDeclarations": CSS_RULE, [rw("style", rule_style, set_rule_style)]
     IMPORT "CSSImportRule": CSS_RULE, [
@@ -190,6 +195,7 @@ rules! {
     POSITION_TRY "CSSPositionTryRule": CSS_RULE, [
         ro("name", fact).with(NAME), rw("style", rule_style, set_rule_style),
     ]
+    FUNCTION_SAYS "CSSFunctionDeclarations": CSS_RULE, [ro("style", rule_style)]
     VIEW_TRANSITION "CSSViewTransitionRule": CSS_RULE, [
         ro("navigation", descriptor).with(13), ro("types", types),
     ]
@@ -227,9 +233,40 @@ static KEYFRAMES: Interface = Interface {
     later: Some(crate::lists::iterable_values),
     ..INTERFACE
 };
+static FUNCTION: Interface = Interface {
+    name: "CSSFunctionRule",
+    parent: Some(&GROUPING),
+    attrs: &[
+        ro("name", fact).with(NAME),
+        ro("returnType", fact).with(RETURNS),
+    ],
+    methods: &[op("getParameters", 0, parameters)],
+    ..INTERFACE
+};
 static FEATURE_MAP: Interface = Interface {
     name: "CSSFontFeatureValuesMap",
     attrs: &[ro("size", feature_map).with(0)],
+    later: Some(|vm, i, proto| {
+        crate::pairs::install(vm, i, proto, |vm, over, at| {
+            let Some(Thing::Features(r, block)) = super::objects::thing(vm, over) else {
+                return illegal_this(vm);
+            };
+            let What::FontFeatures { blocks, .. } = &r.what else {
+                return illegal_this(vm);
+            };
+            let one = {
+                let all = blocks.borrow();
+                let map = all.iter().find(|b| b.0 == block);
+                map.and_then(|m| m.1.get(at).cloned())
+            };
+            let Some((name, all)) = one else {
+                return Ok(None);
+            };
+            let all = all.into_iter().map(Value::from_u32).collect();
+            let all = vm.new_array(all).into();
+            Ok(Some((vm.new_str(&name), all)))
+        });
+    }),
     methods: &[
         op("get", 1, feature_map).with(1),
         op("has", 1, feature_map).with(2),
@@ -248,6 +285,7 @@ pub fn install(vm: &mut Vm) {
         &CSS_RULE_LIST,
         &KEYFRAMES,
         &FEATURE_MAP,
+        &FUNCTION,
     ] {
         crate::idl::install(vm, i);
     }
@@ -286,6 +324,7 @@ pub fn sheet_object(vm: &mut Vm, s: &Rc<Sheet>) -> Value {
 pub fn rule_object(vm: &mut Vm, r: &Rc<Rule>) -> Value {
     let i = match &r.what {
         What::Style { .. } => &STYLE_RULE,
+        What::Nested(b) if b.get().holds == Holds::Function => &FUNCTION_SAYS,
         What::Nested(_) => &NESTED,
         What::Import { .. } => &IMPORT,
         What::Media { .. } => &MEDIA,
@@ -303,6 +342,7 @@ pub fn rule_object(vm: &mut Vm, r: &Rc<Rule>) -> Value {
         What::CounterStyle { .. } => &COUNTER_STYLE,
         What::FontPalette { .. } => &FONT_PALETTE,
         What::PositionTry { .. } => &POSITION_TRY,
+        What::Function { .. } => &FUNCTION,
         What::ViewTransition(_) => &VIEW_TRANSITION,
         What::FontFeatures { .. } => &FONT_FEATURES,
         What::Namespace { .. } => &NAMESPACE,
@@ -666,7 +706,9 @@ fn insert_into_sheet(vm: &mut Vm, s: &Rc<Sheet>, text: &str, i: usize) -> Res<us
     }
     drop(s.rules());
     page(vm).charge(400 + text.len() * 4);
-    let r = rules::single(text, &s.names, Place::Top).map_err(|e| refused(vm, e))?;
+    let holds = Holds::of_page(s.is_old);
+    let r = rules::single_in(text, &s.names, holds, Place::Top, 0);
+    let r = r.map_err(|e| refused(vm, e))?;
     let is_import = matches!(r.what, What::Import { .. });
     if is_import && s.made_in.is_some() {
         return Err(refused(vm, Refused::Syntax));
@@ -685,15 +727,17 @@ fn insert_into_rule(vm: &mut Vm, r: &Rc<Rule>, text: &str, i: usize) -> Res<usiz
         return Err(past_end(vm));
     }
     page(vm).charge(400 + text.len() * 4);
-    let names = r.home().map(|s| s.names.borrow().clone());
+    let home = r.home();
+    let holds = Holds::of_page(home.as_ref().is_some_and(|s| s.is_old));
+    let names = home.map(|s| s.names.borrow().clone());
     let names = std::cell::RefCell::new(names.unwrap_or_default());
     let place = r.place();
     let around = std::iter::successors(r.above(), |r| r.above()).count() + 1;
-    let new = match rules::single_in(text, &names, place, around) {
+    let new = match rules::single_in(text, &names, holds, place, around) {
         Ok(new) => new,
         // Declarations alone may stand between nested rules.
         Err(Refused::Syntax) if matches!(place, Place::InStyle | Place::InScope) => {
-            match rules::loose(text) {
+            match rules::loose(text, holds) {
                 Some(new) => new,
                 None => return Err(refused(vm, Refused::Syntax)),
             }
@@ -931,6 +975,7 @@ fn rule_style(vm: &mut Vm, c: &Call) -> Res<Value> {
         What::FontFace(_) => &style::FONT_FACE_DESCRIPTORS,
         What::Page { .. } => &style::PAGE_DESCRIPTORS,
         What::PositionTry { .. } => &style::POSITION_DESCRIPTORS,
+        What::Nested(ref b) if b.get().holds == Holds::Function => &style::FUNCTION_DESCRIPTORS,
         _ if r.what.body().is_some() => &style::STYLE_PROPERTIES,
         _ => return illegal_this(vm),
     };
@@ -979,7 +1024,35 @@ const SYNTAX: u32 = 14;
 const INHERITS: u32 = 15;
 const INITIAL: u32 = 16;
 const FAMILY: u32 = 17;
+const RETURNS: u32 = 18;
 
+/// `CSSFunctionRule.getParameters()`
+fn parameters(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let r = this_rule(vm, c)?;
+    let What::Function { takes, .. } = &r.what else {
+        return illegal_this(vm);
+    };
+    let mut out = Vec::with_capacity(takes.len());
+    for t in takes {
+        let mut fields = Vec::new();
+        let texts = [
+            ("name", Some(&*t.name)),
+            ("type", Some(&*t.syntax)),
+            ("defaultValue", t.instead.as_deref()),
+        ];
+        for (key, text) in texts {
+            if let Some(text) = text {
+                let v = vm.new_str(text);
+                vm.root(v);
+                fields.push((key, v));
+            }
+        }
+        let o: Value = conv::dict(vm, &fields).into();
+        vm.root(o);
+        out.push(o);
+    }
+    Ok(vm.new_array(out).into())
+}
 /// Something a rule says about itself, as text for most.
 fn fact(vm: &mut Vm, c: &Call) -> Res<Value> {
     let r = this_rule(vm, c)?;
@@ -991,10 +1064,11 @@ fn fact(vm: &mut Vm, c: &Call) -> Res<Value> {
             NAME,
             What::Layer { name, .. }
             | What::FontPalette { name, .. }
-            | What::PositionTry { name, .. }
+            | What::Function { name, .. }
             | What::Property { name, .. }
             | What::CustomMedia { name, .. },
         ) => Some(name.clone()),
+        (NAME, What::PositionTry { name, .. }) => Some(super::grammar::escaped(name)),
         (NAME, What::Margin { name, .. }) => Some(name.to_string()),
         (SELECTOR, What::Style { selectors, .. }) => {
             let default = r.home().and_then(|s| s.names.borrow().default.clone());
@@ -1007,7 +1081,12 @@ fn fact(vm: &mut Vm, c: &Call) -> Res<Value> {
         (CONDITION_TEXT, w) => Some(w.condition()),
         (MATCHES, What::Supports { holds, .. }) => return Ok((*holds).into()),
         (MATCHES, What::Media { media, .. }) => {
-            let s = super::watch::screen(vm);
+            // The page around a frame says how large that is.
+            let doc = page(vm).doc();
+            if crate::frame::frame_of(page(vm), doc).is_some() {
+                crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
+            }
+            let s = super::watch::screen_of(vm, doc);
             return Ok(media::matches(&media.borrow(), &s, &|_| None).into());
         }
         (CONTAINER_NAME, What::Container { conditions, .. }) => Some(match &conditions[..] {
@@ -1023,6 +1102,7 @@ fn fact(vm: &mut Vm, c: &Call) -> Res<Value> {
         (KEYS, What::Keyframe { keys, .. }) => Some(rules::key_text(&keys.borrow())),
         (NAMESPACE_URI, What::Namespace { uri, .. }) => Some(uri.clone()),
         (PREFIX, What::Namespace { prefix, .. }) => Some(prefix.clone().unwrap_or_default()),
+        (RETURNS, What::Function { returns, .. }) => Some(returns.clone()),
         (SYNTAX, What::Property { syntax, .. }) => Some(syntax.clone()),
         (INHERITS, What::Property { inherits, .. }) => return Ok((*inherits).into()),
         (INITIAL, What::Property { initial, .. }) => initial.clone(),

@@ -129,8 +129,15 @@ fn find_end(t: &str, end: &str) -> Option<usize> {
 }
 
 enum Wanted {
-    Sheet { url: String, across: bool },
-    Script { url: String, across: bool },
+    /// `across` is what `crossorigin` says.
+    Sheet {
+        url: String,
+        across: Option<String>,
+    },
+    Script {
+        url: String,
+        across: Option<String>,
+    },
 }
 impl Ahead {
     fn look(&mut self, text: &str) -> Vec<(Wanted, Option<String>, bool)> {
@@ -187,6 +194,16 @@ impl Ahead {
                 _ => None,
             };
             found.extend(wanted.map(|(w, media)| (w, media, self.in_body)));
+            if tag.is("style") && is_css(&tag) {
+                let own = tag.get("media").unwrap_or_default();
+                for (url, media) in imports(&t[at..]) {
+                    let across = None;
+                    let sheet = Wanted::Sheet { url, across };
+                    // Both have to fit, and hardly ever does a page say both.
+                    let media = if media.is_empty() { own.clone() } else { media };
+                    found.push((sheet, Some(media), self.in_body));
+                }
+            }
         }
         if t.len() - at <= TAG {
             self.rest = t[at..].to_string();
@@ -194,17 +211,86 @@ impl Ahead {
         found
     }
 }
+fn is_css(t: &Tag) -> bool {
+    let kind = t.get("type").unwrap_or_default();
+    kind.is_empty() || kind.eq_ignore_ascii_case("text/css")
+}
+/// The sheets that the text of a `style` begins with, and the media they are
+/// for, as far as that has come. Only what stands before all else counts.
+fn imports(text: &str) -> Vec<(String, String)> {
+    let end = find_end(text, "</style").unwrap_or(text.len());
+    let is_whole = end < text.len();
+    let mut rest = &text[..end];
+    let mut out = Vec::new();
+    while out.len() < IMPORTS {
+        rest = rest.trim_start();
+        if let Some(more) = rest.strip_prefix("/*") {
+            let Some(end) = more.find("*/") else { break };
+            rest = &more[end + 2..];
+            continue;
+        }
+        let begins = |word: &str| {
+            let there = rest.as_bytes().get(..word.len());
+            there.is_some_and(|there| there.eq_ignore_ascii_case(word.as_bytes()))
+        };
+        let is_import = begins("@import");
+        if !is_import && !begins("@charset") && !begins("@layer") {
+            break;
+        }
+        let Some((address, after)) = is_import.then(|| address(&rest[7..])).flatten() else {
+            // A layer with something in it ends what may stand in front.
+            match rest.find([';', '{']) {
+                Some(at) if rest.as_bytes()[at] == b';' => rest = &rest[at + 1..],
+                _ => break,
+            }
+            continue;
+        };
+        let (says, more) = match after.find(';') {
+            Some(at) => (&after[..at], &after[at + 1..]),
+            None if is_whole => (after, ""),
+            None => break,
+        };
+        // In which layer it goes does not matter, and what it needs to be
+        // understood here is seen when the page comes to it.
+        let small = says.trim().to_ascii_lowercase();
+        if !small.contains("layer") && !small.contains("supports") {
+            out.push((address, small));
+        }
+        rest = more;
+    }
+    out
+}
+const IMPORTS: usize = 16;
+/// The address after an `@import`, and what stands behind it.
+fn address(t: &str) -> Option<(String, &str)> {
+    let t = t.trim_start();
+    let inner = match t.get(..4).is_some_and(|x| x.eq_ignore_ascii_case("url(")) {
+        true => t[4..].trim_start(),
+        false => t,
+    };
+    let is_bare = !inner.starts_with(['"', '\'']);
+    let (url, rest) = match inner.chars().next()? {
+        q @ ('"' | '\'') => inner[1..].split_once(q)?,
+        _ if inner.len() < t.len() => inner.split_once(')')?,
+        _ => return None,
+    };
+    let is_closed = is_bare || inner.len() == t.len();
+    let rest = match is_closed {
+        true => rest,
+        false => rest.trim_start().strip_prefix(')')?,
+    };
+    // One with signs that stand for others is left to those who know them all.
+    (!url.contains('\\')).then(|| (url.trim().to_string(), rest))
+}
 fn sheet(t: &Tag) -> Option<(Wanted, Option<String>)> {
     let rel = t.get("rel")?.to_ascii_lowercase();
     let has = |w: &str| rel.split_ascii_whitespace().any(|x| x == w);
-    let kind = t.get("type").unwrap_or_default();
-    let is_css = kind.is_empty() || kind.eq_ignore_ascii_case("text/css");
-    if !has("stylesheet") || has("alternate") || !is_css || t.get("disabled").is_some() {
+    if !has("stylesheet") || has("alternate") || !is_css(t) || t.get("disabled").is_some() {
         return None;
     }
     let sheet = Wanted::Sheet {
         url: t.get("href").filter(|h| !h.is_empty())?,
-        across: t.get("crossorigin").is_some(),
+        across: t.get("crossorigin"),
     };
     Some((sheet, Some(t.get("media").unwrap_or_default())))
 }
@@ -219,7 +305,7 @@ fn script(t: &Tag) -> Option<(Wanted, Option<String>)> {
     }
     let script = Wanted::Script {
         url: t.get("src").filter(|h| !h.is_empty())?,
-        across: t.get("crossorigin").is_some(),
+        across: t.get("crossorigin"),
     };
     Some((script, None))
 }
@@ -228,7 +314,7 @@ fn script(t: &Tag) -> Option<(Wanted, Option<String>)> {
 pub fn look(vm: &mut Vm, text: &str) {
     let p = page(vm);
     let doc = p.doc();
-    if !p.options.early || !p.scripting || !p.dom.is_html_doc(doc) {
+    if !(p.options.early || p.options.preloads) || !p.scripting || !p.dom.is_html_doc(doc) {
         return;
     }
     if p.part::<Ahead>().asked >= MOST {
@@ -257,9 +343,9 @@ pub fn look(vm: &mut Vm, text: &str) {
         if !crate::csp::is_worth_asking(vm, what, &url) {
             continue;
         }
-        let mut request = match wanted {
-            Wanted::Sheet { across, .. } => sheets::request(vm, &url, across),
-            Wanted::Script { across, .. } => crate::script::request(vm, &url, across),
+        let mut request = match &wanted {
+            Wanted::Sheet { across, .. } => sheets::request(&url, across.as_deref()),
+            Wanted::Script { across, .. } => crate::script::request(&url, across.as_deref()),
         };
         // Scripts further down stand mostly below what is seen first.
         let is_late = in_body && matches!(wanted, Wanted::Script { .. });

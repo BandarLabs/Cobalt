@@ -12,11 +12,13 @@ pub mod drawing;
 #[cfg(test)]
 mod extreme;
 pub mod filters;
+mod gaps;
 #[cfg(any(test, feature = "helpers"))]
 pub mod helpers;
 #[cfg(not(any(test, feature = "helpers")))]
 #[path = "scene/no_helpers.rs"]
 mod helpers;
+mod lit;
 pub mod order;
 pub mod pictures;
 pub mod read;
@@ -75,10 +77,12 @@ pub struct Painter<'a, 'v> {
     /// How what is painted now goes along with the screen.
     stick: Option<Stick>,
     work: Vec<order::Work>,
+    column_transforms: Vec<order::ColumnTransform>,
     size: [f32; 2],
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
     texts: text::Texts,
+    lights: lit::Lights,
     taps: QuickMap<Id, Option<(NodeId, kobo_paint::scene::TargetKind)>>,
     targets: Vec<Target>,
     covers: Vec<Cover>,
@@ -143,9 +147,11 @@ impl<'a, 'v> Painter<'a, 'v> {
             floor: 0,
             stick: None,
             work: Vec::new(),
+            column_transforms: Vec::new(),
             size,
             canvas: None,
             texts: text::Texts::default(),
+            lights: lit::Lights::default(),
             taps: QuickMap::default(),
             targets: Vec::new(),
             covers: Vec::new(),
@@ -266,11 +272,15 @@ impl<'a, 'v> Painter<'a, 'v> {
     /// How far something is moved to stay on a part of the page that is
     /// scrolled for itself.
     fn stuck_within(&self, id: Id) -> [f32; 2] {
-        let hold = self.d.hold(id).filter(|h| h.around != PAGE);
-        let Some(hold) = hold else { return [0.0; 2] };
-        let by = self.element(hold.around).map(|n| self.d.scrolled(n));
-        let [x, y] = by.unwrap_or_default().map(f64::from);
-        hold.moved((x, y)).map(|x| x as f32)
+        if self.d.hold(id).is_none_or(|h| h.around == PAGE) {
+            return [0.0; 2];
+        }
+        let by = self.d.stuck(id, |around| {
+            let by = self.element(around).map(|n| self.d.scrolled(n));
+            let [x, y] = by.unwrap_or_default().map(f64::from);
+            (x, y)
+        });
+        by.map(|x| x as f32)
     }
     /// Where the pieces of what runs along lines are measured from.
     pub fn line_corner(&mut self, id: Id) -> [f32; 2] {
@@ -307,7 +317,34 @@ impl<'a, 'v> Painter<'a, 'v> {
     /// goes on in another one.
     pub fn frames(&mut self, id: Id) -> Vec<Frame> {
         if !self.d.is_in_lines(id) {
-            return vec![self.frame(id)];
+            let frame = self.frame(id);
+            let pieces = self.d.column_pieces(id);
+            if pieces.is_empty() {
+                return vec![frame];
+            }
+            let look = self.d.look(id);
+            let sides = look.mode.sides([0, 1, 2, 3]);
+            let last = pieces.len() - 1;
+            return pieces
+                .into_iter()
+                .enumerate()
+                .map(|(i, [x, y, extent])| {
+                    let mut f = frame;
+                    f.border.at[0] += x;
+                    f.border.at[1] += y;
+                    f.border.size[look.mode.block()] = extent;
+                    if !look.clones {
+                        for (side, open) in [(sides.before, i != 0), (sides.after, i != last)] {
+                            if open {
+                                f.open[side] = true;
+                                f.widths[side] = 0.0;
+                                f.padding[side] = 0.0;
+                            }
+                        }
+                    }
+                    f
+                })
+                .collect();
         }
         let at = self.line_corner(id);
         let p = self.d.place(id);
@@ -384,7 +421,25 @@ impl<'a, 'v> Painter<'a, 'v> {
         }
         let skin = self.skin(id);
         let f = self.frame(id);
-        let mut shape = f.shape(&skin, skin::Area::Padding);
+        let mut area = skin::Area::Padding;
+        let mut margin = 0.0;
+        if shown.contains(&kobo_flow::style::Overflow::Clip) {
+            if let Some(k) = self.d.key(self.vm, id) {
+                let t = crate::css::cascade::named(self.vm, k, "overflow-clip-margin");
+                for part in t.split_ascii_whitespace() {
+                    match part {
+                        "content-box" => area = skin::Area::Content,
+                        "border-box" => area = skin::Area::Border,
+                        "padding-box" => area = skin::Area::Padding,
+                        _ => {
+                            margin =
+                                crate::css::compute::pixels(part).unwrap_or(0.0).max(0.0) as f32
+                        }
+                    }
+                }
+            }
+        }
+        let mut shape = boxes::grown(f.shape(&skin, area), margin);
         const FAR: f32 = 1.0e5;
         for (i, o) in shown.iter().enumerate() {
             if *o == Visible {

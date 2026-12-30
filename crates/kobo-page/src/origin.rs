@@ -12,6 +12,9 @@ use std::rc::Rc;
 #[derive(Clone)]
 enum Origin {
     Opaque(Rc<()>),
+    /// That of a page or worker without an address of its own, which is the
+    /// same each time one asks.
+    Page(u64),
     Known(Rc<Url>),
 }
 plain_data!(Origin);
@@ -22,7 +25,10 @@ pub static ORIGIN: Interface = Interface {
         crate::idl::construct(vm, c, &ORIGIN, Origin::Opaque(Rc::new(())))
     })),
     attrs: &[ro("opaque", |vm, c| {
-        Ok(Value::bool(matches!(this(vm, c)?, Origin::Opaque(_))))
+        Ok(Value::bool(matches!(
+            this(vm, c)?,
+            Origin::Opaque(_) | Origin::Page(_)
+        )))
     })],
     methods: &[
         op("isSameOrigin", 1, compare).with(0),
@@ -72,6 +78,9 @@ fn of_object(vm: &mut Vm, v: Value) -> Res<Option<Origin>> {
         let own = vm.realm();
         if !crate::windows::may_look(page(vm), own, r) {
             return Ok(None);
+        }
+        if let Some(crate::windows::Origin::Opaque(n)) = page(vm).origin_of(r) {
+            return Ok(Some(Origin::Page(u64::from(*n))));
         }
         let url = vm.in_realm(r, crate::windows::address);
         return Ok(Url::parse(&url, None).map(|u| of_url(&u)));
@@ -143,6 +152,7 @@ fn compare(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     Ok(Value::bool(match (&a, &b) {
         (Origin::Opaque(a), Origin::Opaque(b)) => Rc::ptr_eq(a, b),
+        (Origin::Page(a), Origin::Page(b)) => a == b,
         (Origin::Known(a), Origin::Known(b)) if c.data == 0 => a.origin() == b.origin(),
         (Origin::Known(a), Origin::Known(b)) => {
             a.scheme == b.scheme

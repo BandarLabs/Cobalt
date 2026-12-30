@@ -72,7 +72,6 @@ pub static GLOBAL: &[&str] = &[
     "onresize",
     "onscroll",
     "onscrollend",
-    "onsearch",
     "onsecuritypolicyviolation",
     "onseeked",
     "onseeking",
@@ -136,6 +135,8 @@ pub static WINDOW: &[&str] = &[
     "onunhandledrejection",
     "onunload",
 ];
+/// Those of the elements that move something in a drawing.
+pub static MOVING: &[&str] = &["onbegin", "onend", "onrepeat"];
 /// Those a `body` passes on though every element has them.
 static SHARED: &[&str] = &[
     "onblur", "onerror", "onfocus", "onload", "onresize", "onscroll",
@@ -153,6 +154,9 @@ fn event_of(name: &str) -> &str {
         "onwebkitanimationiteration" => "webkitAnimationIteration",
         "onwebkitanimationstart" => "webkitAnimationStart",
         "onwebkittransitionend" => "webkitTransitionEnd",
+        "onbegin" => "beginEvent",
+        "onend" => "endEvent",
+        "onrepeat" => "repeatEvent",
         _ => &name[2..],
     }
 }
@@ -281,6 +285,10 @@ fn store(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
     }
 }
 
+/// Whether an attribute of this name holds a script.
+pub fn is_one(name: &str) -> bool {
+    name.starts_with("on") && (GLOBAL.contains(&name) || WINDOW.contains(&name))
+}
 /// An element came into being with handlers in its attributes.
 pub fn made(vm: &mut Vm, n: NodeId) {
     let Some(e) = page(vm).dom.element(n) else {
@@ -298,7 +306,11 @@ pub fn made(vm: &mut Vm, n: NodeId) {
 }
 /// An `on...` attribute was set, changed or taken away.
 pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName, value: Option<&Text>) {
-    if !GLOBAL.contains(&&**name) && !WINDOW.contains(&&**name) {
+    let mut of_drawing = || {
+        let e = page(vm).dom.element(n);
+        MOVING.contains(&&**name) && e.is_some_and(|e| e.name.ns == ns!(svg))
+    };
+    if !is_one(name) && !of_drawing() {
         return;
     }
     let kind = vm.intern(event_of(name));
@@ -320,7 +332,13 @@ pub fn attribute_changed(vm: &mut Vm, n: NodeId, name: &LocalName, value: Option
     if o == vm.global {
         page(vm).body_handlers.insert(kind, n);
     }
-    store(vm, o, kind, if value.is_some() { RAW } else { Value::NULL });
+    // The page hears of one that it does not allow when it is set, whether or
+    // not anything ever happens there.
+    let is_good = value.is_some_and(|text| {
+        !crate::csp::has_rules(vm, n)
+            || crate::csp::may_run(vm, Some(n), What::Handler, &text.to_str())
+    });
+    store(vm, o, kind, if is_good { RAW } else { Value::NULL });
 }
 
 /// Makes the function an attribute describes. It sees the names of its element,
@@ -335,7 +353,11 @@ fn compile(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
     let Some(node) = node else {
         return Ok(Value::NULL);
     };
-    let name = format!("on{}", vm.heap.atoms.text(kind)).to_ascii_lowercase();
+    let kind = vm.heap.atoms.text(kind);
+    let name = match MOVING.iter().find(|n| *event_of(n) == *kind) {
+        Some(n) => (*n).to_string(),
+        None => format!("on{kind}").to_ascii_lowercase(),
+    };
     let p = page(vm);
     let Some(body) = p.dom.attr(node, &LocalName::from(&*name)).cloned() else {
         return Ok(Value::NULL);
@@ -381,9 +403,15 @@ fn compile(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
         crate::script::report(vm, t.value())?;
         return Ok(Value::NULL);
     }
-    // Without names of its own, which would hide those of the page.
+    // Without names of its own, which would hide those of the page. A function
+    // that has a name knows itself by it, but `onload()` in the attribute of a
+    // `body` is a function of the page.
+    let made = match on_window && body.contains(&name) {
+        true => format!("({{{name}: function({params}) {{\n{body}\n}}}}).{name}"),
+        false => format!("function {name}({params}) {{\n{body}\n}}"),
+    };
     let source = format!(
-        "(function(){{with(arguments[0]||{{}}){{with(arguments[1]||{{}}){{with(arguments[2]||{{}}){{return function {name}({params}) {{\n{body}\n}}}}}}}}}})"
+        "(function(){{with(arguments[0]||{{}}){{with(arguments[1]||{{}}){{with(arguments[2]||{{}}){{return {made}}}}}}}}})"
     );
     let url = page_url(vm);
     let make = vm.eval_part(kobo_js::Script {
@@ -451,8 +479,11 @@ pub fn call(vm: &mut Vm, o: Obj, callback: Value, e: Obj) -> Res<Value> {
     crate::rest::then(vm, ours, &[e.into()], run, move |vm, answer, _| {
         let answer = answer?;
         if name == "beforeunload" {
+            // Whatever a handler gives is meant for the reader to be asked, and
+            // only the event of a page that is left does that.
             if !answer.is_nullish() {
-                data(vm, e).cancel();
+                let text = Value::string(vm.to_string(answer)?);
+                crate::event::Event::refuse_to_leave(vm, e, text);
             }
         } else if (is_error && answer == Value::TRUE) || (!is_error && answer == Value::FALSE) {
             data(vm, e).cancel();

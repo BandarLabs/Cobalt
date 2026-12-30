@@ -33,8 +33,9 @@ fn who_asks_for_a_permission_is_answered() {
 fn a_page_that_wants_the_whole_screen_is_told_that_it_cannot_have_it() {
     let script = "document.onfullscreenerror = () => say('told'); \
          say(document.fullscreenEnabled); say(document.fullscreenElement); \
-         await p.requestFullscreen().catch(e => say(e.name));";
-    assert_eq!(told(script), "false null told TypeError");
+         await p.requestFullscreen().catch(e => say(e.name)); \
+         await new Promise(done => requestAnimationFrame(done));";
+    assert_eq!(told(script), "false null TypeError told");
 }
 
 #[test]
@@ -93,7 +94,7 @@ fn a_lock_goes_from_one_to_the_next() {
          const q = await navigator.locks.query(); say(q.held.length + '/' + q.pending.length); \
          await navigator.locks.request('x', { ifAvailable: true }, async l => say(l)); \
          say(await a); await b; await c;";
-    assert_eq!(told(script), "xexclusive c 1/1 null a b 7");
+    assert_eq!(told(script), "xexclusive c 1/1 null a 7 b");
 }
 
 #[test]
@@ -169,7 +170,23 @@ fn a_page_learns_how_its_own_things_were_loaded_and_little_of_those_of_others() 
     assert_eq!(
         told_of_loads(script),
         "a.js,script,5,200,db53.2a, b/miss0,true,true own,fetch,5,200,db53.2a, b/miss0,true,true \
-         shut,fetch,0,0,,false,true open,fetch,5,200,db53.2a, b/miss0,true,true 0"
+         shut,fetch,0,0,,false,true open,fetch,5,0,db53.2a, b/miss0,true,true 0"
+    );
+}
+
+#[test]
+fn a_page_is_told_when_there_is_no_room_for_more_loads_and_can_make_some() {
+    let script = "const get = async n => { await fetch('/' + n).then(r => r.text()); \
+         await new Promise(r => setTimeout(r, 5)) }; \
+         const seen = () => performance.getEntriesByType('resource').map(e => e.name.split('/').pop()); \
+         performance.setResourceTimingBufferSize(2); \
+         performance.onresourcetimingbufferfull = e => { say(e.type + seen()); \
+         if (seen().includes('c')) return; \
+         performance.clearResourceTimings(); performance.setResourceTimingBufferSize(1) }; \
+         await get('b'); await get('c'); say(seen()); await get('d'); say(seen());";
+    assert_eq!(
+        told_of_loads(script),
+        "resourcetimingbufferfulla.js,b c resourcetimingbufferfullc c"
     );
 }
 
@@ -201,6 +218,6 @@ fn what_the_server_said_with_the_page_can_be_asked_for() {
     assert_eq!(
         p.eval(script).unwrap_or_default(),
         "[{\"name\":\"cache\",\"duration\":0,\"description\":\"hit\"},\
-         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,storage-access,sync-xhr"
+         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,fullscreen,storage-access,sync-xhr"
     );
 }

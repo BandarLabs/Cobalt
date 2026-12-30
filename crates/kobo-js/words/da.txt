@@ -1,3 +1,34 @@
+da||DK GL|
+%locale
+decimal ,
+group .
+percent # %
+money # ¤
+signs USD=US$ JPY=JP¥ AUD=AU$ PHP=PHP DKK=kr. THB=฿
+compact 3=~t 6=~mio. 9=~mia. 12=~bio.
+compact-long 3=_tusind 6=1_million|5_millioner 9=1_milliard|5_milliarder 12=1_billion|5_billioner
+time HH.mm.ss
+time12 h.mm.ss a
+single y|L|d.
+dates d.M.y|M.y|d.M|d. MMM y|MMM y|d. MMM|d. MMMM y|MMMM y|d. MMMM|EEEE 'den' d. MMMM y|d. MMM y|dd.MM.y
+weekday E @^l3=E 'den' @^s3L=E 'den' @^d=E 'den' d.
+join-long _kl._
+months januar,februar,marts,april,maj,juni,juli,august,september,oktober,november,december
+short-months jan.,feb.,mar.,apr.,maj,jun.,jul.,aug.,sep.,okt.,nov.,dec.
+narrow-months J,F,M,A,M,J,J,A,S,O,N,D
+days søndag,mandag,tirsdag,onsdag,torsdag,fredag,lørdag
+short-days søn.,man.,tirs.,ons.,tors.,fre.,lør.
+narrow-days S,M,T,O,T,F,L
+%lists
+_og_;_og_;,_
+=
+=
+_eller_;_eller_;,_
+_el._;_el._;,_
+=
+_og_;_og_;,_
+=
+=
 %relative
 0=nu;1om # sekund|5om # sekunder;1for # sekund siden|5for # sekunder siden
 0=nu;om # sek.;# sek. siden
@@ -29,7 +60,7 @@
 1# byte|5# bytes;# B
 1# grad celsius|5# grader celsius;#°C
 # centimeter;# cm
-1# dag|5# dage;1# dag|5# dage;# d
+1# dag|5# dage;;# d
 1# grad|5# grader;#°
 1# grad fahrenheit|5# grader fahrenheit;#°F
 1# engelsk fluid ounce|5# engelske fluid ounces;# fl oz
@@ -39,8 +70,8 @@
 1# gigabyte|5# gigabytes;# GB
 # gram;# g
 # hektar;# ha;#ha
-1# time|5# timer;# t.;# t.
-1# tomme|5# tommer;1# tomme|5# tommer;#"
+1# time|5# timer;# t.;# t
+1# tomme|5# tommer;;#"
 # kilobit;# kbit;# kb
 1# kilobyte|5# kilobytes;# kB
 # kilogram;# kg
@@ -49,24 +80,24 @@
 # megabit;# Mbit;# Mb
 1# megabyte|5# megabytes;# MB
 # meter;# m
-1# mikrosekund|5# mikrosekunder;# μs;# μs
+1# mikrosekund|5# mikrosekunder;# μs;#μs
 1# mile|5# miles;# mi
 1# svensk mil|5# svenske mil;# smi;#sv. mil
 # milliliter;# ml
 # millimeter;# mm
-1# millisekund|5# millisekunder;# ms;# ms
-1# minut|5# minutter;# min.;# m.
-1# måned|5# måneder;1# md.|5# mdr.;# m
-1# nanosekund|5# nanosekunder;# ns;# ns
+1# millisekund|5# millisekunder;# ms
+1# minut|5# minutter;# min.;# m
+1# måned|5# måneder;1# md.|5# mdr.;# m
+1# nanosekund|5# nanosekunder;# ns;#ns
 1# ounce|5# ounces;# oz
 # procent;# %
 1# petabyte|5# petabytes;# PB
-# pund;# lb
-1# sekund|5# sekunder;# sek.;# s
+# pund;# lb;# pund
+1# sekund|5# sekunder;# sek.;# s
 # stone;# st
 # terabit;# Tbit;# Tb
 1# terabyte|5# terabytes;# TB
-1# uge|5# uger;1# uge|5# uger;# u
+1# uge|5# uger;;# u
 1# engelsk yard|5# engelske yard;# yard
 # år
 %per
@@ -102,13 +133,13 @@
 =
 =
 =
-@ pr. min.;=;@/min
+@ pr. min.;=;=
 =;@/md.;=
 =
 =
 =;@/pct.;=
 =
-=
+=;=;@/lb
 =
 =
 =
@@ -134,3 +165,7 @@ persian=farvardin,ordibehesht,khordad,tir,mordad,shahrivar,mehr,aban,azar,dey,ba
 coptic=tut,babah,hatur,kiyahk,tubah,amshir,baramhat,baramundah,bashans,ba’unah,abib,misra,nasi
 ethiopic=meskerem,tekemt,hedar,tahsas,ter,yekatit,megabit,miazia,genbot,sene,hamle,nehasse,pagumen
 indian=chaitra,vaisakha,jyaistha,asadha,sravana,bhadra,asvina,kartika,agrahayana,pausa,magha,phalguna
+%names
+De Forenede Arabiske Emirater;Argentina;Østrig;Australien;Bosnien-Hercegovina;Bangladesh;Belgien;Bulgarien;Brasilien;Canada;Schweiz;Chile;Kina;Colombia;Cypern;Tjekkiet;Tyskland;Danmark;Algeriet;Estland;Egypten;Spanien;Etiopien;Finland;Frankrig;Storbritannien;Grækenland;SAR Hongkong;Kroatien;Ungarn;Indonesien;Irland;Israel;Indien;Irak;Iran;Island;Italien;Japan;Kenya;Sydkorea;Sri Lanka;Litauen;Luxembourg;Letland;Marokko;Mexico;Malaysia;Nigeria;Nederlandene;Norge;Nepal;New Zealand;Peru;Filippinerne;Pakistan;Polen;Portugal;Rumænien;Serbien;Rusland;Saudi-Arabien;Sverige;Singapore;Slovenien;Slovakiet;Thailand;Tunesien;Tyrkiet;Taiwan;Tanzania;Ukraine;USA;Venezuela;Vietnam;Sydafrika
+afrikaans;amharisk;arabisk;bulgarsk;bengali;catalansk;tjekkisk;dansk;tysk;græsk;engelsk;britisk engelsk;amerikansk engelsk;spansk;estisk;persisk;finsk;filippinsk;fransk;gujarati;hebraisk;hindi;kroatisk;ungarsk;indonesisk;italiensk;japansk;kannada;koreansk;litauisk;lettisk;malayalam;marathi;malajisk;bokmål;nederlandsk;punjabi;polsk;portugisisk;brasiliansk portugisisk;europæisk portugisisk;rumænsk;russisk;slovakisk;slovensk;serbisk;svensk;swahili;tamil;telugu;thai;tyrkisk;ukrainsk;urdu;vietnamesisk;kinesisk;forenklet kinesisk;traditionelt kinesisk
+1australsk dollar|5australske dollar;1brasiliansk real|5brasilianske realer;1canadisk dollar|5canadiske dollar;schweizerfranc;1kinesisk yuan|5kinesiske yuan;euro;1britisk pund|5britiske pund;1indisk rupee|5indiske rupees;1japansk yen|5japanske yen;1sydkoreansk won|5sydkoreanske won;1russisk rubel|5russiske rubler;1svensk krone|5svenske kroner;1tyrkisk lira|5tyrkiske lira;1amerikansk dollar|5amerikanske dollar

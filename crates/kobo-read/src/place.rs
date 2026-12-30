@@ -98,6 +98,54 @@ impl Reader {
         Some(next.saturating_sub(self.page).saturating_sub(1))
     }
 
+    pub(super) fn chapter_strip(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
+        let Some((page, total)) = self.place_in_book() else {
+            return panel;
+        };
+        let percent = u8::try_from(100 * u32::from(page) / u32::from(total)).unwrap_or(100);
+        let chapter = self
+            .page()
+            .first()
+            .and_then(|piece| self.chapter_of(piece.block));
+        let name = chapter
+            .or(self.document.title.as_deref())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or("Reading");
+        let value = match chapter.and_then(|_| self.pages_left_in_chapter()) {
+            Some(0) => format!("Last page  ·  {percent}%"),
+            Some(1) => format!("1 page left  ·  {percent}%"),
+            Some(left) => format!("{left} pages left  ·  {percent}%"),
+            None => format!("{percent}%"),
+        };
+        if self.panel.width < 900 || self.panel.text_scale != kobo_ui::TextScale::default() {
+            return panel.section_with_value(name, value).progress(percent);
+        }
+        let name = kobo_ui::one_line(name, self.panel.width * 2 / 5, kobo_ui::FontSize::Body);
+        let title = kobo_ui::RichTextSpan {
+            start: 0,
+            end: name.len(),
+            presentation: kobo_ui::TextPresentation {
+                strong: true,
+                ..Default::default()
+            },
+        };
+
+        let chapter: Slot = Box::new(move |slot| {
+            slot.rich_text(name, vec![title], kobo_ui::ParagraphPresentation::default())
+        });
+        let remaining: Slot = Box::new(move |slot| slot.text(value));
+        panel
+            .band(
+                kobo_ui::BandAlign::Middle,
+                [
+                    (kobo_ui::SlotWidth::Fill, chapter),
+                    (kobo_ui::SlotWidth::Natural, remaining),
+                ],
+            )
+            .progress(percent)
+    }
+
     /// What the foot of this page says, if it says anything.
     ///
     /// The fuller wording when it fits on one line and the page and its count
@@ -302,9 +350,8 @@ mod tests {
     #[test]
     fn the_place_stays_under_a_notice_that_was_measured_for_and_gives_way_to_one_that_was_not() {
         let mut reader = Reader::open(chaptered(), kept(), &panel());
-        // Turning back from the first page raises a notice the page is
-        // measured again for, so the place is still under it.
-        reader.act(action::BACK, &panel());
+        // A measured notice leaves the place visible below it.
+        reader.say("Bookmark saved.");
         let screen = reader.screen("A Book");
         assert!(screen
             .nodes

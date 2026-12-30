@@ -71,7 +71,7 @@ fn while_cookies_are_off_browse_sends_what_it_has_always_sent() {
         let mut reader = Reader::with_shelf(&FILES);
         reader.open(PAGE);
         assert!(reader.text().contains("Words sent"), "{}", reader.text());
-        let page = get(PAGE, fetch::MAX_PAGE_BYTES, Some(fetch::ACCEPT));
+        let page = get(PAGE, 4 * 1024 * 1024, Some(fetch::ACCEPT));
         assert_eq!(reader.sent.iter().filter(|t| **t == page).count(), 1);
         for work in &reader.sent {
             let (Task::Fetch { headers, .. } | Task::Post { headers, .. }) = work else {
@@ -275,6 +275,42 @@ fn a_form_of_somebody_without_a_name_says_so() {
             let asking = kobo_net::Asking::parse(&body).expect("a frame");
             let said = asking.headers.iter().find(|h| h.0 == "Origin");
             assert_eq!(said.map(|h| h.1), Some(origin));
+            browser.led = None;
+        }
+    });
+}
+/// Servers turn down what another site has started by it.
+#[test]
+fn a_site_hears_whether_its_visitor_came_alone_or_was_led_there_by_another() {
+    with_cookies(true, || {
+        let reader = reader(tests::Store::default());
+        let url = Url::parse(BANK).unwrap();
+        for (led, told) in [
+            (Some(LedBy::Owner), "none"),
+            (
+                Some(LedBy::Site("https://bank.example".into())),
+                "same-origin",
+            ),
+            (
+                Some(LedBy::Site("https://evil.example".into())),
+                "cross-site",
+            ),
+            (None, "cross-site"),
+        ] {
+            let mut browser = Browser {
+                kept: reader.runner.app().kept.clone(),
+                led,
+                ..Browser::default()
+            };
+            let errand = browser.with_cookies(&url, None).expect("an errand");
+            let task = errand.task(&mut browser.kept.cookies(), 9);
+            let Some(Task::Post { body, .. }) = task else {
+                panic!("no task");
+            };
+            let asking = kobo_net::Asking::parse(&body).expect("a frame");
+            let mut said = asking.headers.iter();
+            let said = said.find(|h| h.0 == "Sec-Fetch-Site");
+            assert_eq!(said.map(|h| h.1), Some(told));
             browser.led = None;
         }
     });

@@ -1,5 +1,7 @@
 //! Keys, and what they do to the element that has the focus.
 
+use crate::boxes::glide::Pace;
+use crate::boxes::scroll::Stride;
 use crate::commands;
 use crate::editing::{self, Edit, Unit};
 use crate::event::{dispatch, trusted, How, Target, KEYBOARD_EVENT};
@@ -207,12 +209,17 @@ pub fn key_down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<()> {
 pub fn press(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
     let mut is_left = false;
     in_focus(vm, |vm| {
-        is_left = down(vm, key, repeat)?;
+        is_left = down(vm, key, repeat, None)?;
         Ok(())
     })?;
     Ok(is_left)
 }
-fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
+/// An explicit action on the soft keyboard may send a multiline query.
+/// Keep normal key events so the page can consume Enter or move focus.
+pub(crate) fn send_query(vm: &mut Vm, key: &Key, field: NodeId) -> Res<()> {
+    in_focus(vm, |vm| down(vm, key, false, Some(field)).map(|_| ()))
+}
+fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool> {
     set_mod(vm, key, true);
     if !matches!(&*key.key, "Shift" | "Control" | "Alt" | "Meta") {
         crate::focus::by_keys(page(vm));
@@ -220,9 +227,15 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
     if key.key != "Escape" {
         crate::ui::touch_now(vm);
     }
+    // No page may keep this from anybody.
+    if key.key == "Escape" && crate::whole::leave_all(vm) {
+        return Ok(false);
+    }
     let n = listener(page(vm));
     let first = n;
-    page(vm).part::<Ui>().space_on = None;
+    if page(vm).part::<Ui>().space_on.take().is_some() {
+        page(vm).states += 1;
+    }
     if !send(vm, "keydown", n, key, key.number(), repeat)? {
         return Ok(false);
     }
@@ -246,10 +259,49 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
             return Ok(false);
         }
     }
+    if let Some(field) = query {
+        if first == field && listener(page(vm)) == field {
+            field::commit(vm, field)?;
+            if listener(page(vm)) == field {
+                crate::submit::submit_by_return(vm, field)?;
+            }
+        }
+        return Ok(false);
+    }
     let is_taken = takes(vm, key);
     default(vm, key, first)?;
     Ok(!is_taken)
 }
+/// Scrolls by a key that [`press`] has left for that, from where the focus is or
+/// where the page was last touched. For programs that have no way of their own
+/// to turn a page. To be called while the keys that are held with it still are.
+pub fn scroll_by(vm: &mut Vm, key: &Key) -> Res<()> {
+    let m = *mods(vm);
+    if m.ctrl || m.alt {
+        return Ok(());
+    }
+    let (axis, stride) = match &*key.key {
+        "ArrowUp" | "ArrowDown" if m.meta => (1, Stride::ToEnd(key.key == "ArrowDown")),
+        "ArrowUp" => (1, Stride::Dots(-LINE)),
+        "ArrowDown" => (1, Stride::Dots(LINE)),
+        _ if m.meta => return Ok(()),
+        "ArrowLeft" => (0, Stride::Dots(-LINE)),
+        "ArrowRight" => (0, Stride::Dots(LINE)),
+        "PageUp" => (1, Stride::Views(-1.0)),
+        "PageDown" => (1, Stride::Views(1.0)),
+        " " => (1, Stride::Views(if m.shift { -1.0 } else { 1.0 })),
+        "Home" | "End" => (1, Stride::ToEnd(key.key == "End")),
+        _ => return Ok(()),
+    };
+    in_focus(vm, |vm| {
+        if let Some(n) = focus::whereabouts(page(vm)) {
+            crate::boxes::scroll::by_key(vm, n, axis, stride);
+        }
+        Ok(())
+    })
+}
+/// An arrow scrolls by so many dots.
+const LINE: f64 = 40.0;
 /// Whether something on the page has a use for a key.
 fn takes(vm: &mut Vm, key: &Key) -> bool {
     if matches!(&*key.key, "Tab" | "Enter" | "Escape") || editing::is_active(vm) {
@@ -278,9 +330,15 @@ fn up(vm: &mut Vm, key: &Key) -> Res<()> {
     set_mod(vm, key, false);
     let n = listener(page(vm));
     let go = send(vm, "keyup", n, key, key.number(), false)?;
-    let space = page(vm).part::<Ui>().space_on.take();
-    if go && key.key == " " && space == Some(n) {
-        synthetic_click(vm, n, true)?;
+    if key.key == " " {
+        let p = page(vm);
+        let space = p.part::<Ui>().space_on.take();
+        if space.is_some() {
+            p.states += 1;
+        }
+        if go && space == Some(n) {
+            synthetic_click(vm, n, true)?;
+        }
     }
     Ok(())
 }
@@ -388,7 +446,10 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
     let n = listener(page(vm));
     let shift = mods(vm).shift;
     match &*key.key {
-        "Tab" => focus::tab(vm, shift).map(|_| ()),
+        "Tab" => {
+            crate::ui::gone_on(page(vm));
+            focus::tab(vm, shift).map(|_| ())
+        }
         "Escape" => crate::closing::close_last(vm).map(|_| ()),
         "Enter" if clicks(page(vm), n, false) => synthetic_click(vm, n, true).map(|_| ()),
         // The button must have had the key from the beginning.
@@ -397,6 +458,7 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
                 return Ok(());
             }
             page(vm).part::<Ui>().space_on = Some(n);
+            page(vm).states += 1;
             Ok(())
         }
         "Enter" if is_html_of(page(vm), n, &[local_name!("input")]) => {
@@ -407,6 +469,7 @@ fn default(vm: &mut Vm, key: &Key, first: NodeId) -> Res<()> {
             if input_type(page(vm), n) == "search" {
                 crate::event::fire(vm, Target::Node(n), "search", crate::event::BUBBLES)?;
             }
+            crate::navigation::pressed(vm, true);
             crate::submit::submit_by_return(vm, n)
         }
         _ => typed(vm, key),
@@ -463,5 +526,11 @@ fn typed(vm: &mut Vm, key: &Key) -> Res<()> {
             _ => return Ok(()),
         },
     };
-    edit(vm, &e, false).map(|_| ())
+    edit(vm, &e, false)?;
+    // Whoever has scrolled away from a field comes back by writing in it.
+    if let Some(n) = field::focused(page(vm)) {
+        let rest = crate::boxes::scroll::Rest::CenterIfHidden;
+        crate::boxes::scroll::into_view(vm, n, [rest; 2], false, Pace::Auto);
+    }
+    Ok(())
 }

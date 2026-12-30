@@ -548,17 +548,18 @@ fn tell_all(
         let args = [records.into(), o.into()];
         let r = rest::script(vm, ours, |vm| vm.call(f, o.into(), &args));
         if vm.is_parked() {
-            let left: Vec<Value> = list.as_slice().iter().map(|&o| o.into()).collect();
-            rest::later(vm, &left, move |vm, r, _| {
+            let mut left: Vec<Value> = vec![f];
+            left.extend(list.as_slice().iter().map(|&o| Value::from(o)));
+            rest::later(vm, &left, move |vm, r, kept| {
                 let ours = rest::takes(vm);
-                if let Err(t) = heard(vm, r) {
+                if let Err(t) = heard(vm, kept[0], r) {
                     return rest::nothing(end(vm, Err(t), slots, keep));
                 }
                 rest::nothing(tell_all(vm, ours, list, slots, keep))
             });
             return r.map(|_| ());
         }
-        if let Err(t) = heard(vm, r) {
+        if let Err(t) = heard(vm, f, r) {
             return end(vm, Err(t), slots, keep);
         }
         vm.release(mark);
@@ -576,9 +577,9 @@ fn tell_all(
 }
 /// Reports what the function of an observer has thrown. Fails only when it was
 /// ended.
-fn heard(vm: &mut Vm, r: Res<Value>) -> Res<()> {
+fn heard(vm: &mut Vm, f: Value, r: Res<Value>) -> Res<()> {
     match r {
-        Err(t) if !t.is_stopped() => crate::script::report(vm, t.value()),
+        Err(t) if !t.is_stopped() => crate::script::report_of(vm, f, t.value()),
         r => r.map(|_| ()),
     }
 }

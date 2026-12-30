@@ -34,6 +34,9 @@ fn target(dom: &Dom, n: NodeId) -> Option<String> {
 }
 /// What the attributes of an element are in the end, those that are changed.
 pub fn of(vm: &mut Vm, n: NodeId, named: &Named) -> Vec<(String, String)> {
+    if let Some(all) = crate::svg::moves::led(vm, n) {
+        return all;
+    }
     let dom = &page(vm).dom;
     let mut out: Vec<(String, String)> = Vec::new();
     let mut all: Vec<NodeId> = Vec::new();

@@ -50,30 +50,34 @@ pub(crate) fn init(vm: &mut Vm) {
 type Unary = fn(f64) -> f64;
 
 /// The functions that are nothing but arithmetic on one double.
+///
+/// The curves come from one library on every computer instead of from the
+/// system's own, which rounds the last digit its own way. A server writes such
+/// numbers into its pages, and the page's script expects to find the same ones.
 const UNARY: &[(&str, Unary)] = &[
-    ("acos", f64::acos),
-    ("acosh", number::acosh),
-    ("asin", f64::asin),
-    ("asinh", number::asinh),
-    ("atan", f64::atan),
-    ("atanh", number::atanh),
-    ("cbrt", number::cbrt),
-    ("cos", f64::cos),
-    ("cosh", f64::cosh),
-    ("exp", f64::exp),
-    ("expm1", number::expm1),
+    ("acos", libm::acos),
+    ("acosh", libm::acosh),
+    ("asin", libm::asin),
+    ("asinh", libm::asinh),
+    ("atan", libm::atan),
+    ("atanh", libm::atanh),
+    ("cbrt", libm::cbrt),
+    ("cos", libm::cos),
+    ("cosh", libm::cosh),
+    ("exp", libm::exp),
+    ("expm1", libm::expm1),
     ("fround", number::fround),
     ("f16round", |x| {
         number::f16_bits_to_f64(number::f64_to_f16_bits(x))
     }),
-    ("log", f64::ln),
-    ("log1p", number::log1p),
-    ("log10", f64::log10),
+    ("log", libm::log),
+    ("log1p", libm::log1p),
+    ("log10", libm::log10),
     ("log2", f64::log2),
-    ("sin", f64::sin),
-    ("sinh", f64::sinh),
-    ("tan", f64::tan),
-    ("tanh", f64::tanh),
+    ("sin", libm::sin),
+    ("sinh", libm::sinh),
+    ("tan", libm::tan),
+    ("tanh", libm::tanh),
 ];
 
 fn unary(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -252,7 +256,7 @@ fn pow(vm: &mut Vm, c: &Call) -> Res<Value> {
 fn atan2(vm: &mut Vm, c: &Call) -> Res<Value> {
     let y = vm.to_number(c.arg(vm, 0))?;
     let x = vm.to_number(c.arg(vm, 1))?;
-    Ok(Value::num(y.atan2(x)))
+    Ok(Value::num(libm::atan2(y, x)))
 }
 
 fn hypot(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -309,4 +313,31 @@ fn sum_precise(vm: &mut Vm, c: &Call) -> Res<Value> {
         None => Err(vm.type_error("Math.sumPrecise can only add numbers")),
     })?;
     Ok(Value::num(sum.finish()))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Limits, Vm};
+
+    #[test]
+    fn a_curve_ends_in_the_digits_that_a_server_writes() {
+        let mut vm = Vm::new(Limits::default());
+        for (call, wanted) in [
+            ("atan(10)", "1.4711276743037347"),
+            ("sinh(2)", "3.626860407847019"),
+            ("expm1(1)", "1.718281828459045"),
+            ("atan2(1, 10)", "0.09966865249116204"),
+            ("log1p(2)", "1.0986122886681096"),
+            ("expm1(-0) === 0 && 1 / Math.expm1(-0)", "-Infinity"),
+            ("asinh(-0) === 0 && 1 / Math.asinh(-0)", "-Infinity"),
+            ("acosh(0.5)", "NaN"),
+            ("atanh(1)", "Infinity"),
+        ] {
+            let value = match vm.eval_script(&format!("Math.{call}"), "test") {
+                Ok(v) => vm.describe(v),
+                Err(t) => vm.describe(t.value()),
+            };
+            assert_eq!(value, wanted, "{call}");
+        }
+    }
 }

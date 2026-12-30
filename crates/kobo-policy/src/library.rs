@@ -182,6 +182,7 @@ impl Kind {
             (".epub", Self::Epub),
             (".md", Self::Markdown),
             (".markdown", Self::Markdown),
+            (".commonmark", Self::Markdown),
             (".html", Self::Html),
             (".htm", Self::Html),
             (".xhtml", Self::Html),
@@ -570,6 +571,7 @@ fn title_of(name: &str) -> String {
         ".kepub.epub",
         ".epub",
         ".markdown",
+        ".commonmark",
         ".md",
         ".xhtml",
         ".html",
@@ -1239,6 +1241,7 @@ mod tests {
         let root = scratch("kinds");
         for name in [
             "Bleak House.epub",
+            "core.commonmark",
             "notes.md",
             "page.html",
             "plain.txt",
@@ -1258,6 +1261,7 @@ mod tests {
             found,
             [
                 ("Bleak House", Kind::Epub),
+                ("core", Kind::Markdown),
                 ("notes", Kind::Markdown),
                 ("page", Kind::Html),
                 ("plain", Kind::Text),

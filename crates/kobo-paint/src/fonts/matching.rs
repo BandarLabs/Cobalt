@@ -88,8 +88,27 @@ pub fn language(list: &str) -> &str {
     list.rsplit_once(",:").map_or("", |x| x.1)
 }
 
+/// Families that are whatever a machine has of a kind, and never one that a page
+/// brings along. In quotes they are names like any other.
+const KINDS: [&str; 11] = [
+    "serif",
+    "sans-serif",
+    "cursive",
+    "fantasy",
+    "monospace",
+    "system-ui",
+    "math",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+];
 /// The names in a list of families, without quotes.
 pub fn names(list: &str) -> impl Iterator<Item = String> + '_ {
+    families(list).map(|f| f.0)
+}
+/// The same, each with whether it is one of [`KINDS`].
+pub fn families(list: &str) -> impl Iterator<Item = (String, bool)> + '_ {
     let mut rest = list;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -110,13 +129,12 @@ pub fn names(list: &str) -> impl Iterator<Item = String> + '_ {
         }
         let name = rest[..end].trim();
         rest = rest.get(end + 1..).unwrap_or("");
-        let name = name.trim_matches(['"', '\'']);
-        Some(
-            name.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase(),
-        )
+        let bare = name.trim_matches(['"', '\'']);
+        let is_quoted = bare.len() < name.len();
+        let words: Vec<&str> = bare.split_whitespace().collect();
+        let name = words.join(" ").to_lowercase();
+        let is_kind = !is_quoted && (KINDS.contains(&&*name) || name.starts_with("generic("));
+        Some((name, is_kind))
     })
-    .filter(|n| !n.is_empty())
+    .filter(|f| !f.0.is_empty())
 }

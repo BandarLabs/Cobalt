@@ -1,0 +1,161 @@
+et||EE|
+%locale
+decimal ,
+group  
+minus −
+least 2
+money # ¤
+accounts # ¤;(# ¤)
+signs AUD=AU$ PHP=PHP THB=฿ EEK=kr
+compact 3=~tuh 6=~mln 9=~mld 12=~trln
+compact-long 3=_tuhat 6=1_miljon|5_miljonit 9=1_miljard|5_miljardit 12=1_triljon|5_triljonit
+dates d.M.y|M.y|d.M|d. MMM y|MMM y|d. MMM|d. MMMM y|MMMM y|d. MMMM|EEEE, d. MMMM y|d. MMM y|dd.MM.yy
+weekday E, @^s3S=E, d. MMMM y
+join-long ,_kell_
+months jaanuar,veebruar,märts,aprill,mai,juuni,juuli,august,september,oktoober,november,detsember
+short-months jaan,veebr,märts,apr,mai,juuni,juuli,aug,sept,okt,nov,dets
+short-alone jaanuar,veebruar,märts,aprill,mai,juuni,juuli,august,september,oktoober,november,detsember
+narrow-months J,V,M,A,M,J,J,A,S,O,N,D
+days pühapäev,esmaspäev,teisipäev,kolmapäev,neljapäev,reede,laupäev
+short-days P,E,T,K,N,R,L
+%lists
+_ja_;_ja_;,_
+=
+,_;,_;,_
+_või_;_või_;,_
+=
+=
+,_;,_;,_
+=
+_;_;_
+%relative
+0=nüüd;# sekundi pärast;# sekundi eest
+0=nüüd;# sek pärast;# sek eest
+0=nüüd;# s pärast;# s eest
+0=praegusel minutil;# minuti pärast;# minuti eest
+0=praegusel minutil;# min pärast;# min eest
+0=praegusel minutil;# min pärast;# min eest
+0=praegusel tunnil;# tunni pärast;# tunni eest
+0=praegusel tunnil;# t pärast;# t eest
+0=praegusel tunnil;# t pärast;# t eest
+-2=üleeile|-1=eile|0=täna|1=homme|2=ülehomme;# päeva pärast;# päeva eest
+-2=üleeile|-1=eile|0=täna|1=homme|2=ülehomme;# p pärast;# p eest
+-2=üleeile|-1=eile|0=täna|1=homme|2=ülehomme;# p pärast;# p eest
+-1=eelmine nädal|0=käesolev nädal|1=järgmine nädal;# nädala pärast;# nädala eest
+-1=eelm. näd|0=see näd|1=järgm. näd;# näd pärast;# näd eest
+-1=eelm. n|0=see n|1=järgm. n;# näd pärast;# näd eest
+-1=eelmine kuu|0=käesolev kuu|1=järgmine kuu;# kuu pärast;# kuu eest
+-1=eelm. kuu|0=see kuu|1=järgm. kuu;# kuu pärast;# kuu eest
+-1=eelm. k|0=see k|1=järgm. k;# k pärast;# k eest
+-1=eelmine kvartal|0=käesolev kvartal|1=järgmine kvartal;# kvartali pärast;# kvartali eest
+-1=eelmine kv|0=käesolev kv|1=järgmine kv;# kv pärast;# kv eest
+-1=eelmine kv|0=käesolev kv|1=järgmine kv;# kv pärast;# kv eest
+-1=eelmine aasta|0=käesolev aasta|1=järgmine aasta;# aasta pärast;# aasta eest
+-1=eelmine a|0=käesolev a|1=järgmine a;# a pärast;# a eest
+-1=eelm. a|0=see a|1=järgm. a;# a pärast;# a eest
+%units
+1# aaker|5# aakrit;# ac;1# aaker|5# aakrit
+1# bitt|5# bitti;# b
+1# bait|5# baiti;;# B
+1# Celsiuse kraad|5# Celsiuse kraadi;# °C
+1# sentimeeter|5# sentimeetrit;# cm
+1# ööpäev|5# ööpäeva;1# päev|5# päeva;# p
+1# kraad|5# kraadi;#°
+1# Fahrenheiti kraad|5# Fahrenheiti kraadi;# °F
+1# vedelikuunts|5# vedelikuuntsi;# fl oz
+1# jalg|5# jalga;# ft;1# jalg|5# jalga
+1# gallon|5# gallonit;# gal
+1# gigabitt|5# gigabitti;# Gb
+1# gigabait|5# gigabaiti;# GB
+1# gramm|5# grammi;# g
+1# hektar|5# hektarit;# ha
+1# tund|5# tundi;# t
+1# toll|5# tolli;# in;1# toll|5# tolli
+1# kilobitt|5# kilobitti;# kb
+1# kilobait|5# kilobaiti;# kB
+1# kilogramm|5# kilogrammi;# kg
+1# kilomeeter|5# kilomeetrit;# km
+1# liiter|5# liitrit;# l
+1# megabitt|5# megabitti;# Mb
+1# megabait|5# megabaiti;# MB
+1# meeter|5# meetrit;# m
+1# mikrosekund|5# mikrosekundit;# μs
+1# miil|5# miili;# mi;1# miil|5# miili
+1# Skandinaavia miil|5# Skandinaavia miili;# smi
+1# milliliiter|5# milliliitrit;# ml
+1# millimeeter|5# millimeetrit;# mm
+1# millisekund|5# millisekundit;# ms
+1# minut|5# minutit;# min
+1# kuu|5# kuud;;# k
+1# nanosekund|5# nanosekundit;# ns
+1# unts|5# untsi;# oz
+1# protsent|5# protsenti;#%
+1# petabait|5# petabaiti;# PB
+1# nael|5# naela;# lb
+1# sekund|5# sekundit;# sek;# s
+# kivi;# st
+1# terabitt|5# terabitti;# Tb
+1# terabait|5# terabaiti;# TB
+1# nädal|5# nädalat;# näd;# n
+1# jard|5# jardi;# yd;1# jard|5# jardi
+1# aasta|5# aastat;# a
+%per
+@/
+@ aaker kohta;=;@/aaker
+@ bitt kohta;=;=
+@ bait kohta;@/bait;=
+@ Celsiuse kraad kohta;=;=
+@ sentimeetri kohta;=;=
+@ ööpäevas;@/ööp;@/ööp
+@ kraad kohta;=;=
+@ Fahrenheiti kraad kohta;=;=
+@ vedelikuunts kohta;=;=
+@ jala kohta;=;@/ft
+@ galloni kohta;=;=
+@ gigabitt kohta;=;=
+@ gigabait kohta;=;=
+@ grammi kohta;=;=
+@ hektar kohta;=;=
+@ tunnis;=;=
+@ tolli kohta;=;@/in
+@ kilobitt kohta;=;=
+@ kilobait kohta;=;=
+@ kilogrammi kohta;=;=
+@ kilomeetri kohta;=;=
+@ liitri kohta;=;=
+@ megabitt kohta;=;=
+@ megabait kohta;=;=
+@ meetri kohta;=;=
+@ mikrosekund kohta;=;=
+@ miil kohta;=;@/miil
+@ Skandinaavia miil kohta;=;=
+@ milliliiter kohta;=;=
+@ millimeeter kohta;=;=
+@ millisekund kohta;=;=
+@ minutis;=;=
+@ kuus;@/k;=
+@ nanosekund kohta;=;=
+@ untsi kohta;=;=
+@ protsent kohta;=;=
+@ petabait kohta;=;=
+@ naela kohta;=;=
+@ sekundis;=;=
+@ kivi kohta;=;=
+@ terabitt kohta;=;=
+@ terabait kohta;=;=
+@ nädalas;=;@/näd
+@ jard kohta;=;@/jard
+@ aastas;=;=
+%speeds
+1# kilomeeter tunnis|5# kilomeetrit tunnis;# km/h
+1# liiter kilomeetri kohta|5# liitrit kilomeetri kohta;# l/km
+1# meeter sekundis|5# meetrit sekundis;# m/s
+1# miil galloni kohta|5# miili galloni kohta;# mpg
+1# miil tunnis|5# miili tunnis;# mi/h
+%dates
+ce=pärast Kristust/pKr
+bce=enne Kristust/eKr
+%names
+Araabia Ühendemiraadid;Argentina;Austria;Austraalia;Bosnia ja Hertsegoviina;Bangladesh;Belgia;Bulgaaria;Brasiilia;Kanada;Šveits;Tšiili;Hiina;Colombia;Küpros;Tšehhi;Saksamaa;Taani;Alžeeria;Eesti;Egiptus;Hispaania;Etioopia;Soome;Prantsusmaa;Ühendkuningriik;Kreeka;Hongkongi erihalduspiirkond;Horvaatia;Ungari;Indoneesia;Iirimaa;Iisrael;India;Iraak;Iraan;Island;Itaalia;Jaapan;Keenia;Lõuna-Korea;Sri Lanka;Leedu;Luksemburg;Läti;Maroko;Mehhiko;Malaisia;Nigeeria;Holland;Norra;Nepal;Uus-Meremaa;Peruu;Filipiinid;Pakistan;Poola;Portugal;Rumeenia;Serbia;Venemaa;Saudi Araabia;Rootsi;Singapur;Sloveenia;Slovakkia;Tai;Tuneesia;Türgi;Taiwan;Tansaania;Ukraina;Ameerika Ühendriigid;Venezuela;Vietnam;Lõuna-Aafrika Vabariik
+afrikaani;amhara;araabia;bulgaaria;bengali;katalaani;tšehhi;taani;saksa;kreeka;inglise;Briti inglise;Ameerika inglise;hispaania;eesti;pärsia;soome;filipiini;prantsuse;gudžarati;heebrea;hindi;horvaadi;ungari;indoneesia;itaalia;jaapani;kannada;korea;leedu;läti;malajalami;marathi;malai;norra bokmål;hollandi;pandžabi;poola;portugali;Brasiilia portugali;Euroopa portugali;rumeenia;vene;slovaki;sloveeni;serbia;rootsi;suahiili;tamili;telugu;tai;türgi;ukraina;urdu;vietnami;hiina;lihtsustatud hiina;traditsiooniline hiina
+1Austraalia dollar|5Austraalia dollarit;1Brasiilia reaal|5Brasiilia reaali;1Kanada dollar|5Kanada dollarit;1Šveitsi frank|5Šveitsi franki;1Hiina jüaan|5Hiina jüaani;1euro|5eurot;1Suurbritannia naelsterling|5Suurbritannia naelsterlingit;1India ruupia|5India ruupiat;1Jaapani jeen|5Jaapani jeeni;1Lõuna-Korea vonn|5Lõuna-Korea vonni;Venemaa rubla;1Rootsi kroon|5Rootsi krooni;1Türgi liir|5Türgi liiri;1USA dollar|5USA dollarit

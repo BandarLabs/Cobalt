@@ -1,5 +1,6 @@
-use super::{of_headers, What};
+use super::{of_headers, Policy, What};
 use crate::frame_tests::shown_with;
+use crate::net::{Arrival, Head, Net, Request};
 use crate::url::Url;
 use crate::{LivePage, Options};
 use std::time::Duration;
@@ -216,10 +217,10 @@ fn a_page_is_told_of_what_it_was_refused_and_by_which_rule() {
     let said = told(&mut p);
     for part in [
         "script-src-elem|inline|enforce|told.push('ran')|no",
-        "img-src|https://pictures.example/a.png?b=1|enforce||i",
+        "img-src|https://pictures.example/a.png?b=1|enforce||#document",
         "script-src-attr|inline|enforce|told.push(1)|p",
         "threw",
-        "script-src|eval|enforce||#document",
+        "script-src|eval|enforce|1|#document",
         "connect-src|https://other.example/x|enforce||#document",
     ] {
         assert!(said.contains(part), "{part} is missing in {said}");
@@ -312,4 +313,131 @@ fn a_trusted_script_may_add_one_with_its_text_in_it() {
     ] {
         assert_eq!(told(&mut page_with(rules, &body)), ran, "{rules}");
     }
+}
+
+#[test]
+fn a_server_can_put_its_own_page_into_a_sandbox() {
+    let body = "<p id=p>x</p><script>p.textContent = 'ran ' + origin</script>";
+    let text = |rules: &str| {
+        let mut p = page_with(rules, body);
+        let n = p.page().doc();
+        p.page().dom.text_of(n).to_str().trim().to_string()
+    };
+    assert!(text("sandbox allow-scripts").starts_with("ran null"));
+    assert!(text("sandbox allow-scripts allow-same-origin").starts_with("ran https://example.com"));
+    assert!(text("sandbox").starts_with("x"));
+}
+
+#[test]
+fn a_page_that_is_all_in_its_address_has_nothing_of_its_own() {
+    let own = Url::parse("data:text/html,x", None);
+    let p = Policy::read("img-src 'self'", own.as_ref()).unwrap();
+    let list = p.list(What::Picture.names()).unwrap();
+    let to = Url::parse("data:image/gif,x", None).unwrap();
+    assert!(!p.names(list, &to, false));
+}
+
+#[test]
+fn what_makes_functions_of_texts_asks_the_policies_of_the_page() {
+    let body = format!(
+        "{START}<script nonce=n1>
+        const tried = f => {{ try {{ return f() }} catch (e) {{ return e.name }} }};
+        told.push(tried(() => eval('1 + 1')), tried(() => new Function('return 5')()));
+        const p = trustedTypes.createPolicy('a', {{ createScript: s => s }});
+        told.push(tried(() => eval(p.createScript('1 + 2'))));
+        told.push(tried(() => trustedTypes.createPolicy('b', {{}}).name));
+        trustedTypes.createPolicy('default', {{ createScript: s => s.includes('6') ? s : null }});
+        told.push(tried(() => eval('6')), tried(() => eval('7')))</script>"
+    );
+    let rules = "script-src 'nonce-n1' 'unsafe-eval'; trusted-types a default; \
+        require-trusted-types-for 'script'";
+    let mut p = page_with(rules, &body);
+    assert_eq!(told(&mut p), "EvalError EvalError 3 TypeError 6 EvalError");
+}
+
+#[test]
+fn where_a_page_lets_servers_lead_is_the_same_after_it_was_written_and_read() {
+    let own = Url::parse("https://news.example/a", None);
+    let of = |list: &str| {
+        let policy = Policy {
+            own: own.clone(),
+            ..Policy::default()
+        };
+        let list = list.split(' ').filter_map(super::source).collect();
+        super::Ways(Some(std::sync::Arc::new(vec![(policy, list)])))
+    };
+    let to = [
+        "https://news.example/b",
+        "https://a.pictures.example/b",
+        "https://pictures.example:8443/b",
+        "http://other.example/b",
+        "wss://other.example/b",
+    ];
+    for list in [
+        "'self' https://*.pictures.example/a/",
+        "pictures.example:8443 'nonce-n1'",
+        "https://pictures.example:* http://*",
+        "wss:",
+        "*",
+        "'none'",
+    ] {
+        let ways = of(list);
+        let again = super::Ways::read(ways.written());
+        let lead = |ways: &super::Ways| to.map(|u| ways.lead_to(&Url::parse(u, None).unwrap()));
+        assert_eq!(lead(&again), lead(&ways), "{list}");
+    }
+    assert!(super::Ways::default().written().is_empty());
+    assert!(super::Ways::read(Vec::new()).lead_to(&own.unwrap()));
+    assert!(!super::Ways::read(vec![Default::default()]).lead_to(&Url::parse(to[0], None).unwrap()));
+}
+
+/// A server that leads whoever asks it to an open line of another.
+#[derive(Default)]
+struct Leads(Vec<(u64, Arrival)>);
+impl Net for Leads {
+    fn start(&mut self, id: u64, request: Request) {
+        let next = Url::parse("http://open.example/a.png", None).unwrap();
+        let head = Head {
+            status: 200,
+            url: request.led_to(next).href(),
+            ..Head::default()
+        };
+        self.0
+            .extend([(id, Arrival::Head(head)), (id, Arrival::Done)]);
+    }
+    fn cancel(&mut self, id: u64) {
+        self.0.retain(|r| r.0 != id);
+    }
+    fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+        (!self.0.is_empty()).then(|| self.0.remove(0))
+    }
+    fn busy(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+#[test]
+fn a_rule_that_only_tells_hears_of_an_open_line_that_gave_way_to_a_safe_one() {
+    let told_by = |wish: &str| {
+        let headers = [
+            ("Content-Security-Policy-Report-Only", "img-src https:"),
+            ("Content-Security-Policy", wish),
+        ];
+        let options = Options {
+            headers: headers.map(|h| (h.0.into(), h.1.into())).to_vec(),
+            ..Options::default()
+        };
+        let net = Box::new(Leads::default());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read(&format!(
+            "{LISTENS}<img src='https://pictures.example/a.png'>"
+        ));
+        p.end();
+        p.run(Duration::from_millis(100));
+        told(&mut p)
+    };
+    let told = "img-src|https://pictures.example/a.png|report||#document";
+    assert_eq!(told_by("upgrade-insecure-requests"), told);
+    // Nothing is held back by what was only told, and a rule that holds is
+    // asked of the safe line.
+    assert_eq!(told_by("upgrade-insecure-requests; img-src https:"), told);
 }

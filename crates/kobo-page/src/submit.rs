@@ -185,10 +185,13 @@ pub fn submit_by_return(vm: &mut Vm, field: NodeId) -> Res<()> {
         return Ok(());
     }
     let fields = all.iter().filter(|&&n| {
-        is_input(&p.dom, n) && {
-            let ty = input_type(&p.dom, n);
-            ty.is_text() || ty == Type::Number
-        }
+        // Only the textarea whose soft keyboard explicitly sent the form
+        // participates here. Other textareas retain their normal behavior.
+        (n == field && p.dom.is_html(n, &local_name!("textarea")))
+            || is_input(&p.dom, n) && {
+                let ty = input_type(&p.dom, n);
+                ty.is_text() || ty == Type::Number
+            }
     });
     // With more than one the reader is hardly done, and without any it is not
     // plain that Return should send anything.
@@ -477,14 +480,8 @@ fn send(
         }
         return crate::dialog::close(vm, d, result, button);
     }
-    let target = {
-        let own = setting(dom, form, button, "formtarget", "target");
-        if own.is_empty() {
-            base_target(dom, dom.node(form).doc)
-        } else {
-            own
-        }
-    };
+    let own = setting(dom, form, button, "formtarget", "target");
+    let target = target_of(dom, form, own);
     let rel = dom.attr(form, &local_name!("rel")).map(Text::words);
     let enctype = setting(dom, form, button, "formenctype", "enctype").to_ascii_lowercase();
     let action = setting(dom, form, button, "formaction", "action");
@@ -527,6 +524,9 @@ fn send(
     // Scripts that send a form on while the page loads mean another page.
     let itself = go.target.is_empty() || go.target.eq_ignore_ascii_case("_self");
     go.replace = itself && !page(vm).settled;
+    let sent = Some(&list).filter(|_| go.method == "POST");
+    let by_person = crate::navigation::was_pressed(vm);
+    crate::navigation::note(vm, form, by_person, button, sent);
     crate::frame::follow(vm, form, go, asked)
 }
 
@@ -560,16 +560,27 @@ fn write(
         for (k, v) in pairs {
             s.push_str(&format!("{k}={v}\r\n"));
         }
+        let s = crate::url::without_shifts(&s, encoding);
         return ("text/plain".into(), encoding.encode(&s).0.into_owned());
     }
     let body = crate::url::write_form(&pairs, encoding).into_bytes();
     ("application/x-www-form-urlencoded".into(), body)
 }
-/// Where links and forms of a page go when they do not say.
-fn base_target(dom: &Dom, doc: NodeId) -> String {
-    dom.descendants(doc)
-        .filter(|&n| dom.is_html(n, &local_name!("base")))
-        .find_map(|n| dom.attr(n, &local_name!("target")))
-        .map(Text::to_str)
-        .unwrap_or_default()
+/// Where a link or form of a page goes: where it says itself, or where all of
+/// the page do that do not say.
+pub fn target_of(dom: &Dom, n: NodeId, own: String) -> String {
+    let of_page = || {
+        dom.descendants(dom.node(n).doc)
+            .filter(|&n| dom.is_html(n, &local_name!("base")))
+            .find_map(|n| dom.attr(n, &local_name!("target")))
+            .map(Text::to_str)
+            .unwrap_or_default()
+    };
+    let target = if own.is_empty() { of_page() } else { own };
+    // A name like this is a piece of the page that an attribute somebody left
+    // open has swallowed, and would tell another site of it.
+    if target.contains('<') && target.contains(['\t', '\n', '\r']) {
+        return "_blank".into();
+    }
+    target
 }

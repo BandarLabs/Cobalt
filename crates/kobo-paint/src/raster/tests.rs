@@ -117,6 +117,12 @@ fn a_screen_is_painted_over_so_often_and_then_only_see_through_boxes_are_left_ou
     assert_eq!(first, paint());
     let [over, _] = p.times_over();
     assert!(over < 2500.0, "{over}");
+    // A computer that is faster than a reader paints that too.
+    let mut p = Painter::new();
+    p.set_patience(4);
+    let all = p.paint(&s, &Bands::of(&s), &FontBook::new(), window(100, 100));
+    let see = |y: usize| all.data[y * 100 + 50];
+    assert!(see(50) < see(70), "{} {}", see(50), see(70));
 }
 #[test]
 fn what_an_opaque_box_covers_is_not_painted_and_nobody_sees_that() {
@@ -285,6 +291,25 @@ fn colors_become_the_greys_of_the_panel_or_stay() {
         ..window(1, 1)
     };
     assert_eq!(raster(&s, &FontBook::new(), w).data, [255, 0, 0]);
+}
+#[test]
+fn an_identical_color_stays_invisible_on_a_colored_background() {
+    let blue = Color([0, 0, 255, 255]);
+    let over_blue = |ink| {
+        let items = vec![
+            box_of(at(0., 0., 12., 6.), blue),
+            box_of(at(0., 2., 12., 1.), ink),
+        ];
+        let w = Window {
+            color: true,
+            ..window(12, 6)
+        };
+        raster(&scene(12, 6, items), &FontBook::new(), w).data
+    };
+    assert!(over_blue(blue).chunks_exact(3).all(|p| p == [0, 0, 255]));
+    // A different hue with the same brightness still gets contrast on paper.
+    let green = Color([0, 49, 0, 255]);
+    assert_ne!(&over_blue(green)[72..75], &[0, 49, 0]);
 }
 #[test]
 fn round_corners_leave_out_what_is_beyond_their_bow() {
@@ -778,5 +803,199 @@ fn thousands_of_nearly_empty_layers_do_not_repaint_the_whole_screen() {
         let [over, limit] = painter.times_over();
         let budget = limit + budget::LEAST as f32 / pixels.data.len() as f32;
         assert!(over < 2.0 * budget, "{over}");
+    }
+}
+
+/// As [`turned`] says it, with nothing left out.
+fn turned_one_by_one<const N: usize>(
+    from: &Surface<N>,
+    m: &[f32; 6],
+    lean: Option<&Lean>,
+    within: &Area,
+) -> Surface<N> {
+    let mut out = Surface::clear(*within);
+    let Some(back) = opposite(m) else { return out };
+    let alpha = from.alpha.as_deref().unwrap_or_default();
+    let count = within.width();
+    for y in within.top..within.bottom {
+        for x in within.left..within.right {
+            let p = through(&back, [x as f32 + 0.5, y as f32 + 0.5]);
+            let p = match lean {
+                Some(l) => match l.back(p) {
+                    Some(p) => p,
+                    None => continue,
+                },
+                None => p,
+            };
+            let (px, py) = (p[0] - 0.5, p[1] - 0.5);
+            let (left, top) = (px.floor(), py.floor());
+            // A quarter turn meets the pixels as they are.
+            let near = |v: f32| {
+                if v < 0.002 {
+                    0.0
+                } else if v > 0.998 {
+                    1.0
+                } else {
+                    v
+                }
+            };
+            let (fx, fy) = (near(px - left), near(py - top));
+            let mut color = [0.0; N];
+            let mut through = 0.0;
+            for (dx, dy, part) in [
+                (0, 0, (1.0 - fx) * (1.0 - fy)),
+                (1, 0, fx * (1.0 - fy)),
+                (0, 1, (1.0 - fx) * fy),
+                (1, 1, fx * fy),
+            ] {
+                let (sx, sy) = (whole(left) + dx, whole(top) + dy);
+                let a = &from.area;
+                if part == 0.0 || sx < a.left || sx >= a.right || sy < a.top || sy >= a.bottom {
+                    continue;
+                }
+                let at = from.at(sx, sy);
+                through += part * alpha.get(at).map_or(255.0, |&a| f32::from(a));
+                for (c, &v) in color.iter_mut().zip(&from.color[at]) {
+                    *c += part * f32::from(v);
+                }
+            }
+            let at = (y - within.top) as usize * count + (x - within.left) as usize;
+            out.color[at] = color.map(|c| (c + 0.5) as u8);
+            if let Some(a) = &mut out.alpha {
+                a[at] = (through + 0.5) as u8;
+            }
+        }
+    }
+    out
+}
+#[test]
+fn a_layer_is_turned_as_if_each_pixel_were_looked_for_by_itself() {
+    let area = Area::new(3, 5, 43, 31);
+    let mut seed = 5u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as u8
+    };
+    let mut ring = Surface::<3>::clear(area);
+    let mut full = Surface::<3>::clear(area);
+    let mut opaque = Surface::<3>::clear(area);
+    opaque.alpha = None;
+    for i in 0..ring.color.len() {
+        let color = [next(), next(), next()];
+        (full.color[i], opaque.color[i]) = (color, color);
+        let (x, y) = ((i % 40) as i32 - 20, (i / 40) as i32 - 13);
+        if (80..140).contains(&(x * x + y * y)) {
+            ring.color[i] = color;
+        }
+        for s in [&mut ring, &mut full] {
+            let is_there = s.color[i] != [0; 3];
+            if let (Some(a), true) = (&mut s.alpha, is_there) {
+                a[i] = 200;
+            }
+        }
+    }
+    let mut ways = vec![
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.0, 1.0, -1.0, 0.0, 60.0, 0.0],
+        [-1.0, 0.0, 0.0, -1.0, 50.0, 50.0],
+        [0.01, 0.0, 0.0, 3.0, 20.0, 0.0],
+        [2.5, 0.0, 1.5, 0.4, -9.0, 7.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    for i in 0..24 {
+        let (sin, cos) = (i as f32 * 0.27).sin_cos();
+        ways.push([cos, sin, -sin, cos, 25.0 - i as f32, 22.0]);
+    }
+    let all = [
+        Area::new(-30, -30, 90, 90),
+        Area::new(10, 12, 20, 13),
+        Area::new(200, 200, 210, 210),
+    ];
+    for m in &ways {
+        for within in &all {
+            for from in [&ring, &full, &opaque] {
+                let (a, b) = (
+                    turned(from, m, None, within),
+                    turned_one_by_one(from, m, None, within),
+                );
+                assert!(a.color == b.color && a.alpha == b.alpha, "{m:?}");
+            }
+        }
+    }
+}
+/// What some items look like when they are painted with each of their pixels,
+/// then as they are for a reader: at once, and row by row.
+fn at_once_and_in_rows(items: Vec<Item>, scale: f32) -> [Vec<u8>; 3] {
+    let (wide, high, each) = (900, 1200, 200);
+    let s = scene(wide, high, items);
+    let (bands, fonts) = (Bands::of(&s), FontBook::new());
+    let dots = |v: u32| (v as f32 * scale) as u32;
+    let part = |top: u32, high: u32, all: bool| {
+        let window = Window {
+            top: top as f32,
+            scale,
+            stuck: false,
+            ..window(dots(wide), dots(high))
+        };
+        let mut painter = Painter::new();
+        painter.set_thorough(all);
+        painter.paint(&s, &bands, &fonts, window).data
+    };
+    let rows = (0..high / each).flat_map(|n| part(n * each, each, false));
+    let whole = [true, false].map(|all| part(0, high, all));
+    let [all, once] = whole;
+    [all, once, rows.collect()]
+}
+#[test]
+fn what_is_soft_looks_the_same_painted_at_once_and_row_by_row() {
+    let turn = |degrees: f32| {
+        let (s, c) = degrees.to_radians().sin_cos();
+        Some([c, s, -s, c, 300.0, 40.0])
+    };
+    let shadow = |sigma: f32, y: f32| {
+        Some(DropShadow {
+            offset: [30.0, y],
+            sigma,
+            color: BLACK,
+        })
+    };
+    let layers = [
+        ("a blur", 56.0, None, None),
+        ("a wide blur", 150.0, None, None),
+        ("a blur that is turned", 56.0, None, turn(40.0)),
+        ("a wide blur that is turned", 120.0, None, turn(75.0)),
+        ("a shadow", 0.0, shadow(20.0, 150.0), None),
+        (
+            "a shadow that is turned",
+            0.0,
+            shadow(20.0, 150.0),
+            turn(30.0),
+        ),
+    ];
+    for (name, blur, shadow, matrix) in layers {
+        let l = Layer {
+            blur,
+            shadow,
+            matrix,
+            ..Layer::default()
+        };
+        let items = layer(
+            l,
+            vec![box_of(round(150.0, 310.0, 400.0, 380.0, 90.0), BLACK)],
+        );
+        for scale in [1.0, 2.0] {
+            let [all, once, rows] = at_once_and_in_rows(items.clone(), scale);
+            assert!(all.iter().any(|v| *v < 130), "{name} is there");
+            let far = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+            let off = far(&all, &once);
+            // Wider ones are not painted as they are without being made small.
+            let is_wide = blur * scale * 3.0 > 400.0;
+            assert!(
+                is_wide || off <= Some(5),
+                "{name} at {scale}: {off:?} from all"
+            );
+            let off = far(&once, &rows);
+            assert!(off <= Some(2), "{name} at {scale}: {off:?} from row to row");
+        }
     }
 }

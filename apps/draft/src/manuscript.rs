@@ -12,12 +12,11 @@
 //! page is set a paragraph at a time, the paragraph being written is the one
 //! drawn in full ink, and a draft is saved in runs of whole paragraphs.
 
-/// The most bytes one paragraph holds before the next word starts another.
-///
-/// Nobody writes a paragraph this long on purpose; it is some six thousand
-/// words. The bound exists because a paragraph is saved whole, and a value
-/// in the store has a size it cannot pass.
+/// Finish a long paragraph at the next word boundary. A single run with
+/// no spaces still has to fit in a store value, even with earlier paragraphs.
 pub const MAX_PARAGRAPH_BYTES: usize = 40 * 1024;
+const HARD_LIMIT: usize = MAX_PARAGRAPH_BYTES * 2;
+const _: () = assert!(PIECE_BYTES + HARD_LIMIT < kobo_sdk::MAX_STORE_VALUE);
 
 /// The most bytes of a draft kept under one key in the store.
 ///
@@ -180,20 +179,13 @@ impl Manuscript {
         if character.is_whitespace() && self.last().is_empty() {
             return Edit::Nothing;
         }
-        let over = self.last().len() + character.len_utf8() > MAX_PARAGRAPH_BYTES;
+        // Never move a saved word into a different file. A power cut after
+        // shortening the old piece used to lose it before the new one landed.
+        let next = self.last().len() + character.len_utf8();
+        let over = next > MAX_PARAGRAPH_BYTES
+            && (self.at_word_start() || character.is_whitespace() || next > HARD_LIMIT);
         if over {
-            // Broken at the word boundary nearest the limit, so the word
-            // being typed moves down whole.
-            let word = match self.last().rfind(char::is_whitespace) {
-                Some(space) if !character.is_whitespace() => {
-                    let word = self.last()[space..].trim_start().to_owned();
-                    self.last_mut().truncate(space);
-                    word
-                }
-                _ => String::new(),
-            };
             self.finish_paragraph();
-            self.last_mut().push_str(&word);
             if character.is_whitespace() {
                 return Edit::Paragraph;
             }
@@ -491,15 +483,22 @@ mod tests {
     }
 
     #[test]
-    fn a_paragraph_past_its_limit_carries_the_word_being_typed_into_the_next() {
-        let mut draft = Manuscript::default();
-        type_into(&mut draft, &"word ".repeat(MAX_PARAGRAPH_BYTES / 5 - 1));
-        type_into(&mut draft, "lastword");
-        assert_eq!(draft.paragraphs().len(), 2);
-        assert!(draft.paragraphs()[0].len() <= MAX_PARAGRAPH_BYTES);
-        assert!(draft.paragraphs()[0].ends_with("word"));
-        assert_eq!(draft.paragraphs()[1], "lastword");
-        assert_eq!(draft.words(), MAX_PARAGRAPH_BYTES / 5);
+    fn a_long_paragraph_finishes_the_current_word_in_the_same_piece() {
+        let mut draft = typed(&"word ".repeat(MAX_PARAGRAPH_BYTES / 5 - 1));
+        type_into(&mut draft, "lastword next");
+        assert!(draft.paragraphs()[0].ends_with("word lastword"));
+        assert_eq!(draft.paragraphs()[1], "next");
+        assert_eq!(draft.words(), MAX_PARAGRAPH_BYTES / 5 + 1);
+        assert_eq!(draft.pieces(), 2);
+    }
+
+    #[test]
+    fn one_unbroken_run_is_bounded_and_never_splits_a_character() {
+        let text = "界".repeat(HARD_LIMIT / 3 + 1);
+        let draft = typed(&text);
+        assert_eq!(draft.pieces(), 2);
+        assert_eq!(draft.paragraphs().concat(), text);
+        assert!(draft.paragraphs().iter().all(|p| p.len() <= HARD_LIMIT));
     }
 
     #[test]

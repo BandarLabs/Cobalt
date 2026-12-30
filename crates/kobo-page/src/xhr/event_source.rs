@@ -177,7 +177,9 @@ fn make(vm: &mut Vm, c: &Call) -> Res<Value> {
     let credentials = conv::member_bool(vm, init, "withCredentials", false)?;
     let doc = page(vm).doc();
     let base = crate::document::base_url(vm, doc);
-    let Some(url) = Url::parse(&url, Url::parse(&base, None).as_ref()) else {
+    let encoding = crate::location::encoding_of(vm, doc);
+    let base = Url::parse(&base, None);
+    let Some(url) = Url::parse_in(&url, base.as_ref(), encoding) else {
         let why = format!("'{url}' is not an address.");
         return Err(crate::error::dom_error(vm, "SyntaxError", &why));
     };

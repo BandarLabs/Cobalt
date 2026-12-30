@@ -29,6 +29,7 @@ use crate::data::{ErrorData, HostData, Kind, PromiseStatus, WeakKey};
 use crate::heap::{flag, Heap, Object};
 use crate::module::Module;
 use crate::number;
+use crate::program::Making;
 use crate::realm::{Realm, RealmId};
 use crate::room::Room;
 use crate::shape::{attr, QuickMap, ShapeId};
@@ -83,6 +84,28 @@ pub type NativeFn = fn(&mut Vm, &Call) -> Res<Value>;
 pub trait Host: std::any::Any {
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// The existing object at a supported own index, only when reading the
+    /// index runs no code and allocates nothing. A miss means to use the full
+    /// property lookup, including any index supplied by a prototype.
+    fn cached_item(&self, _class: u16, _id: u32, _index: u32) -> Option<Obj> {
+        None
+    }
+    /// Search an unchanged, dense range of own indices without invoking
+    /// script. Return the absolute index or -1. None requests normal lookup.
+    fn cached_index(
+        &self,
+        _list: (u16, u32),
+        _range: std::ops::Range<usize>,
+        _target: (u16, u32, Obj),
+        _back: bool,
+    ) -> Option<i32> {
+        None
+    }
+    /// The result of a native length getter when the host recognizes that
+    /// exact getter and can answer without running code or allocating.
+    fn cached_length(&self, _class: u16, _id: u32, _getter: NativeFn) -> Option<usize> {
+        None
+    }
     /// Marks what lives whether or not a script can still reach it.
     fn trace(&mut self, m: &mut crate::heap::Marker);
     /// Asked again and again until it marks nothing new: things that live
@@ -135,6 +158,13 @@ pub struct HostClass {
     /// The keys `get` answers for, in order; those of ordinary properties
     /// follow them.
     pub keys: Option<fn(&mut Vm, Obj, u32) -> Vec<Atom>>,
+}
+
+/// See [`Vm::places`].
+#[derive(Clone, Copy)]
+pub struct Places {
+    pub at: fn(&mut Vm, Obj, u32) -> Option<Value>,
+    pub count: fn(&mut Vm, Obj) -> usize,
 }
 
 pub struct NativeInfo {
@@ -538,7 +568,12 @@ pub struct Vm {
     pub on_import: Option<fn(&mut Vm, Import) -> Res<()>>,
     /// Asked before `eval`, `Function` and the like make a script of a text.
     /// Without one they always may.
-    pub on_text: Option<fn(&mut Vm) -> bool>,
+    pub on_text: Option<fn(&mut Vm, &Making) -> Res<bool>>,
+    /// The text of an object that vouches for it, which such a function takes
+    /// as it would take the text.
+    pub vouched: Option<fn(&mut Vm, Value) -> Option<Value>>,
+    /// What an object gives for a property that can only be written.
+    pub unread: Option<fn(&mut Vm, Value) -> Res<Value>>,
     /// Given a module's `import.meta` when it is first asked for, with what
     /// the module's imports are resolved against.
     pub on_meta: Option<fn(&mut Vm, Obj, &str) -> Res<()>>,
@@ -552,6 +587,10 @@ pub struct Vm {
     /// Where the host keeps its own state; see [`Host`].
     pub host: Option<Box<dyn Host>>,
     pub host_classes: Vec<Option<HostClass>>,
+    /// What is in the numbered places of a window, such as its frames, and how
+    /// many there are. They are asked for a global object that is marked with
+    /// [`crate::heap::flag::OPEN_ENDED`], which nobody else can give numbers to.
+    pub places: Option<Places>,
     /// Called when a promise is rejected with nobody listening (`false`) and
     /// when somebody listens after all (`true`).
     pub on_rejection: Option<fn(&mut Vm, Obj, bool)>,
@@ -675,6 +714,7 @@ impl Vm {
             late_exports: false,
             on_import: None,
             on_text: None,
+            vouched: None,
             on_meta: None,
             thrown: None,
             registry: std::collections::HashMap::new(),
@@ -686,6 +726,8 @@ impl Vm {
             unhandled: Vec::new(),
             host: None,
             host_classes: Vec::new(),
+            places: None,
+            unread: None,
             zone: Rc::new(crate::date::Zone::utc()),
             zone_data: |_| None,
             zones: Vec::new(),
@@ -1022,7 +1064,7 @@ impl Vm {
     pub fn collect_garbage(&mut self) {
         let mut m = self.heap.marker();
         for v in self.stack.part(0, self.sp.min(STACK)) {
-            m.value(v.get());
+            self.heap.follow(std::slice::from_ref(&v.get()), &mut m);
         }
         for f in self.frames.iter() {
             f.trace(&mut m);
@@ -1032,7 +1074,7 @@ impl Vm {
         for j in &self.jobs {
             j.trace(&mut m);
         }
-        m.values(&self.kept);
+        self.heap.follow(&self.kept, &mut m);
         self.parked.iter().for_each(|p| p.trace(&mut m));
         for &(p, v) in &self.unhandled {
             m.object(p);
@@ -2166,6 +2208,15 @@ impl Vm {
         let shape = self.heap.obj(o).shape;
         let (slot, attrs) = self.heap.shapes.find_quick(shape, key)?;
         (attrs & attr::ACCESSOR == 0).then(|| self.heap.obj(o).slot(slot))
+    }
+    /// Whether an object has a property of its own under a named key, which
+    /// no script and no host is asked about.
+    pub fn has_plain(&mut self, o: Obj, key: Atom) -> bool {
+        if self.is_unfilled(o) {
+            self.write_lazy(o);
+        }
+        let shape = self.heap.obj(o).shape;
+        self.heap.shapes.find_quick(shape, key).is_some()
     }
     /// `{ value, done }`
     pub fn iter_result(&mut self, value: Value, done: bool) -> Value {

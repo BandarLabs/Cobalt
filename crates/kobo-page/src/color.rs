@@ -11,7 +11,7 @@ pub fn held(t: &Text, alpha: bool, wide: bool) -> String {
         dark: false,
     };
     let read = parse(&t.to_str()).and_then(|c| match c {
-        Color::Text(_) => None,
+        Color::Sums(..) => None,
         c => c.resolve(&around),
     });
     let mut c = read.unwrap_or(BLACK);

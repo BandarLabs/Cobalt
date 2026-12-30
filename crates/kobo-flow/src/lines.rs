@@ -4,7 +4,9 @@ use crate::block::{shows_all, Ended, Run, Strut};
 use crate::ends::Limit;
 use crate::held::MARK;
 use crate::order::Levels;
-use crate::style::{Bidi, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign};
+use crate::style::{
+    Baseline, Bidi, Breaks, Clear, Display, Justify, Stands, TextAlign, VerticalAlign,
+};
 use crate::text::{self, Kind as Piece_, Piece};
 use crate::{Ask, Edges, End, Flow, Fragment, Got, Id, Kind, Len, Room};
 use std::rc::Rc;
@@ -622,6 +624,19 @@ impl Flow {
                             continue;
                         }
                         Piece_::Space => {
+                            // break-spaces neither collapses nor hangs a space.
+                            // A break is possible *after* each of them, so the
+                            // first can still overflow with the preceding word.
+                            if look.space.break_spaces
+                                && wraps
+                                && line.x + piece.width > room + SLACK
+                            {
+                                if let Some(c) = chance.filter(|c| c.solid) {
+                                    take_back(&mut line, c, &mut i, &mut cut);
+                                    end!(false);
+                                    continue;
+                                }
+                            }
                             let goes = look.space.collapse;
                             // Spaces at the start of a line, and after another
                             // one, are nothing.
@@ -815,7 +830,7 @@ impl Flow {
                     let e = self.edges(id, Some(run.line));
                     let m = mode.sides(e.margin);
                     let mut whole = [Some(run.line); 2];
-                    whole[1 - l] = run.base;
+                    whole[1 - l] = self.base_for(run, id);
                     let mut rooms = [Room::Most; 2];
                     rooms[l] = Room::Is((run.line - m.along()).max(0.0));
                     let got = self.by_itself(
@@ -830,7 +845,29 @@ impl Flow {
                         },
                     );
                     let mut width = got.size[l] + m.along();
-                    let over = self.overhang(id, l, &line, &items[i + 1..]);
+                    // A tall inline box can meet a sloped float farther
+                    // down than the line's initial font strut.
+                    let height = got.size[1 - l] + m.across();
+                    let (from, to) = if height > strut && run.floats.reaches(run.top + y) {
+                        let edges = run.free(y, height);
+                        room = room.min(edges.1 - edges.0 - indent);
+                        edges
+                    } else {
+                        (from, to)
+                    };
+                    let over = match self.node(id).look.ruby_overhang {
+                        crate::style::RubyOverhang::Auto => {
+                            self.overhang(id, l, &line, &items[i + 1..])
+                        }
+                        crate::style::RubyOverhang::None => [0.0; 2],
+                        crate::style::RubyOverhang::Spaces => {
+                            let mut amount = self.space_overhang(id, l, items, i);
+                            if !line.solid {
+                                amount[0] = 0.0;
+                            }
+                            amount
+                        }
+                    };
                     width -= over[0] + over[1];
                     if wraps && line.solid && !text::keeps(line.last_letters(self)[1]) {
                         chance = Some(here(&line, i));
@@ -1004,6 +1041,69 @@ impl Flow {
             _ => false,
         })
     }
+    /// Under ruby-overhang:spaces it is the available blank space, not
+    /// half the annotation font, which limits the projection. Use the same
+    /// widths for intrinsic sizing as for placement.
+    pub(crate) fn space_overhang(
+        &mut self,
+        id: Id,
+        axis: usize,
+        items: &[Item],
+        index: usize,
+    ) -> [f32; 2] {
+        let n = self.node(id);
+        let (Kind::Anonymous, [small, base]) = (&n.kind, &n.kids[..]) else {
+            return [0.0; 2];
+        };
+        let (small, base) = (*small, *base);
+        let look = &self.node(small).look;
+        if look.display != Display::RubyText || look.mode.line() != axis {
+            return [0.0; 2];
+        }
+        let extra = (self.wide_outside(small, axis)[1] - self.wide_outside(base, axis)[1]) / 2.0;
+        if extra <= 0.0 {
+            return [0.0; 2];
+        }
+        let content = |item: &&Item| !matches!(item, Item::Open(_) | Item::Close(_));
+        let before = items[..index].iter().rev().find(content);
+        let after = items[index + 1..].iter().find(content);
+        [(before, true), (after, false)].map(|(item, left)| {
+            let Some(&Item::Text(id, at)) = item else {
+                return 0.0;
+            };
+            let piece = self.pieces(id)[at as usize];
+            let n = self.node(id);
+            let Kind::Text(text) = &n.kind else {
+                return 0.0;
+            };
+            let blank =
+                |c: char| matches!(c, ' ' | '\u{a0}' | '\u{3000}' | '\u{2000}'..='\u{200a}');
+            let visible = if left {
+                let t = &text[..piece.to as usize];
+                &t[t.trim_end_matches(blank).len()..]
+            } else {
+                let t = &text[piece.from as usize..];
+                &t[..t.len() - t.trim_start_matches(blank).len()]
+            };
+            if !visible.is_empty() {
+                let shown = text::shown(visible, n.look.space.collapse);
+                return extra.min(text::width(&*self.fonts, &n.look.font, &shown));
+            }
+            // The empty side of a full-width punctuation mark.
+            let edge = if left {
+                text[..piece.to as usize].chars().next_back()
+            } else {
+                text[piece.from as usize..].chars().next()
+            };
+            let share = match (edge, left) {
+                (Some('）' | '」' | '』' | '】' | '、' | '。'), true)
+                | (Some('（' | '「' | '『' | '【'), false) => 0.5,
+                (Some('・'), _) => 0.25,
+                _ => 0.0,
+            };
+            extra.min(share * n.look.font.size)
+        })
+    }
     /// How far small text that is wider than what it stands above goes over
     /// the words before and after it, unless those are larger: half of one of
     /// its letters at most, or half of a space.
@@ -1052,7 +1152,7 @@ impl Flow {
         let e = self.edges(id, Some(run.line));
         let m = run.mode.sides(e.margin).along();
         let mut whole = [Some(run.line); 2];
-        whole[1 - l] = run.base;
+        whole[1 - l] = self.base_for(run, id);
         let mut room = [Room::Most; 2];
         room[l] = Room::Is((run.line - m).max(0.0));
         let ask = Ask {
@@ -1232,9 +1332,6 @@ impl Flow {
                 line.boxes.iter().map(whole).collect()
             }
         };
-        let strut = text::line_height(&*self.fonts, &owner);
-        let (from, to) = run.free(y, strut);
-
         // How high each box stands: `shift` is how far its own line is below
         // that of the first one.
         #[derive(Clone, Copy, Default)]
@@ -1314,6 +1411,7 @@ impl Flow {
                 VerticalAlign::Sub => outer_look.font.size / 5.0 + dot,
                 VerticalAlign::Super => -(outer_look.font.size / 3.0 + dot),
                 VerticalAlign::Middle => -om.x_height / 2.0 + (up - down) / 2.0,
+                VerticalAlign::MiddleOnLine => (up - down) / 2.0,
                 VerticalAlign::TextTop => up - om.ascent,
                 VerticalAlign::TextBottom => om.descent - down,
                 VerticalAlign::Raise(l) => {
@@ -1352,29 +1450,43 @@ impl Flow {
             stands.push(s);
         }
         let b = run.mode.block();
+        // Lines may follow each other towards their upper sides.
+        let from_below = run.mode.vertical
+            && !run.mode.from_right
+            && owner.font.turned() != crate::style::Turned::Upward;
         let mut atoms: Vec<(usize, Stand, f32)> = Vec::new();
         for (i, p) in line.parts.iter().enumerate() {
             let What::Atom { got } = p.what else { continue };
             let n = self.node(p.id);
             let look = n.look.clone();
-            let m = run.mode.sides(n.place.margin);
+            let mut m = run.mode.sides(n.place.margin);
             let height = got.size[b];
+            let [mut first, mut last] = self.lines_from(p.id, &got, run.mode);
+            if from_below {
+                std::mem::swap(&mut m.before, &mut m.after);
+                [first, last] = [first, last].map(|y| y.map(|y| height - y));
+            }
             // An empty one, one that cuts off what is in it and a picture all
             // stand on the line with their lower edge.
             let last = match look.display {
-                _ if matches!(n.kind, Kind::Replaced(_)) => got.last,
+                _ if matches!(n.kind, Kind::Replaced(_)) => last,
+                _ if look.baseline == Baseline::First => first.or(last),
+                _ if look.baseline == Baseline::Last => last.or(first),
                 Display::InlineBlock if look.stands == Stands::Middle => {
                     // With nothing in it, it stands on the edge of its inside.
                     let p = &n.place;
-                    got.last.or(Some(height - p.border[2] - p.padding[2]))
+                    last.or(Some(height - p.border[2] - p.padding[2]))
                 }
                 Display::InlineBlock if !shows_all(look.overflow) => None,
-                Display::InlineBlock => got.last,
-                _ => got.first.or(got.last),
+                Display::InlineBlock => last,
+                _ => first.or(last),
             };
             let (up, down) = match last {
                 Some(base) => (base + m.before, height - base + m.after),
-                None => (height + m.across(), 0.0),
+                None => {
+                    let below = (height + m.across()) * crate::tracks::made_below(&owner);
+                    (height + m.across() - below, below)
+                }
             };
             let inside = p.inside.map(|x| self.node(line.boxes[x].id).look.clone());
             let s = place(
@@ -1434,6 +1546,13 @@ impl Flow {
             }
         }
         let height = up + down;
+        // From how far below the upper side of the line something is to how far
+        // it is from where the line begins, which may be its lower side.
+        let across = |top: f32, size: f32| match from_below {
+            true => 2.0 * y + height - top - size,
+            false => top,
+        };
+        let (from, to) = run.free(y, height);
         let stand_y = |s: &Stand| {
             y + s.shift
                 + match s.loose {
@@ -1581,13 +1700,17 @@ impl Flow {
             }
             for &[start, end] in spans {
                 let (x0, x1) = (at(start, true), at(end, false));
-                let mut f = Fragment {
-                    at: [x0, stand_y(s) - m.ascent - inner.before],
-                    ..Fragment::default()
-                };
+                let mut f = Fragment::default();
                 f.size[run.mode.line()] = (x1 - x0).max(0.0);
                 f.size[b] = m.ascent + m.descent + inner.across();
-                f.base = stand_y(s);
+                let above = m.ascent
+                    + if from_below {
+                        inner.after
+                    } else {
+                        inner.before
+                    };
+                f.at = [x0, across(stand_y(s) - above, f.size[b])];
+                f.base = f.at[1] + above;
                 // One that only begins or ends here shows nothing of itself,
                 // unless what goes between that and the rest of it is a block,
                 // or a break.
@@ -1620,7 +1743,7 @@ impl Flow {
                 .inside
                 .map_or([0.0; 2], |i| self.node(line.boxes[i].id).place.moved);
             let (x0, x1) = (at(p.x, true), at(p.x + p.width, false));
-            let y = stand_y(&s) - m.ascent;
+            let y = across(stand_y(&s) - m.ascent, m.ascent + m.descent);
             let l = run.mode.line();
             let n = self.node_mut(p.id);
             n.place.moved = moved;
@@ -1682,7 +1805,9 @@ impl Flow {
             let p = line.parts[i];
             let m = run.mode.sides(self.node(p.id).place.margin);
             let x = at(p.x, true) + m.start;
-            let top = stand_y(&s) - above + m.before;
+            let high = self.node(p.id).place.size[b];
+            let before = if from_below { m.after } else { m.before };
+            let top = across(stand_y(&s) - above + before, high);
             let moved = p
                 .inside
                 .map_or([0.0; 2], |i| self.node(line.boxes[i].id).place.moved);
@@ -1691,7 +1816,7 @@ impl Flow {
             place.moved = [place.moved[0] + moved[0], place.moved[1] + moved[1]];
             run.placed.push(p.id);
         }
-        let stands_at = y + up;
+        let stands_at = y + if from_below { down } else { up };
         run.first = run.first.or(Some(stands_at));
         run.last = Some(stands_at);
         run.y = y + height;

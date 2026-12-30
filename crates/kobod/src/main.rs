@@ -137,6 +137,11 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    #[cfg(feature = "device-write")]
+    if arguments == ["--live"] {
+        device::live::bridge()?;
+        return Ok(());
+    }
     if arguments.is_empty() {
         print_safety_state();
         return Ok(());

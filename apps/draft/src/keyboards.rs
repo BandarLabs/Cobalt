@@ -10,6 +10,7 @@
 //! one name among a room's smart plugs. Headphones are somebody else's
 //! business and are not listed at all.
 
+use crate::layout::{Layout, LAYOUTS};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, BluetoothDevice, BluetoothDeviceKind, Context, DenyReason,
     DeviceError, DeviceRequest, DeviceResult, Glyph, Position, Screen, ScreenBuilder, Task, TaskId,
@@ -18,8 +19,8 @@ use kobo_sdk::{
 
 const TOGGLE: &str = "bluetooth";
 const RESCAN: &str = "rescan";
-const EARLIER: &str = "keyboards-earlier";
-const LATER: &str = "keyboards-later";
+pub const EARLIER: &str = "keyboards-earlier";
+pub const LATER: &str = "keyboards-later";
 
 /// How long a scan runs before what it found is read.
 ///
@@ -56,6 +57,7 @@ pub struct Keyboards {
     restart_on_exit: bool,
     trouble: Option<String>,
     page: usize,
+    layout_page: Option<usize>,
     /// The wait before a scan's findings are read, while one runs.
     looking: Option<TaskId>,
 }
@@ -300,7 +302,72 @@ impl Keyboards {
             .collect()
     }
 
-    fn head(&self) -> ScreenBuilder {
+    fn layout_pages(measuring: &Context) -> Vec<Vec<usize>> {
+        let labels = LAYOUTS.iter().map(|l| (l.label, "")).collect::<Vec<_>>();
+        measuring.paginate_rows(&labels, true)
+    }
+
+    pub fn layout_action(
+        &mut self,
+        measuring: &Context,
+        action: ActionId,
+        selected: &mut Layout,
+    ) -> bool {
+        if action == action_id("keyboard-layout") {
+            self.layout_page = Some(
+                Self::layout_pages(measuring)
+                    .iter()
+                    .position(|rows| rows.iter().any(|&i| LAYOUTS[i] == *selected))
+                    .unwrap_or(0),
+            );
+            return true;
+        }
+        let Some(page) = &mut self.layout_page else {
+            return false;
+        };
+        let last = Self::layout_pages(measuring).len().saturating_sub(1);
+        *page = (*page).min(last);
+        if action == action_id(LATER) {
+            *page = page.saturating_add(1).min(last);
+        } else if action == action_id(EARLIER) {
+            *page = page.saturating_sub(1);
+        } else if action == ActionId::BACK {
+            self.layout_page = None;
+        } else if let Some(layout) = LAYOUTS
+            .iter()
+            .find(|l| action == action_id(&format!("layout-{}", l.id)))
+        {
+            *selected = *layout;
+            self.layout_page = None;
+        }
+        true
+    }
+
+    fn layouts(measuring: &Context, selected: Layout, page: usize) -> Screen {
+        let pages = Self::layout_pages(measuring);
+        let page = page.min(pages.len().saturating_sub(1));
+        let mut screen = ScreenBuilder::new("draft-layouts")
+            .top_bar("Keyboard layout")
+            .owns_back(true)
+            .rows(pages.get(page).into_iter().flatten().map(|&i| {
+                let layout = LAYOUTS[i];
+                let glyph = if selected == layout {
+                    Glyph::Check
+                } else {
+                    Glyph::Circle
+                };
+                (format!("layout-{}", layout.id), layout.label, "", glyph)
+            }));
+        if pages.len() > 1 {
+            screen = screen.page_turns(EARLIER, LATER).page_position(
+                u16::try_from(page + 1).unwrap_or_default(),
+                u16::try_from(pages.len()).unwrap_or_default(),
+            );
+        }
+        screen.build()
+    }
+
+    fn head(&self, layout: Layout) -> ScreenBuilder {
         let summary = match (self.switching, self.radio) {
             (Some(true), _) => "Turning on. This can take up to a minute.".to_owned(),
             (Some(false), _) => "Turning off…".to_owned(),
@@ -318,7 +385,14 @@ impl Keyboards {
         let mut screen = ScreenBuilder::new("draft-keyboards")
             .top_bar("Keyboard")
             .owns_back(true)
-            .toggle(TOGGLE, "Bluetooth", summary, on);
+            .toggle(TOGGLE, "Bluetooth", summary, on)
+            .rows_with_trailing([(
+                "keyboard-layout",
+                "Keyboard layout",
+                "",
+                Glyph::Globe,
+                layout.label,
+            )]);
         if let Some(trouble) = &self.trouble {
             screen = screen.banner(BannerLevel::Error, trouble.clone());
         } else if self.restart_on_exit {
@@ -332,7 +406,10 @@ impl Keyboards {
 
     /// The screen, measured by `measuring` for the way the reader is held.
     #[must_use]
-    pub fn screen(&self, measuring: &Context) -> Screen {
+    pub fn screen(&self, measuring: &Context, layout: Layout) -> Screen {
+        if let Some(page) = self.layout_page {
+            return Self::layouts(measuring, layout, page);
+        }
         if matches!(self.radio, Radio::Unavailable | Radio::Unsupported) {
             return ScreenBuilder::new("draft-keyboards")
                 .top_bar("Keyboard")
@@ -344,7 +421,7 @@ impl Keyboards {
                 })
                 .build();
         }
-        let mut screen = self.head();
+        let mut screen = self.head(layout);
         if self.radio != Radio::On || self.switching.is_some() {
             return screen.build();
         }
@@ -371,7 +448,7 @@ impl Keyboards {
             .collect::<Vec<_>>();
         // Measured with both headings, and the line said when no keyboard
         // was found, on every page, so a page that has them all still fits.
-        let mut placed = self.head().section("Keyboards");
+        let mut placed = self.head(layout).section("Keyboards");
         if keyboards == 0 {
             placed = placed.text(none_yet);
         }
@@ -502,7 +579,7 @@ mod tests {
                 ),
             ]),
         );
-        let screen = words(&keyboards.screen(&Context::default()));
+        let screen = words(&keyboards.screen(&Context::default(), crate::layout::US));
         assert!(!screen.contains("Headphones"), "{screen}");
         let keyboard = screen
             .find("Travel Keyboard")
@@ -537,7 +614,9 @@ mod tests {
                 address: address.clone()
             }]
         );
-        assert!(words(&keyboards.screen(&Context::default())).contains("Pairing…"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US)).contains("Pairing…")
+        );
         // A second tap while the radio is busy asks for nothing more.
         assert!(keyboards.act(&mut context, action_id(&device_action(&address))));
         assert!(requests(&mut context).is_empty());
@@ -559,7 +638,10 @@ mod tests {
                 address: address.clone()
             }]
         );
-        assert!(words(&keyboards.screen(&Context::default())).contains("Connecting…"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US))
+                .contains("Connecting…")
+        );
 
         keyboards.answered(
             &mut context,
@@ -570,7 +652,7 @@ mod tests {
             }]),
         );
         assert_eq!(keyboards.connected(), Some("Travel Keyboard"));
-        let screen = words(&keyboards.screen(&Context::default()));
+        let screen = words(&keyboards.screen(&Context::default(), crate::layout::US));
         assert!(screen.contains("Connected to Travel Keyboard"), "{screen}");
         assert!(screen.contains("Tap to disconnect"), "{screen}");
     }
@@ -592,14 +674,17 @@ mod tests {
             },
         );
         assert!(
-            words(&keyboards.screen(&Context::default())).contains("Turn on to find a keyboard")
+            words(&keyboards.screen(&Context::default(), crate::layout::US))
+                .contains("Turn on to find a keyboard")
         );
         assert!(keyboards.act(&mut context, action_id(TOGGLE)));
         assert_eq!(
             requests(&mut context),
             [DeviceRequest::SetBluetooth { enabled: true }]
         );
-        assert!(words(&keyboards.screen(&Context::default())).contains("Turning on"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US)).contains("Turning on")
+        );
         keyboards.answered(
             &mut context,
             &DeviceRequest::SetBluetooth { enabled: true },
@@ -608,7 +693,10 @@ mod tests {
         assert_eq!(requests(&mut context), [DeviceRequest::ScanBluetooth]);
         // While the scan listens the screen says so, rather than that
         // nothing was found before anything could have been.
-        assert!(words(&keyboards.screen(&Context::default())).contains("Looking for keyboards"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US))
+                .contains("Looking for keyboards")
+        );
     }
 
     #[test]
@@ -620,7 +708,7 @@ mod tests {
             &DeviceRequest::SetBluetooth { enabled: true },
             DeviceResult::Failed(DeviceError::Unreachable),
         );
-        let screen = words(&keyboards.screen(&Context::default()));
+        let screen = words(&keyboards.screen(&Context::default(), crate::layout::US));
         assert!(
             screen.contains("Turn it on once from the reader's own home screen"),
             "{screen}"
@@ -636,7 +724,7 @@ mod tests {
                 restart_on_exit: true,
             },
         );
-        let screen = words(&keyboards.screen(&Context::default()));
+        let screen = words(&keyboards.screen(&Context::default(), crate::layout::US));
         assert!(screen.contains("Bluetooth did not start"), "{screen}");
     }
 
@@ -654,13 +742,19 @@ mod tests {
                 restart_on_exit: false,
             },
         );
-        assert!(words(&keyboards.screen(&Context::default())).contains("no Bluetooth"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US))
+                .contains("no Bluetooth")
+        );
         keyboards.answered(
             &mut context,
             &DeviceRequest::ReadBluetooth,
             DeviceResult::Denied(DenyReason::Unsupported),
         );
-        assert!(words(&keyboards.screen(&Context::default())).contains("cannot use Bluetooth"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US))
+                .contains("cannot use Bluetooth")
+        );
         // An answer about something else is not this screen's.
         assert!(!keyboards.answered(
             &mut context,
@@ -694,7 +788,7 @@ mod tests {
             },
             DeviceResult::Failed(DeviceError::TimedOut),
         );
-        let screen = words(&keyboards.screen(&Context::default()));
+        let screen = words(&keyboards.screen(&Context::default(), crate::layout::US));
         assert!(screen.contains("did not answer"), "{screen}");
         assert!(screen.contains("Tap to connect"), "{screen}");
         assert!(keyboards.act(&mut context, action_id(&device_action(&address))));
@@ -731,7 +825,10 @@ mod tests {
                 _ => None,
             })
             .expect("a wait before reading");
-        assert!(words(&keyboards.screen(&Context::default())).contains("Looking for keyboards"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US))
+                .contains("Looking for keyboards")
+        );
         keyboards.answered(
             &mut context,
             &DeviceRequest::ScanBluetooth,
@@ -749,7 +846,10 @@ mod tests {
                 false,
             )]),
         );
-        assert!(words(&keyboards.screen(&Context::default())).contains("Magic Keyboard"));
+        assert!(
+            words(&keyboards.screen(&Context::default(), crate::layout::US))
+                .contains("Magic Keyboard")
+        );
         assert!(!keyboards.on_task(&mut context, task, &TaskOutcome::Completed(Vec::new())));
     }
 
@@ -771,7 +871,7 @@ mod tests {
             ),
         ];
         keyboards.answered(&mut context, &DeviceRequest::ReadBluetooth, radio(room));
-        let screen = words(&keyboards.screen(&Context::default()));
+        let screen = words(&keyboards.screen(&Context::default(), crate::layout::US));
         let at = |text: &str| {
             screen
                 .find(text)
@@ -792,7 +892,7 @@ mod tests {
                 false,
             )]),
         );
-        let screen = words(&keyboards.screen(&Context::default()));
+        let screen = words(&keyboards.screen(&Context::default(), crate::layout::US));
         let at = |text: &str| {
             screen
                 .find(text)

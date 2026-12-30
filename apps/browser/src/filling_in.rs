@@ -218,20 +218,39 @@ impl Browser {
         }
     }
 
+    /// Physical and on-screen keys share the same edit, including
+    /// one-character fields which move focus when they receive a code.
+    pub(super) fn filling_text(&mut self, context: &mut Context, text: &str) -> bool {
+        if !self.filling.as_mut().is_some_and(|f| f.type_text(text)) {
+            return false;
+        }
+        self.after_typing(context);
+        true
+    }
+
+    fn after_typing(&mut self, context: &mut Context) {
+        if self
+            .filling
+            .as_ref()
+            .is_some_and(Filling::has_filled_its_box)
+        {
+            self.next_box(context);
+            return;
+        }
+        if let Some(page) = &mut self.scripted {
+            page.hears_a_key();
+        }
+        self.let_the_letter_go(context);
+        self.show(context);
+    }
+
     /// An action while a control is being filled in. True when that was all.
     pub(super) fn filling_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         let Some(filling) = &mut self.filling else {
             return false;
         };
         match filling.press(action, &self.copied) {
-            Did::Changed if filling.has_filled_its_box() => self.next_box(context),
-            Did::Changed => {
-                if let Some(page) = &mut self.scripted {
-                    page.hears_a_key();
-                }
-                self.let_the_letter_go(context);
-                self.show(context);
-            }
+            Did::Changed => self.after_typing(context),
             Did::Over(entries, then) => self.filled_in(context, entries, then),
             Did::Files(keys) => self.pick(context, keys),
             Did::Nothing => {
@@ -338,7 +357,7 @@ impl Browser {
             return true;
         }
         let can_paste = !self.copied.is_empty();
-        let above = || filling.above(ScreenBuilder::new("browser-painted-page").reading(true));
+        let above = || filling.above_page(ScreenBuilder::new("browser-painted-page").reading(true));
         let below = |builder| filling.below(builder, can_paste).owns_back(true);
         let height = glass.height_between(above(), below);
         glass.lift(Some(filling.control.node), height);

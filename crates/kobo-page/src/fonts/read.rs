@@ -2,6 +2,7 @@
 //! descriptors of `@font-face`, and the properties that turn features of a
 //! font on.
 
+use crate::css::asking::Asking;
 use crate::css::compute;
 use crate::css::decl::{Block, Holds};
 use crate::css::rules::FONT_FACE;
@@ -126,6 +127,21 @@ pub fn is_tech(name: &str) -> bool {
     ];
     KNOWN.iter().any(|k| k.eq_ignore_ascii_case(name))
 }
+/// What an address says of how it is to be asked for. It goes behind the address,
+/// after a sign that is in none, so that files asked for in several ways are
+/// several files.
+pub const HOW: char = '\0';
+/// The part of a `url()` after the address.
+fn how(cur: &mut Cur) -> String {
+    let says = Asking::read(cur).unwrap_or_default();
+    let all = [
+        ("cross-origin", says.across.as_deref()),
+        ("integrity", says.integrity.as_deref()),
+        ("referrer-policy", says.policy),
+    ];
+    let said = |(name, says): &(&str, Option<&str>)| Some(format!("{HOW}{name}={}", (*says)?));
+    all.iter().filter_map(said).collect()
+}
 /// The places to look in, without those in formats nothing here can read.
 fn sources(t: &str, base: &str) -> Vec<Source> {
     const KNOWN: [&str; 10] = [
@@ -156,6 +172,15 @@ fn sources(t: &str, base: &str) -> Vec<Source> {
                 cur.next();
                 continue;
             };
+            if matches!(function.as_deref(), Some("url" | "src")) {
+                let address = match inner.next() {
+                    Some(Token::Str(s)) => Url::parse(s, base.as_ref()),
+                    _ => None,
+                };
+                let how = how(&mut inner);
+                source = address.map(|u| Source::Url((u.href().to_string() + &how).into()));
+                continue;
+            }
             let mut words = Vec::new();
             while let Some(t) = inner.next() {
                 if let Token::Str(s) | Token::Ident(s) = t {
@@ -163,12 +188,6 @@ fn sources(t: &str, base: &str) -> Vec<Source> {
                 }
             }
             match function.as_deref() {
-                Some("url" | "src") => {
-                    source = words
-                        .first()
-                        .and_then(|u| Url::parse(u, base.as_ref()))
-                        .map(|u| Source::Url(u.href().into()));
-                }
                 Some("local") => source = Some(Source::Local(words.join(" "))),
                 Some("format") => {
                     let is_one = |w: &String| KNOWN.contains(&&*w.to_ascii_lowercase());
@@ -421,6 +440,7 @@ pub fn shorthand(text: &str, em: f64) -> Option<Font> {
         letters: Default::default(),
         root_letters: Default::default(),
         around: [0.0; 2],
+        vertical: false,
     };
     let mut font = Font {
         family: b.value("font-family").to_ascii_lowercase().into(),
@@ -437,6 +457,17 @@ pub fn shorthand(text: &str, em: f64) -> Option<Font> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_address_says_how_it_is_to_be_asked_for() {
+        let t = "url(\"a.ttf\" referrer-policy(no-referrer) integrity('sha256-x')) format(ttf), \
+                 url('b.ttf' cross-origin(anonymous))";
+        let all = sources(t, "https://a.org/");
+        let want = [
+            "https://a.org/a.ttf\0integrity=sha256-x\0referrer-policy=no-referrer",
+            "https://a.org/b.ttf\0cross-origin=anonymous",
+        ];
+        assert_eq!(all, want.map(|u| Source::Url(u.into())));
+    }
     #[test]
     fn a_rule_is_read_with_its_letters_and_the_sources_that_can_be_used() {
         let mut b = descriptors();

@@ -222,22 +222,28 @@ fn fitting(p: &Page, n: NodeId, s: &Seen, t: &Text) -> Text {
     if let Some(most) = most {
         let room = (most as usize).saturating_sub(s.text.len() - (s.end - s.start));
         if t.len() > room {
-            let mut end = 0;
-            while end < t.len() && char_after(&t, end) <= room {
-                end = char_after(&t, end);
-            }
-            t = t.slice(0, end);
+            // Parts of what looks like one letter are let in, as elsewhere,
+            // but not half a character.
+            let splits = room > 0
+                && (0xD800..0xDC00).contains(&t.at(room - 1))
+                && (0xDC00..0xE000).contains(&t.at(room));
+            t = t.slice(0, room - usize::from(splits));
         }
     }
     t
 }
+/// Physical keys and the reader's keyboard share one pending change. Keep the
+/// original value through successive edits, including edits that undo it.
+pub(crate) fn begin_edit(p: &mut Page, n: NodeId) {
+    if p.part::<Fields>().before.as_ref().is_none_or(|b| b.0 != n) {
+        let old = value_of(p, n);
+        p.part::<Fields>().before = Some((n, old));
+    }
+}
+
 fn put(vm: &mut Vm, n: NodeId, text: &Text, at: usize) {
     let p = page(vm);
-    let old = value_of(p, n);
-    let fields = p.part::<Fields>();
-    if fields.before.as_ref().is_none_or(|b| b.0 != n) {
-        fields.before = Some((n, old));
-    }
+    begin_edit(p, n);
     let before = selection_of(p, n);
     forms::set_value(p, n, text);
     control(p, n).by_user = true;
@@ -282,7 +288,7 @@ pub fn edit(vm: &mut Vm, n: NodeId, e: &Edit, by_script: bool) -> Res<bool> {
         e => e.name(s.start != s.end),
     };
     let data = match e {
-        Edit::Text(t) | Edit::Paste(t, _) => crate::conv::value(vm, t),
+        Edit::Text(t) | Edit::Paste(t, _) | Edit::Fallen(t) => crate::conv::value(vm, t),
         _ => Value::NULL,
     };
     vm.root(data);
@@ -309,7 +315,7 @@ pub fn edit(vm: &mut Vm, n: NodeId, e: &Edit, by_script: bool) -> Res<bool> {
     let s = seen(p, n);
     let (mut start, mut end) = (s.start, s.end);
     let new = match e {
-        Edit::Text(t) | Edit::Paste(t, _) => fitting(p, n, &s, t),
+        Edit::Text(t) | Edit::Paste(t, _) | Edit::Fallen(t) => fitting(p, n, &s, t),
         Edit::Paragraph | Edit::Line if is_area(p, n) => fitting(p, n, &s, &"\n".into()),
         Edit::Paragraph | Edit::Line => return Ok(false),
         Edit::Cut => Text::new(),
@@ -395,6 +401,7 @@ pub fn arrow(vm: &mut Vm, n: NodeId, up: bool, side: bool) -> Res<bool> {
             let to = all[(i + if up { all.len() - 1 } else { 1 }) % all.len()];
             if to != n {
                 focus::focus(vm, to, true)?;
+                focus::come_into_sight(vm, to);
                 crate::ui::synthetic_click(vm, to, true)?;
             }
             Ok(true)

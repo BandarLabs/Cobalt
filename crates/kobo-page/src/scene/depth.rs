@@ -6,7 +6,7 @@
 //! have none is not painted at all: without that the back of a card lies over
 //! its front, and mirrored.
 
-use super::skin::{Skin, Turned};
+use super::skin::{Moves, Skin, Turned};
 use super::Painter;
 use crate::css::matrix::{times, M, ONE};
 use kobo_dom::NodeId;
@@ -57,7 +57,7 @@ fn tangent(p: &Plane, at: [f64; 2]) -> ([f32; 6], Option<Lean>) {
 pub fn flat(m: &M, at: [f64; 2]) -> [f32; 6] {
     tangent(&plane(m), at).0
 }
-fn turned_away(m: &M) -> bool {
+pub fn turned_away(m: &M) -> bool {
     size(&plane(m)) < 0.0
 }
 /// One after the way back from another.
@@ -130,8 +130,8 @@ impl Painter<'_, '_> {
             let skin = self.skin(id);
             let moves = skin.effects.as_ref().and_then(|e| e.transform.clone());
             if let Some(t) = moves.filter(|_| !self.d.is_in_lines(id)) {
-                let r = self.frames(id).first().copied().unwrap_or_default().border;
-                m = times(&m, &t.whole(r.at, r.size));
+                let t = self.whole(id, &t);
+                m = times(&m, &t);
             }
         }
         (way.len() > 1 || first.is_some()).then_some(m)
@@ -153,7 +153,7 @@ impl Painter<'_, '_> {
         let space = self.in_space(id);
         let m = match (&own, space) {
             (_, Some(m)) => m,
-            (Some(t), None) => t.whole(r.at, r.size),
+            (Some(t), None) => self.whole(id, t),
             (None, None) => return Moved::default(),
         };
         let mut p = plane(&m);
@@ -162,8 +162,7 @@ impl Painter<'_, '_> {
             let around = self.in_space(up).or_else(|| {
                 let skin = self.skin(up);
                 let t = skin.effects.as_ref()?.transform.clone()?;
-                let r = self.frames(up).first().copied().unwrap_or_default().border;
-                Some(t.whole(r.at, r.size))
+                Some(self.whole(up, &t))
             });
             if let Some(q) = around.and_then(|o| within(&plane(&o), &p)) {
                 p = q;
@@ -184,6 +183,16 @@ impl Painter<'_, '_> {
             lean: lean.filter(|_| good),
             is_away: has_no_back && turned_away(&m),
         }
+    }
+    /// All that moves a box, about the corner of the page.
+    fn whole(&mut self, id: Id, moves: &Moves) -> M {
+        let r = self.frames(id).first().copied().unwrap_or_default().border;
+        let along = if moves.is_along {
+            self.d.along(id)
+        } else {
+            None
+        };
+        moves.whole(r.at, r.size, along)
     }
     fn keeps(&mut self, id: Id) -> bool {
         self.turned(id).is_some_and(|t| t.keeps)
@@ -207,6 +216,35 @@ pub fn about(at: [f64; 2], m: &M) -> M {
     times(&times(&there, m), &home)
 }
 
+/// Whether an element keeps what is in it in one space with itself. What is
+/// painted as one, or cut off, is flat, whatever it says.
+pub(crate) fn keeps_space(vm: &mut kobo_js::Vm, k: crate::css::cascade::Key) -> bool {
+    use crate::css::{cascade, props};
+    let names = cascade::names(vm, k);
+    if !names.has(props::id("transform-style"))
+        || &*cascade::named(vm, k, "transform-style") != "preserve-3d"
+    {
+        return false;
+    }
+    const FLAT: [(&str, &str); 9] = [
+        ("opacity", "1"),
+        ("filter", "none"),
+        ("backdrop-filter", "none"),
+        ("clip", "auto"),
+        ("clip-path", "none"),
+        ("mask-image", "none"),
+        ("mix-blend-mode", "normal"),
+        ("isolation", "auto"),
+        ("overflow-x", "visible"),
+    ];
+    let mut all = FLAT.iter();
+    all.all(|(name, usual)| {
+        !names.has(props::id(name)) || {
+            let v = cascade::named(vm, k, name);
+            &*v == *usual || *name == "overflow-x" && &*v == "clip"
+        }
+    })
+}
 /// Whether the space of the element around one goes on in it.
 pub(super) fn is_kept(vm: &mut kobo_js::Vm, n: NodeId) -> bool {
     use crate::css::cascade;

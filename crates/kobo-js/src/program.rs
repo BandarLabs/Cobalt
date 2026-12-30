@@ -190,6 +190,16 @@ impl Vm {
         let f = self.frames.last()?;
         Some(self.funcs[f.func as usize].realm)
     }
+    /// How many functions and scripts are running, one inside the other.
+    pub fn depth(&self) -> usize {
+        self.frames.len()
+    }
+    /// The realm of the one that runs at a depth, which is where whatever was
+    /// begun there comes from.
+    pub fn realm_at(&self, depth: usize) -> Option<crate::RealmId> {
+        let f = self.frames.list[..self.frames.len()].get(depth)?;
+        Some(self.funcs[f.func as usize].realm)
+    }
 
     /// Runs a script and gives the value of its last expression.
     pub fn eval_script(&mut self, text: &str, name: &str) -> Result<Value, Throw> {
@@ -312,10 +322,10 @@ impl Vm {
         env: Env,
         this: Value,
     ) -> Res<Value> {
-        let Some(text) = v.as_string() else {
+        let Some((text, is_vouched)) = self.script_text(v) else {
             return Ok(v);
         };
-        self.ask_for_text()?;
+        self.ask_for_text(&Making::plain(text, is_vouched))?;
         let mut private_names = Vec::new();
         let mut scope = Some(&site.scope);
         while let Some(s) = scope {
@@ -349,20 +359,30 @@ impl Vm {
     }
     /// `eval` called in any other way: the text stands at the top level.
     pub(crate) fn indirect_eval(&mut self, v: Value) -> Res<Value> {
-        let Some(text) = v.as_string() else {
+        let Some((text, is_vouched)) = self.script_text(v) else {
             return Ok(v);
         };
-        self.ask_for_text()?;
+        self.ask_for_text(&Making::plain(text, is_vouched))?;
         let goal = at_the_top();
         let this = self.global_this;
         self.eval_text(text, goal, EvalFlags::default(), None, Env::NONE, this)
     }
+    /// The text that `eval` and the like read for a value, and whether an
+    /// object of the page has vouched for it. `None` for what is no text.
+    pub(crate) fn script_text(&mut self, v: Value) -> Option<(Str, bool)> {
+        if let Some(text) = v.as_string() {
+            return Some((text, false));
+        }
+        let text = self.vouched.filter(|_| v.is_object())?(self, v)?;
+        self.root(text);
+        Some((text.as_string()?, true))
+    }
     /// The page may have said that no text becomes a script in it.
-    fn ask_for_text(&mut self) -> Res<()> {
+    fn ask_for_text(&mut self, what: &Making) -> Res<()> {
         let Some(may) = self.on_text else {
             return Ok(());
         };
-        if may(self) {
+        if may(self, what)? {
             return Ok(());
         }
         let why = "The page does not allow texts to be made into scripts";
@@ -550,17 +570,12 @@ impl Vm {
     }
 
     /// `new Function(params, body)` and its relatives.
-    pub(crate) fn compile_dynamic(
-        &mut self,
-        params: Str,
-        body: Str,
-        is_async: bool,
-        is_generator: bool,
-        new_target: Value,
-    ) -> Res<Value> {
-        self.ask_for_text()?;
+    pub(crate) fn compile_dynamic(&mut self, what: &Making, new_target: Value) -> Res<Value> {
+        self.ask_for_text(what)?;
+        let (is_async, is_generator) = (what.is_async, what.is_generator);
+        let params = what.params.unwrap_or(what.text);
         let params = bytes_of(self.heap.view(params));
-        let body = bytes_of(self.heap.view(body));
+        let body = bytes_of(self.heap.view(what.text));
         let read = parser::parse_dynamic_function(
             &params,
             &body,
@@ -606,6 +621,44 @@ impl Vm {
             self.set_proto(f, Some(proto))?;
         }
         Ok(f.into())
+    }
+}
+
+/// A text that is about to become a script.
+pub struct Making {
+    /// Those of a function; `None` for `eval`.
+    pub params: Option<Str>,
+    /// The text itself, or the body of a function.
+    pub text: Str,
+    pub is_async: bool,
+    pub is_generator: bool,
+    /// Objects of the page have vouched for all of it.
+    pub is_vouched: bool,
+}
+impl Making {
+    fn plain(text: Str, is_vouched: bool) -> Making {
+        Making {
+            params: None,
+            text,
+            is_async: false,
+            is_generator: false,
+            is_vouched,
+        }
+    }
+    /// All of the script, as the function that is made of it shows it.
+    pub fn whole(&self, vm: &mut Vm) -> String {
+        let mut of = |s: Str| String::from_utf8_lossy(&bytes_of(vm.heap.view(s))).into_owned();
+        let Some(params) = self.params else {
+            return of(self.text);
+        };
+        let word = if self.is_async {
+            "async function"
+        } else {
+            "function"
+        };
+        let star = if self.is_generator { "*" } else { "" };
+        let (params, body) = (of(params), of(self.text));
+        format!("{word}{star} anonymous({params}\n) {{\n{body}\n}}")
     }
 }
 

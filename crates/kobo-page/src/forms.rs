@@ -165,7 +165,7 @@ pub fn input_type(dom: &Dom, n: NodeId) -> Type {
 pub fn is_input(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, &local_name!("input"))
 }
-fn is_text_area(dom: &Dom, n: NodeId) -> bool {
+pub fn is_text_area(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, &local_name!("textarea"))
 }
 /// What the `value` of an input has to do with its attribute.
@@ -222,19 +222,20 @@ impl Type {
 
 /// Elements a form lists among its controls.
 pub fn is_listed(dom: &Dom, n: NodeId) -> bool {
-    dom.element(n).is_some_and(|e| {
-        e.name.ns == ns!(html)
-            && (matches!(
-                e.name.local,
-                local_name!("button")
-                    | local_name!("fieldset")
-                    | local_name!("input")
-                    | local_name!("object")
-                    | local_name!("output")
-                    | local_name!("select")
-                    | local_name!("textarea")
-            ) || is_form_associated(dom, n))
-    })
+    dom.element(n).is_some_and(|e| listed_element(dom, e))
+}
+pub(crate) fn listed_element(dom: &Dom, e: &kobo_dom::Element) -> bool {
+    e.name.ns == ns!(html)
+        && (matches!(
+            e.name.local,
+            local_name!("button")
+                | local_name!("fieldset")
+                | local_name!("input")
+                | local_name!("object")
+                | local_name!("output")
+                | local_name!("select")
+                | local_name!("textarea")
+        ) || associated_element(dom, e))
 }
 pub fn is_labelable(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| {
@@ -357,27 +358,33 @@ pub fn taken(p: &mut Page, top: NodeId) {
     let Some(c) = p.part_ref::<Controls>() else {
         return;
     };
-    // A radio button that named its form may now be in a group with others.
-    let checked: Vec<NodeId> = c
-        .all
-        .iter()
-        .filter(|x| x.1.checked == Some(true))
-        .map(|x| *x.0)
-        .collect();
-    for n in checked {
-        if p.dom.has_attr(n, &local_name!("form")) && p.dom.contains(top, n) {
-            leave_alone(p, n);
+    if c.all.is_empty() && c.owners.is_empty() {
+        return;
+    }
+    // A page may have very many controls, and little is taken out at a time.
+    let (mut checked, mut apart, mut has_form) = (Vec::new(), Vec::new(), false);
+    for n in std::iter::once(top).chain(p.dom.descendants(top)) {
+        let Some(e) = p.dom.element(n) else { continue };
+        has_form |= e.name.local == local_name!("form") && e.name.ns == ns!(html);
+        // A radio button that named its form may now be in a group with others.
+        if c.all.get(&n).is_some_and(|x| x.checked == Some(true))
+            && p.dom.has_attr(n, &local_name!("form"))
+        {
+            checked.push(n);
+        }
+        let form = c.owners.get(&n);
+        if form.is_some_and(|&f| !p.dom.contains(top, f)) {
+            apart.push(n);
         }
     }
-    let Some(c) = p.part_ref::<Controls>() else {
-        return;
-    };
-    let apart: Vec<NodeId> = c
-        .owners
-        .iter()
-        .filter(|(&n, &f)| p.dom.contains(top, n) != p.dom.contains(top, f))
-        .map(|x| *x.0)
-        .collect();
+    if has_form {
+        let left = c.owners.iter();
+        let left = left.filter(|(&n, &f)| !p.dom.contains(top, n) && p.dom.contains(top, f));
+        apart.extend(left.map(|x| *x.0));
+    }
+    for n in checked {
+        leave_alone(p, n);
+    }
     for n in apart {
         p.part::<Controls>().owners.remove(&n);
     }
@@ -559,6 +566,7 @@ pub fn set_value(p: &mut Page, n: NodeId, t: &Text) {
     c.value = Some(new);
     // Lists and selectors may ask about values.
     p.dom.version += 1;
+    crate::boxes::refilled(p, n);
 }
 
 pub fn is_checked(p: &Page, n: NodeId) -> bool {
@@ -577,11 +585,13 @@ pub fn swap_tick(p: &mut Page, n: NodeId, on: &mut bool) {
     *on = was;
 }
 fn set_checked(p: &mut Page, n: NodeId, on: bool) {
+    // A same-value script assignment still sets the dirty flag and
+    // overrides the default. Only an effective change invalidates layout.
     if is_checked(p, n) != on {
         crate::css::motion::ticked(p, n, !on);
+        p.dom.version += 1;
     }
     control(p, n).checked = Some(on);
-    p.dom.version += 1;
     if on {
         leave_alone(p, n);
     }
@@ -669,6 +679,29 @@ pub struct Limits {
     pub step: Option<f64>,
     base: f64,
 }
+/// How many digits a number has behind the point.
+fn places(x: f64) -> i64 {
+    let s = number::to_text(x);
+    let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
+    let behind = digits.split_once('.').map_or(0, |d| d.1.len()) as i64;
+    (behind - power.parse::<i64>().unwrap_or(0)).max(0)
+}
+/// A number as so many units of a certain digit behind the point, if it is
+/// neither too large nor too fine for that.
+fn in_digits(x: f64, behind: i64) -> Option<i128> {
+    if !x.is_finite() {
+        return None;
+    }
+    let s = number::to_text(x);
+    let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
+    let more = behind - digits.split_once('.').map_or(0, |d| d.1.len()) as i64;
+    let more = u32::try_from(more + power.parse::<i64>().ok()?).ok()?;
+    let n: i128 = digits.replacen('.', "", 1).parse().ok()?;
+    // Half the room, so that the difference of two fits.
+    let n = n.checked_mul(10_i128.checked_pow(more)?)?;
+    (n.unsigned_abs() < 1 << 126).then_some(n)
+}
+
 impl Limits {
     pub fn of(dom: &Dom, n: NodeId, ty: Type) -> Limits {
         let read = |name: LocalName| dom.attr(n, &name).and_then(|t| to_number(ty, t));
@@ -706,6 +739,12 @@ impl Limits {
     /// Whether a value is between two steps.
     pub fn is_off(&self, x: f64) -> bool {
         let Some(step) = self.step else { return false };
+        // Counted in the last digit that any of them has, nothing is lost.
+        let last = [x, self.base, step].into_iter().map(places).max();
+        let whole = |x: f64| in_digits(x, last?);
+        if let (Some(x), Some(base), Some(step)) = (whole(x), whole(self.base), whole(step)) {
+            return step != 0 && (x - base) % step != 0;
+        }
         let gone = ((x - self.base) / step).abs();
         // Beyond this there is nothing between two whole numbers.
         if gone >= 9_007_199_254_740_992.0 {
@@ -719,12 +758,6 @@ impl Limits {
         let step = self.step.unwrap_or(1.0);
         let x = self.base + k * step;
         // As many digits as went in, or 0.1 three times would not be 0.3.
-        let places = |x: f64| {
-            let s = number::to_text(x);
-            let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
-            let behind = digits.split_once('.').map_or(0, |d| d.1.len()) as i64;
-            (behind - power.parse::<i64>().unwrap_or(0)).max(0)
-        };
         let n = places(step).max(places(self.base));
         if n > 17 || x.abs() > 1e15 {
             return x;
@@ -868,6 +901,29 @@ fn type_changed(p: &mut Page, n: NodeId, from: Type, to: Type) {
         (c.start, c.end, c.way) = (0, 0, Way::None);
     }
     if to == Type::Radio {
+        leave_alone(p, n);
+    }
+}
+/// Getting a form owner can change the group of a radio button even when
+/// its form is not in a document. Without an owner, insertion into a
+/// detached tree alone must leave the other buttons as they were.
+pub fn placed_apart(p: &mut Page, parent: NodeId, added: &[NodeId]) {
+    let dom = &p.dom;
+    if added.is_empty() || dom.node(parent).connected {
+        return;
+    }
+    if !dom.is_html(parent, &local_name!("form")) && dom.nearest(Near::Form, parent).is_none() {
+        return;
+    }
+    let radios: Vec<_> = added
+        .iter()
+        .copied()
+        .filter(|&n| dom.parent(n) == Some(parent))
+        .flat_map(|n| std::iter::once(n).chain(dom.descendants(n)))
+        .filter(|&n| is_input(dom, n) && input_type(dom, n) == Type::Radio && is_checked(p, n))
+        .collect();
+    // The last checked button in a fragment wins.
+    for n in radios.into_iter().rev() {
         leave_alone(p, n);
     }
 }
@@ -1353,8 +1409,11 @@ fn set_checked_by_script(vm: &mut Vm, c: &Call) -> Res<Value> {
         control(p, n).checked_dirty = true;
         set_checked(p, n, on);
     } else {
-        control(p, n).indeterminate = on;
-        p.dom.version += 1;
+        let field = control(p, n);
+        if field.indeterminate != on {
+            field.indeterminate = on;
+            p.dom.version += 1;
+        }
     }
     Ok(Value::UNDEFINED)
 }
@@ -1515,11 +1574,22 @@ fn show_picker(vm: &mut Vm, c: &Call) -> Res<Value> {
             "The control cannot be changed.",
         ));
     }
-    if p.dom.is_html(n, &local_name!("select")) && !crate::focus::is_shown(p, n) {
+    let is_select = p.dom.is_html(n, &local_name!("select"));
+    let is_seen = crate::focus::is_shown(p, n) && crate::css::is_shown(vm, n);
+    let p = page(vm);
+    if is_select && !is_seen {
         return Err(dom_error(
             vm,
             "NotSupportedError",
             "The control is not shown.",
+        ));
+    }
+    let is_free = matches!(input_type(&p.dom, n), Type::File | Type::Color);
+    if !(is_input(&p.dom, n) && is_free) && crate::frame::is_strange(p) {
+        return Err(dom_error(
+            vm,
+            "SecurityError",
+            "The page around the frame is from elsewhere.",
         ));
     }
     if !crate::ui::activation(p).1 {
@@ -1652,6 +1722,20 @@ fn set_area_default(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 
 // ---- The cursor ----
+
+/// The text that a field begins with has changed. Where some of it went, the
+/// cursor stays within what was left before anything new came.
+pub fn children_changed(p: &mut Page, n: NodeId, added: &[NodeId], removed: &[NodeId]) {
+    let has_cursor = |c: &Control| !c.dirty && (c.start, c.end) != (0, 0);
+    if removed.is_empty() || !is_text_area(&p.dom, n) || !state(p, n).is_some_and(has_cursor) {
+        return;
+    }
+    let new = |n: &NodeId| p.dom.is_text(*n).then(|| p.dom.length(*n));
+    let new: u32 = added.iter().filter_map(new).sum();
+    let left = (value_of(p, n).len() as u32).saturating_sub(new);
+    let c = control(p, n);
+    (c.start, c.end) = (c.start.min(left), c.end.min(left));
+}
 
 /// Start, end and direction, within the value as it is now.
 pub fn selection_of(p: &Page, n: NodeId) -> (u32, u32, Way) {
@@ -2035,6 +2119,7 @@ fn in_order(words: &[String], hidden: bool) -> bool {
 pub fn reset(vm: &mut Vm, n: NodeId) -> Res<()> {
     let p = page(vm);
     p.dom.version += 1;
+    crate::boxes::refilled(p, n);
     match p.dom.local(n).map(|l| &**l) {
         Some("input") => {
             let c = p.part::<Controls>();
@@ -2214,6 +2299,8 @@ pub fn tapped(vm: &mut Vm, n: NodeId, e: kobo_js::Obj) -> Res<()> {
                     }
                     crate::submit::tapped(page(vm), n, at[0], at[1]);
                 }
+                let by_person = crate::event::data(vm, e).trusted;
+                crate::navigation::pressed(vm, by_person);
                 return crate::submit::submit(vm, form, Some(n), true);
             }
         }
@@ -2313,6 +2400,17 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
     if !typed || closed || value_of(p, n) == *value {
         return Ok(());
     }
+    // Typing on the reader's keyboard can arrive a whole word at a time.
+    // Defer change until Return or blur, just like typing individual keys.
+    // Record this before dispatch: an input listener can itself move focus.
+    let field = (is_text_area(&p.dom, n)
+        || input_type(&p.dom, n).is_text()
+        || input_type(&p.dom, n) == Type::Number)
+        && crate::focus::focused(p) == Some(n);
+    if field {
+        crate::field::begin_edit(p, n);
+    }
+    let entered = how == "insertText";
     set_value(p, n, value);
     control(p, n).by_user = true;
     let data = conv::value(vm, value);
@@ -2332,7 +2430,12 @@ pub fn write_by_user(vm: &mut Vm, n: NodeId, value: &Text, how: &str) -> Res<()>
         &[("data", data), ("inputType", kind)],
     );
     crate::event::dispatch(vm, Target::Node(n), e)?;
-    crate::event::fire(vm, Target::Node(n), "change", BUBBLES)?;
+    if !field {
+        crate::event::fire(vm, Target::Node(n), "change", BUBBLES)?;
+    } else if !entered {
+        // Accepting a suggestion commits the current edit immediately.
+        crate::field::commit(vm, n)?;
+    }
     Ok(())
 }
 /// Chooses an option for the reader.
@@ -2354,11 +2457,13 @@ pub fn choose_by_user(vm: &mut Vm, n: NodeId) -> Res<()> {
 
 /// Whether a custom element takes part in forms.
 pub fn is_form_associated(dom: &Dom, n: NodeId) -> bool {
-    dom.element(n)
-        .filter(|e| e.custom == kobo_dom::CustomState::Custom)
-        .and_then(|e| e.definition)
-        .and_then(|i| dom.definitions.get(i as usize))
-        .is_some_and(|d| d.form_associated)
+    dom.element(n).is_some_and(|e| associated_element(dom, e))
+}
+pub(crate) fn associated_element(dom: &Dom, e: &kobo_dom::Element) -> bool {
+    e.custom == kobo_dom::CustomState::Custom
+        && e.definition
+            .and_then(|i| dom.definitions.get(i as usize))
+            .is_some_and(|d| d.form_associated)
 }
 /// What a custom control says is wrong with it.
 pub fn own_problems(p: &Page, n: NodeId) -> u32 {

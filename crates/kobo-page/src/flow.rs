@@ -52,8 +52,11 @@ pub fn lay_out(vm: &mut Vm) -> Option<[f32; 2]> {
         return None;
     }
     boxes::refresh(vm);
-    if !boxes::is_half_done(page(vm)) && crate::viewport::needs_more(page(vm)) {
+    // What is made smaller may turn out not to fit yet, a few times at most.
+    let mut done = 0;
+    while !boxes::is_half_done(page(vm)) && crate::viewport::needs_more(page(vm), done) {
         boxes::refresh(vm);
+        done += 1;
     }
     if boxes::is_half_done(page(vm)) {
         return None;
@@ -108,21 +111,48 @@ impl<'a> Shown<'a> {
     pub fn view(self) -> [f32; 2] {
         self.d.flow.view()
     }
+    pub fn column_pieces(self, id: Id) -> Vec<[f32; 3]> {
+        self.d.flow.column_pieces(id)
+    }
+    pub(crate) fn column_ancestor_piece(
+        self,
+        ancestor: Id,
+        child: Id,
+        index: usize,
+    ) -> Option<[f32; 3]> {
+        self.d.flow.column_ancestor_piece(ancestor, child, index)
+    }
     /// The lines between the columns of a text, from its contents on.
     pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
         self.d.flow.between_columns(id)
     }
+    /// The gaps in a grid or a flexible box that lines are drawn in.
+    pub fn gaps(self, id: Id) -> &'a [kobo_flow::gaps::Gap] {
+        self.d.flow.gaps(id)
+    }
+    /// What an `offset-path` does to a box, about its corner.
+    pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
+        self.boxes.along(self.d, id)
+    }
+    pub fn between_rows(self, id: Id) -> &'a [[f32; 3]] {
+        self.d.flow.between_rows(id)
+    }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
-        crate::boxes::stick::Hold::of(&self.d.flow, id)
+        self.boxes.held(self.d, id)
+    }
+    /// How far it is moved to stay there, where things are scrolled so far.
+    pub fn stuck(self, id: Id, scrolled: impl Fn(Id) -> (f64, f64)) -> [f64; 2] {
+        self.boxes.stuck(self.d, id, scrolled)
     }
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)
     }
     /// What is in a box, in the order of the page: elements, text and what
-    /// the styles add. Those of a parent without a box stand in its place.
+    /// the styles add. Those of a parent without a box stand in its place, and
+    /// those that are laid out only for scripts are none.
     pub fn kids(self, id: Id) -> &'a [Id] {
-        self.d.flow.kids(id)
+        self.d.flow.shown_kids(id)
     }
     /// The boxes that the layout made for one itself.
     pub fn made(self, id: Id) -> &'a [Id] {
@@ -221,6 +251,10 @@ impl<'a> Shown<'a> {
     pub fn text(self, id: Id, f: &Fragment) -> Cow<'a, str> {
         self.d.flow.shown(id, f)
     }
+    /// A piece of a text cut to some of the bytes of it.
+    pub fn cut_to(self, id: Id, f: &Fragment, from: u32, to: u32) -> Option<Fragment> {
+        self.d.flow.cut_to(id, f, from, to)
+    }
     /// How far a box that scrolls by itself is scrolled.
     pub fn scrolled(self, n: NodeId) -> [f32; 2] {
         self.boxes.scrolled_by(n)
@@ -305,6 +339,22 @@ pub(crate) mod tests {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
     }
+    #[test]
+    fn line_height_units_distinguish_normal_from_a_unitless_number() {
+        // Average rounds a normal 10px line to 12px. A 1.15 multiplier
+        // at that size remains 11.5px, including when inherited.
+        let mut p = page_of(
+            "<!DOCTYPE html><html style='font-size:10px'>
+             <div style='height:10lh'></div>
+             <div style='font-size:12px;height:10lh'></div>
+             <div style='font-size:12px;height:10rlh'></div>
+             <section style='line-height:1.15'><div style='height:10lh'></div>
+             <div style='line-height:normal;height:10lh'></div></section>",
+        );
+        let script = "Array.from(document.querySelectorAll('div'), e => e.offsetHeight).join(',')";
+        assert_eq!(p.eval(script).unwrap(), "120,140,120,115,120");
+    }
+
     fn page_of(html: &str) -> LivePage {
         let options = Options {
             width: 536,
@@ -455,7 +505,7 @@ pub(crate) mod tests {
         let script = "
             const high = [...document.querySelectorAll('p')].map(e => e.offsetHeight);
             const wide = e => document.querySelector(e).offsetWidth;
-            [high[1] / high[0], high[2] / high[0], wide('legend') == wide('div'),
+            [high[1] / high[0], high[2] / high[0], wide('legend') < wide('div'),
              wide('button') < wide('div')].join()";
         assert_eq!(p.eval(script).unwrap(), "3,3,true,true");
     }
@@ -1321,5 +1371,45 @@ pub(crate) mod tests {
                 .map(e => +e.getBoundingClientRect().height.toFixed(2)).join()";
             assert_eq!(p.eval(script).unwrap(), want, "{scale}");
         }
+    }
+    #[test]
+    fn questions_about_the_screen_in_a_frame_are_answered_anew_when_it_grows() {
+        let mut p = page_of(
+            "<!DOCTYPE html><iframe id=f srcdoc='<p>in it' width=200></iframe><script>
+             const seen = [];
+             f.onload = () => {
+                 const w = f.contentWindow, q = w.matchMedia('(max-width: 200px)');
+                 seen.push(q.matches);
+                 q.onchange = e => seen.push(e instanceof w.MediaQueryListEvent, e.matches);
+                 w.onresize = () => seen.push('resize');
+                 f.width = 300;
+                 seen.push(q.matches);
+             };
+             </script>",
+        );
+        p.run(std::time::Duration::from_secs(1));
+        assert_eq!(
+            p.eval("seen.join()").unwrap(),
+            "true,false,resize,true,false"
+        );
+    }
+    #[test]
+    fn rows_of_a_table_are_not_what_is_touched() {
+        let mut p = page_of(
+            "<!DOCTYPE html><table id=t style='margin: 0; border: 3px solid; width: 90px'>
+             <tr style='background: grey'><td id=c>cell</table>",
+        );
+        let script = "[document.elementsFromPoint(30, 20).map(e => e.id).join('/'),
+             t.clientWidth, t.offsetWidth].join()";
+        assert_eq!(p.eval(script).unwrap(), "c/t//,90,90");
+    }
+    #[test]
+    fn an_old_page_whose_body_scrolls_by_itself_has_nothing_that_scrolls_it() {
+        let mut p = page_of("<body>text");
+        let script = "const h = document.documentElement.style, b = document.body.style, seen = [];
+             const look = () => seen.push(document.scrollingElement?.localName);
+             look(); h.overflow = 'clip'; b.overflow = 'scroll'; look(); b.overflow = 'clip';
+             look(); seen.join()";
+        assert_eq!(p.eval(script).unwrap(), "body,,body");
     }
 }

@@ -202,12 +202,11 @@ fn line(number: usize, waiting: &Waiting, store: &Store, now: u64) -> String {
     if let Some(site) = &waiting.site {
         facts.push(site.clone());
     }
-    if let Some(name) = waiting
-        .reader
-        .as_deref()
-        .and_then(|serial| name_of(store, serial))
-    {
-        facts.push(format!("for \"{name}\""));
+    if let Some(serial) = &waiting.reader {
+        facts.push(match name_of(store, serial) {
+            Some(name) => format!("for \"{name}\""),
+            None => "reader no longer saved".to_owned(),
+        });
     }
     facts.push(age_words(waiting.since(), now));
     if let Some(why) = waiting
@@ -252,6 +251,16 @@ fn list(arguments: &[String]) -> Result<(), String> {
     let now = super::steps::now();
     for (index, entry) in waiting.iter().enumerate() {
         println!("{}", line(index + 1, entry, &store, now));
+    }
+    let missing = waiting
+        .iter()
+        .filter(|entry| missing_destination(entry, &store))
+        .count();
+    if missing > 0 {
+        println!("{MISSING_DESTINATION}");
+        if missing == waiting.len() {
+            return Ok(());
+        }
     }
     println!(
         "{}",
@@ -300,6 +309,9 @@ pub fn listing(
                     "reader": entry.reader.as_deref().and_then(|serial| name_of(store, serial)),
                     "since": entry.since(),
                 });
+                if missing_destination(entry, store) {
+                    listed["reader_missing"] = json!(true);
+                }
                 // Only files for an app say which app, and why the reader
                 // last would not take them, so a list of books reads as it
                 // always did.
@@ -388,29 +400,35 @@ struct Stop {
     unnamed: bool,
 }
 
-/// The readers `waiting` has something for.
-///
-/// A thing sent to a named reader goes to that reader for as long as it is
-/// saved. Everything else goes to `default`, the reader a command with no
-/// target acts on: an article that names nobody, and a book whose reader has
-/// since been forgotten, which would otherwise wait for ever for a reader
-/// this computer no longer knows how to find.
+const MISSING_DESTINATION: &str = "Some files are waiting for a reader that is no longer saved. \
+    Pair that reader again, or use kobo queue list and kobo queue remove NUMBER to cancel a send.";
+
+fn missing_destination(entry: &Waiting, store: &Store) -> bool {
+    entry
+        .reader
+        .as_deref()
+        .is_some_and(|serial| name_of(store, serial).is_none())
+}
+
+fn all_destinations_missing(waiting: &[Waiting], store: &Store) -> bool {
+    !waiting.is_empty()
+        && waiting
+            .iter()
+            .all(|entry| missing_destination(entry, store))
+}
+
+/// Only unaddressed items go to the default reader. Delivery still checks
+/// the original serial after a reader is forgotten, so visiting the default
+/// for those files would wake it without ever emptying the queue.
 fn stops(waiting: &[Waiting], store: &Store, default: Option<&str>) -> Vec<Stop> {
-    let known = |entry: &Waiting| {
-        entry
-            .reader
-            .as_deref()
-            .and_then(|serial| store.readers.iter().find(|reader| reader.serial == serial))
-    };
     let mut stops: Vec<Stop> = Vec::new();
     for entry in waiting {
-        let (reader, unnamed) = match known(entry) {
-            Some(reader) => (reader, false),
-            None => match default.and_then(|name| store.find(name)) {
-                Some(reader) => (reader, true),
-                None => continue,
-            },
+        let reader = match &entry.reader {
+            Some(serial) => store.readers.iter().find(|reader| reader.serial == *serial),
+            None => default.and_then(|name| store.find(name)),
         };
+        let Some(reader) = reader else { continue };
+        let unnamed = entry.reader.is_none();
         match stops
             .iter_mut()
             .find(|stop| stop.reader.serial == reader.serial)
@@ -453,7 +471,8 @@ fn send(arguments: &[String]) -> Result<(), String> {
         return Err(USAGE.to_owned());
     }
     let queue = delivery::queue_folder();
-    if delivery::waiting(&queue).is_empty() {
+    let waiting = delivery::waiting(&queue);
+    if waiting.is_empty() {
         println!("Nothing is waiting for your Kobo.");
         return Ok(());
     }
@@ -462,11 +481,10 @@ fn send(arguments: &[String]) -> Result<(), String> {
     // reader's, exactly as kobo clip sync has always sent the queue to
     // whichever reader it was told to.
     let visits: Vec<(Reader, String, Option<String>, bool)> = if target.is_empty() {
-        let found = stops(
-            &delivery::waiting(&queue),
-            &store,
-            default_name().as_deref(),
-        );
+        let found = stops(&waiting, &store, default_name().as_deref());
+        if all_destinations_missing(&waiting, &store) {
+            return Err(MISSING_DESTINATION.to_owned());
+        }
         if found.is_empty() {
             return Err(targets::missing_reader(
                 &store
@@ -547,15 +565,22 @@ fn send(arguments: &[String]) -> Result<(), String> {
     if left.is_empty() {
         return Ok(());
     }
-    Err(still_waiting(&left, problem, unconfirmed))
+    Err(still_waiting(&left, &store, problem, unconfirmed))
 }
 
 /// What `kobo queue send` says when something is still waiting.
 ///
 /// A reader that answered but could not be asked which it is did not fall
 /// asleep, and saying it did would send the owner off to wake it.
-fn still_waiting(left: &[Waiting], problem: Option<String>, unconfirmed: bool) -> String {
-    let fallback = if unconfirmed {
+fn still_waiting(
+    left: &[Waiting],
+    store: &Store,
+    problem: Option<String>,
+    unconfirmed: bool,
+) -> String {
+    let fallback = if all_destinations_missing(left, store) {
+        MISSING_DESTINATION
+    } else if unconfirmed {
         delivery::UNCONFIRMED
     } else {
         delivery::AWAY
@@ -1712,12 +1737,27 @@ mod tests {
     }
 
     #[test]
-    fn a_book_for_a_reader_since_forgotten_goes_to_the_saved_one_rather_than_nowhere() {
-        let queue = [waiting("novel", Held::Book, Some("N999"))];
-        let stops = stops(&queue, &two_readers(), Some("kobo"));
-        assert_eq!(stops.len(), 1);
-        assert_eq!(stops[0].reader.nickname, "kobo");
-        assert!(stops[0].unnamed);
+    fn a_forgotten_reader_does_not_send_the_watcher_to_the_default() {
+        let mut store = two_readers();
+        let mut queue = vec![waiting("novel", Held::Book, Some("N999"))];
+        assert!(stops(&queue, &store, Some("kobo")).is_empty());
+        assert!(still_waiting(&queue, &store, None, false).contains(MISSING_DESTINATION));
+        assert!(line(1, &queue[0], &store, 0).contains("reader no longer saved"));
+        let home = scratch("listing-forgotten");
+        let listed = listing(&queue, &store, &Agent::here(), &home);
+        assert_eq!(listed["waiting"][0]["reader_missing"], true);
+        let _ = fs::remove_dir_all(home);
+
+        queue.push(waiting("article", Held::Article, None));
+        assert!(!all_destinations_missing(&queue, &store));
+        let planned = stops(&queue, &store, Some("kobo"));
+        assert_eq!(planned.len(), 1);
+        assert!(planned[0].unnamed);
+        store.readers.push(reader("again", "N999", &[]));
+        let planned = stops(&queue, &store, Some("kobo"));
+        assert_eq!(planned.len(), 2);
+        assert_eq!(planned[0].reader.nickname, "again");
+        assert!(!planned[0].unnamed);
     }
 
     #[test]

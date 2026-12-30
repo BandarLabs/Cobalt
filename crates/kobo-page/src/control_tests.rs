@@ -257,3 +257,121 @@ fn options_deep_within_a_group_are_found_without_looking_up_from_each() {
     // It took several seconds when each asked whether it is in the group.
     assert!(started.elapsed().as_millis() < 1000);
 }
+
+#[test]
+fn where_a_script_puts_the_focus_after_a_press_is_not_drawn() {
+    let mut p = page_of(
+        "<input id=in><p id=to tabindex=0>x</p><script>in_ = document.getElementById('in');
+         in_.onclick = () => to.focus()</script>",
+    );
+    let b = node(&mut p, "in");
+    p.tap(b);
+    let look = "[to.matches(':focus'), to.matches(':focus-visible')].join()";
+    assert_eq!(p.eval(look).as_deref(), Ok("true,false"));
+    // Whoever writes sees where that goes.
+    _ = p.eval("in_.focus()");
+    assert_eq!(
+        p.eval("in_.matches(':focus-visible')").as_deref(),
+        Ok("true")
+    );
+}
+
+#[test]
+fn what_is_put_into_another_place_loses_the_focus() {
+    let mut p = page_of("<div id=a><input id=in><input id=other></div><div id=b></div>");
+    let look = "const e = document.getElementById('in'), now = () => document.activeElement.id;
+        e.focus(); b.append(other); const was = now(); b.append(e); [was, now()].join()";
+    assert_eq!(p.eval(look).as_deref(), Ok("in,"));
+}
+
+#[test]
+fn setting_checked_to_the_same_value_still_overrides_the_default() {
+    let mut p = page_of("<input id='box' type='checkbox' checked>");
+    assert_eq!(
+        say(
+            &mut p,
+            "box.checked=true; box.defaultChecked=false; box.checked"
+        ),
+        "true"
+    );
+    assert_eq!(
+        say(
+            &mut p,
+            "box.checked=false; box.defaultChecked=true; box.checked"
+        ),
+        "false"
+    );
+    assert_eq!(
+        say(
+            &mut p,
+            "box.indeterminate=true; box.indeterminate=true; box.indeterminate"
+        ),
+        "true"
+    );
+}
+
+#[test]
+fn a_query_box_can_offer_search_without_changing_ordinary_answers() {
+    let mut p = page_of(
+        r#"
+        <form action="/search?from=home"><textarea id=a name=q></textarea></form>
+        <form role=search><input id=b name=q></form>
+        <textarea id=c role=searchbox></textarea>
+        <textarea id=d inputmode=SEARCH></textarea>
+        <textarea id=e role=searchbox enterkeyhint=Done></textarea>
+        <form action="/answer"><textarea id=f name=q></textarea></form>
+        <form method=post action="/search"><textarea id=g name=q></textarea></form>
+        <form action="/search"><input type=password id=h name=q></form>"#,
+    );
+    for id in ["a", "b", "c", "d"] {
+        assert_eq!(control(&mut p, id).enter.as_deref(), Some("search"), "{id}");
+    }
+    assert_eq!(control(&mut p, "e").enter.as_deref(), Some("done"));
+    for id in ["f", "g", "h"] {
+        assert_eq!(control(&mut p, id).enter, None, "{id}");
+    }
+}
+
+#[test]
+fn sending_a_multiline_search_respects_handlers_and_uses_the_default_button() {
+    let mut p = page_of(
+        r#"
+        <form onsubmit="sent += event.submitter.id; return false">
+        <textarea id=query role=searchbox name=q>tea</textarea>
+        <button id=first>Search</button><button id=second>Other</button>
+        </form><script>var sent = '', keys = '';
+        query.onkeydown = e => { keys += 'd'; e.preventDefault(); };
+        query.onkeyup = e => { keys += 'u'; };</script>"#,
+    );
+    let query = node(&mut p, "query");
+    assert!(p.send(query));
+    assert_eq!(say(&mut p, "sent + keys"), "du");
+    say(
+        &mut p,
+        "query.onkeydown = null; query.onkeypress = e => e.preventDefault()",
+    );
+    assert!(p.send(query));
+    assert_eq!(say(&mut p, "sent + keys"), "duu");
+    say(&mut p, "query.onkeypress = null");
+    assert!(p.send(query));
+    assert_eq!(say(&mut p, "sent + keys"), "firstduuu");
+    assert_eq!(control(&mut p, "query").value, "tea");
+}
+
+#[test]
+fn only_the_explicit_query_action_can_send_a_lone_textarea() {
+    let mut p = page_of(
+        r#"
+        <form onsubmit="sent++; return false"><textarea id=q enterkeyhint=search></textarea></form>
+        <form onsubmit="sent++; return false"><textarea id=note></textarea></form>
+        <script>var sent = 0</script>"#,
+    );
+    let note = node(&mut p, "note");
+    assert!(p.send(note));
+    assert_eq!(control(&mut p, "note").value, "\n");
+    assert_eq!(say(&mut p, "sent"), "0");
+    let q = node(&mut p, "q");
+    assert!(p.send(q));
+    assert_eq!(control(&mut p, "q").value, "");
+    assert_eq!(say(&mut p, "sent"), "1");
+}

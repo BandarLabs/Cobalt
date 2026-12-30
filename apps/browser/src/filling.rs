@@ -1,7 +1,6 @@
 //! Filling in the controls of a painted page.
 //!
-//! The page stays in front, as it does while an address is typed: the field is
-//! above it with what is typed, and the keyboard is below. What is not typed,
+//! The page stays visible above the field and its keyboard. What is not typed,
 //! such as a day or a colour, is picked from a screen of its own. The engine
 //! says what a control is, so that this does not depend on what the document
 //! as text knows of it.
@@ -240,10 +239,14 @@ impl Filling {
     pub(crate) fn press(&mut self, action: ActionId, held: &str) -> Did {
         let is = |name: &str| action == action_id(name);
         let node = self.control.node;
+        if (is("fill-cancel") || is("kb.cancel")) && matches!(self.what, What::Typed(_)) {
+            // Edits are local until a value is handed to the page.
+            return Did::Over(Vec::new(), Then::Stay);
+        }
         if is("fill-close") || is("kb.cancel") || action == ActionId::BACK || is("back") {
             return self.close();
         }
-        if is("fill-clear") {
+        if is("fill-clear") && !matches!(self.what, What::Typed(_)) {
             return Did::Over(vec![(node, Entry::Text(String::new()))], Then::Stay);
         }
         let picked = (0..SUGGESTED).find(|i| is(&format!("fill-suggested-{i}")));
@@ -252,11 +255,7 @@ impl Filling {
             return Did::Over(vec![(node, entry)], Then::Stay);
         }
         if let What::Typed(t) = &mut self.what {
-            let did = t.press(action, held, &self.control);
-            if did == Did::Changed {
-                self.complaint = None;
-            }
-            return did;
+            return t.press(action, held, &self.control, &mut self.complaint);
         }
         let text = |t: String| Did::Over(vec![(node, Entry::Text(t))], Then::Stay);
         match &mut self.what {
@@ -356,6 +355,7 @@ impl Filling {
         }
         match self.control.kind {
             Kind::Secret(_) => "Password",
+            _ if self.control.enter.as_deref() == Some("search") => "Search",
             Kind::Line(Keys::Email) => "Email",
             Kind::Line(Keys::Phone) => "Phone",
             Kind::Line(Keys::Number) => "Number",
@@ -373,83 +373,95 @@ impl Filling {
         }
         .into()
     }
-    /// What stands above the page while something is typed.
-    pub(crate) fn above(&self, builder: ScreenBuilder) -> ScreenBuilder {
-        let What::Typed(t) = &self.what else {
-            return builder;
+    /// A hardware key inserts text at the same caret and under the same
+    /// length limit as the on-screen keyboard.
+    pub(crate) fn type_text(&mut self, text: &str) -> bool {
+        let What::Typed(t) = &mut self.what else {
+            return false;
         };
-        let mut builder = builder.top_bar(self.title());
-        if t.secret {
-            let label = if t.open {
-                "Hide password"
-            } else {
-                "Show password"
-            };
-            builder = builder.top_bar_action("fill-show", label);
-        } else if t.lines {
-            builder = builder.top_bar_action("fill-line", "New line");
-        }
-        let builder = builder.top_bar_glyph("fill-close", "Close keyboard", Glyph::Close);
-        let builder = if t.lines {
-            builder.text(t.last_lines())
-        } else {
-            let shown = address_with_caret(&t.shown());
-            builder.field("fill-value", shown, self.control.hint.clone())
-        };
-        let builder = match &self.complaint {
-            Some(why) => builder.secondary(why.clone()),
-            None => builder,
-        };
-        let suggested: Vec<_> = self.suggested().take(SUGGESTED).collect();
-        if suggested.is_empty() {
-            return builder;
-        }
-        builder.rows(suggested.into_iter().enumerate().map(|(i, s)| {
-            let label = s.label.clone().unwrap_or_default();
-            let name = format!("fill-suggested-{i}");
-            (name, s.value.clone(), label, Glyph::Circle)
-        }))
+        t.insert(text, &self.control, &mut self.complaint, true);
+        true
     }
-    /// What stands below the page: keys to move with, and the keyboard.
+
+    pub(crate) fn above(&self, builder: ScreenBuilder) -> ScreenBuilder {
+        builder
+            .top_bar(self.title())
+            .top_bar_action("fill-cancel", "Cancel")
+    }
+
+    /// A page can keep the edit without sending it. A sign-in prompt,
+    /// which also uses this keyboard, has only Cancel and its return key.
+    pub(crate) fn above_page(&self, builder: ScreenBuilder) -> ScreenBuilder {
+        let builder = self.above(builder);
+        if self.enter() == "Done" {
+            builder
+        } else {
+            builder.top_bar_action("fill-close", "Done")
+        }
+    }
+
+    /// Keep the active edit just above the keys. The page and its suggestions
+    /// take the space above it so a suggestion never moves the keys.
     pub(crate) fn below(&self, builder: ScreenBuilder, can_paste: bool) -> ScreenBuilder {
         let What::Typed(t) = &self.what else {
             return builder;
         };
-        let mut keys: Vec<(&str, &str)> = Vec::new();
-        if t.field.keyboard().kind() == FieldKind::Address {
-            keys.push(("fill-com", ".com"));
+        let mut builder = builder.fill();
+        let suggested = self.suggested().take(SUGGESTED).enumerate().map(|(i, s)| {
+            let label = s.label.clone().unwrap_or_default();
+            let name = format!("fill-suggested-{i}");
+            (name, s.value.clone(), label, Glyph::Circle)
+        });
+        if let Some(why) = &self.complaint {
+            builder = builder.secondary(why.clone());
+        } else if self.suggested().next().is_some() {
+            builder = builder.rows(suggested);
         }
-        keys.extend([
-            ("kb.home", "|<"),
+
+        let selected = t.field.selection().is_some();
+        let mut keys = vec![
             ("kb.left", "<"),
             ("kb.right", ">"),
-            ("kb.end", ">|"),
-        ]);
+            (
+                if selected {
+                    "fill-unselect"
+                } else {
+                    "kb.select-all"
+                },
+                if selected { "Selected" } else { "Select all" },
+            ),
+        ];
         if can_paste {
             keys.push(("fill-paste", "Paste"));
         }
+        if t.lines {
+            builder = builder.text(t.last_lines());
+            keys.extend([("fill-line", "New line"), ("fill-clear", "Clear")]);
+        } else {
+            let shown = address_with_caret(&t.shown());
+            builder = builder.field("fill-value", shown, self.control.hint.clone());
+            if !t.field.text().is_empty() {
+                builder = builder.field_clear("fill-clear");
+            }
+            if t.secret {
+                keys.push(("fill-show", if t.open { "Hide" } else { "Show" }));
+            } else if t.field.keyboard().kind() == FieldKind::Address {
+                keys.push(("fill-com", ".com"));
+            }
+        }
         let columns = u8::try_from(keys.len()).unwrap_or(6);
         builder
-            .fill()
-            .grid(columns, false, keys)
+            .grid_with_selection(
+                columns,
+                false,
+                keys.into_iter()
+                    .map(|(name, label)| (name, label, name == "fill-unselect")),
+            )
             .keyboard(t.field.keyboard(), self.enter())
     }
-    /// What the Return key says, which is what it does.
+
     fn enter(&self) -> &'static str {
-        match self.control.enter.as_deref() {
-            Some("next") if self.control.next.is_some() => return "Next",
-            Some("send") => return "Send",
-            Some("search") => return "Search",
-            Some("done") => return "Done",
-            Some("go") => return "Go",
-            _ => {}
-        }
-        match (self.control.kind, self.control.next) {
-            (Kind::Lines | Kind::Editor | Kind::Color, _) => "Done",
-            (_, Some(_)) => "Next",
-            (Kind::Line(Keys::Search), _) => "Search",
-            _ => "Go",
-        }
+        return_key(&self.control).0
     }
     /// The screen of what is not typed.
     pub(crate) fn picker(&self) -> ScreenBuilder {
@@ -664,6 +676,28 @@ impl What {
 
 // ---- Typing ----
 
+/// The label and result must agree. In particular, Done and a missing
+/// Next destination must never submit a form.
+fn return_key(control: &Control) -> (&'static str, Then) {
+    let done = ("Done", Then::Stay);
+    let next = control.next.map(|n| ("Next", Then::Next(n)));
+    if control.kind == Kind::Color {
+        return done;
+    }
+    match control.enter.as_deref() {
+        Some("next") => next.unwrap_or(done),
+        Some("done" | "previous") => done,
+        Some("search") => ("Search", Then::Send),
+        Some("send") => ("Send", Then::Send),
+        Some("go") => ("Go", Then::Send),
+        _ => match control.kind {
+            Kind::Lines | Kind::Editor => done,
+            Kind::Line(Keys::Search) => next.unwrap_or(("Search", Then::Send)),
+            _ => next.unwrap_or(("Go", Then::Send)),
+        },
+    }
+}
+
 impl Typed {
     fn new(control: &Control) -> Self {
         let (keys, secret) = match control.kind {
@@ -678,66 +712,148 @@ impl Typed {
             secret,
             open: false,
             fresh: false,
-            lines: matches!(control.kind, Kind::Lines | Kind::Editor),
+            // A search box implemented with a textarea should still have
+            // the same editable query and clear button as a search input.
+            lines: matches!(control.kind, Kind::Lines | Kind::Editor)
+                && control.enter.as_deref() != Some("search"),
         }
     }
-    fn press(&mut self, action: ActionId, held: &str, control: &Control) -> Did {
+    fn limit(complaint: &mut Option<String>, most: usize) {
+        let unit = if most == 1 { "character" } else { "characters" };
+        *complaint = Some(format!("This field allows up to {most} {unit}."));
+    }
+
+    fn insert(
+        &mut self,
+        text: &str,
+        control: &Control,
+        complaint: &mut Option<String>,
+        typed: bool,
+    ) {
+        self.fresh = false;
+        if text.is_empty() || (!self.lines && text.contains(['\r', '\n'])) {
+            return;
+        }
+        if let Some(most) = control.longest {
+            // HTML maxlength counts UTF-16 units. Only the text outside
+            // the selection will still be there after the insertion.
+            let selection = self.field.selection().unwrap_or(0..0);
+            let kept = self
+                .field
+                .text()
+                .chars()
+                .enumerate()
+                .filter(|(i, _)| !selection.contains(i))
+                .map(|(_, c)| c.len_utf16())
+                .sum::<usize>();
+            if kept + text.encode_utf16().count() > most {
+                Self::limit(complaint, most);
+                return;
+            }
+        }
+        self.field.insert(text);
+        self.fresh = typed && text.chars().count() == 1;
+        *complaint = None;
+    }
+
+    fn press(
+        &mut self,
+        action: ActionId,
+        held: &str,
+        control: &Control,
+        complaint: &mut Option<String>,
+    ) -> Did {
         let is = |name: &str| action == action_id(name);
+        let was_fresh = std::mem::take(&mut self.fresh);
         if is("fill-show") && self.secret {
             self.open = !self.open;
             return Did::Changed;
         }
-        let fits = |text: &str| {
-            control
-                .longest
-                .is_none_or(|most| text.encode_utf16().count() <= most)
-        };
-        let more = [
-            ("fill-line", "\n"),
-            ("fill-com", ".com"),
-            ("fill-paste", held),
-        ];
-        if let Some((name, text)) = more.iter().find(|(name, _)| is(name)) {
-            let text = if self.lines || *name != "fill-paste" {
-                (*text).to_owned()
-            } else {
-                // One line has no room for others.
-                text.replace(['\r', '\n'], " ").trim().to_owned()
-            };
-            let whole = format!("{}{text}", self.field.text());
-            if fits(&whole) {
-                self.field.insert(&text);
-            }
-            self.fresh = false;
+        if is("fill-clear") {
+            self.field.clear();
+            self.open = false;
+            *complaint = None;
             return Did::Changed;
         }
-        let before = self.field.text().chars().count();
-        let mut whole = self.field.text().to_owned();
-        let did = match self.field.press_verbatim(action) {
-            Some(Typing::Submitted(text)) => {
-                let then = match control.next {
-                    _ if self.lines && control.enter.as_deref() != Some("send") => Then::Stay,
-                    _ if control.kind == Kind::Color => Then::Stay,
-                    Some(next) => Then::Next(next),
-                    None => Then::Send,
-                };
-                Did::Over(vec![(control.node, Entry::Text(text))], then)
-            }
-            Some(Typing::Changed) => {
-                let now = self.field.text().chars().count();
-                if now > before && !fits(self.field.text()) {
-                    let at = self.field.caret().saturating_sub(1);
-                    self.field.open_with(whole.clone());
-                    self.field.put_caret(at);
+        if is("fill-unselect") || (is("fill-value") && self.field.selection().is_some()) {
+            self.field.clear_selection();
+            return Did::Changed;
+        }
+        if is("fill-value") || is("kb.select-all") {
+            self.field.select_all();
+            return Did::Changed;
+        }
+        if is("fill-line") && self.lines {
+            self.insert("\n", control, complaint, false);
+            return Did::Changed;
+        }
+        if is("fill-com") && self.field.keyboard().kind() == FieldKind::Address {
+            self.insert(".com", control, complaint, false);
+            return Did::Changed;
+        }
+        if is("fill-paste") {
+            if self.lines || !held.contains(['\r', '\n']) {
+                self.insert(held, control, complaint, false);
+            } else {
+                let mut line = held.replace(['\r', '\n'], " ");
+                self.insert(line.trim(), control, complaint, false);
+                if self.secret {
+                    wipe(&mut line);
                 }
-                self.fresh = now > before;
+            }
+            return Did::Changed;
+        }
+        let before = self.field.text().len();
+        let caret = self.field.caret();
+        let selected = self.field.selection().is_some();
+        // One on-screen key adds at most two UTF-16 units. Only keep a
+        // rollback copy if the field is close enough to its limit.
+        let mut backup = control
+            .longest
+            .filter(|&most| self.field.text().encode_utf16().count() + 2 > most)
+            .map(|most| (most, self.field.text().to_owned()));
+        let did = match self.field.press_verbatim(action) {
+            Some(Typing::Submitted(text)) => Did::Over(
+                vec![(control.node, Entry::Text(text))],
+                return_key(control).1,
+            ),
+            Some(Typing::Changed) => {
+                let now = self.field.text().len();
+                let replaced = selected
+                    && self.field.selection().is_none()
+                    && !is("kb.left")
+                    && !is("kb.right")
+                    && !is("kb.home")
+                    && !is("kb.end");
+                if now != before || replaced {
+                    *complaint = None;
+                    self.fresh = now > before || (replaced && now > 0);
+                    if let Some((most, whole)) = &mut backup {
+                        if self.fresh && self.field.text().encode_utf16().count() > *most {
+                            self.field.open_with(std::mem::take(whole));
+                            self.field.put_caret(caret);
+                            if selected {
+                                self.field.select_all();
+                            }
+                            self.fresh = false;
+                            Self::limit(complaint, *most);
+                        }
+                    }
+                }
                 Did::Changed
             }
-            None => Did::Nothing,
+            None => {
+                // No redraw follows an unclaimed action. The timer still
+                // needs to cover the password letter on the panel.
+                self.fresh = was_fresh;
+                Did::Nothing
+            }
             Some(_) => Did::Changed,
         };
-        if self.secret {
-            wipe(&mut whole);
+        if let Some((_, whole)) = &mut backup {
+            if self.secret {
+                wipe(whole);
+            }
         }
         did
     }
@@ -752,7 +868,11 @@ impl Typed {
             let dots = letters.map(|(i, c)| if Some(i) == last { c } else { '\u{2022}' });
             out.open_with(dots.collect::<String>());
         }
-        out.put_caret(self.field.caret());
+        if self.field.selection().is_some() {
+            out.select_all();
+        } else {
+            out.put_caret(self.field.caret());
+        }
         out
     }
     /// The lines around the caret. All of a long text would leave no room for
@@ -760,18 +880,35 @@ impl Typed {
     fn last_lines(&self) -> String {
         const LINE: usize = 36;
         const LINES: usize = 3;
-        let mut whole: Vec<char> = self.field.text().chars().collect();
-        whole.insert(self.field.caret().min(whole.len()), '|');
+        let text = self.field.text();
+        if self.field.selection().is_some() {
+            let preview: String = text
+                .chars()
+                .take(LINE * 2)
+                .map(|c| if c.is_whitespace() { ' ' } else { c })
+                .collect();
+            return format!("All selected · {preview}");
+        }
+        let (head, tail) = text.split_at(self.field.byte_offset());
+        // Bound the preview work even for a book-sized textarea. Track
+        // the insertion point separately from any literal '|' in the text.
+        let mut preceding = head.chars().rev().take(LINES * LINE).collect::<Vec<_>>();
+        preceding.reverse();
+        let middle = preceding.len();
+        let whole = preceding
+            .into_iter()
+            .chain(['|'])
+            .chain(tail.chars().take(LINES * LINE));
         let mut lines: Vec<String> = vec![String::new()];
         let mut at = 0;
-        for c in whole {
+        for (index, c) in whole.enumerate() {
             let last = lines.last_mut().expect("there is always one");
             if c == '\n' {
                 lines.push(String::new());
                 continue;
             }
             last.push(c);
-            if c == '|' {
+            if index == middle {
                 at = lines.len() - 1;
             }
             let full = lines[lines.len() - 1].chars().count() >= LINE;
@@ -780,7 +917,7 @@ impl Typed {
                 let last = lines.last_mut().expect("there is always one");
                 let cut = last.rfind(' ').map_or(last.len(), |i| i + 1);
                 let rest = last.split_off(cut);
-                if rest.contains('|') {
+                if index >= middle && index - middle < rest.chars().count() {
                     at = lines.len();
                 }
                 lines.push(rest);

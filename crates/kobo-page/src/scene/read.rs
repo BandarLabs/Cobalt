@@ -34,7 +34,7 @@ impl Size {
     }
 }
 /// Lengths are in pixels by the time they are read here.
-fn plain() -> Env {
+pub(crate) fn plain() -> Env {
     Env {
         em: 16.0,
         rem: 16.0,
@@ -45,6 +45,7 @@ fn plain() -> Env {
         letters: Default::default(),
         root_letters: Default::default(),
         around: [0.0; 2],
+        vertical: false,
     }
 }
 
@@ -139,6 +140,51 @@ pub fn read_color(c: &mut Cur) -> Option<Color> {
         byte(rgb.alpha, 255.0),
     ]))
 }
+/// Assign rule colors to the gaps. Reserve fixed values on both sides of
+/// an auto repeat. Never expand a CSS repeat beyond the actual gap count.
+pub fn rule_colors(text: &str, count: usize, fallback: Color) -> Vec<Color> {
+    use crate::css::decl::commas;
+    let mut fixed = Vec::with_capacity(count);
+    let mut auto = None;
+    for entry in commas(text) {
+        if fixed.len() == count {
+            break;
+        }
+        let Some(args) = entry
+            .strip_prefix("repeat(")
+            .and_then(|s| s.strip_suffix(')'))
+        else {
+            fixed.push(color(entry).unwrap_or(fallback));
+            continue;
+        };
+        let fields = commas(args);
+        let values: Vec<_> = fields[1..]
+            .iter()
+            .map(|s| color(s).unwrap_or(fallback))
+            .collect();
+        if fields[0] == "auto" {
+            auto = Some((fixed.len(), values));
+        } else {
+            let copies = fields[0].parse::<usize>().unwrap_or(count);
+            let n = copies.saturating_mul(values.len()).min(count - fixed.len());
+            fixed.extend(values.into_iter().cycle().take(n));
+        }
+    }
+    if let Some((at, values)) = auto {
+        let n = count - fixed.len();
+        fixed.splice(at..at, values.into_iter().cycle().take(n));
+    }
+    let period = fixed.len();
+    for i in period..count {
+        fixed.push(if period == 0 {
+            fallback
+        } else {
+            fixed[i % period]
+        });
+    }
+    fixed
+}
+
 pub fn color(t: &str) -> Option<Color> {
     // The spelling nearly all of them have.
     if let Some(inner) = t.strip_prefix("rgb(").and_then(|t| t.strip_suffix(')')) {
@@ -775,7 +821,9 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 /// What is not seen has no color of its own, or the way there from white
 /// would go through grey.
 fn without_dark_edges(all: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
-    if all.iter().all(|s| s.1 .0[3] != 0) {
+    // A single transparent stop has no neighbors to borrow a color from.
+    // It still paints the whole gradient.
+    if all.len() < 2 || all.iter().all(|s| s.1 .0[3] != 0) {
         return all;
     }
     let mut out = Vec::with_capacity(all.len() + 2);
@@ -830,6 +878,14 @@ mod tests {
             panic!("not linear")
         };
         assert_eq!(stops[1], (0.5, BLUE));
+    }
+    #[test]
+    fn a_gradient_with_only_a_transparent_stop_stays_clear() {
+        let Brush::Linear { stops, .. } = brush("linear-gradient(transparent)", 10.0, 50.0) else {
+            panic!("not linear")
+        };
+        assert!(stops.len() >= 2);
+        assert!(stops.iter().all(|stop| stop.1 == CLEAR));
     }
     #[test]
     fn white_fades_to_nothing_without_a_shade_of_grey() {

@@ -7,6 +7,11 @@ use std::rc::Rc;
 
 /// A page in a window of 500 by 600, without the margins of its body.
 fn page(html: &str) -> LivePage {
+    page_as_is(&format!(
+        "<!DOCTYPE html><style>body {{ margin: 0 }}</style>{html}"
+    ))
+}
+fn page_as_is(html: &str) -> LivePage {
     let options = Options {
         width: 500,
         height: 600,
@@ -15,9 +20,7 @@ fn page(html: &str) -> LivePage {
     };
     let net = Box::new(crate::net::Offline::new());
     let mut p = LivePage::new("https://a.test/page", options, net);
-    p.read(&format!(
-        "<!DOCTYPE html><style>body {{ margin: 0 }}</style>{html}"
-    ));
+    p.read(html);
     p.end();
     p.scene();
     p.asks();
@@ -33,6 +36,19 @@ fn node(p: &mut LivePage, id: &str) -> u32 {
     dom.by_id(doc, &id.into()).expect("it is there").raw()
 }
 
+#[test]
+fn a_document_that_is_a_drawing_is_as_large_as_its_window_and_touched_in_all_of_it() {
+    let mut p = page(
+        "<iframe id=f style='width:400px;height:300px;border:0'></iframe><script>
+         const drawing = `<svg xmlns='http://www.w3.org/2000/svg'>
+             <rect id='r' x='285' y='185' width='30' height='30'/></svg>`;
+         f.src = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }))</script>",
+    );
+    p.run(std::time::Duration::from_millis(300));
+    let size = "const d = f.contentDocument, b = d.documentElement.getBoundingClientRect();
+         [b.width, b.height, d.elementFromPoint(300, 200).id].join()";
+    assert_eq!(says(&mut p, size), "400,300,r");
+}
 #[test]
 fn a_page_that_scrolls_itself_tells_the_program_where_to() {
     let mut p = page("<div style='height:5000px'></div>");
@@ -155,6 +171,55 @@ fn what_is_in_a_float_or_a_line_lies_over_the_box_it_is_in() {
     assert_eq!(says(&mut p, &at("d")), "d");
 }
 #[test]
+fn a_touch_finds_the_shape_of_a_drawing_that_is_there() {
+    let mut p = page(
+        "<svg id=s style='display:block' width=100 height=100 viewBox='0 0 50 50'>
+         <defs><clipPath id=c><rect width=5 height=50 /></clipPath></defs>
+         <circle id=o cx=10 cy=10 r=10 />
+         <rect id=r x=30 width=20 height=20 clip-path='url(#c)' />
+         <path id=l d='M0 40H50' stroke=red stroke-width=4 />
+         <path id=q d='M25 25h20v10z' pointer-events=none /></svg>",
+    );
+    let at = "[[20, 20], [39, 1], [70, 10], [50, 83], [50, 90], [80, 55]]
+        .map(p => document.elementFromPoint(...p).id).join()";
+    // The clip path leaves none of the rectangle.
+    assert_eq!(says(&mut p, at), "o,s,s,l,s,s");
+}
+#[test]
+fn a_touch_goes_past_what_is_cut_off_a_box() {
+    let mut p = page(
+        "<style>div { position: absolute; width: 100px; height: 100px }</style>
+         <div id=under style='width:400px'></div>
+         <div id=round style='border-radius:50%'></div>
+         <div id=cut style='left:100px;clip-path:polygon(0 0, 100% 0, 0 100%)'></div>
+         <div style='left:200px;border-radius:50%;overflow:hidden'>
+         <div id=inner></div></div>",
+    );
+    let at = "[[50, 50], [5, 5], [110, 10], [190, 90], [250, 50], [205, 5]]
+        .map(p => document.elementFromPoint(...p).id).join()";
+    assert_eq!(says(&mut p, at), "round,under,cut,under,inner,under");
+}
+#[test]
+fn a_card_that_is_turned_around_is_touched_on_its_back() {
+    let mut p = page(
+        "<style>body { perspective: 500px } div { position: absolute; width: 100px;
+         height: 100px } .side { backface-visibility: hidden }</style>
+         <div id=card style='transform-style:preserve-3d;transform:rotateY(180deg)'>
+         <div class=side id=back style='transform:rotateY(180deg)'></div>
+         <div class=side id=front></div></div>
+         <div id=far style='left:200px;transform:translateZ(-500px)'></div>",
+    );
+    assert_eq!(says(&mut p, "document.elementFromPoint(50, 50).id"), "back");
+    says(&mut p, "card.style.transform = 'none'");
+    assert_eq!(
+        says(&mut p, "document.elementFromPoint(50, 50).id"),
+        "front"
+    );
+    // Twice as far away it is half as large, and nearer to the middle.
+    let wide = "far.getBoundingClientRect().width + ''";
+    assert_eq!(says(&mut p, wide), "50");
+}
+#[test]
 fn a_text_that_is_entered_at_once_comes_with_a_key() {
     let mut p = page(
         "<input id=a><script>var log = [];
@@ -169,6 +234,51 @@ fn a_text_that_is_entered_at_once_comes_with_a_key() {
         "keydowno,inputtwo,keyupotwo,keydownBackspacetwo,inputtw,keyupBackspacetw"
     );
 }
+#[test]
+fn a_change_listener_adds_an_item_only_when_the_reader_presses_return() {
+    let mut p = page(
+        "<input id=task><ul id=items></ul><script>
+         task.onchange = () => {
+           const item = document.createElement('li');
+           item.textContent = task.value;
+           item.onclick = () => { item.remove(); task.focus() };
+           items.append(item);
+           task.value = '';
+         };</script>",
+    );
+    let task = node(&mut p, "task");
+    assert!(p.fill(task, &Entry::Text("browse test".into())));
+    assert_eq!(p.typed_in(), Some(task));
+    assert_eq!(
+        says(&mut p, "task.value + items.children.length"),
+        "browse test0"
+    );
+    assert!(p.send(task));
+    assert_eq!(says(&mut p, "task.value + items.children.length"), "1");
+    assert_eq!(says(&mut p, "items.innerText.trim()"), "browse test");
+    says(&mut p, "items.firstChild.click()");
+    assert_eq!(says(&mut p, "items.children.length"), "0");
+    assert_eq!(p.typed_in(), Some(task));
+}
+
+#[test]
+fn a_field_commits_only_the_net_edit_once_even_if_an_input_listener_blurs_it() {
+    let mut p = page(
+        "<textarea id=a>one</textarea><script>var changes = [];
+         a.onchange = () => changes.push(a.value);</script>",
+    );
+    let a = node(&mut p, "a");
+    p.fill(a, &Entry::Text("two".into()));
+    p.fill(a, &Entry::Text("one".into()));
+    says(&mut p, "a.blur()");
+    assert_eq!(says(&mut p, "changes.length"), "0");
+    p.fill(a, &Entry::Text("two".into()));
+    assert_eq!(says(&mut p, "changes.length"), "0");
+    says(&mut p, "a.oninput = () => a.blur()");
+    p.fill(a, &Entry::Text("three".into()));
+    assert_eq!(says(&mut p, "changes.join()"), "three");
+}
+
 #[test]
 fn a_page_copies_through_a_field_that_it_selects() {
     let mut p = page(
@@ -522,8 +632,167 @@ fn going_back_within_a_page_leads_to_where_the_reader_was() {
     assert_eq!(says(&mut p, "heard"), (far + 200.0).to_string());
     p.act(|vm| crate::location::travel(vm, 1));
     assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
-    // A page may see to it by itself.
+    // A page may see to it by itself, for each place that it says so in.
     says(&mut p, "history.scrollRestoration = 'manual'");
     p.act(|vm| crate::location::travel(vm, -1));
-    assert_eq!(says(&mut p, "scrollY"), (far + 200.0).to_string());
+    let now = "[scrollY, history.scrollRestoration].join()";
+    assert_eq!(says(&mut p, now), "700,auto");
+    p.act(|vm| crate::location::travel(vm, 1));
+    assert_eq!(says(&mut p, now), "700,manual");
+}
+
+#[test]
+fn a_box_that_was_scrolled_rests_at_a_place_its_page_names_and_stays_there() {
+    let mut p = page(
+        "<style>#d { width: 100px; height: 100px; overflow: auto; scroll-snap-type: y mandatory }
+         i { display: block; height: 100px; scroll-snap-align: start }</style>
+         <div id=d><i id=a></i><i></i><i></i><i></i></div>",
+    );
+    assert_eq!(says(&mut p, "d.scrollTop = 70; d.scrollTop + ''"), "100");
+    // However small a step is, it leads on.
+    assert_eq!(says(&mut p, "d.scrollBy(0, 5); d.scrollTop + ''"), "200");
+    // What it rests at moves along.
+    says(&mut p, "a.style.height = '150px'");
+    p.scene();
+    assert_eq!(says(&mut p, "d.scrollTop + ''"), "250");
+}
+#[test]
+fn only_pages_from_before_the_standards_may_leave_out_units() {
+    let body = "<style>#a { width: 50; color: a1b2c3 } @media all {}</style>
+        <p id=a style='height: 20'></p><script>
+        const s = document.styleSheets[document.styleSheets.length - 1];
+        s.insertRule('#a { padding-left: 7 }', 0);
+        s.cssRules[s.cssRules.length - 1].insertRule('#a { padding-right: 9 }', 0);
+        const c = getComputedStyle(a);
+        var all = [c.width, c.color, c.height, c.paddingLeft, c.paddingRight].join(' ');
+        </script>";
+    let mut old = page_as_is(body);
+    let all = "50px rgb(161, 178, 195) 20px 7px 9px";
+    assert_eq!(says(&mut old, "all"), all);
+    let mut new = page(body);
+    assert_eq!(says(&mut new, "all"), "500px rgb(0, 0, 0) 0px 0px 0px");
+}
+#[test]
+fn a_page_is_dark_when_a_meta_element_says_so_and_as_long_as_it_is_there() {
+    let mut p = page(
+        "<meta id=m name=color-scheme content=dark>
+         <p id=a style='color: light-dark(rgb(1, 1, 1), rgb(2, 2, 2))'></p>",
+    );
+    let color = "getComputedStyle(a).color";
+    assert_eq!(says(&mut p, color), "rgb(2, 2, 2)");
+    says(&mut p, "m.content = 'light'");
+    assert_eq!(says(&mut p, color), "rgb(1, 1, 1)");
+    says(&mut p, "m.content = 'dark'; m.remove()");
+    assert_eq!(says(&mut p, color), "rgb(1, 1, 1)");
+}
+#[test]
+fn a_page_learns_when_something_of_it_was_drawn_first() {
+    let script = "performance.getEntriesByType('paint').map(e => e.name).join()";
+    let mut p = page("<p>a</p>");
+    p.run(std::time::Duration::from_millis(100));
+    let all = "first-paint,first-contentful-paint";
+    assert_eq!(says(&mut p, script), all);
+    let mut empty = page("<p></p>");
+    empty.run(std::time::Duration::from_millis(100));
+    assert_eq!(says(&mut empty, script), "");
+}
+#[test]
+fn colours_are_the_first_paint_and_only_what_can_be_seen_is_content() {
+    use crate::glide_tests::page_of as drawn;
+    let script = "performance.getEntriesByType('paint').map(e => e.name).join()";
+    let wait = "new PerformanceObserver(() => 0).observe({type: 'paint'})";
+    let after = |p: &mut LivePage, change: &str| {
+        says(p, wait);
+        says(p, change);
+        p.run(std::time::Duration::from_millis(100));
+        says(p, script)
+    };
+    let mut p = drawn(
+        "<style>p { width: 9px; height: 9px } #c { background: red }
+        .out { position: absolute; left: -99px } .off { opacity: 0 }</style>
+        <p id=a class=out>a</p><div class=off><p>b</p></div><p id=c hidden></p>
+        <svg><defs><rect id=r width=9 height=9 /></defs></svg>",
+        true,
+    );
+    assert_eq!(after(&mut p, "0"), "");
+    assert_eq!(after(&mut p, "c.hidden = false"), "first-paint");
+    let both = "first-paint,first-contentful-paint";
+    assert_eq!(after(&mut p, "a.className = ''"), both);
+    let ways = [
+        "document.querySelector('.off').className = ''",
+        "document.querySelector('defs').after(r)",
+        "document.querySelector('input').value = 'x'",
+        "document.head.insertAdjacentHTML('beforeend', '<style>#c::after { content: \"x\" }</style>');
+         c.hidden = false",
+    ];
+    for way in ways {
+        let mut p = drawn(
+            "<style>p { width: 9px; height: 9px } .off { opacity: 0 }</style>
+            <div class=off><p>b</p></div><p id=c hidden></p>
+            <svg width=9 height=9><defs><rect id=r width=9 height=9 /></defs></svg><input>",
+            true,
+        );
+        // The field itself is there to be seen, and has nothing in it.
+        assert_eq!(after(&mut p, "0"), "first-paint", "{way}");
+        assert_eq!(after(&mut p, way), both, "{way}");
+    }
+}
+
+#[test]
+fn a_link_intercepted_from_a_script_added_on_click_creates_one_back_step() {
+    let mut p = page(
+        r#"<button id=go>Go</button><script>
+        var log = [], last;
+        navigation.addEventListener("navigate", e => {
+          last = e;
+          log.push(e.navigationType, e.destination.url);
+          e.intercept({ handler: () => log.push(location.search) });
+        });
+        go.onclick = () => {
+          const script = document.createElement("script");
+          script.textContent = 'location.href = "?foo"';
+          document.body.append(script);
+        };
+        </script>"#,
+    );
+    let go = node(&mut p, "go");
+    p.tap(go);
+    assert_eq!(
+        says(&mut p, "log.join()"),
+        "push,https://a.test/page?foo,?foo"
+    );
+    assert_eq!(
+        says(&mut p, "[history.length,navigation.canGoBack].join()"),
+        "2,true"
+    );
+    assert!(!p.asks().iter().any(|a| matches!(a, Ask::Go(_))));
+    assert_eq!(
+        says(&mut p, "try { last.intercept() } catch(e) { e.name }"),
+        "InvalidStateError"
+    );
+    assert_eq!(p.act(|vm| crate::location::travel(vm, -1)), Some(0));
+    assert_eq!(
+        says(&mut p, "[location.href,navigation.canGoForward].join()"),
+        "https://a.test/page,true"
+    );
+}
+
+#[test]
+fn a_navigation_cannot_claim_another_sites_url() {
+    let mut p = page(
+        r#"<a id=away href="https://b.test/away">Go</a><script>
+        var result;
+        navigation.addEventListener("navigate", e => {
+          try { e.intercept() } catch (x) { result = [e.canIntercept, x.name].join() }
+        });
+        </script>"#,
+    );
+    let away = node(&mut p, "away");
+    p.tap(away);
+    assert_eq!(says(&mut p, "result"), "false,SecurityError");
+    assert_eq!(says(&mut p, "location.href"), "https://a.test/page");
+    assert!(p
+        .asks()
+        .iter()
+        .any(|a| matches!(a, Ask::Go(nav) if nav.url == "https://b.test/away")));
 }

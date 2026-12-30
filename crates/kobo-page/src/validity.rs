@@ -278,12 +278,27 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
     if !crate::select::can_be(dom, n, s) {
         return Some(false);
     }
+    // The sheet that all pages have asks these of every element, so they come
+    // before all that only controls need.
+    match s {
+        State::PopoverOpen => return Some(crate::popover::is_open(p, n)),
+        // What fills the screen keeps the rest of the page out of reach too.
+        State::Modal => {
+            let is_whole = crate::whole::is_shown_whole(p, n);
+            return Some(is_whole || crate::dialog::is_modal(p, n));
+        }
+        State::Muted => return Some(crate::media::is_silent(p, n)),
+        State::Fullscreen => return Some(crate::whole::is_shown_whole(p, n)),
+        _ => {}
+    }
     let input = is_input(dom, n);
-    let ty = input_type(dom, n);
+    let ty = if input {
+        input_type(dom, n)
+    } else {
+        Type::Text
+    };
     let mine = || is_candidate(p, n);
     Some(match s {
-        State::PopoverOpen => crate::popover::is_open(p, n),
-        State::Modal => crate::dialog::is_modal(p, n),
         State::Checked if input => {
             matches!(ty, Type::Checkbox | Type::Radio) && forms::is_checked(p, n)
         }

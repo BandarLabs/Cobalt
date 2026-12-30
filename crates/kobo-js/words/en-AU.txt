@@ -1,0 +1,132 @@
+en||AU|en-001
+%locale
+accounts ¤#;(¤#)
+signs * AUD=$ XPF=CFP
+twelve yes
+dates dd/MM/y|MM/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|d/M/yy
+weekday E, @^l=E @^sL=E @^d=E d
+short-months Jan,Feb,Mar,Apr,May,June,July,Aug,Sept,Oct,Nov,Dec
+%relative
+
+0=now;1in # sec|5in # secs;1# sec ago|5# secs ago
+0=now;1in # sec|5in # secs;1# sec ago|5# secs ago
+
+0=this minute;1in # min|5in # mins;1# min ago|5# mins ago
+0=this minute;1in # min|5in # mins;1# min ago|5# mins ago
+
+0=this hour;1in # hr|5in # hrs;1# hr ago|5# hrs ago
+0=this hour;1in # hr|5in # hrs;1# hr ago|5# hrs ago
+
+
+
+
+-1=last wk|0=this wk|1=next wk;1in # wk|5in # wks;1# wk ago|5# wks ago
+-1=last wk|0=this wk|1=next wk;1in # wk|5in # wks;1# wk ago|5# wks ago
+
+
+
+
+-1=last qtr.|0=this qtr.|1=next qtr.;1in # qtr|5in # qtrs;1# qtr ago|5# qtrs ago
+-1=last qtr.|0=this qtr.|1=next qtr.;1in # qtr|5in # qtrs;1# qtr ago|5# qtrs ago
+
+-1=last yr|0=this yr|1=next yr;1in # yr|5in # yrs;1# yr ago|5# yrs ago
+-1=last yr|0=this yr|1=next yr;1in # yr|5in # yrs;1# yr ago|5# yrs ago
+%units
+
+
+
+
+
+
+
+
+
+
+1# US gallon|5# US gallons;# gal US
+
+
+
+
+
+
+
+
+
+
+1# litre|5# litres;# L;#L
+
+
+
+
+
+
+1# millilitre|5# millilitres;# mL;#mL
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+%per
+
+
+
+
+
+
+
+
+
+
+
+=;=;@/USgal
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+%speeds
+1# kilometre per hour|5# kilometres per hour;# km/h
+1# litre per kilometre|5# litres per kilometre;# L/km;#L/km
+1# metre per second|5# metres per second;# m/s.;#m/s
+1# mile per US gallon|5# miles per US gallon;# m.p.g. US;#mpgUS
+

@@ -110,6 +110,21 @@ fn ranges_follow_what_happens_to_the_text() {
 }
 
 #[test]
+fn a_range_goes_along_when_a_word_is_put_into_another_element() {
+    let (mut dom, doc) = page("<p id=p>a<i>word</i>b</p><b id=b></b>");
+    let [p, b] = ["p", "b"].map(|id| dom.by_id(doc, &id.into()).unwrap());
+    let word = dom.next(dom.first(p).unwrap()).unwrap();
+    let inside = dom.first(word).unwrap();
+    let (around, within) = (
+        dom.new_range((p, 1), (p, 2)),
+        dom.new_range((inside, 1), (inside, 3)),
+    );
+    dom.insert_keeping_ranges(word, b, None);
+    assert_eq!(around.get(), ((b, 0), (b, 1)));
+    assert_eq!(within.get(), ((inside, 1), (inside, 3)));
+}
+
+#[test]
 fn an_id_is_found_in_tree_order_and_forgotten_when_it_leaves() {
     let (mut dom, doc) = page("<p>1<p id=a>2<p>3");
     let id = Text::from("a");

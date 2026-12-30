@@ -1,12 +1,17 @@
 //! Markup that is read piece by piece into a place in a tree that is there
-//! already, which is what `streamHTML()` and its relatives do.
+//! already, which is what `streamHTML()` and its relatives do, and markup of
+//! which a filter leaves something out.
 //!
 //! The parser believes it fills a root element of its own. What it puts there
 //! goes to the place instead, and what a filter does not want never gets into
 //! the tree at all: it stays beside it, so that the parser can go on as if it
-//! had been put where it belongs.
+//! had been put where it belongs. Taking it out of the finished tree would not
+//! do. By then its attributes have been read, its pictures asked for and its
+//! custom elements made, and what the parser has moved around it stands in the
+//! wrong place.
 
-use crate::tree::{Change, Data, Dom, NodeId};
+use crate::tree::{Attribute, Change, Data, Dom, NodeId};
+use html5ever::QualName;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
@@ -18,10 +23,11 @@ pub enum Kept {
     Children,
     Nothing,
 }
-/// Judges the nodes before they go into the tree, and may take attributes away
-/// from them.
+/// Judges the nodes before they go into the tree, and the attributes before
+/// there is an element that has them.
 pub trait Filter {
-    fn look(&self, dom: &mut Dom, n: NodeId) -> Kept;
+    fn node(&self, data: &Data) -> Kept;
+    fn attribute(&self, tag: &QualName, a: &Attribute) -> bool;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,6 +55,9 @@ pub struct Target {
     /// Elements that did not go into the tree, and where they would have. In
     /// the place of some there is what was in them.
     beside: RefCell<HashMap<NodeId, (Option<Place>, bool)>>,
+    /// Those whose own place is the end of what is in another element, by that
+    /// element.
+    ends: RefCell<HashMap<NodeId, Vec<NodeId>>>,
     /// What is in the elements that did not go into the tree at all.
     out: RefCell<HashSet<NodeId>>,
 }
@@ -61,8 +70,25 @@ impl Target {
             root: Cell::new(None),
             lost: Cell::new(false),
             beside: RefCell::default(),
+            ends: RefCell::default(),
             out: RefCell::default(),
         }
+    }
+    /// For a whole document that is read through a filter. The parser fills the
+    /// document itself, so no element stands in for anything.
+    pub fn whole(doc: NodeId, filter: Box<dyn Filter>) -> Target {
+        let place = Place {
+            parent: doc,
+            before: None,
+        };
+        let t = Target::new(place, Some(filter));
+        t.root.set(Some(doc));
+        t
+    }
+    /// Whether an element that is just being made may have an attribute. The
+    /// one that only stands in for the place has them all.
+    pub(crate) fn allows(&self, tag: &QualName, a: &Attribute) -> bool {
+        self.root.get().is_none() || self.filter.as_ref().is_none_or(|f| f.attribute(tag, a))
     }
     pub(crate) fn place(&self) -> Place {
         self.place
@@ -99,13 +125,7 @@ impl Target {
             }
             self.place
         } else {
-            match self.beside.borrow().get(&parent) {
-                Some(&(place, true)) => place?,
-                _ => Place {
-                    parent,
-                    before: None,
-                },
-            }
+            self.resolved(parent)?
         };
         if place.is_there(dom) {
             return Some(place);
@@ -115,10 +135,72 @@ impl Target {
         }
         None
     }
+    /// The end of what is in an element, which is elsewhere for one that did not
+    /// go into the tree. That may turn out for the element around it only after
+    /// this one has got its place there, so the way can have several steps. It
+    /// is noted down so that nobody goes it twice.
+    fn resolved(&self, parent: NodeId) -> Option<Place> {
+        let mut beside = self.beside.borrow_mut();
+        let (mut at, mut way) = (parent, Vec::new());
+        let found = loop {
+            match beside.get(&at) {
+                Some(&(place, true)) => {
+                    way.push(at);
+                    match place {
+                        // None is longer than there are elements, unless one
+                        // leads back to itself.
+                        Some(p) if p.before.is_none() && way.len() <= beside.len() => at = p.parent,
+                        _ => break place,
+                    }
+                }
+                _ => {
+                    break Some(Place {
+                        parent: at,
+                        before: None,
+                    })
+                }
+            }
+        };
+        for n in way {
+            beside.insert(n, (found, true));
+        }
+        found
+    }
+    /// All that is in an element goes into another one that takes its place
+    /// around it, and so does what would have been there.
+    pub(crate) fn move_inside(&self, from: NodeId, to: NodeId) {
+        let Some(all) = self.ends.borrow_mut().remove(&from) else {
+            return;
+        };
+        let mut beside = self.beside.borrow_mut();
+        let end = |parent| Place {
+            parent,
+            before: None,
+        };
+        let there = |n: &NodeId| match beside.get_mut(n) {
+            Some((place, _)) if *place == Some(end(from)) => {
+                *place = Some(end(to));
+                true
+            }
+            _ => false,
+        };
+        let all: Vec<NodeId> = all.into_iter().filter(there).collect();
+        self.ends.borrow_mut().entry(to).or_default().extend(all);
+    }
+    fn note_end(&self, n: NodeId, place: Option<Place>) {
+        if let Some(p) = place.filter(|p| p.before.is_none()) {
+            self.ends.borrow_mut().entry(p.parent).or_default().push(n);
+        }
+    }
     /// The place right before a node, which may be one that is not in the
     /// tree.
     pub(crate) fn before(&self, dom: &Dom, n: NodeId) -> Option<Place> {
-        if let Some((place, _)) = self.beside.borrow().get(&n) {
+        let beside = self.beside.borrow().get(&n).copied();
+        if let Some((place, _)) = beside {
+            let place = place.and_then(|p| match p.before {
+                None => self.resolved(p.parent),
+                Some(_) => Some(p),
+            });
             return place.filter(|p| p.is_there(dom));
         }
         dom.parent(n).map(|parent| Place {
@@ -138,12 +220,11 @@ impl Target {
     /// for one that did.
     pub(crate) fn move_beside(&self, n: NodeId, place: Option<Place>) -> bool {
         match self.beside.borrow_mut().get_mut(&n) {
-            Some(b) => {
-                b.0 = place;
-                true
-            }
-            None => false,
+            Some(b) => b.0 = place,
+            None => return false,
         }
+        self.note_end(n, place);
+        true
     }
 
     /// Decides about a node that goes to `place` for the first time. Gives the
@@ -151,7 +232,7 @@ impl Target {
     pub(crate) fn admit(&self, dom: &mut Dom, n: NodeId, place: Option<Place>) -> Option<Place> {
         let kept = match (&self.filter, place) {
             (_, None) => Kept::Nothing,
-            (Some(f), _) => f.look(dom, n),
+            (Some(f), _) => f.node(&dom.node(n).data),
             (None, _) => Kept::Whole,
         };
         if kept == Kept::Whole {
@@ -160,6 +241,7 @@ impl Target {
         if dom.is_element(n) {
             let open = kept == Kept::Children;
             self.beside.borrow_mut().insert(n, (place, open));
+            self.note_end(n, place);
             if let Some(place) = place.filter(|_| open) {
                 // The parser may have filled it before it put it somewhere.
                 let children: Vec<NodeId> = dom.children(n).collect();
@@ -185,9 +267,9 @@ impl Target {
         }
         is_out
     }
-    pub(crate) fn wants(&self, dom: &mut Dom, n: NodeId) -> bool {
+    pub(crate) fn wants(&self, dom: &Dom, n: NodeId) -> bool {
         let filter = self.filter.as_ref();
-        filter.is_none_or(|f| f.look(dom, n) == Kept::Whole)
+        filter.is_none_or(|f| f.node(&dom.node(n).data) == Kept::Whole)
     }
 }
 /// Text on its way into the tree. It arrives in small bits, and goes there in
@@ -235,8 +317,11 @@ impl Pending {
         }
     }
 }
-/// Makes nothing be fetched for an element that is not wanted.
-pub(crate) fn forget(dom: &mut Dom, n: NodeId) {
-    dom.changes
-        .retain(|c| !matches!(c, Change::Read(m) | Change::Made(m) if *m == n));
+/// Makes nothing be fetched, run or set up for an element that is not wanted.
+/// `since` is how many changes there were before it was made: looking through
+/// all of them for each of many such elements would take far too long.
+pub(crate) fn forget(dom: &mut Dom, n: NodeId, since: usize) {
+    let late = dom.changes.split_off(since.min(dom.changes.len()));
+    let of_it = |c: &Change| matches!(c, Change::Read(m) | Change::Made(m) | Change::Handlers(m) if *m == n);
+    dom.changes.extend(late.into_iter().filter(|c| !of_it(c)));
 }

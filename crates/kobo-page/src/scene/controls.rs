@@ -12,7 +12,7 @@ use crate::forms::{self, Type};
 use crate::page::page;
 use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, LocalName, NodeId};
-use kobo_flow::style::Font;
+use kobo_flow::style::{Font, Turned};
 use kobo_flow::{Fonts, Id};
 use kobo_js::Vm;
 use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Shape};
@@ -87,6 +87,7 @@ fn round(rect: Rect, r: f32) -> Shape {
     Shape {
         rect,
         radii: [[r; 2]; 4],
+        bends: Default::default(),
     }
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -221,11 +222,40 @@ impl Painter<'_, '_> {
         }
     }
 
-    /// What is in a control.
+    /// What is in a control. One that lies along vertical lines is drawn as if
+    /// it were level, and turned a quarter.
     pub(super) fn control(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
         let Some(kind) = kind(page(self.vm), n) else {
             return;
         };
+        let look = self.d.look(id);
+        let (mode, upward) = (look.mode, look.font.turned() == Turned::Upward);
+        let has_no_way = matches!(
+            kind,
+            Kind::Input(Type::Checkbox | Type::Radio | Type::Color | Type::Image)
+        );
+        if !mode.vertical || has_no_way {
+            return self.level_control(id, n, kind, skin, f);
+        }
+        let ([x, y], [w, h]) = (f.border.at, f.border.size);
+        let (matrix, sides) = match upward {
+            true => ([0.0, -1.0, 1.0, 0.0, x, y + h], [3, 0, 1, 2]),
+            false => ([0.0, 1.0, -1.0, 0.0, x + w, y], [1, 2, 3, 0]),
+        };
+        let level = Frame {
+            border: rect(0.0, 0.0, h, w),
+            widths: sides.map(|i| f.widths[i]),
+            padding: sides.map(|i| f.padding[i]),
+            open: sides.map(|i| f.open[i]),
+        };
+        self.push(Item::layer(Layer {
+            matrix: Some(matrix),
+            ..Layer::default()
+        }));
+        self.level_control(id, n, kind, skin, &level);
+        self.push(Item::Pop);
+    }
+    fn level_control(&mut self, id: Id, n: NodeId, kind: Kind, skin: &Skin, f: &Frame) {
         let plain_one = self.is_plain(n, kind);
         let off = forms::is_disabled(&page(self.vm).dom, n);
         match kind {

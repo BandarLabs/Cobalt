@@ -8,6 +8,7 @@
 //! until they go on by themselves.
 
 use crate::ask::{Ask, Asked};
+use crate::boxes::glide::{self, Pace};
 use crate::boxes::scroll::{into_view, room_of, Pane, Rest};
 use crate::boxes::Boxes;
 use crate::page::{page, Page, Part};
@@ -28,6 +29,8 @@ pub struct Keeping {
     held: Option<(NodeId, f64)>,
     /// Where the page is scrolled to since the program last asked.
     moved: Option<f64>,
+    /// Nothing was found that could be kept in its place since then.
+    lost: bool,
     busy: bool,
 }
 impl Part for Keeping {
@@ -47,6 +50,13 @@ impl Part for Keeping {
 pub fn aim(p: &mut Page, n: NodeId) {
     p.part::<Keeping>().aim = Some(n);
 }
+/// Has the page scrolled without forgetting what is kept in its place.
+pub fn while_busy<R>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> R) -> R {
+    let was = std::mem::replace(&mut page(vm).part::<Keeping>().busy, true);
+    let out = run(vm);
+    page(vm).part::<Keeping>().busy = was;
+    out
+}
 /// The page was scrolled by its reader or by a script.
 pub fn let_go(p: &mut Page) {
     let k = p.part::<Keeping>();
@@ -57,6 +67,10 @@ pub fn let_go(p: &mut Page) {
 /// How far down the page is now, if that has changed to keep the place.
 pub fn moved(p: &mut Page) -> Option<f64> {
     p.part::<Keeping>().moved.take()
+}
+/// Whether the page was laid out anew while nobody knew what was read there.
+pub fn is_lost(p: &mut Page) -> bool {
+    std::mem::take(&mut p.part::<Keeping>().lost)
 }
 
 /// To be called before the boxes change.
@@ -69,7 +83,9 @@ pub fn before(p: &mut Page) {
         return;
     }
     let held = at_the_top(p);
-    p.part::<Keeping>().held = held;
+    let k = p.part::<Keeping>();
+    k.lost |= held.is_none();
+    k.held = held;
 }
 /// And when all of them are in their places again.
 pub fn after(vm: &mut Vm) {
@@ -86,22 +102,38 @@ pub fn after(vm: &mut Vm) {
     let p = page(vm);
     let now = p.part_ref::<Boxes>().filter(|b| b.has_box(n));
     let Some(now) = now.and_then(|b| b.border(p, n)).map(|r| r.y) else {
+        p.part::<Keeping>().lost = true;
         return;
     };
+    // What the page does not want to go by leaves all where it is.
+    let all: Vec<NodeId> = [n].into_iter().chain(p.dom.ancestors(n)).collect();
+    let is_out = |vm: &mut Vm, n| &*crate::css::value(vm, n, "overflow-anchor") == "none";
+    if all
+        .into_iter()
+        .any(|n| page(vm).dom.is_element(n) && is_out(vm, n))
+    {
+        return;
+    }
+    let p = page(vm);
     let (x, y) = crate::ui::scrolled(p);
     let to = (y + now - down).max(0.0);
     if (to - y).abs() >= 1.0 {
         p.part::<Keeping>().moved = Some(to);
-        page(vm).part::<Keeping>().busy = true;
-        crate::ui::scrolled_to(vm, x, to);
-        page(vm).part::<Keeping>().busy = false;
+        while_busy(vm, |vm| crate::ui::scrolled_to(vm, x, to));
+        let p = page(vm);
+        glide::shift(p, Pane::Window(p.main_doc()), to - y);
     }
 }
 fn aim_again(vm: &mut Vm, n: NodeId) {
     let old = crate::ui::scrolled(page(vm)).1;
-    page(vm).part::<Keeping>().busy = true;
-    into_view(vm, n, [Rest::Nearest, Rest::Start], false);
-    page(vm).part::<Keeping>().busy = false;
+    // One that is still on its way there goes on.
+    let pane = Pane::Window(page(vm).main_doc());
+    let pace = match glide::is_on(page(vm), pane) {
+        true => Pace::Smooth,
+        false => Pace::AtOnce,
+    };
+    let rest = [Rest::Nearest, Rest::Start];
+    while_busy(vm, |vm| into_view(vm, n, rest, false, pace));
     let p = page(vm);
     let now = crate::ui::scrolled(p).1;
     if (now - old).abs() >= 1.0 {
@@ -127,7 +159,7 @@ fn at_the_top(p: &Page) -> Option<(NodeId, f64)> {
         row.reverse();
         while let Some(n) = row.pop() {
             looks = looks.checked_sub(1)?;
-            let Some(look) = b.dress(n).map(|d| &d.look) else {
+            let Some(look) = b.dress(n).filter(|d| !d.no_anchor).map(|d| &d.look) else {
                 continue;
             };
             if !b.has_box(n) {
@@ -188,6 +220,28 @@ mod tests {
         <main><p id=a style='margin:0;height:400px'></p><p id=b style='margin:0;height:400px'></p>
         <p id=c style='margin:0;height:4000px'></p></main>";
 
+    #[test]
+    fn what_a_page_does_not_want_to_go_by_does_not_keep_the_place() {
+        let mut p = laid_out(PAGE);
+        p.eval("document.querySelector('main').style.overflowAnchor = 'none'")
+            .unwrap();
+        p.scrolled_to(0.0, 450.0);
+        _ = p.lay_out();
+        p.eval("document.getElementById('top').style.height = '350px'")
+            .unwrap();
+        _ = p.lay_out();
+        assert_eq!(p.moved_to(), None);
+    }
+    #[test]
+    fn a_box_keeps_the_place_though_what_is_in_it_may_not() {
+        let mut p = laid_out(&PAGE.replace("<p id=b", "<p style='overflow-anchor:none' id=b"));
+        p.scrolled_to(0.0, 550.0);
+        _ = p.lay_out();
+        p.eval("document.getElementById('top').style.height = '350px'")
+            .unwrap();
+        _ = p.lay_out();
+        assert_eq!(p.moved_to(), Some(800.0));
+    }
     #[test]
     fn what_is_read_stays_in_its_place_as_something_above_it_grows() {
         let mut p = laid_out(PAGE);

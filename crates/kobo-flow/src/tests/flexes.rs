@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::Safe;
 use crate::Natural;
 
 fn flex(tracks: Tracks) -> Style {
@@ -170,6 +171,7 @@ fn picture(most: [Len; 2]) -> (Kind, Style) {
     let natural = Natural {
         size: [Some(200.0), Some(100.0)],
         ratio: Some(2.0),
+        is_field: false,
     };
     (
         Kind::Replaced(natural),
@@ -216,4 +218,69 @@ fn a_box_around_a_picture_is_as_wide_as_the_limit_on_its_height_leaves_it() {
         assert_eq!(p.at(float), [0.0, 0.0, 40.0, 20.0], "{display:?}");
         assert_eq!(p.at(a), [0.0, 0.0, 40.0, 20.0], "{display:?}");
     }
+}
+
+#[test]
+fn items_stand_on_their_last_lines_at_the_end_of_the_row() {
+    let mut look = flex(Tracks {
+        align_items: Some(AlignItems::LastBaseline),
+        ..Tracks::default()
+    });
+    look.size[1] = Len::Px(50.0);
+    let (mut p, _, k) = page(look, &[block(), block()]);
+    p.text(k[0], "aa");
+    p.text(k[1], "aaaaaa bbbbbb");
+    let tops: Vec<f32> = all(&mut p, &k).iter().map(|a| a[1]).collect();
+    assert_eq!(tops, [40.0, 30.0]);
+}
+
+#[test]
+fn safe_alignment_falls_back_only_on_overflow() {
+    for (safe, offset) in [(false, -10.0), (true, 0.0)] {
+        let mut look = flex(Tracks {
+            align_items: Some(AlignItems::Center),
+            justify_content: Some(AlignContent::Center),
+            safe: Safe {
+                items: [safe; 2],
+                content: [safe; 2],
+                ..Safe::default()
+            },
+            ..Tracks::default()
+        });
+        look.size = [Len::Px(30.0); 2];
+        let mut child = sized(50.0, 50.0);
+        child.tracks = item(0.0, 0.0, Len::Auto).tracks;
+        let (mut p, _, kids) = page(look.clone(), &[child]);
+        assert_eq!(p.at(kids[0]), [offset, offset, 50.0, 50.0]);
+        let (mut p, _, kids) = page(look, &[sized(10.0, 10.0)]);
+        assert_eq!(p.at(kids[0]), [10.0; 4]);
+    }
+}
+
+#[test]
+fn a_column_wraps_at_the_preferred_height() {
+    let mut look = flex(Tracks {
+        direction: FlexDirection::Column,
+        wrap: FlexWrap::Wrap,
+        ..Tracks::default()
+    });
+    look.ratio = Some((1.0, false));
+    let (mut p, parent, kids) = page(look, &[sized(50.0, 100.0), sized(50.0, 100.0)]);
+    assert_eq!(p.at(parent)[3], 100.0);
+    assert_eq!(p.at(kids[1]), [50.0, 0.0, 50.0, 100.0]);
+}
+
+#[test]
+fn align_last_baseline_uses_the_final_line() {
+    let look = flex(Tracks {
+        align_items: Some(AlignItems::LastBaseline),
+        ..Tracks::default()
+    });
+    let (mut p, _, kids) = page(look, &[block(), block()]);
+    p.text(kids[0], "a");
+    p.text(kids[1], "b");
+    p.put(kids[1], Kind::Break, along());
+    p.text(kids[1], "c");
+    assert_eq!(p.at(kids[1])[3], 20.0);
+    assert_eq!(p.at(kids[0])[1], 10.0);
 }

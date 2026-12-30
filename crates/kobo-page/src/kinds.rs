@@ -55,8 +55,19 @@ pub enum Ty {
     Fonts,
     /// A `TouchList`.
     Touches,
+    /// A frozen list of cookies, each a name and a value.
+    Cookies,
+    /// How a move through the history is made; "push" when missing.
+    Way,
+    /// The same or null.
+    WayOrNull,
+    /// Whether a rule holds or only tells; "enforce" when missing.
+    Force,
     /// A list of objects of an interface that only a method gives away.
     List(&'static str),
+    /// A promise, which is one of nothing when missing.
+    #[cfg(feature = "offline")]
+    Promise,
 }
 impl Ty {
     fn hidden(self) -> bool {
@@ -97,6 +108,7 @@ events! {
         attrs: &[ro("pseudoTarget", |_, _| Ok(Value::NULL))],
         methods: &[op("initUIEvent", 1, init).with(1)],
     }
+    TIME_EVENT "TimeEvent": EVENT NEVER [("view", Ty::Window), ("detail", Ty::Long)]
     FOCUS_EVENT "FocusEvent": UI_EVENT NEW [("relatedTarget", Ty::Target)]
     MOUSE_EVENT "MouseEvent": UI_EVENT NEW [
         ("screenX", Ty::Double), ("screenY", Ty::Double),
@@ -139,7 +151,6 @@ events! {
         ("predictedEvents", Ty::List("PointerEvent")),
     ] {
         methods: &[
-            op("getCoalescedEvents", 0, hidden_list).with(0),
             op("getPredictedEvents", 0, hidden_list).with(1),
         ],
     }
@@ -204,6 +215,18 @@ events! {
     POP_STATE_EVENT "PopStateEvent": EVENT NEW [
         ("state", Ty::Any), ("hasUAVisualTransition", Ty::Bool),
     ]
+    NAVIGATE_EVENT "NavigateEvent": EVENT NEW_WITH [
+        ("navigationType", Ty::Way), ("destination", Ty::Must("NavigationDestination")),
+        ("canIntercept", Ty::Bool), ("userInitiated", Ty::Bool), ("hashChange", Ty::Bool),
+        ("signal", Ty::Must("AbortSignal")), ("formData", Ty::Of("FormData")),
+        ("downloadRequest", Ty::TextOrNull), ("info", Ty::Undefined),
+        ("hasUAVisualTransition", Ty::Bool), ("sourceElement", Ty::Element),
+    ] {
+        methods: crate::navigation::EVENT_METHODS,
+    }
+    NAVIGATION_CURRENT_ENTRY_CHANGE_EVENT "NavigationCurrentEntryChangeEvent": EVENT NEW_WITH [
+        ("navigationType", Ty::WayOrNull), ("from", Ty::Must("NavigationHistoryEntry")),
+    ]
     FONT_LOAD_EVENT "FontFaceSetLoadEvent": EVENT NEW [("fontfaces", Ty::Fonts)]
     PAGE_TRANSITION_EVENT "PageTransitionEvent": EVENT NEW [("persisted", Ty::Bool)]
     STORAGE_EVENT "StorageEvent": EVENT NEW [
@@ -219,7 +242,7 @@ events! {
         ("documentURI", Ty::Usv), ("referrer", Ty::Usv), ("blockedURI", Ty::Usv),
         ("violatedDirective", Ty::Text), ("effectiveDirective", Ty::Text),
         ("originalPolicy", Ty::Text), ("sourceFile", Ty::Usv), ("sample", Ty::Text),
-        ("disposition", Ty::Text), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
+        ("disposition", Ty::Force), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
         ("columnNumber", Ty::ULong),
     ]
     SUBMIT_EVENT "SubmitEvent": EVENT NEW [("submitter", Ty::Of("HTMLElement"))]
@@ -236,9 +259,11 @@ events! {
     COMMAND_EVENT "CommandEvent": EVENT NEW [("source", Ty::Element), ("command", Ty::Text)]
     ANIMATION_EVENT "AnimationEvent": EVENT NEW [
         ("animationName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),
+        ("animation", Ty::Of("Animation")),
     ]
     TRANSITION_EVENT "TransitionEvent": EVENT NEW [
         ("propertyName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),
+        ("animation", Ty::Of("Animation")),
     ]
     MEDIA_QUERY_LIST_EVENT "MediaQueryListEvent": EVENT NEW [
         ("media", Ty::Text), ("matches", Ty::Bool),
@@ -247,7 +272,7 @@ events! {
         attrs: &[rw("returnValue", unload_text, set_unload_text)],
     }
     COOKIE_CHANGE_EVENT "CookieChangeEvent": EVENT NEW [
-        ("changed", Ty::Any), ("deleted", Ty::Any),
+        ("changed", Ty::Cookies), ("deleted", Ty::Cookies),
     ]
     TRACK_EVENT "TrackEvent": EVENT NEW [("track", Ty::Any)]
     TASK_PRIORITY_CHANGE_EVENT "TaskPriorityChangeEvent": EVENT NEW_WITH [
@@ -263,7 +288,7 @@ pub fn install(vm: &mut Vm) {
     }
 }
 
-fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
+pub fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
     for (name, ty) in own_fields(i) {
         if ty.hidden() {
             continue;
@@ -274,12 +299,19 @@ fn add_fields(vm: &mut Vm, i: &'static Interface, proto: Obj) {
         let pair = vm.heap.pair(get.into(), Value::UNDEFINED);
         vm.put_new(proto, key, pair, attr::E | attr::C | attr::ACCESSOR);
     }
+    // A page that anybody on the way may have changed is not to know as much.
+    if std::ptr::eq(i, &POINTER_EVENT) && crate::window::is_secure(vm) {
+        let get = op("getCoalescedEvents", 0, hidden_list).with(0);
+        crate::idl::members(vm, proto, &[], &[get]);
+    }
 }
 fn own_fields(i: &'static Interface) -> &'static [(&'static str, Ty)] {
-    KINDS
-        .iter()
-        .find(|k| std::ptr::eq(k.0, i))
-        .map_or(&[], |k| k.1)
+    let all = KINDS.iter();
+    #[cfg(feature = "offline")]
+    let mut all = all.chain(crate::offline::events::FIELDS);
+    #[cfg(not(feature = "offline"))]
+    let mut all = all;
+    all.find(|k| std::ptr::eq(k.0, i)).map_or(&[], |k| k.1)
 }
 fn is_modifier(name: &str) -> bool {
     name.starts_with("modifier") || matches!(name, "ctrlKey" | "shiftKey" | "altKey" | "metaKey")
@@ -295,6 +327,13 @@ pub fn all_fields(i: &'static Interface) -> Vec<(&'static str, Ty)> {
     out
 }
 
+fn fractional_pointer(vm: &Vm, e: &Event) -> bool {
+    e.is(&POINTER_EVENT)
+        && !["click", "auxclick", "contextmenu"]
+            .iter()
+            .any(|name| vm.heap.atoms.is_named(e.kind, name))
+}
+
 fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(e) = vm.host_data::<Event>(c.this) else {
         return crate::idl::illegal_this(vm);
@@ -302,7 +341,18 @@ fn field(vm: &mut Vm, c: &Call) -> Res<Value> {
     let key = Atom(c.data);
     if let Some(f) = e.fields.iter().find(|f| f.0 == key) {
         let (v, at) = (f.1, e.current);
-        if let Some(n) = as_node(vm, v).filter(|_| vm.intern("source") == key) {
+        // Preserve the original position for offsetX/Y. Only round after
+        // mapping into the target's coordinate system.
+        if (vm.heap.atoms.is_named(key, "clientX") || vm.heap.atoms.is_named(key, "clientY"))
+            && !fractional_pointer(vm, e)
+        {
+            return Ok(Value::num(vm.to_number(v)?.floor()));
+        }
+        if let Some(n) = as_node(vm, v).filter(|_| {
+            ["source", "sourceElement"]
+                .iter()
+                .any(|n| vm.intern(n) == key)
+        }) {
             // What is behind an event may stand in a shadow tree that whoever
             // listens is not to look into.
             let at = as_node(vm, at);
@@ -385,6 +435,29 @@ pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
             }
             conv::frozen(vm, list)?
         }
+        Ty::WayOrNull if v.is_null() => v,
+        Ty::Way | Ty::WayOrNull => {
+            let word = vm.to_text(v)?;
+            if !matches!(&*word, "push" | "replace" | "reload" | "traverse") {
+                return Err(vm.type_error("The provided value is not a valid NavigationType."));
+            }
+            vm.new_str(&word)
+        }
+        Ty::Force => {
+            let word = vm.to_text(v)?;
+            if !matches!(&*word, "enforce" | "report") {
+                let why = "The provided value is not a SecurityPolicyViolationEventDisposition.";
+                return Err(vm.type_error(why));
+            }
+            vm.new_str(&word)
+        }
+        Ty::Cookies => {
+            let mut list = conv::sequence(vm, v)?;
+            for x in &mut list {
+                *x = crate::cookie_store::copied(vm, *x)?;
+            }
+            conv::frozen(vm, list)?
+        }
         Ty::Touches => {
             let list = conv::sequence(vm, v)?;
             for &t in &list {
@@ -399,6 +472,8 @@ pub fn convert(vm: &mut Vm, ty: Ty, v: Value) -> Res<Value> {
             }
             vm.new_array(list).into()
         }
+        #[cfg(feature = "offline")]
+        Ty::Promise => crate::streams::resolved(vm, v).into(),
     })
 }
 /// Throws unless a value is one of the page's own objects of this interface.
@@ -418,9 +493,14 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
         Ty::Text | Ty::Usv => vm.new_str(""),
         Ty::TextOrNull | Ty::Any | Ty::Target | Ty::Window | Ty::Element | Ty::Of(_) => Value::NULL,
         Ty::Undefined => Value::UNDEFINED,
-        Ty::Ports | Ty::Fonts => conv::frozen(vm, Vec::new())?,
+        Ty::Way => vm.new_str("push"),
+        Ty::WayOrNull => Value::NULL,
+        Ty::Force => vm.new_str("enforce"),
+        Ty::Ports | Ty::Fonts | Ty::Cookies => conv::frozen(vm, Vec::new())?,
         Ty::Touches => crate::transfer::touch_list(vm, Vec::new()),
         Ty::List(_) => vm.new_array(Vec::new()).into(),
+        #[cfg(feature = "offline")]
+        Ty::Promise => crate::streams::resolved(vm, Value::UNDEFINED).into(),
         Ty::Object | Ty::Must(_) => {
             return Err(vm.type_error("A required member of the dictionary is missing."))
         }
@@ -432,10 +512,8 @@ pub fn missing(vm: &mut Vm, ty: Ty) -> Res<Value> {
 pub fn complete(vm: &mut Vm, e: &mut Event, given: &dyn Fn(&str) -> bool) {
     if e.is(&MOUSE_EVENT) {
         // Only the position of a pointer itself is known in fractions.
-        let kind = vm.heap.atoms.text(e.kind).to_string();
-        let fine = e.is(&POINTER_EVENT) && !matches!(&*kind, "click" | "auxclick" | "contextmenu");
-        if !fine {
-            for name in ["screenX", "screenY", "clientX", "clientY"] {
+        if !fractional_pointer(vm, e) {
+            for name in ["screenX", "screenY"] {
                 change(vm, e, name, f64::floor);
             }
         }
@@ -643,22 +721,57 @@ const MODIFIER_STATE: Method = op("getModifierState", 1, |vm, c| {
 
 /// The positions of a mouse event that follow from the one it was given.
 fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
-    if vm.host_data::<Event>(c.this).is_none() {
+    let Some(event) = vm.host_data::<Event>(c.this) else {
         return crate::idl::illegal_this(vm);
-    }
+    };
+    let fine = fractional_pointer(vm, event);
+    let target = event.target_node();
     let Some(o) = c.this.as_object() else {
         return crate::idl::illegal_this(vm);
     };
-    let name = if c.data % 2 == 0 {
-        "clientX"
-    } else {
-        "clientY"
+    let client = |vm: &mut Vm, name| {
+        let v = field_of(vm, o, name).unwrap_or(Value::ZERO);
+        vm.to_number(v)
     };
-    let Some(v) = field_of(vm, o, name) else {
-        return Ok(Value::ZERO);
-    };
+    if matches!(c.data, 4 | 5) {
+        // Activating a button without a pointer does not mean a click
+        // at the top left of the viewport. Image submitters send (0, 0).
+        if event.click_without_position {
+            return Ok(Value::ZERO);
+        }
+        // Scripts may read a retained event after dispatch, when
+        // currentTarget is already null but target is still available.
+        let point = (client(vm, "clientX")?, client(vm, "clientY")?);
+        // Without one it is where the page is told that it was.
+        let point = match target {
+            None if !fine => (point.0.floor(), point.1.floor()),
+            _ => point,
+        };
+        let local = if let Some(n) = target {
+            crate::layout::wait_for(vm, crate::layout::What::Boxes)?;
+            crate::geometry::ask(vm, |b, p| b.event_offset(p, n, point)).flatten()
+        } else {
+            None
+        };
+        // Until there is a target box, offsets are page coordinates.
+        let (x, y) = local.unwrap_or_else(|| {
+            let scroll = crate::ui::scrolled(page(vm));
+            (point.0 + scroll.0, point.1 + scroll.1)
+        });
+        let v = if c.data == 4 { x } else { y };
+        return Ok(Value::num(if fine { v } else { v.round() + 0.0 }));
+    }
+    let v = client(
+        vm,
+        if c.data % 2 == 0 {
+            "clientX"
+        } else {
+            "clientY"
+        },
+    )?;
+    let v = if fine { v } else { v.floor() };
     if matches!(c.data, 2 | 3) {
-        return Ok(v);
+        return Ok(Value::num(v));
     }
     let scrolled = crate::ui::scrolled(page(vm));
     let by = if c.data % 2 == 0 {
@@ -666,7 +779,6 @@ fn place(vm: &mut Vm, c: &Call) -> Res<Value> {
     } else {
         scrolled.1
     };
-    let v = vm.to_number(v)?;
     Ok(Value::num(v + by))
 }
 /// How far a wheel was turned as browsers said it before there was a standard:
@@ -697,6 +809,7 @@ fn hidden_list(vm: &mut Vm, c: &Call) -> Res<Value> {
         return crate::idl::illegal_this(vm);
     }
     let list = match c.this.as_object() {
+        Some(o) if c.data == 0 => crate::event::moves_of(vm, o),
         Some(o) => field_of(vm, o, name),
         None => None,
     };
@@ -768,5 +881,113 @@ mod tests {
             let (altitude, azimuth) = tilt_to_angles(x, y);
             assert_eq!(angles_to_tilt(altitude, azimuth), (x, y));
         }
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use crate::{LivePage, Options};
+
+    fn page_with(html: &str) -> LivePage {
+        let options = Options {
+            fonts: Some(std::rc::Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let mut p = LivePage::new(
+            "https://a.test/",
+            options,
+            Box::new(crate::net::Offline::new()),
+        );
+        p.read(html);
+        p.end();
+        p
+    }
+
+    #[test]
+    fn offsets_follow_page_scroll_before_dispatch() {
+        let mut p = page_with("<div style='width:4000px;height:10000px'></div>");
+        let script = "
+            const mouse = new MouseEvent('mousedown', {clientX:10, clientY:20});
+            const point = () => [mouse.pageX, mouse.pageY, mouse.offsetX, mouse.offsetY];
+            const first = point();
+            scrollBy(100, 5000);
+            first.concat(point()).join()
+        ";
+        let result = p.eval(script).unwrap();
+        assert_eq!(result, "10,20,10,20,110,5020,110,5020");
+    }
+
+    #[test]
+    fn clicking_an_image_without_a_pointer_sends_zero_coordinates() {
+        for method in ["get", "post"] {
+            let mut p = page_with(&format!(
+                "<form method={method} action=/send>
+                 <input type=image name=other>
+                 <input type=image name=pic id=photo value=ignored
+                        style='position:absolute;left:80px;top:60px;border:none'>
+                 </form>"
+            ));
+            let script = "
+                const seen = [];
+                photo.onclick = e => seen.push(e.offsetX, e.offsetY);
+                photo.click();
+                seen.join()
+            ";
+            let result = p.eval(script).unwrap();
+            assert_eq!(result, "0,0");
+            let asks = p.asks();
+            let sent = asks
+                .iter()
+                .find_map(|ask| match ask {
+                    crate::ask::Ask::Go(to) => Some(to),
+                    _ => None,
+                })
+                .expect("the image submitted the form");
+            if method == "get" {
+                assert_eq!(sent.url, "https://a.test/send?pic.x=0&pic.y=0");
+            } else {
+                assert_eq!(sent.body.as_slice(), b"pic.x=0&pic.y=0");
+            }
+        }
+
+        // A script can supply the same pointerId with an actual position.
+        let mut p = page_with(
+            "<input id=photo type=image style='position:absolute;left:80px;top:60px;border:none'>",
+        );
+        let script = "
+            const click = new PointerEvent('click', {pointerId:-1,clientX:82,clientY:66});
+            photo.dispatchEvent(click);
+            [click.offsetX, click.offsetY].join()
+        ";
+        let result = p.eval(script).unwrap();
+        assert_eq!(result, "2,6");
+    }
+
+    #[test]
+    fn offsets_use_the_targets_padding_edge_even_after_dispatch() {
+        let mut p = page_with("<body><canvas id=plot style='position:absolute;left:8px;top:46.5px;border:3px solid;padding:5px'></canvas>");
+        let result = p.eval("
+            const seen = [];
+            const event = new MouseEvent('mousemove', {clientX:142.875, clientY:138.125, bubbles:true});
+            document.body.addEventListener('mousemove', e => seen.push(e.offsetX, e.offsetY));
+            seen.push(event.clientX, event.y, event.offsetX, event.offsetY);
+            plot.dispatchEvent(event);
+            seen.push(event.offsetX, event.offsetY);
+            const pen = new PointerEvent('pointermove', {clientX:142.875, clientY:138.125});
+            plot.dispatchEvent(pen);
+            seen.push(pen.offsetX, pen.offsetY);
+            event.initMouseEvent('mousemove', true, false, window, 0, 0, 0, 5, 7);
+            seen.push(event.offsetX, event.offsetY);
+            plot.style.transformOrigin = '0 0';
+            plot.style.transform = 'scale(2)';
+            const scaled = new MouseEvent('mousemove', {clientX:40, clientY:86.5});
+            plot.dispatchEvent(scaled);
+            seen.push(scaled.offsetX, scaled.offsetY);
+            seen.join()
+        ").unwrap();
+        assert_eq!(
+            result,
+            "142,138,142,138,132,89,132,89,131.875,88.625,5,7,13,17"
+        );
     }
 }

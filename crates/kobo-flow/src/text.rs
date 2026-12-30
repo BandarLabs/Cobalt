@@ -1,7 +1,7 @@
 //! Text: how wide it is, and where a line may end in it.
 
 use crate::clusters;
-use crate::style::{Breaks, Font, Look, Space, Style, Turned};
+use crate::style::{Breaks, Font, Look, Space, Strict, Style, Turned};
 use crate::words;
 use unicode_linebreak::{break_property, BreakClass as Class};
 
@@ -58,6 +58,11 @@ pub trait Fonts: std::fmt::Debug {
     /// upright. Below zero for a size that is one larger than usual. `None`
     /// where the letter is all there is.
     fn grown(&self, _font: &Font, _sign: char, _upright: bool, _size: f32) -> Option<Grown> {
+        None
+    }
+    /// How far the parts of a formula stand from each other in this font, `None`
+    /// for one that formulas in books have.
+    fn formula(&self, _font: &Font) -> Option<crate::sums::Shares> {
         None
     }
     /// How far the letters go above the line, and where they end below, as far
@@ -274,13 +279,28 @@ pub(crate) struct Piece {
     pub splits: bool,
 }
 
+/// These take part in the paragraph bidi algorithm, but once the runs
+/// have been resolved they have neither ink nor advance. In particular an
+/// embedding control must not select a font for the letters beside it.
+fn hidden(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+             | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+/// A leftward letter inside a rightward fragment was explicitly
+/// overridden when the paragraph was laid out.
+pub fn has_leftward_letter(t: &str) -> bool {
+    use unicode_bidi::BidiClass::{AL, R};
+    !t.is_ascii()
+        && t.chars()
+            .any(|c| matches!(unicode_bidi::bidi_class(c), AL | R))
+}
 /// A text as it is drawn, with its white space made into plain spaces.
 pub(crate) fn shown(part: &str, collapse: bool) -> std::borrow::Cow<'_, str> {
     let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
     let mut last = false;
     let plain = part.chars().all(|c| {
         let again = std::mem::replace(&mut last, c == ' ');
-        c != '\u{ad}' && (!is_space(c) || (c == ' ' && !(again && collapse)))
+        !hidden(c) && (!is_space(c) || (c == ' ' && !(again && collapse)))
     });
     if plain {
         return part.into();
@@ -288,7 +308,7 @@ pub(crate) fn shown(part: &str, collapse: bool) -> std::borrow::Cow<'_, str> {
     let mut out = String::with_capacity(part.len());
     let mut last = false;
     for c in part.chars() {
-        if c == '\u{ad}' {
+        if hidden(c) {
             continue;
         }
         if !is_space(c) {
@@ -332,6 +352,11 @@ pub fn stands(c: char) -> bool {
         || matches!(c, '\u{a9}' | '\u{ae}' | '\u{2160}'..='\u{2188}' | '\u{2460}'..='\u{24ff}'
         | '\u{25a0}'..='\u{27bf}' | '\u{203b}' | '\u{2042}' | '\u{2051}')
 }
+/// The pieces of a line as they stand from left to right, and which of them are
+/// read to the left.
+pub fn directions(text: &str, leftward: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+    crate::order::directions(text, leftward)
+}
 /// How wide a text is, all in one line.
 pub fn width(fonts: &dyn Fonts, font: &Font, text: &str) -> f32 {
     if font.details.is_some() {
@@ -340,8 +365,8 @@ pub fn width(fonts: &dyn Fonts, font: &Font, text: &str) -> f32 {
         }
     }
     // Places where a word may be parted are not seen until it is.
-    if !text.is_ascii() && text.contains('\u{ad}') {
-        return width(fonts, font, &text.replace('\u{ad}', ""));
+    if !text.is_ascii() && text.contains(hidden) {
+        return width(fonts, font, &text.replace(hidden, ""));
     }
     let mut w = fonts.width(font, text);
     if font.letter != 0.0 {
@@ -451,6 +476,9 @@ pub(crate) fn split(fonts: &dyn Fonts, style: &Style, text: &str, most: usize) -
                     _ => break,
                 }
                 chars.next();
+                if style.space.break_spaces {
+                    break;
+                }
             }
             let to = chars.peek().map_or(text.len(), |x| x.0);
             // Between two wide letters the end of a line in the markup is
@@ -572,6 +600,11 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     if is_mark(next) || clusters::extends(next) || last == '\u{200d}' {
         return false;
     }
+    // A preserved ideographic space occupies a full advance and is a
+    // break opportunity even before another space of the same kind.
+    if style.space.break_spaces && last == '\u{3000}' {
+        return true;
+    }
     if breaks == Breaks::All {
         return true;
     }
@@ -595,7 +628,13 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     if is_wide(next) && closes_quote(last) && first.is_some_and(is_wide) {
         return !sticks_to_last(next);
     }
-    if holds_on || is_held {
+    if is_wide(last) && may_begin(style, next) {
+        return !holds_on;
+    }
+    if holds_on
+        || is_held
+        || style.strict == Strict::Yes && kind(next) == Some(Class::ConditionalJapaneseStarter)
+    {
         return false;
     }
     if stands_alone(last) || stands_alone(next) {
@@ -637,6 +676,40 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
             )
         ),
     }
+}
+/// Whether a sign that usually stands with what is before it may come first in
+/// a line, since the page wants no more than the least of those rules.
+fn may_begin(style: &Style, next: char) -> bool {
+    if style.strict != Strict::No {
+        return false;
+    }
+    let is_repeated = matches!(
+        next,
+        '\u{3005}' | '\u{303b}' | '\u{309d}' | '\u{309e}' | '\u{30fd}' | '\u{30fe}'
+    );
+    let is_said = |p: &std::rc::Rc<crate::style::Parting>| {
+        let first = p.language.split('-').next();
+        matches!(first, Some("ja" | "zh"))
+    };
+    let is_other = matches!(
+        next,
+        // Dashes, dots and colons between words, and marks that end a sentence.
+        '\u{2010}'
+            | '\u{2013}'
+            | '\u{301c}'
+            | '\u{30a0}'
+            | '\u{30fb}'
+            | '\u{ff1a}'
+            | '\u{ff1b}'
+            | '\u{ff65}'
+            | '\u{203c}'
+            | '\u{2047}'
+            ..='\u{2049}' | '\u{ff01}' | '\u{ff1f}'
+            // Units after a number.
+            | '\u{b0}' | '\u{2030}' | '\u{2032}' | '\u{2033}' | '\u{2035}' | '\u{2103}'
+            | '\u{2109}' | '\u{fe6a}' | '\u{ff05}' | '\u{ffe0}'
+    );
+    is_repeated || is_other && style.parting.as_ref().is_some_and(is_said)
 }
 /// Pieces of a text from its start on, each twice as long as the one before,
 /// and at last all of it. What a line takes of a very long word is found with

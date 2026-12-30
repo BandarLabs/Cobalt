@@ -106,7 +106,7 @@ fn form_get(vm: &mut Vm, o: Obj, id: u32, key: Atom) -> Res<Option<Prop>> {
         return Ok(n.map(|n| Prop::data(wrap(vm, n), attr::E | attr::C)));
     }
     // What a script put there itself stays, whatever comes to be called so.
-    if key.is_symbol() || vm.own_data(o, key).is_some() {
+    if key.is_symbol() || vm.has_plain(o, key) {
         return Ok(None);
     }
     let name = atom_text(vm, key);
@@ -171,7 +171,7 @@ fn document_names(p: &Page, doc: NodeId) -> Vec<Text> {
     out
 }
 fn document_get(vm: &mut Vm, o: Obj, id: u32, key: Atom) -> Res<Option<Prop>> {
-    if key.is_symbol() || vm.own_data(o, key).is_some() {
+    if key.is_symbol() || vm.has_plain(o, key) {
         return Ok(None);
     }
     let doc = node(id);

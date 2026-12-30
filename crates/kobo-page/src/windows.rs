@@ -17,7 +17,7 @@ use kobo_js::atom::Atom;
 use kobo_js::shape::QuickMap;
 use kobo_js::vm::NativeFn;
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -40,6 +40,17 @@ pub struct Site {
     text: String,
     /// What a script has set `document.domain` to.
     domain: RefCell<Option<String>>,
+    /// Its pages are kept from those of its neighbours, so `document.domain`
+    /// changes nothing.
+    apart: Cell<bool>,
+}
+impl Site {
+    pub fn is_secure(&self) -> bool {
+        self.text.starts_with("https:")
+    }
+    pub fn set_apart(&self, on: bool) {
+        self.apart.set(on);
+    }
 }
 impl PartialEq for Origin {
     fn eq(&self, other: &Origin) -> bool {
@@ -55,6 +66,7 @@ impl Origin {
         Origin::Known(Rc::new(Site {
             text,
             domain: RefCell::default(),
+            apart: Cell::default(),
         }))
     }
     pub fn domain(&self) -> Option<String> {
@@ -64,8 +76,17 @@ impl Origin {
         }
     }
     pub fn set_domain(&self, to: String) {
-        if let Origin::Known(s) = self {
-            *s.domain.borrow_mut() = Some(to);
+        match self {
+            Origin::Known(s) if !s.apart.get() => *s.domain.borrow_mut() = Some(to),
+            _ => {}
+        }
+    }
+    /// `originAgentCluster`: whether only pages of this very origin may ever
+    /// look into those that have it.
+    pub fn is_apart(&self) -> bool {
+        match self {
+            Origin::Known(s) => s.apart.get(),
+            Origin::Opaque(_) => true,
         }
     }
     /// Whether scripts of one may look into pages of the other. Two that have
@@ -75,6 +96,12 @@ impl Origin {
             (None, None) => self == other,
             (a, b) => a == b,
         }
+    }
+    /// The host that `document.domain` gives: the one a script has set, or
+    /// the page's own.
+    pub fn host(&self) -> String {
+        let own = || crate::url::Url::parse(self.text(), None).map(|u| u.hostname());
+        self.domain().or_else(own).unwrap_or_default()
     }
     /// `null` for one that is not written as an address.
     pub fn text(&self) -> &str {
@@ -340,10 +367,12 @@ pub fn in_realm_of<T>(vm: &mut Vm, n: NodeId, run: impl FnOnce(&mut Vm) -> T) ->
 /// The address that a window acts for: that of its document, or for an empty
 /// one that of the page around it.
 pub fn address(vm: &mut Vm) -> String {
-    address_in(page(vm))
+    let p = page(vm);
+    p.document.map_or(String::new(), |doc| address_of(p, doc))
 }
-pub fn address_in(p: &crate::page::Page) -> String {
-    let mut doc = p.document;
+/// The same for a document, whichever window is running.
+pub fn address_of(p: &Page, doc: NodeId) -> String {
+    let mut doc = Some(doc);
     while let Some(d) = doc {
         let url = p.dom.document(d).map_or("", |d| &d.url);
         if !url.starts_with("about:") {
@@ -358,6 +387,17 @@ pub fn address_in(p: &crate::page::Page) -> String {
         doc = Some(p.dom.node(n).doc);
     }
     String::new()
+}
+
+/// The address by which a document speaks of itself to servers. An empty page
+/// has none, while one that is written in an attribute speaks as the page
+/// around it.
+pub fn spoken_of(p: &Page, doc: NodeId) -> String {
+    let url = p.dom.document(doc).map_or("", |d| &d.url);
+    match url.starts_with("about:blank") {
+        true => String::new(),
+        false => address_of(p, doc),
+    }
 }
 
 /// What scripts get for the running window: the object in front of its global
@@ -450,5 +490,5 @@ pub fn take_document(vm: &mut Vm, doc: NodeId) {
     *p.part::<crate::selection::Selected>() = Default::default();
     *p.part::<crate::location::History>() = Default::default();
     *p.part::<crate::refresh::Refresh>() = Default::default();
-    crate::location::on_document(vm, doc);
+    crate::location::new_document(vm, doc);
 }

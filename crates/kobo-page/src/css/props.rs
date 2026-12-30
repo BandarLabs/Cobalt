@@ -2,7 +2,7 @@
 //! short way of saying several others.
 
 use super::grammar::is_wide;
-use std::collections::HashMap;
+use kobo_js::shape::QuickMap;
 use std::sync::{LazyLock, OnceLock};
 
 /// A property that stands for itself.
@@ -11,7 +11,7 @@ pub struct Long {
     /// `i` when children take it over, `c` when it may hold colors.
     flags: &'static str,
     pub initial: &'static str,
-    grammar: &'static str,
+    pub grammar: &'static str,
 }
 impl Long {
     pub fn inherited(&self) -> bool {
@@ -31,18 +31,18 @@ macro_rules! longs {
 const LONG: &[Long] = longs! {
     "accent-color" "ic" "auto" "auto | <color>";
     "align-content" "" "normal" "normal | <baseline> | [ [ safe | unsafe ]? <content-position> ] | space-between | space-around | space-evenly | stretch";
-    "align-items" "" "normal" "normal | stretch | <baseline> | [ [ safe | unsafe ]? <self-position> ]";
-    "align-self" "" "auto" "auto | normal | stretch | <baseline> | [ [ safe | unsafe ]? <self-position> ]";
-    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top";
+    "align-items" "" "normal" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> ] ]";
+    "align-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> ] ]";
+    "alignment-baseline" "" "baseline" "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "anchor-name" "" "none" "none | <dashed>#";
     "anchor-scope" "" "none" "none | all | <dashed>#";
     "animation-composition" "" "replace" "[ replace | add | accumulate ]#";
     "animation-delay" "" "0s" "<time>#";
     "animation-direction" "" "normal" "[ normal | reverse | alternate | alternate-reverse ]#";
-    "animation-duration" "" "0s" "[ auto | <time+> ]#";
+    "animation-duration" "" "auto" "[ auto | <time+> ]#";
     "animation-fill-mode" "" "none" "[ none | forwards | backwards | both ]#";
     "animation-iteration-count" "" "1" "[ infinite | <number+> ]#";
-    "animation-name" "" "none" "[ none | <string> | <name> ]#";
+    "animation-name" "" "none" "[ none | <frames-name> ]#";
     "animation-play-state" "" "running" "[ running | paused ]#";
     "animation-range-end" "" "normal" "<range>#";
     "animation-range-start" "" "normal" "<range>#";
@@ -120,13 +120,21 @@ const LONG: &[Long] = longs! {
     "color" "ic" "canvastext" "<color>";
     "color-interpolation" "i" "srgb" "auto | srgb | linearrgb";
     "color-interpolation-filters" "i" "linearrgb" "auto | srgb | linearrgb";
-    "color-scheme" "i" "normal" "normal | [ [ light | dark | <ident> ]+ && only? ]";
+    "color-scheme" "i" "normal" "normal | [ <scheme>+ && only? ]";
     "column-count" "" "auto" "auto | <integer1>";
+    "column-wrap" "" "auto" "auto | wrap | nowrap";
     "column-fill" "" "balance" "auto | balance | balance-all";
     "column-gap" "" "normal" "normal | <lp+>";
-    "column-rule-color" "c" "currentcolor" "<color>";
-    "column-rule-style" "" "none" "<line-style>";
-    "column-rule-width" "" "medium" "<line-width>";
+    "column-height" "" "auto" "auto | <length+>";
+    "column-rule-break" "" "normal" "none | normal | intersection";
+    "column-rule-color" "c" "currentcolor" "<rule-colors>";
+    "column-rule-inset-cap-end" "" "0px" "<lp> | overlap-join";
+    "column-rule-inset-cap-start" "" "0px" "<lp> | overlap-join";
+    "column-rule-inset-junction-end" "" "0px" "<lp> | overlap-join";
+    "column-rule-inset-junction-start" "" "0px" "<lp> | overlap-join";
+    "column-rule-style" "" "none" "<rule-styles>";
+    "column-rule-visibility-items" "" "normal" "all | around | between | normal";
+    "column-rule-width" "" "medium" "<rule-widths>";
     "column-span" "" "none" "none | all";
     "column-width" "" "auto" "auto | <length+>";
     "contain" "" "none" "none | strict | content | [ [ size | inline-size ] || layout || style || paint ]";
@@ -134,10 +142,18 @@ const LONG: &[Long] = longs! {
     "contain-intrinsic-height" "" "none" "auto? [ none | <length+> ]";
     "contain-intrinsic-inline-size" "" "none" "auto? [ none | <length+> ]";
     "contain-intrinsic-width" "" "none" "auto? [ none | <length+> ]";
-    "container-name" "" "none" "none | <name>+";
-    "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state ]";
+    "container-name" "" "none" "none | <container-name>+";
+    "container-type" "" "normal" "normal | [ [ size | inline-size ] || scroll-state || anchored ]";
     "content" "c" "normal" "normal | none | [ <content-item>+ [ / [ <string> | <counter> | attr( <any> ) ]+ ]? ]";
     "content-visibility" "" "visible" "visible | auto | hidden";
+    "corner-bottom-left-shape" "" "round" "<corner-shape>";
+    "corner-bottom-right-shape" "" "round" "<corner-shape>";
+    "corner-end-end-shape" "" "round" "<corner-shape>";
+    "corner-end-start-shape" "" "round" "<corner-shape>";
+    "corner-start-end-shape" "" "round" "<corner-shape>";
+    "corner-start-start-shape" "" "round" "<corner-shape>";
+    "corner-top-left-shape" "" "round" "<corner-shape>";
+    "corner-top-right-shape" "" "round" "<corner-shape>";
     "counter-increment" "" "none" "none | [ <name> <integer>? ]+";
     "counter-reset" "" "none" "none | [ [ <name> | reversed( <name> ) ] <integer>? ]+";
     "counter-set" "" "none" "none | [ <name> <integer>? ]+";
@@ -146,7 +162,7 @@ const LONG: &[Long] = longs! {
     "cy" "" "0px" "<lp>";
     "d" "" "none" "none | path( <string> )";
     "direction" "i" "ltr" "ltr | rtl";
-    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
+    "display" "" "inline" "none | contents | block | inline | flow-root | inline-block | list-item | table | inline-table | flex | inline-flex | grid | inline-grid | grid-lanes | inline-grid-lanes | ruby | block ruby | math | block math | inline math | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | run-in | -webkit-box | -webkit-inline-box | <display>";
     "dominant-baseline" "i" "auto" "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top";
     "empty-cells" "i" "show" "show | hide";
     "field-sizing" "" "fixed" "fixed | content";
@@ -154,6 +170,7 @@ const LONG: &[Long] = longs! {
     "fill-opacity" "i" "1" "<opacity>";
     "fill-rule" "i" "nonzero" "nonzero | evenodd";
     "filter" "c" "none" "none | <filter>+";
+    "fit-tolerance" "" "normal" "normal | infinite | <lp+>";
     "flex-basis" "" "auto" "content | <size>";
     "flex-direction" "" "row" "row | row-reverse | column | column-reverse";
     "flex-grow" "" "0" "<number+>";
@@ -165,13 +182,14 @@ const LONG: &[Long] = longs! {
     "font-family" "i" "serif" "<family>#";
     "font-feature-settings" "i" "normal" "normal | [ <feature-tag> [ <integer+> | on | off ]? ]#";
     "font-kerning" "i" "auto" "auto | normal | none";
-    "font-language-override" "i" "normal" "normal | <string>";
+    "font-language-override" "i" "normal" "normal | <language-tag>";
     "font-optical-sizing" "i" "auto" "auto | none";
-    "font-palette" "i" "normal" "normal | light | dark | <dashed> | palette-mix( <any> )";
+    "font-palette" "i" "normal" "normal | light | dark | <dashed> | <palette-mix>";
     "font-size" "i" "medium" "<generic-size> | math | <lp+>";
     "font-size-adjust" "i" "none" "none | [ [ ex-height | cap-height | ch-width | ic-width | ic-height ]? [ from-font | <number+> ] ]";
     "font-stretch" "i" "normal" "normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+>";
-    "font-style" "i" "normal" "normal | italic | oblique <angle0>?";
+    "font-style" "i" "normal" "normal | italic | oblique <slant>?";
+    "font-synthesis-position" "i" "auto" "auto | none";
     "font-synthesis-small-caps" "i" "auto" "auto | none";
     "font-synthesis-style" "i" "auto" "auto | none | oblique-only";
     "font-synthesis-weight" "i" "auto" "auto | none";
@@ -200,7 +218,7 @@ const LONG: &[Long] = longs! {
     "hyphenate-character" "i" "auto" "auto | <string>";
     "hyphenate-limit-chars" "i" "auto" "[ auto | <integer> ]{1,3}";
     "hyphens" "i" "manual" "none | manual | auto";
-    "image-orientation" "i" "from-image" "from-image | none | [ <angle> || flip ]";
+    "image-orientation" "i" "from-image" "from-image | none";
     "image-rendering" "i" "auto" "auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast | optimizespeed | optimizequality";
     "initial-letter" "" "normal" "normal | [ <number1> <integer1>? ]";
     "inline-size" "" "auto" "<size>";
@@ -211,8 +229,8 @@ const LONG: &[Long] = longs! {
     "interpolate-size" "i" "numeric-only" "numeric-only | allow-keywords";
     "isolation" "" "auto" "auto | isolate";
     "justify-content" "" "normal" "normal | space-between | space-around | space-evenly | stretch | [ [ safe | unsafe ]? [ <content-position> | left | right ] ]";
-    "justify-items" "" "legacy" "normal | stretch | <baseline> | [ [ safe | unsafe ]? [ <self-position> | left | right ] ] | legacy | [ legacy && [ left | right | center ] ]";
-    "justify-self" "" "auto" "auto | normal | stretch | <baseline> | [ [ safe | unsafe ]? [ <self-position> | left | right ] ]";
+    "justify-items" "" "legacy" "stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-place> | left | right ] ] | legacy | [ legacy && [ left | right | center ] ]";
+    "justify-self" "" "auto" "auto | stretch | <baseline> | [ [ safe | unsafe ]? [ normal | <self-position> | left | right ] ]";
     "left" "" "auto" "<inset>";
     "letter-spacing" "i" "normal" "normal | <lp>";
     "lighting-color" "c" "rgb(255, 255, 255)" "<color>";
@@ -259,9 +277,9 @@ const LONG: &[Long] = longs! {
     "object-position" "" "50% 50%" "<position>";
     "offset-anchor" "" "auto" "auto | <position>";
     "offset-distance" "" "0px" "<lp>";
-    "offset-path" "" "none" "none | ray( <any> ) | <url> | <shape> || <geometry-box>";
+    "offset-path" "" "none" "none | [ [ <ray> | <url> | path( <path-data> ) | <basic-shape> ] || <geometry-box> ]";
     "offset-position" "" "normal" "normal | auto | <position>";
-    "offset-rotate" "" "auto" "[ auto | reverse ] || <angle0>";
+    "offset-rotate" "" "auto" "[ auto | reverse ] || <angle>";
     "opacity" "" "1" "<opacity>";
     "order" "" "0" "<integer>";
     "orphans" "i" "2" "<integer1>";
@@ -276,10 +294,10 @@ const LONG: &[Long] = longs! {
     "overflow-wrap" "i" "normal" "normal | break-word | anywhere";
     "overflow-x" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
     "overflow-y" "" "visible" "visible | hidden | clip | scroll | auto | overlay";
-    "overscroll-behavior-block" "" "auto" "contain | none | auto";
-    "overscroll-behavior-inline" "" "auto" "contain | none | auto";
-    "overscroll-behavior-x" "" "auto" "contain | none | auto";
-    "overscroll-behavior-y" "" "auto" "contain | none | auto";
+    "overscroll-behavior-block" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-inline" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-x" "" "auto" "contain | none | auto | chain";
+    "overscroll-behavior-y" "" "auto" "contain | none | auto | chain";
     "padding-block-end" "" "0px" "<lp+>";
     "padding-block-start" "" "0px" "<lp+>";
     "padding-bottom" "" "0px" "<lp+>";
@@ -289,14 +307,14 @@ const LONG: &[Long] = longs! {
     "padding-right" "" "0px" "<lp+>";
     "padding-top" "" "0px" "<lp+>";
     "page" "" "auto" "auto | <ident>";
-    "paint-order" "i" "normal" "normal | [ fill || stroke || markers ]";
+    "paint-order" "i" "normal" "normal | fill [ stroke markers? | markers stroke? ]? | stroke [ fill markers? | markers fill? ]? | markers [ fill stroke? | stroke fill? ]?";
     "perspective" "" "none" "none | <length+>";
     "perspective-origin" "" "50% 50%" "<position>";
     "pointer-events" "i" "auto" "auto | none | visiblepainted | visiblefill | visiblestroke | visible | painted | fill | stroke | bounding-box | all";
     "position" "" "static" "static | relative | absolute | sticky | fixed | -webkit-sticky";
-    "position-anchor" "" "auto" "auto | normal | none | <dashed>";
-    "position-area" "" "none" "none | <ident>{1,2}";
-    "position-try-fallbacks" "" "none" "none | <any>";
+    "position-anchor" "" "normal" "auto | normal | none | match-parent | <dashed>";
+    "position-area" "" "none" "none | <area>";
+    "position-try-fallbacks" "" "none" "none | [ [ <dashed> || <turns> ] | <area> ]#";
     "position-try-order" "" "normal" "normal | most-width | most-height | most-block-size | most-inline-size";
     "position-visibility" "" "anchors-visible" "always | [ anchors-valid || anchors-visible || no-overflow ]";
     "print-color-adjust" "i" "economy" "economy | exact";
@@ -306,7 +324,18 @@ const LONG: &[Long] = longs! {
     "right" "" "auto" "<inset>";
     "rotate" "" "none" "none | [ [ x | y | z | <number>{3} ]? && <angle0> ]";
     "row-gap" "" "normal" "normal | <lp+>";
+    "row-rule-break" "" "normal" "none | normal | intersection";
+    "row-rule-color" "c" "currentcolor" "<rule-colors>";
+    "row-rule-inset-cap-end" "" "0px" "<lp> | overlap-join";
+    "row-rule-inset-cap-start" "" "0px" "<lp> | overlap-join";
+    "row-rule-inset-junction-end" "" "0px" "<lp> | overlap-join";
+    "row-rule-inset-junction-start" "" "0px" "<lp> | overlap-join";
+    "row-rule-style" "" "none" "<rule-styles>";
+    "row-rule-visibility-items" "" "normal" "all | around | between | normal";
+    "row-rule-width" "" "medium" "<rule-widths>";
+    "rule-overlap" "" "row-over-column" "row-over-column | column-over-row";
     "ruby-align" "i" "space-around" "start | center | space-between | space-around";
+    "ruby-overhang" "i" "auto" "auto | none | spaces";
     "ruby-position" "i" "alternate" "[ alternate || [ over | under ] ] | inter-character";
     "rx" "" "auto" "auto | <lp+>";
     "ry" "" "auto" "auto | <lp+>";
@@ -344,8 +373,8 @@ const LONG: &[Long] = longs! {
     "stop-color" "c" "rgb(0, 0, 0)" "<color>";
     "stop-opacity" "" "1" "<opacity>";
     "stroke" "ic" "none" "<paint>";
-    "stroke-dasharray" "i" "none" "none | <any>";
-    "stroke-dashoffset" "i" "0px" "<lp> | <number>";
+    "stroke-dasharray" "i" "none" "none | <dashes>";
+    "stroke-dashoffset" "i" "0px" "<lnp>";
     "stroke-linecap" "i" "butt" "butt | round | square";
     "stroke-linejoin" "i" "miter" "miter | miter-clip | round | bevel | arcs";
     "stroke-miterlimit" "i" "4" "<number+>";
@@ -356,7 +385,8 @@ const LONG: &[Long] = longs! {
     "text-align" "i" "start" "start | end | left | right | center | justify | match-parent | justify-all | -webkit-center | -webkit-left | -webkit-right | -webkit-match-parent";
     "text-align-last" "i" "auto" "auto | start | end | left | right | center | justify | match-parent";
     "text-anchor" "i" "start" "start | middle | end";
-    "text-box-edge" "i" "auto" "auto | [ text | cap | ex | ideographic | alphabetic | ideographic-ink ]{1,2}";
+    "text-autospace" "i" "normal" "normal | auto | no-autospace | [ ideograph-alpha || ideograph-numeric || punctuation ] || [ insert | replace ]";
+    "text-box-edge" "i" "auto" "auto | alphabetic | [ text | ideographic | ideographic-ink | cap | ex ] [ text | ideographic | ideographic-ink | alphabetic ]?";
     "text-box-trim" "" "none" "none | trim-start | trim-end | trim-both";
     "text-combine-upright" "i" "none" "none | all | [ digits <integer1>? ]";
     "text-decoration-color" "c" "currentcolor" "<color>";
@@ -374,17 +404,18 @@ const LONG: &[Long] = longs! {
     "text-rendering" "i" "auto" "auto | optimizespeed | optimizelegibility | geometricprecision";
     "text-shadow" "ic" "none" "none | <text-shadow>#";
     "text-size-adjust" "i" "auto" "auto | none | <percent+>";
-    "text-spacing-trim" "i" "normal" "normal | space-all | trim-auto | space-first | trim-start | trim-both | trim-all";
+    "text-spacing-trim" "i" "normal" "normal | space-all | space-first | trim-start | trim-both | trim-all";
     "text-transform" "i" "none" "none | math-auto | [ [ capitalize | uppercase | lowercase ] || full-width || full-size-kana ]";
     "text-underline-offset" "i" "auto" "auto | <lp>";
     "text-underline-position" "i" "auto" "auto | [ [ under | from-font ] || [ left | right ] ]";
     "text-wrap-mode" "i" "wrap" "wrap | nowrap";
     "text-wrap-style" "i" "auto" "auto | balance | stable | pretty";
+    "timeline-scope" "" "none" "none | all | <dashed>#";
     "top" "" "auto" "<inset>";
     "touch-action" "" "auto" "auto | none | manipulation | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ]";
     "transform" "" "none" "none | <transform>+";
     "transform-box" "" "view-box" "content-box | border-box | fill-box | stroke-box | view-box";
-    "transform-origin" "" "50% 50%" "[ <position> <length>? ]";
+    "transform-origin" "" "50% 50%" "<origin>";
     "transform-style" "" "flat" "flat | preserve-3d";
     "transition-behavior" "" "normal" "[ normal | allow-discrete ]#";
     "transition-delay" "" "0s" "<time>#";
@@ -395,7 +426,7 @@ const LONG: &[Long] = longs! {
     "unicode-bidi" "" "normal" "normal | embed | isolate | bidi-override | isolate-override | plaintext";
     "user-select" "" "auto" "auto | text | none | contain | all";
     "vector-effect" "" "none" "none | non-scaling-stroke | non-scaling-size | non-rotation | fixed-position";
-    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | <lp>";
+    "vertical-align" "" "baseline" "baseline | sub | super | text-top | text-bottom | middle | top | bottom | -webkit-baseline-middle | <lp>";
     "view-timeline-axis" "" "block" "[ block | inline | x | y ]#";
     "view-timeline-inset" "" "auto" "[ [ auto | <lp> ]{1,2} ]#";
     "view-timeline-name" "" "none" "[ none | <dashed> ]#";
@@ -403,16 +434,17 @@ const LONG: &[Long] = longs! {
     "view-transition-name" "" "none" "none | <name>";
     "visibility" "i" "visible" "visible | hidden | collapse";
     "white-space-collapse" "i" "collapse" "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces";
+    "white-space-trim" "" "none" "none | discard-before || discard-after || discard-inner";
     "widows" "i" "2" "<integer1>";
     "width" "" "auto" "<size>";
     "will-change" "" "auto" "auto | [ scroll-position | contents | <ident> ]#";
     "word-break" "i" "normal" "normal | break-all | keep-all | manual | auto-phrase | break-word";
     "word-spacing" "i" "0px" "normal | <lp>";
-    "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr";
+    "writing-mode" "i" "horizontal-tb" "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl | tb-lr";
     "x" "" "0px" "<lp>";
     "y" "" "0px" "<lp>";
     "z-index" "" "auto" "auto | <integer>";
-    "zoom" "" "1" "normal | reset | <np+>";
+    "zoom" "" "1" "normal | <np+>";
     "-webkit-box-align" "" "stretch" "stretch | start | end | center | baseline";
     "-webkit-box-direction" "" "normal" "normal | reverse";
     "-webkit-box-flex" "" "0" "<number>";
@@ -440,32 +472,23 @@ const EXTRA: &[(&str, &str)] = &[
 /// pointers and bars for scrolling are not among them: there is nothing here
 /// that they would change, and what a page does in their place only costs time.
 /// Nor is `margin-trim`: a common toolkit tells by it which browsers do not know
-/// `@property`, and gives those dozens of variables for each element.
+/// `@property`, and gives those dozens of variables for each element. Nor is
+/// `resize`, though no box has a corner to pull at: the sign for one in a field
+/// goes by it.
 const IDLE: &[&str] = &[
-    "baseline-source",
-    "field-sizing",
     "font-palette",
     "font-variant-emoji",
     "hanging-punctuation",
     "image-orientation",
     "interpolate-size",
     "mask-mode",
-    "math-depth",
-    "math-shift",
-    "math-style",
-    "offset-anchor",
-    "offset-distance",
-    "offset-path",
-    "offset-position",
-    "offset-rotate",
-    "overflow-anchor",
-    "overflow-clip-margin",
     "position-visibility",
-    "resize",
     "ruby-align",
     "ruby-position",
     "shape-image-threshold",
+    "text-autospace",
     "text-spacing-trim",
+    "white-space-trim",
 ];
 /// Values of others for which the same holds.
 const IDLE_VALUES: &[(&str, &str)] = &[
@@ -504,6 +527,14 @@ pub enum How {
     Border,
     /// Width, style and color of one side.
     Line,
+    /// The same of each line in a list of them, which may have parts that are
+    /// said again and again.
+    Rules,
+    /// How far lines in gaps keep from their ends, and from where they meet.
+    Insets,
+    /// What another property says, once for the lines between columns and once
+    /// for those between rows.
+    Both(&'static str),
     /// `border-inline` and `border-block`: both sides the same.
     BorderPair,
     Radius,
@@ -533,7 +564,7 @@ macro_rules! shorts {
 }
 use How::*;
 const SHORT: &[Short] = shorts! {
-    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'> || <'animation-timeline'>"),
+    "animation" Layers("<'animation-duration'> || <'animation-timing-function'> || <'animation-delay'> || <'animation-iteration-count'> || <'animation-direction'> || <'animation-fill-mode'> || <'animation-play-state'> || <'animation-name'>"),
         "animation-duration" "animation-timing-function" "animation-delay" "animation-iteration-count" "animation-direction" "animation-fill-mode" "animation-play-state" "animation-name" "animation-timeline" "animation-range-start" "animation-range-end";
     "animation-range" By("<'animation-range-start'> <'animation-range-end'>?"), "animation-range-start" "animation-range-end";
     "background" Layers("<'background-image'> || [ <'background-position'> [ / <'background-size'> ]? ] || <'background-repeat'> || <'background-attachment'> || <'background-origin'> || <'background-clip'> || <'background-color'>"),
@@ -565,15 +596,46 @@ const SHORT: &[Short] = shorts! {
     "border-style" Sides, "border-top-style" "border-right-style" "border-bottom-style" "border-left-style";
     "border-top" Line, "border-top-width" "border-top-style" "border-top-color";
     "border-width" Sides, "border-top-width" "border-right-width" "border-bottom-width" "border-left-width";
-    "column-rule" Line, "column-rule-width" "column-rule-style" "column-rule-color";
-    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count";
+    "column-rule" Rules, "column-rule-width" "column-rule-style" "column-rule-color";
+    "row-rule" Rules, "row-rule-width" "row-rule-style" "row-rule-color";
+    "column-rule-inset" Insets, "column-rule-inset-cap-start" "column-rule-inset-cap-end" "column-rule-inset-junction-start" "column-rule-inset-junction-end";
+    "column-rule-inset-cap" Pair, "column-rule-inset-cap-start" "column-rule-inset-cap-end";
+    "column-rule-inset-junction" Pair, "column-rule-inset-junction-start" "column-rule-inset-junction-end";
+    "column-rule-inset-start" Both("column-rule-inset-cap-start"), "column-rule-inset-cap-start" "column-rule-inset-junction-start";
+    "column-rule-inset-end" Both("column-rule-inset-cap-end"), "column-rule-inset-cap-end" "column-rule-inset-junction-end";
+    "row-rule-inset" Insets, "row-rule-inset-cap-start" "row-rule-inset-cap-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "row-rule-inset-cap" Pair, "row-rule-inset-cap-start" "row-rule-inset-cap-end";
+    "row-rule-inset-junction" Pair, "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "row-rule-inset-start" Both("column-rule-inset-cap-start"), "row-rule-inset-cap-start" "row-rule-inset-junction-start";
+    "row-rule-inset-end" Both("column-rule-inset-cap-end"), "row-rule-inset-cap-end" "row-rule-inset-junction-end";
+    "rule" Both("column-rule"), "column-rule-width" "column-rule-style" "column-rule-color" "row-rule-width" "row-rule-style" "row-rule-color";
+    "rule-color" Both("column-rule-color"), "column-rule-color" "row-rule-color";
+    "rule-style" Both("column-rule-style"), "column-rule-style" "row-rule-style";
+    "rule-width" Both("column-rule-width"), "column-rule-width" "row-rule-width";
+    "rule-break" Both("column-rule-break"), "column-rule-break" "row-rule-break";
+    "rule-visibility-items" Both("column-rule-visibility-items"), "column-rule-visibility-items" "row-rule-visibility-items";
+    "rule-inset" Both("column-rule-inset"), "column-rule-inset-cap-start" "column-rule-inset-cap-end" "column-rule-inset-junction-start" "column-rule-inset-junction-end" "row-rule-inset-cap-start" "row-rule-inset-cap-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "rule-inset-cap" Both("column-rule-inset-cap"), "column-rule-inset-cap-start" "column-rule-inset-cap-end" "row-rule-inset-cap-start" "row-rule-inset-cap-end";
+    "rule-inset-junction" Both("column-rule-inset-junction"), "column-rule-inset-junction-start" "column-rule-inset-junction-end" "row-rule-inset-junction-start" "row-rule-inset-junction-end";
+    "rule-inset-start" Both("column-rule-inset-start"), "column-rule-inset-cap-start" "column-rule-inset-junction-start" "row-rule-inset-cap-start" "row-rule-inset-junction-start";
+    "rule-inset-end" Both("column-rule-inset-end"), "column-rule-inset-cap-end" "column-rule-inset-junction-end" "row-rule-inset-cap-end" "row-rule-inset-junction-end";
+    "columns" By("<'column-width'> || <'column-count'>"), "column-width" "column-count" "column-height";
     "contain-intrinsic-size" Pair, "contain-intrinsic-width" "contain-intrinsic-height";
     "container" By("<'container-name'> [ / <'container-type'> ]?"), "container-name" "container-type";
+    "corner-shape" Sides, "corner-top-left-shape" "corner-top-right-shape" "corner-bottom-right-shape" "corner-bottom-left-shape";
+    "corner-top-shape" Pair, "corner-top-left-shape" "corner-top-right-shape";
+    "corner-right-shape" Pair, "corner-top-right-shape" "corner-bottom-right-shape";
+    "corner-bottom-shape" Pair, "corner-bottom-left-shape" "corner-bottom-right-shape";
+    "corner-left-shape" Pair, "corner-top-left-shape" "corner-bottom-left-shape";
+    "corner-block-start-shape" Pair, "corner-start-start-shape" "corner-start-end-shape";
+    "corner-block-end-shape" Pair, "corner-end-start-shape" "corner-end-end-shape";
+    "corner-inline-start-shape" Pair, "corner-start-start-shape" "corner-end-start-shape";
+    "corner-inline-end-shape" Pair, "corner-start-end-shape" "corner-end-end-shape";
     "flex" Flex, "flex-grow" "flex-shrink" "flex-basis";
     "flex-flow" By("<'flex-direction'> || <'flex-wrap'>"), "flex-direction" "flex-wrap";
     "font" Font,
-        "font-style" "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji" "font-weight" "font-stretch" "font-size" "line-height" "font-family" "font-size-adjust" "font-kerning" "font-feature-settings" "font-language-override" "font-optical-sizing" "font-variation-settings" "font-palette";
-    "font-synthesis" FontSynthesis, "font-synthesis-weight" "font-synthesis-style" "font-synthesis-small-caps";
+        "font-style" "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji" "font-weight" "font-stretch" "font-size" "line-height" "font-family" "font-size-adjust" "font-kerning" "font-feature-settings" "font-language-override" "font-optical-sizing" "font-variation-settings";
+    "font-synthesis" FontSynthesis, "font-synthesis-weight" "font-synthesis-style" "font-synthesis-small-caps" "font-synthesis-position";
     "font-variant" FontVariant, "font-variant-ligatures" "font-variant-caps" "font-variant-alternates" "font-variant-numeric" "font-variant-east-asian" "font-variant-position" "font-variant-emoji";
     "gap" Pair, "row-gap" "column-gap";
     "grid" Grid, "grid-template-rows" "grid-template-columns" "grid-template-areas" "grid-auto-rows" "grid-auto-columns" "grid-auto-flow";
@@ -608,14 +670,15 @@ const SHORT: &[Short] = shorts! {
     "scroll-padding-block" Pair, "scroll-padding-block-start" "scroll-padding-block-end";
     "scroll-padding-inline" Pair, "scroll-padding-inline-start" "scroll-padding-inline-end";
     "scroll-timeline" Layers("<'scroll-timeline-name'> <'scroll-timeline-axis'>?"), "scroll-timeline-name" "scroll-timeline-axis";
-    "text-box" By("<'text-box-trim'> || <'text-box-edge'>"), "text-box-trim" "text-box-edge";
+    "position-try" By("<'position-try-order'>? <'position-try-fallbacks'>"), "position-try-order" "position-try-fallbacks";
+    "text-box" By("normal | <'text-box-trim'> || <'text-box-edge'>"), "text-box-trim" "text-box-edge";
     "text-decoration" By("<'text-decoration-line'> || <'text-decoration-thickness'> || <'text-decoration-style'> || <'text-decoration-color'>"), "text-decoration-line" "text-decoration-thickness" "text-decoration-style" "text-decoration-color";
     "text-emphasis" By("<'text-emphasis-style'> || <'text-emphasis-color'>"), "text-emphasis-style" "text-emphasis-color";
     "text-wrap" By("<'text-wrap-mode'> || <'text-wrap-style'>"), "text-wrap-mode" "text-wrap-style";
-    "transition" Layers("<'transition-layer-property'> || <'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'>"),
+    "transition" Layers("<'transition-duration'> || <'transition-timing-function'> || <'transition-delay'> || <'transition-behavior'> || <'transition-layer-property'>"),
         "transition-property" "transition-duration" "transition-timing-function" "transition-delay" "transition-behavior";
     "view-timeline" Layers("<'view-timeline-name'> [ <'view-timeline-axis'> || <'view-timeline-inset'> ]?"), "view-timeline-name" "view-timeline-axis" "view-timeline-inset";
-    "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode";
+    "white-space" WhiteSpace, "white-space-collapse" "text-wrap-mode" "white-space-trim";
     "-webkit-text-stroke" By("<'-webkit-text-stroke-width'> || <'-webkit-text-stroke-color'>"), "-webkit-text-stroke-width" "-webkit-text-stroke-color";
     "all" All,;
 };
@@ -629,6 +692,9 @@ const ALIASES: &[(&str, &str)] = &[
     ("page-break-after", "break-after"),
     ("page-break-before", "break-before"),
     ("page-break-inside", "break-inside"),
+    ("-webkit-column-break-after", "break-after"),
+    ("-webkit-column-break-before", "break-before"),
+    ("-webkit-column-break-inside", "break-inside"),
     ("font-width", "font-stretch"),
     ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-align-content", "align-content"),
@@ -728,7 +794,7 @@ pub enum Prop {
 }
 
 struct Tables {
-    names: HashMap<&'static str, Prop>,
+    names: QuickMap<&'static str, Prop>,
     /// The longhands of each shorthand.
     longs: Vec<Vec<u16>>,
     /// The shorthands of each longhand, those that say most first.
@@ -737,7 +803,7 @@ struct Tables {
     groups: Vec<Option<Group>>,
 }
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
-    let mut names = HashMap::new();
+    let mut names = QuickMap::default();
     for (i, l) in LONG.iter().enumerate() {
         names.insert(l.name, Prop::Long(i as u16));
     }
@@ -842,15 +908,18 @@ fn group_of(name: &'static str) -> Option<Group> {
         ("bottom", Side::Bottom),
         ("left", Side::Left),
     ];
-    if name.ends_with("-radius") {
-        let side = match &name["border-".len()..name.len() - "-radius".len()] {
+    let corner = |begin: &str, end: &str| name.strip_prefix(begin)?.strip_suffix(end);
+    let round = corner("border-", "-radius").map(|c| ("radius", c));
+    let bent = || corner("corner-", "-shape").map(|c| ("corner-shape", c));
+    if let Some((of, corner)) = round.or_else(bent) {
+        let side = match corner {
             "top-left" => Side::Corner(0),
             "top-right" => Side::Corner(1),
             "bottom-right" => Side::Corner(2),
             "bottom-left" => Side::Corner(3),
             s => Side::LogicalCorner(s.starts_with("end"), s.ends_with("end")),
         };
-        return some("radius", side);
+        return some(of, side);
     }
     for (prefix, group) in [
         ("scroll-margin-", "scroll-margin"),
@@ -912,6 +981,19 @@ fn group_of(name: &'static str) -> Option<Group> {
 
 pub fn group(long: u16) -> Option<Group> {
     TABLES.groups[long as usize]
+}
+/// All longhands of the group of one, physical and logical.
+pub fn members(long: u16) -> &'static [u16] {
+    static ALL: LazyLock<Vec<Box<[u16]>>> = LazyLock::new(|| {
+        let same = |p: u16| match group(p) {
+            None => [p].into(),
+            Some(g) => (0..count())
+                .filter(|&i| group(i).is_some_and(|x| x.name == g.name))
+                .collect(),
+        };
+        (0..count()).map(same).collect()
+    });
+    &ALL[long as usize]
 }
 /// The longhand that a logical one stands for, by where the block and the
 /// inline start.
@@ -1020,6 +1102,56 @@ pub fn name(p: Prop) -> &'static str {
 pub fn count() -> u16 {
     LONG.len() as u16
 }
+/// The names that breaks had when there was one for pages and one for columns.
+pub const OLD_BREAKS: &[&str] = &[
+    "page-break-after",
+    "page-break-before",
+    "page-break-inside",
+    "-webkit-column-break-after",
+    "-webkit-column-break-before",
+    "-webkit-column-break-inside",
+];
+/// What `always` means under one of these. `None` for any other name.
+fn always_of(name: &str) -> Option<&'static str> {
+    let of = |start: &str| {
+        name.get(..start.len())
+            .is_some_and(|n| n.eq_ignore_ascii_case(start))
+    };
+    match () {
+        () if of("page-break-") => Some("page"),
+        () if of("-webkit-column-break-") => Some("column"),
+        () => None,
+    }
+}
+/// Words for breaks that the old names do not know.
+fn is_new_break(word: &str) -> bool {
+    matches!(
+        &*word.to_ascii_lowercase(),
+        "all" | "page" | "recto" | "verso" | "column" | "region"
+    ) || word
+        .get(..6)
+        .is_some_and(|w| w.eq_ignore_ascii_case("avoid-"))
+}
+/// A value as it is said today. `None` where an old name does not know it.
+pub fn from_old<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    let Some(always) = always_of(name) else {
+        return Some(value);
+    };
+    match value.trim() {
+        v if v.eq_ignore_ascii_case("always") => Some(always),
+        v if is_new_break(v) => None,
+        _ => Some(value),
+    }
+}
+/// The other way round, where an old name has another word for it or none.
+pub fn to_old(name: &str, value: &str) -> Option<&'static str> {
+    let always = always_of(name)?;
+    match value {
+        v if v == always => Some("always"),
+        v if v == "always" || is_new_break(v) => Some(""),
+        _ => None,
+    }
+}
 /// Every name, other names included.
 pub fn all_names() -> impl Iterator<Item = &'static str> {
     LONG.iter()
@@ -1081,6 +1213,7 @@ const LIST_STYLES: &[&str] = &[
     "trad-chinese-informal",
     "simp-chinese-informal",
     "japanese-informal",
+    "japanese-formal",
 ];
 pub fn is_list_style(low: &str) -> bool {
     !is_wide(low) && LIST_STYLES.contains(&low)

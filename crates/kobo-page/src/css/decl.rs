@@ -1,17 +1,33 @@
 //! Declarations: reading `name: value`, taking shorthands apart and putting
 //! them together again, and the block that holds them.
 
-use super::fill::{arguments, is_later};
+use super::fill::{self, is_later};
 use super::grammar::{self, is_wide, plain, sound, Out, WIDE};
 use super::props::{self, How, Prop};
 use super::value::{self, Cur, Nest};
 use kobo_dom::token::{preprocess, write_ident, Tok, Token, Tokenizer};
 use std::rc::Rc;
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Name {
     Long(u16),
     Custom(Rc<str>),
+}
+impl Name {
+    /// The name of a longhand, or of a custom property.
+    pub fn text(&self) -> Rc<str> {
+        match self {
+            Name::Long(p) => props::long(*p).name.into(),
+            Name::Custom(n) => n.clone(),
+        }
+    }
+    /// For one that [`Name::text`] has given.
+    pub fn of(text: &str) -> Name {
+        match text.starts_with("--") {
+            true => Name::Custom(text.into()),
+            false => Name::Long(props::id(text)),
+        }
+    }
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Val {
@@ -46,32 +62,29 @@ pub struct Decl {
 /// Longhands with their values, as one declaration gives them.
 pub type Set = Vec<(u16, Val)>;
 
-/// Functions whose value is only known at the element.
-fn later(toks: &[Tok]) -> Result<bool, ()> {
+/// Whether there are functions whose value is only known at the element.
+fn later(src: &str, toks: &[Tok]) -> Result<bool, ()> {
     let mut any = false;
     let mut nest = value::Nest::default();
     for (i, t) in toks.iter().enumerate() {
         nest.see(&t.t);
         let Token::Function(f) = &t.t else { continue };
-        let f = f.to_ascii_lowercase();
-        if !is_later(&f) {
+        if !is_later(f) {
             continue;
         }
         if nest.depth() > super::grammar::DEEPEST {
             return Err(());
         }
         any = true;
-        let end = value::close_of(toks, i);
-        let (name, _) = arguments(&toks[i + 1..end]).ok_or(())?;
-        if f == "env" && !matches!(name[0].t, Token::Ident(_)) {
+        let end = value::close_of(toks, i).min(toks.len());
+        if !fill::is_good(src, f, &toks[i + 1..end]) {
             return Err(());
         }
     }
     Ok(any)
 }
-/// Whether a value may be kept as it is: brackets match, nothing is broken
-/// and nothing ends the declaration.
-fn keepable(toks: &[Tok]) -> bool {
+/// Whether tokens may be the value of a custom property.
+pub fn keepable(toks: &[Tok]) -> bool {
     let mut open = Vec::new();
     for t in toks {
         match &t.t {
@@ -100,6 +113,14 @@ fn trimmed(src: &str, toks: &[Tok]) -> String {
 }
 fn close(text: &str, toks: &[Tok]) -> String {
     let mut out = text.to_string();
+    let slashes = text.len() - text.trim_end_matches('\\').len();
+    if slashes % 2 == 1 {
+        // The end cut off what a backslash was about.
+        out.pop();
+        if !matches!(toks.last().map(|t| &t.t), Some(Token::Str(_))) {
+            out.push('\u{fffd}');
+        }
+    }
     if let Some(t) = toks.last() {
         let src = &text[text.len() - (t.to - t.from)..];
         match &t.t {
@@ -158,7 +179,7 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
             return Some(each(p, |_| Val::Text(s.clone())));
         }
     }
-    if later(&toks).ok()? {
+    if later(src, &toks).ok()? {
         if !keepable(&toks) {
             return None;
         }
@@ -167,6 +188,13 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
             Prop::Long(i) => vec![(i, Val::Var(text))],
             Prop::Short(s) => each(p, |_| Val::Pending(s, text.clone())),
         });
+    }
+    let hangs = |t: &Tok| match &t.t {
+        Token::Function(f) if value::is_far(f) => !may_hang(p, f.len() > "anchor".len()),
+        _ => false,
+    };
+    if toks.iter().any(hangs) {
+        return None;
     }
     let set = match p {
         Prop::Long(i) => vec![(i, read_long(i, &toks)?)],
@@ -179,10 +207,41 @@ pub fn parse_tokens(p: Prop, src: &str, all: &[Tok]) -> Option<Set> {
             each(p, |i| Val::Text(long(i).into()))
         }
     };
-    Some(set)
+    // Numbers of siblings are only known at the element, though all else is.
+    let is_count = |t: &Tok| matches!(&t.t, Token::Function(f) if fill::is_count(f));
+    if !toks.iter().any(is_count) {
+        return Some(set);
+    }
+    let one = |v: Val| match v {
+        Val::Text(t) if t.contains("sibling-") => Val::Var(t),
+        v => v,
+    };
+    Some(set.into_iter().map(|(p, v)| (p, one(v))).collect())
+}
+/// Whether a property may hang on where another box is, or on how large that
+/// is.
+fn may_hang(p: Prop, is_size: bool) -> bool {
+    let name = match p {
+        Prop::Long(i) => props::long(i).name,
+        Prop::Short(i) => props::short(i).name,
+    };
+    let is_side = matches!(name, "top" | "right" | "bottom" | "left") || name.starts_with("inset");
+    let bare = name.trim_start_matches("min-").trim_start_matches("max-");
+    let sizes = ["width", "height", "block-size", "inline-size"];
+    is_side || is_size && (name.starts_with("margin") || sizes.contains(&bare))
 }
 fn read_long(i: u16, toks: &[Tok]) -> Option<Val> {
-    let text = whole(props::grammar_of(props::long(i).name)?, toks)?.text();
+    let name = props::long(i).name;
+    if matches!(name, "column-rule-color" | "row-rule-color")
+        && toks
+            .iter()
+            .filter(|t| matches!(&t.t, Token::Ident(s) if s.eq_ignore_ascii_case("auto")))
+            .nth(1)
+            .is_some()
+    {
+        return None;
+    }
+    let text = whole(props::grammar_of(name)?, toks)?.text();
     Some(Val::Text(tidy(i, text).into()))
 }
 fn whole(g: &'static str, toks: &[Tok]) -> Option<Out> {
@@ -210,6 +269,7 @@ fn tidy(i: u16, text: String) -> String {
         "background-size" | "mask-size" => {
             let one = |l: &str| match l.trim() {
                 "auto auto" => "auto".to_string(),
+                l if is_one_size(l) => format!("{l} auto"),
                 l => l.to_string(),
             };
             commas(&text)
@@ -251,25 +311,58 @@ fn tidy(i: u16, text: String) -> String {
             }
             w.join(" ")
         }
+        "animation-timing-function" | "transition-timing-function" if text.contains("step") => {
+            let one = |l: &str| match l {
+                "step-start" => "steps(1, start)".into(),
+                "step-end" => "steps(1)".into(),
+                l if l.starts_with("steps(") => {
+                    l.replace(", jump-end)", ")").replace(", end)", ")")
+                }
+                l => l.to_string(),
+            };
+            let all: Vec<String> = commas(&text).into_iter().map(one).collect();
+            all.join(", ")
+        }
+        "animation-timeline" if text != "auto" => {
+            TIMELINES.with(|t| t.set(true));
+            let all: Vec<String> = commas(&text).into_iter().map(timeline).collect();
+            all.join(", ")
+        }
+        "animation-range-start" | "animation-range-end" => range(name, &text),
+        "view-timeline-inset" => {
+            let all: Vec<String> = commas(&text).into_iter().map(same_twice).collect();
+            all.join(", ")
+        }
         "font-style" if text == "oblique 0deg" => "normal".into(),
         "font-style" if text == "oblique 14deg" => "oblique".into(),
-        "font-feature-settings" => {
-            let one = |l: &str| {
-                let l = l.trim();
-                let l = l.strip_suffix(" on").or(l.strip_suffix(" 1")).unwrap_or(l);
-                match l.strip_suffix(" off") {
-                    Some(l) => format!("{l} 0"),
-                    None => l.to_string(),
-                }
-            };
-            commas(&text)
-                .into_iter()
-                .map(one)
-                .collect::<Vec<_>>()
-                .join(", ")
+        "font-feature-settings" => switches(&text),
+        "font-size-adjust" => match text.strip_prefix("ex-height ") {
+            Some(t) => t.into(),
+            None => text,
+        },
+        // Up to four letters, and what fills them up is not said.
+        "font-language-override" if text != "normal" => {
+            format!("{}\"", text.trim_end_matches('"').trim_end())
         }
         "text-emphasis-style" => match text.strip_prefix("filled ") {
             Some(s) => s.into(),
+            None => text,
+        },
+        // Whatever is not said comes after it in the usual order.
+        "paint-order" => {
+            let w = words(&text);
+            let usual = ["fill", "stroke", "markers"].into_iter();
+            let rest: Vec<&str> = usual
+                .filter(|u| w.first().is_some_and(|f| f != u))
+                .collect();
+            match w.get(1) {
+                Some(second) if rest.first().is_some_and(|r| r == second) => w[0].clone(),
+                Some(second) => format!("{} {second}", w[0]),
+                None => text,
+            }
+        }
+        "color-scheme" => match text.strip_prefix("only ") {
+            Some(t) => format!("{t} only"),
             None => text,
         },
         "text-emphasis-position" => text.trim_end_matches(" right").into(),
@@ -277,7 +370,11 @@ fn tidy(i: u16, text: String) -> String {
             "row dense" => "dense".into(),
             _ => text,
         },
-        "zoom" if text == "reset" => "normal".into(),
+        "rotate" if text != "none" => super::shorter::turn(&text),
+        "filter" | "backdrop-filter" => super::shorter::filters(&text, false),
+        _ if text.contains("-gradient(") || text.contains("image-set(") => {
+            super::shorter::pictures(&text, false)
+        }
         "position" if text == "-webkit-sticky" => "sticky".into(),
         // Written with commas, whichever way it was given.
         "clip" => match text.strip_prefix("rect(").and_then(|t| t.strip_suffix(')')) {
@@ -285,11 +382,208 @@ fn tidy(i: u16, text: String) -> String {
             None => text,
         },
         "contain-intrinsic-width" | "contain-intrinsic-height" => text,
+        "counter-increment" => counted(&text, "1"),
+        "counter-reset" | "counter-set" => counted(&text, "0"),
+        "list-style-type" => text.replacen("symbols(symbolic ", "symbols(", 1),
+        "text-justify" if text == "distribute" => "inter-character".into(),
+        "text-orientation" if text == "sideways-right" => "sideways".into(),
+        "writing-mode" => match &*text {
+            "lr" | "lr-tb" | "rl" | "rl-tb" => "horizontal-tb".into(),
+            "tb" | "tb-rl" => "vertical-rl".into(),
+            "tb-lr" => "vertical-lr".into(),
+            _ => text,
+        },
+        // The lower edge goes without saying where it is that of the text, and
+        // so does the upper one.
+        "text-box-edge" => match text.split_once(' ') {
+            Some((a @ ("text" | "cap" | "ex"), "text")) => a.into(),
+            Some(("text", "alphabetic")) => "alphabetic".into(),
+            Some((a, b)) if a == b => a.into(),
+            _ => text,
+        },
+        "clip-path" | "offset-path" | "shape-outside" => shape(&text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            grid_line(text)
+        }
         "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }
+}
+/// The names of counters, each with a number.
+fn counted(text: &str, usual: &str) -> String {
+    let is_name = |w: &str| {
+        !w.starts_with(|c: char| {
+            c.is_ascii_digit()
+                || "+-".contains(c) && w.len() > 1 && w.as_bytes()[1].is_ascii_digit()
+        }) && !w.starts_with("calc(")
+    };
+    let all = words(text);
+    if text == "none" {
+        return text.into();
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(all.len() * 2);
+    for (i, w) in all.iter().enumerate() {
+        out.push(w);
+        let is_alone = all.get(i + 1).is_none_or(|n| is_name(n));
+        if is_name(w) && is_alone && !w.starts_with("reversed(") {
+            out.push(usual);
+        }
+    }
+    out.join(" ")
+}
+/// `span 1 a` without the number, and no span over less than one track, which
+/// only what is worked out can come to.
+pub(super) fn grid_line(text: String) -> String {
+    let Some(rest) = text.strip_prefix("span ") else {
+        return text;
+    };
+    let (number, name) = rest.split_once(' ').unwrap_or((rest, ""));
+    match number.parse::<f64>() {
+        Ok(n) if n <= 1.0 && name.is_empty() => "span 1".into(),
+        Ok(n) if n <= 1.0 => format!("span {name}"),
+        _ => text,
+    }
+}
+/// Whether a width is told and no height.
+fn is_one_size(t: &str) -> bool {
+    !matches!(t, "auto" | "cover" | "contain") && words(t).len() == 1
+}
+/// A step of a `shape()` without what goes without saying in it.
+fn step(text: &str) -> String {
+    let mut all = words(text.trim());
+    if all.first().is_some_and(|w| w == "arc") {
+        if let Some(i) = all.iter().position(|w| w == "rotate") {
+            if value::single(&all[i + 1]).is_some_and(|a| a.0 == 0.0) {
+                all.drain(i..=i + 1);
+            }
+        }
+        all.retain(|w| w != "ccw" && w != "small");
+    }
+    // A point that leads a curve is told from where the curve ends or, of one
+    // that is told from where it begins, from there.
+    let usual = match all.get(1).map(|w| &**w) {
+        Some("to") => "origin",
+        _ => "start",
+    };
+    while let Some(i) = all.windows(2).position(|w| w[0] == "from" && w[1] == usual) {
+        all.drain(i..=i + 1);
+    }
+    all.join(" ")
+}
+/// A shape without what goes without saying in it.
+fn shape(text: &str) -> String {
+    let mut all = words(text);
+    for w in &mut all {
+        let Some((name, args)) = w.split_once('(') else {
+            continue;
+        };
+        let Some(args) = args.strip_suffix(')') else {
+            continue;
+        };
+        let short = match name {
+            "circle" | "ellipse" => {
+                let usual = match name {
+                    "circle" => "closest-side",
+                    _ => "closest-side closest-side",
+                };
+                let rest = args.strip_prefix(usual).map(str::trim_start);
+                match rest {
+                    Some(rest) if rest.is_empty() || rest.starts_with("at ") => rest.to_string(),
+                    _ => continue,
+                }
+            }
+            "inset" | "xywh" | "rect" => {
+                let all = words(args);
+                let (from, round) = match all.iter().position(|w| w == "round") {
+                    Some(i) => (&all[..i], Some(&all[i + 1..])),
+                    None => (&all[..], None),
+                };
+                let mut out = match name {
+                    "inset" => sides(from),
+                    _ => from.join(" "),
+                };
+                if let Some(round) = round {
+                    let mut parts = round.split(|w| w == "/").map(sides);
+                    let across = parts.next().unwrap_or_default();
+                    let down = parts.next().filter(|d| *d != across);
+                    if across != "0px" || down.is_some() {
+                        out = format!("{out} round {across}");
+                    }
+                    if let Some(down) = down {
+                        out = format!("{out} / {down}");
+                    }
+                }
+                out
+            }
+            "ray" => {
+                let all = words(args);
+                let is_said = |w: &&String| *w != "closest-side";
+                all.iter()
+                    .filter(is_said)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+            "shape" => {
+                let args = args.strip_prefix("nonzero ").unwrap_or(args);
+                let steps = commas(args).into_iter().map(step);
+                steps.collect::<Vec<_>>().join(", ")
+            }
+            // An address, which may hold anything.
+            "url" => continue,
+            _ => {
+                let args = args.strip_prefix("nonzero").unwrap_or(args);
+                let args = args.trim_start_matches([',', ' ']);
+                args.strip_prefix("round 0px, ").unwrap_or(args).to_string()
+            }
+        };
+        *w = format!("{name}({short})");
+    }
+    if all.len() > 1 && all.last().is_some_and(|w| w == "border-box") {
+        all.pop();
+    }
+    all.join(" ")
+}
+thread_local! {
+    /// Whether any animation was said to go by something else than the clock.
+    static TIMELINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether frames may have to look for animations that go by scrolling.
+pub fn has_timelines() -> bool {
+    TIMELINES.with(std::cell::Cell::get)
+}
+/// Where an animation begins or ends. All the way back, or to the end, goes
+/// without saying after the name of a part.
+pub fn range(name: &str, text: &str) -> String {
+    let far = match name {
+        "animation-range-end" => " 100%",
+        _ => " 0%",
+    };
+    let one = |t: &str| t.strip_suffix(far).unwrap_or(t).to_string();
+    let all: Vec<String> = commas(text).into_iter().map(one).collect();
+    all.join(", ")
+}
+/// A timeline without a name: what is scrolled comes before the way that counts,
+/// and that before how far the edges are moved.
+fn timeline(s: &str) -> String {
+    let Some((name, args)) = s.strip_suffix(')').and_then(|s| s.split_once('(')) else {
+        return s.into();
+    };
+    let of = |w: &str| match w {
+        "root" | "self" | "nearest" => 0,
+        "block" | "inline" | "x" | "y" => 1,
+        _ => 2,
+    };
+    let (mut all, far): (Vec<_>, Vec<_>) = words(args).into_iter().partition(|w| of(w) < 2);
+    all.sort_by_key(|w| of(w));
+    all.retain(|w| w != "nearest" && w != "block");
+    let far = same_twice(&far.join(" "));
+    if !far.is_empty() && far != "auto" {
+        all.push(far);
+    }
+    format!("{name}({})", all.join(" "))
 }
 fn same_twice(s: &str) -> String {
     match &words(s)[..] {
@@ -355,7 +649,7 @@ pub fn commas(s: &str) -> Vec<&str> {
     out
 }
 /// Four sides with as few words as say it.
-fn sides(all: &[String]) -> String {
+pub fn sides(all: &[String]) -> String {
     let get = |i: usize| match i {
         3 if all.len() < 4 => &all[usize::from(all.len() > 1)],
         2 if all.len() < 3 => &all[0],
@@ -432,23 +726,17 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             }
             Some(all)
         }
+        How::By(_) if props::short(s).name == "columns" => columns(longs, toks),
+        How::By(_) if props::short(s).name == "animation-range" => ranges(longs, toks),
         How::By(g) => {
             let out = whole(g, toks)?;
             let mut all = given(&out);
             match props::short(s).name {
-                "marker" => {
+                "marker" | "rule-break" => {
                     let v = all[0].1.clone();
                     all = longs.iter().map(|l| (*l, v.clone())).collect();
                 }
                 // `auto` for one may be meant for the other as well.
-                "animation-range" if all.len() == 1 => {
-                    let v = all[0].1.clone();
-                    let named = v.split(' ').next().unwrap_or("").to_string();
-                    let word = !named.starts_with(|c: char| c.is_ascii_digit() || c == '-');
-                    if word {
-                        all.push((longs[1], named));
-                    }
-                }
                 "text-box" if all.len() == 1 && all[0].0 == longs[1] => {
                     all.push((longs[0], "trim-both".into()));
                 }
@@ -475,6 +763,46 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
                 }
             }
             Some(all)
+        }
+        How::Rules => rules(longs, toks),
+        How::Insets => {
+            let pair = |toks: &[Tok]| -> Option<[String; 2]> {
+                let w = whole("[ <lp> | overlap-join ]{1,2}", toks)?.words;
+                Some([w[0].clone(), w[w.len() - 1].clone()])
+            };
+            let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
+            let ends = pair(&toks[..slash.unwrap_or(toks.len())])?;
+            let inner = match slash {
+                Some(i) => pair(&toks[i + 1..])?,
+                None => ends.clone(),
+            };
+            Some(
+                longs
+                    .iter()
+                    .copied()
+                    .zip(ends.into_iter().chain(inner))
+                    .collect(),
+            )
+        }
+        How::Both(one) => {
+            let all: Vec<String> = match props::find(one)? {
+                Prop::Long(l) => vec![read_long(l, toks)?.shown().to_string()],
+                Prop::Short(s) => {
+                    let given = expand(s, toks)?;
+                    let of = |l: &u16| match given.iter().find(|g| g.0 == *l) {
+                        Some(g) => g.1.clone(),
+                        None => props::long(*l).initial.into(),
+                    };
+                    props::longs_of(s).iter().map(of).collect()
+                }
+            };
+            Some(
+                longs
+                    .iter()
+                    .copied()
+                    .zip(all.iter().cycle().cloned())
+                    .collect(),
+            )
         }
         How::Radius => {
             let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
@@ -582,8 +910,8 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
                     return Some(longs.iter().map(none).collect());
                 }
             }
-            let out = whole("weight || style || small-caps", toks)?;
-            let off = ["weight", "style", "small-caps"]
+            let out = whole("weight || style || small-caps || position", toks)?;
+            let off = ["weight", "style", "small-caps", "position"]
                 .iter()
                 .zip(longs)
                 .filter(|(w, _)| !out.words.iter().any(|x| x == *w));
@@ -609,7 +937,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
         How::GridLines => {
             let lines: Vec<String> = toks
                 .split(|t| t.t == Token::Delim('/'))
-                .map(|l| whole("<grid-line>", l).map(|o| o.text()))
+                .map(|l| whole("<grid-line>", l).map(|o| grid_line(o.text())))
                 .collect::<Option<_>>()?;
             if lines.len() > longs.len() {
                 return None;
@@ -708,12 +1036,39 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             if let Some((_, c, w)) = whole_word {
                 return Some(vec![(longs[0], (*c).into()), (longs[1], (*w).into())]);
             }
-            let out = whole("<'white-space-collapse'> || <'text-wrap-mode'>", toks)?;
+            let g = "<'white-space-collapse'> || <'text-wrap-mode'> || <'white-space-trim'>";
+            let out = whole(g, toks)?;
             Some(given(&out))
         }
         // Only the words that every property takes.
         How::All => None,
     }
+}
+/// How wide columns are and how many there are, in any order: `auto` may be
+/// meant for either. How high they are comes after a slash.
+fn columns(longs: &[u16], toks: &[Tok]) -> Option<Vec<(u16, String)>> {
+    let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
+    let said = whole(
+        "[ auto | <length+> | <integer1> ]{1,2}",
+        &toks[..slash.unwrap_or(toks.len())],
+    )?;
+    let mut all = Vec::new();
+    for w in said.words.iter().filter(|w| *w != "auto") {
+        let is_count = whole("<integer1>", &value::tokens(w)).is_some();
+        let long = longs[usize::from(is_count)];
+        if all.iter().any(|(l, _)| *l == long) {
+            return None;
+        }
+        all.push((long, w.clone()));
+    }
+    if all.is_empty() {
+        all.push((longs[0], "auto".into()));
+    }
+    if let Some(i) = slash {
+        let high = whole("auto | <length+>", &toks[i + 1..])?;
+        all.push((longs[2], high.words.first()?.clone()));
+    }
+    Some(all)
 }
 const WHITE_SPACE: &[(&str, &str, &str)] = &[
     ("normal", "collapse", "wrap"),
@@ -734,7 +1089,135 @@ fn parts(out: &Out, name: &str) -> String {
         .collect();
     all.join(", ")
 }
+/// The lines in gaps, each with its width, style and color.
+fn rules(longs: &[u16], toks: &[Tok]) -> Option<Given> {
+    const ONE: &str = "<line-width> || <line-style> || <color>";
+    const MOST: usize = 10_000;
+    let mut out = [String::new(), String::new(), String::new()];
+    let mut has_auto = false;
+    let mut cur = Cur::new(toks);
+    let one = |cur: &mut Cur, out: &mut [String; 3], from: &str| -> Option<()> {
+        let said = grammar::read(&grammar::grammar(ONE), cur)?.words;
+        let mut said = said.into_iter().peekable();
+        let kinds = ["<line-width>", "<line-style>", "<color>"];
+        // The words come in the order of the grammar or in any other one.
+        let mut all = ["medium", "none", "currentcolor"].map(String::from);
+        for t in said.by_ref() {
+            let own = value::tokens(&t);
+            let i = kinds.iter().position(|g| whole(g, &own).is_some())?;
+            all[i] = t;
+        }
+        for (out, t) in out.iter_mut().zip(all) {
+            out.push_str(from);
+            out.push_str(&t);
+        }
+        Some(())
+    };
+    for n in 0..MOST {
+        let from = if n == 0 { "" } else { ", " };
+        if cur.function().is_none_or(|f| f != "repeat") {
+            one(&mut cur, &mut out, from)?;
+        } else {
+            let mut inner = cur.enter()?;
+            let count = match inner.take_word("auto") {
+                true if has_auto => return None,
+                true => {
+                    has_auto = true;
+                    "auto".to_string()
+                }
+                false => grammar::read(&grammar::grammar("<integer1>"), &mut inner)?.text(),
+            };
+            for out in &mut out {
+                out.push_str(from);
+                out.push_str("repeat(");
+                out.push_str(&count);
+            }
+            if inner.done() {
+                return None;
+            }
+            while !inner.done() {
+                inner.take(&Token::Comma).then_some(())?;
+                one(&mut inner, &mut out, ", ")?;
+            }
+            for out in &mut out {
+                out.push(')');
+            }
+        }
+        if cur.done() {
+            return Some(longs.iter().copied().zip(out).collect());
+        }
+        cur.take(&Token::Comma).then_some(())?;
+    }
+    None
+}
+/// What each of so many gaps gets of a list of lines. A part that is said again
+/// for as many as there are takes what the others leave; without one the list
+/// begins anew.
+pub fn for_gaps(list: &str, gaps: usize) -> Vec<&str> {
+    let (mut all, mut again): (Vec<&str>, Option<(usize, Vec<&str>)>) = (Vec::new(), None);
+    for part in commas(list) {
+        let inner = part
+            .strip_prefix("repeat(")
+            .and_then(|p| p.strip_suffix(')'));
+        let Some((n, rest)) = inner.and_then(|p| p.split_once(',')) else {
+            all.push(part);
+            continue;
+        };
+        let rest = commas(rest);
+        match n.trim().parse::<usize>() {
+            // More than there are gaps are never seen.
+            Ok(n) => {
+                let most = gaps.saturating_sub(all.len()).max(1);
+                all.extend(
+                    rest.iter()
+                        .cycle()
+                        .take(n.saturating_mul(rest.len()).min(most)),
+                );
+            }
+            Err(_) => again = Some((all.len(), rest)),
+        }
+    }
+    let (at, fill) = again.unwrap_or((all.len(), all.clone()));
+    let after = all.split_off(at.min(all.len()));
+    let left = gaps.saturating_sub(all.len() + after.len());
+    all.extend(fill.iter().cycle().take(left));
+    all.extend(after);
+    all.truncate(gaps);
+    all
+}
+/// Several lists of lines as one, empty when they do not have the same parts.
+fn put_rules(v: &[&str]) -> Option<String> {
+    let lists: Vec<Vec<&str>> = v.iter().map(|x| commas(x)).collect();
+    let count = lists.first()?.len();
+    if lists.iter().any(|l| l.len() != count) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for i in 0..count {
+        let inner = |l: &Vec<&'_ str>| -> Option<(String, String)> {
+            let (n, rest) = l[i]
+                .strip_prefix("repeat(")?
+                .strip_suffix(')')?
+                .split_once(',')?;
+            Some((n.into(), rest.trim().into()))
+        };
+        let all: Vec<Option<(String, String)>> = lists.iter().map(inner).collect();
+        let [a, b, c] = &all[..] else { return None };
+        out.push(match (a, b, c) {
+            (Some(a), Some(b), Some(c)) if a.0 == b.0 && b.0 == c.0 => {
+                format!("repeat({}, {})", a.0, put_rules(&[&a.1, &b.1, &c.1])?)
+            }
+            (None, None, None) => line([lists[0][i], lists[1][i], lists[2][i]]),
+            _ => return None,
+        });
+    }
+    Some(out.join(", "))
+}
 /// Lists with one entry for every layer.
+/// Whether the shorthand for animations sets this back without a way to say it.
+fn is_reset_only(n: &str) -> bool {
+    n.starts_with("animation-range") || n == "animation-timeline"
+}
 fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
     let longs = props::longs_of(s);
     let name = props::short(s).name;
@@ -789,10 +1272,41 @@ fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
             vals.push(tidy(*l, part.unwrap_or(long.initial).into()));
         }
     }
-    let all = all.into_iter().map(|(l, v)| (l, v.join(", ")));
-    Some(all.collect())
+    let text = |(l, v): (u16, Vec<String>)| match is_reset_only(props::long(l).name) {
+        true => (l, props::long(l).initial.into()),
+        false => (l, v.join(", ")),
+    };
+    Some(all.into_iter().map(text).collect())
 }
 
+/// Whether a word names a part of the way, and is none of the lengths.
+fn range_name(w: &str) -> bool {
+    w.starts_with(|c: char| c.is_ascii_alphabetic()) && !w.contains('(')
+}
+/// Where animations begin and end on their timelines. A part of the way that is
+/// named for the beginning alone is meant for the end as well.
+fn ranges(longs: &[u16], toks: &[Tok]) -> Option<Given> {
+    let mut all = [Vec::new(), Vec::new()];
+    let one = grammar::grammar("<range>");
+    let mut cur = Cur::new(toks);
+    loop {
+        let start = grammar::read(&one, &mut cur)?.text();
+        let end = grammar::read(&one, &mut cur).map(|o| o.text());
+        let named = words(&start).into_iter().next().unwrap_or_default();
+        let end = end.unwrap_or(if range_name(&named) {
+            named
+        } else {
+            "normal".into()
+        });
+        all[0].push(tidy(longs[0], start));
+        all[1].push(tidy(longs[1], end));
+        if !cur.take(&Token::Comma) {
+            break;
+        }
+    }
+    let lists = longs.iter().zip(all).map(|(l, v)| (*l, v.join(", ")));
+    cur.done().then(|| lists.collect())
+}
 fn font(longs: &[u16], toks: &[Tok]) -> Option<Given> {
     let system = [
         "caption",
@@ -813,7 +1327,7 @@ fn font(longs: &[u16], toks: &[Tok]) -> Option<Given> {
     let mut cur = Cur::new(toks);
     let mut all: Given = Vec::new();
     let first = [
-        ("font-style", "normal | italic | oblique <angle0>?"),
+        ("font-style", "normal | italic | oblique <slant>?"),
         ("font-variant-caps", "normal | small-caps"),
         ("font-weight", "normal | bold | bolder | lighter | <weight>"),
         (
@@ -881,21 +1395,20 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     let size = grammar::grammar("<track-size>");
     while !cur.done() {
         let mut c = cur;
-        if let Some(o) = grammar::read(&names, &mut c) {
+        let before = grammar::read(&names, &mut c);
+        if before.is_some() {
             cur = c;
-            // Names at the end of one row and the start of the next are one.
-            match heights.last_mut() {
-                Some(h) if h.starts_with('[') => {
-                    let more = o.text();
-                    *h = format!("{} {}", h.trim_end_matches(']'), &more[1..]);
-                }
-                _ => heights.push(o.text()),
+        }
+        // Names at the end of one row and the start of the next are one.
+        let before = before.map(|o| o.text()).unwrap_or_default();
+        match heights.last_mut() {
+            _ if before.is_empty() => {}
+            Some(h) if h.starts_with('[') => {
+                *h = format!("{} {}", h.trim_end_matches(']'), &before[1..]);
             }
+            _ => heights.push(before),
         }
         let Some(Token::Str(_)) = cur.peek() else {
-            if cur.done() {
-                break;
-            }
             return None;
         };
         let one = &cur.toks[cur.at..=cur.at];
@@ -912,7 +1425,7 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
         let mut c = cur;
         if let Some(o) = grammar::read(&names, &mut c) {
             cur = c;
-            heights.push(o.text());
+            heights.extend(Some(o.text()).filter(|t| !t.is_empty()));
         }
     }
     let areas = areas.join(" ");
@@ -920,10 +1433,7 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     let columns = match slash {
         Some(i) => {
             let o = whole("<track-list>", &toks[i + 1..])?.text();
-            if o.contains("repeat(") {
-                return None;
-            }
-            o
+            (!o.contains("repeat(")).then_some(o)?
         }
         None => "none".into(),
     };
@@ -975,6 +1485,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             }
         }
         How::By(_) => match props::short(s).name {
+            // It has always said both.
+            "text-emphasis" if v[1] != start(1) => v.join(" "),
             "marker" if v.iter().any(|x| *x != v[0]) => String::new(),
             "marker" => v[0].into(),
             "container" => match v[1] {
@@ -982,12 +1494,23 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 t => format!("{} / {t}", v[0]),
             },
             "offset" => {
-                let mut out: Vec<&str> = (0..4)
-                    .filter(|i| v[*i] != start(*i))
-                    .map(|i| v[i])
-                    .collect();
+                let turn = match v[3].strip_prefix("auto ").and_then(value::single) {
+                    Some((0.0, _)) => start(3),
+                    _ => v[3],
+                };
+                let v = [v[0], v[1], v[2], turn, v[4]];
+                let moves = v[2] != start(2) || v[3] != start(3);
+                // Without a path nothing could be said of what follows it.
+                let is_said = |i: usize| match i {
+                    1 => v[1] != start(1) || moves,
+                    i => v[i] != start(i),
+                };
+                let mut out: Vec<&str> = (0..4).filter(|i| is_said(*i)).map(|i| v[i]).collect();
                 if out.is_empty() {
-                    out.push(v[0]);
+                    out.push(match v[4] == start(4) {
+                        true => v[0],
+                        false => v[1],
+                    });
                 }
                 let out = out.join(" ");
                 if v[4] == start(4) {
@@ -996,9 +1519,45 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                     format!("{out} / {}", v[4])
                 }
             }
-            "animation-range" if v[1] == "normal" => v[0].into(),
-            "text-box" if v == ["trim-both", "auto"] => "trim-both".into(),
-            "columns" if v == ["auto", "auto"] => "auto".into(),
+            "position-try" if v[0] == start(0) => v[1].into(),
+            "position-try" => v.join(" "),
+            "animation-range" => {
+                let (starts, ends) = (commas(v[0]), commas(v[1]));
+                if starts.len() != ends.len() {
+                    return String::new();
+                }
+                let one = |(a, b): (&&str, &&str)| {
+                    let named = a.split(' ').next().unwrap_or(a);
+                    let is_named = range_name(named) && named != "normal";
+                    let goes_without = match is_named {
+                        true => *b == named,
+                        false => matches!(*b, "normal" | "100%"),
+                    };
+                    match goes_without {
+                        true => a.to_string(),
+                        false => format!("{a} {b}"),
+                    }
+                };
+                let all: Vec<String> = starts.iter().zip(&ends).map(one).collect();
+                all.join(", ")
+            }
+            "text-box" => match (v[0], v[1]) {
+                ("none", "auto") => "normal".into(),
+                (trim, "auto") => trim.into(),
+                ("trim-both", edge) => edge.into(),
+                (trim, edge) => format!("{trim} {edge}"),
+            },
+            "columns" => {
+                let said = v[..2].iter().filter(|x| **x != "auto");
+                let mut out = said.copied().collect::<Vec<_>>().join(" ");
+                if out.is_empty() {
+                    out.push_str("auto");
+                }
+                match v[2] {
+                    "auto" => out,
+                    high => format!("{out} / {high}"),
+                }
+            }
             _ => {
                 let said: Vec<&str> = (0..v.len())
                     .filter(|i| v[*i] != start(*i))
@@ -1025,6 +1584,19 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             line([v[0], v[2], v[4]])
         }
         How::Line => line([v[0], v[1], v[2]]),
+        How::Rules => put_rules(&v).unwrap_or_default(),
+        How::Insets => match v.iter().all(|x| *x == v[0]) {
+            true => v[0].into(),
+            false => format!("{} {} / {} {}", v[0], v[1], v[2], v[3]),
+        },
+        How::Both(one) => {
+            let half = v.len() / 2;
+            match props::find(one) {
+                _ if v[..half] != v[half..] => String::new(),
+                Some(Prop::Short(s)) => put_together(s, &vals[..half]),
+                _ => v[0].into(),
+            }
+        }
         How::Radius => {
             let all: Vec<Vec<String>> = v.iter().map(|x| words(x)).collect();
             let across: Vec<String> = all.iter().map(|w| w[0].clone()).collect();
@@ -1044,7 +1616,10 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             if v[1] != start(1) || w || o {
                 let mut t = v[1].to_string();
                 if w || o {
-                    t += &format!(" / {}", if w { v[2] } else { "1" });
+                    t += " /";
+                }
+                if w {
+                    t = format!("{t} {}", v[2]);
                 }
                 if o {
                     t += &format!(" / {}", v[3]);
@@ -1085,7 +1660,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             }
         }
         How::FontSynthesis => {
-            let on: Vec<&str> = ["weight", "style", "small-caps"]
+            let on: Vec<&str> = ["weight", "style", "small-caps", "position"]
                 .into_iter()
                 .zip(&v)
                 .filter(|(_, v)| **v == "auto")
@@ -1099,10 +1674,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 on.join(" ")
             }
         }
-        How::Flex => match v[..] {
-            ["0", "0", "auto"] => "none".into(),
-            _ => v.join(" "),
-        },
+        How::Flex => v.join(" "),
         How::GridLines => {
             let named = |s: &str| {
                 s != "auto"
@@ -1177,10 +1749,12 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
         }
         How::WhiteSpace => {
             let word = WHITE_SPACE.iter().find(|w| w.1 == v[0] && w.2 == v[1]);
-            match word {
+            match word.filter(|_| v[2] == "none") {
                 Some(w) => w.0.into(),
-                None if v[1] == "wrap" => v[0].into(),
-                None => v.join(" "),
+                None => {
+                    let said = (0..3).filter(|i| v[*i] != start(*i)).map(|i| v[i]);
+                    said.collect::<Vec<_>>().join(" ")
+                }
             }
         }
         How::All => String::new(),
@@ -1202,15 +1776,10 @@ fn line(v: [&str; 3]) -> String {
 /// other.
 fn place(x: &str, y: &str) -> String {
     let four = |s: &str, side: &str| {
-        let w = words(s);
-        if w.len() == 2 {
-            s.to_string()
-        } else if ["left", "right", "top", "bottom"].contains(&s) {
-            format!("{s} 0%")
-        } else if s == "center" {
-            format!("{side} 50%")
-        } else {
-            format!("{side} {s}")
+        let words_alone = ["left", "right", "top", "bottom", "center"];
+        match words(s).len() == 2 || words_alone.contains(&s) {
+            true => s.to_string(),
+            false => format!("{side} {s}"),
         }
     };
     if words(x).len() == 2 || words(y).len() == 2 {
@@ -1226,21 +1795,20 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
     let long = |n: &str| (0..longs.len()).find(|i| at(*i) == n);
     let mut out = Vec::new();
     for (i, l) in lists.iter().enumerate() {
-        let alone = matches!(
-            at(i),
-            "background-color" | "animation-range-start" | "animation-range-end"
-        );
+        let alone = at(i) == "background-color" || is_reset_only(at(i));
         if !alone && l.len() != count {
             return String::new();
         }
-        if at(i).starts_with("animation-range") && v[i] != "normal" {
+        if is_reset_only(at(i)) && v[i] != props::long(longs[i]).initial {
             return String::new();
         }
     }
     for k in 0..count {
-        let get = |n: &str| long(n).map_or("", |i| lists[i][k]);
+        let get = |n: &str| long(n).map_or("", |i| lists[i].get(k).unwrap_or(&lists[i][0]));
         let start = |n: &str| long(n).map_or("", |i| props::long(longs[i]).initial);
-        let said = |n: &str| get(n) != start(n);
+        // No length and none said come to the same.
+        let is_none = |n: &str| n == "animation-duration" && get(n) == "0s";
+        let said = |n: &str| get(n) != start(n) && !is_none(n);
         let mut w: Vec<String> = Vec::new();
         match name {
             "background" | "mask" => {
@@ -1289,15 +1857,31 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     w.push("none".into());
                 }
             }
+            "scroll-timeline" | "view-timeline" => {
+                for i in 0..longs.len() {
+                    if i == 0 || said(at(i)) {
+                        w.push(get(at(i)).into());
+                    }
+                }
+            }
             _ => {
                 let (length, delay) = (format!("{name}-duration"), format!("{name}-delay"));
                 for (i, _) in longs.iter().enumerate() {
                     let n = at(i);
-                    if n.starts_with("animation-range") {
+                    if is_reset_only(n) {
                         continue;
                     }
-                    // Of two times the first is the length.
-                    if said(n) || (n == length && said(&delay)) {
+                    // Of two times the first is the length. And a name that
+                    // is a word of another property is only read as one if
+                    // that has been said.
+                    let is_word = || {
+                        name == "animation" && n != "animation-name" && {
+                            let word = get("animation-name");
+                            word != "none"
+                                && grammar::parse(props::long(longs[i]).grammar, word).is_some()
+                        }
+                    };
+                    if said(n) || (n == length && said(&delay)) || is_word() {
                         w.push(get(n).into());
                     }
                 }
@@ -1361,10 +1945,14 @@ fn put_font(longs: &[u16], v: &[&str]) -> String {
             return String::new();
         }
         if n == "font-stretch" {
+            x = x
+                .strip_prefix("calc(")
+                .and_then(|x| x.strip_suffix(')'))
+                .unwrap_or(x);
             if let Some(w) = widths.iter().find(|w| w.0 == x) {
                 x = w.1;
             }
-            if x.ends_with('%') {
+            if x.contains('%') {
                 return String::new();
             }
             if x == "normal" {
@@ -1422,12 +2010,17 @@ fn put_grid_template(v: &[&str]) -> String {
 pub enum Holds {
     #[default]
     Properties,
+    /// Properties in a page from before the standards, where some lengths do
+    /// without a unit and some colours without their `#`.
+    OldProperties,
     /// Properties but those about animation, and nothing important.
     Keyframe,
     /// Of `@page`: the margins, and the size of the sheet.
     Page,
     /// Of `@position-try`: where a box is and how large.
     Place,
+    /// Of `@function`: what it comes to, and what it keeps to itself.
+    Function,
     /// The descriptors of another rule, by name and grammar.
     Descriptors(&'static [(&'static str, &'static str)]),
 }
@@ -1443,6 +2036,8 @@ pub struct Block {
     pub holds: Holds,
 }
 
+/// The name in `@function` for what it comes to.
+pub const RESULT: &str = "result";
 /// A custom property's value, `None` if it cannot be one.
 pub fn custom(src: &str, toks: &[Tok]) -> Option<Val> {
     if !keepable(toks) {
@@ -1458,10 +2053,14 @@ pub fn custom(src: &str, toks: &[Tok]) -> Option<Val> {
             return Some(Val::Text(s.to_ascii_lowercase().into()));
         }
     }
-    if later(toks).ok()? {
+    if later(src, toks).ok()? {
         return Some(Val::Var(text.into()));
     }
     Some(Val::Text(text.into()))
+}
+/// Whether a text is a value that a custom property may have.
+pub fn is_custom_value(src: &str, toks: &[Tok]) -> bool {
+    keepable(toks) && later(src, toks).is_ok()
 }
 /// Takes `!important` off the end.
 pub fn importance<'t, 'a>(toks: &'t [Tok<'a>]) -> (&'t [Tok<'a>], bool) {
@@ -1478,7 +2077,126 @@ pub fn importance<'t, 'a>(toks: &'t [Tok<'a>]) -> (&'t [Tok<'a>], bool) {
     (toks, false)
 }
 
+/// The properties whose lengths may do without a unit in an old page.
+const BARE_LENGTHS: &[&str] = &[
+    "background-position",
+    "border-bottom-width",
+    "border-left-width",
+    "border-right-width",
+    "border-spacing",
+    "border-top-width",
+    "border-width",
+    "bottom",
+    "clip",
+    "font-size",
+    "height",
+    "left",
+    "letter-spacing",
+    "margin",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "max-height",
+    "max-width",
+    "min-height",
+    "min-width",
+    "padding",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "right",
+    "text-indent",
+    "top",
+    "vertical-align",
+    "width",
+    "word-spacing",
+];
+/// Those whose colours may do without the `#`.
+const BARE_COLOURS: &[&str] = &[
+    "background-color",
+    "border-bottom-color",
+    "border-color",
+    "border-left-color",
+    "border-right-color",
+    "border-top-color",
+    "color",
+];
+/// The value as today's pages would write it, `None` where it has nothing
+/// that only an old page may say.
+fn mended<'a>(name: &str, toks: &[Tok<'a>]) -> Option<Vec<Tok<'a>>> {
+    let bare = |t: &Token<'a>| -> Option<Token<'a>> {
+        let (digits, short) = match t {
+            Token::Ident(s) => (s.to_string(), false),
+            Token::Number(n) if n.int => (n.value.to_string(), true),
+            Token::Dimension(n, unit) if n.int => (format!("{}{unit}", n.value), true),
+            _ => return None,
+        };
+        let hex = digits.bytes().all(|b| b.is_ascii_hexdigit());
+        let fits = matches!(digits.len(), 3 | 6);
+        if !hex || digits.len() > 6 || !(fits || short) {
+            return None;
+        }
+        // What was read as a number has lost its zeros.
+        let all = if short {
+            format!("{digits:0>6}")
+        } else {
+            digits
+        };
+        Some(Token::Hash(all.into(), false))
+    };
+    let colours = BARE_COLOURS.contains(&name);
+    if !colours && !BARE_LENGTHS.contains(&name) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut changed = false;
+    let mut out = toks.to_vec();
+    for k in &mut out {
+        if matches!(k.t, Token::Close(_)) {
+            depth = depth.saturating_sub(1);
+        }
+        // The one function that may hold such lengths is that of `clip`.
+        let new = match &k.t {
+            t if colours && depth == 0 => bare(t),
+            Token::Number(n) if !colours && (depth == 0 || (name == "clip" && depth == 1)) => {
+                Some(Token::Dimension(*n, "px".into()))
+            }
+            _ => None,
+        };
+        if k.t.closer().is_some() {
+            depth += 1;
+        }
+        if let Some(t) = new {
+            k.t = t;
+            changed = true;
+        }
+    }
+    changed.then_some(out)
+}
+
 impl Holds {
+    /// The kind of block that properties are in, in a page of this age.
+    pub fn of_page(old: bool) -> Holds {
+        if old {
+            Holds::OldProperties
+        } else {
+            Holds::Properties
+        }
+    }
+    pub fn is_plain(self) -> bool {
+        matches!(self, Holds::Properties | Holds::OldProperties)
+    }
+    /// Reads the value of a property as this block understands it.
+    fn value(self, p: Prop, src: &str, toks: &[Tok]) -> Option<Set> {
+        parse_tokens(p, src, toks).or_else(|| {
+            if self != Holds::OldProperties {
+                return None;
+            }
+            parse_tokens(p, src, &mended(props::name(p), toks)?)
+        })
+    }
     /// The grammar of a descriptor.
     fn descriptor(self, name: &str) -> Option<&'static str> {
         let list = match self {
@@ -1492,9 +2210,13 @@ impl Holds {
     /// Whether a property may stand here.
     fn takes(self, name: &str) -> bool {
         match self {
-            Holds::Properties => true,
+            Holds::Properties | Holds::OldProperties => true,
             Holds::Keyframe => {
-                !name.starts_with("animation") || name == "animation-timing-function"
+                let own = ["animation-timing-function", "animation-composition"];
+                let is_held = ["animation", "container"]
+                    .iter()
+                    .any(|h| name.starts_with(h));
+                !is_held || own.contains(&name)
             }
             Holds::Page => [
                 "margin",
@@ -1540,9 +2262,22 @@ impl Holds {
                             | "position-area"
                     )
             }
-            Holds::Descriptors(_) => false,
+            Holds::Function | Holds::Descriptors(_) => false,
         }
     }
+}
+/// Features of a font in the shortest way: one that is on needs no number.
+fn switches(text: &str) -> String {
+    let one = |l: &str| {
+        let l = l.trim();
+        let l = l.strip_suffix(" on").or(l.strip_suffix(" 1")).unwrap_or(l);
+        match l.strip_suffix(" off") {
+            Some(l) => format!("{l} 0"),
+            None => l.to_string(),
+        }
+    };
+    let all: Vec<String> = commas(text).into_iter().map(one).collect();
+    all.join(", ")
 }
 /// Reads the value of a descriptor from its text and the tokens of it.
 fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
@@ -1554,10 +2289,52 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
         .filter(|t| t.t != Token::White)
         .cloned()
         .collect();
-    if toks.is_empty() || !sound(&toks) {
+    if toks.is_empty() && g == "<any>" {
+        return Some(Val::Text("".into()));
+    }
+    if g == super::rules::SOURCE {
+        // A place that makes no sense takes none of the others with it.
+        let good = |one: &[Tok]| sound(one).then(|| whole(g, one)).flatten();
+        let all: Vec<String> = super::fill::split(&toks, &Token::Comma)
+            .into_iter()
+            .filter_map(|one| good(one).map(|o| o.text()))
+            .collect();
+        return (!all.is_empty()).then(|| Val::Text(all.join(", ").into()));
+    }
+    // A rule that is about no element has no siblings.
+    let is_count = |t: &Tok| {
+        let Token::Function(f) = &t.t else {
+            return false;
+        };
+        super::value::COUNTS
+            .iter()
+            .any(|c| f.eq_ignore_ascii_case(c))
+    };
+    if toks.is_empty() || !sound(&toks) || g != "<any>" && toks.iter().any(is_count) {
         return None;
     }
-    Some(Val::Text(whole(g, &toks)?.text().into()))
+    let text = whole(g, &toks)?.text();
+    // A sheet of paper stands upright if nothing is said.
+    let text = match text.strip_suffix(" portrait") {
+        Some(t) => t.into(),
+        None if g.contains("<feature-tag>") => switches(&text),
+        None => text,
+    };
+    // Numbers that only make sense in their order.
+    let numbers = |one: &str| -> Vec<f64> {
+        let numbers = words(one).into_iter();
+        numbers.filter_map(|w| w.parse().ok()).collect()
+    };
+    let parts = || commas(&text).into_iter().map(numbers);
+    let is_sound = match g {
+        super::rules::ADDED => {
+            let all: Vec<f64> = parts().flatten().collect();
+            all.windows(2).all(|w| w[0] > w[1])
+        }
+        super::rules::RANGES => parts().all(|p| p.len() < 2 || p[0] <= p[1]),
+        _ => true,
+    };
+    is_sound.then(|| Val::Text(text.into()))
 }
 
 impl Block {
@@ -1571,12 +2348,28 @@ impl Block {
         }
     }
     /// The name a declaration goes by here, for one that is not a property.
+    /// Whether a custom property of this name may be told here.
+    fn names_well(&self, name: &str) -> bool {
+        self.holds != Holds::Place
+            && name.len() != 2
+            && !name.contains(|c: char| c.is_ascii_whitespace())
+    }
     fn own(&self, name: &str) -> Option<Name> {
         if name.starts_with("--") {
             return Some(Name::Custom(name.into()));
         }
+        if self.is_result(name) {
+            return Some(Name::Custom(RESULT.into()));
+        }
         self.holds.descriptor(name)?;
+        if name.eq_ignore_ascii_case("font-width") {
+            return Some(Name::Custom("font-stretch".into()));
+        }
         Some(Name::Custom(name.to_ascii_lowercase().into()))
+    }
+    /// Whether this is what a function comes to, which is any value at all.
+    fn is_result(&self, name: &str) -> bool {
+        self.holds == Holds::Function && name.eq_ignore_ascii_case(RESULT)
     }
     /// Adds what one declaration says, as a style sheet does it: what comes
     /// later wins over what came before, unless that is important.
@@ -1597,8 +2390,12 @@ impl Block {
     /// `false` if it says nothing.
     pub fn read(&mut self, name: &str, src: &str, toks: &[Tok]) -> bool {
         let (toks, important) = importance(toks);
-        if name.starts_with("--") {
-            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+        if important && self.holds == Holds::Function {
+            return false;
+        }
+        let name = if self.is_result(name) { RESULT } else { name };
+        if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
+            if !self.names_well(name) {
                 return false;
             }
             let Some(v) = custom(src, toks) else {
@@ -1613,7 +2410,8 @@ impl Block {
             else {
                 return false;
             };
-            self.add(Name::Custom(name.to_ascii_lowercase().into()), v, important);
+            let name = self.own(name).expect("it has a grammar");
+            self.add(name, v, important);
             return true;
         }
         if important && matches!(self.holds, Holds::Keyframe | Holds::Place) {
@@ -1622,7 +2420,17 @@ impl Block {
         let Some(p) = props::find(name).filter(|p| self.holds.takes(props::name(*p))) else {
             return false;
         };
-        let Some(set) = parse_tokens(p, src, toks) else {
+        let mut said = toks.iter().filter(|t| !matches!(t.t, Token::White));
+        let word = match (said.next().map(|t| &t.t), said.next()) {
+            (Some(Token::Ident(w)), None) => &**w,
+            _ => "",
+        };
+        let Some(now) = props::from_old(name, word) else {
+            return false;
+        };
+        let said = (now != word).then(|| kobo_dom::token::all(now));
+        let (src, toks) = said.as_ref().map_or((src, toks), |t| (now, &t[..]));
+        let Some(set) = self.holds.value(p, src, toks) else {
             return false;
         };
         if set.len() > 40 {
@@ -1670,7 +2478,10 @@ impl Block {
             return d.map_or(String::new(), |d| d.val.shown().into());
         }
         match props::find(name) {
-            Some(Prop::Long(i)) => self.long(i).map_or(String::new(), |d| d.val.shown().into()),
+            Some(Prop::Long(i)) => self.long(i).map_or(String::new(), |d| {
+                let v = d.val.shown();
+                props::to_old(name, v).unwrap_or(v).into()
+            }),
             Some(Prop::Short(s)) => self.shorthand(s),
             None => String::new(),
         }
@@ -1703,10 +2514,17 @@ impl Block {
     }
     /// What `setProperty` does. `false` if nothing changed.
     pub fn set(&mut self, name: &str, value: &str, important: bool) -> bool {
-        let value = &*preprocess(value);
+        let value = preprocess(value);
+        let Some(value) = props::from_old(name, &value) else {
+            return false;
+        };
         let toks = kobo_dom::token::all(value);
-        if name.starts_with("--") {
-            if name.len() == 2 || name.contains(|c: char| c.is_ascii_whitespace()) {
+        if important && self.holds == Holds::Function {
+            return false;
+        }
+        let name = if self.is_result(name) { RESULT } else { name };
+        if self.holds == Holds::Function && name == RESULT || name.starts_with("--") {
+            if !self.names_well(name) {
                 return false;
             }
             let Some(v) = custom(value, &toks) else {
@@ -1721,7 +2539,7 @@ impl Block {
             return false;
         }
         let p = props::find(name).filter(|p| self.holds.takes(props::name(*p)));
-        let Some(set) = p.and_then(|p| parse_tokens(p, value, &toks)) else {
+        let Some(set) = p.and_then(|p| self.holds.value(p, value, &toks)) else {
             return false;
         };
         let mut changed = false;
@@ -2050,7 +2868,7 @@ mod tests {
             ("font", "italic bold 12px / 1.5 Arial, sans-serif"),
             ("border-radius", "1px 2px / 3px"),
             ("flex", "1 1 0%"),
-            ("flex", "none"),
+            ("flex", "0 0 auto"),
             ("grid-area", "1 / 2 / span 3"),
             ("grid-area", "main"),
             ("grid-template", "[a] \"x y\" 10px [b] \"z z\" / 1fr 2fr"),

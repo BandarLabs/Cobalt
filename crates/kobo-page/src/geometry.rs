@@ -4,9 +4,13 @@
 //! that is shown has one box with no size: scripts that take an element
 //! without any box for a hidden one then see what a person sees.
 
+use crate::boxes::glide::{self, Pace};
 use crate::boxes::scroll::{self, Pane};
+use crate::boxes::snap::Going;
 use crate::boxes::Boxes;
 use crate::conv::{self, this_document, this_element};
+use crate::css::cascade;
+use crate::focus::flat_ancestors;
 use crate::idl::{
     self, illegal_this, need, op, ro, rw, single, this_single, Attr, Interface, Method, INTERFACE,
 };
@@ -15,7 +19,7 @@ use crate::page::{page, wrap, wrap_or_null, Page};
 use crate::rect::Rect;
 use crate::ui::{self, Ui};
 use crate::window::Around;
-use kobo_dom::{local_name, NodeId};
+use kobo_dom::{local_name, ns, NodeId};
 use kobo_js::atom::Atom;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::heap::Marker;
@@ -73,6 +77,15 @@ fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
     o.into()
 }
 
+/// The element that a script asks for its place, with the page laid out.
+fn this_laid_out(vm: &mut Vm, c: &Call) -> Res<NodeId> {
+    layout::wait_for(vm, What::Boxes)?;
+    let n = this_element(vm, c)?;
+    if crate::boxes::unseen::ask(vm, n) {
+        layout::wait_for(vm, What::Boxes)?;
+    }
+    Ok(n)
+}
 /// The border box of an element that has one.
 pub fn box_of(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     layout::refresh_for_script(vm);
@@ -119,8 +132,7 @@ const ATTRS: &[Attr] = &[
 ];
 const METHODS: &[Method] = &[
     op("getClientRects", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let n = this_element(vm, c)?;
+        let n = this_laid_out(vm, c)?;
         let own = ask(vm, |b, p| b.has_box(n).then(|| b.rects(p, n)));
         let all = match own.flatten() {
             Some(all) => all,
@@ -129,8 +141,7 @@ const METHODS: &[Method] = &[
         Ok(rect_list(vm, &all))
     }),
     op("getBoundingClientRect", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let n = this_element(vm, c)?;
+        let n = this_laid_out(vm, c)?;
         let r = box_of(vm, n).unwrap_or_default();
         Ok(crate::rect::object(vm, r))
     }),
@@ -139,24 +150,25 @@ const METHODS: &[Method] = &[
         layout::wait_for(vm, What::Boxes)?;
         idl::promised(vm, |vm| {
             let n = this_element(vm, c)?;
-            let (rest, only_nearest) = scroll::wanted_rest(vm, c)?;
-            if page(vm).dom.node(n).connected {
-                scroll::into_view(vm, n, rest, only_nearest);
-                ui::want_shown(vm, n);
-            }
-            Ok(scroll::done(vm))
+            let (rest, only_nearest, pace) = scroll::wanted_rest(vm, c)?;
+            glide::promised(vm, |vm| {
+                if page(vm).dom.node(n).connected {
+                    scroll::into_view(vm, n, rest, only_nearest, pace);
+                    ui::want_shown(vm, n);
+                }
+                Ok(())
+            })
         })
     }),
     op("scrollIntoViewIfNeeded", 0, |vm, c| {
-        layout::wait_for(vm, What::Boxes)?;
-        let n = this_element(vm, c)?;
+        let n = this_laid_out(vm, c)?;
         let v = c.arg(vm, 0);
         let rest = match c.argc == 0 || vm.truthy(v) {
             true => scroll::Rest::CenterIfHidden,
             false => scroll::Rest::Nearest,
         };
         if page(vm).dom.node(n).connected {
-            scroll::into_view(vm, n, [rest; 2], false);
+            scroll::into_view(vm, n, [rest; 2], false, Pace::Auto);
             ui::want_shown(vm, n);
         }
         Ok(Value::UNDEFINED)
@@ -202,14 +214,10 @@ fn is_visible(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// Without a layout only the page itself is ever scrolled.
 fn scroll(vm: &mut Vm, c: &Call) -> Res<Value> {
     layout::wait_for(vm, What::Boxes)?;
-    idl::promised(vm, |vm| {
-        scroll_now(vm, c)?;
-        Ok(scroll::done(vm))
-    })
+    idl::promised(vm, |vm| glide::promised(vm, |vm| scroll_now(vm, c)))
 }
 fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     if !layout::is_there(page(vm)) {
         if root(page(vm)) == Some(n) {
             return ui::scroll_now(vm, c);
@@ -219,15 +227,14 @@ fn scroll_now(vm: &mut Vm, c: &Call) -> Res<()> {
     layout::refresh_for_script(vm);
     let pane = scroll::pane_of(page(vm), n);
     let old = pane.map_or((0.0, 0.0), |x| scroll::position(page(vm), x));
-    let to = scroll::wanted(vm, c, old, c.data == 1)?;
+    let (to, pace) = scroll::wanted(vm, c, old, c.data == 1)?;
     if let Some(pane) = pane {
-        scroll::go(vm, pane, to);
+        scroll::go_as(vm, pane, to, Going::of(c.data == 1), pace);
     }
     Ok(())
 }
 fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     layout::refresh_for_script(vm);
     let p = page(vm);
     let at = match layout::is_there(p) {
@@ -238,8 +245,7 @@ fn scrolled(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::num(if c.data == 0 { at.0 } else { at.1 }))
 }
 fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     let v = c.arg(vm, 0);
     let x = vm.to_number(v)?;
     let x = if x.is_finite() { x } else { 0.0 };
@@ -261,15 +267,13 @@ fn scroll_to_side(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn edge(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     let r = ask(vm, |b, p| b.client(p, n)).unwrap_or_default();
     Ok(Value::num(r[c.data as usize].round()))
 }
 /// Width and height of what is seen of an element, and of all that is in it.
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     let is_page = matches!(scroll::pane_of(page(vm), n), Some(Pane::Window(_)));
     let doc = page(vm).dom.node(n).doc;
     if is_page && doc == page(vm).main_doc() {
@@ -284,7 +288,7 @@ fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::num(if c.data % 2 == 0 { w } else { h }.round()));
     }
     let own = ask(vm, |b, p| {
-        let [_, _, mut w, mut h] = b.client(p, n);
+        let [mut w, mut h] = b.client_size(p, n);
         if is_page {
             if let Some([vw, vh]) = crate::boxes::view_of(p, doc) {
                 (w, h) = (vw, vh);
@@ -328,7 +332,8 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
     let p = page(vm);
     let doc = p.dom.node(n).doc;
     let body = p.dom.body(doc);
-    if !there || Some(n) == body || p.dom.document_element(doc) == Some(n) {
+    let is_body = p.dom.is_html(n, &local_name!("body"));
+    if !there || is_body || p.dom.document_element(doc) == Some(n) {
         return None;
     }
     let own = p.part_ref::<Boxes>();
@@ -362,8 +367,7 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
         })
 }
 fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
-    layout::wait_for(vm, What::Boxes)?;
-    let n = this_element(vm, c)?;
+    let n = this_laid_out(vm, c)?;
     if layout::own(page(vm)).is_none() {
         let r = box_of(vm, n).unwrap_or_default();
         let at = page(vm).part::<Ui>().scroll;
@@ -421,16 +425,25 @@ fn in_view(vm: &mut Vm, c: &Call) -> Res<Value> {
     }))
 }
 
-const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
-    let doc = this_document(vm, c)?;
+/// The element that scripts scroll a document by.
+pub fn scroller(vm: &mut Vm, doc: NodeId) -> Option<NodeId> {
     let dom = &page(vm).dom;
-    let is_old = dom
-        .document(doc)
-        .is_some_and(|d| d.quirks == kobo_dom::Quirks::Quirks);
+    let is_old = crate::document::is_old(dom, doc);
     let n = match is_old {
         true => dom.body(doc),
         false => dom.document_element(doc),
-    };
+    }?;
+    if is_old && layout::is_there(page(vm)) {
+        // A body that scrolls by itself does not stand for the page.
+        layout::refresh_for_script(vm);
+        let pane = scroll::pane_of(page(vm), n);
+        return matches!(pane, Some(Pane::Window(_))).then_some(n);
+    }
+    Some(n)
+}
+const DOCUMENT_ATTRS: &[Attr] = &[ro("scrollingElement", |vm, c| {
+    let doc = this_document(vm, c)?;
+    let n = scroller(vm, doc);
     Ok(wrap_or_null(vm, n))
 })];
 /// What is at a place in view, which documents and shadow roots tell.
@@ -473,21 +486,90 @@ fn at_point(vm: &mut Vm, c: &Call) -> Res<Vec<NodeId>> {
     let all = under(vm, doc, (x, y));
     Ok(seen_from(vm, root, all))
 }
+/// Whether a place is in what is seen of a document.
+pub fn is_in_view(p: &crate::page::Page, doc: NodeId, (x, y): (f64, f64)) -> bool {
+    let view = match crate::boxes::view_of(p, doc) {
+        Some([w, h]) => Rect::new(0.0, 0.0, w, h),
+        None if doc == p.main_doc() => layout::viewport(p),
+        None => return false,
+    };
+    // The lower and the right edge belong to what is not in view any more.
+    (0.0..view.width).contains(&x) && (0.0..view.height).contains(&y)
+}
+/// The one thing at a place in the window that `near` is in, for whoever knows
+/// that the page may have changed under it.
+pub fn hit(vm: &mut Vm, near: Option<NodeId>, at: (f64, f64)) -> Option<NodeId> {
+    let p = page(vm);
+    layout::own(p)?;
+    let mut doc = near.map_or(p.main_doc(), |n| p.dom.node(n).doc);
+    while let Some(f) = crate::frame::around(p, doc) {
+        doc = p.dom.node(f).doc;
+    }
+    under(vm, doc, at).first().copied()
+}
+/// What was opened over the page is touched wherever its backdrop is, and that
+/// is everywhere below it.
+fn backdrops(vm: &mut Vm, doc: NodeId, all: &mut Vec<NodeId>) {
+    let mut tops = crate::popover::top_layer(page(vm));
+    tops.retain(|&n| page(vm).dom.node(n).doc == doc);
+    let mut above = Vec::new();
+    for n in tops.into_iter().rev() {
+        above.push(n);
+        if !has_backdrop(vm, n) || all.contains(&n) {
+            continue;
+        }
+        let p = page(vm);
+        let is_above = |&e: &NodeId| flat_ancestors(p, e).any(|a| above.contains(&a));
+        let i = all.iter().position(|e| !is_above(e)).unwrap_or(all.len());
+        all.insert(i, n);
+    }
+}
+/// The parts of a drawing lie over the drawing itself.
+fn in_drawings(vm: &mut Vm, all: &mut Vec<NodeId>, at: (f64, f64)) {
+    let svg = local_name!("svg");
+    let is_one = |vm: &mut Vm, n: NodeId| {
+        let e = page(vm).dom.element(n);
+        e.is_some_and(|e| e.name.ns == ns!(svg) && e.name.local == svg)
+    };
+    let mut i = 0;
+    while i < all.len() {
+        if is_one(vm, all[i]) {
+            let parts = crate::svg::hit::under(vm, all[i], at);
+            let many = parts.len();
+            all.splice(i..i, parts);
+            i += many;
+        }
+        i += 1;
+    }
+}
+fn has_backdrop(vm: &mut Vm, n: NodeId) -> bool {
+    let name = kobo_dom::select::PseudoElement {
+        name: "backdrop".into(),
+        arg: None,
+    };
+    let k = (n, cascade::pseudo(vm, &std::rc::Rc::new(name)));
+    let mut says = |name: &str, word: &str| &*cascade::named(vm, k, name) == word;
+    !says("display", "none") && !says("pointer-events", "none") && says("visibility", "visible")
+}
 /// The elements of a document at a place in what is seen of it.
 pub fn under(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64)) -> Vec<NodeId> {
     layout::refresh_for_script(vm);
     let p = page(vm);
-    let view = match crate::boxes::view_of(p, doc) {
-        Some([w, h]) => Rect::new(0.0, 0.0, w, h),
-        None if doc == p.main_doc() => layout::viewport(p),
-        None => return Vec::new(),
-    };
-    // The lower and the right edge belong to what is not in view any more.
-    if !(0.0..view.width).contains(&x) || !(0.0..view.height).contains(&y) {
+    if !is_in_view(p, doc, (x, y)) {
         return Vec::new();
     }
     if layout::own(p).is_some() {
-        let mut all = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let mut found = ask(vm, |b, p| b.at(p, doc, (x, y))).unwrap_or_default();
+        let mut shapes = crate::boxes::shapes::Shapes::default();
+        found.retain(|f| shapes.leave(vm, f.node, (x, y)));
+        let mut all: Vec<NodeId> = found.iter().map(|f| f.node).collect();
+        // Drawings that let touches through themselves, but maybe not what is
+        // in them.
+        let passed = found.iter().filter(|f| !f.is_touched).map(|f| f.node);
+        let passed: Vec<NodeId> = passed.collect();
+        backdrops(vm, doc, &mut all);
+        in_drawings(vm, &mut all, (x, y));
+        all.retain(|n| !passed.contains(n) && !crate::focus::is_inert(page(vm), *n));
         let root = page(vm).dom.document_element(doc);
         if root.is_some_and(|r| !all.contains(&r)) {
             all.extend(root);
@@ -558,8 +640,28 @@ pub fn marked(vm: &mut Vm) -> Vec<Rect> {
         _ => Vec::new(),
     }
 }
+/// The first node with something in a range, and the one after the last.
+pub fn ends_of_walk(
+    dom: &kobo_dom::Dom,
+    start: (NodeId, u32),
+    end: (NodeId, u32),
+) -> (Option<NodeId>, Option<NodeId>) {
+    let behind = match dom.is_text(end.0) {
+        true => None,
+        false => dom.children(end.0).nth(end.1 as usize),
+    };
+    let behind = behind.or_else(|| dom.after(end.0, dom.root(end.0)));
+    let first = match dom.is_text(start.0) {
+        true => Some(start.0),
+        false => dom
+            .children(start.0)
+            .nth(start.1 as usize)
+            .or_else(|| dom.after(start.0, dom.root(start.0))),
+    };
+    (first, behind)
+}
 /// The boxes of all elements in a range, and those of the text between.
-fn range_rects(
+pub fn range_rects(
     vm: &mut Vm,
     (start, end): ((NodeId, u32), (NodeId, u32)),
     only_text: bool,
@@ -572,19 +674,8 @@ fn range_rects(
     // From the first node with something in the range to the one after it. A
     // range over a deep page has as many ends of elements in it as the page, so
     // each node is told by what it is and not by where it stands.
-    let behind = match dom.is_text(end.0) {
-        true => None,
-        false => dom.children(end.0).nth(end.1 as usize),
-    };
-    let behind = behind.or_else(|| dom.after(end.0, dom.root(end.0)));
+    let (mut at, behind) = ends_of_walk(dom, start, end);
     let not_whole: HashSet<NodeId> = std::iter::once(end.0).chain(dom.ancestors(end.0)).collect();
-    let mut at = match dom.is_text(start.0) {
-        true => Some(start.0),
-        false => dom
-            .children(start.0)
-            .nth(start.1 as usize)
-            .or_else(|| dom.after(start.0, dom.root(start.0))),
-    };
     let mut parts = Vec::new();
     while let Some(n) = at.filter(|&n| Some(n) != behind) {
         if dom.is_text(n) {

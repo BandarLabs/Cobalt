@@ -1,0 +1,48 @@
+# Only physical keys follow the layout. The writing screen stays clear.
+wait-for New book
+key ctrl+shift+n
+wait-for Chapter 1
+tap-at 500,40
+tap-id page-more
+tap Bluetooth keyboard
+wait-for Keyboard layout
+expect US English
+clean
+shot bluetooth-layout
+tap-id keyboard-layout
+wait-for US International
+clean
+shot layouts
+tap-id layout-us-intl
+wait-for US International
+tap Back
+keys Caf'e, ni~no
+expect Café, niño
+key enter
+keys C' est
+expect C'est
+key escape
+tap-id menu-0
+tap-id rename-0
+wait-for Chapter title
+keys 'Et'e
+key enter
+wait-for Été
+tap-id open-0
+restart
+wait-for Café, niño
+key enter
+keys Caf'e
+expect Café
+tap-at 500,40
+tap-id page-more
+tap Bluetooth keyboard
+wait-for US International
+tap-id keyboard-layout
+tap-id layout-de
+wait-for German · QWERTZ
+tap Back
+key enter
+keys yz[;
+expect zyüö
+expect Café, niño

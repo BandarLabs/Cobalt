@@ -110,7 +110,11 @@ pub fn number(n: f64) -> String {
     if n.is_infinite() {
         return if n > 0.0 { "infinity" } else { "-infinity" }.into();
     }
-    let r = (n * 1e6).round() / 1e6;
+    // One that is larger has no such small parts, and would only lose of its own.
+    let r = match n.abs() < 1e9 {
+        true => (n * 1e6).round() / 1e6,
+        false => n,
+    };
     if r == 0.0 {
         return "0".into();
     }
@@ -204,13 +208,17 @@ const UNITS: &[(&str, Kind)] = &[
 ];
 /// The unit in its usual spelling, with what it measures.
 pub fn unit(name: &str) -> Option<(&'static str, Kind)> {
-    UNITS
-        .iter()
-        .find(|u| u.0.eq_ignore_ascii_case(name))
-        .copied()
+    let &unit = UNITS.iter().find(|u| u.0.eq_ignore_ascii_case(name))?;
+    // Some lengths, such as a gradient's center, are resolved only at
+    // paint time. Layout needs to know about them before it measures the
+    // container, so it can refresh the inherited size on the first page.
+    if unit.0.starts_with("cq") {
+        SHARES.with(|s| s.set(true));
+    }
+    Some(unit)
 }
 /// The unit that all of its kind can be turned into, and how many of it one is.
-fn canonical(unit: &'static str) -> (&'static str, f64) {
+pub fn canonical(unit: &'static str) -> (&'static str, f64) {
     match unit {
         "cm" => ("px", 96.0 / 2.54),
         "mm" => ("px", 96.0 / 25.4),
@@ -268,6 +276,8 @@ pub struct Env {
     /// The container that `cqw` and `cqh` are shares of: the window, where
     /// there is none.
     pub around: [f64; 2],
+    /// Whether lines run from top to bottom.
+    pub vertical: bool,
 }
 thread_local! {
     /// Whether a length was ever told in shares of a container.
@@ -299,6 +309,7 @@ impl Env {
             SHARES.with(|s| s.set(true));
             [w, h] = self.around.map(|x| x / 100.0);
         }
+        let (i, b) = if self.vertical { (h, w) } else { (w, h) };
         Some(match unit {
             "px" => 1.0,
             "em" => self.em,
@@ -313,8 +324,10 @@ impl Env {
             "ric" => self.rem,
             "lh" => self.lh,
             "rlh" => self.rlh,
-            "vw" | "vi" | "svw" | "svi" | "lvw" | "lvi" | "dvw" | "dvi" | "cqw" | "cqi" => w,
-            "vh" | "vb" | "svh" | "svb" | "lvh" | "lvb" | "dvh" | "dvb" | "cqh" | "cqb" => h,
+            "vw" | "svw" | "lvw" | "dvw" | "cqw" => w,
+            "vh" | "svh" | "lvh" | "dvh" | "cqh" => h,
+            "vi" | "svi" | "lvi" | "dvi" | "cqi" => i,
+            "vb" | "svb" | "lvb" | "dvb" | "cqb" => b,
             "vmin" | "svmin" | "lvmin" | "dvmin" | "cqmin" => w.min(h),
             "vmax" | "svmax" | "lvmax" | "dvmax" | "cqmax" => w.max(h),
             _ => return None,
@@ -334,6 +347,9 @@ pub enum Calc {
     Func(&'static str, Vec<Calc>),
     /// A word in the place of an argument, as in `clamp(none, 1px, 2px)`.
     Word(&'static str),
+    /// The place of an element among its siblings, one of [`COUNTS`], or a part
+    /// of another color, one of [`COLOR_PARTS`].
+    Count(&'static str),
     /// A length that hangs on another box, `anchor()` or `anchor-size()`. It is
     /// known when everything is laid out.
     Far(Rc<str>),
@@ -355,11 +371,21 @@ fn slot(kind: Kind) -> Option<usize> {
 }
 /// The functions of arithmetic, by the name in lower case.
 pub fn is_math(name: &str) -> bool {
-    MATH.contains(&name) || matches!(name, "calc" | "-webkit-calc")
+    MATH.contains(&name) || matches!(name, "calc" | "-webkit-calc") || COUNTS.contains(&name)
 }
+/// Numbers that hang on where an element stands among others.
+pub const COUNTS: [&str; 2] = ["sibling-index", "sibling-count"];
+/// What the parts of a color are called where another is made from it. In sums
+/// they are only read with [`PART`] before them, which no page can write.
+pub const COLOR_PARTS: [&str; 13] = [
+    "r", "g", "b", "h", "s", "l", "w", "a", "c", "x", "y", "z", "alpha",
+];
+pub const PART: char = '\0';
+/// How far a sum goes that has no end.
+pub const MOST: f64 = 33_554_400.0;
 const MATH: &[&str] = &[
     "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan",
-    "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign",
+    "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "progress",
 ];
 
 impl Calc {
@@ -367,7 +393,7 @@ impl Calc {
     /// stands for, if it may mix with other things.
     pub fn read(cur: &mut Cur, percent: Option<Kind>) -> Option<(Calc, Kind)> {
         let name = cur.function()?;
-        if !is_math(&name) {
+        if !is_math(&name) && !is_far(&name) {
             return None;
         }
         let c = function(cur, percent, 0)?;
@@ -386,11 +412,11 @@ impl Calc {
             ][i],
             _ => return None,
         };
-        Some((c.simplify(), kind))
+        Some((c.reduce(percent.is_none()), kind))
     }
     fn kind(&self, percent: Option<Kind>) -> Option<Type> {
         match self {
-            Calc::Num(_, "") | Calc::Word(_) => Some([0; 7]),
+            Calc::Num(_, "") | Calc::Word(_) | Calc::Count(_) => Some([0; 7]),
             Calc::Far(_) => Some([0, 1, 0, 0, 0, 0, 0]),
             Calc::Num(_, u) => {
                 let k = if *u == "%" {
@@ -426,6 +452,13 @@ impl Calc {
                     .all(|c| c.kind(percent) == Some([0; 7]))
                     .then_some([0; 7]),
                 "sign" => all[0].kind(percent).map(|_| [0; 7]),
+                "progress" => {
+                    let t = same_kind(all, percent)?;
+                    let sum: i8 = t.iter().sum();
+                    // Of one kind, and not of a power of it.
+                    let is_one = t == [0; 7] || (sum == 1 && t.contains(&1));
+                    (is_one && t.iter().all(|p| *p >= 0)).then_some([0; 7])
+                }
                 _ => same_kind(all, percent),
             },
         }
@@ -434,17 +467,23 @@ impl Calc {
     /// The same with everything worked out that can be without knowing more.
     #[must_use]
     pub fn simplify(self) -> Calc {
+        self.reduce(false)
+    }
+    /// `shares` says that percentages are as good as numbers. Otherwise what
+    /// they are shares of may be below zero, which turns the least of them
+    /// into the largest.
+    fn reduce(self, shares: bool) -> Calc {
         match self {
             Calc::Num(n, u) => {
                 let (u, by) = canonical(u);
                 Calc::Num(n * by, u)
             }
-            Calc::Word(_) | Calc::Far(_) => self,
+            Calc::Word(_) | Calc::Far(_) | Calc::Count(_) => self,
             Calc::Sum(all) => {
                 let mut out: Vec<Calc> = Vec::new();
                 let mut work: Vec<Calc> = all.into_iter().rev().collect();
                 while let Some(c) = work.pop() {
-                    match c.simplify() {
+                    match c.reduce(shares) {
                         Calc::Sum(inner) => work.extend(inner.into_iter().rev()),
                         Calc::Num(n, u) => {
                             let same = out.iter_mut().find_map(|x| match x {
@@ -454,6 +493,19 @@ impl Calc {
                             match same {
                                 Some(m) => *m += n,
                                 None => out.push(Calc::Num(n, u)),
+                            }
+                        }
+                        // The same units many times over add up as one does.
+                        Calc::Product(p) if is_of_units(&p) => {
+                            let same = out.iter_mut().find_map(|x| match x {
+                                Calc::Product(o) if is_of_units(o) && o[1..] == p[1..] => {
+                                    Some(&mut o[0])
+                                }
+                                _ => None,
+                            });
+                            match (same, &p[0]) {
+                                (Some(Calc::Num(m, _)), Calc::Num(n, _)) => *m += n,
+                                _ => out.push(Calc::Product(p)),
                             }
                         }
                         c => out.push(c),
@@ -469,7 +521,7 @@ impl Calc {
                 let mut out = Vec::new();
                 let mut work: Vec<Calc> = all.into_iter().rev().collect();
                 while let Some(c) = work.pop() {
-                    match c.simplify() {
+                    match c.reduce(shares) {
                         Calc::Product(inner) => work.extend(inner.into_iter().rev()),
                         Calc::Num(m, "") => n *= m,
                         c => out.push(c),
@@ -514,19 +566,33 @@ impl Calc {
                         _ => {}
                     }
                 }
-                if n != 1.0 {
-                    out.insert(0, Calc::Num(n, ""));
+                if let Some(out) = of_units(n, &out) {
+                    return Calc::Product(out);
+                }
+                let is_num = |c: &Calc| matches!(c, Calc::Num(..));
+                match out.iter().position(is_num) {
+                    // One unit takes all the numbers there are.
+                    Some(i) if out.iter().filter(|c| is_num(c)).count() == 1 => {
+                        if let Calc::Num(m, u) = out.remove(i) {
+                            out.insert(0, Calc::Num(m * n, u));
+                        }
+                    }
+                    _ if n != 1.0 => out.insert(0, Calc::Num(n, "")),
+                    _ => {}
                 }
                 Calc::Product(out)
             }
-            Calc::Invert(c) => match c.simplify() {
+            Calc::Invert(c) => match c.reduce(shares) {
                 Calc::Num(n, "") => Calc::Num(1.0 / n, ""),
                 Calc::Invert(c) => *c,
                 c => Calc::Invert(Box::new(c)),
             },
             Calc::Func(name, all) => {
-                let all: Vec<Calc> = all.into_iter().map(Calc::simplify).collect();
-                work_out(name, &all).unwrap_or(Calc::Func(name, all))
+                let all: Vec<Calc> = all.into_iter().map(|c| c.reduce(shares)).collect();
+                match &all[..] {
+                    [one] if matches!(name, "min" | "max") => one.clone(),
+                    _ => work_out(name, &all, shares).unwrap_or(Calc::Func(name, all)),
+                }
             }
         }
     }
@@ -544,7 +610,7 @@ impl Calc {
                 Calc::Product(v) => Calc::Product(all(v)),
                 Calc::Invert(c) => Calc::Invert(Box::new(go(*c, env))),
                 Calc::Func(n, v) => Calc::Func(n, all(v)),
-                Calc::Word(_) | Calc::Far(_) => c,
+                Calc::Word(_) | Calc::Far(_) | Calc::Count(_) => c,
             }
         }
         go(self, env).simplify()
@@ -553,7 +619,7 @@ impl Calc {
     /// As it stands in a value: within `calc()` unless it is a function.
     pub fn write(&self) -> String {
         match self {
-            Calc::Func(..) => self.inner(false),
+            Calc::Func(..) | Calc::Count(_) | Calc::Far(_) => self.inner(false),
             Calc::Num(n, u) if !n.is_finite() && !u.is_empty() => {
                 format!("calc({} * 1{u})", number(*n))
             }
@@ -568,12 +634,18 @@ impl Calc {
             Calc::Num(n, "") if !n.is_finite() => number(*n),
             Calc::Num(n, u) => dimension(*n, u),
             Calc::Word(w) => (*w).into(),
+            Calc::Count(f) if COUNTS.contains(f) => format!("{f}()"),
+            Calc::Count(f) => (*f).into(),
             Calc::Far(t) => t.to_string(),
             Calc::Func(name, all) => {
                 let mut args: Vec<String> = all.iter().map(|c| c.inner(true)).collect();
                 // The way of rounding that goes without saying.
                 if *name == "round" && all[0] == Calc::Word("nearest") {
                     args.remove(0);
+                }
+                if all[0] == Calc::Word("no-clamp") {
+                    let word = args.remove(0);
+                    args[0] = format!("{word} {}", args[0]);
                 }
                 format!("{name}({})", args.join(", "))
             }
@@ -660,7 +732,47 @@ fn same_kind(all: &[Calc], percent: Option<Kind>) -> Option<Type> {
     }
     out
 }
-fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
+/// Whether these are a number and at least two units.
+fn is_of_units(all: &[Calc]) -> bool {
+    all.len() > 2
+        && matches!(all[0], Calc::Num(_, ""))
+        && all[1..].iter().all(|c| match c {
+            Calc::Num(n, u) => *n == 1.0 && !u.is_empty(),
+            Calc::Invert(c) => matches!(**c, Calc::Num(n, _) if n == 1.0),
+            _ => false,
+        })
+}
+/// One number and one of each unit there is, `None` where there is something
+/// else among them or only one unit.
+fn of_units(mut n: f64, all: &[Calc]) -> Option<Vec<Calc>> {
+    let mut out = vec![Calc::Num(n, "")];
+    for c in all {
+        match c {
+            Calc::Num(m, u) => {
+                n *= m;
+                out.push(Calc::Num(1.0, u));
+            }
+            Calc::Invert(c) => {
+                let Calc::Num(m, u) = **c else { return None };
+                n /= m;
+                out.push(Calc::Invert(Box::new(Calc::Num(1.0, u))));
+            }
+            _ => return None,
+        }
+    }
+    let unit = |c: &Calc| match c {
+        Calc::Num(_, u) => (0, *u),
+        Calc::Invert(c) => match **c {
+            Calc::Num(_, u) => (1, u),
+            _ => (1, ""),
+        },
+        _ => (0, ""),
+    };
+    out[0] = Calc::Num(n, "");
+    out[1..].sort_by_key(unit);
+    (out.len() > 2).then_some(out)
+}
+fn work_out(name: &'static str, all: &[Calc], shares: bool) -> Option<Calc> {
     let nums: Vec<(f64, &'static str)> = all
         .iter()
         .filter_map(|c| match c {
@@ -675,7 +787,7 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
     let u = nums[0].1;
     let same = nums.iter().all(|n| n.1 == u);
     // What a percentage is of may be below zero, which turns these around.
-    let known = same && u != "%";
+    let known = same && (shares || u != "%");
     let n = |i: usize| nums[i].0;
     let radians = |i: usize| {
         if nums[i].1 == "deg" {
@@ -689,7 +801,7 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
     let degrees = |x: f64| Some(Calc::Num(x.to_degrees(), "deg"));
     let nan = nums.iter().any(|n| n.0.is_nan());
     match name {
-        "min" | "max" | "clamp" | "hypot" | "abs" | "round" | "mod" | "rem" if !same => None,
+        "min" | "max" | "clamp" | "hypot" | "abs" | "round" | "mod" | "rem" if !known => None,
         "min" if nan => like(f64::NAN),
         "max" if nan => like(f64::NAN),
         "min" => like(nums.iter().fold(f64::INFINITY, |a, b| a.min(b.0))),
@@ -722,7 +834,7 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
                 return like(match how {
                     "up" if a > 0.0 => f64::INFINITY,
                     "down" if a < 0.0 => f64::NEG_INFINITY,
-                    _ => 0.0,
+                    _ => 0.0_f64.copysign(a),
                 });
             }
             let b = b.abs();
@@ -748,6 +860,23 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
                 a - b * (a / b).floor()
             })
         }
+        // How far the first is on the way from the second to the third.
+        "progress" if same => {
+            let (at, from, to) = (n(0), n(1), n(2));
+            let goes_on = words == 1;
+            let far = if from != to {
+                (at - from) / (to - from)
+            } else if at == from || !goes_on {
+                0.0
+            } else {
+                f64::INFINITY.copysign(at - from)
+            };
+            // Clamping would hide what is no number.
+            plain(match goes_on || far.is_nan() {
+                true => far,
+                false => far.clamp(0.0, 1.0),
+            })
+        }
         "hypot" => like(nums.iter().map(|n| n.0 * n.0).sum::<f64>().sqrt()),
         "abs" if known => like(n(0).abs()),
         "sign" if known => plain(if n(0) == 0.0 { n(0) } else { n(0).signum() }),
@@ -761,8 +890,12 @@ fn work_out(name: &'static str, all: &[Calc]) -> Option<Calc> {
         "pow" => plain(n(0).powf(n(1))),
         "sqrt" => plain(n(0).sqrt()),
         "exp" => plain(n(0).exp()),
+        // Nothing is a power of one, and nothing below zero is less than that.
         "log" => plain(if nums.len() > 1 {
-            n(0).ln() / n(1).ln()
+            match n(1) == 1.0 {
+                true => f64::NAN,
+                false => n(0).ln() / n(1).ln() + 0.0,
+            }
         } else {
             n(0).ln()
         }),
@@ -781,6 +914,75 @@ fn tidy(x: f64) -> f64 {
 /// Brackets deeper than this are not arithmetic any more.
 const DEEP: usize = 64;
 
+const FAR_SIZES: [&str; 6] = [
+    "width",
+    "height",
+    "block",
+    "inline",
+    "self-block",
+    "self-inline",
+];
+const FAR_SIDES: [&str; 11] = [
+    "inside",
+    "outside",
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "start",
+    "end",
+    "self-start",
+    "self-end",
+    "center",
+];
+/// `anchor()` and `anchor-size()`: whose side or size it is, which of them, and
+/// after a comma what is taken if there is none. The name comes first in what is
+/// written.
+fn far_off(name: &str, inner: &mut Cur) -> Option<Calc> {
+    let is_size = name == "anchor-size";
+    let (mut whose, mut which) = (None, None);
+    while !inner.done() && inner.peek() != Some(&Token::Comma) {
+        match inner.peek()? {
+            Token::Ident(s) if s.starts_with("--") && whose.is_none() => {
+                whose = Some(super::grammar::escaped(s));
+                inner.at += 1;
+            }
+            Token::Ident(s) if which.is_none() => {
+                let all = if is_size { &FAR_SIZES[..] } else { &FAR_SIDES };
+                let known = all.iter().find(|w| s.eq_ignore_ascii_case(w))?;
+                which = Some((*known).to_string());
+                inner.at += 1;
+            }
+            _ if is_size && whose.is_none() && which.is_none() => break,
+            _ if which.is_none() && !is_size => {
+                which = Some(numeric(inner, &[Kind::Percent], None, false)?);
+            }
+            _ => return None,
+        }
+    }
+    if which.is_none() && !is_size {
+        return None;
+    }
+    let mut out: Vec<String> = whose.into_iter().chain(which).collect();
+    out = vec![out.join(" ")];
+    // What it is without such a box may stand alone.
+    let is_alone = is_size && out[0].is_empty() && !inner.done();
+    if is_alone {
+        out.clear();
+    }
+    if is_alone || inner.take(&Token::Comma) {
+        out.push(numeric(inner, &[Kind::Length, Kind::Percent], None, false)?);
+    }
+    let text = format!("{name}({})", out.join(", "));
+    inner.done().then(|| Calc::Far(text.into()))
+}
+/// Whether a function is one of those that hang on another box.
+pub fn is_far(name: &str) -> bool {
+    ["anchor", "anchor-size"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+}
+
 fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
     if depth > DEEP {
         return None;
@@ -792,8 +994,10 @@ fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> 
         return inner.done().then_some(c);
     }
     if matches!(&*name, "anchor" | "anchor-size") && percent == Some(Kind::Length) {
-        let what = super::grammar::plain(inner.toks);
-        return Some(Calc::Far(format!("{name}({what})").into()));
+        return far_off(&name, &mut inner);
+    }
+    if let Some(c) = COUNTS.iter().find(|c| **c == name) {
+        return inner.done().then_some(Calc::Count(c));
     }
     let name = *MATH.iter().find(|m| **m == name)?;
     let mut args = Vec::new();
@@ -805,6 +1009,9 @@ fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> 
             return None;
         }
         args.push(Calc::Word(how.unwrap_or("nearest")));
+    }
+    if name == "progress" && inner.take_word("no-clamp") {
+        args.push(Calc::Word("no-clamp"));
     }
     loop {
         if name == "clamp" && inner.take_word("none") {
@@ -825,6 +1032,7 @@ fn function(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> 
         "round" => args.len() == 3 || (args.len() == 2 && args[1].kind(percent) == Some([0; 7])),
         "mod" | "rem" | "atan2" | "pow" => args.len() == 2,
         "log" => args.len() <= 2,
+        "progress" => args.len() == 3 + usize::from(matches!(args[0], Calc::Word(_))),
         _ => args.len() == 1,
     };
     good.then_some(Calc::Func(name, args))
@@ -877,6 +1085,10 @@ fn atom(cur: &mut Cur, percent: Option<Kind>, depth: usize) -> Option<Calc> {
         Token::Number(x) => n(x, ""),
         Token::Percent(x) => n(x, "%"),
         Token::Dimension(x, u) => n(x, unit(u)?.0),
+        Token::Ident(s) if s.starts_with(PART) => {
+            let known = |p: &&&str| s[1..].eq_ignore_ascii_case(p);
+            Some(Calc::Count(COLOR_PARTS.iter().find(known)?))
+        }
         Token::Ident(s) => {
             let x = match &*s.to_ascii_lowercase() {
                 "e" => std::f64::consts::E,
@@ -936,17 +1148,23 @@ pub fn numeric(cur: &mut Cur, kinds: &[Kind], low: Option<f64>, int: bool) -> Op
                 .find(|&k| has(k))
                 .filter(|_| has(Kind::Percent));
             let from = cur.at;
+            let is_alone = cur.function().is_some_and(|f| COUNTS.contains(&&*f));
             let read = Calc::read(cur, mixed);
-            let Some((c, _)) = read.filter(|r| has(r.1)) else {
+            // Where no percentage may stand there is none in arithmetic either.
+            // Some come to a number by themselves, so that nothing is left of them.
+            let is_share = |t: &Tok| matches!(t.t, Token::Percent(_));
+            let is_sound = mixed.is_some()
+                || has(Kind::Percent)
+                || !cur.toks[from..cur.at.max(from)].iter().any(is_share);
+            let Some((c, _)) = read.filter(|r| has(r.1) && is_sound) else {
                 cur.at = from;
                 return None;
             };
-            return Some(match c {
-                Calc::Num(n, "") if int && n.is_finite() => {
-                    let n = (n + 0.5).floor();
-                    Calc::Num(n.clamp(f64::from(i32::MIN), f64::from(i32::MAX)), "").write()
-                }
-                c => c.write(),
+            // What is out of range, or no whole number, is put right when the
+            // value is worked out.
+            return Some(match is_alone {
+                true => c.inner(true),
+                false => c.write(),
             });
         }
         _ => return None,
@@ -1005,6 +1223,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn progress_says_how_far_one_value_is_between_two_others() {
+        assert_eq!(
+            length("calc(progress(30px, 10px, 50px) * 8px)").as_deref(),
+            Some("calc(4px)")
+        );
+        assert_eq!(
+            length("calc(progress(90px, 10px, 50px) * 8px)").as_deref(),
+            Some("calc(8px)")
+        );
+        let on = "calc(progress(no-clamp 90px, 10px, 50px) * 8px)";
+        assert_eq!(length(on).as_deref(), Some("calc(16px)"));
+        assert_eq!(length("calc(progress(1px, 0deg, 2px) * 8px)"), None);
+        assert_eq!(length("calc(progress(1px, 2px) * 8px)"), None);
+    }
     #[test]
     fn numbers_are_written_without_what_adds_nothing() {
         assert_eq!(number(-0.0), "0");

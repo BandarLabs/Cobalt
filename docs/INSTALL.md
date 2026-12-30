@@ -153,6 +153,9 @@ fails, the previous version stays in place.
 
 ## Updating
 
+Before an update or repair, [check your backup](companion-cli.md#restore-a-backup).
+Keep separate copies of books and articles on the reader’s drive.
+
 - **Cobalt**: use **Settings → Software update** on the Kobo. Settings also
   switches between Stable and Beta, keeping your apps and data.
 - **Apps**: use **App Store**.

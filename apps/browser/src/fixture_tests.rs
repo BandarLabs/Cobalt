@@ -181,7 +181,9 @@ fn visit(path: &str) -> AppRunner<Browser> {
         let result = kobo_net::fetch_from_controlled(
             &url.to_string(),
             0,
-            fetch::MAX_PAGE_BYTES,
+            // As much as a runtime sends to an application that it has told of
+            // nothing longer.
+            4 * 1024 * 1024,
             None,
             &[],
             kobo_net::RequestOptions {
@@ -235,7 +237,7 @@ fn every_kind_of_server_reply_ends_on_a_screen_that_says_what_happened() {
         ("/drop", "failed: Unreachable"),
         // A body longer than its Content-Length is read to the length.
         ("/long", "page: Fixture page"),
-        // 16 MB of gzip in 16 KB stops at the page ceiling, not in memory.
+        // 16 MB of gzip in 16 KB stops at what can be sent, not in memory.
         ("/bomb", "failed: TooLarge"),
         // The runtime gives up after five redirects and does not say why,
         // so a loop reads as a host that did not answer.

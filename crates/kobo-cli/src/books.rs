@@ -112,7 +112,7 @@ const MAX_FOLDER_DEPTH: usize = kobo_policy::library::MAX_DEPTH;
 
 /// The suffixes Books lists a file by, longest first where one ends another,
 /// so `.kepub.epub` is never read as `.epub`.
-const SUFFIXES: [&str; 18] = [
+const SUFFIXES: [&str; 19] = [
     ".mp3",
     ".m4b",
     ".m4a",
@@ -125,6 +125,7 @@ const SUFFIXES: [&str; 18] = [
     ".kepub.epub",
     ".epub",
     ".markdown",
+    ".commonmark",
     ".md",
     ".xhtml",
     ".html",

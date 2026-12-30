@@ -7,7 +7,7 @@
 use super::bundled::{Bundled, COUNT};
 use super::matching::{holds, Span};
 use kobo_flow::text::Grown;
-use rustybuzz::ttf_parser::Face;
+use rustybuzz::ttf_parser::{Face, GlyphId};
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
@@ -122,47 +122,56 @@ pub fn has(letters: &[Span], c: u32) -> bool {
     char::from_u32(c).is_some_and(|c| holds(letters, plain(c).into()))
 }
 
-/// A piece of a large sign: the file, the shape in it, how much larger it is
-/// than the letters, and where its line begins, from the first corner.
+/// Where a piece comes from: one of the files that come along, or the font that
+/// the letter itself is from.
+#[derive(Clone, Copy, Debug)]
+pub enum From {
+    File(usize),
+    Own,
+}
+/// A piece of a large sign: the shape, how much larger it is than the letters,
+/// and where its line begins, from the first corner.
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
-    pub file: usize,
+    pub from: From,
     pub glyph: u16,
     pub scale: f32,
     pub at: [f32; 2],
 }
 /// The sides of a shape and its width, in units of the em.
 #[derive(Clone, Copy)]
-struct Shape {
-    glyph: u16,
-    wide: f32,
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
+pub struct Shape {
+    pub glyph: u16,
+    pub wide: f32,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
 }
 impl Shape {
-    fn high(&self) -> f32 {
+    pub fn of(face: &Face, g: GlyphId) -> Option<Shape> {
+        let b = face.glyph_bounding_box(g)?;
+        let em = f32::from(face.units_per_em()).max(1.0);
+        let part = |x: i16| f32::from(x) / em;
+        Some(Shape {
+            glyph: g.0,
+            wide: f32::from(face.glyph_hor_advance(g)?) / em,
+            left: part(b.x_min),
+            top: part(b.y_max),
+            right: part(b.x_max),
+            bottom: part(b.y_min),
+        })
+    }
+    pub fn high(&self) -> f32 {
         self.top - self.bottom
     }
 }
 fn shape(file_number: usize, c: char) -> Option<Shape> {
     let face = Face::parse(file(file_number).bytes, 0).ok()?;
-    let g = face.glyph_index(c)?;
-    let b = face.glyph_bounding_box(g)?;
-    let em = f32::from(face.units_per_em());
-    let part = |x: i16| f32::from(x) / em;
-    Some(Shape {
-        glyph: g.0,
-        wide: f32::from(face.glyph_hor_advance(g)?) / em,
-        left: part(b.x_min),
-        top: part(b.y_max),
-        right: part(b.x_max),
-        bottom: part(b.y_min),
-    })
+    Shape::of(&face, face.glyph_index(c)?)
 }
 /// No sign is made larger than so many times the letters, whatever a page asks.
-const MOST: f32 = 200.0;
+pub const MOST: f32 = 400.0;
 
 /// A sign at least so high, or so long, in units of the em; see
 /// [`kobo_flow::Fonts::grown`].
@@ -181,14 +190,35 @@ fn one(file: usize, s: Shape, scale: f32) -> (Grown, Vec<Piece>) {
         lean: 0.0,
     };
     let piece = Piece {
-        file,
+        from: From::File(file),
         glyph: s.glyph,
         scale,
         at: [0.0, s.top * scale],
     };
     (grown, vec![piece])
 }
+/// The numbers of the files that formulas have here.
+pub fn files() -> impl Iterator<Item = usize> {
+    COUNT..COUNT + NAMES.len()
+}
 fn high(sign: char, size: f32) -> Option<(Grown, Vec<Piece>)> {
+    if sign == '\u{2aff}' && size > 0.0 {
+        // A bar with a hollow middle is a box, and that is two brackets.
+        let (left, mut all) = high('[', size)?;
+        let (right, more) = high(']', size)?;
+        let by = left.wide * 0.6;
+        all.extend(more.into_iter().map(|p| Piece {
+            at: [p.at[0] + by, p.at[1]],
+            ..p
+        }));
+        return Some((
+            Grown {
+                wide: by + right.wide,
+                ..left
+            },
+            all,
+        ));
+    }
     let c = match sign {
         '|' | '\u{2758}' => '\u{2223}',
         '\u{2016}' => '\u{2225}',
@@ -296,7 +326,7 @@ fn stack(parts: &Parts, size: f32) -> Option<(Grown, Vec<Piece>)> {
     let mut out = Vec::new();
     let mut put = |(file, s): (usize, Shape), y: f32| {
         out.push(Piece {
-            file,
+            from: From::File(file),
             glyph: s.glyph,
             scale: 1.0,
             at: [0.0, y + s.top],
@@ -405,7 +435,7 @@ fn long(sign: char, size: f32) -> Option<(Grown, Vec<Piece>)> {
     let mut out = Vec::new();
     let mut put = |s: Shape, x: f32, scale: f32| {
         out.push(Piece {
-            file: n,
+            from: From::File(n),
             glyph: s.glyph,
             scale,
             at: [x - s.left * scale, top],

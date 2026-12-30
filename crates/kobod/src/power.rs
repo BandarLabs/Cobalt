@@ -27,6 +27,8 @@ pub enum State {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SleepReason {
+    /// Save the apps, then let the stock reader take over USB storage.
+    FullStorage,
     PowerButton,
     Cover,
     Idle,
@@ -240,6 +242,9 @@ impl Power {
         if self.state != State::Preparing {
             return None;
         }
+        // The stock reader must own the filesystem and the USB controller.
+        // Never take the in-place sleep shortcut, even after owner patience.
+        let suspend_supported = suspend_supported && self.reason != Some(SleepReason::FullStorage);
         let mut lifted = true;
         match conditions.refusal(now) {
             Some(Refusal::Input) if self.put_down_by_hand() => lifted = suspend_supported,
@@ -810,6 +815,36 @@ mod tests {
         assert_eq!(button.event(false, false), None);
         assert_eq!(button.event(true, false), None);
         assert_eq!(button.event(false, false), Some(ButtonAction::Sleep));
+    }
+
+    #[test]
+    fn full_storage_waits_for_every_save_and_hands_back_even_on_a_sleep_capable_reader() {
+        let mut power = Power::default();
+        power
+            .begin(&[1, 2], 0, SleepReason::FullStorage, quiet())
+            .unwrap();
+        let generation = power.generation();
+        assert_eq!(power.acknowledge(1, generation, true), None);
+        assert_eq!(power.poll(1, quiet(), true), None);
+        assert_eq!(power.acknowledge(2, generation, true), None);
+        assert_eq!(
+            power.poll(2, quiet(), true),
+            Some(Effect::Handback { generation })
+        );
+    }
+
+    #[test]
+    fn a_failed_save_keeps_storage_with_cobalt() {
+        let mut power = Power::default();
+        power
+            .begin(&[1], 0, SleepReason::FullStorage, quiet())
+            .unwrap();
+        assert!(matches!(
+            power.acknowledge(1, power.generation(), false),
+            Some(Effect::Resume { .. })
+        ));
+        assert_eq!(power.state(), State::Awake);
+        assert_eq!(power.poll(2, quiet(), true), None);
     }
 
     fn quiet() -> Conditions {

@@ -1,20 +1,35 @@
 //! Acting on a page the way the tests' own driver asks for it, through the
 //! functions a program uses.
 
+use kobo_dom::{NodeId, Text};
 use kobo_js::{Call, Res, Value, Vm};
 use kobo_page::conv;
-use kobo_page::cookies::Jar;
-use kobo_page::page::page;
-use kobo_page::shell::{set_shell, Shell};
+use kobo_page::cookies::{Jar, SameSite};
+use kobo_page::page::{page, Part};
+use kobo_page::shell::{set_shell, Change, Kept, Memory, Shell};
+use kobo_page::typing;
 use kobo_page::ui::{self, Key, PointerKind};
 use std::sync::{Arc, Mutex};
 
 /// Served in the place of `/resources/testdriver-vendor.js`.
 pub const SCRIPT: &str = include_str!("driver.js");
 
-/// The cookies of a test, which its requests and its scripts share.
-struct Cookies(Arc<Mutex<Jar>>);
-impl Shell for Cookies {
+/// The cookies of a test, which its requests and its scripts share, and what it
+/// keeps in databases.
+struct Around(Arc<Mutex<Jar>>, Memory);
+impl Shell for Around {
+    fn databases(&mut self, origin: &str) -> Vec<(Text, Vec<u8>)> {
+        self.1.databases(origin)
+    }
+    fn records(&mut self, origin: &str, database: &Text) -> Vec<(u32, Vec<u8>)> {
+        self.1.records(origin, database)
+    }
+    fn record(&mut self, o: &str, database: &Text, store: u32, key: &[u8]) -> Option<Vec<u8>> {
+        self.1.record(o, database, store, key)
+    }
+    fn keep(&mut self, origin: &str, database: &Text, changes: &[Change]) -> Kept {
+        self.1.keep(origin, database, changes)
+    }
     fn cookies(&mut self, url: &str) -> String {
         self.0.lock().expect("no thread panics").get(url, true)
     }
@@ -27,9 +42,62 @@ impl Shell for Cookies {
     fn sockets(&mut self) -> bool {
         true
     }
+    fn may_fill(&mut self) -> bool {
+        true
+    }
+}
+/// The same, for the driver itself.
+struct Cookies(Arc<Mutex<Jar>>);
+impl Default for Cookies {
+    fn default() -> Cookies {
+        Cookies(Arc::new(Mutex::new(Jar::new())))
+    }
+}
+impl Part for Cookies {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+/// All cookies as a program outside sees them.
+fn all_cookies(vm: &mut Vm) -> Value {
+    let jar = page(vm).part::<Cookies>().0.clone();
+    let all = jar.lock().expect("no thread panics").all().to_vec();
+    let mut list = Vec::new();
+    for c in all {
+        let site = match c.same_site {
+            SameSite::Default | SameSite::Lax => "Lax",
+            SameSite::None => "None",
+            SameSite::Strict => "Strict",
+        };
+        let texts = [&c.name, &c.value, &c.path, &c.domain, site].map(|t| {
+            let t = vm.new_str(t);
+            vm.root(t);
+            t
+        });
+        let [name, value, path, domain, site] = texts;
+        let expiry = c.expires.map_or(Value::UNDEFINED, |t| Value::num(t as f64));
+        let fields = [
+            ("name", name),
+            ("value", value),
+            ("path", path),
+            ("domain", domain),
+            ("sameSite", site),
+            ("secure", Value::bool(c.secure)),
+            ("httpOnly", Value::bool(c.http_only)),
+            ("expiry", expiry),
+        ];
+        let one = conv::dict(vm, &fields);
+        vm.root(one.into());
+        list.push(one.into());
+    }
+    vm.new_array(list).into()
 }
 pub fn share_cookies(vm: &mut Vm, jar: Arc<Mutex<Jar>>) {
-    set_shell(vm, Box::new(Cookies(jar)));
+    page(vm).part::<Cookies>().0 = jar.clone();
+    set_shell(vm, Box::new(Around(jar, Memory::default())));
 }
 
 /// `__act(what, ...)`: does something once the script is done, as a person can
@@ -59,6 +127,29 @@ pub fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(promise.into())
 }
 
+/// What a script says of a place in a frame, as a place in the whole window.
+fn place(vm: &mut Vm, named: Option<NodeId>, mut at: (f64, f64)) -> (f64, f64) {
+    let p = page(vm);
+    let mut doc = named.map(|n| p.dom.node(n).doc);
+    while let Some(f) = doc.and_then(|d| kobo_page::frame::around(p, d)) {
+        let shows = kobo_page::intersection::root_rect(p, Some(f));
+        at = (at.0 + shows.x, at.1 + shows.y);
+        doc = Some(p.dom.node(f).doc);
+    }
+    at
+}
+/// What is at a place. Something without a box or a size is never found by its
+/// place, and stays what the test named.
+fn hit(vm: &mut Vm, named: Option<NodeId>, at: (f64, f64)) -> Option<NodeId> {
+    let own = kobo_page::layout::element(page(vm), named?);
+    let p = page(vm);
+    let is_all = named.is_some_and(|n| p.dom.document_element(p.dom.node(n).doc) == named);
+    if !is_all && own.is_none_or(|b| b.border.width * b.border.height == 0.0) {
+        return named;
+    }
+    kobo_page::geometry::hit(vm, named, at).or(named)
+}
+
 fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
     let arg = |i: usize| job.get(i).copied().unwrap_or(Value::UNDEFINED);
     let what = vm.to_text(arg(0))?;
@@ -74,8 +165,13 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
         }
         "move" => {
             let id = vm.to_int32(arg(1))?;
-            let under = conv::as_node(vm, arg(2));
             let at = (number(vm, 3)?, number(vm, 4)?);
+            // What a test names may be covered by something, or stand for
+            // something in its own tree. Without a layout there is only the
+            // name.
+            let named = conv::as_node(vm, arg(2));
+            let at = place(vm, named, at);
+            let under = hit(vm, named, at);
             ui::pointer_move(vm, id, under, at)?;
         }
         "down" | "up" => {
@@ -97,11 +193,24 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
         "click" => {
             let n = conv::element(vm, arg(1))?;
             let at = (number(vm, 2)?, number(vm, 3)?);
+            let at = place(vm, Some(n), at);
+            let n = hit(vm, Some(n), at).unwrap_or(n);
             ui::click(vm, n, at)?;
+        }
+        "label" | "role" => {
+            let n = conv::element(vm, arg(1))?;
+            let text = match &*what {
+                "role" => kobo_page::aloud::role(vm, n).to_string(),
+                _ => kobo_page::aloud::name(vm, n),
+            };
+            return Ok(vm.new_str(&text));
         }
         "focus" => {
             let n = conv::element(vm, arg(1))?;
             kobo_page::focus::focus(vm, n, true)?;
+            if kobo_page::focus::focused(page(vm)).is_none() {
+                kobo_page::focus::go_on_from(page(vm), n);
+            }
             // Keys sent to an element go behind what is in it.
             if kobo_page::field::is_field(page(vm), n) {
                 kobo_page::field::to_end(vm, n);
@@ -120,16 +229,25 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             }
             key.location = vm.to_uint32(arg(3))?;
             if what == "keydown" {
-                ui::key_down(vm, &key, false)?;
+                if typing::press(vm, &key, false)? {
+                    typing::scroll_by(vm, &key)?;
+                }
             } else {
                 ui::key_up(vm, &key)?;
             }
+        }
+        "cookies" => {
+            return Ok(all_cookies(vm));
         }
         "wheel" => {
             let n = conv::element(vm, arg(1))?;
             let at = (number(vm, 2)?, number(vm, 3)?);
             let by = (number(vm, 4)?, number(vm, 5)?);
-            ui::wheel(vm, n, at, by)?;
+            let at = place(vm, Some(n), at);
+            let n = hit(vm, Some(n), at).unwrap_or(n);
+            if ui::wheel(vm, n, at, by)? {
+                kobo_page::boxes::scroll::by_wheel(vm, n, by);
+            }
         }
         _ => {}
     }

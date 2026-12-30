@@ -1,5 +1,6 @@
 //! The application run whole, against the store the runtime uses.
 
+use super::library::NEW_CHAPTER;
 use super::*;
 use kobo_sdk::permissions::{shelf::Shelf as Files, store::Store, WriteFault};
 use kobo_sdk::{AppRunner, Command, KeyModifiers, StoreRequest};
@@ -407,6 +408,27 @@ fn words_reach_the_store_at_the_end_of_each_word_and_not_on_every_key() {
         .filter(|key| key.as_str() == LIST_KEY)
         .count();
     assert_eq!(lists, 1, "the list is written when the draft is first kept");
+}
+
+#[test]
+fn a_completed_sentence_survives_restart_without_a_space_or_timer() {
+    let mut r = Reader::new();
+    r.tap(NEW_BOOK);
+    for sentence in [
+        "At last the sun came up.",
+        "Already?",
+        "Yes!",
+        "Later…",
+        "終。",
+        "真的？",
+        "好！",
+    ] {
+        r.keys(sentence);
+        r.restart();
+        let writing = r.runner.app().writing.as_ref().expect("chapter reopened");
+        assert_eq!(writing.words.paragraphs().last().unwrap(), sentence);
+        r.keys("\n");
+    }
 }
 
 #[test]
@@ -996,8 +1018,8 @@ fn a_reader_that_cannot_tell_keeps_the_switch_in_the_menu_and_out_of_the_page() 
 #[test]
 fn the_size_of_the_page_is_the_writers_and_is_remembered() {
     let mut reader = Reader::new();
-    reader.keys(&SENTENCE.repeat(12));
-    assert_eq!(reader.pages(), 1);
+    reader.write(&SENTENCE.repeat(12));
+    let original_pages = reader.pages();
     reader.tap(PAGE_MORE);
     for _ in 0..6 {
         reader.tap(LARGER);
@@ -1007,7 +1029,10 @@ fn the_size_of_the_page_is_the_writers_and_is_remembered() {
         reader.says("Larger text"),
         "the menu stays open while stepping"
     );
-    assert!(reader.pages() > 1, "larger words take more pages");
+    assert!(
+        reader.pages() > original_pages,
+        "larger words take more pages"
+    );
     let chosen = reader.screen().text_scale;
     assert_eq!(chosen, Some(TextScale::Largest));
     reader.restart();
@@ -1249,4 +1274,500 @@ fn a_reader_that_can_tell_how_it_is_held_is_never_told_which_way_to_lie() {
     assert_eq!(reader.turn, LandscapeTurn::Clockwise, "the sensor decides");
     reader.tap(PAGE_MORE);
     assert!(!reader.says("Turn the other way"));
+}
+
+#[test]
+fn books_keep_order_names_and_the_open_chapter_across_restarts() {
+    let mut r = Reader::new();
+    assert!(r.says("New book"));
+    r.tap(NEW_BOOK);
+    assert!(r.says("Chapter 1"));
+    r.keys("The harbour. ");
+    r.back();
+    assert!(r.says("Book 1") && r.says("New chapter"));
+    r.tap(NEW_CHAPTER);
+    r.keys("A second scene.");
+    r.back();
+    r.tap("menu-1");
+    r.tap("rename-1");
+    r.type_into_field("Night");
+    r.tap("open-0");
+    r.keys("Sunrise. ");
+    r.restart();
+    assert!(r.says("Sunrise."));
+    r.back();
+    assert!(r.says("Chapter 1") && r.says("2. Night"));
+    r.back();
+    assert!(r.says("2 chapters") && !r.says("Night"));
+    r.tap("menu-0");
+    r.tap("title-0");
+    r.type_into_field("Seasons");
+    r.tap(library::NEW_MENU);
+    assert!(r.says("New draft") && r.says("New book"));
+    r.tap(NEW_BOOK);
+    r.keys("Different book. ");
+    r.restart();
+    assert!(r.says("Different book.") && !r.says("Sunrise"));
+    r.back();
+    r.back();
+    assert!(r.says("Seasons") && r.says("Book 2"));
+    r.tap("book-0");
+    r.tap("open-1");
+    assert!(r.says("A second scene."));
+    assert_eq!(
+        r.stored("d0.0").as_deref(),
+        Some("The harbour. Sunrise. \n")
+    );
+}
+
+#[test]
+fn existing_drafts_can_join_and_leave_books_without_a_single_piece_write() {
+    let mut r = Reader::new();
+    r.keys("Mine. ");
+    r.back();
+    r.tap(NEW);
+    r.keys("Yours. ");
+    r.back();
+    // Exact shape from the previous release, with no books or piece counts.
+    let legacy = r.stored(LIST_KEY).unwrap().replace(",\"pieces\":\"1\"", "");
+    std::fs::write(r.root.join("state/drafts"), &legacy).unwrap();
+    r.written.clear();
+    r.restart();
+    assert_eq!(r.stored(LIST_KEY).as_deref(), Some(legacy.as_str()));
+    for id in 0..=1 {
+        r.tap(&format!("menu-{id}"));
+        r.tap(&format!("move-{id}"));
+        if id == 1 {
+            r.tap("book-0");
+        }
+        r.back();
+    }
+    r.restart();
+    assert!(r.says("2 chapters"));
+    r.tap("book-0");
+    r.tap("menu-0");
+    r.tap("detach-0");
+    assert!(r.says("Mine.") && r.says("1 chapter"));
+    assert!(r.written.iter().all(|k| k == BOOKS_KEY));
+    assert_eq!(r.stored("d1.0").as_deref(), Some("Yours. \n"));
+    assert_eq!(r.stored("d0.0").as_deref(), Some("Mine. \n"));
+}
+
+#[test]
+fn unreadable_books_leave_chapters_and_the_original_index_intact() {
+    let mut r = Reader::new();
+    r.tap(NEW_BOOK);
+    r.keys("The river. ");
+    r.back();
+    std::fs::write(r.root.join("state/books"), b"broken").unwrap();
+    r.restart();
+    assert!(r.says("Book list unreadable") && r.says("The river."));
+    r.tap("open-0");
+    r.keys("Another line. ");
+    r.back();
+    assert_eq!(r.stored(BOOKS_KEY).as_deref(), Some("broken"));
+    assert_eq!(
+        r.stored("d0.0").as_deref(),
+        Some("The river. Another line. \n")
+    );
+}
+
+#[test]
+fn failed_book_save_retries_and_blank_chapters_survive() {
+    let mut r = Reader::new();
+    r.refuse_writes = 1;
+    r.tap(NEW_BOOK);
+    assert!(r.says("Not saved"));
+    r.tap(SAVE_AGAIN);
+    r.back();
+    r.tap(NEW_CHAPTER);
+    r.back();
+    r.back();
+    r.restart();
+    assert!(r.says("2 chapters"));
+    r.tap("book-0");
+    r.tap("open-0");
+    r.keys("Saved. ");
+    r.back();
+    std::fs::remove_file(r.root.join("state/d0.0")).unwrap();
+    r.restart();
+    r.tap("book-0");
+    r.tap("open-0");
+    assert!(r.says("could not be read"));
+    r.keys("Do not overwrite.");
+    assert!(r.stored("d0.0").is_none());
+}
+
+#[test]
+fn book_lists_and_chapter_controls_fit_all_text_sizes() {
+    for text_scale in TextScale::STEPS {
+        let mut r = Reader::with_metrics(DisplayMetrics {
+            text_scale,
+            ..CLARA_BW_METRICS
+        });
+        r.assert_fits("first page");
+        r.tap(NEW_BOOK);
+        r.assert_fits("chapter one");
+        r.keys("Short chapter.");
+        r.back();
+        r.assert_fits("chapters");
+        r.tap("menu-0");
+        r.assert_fits("chapter menu");
+        r.back();
+        r.back();
+        r.assert_fits("library");
+        r.tap(library::NEW_MENU);
+        r.assert_fits("new choices");
+    }
+}
+
+#[test]
+fn a_pause_protects_a_partial_word_and_its_book() {
+    let mut r = Reader::new();
+    r.tap(NEW_BOOK);
+    r.keys("Unfinished");
+    let task = r.runner.app().checkpoint.unwrap();
+    let commands = r
+        .runner
+        .task_outcome(task, TaskOutcome::Completed(Vec::new()));
+    r.run(commands);
+    assert_eq!(r.stored("d0.0").as_deref(), Some("Unfinished\n"));
+    r.restart();
+    assert!(r.says("Unfinished"));
+    r.back();
+    assert!(r.says("Chapter 1"));
+}
+
+#[test]
+fn a_denied_key_list_never_assigns_an_existing_draft_number() {
+    let mut app = Draft::default();
+    let mut context = Context::default();
+    for key in [LIST_KEY, BOOKS_KEY, SETTINGS_KEY] {
+        app.on_load(
+            &mut context,
+            key,
+            StoreResult::Loaded {
+                key: key.into(),
+                value: None,
+            },
+        );
+    }
+    app.on_store(
+        &mut context,
+        StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+    );
+    app.on_action(&mut context, ActionId::BACK);
+    app.on_key(&mut context, KeyPress::plain(Key::Character('x')));
+    assert_eq!(app.view, View::Unreadable);
+    assert!(!context
+        .take_commands()
+        .iter()
+        .any(|command| matches!(command, Command::Store(StoreRequest::Save { .. }))));
+}
+
+#[test]
+fn a_writer_can_create_and_reopen_chapters_without_touching_the_reader() {
+    let mut r = Reader::new();
+    let new = |shift| KeyPress {
+        key: Key::Character('n'),
+        modifiers: KeyModifiers {
+            control: true,
+            shift,
+            ..KeyModifiers::NONE
+        },
+        repeat: false,
+    };
+    r.key(new(true));
+    assert!(r.says("Chapter 1"));
+    assert!(!r.runner.app().settings.keys);
+    r.keys("First.");
+    r.key(KeyPress::plain(Key::Escape));
+    r.key(new(false));
+    assert!(r.says("Chapter 2"));
+    r.keys("Second.");
+    r.key(KeyPress::plain(Key::Escape));
+    r.key(KeyPress::plain(Key::Escape));
+    r.key(new(true));
+    r.keys("Separate.");
+    r.key(KeyPress::plain(Key::Escape));
+    r.key(KeyPress::plain(Key::Escape));
+    assert!(r.says("Book 2"));
+    r.key(KeyPress::plain(Key::Down));
+    r.key(KeyPress::plain(Key::Down));
+    r.key(KeyPress::plain(Key::Enter));
+    assert!(r.says("Chapter 2"));
+    r.key(KeyPress::plain(Key::Up));
+    r.key(KeyPress::plain(Key::Enter));
+    assert!(r.says("Second.") && !r.says("Separate."));
+    r.key(new(true));
+    assert!(r.says("Second."));
+}
+
+/// Measure the caret in the actual text layout, including line wrapping
+/// and paragraph gaps, independently of the writing window calculation.
+fn caret_position(reader: &Reader) -> (i32, i32) {
+    let metrics = reader.metrics.oriented(reader.orientation);
+    let screen = reader.screen();
+    let chrome = Chrome::for_screen(screen, false, Chrome::measuring(true).status);
+    let layout = screen.layout_with(&metrics, &chrome);
+    let node = layout
+        .nodes
+        .iter()
+        .find(|n| n.text_lines.last().is_some_and(|s| s.ends_with(CARET)))
+        .expect("the caret is visible");
+    let height = node.rect.height / i32::try_from(node.text_lines.len()).unwrap();
+    (node.rect.y + node.rect.height - (height + 1) / 2, height)
+}
+
+#[test]
+fn typewriter_starts_at_the_top_then_tracks_the_last_line_at_each_size() {
+    for orientation in [Orientation::Portrait, Orientation::Landscape] {
+        for scale in TextScale::STEPS {
+            let mut reader = Reader::new();
+            reader.hold(orientation);
+            reader.runner.app_mut().settings.size = Some(scale);
+            reader.keys("One");
+            let metrics = reader.metrics.oriented(orientation);
+            let (top, line) = caret_position(&reader);
+            assert_eq!(top, metrics.screen_margin() + line / 2);
+            reader.write(&SENTENCE.repeat(25));
+            for part in ["", "\n", "Again.", "\n", "Once more."] {
+                reader.keys(part);
+                reader.assert_fits("typewriter");
+                let (y, line) = caret_position(&reader);
+                let target = metrics.height * 45 / 100;
+                let tolerance = (line + metrics.space(kobo_ui::Space::Tight)) / 2 + 1;
+                assert!(
+                    (y - target).abs() <= tolerance,
+                    "{orientation:?} {scale:?}: caret {y}, expected {target} ± {tolerance}"
+                );
+            }
+            let before = caret_position(&reader);
+            reader.keys("x");
+            assert_eq!(caret_position(&reader), before);
+            reader.key(KeyPress::plain(Key::Backspace));
+            assert_eq!(caret_position(&reader), before);
+            reader.key(KeyPress::plain(Key::Up));
+            reader.assert_fits("typewriter reading back");
+            reader.key(KeyPress::plain(Key::Down));
+            assert_eq!(caret_position(&reader), before);
+        }
+    }
+}
+
+#[test]
+fn following_the_caret_never_inserts_display_breaks_in_the_draft() {
+    let mut reader = Reader::new();
+    let words = "Blue-green hills.  The last train pulled away. ".repeat(45);
+    reader.write(&words);
+    let window = reader.prose();
+    assert!(window.len() == 1 && words.ends_with(window[0].trim_end_matches(CARET)));
+    reader.back();
+    assert_eq!(reader.stored("d0.0").unwrap(), format!("{words}\n"));
+    reader.restart();
+    reader.tap("open-0");
+    assert_eq!(reader.prose(), window);
+    reader.tap(KEYS);
+    assert!(reader.has_keys());
+    reader.assert_fits("touch keyboard");
+    reader.tap(KEYS);
+    assert_eq!(reader.prose(), window);
+}
+
+#[test]
+fn international_keys_compose_on_the_page_and_survive_restart() {
+    let mut r = Reader::new();
+    r.tap(NEW_BOOK);
+    r.keys("Before. ");
+    r.tap(PAGE_MORE);
+    r.tap(KEYBOARD);
+    r.tap("keyboard-layout");
+    r.tap("layout-us-intl");
+    assert!(r.says("US International"));
+    r.back();
+    r.keys("Caf'e, ni~no, fa'cade, na\"ive. ");
+    r.keys("'");
+    r.key(KeyPress::plain(Key::Backspace));
+    r.keys("a ");
+    r.keys("'  'x ");
+    let text = "Before. Café, niño, façade, naïve. a ' 'x ";
+    assert_eq!(
+        r.stored("d0.0").as_deref(),
+        Some(format!("{text}\n").as_str())
+    );
+    r.restart();
+    assert_eq!(r.runner.app().settings.layout.id, "us-intl");
+    r.keys("'E ");
+    assert_eq!(r.stored("d0.0").unwrap(), format!("{text}É \n"));
+    r.back();
+    r.tap("menu-0");
+    r.tap("rename-0");
+    r.assert_fits("translated title");
+    r.keys("'Et'e\n");
+    assert!(r.says("Été"));
+    r.restart();
+    r.tap("book-0");
+    assert!(r.says("Été"));
+}
+
+#[test]
+fn all_keyboard_layouts_can_be_reached_and_fit() {
+    for orientation in [Orientation::Portrait, Orientation::Landscape] {
+        for scale in TextScale::STEPS {
+            let mut r = Reader::with_metrics(DisplayMetrics {
+                text_scale: scale,
+                ..CLARA_BW_METRICS
+            });
+            r.hold(orientation);
+            r.tap(PAGE_MORE);
+            r.tap(KEYBOARD);
+            r.assert_fits("Bluetooth");
+            r.tap("keyboard-layout");
+            let mut found = BTreeSet::new();
+            for _ in 0..layout::LAYOUTS.len() {
+                r.assert_fits("layout options");
+                for l in layout::LAYOUTS {
+                    if r.says(l.label) {
+                        found.insert(l.id);
+                    }
+                }
+                if found.len() == layout::LAYOUTS.len() {
+                    break;
+                }
+                r.tap(keyboards::LATER);
+            }
+            assert_eq!(
+                found.len(),
+                layout::LAYOUTS.len(),
+                "{scale:?} {orientation:?}"
+            );
+            r.tap("layout-ua");
+            r.assert_fits("current layout");
+            r.tap("keyboard-layout");
+            assert!(r.says("Ukrainian"));
+            r.back();
+            assert!(r.says("Bluetooth"));
+        }
+    }
+}
+
+#[test]
+fn settings_from_older_draft_keep_the_original_keyboard_behavior() {
+    let bytes = Settings::default().encode();
+    assert!(!String::from_utf8_lossy(&bytes).contains("layout"));
+    assert_eq!(Settings::restore(Some(&bytes)).layout, layout::US);
+    let mut r = Reader::new();
+    r.keys("Don't ~ \"change\" ");
+    r.tap(PAGE_MORE);
+    r.tap(KEYBOARD);
+    r.tap("keyboard-layout");
+    r.tap("layout-fr");
+    r.back();
+    r.keys("q2[et ");
+    assert_eq!(r.stored("d0.0").unwrap(), "Don't ~ \"change\" aéêt \n");
+    r.tap(PAGE_MORE);
+    r.tap(KEYBOARD);
+    r.tap("keyboard-layout");
+    r.tap("layout-us");
+    r.back();
+    r.keys("q2[ ");
+    assert_eq!(r.stored("d0.0").unwrap(), "Don't ~ \"change\" aéêt q2[ \n");
+}
+
+fn reader_at_piece_boundary() -> Reader {
+    let mut r = Reader::new();
+    let line = format!(
+        "{} last",
+        "a ".repeat((manuscript::MAX_PARAGRAPH_BYTES - 5) / 2) + "a"
+    );
+    assert_eq!(line.len(), manuscript::MAX_PARAGRAPH_BYTES);
+    r.runner.app_mut().writing.as_mut().unwrap().words =
+        Manuscript::from_pieces(&[format!("{line}\n")]);
+    let writes = r.runner.suspend();
+    r.run(writes);
+    r.restart();
+    r
+}
+
+#[test]
+fn interrupting_a_long_word_never_removes_its_saved_prefix() {
+    let mut r = reader_at_piece_boundary();
+    let previous = r.stored("d0.0").unwrap();
+    assert!(previous.ends_with(" last\n"));
+    r.keys("s");
+    r.restart();
+    assert_eq!(r.stored("d0.0").unwrap(), previous);
+    r.keys("s");
+    let commands = r.runner.suspend();
+    r.run(commands);
+    r.restart();
+    let words = &r.runner.app().writing.as_ref().unwrap().words;
+    assert_eq!(words.pieces(), 1);
+    assert_eq!(
+        words.piece(0).unwrap(),
+        format!("{}s\n", previous.trim_end())
+    );
+}
+
+#[test]
+fn a_new_piece_written_before_the_index_is_recovered_on_open() {
+    let mut r = reader_at_piece_boundary();
+    let previous = r.stored("d0.0").unwrap();
+    let index = r.stored(LIST_KEY);
+    let commands = r.runner.key(KeyPress::plain(Key::Enter));
+    // Stop after the store writes the text, before Draft hears back.
+    for command in commands {
+        if let Command::Store(request @ StoreRequest::Save { .. }) = command {
+            let _ = Store::new(r.root.join("state")).handle_with_write_fault(&request, None);
+        }
+    }
+    assert_eq!(r.stored("d0.1").as_deref(), Some("\n"));
+    assert_eq!(r.stored(LIST_KEY), index);
+    r.restart();
+    let repaired = Shelf::restore(Some(r.stored(LIST_KEY).unwrap().as_bytes())).unwrap();
+    assert_eq!(repaired.get(0).unwrap().pieces, 2);
+    assert_eq!(r.stored("d0.0").unwrap(), previous);
+    r.keys("Continued. ");
+    assert_eq!(r.stored("d0.1").as_deref(), Some("Continued. \n"));
+}
+
+#[test]
+fn failed_growth_or_shrink_never_leaves_the_index_missing_a_piece() {
+    let mut r = reader_at_piece_boundary();
+    let index = r.stored(LIST_KEY);
+    r.refuse_writes = 1;
+    r.keys("\n");
+    assert!(r.says("Not saved"));
+    assert_eq!(r.stored(LIST_KEY), index);
+    assert_eq!(r.stored("d0.1"), None);
+    r.tap(SAVE_AGAIN);
+    r.restart();
+    assert_eq!(r.stored("d0.1").as_deref(), Some("\n"));
+    r.refuse_writes = 1;
+    r.key(KeyPress::plain(Key::Backspace));
+    assert!(r.says("Not saved"));
+    assert_eq!(r.stored("d0.1").as_deref(), Some("\n"));
+    r.restart();
+    assert_eq!(r.runner.app().writing.as_ref().unwrap().words.pieces(), 2);
+    r.key(KeyPress::plain(Key::Backspace));
+    assert_eq!(r.stored("d0.1"), None);
+    r.restart();
+    assert_eq!(r.runner.app().writing.as_ref().unwrap().words.pieces(), 1);
+}
+
+#[test]
+fn interrupted_temporary_files_never_replace_the_last_saved_text_or_list() {
+    let mut r = Reader::new();
+    r.keys("Café ");
+    let index = r.stored(LIST_KEY).unwrap();
+    // Stop mid-character and mid-JSON, before either atomic rename.
+    let state = r.root.join("state");
+    std::fs::write(state.join(".d0.0.writing"), b"Caf\xc3").unwrap();
+    std::fs::write(state.join(".drafts.writing"), b"{").unwrap();
+    r.restart();
+    assert_eq!(r.stored(LIST_KEY).unwrap(), index);
+    assert_eq!(r.stored("d0.0").as_deref(), Some("Café \n"));
+    r.keys("noir. ");
+    r.restart();
+    assert_eq!(r.stored("d0.0").as_deref(), Some("Café noir. \n"));
 }

@@ -4,7 +4,7 @@ use crate::conv;
 use crate::idl::{illegal_this, op, ro, rw, Interface, INTERFACE};
 use crate::page::page;
 use kobo_js::data::{HostData, Kind};
-use kobo_js::{Call, Res, Value, Vm};
+use kobo_js::{Call, Marker, Res, Value, Vm};
 use std::any::Any;
 
 /// A rectangle in CSS pixels.
@@ -49,8 +49,13 @@ impl Rect {
     }
 }
 
-struct RectObject(Rect, &'static Interface);
+/// The rectangle, which of the two it is, and the attribute of a drawing that
+/// it stands for, which changes along.
+struct RectObject(Rect, &'static Interface, Value);
 impl HostData for RectObject {
+    fn trace(&self, m: &mut Marker) {
+        m.value(self.2);
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -97,18 +102,36 @@ pub fn install(vm: &mut Vm) {
 /// An object for a rectangle that scripts cannot change.
 pub fn read_only(vm: &mut Vm, r: Rect) -> Value {
     let proto = crate::idl::install(vm, &DOM_RECT_READ_ONLY);
-    vm.new_with(proto, Kind::host(RectObject(r, &DOM_RECT_READ_ONLY)))
-        .into()
+    vm.new_with(
+        proto,
+        Kind::host(RectObject(r, &DOM_RECT_READ_ONLY, Value::UNDEFINED)),
+    )
+    .into()
 }
 /// An object for a rectangle that is the script's own.
 pub fn object(vm: &mut Vm, r: Rect) -> Value {
     let proto = crate::idl::install(vm, &DOM_RECT);
-    vm.new_with(proto, Kind::host(RectObject(r, &DOM_RECT)))
+    vm.new_with(
+        proto,
+        Kind::host(RectObject(r, &DOM_RECT, Value::UNDEFINED)),
+    )
+    .into()
+}
+/// The same for one that an attribute of a drawing holds.
+pub fn object_of(vm: &mut Vm, r: Rect, of: Value) -> Value {
+    let proto = crate::idl::install(vm, &DOM_RECT);
+    vm.new_with(proto, Kind::host(RectObject(r, &DOM_RECT, of)))
         .into()
+}
+/// Gives it other numbers without anybody being told.
+pub fn renew(vm: &mut Vm, v: Value, r: Rect) {
+    if let Some(o) = vm.host_data_mut::<RectObject>(v) {
+        o.0 = r;
+    }
 }
 /// Which of the two it is, and its place and size.
 pub fn numbers(vm: &Vm, v: Value) -> Option<(&'static Interface, Vec<f64>)> {
-    let RectObject(r, is) = vm.host_data::<RectObject>(v)?;
+    let RectObject(r, is, _) = vm.host_data::<RectObject>(v)?;
     Some((is, vec![r.x, r.y, r.width, r.height]))
 }
 /// A `DOMRectInit`.
@@ -142,7 +165,7 @@ fn construct(vm: &mut Vm, c: &Call, i: &'static Interface) -> Res<Value> {
     }
     let r = Rect::new(n[0], n[1], n[2], n[3]);
     let proto = page(vm).proto_for(c, i).resolve(vm)?;
-    let o = vm.new_with(proto, Kind::host(RectObject(r, i)));
+    let o = vm.new_with(proto, Kind::host(RectObject(r, i, Value::UNDEFINED)));
     Ok(o.into())
 }
 fn from_rect(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -152,7 +175,10 @@ fn from_rect(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(read_only(vm, r));
     }
     let proto = crate::idl::install(vm, &DOM_RECT);
-    let o = vm.new_with(proto, Kind::host(RectObject(r, &DOM_RECT)));
+    let o = vm.new_with(
+        proto,
+        Kind::host(RectObject(r, &DOM_RECT, Value::UNDEFINED)),
+    );
     Ok(o.into())
 }
 
@@ -189,13 +215,17 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
     let v = c.arg(vm, 0);
     let n = vm.to_number(v)?;
-    if let Some(RectObject(r, _)) = vm.host_data_mut::<RectObject>(c.this) {
+    if let Some(&RectObject(mut r, _, of)) = vm.host_data::<RectObject>(c.this) {
         match c.data {
             0 => r.x = n,
             1 => r.y = n,
             2 => r.width = n,
             _ => r.height = n,
         }
+        if !of.is_undefined() {
+            crate::svg::frame_changed(vm, of, r)?;
+        }
+        renew(vm, c.this, r);
     }
     Ok(Value::UNDEFINED)
 }

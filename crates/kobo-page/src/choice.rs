@@ -277,6 +277,7 @@ fn moved(p: &mut Page, select: NodeId, chosen: Option<NodeId>) {
         m.version = version;
         m.chosen = chosen;
     }
+    crate::boxes::refilled(p, select);
 }
 fn set_selected(p: &mut Page, option: NodeId, on: bool) {
     let new = Opt {
@@ -304,6 +305,7 @@ fn set_selected(p: &mut Page, option: NodeId, on: bool) {
 fn start_over(p: &mut Page, select: NodeId) {
     p.part::<Choices>().menus.remove(&select);
     p.dom.version += 1;
+    crate::boxes::refilled(p, select);
 }
 /// What a person does to an option: chooses it, or switches it in a list of
 /// many. False when that changes nothing.
@@ -690,6 +692,11 @@ fn resize(vm: &mut Vm, select: NodeId, want: u32) -> Res<()> {
     if want > have && want <= 100_000 {
         let doc = p.dom.node(select).doc;
         for _ in have..want {
+            // A single setter can grow the whole menu between script budget checks.
+            if p.dom.is_full() {
+                p.dom.cut_short();
+                break;
+            }
             let n = p.dom.make_element(doc, kobo_dom::tree::html_name("option"));
             p.dom.append(n, select);
         }

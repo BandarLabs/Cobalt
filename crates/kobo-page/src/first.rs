@@ -44,6 +44,15 @@ const FREE: Duration = Duration::from_millis(400);
 /// So long the first screen waits for its fonts. In others every line would
 /// move a moment later.
 const FONTS: Duration = Duration::from_secs(1);
+/// The same where the lines can be drawn again as soon as they have moved.
+const FONTS_AT_LITTLE_COST: Duration = Duration::from_millis(100);
+
+/// Nodes that are enough to look for a first screen in. While its style sheets
+/// are on their way no more are read: an article has forty thousand, and all
+/// that has been read is laid out before the top of it is seen.
+const ENOUGH: usize = 4000;
+/// But not for longer than this, as a sheet can stay away.
+const SHEETS: Duration = Duration::from_secs(1);
 
 /// So long scripts that can wait do so for the first screen, which may never
 /// come: a sheet can stay away.
@@ -157,6 +166,20 @@ pub fn waits_for_fonts(p: &Page) -> bool {
     let f = p.part_ref::<First>();
     f.is_some_and(|f| matches!(f.how, How::Fonts(_)))
 }
+/// Whether enough has been read for a first screen that only waits for its
+/// style sheets.
+pub fn has_enough(p: &Page) -> bool {
+    p.options.early
+        && p.scripts.sheets > 0
+        && !is_told(p)
+        && p.dom.table_len() >= ENOUGH
+        && goes_on_at(p).is_none_or(|t| p.tasks.now() < t)
+}
+/// When the parser waits for them no longer.
+fn goes_on_at(p: &Page) -> Option<Instant> {
+    let f = p.part_ref::<First>()?;
+    f.begun.map(|b| b + SHEETS)
+}
 /// Whether the program has been told.
 pub fn is_told(p: &Page) -> bool {
     p.part_ref::<First>().is_some_and(|f| f.how == How::Told)
@@ -253,7 +276,10 @@ pub fn ask(vm: &mut Vm) -> bool {
     let from = kobo_js::clock::now();
     let rests = is_read && rests(p);
     // Somebody may have tapped what was read before. The next look goes on.
-    let there = crate::boxes::giving_way(vm, |vm| look(vm, is_read, rests));
+    // Where drawing costs little, whatever there is may be seen while the page
+    // has to wait anyway.
+    let is_all = is_read || stands && p.options.draws_often;
+    let there = crate::boxes::giving_way(vm, |vm| look(vm, is_all, rests));
     let p = page(vm);
     p.part::<First>().is_broken = there.is_none();
     let Some((there, more)) = there else {
@@ -281,7 +307,11 @@ pub fn ask(vm: &mut Vm) -> bool {
         return tell(vm);
     }
     let p = page(vm);
-    let until = p.tasks.now() + FONTS;
+    let until = p.tasks.now()
+        + match p.options.draws_often {
+            true => FONTS_AT_LITTLE_COST,
+            false => FONTS,
+        };
     p.part::<First>().how = How::Fonts(until);
     false
 }
@@ -310,7 +340,8 @@ pub fn until(p: &Page) -> Option<Instant> {
             let changed = last.filter(|l| l.version != p.dom.version);
             let over = last.filter(|l| !l.rests).and(f.begun).map(|b| b + HELD);
             let still = last.filter(|l| !l.rests).and(settles(p));
-            let all = [held, changed.map(|l| l.again()), over, still];
+            let sheets = goes_on_at(p).filter(|_| has_enough(p));
+            let all = [held, changed.map(|l| l.again()), over, still, sheets];
             all.into_iter().flatten().filter(|t| *t > now).min()
         }
     }

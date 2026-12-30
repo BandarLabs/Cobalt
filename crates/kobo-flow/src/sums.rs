@@ -2,13 +2,15 @@
 //!
 //! Each element of a formula is a box like others, with borders and margins of
 //! its own. What is different is how the boxes in it stand to each other, and
-//! that is here. The shares of the size of the letters are those that printed
-//! books have had for long.
+//! that is here. How far apart that is, the font says; see [`Shares`].
+
+mod shares;
 
 use crate::block::Run;
 use crate::style::{Look, TextAlign};
 use crate::text::{self, Grown};
 use crate::{Ask, Flow, Font, Got, Id, Kind, Len, Room};
+pub use shares::Shares;
 use std::rc::Rc;
 
 /// What an element of a formula is. Lengths are in pixels.
@@ -26,27 +28,55 @@ pub enum Part {
     Row,
     /// The formula as a whole, which may go over several lines.
     Whole,
+    /// What is in one cell of a table, which is a formula to itself.
+    Cell,
     /// Letters or numbers.
     Letters,
+    /// Words between the parts of a formula, which count as room there.
+    Words,
     Sign(Sign),
     /// Nothing but room: how wide, above the line and below it.
     Room([f32; 3]),
     /// With a line so thick, if that is said.
-    Fraction(Option<f32>),
+    Fraction(Option<Far>),
     /// With a number on the root.
     Root(bool),
     /// Lower and upper, as far as there are any.
     Scripts([bool; 2]),
     /// Below and above, and which of them is a mark that belongs to the letter.
     Limits([bool; 2], [bool; 2]),
-    /// Pairs of lower and upper after the first, and so many children before
-    /// the mark that those in front of it come after.
-    Many(Option<u16>),
+    /// Pairs of lower and upper after the first, and after the mark those in
+    /// front of it.
+    Many,
+    /// That mark. It shows nothing.
+    Mark,
     /// Told width, height above and below the line, and where its content is
     /// from there.
     Padded([Option<f32>; 3], [f32; 2]),
     /// Lines around it: top, right, bottom, left, and through it.
     Framed([bool; 5]),
+}
+/// A length, or a share of what it would be if nothing was said.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Far {
+    Px(f32),
+    Share(f32),
+}
+impl Far {
+    fn px(self, by: f32, usual: f32) -> f32 {
+        match self {
+            Far::Px(x) => x * by,
+            Far::Share(x) => x * usual,
+        }
+    }
+}
+/// Those below and above the first of a few, if there are as many as there are
+/// to be.
+fn pair_of(kids: &[Id], has: [bool; 2]) -> Option<[Option<Id>; 2]> {
+    let mut rest = kids.iter().skip(1).copied();
+    let pair = has.map(|h| if h { rest.next() } else { None });
+    let is_whole = pair.iter().zip(has).all(|(k, h)| k.is_some() == h);
+    (is_whole && rest.next().is_none()).then_some(pair)
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sign {
@@ -54,6 +84,8 @@ pub struct Sign {
     /// Room before and after it.
     pub apart: [f32; 2],
     pub grows: bool,
+    /// It grows along the line and not across it.
+    pub flat: bool,
     /// It grows as much above the middle of the line as below.
     pub even: bool,
     /// It is larger where there is room.
@@ -61,26 +93,24 @@ pub struct Sign {
     /// What is above and below it goes beside it where there is no room.
     pub moves: bool,
     /// How large it is at least, and at most.
-    pub bounds: [f32; 2],
+    pub bounds: [Far; 2],
 }
 impl Sign {
-    /// Whether it grows along the line and not across it.
-    fn is_flat(&self) -> bool {
-        matches!(
-            u32::from(self.letter),
-            0x2d | 0x5e | 0x5f | 0x7e | 0xaf | 0x2c6 | 0x2c7 | 0x2c9 | 0x2cd | 0x2dc | 0x302
-                | 0x303 | 0x304 | 0x305 | 0x332 | 0x203e | 0x2190 | 0x2192 | 0x2194
-                | 0x219a..=0x219e | 0x21a0 | 0x21a2..=0x21a4 | 0x21a6 | 0x21a9..=0x21ae
-                | 0x21bc | 0x21bd | 0x21c0 | 0x21c1 | 0x21cb | 0x21cc | 0x21d0 | 0x21d2 | 0x21d4
-                | 0x2212 | 0x2500 | 0x23b4..=0x23b6 | 0x23dc..=0x23e1 | 0x27f5..=0x27fc
-        )
+    /// How long it is to be over something so long.
+    fn long(&self, wide: f32) -> f32 {
+        // By itself it is as long as the letter, which none of them falls below.
+        let px = |bound: Far, usual: f32| match bound {
+            Far::Px(x) => x,
+            Far::Share(_) => usual,
+        };
+        let [least, most] = self.bounds;
+        wide.max(px(least, 0.0)).min(px(most, f32::MAX))
     }
 }
-
-/// How large a sign is to be: across the line, or along it.
+/// How large a sign is to be: so far above the line and below it, or so long.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Want {
-    High(f32),
+    High([f32; 2]),
     Long(f32),
 }
 /// What is drawn of a formula beside its letters. Places are from the corner of
@@ -119,11 +149,10 @@ struct Bit {
     down: f32,
 }
 
-// Shares of the size of the letters.
-const MIDDLE: f32 = 0.25;
-const LINE: f32 = 0.04;
 /// No formula is made smaller than this to fit into its room.
 const SMALLEST: f32 = 0.5;
+/// Nobody looks further than this for the sign that a part is about.
+const DEEP: u32 = 16;
 /// How far lines after the first of a long formula go in.
 const INDENT: f32 = 2.0;
 
@@ -186,7 +215,7 @@ impl Flow {
     pub(crate) fn is_formula(&self, id: Id) -> bool {
         !self.node(id).look.mode.vertical
             && self.formula(id).is_some_and(|f| match f.sum.part {
-                Part::Letters => false,
+                Part::Letters | Part::Words => false,
                 // One that nobody has in a larger size stays as it is.
                 Part::Sign(_) => self.grown_sign(id, f).is_some(),
                 _ => true,
@@ -197,16 +226,23 @@ impl Flow {
         let Part::Sign(s) = &f.sum.part else {
             return None;
         };
-        let (upright, size) = match f.want {
-            Some(Want::High(h)) => (true, h),
-            Some(Want::Long(w)) => (false, w),
-            // As large as the next size that there is.
-            None if self.is_large(f) => (true, -1.0),
-            None => return None,
-        };
         let font = &self.node(id).look.font;
-        let g = self.fonts.grown(font, s.letter, upright, size)?;
-        Some((s.letter, upright, size, g))
+        let of = |upright, size| {
+            let g = self.fonts.grown(font, s.letter, upright, size)?;
+            Some((s.letter, upright, size, g))
+        };
+        let grown = match f.want {
+            Some(Want::High([up, down])) => of(true, up + down),
+            Some(Want::Long(w)) => return of(false, w),
+            None => None,
+        };
+        // As large as the next size that there is, or more than that.
+        let large = self.is_large(f).then(|| of(true, -1.0)).flatten();
+        let high = |g: &Option<(char, bool, f32, Grown)>| g.map_or(0.0, |g| g.3.high);
+        match high(&large) > high(&grown) {
+            true => large,
+            false => grown,
+        }
     }
     pub(crate) fn is_whole_formula(&self, id: Id) -> bool {
         self.formula(id).is_some_and(|f| f.sum.part == Part::Whole)
@@ -253,6 +289,8 @@ impl Flow {
         let free = run.line - bit.wide;
         let look = &self.node(id).look;
         let by = match look.align {
+            // What stands above something else stays in the middle.
+            _ if matches!(sum.part, Part::Fraction(_) | Part::Limits(..)) => free / 2.0,
             TextAlign::Center | TextAlign::Around => (free / 2.0).max(0.0),
             TextAlign::End => free.max(0.0),
             TextAlign::Right if !run.mode.reversed => free.max(0.0),
@@ -272,12 +310,27 @@ impl Flow {
             }
             run.placed.push(k);
         }
+        // Boxes are told from the end where the line begins there, and what is
+        // drawn is always told from the left.
+        let sign = self.formula(id).and_then(|f| f.drawn.sign.as_ref());
+        let sign_wide = match (sign, run.mode.reversed) {
+            (Some(s), true) => {
+                let font = &self.node(id).look.font;
+                let g = self.fonts.grown(font, s.letter, s.upright, s.size);
+                g.map_or(0.0, |g| g.wide)
+            }
+            _ => 0.0,
+        };
+        let from = |x: f32, wide: f32| match run.mode.reversed {
+            true => run.line - x - by - wide,
+            false => x + by,
+        };
         if let Some(f) = self.formula_mut(id) {
             for b in &mut f.drawn.bars {
-                (b[0], b[1]) = (b[0] + by, b[1] + bit.up);
+                (b[0], b[1]) = (from(b[0], b[2]), b[1] + bit.up);
             }
             if let Some(s) = &mut f.drawn.sign {
-                s.at = [s.at[0] + by, s.at[1] + bit.up];
+                s.at = [from(s.at[0], sign_wide), s.at[1] + bit.up];
             }
         }
         run.y = bit.up + bit.down;
@@ -298,9 +351,15 @@ impl Flow {
     fn x_height(&self, id: Id) -> f32 {
         text::metrics(&*self.fonts, &self.node(id).look).x_height
     }
-    /// The usual thickness of a line, in whole dots of the screen.
-    fn formula_line(&self, size: f32) -> f32 {
-        self.formula_dots(LINE * size)
+    /// How far things are from each other here.
+    fn shares(&self, id: Id) -> Shares {
+        let font = &self.node(id).look.font;
+        let usual = || Shares::usual(self.x_height(id) / font.size.max(1.0));
+        self.fonts.formula(font).unwrap_or_else(usual)
+    }
+    /// The middle of the line that a box stands on, above that.
+    fn formula_middle(&self, id: Id) -> f32 {
+        self.shares(id).middle * self.formula_size(id)
     }
     fn formula_dots(&self, x: f32) -> f32 {
         (x / self.dot).round().max(1.0) * self.dot
@@ -320,7 +379,7 @@ impl Flow {
         let up = match self.node(id).look.display.is_table() {
             true => {
                 let up = self.node(id).parent;
-                size[1] / 2.0 + MIDDLE * self.formula_size(up)
+                size[1] / 2.0 + self.formula_middle(up)
             }
             false => first.or(last).unwrap_or(size[1]),
         };
@@ -334,37 +393,47 @@ impl Flow {
     fn formula_put(&mut self, id: Id, bit: Bit, x: f32, down: f32) {
         let e = self.edges(id, None);
         let moved = self.moved(id, [None; 2]);
+        let is_reversed = self.node(self.node(id).parent).look.mode.reversed;
+        let before = e.margin[if is_reversed { 1 } else { 3 }];
         let p = &mut self.node_mut(id).place;
         (p.margin, p.moved) = (e.margin, moved);
-        p.at = [x + e.margin[3], down - bit.up + e.margin[0]];
+        p.at = [x + before, down - bit.up + e.margin[0]];
     }
     /// The sign that a part of a row is about, if it is one: the sign itself, or
     /// what has something above it or beside it.
     fn formula_core(&self, id: Id) -> Option<(Id, Sign, Rc<Sum>)> {
         let mut at = id;
-        for _ in 0..16 {
+        for _ in 0..DEEP {
             let sum = self.sum_of(at)?;
             match &sum.part {
                 Part::Sign(s) => return Some((at, s.clone(), sum.clone())),
-                Part::Row | Part::Padded(..) => {
-                    let kids = self.sum_kids(at);
-                    let is_room = |k: &Id| {
-                        let sum = self.sum_of(*k);
-                        sum.is_some_and(|s| matches!(s.part, Part::Room(_)))
-                    };
-                    let mut rest = kids.into_iter().filter(|k| !is_room(k));
+                Part::Row | Part::Padded(..) | Part::Framed(_) => {
+                    let kids = self.sum_kids(at).into_iter();
+                    let mut rest = kids.filter(|&k| !self.is_formula_room(k, DEEP));
                     at = rest.next()?;
                     if rest.next().is_some() {
                         return None;
                     }
                 }
-                Part::Fraction(_) | Part::Scripts(_) | Part::Limits(..) | Part::Many(_) => {
+                Part::Fraction(_) | Part::Scripts(_) | Part::Limits(..) | Part::Many => {
                     at = *self.sum_kids(at).first()?;
                 }
                 _ => return None,
             }
         }
         None
+    }
+    /// Whether there is nothing but room and words in a part of a formula, which
+    /// a sign beside it does not belong to.
+    fn is_formula_room(&self, id: Id, depth: u32) -> bool {
+        self.sum_of(id).is_some_and(|s| match s.part {
+            Part::Room(_) | Part::Words => true,
+            Part::Row | Part::Padded(..) | Part::Framed(_) => {
+                let kids = self.sum_kids(id);
+                depth > 0 && kids.iter().all(|&k| self.is_formula_room(k, depth - 1))
+            }
+            _ => false,
+        })
     }
     /// Tells a sign how large it is to be, which may be within `outer`.
     fn formula_want(&mut self, outer: Id, sign: Id, want: Option<Want>) {
@@ -393,32 +462,21 @@ impl Flow {
         let size = self.formula_size(id);
         let by = self.formula_by(id);
         let cores: Vec<_> = kids.iter().map(|&k| self.formula_core(k)).collect();
-        let grows = |c: &Option<(Id, Sign, Rc<Sum>)>| {
-            c.as_ref().is_some_and(|c| c.1.grows && !c.1.is_flat())
+        // What is about one sign is laid out by the row that it is in: that has
+        // the room around the sign, and tells how high it is.
+        let is_core = {
+            let is_part =
+                |s: Rc<Sum>| matches!(s.part, Part::Row | Part::Padded(..) | Part::Framed(_));
+            self.sum_of(id).is_some_and(is_part) && self.formula_core(id).is_some()
         };
-        // Signs are as high as what does not grow.
-        let (mut up, mut down, mut any) = (0.0f32, 0.0f32, false);
-        for (&k, _) in kids.iter().zip(&cores).filter(|x| !grows(x.1)) {
-            let b = self.formula_bit(k);
-            (up, down, any) = (up.max(b.up), down.max(b.down), true);
+        if !is_core {
+            self.grow_signs(&kids, &cores, by);
         }
-        let mid = MIDDLE * size;
         let mut out = Vec::with_capacity(kids.len());
         let mut bits = Vec::with_capacity(kids.len());
         for (&k, core) in kids.iter().zip(&cores) {
-            let mut apart = [0.0; 2];
-            if let Some((sign, s, _)) = core {
-                apart = s.apart.map(|x| x * by);
-                if grows(core) {
-                    let half = (up - mid).max(down + mid);
-                    let whole = if s.even { 2.0 * half } else { up + down };
-                    // A little less than what it is around looks as high.
-                    let near = (whole * 0.901).max(whole - 0.5 * size);
-                    let high = near.min(s.bounds[1] * by).max(s.bounds[0] * by);
-                    let want = (any && high > size * 1.02).then_some(Want::High(high));
-                    self.formula_want(k, *sign, want);
-                }
-            }
+            let own = core.as_ref().filter(|_| !is_core);
+            let apart = own.map_or([0.0; 2], |c| c.1.apart.map(|x| x * by));
             let b = self.formula_bit(k);
             bits.push((k, b, apart));
             out.push((k, apart[0] + b.wide + apart[1], apart[0]));
@@ -474,6 +532,89 @@ impl Flow {
         }
         (whole, out)
     }
+    /// Makes the signs of a row as high as what is beside them.
+    fn grow_signs(&mut self, kids: &[Id], cores: &[Option<(Id, Sign, Rc<Sum>)>], by: f32) {
+        let grows =
+            |c: &Option<(Id, Sign, Rc<Sum>)>| c.as_ref().is_some_and(|c| c.1.grows && !c.1.flat);
+        if !cores.iter().any(grows) {
+            return;
+        }
+        // Lines of other fonts are higher than what is written on them.
+        let high = |flow: &mut Flow, k: Id| {
+            let b = flow.formula_bit(k);
+            match flow.shares(k).is_usual {
+                true => [b.up, b.down],
+                false => {
+                    let [top, bottom] = flow.formula_ink(k, b);
+                    [top, -bottom]
+                }
+            }
+        };
+        let (mut up, mut down, mut any) = (0.0f32, 0.0f32, false);
+        for (&k, _) in kids.iter().zip(cores).filter(|x| !grows(x.1)) {
+            let b = high(self, k);
+            (up, down, any) = (up.max(b[0]), down.max(b[1]), true);
+        }
+        let all = || kids.iter().zip(cores).filter(|x| grows(x.1));
+        if !any {
+            // The highest of them says it.
+            for (&k, core) in all() {
+                if let Some((sign, ..)) = core {
+                    self.formula_want(k, *sign, None);
+                }
+                let b = high(self, k);
+                (up, down) = (up.max(b[0]), down.max(b[1]));
+            }
+        }
+        for (&k, core) in all() {
+            let Some((sign, s, _)) = core else { continue };
+            let want = self.sign_height(*sign, s, [up, down], by);
+            self.formula_want(k, *sign, want);
+        }
+    }
+    /// How far a sign is to go above the line and below it that stands beside
+    /// something that goes so far.
+    fn sign_height(
+        &mut self,
+        id: Id,
+        s: &Sign,
+        [mut up, mut down]: [f32; 2],
+        by: f32,
+    ) -> Option<Want> {
+        let shares = self.shares(id);
+        let size = self.formula_size(id);
+        let mid = shares.middle * size;
+        if s.even {
+            let half = (up - mid).max(down + mid);
+            (up, down) = (half + mid, half - mid);
+        }
+        let own = match shares.is_usual {
+            true => size,
+            false => {
+                let ink = self
+                    .fonts
+                    .ink(&self.node(id).look.font, s.letter.encode_utf8(&mut [0; 4]));
+                ink.map_or(size, |[top, bottom]| top - bottom)
+            }
+        };
+        let least = s.bounds[0].px(by, own).max(0.0);
+        let most = s.bounds[1].px(by, own).max(least);
+        let whole = up + down;
+        if whole <= 0.0 {
+            (up, down) = (least / 2.0 + mid, least / 2.0 - mid);
+        } else {
+            // A little less than what it is around looks as high.
+            let near = match shares.is_usual {
+                true => (whole * 0.901).max(whole - 0.5 * size),
+                false => whole,
+            };
+            let to = near.min(most).max(least);
+            let from = (up - down) / 2.0;
+            (up, down) = (to / 2.0 + from, to / 2.0 - from);
+        }
+        let is_enough = shares.is_usual && up + down <= size * 1.02;
+        (!is_enough).then_some(Want::High([up, down]))
+    }
     /// How wide the parts of a row are that no line ends within.
     fn parts_of(&self, id: Id, all: &[(Id, f32, f32)]) -> Vec<f32> {
         let mut out = vec![0.0];
@@ -496,7 +637,13 @@ impl Flow {
             let kids = self.sum_kids(at);
             let [k] = kids[..] else { break };
             let is_row = self.sum_of(k).is_some_and(|s| s.part == Part::Row);
-            if !is_row || !self.node(k).look.size[0].is_auto() {
+            // What is about one sign gets its size and its room from outside.
+            let is_core = self.formula_core(k).is_some();
+            let look = &self.node(k).look;
+            let is_free = [look.size[0], look.min[0], look.max[0]]
+                .iter()
+                .all(|l| l.is_auto());
+            if !is_row || is_core || !is_free {
                 break;
             }
             let e = self.edges(k, None);
@@ -596,7 +743,9 @@ impl Flow {
         let by = self.formula_by(id);
         let kids = self.sum_kids(id);
         match &sum.part {
-            Part::Whole | Part::Row | Part::Letters => self.formula_row(id, keeps),
+            Part::Whole | Part::Row | Part::Cell | Part::Letters | Part::Words | Part::Mark => {
+                self.formula_row(id, keeps)
+            }
             Part::Sign(_) => self.formula_sign(id, keeps),
             Part::Room([wide, up, down]) => Bit {
                 wide: (wide * by).max(0.0),
@@ -604,47 +753,61 @@ impl Flow {
                 down: down * by,
             },
             Part::Fraction(line) => match kids[..] {
-                [n, d] => self.formula_fraction(id, [n, d], line.map(|l| l * by), sum, keeps),
+                [n, d] => self.formula_fraction(id, [n, d], *line, sum, keeps),
                 _ => self.formula_row(id, keeps),
             },
             Part::Root(false) => self.formula_root(id, None, sum, keeps),
             Part::Root(true) => match kids[..] {
                 [_, n] => self.formula_root(id, Some(n), sum, keeps),
-                _ => self.formula_root(id, None, sum, keeps),
+                _ => self.formula_row(id, keeps),
             },
             Part::Scripts(has) => {
-                let mut rest = kids.iter().skip(1).copied();
-                let pair = [has[0], has[1]].map(|h| if h { rest.next() } else { None });
-                match kids.first() {
-                    Some(&base) => self.formula_beside(id, base, &[pair], &[], sum, keeps),
-                    None => Bit::default(),
+                let pair = pair_of(&kids, *has);
+                match kids.first().zip(pair) {
+                    Some((&base, pair)) => {
+                        self.formula_beside(id, base, &[pair], &[], None, sum, keeps)
+                    }
+                    None => self.formula_row(id, keeps),
                 }
             }
-            Part::Many(front) => {
-                let Some(&base) = kids.first() else {
-                    return Bit::default();
-                };
-                let front = front.map_or(kids.len(), usize::from).clamp(1, kids.len());
-                let behind = (front + 1).min(kids.len());
+            Part::Many => {
+                let is_mark = |k: &Id| self.sum_of(*k).is_some_and(|s| s.part == Part::Mark);
+                let front = kids.iter().position(is_mark);
+                let before = front.map_or(&[][..], |i| &kids[i + 1..]);
+                let after = &kids[..front.unwrap_or(kids.len())];
                 // An empty place is an element too, so that they go in pairs.
                 let pairs = |all: &[Id]| -> Vec<[Option<Id>; 2]> {
-                    let pair = |p: &[Id]| [p.first().copied(), p.get(1).copied()];
-                    all.chunks(2).map(pair).collect()
+                    all.chunks(2)
+                        .map(|p| [p.first(), p.get(1)].map(|x| x.copied()))
+                        .collect()
                 };
-                let (after, before) = (pairs(&kids[1..front]), pairs(&kids[behind..]));
-                self.formula_beside(id, base, &after, &before, sum, keeps)
+                match after.split_first() {
+                    Some((&base, after))
+                        if after.len() % 2 == 0
+                            && before.len() % 2 == 0
+                            && !before.iter().any(is_mark) =>
+                    {
+                        let mark = front.map(|i| kids[i]);
+                        self.formula_beside(
+                            id,
+                            base,
+                            &pairs(after),
+                            &pairs(before),
+                            mark,
+                            sum,
+                            keeps,
+                        )
+                    }
+                    _ => self.formula_row(id, keeps),
+                }
             }
             Part::Limits(has, marks) => {
-                let Some(&base) = kids.first() else {
-                    return Bit::default();
+                let Some((&base, pair)) = kids.first().zip(pair_of(&kids, *has)) else {
+                    return self.formula_row(id, keeps);
                 };
-                let mut rest = kids.iter().skip(1).copied();
-                let pair = has.map(|h| if h { rest.next() } else { None });
-                let moves = self
-                    .formula_core(base)
-                    .is_some_and(|c| c.1.moves && !c.2.open);
-                match moves {
-                    true => self.formula_beside(id, base, &[pair], &[], sum, keeps),
+                let moves = self.formula_core(base).is_some_and(|c| c.1.moves);
+                match moves && !sum.open {
+                    true => self.formula_beside(id, base, &[pair], &[], None, sum, keeps),
                     false => self.formula_stacked(id, base, pair, *marks, keeps),
                 }
             }
@@ -665,7 +828,8 @@ impl Flow {
             }
             Part::Framed([top, right, bottom, left, through]) => {
                 let mut b = self.formula_row(id, keeps);
-                let line = self.formula_line(size);
+                let shares = self.shares(id);
+                let line = self.formula_dots(shares.line * size);
                 let room = |has: bool| if has { 0.2 * size + line } else { 0.0 };
                 if keeps && *left {
                     for k in kids {
@@ -681,7 +845,7 @@ impl Flow {
                     (*right, [b.wide - line, -b.up, line, high]),
                     (*bottom, [0.0, b.down - line, b.wide, line]),
                     (*left, [0.0, -b.up, line, high]),
-                    (*through, [0.0, -MIDDLE * size, b.wide, line]),
+                    (*through, [0.0, -shares.middle * size, b.wide, line]),
                 ];
                 self.formula_draw(id, keeps, bars.iter().filter(|b| b.0).map(|b| b.1), None);
                 b
@@ -710,12 +874,17 @@ impl Flow {
         self.set_row(id, limit, keeps).0
     }
     fn formula_sign(&mut self, id: Id, keeps: bool) -> Bit {
-        let mid = MIDDLE * self.formula_size(id);
         let grown = self.formula(id).and_then(|f| self.grown_sign(id, f));
         let Some((letter, upright, size, g)) = grown else {
             return Bit::default();
         };
-        let up = if upright { g.high / 2.0 + mid } else { g.up };
+        let f = self.formula(id);
+        let is_even = f.is_some_and(|f| matches!(&f.sum.part, Part::Sign(s) if s.even));
+        let up = match f.and_then(|f| f.want) {
+            Some(Want::High([up, down])) => (g.high + up - down) / 2.0,
+            _ if upright && is_even => g.high / 2.0 + self.formula_middle(id),
+            _ => g.up,
+        };
         let sign = Drawing {
             letter,
             upright,
@@ -733,34 +902,32 @@ impl Flow {
         &mut self,
         id: Id,
         [n, d]: [Id; 2],
-        line: Option<f32>,
+        line: Option<Far>,
         sum: &Sum,
         keeps: bool,
     ) -> Bit {
         let size = self.formula_size(id);
-        let line = match line {
-            Some(l) if l <= 0.0 => 0.0,
-            Some(l) => self.formula_dots(l),
-            None => self.formula_line(size),
+        let s = self.shares(id);
+        let by = self.formula_by(id);
+        let usual = s.line * size;
+        let line = match line.map_or(usual, |l| l.px(by, usual)) {
+            l if l <= 0.0 => 0.0,
+            l => self.formula_dots(l),
         };
         let (above, below) = (self.formula_bit(n), self.formula_bit(d));
-        let mid = MIDDLE * size;
+        let mid = s.middle * size;
         let has_line = line > 0.0;
-        let up = match (sum.open, has_line) {
-            (true, _) => 0.677,
-            (_, true) => 0.394,
-            _ => 0.444,
-        };
-        let down = if sum.open { 0.686 } else { 0.345 };
-        let (mut up, mut down) = (up * size, down * size);
-        let thin = LINE * size;
+        let [up, down, over, under] = match has_line {
+            true => [s.over_up, s.under_down, s.over_gap, s.under_gap],
+            false => [s.pile_up, s.pile_down, s.pile_gap, s.pile_gap],
+        }
+        .map(|x| x[usize::from(sum.open)] * size);
+        let (mut up, mut down) = (up, down);
         if has_line {
-            let gap = if sum.open { 2.0 * thin } else { thin };
-            up = up.max(mid + line / 2.0 + gap + above.down);
-            down = down.max(below.up + gap + line / 2.0 - mid);
+            up = up.max(mid + line / 2.0 + over + above.down);
+            down = down.max(below.up + under + line / 2.0 - mid);
         } else {
-            let gap = if sum.open { 7.0 * thin } else { 3.0 * thin };
-            let less = gap - (up - above.down - (below.up - down));
+            let less = over - (up - above.down - (below.up - down));
             if less > 0.0 {
                 (up, down) = (up + less / 2.0, down + less / 2.0);
             }
@@ -789,13 +956,12 @@ impl Flow {
             Some(b) => self.formula_bit(b),
             None => self.set_row(id, f32::INFINITY, keeps).0,
         };
-        let line = self.formula_line(size);
-        let gap = match sum.open {
-            true => line + self.x_height(id) / 4.0,
-            false => line * 1.25,
-        };
-        // Boxes of letters are higher than most letters are.
-        let gap = (gap - 0.08 * size).max(line);
+        let s = self.shares(id);
+        let line = self.formula_dots(s.root_line * size);
+        let mut gap = s.root_gap[usize::from(sum.open)] * size;
+        if s.is_usual {
+            gap = gap.max(line);
+        }
         let high = inner.up + inner.down + gap + line;
         let g = self.fonts.grown(&font, '\u{221a}', true, high);
         let g = g.unwrap_or(Grown {
@@ -803,17 +969,31 @@ impl Flow {
             high,
             ..Grown::default()
         });
-        let more = ((g.high - high) / 2.0).max(0.0);
+        // Those that come along have few sizes, so what is too much of one is
+        // parted between above and below.
+        let more = match s.is_usual {
+            true => ((g.high - high) / 2.0).max(0.0),
+            false => 0.0,
+        };
         let top = inner.up + gap + more + line;
         let mut x = 0.0;
         let mut up = top;
         if let Some(n) = index {
             let b = self.formula_bit(n);
-            let rise = 0.6 * g.high - (g.high - top) + b.down * 0.4;
-            x = (b.wide - 0.45 * size).max(0.0);
+            let own = if s.is_usual { b.down * 0.4 } else { b.down };
+            let rise = s.root_raise * g.high - (g.high - top) + own;
+            let before = (s.root_before * size).max(0.0);
+            let after = (s.root_after * size).max(-b.wide);
+            x = before + b.wide + after;
             up = up.max(rise + b.up);
             if keeps {
-                self.formula_put(n, b, (0.45 * size - b.wide).max(0.0), -rise);
+                // A narrow number stands in the bend of the sign.
+                let bend = if s.is_usual {
+                    -s.root_after * size - b.wide
+                } else {
+                    0.0
+                };
+                self.formula_put(n, b, before + bend.max(0.0), -rise);
             }
         }
         let from = x + g.wide;
@@ -835,29 +1015,32 @@ impl Flow {
             let bar = [from - 0.02 * size, -top, inner.wide + 0.02 * size, line];
             self.formula_draw(id, keeps, std::iter::once(bar), Some(sign));
         }
+        up = match s.is_usual {
+            true => up + line,
+            false => up.max(top + s.root_above * size),
+        };
         Bit {
             wide: from + inner.wide,
-            up: up + line,
+            up,
             down: inner.down.max(g.high - top),
         }
     }
     /// Things raised and lowered after another one, and in front of it.
+    #[allow(clippy::too_many_arguments)]
     fn formula_beside(
         &mut self,
         id: Id,
         base: Id,
         after: &[[Option<Id>; 2]],
         before: &[[Option<Id>; 2]],
+        mark: Option<Id>,
         sum: &Sum,
         keeps: bool,
     ) -> Bit {
         let size = self.formula_size(id);
+        let s = self.shares(id);
+        let of = |share: f32| share * size;
         let b = self.formula_bit(base);
-        let is_letter = self.sum_of(base).is_some_and(|s| match s.part {
-            Part::Letters => true,
-            Part::Sign(_) => !self.is_formula(base),
-            _ => false,
-        });
         let (mut low, mut high) = (Bit::default(), Bit::default());
         let mut has = [false; 2];
         let all: Vec<_> = after.iter().chain(before).collect();
@@ -869,28 +1052,37 @@ impl Flow {
                 has[i] = true;
             }
         }
-        let x = self.x_height(id);
-        let thin = LINE * size;
-        let (mut up, mut down) = match is_letter {
+        // Beside a letter it counts what is seen of that, and where nothing else
+        // is said, everything beside letters is on the same line.
+        let (mut up, mut down) = match self.is_plain(base) && s.is_usual {
             true => (0.0, 0.0),
-            false => (b.up - 0.27 * size, b.down + 0.035 * size),
+            false => {
+                let [top, bottom] = self.formula_ink(base, b);
+                (top - of(s.high_drop), -bottom + of(s.low_drop))
+            }
         };
         let raise = match (sum.cramped, sum.open) {
-            (true, _) => 0.289,
-            (_, true) => 0.413,
-            _ => 0.363,
+            (true, _) => s.high[2],
+            (_, true) => s.high[0],
+            _ => s.high[1],
         };
-        up = up.max(raise * size).max(high.down + x / 4.0 - 0.05 * size);
-        down = match has[1] {
-            true => down.max(0.247 * size),
-            false => down.max(0.15 * size).max(low.up - 0.8 * x - 0.1 * size),
-        };
+        up = up.max(of(raise)).max(high.down + of(s.high_bottom));
+        down = down.max(of(s.low[usize::from(has[1])]));
+        if !(has[1] && s.is_usual) {
+            down = down.max(low.up - of(s.low_top));
+        }
         if has == [true; 2] {
-            // Boxes of letters are higher than most letters are.
-            let less = 4.0 * thin - (up - high.down - (low.up - down)) - 0.25 * size;
+            let mut scripts = all.iter().flat_map(|p| p.iter().flatten());
+            let is_room = scripts.all(|&k| self.is_formula_room(k, 0));
+            let apart = if is_room {
+                s.apart.max(s.line)
+            } else {
+                s.apart
+            };
+            let less = of(apart) - (up - high.down - (low.up - down));
             if less > 0.0 {
                 down += less;
-                let more = (0.8 * x - (up - high.down)).clamp(0.0, less);
+                let more = (of(s.high_most) - (up - high.down)).clamp(0.0, less);
                 (up, down) = (up + more, down - more);
             }
         }
@@ -900,6 +1092,7 @@ impl Flow {
             .map_or(0.0, |c| self.formula_lean(c.0));
         let mut at = 0.0;
         for pair in before {
+            at += of(s.after);
             let bits = pair.map(|k| k.map_or(Bit::default(), |k| self.formula_bit(k)));
             let wide = bits[0].wide.max(bits[1].wide);
             for (i, k) in pair.iter().enumerate() {
@@ -912,6 +1105,10 @@ impl Flow {
         }
         if keeps {
             self.formula_put(base, b, at, 0.0);
+            if let Some(m) = mark {
+                let b = self.formula_bit(m);
+                self.formula_put(m, b, at, 0.0);
+            }
         }
         at += b.wide;
         let mut wide = at;
@@ -926,10 +1123,8 @@ impl Flow {
                 }
                 wide = wide.max(at + lean + bits[i].wide);
             }
+            wide += of(s.after);
             at = wide;
-        }
-        if !all.is_empty() {
-            wide += 0.05 * size;
         }
         Bit {
             wide,
@@ -955,7 +1150,11 @@ impl Flow {
         keeps: bool,
     ) -> Bit {
         let size = self.formula_size(id);
-        let flat = |flow: &Flow, k: Id| flow.formula_core(k).filter(|c| c.1.grows && c.1.is_flat());
+        let shares = self.shares(id);
+        if !shares.is_usual {
+            return self.formula_piled(id, base, pair, marks, shares, keeps);
+        }
+        let flat = |flow: &Flow, k: Id| flow.formula_core(k).filter(|c| c.1.grows && c.1.flat);
         // An arrow is as long as what is written on it, and a brace as long as
         // what it is over.
         let mut b = self.formula_bit(base);
@@ -965,7 +1164,7 @@ impl Flow {
                 .iter()
                 .map(|&k| self.formula_bit(k).wide)
                 .fold(0.0, f32::max);
-            let long = (wide + 0.6 * size).max(s.bounds[0]).min(s.bounds[1]);
+            let long = s.long(wide + 0.6 * size);
             self.formula_want(base, sign, (long > size).then_some(Want::Long(long)));
             b = self.formula_bit(base);
         }
@@ -979,7 +1178,7 @@ impl Flow {
                 self.formula_want(k, sign, Some(Want::Long(b.wide)));
             } else if let Some((sign, s, _)) = flat(self, k) {
                 let own = self.fonts.width(&self.node(base).look.font.clone(), "n");
-                let long = b.wide.max(s.bounds[0]).min(s.bounds[1]);
+                let long = s.long(b.wide);
                 let is_mark = !matches!(s.letter, '\u{23dc}'..='\u{23e1}');
                 let want = (!is_mark || long > own * 1.4).then_some(Want::Long(long));
                 self.formula_want(k, sign, want);
@@ -1021,13 +1220,100 @@ impl Flow {
         }
         whole
     }
+    /// The same in a font that says itself how it is done.
+    fn formula_piled(
+        &mut self,
+        id: Id,
+        base: Id,
+        pair: [Option<Id>; 2],
+        marks: [bool; 2],
+        s: Shares,
+        keeps: bool,
+    ) -> Bit {
+        let size = self.formula_size(id);
+        let of = |share: f32| share * size;
+        // Signs that grow along the line are as long as what does not.
+        let all: Vec<Id> = [Some(base), pair[0], pair[1]]
+            .into_iter()
+            .flatten()
+            .collect();
+        let flat = |flow: &Flow, k: Id| flow.formula_core(k).filter(|c| c.1.grows && c.1.flat);
+        let cores: Vec<_> = all.iter().map(|&k| flat(self, k)).collect();
+        if cores.iter().any(Option::is_some) {
+            let any = cores.iter().any(Option::is_none);
+            let mut wide = 0.0f32;
+            for (&k, core) in all.iter().zip(&cores).filter(|x| !any || x.1.is_none()) {
+                if let Some((sign, ..)) = core {
+                    self.formula_want(k, *sign, None);
+                }
+                wide = wide.max(self.formula_bit(k).wide);
+            }
+            for (&k, core) in all.iter().zip(&cores) {
+                if let Some((sign, s, _)) = core {
+                    self.formula_want(k, *sign, Some(Want::Long(s.long(wide))));
+                }
+            }
+        }
+        let b = self.formula_bit(base);
+        let bits = pair.map(|k| k.map(|k| self.formula_bit(k)));
+        let core = self.formula_core(base);
+        let lean = core.as_ref().map_or(0.0, |c| self.formula_lean(c.0)) / 2.0;
+        let is_arrow = cores[0].is_some();
+        let is_large = core.is_some_and(|c| c.1.large);
+        let wide = bits.iter().flatten().map(|b| b.wide).fold(b.wide, f32::max);
+        let mut whole = Bit { wide, ..b };
+        if keeps {
+            self.formula_put(base, b, (wide - b.wide) / 2.0, 0.0);
+        }
+        if let (Some(k), Some(o)) = (pair[1], bits[1]) {
+            let (y, more) = if is_arrow {
+                let y = (b.up + of(s.arrow_over) + o.down).max(of(s.arrow_up));
+                (y, 0.0)
+            } else if is_large {
+                (b.up + of(s.limit_rise).max(of(s.limit_over) + o.down), 0.0)
+            } else if marks[1] && self.is_plain(k) {
+                // A mark of the font is where it belongs on a letter of some
+                // height, and as much higher as this one is.
+                let [top, _] = self.formula_ink(base, b);
+                ((top - of(s.mark)).max(0.0), of(s.bar_above))
+            } else if marks[1] {
+                (b.up.max(of(s.mark)) + o.down, of(s.bar_above))
+            } else {
+                (b.up + of(s.bar_over) + o.down, of(s.bar_above))
+            };
+            whole.up = whole.up.max(y + o.up + more);
+            if keeps {
+                self.formula_put(k, o, (wide - o.wide) / 2.0 + lean, -y);
+            }
+        }
+        if let (Some(k), Some(u)) = (pair[0], bits[0]) {
+            let (y, more) = if is_arrow {
+                let y = (b.down + of(s.arrow_under) + u.up).max(of(s.arrow_down));
+                (y, 0.0)
+            } else if is_large {
+                (b.down + of(s.limit_drop).max(of(s.limit_under) + u.up), 0.0)
+            } else {
+                let gap = if marks[0] { 0.0 } else { of(s.bar_under) };
+                (b.down + gap + u.up, of(s.bar_below))
+            };
+            whole.down = whole.down.max(y + u.down + more);
+            if keeps {
+                self.formula_put(k, u, (wide - u.wide) / 2.0 - lean, y);
+            }
+        }
+        whole
+    }
+    /// Whether there is nothing but letters of the usual size in a box.
+    fn is_plain(&self, id: Id) -> bool {
+        self.sum_of(id).is_some_and(|s| match s.part {
+            Part::Letters | Part::Words | Part::Sign(_) => !self.is_formula(id),
+            _ => false,
+        })
+    }
     /// How far the letters of a box go up, and where they end below, both from
     /// the line upwards, for one that has nothing but letters.
     fn formula_ink(&self, id: Id, b: Bit) -> [f32; 2] {
-        let is_plain = self.sum_of(id).is_some_and(|s| match s.part {
-            Part::Letters | Part::Sign(_) => !self.is_formula(id),
-            _ => false,
-        });
+        let is_plain = self.is_plain(id);
         let mut texts = self.node(id).kids.iter().map(|&k| self.node(k));
         let ink = texts
             .next()

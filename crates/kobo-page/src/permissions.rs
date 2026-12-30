@@ -7,14 +7,14 @@
 
 use crate::conv;
 use crate::error::dom_error;
-use crate::event::{fire, Target, BUBBLES, EVENT_TARGET};
+use crate::event::EVENT_TARGET;
 use crate::handler::on;
 use crate::idl::{
     illegal_this, members, need, new_object, op, promised, ro, this_single, Interface, INTERFACE,
 };
 use crate::kept::the_one;
-use crate::location::NAVIGATOR;
-use crate::page::page;
+use crate::location::this_navigator;
+use crate::page::{page, Page};
 use crate::streams;
 use kobo_js::{Call, Res, Value, Vm};
 
@@ -98,9 +98,10 @@ static STORAGE_MANAGER: Interface = Interface {
         op("estimate", 0, |vm, c| {
             promised(vm, |vm| {
                 this_single(vm, c, &STORAGE_MANAGER)?;
+                let usage = crate::idb::usage(vm);
                 let all = [
                     ("quota", Value::num(crate::idb::QUOTA as f64)),
-                    ("usage", Value::ZERO),
+                    ("usage", Value::from_usize(usage)),
                 ];
                 let all = conv::dict(vm, &all);
                 Ok(streams::resolved(vm, all.into()).into())
@@ -111,8 +112,7 @@ static STORAGE_MANAGER: Interface = Interface {
         op("getDirectory", 0, |vm, c| {
             promised(vm, |vm| {
                 this_single(vm, c, &STORAGE_MANAGER)?;
-                let why = "A page has no files here.";
-                Err(dom_error(vm, "SecurityError", why))
+                crate::files::root(vm)
             })
         }),
     ],
@@ -122,30 +122,6 @@ fn not_kept(vm: &mut Vm, c: &Call) -> Res<Value> {
     promised(vm, |vm| {
         this_single(vm, c, &STORAGE_MANAGER)?;
         Ok(streams::resolved(vm, Value::FALSE).into())
-    })
-}
-
-// ---- The whole screen ----
-
-fn not_whole(vm: &mut Vm, c: &Call) -> Res<Value> {
-    promised(vm, |vm| {
-        let n = conv::this_element(vm, c)?;
-        fire(vm, Target::Node(n), "fullscreenerror", BUBBLES)?;
-        Err(vm.type_error("A page cannot fill the screen here."))
-    })
-}
-fn no_longer_whole(vm: &mut Vm, c: &Call) -> Res<Value> {
-    promised(vm, |vm| {
-        conv::this_document(vm, c)?;
-        Err(vm.type_error("No page fills the screen."))
-    })
-}
-fn nothing_whole(vm: &mut Vm, c: &Call) -> Res<Value> {
-    conv::this_document(vm, c)?;
-    Ok(if c.data == 0 {
-        Value::FALSE
-    } else {
-        Value::NULL
     })
 }
 
@@ -202,17 +178,28 @@ static FEATURE_POLICY: Interface = Interface {
     ..INTERFACE
 };
 /// What works here and what a page may keep itself from.
-const WHAT: &[&str] = &["autoplay", "clipboard-write", "storage-access", "sync-xhr"];
+const WHAT: &[&str] = &[
+    "autoplay",
+    "clipboard-write",
+    "fullscreen",
+    "storage-access",
+    "sync-xhr",
+];
 /// All of it that the page's own server has not forbidden, as in
 /// `Permissions-Policy: autoplay=()`.
 fn allowed(vm: &mut Vm) -> Vec<&'static str> {
-    let of = page(vm).options.headers.iter();
-    let of = of.filter(|h| h.0.eq_ignore_ascii_case("permissions-policy"));
-    let forbidden = of.flat_map(|h| h.1.split(','));
-    let forbidden = forbidden.filter_map(|p| p.trim().strip_suffix("=()"));
-    let forbidden: Vec<&str> = forbidden.collect();
+    let forbidden = forbidden(page(vm));
     let all = WHAT.iter().copied();
     all.filter(|w| !forbidden.contains(w)).collect()
+}
+fn forbidden(p: &Page) -> Vec<&str> {
+    let of = p.options.headers.iter();
+    let of = of.filter(|h| h.0.eq_ignore_ascii_case("permissions-policy"));
+    let all = of.flat_map(|h| h.1.split(','));
+    all.filter_map(|p| p.trim().strip_suffix("=()")).collect()
+}
+pub fn is_allowed(p: &Page, what: &str) -> bool {
+    !forbidden(p).contains(&what)
 }
 fn names(vm: &mut Vm, all: &[&str]) -> Value {
     let all = all.iter().map(|n| vm.new_str(n)).collect();
@@ -225,51 +212,38 @@ static FRAGMENT_DIRECTIVE: Interface = Interface {
     ..INTERFACE
 };
 
-pub fn install(vm: &mut Vm) {
-    for i in [
-        &PERMISSIONS,
-        &PERMISSION_STATUS,
-        &STORAGE_MANAGER,
-        &FRAGMENT_DIRECTIVE,
-        &FEATURE_POLICY,
-    ] {
+/// What a worker has of this too.
+pub fn install_common(vm: &mut Vm) {
+    for i in [&PERMISSIONS, &PERMISSION_STATUS] {
         crate::idl::install(vm, i);
     }
-    let nav = crate::idl::install(vm, &NAVIGATOR);
+    let nav = crate::location::navigator(vm);
+    let nav = crate::idl::install(vm, nav);
     let permissions = ro("permissions", |vm, c| {
-        this_single(vm, c, &NAVIGATOR)?;
+        this_navigator(vm, c)?;
         Ok(the_one(vm, &PERMISSIONS).into())
     });
     members(vm, nav, &[permissions], &[]);
     if crate::window::is_secure(vm) {
+        crate::idl::install(vm, &STORAGE_MANAGER);
         let storage = ro("storage", |vm, c| {
-            this_single(vm, c, &NAVIGATOR)?;
+            this_navigator(vm, c)?;
             Ok(the_one(vm, &STORAGE_MANAGER).into())
         });
         members(vm, nav, &[storage], &[]);
+        crate::files::install(vm);
     }
-    let element = crate::idl::install(vm, &crate::element::ELEMENT);
-    members(
-        vm,
-        element,
-        &[on("onfullscreenchange"), on("onfullscreenerror")],
-        &[
-            op("requestFullscreen", 0, not_whole),
-            op("webkitRequestFullscreen", 0, not_whole),
-        ],
-    );
+}
+pub fn install(vm: &mut Vm) {
+    install_common(vm);
+    for i in [&FRAGMENT_DIRECTIVE, &FEATURE_POLICY] {
+        crate::idl::install(vm, i);
+    }
     let doc = crate::idl::install(vm, &crate::document::DOCUMENT);
     members(
         vm,
         doc,
         &[
-            ro("fullscreenEnabled", nothing_whole),
-            ro("fullscreen", nothing_whole),
-            ro("fullscreenElement", nothing_whole).with(1),
-            ro("webkitFullscreenEnabled", nothing_whole),
-            ro("webkitFullscreenElement", nothing_whole).with(1),
-            on("onfullscreenchange"),
-            on("onfullscreenerror"),
             ro("featurePolicy", |vm, c| {
                 conv::this_document(vm, c)?;
                 Ok(the_one(vm, &FEATURE_POLICY).into())
@@ -280,8 +254,6 @@ pub fn install(vm: &mut Vm) {
             }),
         ],
         &[
-            op("exitFullscreen", 0, no_longer_whole),
-            op("webkitExitFullscreen", 0, no_longer_whole),
             op("hasStorageAccess", 0, storage_access),
             op("requestStorageAccess", 0, storage_access).with(1),
         ],

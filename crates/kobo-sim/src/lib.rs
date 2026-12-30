@@ -1789,6 +1789,7 @@ impl AppState {
                 self.commit_frame();
                 Swept::Taken(None)
             }
+            kobod::swipe::Meaning::Pan(action) => Swept::Taken(Some(Message::Action { action })),
             kobod::swipe::Meaning::Turn { forward } => Swept::Taken(self.page_message(forward)),
             kobod::swipe::Meaning::Nothing => Swept::Taken(None),
         }
@@ -2367,9 +2368,8 @@ impl AppState {
     }
 
     fn set_screen(&mut self, mut screen: Screen) {
-        screen.reading_font = screen
-            .reading_font
-            .and_then(|local| self.fonts.resolve(local));
+        self.input.set_pinch_steps(screen.tracks_picture());
+        self.fonts.resolve_screen(&mut screen);
         self.back_offer.answer(1);
         // Background callbacks can repaint the same page while a reader
         // reaches for Back. Only a different screen dismisses its bar.

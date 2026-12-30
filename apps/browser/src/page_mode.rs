@@ -78,7 +78,7 @@ pub(crate) fn height_over(
     let bars =
         around("", 0, 1, "", true).unframed_picture(TilePicture::new(HANDLE, width, height), 500);
     let preview =
-        crate::browser_chrome::address_keys(crate::browser_chrome::toolbar(bars, 100, true))
+        crate::browser_chrome::address_keys(crate::browser_chrome::toolbar(bars, 100, true), false)
             .keyboard(keyboard, "Go")
             .build();
     height_on(&preview, metrics)
