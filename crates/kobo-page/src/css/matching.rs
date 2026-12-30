@@ -344,11 +344,18 @@ fn rule_key((which, hit): &(u16, Hit)) -> Option<RuleKey> {
     }
 }
 
+// Keep the same 2,048-key budget even when a component matches hundreds
+// of rules. A long list should not evict the shorter ones between siblings.
+const REGULAR_SLOTS: usize = 12;
+const LONG_SLOTS: usize = 2;
+const REGULAR_LIMIT: usize = 128;
+const LONG_LIMIT: usize = 256;
+
 /// Every group there is, so that equal ones are one.
 #[derive(Default)]
 pub struct Shared {
     groups: QuickMap<u64, Vec<Weak<Group>>>,
-    recent: [Option<Recent>; 16],
+    recent: [Option<Recent>; REGULAR_SLOTS + LONG_SLOTS],
     count: usize,
     /// How many there may be before those that nobody has any more are taken
     /// out.
@@ -1018,15 +1025,20 @@ fn sorted(vm: &mut Vm, mut all: Vec<(u16, Hit)>) -> Groups {
     // pays to read the sheet position only once per hit.
     let shared = &mut styles(vm).shared;
     let mut save = None;
-    if (21..=128).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
-        let slot = (all.len() ^ all[all.len() / 2].1.place().1 as usize) % shared.recent.len();
+    if (21..=LONG_LIMIT).contains(&all.len()) && rule_key(&all[all.len() - 1]).is_some() {
+        let hash = all.len() ^ all[all.len() / 2].1.place().1 as usize;
+        let slot = if all.len() <= REGULAR_LIMIT {
+            hash % REGULAR_SLOTS
+        } else {
+            REGULAR_SLOTS + hash % LONG_SLOTS
+        };
         let recent = &mut shared.recent[slot];
         if let Some(groups) = recent.as_ref().and_then(|r| r.same(&all)) {
             return groups;
         }
         let mut rules = recent.take().map(|r| r.rules).unwrap_or_default();
         rules.clear();
-        rules.reserve(all.len());
+        rules.reserve_exact(all.len());
         for hit in &all {
             let Some(k) = rule_key(hit) else { break };
             rules.push(k);
@@ -2869,6 +2881,45 @@ mod tests {
         assert_eq!(
             p.eval("document.head.append(b); see()").as_deref(),
             Ok("51px")
+        );
+    }
+
+    #[test]
+    fn long_rule_lists_share_pseudo_elements_and_follow_sheet_edits() {
+        let mut p = page_of(
+            r#"var a = document.createElement('style');
+               a.textContent = '.item::before { content: "a"; padding-left: 10px }';
+               for (var i = 1; i <= 180; i++)
+                   a.textContent += '.item { margin-left: ' + i + 'px }';
+               document.head.append(a);
+               document.body.innerHTML = '<b class=item></b><b class=item></b>';
+               function see() {
+                   return [...document.querySelectorAll('b')].map(b =>
+                       getComputedStyle(b).marginLeft + '/' +
+                       getComputedStyle(b, '::before').paddingLeft).join();
+               }"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("180px/10px,180px/10px"));
+        // Both siblings must be using the same *ordered list*, not just
+        // individual interned groups within it.
+        let s = super::styles(&mut p.vm);
+        let recent = s.shared.recent[super::REGULAR_SLOTS..]
+            .iter()
+            .flatten()
+            .find(|r| r.rules.len() >= 180)
+            .expect("long list retained");
+        let cached = recent.groups.upgrade().expect("siblings still live");
+        let sharing = s.kept.values().filter(|k| Rc::ptr_eq(&k.groups, &cached));
+        assert_eq!(sharing.count(), 2);
+        assert_eq!(
+            p.eval("a.sheet.deleteRule(180); a.sheet.cssRules[0].style.paddingLeft = '3px'; see()")
+                .as_deref(),
+            Ok("179px/3px,179px/3px")
+        );
+        assert_eq!(
+            p.eval("document.querySelector('b').style.marginLeft = '8px'; see()")
+                .as_deref(),
+            Ok("8px/3px,179px/3px")
         );
     }
 

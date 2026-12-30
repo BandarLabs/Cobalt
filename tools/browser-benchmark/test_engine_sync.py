@@ -1,0 +1,46 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from engine_sync import CORE, compare, git, linked
+
+
+class EngineSync(unittest.TestCase):
+    def test_platform_delta_is_preserved_and_unmatched_edits_fail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            browse, smalt = [Path(folder) / k for k in ('browse', 'smalt')]
+
+            def save(repo, source):
+                path = repo / 'crates/kobo-page/src/shared.rs'
+                path.write_text(source)
+                git(repo, 'add', 'crates')
+                git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Test snapshot')
+                return git(repo, 'rev-parse', 'HEAD').decode().strip()
+
+            for repo in (browse, smalt):
+                repo.mkdir()
+                git(repo, 'init', '-q')
+                (repo / 'crates/kobo-page/src').mkdir(parents=True)
+            base = save(browse, 'one')
+            (smalt / 'crates/kobo-page/src/desktop.rs').write_text('desktop')
+            mac = save(smalt, 'one')
+            save(browse, 'two')
+            with self.assertRaisesRegex(ValueError, 'shared.rs'):
+                compare(browse, smalt, base, mac)
+            save(smalt, 'two')
+            self.assertEqual(compare(browse, smalt, base, mac), ['crates/kobo-page/src/shared.rs'])
+            (smalt / 'crates/kobo-page/src/desktop.rs').write_text('uncommitted')
+            with self.assertRaisesRegex(ValueError, 'Uncommitted'):
+                compare(browse, smalt, base, mac)
+
+    def test_path_alias_cannot_hide_a_second_engine(self):
+        repo = Path('/test')
+        tree = ''.join(f'{name} v1 (/test/crates/{name})|one,two\n' for name in CORE)
+        with patch.object(subprocess, 'check_output', return_value=tree) as call:
+            self.assertEqual(linked(repo, True)['kobo-page'], ['one', 'two'])
+            call.return_value += 'kobo-js v2 (/another/copy)|\n'
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                linked(repo, True)
