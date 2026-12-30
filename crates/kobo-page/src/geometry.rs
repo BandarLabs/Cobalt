@@ -348,6 +348,10 @@ fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
                 // What is not seen of a field does not count as hidden in it.
                 let (all, told) = (b.client(p, n), b.client_told(p, n));
                 (w, h) = (w - all[2] + told[2], h - all[3] + told[3]);
+                // What is typed in a field has no box that would reach further.
+                if b.is_line_field(p, n) {
+                    w += b.typed_beyond(p, n).map_or(0.0, f64::from);
+                }
             }
         }
         (w, h)
@@ -432,13 +436,20 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
     }
     let is_static = own.is_none_or(|b| !b.is_positioned(n));
     let open_to = |a: NodeId| is_open_to(p, n, a);
+    let is_zoomed = cascade::is_any_zoomed();
+    let mut between = Vec::new();
     // What a script may not look into can still fix it to the window, and then
     // its place is told from there.
-    crate::focus::flat_ancestors(p, n)
+    let found = crate::focus::flat_ancestors(p, n)
         .skip(1)
         .filter(|&a| p.dom.is_element(a))
         .take_while(|&a| open_to(a) || !own.is_some_and(|b| b.is_fixed(p, a)))
         .filter(|&a| open_to(a))
+        .inspect(|&a| {
+            if is_zoomed {
+                between.push(a);
+            }
+        })
         .find(|&a| {
             Some(a) == body
                 || own.is_some_and(|b| b.is_positioned(a))
@@ -446,7 +457,17 @@ fn offset_parent(vm: &mut Vm, n: NodeId) -> Option<NodeId> {
                     && [local_name!("td"), local_name!("th"), local_name!("table")]
                         .iter()
                         .any(|t| p.dom.is_html(a, t))
-        })
+        });
+    if between.is_empty() {
+        return found;
+    }
+    // Something of another size is measured from as well, as its numbers mean
+    // other lengths.
+    let by = zoom_of(vm, n);
+    let other = between
+        .into_iter()
+        .find(|&a| (zoom_of(vm, a) - by).abs() > 1e-6);
+    other.or(found)
 }
 fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_laid_out(vm, c)?;
