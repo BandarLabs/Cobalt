@@ -1858,13 +1858,19 @@ impl<'a> Catch<'a> {
             let each = || x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.says_as(b));
             !anew && a.0 == b.0 && (Rc::ptr_eq(&a.1, &b.1) || each())
         };
-        let all = old.len() == new.len() && old.iter().zip(new.iter()).all(|(a, b)| is_as(a, b));
+        // The element itself always comes first. Compare it just once,
+        // then the rules for any pseudo-elements.
         let own = is_as(&old[0], &new[0]);
-        let keys = |g: &Groups| -> Vec<(u16, u64)> {
+        let all = own
+            && old.len() == new.len()
+            && old[1..].iter().zip(&new[1..]).all(|(a, b)| is_as(a, b));
+        // Compare layout keys in order, without allocating two lists on
+        // each change. A paint-only pseudo-element has no layout key.
+        fn keys(g: &Groups) -> impl Iterator<Item = (u16, u64)> + '_ {
             let some = g.iter().filter(|g| g.0 == 0 || g.1.marks() & LAYS != 0);
-            some.map(|g| (g.0, g.1.key())).collect()
-        };
-        let lays = !all && (anew || keys(old) != keys(&new));
+            some.map(|g| (g.0, g.1.key()))
+        }
+        let lays = !all && (anew || keys(old).ne(keys(&new)));
         let s = styles(self.vm);
         let Some(k) = s.kept.get_mut(&n) else { return };
         k.groups = new;
@@ -2737,15 +2743,9 @@ fn next_element(dom: &Dom, n: NodeId) -> Option<NodeId> {
 /// The elements within one, in shadow trees and slots too, without those that
 /// `known` holds and what is in them.
 fn below(dom: &Dom, top: NodeId, known: &QuickSet<NodeId>) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    let mut work = vec![top];
-    while let Some(n) = work.pop() {
-        if n != top {
-            if known.contains(&n) {
-                continue;
-            }
-            out.push(n);
-        }
+    // Start with the children so a leaf, including an element containing
+    // just text, needs no traversal stack when its style changes.
+    let children = |n: NodeId, work: &mut Vec<NodeId>| {
         work.extend(dom.child_elements(n));
         if dom.shadows {
             if let Some(s) = dom.element(n).and_then(|e| e.shadow) {
@@ -2755,6 +2755,15 @@ fn below(dom: &Dom, top: NodeId, known: &QuickSet<NodeId>) -> Vec<NodeId> {
                 let given = dom.assigned_nodes(n);
                 work.extend(given.into_iter().filter(|&g| dom.is_element(g)));
             }
+        }
+    };
+    let mut out = Vec::new();
+    let mut work = Vec::new();
+    children(top, &mut work);
+    while let Some(n) = work.pop() {
+        if !known.contains(&n) {
+            out.push(n);
+            children(n, &mut work);
         }
     }
     out
@@ -2989,6 +2998,46 @@ mod tests {
                 _ => "4",
             },
         );
+    }
+
+    #[test]
+    fn restyling_rows_compares_element_and_pseudo_layout_separately() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  .row { width:80px; color:blue; font:10px/10px sans-serif }
+                  .row::before { content:''; display:block; height:3px }
+                  .wide .row { width:120px; color:red }
+                  .ink .row::before { color:green }
+                  .more .row::after { content:''; display:block; height:7px }
+                </style>
+                <main><div class=row>text</div><div class=row><span>text</span></div></main>`;
+                const root = document.querySelector('main');
+                function see(classes) {
+                    root.className = classes;
+                    return [...root.children].map(row => [
+                        row.offsetWidth, row.offsetHeight,
+                        getComputedStyle(row.firstElementChild || row).color,
+                        getComputedStyle(row, '::before').color
+                    ].join('/')).join('|');
+                }"#,
+        );
+        // Both rows contain one 10px line, with or without a child element.
+        for (classes, expected) in [
+            ("", "80/13/rgb(0, 0, 255)/rgb(0, 0, 255)"),
+            ("ink", "80/13/rgb(0, 0, 255)/rgb(0, 128, 0)"),
+            ("ink more", "80/20/rgb(0, 0, 255)/rgb(0, 128, 0)"),
+            ("wide more", "120/20/rgb(255, 0, 0)/rgb(255, 0, 0)"),
+            ("wide", "120/13/rgb(255, 0, 0)/rgb(255, 0, 0)"),
+            ("", "80/13/rgb(0, 0, 255)/rgb(0, 0, 255)"),
+        ] {
+            let script = format!("see('{classes}')");
+            assert_eq!(
+                p.eval(&script).unwrap(),
+                format!("{expected}|{expected}"),
+                "{classes}"
+            );
+        }
     }
 
     #[test]
