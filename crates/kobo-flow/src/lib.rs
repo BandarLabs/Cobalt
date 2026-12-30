@@ -376,6 +376,9 @@ pub struct Flow {
     has_forced_breaks: bool,
     /// Some box asks for no break before it or after it.
     has_kept_breaks: bool,
+    /// Until the first absolute or fixed box, there is no second
+    /// positioning pass. Removing one can leave this hint set.
+    has_out: bool,
     /// Some box has columns, so flexible boxes and grids keep which row each
     /// of their items stands in. Pages without columns never do.
     has_columns: bool,
@@ -474,6 +477,7 @@ impl Flow {
         Flow {
             has_forced_breaks: false,
             has_kept_breaks: false,
+            has_out: false,
             has_columns: false,
             nodes: store::Store::default(),
             free: Vec::new(),
@@ -545,7 +549,8 @@ impl Flow {
     }
     /// The first box with columns has all others laid out once more, as what
     /// they need for it was not kept before.
-    fn note_breaks(&mut self, look: &Look) {
+    fn note_look(&mut self, look: &Look) {
+        self.has_out |= look.is_out();
         self.has_forced_breaks |= look.column_breaks != [false; 2];
         self.has_kept_breaks |= look.avoid_column_before || look.avoid_column_after;
         if look.columns.is_some() && !self.has_columns {
@@ -556,7 +561,7 @@ impl Flow {
         }
     }
     pub fn add(&mut self, kind: Kind, look: Rc<Look>) -> Id {
-        self.note_breaks(&look);
+        self.note_look(&look);
         let trims = look.trims != [false; 2];
         let kind = self.fitting(kind);
         let node = Node {
@@ -723,7 +728,7 @@ impl Flow {
             self.touch(id);
         }
         self.stands.remove(&id);
-        self.note_breaks(&look);
+        self.note_look(&look);
         if look.trims != [false; 2] {
             self.trims.insert(id);
         }
@@ -1339,7 +1344,9 @@ impl Flow {
         self.gave_up = false;
         self.most = self.work + 20_000 + 200 * self.nodes.len() as u64;
         self.root_block(root);
-        self.place_out(root);
+        if self.has_out {
+            self.place_out(root);
+        }
         self.most = u64::MAX;
     }
     /// Whether boxes stand in a circle and which ones, for whoever looks for
@@ -1375,7 +1382,7 @@ impl Flow {
         if self.stands.get(&id) == Some(&stand) && self.node(id).look == look {
             return;
         }
-        self.note_breaks(&look);
+        self.note_look(&look);
         self.node_mut(id).look = look;
         self.stands.insert(id, stand);
         self.node_mut(id).done = None;
