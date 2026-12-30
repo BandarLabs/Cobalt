@@ -3506,7 +3506,15 @@ struct Hosted {
     /// Held for every application rather than only the front one, because that
     /// is what makes coming back instant: the panel is repainted from this
     /// rather than the application being asked to draw itself again.
+    ///
+    /// `None` until its first screen is on the panel, and `opening` holds
+    /// that screen until then. Everything that asks what is in front asks
+    /// this, so a tap is never resolved on a screen nobody has seen.
     screen: Option<Screen>,
+    opening: kobod::opening::Opening<Screen>,
+    /// What this application was opened from, which is still on the panel
+    /// until it draws. Kept so that the way back on it works meanwhile.
+    under: Option<Underneath>,
     /// Whether this application's auto-hiding top bar is currently showing.
     ///
     /// The shell's, never the application's, and paired with `screen` above:
@@ -5415,6 +5423,13 @@ fn host_applications(
                 .min(release_due.map_or(BEAT_INTERVAL, |(deadline, _)| {
                     deadline.saturating_duration_since(now)
                 }))
+                // So a first screen kept aside is drawn when it is due.
+                .min(
+                    apps.iter()
+                        .filter_map(|app| app.opening.wait(now))
+                        .min()
+                        .unwrap_or(BEAT_INTERVAL),
+                )
                 .min(sweeper.due().map_or(BEAT_INTERVAL, |due| {
                     Duration::from_millis(due.saturating_sub(since(gesture_started)))
                 }))
@@ -5473,7 +5488,24 @@ fn host_applications(
             } else {
                 wait
             };
-            let next = match events.recv_timeout(wait) {
+            // A first screen that is due comes before anything new, by the way
+            // every other screen comes, so nothing its application drew since
+            // can be put under it.
+            let kept = apps
+                .iter_mut()
+                .find_map(|app| app.opening.due(now).map(|screen| (app.id, screen)));
+            let arrived = match kept {
+                Some((id, screen)) => Ok(Event::App(
+                    id,
+                    Box::new(Frame {
+                        version: kobo_protocol::VERSION,
+                        request_id: 0,
+                        message: Message::SetScreen(screen),
+                    }),
+                )),
+                None => events.recv_timeout(wait),
+            };
+            let next = match arrived {
                 Ok(Event::SimulatedTouch(_)) if tools.sending_keys() => continue,
                 Ok(Event::SimulatedTouch(event)) => Ok(Event::Touch(event)),
                 other => other,
@@ -6550,6 +6582,15 @@ fn host_applications(
                             &chrome,
                             landscape_turn,
                         )?
+                    } else if screen.is_none() {
+                        // Nothing of this application's is on the panel, so
+                        // nothing there is its to answer. The way back is
+                        // the runtime's, whoever drew it.
+                        if leaves_underneath(apps[index].under.as_ref(), event) {
+                            Tap::Leave
+                        } else {
+                            Tap::Handled
+                        }
                     } else if let Some(tap) = swiped.and_then(|travel| {
                         deliver_swipe(
                             &mut apps[index],
@@ -6730,6 +6771,7 @@ fn host_applications(
                         // thread and the exit race by nature.
                         continue;
                     };
+                    apps[index].opening.heard(Instant::now());
                     match frame.message {
                         Message::SuspendReady { generation, ready } => {
                             if let Some(effect) = power.acknowledge(id, generation, ready) {
@@ -6737,7 +6779,12 @@ fn host_applications(
                                 last_activity = Instant::now();
                             }
                         }
-                        Message::SetScreen(mut screen) => {
+                        Message::SetScreen(screen) => {
+                            let Some(mut screen) = apps[index].opening.drew(screen, Instant::now())
+                            else {
+                                continue;
+                            };
+                            apps[index].under = None;
                             apps[index].fonts.resolve_screen(&mut screen);
                             let is_front = id == front;
                             // App repainting is not owner activity and cannot
@@ -7750,6 +7797,9 @@ fn host_applications(
                             }
                         }
                         Message::StoreRequest(request) => {
+                            if kobod::opening::reads_what_was_saved(&request) {
+                                apps[index].opening.asked();
+                            }
                             // These read-only keys exist only for Settings. A large
                             // library, or a card slow to list its applications,
                             // must never hold up input or the watchdog.
@@ -9972,6 +10022,47 @@ fn close_sockets(apps: &[Hosted]) {
     }
 }
 
+/// The screen an application was opened from, as it is on the panel.
+struct Underneath {
+    screen: Screen,
+    chrome: Chrome,
+    orientation: kobo_ui::Orientation,
+    landscape_turn: kobo_ui::LandscapeTurn,
+}
+
+/// What `app` has on the panel, for the application about to open over it.
+fn underneath(
+    app: &Hosted,
+    home: &Path,
+    status: &mut StatusSource,
+    display: &DisplaySession,
+) -> Option<Underneath> {
+    let screen = visible(app)?;
+    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    Some(Underneath {
+        screen: shown_screen(app, screen, &chrome),
+        chrome,
+        orientation: app.orientation,
+        landscape_turn: app.landscape_turn,
+    })
+}
+
+/// Whether `event` is a tap on the way back of the screen left on the panel
+/// by whatever opened an application that has drawn nothing yet.
+fn leaves_underneath(under: Option<&Underneath>, event: TouchEvent) -> bool {
+    under.is_some_and(|under| {
+        action_for_oriented(
+            event,
+            Some(&under.screen),
+            &under.chrome,
+            false,
+            under.orientation,
+            under.landscape_turn,
+        )
+        .is_some_and(kobod::opening::leaves)
+    })
+}
+
 /// Brings `wanted` to the panel, telling both applications what happened.
 #[allow(clippy::too_many_arguments)]
 fn switch_to(
@@ -9999,6 +10090,12 @@ fn switch_to(
     if let Some(previous) = index_of(apps, front) {
         if !covered {
             picture_of(&mut apps[previous], surface);
+            if apps[index].screen.is_none() {
+                // One opened over another that has drawn nothing either is
+                // still over whatever that one was.
+                apps[index].under = underneath(&apps[previous], home, status, display)
+                    .or_else(|| apps[previous].under.take());
+            }
         }
         // A lifecycle notification starts the callback asynchronously. It is
         // not an acknowledgement that the application's saves have finished.
@@ -11001,6 +11098,13 @@ fn start_application(
     } else {
         app_data_root
     };
+    // The launcher waits for its own first page, and what is under it until
+    // then is the logo, with no way back on it.
+    let first_screen = if name == "launcher" {
+        kobod::opening::Opening::at_once()
+    } else {
+        kobod::opening::Opening::default()
+    };
     apps.push(Hosted {
         visit: kobod::navigation::Visit::default(),
         tap: kobod::navigation::Tap::default(),
@@ -11056,6 +11160,8 @@ fn start_application(
         tasks,
         declared,
         screen: None,
+        opening: first_screen,
+        under: None,
         pictures: PictureCache::default(),
         fonts: kobod::fonts::FontOwner::default(),
         orientation: kobo_ui::Orientation::Portrait,
@@ -13402,6 +13508,9 @@ mod tests;
 
 #[cfg(test)]
 mod hosting_tests;
+
+#[cfg(test)]
+mod opening_tests;
 
 #[cfg(test)]
 mod light_tests;
