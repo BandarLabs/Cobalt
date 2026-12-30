@@ -1,0 +1,5 @@
+A<!doctype html><form><input name=a value=1><select><option>x</select><button>go</button></form>
+<svg viewBox="0 0 9 9"><path d="M0 0L9 9z"/></svg><canvas id=c></canvas><script>
+document.querySelector('form').onclick=e=>{e.target.remove();document.body.append(new Image)};
+c.getContext('2d').fillRect(0,0,9,9);new MutationObserver(()=>{}).observe(document,{subtree:true,childList:true});
+document.write('<p style="columns:2">more');setTimeout(()=>document.body.innerHTML+='<b>later')</script>

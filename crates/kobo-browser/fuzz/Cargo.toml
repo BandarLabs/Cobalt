@@ -14,8 +14,20 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 kobo-browser-core = { path = ".." }
 kobo-image = { path = "../../kobo-image" }
+kobo-js = { path = "../../kobo-js" }
+kobo-page = { path = "../../kobo-page" }
+kobo-paint = { path = "../../kobo-paint" }
 kobo-web-document = { path = "../../kobo-web-document" }
 kobo-web-layout = { path = "../../kobo-web-layout" }
+
+# What readers run is the repository's own copy of these, so that is what has to
+# be tried. A workspace of its own takes nothing from the root manifest.
+[patch.crates-io]
+zune-jpeg = { path = "../../../vendor/zune-jpeg" }
+fontdue = { path = "../../../vendor/fontdue" }
+heifer-av1-dec = { path = "../../../vendor/heifer-av1-dec" }
+html5ever = { path = "../../../vendor/html5ever" }
+tiny-skia-path = { path = "../../../vendor/tiny-skia-path" }
 
 [[bin]]
 name = "parse_html"
@@ -87,7 +99,16 @@ test = false
 doc = false
 bench = false
 
-[patch.crates-io]
-# The JPEG decoder under most pictures, which went on without end with a damaged
-# one. See vendor/zune-jpeg/COBALT-CHANGES.md.
-zune-jpeg = { path = "../../../vendor/zune-jpeg" }
+[[bin]]
+name = "script_run"
+path = "fuzz_targets/script_run.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "page_open"
+path = "fuzz_targets/page_open.rs"
+test = false
+doc = false
+bench = false

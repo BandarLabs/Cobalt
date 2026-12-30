@@ -255,6 +255,12 @@ Run `wpt` in both directories to include the aligned WPT comparison.
   downloads, separate approvals, HTTPS upgrade, history and 250 navigation
   cycles with 100 interruptions and suspend/resume cycles. They do not
   establish long-term memory stability or complete security.
+- **A whole day**. [check-browse-day-sim.py](../../scripts/quality/check-browse-day-sim.py)
+  has one Browse in the simulator read saved pages from a private fixture for
+  24 hours, on Linux. It fails if Browse ends, if a step fails twice, or if
+  memory, threads, open files or saved state still grow after the first fifth.
+  A computer has other word sizes and no memory limit, so this finds leaks and
+  crashes but does not say what a page takes on a reader. See its `--help`.
 - **Kobo simulator**. `sim` runs the committed browser routes with
   `check-apps-sim.py`. A failed, skipped or empty route set cannot pass.
   A simulation is separate from reader evidence.
