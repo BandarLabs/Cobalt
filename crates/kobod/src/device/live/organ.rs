@@ -18,12 +18,22 @@ pub(super) struct Organ {
     sustain: bool,
     held: Vec<u8>,
     sounding: Vec<u8>,
+    lights: Lights,
     pattern: [u16; 4],
     drums: [bool; 4],
     bpm: u16,
     next: Option<Instant>,
     step: usize,
     pub(super) out: Vec<[u8; 3]>,
+}
+
+/// One bit per semitone above the current octave. Keep the most recent
+/// strike until ink can show it, even when the note has already ended.
+#[derive(Default)]
+struct Lights {
+    pending: u32,
+    shown: u32,
+    until: Option<Instant>,
 }
 
 const WHITE: [u8; 10] = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16];
@@ -38,6 +48,7 @@ impl Default for Organ {
             sustain: false,
             held: vec![],
             sounding: vec![],
+            lights: Lights::default(),
             pattern: [0; 4],
             drums: [false; 4],
             bpm: 100,
@@ -63,6 +74,8 @@ impl Organ {
     }
 
     pub(super) fn stop(&mut self) {
+        self.lights.pending = 0;
+        self.lights.until = None;
         self.held.clear();
         self.silence();
         self.next = None;
@@ -100,6 +113,7 @@ impl Organ {
             }
         }
         self.held = notes;
+        self.lights.pending = self.pressed();
     }
 
     pub(super) fn pair(&mut self, points: [Option<(u32, u32)>; 2], w: i32, h: i32) {
@@ -143,8 +157,14 @@ impl Organ {
         });
     }
 
-    pub(super) fn grid(&self) -> bool {
-        self.page == Layout::Steps
+    pub(super) fn changes_controls(&self, event: TouchEvent, width: usize) -> bool {
+        match event {
+            TouchEvent::Down { x, .. } => {
+                self.page == Layout::Steps || x as usize >= width - 2 * (width / 7)
+            }
+            TouchEvent::Cancel => self.sustain || self.playing(),
+            _ => false,
+        }
     }
     pub(super) fn playing(&self) -> bool {
         self.next.is_some()
@@ -246,7 +266,69 @@ impl Organ {
         true
     }
 
-    pub(super) fn draw(&self, target: &mut Surface) {
+    fn pressed(&self) -> u32 {
+        // Chords have a single pad, identified by the root note.
+        let mut mask = 0;
+        for &pitch in &self.held {
+            mask |= 1 << (pitch - self.base);
+            if self.page == Layout::Chords {
+                break;
+            }
+        }
+        mask
+    }
+
+    /// Invert just the changing key tips in the finished, rotated frame.
+    /// Give short taps time to show. Fast slides go straight to the latest
+    /// position, and no more ink is needed while the same fingers stay down.
+    pub(super) fn feedback(&mut self, target: &mut Surface, now: Instant) -> bool {
+        if self.lights.until.is_some_and(|until| now < until) {
+            return false;
+        }
+        let next = if self.lights.pending != 0 {
+            self.lights.until = Some(now + Duration::from_millis(100));
+            std::mem::take(&mut self.lights.pending)
+        } else {
+            self.pressed()
+        };
+        let changed = self.lights.shown ^ next;
+        if changed == 0 {
+            return false;
+        }
+        self.lights.shown = next;
+        let (w, h) = (target.height as i32, target.width as i32);
+        let mut flip = |r: Rect| {
+            target.invert_rect(rect(h - r.y - r.height, r.x, r.height, r.width));
+        };
+        match self.page {
+            Layout::Keys => {
+                for (r, pitch, name) in keys(w, h) {
+                    if changed & (1 << pitch) != 0 {
+                        // Stay below the overlapping black keys on each white key.
+                        let length = if name.is_empty() { r.height / 4 } else { 96 };
+                        flip(rect(
+                            r.x + 4,
+                            r.y + r.height - length - 4,
+                            r.width - 8,
+                            length,
+                        ));
+                    }
+                }
+            }
+            Layout::Chords => {
+                let bar = h / 7;
+                for (i, pitch) in WHITE[..7].iter().enumerate() {
+                    if changed & (1 << pitch) != 0 {
+                        flip(rect(i as i32 * w / 7 + 4, (h + bar) / 2, w / 7 - 8, bar));
+                    }
+                }
+            }
+            Layout::Steps => {}
+        }
+        true
+    }
+
+    pub(super) fn draw(&mut self, target: &mut Surface) {
         let (w, h) = (target.height as i32, target.width as i32);
         let mut s = Surface::new(target.height, target.width);
         let bar = h / 7;
@@ -332,6 +414,10 @@ impl Organ {
                 *value = s.pixels[x * s.width + y];
             }
         }
+        // A new page or a control change replaces the old inverted pixels.
+        self.lights.shown = 0;
+        self.lights.until = None;
+        self.feedback(target, Instant::now());
     }
 }
 
@@ -390,6 +476,81 @@ mod tests {
         organ.pair([Some((100, 135)), None], 1000, 700);
         assert_eq!(organ.out, [[144, 48, 100], [144, 50, 100], [128, 48, 0]]);
     }
+    #[test]
+    fn a_quick_black_key_tap_outlasts_note_off_without_changing_the_white_key() {
+        let mut organ = Organ::default();
+        let mut screen = Surface::new(700, 1000);
+        organ.draw(&mut screen);
+        let before = screen.clone();
+        let now = Instant::now();
+        organ.touch(TouchEvent::Down { x: 400, y: 100 }, 1000, 700);
+        organ.touch(TouchEvent::Up { x: 400, y: 100 }, 1000, 700);
+        assert_eq!(organ.out, [[144, 49, 100], [128, 49, 0]]);
+        assert!(organ.feedback(&mut screen, now));
+        assert_eq!(screen.pixels[700 * 100 + 230], 255);
+        assert_eq!(before.pixels[700 * 100 + 230], 0);
+        assert_eq!(screen.pixels[700 * 45 + 20], 255);
+        assert!(!organ.feedback(&mut screen, now + Duration::from_millis(40)));
+        assert!(organ.feedback(&mut screen, now + Duration::from_millis(110)));
+        assert!(screen == before);
+    }
+
+    #[test]
+    fn a_slide_and_two_touches_show_only_the_latest_positions() {
+        let mut organ = Organ::default();
+        let mut screen = Surface::new(700, 1000);
+        organ.draw(&mut screen);
+        let before = screen.clone();
+        let mut now = Instant::now();
+        organ.touch(TouchEvent::Down { x: 100, y: 45 }, 1000, 700);
+        assert!(organ.feedback(&mut screen, now));
+        organ.touch(TouchEvent::Move { x: 100, y: 135 }, 1000, 700);
+        assert!(!organ.feedback(&mut screen, now));
+        organ.pair([Some((100, 135)), Some((100, 235))], 1000, 700);
+        now += Duration::from_millis(100);
+        assert!(organ.feedback(&mut screen, now));
+        assert_eq!(screen.pixels[700 * 45 + 20], 255);
+        assert_eq!(screen.pixels[700 * 135 + 20], 0);
+        assert_eq!(screen.pixels[700 * 235 + 20], 0);
+        let held = screen.clone();
+        now += Duration::from_secs(1);
+        assert!(!organ.feedback(&mut screen, now));
+        assert!(screen == held);
+        organ.pair([Some((100, 235)), None], 1000, 700);
+        assert!(organ.feedback(&mut screen, now));
+        assert_eq!(screen.pixels[700 * 135 + 20], 255);
+        assert_eq!(screen.pixels[700 * 235 + 20], 0);
+        organ.touch(TouchEvent::Cancel, 1000, 700);
+        assert!(organ.feedback(&mut screen, now));
+        assert!(screen == before);
+    }
+
+    #[test]
+    fn a_chord_lights_only_its_pad_and_sustain_does_not_hold_the_ink() {
+        let mut organ = Organ {
+            page: Layout::Chords,
+            sustain: true,
+            ..Organ::default()
+        };
+        let mut screen = Surface::new(700, 1000);
+        organ.draw(&mut screen);
+        let before = screen.clone();
+        let now = Instant::now();
+        organ.touch(TouchEvent::Down { x: 100, y: 40 }, 1000, 700);
+        assert!(organ.feedback(&mut screen, now));
+        assert_ne!(screen.pixels[700 * 40 + 240], before.pixels[700 * 40 + 240]);
+        assert_eq!(
+            screen.pixels[700 * 345 + 240],
+            before.pixels[700 * 345 + 240]
+        );
+        organ.touch(TouchEvent::Up { x: 100, y: 40 }, 1000, 700);
+        assert!(organ.feedback(&mut screen, now + Duration::from_secs(1)));
+        assert!(screen == before);
+        assert_eq!(organ.sounding, [48, 52, 55]);
+        organ.touch(TouchEvent::Cancel, 1000, 700);
+        assert!(organ.sounding.is_empty());
+    }
+
     #[test]
     fn no_catch_up_burst_after_stall() {
         let now = Instant::now();

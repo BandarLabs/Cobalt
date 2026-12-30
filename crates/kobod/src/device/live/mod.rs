@@ -84,6 +84,15 @@ impl Output {
         });
         Self { cable, host }
     }
+    // Serial, keyboard and MIDI enumerate together. A silent All Notes Off
+    // marks the actual USB MIDI choice and clears stale notes on the host.
+    // The paired Live Tools path already starts its own instrument.
+    fn selected(&mut self) -> bool {
+        self.cable
+            .as_mut()
+            .is_some_and(|port| port.write_all(&[0xb0, 123, 0]).is_ok())
+    }
+
     fn send(&mut self, organ: &mut organ::Organ) -> bool {
         for bytes in organ.out.drain(..) {
             if let Some(port) = &mut self.cable {
@@ -261,8 +270,8 @@ impl Desk {
                         self.chooser = self.keys.is_none().then_some(Prompt::NoKeys);
                     }
                     2 => {
-                        let output = Output::open(None);
-                        if output.cable.is_some() {
+                        let mut output = Output::open(None);
+                        if output.selected() {
                             self.chooser = None;
                             self.music = Some((organ::Organ::default(), output));
                         } else {
@@ -276,13 +285,13 @@ impl Desk {
             return;
         }
         if let Some((o, output)) = &mut self.music {
+            // Only controls and step edits need the whole layout. The keys
+            // are updated in place after both fingers have been sampled.
+            self.dirty |= o.changes_controls(event, w);
             let keep = o.touch(event, h as i32, w as i32);
-            let grid = o.grid();
             if !output.send(o) || !keep {
                 self.stop();
             }
-            // The keys stay still. Never wait for ink before sounding a note.
-            self.dirty |= matches!(event,TouchEvent::Down{x,..} if x as usize >= w*5/7 || grid);
         } else if let TouchEvent::Up { x, y } = event {
             if y < 88 {
                 if x as usize >= w * 2 / 3 {
@@ -340,9 +349,15 @@ impl Desk {
         let (w, h) = (base.width, base.height);
         if let Some((o, output)) = &mut self.music {
             o.pair(contacts.pair(), h as i32, w as i32);
-            o.tick(Instant::now());
+            let now = Instant::now();
+            o.tick(now);
             if !output.send(o) {
                 self.stop();
+            } else if !self.dirty {
+                return panel
+                    .overlay
+                    .as_mut()
+                    .is_some_and(|screen| o.feedback(std::sync::Arc::make_mut(screen), now));
             }
         }
         if !std::mem::take(&mut self.dirty) {
@@ -359,7 +374,7 @@ impl Desk {
             choose(&mut screen, choice);
         } else if let Some(keys) = &self.keys {
             keys.draw(&mut screen);
-        } else if let Some((o, _)) = &self.music {
+        } else if let Some((o, _)) = &mut self.music {
             o.draw(&mut screen);
         } else {
             if let Some(bytes) = &self.frame {
@@ -592,6 +607,63 @@ fn choose(s: &mut Surface, choice: Prompt) {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn selecting_usb_midi_starts_with_all_notes_off() {
+        let path = std::env::temp_dir().join(format!("cobalt-midi-choice-{}", std::process::id()));
+        let mut output = Output {
+            cable: None,
+            host: None,
+        };
+        assert!(!output.selected());
+        output.cable = Some(fs::File::create(&path).unwrap());
+        assert!(output.selected());
+        drop(output);
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(bytes, [0xb0, 123, 0]);
+    }
+
+    #[test]
+    fn notes_leave_before_the_panel_changes_and_idle_keys_need_no_paint() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut desk = Desk {
+            music: Some((
+                organ::Organ::default(),
+                Output {
+                    cable: None,
+                    host: Some(tx),
+                },
+            )),
+            dirty: true,
+            ..Desk::default()
+        };
+        let mut panel = Painter::new(700, 1000);
+        let base = Surface::new(700, 1000);
+        let contacts = kobo_hal::input::Quiescence::default();
+        assert!(desk.refresh(&mut panel, &base, &contacts));
+        let resting = panel.overlay.as_deref().unwrap().clone();
+        let storage = resting.width * 45 + 20;
+        let overlay = panel.overlay.as_deref().unwrap().pixels.as_ptr();
+        desk.touch(TouchEvent::Down { x: 100, y: 45 }, 700, 1000);
+        assert_eq!(rx.try_recv().unwrap(), "midi 144 48 100");
+        assert_eq!(
+            panel.overlay.as_deref().unwrap().pixels[storage],
+            resting.pixels[storage]
+        );
+        assert!(desk.refresh(&mut panel, &base, &contacts));
+        assert_ne!(
+            panel.overlay.as_deref().unwrap().pixels[storage],
+            resting.pixels[storage]
+        );
+        assert_eq!(panel.overlay.as_deref().unwrap().pixels.as_ptr(), overlay);
+        assert!(!desk.refresh(&mut panel, &base, &contacts));
+        desk.touch(TouchEvent::Cancel, 700, 1000);
+        assert_eq!(rx.try_recv().unwrap(), "midi 128 48 0");
+        assert!(desk.refresh(&mut panel, &base, &contacts));
+        assert!(panel.overlay.as_deref() == Some(&resting));
+        assert!(!desk.refresh(&mut panel, &base, &contacts));
+    }
 
     #[test]
     fn the_organ_owns_the_whole_close_tap() {

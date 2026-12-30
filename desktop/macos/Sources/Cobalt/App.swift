@@ -138,6 +138,8 @@ enum Questions {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    private let keys = KeysWindow()
+    @objc func showKeys(_ sender: Any?) { keys.show() }
     private lazy var liveTools = LiveWindow(command:
         ProcessInfo.processInfo.environment["COBALT_UI_KOBO"].map { URL(fileURLWithPath: $0) }
         ?? InstalledCommand.locate(beside: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment,
@@ -189,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func startWindow() {
+        keys.listen { [weak self] in self?.liveTools.isPlayingOrgan == true }
         desk.availability.restore()
         desk.mirroring.restore { [weak self] in self?.showMirror() }
         let launch = launch
@@ -461,6 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        keys.stop()
         liveTools.stop()
         store?.pdfConversion?.cancel()
         polling.forEach { $0.cancel() }
@@ -818,6 +822,7 @@ enum Menus {
         view.addItem(item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
 
         let reader = menu("Reader", in: bar)
+        reader.addItem(item("Cobalt Keys…", #selector(AppDelegate.showKeys(_:)), "", target: delegate))
         reader.addItem(item("Live Tools…", #selector(AppDelegate.showLiveTools(_:)), "k", [.command, .option], target: delegate))
         reader.addItem(item("Install Cobalt…", #selector(AppDelegate.installCobalt(_:)), "", target: delegate))
         reader.addItem(item("Repair…", #selector(AppDelegate.repairReader(_:)), "", target: delegate))
