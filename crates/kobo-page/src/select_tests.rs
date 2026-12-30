@@ -161,6 +161,19 @@ fn a_press_opens_a_picker_with_the_focus_on_the_chosen_option_and_another_one_ch
     assert_eq!(touch(&mut p, "s"), "false,s,two");
 }
 #[test]
+fn the_page_around_an_open_picker_can_still_be_touched() {
+    let mut p = page_of(DRAWN, false);
+    let at = |p: &mut LivePage| {
+        let script = "{ const r = before.getBoundingClientRect();
+            document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).id
+            + s.matches(':open') }";
+        say(p, script)
+    };
+    assert_eq!(at(&mut p), "beforefalse");
+    touch(&mut p, "s");
+    assert_eq!(at(&mut p), "beforetrue");
+}
+#[test]
 fn an_option_that_is_off_is_not_chosen_and_the_picker_stays_open() {
     let mut p = page_of(DRAWN, false);
     touch(&mut p, "s");
