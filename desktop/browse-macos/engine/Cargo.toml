@@ -50,6 +50,7 @@ lto = false
 codegen-units = 1
 
 [patch.crates-io]
+zune-jpeg = { path = "../../../vendor/zune-jpeg" }
 tiny-skia-path = { path = "../../../vendor/tiny-skia-path" }
 html5ever = { path = "../../../vendor/html5ever" }
 heifer-av1-dec = { path = "../../../vendor/heifer-av1-dec" }

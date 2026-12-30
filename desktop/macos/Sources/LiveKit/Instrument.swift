@@ -1,8 +1,8 @@
 import AVFoundation
 import CoreMIDI
 
-/// The USB gadget is also available to external MIDI applications. This
-/// local voice uses the companion stream so it works identically on Wi-Fi.
+/// Both the USB keyboard window and the paired organ use the Mac’s
+/// built-in instruments. Only the network tool publishes a virtual port.
 final class Instrument {
     private let engine = AVAudioEngine()
     private let organ = AVAudioUnitSampler()
@@ -10,7 +10,11 @@ final class Instrument {
     private var client = MIDIClientRef()
     private var source = MIDIEndpointRef()
 
-    init(network: Bool, monitor: Bool) throws {
+    private let bank = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
+    private var metered = false
+
+    init(network: Bool, monitor: Bool, program: UInt8 = 16, kit: UInt8 = 0,
+         meter: ((Double) -> Void)? = nil) throws {
         if network {
             guard MIDIClientCreateWithBlock("Cobalt" as CFString, &client, nil) == noErr,
                   MIDISourceCreate(client, "Cobalt Organ" as CFString, &source) == noErr else {
@@ -18,17 +22,47 @@ final class Instrument {
             }
         }
         guard monitor else { return }
-        let bank = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
         guard FileManager.default.fileExists(atPath: bank.path) else { throw SharingError.audio }
         for voice in [organ, drums] {
             engine.attach(voice)
             engine.connect(voice, to: engine.mainMixerNode, format: nil)
-            try voice.loadSoundBankInstrument(at: bank, program: voice === organ ? 16 : 0,
-                bankMSB: UInt8(voice === organ ? kAUSampler_DefaultMelodicBankMSB : kAUSampler_DefaultPercussionBankMSB),
-                bankLSB: UInt8(kAUSampler_DefaultBankLSB))
         }
-        engine.mainMixerNode.outputVolume = 0.35
+        engine.mainMixerNode.outputVolume = meter == nil ? 0.35 : 0.85
+        if let meter {
+            metered = true
+            engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+                guard let samples = buffer.floatChannelData else { return }
+                var peak: Float = 0
+                for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(samples[0][i])) }
+                let level = Double(peak)
+                DispatchQueue.main.async { meter(level) }
+            }
+        }
         try engine.start()
+        try load(program: program, kit: kit)
+    }
+
+    func load(program: UInt8, kit: UInt8) throws {
+        try organ.loadSoundBankInstrument(at: bank, program: program,
+            bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB), bankLSB: UInt8(kAUSampler_DefaultBankLSB))
+        try drums.loadSoundBankInstrument(at: bank, program: kit,
+            bankMSB: UInt8(kAUSampler_DefaultPercussionBankMSB), bankLSB: UInt8(kAUSampler_DefaultBankLSB))
+    }
+
+    func play(_ key: UInt8, drums percussion: Bool, velocity: UInt8) {
+        let sampler = percussion ? drums : organ
+        if velocity == 0 {
+            sampler.stopNote(key, onChannel: 0)
+        } else {
+            sampler.startNote(key, withVelocity: velocity, onChannel: 0)
+        }
+    }
+
+    func silence() {
+        for sampler in [organ, drums] {
+            sampler.sendController(123, withValue: 0, onChannel: 0)
+            sampler.sendController(120, withValue: 0, onChannel: 0)
+        }
     }
 
     func receive(_ line: String) {
@@ -43,15 +77,11 @@ final class Instrument {
             }
         }
         guard engine.isRunning else { return }
-        let voice = bytes[0] & 15 == 9 ? drums : organ
-        if bytes[0] & 0xf0 == 0x90 && bytes[2] != 0 {
-            voice.startNote(bytes[1], withVelocity: bytes[2], onChannel: 0)
-        } else {
-            voice.stopNote(bytes[1], onChannel: 0)
-        }
+        play(bytes[1], drums: bytes[0] & 15 == 9, velocity: bytes[0] & 0xf0 == 0x90 ? bytes[2] : 0)
     }
 
     deinit {
+        if metered { engine.mainMixerNode.removeTap(onBus: 0) }
         engine.stop()
         if source != 0 { MIDIEndpointDispose(source) }
         if client != 0 { MIDIClientDispose(client) }

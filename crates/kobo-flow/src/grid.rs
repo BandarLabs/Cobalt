@@ -381,7 +381,7 @@ impl Flow {
                 .max(0.0),
         });
         let plan = self.plan(&look, &items, rooms, gap, given);
-        let frame = Frame {
+        let mut frame = Frame {
             id,
             look,
             plan,
@@ -397,10 +397,38 @@ impl Flow {
             at_in_stack: Vec::new(),
             shims: Default::default(),
         };
+        let mut early = [false; 2];
+        // Where the styles alone say how large all tracks are, grids within are
+        // told so at once. They may be asked how wide they are before the rows
+        // are sized, and that can depend on how high those are.
+        for (i, early) in early.iter_mut().enumerate() {
+            if let (true, Some(all)) = (frame.sizes[i].is_empty(), self.fixed(&frame, i)) {
+                frame.sizes[i] = all;
+                *early = true;
+            }
+        }
         for n in 0..frame.plan.items.len() {
             self.hand_down(&frame, n);
         }
+        for (sizes, early) in frame.sizes.iter_mut().zip(early) {
+            if early {
+                sizes.clear();
+            }
+        }
         frame
+    }
+    /// The sizes of all tracks, if nothing in them or around them can make them
+    /// larger or smaller than their styles say.
+    fn fixed(&self, f: &Frame, i: usize) -> Option<Vec<f32>> {
+        if f.given[i].is_some() || f.plan.empty[i].contains(&true) {
+            return None;
+        }
+        let one = |t: &Track| match (t.least, t.most) {
+            // One that may be larger than its least takes what room there is.
+            (Len::Px(a), Most::Is(Len::Px(b))) if a >= b => Some(a.max(0.0)),
+            _ => None,
+        };
+        f.plan.tracks[i].iter().map(one).collect()
     }
     /// Tells a grid within a grid about the tracks they share.
     fn hand_down(&mut self, f: &Frame, n: usize) {

@@ -1666,8 +1666,8 @@ impl Flow {
                 return got;
             }
         }
-        if let Some(r) = &self.node(id).rare {
-            if let Some(x) = r.asked.iter().find(|x| x.0 == ask) {
+        if let Some(all) = &self.node(id).asked {
+            if let Some(x) = all.0.iter().find(|x| x.0 == ask) {
                 return x.1;
             }
         }
@@ -1689,7 +1689,7 @@ impl Flow {
         if self.cut {
             return got;
         }
-        let asked = &mut self.node_mut(id).rare().asked;
+        let asked = &mut self.node_mut(id).asked.get_or_insert_default().0;
         if asked.len() >= 8 {
             asked.remove(0);
         }

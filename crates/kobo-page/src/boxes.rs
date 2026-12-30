@@ -402,6 +402,11 @@ pub fn is_half_done(p: &Page) -> bool {
 }
 
 impl Boxes {
+    /// How many boxes there are in all documents.
+    #[cfg(test)]
+    pub(crate) fn boxes(&self) -> usize {
+        self.held.boxes()
+    }
     pub fn shown(&self, doc: NodeId) -> Option<&Doc> {
         self.docs.get(&doc)
     }
@@ -1805,7 +1810,9 @@ impl Work<'_> {
         let nested = if slot { inside.as_slice() } else { &[] };
         for (i, bit) in extras.into_iter().chain(nested.iter().copied()) {
             let had = self.b.rec(n).and_then(|r| r.made()[i]);
-            let dress = if i > DETAILS {
+            let dress = if had.is_none() && !self.b.held.has_room_for_looks() {
+                None
+            } else if i > DETAILS {
                 // Inherit from the slot, including when it has display:contents.
                 let parent = self.b.rec(n).and_then(|r| r.more.as_ref()?.details.clone());
                 parent

@@ -1083,14 +1083,14 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "kobo-abi"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "kobo-article"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "dom_query",
  "dom_smoothie",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "base64",
  "kobo-faces",
@@ -1152,18 +1152,18 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.95"
+version = "0.3.97"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-js"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "libm",
  "miniz_oxide 0.9.1",
@@ -1174,11 +1174,11 @@ dependencies = [
 
 [[package]]
 name = "kobo-json"
-version = "0.3.95"
+version = "0.3.97"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "brotli-decompressor",
  "bytes",
@@ -1258,14 +1258,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.95"
+version = "0.3.97"
 dependencies = [
  "kobo-image",
  "qrcodegen",
@@ -2852,8 +2852,6 @@ checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
 [[package]]
 name = "zune-jpeg"
 version = "0.4.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
 dependencies = [
  "zune-core",
 ]

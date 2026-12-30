@@ -159,6 +159,40 @@ fn events_that_one_call_sends_from_deep_in_a_page_leave_nothing_behind() {
     assert!(held < 20_000, "{held}");
 }
 #[test]
+fn frames_count_as_what_they_take_from_when_they_are_made() {
+    // Thousands of them once took more than a whole page may, and nothing knew.
+    const MANY: usize = 500;
+    let mut p = page();
+    p.eval("1").unwrap();
+    let before = p.vm.heap.beside;
+    let code =
+        format!("document.body.innerHTML = '<iframe></iframe>'.repeat({MANY}); frames.length");
+    assert_eq!(p.eval(&code).unwrap(), "500");
+    let least = MANY * crate::budget::FRAME;
+    let more = p.vm.heap.beside - before;
+    assert!(more > least, "{more}");
+    // They still do once everything has been counted anew, until they are gone.
+    let all = p.page().weigh_all();
+    p.eval("document.body.innerHTML = ''; 1").unwrap();
+    let left = p.page().weigh_all();
+    assert!(all > left + least, "{all} {left}");
+}
+#[test]
+fn a_box_that_stays_on_the_screen_is_measured_once_for_all_in_it() {
+    // Each point asked for looks at every box, and each of those asks for the
+    // one around it, which is as long as they are many.
+    let mut p = page();
+    let code = "document.body.innerHTML = `<span style='position:sticky;top:0'>${
+            '<div><b>x</b></div>'.repeat(3000)}</span>`;
+        let found = 0;
+        for (let i = 0; i < 20; i++) found += document.elementsFromPoint(12, 20 + i).length > 2;
+        found";
+    let start = std::time::Instant::now();
+    assert_eq!(p.eval(code).unwrap(), "20");
+    let took = start.elapsed().as_secs_f64();
+    assert!(took < 10.0, "{took}");
+}
+#[test]
 fn a_line_under_text_is_drawn_once_however_many_elements_ask_for_it() {
     use kobo_paint::scene::Item;
     let lines = |inside: &str| {

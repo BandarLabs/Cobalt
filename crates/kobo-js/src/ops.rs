@@ -938,7 +938,7 @@ impl Vm {
     pub(crate) fn spread(&mut self, to: Obj, v: Value) -> Res<()> {
         if let Some(o) = v.as_object() {
             if self.iterates_plainly(o) {
-                if let Some(elems) = self.plain_elems(o) {
+                if let Some(elems) = self.plain_copy(o)? {
                     for v in elems {
                         self.append(to, v);
                     }

@@ -8,9 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.95
-Articles: read them as a magazine, up to four to a page. The list is one tap away.
-Books: hold a book or an article for its details, or to mark it read, archive or delete it.
-Sleep wallpaper: open Verses once, then choose Poem of the day under Dynamic in Settings.
-Browse: open on Google, Bing, DuckDuckGo or Kagi.
-Launcher: the last tab now says Exit, and the first screen appears whole.
+0.3.97
+Articles: open a saved collection faster after starting Books.
+Reading history: Books remembers which articles you have read or archived when it opens.
+Page turns: tap a wider area near either edge on pages with several articles.

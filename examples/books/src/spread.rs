@@ -324,6 +324,14 @@ fn search(
     }
 }
 
+/// Every way a page can be divided, for tests of what a finger finds on one.
+#[cfg(test)]
+pub fn every_way(size: (u32, u32), foot: u32) -> Vec<Vec<StoryArea>> {
+    (0..LAYOUTS.len())
+        .map(|layout| areas(layout, size, foot))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

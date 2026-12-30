@@ -402,8 +402,8 @@ impl Flow {
             n.wide = [None; 2];
             // Its limits may be by its contents, so it is laid out by that too.
             n.done = None;
-            if let Some(r) = &mut n.rare {
-                r.asked = Vec::new();
+            n.asked = None;
+            if let Some(r) = &n.rare {
                 work.extend(r.made.iter().filter(|m| **m != at));
             }
         }

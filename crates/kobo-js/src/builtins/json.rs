@@ -1338,6 +1338,13 @@ impl Writer {
             return Err(vm.type_error("Converting circular structure to JSON"));
         }
         vm.root(v);
+        let depth = self.frames.len();
+        if depth == self.frames.capacity() && depth >= 1 << 12 {
+            // A replacer may put lists in lists without end, and the list of
+            // those that are open is about to get twice as long.
+            self.forget();
+            vm.reserve(depth * 3 * size_of::<Frame>())?;
+        }
         let mark = vm.mark();
         let walk = if let Kind::Array(len) = vm.heap.obj(o).kind {
             Walk::Array {
