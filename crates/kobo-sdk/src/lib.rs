@@ -621,8 +621,7 @@ pub enum Command {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Context {
     commands: Vec<Command>,
-    /// A standalone context checks screens against the current SDK.
-    #[cfg(debug_assertions)]
+    /// A standalone context uses the current SDK.
     protocol_version: Option<u8>,
     next_task: u32,
     in_flight: usize,
@@ -737,6 +736,13 @@ impl Context {
     #[must_use]
     pub const fn metrics(&self) -> DisplayMetrics {
         self.metrics
+    }
+
+    /// Whether this session can ask the runtime to render part of a PDF page.
+    /// Earlier protocols can request a full page and crop it locally.
+    #[must_use]
+    pub fn supports_pdf_regions(&self) -> bool {
+        self.protocol_version.unwrap_or(kobo_protocol::VERSION) >= kobo_protocol::PDF_REGION_VERSION
     }
 
     /// Whether the reader's panel shows colour.
@@ -3836,7 +3842,6 @@ impl<A: KoboApp> AppRunner<A> {
     pub fn context(&self) -> Context {
         Context {
             commands: Vec::new(),
-            #[cfg(debug_assertions)]
             protocol_version: Some(A::protocol_version()),
             next_task: self.next_task,
             in_flight: self.in_flight,
